@@ -29,51 +29,48 @@ func TestDecodeEndpointModes(t *testing.T) {
 	}
 }
 
-func TestAPIKeyPoolFingerprintCoversFullPool(t *testing.T) {
-	base := map[string]any{"api_keys": []any{"sk-a", "sk-b"}, "email": "owner@example.com"}
-	pool := apiKeyPoolFingerprint(testSecret, base)
-	if pool == "" {
-		t.Fatal("pool fingerprint must be set")
+// TestAPIKeyFingerprintCoversSingleKey 锁定单 Key 凭据身份口径（多 key 退役
+// 设计 §4）：唯一 api_key 参与指纹（trim 语义与主链归一化一致）；凭据中与
+// 凭证身份无关的键不参与。
+func TestAPIKeyFingerprintCoversSingleKey(t *testing.T) {
+	base := map[string]any{"api_key": "sk-a", "base_url": "https://example.com"}
+	fingerprint := apiKeyFingerprint(testSecret, base)
+	if fingerprint == "" {
+		t.Fatal("api_key fingerprint must be set")
 	}
-	same := apiKeyPoolFingerprint(testSecret, map[string]any{
-		"api_keys": []any{"sk-a", "sk-b"}, "email": "owner@example.com",
+	same := apiKeyFingerprint(testSecret, map[string]any{
+		"api_key": "sk-a", "base_url": "https://other.example.com",
 	})
-	if pool != same {
-		t.Fatal("identical material must produce identical fingerprints")
+	if fingerprint != same {
+		t.Fatal("identical key material must produce identical fingerprints")
 	}
-	// Replacing the second (non-primary) key is material even though
-	// accounts.credential_fingerprint only hashes the first key.
-	changed := apiKeyPoolFingerprint(testSecret, map[string]any{
-		"api_keys": []any{"sk-a", "sk-c"}, "email": "owner@example.com",
-	})
-	if changed == pool {
-		t.Fatal("second pool member change must change the pool fingerprint")
+	// Replacing the key is material: the credential identity follows the key.
+	changed := apiKeyFingerprint(testSecret, map[string]any{"api_key": "sk-b"})
+	if changed == fingerprint {
+		t.Fatal("api_key replacement must change the fingerprint")
 	}
-	// Reordering changes dispatch order and is therefore material too.
-	reordered := apiKeyPoolFingerprint(testSecret, map[string]any{
-		"api_keys": []any{"sk-b", "sk-a"}, "email": "owner@example.com",
-	})
-	if reordered == pool {
-		t.Fatal("pool reorder must change the pool fingerprint")
+	// trim 语义：归一化后的存储值首尾无空白，指纹按 trim 后值判定。
+	trimmed := apiKeyFingerprint(testSecret, map[string]any{"api_key": " sk-a "})
+	if trimmed != fingerprint {
+		t.Fatal("whitespace padding must not change the fingerprint")
 	}
 }
 
-func TestAPIKeyPoolFingerprintDependsOnSecret(t *testing.T) {
+func TestAPIKeyFingerprintDependsOnSecret(t *testing.T) {
 	credentials := map[string]any{"api_key": "sk-a", "email": "owner@example.com"}
-	poolA := apiKeyPoolFingerprint("secret-a", credentials)
-	poolB := apiKeyPoolFingerprint("secret-b", credentials)
-	if poolA == poolB {
+	fingerprintA := apiKeyFingerprint("secret-a", credentials)
+	fingerprintB := apiKeyFingerprint("secret-b", credentials)
+	if fingerprintA == fingerprintB {
 		t.Fatal("different revision secrets must produce different fingerprints")
 	}
 }
 
-func TestAPIKeyPoolFingerprintEmptyMaterial(t *testing.T) {
-	if pool := apiKeyPoolFingerprint(testSecret, map[string]any{}); pool != "" {
-		t.Fatalf("empty credentials must leave fingerprints empty: %q", pool)
+func TestAPIKeyFingerprintEmptyMaterial(t *testing.T) {
+	if fingerprint := apiKeyFingerprint(testSecret, map[string]any{}); fingerprint != "" {
+		t.Fatalf("empty credentials must leave fingerprints empty: %q", fingerprint)
 	}
-	// Single-key form remains covered; empty entries are ignored.
-	if pool := apiKeyPoolFingerprint(testSecret, map[string]any{"api_key": " sk-a "}); pool == "" {
-		t.Fatal("single api_key must produce a pool fingerprint")
+	if fingerprint := apiKeyFingerprint(testSecret, map[string]any{"api_key": "   "}); fingerprint != "" {
+		t.Fatalf("blank api_key must leave fingerprints empty: %q", fingerprint)
 	}
 }
 

@@ -19,9 +19,8 @@ export function formatAccountBalance(
 } {
   if (!snapshot) return pendingBalanceDisplay('pending', false, pendingBalanceTooltip(account))
   if (snapshot.status === 'failed') {
-    const partial = snapshot.keyCount && snapshot.queriedKeyCount !== undefined && snapshot.queriedKeyCount < snapshot.keyCount
     return {
-      text: partial ? `部分失败（${snapshot.queriedKeyCount}/${snapshot.keyCount}）` : '余额查询失败',
+      text: '余额查询失败',
       tone: 'failed',
       tooltip: snapshot.errorMessage,
       refreshing: false,
@@ -30,7 +29,7 @@ export function formatAccountBalance(
   }
   if (snapshot.status === 'unsupported') {
     return {
-      text: snapshot.keyCount && snapshot.keyCount > 1 ? '无法安全合计' : '余额查询失败',
+      text: '余额查询失败',
       tone: 'failed',
       tooltip: snapshot.errorMessage ?? '当前配置未找到可用余额接口',
       refreshing: false,
@@ -109,19 +108,14 @@ function transientFailureTooltip(snapshot: AccountBalanceSnapshot, preservesResu
 }
 
 export function buildAccountBalancePayload(form: Pick<AccountFormModel,
-  | 'apiKeys' | 'balanceQueryEnabled' | 'balanceQueryAdapter' | 'balanceQueryIntervalMinutes'
+  | 'apiKey' | 'balanceQueryEnabled' | 'balanceQueryAdapter' | 'balanceQueryIntervalMinutes'
   | 'balanceQueryPreferredBuiltinAdapter'
   | 'balanceQueryCustomPath' | 'balanceQueryRemainingPointer' | 'balanceQueryTotalPointer'
   | 'balanceQueryUsedPointer' | 'balanceQueryDivisor'
 >): { balanceQueryEnabled: boolean; balanceQueryConfig?: Record<string, unknown> } | undefined {
-  const apiKeys = effectiveFormApiKeys(form.apiKeys)
-  if (apiKeys.length === 0) return undefined
+  if (!form.apiKey.trim()) return undefined
   if (!form.balanceQueryEnabled) return { balanceQueryEnabled: false }
   return { balanceQueryEnabled: true, balanceQueryConfig: buildBalanceQueryConfig(form) }
-}
-
-export function accountBalanceWillAutoDisable(_form: Pick<AccountFormModel, 'apiKeys' | 'balanceQueryEnabled'>): boolean {
-  return false
 }
 
 function buildBalanceQueryConfig(form: Pick<AccountFormModel,
@@ -149,14 +143,13 @@ function buildBalanceQueryConfig(form: Pick<AccountFormModel,
 }
 
 export function validateAccountBalanceForm(form: Pick<AccountFormModel,
-  | 'apiKeys' | 'balanceQueryEnabled' | 'balanceQueryAdapter' | 'balanceQueryIntervalMinutes'
+  | 'apiKey' | 'balanceQueryEnabled' | 'balanceQueryAdapter' | 'balanceQueryIntervalMinutes'
   | 'balanceQueryPreferredBuiltinAdapter'
   | 'balanceQueryCustomPath' | 'balanceQueryRemainingPointer' | 'balanceQueryTotalPointer'
   | 'balanceQueryUsedPointer' | 'balanceQueryDivisor'
 >): string | undefined {
   if (!form.balanceQueryEnabled) return undefined
-  const apiKeys = effectiveFormApiKeys(form.apiKeys)
-  if (apiKeys.length < 1) return '上游余额查询需要至少一个有效的 API Key'
+  if (!form.apiKey.trim()) return '上游余额查询需要有效的 API Key'
   return validateBalanceQueryConfigForm(form)
 }
 
@@ -184,8 +177,4 @@ function validateBalanceQueryConfigForm(form: Pick<AccountFormModel,
 
 function compact(value: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== ''))
-}
-
-function effectiveFormApiKeys(values: readonly string[]): string[] {
-  return [...new Set(values.map((item) => item.trim()).filter(Boolean))]
 }

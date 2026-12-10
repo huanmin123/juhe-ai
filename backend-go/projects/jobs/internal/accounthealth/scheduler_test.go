@@ -67,8 +67,9 @@ func testScheduledAPIKeyInput(t *testing.T, baseURL, secret, accountID string) e
 	input.AccountID = accountID
 	input.IssuedAt = time.Now().UTC().Add(-time.Minute)
 	input.ExpiresAt = time.Now().UTC().Add(time.Hour)
-	input.APIKeys = []exactkeyprobe.APIKeyInput{{Index: 0, Fingerprint: "key-1", Credential: exactkeyprobe.CredentialEnvelope{Kind: "api_key", Ciphertext: testEnvelope(t, secret, `{"api_key":"sk-test"}`)}}}
-	input.KeySetFingerprint = "keyset-" + accountID
+	// 账户多 key 退役（2026-12-10）：APIKeys 池 + KeySetFingerprint 改为账户
+	// 唯一凭据。
+	input.Credential = exactkeyprobe.CredentialEnvelope{Kind: "api_key", Ciphertext: testEnvelope(t, secret, `{"api_key":"sk-test"}`)}
 	input.Eligibility = exactkeyprobe.Eligibility{AccountStatus: "active", Schedulable: true, BoundGroup: true, AuthorizationEligible: true}
 	input.Schedule = exactkeyprobe.Schedule{HealthIntervalMS: int64(time.Hour / time.Millisecond), FailureThreshold: 1, FailureRetryMS: int64(time.Minute / time.Millisecond), CooldownNeutralBaseMS: 30_000, CooldownNeutralMaxMS: 15 * 60_000, CooldownFailureBackoffMS: int64(time.Minute / time.Millisecond)}
 	return input

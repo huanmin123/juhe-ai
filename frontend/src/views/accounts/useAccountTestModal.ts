@@ -34,7 +34,6 @@ import { waitForAccountTestResult } from './accountTestTaskPolling'
 import { isGatewayTestableAccountProfile } from './accountProviderCapabilities'
 import { accountTestEndpointModesForAccount } from './accountEndpointModes'
 import { testKindForAccount } from './accountCapabilityDomains'
-import type { DraftApiKeyTestSnapshot } from './accountDraftApiKeyTestRuntime'
 import {
   clearAccountTestRunSession as clearStoredAccountTestRunSession,
   readAccountTestRunSession,
@@ -44,7 +43,6 @@ import {
 interface UseAccountTestModalOptions {
   accountScopeParams: ComputedRef<{ systemAccountId: string } | undefined>
   isManagementView: ComputedRef<boolean>
-  draftApiKeyTestSnapshot?: { value: DraftApiKeyTestSnapshot | undefined }
   onDraftTestSuccess?: (draftPayload: AccountDraftTestPayload['account']) => void
 }
 
@@ -83,7 +81,6 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
   const testResult = ref<AccountTestResult>()
   const draftTestingAccountPayload = ref<AccountDraftTestPayload['account']>()
   const draftTestMode = ref<AccountTestDraftMode>()
-  const draftApiKeyTestSnapshot = options.draftApiKeyTestSnapshot ?? ref<DraftApiKeyTestSnapshot>()
   const testForm = reactive<AccountTestForm>({ model: '', testEndpointMode: 'account_default' })
   const {
     initializeDraftTestOptions,
@@ -251,7 +248,6 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
       run.result = result
       if (!isRunAttached(run)) return
       testResult.value = result
-      syncDraftApiKeyTestSnapshot(run.draftPayload, result)
       if (result.success) {
         if (run.draftPayload) options.onDraftTestSuccess?.(run.draftPayload)
         message.success(accountTestSuccessMessage(account, result))
@@ -274,7 +270,6 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
       })
       run.result = result
       testResult.value = result
-      syncDraftApiKeyTestSnapshot(run.draftPayload, result)
     } finally {
       await finishAccountTestRunLifecycle(run)
     }
@@ -380,7 +375,6 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
     activeSingleTestTask.value = undefined
     draftTestingAccountPayload.value = undefined
     draftTestMode.value = undefined
-    draftApiKeyTestSnapshot.value = undefined
     testResult.value = undefined
     testRunning.value = false
   }
@@ -435,17 +429,9 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
     restoreTestSelection(snapshot.model, snapshot.testEndpointMode, snapshot.testEndpointModes)
     activeSingleTestTask.value = snapshot.activeTask
     testResult.value = snapshot.result
-    const restoredAccount = account.apiKeyRuntime
-      ? account
-      : snapshot.testingAccount.apiKeyRuntime
-        ? { ...account, apiKeyRuntime: snapshot.testingAccount.apiKeyRuntime }
-        : account
-    if (restoredAccount !== account) {
-      testingAccount.value = restoredAccount
-    }
     const snapshotModelStillAvailable = testModelOptions.value.some((option) => option.value === snapshot.model)
     const run = beginAccountTestRun({
-      account: restoredAccount,
+      account,
       endpointMode: snapshot.testEndpointMode === 'account_default'
         ? snapshot.testEndpointModes[0] ?? 'chat_sse'
         : snapshot.testEndpointMode,
@@ -723,14 +709,6 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
     return activeDraftMode === 'create' && draftPayload
       ? options.accountScopeParams.value
       : accountOperationScopeParams(account, options.accountScopeParams.value)
-  }
-
-  function syncDraftApiKeyTestSnapshot(
-    draftPayload: AccountDraftTestPayload['account'] | undefined,
-    result: AccountTestResult
-  ): void {
-    if (!draftPayload || draftPayload.type !== 'api_key') return
-    draftApiKeyTestSnapshot.value = { account: draftPayload, result }
   }
 
   return {

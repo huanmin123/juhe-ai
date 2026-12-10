@@ -58,7 +58,6 @@ import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { computed } from 'vue'
 
 import type { AccountFormModel } from './accountFormTypes'
-import { normalizedAccountApiKeys } from './accountCredentials'
 
 const props = defineProps<{
   canQuery?: boolean
@@ -68,7 +67,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ (event: 'query'): void }>()
 
-const visible = computed(() => normalizedAccountApiKeys(props.form).length >= 1)
+const visible = computed(() => Boolean(props.form.apiKey.trim()))
 const adapterOptions = [
   { label: '内置适配', value: 'builtin' },
   { label: '自定义接口', value: 'custom' }

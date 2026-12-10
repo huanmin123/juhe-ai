@@ -170,9 +170,7 @@ type chainRuntimeDeps struct {
 	// EngineSecret 是注入 dispatch 引擎的 JUHE_AI_SECRET
 	//（gatewaydispatch.EngineConfig.Secret，B-1 BUG-0174）：必须与水合层
 	// chainAccountsSelector.secret（chain_runtime.go
-	// newChainAccountsSelectorWithStats 的 cfg.Secret）同源，dispatch 产出的
-	// SelectedAPIKeyFingerprint 指纹才能与 account_api_key_runtime_states 及
-	// 探活池命中。
+	// newChainAccountsSelectorWithStats 的 cfg.Secret）同源。
 	EngineSecret string
 
 	// UpstreamRetryBackoffDelaysMs 是 dispatch 尝试循环退避上限的 R4 测试
@@ -180,16 +178,10 @@ type chainRuntimeDeps struct {
 	// nil 保持生产硬编码上限（1000/500/3000ms，逐字节一致）。
 	UpstreamRetryBackoffDelaysMs []int64
 
-	// KeyRotation 是账户 API Key 轮转计数器（gatewaydispatch.Engine.
-	// KeyRotation，B-3 BUG-0174）：生产装配为
-	// chain_apikey_rotation_redis.go 的 Redis 计数器（StateClient 同源）；
-	// nil 时引擎回落包级进程内计数器。
-	KeyRotation gatewaydispatch.APIKeyRotationCounter
-
-	// StateClient 是该链的 runtime-state Redis 客户端（与 turn-retry /
-	// KeyRotation 同源判据，runtimeStateDriver==='redis' 时非 nil）。调用方
-	// 分级影子观测据此选驱动（chain_compose 装配段）：有则 Redis 跨进程，
-	// 无则进程内 memory（部署形态选择，设计 §6.1；非运行时回退）。
+	// StateClient 是该链的 runtime-state Redis 客户端（与 turn-retry 同源
+	// 判据，runtimeStateDriver==='redis' 时非 nil）。调用方分级影子观测据此
+	// 选驱动（chain_compose 装配段）：有则 Redis 跨进程，无则进程内 memory
+	//（部署形态选择，设计 §6.1；非运行时回退）。
 	StateClient redis.UniversalClient
 	// CallerTierNamespace 是调用方分级域的带 tag namespace。
 	CallerTierNamespace string
@@ -204,11 +196,6 @@ type chainRuntimeDeps struct {
 	// 装配在 compose.go 的链条运行服务段（newChainErrorPolicyEffectsBridge）。
 	AccountErrorPolicy        *chainErrorPolicyService
 	AccountErrorPolicyEffects chainAccountErrorPolicyEffects
-
-	// 失败观察代际捕获（failure-dispatch.ts:421-434
-	// captureGatewayAccountApiKeyFailureObservation；optional：nil 时挂起
-	// Key 失败不带代际）。生产装配为 chainRuntimeServices.AccountAPIKeyGuard。
-	AccountAPIKeyObservation chainAPIKeyObservationPort
 
 	// 失败派发链装配（chain_request_failure_health.go / chain_turn_probe_store.go /
 	// chain_turn_retry_redis.go）：健康检查派发的进程内 outbox writer（常驻，
@@ -244,12 +231,8 @@ type chainRuntimeDeps struct {
 	// WakeRecoverableWaiter 绑定半开租约释放 → 恢复等待者唤醒（D-134）。
 	WakeRecoverableWaiter func(runtimeKey string)
 
-	// ---- W4-B production wiring (BUG-0175: D-111/D-114/D-132)。nil 仅出现
+	// ---- W4-B production wiring (BUG-0175: D-114/D-132)。nil 仅出现
 	// 在组合测试，链条回落既有的显式降级实现。 ----
-	// AccountAPIKeyGuard 是 D-111 瞬态加载的守卫（chainRuntimeCachePort）。
-	AccountAPIKeyGuard *gatewayaccounteffects.AccountAPIKeyFailureGuard
-	// APIKeyEffects 是 D-111 的账户 API Key 效果链 dispatch 端口。
-	APIKeyEffects gatewaydispatch.APIKeyEffectsPort
 	// ConfiguredPolicyAvoidance 是 D-132 的配置策略避让服务（写侧 + 候选
 	// 过滤装饰器 + 响应层副作用）。
 	ConfiguredPolicyAvoidance *gatewayaccounteffects.ConfiguredPolicyAvoidanceService
@@ -509,16 +492,15 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	// 界 TTL map，与失败派发器同生命周期（单机单实例）。
 	requestNegativeCache := newChainRequestNegativeCache(func() int64 { return clock.Now().UnixMilli() })
 	failureDispatcher := &chainFailureDispatcher{
-		usage:             usageService,
-		affinity:          dispatchSessionAffinity,
-		clientStrategy:    codexClientStrategy,
-		turnRetry:         chainTurnRetry,
-		avoidanceProbe:    chainTurnAvoidanceProbe,
-		healthDispatch:    chainHealthDispatch,
-		policy:            deps.AccountErrorPolicy,
-		effects:           deps.AccountErrorPolicyEffects,
-		apiKeyObservation: deps.AccountAPIKeyObservation,
-		negativeCache:     requestNegativeCache,
+		usage:          usageService,
+		affinity:       dispatchSessionAffinity,
+		clientStrategy: codexClientStrategy,
+		turnRetry:      chainTurnRetry,
+		avoidanceProbe: chainTurnAvoidanceProbe,
+		healthDispatch: chainHealthDispatch,
+		policy:         deps.AccountErrorPolicy,
+		effects:        deps.AccountErrorPolicyEffects,
+		negativeCache:  requestNegativeCache,
 	}
 	engine := gatewaydispatch.NewEngine(newChainProviderDriverWithCache(deps.Cache, chainBodyParser), failureDispatcher)
 	// B-1（BUG-0174）波1遗留接线：dispatch 的 Key 指纹密钥与水合层同源
@@ -570,8 +552,7 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 			transport: engine.Transport,
 		}
 	}
-	// B-3（BUG-0174）波1遗留接线：Redis 轮转计数器（nil 保持进程内回退）。
-	engine.KeyRotation = deps.KeyRotation
+	// B-3（BUG-0174）账户 API Key 轮转计数器已随多 key 机制退役删除。
 	engine.Clock = clock
 	// 会话亲和读写面合流：Redis cacheDriver 下与 preauth 共用 AffinityService
 	//（见上方 dispatchSessionAffinity 装配注释）；本地降级保持
@@ -652,15 +633,8 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	}
 	engine.Concurrency = newChainConcurrencyStore(deps.ConcurrencyTracker)
 	engine.Cache = newChainRuntimeCachePort(deps.Cache)
-	// W4-B（BUG-0175）D-111 接线：瞬态加载守卫 + API Key 效果链端口
-	//（nil 守卫保持空集降级；nil 端口保持 confirmed-rotation 静默跳过——
-	// 仅组合测试）。
-	if deps.AccountAPIKeyGuard != nil {
-		engine.Cache.(*chainRuntimeCachePort).guard = deps.AccountAPIKeyGuard
-	}
-	if deps.APIKeyEffects != nil {
-		engine.APIKeyEffects = deps.APIKeyEffects
-	}
+	// W4-B（BUG-0175）D-111 API Key 瞬态加载守卫与效果链端口已随多 key
+	// 机制退役删除。
 	engine.Usage = usageAttemptRecorderAdapter{service: usageService}
 	engine.Suppression = deps.Suppression
 	if engine.Suppression == nil {

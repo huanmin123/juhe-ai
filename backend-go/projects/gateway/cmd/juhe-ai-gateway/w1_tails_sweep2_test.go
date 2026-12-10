@@ -75,11 +75,7 @@ func TestW1TAccountsSelectorLoaderArms(t *testing.T) {
 		if _, err := selector.loadModelMappingsByAccountIds(ctx, []string{"acc-w1t-p2"}); err == nil {
 			t.Fatal("NULL source_model 必须扫描失败")
 		}
-		mustExec(`INSERT INTO account_api_key_runtime_states (account_id, key_fingerprint, key_index, status, cooldown_until, next_probe_at, recovery_started_at)
-			VALUES ('acc-w1t-p3', NULL, 0, 'active', NULL, NULL, NULL)`)
-		if _, err := selector.loadAPIKeyRuntimeStatesByAccountIds(ctx, []string{"acc-w1t-p3"}); err == nil {
-			t.Fatal("NULL key_fingerprint 必须扫描失败")
-		}
+		// （account_api_key_runtime_states 中毒臂已随多 key 机制退役删除。）
 		mustExec(`INSERT INTO proxy_profiles (id, type, host, port, username, password_encrypted, enabled)
 			VALUES ('pp-w1t-p4', 'http', NULL, 8080, NULL, NULL, 1)`)
 		if _, err := selector.resolveProxyURLsForProfiles(ctx, []string{"pp-w1t-p4"}); err == nil {

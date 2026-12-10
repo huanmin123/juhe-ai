@@ -27,7 +27,7 @@ func TestGeminiRequestEndpointFamily(t *testing.T) {
 // 上游尝试循环的请求级真实出站预算（C308-1 改写）
 // ---------------------------------------------------------------------------
 
-func TestDispatchTryNextKeyConsumesRequestAttemptCount(t *testing.T) {
+func TestDispatchCrossAccountAttemptsConsumeRequestAttemptCount(t *testing.T) {
 	var outbound atomic.Int64
 	failServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		outbound.Add(1)
@@ -36,20 +36,26 @@ func TestDispatchTryNextKeyConsumesRequestAttemptCount(t *testing.T) {
 	}))
 	defer failServer.Close()
 	engine, driver, _ := newTestEngine(t)
-	engine.FailureDispatcher = &tryNextKeyDispatcher{}
+	engine.FailureDispatcher = &skipAccountFailureDispatcher{}
 	engine.Config.RequestRealAttemptLimit = 2
 	driver.urlByAccount = map[string][]string{
 		"a-1": {failServer.URL + "/v1/chat/completions"},
+		"a-2": {failServer.URL + "/v1/chat/completions"},
+		"a-3": {failServer.URL + "/v1/chat/completions"},
 	}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	accounts := []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b", "key-c")}
-	_, err := engine.FetchFirstAvailableUpstream(context.Background(), fastDispatchArgs(t, req, accounts))
+	args := fastDispatchArgs(t, req, testAccounts("a-1", "a-2", "a-3"))
+	// 429 虽是瞬态状态，但预算测试要求每账户恰一次真实出站：关闭快失败
+	// 同账户重试窗口。
+	args.Settings.SameAccountRetryFastFailMaxMs = 0
+	_, err := engine.FetchFirstAvailableUpstream(context.Background(), args)
 	var attemptErr *UpstreamAttemptError
 	if !errorsAs(err, &attemptErr) {
 		t.Fatalf("expected UpstreamAttemptError, got %v", err)
 	}
-	// 请求级真实出站上限=2：前两把 Key 各发送一次后，第三把 Key 在发送点被
-	// check-and-increment 拒绝，按请求级预算终态截断（不再轮换、不宣称池穷尽）。
+	// 请求级真实出站上限=2（多 key 退役后账户内无换 Key，跨账户消耗同一
+	// 预算）：前两个账户各发送一次后，第三个账户在发送点被 check-and-increment
+	// 拒绝，按请求级预算终态截断。
 	if !attemptErr.AttemptBudgetExhausted {
 		t.Fatalf("第三次发送必须被请求级预算截断, got %+v", attemptErr)
 	}

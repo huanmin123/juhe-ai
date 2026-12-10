@@ -328,7 +328,6 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 		a.markReleased()
 		a.dispatchHealthCheck(a.route.AccountID, "request_failure", &KeyModelFenceReference{
 			CapabilityHash:   a.capabilityHash,
-			KeyFingerprint:   a.route.Capability.KeyFingerprint,
 			DispatchRevision: a.route.Capability.DispatchRevision,
 			OwnerID:          a.attemptID,
 		})

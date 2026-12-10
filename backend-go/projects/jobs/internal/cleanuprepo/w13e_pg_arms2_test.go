@@ -337,7 +337,8 @@ func TestW13ePGDeletedAccountArms(t *testing.T) {
 	}
 	stages := []pgStage{
 		{"orphan sweep", "LEFT JOIN"},
-		{"physically delete pg tables", "juhe_business.account_api_key_runtime_states"},
+		// account_api_key_runtime_states 清理 stage 已随账户多 key 退役删除
+		// （2026-12-10）：schema rev46 DROP 后删除链不再显式清理该表。
 		{"related targets", "FROM juhe_dataset.account_record_cleanup_targets"},
 		{"related usage", "FROM juhe_usage.usage_records WHERE account_id = ANY"},
 		{"related usage auth", "FROM juhe_usage.usage_records WHERE account_authorization_id = ANY"},
@@ -372,12 +373,14 @@ func TestW13ePGDeletedAccountArms(t *testing.T) {
 		}
 	}
 	// logicallyDeleteAccountsTx 的 PG 专有表分支（直接经 physicallyDelete）。
+	// 注入点改用 account_tag_bindings（原 account_api_key_runtime_states 注入
+	// 点已随账户多 key 退役删除，2026-12-10）。
 	{
 		rec := newPGRecorder()
 		pgAccountSeed(rec)
-		store := newStore(t, rec, "account_api_key_runtime_states")
+		store := newStore(t, rec, "account_tag_bindings")
 		summary, err := store.CleanupExpired(ctx)
-		if err != nil && !strings.Contains(err.Error(), "account_api_key_runtime_states") {
+		if err != nil && !strings.Contains(err.Error(), "account_tag_bindings") {
 			t.Fatalf("PG 专有表删除失败应透传: %v", err)
 		}
 		if summary != nil && summary.Failed == 1 {

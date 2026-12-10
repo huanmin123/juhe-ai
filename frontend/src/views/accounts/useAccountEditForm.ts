@@ -8,8 +8,6 @@ import { rememberGroupLabel, type GroupSelection } from '@/shared/groupLabelCach
 import type { PrincipalSelection } from '@/shared/principalLabelCache'
 import { GENERIC_VENDOR_CODE, isVolcengineProviderCode, normalizeProviderToken } from '@/shared/providerProtocol'
 import type {
-  AccountApiKeyRuntimeDetail,
-  AccountApiKeyRuntimeResponse,
   AccountAdvancedDetail,
   AccountEditBasicDetail,
   AccountListItem,
@@ -41,11 +39,6 @@ import { loadAccountQuotaRecoveryPolicy } from './accountQuotaRecoveryPolicyType
 import type { AccountResponseInspectionRuleForm } from './accountResponseInspectionPolicyTypes'
 import { accountHealthCheckEndpointModeOptions, defaultAccountHealthCheckEndpointMode, isAccountHealthCheckEndpointMode } from './accountHealthCheckEndpointMode'
 import {
-  createSavedAccountApiKeyRuntimeSnapshot,
-  visibleSavedAccountApiKeyRuntimeDetails,
-  type SavedAccountApiKeyRuntimeSnapshot
-} from './accountApiKeyRuntimeDisplay'
-import {
   accountEditModalTitle,
   accountEditProviderName,
   accountProtocolChoicesForProvider,
@@ -73,12 +66,7 @@ import {
 import { accountNameFromBaseUrl, followBaseUrlAccountName } from './accountNameSuggestion'
 import { rememberAccountProxyLabel } from './accountProxyDisplay'
 import { accountOperationScopeParams, type AccountScopeParams } from './accountOperationScope'
-import { normalizedAccountApiKeys } from './accountCredentials'
 import { buildAccountDraftTestPayload } from './accountDraftTestPayload'
-import {
-  draftApiKeyTestRuntimeDetailsForPayload,
-  type DraftApiKeyTestSnapshot
-} from './accountDraftApiKeyTestRuntime'
 import {
   AccountEditFormLoadError,
   buildAccountBasicEditFormLoad,
@@ -149,7 +137,6 @@ export interface UseAccountEditFormOptions {
   onCreateGuardSystemAccount?: () => void
   providerDefinitions: ReadonlyValue<ProviderDefinition[]>
   providers: ReadonlyValue<ProviderDefinition[]>
-  draftApiKeyTestSnapshot?: { value: DraftApiKeyTestSnapshot | undefined }
   systemAccountSelection?: ReadonlyValue<PrincipalSelection | undefined>
   systemAccounts: ReadonlyValue<SystemAccountPrincipalSummary[]>
 }
@@ -162,8 +149,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   const editingId = ref<string>()
   const editingAccountDetail = ref<AccountEditBasicDetail>()
   const editingAccountAdvancedDetail = ref<AccountAdvancedDetail>()
-  const savedApiKeyRuntimeSnapshot = ref<SavedAccountApiKeyRuntimeSnapshot>()
-  const accountApiKeyRuntimeLoading = ref(false)
   const editingBasicBaseline = ref<AccountBasicEditSnapshot>()
   const editingAdvancedBaseline = ref<AccountSavePayload>()
   const cloningSourceId = ref<string>()
@@ -380,13 +365,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       || !hasAccountIdentity.value
   }))
   const selectedProtocolTitle = computed(() => hasAccountIdentity.value ? selectedProtocolChoice.value?.label ?? '' : '')
-  const apiKeyTestDetails = computed<AccountApiKeyRuntimeDetail[] | undefined>(() => {
-    if (!modalOpen.value || accountEditDetailLoading.value || !isApiKeyForm.value || editingAuthorizedAccount.value) return undefined
-    return draftApiKeyTestRuntimeDetailsForPayload(options.draftApiKeyTestSnapshot?.value, currentDraftTestPayload())
-  })
-  const accountApiKeyRuntimeDetails = computed<AccountApiKeyRuntimeDetail[] | undefined>(() => (
-    visibleSavedAccountApiKeyRuntimeDetails(savedApiKeyRuntimeSnapshot.value, form.apiKeys)
-  ))
 
   // 域参数由调用方显式传入（初始化 :172 的空表单先于 form 就绪，读不到域）：
   // 表单预填与 pristine 判定必须按当前能力域取档案缺省 Base URL。
@@ -435,13 +413,10 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     cloningSourceId.value = undefined
     editingScheduleFingerprint.value = undefined
     cloningScheduleFingerprint.value = undefined
-    savedApiKeyRuntimeSnapshot.value = undefined
-    accountApiKeyRuntimeLoading.value = false
     editingBasicBaseline.value = undefined
     editingAdvancedBaseline.value = undefined
     editingAccountAdvancedDetail.value = undefined
     keptBaseUrlHint.value = undefined
-    clearDraftApiKeyTestSnapshot()
     Object.assign(form, defaultForm(providerCode, protocolFamily, undefined, form.capabilityDomain))
     resetDeferredAccountOptionState()
     ensureDefaultGroupSelected(form.providerCode)
@@ -575,9 +550,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     accountAdvancedDetailLoading.value = false
     accountAdvancedDetailLoaded.value = false
     modalOpen.value = false
-    clearDraftApiKeyTestSnapshot()
-    savedApiKeyRuntimeSnapshot.value = undefined
-    accountApiKeyRuntimeLoading.value = false
     editingBasicBaseline.value = undefined
     editingAdvancedBaseline.value = undefined
     editingAccountAdvancedDetail.value = undefined
@@ -708,9 +680,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       ...(choiceOptions.keepCredentials
         ? {
             apiKey: form.apiKey,
-            apiKeys: [...form.apiKeys],
-            apiKeyStrategy: form.apiKeyStrategy,
-            apiKeyWeights: [...form.apiKeyWeights],
             speechAppId: keepSpeechCredentials ? form.speechAppId : '',
             speechToken: keepSpeechCredentials ? form.speechToken : ''
           }
@@ -962,9 +931,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     cloningScheduleFingerprint.value = undefined
     creatingAccountScopeParams.value = undefined
     accountEditDetailLoading.value = false
-    clearDraftApiKeyTestSnapshot()
-    savedApiKeyRuntimeSnapshot.value = undefined
-    accountApiKeyRuntimeLoading.value = false
     editingBasicBaseline.value = undefined
     editingAdvancedBaseline.value = undefined
     resetDeferredAccountOptionState()
@@ -1003,7 +969,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       accountAdvancedDetailLoaded.value = true
       accountEditDetailLoading.value = false
       modalOpen.value = true
-      void loadAccountApiKeyRuntimeDetails()
       return
     }
 
@@ -1035,7 +1000,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     }
     accountAdvancedDetailLoaded.value = false
     accountEditDetailLoading.value = false
-    void loadAccountApiKeyRuntimeDetails()
   }
 
   async function ensureAccountEditDetailLoaded(): Promise<boolean> {
@@ -1139,7 +1103,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     errorMessage: string,
     preserveBasicFields = false
   ): boolean {
-    const preserveTypedApiKeys = normalizedAccountApiKeys(form).length > 0
+    const preserveTypedApiKey = Boolean(form.apiKey.trim())
     const preservedBasic = preserveBasicFields
       ? {
           name: form.name,
@@ -1164,14 +1128,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
           supportedModels: [...form.supportedModels],
           healthCheckModel: form.healthCheckModel,
           healthCheckEndpointMode: form.healthCheckEndpointMode,
-          ...(preserveTypedApiKeys
-            ? {
-                apiKey: form.apiKey,
-                apiKeys: [...form.apiKeys],
-                apiKeyStrategy: form.apiKeyStrategy,
-                apiKeyWeights: [...form.apiKeyWeights]
-              }
-            : {})
+          ...(preserveTypedApiKey ? { apiKey: form.apiKey } : {})
         }
       : undefined
     const defaults = defaultForm(sourceAccount.driverCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId, options.capabilityDomain.value)
@@ -1252,8 +1209,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       return
     }
     const requestToken = nextFormOpenRequestToken()
-    savedApiKeyRuntimeSnapshot.value = undefined
-    accountApiKeyRuntimeLoading.value = false
     editingBasicBaseline.value = undefined
     editingAdvancedBaseline.value = undefined
     editingAccountAdvancedDetail.value = undefined
@@ -1350,50 +1305,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     }
   }
 
-  async function fetchAccountApiKeyRuntimeForEdit(
-    accountId: string,
-    scopeParams: AccountScopeParams | undefined
-  ): Promise<AccountApiKeyRuntimeResponse | undefined> {
-    return options.isManagementView.value
-      ? await api.accounts.apiKeyRuntime(accountId, scopeParams)
-      : await api.myAccounts.apiKeyRuntime(accountId)
-  }
-
-  async function loadAccountApiKeyRuntimeDetails(force = false): Promise<void> {
-    const account = editingAccountDetail.value
-    const apiKeys = normalizedAccountApiKeys(form)
-    if (!account || apiKeys.length < 2 || accountApiKeyRuntimeLoading.value) return
-    if (!force && visibleSavedAccountApiKeyRuntimeDetails(savedApiKeyRuntimeSnapshot.value, apiKeys)) return
-    const configRevision = account.configRevision
-    if (typeof configRevision !== 'number' || !Number.isInteger(configRevision) || configRevision < 1) {
-      message.error('账户配置版本缺失或无效，请关闭弹窗并刷新列表后重试')
-      return
-    }
-    const requestToken = formOpenRequestToken
-    const failureMessage = force ? '刷新多 Key 运行状态失败，请稍后重试' : '加载多 Key 运行状态失败，请稍后重试'
-    if (force) savedApiKeyRuntimeSnapshot.value = undefined
-    accountApiKeyRuntimeLoading.value = true
-    try {
-      const response = await fetchAccountApiKeyRuntimeForEdit(account.id, editingAccountScopeParams())
-      if (!response) {
-        if (isCurrentFormOpenRequest(requestToken)) message.error(failureMessage)
-        return
-      }
-      if (!isCurrentFormOpenRequest(requestToken) || editingAccountDetail.value?.id !== account.id) return
-      savedApiKeyRuntimeSnapshot.value = createSavedAccountApiKeyRuntimeSnapshot({
-        accountId: account.id,
-        configRevision,
-        apiKeys,
-        response
-      })
-    } catch (error) {
-      console.error(error)
-      if (isCurrentFormOpenRequest(requestToken)) message.error(failureMessage)
-    } finally {
-      if (isCurrentFormOpenRequest(requestToken)) accountApiKeyRuntimeLoading.value = false
-    }
-  }
-
   function handleAccountTagOptionsDropdown(open: boolean): void {
     if (open) void loadAccountTagOptions(accountTagOperationScopeParams())
   }
@@ -1425,9 +1336,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     accountErrorPolicyRules,
     inheritedErrorPolicyRules,
     accountResponseInspectionRules,
-    accountApiKeyRuntimeDetails,
-    accountApiKeyRuntimeLoading,
-    apiKeyTestDetails,
     accountProtocolFaceOptions,
     accountTagOptions,
     accountTagOptionsLoading,
@@ -1464,7 +1372,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     openEdit,
     ensureAccountEditDetailLoaded,
     loadAdvancedAccountDetail,
-    loadAccountApiKeyRuntimeDetails,
     loadCurrentProviderModelOptions,
     loadMappingSourceModelOptions,
     handleAccountTagOptionsDropdown,
@@ -1532,12 +1439,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
 
   function accountTagOperationScopeParams(): AccountScopeParams {
     return editingId.value ? editingAccountScopeParams() : createScopeParams.value
-  }
-
-  function clearDraftApiKeyTestSnapshot(): void {
-    if (options.draftApiKeyTestSnapshot) {
-      options.draftApiKeyTestSnapshot.value = undefined
-    }
   }
 
   function currentDraftTestPayload(): AccountDraftTestAccountPayload | undefined {

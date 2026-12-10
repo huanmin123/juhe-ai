@@ -7,8 +7,8 @@ package main
 // preauth 读不到、preauth 的 Redis 亲和 dispatch 也不用，读写两个数据面。
 //
 // chainSessionAffinityDispatchPort 把 gatewaydispatch.SessionAffinityPort 的
-// 绑定读写面（Order/Claim/Remember/Forget + 账户内 Key 黏性读/最终成功 Key
-// 写回）接到与 preauth 同一 AffinityService 实例上。
+// 绑定读写面（Order/Claim/Remember/Forget）接到与 preauth 同一
+// AffinityService 实例上。账户内 Key 黏性读/写回已随多 key 机制退役。
 //
 // 装配条件与 preauth 侧一致：deps.Identity.Affinity.UsesRedisSessionAffinity()
 // （Redis cacheDriver）才启用本端口；memory cacheDriver（含组合测试
@@ -96,19 +96,6 @@ func (p *chainSessionAffinityDispatchPort) ConfirmSessionSlot(ctx context.Contex
 // warn 后吞错返回 nil，Node catch 分叉；失败派发链不因 forget 失败重试）。
 func (p *chainSessionAffinityDispatchPort) ForgetAsync(ctx context.Context, sessionAffinityKey, accountID string) error {
 	return p.service.ForgetOpenAIAccountForSessionAsync(ctx, sessionAffinityKey, accountID)
-}
-
-// StickyApiKeyFingerprintAsync 委托 AffinityService 的账户内 Key 黏性读：
-// 绑定缺失、过期、owner 不匹配或读取失败在服务内降级为空串并告警，读不刷 TTL。
-func (p *chainSessionAffinityDispatchPort) StickyApiKeyFingerprintAsync(ctx context.Context, sessionAffinityKey, accountID string) string {
-	return p.service.StickyOpenAIApiKeyFingerprintAsync(ctx, sessionAffinityKey, accountID)
-}
-
-// RememberApiKeyFingerprintAsync 委托 AffinityService 的最终协议成功 Key 写回：
-// 只更新现存同 owner 绑定（不创建、不改 owner）；记录缺失 / 过期 / 异 owner /
-// 非法指纹在服务内跳过，Redis 侧最多两轮 GET + CAS。
-func (p *chainSessionAffinityDispatchPort) RememberApiKeyFingerprintAsync(ctx context.Context, sessionAffinityKey, accountID, upstreamApiKeyFingerprint string) {
-	p.service.RememberOpenAIApiKeyFingerprintAsync(ctx, sessionAffinityKey, accountID, upstreamApiKeyFingerprint)
 }
 
 // chainDispatchOrderingOptionsOf maps gatewaydispatch.AffinityOrderingOptions

@@ -185,23 +185,6 @@ func TestDirectBaseURLResolution(t *testing.T) {
 	}
 }
 
-// TestDirectAPIKeysDedup 覆盖 Key 池提取的列表/单值/去重/空白分支。
-func TestDirectAPIKeysDedup(t *testing.T) {
-	keys := directAPIKeys(map[string]rawJSON{
-		"api_keys": rawJSON(`["a", " ", "b", "a"]`),
-	})
-	if len(keys) != 2 || keys[0] != "a" || keys[1] != "b" {
-		t.Fatalf("api_keys 列表必须去重去空白: %v", keys)
-	}
-	single := directAPIKeys(map[string]rawJSON{"api_key": rawJSON(`"solo"`)})
-	if len(single) != 1 || single[0] != "solo" {
-		t.Fatalf("单 api_key 必须兜底: %v", single)
-	}
-	if keys := directAPIKeys(map[string]rawJSON{}); len(keys) != 0 {
-		t.Fatalf("无凭据必须为空: %v", keys)
-	}
-}
-
 // TestDirectStringAndTimeHelpers 覆盖 JSON 字段读取助手。
 func TestDirectStringAndTimeHelpers(t *testing.T) {
 	values := map[string]rawJSON{
@@ -299,19 +282,5 @@ func TestDirectProxyEnvelopeMatrix(t *testing.T) {
 		if _, err := directProxyEnvelope(secret, proxy); err == nil {
 			t.Errorf("非法代理 #%d 必须报错", index)
 		}
-	}
-}
-
-// TestDirectKeyFingerprints 锁定 Key 指纹与 Key 集合指纹的确定性。
-func TestDirectKeyFingerprints(t *testing.T) {
-	first := directKeyFingerprint("secret", "key-a")
-	second := directKeyFingerprint("secret", "key-a")
-	third := directKeyFingerprint("secret", "key-b")
-	if first != second || first == third {
-		t.Fatal("HMAC 指纹必须确定且区分密钥")
-	}
-	keys := []APIKeyInput{{Fingerprint: "b"}, {Fingerprint: "a"}}
-	if directKeySetFingerprint(keys) != directKeySetFingerprint([]APIKeyInput{{Fingerprint: "a"}, {Fingerprint: "b"}}) {
-		t.Fatal("Key 集合指纹必须与顺序无关")
 	}
 }

@@ -66,12 +66,18 @@ func (a *Aggregator) now() time.Time {
 	return time.Now()
 }
 
-// statsAggregationBatchTimeBudget 是单批聚合事务的硬上限（2026-11-09）。事务内
-// 包含选行、授权查找、内存聚合与全部 UPSERT；超时回滚整批（消费水位不
-// 推进），下一轮重试同一批，幂等不会重复计数。正常 2000 行批次在授权摘要
-// 预聚合后语句量降到百级，远低于该预算；预算只用于兜住异常锁等待/数据库
-// 黑洞，避免事务无限持有行锁与 WAL。
-const statsAggregationBatchTimeBudget = 60 * time.Second
+// statsAggregationBatchTimeBudget 是单批聚合事务的硬上限（2026-11-09；BUG-0386
+// 根治时 60s → 15s）。事务内包含选行、授权查找、内存聚合与全部 UPSERT；超时
+// 回滚整批（消费水位不推进），下一轮重试同一批，幂等不会重复计数。正常 2000
+// 行批次在授权摘要预聚合后语句量降到百级，远低于该预算；预算只用于兜住异常
+// 锁等待/数据库黑洞，避免事务无限持有行锁与 WAL。
+//
+// 为什么必须低于 job 的 20s Timeout（BUG-0386 补充）：批事务经
+// context.WithTimeout(ctx, budget) 派生，外层 ctx 已被 job 层 20s Timeout 约束，
+// 生效上限取两者较早者——旧值 60s 恒被 20s 截断，从未真实生效。15s 是单批
+// 护栏：即使未来 job Timeout 调大，单批也不会吃满整个 job 预算、顺延同 Lane
+// 的其他统计 job。复合定位修复后批耗时毫秒级，此值不改变当前行为。
+const statsAggregationBatchTimeBudget = 15 * time.Second
 
 // AggregateOptions mirrors aggregate_usage_stats stats-writer 操作参数。
 type AggregateOptions struct {
@@ -175,11 +181,11 @@ func (a *Aggregator) AggregateUsageStatsBatch(ctx context.Context, options Aggre
 		return 0, err
 	}
 	// 消费水位与聚合写同事务：回滚时标记一并撤销，本批下轮重新消费（幂等）。
-	consumedIDs := make([]string, 0, len(records))
+	consumedKeys := make([]UsageRecordKey, 0, len(records))
 	for _, record := range records {
-		consumedIDs = append(consumedIDs, record.ID)
+		consumedKeys = append(consumedKeys, UsageRecordKey{CreatedAt: record.RawCreatedAt, ID: record.ID})
 	}
-	if err := MarkUsageRecordsConsumed(ctx, tx, UsageRecordConsumptionUsageStats, consumedIDs, updatedAt); err != nil {
+	if err := MarkUsageRecordsConsumed(ctx, tx, UsageRecordConsumptionUsageStats, consumedKeys, updatedAt); err != nil {
 		return 0, err
 	}
 	last := records[len(records)-1]
@@ -303,6 +309,9 @@ func scanUsageStatsRecordRows(rows *sql.Rows) ([]UsageStatsRecordRow, error) {
 		if err := rows.Scan(scan...); err != nil {
 			return nil, err
 		}
+		// 规范化之前保留库内原始 created_at：水位标记按 (created_at, id) 复合
+		// 等值定位，必须用扫描时读到的库内原始值（BUG-0386）。
+		row.RawCreatedAt = row.CreatedAt
 		result = append(result, normalizePostgresUsageStatsRecordRow(*row))
 	}
 	return result, rows.Err()

@@ -82,11 +82,20 @@ func convergeLegacyShape(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	// 旧唯一索引与新唯一索引定义完全相同；先确保新索引在位再退役旧索引，
-	// 避免任何存量库在两步之间失去唯一性约束。
-	if err := execTx(ctx, tx, "9-ensure-runtime-unique-index", `
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_account_api_key_runtime_unique
-			ON juhe_business.account_api_key_runtime_states(account_id, key_fingerprint)`); err != nil {
+	// 避免任何存量库在两步之间失去唯一性约束。key 池运行态表随 revision 46
+	// （AI账户多key退役与批量多账户创建设计 §7.3）退役：表缺席（rev46 终态
+	// 库，防御路径）时两索引均已随表消失，补建跳过；旧索引退役 DROP IF EXISTS
+	// 保持无条件幂等执行。
+	runtimeStatesPresent, err := tableExists(ctx, tx, "juhe_business", "account_api_key_runtime_states")
+	if err != nil {
 		return err
+	}
+	if runtimeStatesPresent {
+		if err := execTx(ctx, tx, "9-ensure-runtime-unique-index", `
+			CREATE UNIQUE INDEX IF NOT EXISTS idx_account_api_key_runtime_unique
+				ON juhe_business.account_api_key_runtime_states(account_id, key_fingerprint)`); err != nil {
+			return err
+		}
 	}
 	if err := execTx(ctx, tx, "9-drop-legacy-runtime-index",
 		`DROP INDEX IF EXISTS juhe_business.account_api_key_runtime_states_account_fingerprint`); err != nil {
@@ -147,7 +156,6 @@ func verifyConvergedShape(ctx context.Context, tx *sql.Tx) error {
 	}
 	for _, name := range []string{
 		"idx_account_health_probe_request_outbox_pending",
-		"idx_account_api_key_runtime_unique",
 	} {
 		var count int
 		if err := tx.QueryRowContext(ctx,
@@ -163,6 +171,23 @@ func verifyConvergedShape(ctx context.Context, tx *sql.Tx) error {
 		`SELECT count(*) FROM pg_indexes WHERE schemaname = 'juhe_business'
 			AND indexname = 'account_api_key_runtime_states_account_fingerprint'`).Scan(&legacyIndex); err != nil {
 		return err
+	}
+	// key 池运行态表随 revision 46 退役：表在位（rev46 破坏相执行前的存量升级
+	// 路径）时唯一索引必须已收敛；表缺席（rev46 终态，fresh 库与后续升级
+	// postflight）时索引随表消失，跳过该项要求。
+	runtimeStatesPresent, err := tableExists(ctx, tx, "juhe_business", "account_api_key_runtime_states")
+	if err != nil {
+		return err
+	}
+	if runtimeStatesPresent {
+		var runtimeUnique int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname = 'juhe_business' AND indexname = 'idx_account_api_key_runtime_unique'`).Scan(&runtimeUnique); err != nil {
+			return err
+		}
+		if runtimeUnique == 0 {
+			return fmt.Errorf("运行时索引 idx_account_api_key_runtime_unique 缺失: %w", errOldShapeDetected)
+		}
 	}
 	if legacyIndex != 0 {
 		return fmt.Errorf("旧运行时唯一索引 account_api_key_runtime_states_account_fingerprint 仍在: %w", errOldShapeDetected)

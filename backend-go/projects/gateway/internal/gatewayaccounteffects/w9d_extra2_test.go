@@ -90,28 +90,23 @@ func TestW9DRedisFenceAndRenewArms(t *testing.T) {
 		if err := w9dEvalStore(t, newQueue(nil, nil).run).RecordMainProbeFailure(ctx, CapabilityKey{}, KeyModelForegroundPermit{}); err == nil {
 			t.Fatal("fence invalid capability must fail")
 		}
-		// ClearMainProbeFence：参数臂 + keyFingerprint != winner 幂等 + EVAL 结果。
+		// ClearMainProbeFence：参数臂 + EVAL 结果（获胜者指纹比对已随多 key
+		// 退役删除，归属由 capabilityHash + ownerID 承载）。
 		q0 := &w9dQueue{}
 		s0 := w9dEvalStore(t, q0.run)
-		if _, err := s0.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: ""}, "kf"); err == nil {
+		if _, err := s0.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: ""}); err == nil {
 			t.Fatal("clear empty hash must fail")
 		}
-		if _, err := s0.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: testHash, KeyFingerprint: " "}, "kf"); err == nil {
-			t.Fatal("clear blank fingerprint must fail")
-		}
-		if cleared, err := s0.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: testHash, KeyFingerprint: "kf"}, "other"); err != nil || cleared {
-			t.Fatalf("clear mismatch winner cleared=%v err=%v", cleared, err)
-		}
 		notWinner := newQueue(nil, nil)
-		if cleared, err := w9dEvalStore(t, notWinner.run).ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: testHash, KeyFingerprint: "kf", DispatchRevision: 0, OwnerID: "o"}, "kf"); err != nil || cleared {
+		if cleared, err := w9dEvalStore(t, notWinner.run).ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: testHash, DispatchRevision: 0, OwnerID: "o"}); err != nil || cleared {
 			t.Fatalf("revision guard cleared=%v err=%v", cleared, err)
 		}
 		missOwner := newQueue(nil, []error{nil})
-		if _, err := w9dEvalStore(t, missOwner.run).ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: testHash, KeyFingerprint: "kf", DispatchRevision: 1}, "kf"); err == nil {
+		if _, err := w9dEvalStore(t, missOwner.run).ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: testHash, DispatchRevision: 1}); err == nil {
 			t.Fatal("clear blank owner must fail")
 		}
 		clear := newQueue([]any{[]any{int64(1)}}, nil)
-		if cleared, err := w9dEvalStore(t, clear.run).ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: testHash, KeyFingerprint: "kf", DispatchRevision: 1, OwnerID: "o"}, "kf"); err != nil || !cleared {
+		if cleared, err := w9dEvalStore(t, clear.run).ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: testHash, DispatchRevision: 1, OwnerID: "o"}); err != nil || !cleared {
 			t.Fatalf("clear=%v err=%v", cleared, err)
 		}
 		// DeferMainProbeFence：参数臂 + EVAL 结果。

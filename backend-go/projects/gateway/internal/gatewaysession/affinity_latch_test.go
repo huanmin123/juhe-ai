@@ -15,10 +15,6 @@ func latchScope() *OpenAIGatewaySessionAffinityScope {
 	return &OpenAIGatewaySessionAffinityScope{SystemAccountID: "sys-1", APIKeyID: "key-1", GroupID: "grp-1"}
 }
 
-func latchFingerprint() string {
-	return strings.Repeat("a", 64)
-}
-
 func TestAffinityLeaseClaimAndRebindMemory(t *testing.T) {
 	service, clock, _ := newTestAffinityService(t, nil)
 	ctx := context.Background()
@@ -60,7 +56,7 @@ func TestAffinityRebindCASMemory(t *testing.T) {
 	if owner, _ := service.ClaimOpenAIAccountForSessionAsync(ctx, key, "a", scope); owner != "a" {
 		t.Fatalf("claim = %q", owner)
 	}
-	service.RememberOpenAIApiKeyFingerprintAsync(ctx, key, "a", latchFingerprint())
+	// （Key 指纹记忆已随多 key 机制退役删除；账户绑定 CAS 语义保留。）
 	// Wrong expected owner must not steal the binding.
 	if ok := service.RebindOpenAIAccountForSessionAsync(ctx, key, "c", "b", scope); ok {
 		t.Fatal("rebind with wrong expected owner must be a no-op")
@@ -74,9 +70,6 @@ func TestAffinityRebindCASMemory(t *testing.T) {
 	}
 	if owner, _ := service.ClaimOpenAIAccountForSessionAsync(ctx, key, "a", scope); owner != "b" {
 		t.Fatalf("rebind owner = %q, want b", owner)
-	}
-	if fingerprint := service.StickyOpenAIApiKeyFingerprintAsync(ctx, key, "b"); fingerprint != "" {
-		t.Fatalf("old owner fingerprint leaked to new owner: %q", fingerprint)
 	}
 }
 

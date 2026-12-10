@@ -238,30 +238,7 @@ func TestW1EEffectsTargetArms(t *testing.T) {
 		t.Fatalf("合法绑定目标 = %+v", target)
 	}
 
-	// accountKeyTargetOf：指针字段与索引投影。
-	fingerprint := "fp-w1e"
-	sourceID := "src-1"
-	index := 2
-	candidate := errorPolicyAccount(map[string]any{"api_keys": []any{"k1", "k2"}})
-	candidate.SystemAccountID = "sys-1"
-	candidate.AccountOwnerSystemAccountID = "owner-1"
-	candidate.CredentialSourceAccountID = &sourceID
-	candidate.SelectedAPIKeyFingerprint = &fingerprint
-	candidate.SelectedAPIKeyIndex = &index
-	candidate.APIKeyRuntimeStateDisabled = true
-	targetInput := accountKeyTargetOf(candidate)
-	if targetInput.AccountID != "acc_1" || targetInput.SystemAccountID != "sys-1" ||
-		targetInput.OwnerSystemAccountID != "owner-1" || targetInput.CredentialSourceAccountID != "src-1" ||
-		targetInput.SelectedAPIKeyFingerprint != "fp-w1e" || !targetInput.RuntimeStateDisabled {
-		t.Fatalf("Key 级目标 = %+v", targetInput)
-	}
-	if !targetInput.HasSelectedAPIKeyIndex || targetInput.SelectedAPIKeyIndex != 2 {
-		t.Fatalf("索引投影 = %+v", targetInput)
-	}
-	noIndex := accountKeyTargetOf(errorPolicyAccount(nil))
-	if noIndex.HasSelectedAPIKeyIndex || noIndex.CredentialSourceAccountID != "" {
-		t.Fatalf("无索引目标 = %+v", noIndex)
-	}
+	// （accountKeyTargetOf 的 Key 级目标投影断言已随多 key 机制退役删除。）
 
 	// runtimeFailureObservationGuardOf。
 	if got := runtimeFailureObservationGuardOf(errorPolicyAccount(nil), w1ePolicyClock()); got != nil {
@@ -437,16 +414,13 @@ func TestW1EEffectsBridgeArms(t *testing.T) {
 		t.Fatalf("装配桥: %v", err)
 	}
 	bridge, ok := bridgePort.(*chainErrorPolicyEffectsBridge)
-	if !ok || bridge == nil || service == nil || bridge.keyStates == nil {
+	if !ok || bridge == nil || service == nil {
 		t.Fatalf("装配结果 = %T / %+v / %+v", bridgePort, bridge, service)
 	}
 	if delta := time.Since(bridge.now()); delta < -time.Minute || delta > time.Minute {
 		t.Fatalf("桥时钟偏差过大：%v", delta)
 	}
-	// pool 闭包在决策服务上：非池账户必须为 false。
-	if service.pool(errorPolicyAccount(nil)) {
-		t.Fatal("非池账户 pool 必须为 false")
-	}
+	// （pool 闭包断言已随多 key 机制退役删除。）
 	// 桥的写入口可用（空库上 markCooldown 行缺失 → 未变更无错误）。
 	changed, _, err := bridge.ApplyAccountErrorPolicyDecision(context.Background(),
 		errorPolicyAccount(nil), systemQuotaDecisionOf("generic"), chainErrorPolicyFailureInput{})
@@ -462,9 +436,7 @@ func TestW1EEffectsBridgeArms(t *testing.T) {
 	if err != nil || changed || status != "paused" {
 		t.Fatalf("降级应用 = %v/%s/%v", changed, status, err)
 	}
-	if err := degraded.RecordKeyScopedQuotaFailure(context.Background(), account, systemQuotaDecisionOf("generic"), chainErrorPolicyFailureInput{}); err != nil {
-		t.Fatalf("降级记录 = %v", err)
-	}
+	//（degraded.RecordKeyScopedQuotaFailure 断言已随多 key 机制退役删除。）
 	degraded.degrade()
 
 	// loadAccountRuntimeRow：命中、过期列读取与未命中。
@@ -703,7 +675,7 @@ func TestW1EEffectsBindingWrites(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// RecordKeyScopedQuotaFailure 守卫与模式映射
+// 账户级错误策略守卫（RecordKeyScopedQuotaFailure 已随多 key 机制退役删除）
 // ---------------------------------------------------------------------------
 
 // TestW1EEffectsDisableHardUnavailableGuard 钉住 B1-3：error_disabled 自动
@@ -795,101 +767,5 @@ func TestW1EEffectsDisableHardUnavailableGuard(t *testing.T) {
 	}
 	if row := fixture.accountRow(t, "acc_w1e_hu_bind_active"); row["status"] != "error" || row["last_error_code"] != "upstream_failure" {
 		t.Fatalf("active 绑定行 = %+v", row)
-	}
-}
-
-func TestW1EEffectsKeyScopedArms(t *testing.T) {
-	fixture := newErrorPolicyEffectsFixture(t)
-	ctx := context.Background()
-	countStates := func(t *testing.T) int {
-		t.Helper()
-		var count int
-		if err := fixture.db.QueryRow(`SELECT COUNT(*) FROM account_api_key_runtime_states`).Scan(&count); err != nil {
-			t.Fatalf("计数 Key 状态: %v", err)
-		}
-		return count
-	}
-
-	// 无指纹候选：直接跳过，不产生行。
-	if err := fixture.bridge.RecordKeyScopedQuotaFailure(ctx, errorPolicyAccount(map[string]any{"api_keys": []any{"k1"}}),
-		systemQuotaDecisionOf("generic"), chainErrorPolicyFailureInput{}); err != nil {
-		t.Fatalf("无指纹记录 = %v", err)
-	}
-	if countStates(t) != 0 {
-		t.Fatal("无指纹候选不得写行")
-	}
-
-	// 运行态已停用：跳过。
-	fingerprint := fixture.keyStates.FingerprintAPIKey("key-w1e")
-	disabledCandidate := errorPolicyAccount(map[string]any{"api_keys": []any{"key-w1e", "key-b"}})
-	disabledCandidate.SystemAccountID = "sys_owner"
-	disabledCandidate.SelectedAPIKeyFingerprint = &fingerprint
-	disabledCandidate.APIKeyRuntimeStateDisabled = true
-	if err := fixture.bridge.RecordKeyScopedQuotaFailure(ctx, disabledCandidate,
-		systemQuotaDecisionOf("generic"), chainErrorPolicyFailureInput{}); err != nil {
-		t.Fatalf("停用态记录 = %v", err)
-	}
-	if countStates(t) != 0 {
-		t.Fatal("停用态候选不得写行")
-	}
-
-	// explicit_reset 模式：恢复码映射 + AttemptStartedAtMs 覆盖 observedAt。
-	// 注意 store 的 normalizeObservedAt 会把晚于自身时钟的观察时刻钳回 now，
-	// 因此起点取固定时钟前 5 分钟（09:55），与缺省 10:00 可区分。
-	fixture.seedAccount(t, "acc_w1e_key", "active", 1)
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_api_key_runtime_states
-		(id, system_account_id, account_id, key_fingerprint, status, created_at, updated_at)
-		VALUES ('w1e_state', 'sys_owner', 'acc_w1e_key', ?, 'active', '2026-09-01T09:00:00.000Z', '2026-09-01T09:00:00.000Z')`), fingerprint); err != nil {
-		t.Fatalf("种子 Key 状态: %v", err)
-	}
-	activeCandidate := disabledCandidate
-	activeCandidate.APIKeyRuntimeStateDisabled = false
-	activeCandidate.ID = "acc_w1e_key"
-	input := chainErrorPolicyFailureInput{
-		HasStatusCode:        true,
-		StatusCode:           402,
-		UpstreamErrorSummary: "insufficient quota",
-		AttemptStartedAtMs:   w1ePolicyClock().Add(-5 * time.Minute).UnixMilli(),
-	}
-	if err := fixture.bridge.RecordKeyScopedQuotaFailure(ctx, activeCandidate,
-		systemQuotaDecisionOf("explicit_reset"), input); err != nil {
-		t.Fatalf("explicit_reset 记录 = %v", err)
-	}
-	var status, errorCode, attemptAt string
-	if err := fixture.db.QueryRow(`SELECT status, last_error_code, COALESCE(last_attempt_at, '')
-		FROM account_api_key_runtime_states WHERE account_id = 'acc_w1e_key' AND key_fingerprint = ?`,
-		fingerprint).Scan(&status, &errorCode, &attemptAt); err != nil {
-		t.Fatalf("读 Key 状态: %v", err)
-	}
-	if status != "rate_limited" || errorCode != "api_key_quota_insufficient_reset" {
-		t.Fatalf("explicit_reset 行 = %s/%s", status, errorCode)
-	}
-	if attemptAt != "2026-09-01T09:55:00.000Z" {
-		t.Fatalf("observedAt = %q, want 决策起点 09:55", attemptAt)
-	}
-
-	// 空模式回落 generic 恢复码。显式重置后的同一行带恢复窗口，generic 失败
-	// 会被 store 的窗口围栏拦下（与账户级围栏同语义），因此换一个独立账户行；
-	// 指纹必须取自候选 APIKeys 列表（ResolveTarget 校验成员资格）。
-	secondFingerprint := fixture.keyStates.FingerprintAPIKey("key-b")
-	fixture.seedAccount(t, "acc_w1e_key2", "active", 1)
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_api_key_runtime_states
-		(id, system_account_id, account_id, key_fingerprint, status, created_at, updated_at)
-		VALUES ('w1e_state2', 'sys_owner', 'acc_w1e_key2', ?, 'active', '2026-09-01T09:00:00.000Z', '2026-09-01T09:00:00.000Z')`), secondFingerprint); err != nil {
-		t.Fatalf("种子第二把 Key: %v", err)
-	}
-	secondCandidate := activeCandidate
-	secondCandidate.ID = "acc_w1e_key2"
-	secondCandidate.SelectedAPIKeyFingerprint = &secondFingerprint
-	if err := fixture.bridge.RecordKeyScopedQuotaFailure(ctx, secondCandidate,
-		accountErrorPolicyDecision{Action: decisionActionCooldown, CooldownUntil: "2026-09-01T11:00:00.000Z"}, input); err != nil {
-		t.Fatalf("空模式记录 = %v", err)
-	}
-	if err := fixture.db.QueryRow(`SELECT last_error_code FROM account_api_key_runtime_states
-		WHERE account_id = 'acc_w1e_key2' AND key_fingerprint = ?`, secondFingerprint).Scan(&errorCode); err != nil {
-		t.Fatalf("读恢复码: %v", err)
-	}
-	if errorCode != "api_key_quota_insufficient" {
-		t.Fatalf("generic 恢复码 = %q", errorCode)
 	}
 }

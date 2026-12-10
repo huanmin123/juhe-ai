@@ -77,15 +77,9 @@ func normalizeBalanceConfigJSON(adapter string, intervalMinutes int, preferred s
 	return string(serialized), nil
 }
 
+// hasAtLeastOneAPIKey 判定凭据是否携带唯一有效 api_key。账户多 key 退役
+// （2026-12-10）：api_keys 池键不再是凭据契约的一部分，不做池回落。
 func hasAtLeastOneAPIKey(credentials map[string]any) bool {
-	if keys, ok := credentials["api_keys"].([]any); ok {
-		for _, key := range keys {
-			if text, ok := key.(string); ok && strings.TrimSpace(text) != "" {
-				return true
-			}
-		}
-		return false
-	}
 	if key, ok := credentials["api_key"].(string); ok {
 		return strings.TrimSpace(key) != ""
 	}
@@ -612,14 +606,9 @@ type balanceSnapshotPersist struct {
 	ConsecutiveTransientFails int    `json:"consecutiveTransientFailures,omitempty"`
 	LastTransientErrorMessage string `json:"lastTransientErrorMessage,omitempty"`
 	LastTransientFailureAt    string `json:"lastTransientFailureAt,omitempty"`
-	// 多 Key 合并结果专用字段（对齐 shared accountbalance.Snapshot 的
-	// keyCount/queriedKeyCount/scope/aggregation/keyBalances；KeyBalances
-	// 元素键名即 shared KeyBalance 的 camelCase tag）。
-	KeyCount        int                         `json:"keyCount,omitempty"`
-	QueriedKeyCount int                         `json:"queriedKeyCount,omitempty"`
-	Scope           string                      `json:"scope,omitempty"`
-	Aggregation     string                      `json:"aggregation,omitempty"`
-	KeyBalances     []accountbalance.KeyBalance `json:"keyBalances,omitempty"`
+	// 账户多 key 退役（2026-12-10）：原多 Key 合并结果专用字段
+	// （keyCount/queriedKeyCount/scope/aggregation/keyBalances）随 shared
+	// accountbalance.Snapshot 的同名字段与 KeyBalance 类型整体删除。
 }
 
 // ReplaceSnapshotIfCurrent 对齐 replaceAccountBalanceSnapshotIfCurrentAsync：
@@ -741,15 +730,6 @@ func (r *balanceDetectRuntime) buildSnapshotJSON(input opsjobs.BalanceSnapshotIn
 			view.ConsecutiveTransientFails = full.ConsecutiveTransientFails
 			view.LastTransientErrorMessage = full.LastTransientErrorMessage
 			view.LastTransientFailureAt = full.LastTransientFailureAt
-			// 多 Key 合并结果透传：仅多 Key 执行路径产出非零字段，单 Key 快照
-			// 保持零值省略（JSON 形状零变化）。
-			view.KeyCount = full.KeyCount
-			view.QueriedKeyCount = full.QueriedKeyCount
-			view.Scope = full.Scope
-			view.Aggregation = full.Aggregation
-			if len(full.KeyBalances) > 0 {
-				view.KeyBalances = full.KeyBalances
-			}
 			return view, nil
 		}
 	}
@@ -808,9 +788,8 @@ func (r *balanceDetectRuntime) RunWithLease(ctx context.Context, candidate opsjo
 
 // QueryBuiltin 对齐 Node queryBuiltinAccountBalance 的 detection 调用面：
 // 候选 → J2 Input → ExecuteAccountBalanceQuery（adapter=builtin 路径）。
-// 执行入口用多 Key 感知的 ExecuteAccountBalanceQuery：api_keys 数组封套按
-// shared 语义逐 Key 查询并合并（scope 口径安全合计）；单 Key 封套由 shared
-// 原样委托 ExecuteBalanceQuery，行为零变化。
+// 账户多 key 退役（2026-12-10）：凭据恒为账户唯一 api_key，shared 执行核
+// 原样委托 ExecuteBalanceQuery（原 api_keys 池封套逐 Key 合并分支删除）。
 func (r *balanceDetectRuntime) QueryBuiltin(ctx context.Context, candidate opsjobs.BalanceDetectionCandidate, config opsjobs.BalanceQueryConfig) (opsjobs.BalanceBuiltinQueryResult, error) {
 	input, err := r.buildQueryInput(ctx, candidate, config)
 	if err != nil {

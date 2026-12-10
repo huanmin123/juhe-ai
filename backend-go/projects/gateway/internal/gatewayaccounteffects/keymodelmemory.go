@@ -30,10 +30,10 @@ type KeyModelRecoveryTarget struct {
 	SystemAccountID string
 }
 
-// KeyModelFenceReference mirrors KeyModelFenceReference.
+// KeyModelFenceReference mirrors KeyModelFenceReference. 多 key 退役后无 key
+// 维度：fence 归属由 capabilityHash（账户维度 capability）+ ownerID 承载。
 type KeyModelFenceReference struct {
 	CapabilityHash   string
-	KeyFingerprint   string
 	DispatchRevision int64
 	OwnerID          string
 }
@@ -69,7 +69,7 @@ type KeyModelRuntimeStore interface {
 	ReleaseForeground(ctx context.Context, permit KeyModelForegroundPermit) (bool, error)
 	RenewForeground(ctx context.Context, permit KeyModelForegroundPermit) (*KeyModelForegroundPermit, error)
 	RecordMainProbeFailure(ctx context.Context, capability CapabilityKey, permit KeyModelForegroundPermit) error
-	ClearMainProbeFence(ctx context.Context, fence KeyModelFenceReference, winnerKeyFingerprint string) (bool, error)
+	ClearMainProbeFence(ctx context.Context, fence KeyModelFenceReference) (bool, error)
 	DeferMainProbeFence(ctx context.Context, fence KeyModelFenceReference) (bool, error)
 	ClaimJ1Confirmation(ctx context.Context, sourceAccountID string, dispatchRevision int64) (bool, error)
 }
@@ -502,11 +502,10 @@ func (s *InMemoryKeyModelRuntimeStore) RecordMainProbeFailure(ctx context.Contex
 	return nil
 }
 
-// ClearMainProbeFence implements KeyModelRuntimeStore.
-func (s *InMemoryKeyModelRuntimeStore) ClearMainProbeFence(ctx context.Context, fence KeyModelFenceReference, winnerKeyFingerprint string) (bool, error) {
-	if fence.KeyFingerprint != winnerKeyFingerprint {
-		return false, nil
-	}
+// ClearMainProbeFence implements KeyModelRuntimeStore. 多 key 退役后无获胜者
+// 指纹比对：fence 归属只按 capabilityHash + ownerID 判定（原 winnerKeyFingerprint
+// 参数与 fence.KeyFingerprint 比对随 key 维度删除）。
+func (s *InMemoryKeyModelRuntimeStore) ClearMainProbeFence(ctx context.Context, fence KeyModelFenceReference) (bool, error) {
 	hash, err := requiredCapabilityHash(fence.CapabilityHash)
 	if err != nil {
 		return false, err

@@ -25,15 +25,13 @@ type CredentialEnvelope struct {
 	Ciphertext string `json:"ciphertext"`
 }
 
-type APIKeyInput struct {
-	Index       int                `json:"index"`
-	Fingerprint string             `json:"fingerprint"`
-	Credential  CredentialEnvelope `json:"credential"`
-}
-
 // Input is the immutable, signed snapshot consumed by jobs. It intentionally
 // contains encrypted credential material only; the decrypted values never
 // leave the direct-probe call.
+//
+// 账户多 key 退役（2026-12-10）：池化输入（APIKeys []APIKeyInput / 指纹 /
+// KeySetFingerprint / disabled 指纹剔除）收口为单凭据字段 Credential——
+// 每账户只有唯一 API Key，凭据来源账户即物理凭据身份。
 type Input struct {
 	AccountID            string              `json:"account_id"`
 	InputVersion         int64               `json:"input_version"`
@@ -47,8 +45,7 @@ type Input struct {
 	EndpointMode         string              `json:"endpoint_mode"`
 	HealthModel          string              `json:"health_model"`
 	BaseURL              string              `json:"base_url"`
-	KeySetFingerprint    string              `json:"key_set_fingerprint,omitempty"`
-	APIKeys              []APIKeyInput       `json:"api_keys,omitempty"`
+	Credential           CredentialEnvelope  `json:"credential"`
 	Proxy                *CredentialEnvelope `json:"proxy,omitempty"`
 	IssuedAt             time.Time           `json:"issued_at"`
 	ExpiresAt            time.Time           `json:"expires_at"`

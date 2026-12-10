@@ -69,19 +69,14 @@ describe('accountsApi 请求形状', () => {
     await accountsApi.editBasicDetail('a-1')
     await accountsApi.advancedDetail('a-1')
     await accountsApi.cloneContext('a-1')
-    await accountsApi.apiKeyRuntime('a-1')
-    await accountsApi.balanceDetails('a-1')
     expect(requestShapes()).toEqual([
       ['GET', '/accounts/a-1/edit-basic'],
       ['GET', '/accounts/a-1/advanced'],
-      ['GET', '/accounts/a-1/clone-context'],
-      ['GET', '/accounts/a-1/api-key-runtime'],
-      ['GET', '/accounts/a-1/balance/details']
+      ['GET', '/accounts/a-1/clone-context']
     ])
   })
 
   it('运行时变更与锁相关方法命中 POST/PATCH 路径', async () => {
-    await accountsApi.revalidateApiKeyRuntime('a-1', { expectedConfigRevision: 2 })
     await accountsApi.runtimeReset('a-1', { expectedConfigRevision: 2 })
     await accountsApi.lock('a-1')
     await accountsApi.unlock('a-1')
@@ -90,7 +85,6 @@ describe('accountsApi 请求形状', () => {
     await accountsApi.refreshBalance('a-1')
     await accountsApi.delete('a-1')
     expect(requestShapes()).toEqual([
-      ['POST', '/accounts/a-1/api-key-runtime/revalidate'],
       ['POST', '/accounts/a-1/runtime-reset'],
       ['POST', '/accounts/a-1/lock'],
       ['POST', '/accounts/a-1/unlock'],
@@ -106,6 +100,7 @@ describe('accountsApi 请求形状', () => {
     await accountsApi.importPreview({ data: {} })
     await accountsApi.importConfirm({ data: {} })
     await accountsApi.create({ name: '新账户' })
+    await accountsApi.createBatch({ name: '批量账户', apiKeys: ['sk-1', 'sk-2'] } as never)
     await accountsApi.update('a-1', { expectedConfigRevision: 1, name: '改名' })
     await accountsApi.batchEditContext(['a-1'], ['supportedModels'])
     await accountsApi.batchUpdate({ items: [] } as never)
@@ -120,6 +115,7 @@ describe('accountsApi 请求形状', () => {
       ['POST', '/accounts/import/preview'],
       ['POST', '/accounts/import/confirm'],
       ['POST', '/accounts'],
+      ['POST', '/accounts/batch'],
       ['PATCH', '/accounts/a-1'],
       ['POST', '/accounts/batch-edit-context'],
       ['POST', '/accounts/batch-update'],
@@ -130,6 +126,16 @@ describe('accountsApi 请求形状', () => {
       ['POST', '/accounts/a-1/traffic-migration/inbound'],
       ['POST', '/accounts/balance/test-draft']
     ])
+  })
+
+  it('批量创建载荷 = 创建载荷 + apiKeys，且公开面不提供批量创建（多 key 退役设计 §6）', async () => {
+    installCaptureAdapter({ accounts: [{ id: 'b-1', name: '池-1' }] })
+    const created = await accountsApi.createBatch({ name: '批量账户', apiKeys: ['sk-1', 'sk-2'] })
+    expect(created.accounts).toEqual([{ id: 'b-1', name: '池-1' }])
+    expect(lastRequest().method).toBe('POST')
+    expect(lastRequest().url).toBe('/accounts/batch')
+    expect(payloadOf(lastRequest()).apiKeys).toEqual(['sk-1', 'sk-2'])
+    expect('createBatch' in myAccountsApi).toBe(false)
   })
 
   it('测试会话与测试任务方法命中正确路径', async () => {
@@ -237,8 +243,6 @@ describe('myAccountsApi 请求形状', () => {
     await myAccountsApi.options()
     await myAccountsApi.advancedDetail('a-1')
     await myAccountsApi.cloneContext('a-1')
-    await myAccountsApi.apiKeyRuntime('a-1')
-    await myAccountsApi.revalidateApiKeyRuntime('a-1', { expectedConfigRevision: 1 })
     await myAccountsApi.runtimeReset('a-1', { expectedConfigRevision: 1 })
     await myAccountsApi.export({ accountIds: ['a-1'] })
     await myAccountsApi.importPreview({ data: {} })
@@ -248,7 +252,6 @@ describe('myAccountsApi 请求形状', () => {
     await myAccountsApi.updateLockConfig('a-1', { lockDeathTimeoutSeconds: 60 })
     await myAccountsApi.forceActivate('a-1')
     await myAccountsApi.refreshBalance('a-1')
-    await myAccountsApi.balanceDetails('a-1')
     await myAccountsApi.testBalanceDraft({ account: {} } as never)
     await myAccountsApi.refreshModelCatalog({ account: {} } as never)
     await myAccountsApi.batchEditContext(['a-1'], ['supportedModels'])
@@ -270,8 +273,6 @@ describe('myAccountsApi 请求形状', () => {
       ['GET', '/my-accounts/options'],
       ['GET', '/my-accounts/a-1/advanced'],
       ['GET', '/my-accounts/a-1/clone-context'],
-      ['GET', '/my-accounts/a-1/api-key-runtime'],
-      ['POST', '/my-accounts/a-1/api-key-runtime/revalidate'],
       ['POST', '/my-accounts/a-1/runtime-reset'],
       ['POST', '/my-accounts/export'],
       ['POST', '/my-accounts/import/preview'],
@@ -281,7 +282,6 @@ describe('myAccountsApi 请求形状', () => {
       ['POST', '/my-accounts/a-1/lock-config'],
       ['POST', '/my-accounts/a-1/force-activate'],
       ['POST', '/my-accounts/a-1/balance/refresh'],
-      ['GET', '/my-accounts/a-1/balance/details'],
       ['POST', '/my-accounts/balance/test-draft'],
       ['POST', '/my-accounts/model-catalog/refresh'],
       ['POST', '/my-accounts/batch-edit-context'],

@@ -1,7 +1,6 @@
 package accounts
 
 import (
-	"context"
 	"database/sql"
 	"time"
 )
@@ -14,9 +13,6 @@ import (
 //   - :1736-1845 nextRuntimeState / applyRuntimeStateColumns（冷却/错误/
 //     重试观察列族按目标状态归一化，clearRetest 生命周期含代际保留规则）；
 //   - :1938-1949 assertStatusMutationAllowed / accountStatusForcesSchedulableOff；
-//   - :1492-1508 hasRetainedActiveAccountApiKeyInClient +
-//     account-api-key-rotation.ts:141-171 isAccountApiKeyPoolIsolationEnabled
-//     （Key 池轮换只有在隔离池无保留活跃 Key 时才算连接变化）；
 //   - account-runtime-mutation-helpers.ts:37-56 initialCooldownUntilForStatus /
 //     cooldownRetestObservationStartedAtForStatus（temporary_unavailable 初始
 //     退避 3 秒，rate_limited 用 defaultTemporaryUnschedulableMinutes）。
@@ -309,82 +305,4 @@ func changesHaveField(changes []PatchChange, field string) bool {
 		}
 	}
 	return false
-}
-
-// isAccountAPIKeyPoolIsolationEnabled mirrors isAccountApiKeyPoolIsolationEnabled
-// (account-api-key-rotation.ts:141-155): api_key accounts on a supported
-// provider with more than one effective key run the isolated Key pool.
-func isAccountAPIKeyPoolIsolationEnabled(providerCode, connectionDriverCode, protocolCode, protocolVersion string, credentials Credentials) bool {
-	if !isAccountAPIKeyPoolProviderSupported(providerCode, connectionDriverCode, protocolCode, protocolVersion) {
-		return false
-	}
-	return EffectiveAccountApiKeyCount(credentials) > 1
-}
-
-// isAccountAPIKeyPoolProviderSupported mirrors
-// isAccountAPIKeyPoolProviderSupported (account-api-key-rotation.ts:157-171)，
-// 值域收窄到七家支持 Key 池的真实厂商：generic_http 连接器与 openai 兼容
-// token 已退场，不再按连接器或兼容供应商放行 Key 池隔离。该白名单与
-// gatewaydispatch/accountpreparation.go、accountkeystates、cmd/juhe-ai-gateway/
-// chain_accounts_secret.go、proberepo、circuitstore 五处同源副本保持一致（连同
-// 本文件共六处）。
-func isAccountAPIKeyPoolProviderSupported(providerCode, connectionDriverCode, protocolCode, protocolVersion string) bool {
-	_ = connectionDriverCode
-	normalized := normalizeProviderToken(providerCode)
-	// 通用中转账户（vendor=generic）不自动启用厂商专属 Key 池能力（计划 §6.4）。
-	if normalized == "generic" {
-		return false
-	}
-	switch normalized {
-	case gptVendorCode, xaiProviderCode, deepSeekProviderCode, glmProviderCode,
-		geminiProviderCode, anthropicProviderCode, moonshotProviderCode:
-		return true
-	}
-	if isAnthropicProtocolProfileOf(protocolPredicateInput{
-		protocolCode: protocolCode, protocolVersion: protocolVersion,
-	}) {
-		return true
-	}
-	return false
-}
-
-// hasRetainedActiveAccountAPIKeyState mirrors
-// hasRetainedActiveAccountApiKeyInClient (:1492-1508): at least one current
-// Key surviving into the next pool must still sit in the active runtime state
-// (a missing runtime row counts as active).
-func (s *Store) hasRetainedActiveAccountAPIKeyState(ctx context.Context, q queryer, accountID string, current, next Credentials) (bool, error) {
-	nextFingerprints := map[string]bool{}
-	for _, entry := range accountAPIKeyEntries(s.secret, next) {
-		nextFingerprints[entry.Fingerprint] = true
-	}
-	if len(nextFingerprints) == 0 {
-		return false, nil
-	}
-	rows, err := q.QueryContext(ctx, s.bind(`SELECT key_fingerprint, status FROM `+s.table("account_api_key_runtime_states")+`
-		WHERE account_id = ?`), accountID)
-	if err != nil {
-		return false, err
-	}
-	statusByFingerprint := map[string]string{}
-	for rows.Next() {
-		var fingerprint, status string
-		if err := rows.Scan(&fingerprint, &status); err != nil {
-			rows.Close()
-			return false, err
-		}
-		statusByFingerprint[fingerprint] = status
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return false, err
-	}
-	for _, entry := range accountAPIKeyEntries(s.secret, current) {
-		if !nextFingerprints[entry.Fingerprint] {
-			continue
-		}
-		if status, ok := statusByFingerprint[entry.Fingerprint]; !ok || status == "active" {
-			return true, nil
-		}
-	}
-	return false, nil
 }

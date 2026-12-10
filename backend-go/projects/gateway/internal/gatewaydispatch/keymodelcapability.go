@@ -17,6 +17,9 @@ import (
 // ResolveGatewayKeyModelAttemptCapability mirrors resolveGatewayKeyModelCapability
 // (key-model-capability.ts:24-36): nil mirrors the Node undefined, which
 // prepareGatewayKeyModelAttempt turns into the `disabled` preparation.
+// 多 key 退役（2026-12-10）后 capability 来源收口为账户维度：指纹不再来自
+// SelectedAPIKeyFingerprint，capability 身份由凭据来源账户承载（单 key 账户
+// 下凭据来源账户即物理凭据身份）。
 func ResolveGatewayKeyModelAttemptCapability(req *gatewaypreauth.GatewayRequest, account AccountCandidate) *gatewayaccounteffects.GatewayKeyModelCapability {
 	model := strings.TrimSpace(requestModelOrEmpty(req))
 	family := GatewayRequestEndpointFamily(req)
@@ -24,11 +27,7 @@ func ResolveGatewayKeyModelAttemptCapability(req *gatewaypreauth.GatewayRequest,
 	if account.DispatchRevision != nil {
 		revision = *account.DispatchRevision
 	}
-	keyFingerprint := ""
-	if account.SelectedAPIKeyFingerprint != nil {
-		keyFingerprint = strings.TrimSpace(*account.SelectedAPIKeyFingerprint)
-	}
-	if model == "" || family == "" || keyFingerprint == "" || revision < 1 {
+	if model == "" || family == "" || revision < 1 {
 		return nil
 	}
 	stream := gatewaypreauth.RequestStream(req)
@@ -63,17 +62,15 @@ func gatewayKeyModelRouteMatchesMainProbe(account AccountCandidate, requestedMod
 
 // gatewayKeyModelCapabilityForRoute mirrors capabilityForRoute
 // (key-model-capability.ts:53-75): resolve the account model mapping for the
-// client model + endpoint family and derive the upstream endpoint mode.
+// client model + endpoint family and derive the upstream endpoint mode. 多 key
+// 退役后 key 维度收口：capability 以凭据来源账户（credentialSourceAccountId）
+// 为凭据身份，不再携带 KeyFingerprint。
 func gatewayKeyModelCapabilityForRoute(account AccountCandidate, clientModel string, clientEndpointFamily string, stream bool) *gatewayaccounteffects.CapabilityKey {
 	revision := int64(0)
 	if account.DispatchRevision != nil {
 		revision = *account.DispatchRevision
 	}
-	keyFingerprint := ""
-	if account.SelectedAPIKeyFingerprint != nil {
-		keyFingerprint = strings.TrimSpace(*account.SelectedAPIKeyFingerprint)
-	}
-	if keyFingerprint == "" || revision < 1 {
+	if revision < 1 {
 		return nil
 	}
 	mapping := resolveAccountModelMapping(account, clientModel, clientEndpointFamily)
@@ -95,7 +92,6 @@ func gatewayKeyModelCapabilityForRoute(account AccountCandidate, clientModel str
 	}
 	return &gatewayaccounteffects.CapabilityKey{
 		CredentialSourceAccountID: credentialSourceAccountID,
-		KeyFingerprint:            keyFingerprint,
 		ClientModel:               clientModel,
 		ClientEndpointFamily:      clientEndpointFamily,
 		FinalUpstreamModel:        finalUpstreamModel,

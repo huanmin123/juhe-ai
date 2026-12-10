@@ -6,7 +6,7 @@ import (
 )
 
 func key() CapabilityKey {
-	return CapabilityKey{CredentialSourceAccountID: "source-a", KeyFingerprint: "fingerprint-a", ClientModel: "B", ClientEndpointFamily: "chat", FinalUpstreamModel: "b-upstream", UpstreamEndpointMode: "chat_json", DispatchRevision: 9}
+	return CapabilityKey{CredentialSourceAccountID: "source-a", ClientModel: "B", ClientEndpointFamily: "chat", FinalUpstreamModel: "b-upstream", UpstreamEndpointMode: "chat_json", DispatchRevision: 9}
 }
 
 func TestStateLifecycleAndRecoveryGap(t *testing.T) {
@@ -101,8 +101,10 @@ func TestCapabilityIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := Hash(CapabilityKey{CredentialSourceAccountID: "source-a", KeyFingerprint: "fingerprint-b", ClientModel: "B", ClientEndpointFamily: "chat", FinalUpstreamModel: "b-upstream", UpstreamEndpointMode: "chat_json", DispatchRevision: 9})
-	c, _ := Hash(CapabilityKey{CredentialSourceAccountID: "source-a", KeyFingerprint: "fingerprint-a", ClientModel: "C", ClientEndpointFamily: "chat", FinalUpstreamModel: "c-upstream", UpstreamEndpointMode: "chat_json", DispatchRevision: 9})
+	// 账户多 key 退役（2026-12-10）：原以 KeyFingerprint 区分的变体改由
+	// CredentialSourceAccountID 承载（hash payload 已无 key 维度）。
+	b, _ := Hash(CapabilityKey{CredentialSourceAccountID: "source-b", ClientModel: "B", ClientEndpointFamily: "chat", FinalUpstreamModel: "b-upstream", UpstreamEndpointMode: "chat_json", DispatchRevision: 9})
+	c, _ := Hash(CapabilityKey{CredentialSourceAccountID: "source-a", ClientModel: "C", ClientEndpointFamily: "chat", FinalUpstreamModel: "c-upstream", UpstreamEndpointMode: "chat_json", DispatchRevision: 9})
 	if a == b || a == c {
 		t.Fatalf("capability keys collided: %s %s %s", a, b, c)
 	}

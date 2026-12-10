@@ -2,26 +2,24 @@ package main
 
 // w1（单元层）：错误策略效果桥的决策落地——retry_next 短路、硬不可用短路、
 // 冷却写与失败停用写（fixture 业务库真实执行 UPDATE）。
+//
+// 多 key 退役适配：原 helper 通过 accountkeystates.NewStore 注入 Key 状态
+// 存储；账户级错误策略落库路径（markCooldown / markDisabledByFailure）不
+// 依赖 Key 状态，bridge 构造适配为 db + now 直连形态（与
+// chain_failure_dispatch_test.go / w2_core_state_test.go 的现行构造一致），
+// 断言语义不变。
 
 import (
 	"context"
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountkeystates"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 )
 
 func w1EffectsBridge(t *testing.T, fixture *chainFixture) *chainErrorPolicyEffectsBridge {
 	t.Helper()
-	keyStates, err := accountkeystates.NewStore(accountkeystates.Config{
-		DB: fixture.db, Secret: "chain-test-secret", Now: time.Now,
-		InvalidateRuntimeCache: func(string) {},
-	})
-	if err != nil {
-		t.Fatalf("keyStates = %v", err)
-	}
-	return &chainErrorPolicyEffectsBridge{db: fixture.db, keyStates: keyStates, now: time.Now}
+	return &chainErrorPolicyEffectsBridge{db: fixture.db, now: time.Now}
 }
 
 func TestW1ApplyAccountErrorPolicyDecision(t *testing.T) {
@@ -29,7 +27,7 @@ func TestW1ApplyAccountErrorPolicyDecision(t *testing.T) {
 	// markCooldown/markDisabledByFailure 的 UPDATE 引用的 last_error_trace_id、
 	// cooldown_retest_* 与 updated_at 列已全部进入 maintenance bootstrap 的
 	// accounts 生产 DDL（pg_schema_business_tables.go），fresh DDL 夹具原生
-	// 携带，无需测试内补列（原 ADD COLUMN 循环已随 DDL 同步删除）。
+	// 携带，无需测试内补列。
 	bridge := w1EffectsBridge(t, fixture)
 	ctx := context.Background()
 	account := gatewaydispatch.AccountCandidate{ID: fixture.accountID}

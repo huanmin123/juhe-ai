@@ -1,17 +1,15 @@
 package gatewaydispatch
 
-// w13g3 第四轮：key-model 前台准入 busy 轮换、驱动器准备/URL 错误、并发
-// 重新获取、预留并发槽、锁状态观察、代理失败键跨周期清理、高并发排队收尾、
+// w13g3 第四轮：key-model 前台准入 busy/blocked 跳过、驱动器准备/URL 错误、
+// 预留并发槽、锁状态观察、代理失败键跨周期清理、高并发排队收尾、
 // RequestUpstream 传输错误路径。全部 fake 驱动，无真实 PG/Redis。
 //
-// 追加不可达登记：
-//   - dispatchsingle.go:420-422 attemptStopRotation 分支：
-//     runUpstreamAttemptLoop 只返回 attemptStopNone/attemptStopAccount
-//     （M-2 注释：轮换循环以 error 或 Selected 退出），该分支不可达。
-//   - dispatchsingle.go:424-425 retryAccountApiKey 收尾 break：M-2（BUG-0174）
-//     注释明确此处 retryAccountApiKey 恒为 false，条件恒假。
-//   - dispatchsingle.go:431-433 accountScopedResult 收尾返回：result 非空时
-//     attemptLoopSelected 已在 411-413 提前返回，此处 result 恒为 nil。
+// 多 key 退役（2026-12-10）改写：账户内 busy 轮换 / 并发槽重取 / Key 选择
+// 错误用例随轮换面删除；busy/blocked 收口为候选内预备期跳过出口
+// （attemptStopCandidateSkip → 跳过账户）。busy 前台有界等待窗随后恢复
+// （M-3 契约不回退）：候选内原地分段轮询等待并重查准入，本文件固化
+// 「busy → 注入短等待 → 仍 busy → skip」「等待期间获得许可 → 前台路径」
+// 与「等待窗内信号中止」三条链路。
 
 import (
 	"context"
@@ -19,7 +17,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -64,16 +61,20 @@ func (d *w13g3Driver) BuildGatewayUpstreamURLsForAccount(ctx context.Context, ac
 	return d.fakeDriver.BuildGatewayUpstreamURLsForAccount(ctx, account, req)
 }
 
-// w13g3Admission 返回恒定 busy/blocked 的 key-model 准入 fake。
+// w13g3Admission 返回恒定 busy/blocked 的 key-model 准入 fake（calls 记录
+// 准入调用次数：M-3 有界等待窗内每次重查准入各计一次）。
 type w13g3Admission struct {
 	status gatewayaccounteffects.AttemptPreparationStatus
+	calls  int
 }
 
 func (a *w13g3Admission) Prepare(ctx context.Context, store gatewayaccounteffects.KeyModelRuntimeStore, input gatewayaccounteffects.PrepareGatewayKeyModelAttemptInput) (gatewayaccounteffects.GatewayKeyModelAttemptPreparation, error) {
+	a.calls++
 	return gatewayaccounteffects.GatewayKeyModelAttemptPreparation{Status: a.status}, nil
 }
 
-// w13g3PoolAccount 构造带 Key 池的 openai 账户（选中指纹生效）。
+// w13g3PoolAccount 构造带稳定 dispatch revision 的单 Key openai 账户
+// （多 key 退役后唯一形态；revision>=1 触发 keyModel 准入面）。
 func w13g3PoolAccount(id string) AccountCandidate {
 	revision := int64(1)
 	return AccountCandidate{
@@ -87,14 +88,25 @@ func w13g3PoolAccount(id string) AccountCandidate {
 		ProtocolVersion:  "v1",
 		DispatchRevision: &revision,
 		Credentials: map[string]any{
-			"api_key":  "key-" + id,
-			"api_keys": []any{"pool-key-1", "pool-key-2"},
+			"api_key": "key-" + id,
 		},
 		SupportedModels: []string{"gpt-test"},
 	}
 }
 
-func TestW13g3KeyModelBusyRotatesKeys(t *testing.T) {
+// setKeyModelForegroundQueue 注入 busy 前台有界等待窗的窗长与 poll 步长
+// （生产默认 1_200 / 25），测试结束恢复。多 key 退役收口后注入点为
+// dispatchsingle.go 包级变量（原 EngineConfig 字段随轮换面退役）。
+func setKeyModelForegroundQueue(t *testing.T, waitMs, pollMs int64) {
+	t.Helper()
+	origWait, origPoll := keyModelForegroundQueueWaitMs, keyModelForegroundQueuePollMs
+	keyModelForegroundQueueWaitMs, keyModelForegroundQueuePollMs = waitMs, pollMs
+	t.Cleanup(func() {
+		keyModelForegroundQueueWaitMs, keyModelForegroundQueuePollMs = origWait, origPoll
+	})
+}
+
+func TestW13g3KeyModelBusySkipsAccount(t *testing.T) {
 	h := newW13g3Harness(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -105,31 +117,71 @@ func TestW13g3KeyModelBusyRotatesKeys(t *testing.T) {
 	driver := &w13g3Driver{fakeDriver: h.driver}
 	h.engine.Driver = driver
 	h.engine.KeyModel = &w13g3Admission{status: gatewayaccounteffects.AttemptPreparationBusy}
-	h.engine.Config.KeyModelForegroundQueuePollMs = 10
-	h.engine.Config.KeyModelForegroundQueueWaitMs = 60 // 收紧前台等待窗，控制轮换次数
+	// 注入短窗短 poll（生产 1_200 / 25）：busy → 分段等待窗耗尽 → 仍 busy。
+	setKeyModelForegroundQueue(t, 30, 10)
 	accounts := []AccountCandidate{w13g3PoolAccount("a-1")}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
 	args := w13g3Args(t, req, accounts)
-	// 两把 Key 都被 busy 拒绝 → Key 池耗尽 → 跳过账户。
+	// 唯一候选 busy：M-3 有界等待窗内分段轮询重查准入仍 busy → 窗耗尽 →
+	// 候选内预备期跳过出口 → 整池耗尽。
 	_, err := h.engine.FetchFirstAvailableUpstream(context.Background(), args)
 	var attemptErr *UpstreamAttemptError
 	if !errorsAs(err, &attemptErr) {
-		t.Fatalf("expected attempt error after busy rotation, got %v", err)
+		t.Fatalf("expected attempt error after busy skip, got %v", err)
 	}
-	// busy 等待窗内保留 Key 反复轮换（M-3），窗口过期后剔除 → 多轮准备。
-	if driver.prepareCalls < 6 {
-		t.Fatalf("prepare calls = %d", driver.prepareCalls)
+	// 等待窗内发生了准入重查（首次 + 窗内至少一次重查；上界防窗失控），
+	// 窗耗尽后不再重查（跳过出口）。旧行为（busy 立即跳过）= 1 次准入调用；
+	// 候选级驱动准备（w13g3Driver.prepareCalls）收口后恒 1 次、不随重查增长。
+	if calls := h.engine.KeyModel.(*w13g3Admission).calls; calls < 2 || calls > 6 {
+		t.Fatalf("admission calls = %d, want in [2, 6] (busy wait + rechecks)", calls)
 	}
-	if attemptErr.LastAttempt == nil || !strings.Contains(attemptErr.LastAttempt.UpstreamURL, "api_key_pool_unavailable") {
+	if driver.prepareCalls != 1 {
+		t.Fatalf("candidate prepare calls = %d, want 1 (no key-rotation re-entry)", driver.prepareCalls)
+	}
+	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "account:key_model_unavailable" {
 		t.Fatalf("lastAttempt = %#v", attemptErr.LastAttempt)
 	}
 }
 
+// TestKeyModelBusyWaitRecheckAdmitsForeground 固化 M-3 busy 前台有界等待窗的
+// 正向分支（HEAD TestKeyModelBusyKeepsKeyAndReacquiresConcurrencySlot 的收口
+// 形态；多 key 退役后无换 key/并发槽重取臂）：busy → 候选内分段等待 → 重查
+// 准入 admitted → 继续原前台路径成功派发。
+func TestKeyModelBusyWaitRecheckAdmitsForeground(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok"}`))
+	}))
+	defer server.Close()
+	setKeyModelForegroundQueue(t, 30, 5)
+	engine, driver, _ := newTestEngine(t)
+	engine.KeyModel = &fakeKeyModelAdmission{statuses: map[string][]gatewayaccounteffects.AttemptPreparationStatus{
+		"a-1": {gatewayaccounteffects.AttemptPreparationBusy, gatewayaccounteffects.AttemptPreparationAdmitted},
+	}}
+	driver.urlByAccount = map[string][]string{"a-1": {server.URL + "/v1/chat/completions"}}
+	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
+	args := fastDispatchArgs(t, req, []AccountCandidate{revisedSingleKeyTestAccount("a-1")})
+	result, err := engine.FetchFirstAvailableUpstream(context.Background(), args)
+	if err != nil {
+		t.Fatalf("busy within the wait window must recheck and dispatch: %v", err)
+	}
+	if result.Account.ID != "a-1" {
+		t.Fatalf("account = %s, want a-1", result.Account.ID)
+	}
+	// 恰两次准入调用：首次 busy + 等待段结束后重查 admitted。
+	if got := engine.KeyModel.(*fakeKeyModelAdmission).calls("a-1"); got != 2 {
+		t.Fatalf("prepare calls = %d, want 2 (first busy + wait recheck)", got)
+	}
+}
+
+// TestW13g3KeyModelBusyWaitAborts 固化等待窗内信号中止（HEAD 形态恢复）：
+// 大 poll 段使等待阻塞在 waitForDelayMs，请求信号取消 → 请求中止上抛，
+// 不落候选跳过出口。
 func TestW13g3KeyModelBusyWaitAborts(t *testing.T) {
 	h := newW13g3Harness(t)
 	h.driver.urlByAccount = map[string][]string{"a-1": {"https://upstream.example/v1/chat/completions"}}
 	h.engine.KeyModel = &w13g3Admission{status: gatewayaccounteffects.AttemptPreparationBusy}
-	h.engine.Config.KeyModelForegroundQueuePollMs = 10_000 // 等待窗内被信号中止
+	setKeyModelForegroundQueue(t, 1_200, 10_000)
 	accounts := []AccountCandidate{w13g3PoolAccount("a-1")}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
 	args := w13g3Args(t, req, accounts)
@@ -143,7 +195,7 @@ func TestW13g3KeyModelBusyWaitAborts(t *testing.T) {
 	}
 }
 
-func TestW13g3KeyModelBlockedExcludesKeyAndSkips(t *testing.T) {
+func TestW13g3KeyModelBlockedSkipsAccount(t *testing.T) {
 	h := newW13g3Harness(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -163,12 +215,10 @@ func TestW13g3KeyModelBlockedExcludesKeyAndSkips(t *testing.T) {
 }
 
 func TestW13g3RotationPreparationAndUrlErrors(t *testing.T) {
-	t.Run("prepare error on rotation surfaces", func(t *testing.T) {
+	t.Run("prepare error surfaces", func(t *testing.T) {
 		h := newW13g3Harness(t)
-		driver := &w13g3Driver{fakeDriver: h.driver, prepareErrOnN: 2}
+		driver := &w13g3Driver{fakeDriver: h.driver, prepareErrOnN: 1}
 		h.engine.Driver = driver
-		h.engine.KeyModel = &w13g3Admission{status: gatewayaccounteffects.AttemptPreparationBusy}
-		h.engine.Config.KeyModelForegroundQueuePollMs = 5
 		req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
 		args := w13g3Args(t, req, []AccountCandidate{w13g3PoolAccount("a-1")})
 		if _, err := h.engine.FetchFirstAvailableUpstream(context.Background(), args); !errors.Is(err, errW13g3) {
@@ -189,50 +239,6 @@ func TestW13g3RotationPreparationAndUrlErrors(t *testing.T) {
 			t.Fatalf("expected attempt error, got %v", err)
 		}
 	})
-}
-
-func TestW13g3RotationReacquireNotAcquiredSkips(t *testing.T) {
-	h := newW13g3Harness(t)
-	h.engine.Config.AccountConcurrencyRetryBudgetMs = 0
-	concurrency := &w13g3AcquireConcurrency{failFromNth: 2}
-	h.engine.Concurrency = concurrency
-	h.engine.KeyModel = &w13g3Admission{status: gatewayaccounteffects.AttemptPreparationBusy}
-	h.engine.Config.KeyModelForegroundQueuePollMs = 5
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := w13g3Args(t, req, []AccountCandidate{w13g3PoolAccount("a-1")})
-	_, err := h.engine.FetchFirstAvailableUpstream(context.Background(), args)
-	var attemptErr *UpstreamAttemptError
-	if !errorsAs(err, &attemptErr) {
-		t.Fatalf("expected attempt error after reacquire failure, got %v", err)
-	}
-}
-
-type w13g3AcquireConcurrency struct {
-	fakeConcurrencyStore
-	failFromNth int // >=1 时第 N 次起拒绝获取
-	calls       int
-	noHooks     bool // 返回的槽不带 Release/MarkFirstOutput
-}
-
-func (c *w13g3AcquireConcurrency) TryAcquireAsync(ctx context.Context, accountID string, concurrencyLimit int, options AccountConcurrencyAcquireOptions) (ConcurrencySlot, error) {
-	c.calls++
-	if c.failFromNth > 0 && c.calls >= c.failFromNth {
-		return ConcurrencySlot{Acquired: false, Current: concurrencyLimit, Limit: concurrencyLimit, Lane: options.Lane, Release: func() {}}, nil
-	}
-	if c.noHooks {
-		return ConcurrencySlot{Acquired: true, Current: 1, Limit: concurrencyLimit, Lane: options.Lane}, nil
-	}
-	return c.fakeConcurrencyStore.TryAcquireAsync(ctx, accountID, concurrencyLimit, options)
-}
-
-func TestW13g3KeySelectionErrorSurfaces(t *testing.T) {
-	h := newW13g3Harness(t)
-	h.engine.KeyRotation = &w13g3Counter{err: errW13g3}
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := w13g3Args(t, req, []AccountCandidate{w13g3PoolAccount("a-1")})
-	if _, err := h.engine.FetchFirstAvailableUpstream(context.Background(), args); !errors.Is(err, errW13g3) {
-		t.Fatalf("expected key selection error, got %v", err)
-	}
 }
 
 func TestW13g3ReservedConcurrencySlotTaken(t *testing.T) {

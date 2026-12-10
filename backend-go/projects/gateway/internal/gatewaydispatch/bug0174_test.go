@@ -15,22 +15,6 @@ import (
 // archive upstream-dispatch.ts (Node archive moved out of the repo; archive
 // moved out of the repo, retrievable from git history).
 
-// multiKeyTestAccount builds a pool-isolation account (two distinct keys, a
-// supported provider) so its selected key fingerprint is non-nil and the
-// key-model busy/blocked exclusion logic applies like it does in Node.
-func multiKeyTestAccount(id string, keys ...string) AccountCandidate {
-	account := testAccounts(id)[0]
-	account.VendorCode = "gpt"
-	account.ProtocolCode = "openai"
-	account.ProtocolVersion = "v1"
-	account.APIKeys = keys
-	// D-133: the request-side capability resolution (key-model-capability.ts)
-	// requires a dispatch revision >= 1 before the admission runs; the key
-	// selection then supplies the real pool fingerprint for the capability.
-	account.DispatchRevision = ptrInt64(1)
-	return account
-}
-
 // ---------------------------------------------------------------------------
 // M-2: a single-account terminal skip must not abandon the remaining
 // candidates (Node for-of at upstream-dispatch.ts:619 continues with the next
@@ -60,42 +44,6 @@ func TestFetchFirstAvailableUpstreamContinueAfterAccountLevelSkip(t *testing.T) 
 	}
 }
 
-// TestFetchFirstAvailableUpstreamContinueAfterKeyPoolSkip: the first account's
-// key pool is unavailable (a blocked key-model admission excludes its key,
-// Node :967/:1180-1181) and the cycle must continue with the second account.
-func TestFetchFirstAvailableUpstreamContinueAfterKeyPoolSkip(t *testing.T) {
-	okServer := sequentialServer(t, 0, 500)
-	defer okServer.Close()
-
-	engine, driver, _ := newTestEngine(t)
-	keyModel := &fakeKeyModelAdmission{statuses: map[string][]gatewayaccounteffects.AttemptPreparationStatus{
-		"a-1": {gatewayaccounteffects.AttemptPreparationBlocked},
-	}}
-	engine.KeyModel = keyModel
-	driver.urlByAccount = map[string][]string{
-		"a-1": {okServer.URL + "/v1/chat/completions"},
-		"a-2": {okServer.URL + "/v1/chat/completions"},
-	}
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	accounts := []AccountCandidate{
-		multiKeyTestAccount("a-1", "key-a", "key-b"),
-		testAccounts("a-2")[0],
-	}
-	result, err := engine.FetchFirstAvailableUpstream(context.Background(), dispatchArgs(t, req, accounts))
-	if err != nil {
-		t.Fatalf("the cycle must continue after the key-pool skip: %v", err)
-	}
-	if result.Account.ID != "a-2" {
-		t.Fatalf("expected a-2 to serve, got %s", result.Account.ID)
-	}
-	// Both keys of the pool get one blocked admission each (blocked excludes
-	// the current key and the rotation advances to the sibling, M-3 cursor),
-	// then the pool is unavailable and the cycle moves on.
-	if got := keyModel.calls("a-1"); got != 2 {
-		t.Fatalf("blocked must rotate through the pool before the skip, calls = %d", got)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // M-3: key-model busy/blocked rotation alignment (upstream-dispatch.ts:856-875
 // and 1183-1242).
@@ -113,6 +61,18 @@ func (f *fakeKeyModelAdmission) calls(accountID string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.callsBy[accountID]
+}
+
+// revisedSingleKeyTestAccount 构造带稳定 dispatch revision 的单 Key
+// gpt/openai 账户（多 key 退役后账户唯一 key 即 APIKey 字段）；revision>=1
+// 是 keyModel 准入面运行的前提。
+func revisedSingleKeyTestAccount(id string) AccountCandidate {
+	account := testAccounts(id)[0]
+	account.VendorCode = "gpt"
+	account.ProtocolCode = "openai"
+	account.ProtocolVersion = "v1"
+	account.DispatchRevision = ptrInt64(1)
+	return account
 }
 
 func (f *fakeKeyModelAdmission) Prepare(_ context.Context, _ gatewayaccounteffects.KeyModelRuntimeStore, input gatewayaccounteffects.PrepareGatewayKeyModelAttemptInput) (gatewayaccounteffects.GatewayKeyModelAttemptPreparation, error) {
@@ -133,96 +93,6 @@ func (f *fakeKeyModelAdmission) Prepare(_ context.Context, _ gatewayaccounteffec
 		status = seq[index]
 	}
 	return gatewayaccounteffects.GatewayKeyModelAttemptPreparation{Status: status}, nil
-}
-
-// TestKeyModelBusyKeepsKeyAndReacquiresConcurrencySlot: inside the foreground
-// wait window a busy admission keeps the key eligible (upstream-dispatch.ts:
-// 1183-1191), rotates through the do/while and re-acquires the released
-// concurrency slot for the next key attempt (:856-875, :1198-1199).
-func TestKeyModelBusyKeepsKeyAndReacquiresConcurrencySlot(t *testing.T) {
-	okServer := sequentialServer(t, 0, 500)
-	defer okServer.Close()
-
-	engine, driver, _ := newTestEngine(t)
-	engine.Config.KeyModelForegroundQueuePollMs = 5
-	engine.KeyModel = &fakeKeyModelAdmission{statuses: map[string][]gatewayaccounteffects.AttemptPreparationStatus{
-		"a-1": {gatewayaccounteffects.AttemptPreparationBusy, gatewayaccounteffects.AttemptPreparationAdmitted},
-	}}
-	driver.urlByAccount = map[string][]string{
-		"a-1": {okServer.URL + "/v1/chat/completions"},
-	}
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	result, err := engine.FetchFirstAvailableUpstream(context.Background(), dispatchArgs(t, req, []AccountCandidate{
-		multiKeyTestAccount("a-1", "key-a", "key-b"),
-	}))
-	if err != nil {
-		t.Fatalf("busy within the wait window must keep the pool and succeed: %v", err)
-	}
-	if result.Account.ID != "a-1" {
-		t.Fatalf("account = %s", result.Account.ID)
-	}
-	if got := engine.KeyModel.(*fakeKeyModelAdmission).calls("a-1"); got != 2 {
-		t.Fatalf("the pool must be retried after busy, prepare calls = %d", got)
-	}
-	concurrency := engine.Concurrency.(*fakeConcurrencyStore)
-	if concurrency.acquired.Load() != 2 {
-		t.Fatalf("the slot must be re-acquired after the busy release, acquires = %d", concurrency.acquired.Load())
-	}
-	// T303②（AI 账户每分钟请求上限设计 §4.1）：busy 释放发生在首次真实出站前，
-	// 必须走「未出站退还」路径（ReleaseUnused 恰一次），原 Release 不计数。
-	if concurrency.releaseUnused.Load() != 1 {
-		t.Fatalf("the busy release must refund via ReleaseUnused exactly once, releaseUnused = %d", concurrency.releaseUnused.Load())
-	}
-	if concurrency.released.Load() != 0 {
-		t.Fatalf("pre-dispatch releases must not use the plain Release path, releases = %d", concurrency.released.Load())
-	}
-	// 成功出站槽（已 MarkFirstDispatch）经 ReleaseConcurrency 释放时走原
-	// Release，不再退还；重复调用幂等。
-	result.ReleaseConcurrency()
-	result.ReleaseConcurrency() // idempotent
-	if concurrency.released.Load() != 1 || concurrency.releaseUnused.Load() != 1 {
-		t.Fatalf("the dispatched slot must release via plain Release once, releases = %d releaseUnused = %d",
-			concurrency.released.Load(), concurrency.releaseUnused.Load())
-	}
-}
-
-// TestKeyModelBusyWindowExpiryDropsKey: once the foreground window is
-// exhausted the busy key is dropped from the candidates (upstream-dispatch.ts:
-// 1192-1193), the account ends as key-pool-unavailable and the cycle continues
-// with the next account.
-func TestKeyModelBusyWindowExpiryDropsKey(t *testing.T) {
-	okServer := sequentialServer(t, 0, 500)
-	defer okServer.Close()
-
-	engine, driver, _ := newTestEngine(t)
-	engine.Config.KeyModelForegroundQueueWaitMs = 30
-	engine.Config.KeyModelForegroundQueuePollMs = 10
-	keyModel := &fakeKeyModelAdmission{statuses: map[string][]gatewayaccounteffects.AttemptPreparationStatus{
-		"a-1": {gatewayaccounteffects.AttemptPreparationBusy},
-	}}
-	engine.KeyModel = keyModel
-	driver.urlByAccount = map[string][]string{
-		"a-1": {okServer.URL + "/v1/chat/completions"},
-		"a-2": {okServer.URL + "/v1/chat/completions"},
-	}
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	accounts := []AccountCandidate{
-		multiKeyTestAccount("a-1", "key-a", "key-b"),
-		testAccounts("a-2")[0],
-	}
-	result, err := engine.FetchFirstAvailableUpstream(context.Background(), dispatchArgs(t, req, accounts))
-	if err != nil {
-		t.Fatalf("the next account must serve after the busy window expired: %v", err)
-	}
-	if result.Account.ID != "a-2" {
-		t.Fatalf("expected a-2 to serve, got %s", result.Account.ID)
-	}
-	// The window kept the pool eligible for several busy rounds before the
-	// expiry dropped it; the old always-delete behavior would have called
-	// prepare exactly once.
-	if got := keyModel.calls("a-1"); got < 2 {
-		t.Fatalf("busy must retry the pool within the window before expiry, calls = %d", got)
-	}
 }
 
 // ---------------------------------------------------------------------------

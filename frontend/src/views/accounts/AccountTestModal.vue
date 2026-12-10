@@ -121,7 +121,6 @@ import {
   accountTestSingleOutputLines,
   type AccountTestOutputLine
 } from './accountTestDisplayFormatters'
-import { accountTestApiKeyCount } from './accountTestTaskHelpers'
 import { accountIdentityProtocolTextForAccount } from './accountProtocolFaces'
 import {
   accountStatusColor,
@@ -196,7 +195,6 @@ const resultJson = computed(() => {
     traceId: result.traceId,
     durationMs: result.durationMs,
     firstTokenMs: result.firstTokenMs,
-    apiKeyPool: result.apiKeyPool,
     accountStatusChanged: result.accountStatusChanged,
     accountStatus: result.accountStatus,
     errorPolicyAction: result.errorPolicyAction,
@@ -233,7 +231,6 @@ const proxyTagColor = computed(() => {
 const outputLines = computed<AccountTestOutputLine[]>(() => accountTestSingleOutputLines({
   account: props.account,
   activeTask: props.activeTask,
-  apiKeyCount: accountTestApiKeyCount(props.account),
   runObservedRunningAtMs: props.runObservedRunningAtMs,
   testEndpointMode: props.testEndpointMode,
   selectedEndpointModeText: selectedEndpointModeText.value,

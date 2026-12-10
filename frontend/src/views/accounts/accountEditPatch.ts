@@ -1,8 +1,4 @@
 import type { AccountFormModel } from './accountFormTypes'
-import {
-  normalizedAccountApiKeys,
-  normalizedAccountApiKeyWeights
-} from './accountCredentials'
 import { normalizeFormTagNames } from './accountEditFormPayload'
 import { normalizeSupportedModelInputs } from './accountSupportedModels'
 import {
@@ -126,15 +122,10 @@ function buildBasicEditCredentials(
   form: AccountFormModel,
   _currentCredentials: Record<string, unknown>
 ): Record<string, unknown> {
-  const credentials: Record<string, unknown> = {}
-  const apiKeys = normalizedAccountApiKeys(form)
-  if (apiKeys.length) credentials.api_key = apiKeys[0]
-  if (apiKeys.length > 1) {
-    credentials.api_keys = apiKeys
-    credentials.api_key_strategy = form.apiKeyStrategy
-    if (credentials.api_key_strategy === 'weighted_round_robin') {
-      credentials.api_key_weights = normalizedAccountApiKeyWeights(form, apiKeys.length)
-    }
+  // 账户多 key 退役（设计 §4/§5.2）：编辑仅支持单 Key，凭据成员变化检测由
+  // 后端按 `api_key` 是否变化执行。
+  const credentials: Record<string, unknown> = {
+    api_key: form.apiKey.trim()
   }
   return compactRecord(credentials)
 }

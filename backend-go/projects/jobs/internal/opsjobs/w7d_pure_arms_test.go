@@ -230,8 +230,8 @@ func TestW7DAccountCircuitScopeKeyErrors(t *testing.T) {
 	if _, err := AccountCircuitScopeKey(CircuitScope{Kind: CircuitScopeAccount}); err == nil {
 		t.Fatal("缺少 accountRuntimeKey 必须拒绝")
 	}
-	if _, err := AccountCircuitScopeKey(CircuitScope{Kind: CircuitScopeKey, AccountRuntimeKey: "a"}); err == nil {
-		t.Fatal("key 作用域缺少 fingerprint 必须拒绝")
+	if _, err := AccountCircuitScopeKey(CircuitScope{Kind: "key", AccountRuntimeKey: "a"}); err == nil {
+		t.Fatal("退役 key 作用域必须拒绝（账户多 key 退役，2026-12-10）")
 	}
 	if _, err := AccountCircuitScopeKey(CircuitScope{Kind: CircuitScopeProtocolModel, AccountRuntimeKey: "a"}); err == nil {
 		t.Fatal("protocol_model 缺少 profile 必须拒绝")

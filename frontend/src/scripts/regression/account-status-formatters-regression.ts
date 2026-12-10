@@ -598,16 +598,6 @@ assertStatus('授权未绑定分组', accountFixture({
     reason: '授权账户需要先绑定到你的分组'
   }
 }), '未绑定分组', 'red')
-assertStatus('账户 Key 池全部不可用', accountFixture({
-  effectiveAvailability: {
-    available: false,
-    status: 'api_key_pool_unavailable',
-    label: 'Key 全部不可用',
-    color: 'red',
-    blockerScope: 'api_key_pool',
-    reason: '账户内 2 个 API Key 均不可用，后台探测恢复前不会参与调度'
-  }
-}), 'Key 全部不可用', 'red')
 assertEqual(
   filterAccounts({ accounts: [permissionDeniedAccount], filters: accountFilters(['disabled']), isManagementView: false }).length,
   1,
@@ -752,7 +742,6 @@ const effectiveAvailabilityStatusFilterExpectations = {
   instance_cooldown: 'temporary_unavailable',
   instance_unschedulable: 'disabled',
   binding_missing: 'disabled',
-  api_key_pool_unavailable: 'temporary_unavailable',
   runtime_degraded: 'active',
   runtime_local_suppressed: 'temporary_unavailable',
   runtime_half_open: 'temporary_unavailable',
@@ -792,7 +781,7 @@ assertTrue(
   'API Key 状态筛选不应再有「非时间段」独立选项（2026-11-07 裁决）'
 )
 
-console.log('账户状态 formatter 回归通过：正常、待检查、停用、异常、限流、冷却、停调、近期失败、近期不稳、频繁失败、质量归因说明、运行态调度降级、运行态短暂避让、运行态事前确认、运行态半开探测、运行态探针确认失败、授权额度、授权绑定、Key 池不可用、派生可用性筛选映射、持久临时不可调用、长期不可用、时间计划闸门（非时间段）、无可用权限、锁死状态均可显示和筛选')
+console.log('账户状态 formatter 回归通过：正常、待检查、停用、异常、限流、冷却、停调、近期失败、近期不稳、频繁失败、质量归因说明、运行态调度降级、运行态短暂避让、运行态事前确认、运行态半开探测、运行态探针确认失败、授权额度、授权绑定、派生可用性筛选映射、持久临时不可调用、长期不可用、时间计划闸门（非时间段）、无可用权限、锁死状态均可显示和筛选')
 
 function assertStatus(name: string, account: AccountSummary, text: string, color: string): void {
   assertEqual(accountStatusText(account), text, `${name} 文案应为 ${text}`)

@@ -711,7 +711,7 @@ func TestDispatchRequestBodyOverrideReachesUpstream(t *testing.T) {
 
 // reserveSameAccountRetryForTest 在 tracker 上登记并预留一次同账户重试，
 // 返回引擎侧可消费的 RetryID（镜像 reserveSameAccountRetry 的登记链）。
-func reserveSameAccountRetryForTest(t *testing.T, coordination *RequestCoordinationContext, account AccountCandidate, req *gatewaypreauth.GatewayRequest, fingerprint string) string {
+func reserveSameAccountRetryForTest(t *testing.T, coordination *RequestCoordinationContext, account AccountCandidate, req *gatewaypreauth.GatewayRequest) string {
 	t.Helper()
 	runtimeKey, err := gatewayAccountRuntimeKey(account)
 	if err != nil {
@@ -725,7 +725,6 @@ func reserveSameAccountRetryForTest(t *testing.T, coordination *RequestCoordinat
 		AccountRuntimeKey:     runtimeKey,
 		PhysicalCredentialKey: accountPhysicalCredentialKey(account),
 		ProtocolModelKey:      protocolModelKey,
-		KeyFingerprint:        fingerprint,
 	}
 	recorded, err := coordination.RequestAttemptTracker.TryRecordDispatchAttempt(gatewayrouting.GatewayDispatchAttemptRecordInput{
 		GatewayDispatchAttemptIdentity: identity,
@@ -741,42 +740,6 @@ func reserveSameAccountRetryForTest(t *testing.T, coordination *RequestCoordinat
 		t.Fatalf("预留失败: %+v %v", reservation, err)
 	}
 	return reservation.RetryID
-}
-
-// TestDispatchSameAccountRetryStripsFingerprint: 非活动同账户重试上下文剥离
-// 选中 Key 指纹后照常调度。
-func TestDispatchSameAccountRetryStripsFingerprint(t *testing.T) {
-	failServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"error":{"message":"upstream down","type":"server_error","code":"upstream_error"}}`))
-	}))
-	defer failServer.Close()
-	engine, driver, _ := newTestEngine(t)
-	engine.FailureDispatcher = &tryNextKeyDispatcher{}
-	driver.urlByAccount = map[string][]string{
-		"a-1": {failServer.URL + "/v1/chat/completions"},
-	}
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := fastDispatchArgs(t, req, nil)
-	carried := multiKeyTestAccount("a-1", "key-a", "key-b")
-	fingerprint := apiKeyFingerprint(engine.Config.Secret, "key-a")
-	carried.SelectedAPIKeyFingerprint = &fingerprint
-	retryID := reserveSameAccountRetryForTest(t, args.RequestCoordination, carried, req, fingerprint)
-	args.RequestCoordination.SameAccountRetry = &SameAccountRetry{
-		RetryID: retryID,
-		Account: carried,
-	}
-	args.Accounts = []AccountCandidate{carried}
-	_, err := engine.FetchFirstAvailableUpstream(context.Background(), args)
-	var attemptErr *UpstreamAttemptError
-	if !errorsAs(err, &attemptErr) {
-		t.Fatalf("expected UpstreamAttemptError, got %v", err)
-	}
-	// 第一次真实尝试清除同账户重试活动态；第二轮轮换剥离携带指纹后 key-b 得到尝试。
-	dispatcher := engine.FailureDispatcher.(*tryNextKeyDispatcher)
-	if dispatcher.calls.Load() < 2 {
-		t.Fatalf("第二把 Key 必须在剥离指纹后被尝试, calls = %d", dispatcher.calls.Load())
-	}
 }
 
 // TestDispatchConcurrencySlotDefaults: 并发槽缺省 MarkFirstOutput/Release 不 panic。
@@ -837,7 +800,7 @@ func TestFetchSameAccountRetryCarry(t *testing.T) {
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
 	args := fastDispatchArgs(t, req, testAccounts("a-1", "a-2"))
 	carried := testAccounts("a-1")[0]
-	retryID := reserveSameAccountRetryForTest(t, args.RequestCoordination, carried, req, "")
+	retryID := reserveSameAccountRetryForTest(t, args.RequestCoordination, carried, req)
 	args.RequestCoordination.SameAccountRetry = &SameAccountRetry{
 		RetryID: retryID,
 		Account: carried,

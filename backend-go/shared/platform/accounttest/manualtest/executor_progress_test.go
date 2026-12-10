@@ -305,66 +305,9 @@ func TestExecutorStageEscalationProgress(t *testing.T) {
 		}
 	})
 
-	t.Run("多Key池晋级第2档仅上报一次", func(t *testing.T) {
-		var attempts atomic.Int32
-		client := &http.Client{
-			Transport: testRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-				// 3 把 Key 在第 1 档全部超时，第 2 档任意 1 把返回成功。
-				if attempts.Add(1) <= 3 {
-					return nil, progressTimeoutNetErr{}
-				}
-				raw, _ := io.ReadAll(req.Body)
-				body := strings.ReplaceAll(chatSuccessBody(), "juhe", challengeAnswerFromBody(raw))
-				return &http.Response{
-					StatusCode:    http.StatusOK,
-					Body:          io.NopCloser(strings.NewReader(body)),
-					Header:        http.Header{"Content-Type": []string{"application/json"}},
-					ContentLength: int64(len(body)),
-					Request:       req,
-				}, nil
-			}),
-		}
-		probe, err := accountprobe.NewService(accountprobe.Options{
-			Source:        stubCandidateSource{},
-			Client:        client,
-			Secret:        testSecret,
-			RetryTimeouts: accountprobe.DiagnosticRetryTimeouts,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		executor, err := NewExecutor(ExecutorOptions{Probe: probe, Secret: testSecret})
-		if err != nil {
-			t.Fatal(err)
-		}
-		task := manualTestTask(draftEnvelope(t, map[string]any{
-			"api_keys":                 []any{"sk-pool-1111", "sk-pool-2222", "sk-pool-3333"},
-			"base_url":                 "https://stage-pool.invalid/v1",
-			"supported_endpoint_modes": []any{"chat_json"},
-		}))
-		var progress []string
-		result, err := executor.Execute(context.Background(), task, func(message string) {
-			progress = append(progress, message)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !result.Success {
-			t.Fatalf("多 Key 池第 2 档应成功: %+v", result)
-		}
-		want := []string{
-			"真实请求测试中：本次诊断最长等待 90s",
-			"真实请求测试中：第 2/3 次尝试（单次超时 30s，累计最长 90s）",
-		}
-		if len(progress) != len(want) {
-			t.Fatalf("多 Key 池第 2 档应只上报一次进度: got=%v want=%v", progress, want)
-		}
-		for i := range want {
-			if progress[i] != want[i] {
-				t.Fatalf("progress[%d] = %q, want %q", i, progress[i], want[i])
-			}
-		}
-	})
+	// 原「多 Key 池晋级第 2 档仅上报一次」子测试随账户多 key 退役删除
+	//（2026-12-10）：凭据收口后单凭据分级晋级语义由上方「模型测试晋级第 2 与
+	// 第 3 档」子测试覆盖。
 
 	t.Run("第1档直接成功仅上报1条初始进度", func(t *testing.T) {
 		server := chatUpstream(t, http.StatusOK, chatSuccessBody(), nil, nil)

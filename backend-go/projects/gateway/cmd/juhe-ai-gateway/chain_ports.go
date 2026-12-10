@@ -324,27 +324,14 @@ type chainFailureDispatcher struct {
 	// (failure-dispatch.ts:404/571); nil keeps the dispatch degraded (logged
 	// once).
 	healthDispatch *chainRequestFailureHealthDispatcher
-	// policy 决策服务（nil → 默认时钟 + 池隔离关闭的实例）；effects 是显式
-	// 策略决策的状态写侧窄口（nil → 显式降级实现，首次使用记录一条日志）。
+	// policy 决策服务（nil → 默认时钟实例）；effects 是显式策略决策的状态
+	// 写侧窄口（nil → 显式降级实现，首次使用记录一条日志）。
 	// 见 chain_error_policy.go / chain_error_policy_effects.go。
 	policy  *chainErrorPolicyService
 	effects chainAccountErrorPolicyEffects
-	// apiKeyObservation 捕获进程内 API-Key 失败观察代际（Node
-	// captureGatewayAccountApiKeyFailureObservation，
-	// account-api-key-failure-guard.service.ts:92-101）；生产装配为
-	// chainRuntimeServices.AccountAPIKeyGuard。nil 时挂起失败不带代际——
-	// 记录侧 guard 会把空代际按 stale 观察拒绝，不会误占 fence。
-	apiKeyObservation chainAPIKeyObservationPort
 	// negativeCache 是 L2 请求负面缓存的进程内运行态（请求级提前耗尽与负面
 	// 缓存设计 §5）：nil 保持 L2 关闭（仅 L1 兜底），生产组合根恒装配。
 	negativeCache *chainRequestNegativeCache
-}
-
-// chainAPIKeyObservationPort 是 AccountAPIKeyFailureGuard.CaptureFailureObservation
-// 的窄口投影（gatewaydispatch.AccountCandidate 即
-// gatewayruntimecache.OpenAIAccountSecret 的类型别名，无需适配层）。
-type chainAPIKeyObservationPort interface {
-	CaptureFailureObservation(account gatewayruntimecache.OpenAIAccountSecret) *int64
 }
 
 func (d *chainFailureDispatcher) errorPolicyOf() *chainErrorPolicyService {
@@ -621,39 +608,11 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 	// branches — the failed account leaves this conversation's ordering.
 	d.forgetSessionAffinity(ctx, input.SessionAffinityKey, input.Account.ID)
 
-	// failure-dispatch.ts:348-367: the keyScoped system-quota decision records
-	// the Key-scoped failure directly (rate_limited + quota recovery code).
-	// account-api-key-effects.service.ts:141-171: the write failure is
-	// caught-and-warned (gateway_account_api_key_failure_side_effect_failed) —
-	// the request keeps its skip_account candidate failover instead of
-	// aborting the attempt on a bookkeeping error.
-	if decision != nil && decision.KeyScoped && input.AccountStateMutationEnabled {
-		if err := d.errorPolicyEffectsOf().RecordKeyScopedQuotaFailure(ctx, input.Account, *decision, chainErrorPolicyFailureInput{
-			StatusCode:                   statusCode,
-			HasStatusCode:                hasStatus,
-			BodyText:                     bodyText,
-			UpstreamErrorSummary:         upstreamErrorSummary,
-			UpstreamErrorSummaryResolved: true,
-			TraceID:                      input.UsageContext.TraceID,
-			AttemptStartedAtMs:           input.AttemptStartedAt,
-		}); err != nil {
-			slog.Warn("账户内 API Key 失败运行态写入失败",
-				"event", "gateway_account_api_key_failure_side_effect_failed",
-				"accountId", input.Account.ID,
-				"selectedApiKeyFingerprint", stringValueOf(input.Account.SelectedAPIKeyFingerprint),
-				"source", "system_quota_policy",
-				"error", err)
-		}
-	}
-
 	// failure-dispatch.ts:369-390: the explicit-policy audit attribution and
-	// the state change (cooldown / disable) through the effects port. The
-	// Node state write runs through applyAccountErrorHandling, whose
-	// keyScoped guard (account-error-policy.service.ts:261-268) early-returns
-	// with changed:false before applyExplicitAccountErrorPolicyDecision —
-	// pool isolation scopes the failure to the selected Key (recorded above)
-	// and never marks the whole account. The audit attribution above still
-	// covers keyScoped decisions (failure-dispatch.ts:369-383).
+	// the state change (cooldown / disable) through the effects port. 原
+	// keyScoped 系统 quota 决策的 Key 级失败记录分支
+	//（failure-dispatch.ts:348-367）已随账户内多 Key 机制退役：全部失败一律
+	// 走账户级流水线（本分支的 cooldown / disable 状态变更）。
 	if decision != nil && input.AccountStateMutationEnabled {
 		input.AuditCapture.AddGatewayMetadata("account_error_policy_matched", map[string]any{
 			"accountId":               input.Account.ID,
@@ -662,11 +621,10 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 			"ruleSource":              decision.RuleSource,
 			"action":                  decision.Action,
 			"cooldownStatus":          decision.CooldownStatus,
-			"keyScoped":               decision.KeyScoped,
 			"quotaRecoveryMode":       decision.QuotaRecoveryMode,
 			"quotaRecoveryHintSource": decision.QuotaRecoveryHintSource,
 		})
-		if decision.Action != decisionActionRetryNext && !decision.KeyScoped {
+		if decision.Action != decisionActionRetryNext {
 			failureInput := chainErrorPolicyFailureInput{
 				StatusCode:                   statusCode,
 				HasStatusCode:                hasStatus,
@@ -682,20 +640,14 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 		}
 	}
 
-	// failure-dispatch.ts:392-396: an explicit retry_next / keyScoped decision
-	// authorizes the same-account key rotation regardless of the pre-commit
-	// deferral; the automatic path additionally requires the absence of an
-	// explicit decision — a cooldown/disable decision changes account-level
-	// state and never rotates, even when the deferral is unset.
-	// 对话与非对话媒体调度分离设计 §4.1：媒体创建域的兄弟 Key 只按显式错误
-	// 策略决策（retry_next 动作或 keyScoped 决策）轮换——无规则命中时的自动
-	// 轮换路径（decision == nil）不进入媒体域。
+	// failure-dispatch.ts:392-435: 账户内同账户 Key 轮换臂（explicit /
+	// automatic rotation + PendingApiKeyFailure 挂起记账）已随多 key 机制退役
+	// 删除——账户唯一 key 失败直接进入既有账户级失败流水线。
+	// 对话与非对话媒体调度分离设计 §4.2 的媒体创建域判别保留：媒体创建失败
+	// 不派发请求失败健康检查——探针只由文本域失败、显式策略与后台探针编排
+	// 触发。
 	mediaDispatchDomain := gatewayproto.DispatchDomainOfLane(gatewayproto.RequestLane(input.RequestLane))
 	mediaDispatchRequest := mediaDispatchDomain == gatewayproto.DispatchDomainStatelessMedia
-	hasAlternativeAccountAPIKeys := input.Account.SelectedAPIKeyFingerprint != nil && len(input.Account.APIKeys) > 1
-	explicitRotation := decision != nil && (decision.Action == decisionActionRetryNext || decision.KeyScoped)
-	automaticRotation := decision == nil && !input.DeferAutomaticSameAccountKeyRotation && !mediaDispatchRequest
-	sameAccountKeyRotation := hasAlternativeAccountAPIKeys && (explicitRotation || automaticRotation)
 	failureKind := chainFailureKindOpaqueHTTP
 	if decision != nil {
 		failureKind = gatewaydispatch.FailureKindExplicitPolicy
@@ -706,39 +658,16 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 	// the stronger call (its probe must not compete with the explicit error
 	// state). The request-level throttle keeps retry_next candidate replays
 	// and the transport branch from double firing.
-	// 对话与非对话媒体调度分离设计 §4.2：媒体创建失败不派发请求失败健康检查
-	// ——探针只由文本域失败、显式策略与后台探针编排触发。
 	if !mediaDispatchRequest && (decision == nil || decision.RuleSource != chainErrorPolicyRuleSourceSystem) {
 		d.dispatchRequestFailureHealthCheck(ctx, input.Req, input.UsageContext.TrafficSource, input.Account.ID)
 	}
 	result := gatewaydispatch.FailedUpstreamResponseResult{
-		Action:           gatewaydispatch.FailedResponseActionSkipAccount,
-		FailureKind:      failureKind,
-		LastAttempt:      lastAttempt,
-		KeyScopedFailure: sameAccountKeyRotation,
+		Action:      gatewaydispatch.FailedResponseActionSkipAccount,
+		FailureKind: failureKind,
+		LastAttempt: lastAttempt,
 		// 本分支在上方已为该尝试写入 upstream.fetch_headers 阶段；若结果
 		// 携带的响应未来经 ReturnResponse 交回链面，链面不得重复发射。
 		UpstreamStageRecorded: true,
-	}
-	// failure-dispatch.ts:419-435: a completed failure alone stays neutral —
-	// the pending Key failure becomes shared evidence only after a sibling Key
-	// of this same account succeeds; the keyScoped system-quota decision
-	// already recorded its own failure above.
-	if sameAccountKeyRotation && input.AccountStateMutationEnabled &&
-		(decision == nil || !decision.KeyScoped) &&
-		input.Account.SelectedAPIKeyFingerprint != nil && !input.Account.APIKeyRuntimeStateDisabled {
-		// failure-dispatch.ts:421-434: the pending Key failure carries the
-		// process-local observation epoch captured at failure time — the
-		// confirmed-rotation recorder only accepts a non-stale observation
-		// (account-api-key-failure-guard.service.ts:92-101).
-		result.PendingApiKeyFailure = &gatewaydispatch.PendingAccountApiKeyFailure{
-			Account:          input.Account,
-			Status:           "temporary_unavailable",
-			StatusCode:       statusCode,
-			ErrorMessage:     upstreamErrorSummary,
-			MutationContext:  map[string]any{"authority": "confirmed_same_account_key_rotation", "trafficSource": gatewayTrafficSource},
-			ObservationEpoch: chainObservationEpochOf(d.apiKeyObservation, input.Account),
-		}
 	}
 	// 请求级提前耗尽（L1，请求级提前耗尽与负面缓存设计 §4）：gateway 流量的
 	// 候选拒绝（skip_account）在此计数。结构性排除由分支形状保证——传输类
@@ -936,9 +865,8 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 			return gatewaydispatch.UpstreamRequestErrorResult{}, err
 		}
 		return gatewaydispatch.UpstreamRequestErrorResult{
-			Action:           gatewaydispatch.FailedResponseActionSkipAccount,
-			LastAttempt:      downstreamClosedAttemptOf(input),
-			KeyScopedFailure: false,
+			Action:      gatewaydispatch.FailedResponseActionSkipAccount,
+			LastAttempt: downstreamClosedAttemptOf(input),
 		}, nil
 	}
 
@@ -1050,9 +978,8 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 		d.scheduleClientSourceAvoidanceFailure(ctx, input, message)
 	}
 	return gatewaydispatch.UpstreamRequestErrorResult{
-		Action:           gatewaydispatch.FailedResponseActionSkipAccount,
-		LastAttempt:      lastAttempt,
-		KeyScopedFailure: false,
+		Action:      gatewaydispatch.FailedResponseActionSkipAccount,
+		LastAttempt: lastAttempt,
 	}, nil
 }
 
@@ -1263,20 +1190,6 @@ func chainUpstreamHeaderAccountOf(account gatewaydispatch.AccountCandidate) *gat
 		ProtocolVersion:           account.ProtocolVersion,
 		Credentials:               account.Credentials,
 	}
-}
-
-// chainObservationEpochOf captures the process-local failure observation epoch
-// and renders it in the pending-failure string form (decimal int64); a nil
-// port or an unavailable epoch keeps it empty.
-func chainObservationEpochOf(port chainAPIKeyObservationPort, account gatewaydispatch.AccountCandidate) string {
-	if port == nil {
-		return ""
-	}
-	epoch := port.CaptureFailureObservation(account)
-	if epoch == nil {
-		return ""
-	}
-	return strconv.FormatInt(*epoch, 10)
 }
 
 // recordDownstreamClosedRequestError mirrors the recording half of the Node
@@ -1603,9 +1516,6 @@ type localAffinityEntry struct {
 	// Rebind），与 Redis 驱动的“正 lease 才算 established”对齐；claim 只写
 	// 占位（confirmed=false），不能让从未成功的占位被当成既有会话。
 	confirmed bool
-	// apiKeyFingerprint 是账户内 Key 会话黏性绑定的上游 Key 指纹（64 位小写
-	// hex，最终协议成功写回）；仅同 owner 记住/claim 保留，owner 被替换时清除。
-	apiKeyFingerprint string
 }
 
 func newLocalSessionAffinity() *localSessionAffinity {
@@ -1692,22 +1602,14 @@ func (a *localSessionAffinity) RememberAsync(_ context.Context, sessionAffinityK
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	// 账户内 Key 会话亲和：同 owner 记住保留已有 Key 指纹；owner 被替换时
-	// 清除旧 owner 的 Key 指纹（不得带到新 owner）。缺失/过期记录没有旧指纹。
-	fingerprint := ""
-	if !a.expired(sessionAffinityKey) {
-		if entry, ok := a.keys[sessionAffinityKey]; ok && entry.accountID == accountID {
-			fingerprint = entry.apiKeyFingerprint
-		}
-	}
-	a.keys[sessionAffinityKey] = localAffinityEntry{accountID: accountID, scopeKey: scope.GroupID, confirmed: true, apiKeyFingerprint: fingerprint}
+	a.keys[sessionAffinityKey] = localAffinityEntry{accountID: accountID, scopeKey: scope.GroupID, confirmed: true}
 	a.ttls[sessionAffinityKey] = time.Now().Add(localSessionAffinityTTL)
 }
 
 // RebindAsync 实现 gatewaydispatch.SessionAffinityRebindPort 的测试/降级面：
 // 生产 Redis 驱动走 chainSessionAffinityDispatchPort（30 分钟 lease + CAS）；
 // 本进程内实现只做 expected-owner 守卫与 owner 替换，不维护 lease 过期，
-// 保持测试/组合降级可运行。owner 变化时清除旧 Key 指纹。
+// 保持测试/组合降级可运行。
 func (a *localSessionAffinity) RebindAsync(_ context.Context, sessionAffinityKey, expectedOwner, newOwner string, scope gatewaydispatch.AffinityScope) bool {
 	if sessionAffinityKey == "" || newOwner == "" {
 		return false
@@ -1730,48 +1632,6 @@ func (a *localSessionAffinity) RebindAsync(_ context.Context, sessionAffinityKey
 	a.keys[sessionAffinityKey] = localAffinityEntry{accountID: newOwner, scopeKey: scope.GroupID, confirmed: true}
 	a.ttls[sessionAffinityKey] = time.Now().Add(localSessionAffinityTTL)
 	return true
-}
-
-// StickyApiKeyFingerprintAsync 返回会话黏住的上游 Key 指纹：记录缺失、过期或
-// owner 不匹配返回空串（降级为无黏性）；读不刷新 TTL（与 Redis 路径一致）。
-func (a *localSessionAffinity) StickyApiKeyFingerprintAsync(_ context.Context, sessionAffinityKey, accountID string) string {
-	if sessionAffinityKey == "" || accountID == "" {
-		return ""
-	}
-	a.once.Do(func() {
-		slog.Warn("网关链端口显式降级", "port", "gatewaydispatch.SessionAffinityPort", "effect", "会话亲和保持进程内记忆")
-	})
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.expired(sessionAffinityKey) {
-		return ""
-	}
-	entry, ok := a.keys[sessionAffinityKey]
-	if !ok || entry.accountID != accountID {
-		return ""
-	}
-	return entry.apiKeyFingerprint
-}
-
-// RememberApiKeyFingerprintAsync 在最终协议成功后把上游 Key 指纹写回现存同
-// owner 记录：不创建记录、不改 owner；记录缺失、过期或异 owner 跳过；写回
-// 刷新 TTL（与 Redis 路径一致）。指纹格式非法（非 64 位小写 hex）时拒绝。
-func (a *localSessionAffinity) RememberApiKeyFingerprintAsync(_ context.Context, sessionAffinityKey, accountID, upstreamApiKeyFingerprint string) {
-	if sessionAffinityKey == "" || accountID == "" || !gatewaysession.ValidUpstreamApiKeyFingerprint(upstreamApiKeyFingerprint) {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.expired(sessionAffinityKey) {
-		return
-	}
-	entry, ok := a.keys[sessionAffinityKey]
-	if !ok || entry.accountID != accountID {
-		return
-	}
-	entry.apiKeyFingerprint = upstreamApiKeyFingerprint
-	a.keys[sessionAffinityKey] = entry
-	a.ttls[sessionAffinityKey] = time.Now().Add(localSessionAffinityTTL)
 }
 
 // ForgetAsync mirrors forgetOpenAIAccountForSessionAsync.

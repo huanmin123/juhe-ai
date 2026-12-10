@@ -122,9 +122,9 @@ func TestT302CapacityWaitStopsWhenRequestBudgetExhausted(t *testing.T) {
 		"a-1": {failServer.URL + "/v1/chat/completions"},
 		"a-2": {failServer.URL + "/v1/chat/completions"},
 	}
-	first := multiKeyTestAccount("a-1", "key-a1")
+	first := testAccounts("a-1")[0]
 	first.RPMLimit = 10
-	second := multiKeyTestAccount("a-2", "key-a2")
+	second := testAccounts("a-2")[0]
 	second.RPMLimit = 10
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
 	args := fastDispatchArgs(t, req, []AccountCandidate{first, second})
@@ -175,7 +175,7 @@ func TestT302SameAccountRetrySkippedWhenRequestBudgetExhausted(t *testing.T) {
 	engine.Config.UpstreamRetryBackoffDelaysMs = []int64{5, 5, 5}
 	driver.urlByAccount = map[string][]string{"a-1": {failServer.URL + "/v1/chat/completions"}}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := fastDispatchArgs(t, req, []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b")})
+	args := fastDispatchArgs(t, req, testAccounts("a-1"))
 	args.Settings.TemporaryUnschedulableRetryIntervalSeconds = 1
 	args.Settings.SameAccountRetryFastFailMaxMs = 60_000
 	audit := newRetryBackoffMetadataAudit()

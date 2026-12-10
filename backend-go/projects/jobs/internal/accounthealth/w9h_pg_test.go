@@ -31,7 +31,9 @@ const w9hFixtureNow = "2026-09-06T12:00:00.000Z"
 var w9hBusinessTables = []string{
 	"system_accounts", "system_teams", "vendors", "models", "system_settings", "proxy_profiles", "proxy_pools",
 	"resource_authorizations", "resource_authorization_grants", "account_connections",
-	"account_endpoint_modes", "accounts", "account_supported_models", "account_api_key_runtime_states", "groups", "group_accounts",
+	// account_api_key_runtime_states 已随账户多 key 退役从 schema 删除
+	// （2026-12-10，rev46 DROP），不再进夹具预置清单。
+	"account_endpoint_modes", "accounts", "account_supported_models", "groups", "group_accounts",
 	"group_account_stats_dirty",
 	"account_health_jobs_input_versions", "account_health_projection_cursors",
 	"account_health_projection_receipts", "account_circuit_outbox",
@@ -311,7 +313,9 @@ func TestW9HPgStoreLifecycleAndSuppression(t *testing.T) {
 	if err != nil || inserted {
 		t.Fatalf("duplicate append: inserted=%t err=%v", inserted, err)
 	}
-	// Current state + request dedupe + key cursors.
+	// Current state + request dedupe.（key cursors 断言已随账户多 key 退役
+	// 删除（2026-12-10）：LoadKeyCursor/SaveKeyCursor 与
+	// juhe_jobs.account_health_key_cursors 存量表一并退役。）
 	if state, found, err := store.LoadCurrentState(ctx, "w9h-acc-x"); err != nil || !found || state.AccountID != "w9h-acc-x" {
 		t.Fatalf("load current state: found=%t state=%#v err=%v", found, state, err)
 	}
@@ -320,12 +324,6 @@ func TestW9HPgStoreLifecycleAndSuppression(t *testing.T) {
 	}
 	if has, err := store.HasRequest(ctx, "w9h-request-absent"); err != nil || has {
 		t.Fatalf("absent request: %t %v", has, err)
-	}
-	if err := store.SaveKeyCursor(ctx, lease, "w9h-acc-x", "balance", "fp-1", 3); err != nil {
-		t.Fatalf("save key cursor: %v", err)
-	}
-	if index, found, err := store.LoadKeyCursor(ctx, "w9h-acc-x", "balance", "fp-1"); err != nil || !found || index != 3 {
-		t.Fatalf("load key cursor: index=%d found=%t err=%v", index, found, err)
 	}
 	if err := store.ReleaseOwnerLease(ctx, lease); err != nil {
 		t.Fatalf("release final lease: %v", err)
@@ -565,8 +563,9 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 			if input.Proxy == nil {
 				t.Fatal("proxy envelope missing")
 			}
-			if len(input.APIKeys) != 1 || input.APIKeys[0].Fingerprint == "" {
-				t.Fatalf("api keys=%+v", input.APIKeys)
+			// 账户多 key 退役（2026-12-10）：APIKeys 池断言改为账户唯一凭据。
+			if input.Credential.Ciphertext == "" {
+				t.Fatalf("credential missing: %+v", input)
 			}
 			if input.TLSPolicyVersion != "j1-direct-upstream-v1" || input.ExpiresAt.IsZero() || input.Schedule.FailureThreshold != 3 {
 				t.Fatalf("input envelope=%+v", input)
@@ -584,8 +583,8 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 			if input.Eligibility.SourceConfigRevision == nil || *input.Eligibility.SourceConfigRevision != 1 {
 				t.Fatalf("source revision=%v", input.Eligibility.SourceConfigRevision)
 			}
-			if len(input.APIKeys) != 1 || input.APIKeys[0].Fingerprint == "" {
-				t.Fatalf("api keys=%+v", input.APIKeys)
+			if input.Credential.Ciphertext == "" {
+				t.Fatalf("credential missing: %+v", input)
 			}
 			if input.BaseURL != "https://api.openai.com/v1" {
 				t.Fatalf("responses api base url=%q", input.BaseURL)

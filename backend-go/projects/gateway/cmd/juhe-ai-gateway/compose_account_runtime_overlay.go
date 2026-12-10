@@ -15,11 +15,11 @@ package main
 //	                            gatewaycircuit.LoadPublicAccountCircuitSummaries
 //	                            公共摘要 reducer（与熔断持久观测同一 owner
 //	                            gate；未就绪/契约缺失时不装配，字段缺席）
-//	APIKeyRuntimeSummarySource ← accountkeystates.Store（summary.go
-//	                            LoadSummariesByAccountIds；专用 Store 实例与
-//	                            compose_account_reads.go 同款，共享表与 CAS 围栏）
 //
-// 失败语义：三个端口读失败在 accounts.hydrateRuntimeOverlay 内逐源降级为字段
+// APIKeyRuntimeSummarySource（accountkeystates 池摘要）已随多 key 机制退役
+// 删除。
+//
+// 失败语义：端口读失败在 accounts.hydrateRuntimeOverlay 内逐源降级为字段
 // 缺席（warn 留痕、不阻断页面）；装配期构造失败按组合根约定 fail-fast。
 // 探针臂（probePresentation / 恢复探针 schedule）属第二批，本批不产出。
 
@@ -28,7 +28,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountkeystates"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	circuitcontrolplane "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/circuit_control_plane"
@@ -70,15 +69,6 @@ func wireAccountRuntimeOverlaySources(composed *composition, cfg runtimeConfig, 
 			accountStore.SetCircuitSummarySource(chainCircuitSummarySource{store: controlStore})
 		}
 	}
-	keyStates, err := accountkeystates.NewStore(accountkeystates.Config{
-		DB:     composed.db,
-		Secret: cfg.Secret,
-		Now:    time.Now,
-	})
-	if err != nil {
-		return err
-	}
-	accountStore.SetAPIKeyRuntimeSummarySource(chainAPIKeyRuntimeSummarySource{store: keyStates})
 	return nil
 }
 
@@ -157,33 +147,5 @@ func (s chainCircuitSummarySource) LoadCircuitSummariesByRuntimeKeys(ctx context
 	return out, nil
 }
 
-// chainAPIKeyRuntimeSummarySource adapts the accountkeystates pool summary
-// onto the list apiKeyRuntime overlay（public 聚合形状：无诊断、无单 Key
-// 信息，与前端 AccountApiKeyRuntimePublicSummary 一一对应）。
-type chainAPIKeyRuntimeSummarySource struct {
-	store *accountkeystates.Store
-}
-
-// LoadAPIKeyRuntimeSummariesByAccountIds implements
-// accounts.APIKeyRuntimeSummarySource.
-func (s chainAPIKeyRuntimeSummarySource) LoadAPIKeyRuntimeSummariesByAccountIds(ctx context.Context, accountIDs []string) (map[string]accounts.AccountApiKeyRuntimeSummaryPublic, error) {
-	loaded, err := s.store.LoadSummariesByAccountIds(ctx, accountIDs)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]accounts.AccountApiKeyRuntimeSummaryPublic, len(loaded))
-	for accountID, summary := range loaded {
-		out[accountID] = accounts.AccountApiKeyRuntimeSummaryPublic{
-			Total:                summary.Total,
-			Active:               summary.Active,
-			TemporaryUnavailable: summary.TemporaryUnavailable,
-			RateLimited:          summary.RateLimited,
-			Error:                summary.Error,
-			Disabled:             summary.Disabled,
-			Unavailable:          summary.Unavailable,
-			AllUnavailable:       summary.AllUnavailable,
-			NextProbeAt:          summary.NextProbeAt,
-		}
-	}
-	return out, nil
-}
+// chainAPIKeyRuntimeSummarySource（accountkeystates 池摘要 → 列表
+// apiKeyRuntime overlay）已随多 key 机制退役删除。

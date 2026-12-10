@@ -3,6 +3,7 @@ package gatewayaccounteffects
 import (
 	"io"
 	"log/slog"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -86,3 +87,7 @@ func TestWePassiveScheduleNotBeforeDelayMs(t *testing.T) {
 		t.Fatalf("notBefore(60000) = %d, want %d", got, 75_000)
 	}
 }
+
+// intToDecimal 十进制字符串化（原属已删除的 apikey 家族测试 helper，保留供
+// keymodel 容量/轮次键名构造使用）。
+func intToDecimal(value int) string { return strconv.Itoa(value) }

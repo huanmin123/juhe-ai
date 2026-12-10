@@ -988,8 +988,9 @@ func TestW1WChainRuntimeSuppressionConcurrencyClosure(t *testing.T) {
 		t.Fatalf("组合失败: %v", err)
 	}
 	defer services.Close()
-	if services.SuppressionStore == nil || services.AccountAPIKeyEffects == nil {
-		t.Fatalf("组合根关键字段缺失: suppression=%v effects=%v", services.SuppressionStore != nil, services.AccountAPIKeyEffects != nil)
+	//（AccountAPIKeyEffects 槽位断言已随多 key 机制退役删除。）
+	if services.SuppressionStore == nil {
+		t.Fatalf("组合根关键字段缺失: suppression=%v", services.SuppressionStore != nil)
 	}
 
 	key := "acc-w1w-suppression"
@@ -1072,10 +1073,9 @@ func TestW1WChainRuntimeWarnClosures(t *testing.T) {
 }
 
 // TestW1WChainRuntimeEmptySecretArm 覆盖空 Secret 组合 fail-fast 臂：
-// 2026-10-24 存储形态收口删除 memory 电路恢复驱动后，空 Secret 的最早失败点
-// 回到 accountkeyStates.NewStore 的空密钥校验（D-111 效果链 Key 指纹与凭据
-// 解密强依赖 JUHE_AI_SECRET）；accountkeystates 自身的空 Secret 校验臂由
-// internal/accountkeystates 覆盖。
+// 多 key 机制退役删除 accountkeystates 装配后，空 Secret 的最早失败点回到
+// gatewaysession.NewIdentityService 的会话身份 HMAC 空密钥校验
+// （组/账户/会话亲和与凭据解密强依赖 JUHE_AI_SECRET）。
 func TestW1WChainRuntimeEmptySecretArm(t *testing.T) {
 	stateRedis := miniredis.RunT(t)
 	composed := &composition{
@@ -1096,10 +1096,10 @@ func TestW1WChainRuntimeEmptySecretArm(t *testing.T) {
 		services.Close()
 		t.Fatalf("空 Secret 的组合必须 fail-fast")
 	}
-	if !strings.Contains(err.Error(), "account api-key effects key states store") {
-		t.Fatalf("期望 accountkeystates store 构造失败，实际: %v", err)
+	if !strings.Contains(err.Error(), "HMAC secret must not be empty") {
+		t.Fatalf("期望会话身份 HMAC 空密钥校验失败，实际: %v", err)
 	}
-	t.Logf("chain_runtime 空 Secret 失败臂（accountkeystates store）已驱动")
+	t.Logf("chain_runtime 空 Secret 失败臂（IdentityService HMAC 校验）已驱动")
 }
 
 // ---------------------------------------------------------------------------

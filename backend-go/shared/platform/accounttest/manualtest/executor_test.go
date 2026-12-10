@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -414,9 +413,6 @@ func TestExecutorSavedAccountMappingRewrite(t *testing.T) {
 			BaseURL:         server.URL + "/v1",
 			Credentials:     map[string]any{"api_key": "sk-saved"},
 			SelectedAPIKey:  "sk-saved",
-			APIKeyEntries: []proberepo.KeyEntry{
-				{Key: "sk-saved", Fingerprint: "fp", Index: 0},
-			},
 			ModelMappings: []accountprobe.ModelMapping{{
 				SourceModel: "gpt-test", SourceMatchMode: accountprobe.MappingMatchModeExact,
 				SourceEndpointFamily: "chat_completions",
@@ -549,122 +545,6 @@ func (f testRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) 
 	return f(req)
 }
 
-type testOnCloseReadCloser struct {
-	io.ReadCloser
-	onClose func()
-}
-
-func (c *testOnCloseReadCloser) Close() error {
-	err := c.ReadCloser.Close()
-	if c.onClose != nil {
-		c.onClose()
-	}
-	return err
-}
-
-// Key 池路径：双 Key 草稿，首把 401、次把成功 → 池摘要信封与聚合文案。
-func TestExecutorPoolSummaryEnvelope(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Header.Get("Authorization") == "Bearer sk-key-aaaaaaaa" {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":{"message":"bad","code":"invalid_api_key"}}`))
-			return
-		}
-		raw, _ := io.ReadAll(r.Body)
-		_, _ = w.Write([]byte(strings.ReplaceAll(chatSuccessBody(), "juhe", challengeAnswerFromBody(raw))))
-	}))
-	t.Cleanup(server.Close)
-
-	// 并发池探针下，确保首把 Key 的 401 响应读完关闭后再放行次把 Key 200，
-	// 确定性验证「胜出前完成的失败 Key + 胜出 Key」的 2/2 池摘要信封。
-	firstDone := make(chan struct{})
-	var once sync.Once
-	baseTransport := http.DefaultTransport
-	client := &http.Client{
-		Transport: testRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.Header.Get("Authorization") == "Bearer sk-key-bbbbbbbb" {
-				select {
-				case <-firstDone:
-				case <-req.Context().Done():
-					return nil, req.Context().Err()
-				}
-			}
-			resp, err := baseTransport.RoundTrip(req)
-			if err == nil && resp != nil && req.Header.Get("Authorization") == "Bearer sk-key-aaaaaaaa" {
-				resp.Body = &testOnCloseReadCloser{
-					ReadCloser: resp.Body,
-					onClose:    func() { once.Do(func() { close(firstDone) }) },
-				}
-			}
-			return resp, err
-		}),
-	}
-	probe, err := accountprobe.NewService(accountprobe.Options{
-		Source:        stubCandidateSource{},
-		Client:        client,
-		Secret:        testSecret,
-		RetryTimeouts: []time.Duration{2 * time.Second},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	executor, err := NewExecutor(ExecutorOptions{
-		Probe:  probe,
-		Secret: testSecret,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	task := manualTestTask(draftEnvelope(t, map[string]any{
-		"api_keys":                 []any{"sk-key-aaaaaaaa", "sk-key-bbbbbbbb"},
-		"base_url":                 server.URL + "/v1",
-		"supported_endpoint_modes": []any{"chat_json"},
-	}))
-	result, err := executor.Execute(context.Background(), task, func(string) {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Success {
-		t.Fatalf("池内第二把 Key 应胜出: %+v", result)
-	}
-	if result.Message != "API Key 池测试通过：已测 2/2，1 个 Key 可用，1 个 Key 未通过" {
-		t.Fatalf("池文案 = %q", result.Message)
-	}
-	var envelope struct {
-		APIKeyPool *struct {
-			Total        int `json:"total"`
-			Tested       int `json:"tested"`
-			SuccessCount int `json:"successCount"`
-			FailedCount  int `json:"failedCount"`
-			Results      []struct {
-				KeyIndex  int    `json:"keyIndex"`
-				KeyPrefix string `json:"keyPrefix"`
-				KeySuffix string `json:"keySuffix"`
-				Success   bool   `json:"success"`
-			} `json:"results"`
-		} `json:"apiKeyPool"`
-		Success bool `json:"success"`
-	}
-	if err := json.Unmarshal([]byte(result.ResultJSON), &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if envelope.APIKeyPool == nil {
-		t.Fatal("apiKeyPool 信封缺失")
-	}
-	pool := envelope.APIKeyPool
-	if pool.Total != 2 || pool.Tested != 2 || pool.SuccessCount != 1 || pool.FailedCount != 1 {
-		t.Fatalf("池摘要不符: %+v", pool)
-	}
-	if len(pool.Results) != 2 || pool.Results[0].KeyIndex != 0 || pool.Results[1].KeyIndex != 1 {
-		t.Fatalf("池明细 = %+v", pool.Results)
-	}
-	if pool.Results[0].KeyPrefix != "sk-k" || pool.Results[0].KeySuffix != "aaaa" ||
-		pool.Results[1].KeyPrefix != "sk-k" || pool.Results[1].KeySuffix != "bbbb" {
-		t.Fatalf("Key 前后缀 = %+v", pool.Results)
-	}
-}
-
 // 保存账户路径：LoadAccountForTest + LoadAccountForGroup 双查询投影 → 视图诊断。
 func TestExecutorSavedAccountPath(t *testing.T) {
 	server := chatUpstream(t, http.StatusOK, chatSuccessBody(), nil, nil)
@@ -697,9 +577,6 @@ func TestExecutorSavedAccountPath(t *testing.T) {
 			BaseURL:        server.URL + "/v1",
 			Credentials:    map[string]any{"api_key": "sk-saved"},
 			SelectedAPIKey: "sk-saved",
-			APIKeyEntries: []proberepo.KeyEntry{
-				{Key: "sk-saved", Fingerprint: "fp", Index: 0},
-			},
 		},
 	}
 	executor := newTestExecutor(t, saved)
@@ -764,9 +641,6 @@ func TestExecutorSavedAccountModelOutsideSupportedList(t *testing.T) {
 			BaseURL:        server.URL + "/v1",
 			Credentials:    map[string]any{"api_key": "sk-saved"},
 			SelectedAPIKey: "sk-saved",
-			APIKeyEntries: []proberepo.KeyEntry{
-				{Key: "sk-saved", Fingerprint: "fp", Index: 0},
-			},
 		},
 	}
 	executor := newTestExecutor(t, saved)

@@ -120,9 +120,7 @@ func TestW1DispatchSmallHelpers(t *testing.T) {
 	if nilStringPtr(value) == nil || *nilStringPtr(value) != "v" {
 		t.Fatal("nilStringPtr 值错误")
 	}
-	if derefStringValue(nil) != "" {
-		t.Fatal("nil derefStringValue 必须空")
-	}
+	//（derefStringValue 断言已随多 key 机制退役删除。）
 	int64Value := int64(9)
 	if derefInt64Ptr2(nil) != 0 || derefInt64Ptr2(&int64Value) != 9 {
 		t.Fatal("derefInt64Ptr2 错误")

@@ -115,16 +115,13 @@ func TestScopeKeyValidation(t *testing.T) {
 	if _, err := ScopeKey(Scope{Kind: "bogus", AccountRuntimeKey: "acc-1"}); err == nil {
 		t.Fatal("未知 kind 必须报错")
 	}
+	// 账户多 key 退役（2026-12-10）：scope kind "key" 从词表删除，一律拒绝
+	//（既有 key 前缀电路键为可重建运行态）。
 	if _, err := ScopeKey(Scope{Kind: "key", AccountRuntimeKey: "acc-1"}); err == nil {
-		t.Fatal("key scope 缺指纹必须报错")
+		t.Fatal("退役 key scope 必须报错")
 	}
-	keyScope := Scope{Kind: "key", AccountRuntimeKey: "acc-1", KeyFingerprint: "fp"}
-	keyEncoded, err := ScopeKey(keyScope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(keyEncoded, "fp") || !strings.HasPrefix(keyEncoded, "3:key|") {
-		t.Fatalf("key scope 编码不符: %s", keyEncoded)
+	if _, err := ScopeKey(Scope{Kind: "key", AccountRuntimeKey: "acc-1", KeyFingerprint: "fp"}); err == nil {
+		t.Fatal("退役 key scope 即使带指纹也必须报错")
 	}
 	if _, err := ScopeKey(Scope{Kind: "protocol_model", AccountRuntimeKey: "acc-1", ProtocolProfile: "p", RequestLane: "text"}); err == nil {
 		t.Fatal("protocol_model 缺 modelBucket 必须报错")

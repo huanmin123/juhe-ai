@@ -314,11 +314,10 @@ func normalizeBalanceConfigJSONMust(t *testing.T, adapter string, interval int, 
 
 // TestBalanceValueHelpers 覆盖余额探测的值转换助手。
 func TestBalanceValueHelpers(t *testing.T) {
-	if !hasAtLeastOneAPIKey(map[string]any{"api_keys": []any{"sk-a", "sk-b"}}) {
-		t.Fatal("api_keys 列表非空必须命中")
-	}
-	if hasAtLeastOneAPIKey(map[string]any{"api_keys": []any{"  ", ""}}) {
-		t.Fatal("api_keys 全空白不得命中")
+	// 账户多 key 退役（2026-12-10）：hasAtLeastOneAPIKey 只读账户唯一
+	// api_key，api_keys 池键恒 false。
+	if hasAtLeastOneAPIKey(map[string]any{"api_keys": []any{"sk-a", "sk-b"}}) {
+		t.Fatal("api_keys 池键必须被忽略")
 	}
 	if hasAtLeastOneAPIKey(map[string]any{"api_keys": []any{}}) {
 		t.Fatal("空 api_keys 不得命中")

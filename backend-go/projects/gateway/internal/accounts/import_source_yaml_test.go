@@ -88,10 +88,12 @@ codex-api-key:
 	document, source := cpaAdapt(t, yamlInput)
 	// codex-api-key 条目来源类型确定厂商（gpt）可导入；openai-compatibility
 	// 两条 provider 的三个 API Key 条目没有模型列表，无法按模型名推断厂商，
-	// 全部跳过并写一条（去重后的）报告。
+	// 全部跳过并写一条（去重后的）报告。多 key 退役（设计 §5.8）：首个
+	// entry 的多行多 key 内容整条拒绝，提示拆分为单 Key 记录。
 	assertSourceSummary(t, source, 4, 1, 3, 0,
-		"第 1 条来源记录已跳过：来源账户缺少模型列表，无法按模型名推断厂商",
-		"第 2 条来源记录已跳过：来源账户缺少模型列表，无法按模型名推断厂商")
+		"第 1 条来源记录已跳过：多 API Key 账户已退役：请将每把 Key 拆分为独立的单 Key 账户行后导入",
+		"第 2 条来源记录已跳过：来源账户缺少模型列表，无法按模型名推断厂商",
+		"第 1 条来源记录已跳过：来源账户缺少模型列表，无法按模型名推断厂商")
 
 	accounts := cpaAccounts(t, document)
 	if len(accounts) != 1 {
@@ -150,8 +152,9 @@ func TestCPAYAMLSourceAdapterInvalidInputs(t *testing.T) {
 }
 
 func TestCPAYAMLSourceAdapterSkips(t *testing.T) {
-	// Missing key, masked key, oversized list and unsafe base URL all keep
-	// the Node skip messages; the empty config reports the aggregate message.
+	// Missing key, masked key, multi-key list and unsafe base URL all keep
+	// the skip messages（多 key 列表按退役语义拒绝）；the empty config
+	// reports the aggregate message.
 	yamlInput := `openai-compatibility:
   - name: bad-provider
     api-key-entries:
@@ -165,7 +168,7 @@ func TestCPAYAMLSourceAdapterSkips(t *testing.T) {
 	assertSourceSummary(t, source, 4, 0, 4, 1,
 		"第 1 条来源记录已跳过：缺少 API Key",
 		"第 2 条来源记录已跳过：缺少 API Key",
-		"第 3 条来源记录已跳过：API Key 数量超过 10 条",
+		"第 3 条来源记录已跳过：多 API Key 账户已退役：请将每把 Key 拆分为独立的单 Key 账户行后导入",
 		"第 4 条来源记录已跳过：API Key Base URL 不符合上游地址策略",
 	)
 	if source.Mode != importSourceCPA {

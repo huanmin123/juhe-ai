@@ -194,31 +194,40 @@ func TestChatCompletedAndGeminiCandidateHelpers(t *testing.T) {
 	}
 }
 
-// TestProbeExactKeyModelRoutesToSelectedKey 覆盖 Key-model 精准探测的路由、
-// 参数缺失与非 API Key 分支。
-func TestProbeExactKeyModelRoutesToSelectedKey(t *testing.T) {
+// TestProbeExactKeyModelUsesAccountCredential 覆盖 Key-model 精准探测的路由、
+// 参数缺失与凭据缺失分支。账户多 key 退役（2026-12-10）后不再按指纹在 Key 池
+// 内选 Key：探测直接使用账户唯一凭据（input.Credential），凭据缺失在本地短路，
+// 不发上游请求。
+func TestProbeExactKeyModelUsesAccountCredential(t *testing.T) {
 	secret := "exact-key-secret"
+	hits := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		hits++
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = writer.Write([]byte(`{"choices":[{"message":{"content":"` + challengeAnswerFromRequest(request) + `"}}]}`))
 	}))
 	defer upstream.Close()
+	// 凭据缺失 → 本地短路，不得触达上游。
+	bare := testInput(upstream.URL, "chat_json")
+	result := ProbeExactKeyModel(context.Background(), bare, "gpt-test", "chat_json", ProbeOptions{Secret: secret})
+	if result.Outcome != OutcomeTaskFailed || result.ErrorCode != "key_model_key_unavailable" {
+		t.Fatalf("缺失凭据必须报 key_model_key_unavailable: %#v", result)
+	}
+	if hits != 0 {
+		t.Fatalf("缺失凭据不得发上游请求，实际 %d 次", hits)
+	}
+	// 账户唯一凭据直接探测指定模型。
 	input := testInput(upstream.URL, "chat_json")
-	input.APIKeys = []APIKeyInput{
-		{Index: 0, Fingerprint: "fp-a", Credential: CredentialEnvelope{Kind: "api_key", Ciphertext: testEnvelope(t, secret, `{"api_key":"sk-a"}`)}},
-		{Index: 1, Fingerprint: "fp-b", Credential: CredentialEnvelope{Kind: "api_key", Ciphertext: testEnvelope(t, secret, `{"api_key":"sk-b"}`)}},
-	}
-	result := ProbeExactKeyModel(context.Background(), input, " fp-b ", "gpt-test", "chat_json", ProbeOptions{Secret: secret, Timeout: 2 * time.Second})
+	input.Credential = CredentialEnvelope{Kind: "api_key", Ciphertext: testEnvelope(t, secret, `{"api_key":"sk-a"}`)}
+	result = ProbeExactKeyModel(context.Background(), input, "gpt-test", "chat_json", ProbeOptions{Secret: secret, Timeout: 2 * time.Second})
 	if result.Outcome != OutcomeSuccess {
-		t.Fatalf("指定 Key 探测必须成功: %#v", result)
+		t.Fatalf("账户唯一凭据探测必须成功: %#v", result)
 	}
-	// 指纹不存在 → 显式任务失败。
-	result = ProbeExactKeyModel(context.Background(), input, "fp-zzz", "gpt-test", "chat_json", ProbeOptions{Secret: secret})
-	if result.ErrorCode != "key_model_key_unavailable" {
-		t.Fatalf("缺失指纹必须报 key_model_key_unavailable: %#v", result)
+	if hits != 1 {
+		t.Fatalf("有效凭据应发一次上游请求，实际 %d 次", hits)
 	}
 	// 缺路由 → 任务失败。
-	result = ProbeExactKeyModel(context.Background(), input, "fp-a", "  ", "chat_json", ProbeOptions{Secret: secret})
+	result = ProbeExactKeyModel(context.Background(), input, "  ", "chat_json", ProbeOptions{Secret: secret})
 	if result.ErrorCode != "key_model_route_invalid" {
 		t.Fatalf("缺模型必须报 key_model_route_invalid: %#v", result)
 	}

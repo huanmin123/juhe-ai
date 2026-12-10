@@ -156,23 +156,21 @@ func (r *PostgresDirectInputReader) load(ctx context.Context, limit int, kind ca
 }
 
 // decodeCandidateCredential unseals a candidate's credential envelope and
-// returns the plaintext map plus the effective Key pool. 多 Key 放宽（设计
-// docs/functions/AI账户上游余额查询设计.md §3.4）：多 Key 账户照常成为候选，
-// 只有零 Key（无法执行）才拒绝；APIKeyCount 由调用方取 len(keys)。
-func (r *PostgresDirectInputReader) decodeCandidateCredential(accountID, credentialsText string) (map[string]any, []string, error) {
+// returns the plaintext map. 账户多 key 退役（2026-12-10）：凭据恒为账户唯一
+// api_key，缺 Key 的候选直接拒绝（无法执行）。
+func (r *PostgresDirectInputReader) decodeCandidateCredential(accountID, credentialsText string) (map[string]any, error) {
 	plain, err := DecryptV1Envelope(r.secret, credentialsText)
 	if err != nil {
-		return nil, nil, fmt.Errorf("J2 account=%s 凭据解封失败: %w", accountID, err)
+		return nil, fmt.Errorf("J2 account=%s 凭据解封失败: %w", accountID, err)
 	}
 	var credential map[string]any
 	if err := json.Unmarshal(plain, &credential); err != nil {
-		return nil, nil, fmt.Errorf("J2 account=%s 凭据 JSON 无效: %w", accountID, err)
+		return nil, fmt.Errorf("J2 account=%s 凭据 JSON 无效: %w", accountID, err)
 	}
-	keys := EffectiveAPIKeys(credential)
-	if len(keys) == 0 {
-		return nil, nil, fmt.Errorf("J2 account=%s 缺少有效 API Key", accountID)
+	if len(EffectiveAPIKeys(credential)) == 0 {
+		return nil, fmt.Errorf("J2 account=%s 缺少有效 API Key", accountID)
 	}
-	return credential, keys, nil
+	return credential, nil
 }
 
 func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time) (Candidate, error) {
@@ -193,7 +191,7 @@ func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time)
 	if !id.Valid || !systemID.Valid || !credentials.Valid {
 		return Candidate{}, errors.New("J2 PG 候选缺少账户、system account 或凭据")
 	}
-	credential, keys, err := r.decodeCandidateCredential(id.String, credentials.String)
+	credential, err := r.decodeCandidateCredential(id.String, credentials.String)
 	if err != nil {
 		return Candidate{}, err
 	}
@@ -214,7 +212,7 @@ func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time)
 	} else {
 		config = QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}
 	}
-	candidate := Candidate{AccountID: id.String, SystemAccountID: systemID.String, InputVersion: dispatch, ConfigRevision: revision, Provider: candidateProvider(provider), Status: status.String, Schedulable: schedulable.Valid && schedulable.Int64 == 1, BalanceEnabled: enabled.Valid && enabled.Int64 == 1, FirstProbe: !enabled.Valid || enabled.Int64 == 0, Recovery: !next.Valid && enabled.Valid && enabled.Int64 == 1, APIKeyCount: len(keys), APIKey: CredentialEnvelope{Kind: "api_key", Ciphertext: credentials.String}, CredentialFingerprint: strings.TrimSpace(fingerprint.String), ConfigJSON: strings.TrimSpace(configJSON.String), ProxyProfileID: strings.TrimSpace(proxyID.String), BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), Config: config, IssuedAt: now, ExpiresAt: now.Add(r.ttl)}
+	candidate := Candidate{AccountID: id.String, SystemAccountID: systemID.String, InputVersion: dispatch, ConfigRevision: revision, Provider: candidateProvider(provider), Status: status.String, Schedulable: schedulable.Valid && schedulable.Int64 == 1, BalanceEnabled: enabled.Valid && enabled.Int64 == 1, FirstProbe: !enabled.Valid || enabled.Int64 == 0, Recovery: !next.Valid && enabled.Valid && enabled.Int64 == 1, APIKeyCount: 1, APIKey: CredentialEnvelope{Kind: "api_key", Ciphertext: credentials.String}, CredentialFingerprint: strings.TrimSpace(fingerprint.String), ConfigJSON: strings.TrimSpace(configJSON.String), ProxyProfileID: strings.TrimSpace(proxyID.String), BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), Config: config, IssuedAt: now, ExpiresAt: now.Add(r.ttl)}
 	if next.Valid {
 		value, err := time.Parse(time.RFC3339Nano, next.String)
 		if err != nil {

@@ -1093,55 +1093,22 @@ BEGIN
 END
 $$`,
 	},
+	// 账户内多 Key 运行态两表（account_api_key_runtime_states /
+	// account_api_key_pool_probe_cursors）2026-12-10 随「AI 账户多 key 退役与
+	// 批量多账户创建设计」§7.3 整体退役：账户内 key 池调度、状态、探针游标
+	// 与专用恢复链全部退场（运行时读写方由 W2/W3/W4 批次删除），fresh DDL 不
+	// 再建表；存量库两表由破坏相 DROP TABLE 承接（revision 46，DDL-only 空号，
+	// 与 revision 44 usage-scope-range-retirement 同口径），运行态为可重建
+	// 数据，不做定向备份之外的保留。
 	{
 		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE TABLE IF NOT EXISTS account_api_key_runtime_states (
-      id text PRIMARY KEY,
-      system_account_id text NOT NULL,
-      account_id text NOT NULL,
-      key_fingerprint text NOT NULL,
-      key_index integer NOT NULL DEFAULT 0,
-      credential_revision text,
-      status text NOT NULL DEFAULT 'active',
-      failure_count integer NOT NULL DEFAULT 0,
-      consecutive_failures integer NOT NULL DEFAULT 0,
-      success_count bigint NOT NULL DEFAULT 0,
-      cooldown_until text,
-      next_probe_at text,
-      probe_backoff_seconds integer NOT NULL DEFAULT 0,
-      recovery_started_at text,
-      last_attempt_at text,
-      last_success_at text,
-      last_failure_at text,
-      last_error_code text,
-      last_error_message text,
-      last_trace_id text,
-      last_probe_at text,
-      probe_claim_token text,
-      probe_claimed_until text,
-      created_at text NOT NULL,
-      updated_at text NOT NULL,
-      FOREIGN KEY (system_account_id) REFERENCES system_accounts(id) ON DELETE CASCADE,
-      FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-    )`,
+		Source:     "account-apikey-pool-retirement",
+		SQL:        `DROP TABLE IF EXISTS juhe_business.account_api_key_runtime_states`,
 	},
 	{
 		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE TABLE IF NOT EXISTS account_api_key_pool_probe_cursors (
-      account_id text NOT NULL,
-      purpose text NOT NULL CHECK (purpose IN ('health_check', 'cooldown_retest')),
-      last_completed_key_fingerprint text,
-      key_set_fingerprint text NOT NULL,
-      config_revision integer NOT NULL,
-      dispatch_revision bigint,
-      cooldown_generation text,
-      source_config_revision integer,
-      updated_at text NOT NULL,
-      PRIMARY KEY (account_id, purpose),
-      FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-    )`,
+		Source:     "account-apikey-pool-retirement",
+		SQL:        `DROP TABLE IF EXISTS juhe_business.account_api_key_pool_probe_cursors`,
 	},
 	{
 		SchemaName: "juhe_business",
@@ -1966,13 +1933,19 @@ $$`,
 		// 2026-11-29 用户裁决：放弃 rev26→38 途经的旧形状触发器兼容，以
 		// fresh 形状为基准）——任何「列集超出当前库」形状的触发器函数装入
 		// 旧形状库都是毒（语句级触发器 0 行 UPDATE 也执行，生产两次 42703
-		// 实证）。DO 包装按 accounts 列形状四选一：
+		// 实证）。DO 包装按 accounts 列形状五选一：
 		//   - account_type 在位（fresh 库、revision 38 更名后到 rev39 之前）：
-		//     走 rev45 原文（下方 verbatim 保留，ROW 比较无 vendor_code——
-		//     fresh bootstrap 建表已是 revision 45 终态）；
-		//   - account_type 缺席且 vendor_code 缺席（revision 45 删列后的目标
-		//     形状，fresh 库 upgrade 路径同形状）：走
-		//     DirtyTriggersStatementRev45SQL（ROW 比较不再引用 vendor_code）；
+		//     走 rev46 原文（下方 verbatim 保留，ROW 比较无 vendor_code、无
+		//     key 池运行态触发器——fresh bootstrap 建表已是 revision 46 终态，
+		//     account_api_key_runtime_states 已随 rev46 退役）；
+		//   - account_type 缺席、vendor_code 缺席且 key 池运行态表缺席
+		//     （revision 46 删表后的目标形状，fresh 库 upgrade 路径同形状）：
+		//     走 DirtyTriggersStatementRev46SQL（无 key 池触发器与函数，臂内
+		//     附带卸载残留函数）；
+		//   - account_type 缺席、vendor_code 缺席且 key 池运行态表在位
+		//     （revision 45 存量形状，upgrade 停写窗内破坏相 DROP 之前的加法
+		//     相途经形态）：走 DirtyTriggersStatementRev45SQL（ROW 比较不再
+		//     引用 vendor_code，key 池触发器与表同在）；
 		//   - account_type 缺席且 vendor_code 在位（revision 39-44 存量形状）：
 		//     走 DirtyTriggersStatementRev39SQL（该时点冻结文本仍引用
 		//     vendor_code，与列在位的库自洽）；
@@ -2449,17 +2422,6 @@ BEGIN
 END;
 $function$;
 
-CREATE OR REPLACE FUNCTION account_list_availability_runtime_state_dirty_trigger()
-RETURNS trigger
-LANGUAGE plpgsql
-SET search_path = juhe_business, public
-AS $function$
-BEGIN
-  PERFORM juhe_business.account_list_availability_mark_dirty_accounts(ARRAY[COALESCE(NEW.account_id, OLD.account_id)], 'api_key_runtime_changed');
-  RETURN COALESCE(NEW, OLD);
-END;
-$function$;
-
 CREATE OR REPLACE FUNCTION account_list_availability_circuit_dirty_trigger()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -2545,10 +2507,6 @@ DROP TRIGGER IF EXISTS account_list_availability_tags ON account_tags;
 CREATE TRIGGER account_list_availability_tags
 AFTER UPDATE OR DELETE ON account_tags
 FOR EACH ROW EXECUTE FUNCTION account_list_availability_tags_dirty_trigger();
-DROP TRIGGER IF EXISTS account_list_availability_api_key_runtime ON account_api_key_runtime_states;
-CREATE TRIGGER account_list_availability_api_key_runtime
-AFTER INSERT OR UPDATE OR DELETE ON account_api_key_runtime_states
-FOR EACH ROW EXECUTE FUNCTION account_list_availability_runtime_state_dirty_trigger();
 DROP TRIGGER IF EXISTS account_list_availability_circuits ON account_circuit_incidents;
 CREATE TRIGGER account_list_availability_circuits
 AFTER INSERT OR UPDATE OR DELETE ON account_circuit_incidents
@@ -2568,6 +2526,8 @@ DROP TRIGGER IF EXISTS account_list_availability_proxies ON proxy_profiles;
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_proxy_dirty_trigger();
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_mark_dirty_proxy(text, text);
 ` +
+			dirtyTriggersShapeGuardRev46Head +
+			DirtyTriggersStatementRev46SQL +
 			dirtyTriggersShapeGuardRev45Head +
 			DirtyTriggersStatementRev45SQL +
 			dirtyTriggersShapeGuardRev39Head +

@@ -1,11 +1,15 @@
 // Package accountquality 迁移 J3c 账户质量任务族：
 //   - account-quality-refresh（stats-worker，统计 writer：EWMA/成功率/质量分刷新与清理）
 //   - account-quality-failure-precheck-queue（ops-worker，账户可用性状态 writer）
-//   - account-api-key-cooldown-retest / -queue（ops-worker，账户内 API Key 复测）
+//
+// 历史第三个任务 account-api-key-cooldown-retest / -queue（账户内 API Key
+// 复测）已随账户多 key 退役（2026-12-10）删除：key 级冷却复测读写的是已
+// DROP 的 account_api_key_runtime_states 表；账户级冷却复测由 J1 冷却恢复道
+// 承载。账户级 precheck 的失败前置确认入队（refresh → precheck queue）保留。
 //
 // 触发条件、批大小、fence/CAS、失败终态与中文文案逐字段对齐 Node
-// backend/src/modules/background/{account-probe-jobs,account-quality-failure-precheck.service,
-// account-api-key-cooldown-retest.service}.ts 与 backend/src/storage/account-quality.repository.ts。
+// backend/src/modules/background/{account-probe-jobs,account-quality-failure-precheck.service}.ts
+// 与 backend/src/storage/account-quality.repository.ts。
 // 与 gateway 的衔接只经窄 port（Prober/AccountReader/Mutator 等），测试以 mock 闭环。
 package accountquality
 
@@ -22,33 +26,31 @@ const (
 )
 
 // 刷新与清理常量（Node account-quality.repository.ts 顶部常量）。
+// 账户多 key 退役（2026-12-10）：key 级冷却复测的额度恢复常量
+// （APIKeyQuotaObservationTimeout / CooldownDefaultDeferSeconds /
+// CooldownQuotaMinDeferSeconds / QuotaRecovery*ErrorCode /
+// APIKeyGenericQuotaInterval）随 `account-api-key-cooldown-retest` worker
+// 退役删除；额度恢复 hint 解析（quota.go）同批退役。
 const (
-	UnknownQualityScore            = 1_000_000
-	FailurePenaltyMs               = 60_000
-	StalePenaltyMs                 = 5_000
-	UnknownStatePenaltyMs          = 10_000
-	AgePenaltyCapMs                = 10_000
-	QualityCleanupBatchLimit       = 1000
-	QualityLookupChunkSize         = 500
-	DirtyAccountBatchLimit         = 500
-	PrecheckMinRequests            = 5
-	PrecheckMinErrors              = 2
-	PrecheckFrequentErrors         = 5
-	PrecheckMaxSuccessRate         = 0.5
-	PrecheckCandidateLimitMax      = 100
-	PrecheckOffsetMax              = 1_000_000
-	RecentPrecheckRetention        = 30 * time.Minute
-	APIKeyQuotaObservationTimeout  = 30 * 24 * time.Hour
-	CooldownDefaultDeferSeconds    = 60
-	CooldownQuotaMinDeferSeconds   = 60
-	AccountStatusTemporaryUnavail  = "temporary_unavailable"
-	AccountStatusRateLimited       = "rate_limited"
-	AccountStatusError             = "error"
-	AccountStatusActive            = "active"
-	QuotaRecoveryTimeoutErrorCode  = "api_key_quota_recovery_timeout"
-	QuotaRecoveryGenericErrorCode  = "api_key_quota_insufficient"
-	QuotaRecoveryExplicitErrorCode = "api_key_quota_insufficient_reset"
-	APIKeyGenericQuotaInterval     = time.Hour
+	UnknownQualityScore           = 1_000_000
+	FailurePenaltyMs              = 60_000
+	StalePenaltyMs                = 5_000
+	UnknownStatePenaltyMs         = 10_000
+	AgePenaltyCapMs               = 10_000
+	QualityCleanupBatchLimit      = 1000
+	QualityLookupChunkSize        = 500
+	DirtyAccountBatchLimit        = 500
+	PrecheckMinRequests           = 5
+	PrecheckMinErrors             = 2
+	PrecheckFrequentErrors        = 5
+	PrecheckMaxSuccessRate        = 0.5
+	PrecheckCandidateLimitMax     = 100
+	PrecheckOffsetMax             = 1_000_000
+	RecentPrecheckRetention       = 30 * time.Minute
+	AccountStatusTemporaryUnavail = "temporary_unavailable"
+	AccountStatusRateLimited      = "rate_limited"
+	AccountStatusError            = "error"
+	AccountStatusActive           = "active"
 )
 
 // FailurePrecheckCandidate 等价 Node AccountQualityFailurePrecheckCandidate。
@@ -96,22 +98,9 @@ type RefreshResult struct {
 	WindowEndedAt   string
 }
 
-// CooldownProbeCandidate 等价 Node AccountApiKeyRuntimeProbeCandidate。
-type CooldownProbeCandidate struct {
-	AccountID             string
-	AccountName           string
-	KeyFingerprint        string
-	KeyIndex              int
-	APIKey                string
-	Status                string
-	NextProbeAt           string
-	StateUpdatedAt        string
-	AccountConfigRevision int64
-	ProbeClaimToken       string
-	ProbeClaimedUntil     string
-	RecoveryStartedAt     string
-	LastErrorCode         string
-}
+// CooldownProbeCandidate 已随 `account-api-key-cooldown-retest` worker 退役
+// 删除（账户多 key 退役 2026-12-10）：key 级冷却复测候选读取的是已 DROP 的
+// account_api_key_runtime_states 表；账户级冷却复测由 J1 冷却恢复道承载。
 
 // ProbeEvidence 是 Prober 观测到的传输层证据，用于可复现地分类探针结果
 // （等价 Node automaticAccountProbeOutcome 的 evidence 入参）。

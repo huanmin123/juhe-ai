@@ -47,10 +47,8 @@ export interface AccountFormModel {
   protocolFace: string
   groupId?: string
   group?: GroupSelection
+  /** 唯一上游凭据（账户多 key 退役设计 §4）：创建态粘贴多把 Key 时提交走批量创建。 */
   apiKey: string
-  apiKeys: string[]
-  apiKeyStrategy: 'round_robin' | 'weighted_round_robin' | 'failover'
-  apiKeyWeights: number[]
   baseUrl: string
   accountExpiresAt?: Dayjs | null
   concurrencyLimit: number

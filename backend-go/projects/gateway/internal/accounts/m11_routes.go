@@ -5,7 +5,6 @@ package accounts
 // /my-accounts surfaces both expose them):
 //
 //	GET  /{id}/advanced                      (account-detail.routes.ts)
-//	GET  /{id}/api-key-runtime               (account-detail.routes.ts)
 //	GET  /{id}/balance/details               (account-balance.routes.ts)
 //	POST /{id}/balance/refresh               (account-balance.routes.ts)
 //	POST /balance/test-draft                 (account-balance.routes.ts)
@@ -38,7 +37,6 @@ func (d *Deps) mountM11Routes(k *kernel.Kernel, prefix string) {
 		self   http.Handler
 	}{
 		{"/accounts/{id}/advanced", "GET", admin(d.scoped(d.advanced(false))), self(d.scoped(d.advanced(true)))},
-		{"/accounts/{id}/api-key-runtime", "GET", admin(d.scoped(d.apiKeyRuntime(false))), self(d.scoped(d.apiKeyRuntime(true)))},
 		{"/accounts/{id}/balance/details", "GET", admin(d.scoped(d.balanceDetails(false))), self(d.scoped(d.balanceDetails(true)))},
 		{"/accounts/{id}/balance/refresh", "POST", admin(d.scoped(d.balanceRefresh(false))), self(d.scoped(d.balanceRefresh(true)))},
 		{"/accounts/balance/test-draft", "POST", admin(d.scoped(d.balanceTestDraft(false))), self(d.scoped(d.balanceTestDraft(true)))},
@@ -108,36 +106,7 @@ func (d *Deps) advanced(selfOnly bool) http.HandlerFunc {
 	}
 }
 
-// ---- GET /{id}/api-key-runtime ----
-
-func (d *Deps) apiKeyRuntime(selfOnly bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		setNoStoreHeaders(w)
-		account, err := d.Store.FindAPIKeyRuntimeAccount(r.Context(), r.PathValue("id"), d.m11Scope(r, selfOnly))
-		if err != nil {
-			d.writeM11ReadError(w, err)
-			return
-		}
-		if account == nil {
-			kernel.WriteError(w, http.StatusNotFound, "账户不存在")
-			return
-		}
-		if account.AccessType == "authorized" {
-			kernel.WriteError(w, http.StatusForbidden, "授权实例不能查看来源账户 API Key 运行明细")
-			return
-		}
-		runtime, err := d.Store.LoadAPIKeyRuntimeResponse(r.Context(), account)
-		if err != nil {
-			d.writeM11ReadError(w, err)
-			return
-		}
-		if runtime == nil {
-			kernel.WriteError(w, http.StatusForbidden, "无权查看账户 API Key 运行明细")
-			return
-		}
-		kernel.WriteOK(w, runtime, "")
-	}
-}
+// GET /{id}/api-key-runtime 读已随账户内多 Key 机制退役删除。
 
 // ---- GET /{id}/balance/details ----
 
@@ -907,8 +876,7 @@ func (d *Deps) groupBinding(selfOnly bool) http.HandlerFunc {
 
 // writeM11ReadError renders the unexpected read error as the Node 500 shape.
 func (d *Deps) writeM11ReadError(w http.ResponseWriter, err error) {
-	// BUG-0248：原始错误改走注入的 slog。调用面跨
-	// api_key_runtime_revalidate.go，签名保持 (w, err)，无 path/id 上下文。
+	// BUG-0248：原始错误改走注入的 slog。签名保持 (w, err)，无 path/id 上下文。
 	if d.Log != nil {
 		d.Log.Error("accounts m11 slice internal error", "error", err.Error())
 	}

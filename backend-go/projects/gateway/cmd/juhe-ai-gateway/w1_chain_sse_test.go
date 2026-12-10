@@ -1088,14 +1088,10 @@ func TestW1VConfirmProtocolSuccessArms(t *testing.T) {
 	// 协议未验证成功：直接返回（1791）。
 	loop.confirmProtocolSuccessSideEffects(context.Background(), gatewaydispatch.UpstreamDispatchResult{}, gatewayresponse.UpstreamResponseHandlingResult{})
 
-	// 两个结算闭包都报错：各写一条 warn 日志（1795 / 1804），不改写响应。
-	loop.confirmProtocolSuccessSideEffects(context.Background(),
-		gatewaydispatch.UpstreamDispatchResult{
-			Account:                          gatewaydispatch.AccountCandidate{ID: "acc_w1v"},
-			ConfirmSameAccountApiKeyFailures: func() error { return errors.New("w1v: 轮转失败结算未完成") },
-			ConfirmAccountAPIKeySuccess:      func() error { return errors.New("w1v: 成功结算未完成") },
-		},
-		gatewayresponse.UpstreamResponseHandlingResult{ProtocolValidatedSuccess: true})
+	// （Key 轮转失败/成功结算闭包臂已随多 key 机制退役删除：
+	// UpstreamDispatchResult 不再携带 ConfirmSameAccountApiKeyFailures /
+	// ConfirmAccountAPIKeySuccess。）
+	_ = loop
 	if len(sink.inputs) != 0 {
 		t.Fatalf("结算失败不应渲染响应: %+v", sink.inputs)
 	}

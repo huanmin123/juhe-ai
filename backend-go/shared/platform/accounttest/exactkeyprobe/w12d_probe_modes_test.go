@@ -17,8 +17,7 @@ func w12dProbeInput(baseURL, mode, protocol string) Input {
 	input := testInput(baseURL, mode)
 	input.Provider = protocol
 	input.HealthModel = "w12d-model"
-	input.KeySetFingerprint = "keyset-w12d"
-	input.APIKeys = []APIKeyInput{{Index: 0, Fingerprint: "fp-w12d", Credential: CredentialEnvelope{Kind: "api_key"}}}
+	input.Credential = CredentialEnvelope{Kind: "api_key"}
 	return input
 }
 
@@ -71,8 +70,8 @@ func TestW12dProbeEndpointModeMatrix(t *testing.T) {
 				input.Provider = "gemini"
 				input.ProtocolProfileID = "profile_gemini_native_v1beta"
 			}
-			input.APIKeys[0].Credential.Ciphertext = testEnvelope(t, "w12d-probe-secret", `{"api_key":"sk-w12d"}`)
-			result := ProbeOpenAI(context.Background(), input, input.APIKeys[0].Credential, ProbeOptions{Secret: "w12d-probe-secret", Timeout: 2 * time.Second, MaxResponseBytes: 8192})
+			input.Credential.Ciphertext = testEnvelope(t, "w12d-probe-secret", `{"api_key":"sk-w12d"}`)
+			result := ProbeOpenAI(context.Background(), input, input.Credential, ProbeOptions{Secret: "w12d-probe-secret", Timeout: 2 * time.Second, MaxResponseBytes: 8192})
 			if tc.requireSuccess && result.Outcome != OutcomeSuccess {
 				t.Fatalf("mode=%s result=%+v", tc.mode, result)
 			}
@@ -88,7 +87,7 @@ func TestW12dProbeEndpointModeMatrix(t *testing.T) {
 	// isSupportedDirectProfile 契约保证不可达，属防御守卫）。
 	badMode := w12dProbeInput(server.URL, "teleport_json", "gpt")
 	badMode.ProtocolProfileID = "profile_gpt_openai_v1"
-	result := ProbeOpenAI(context.Background(), badMode, badMode.APIKeys[0].Credential, ProbeOptions{Secret: "s", Timeout: time.Second})
+	result := ProbeOpenAI(context.Background(), badMode, badMode.Credential, ProbeOptions{Secret: "s", Timeout: time.Second})
 	if result.Outcome != OutcomeTaskFailed || result.ErrorCode != "invalid_input" {
 		t.Fatalf("unknown mode: %+v", result)
 	}
@@ -98,8 +97,8 @@ func TestW12dProbeEndpointModeMatrix(t *testing.T) {
 func TestW12dProbeTransportAndVerifyArms(t *testing.T) {
 	// 不可达端口 → transportFailure。
 	dead := w12dProbeInput("http://127.0.0.1:1", "chat_json", "gpt")
-	dead.APIKeys[0].Credential.Ciphertext = testEnvelope(t, "s", `{"api_key":"sk"}`)
-	result := ProbeOpenAI(context.Background(), dead, dead.APIKeys[0].Credential, ProbeOptions{Secret: "s", Timeout: 500 * time.Millisecond})
+	dead.Credential.Ciphertext = testEnvelope(t, "s", `{"api_key":"sk"}`)
+	result := ProbeOpenAI(context.Background(), dead, dead.Credential, ProbeOptions{Secret: "s", Timeout: 500 * time.Millisecond})
 	if result.Outcome != OutcomeUpstreamFailed {
 		t.Fatalf("transport failure outcome=%s err=%s", result.Outcome, result.ErrorCode)
 	}
@@ -109,8 +108,8 @@ func TestW12dProbeTransportAndVerifyArms(t *testing.T) {
 	}))
 	defer badBody.Close()
 	wrong := w12dProbeInput(badBody.URL, "chat_json", "gpt")
-	wrong.APIKeys[0].Credential.Ciphertext = testEnvelope(t, "s", `{"api_key":"sk"}`)
-	result = ProbeOpenAI(context.Background(), wrong, wrong.APIKeys[0].Credential, ProbeOptions{Secret: "s", Timeout: time.Second})
+	wrong.Credential.Ciphertext = testEnvelope(t, "s", `{"api_key":"sk"}`)
+	result = ProbeOpenAI(context.Background(), wrong, wrong.Credential, ProbeOptions{Secret: "s", Timeout: time.Second})
 	if result.Outcome != OutcomeHTTPFailure || result.ErrorCode != "upstream_protocol_invalid" {
 		t.Fatalf("protocol invalid: %+v", result)
 	}
@@ -120,8 +119,8 @@ func TestW12dProbeTransportAndVerifyArms(t *testing.T) {
 	}))
 	defer errStatus.Close()
 	forbidden := w12dProbeInput(errStatus.URL, "chat_json", "gpt")
-	forbidden.APIKeys[0].Credential.Ciphertext = testEnvelope(t, "s", `{"api_key":"sk"}`)
-	result = ProbeOpenAI(context.Background(), forbidden, forbidden.APIKeys[0].Credential, ProbeOptions{Secret: "s", Timeout: time.Second})
+	forbidden.Credential.Ciphertext = testEnvelope(t, "s", `{"api_key":"sk"}`)
+	result = ProbeOpenAI(context.Background(), forbidden, forbidden.Credential, ProbeOptions{Secret: "s", Timeout: time.Second})
 	if result.Outcome != OutcomeHTTPFailure || result.ErrorCode != "upstream_http_status" {
 		t.Fatalf("http status: %+v", result)
 	}
@@ -131,8 +130,8 @@ func TestW12dProbeTransportAndVerifyArms(t *testing.T) {
 	}))
 	defer huge.Close()
 	capped := w12dProbeInput(huge.URL, "chat_json", "gpt")
-	capped.APIKeys[0].Credential.Ciphertext = testEnvelope(t, "s", `{"api_key":"sk"}`)
-	result = ProbeOpenAI(context.Background(), capped, capped.APIKeys[0].Credential, ProbeOptions{Secret: "s", Timeout: time.Second, MaxResponseBytes: 128})
+	capped.Credential.Ciphertext = testEnvelope(t, "s", `{"api_key":"sk"}`)
+	result = ProbeOpenAI(context.Background(), capped, capped.Credential, ProbeOptions{Secret: "s", Timeout: time.Second, MaxResponseBytes: 128})
 	if result.Outcome == OutcomeSuccess {
 		t.Fatalf("oversized body must fail: %+v", result)
 	}
@@ -146,7 +145,7 @@ func TestW12dProbeRequestValidationArms(t *testing.T) {
 	options := ProbeOptions{Now: func() time.Time { return now }}
 	// 空 route 返回路由缺失。
 	apiKey := testInput("http://127.0.0.1:1", "chat_json")
-	result := ProbeExactKeyModel(context.Background(), apiKey, "fp", " ", " ", options)
+	result := ProbeExactKeyModel(context.Background(), apiKey, " ", " ", options)
 	if result.Outcome != OutcomeTaskFailed || result.ErrorCode != "key_model_route_invalid" {
 		t.Fatalf("route missing: %+v", result)
 	}

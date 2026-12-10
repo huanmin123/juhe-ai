@@ -20,7 +20,7 @@ func TestStateJSONRoundTrip(t *testing.T) {
 	successAt := retryAt.Add(-2 * time.Minute)
 	state := State{
 		CapabilityKey: CapabilityKey{
-			CredentialSourceAccountID: "src-1", KeyFingerprint: "fp-1", ClientModel: "m",
+			CredentialSourceAccountID: "src-1", ClientModel: "m",
 			ClientEndpointFamily: "responses", FinalUpstreamModel: "up", UpstreamEndpointMode: "responses_json",
 			DispatchRevision: 3,
 		},
@@ -67,7 +67,7 @@ func TestStateJSONRoundTrip(t *testing.T) {
 
 func TestCapabilityKeyValidateAndHash(t *testing.T) {
 	valid := CapabilityKey{
-		CredentialSourceAccountID: "src", KeyFingerprint: "fp", ClientModel: "m",
+		CredentialSourceAccountID: "src", ClientModel: "m",
 		ClientEndpointFamily: "responses", FinalUpstreamModel: "up", UpstreamEndpointMode: "responses_json",
 		DispatchRevision: 1,
 	}
@@ -75,8 +75,8 @@ func TestCapabilityKeyValidateAndHash(t *testing.T) {
 		t.Fatalf("合法键不应报错: %v", err)
 	}
 	missing := valid
-	missing.KeyFingerprint = " "
-	if err := missing.Validate(); err == nil || !strings.Contains(err.Error(), "keyFingerprint") {
+	missing.ClientModel = " "
+	if err := missing.Validate(); err == nil || !strings.Contains(err.Error(), "clientModel") {
 		t.Fatalf("缺失字段应报错: %v", err)
 	}
 	zeroRevision := valid

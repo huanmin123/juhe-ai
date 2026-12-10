@@ -3,6 +3,9 @@ package accountquality
 // w13: SystemInsufficientQuotaRuleMatches 的 429 边界矩阵，与 gateway 侧
 // chain_error_policy.go 同一契约 —— 429 只认稳定额度错误码精确命中
 // （普通频控与裸 429 排除，不读文本白名单）；402/403 维持既有语义。
+//
+// 多 key 退役（2026-12-10）：被测规则 SystemInsufficientQuotaRuleMatches
+// 仍由探针分类消费（quota_rules.go），测试原样恢复。
 
 import "testing"
 

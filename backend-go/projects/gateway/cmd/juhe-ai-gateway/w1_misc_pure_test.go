@@ -934,43 +934,5 @@ func TestW1UTrafficRuntimeMigratorBridge(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// chain_apikey_rotation_redis.go：NextIndex 剩余错误分支
-// （happy path / 键名 / TTL / nil 构造已由 chain_account_locks_test.go 覆盖）
-// ---------------------------------------------------------------------------
-
-func TestW1UChainAPIKeyRotationCounterRemainingBranches(t *testing.T) {
-	ctx := context.Background()
-	var nilCounter *chainAPIKeyRotationRedisCounter
-	// modulo 守卫先于 nil 接收者检查：nil 适配器 + modulo<=0 仍返回 (0, nil)。
-	if got, err := nilCounter.NextIndex(ctx, "acc", "round-robin", 0); err != nil || got != 0 {
-		t.Fatalf("nil 接收者 modulo 0 = (%d, %v)，want (0, nil)", got, err)
-	}
-	if _, err := nilCounter.NextIndex(ctx, "acc", "round-robin", 3); err == nil {
-		t.Fatal("nil 接收者必须报错")
-	} else if !strings.Contains(err.Error(), "缺少客户端") {
-		t.Errorf("nil 接收者错误 = %v，want 包含 缺少客户端", err)
-	}
-	// 结构非 nil 但客户端字段为 nil。
-	empty := &chainAPIKeyRotationRedisCounter{}
-	if _, err := empty.NextIndex(ctx, "acc", "round-robin", 3); err == nil {
-		t.Fatal("nil 客户端字段必须报错")
-	}
-	// 上游不可达 → eval 错误透传。
-	mr, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("miniredis: %v", err)
-	}
-	dead := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = dead.Close() })
-	mr.Close()
-	if _, err := (&chainAPIKeyRotationRedisCounter{client: dead}).NextIndex(ctx, "acc", "round-robin", 3); err == nil {
-		t.Fatal("Redis 不可用时 NextIndex 必须报错")
-	}
-	// 存活客户端的基线返回（与既有测试不同账户，验证剩余分支仍走正常脚本）。
-	live := w1uSetupRedis(t)
-	liveCounter := &chainAPIKeyRotationRedisCounter{client: live}
-	if got, err := liveCounter.NextIndex(ctx, "acc-w1u-rest", "weighted", 5); err != nil || got != 0 {
-		t.Fatalf("存活客户端 NextIndex = (%d, %v)，want (0, nil)", got, err)
-	}
-}
+// （chain_apikey_rotation_redis.go 与轮换计数器已随多 key 机制退役整文件删除，
+// NextIndex 分支单测一并删除。）

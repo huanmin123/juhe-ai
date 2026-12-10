@@ -18,11 +18,11 @@ import (
 // and non-secret configuration only) — raw secret material (api_key values,
 // tokens) is never returned.
 
-// CloneCredentialOptions mirrors AccountCloneCredentialOptions.
+// CloneCredentialOptions mirrors AccountCloneCredentialOptions. 多 Key 池元
+// 数据字段（api_key_count/api_key_strategy/api_key_weights）随多 Key 退役删
+// 除（AI账户多key退役与批量多账户创建设计 §5.8）：克隆语义为单 Key 元数据
+// 回显，用户重建时单 Key 填入。
 type CloneCredentialOptions struct {
-	APIKeyCount             *int           `json:"api_key_count,omitempty"`
-	APIKeyStrategy          *string        `json:"api_key_strategy,omitempty"`
-	APIKeyWeights           []int          `json:"api_key_weights,omitempty"`
 	BaseURL                 *string        `json:"base_url,omitempty"`
 	SupportedEndpointModes  []string       `json:"supported_endpoint_modes,omitempty"`
 	TierID                  *string        `json:"tier_id,omitempty"`
@@ -475,33 +475,13 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 
 // projectCloneCredentialOptions mirrors projectCloneCredentialOptions: counts
 // and configuration survive, secret material does not. OAuth 专属字段已随
-// 账户形态退场删除。
+// 账户形态退场删除；api_key_count/api_key_strategy/api_key_weights 池元数据
+// 投影随多 Key 退役删除（多 key 退役设计 §5.8）。
 // capabilityDomain 用于五域退役分路（2026-11-21 五域退役设计 §3）：五域克隆
 // 不透传 supported_endpoint_modes（凭据现值键不进克隆预填，历史残留键一并
 // 忽略）；chat 保留凭据现值透传。
 func projectCloneCredentialOptions(capabilityDomain string, credentials Credentials) CloneCredentialOptions {
 	out := CloneCredentialOptions{}
-	if count := cloneCredentialAPIKeyCount(credentials); count > 0 {
-		out.APIKeyCount = &count
-	}
-	if strategy, ok := credentials["api_key_strategy"].(string); ok {
-		switch strategy {
-		case "round_robin", "weighted_round_robin", "failover":
-			text := strategy
-			out.APIKeyStrategy = &text
-		}
-	}
-	if list, ok := credentials["api_key_weights"].([]any); ok {
-		weights := []int{}
-		for _, item := range list {
-			number, ok := item.(float64)
-			if !ok || number != float64(int(number)) || int(number) < 1 || int(number) > 100 {
-				continue
-			}
-			weights = append(weights, int(number))
-		}
-		out.APIKeyWeights = weights
-	}
 	out.BaseURL = credentialTextPointer(credentials, "base_url")
 	if !accountscore.EndpointModesDeclarationRetired(capabilityDomain) {
 		if modes := storedEndpointModes(credentials["supported_endpoint_modes"]); len(modes) > 0 {
@@ -520,25 +500,6 @@ func projectCloneCredentialOptions(capabilityDomain string, credentials Credenti
 		out.QuotaRecoveryPolicy = policy
 	}
 	return out
-}
-
-func cloneCredentialAPIKeyCount(credentials Credentials) int {
-	if list, ok := credentials["api_keys"].([]any); ok {
-		count := 0
-		for _, item := range list {
-			if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
-				count++
-			}
-		}
-		if count > 50 {
-			return 50
-		}
-		return count
-	}
-	if text, ok := credentials["api_key"].(string); ok && strings.TrimSpace(text) != "" {
-		return 1
-	}
-	return 0
 }
 
 func credentialTextPointer(credentials Credentials, key string) *string {

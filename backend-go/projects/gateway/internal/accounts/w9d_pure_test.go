@@ -76,18 +76,19 @@ func TestW9DBalanceConfigArms(t *testing.T) {
 	if _, err := NormalizeAccountBalanceConfig(map[string]any{"adapter": "custom", "custom": map[string]any{"path": "/x", "totalPointer": "/t", "usedPointer": "/u"}}); err != nil {
 		t.Fatalf("total+used custom err=%v", err)
 	}
-	// 能力校验矩阵。
-	creds := Credentials{"api_keys": []any{" sk-1 ", "sk-1", "sk-2", 3, ""}}
-	if got := EffectiveAccountApiKeys(creds); len(got) != 2 || got[0] != "sk-1" || got[1] != "sk-2" {
+	// 能力校验矩阵。单键语义（多 key 退役 2026-12-10）：只读 api_key，
+	// api_keys 池键不再是凭据契约的一部分。
+	creds := Credentials{"api_key": " legacy "}
+	if got := EffectiveAccountApiKeys(creds); len(got) != 1 || got[0] != "legacy" {
 		t.Fatalf("effective keys=%v", got)
 	}
-	if got := EffectiveAccountApiKeys(Credentials{"api_key": " legacy "}); len(got) != 1 || got[0] != "legacy" {
-		t.Fatalf("legacy key=%v", got)
+	if got := EffectiveAccountApiKeys(Credentials{}); len(got) != 0 {
+		t.Fatalf("empty keys=%v", got)
 	}
 	if got := EffectiveAccountApiKeys(nil); len(got) != 0 {
 		t.Fatalf("nil keys=%v", got)
 	}
-	if n := EffectiveAccountApiKeyCount(creds); n != 2 {
+	if n := EffectiveAccountApiKeyCount(creds); n != 1 {
 		t.Fatalf("count=%d", n)
 	}
 	if _, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{AuthorizedInstance: true}, true); err == nil {

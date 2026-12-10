@@ -87,23 +87,10 @@ func normalizeModelMappingBody(object map[string]any) (ModelMapping, bool) {
 // 接收连接集合，连接由 vendor + capabilityDomain + protocolFamily 派生。
 
 // requiredAccountCredentialSource 返回账户凭据中用于指纹/掩码列的密钥源
-// （API Key 单形态：多 Key 取首个，单 Key 取 api_key）。
+// （多 Key 退役后凭据只携带唯一 api_key，直接取值；池回落分支已删）。
 func requiredAccountCredentialSource(credentials Credentials) (string, error) {
-	text := func(value any) string {
-		if text, ok := value.(string); ok {
-			return strings.TrimSpace(text)
-		}
-		return ""
-	}
-	if list, ok := credentials["api_keys"].([]any); ok {
-		for _, item := range list {
-			if value := text(item); value != "" {
-				return value, nil
-			}
-		}
-	}
-	if value := text(credentials["api_key"]); value != "" {
-		return value, nil
+	if value, ok := credentials["api_key"].(string); ok && strings.TrimSpace(value) != "" {
+		return strings.TrimSpace(value), nil
 	}
 	return "", &ValidationError{Message: "API Key 不能为空"}
 }

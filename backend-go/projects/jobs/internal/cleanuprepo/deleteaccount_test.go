@@ -209,7 +209,8 @@ func TestPhysicallyDeleteStatementOrderPostgres(t *testing.T) {
 		"DELETE FROM juhe_business.account_entry_mappings",
 		"DELETE FROM juhe_business.account_supported_models",
 		"DELETE FROM juhe_business.account_tag_bindings",
-		"DELETE FROM juhe_business.account_api_key_runtime_states",
+		// account_api_key_runtime_states 清理段已随账户多 key 退役删除
+		// （2026-12-10）：该表由 schema rev46 DROP，删除链不再显式清理。
 		"DELETE FROM juhe_business.accounts WHERE id",
 	}
 	cursor := 0

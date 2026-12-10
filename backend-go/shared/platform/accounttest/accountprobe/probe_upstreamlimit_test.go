@@ -163,7 +163,7 @@ func TestUpstreamLimiterSkipsConnectivityOnly(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	observation, _, err := service.ManualConnectivityDiagnostics(ctx, view, true)
+	observation, err := service.ManualConnectivityDiagnostics(ctx, view, true)
 	if err != nil {
 		t.Fatalf("ConnectivityOnly 探测不得被桶阻塞: %v", err)
 	}

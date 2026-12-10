@@ -52,10 +52,12 @@ const (
 )
 
 // CapabilityKey mirrors CapabilityKey; the JSON tags are the canonical hash
-// contract shared with Node and jobs/keymodelrecovery.
+// contract shared with Node and jobs/keymodelrecovery. 账户多 key 退役
+// （2026-12-10）后 key 维度收口：capability 身份 = 凭据来源账户 × 客户端模型
+// × 客户端协议族 × 最终上游模型 × 上游端点形态 × dispatchRevision，不再携带
+// KeyFingerprint（单 key 账户下凭据来源账户已是物理凭据身份）。
 type CapabilityKey struct {
 	CredentialSourceAccountID string `json:"credentialSourceAccountId"`
-	KeyFingerprint            string `json:"keyFingerprint"`
 	ClientModel               string `json:"clientModel"`
 	ClientEndpointFamily      string `json:"clientEndpointFamily"`
 	FinalUpstreamModel        string `json:"finalUpstreamModel"`
@@ -131,28 +133,18 @@ func KeyModelBackoffDelayMs(attempt int) int64 {
 // CapabilityHash mirrors capabilityHash: sha256 of the canonical JSON with
 // lexicographic field order. This must stay byte identical with Node and
 // jobs/keymodelrecovery.
+//
+// 多 key 退役（2026-12-10）：canonical JSON 移除 keyFingerprint 字段，hash
+// 算法变更使 Redis `gateway-account-circuit-key-model:*` 键族（state/due/
+// closed/receipt/admission/lease/wake/mainProbeFence/j1Confirmation/capacity）
+// 存量键全部失配作废，迁移窗按前缀清理；key-model 熔断状态为可重建运行态，
+// 清理后短暂全冷、按既有恢复节奏重建。
 func CapabilityHash(key CapabilityKey) (string, error) {
 	normalized, err := NormalizeCapabilityKey(key)
 	if err != nil {
 		return "", err
 	}
-	payload := struct {
-		ClientEndpointFamily      string `json:"clientEndpointFamily"`
-		ClientModel               string `json:"clientModel"`
-		CredentialSourceAccountID string `json:"credentialSourceAccountId"`
-		DispatchRevision          int64  `json:"dispatchRevision"`
-		FinalUpstreamModel        string `json:"finalUpstreamModel"`
-		KeyFingerprint            string `json:"keyFingerprint"`
-		UpstreamEndpointMode      string `json:"upstreamEndpointMode"`
-	}{
-		normalized.ClientEndpointFamily,
-		normalized.ClientModel,
-		normalized.CredentialSourceAccountID,
-		normalized.DispatchRevision,
-		normalized.FinalUpstreamModel,
-		normalized.KeyFingerprint,
-		normalized.UpstreamEndpointMode,
-	}
+	payload := capabilityHashPayload(normalized)
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
@@ -167,13 +159,30 @@ func CanonicalCapabilityJSON(key CapabilityKey) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	payload := struct {
+	payload := capabilityHashPayload(normalized)
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+// capabilityHashPayload 是 canonical JSON 的共享载荷（字段名字典序）；
+// CapabilityHash 与 CanonicalCapabilityJSON 必须使用同一形状。
+func capabilityHashPayload(normalized CapabilityKey) struct {
+	ClientEndpointFamily      string `json:"clientEndpointFamily"`
+	ClientModel               string `json:"clientModel"`
+	CredentialSourceAccountID string `json:"credentialSourceAccountId"`
+	DispatchRevision          int64  `json:"dispatchRevision"`
+	FinalUpstreamModel        string `json:"finalUpstreamModel"`
+	UpstreamEndpointMode      string `json:"upstreamEndpointMode"`
+} {
+	return struct {
 		ClientEndpointFamily      string `json:"clientEndpointFamily"`
 		ClientModel               string `json:"clientModel"`
 		CredentialSourceAccountID string `json:"credentialSourceAccountId"`
 		DispatchRevision          int64  `json:"dispatchRevision"`
 		FinalUpstreamModel        string `json:"finalUpstreamModel"`
-		KeyFingerprint            string `json:"keyFingerprint"`
 		UpstreamEndpointMode      string `json:"upstreamEndpointMode"`
 	}{
 		normalized.ClientEndpointFamily,
@@ -181,14 +190,8 @@ func CanonicalCapabilityJSON(key CapabilityKey) (string, error) {
 		normalized.CredentialSourceAccountID,
 		normalized.DispatchRevision,
 		normalized.FinalUpstreamModel,
-		normalized.KeyFingerprint,
 		normalized.UpstreamEndpointMode,
 	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	return string(encoded), nil
 }
 
 // NormalizeCapabilityKey mirrors normalizeCapabilityKey: trimmed required
@@ -201,7 +204,6 @@ func NormalizeCapabilityKey(key CapabilityKey) (CapabilityKey, error) {
 		dest  *string
 	}{
 		{"credentialSourceAccountId", key.CredentialSourceAccountID, &normalized.CredentialSourceAccountID},
-		{"keyFingerprint", key.KeyFingerprint, &normalized.KeyFingerprint},
 		{"clientModel", key.ClientModel, &normalized.ClientModel},
 		{"clientEndpointFamily", key.ClientEndpointFamily, &normalized.ClientEndpointFamily},
 		{"finalUpstreamModel", key.FinalUpstreamModel, &normalized.FinalUpstreamModel},

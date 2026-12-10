@@ -745,43 +745,9 @@ func (value *nullableDBTime) Scan(source any) error {
 	}
 }
 
-func (s *Store) LoadKeyCursor(ctx context.Context, accountID, purpose, fingerprint string) (int, bool, error) {
-	if strings.TrimSpace(accountID) == "" || strings.TrimSpace(purpose) == "" || strings.TrimSpace(fingerprint) == "" {
-		return 0, false, errors.New("key cursor 查询参数无效")
-	}
-	var index int
-	var err error
-	err = s.db.QueryRowContext(ctx, `SELECT next_index FROM juhe_jobs.account_health_key_cursors WHERE account_id=$1 AND purpose=$2 AND key_set_fingerprint=$3`, accountID, purpose, fingerprint).Scan(&index)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
-	}
-	return index, err == nil, err
-}
-
-func (s *Store) SaveKeyCursor(ctx context.Context, lease OwnerLease, accountID, purpose, fingerprint string, nextIndex int) error {
-	if strings.TrimSpace(accountID) == "" || strings.TrimSpace(purpose) == "" || strings.TrimSpace(fingerprint) == "" || nextIndex < 0 {
-		return errors.New("key cursor 写入参数无效")
-	}
-	if err := s.lockWrite(ctx); err != nil {
-		return err
-	}
-	defer s.unlockWrite()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := s.verifyLease(ctx, tx, lease); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	_, err = tx.ExecContext(ctx, `INSERT INTO juhe_jobs.account_health_key_cursors (account_id, purpose, key_set_fingerprint, next_index, updated_at) VALUES ($1,$2,$3,$4,$5)
-ON CONFLICT (account_id,purpose,key_set_fingerprint) DO UPDATE SET next_index=EXCLUDED.next_index, updated_at=EXCLUDED.updated_at`, accountID, purpose, fingerprint, nextIndex, now)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
+// LoadKeyCursor / SaveKeyCursor 已随账户多 key 退役删除（2026-12-10）：原
+// api_keys 池轮询游标（juhe_jobs.account_health_key_cursors）不再有消费方；
+// 存量表为 jobs 私有运行态，随窗清理（设计 §5.7）。
 
 func (s *Store) verifyLease(ctx context.Context, tx *sql.Tx, lease OwnerLease) error {
 	if strings.TrimSpace(lease.OwnerID) == "" || lease.FenceToken <= 0 {
@@ -874,7 +840,7 @@ ALTER TABLE juhe_jobs.account_health_current_state ADD COLUMN IF NOT EXISTS acco
 ALTER TABLE juhe_jobs.account_health_current_state ADD COLUMN IF NOT EXISTS cooldown_observation_started_at TIMESTAMPTZ;
 ALTER TABLE juhe_jobs.account_health_current_state ADD COLUMN IF NOT EXISTS cooldown_generation TEXT;
 ALTER TABLE juhe_jobs.account_health_current_state ADD COLUMN IF NOT EXISTS cooldown_source_config_revision BIGINT;
-CREATE TABLE IF NOT EXISTS juhe_jobs.account_health_key_cursors (account_id TEXT NOT NULL, purpose TEXT NOT NULL, key_set_fingerprint TEXT NOT NULL, next_index BIGINT NOT NULL, updated_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (account_id, purpose, key_set_fingerprint));
+-- account_health_key_cursors 已随账户多 key 退役（2026-12-10）不再建表；存量表为 jobs 私有运行态，随窗清理。
 ALTER TABLE juhe_jobs.account_health_outcomes ADD COLUMN IF NOT EXISTS next_due_at TIMESTAMPTZ;
 -- 投影消费水位（T207 C3，2026-11-13；BUG-0345 同族根治）：NULL = 未被 J1
 -- 投影 drain 消费，RFC3339 UTC 文本打标。旧口径按 observed_at 逻辑时间单调

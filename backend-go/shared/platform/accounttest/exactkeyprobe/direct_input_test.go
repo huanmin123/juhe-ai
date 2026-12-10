@@ -33,7 +33,7 @@ func TestDirectInputBaseURLFromConnection(t *testing.T) {
 
 func TestDirectInputToInputUsesEffectiveSourceAndProxy(t *testing.T) {
 	secret := "j1-direct-input-secret"
-	credentialCiphertext, err := EncryptV1Envelope(secret, []byte(`{"api_keys":["key-a","key-b"]}`))
+	credentialCiphertext, err := EncryptV1Envelope(secret, []byte(`{"api_key":"key-a"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,8 +52,12 @@ func TestDirectInputToInputUsesEffectiveSourceAndProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if input.BaseURL != "https://upstream.example" || len(input.APIKeys) != 2 || input.Proxy == nil {
+	if input.BaseURL != "https://upstream.example" || input.Credential.Kind != "api_key" || input.Proxy == nil {
 		t.Fatalf("mapped input = %#v", input)
+	}
+	credentialPlaintext, err := DecryptV1Envelope(secret, input.Credential.Ciphertext)
+	if err != nil || string(credentialPlaintext) != `{"api_key":"key-a"}` {
+		t.Fatalf("凭据必须按账户唯一 key 归一: %s %v", credentialPlaintext, err)
 	}
 	proxyPlaintext, err := DecryptV1Envelope(secret, input.Proxy.Ciphertext)
 	if err != nil {
@@ -239,7 +243,7 @@ func TestDirectInputSupportsVolcengineAndQwenConversationProfiles(t *testing.T) 
 		t.Fatalf("volcengine direct input must be accepted: %v", err)
 	}
 	if volcengine.Provider != "volcengine" || volcengine.ProtocolProfileID != "profile_volcengine_openai_v1" ||
-		volcengine.BaseURL != "https://ark.cn-beijing.volces.com/api/v3" || volcengine.EndpointMode != "chat_json" || len(volcengine.APIKeys) != 1 {
+		volcengine.BaseURL != "https://ark.cn-beijing.volces.com/api/v3" || volcengine.EndpointMode != "chat_json" || volcengine.Credential.Kind != "api_key" || volcengine.Credential.Ciphertext == "" {
 		t.Fatalf("volcengine mapped input = %#v", volcengine)
 	}
 
@@ -259,7 +263,7 @@ func TestDirectInputSupportsVolcengineAndQwenConversationProfiles(t *testing.T) 
 	}
 	if qwen.Provider != "qwen" || qwen.ProtocolProfileID != "profile_qwen_openai_v1" ||
 		qwen.BaseURL != "https://dashscope.aliyuncs.com/compatible-mode/v1" ||
-		qwen.HealthModel != "qwen-test" || qwen.EndpointMode != "chat_sse" || len(qwen.APIKeys) != 1 {
+		qwen.HealthModel != "qwen-test" || qwen.EndpointMode != "chat_sse" || qwen.Credential.Kind != "api_key" || qwen.Credential.Ciphertext == "" {
 		t.Fatalf("qwen mapped input = %#v", qwen)
 	}
 }

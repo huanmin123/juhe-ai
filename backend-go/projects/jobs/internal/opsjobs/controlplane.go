@@ -529,12 +529,9 @@ func IncidentToRuntimeState(incident CircuitIncidentRecord, hierarchyScopeKeys m
 	switch incident.ScopeKind {
 	case "account":
 		scope = CircuitScope{Kind: CircuitScopeAccount, AccountRuntimeKey: incident.AccountRuntimeKey}
-	case "key":
-		fingerprint, err := requiredText(incident.KeyFingerprint, "keyFingerprint")
-		if err != nil {
-			return CircuitState{}, err
-		}
-		scope = CircuitScope{Kind: CircuitScopeKey, AccountRuntimeKey: incident.AccountRuntimeKey, KeyFingerprint: fingerprint}
+	// 账户多 key 退役（2026-12-10）：scope kind "key" 分支删除（单物理 Key
+	// 作用域随凭据池退役）；key_model scope 的 durable incident 行仍按
+	// key_fingerprint 列标识模型能力，但不再映射为运行态 CircuitScope。
 	case "protocol_model":
 		profile, err := requiredText(incident.ProtocolCode, "protocolCode")
 		if err != nil {

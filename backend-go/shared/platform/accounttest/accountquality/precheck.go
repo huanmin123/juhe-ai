@@ -174,13 +174,13 @@ func (r *PrecheckRunner) runQueueItem(ctx context.Context, runCtx QueueRunContex
 		Full:            true,
 	})
 	if probeErr != nil {
-		// Node：API Key 池存在调用异常 → 抛 AggregateError → 队列 onExhausted。
-		r.logger.Warn("background_account_quality_failure_precheck_api_key_pool_attempt_failed", map[string]any{
-			"accountId":      account.ID,
-			"accountName":    account.Name,
-			"failedKeyCount": 1,
-		}, "账户质量失败确认的 Key 池探针存在调用异常")
-		return false, fmt.Errorf("账户 %s 的质量确认 API Key 池存在调用异常: %w", account.ID, probeErr)
+		// 探针调用异常 → 抛错 → 队列 onExhausted（多 key 退役后单 key 探测，
+		// 无逐 key 失败计数）。
+		r.logger.Warn("background_account_quality_failure_precheck_probe_attempt_failed", map[string]any{
+			"accountId":   account.ID,
+			"accountName": account.Name,
+		}, "账户质量失败确认的探针存在调用异常")
+		return false, fmt.Errorf("账户 %s 的质量确认探针存在调用异常: %w", account.ID, probeErr)
 	}
 
 	r.rememberPrechecked(item.AccountID)

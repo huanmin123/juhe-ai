@@ -13,15 +13,12 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountkeystates"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
@@ -431,14 +428,9 @@ func (s *chainConcurrencyStore) ConsumeRPM(ctx context.Context, accountID string
 }
 
 // chainRuntimeCachePort adapts the G10 runtime cache onto the dispatch
-// RuntimeCachePort. LoadApiKeyTransientStatesForDispatch degrades to an
-// empty state set: the api-key rotation transient store is owned by the
-// keymodel runtime slice (Redis); until it mounts, rotation falls back to
-// the credentials carried on the account secret (TAKEOVER POINT).
+// RuntimeCachePort.
 type chainRuntimeCachePort struct {
 	cache *gatewayruntimecache.Service
-	guard *gatewayaccounteffects.AccountAPIKeyFailureGuard
-	once  sync.Once
 }
 
 func newChainRuntimeCachePort(cache *gatewayruntimecache.Service) *chainRuntimeCachePort {
@@ -463,194 +455,11 @@ func (p *chainRuntimeCachePort) ResolveCachedGroupUsageAccessMetadataAsync(ctx c
 	return *meta, true, nil
 }
 
-func (p *chainRuntimeCachePort) LoadApiKeyTransientStatesForDispatch(ctx context.Context, accountID string, fingerprints []string) ([]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState, error) {
-	// W4-B（BUG-0175，D-111）：瞬态加载走 account-api-key failure guard 的
-	// dispatch 读面（Node loadGatewayAccountApiKeyTransientStatesForDispatch）：
-	// redis 驱动读 gateway-account-api-key-transient-avoidance 键空间，memory
-	// 驱动回落进程内屏蔽表。守卫未装配（组合测试）保持此前的空集降级。
-	if p.guard == nil {
-		p.once.Do(func() {
-			slogOnceWarn("gatewaydispatch.RuntimeCachePort.LoadApiKeyTransientStates", "API Key 轮换暂态为空")
-		})
-		return nil, nil
-	}
-	states, err := p.guard.LoadTransientStatesForDispatch(ctx, accountID, fingerprints)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState, 0, len(states))
-	for _, state := range states {
-		selection := gatewayruntimecache.AccountAPIKeyRuntimeSelectionState{
-			Fingerprint: state.KeyFingerprint,
-			// Go 水合层把 status != 'active' 折叠为 Disabled（见
-			// gatewaydispatch/apikeyrotation.go selectAccountRuntimeApiKeyEntry）。
-			Disabled: state.Status != "" && state.Status != "active",
-		}
-		if state.TransientGeneration != nil {
-			generation := *state.TransientGeneration
-			selection.Generation = &generation
-		}
-		if state.NextProbeAt != nil {
-			nextProbeAt := *state.NextProbeAt
-			selection.CooldownUntil = &nextProbeAt
-		}
-		out = append(out, selection)
-	}
-	return out, nil
-}
-
-// ---------------------------------------------------------------------------
-// W4-B（BUG-0175）D-111：账户 API Key 运行态效果链生产装配
-// ---------------------------------------------------------------------------
-
-// chainAccountAPIKeyWriter 把 accountkeystates.Store 桥到
-// gatewayaccounteffects.AccountAPIKeyWriter（Node db-service
-// record_account_api_key_failure / record_account_api_key_success 操作；Go 去
-// 跨进程，同一进程直写业务库）。
-type chainAccountAPIKeyWriter struct {
-	keyStates *accountkeystates.Store
-}
-
-func (w *chainAccountAPIKeyWriter) RecordFailure(ctx context.Context, write gatewayaccounteffects.AccountAPIKeyFailureWrite) (gatewayaccounteffects.APIKeyWriteResult, error) {
-	result, err := w.keyStates.RecordFailure(ctx, accountkeystates.FailureInput{
-		Account:           chainKeyStateTargetOf(write.Account),
-		Status:            string(write.Input.Status),
-		StatusCode:        int(derefInt64Ptr2(write.Input.StatusCode)),
-		ErrorCode:         derefStringValue(write.Input.ErrorCode),
-		ErrorMessage:      derefStringValue(write.Input.ErrorMessage),
-		TraceID:           derefStringValue(write.Input.TraceID),
-		CooldownUntil:     derefStringValue(write.Input.CooldownUntil),
-		QuotaRecoveryMode: string(write.Input.QuotaRecoveryMode),
-		ObservedAt:        write.Input.ObservedAt,
-		Expected:          accountkeystates.ExpectedProbeState{AccountConfigRevision: write.Input.ExpectedAccountConfigRevision},
-	})
-	return gatewayaccounteffects.APIKeyWriteResult{Changed: result.Changed, SkippedReason: nilStringPtr(result.SkippedReason)}, err
-}
-
-func (w *chainAccountAPIKeyWriter) RecordSuccess(ctx context.Context, write gatewayaccounteffects.AccountAPIKeySuccessWrite) (gatewayaccounteffects.APIKeyWriteResult, error) {
-	result, err := w.keyStates.RecordSuccess(ctx, chainKeyStateTargetOf(write.Account), accountkeystates.SuccessInput{
-		ObservedAt: write.ObservedAt,
-		Expected: accountkeystates.ExpectedProbeState{
-			AccountConfigRevision: write.ExpectedAccountConfigRevision,
-		},
-	})
-	return gatewayaccounteffects.APIKeyWriteResult{Changed: result.Changed, SkippedReason: nilStringPtr(result.SkippedReason)}, err
-}
-
-// chainKeyStateTargetOf 复用 chain_error_policy_effects.go accountKeyTargetOf
-// 的账户投影（Key 级运行态写目标）。
-func chainKeyStateTargetOf(account gatewayruntimecache.OpenAIAccountSecret) accountkeystates.TargetInput {
-	return accountKeyTargetOf(account)
-}
-
-// chainAPIKeyEffectsPort 把 gatewayaccounteffects.AccountAPIKeyEffects 桥到
-// gatewaydispatch.APIKeyEffectsPort（Node
-// runtime/account-api-key-effects.service.ts 的 dispatch 消费面）。
-type chainAPIKeyEffectsPort struct {
-	effects *gatewayaccounteffects.AccountAPIKeyEffects
-	guard   *gatewayaccounteffects.AccountAPIKeyFailureGuard
-}
-
-func (p chainAPIKeyEffectsPort) CaptureFailureObservation(account gatewaydispatch.AccountCandidate) string {
-	epoch := p.guard.CaptureFailureObservation(account)
-	if epoch == nil {
-		return ""
-	}
-	return strconv.FormatInt(*epoch, 10)
-}
-
-func (p chainAPIKeyEffectsPort) RecordFailure(ctx context.Context, account gatewaydispatch.AccountCandidate, input gatewaydispatch.RecordAPIKeyFailureInput) error {
-	// Node 实现从不向请求路径上抛写失败（全部 warn 吞掉），这里同样恒 nil。
-	var statusCode *int64
-	if input.StatusCode != 0 {
-		value := int64(input.StatusCode)
-		statusCode = &value
-	}
-	p.effects.RecordFailure(ctx, account, gatewayaccounteffects.RecordFailureInput{
-		Status:            gatewayaccounteffects.AccountApiKeyFailureStatus(input.Status),
-		StatusCode:        statusCode,
-		ErrorCode:         nilStringFrom(input.ErrorCode),
-		ErrorMessage:      nilStringFrom(input.ErrorMessage),
-		TraceID:           nilStringFrom(input.TraceID),
-		CooldownUntil:     input.CooldownUntil,
-		QuotaRecoveryMode: gatewayaccounteffects.QuotaRecoveryMode(chainQuotaRecoveryModeOf(input.MutationContext)),
-		TrafficSource:     input.TrafficSource,
-		MutationContext:   chainMutationContextOf(input.MutationContext),
-		ClientIP:          input.ClientIP,
-		APIKeyID:          input.APIKeyID,
-		ObservationEpoch:  chainObservationEpochPtrOf(input.ObservationEpoch),
-		Source:            input.Source,
-	})
-	return nil
-}
-
-func (p chainAPIKeyEffectsPort) RecordSuccess(ctx context.Context, account gatewaydispatch.AccountCandidate, input gatewaydispatch.RecordAPIKeySuccessInput) error {
-	p.effects.RecordSuccess(ctx, account, gatewayaccounteffects.RecordSuccessInput{
-		Source:          input.Source,
-		TrafficSource:   input.TrafficSource,
-		MutationContext: chainMutationContextOf(input.MutationContext),
-	})
-	return nil
-}
-
-// chainMutationContextOf 把 dispatch 侧的 opaque mutation context map 归一为
-// gatewayaccounteffects 的授权上下文（Node 直接透传对象；跨包投影走 JSON
-// 往返，字段名大小写不敏感匹配 authority/trafficSource/probeOutcome/
-// quotaRecoveryMode）。
-func chainMutationContextOf(raw map[string]any) *gatewayaccounteffects.AccountApiKeyPersistentMutationContext {
-	if len(raw) == 0 {
-		return nil
-	}
-	encoded, err := json.Marshal(raw)
-	if err != nil {
-		return nil
-	}
-	var context gatewayaccounteffects.AccountApiKeyPersistentMutationContext
-	if err := json.Unmarshal(encoded, &context); err != nil {
-		return nil
-	}
-	return &context
-}
-
-func chainQuotaRecoveryModeOf(raw map[string]any) string {
-	context := chainMutationContextOf(raw)
-	if context == nil {
-		return ""
-	}
-	return string(context.QuotaRecoveryMode)
-}
-
-func chainObservationEpochPtrOf(raw string) *int64 {
-	normalized := strings.TrimSpace(raw)
-	if normalized == "" {
-		return nil
-	}
-	value, err := strconv.ParseInt(normalized, 10, 64)
-	if err != nil {
-		return nil
-	}
-	return &value
-}
-
-func nilStringFrom(value string) *string {
-	if strings.TrimSpace(value) == "" {
-		return nil
-	}
-	return &value
-}
-
 func nilStringPtr(value string) *string {
 	if strings.TrimSpace(value) == "" {
 		return nil
 	}
 	return &value
-}
-
-func derefStringValue(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }
 
 func derefInt64Ptr2(value *int64) int64 {

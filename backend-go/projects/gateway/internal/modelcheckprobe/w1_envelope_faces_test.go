@@ -116,7 +116,7 @@ func w1RunF2(t *testing.T, form string) w1CapturedFace {
 	if err != nil {
 		t.Fatalf("F2 NewService: %v", err)
 	}
-	observation, _, err := service.ManualDiagnostics(context.Background(), view, false)
+	observation, err := service.ManualDiagnostics(context.Background(), view, false)
 	if err != nil {
 		t.Fatalf("F2 ManualDiagnostics: %v", err)
 	}
@@ -146,9 +146,9 @@ func w1F2View(form string) *accountprobe.View {
 	switch form {
 	case "B":
 		view.ClientCompatibility = "codex_responses"
-		view.APIKeyEntries = []accountprobe.KeyEntry{{Key: w1CrossFaceToken, Index: 0}}
 	case "C":
-		view.APIKeyEntries = []accountprobe.KeyEntry{{Key: w1CrossFaceToken, Index: 0}}
+		// 账户多 key 退役（2026-12-10）：原 APIKeyEntries 池分支删除；凭据
+		// 断言由上方 SelectedAPIKey（账户唯一 api_key）承载，覆盖等效。
 	default:
 		panic("unsupported W1 cross-face form: " + form)
 	}

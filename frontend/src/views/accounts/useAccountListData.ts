@@ -68,12 +68,25 @@ const defaultAccountsPageState = (): AccountsPageState => ({
   sorts: [{ field: 'priority', order: 'asc' }]
 })
 
+// 模型系列筛选服务端契约下界 3 字（模型系列筛选设计 §3.1 用户裁决）：
+// 非空但不足 3 字的值视同不过滤（清空），保证任何来源（持久化恢复、编程
+// 设置）进入列表请求的值都合法，与 useAccountFilterInteractions 的输入
+// 守卫（1-2 字中间态不触发请求）同口径。
+function sanitizedModelPrefix(value: string): string {
+  const trimmed = value.trim()
+  return trimmed !== '' && trimmed.length < 3 ? '' : trimmed
+}
+
 export function useAccountListData(options: UseAccountListDataOptions) {
   // 页状态缓存 key 显式包含能力域：六域路由共用本视图，跨域的筛选/分页/排序互不串写。
   // 八条域路由按 path 强制重建组件实例，key 在每次挂载时随当前域固定。
   const capabilityDomain = options.capabilityDomain
   const pageStateCache = usePageStateCache<AccountsPageState>(`accounts:${capabilityDomain.value}`, defaultAccountsPageState, { version: 9 })
   const initialPageState = pageStateCache.read()
+  // 模型系列筛选恢复守卫（T338）：服务端契约下界 3 字（模型系列筛选设计 §3.1
+  // 用户裁决），持久化状态可能残留历史短值——恢复时短值视同不过滤，避免首屏
+  // 列表请求被服务端 400 拒绝（与 useAccountFilterInteractions 输入守卫同口径）。
+  initialPageState.filters.modelPrefix = sanitizedModelPrefix(initialPageState.filters.modelPrefix)
   rememberGroupSelection(initialPageState.filters.group)
   rememberPrincipalSelection(initialPageState.filters.systemAccount)
   const providers = ref<ProviderDefinition[]>([])
@@ -582,8 +595,9 @@ export function useAccountListData(options: UseAccountListDataOptions) {
       pageSize: pageState.pageSize,
       domain: capabilityDomain.value,
       keyword: filters.keyword.trim() || undefined,
-      // 模型系列筛选（模型系列筛选设计 §3.4）：空串 = 不过滤，不下发参数。
-      modelPrefix: filters.modelPrefix.trim() || undefined,
+      // 模型系列筛选（模型系列筛选设计 §3.4）：空串 = 不过滤，不下发参数；
+      // 不足 3 字的短值同样视同不过滤（T338 请求层守卫）。
+      modelPrefix: sanitizedModelPrefix(filters.modelPrefix) || undefined,
       groupId: filters.groupId || undefined,
       tagIds: filters.tagIds,
       status: statusQuery.status

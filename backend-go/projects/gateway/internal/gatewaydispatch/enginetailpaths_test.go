@@ -285,25 +285,25 @@ func (errorKeyModelAdmission) Prepare(context.Context, gatewayaccounteffects.Key
 	return gatewayaccounteffects.GatewayKeyModelAttemptPreparation{}, errors.New("state store unavailable")
 }
 
-func TestDispatchKeyModelPrepareErrorRotatesKey(t *testing.T) {
+func TestDispatchKeyModelPrepareErrorSkipsAccount(t *testing.T) {
 	okServer := sequentialServer(t, 0, 500)
 	defer okServer.Close()
 	engine, driver, _ := newTestEngine(t)
 	engine.KeyModel = errorKeyModelAdmission{}
-	engine.Config.KeyModelForegroundQueuePollMs = 1
 	driver.urlByAccount = map[string][]string{
 		"a-1": {okServer.URL + "/v1/chat/completions"},
 	}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	accounts := []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b")}
+	accounts := []AccountCandidate{revisedSingleKeyTestAccount("a-1")}
 	_, err := engine.FetchFirstAvailableUpstream(context.Background(), fastDispatchArgs(t, req, accounts))
 	var attemptErr *UpstreamAttemptError
 	if !errorsAs(err, &attemptErr) {
 		t.Fatalf("expected UpstreamAttemptError, got %v", err)
 	}
-	// 两次准备错误轮换后 Key 池穷尽，最后尝试为池不可用。
-	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "account:api_key_pool_unavailable" {
-		t.Fatalf("准备错误轮换后应为池不可用, got %#v", attemptErr.LastAttempt)
+	// 准备错误按候选内预备期跳过出口处理（多 key 退役后无换 Key 臂），
+	// 最后尝试为 key-model 不可用标记。
+	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "account:key_model_unavailable" {
+		t.Fatalf("准备错误后应为 key-model 不可用标记, got %#v", attemptErr.LastAttempt)
 	}
 }
 
@@ -318,7 +318,7 @@ func TestDispatchRequestApiKeySafetyLimitTripsImmediately(t *testing.T) {
 		"a-1": {okServer.URL + "/v1/chat/completions"},
 	}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	accounts := []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b")}
+	accounts := testAccounts("a-1")
 	_, err := engine.FetchFirstAvailableUpstream(context.Background(), fastDispatchArgs(t, req, accounts))
 	var attemptErr *UpstreamAttemptError
 	if !errorsAs(err, &attemptErr) {
@@ -458,47 +458,20 @@ func TestDispatchExplicitPolicyFailureRecordsTerminal(t *testing.T) {
 	}
 }
 
-// tryNextKeyDispatcher 请求级换 Key。
-type tryNextKeyDispatcher struct {
+// skipAccountFailureDispatcher 记录失败响应处理次数并恒返回「跳过账户」
+// （多 key 退役后失败响应不再有换 Key 选项，行为与默认派发器一致但保留
+// 调用计数供断言）。
+type skipAccountFailureDispatcher struct {
 	fakeFailureDispatcher
 	calls atomic.Int64
 }
 
-func (t *tryNextKeyDispatcher) HandleFailedUpstreamResponse(ctx context.Context, input FailedUpstreamResponseInput) (FailedUpstreamResponseResult, error) {
+func (t *skipAccountFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Context, input FailedUpstreamResponseInput) (FailedUpstreamResponseResult, error) {
 	t.calls.Add(1)
 	return FailedUpstreamResponseResult{
-		Action:                  FailedResponseActionSkipAccount,
-		LastAttempt:             input.LastAttempt,
-		TryNextApiKeyForRequest: true,
+		Action:      FailedResponseActionSkipAccount,
+		LastAttempt: input.LastAttempt,
 	}, nil
-}
-
-func TestDispatchTryNextApiKeyForRequestRotates(t *testing.T) {
-	failingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"error":{"message":"upstream down","type":"server_error","code":"upstream_error"}}`))
-	}))
-	defer failingServer.Close()
-	engine, driver, _ := newTestEngine(t)
-	engine.FailureDispatcher = &tryNextKeyDispatcher{}
-	driver.urlByAccount = map[string][]string{
-		"a-1": {failingServer.URL + "/v1/chat/completions"},
-	}
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	accounts := []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b")}
-	_, err := engine.FetchFirstAvailableUpstream(context.Background(), fastDispatchArgs(t, req, accounts))
-	var attemptErr *UpstreamAttemptError
-	if !errorsAs(err, &attemptErr) {
-		t.Fatalf("expected UpstreamAttemptError, got %v", err)
-	}
-	// 请求级换 Key 让第二把 Key 也经历一次失败响应。
-	dispatcher := engine.FailureDispatcher.(*tryNextKeyDispatcher)
-	if dispatcher.calls.Load() < 2 {
-		t.Fatalf("请求级换 Key 必须尝试第二把 Key, calls = %d", dispatcher.calls.Load())
-	}
-	if attemptErr.LastAttempt == nil {
-		t.Fatal("最后尝试必须保留")
-	}
 }
 
 // TestDispatchFailedResponseWithCircuitReportsFraming: 短电路装配下失败响应

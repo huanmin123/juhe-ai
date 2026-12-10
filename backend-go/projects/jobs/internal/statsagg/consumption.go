@@ -62,38 +62,81 @@ type SQLRowQueryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// UsageRecordKey 是 usage_records 一行的 (created_at, id) 复合定位键。
+//
+// CreatedAt 必须是选行 SELECT 读到的库内原始 created_at（行结构的 RawCreatedAt），
+// 不能传规范化后的值：规范化会改写毫秒精度与时区形态（如 `2026-04-18T10:15:00Z`
+// → `2026-04-18T10:15:00.000Z`），与库内 text 不保证逐字节相等，用规范化值做
+// 等值匹配匹配不到行、同一批会被无限重放。
+type UsageRecordKey struct {
+	CreatedAt string
+	ID        string
+}
+
 // MarkUsageRecordsConsumed 把本批使用记录标记为已被 column 对应的统计消费。
 //
 // 必须与聚合写在同一个事务里：聚合失败回滚时标记一并回滚，本批会被重新选中，
 // 不会出现「已标记但没进统计」的空洞。
 //
-// 按 `id` 定位行而非 `(created_at, id)`：行结构里的 CreatedAt 已被规范化为毫秒
-// 精度规范形式，与库内原始 text 不保证逐字节相等，用它会匹配不到行、导致同一批
-// 被无限重放。`id` 由一次物理写入生成一次（`usage_<bucket>_sNN_<writeMillis>_<UUID>`），
-// 生产 306,548 行零重复，作为行标识精确且稳定。
-func MarkUsageRecordsConsumed(ctx context.Context, exec SQLExecutor, column UsageRecordConsumptionColumn, ids []string, consumedAt string) error {
+// 按 `(created_at, id)` 复合等值定位行（BUG-0386）：usage_records 是
+// PARTITION BY RANGE (created_at) 分区表，主键 (created_at, id)，全表没有
+// id 首列索引，旧口径 `WHERE id = ANY(...)` 会跨全部 31 个分区扫描，生产把
+// 单批标记拖过 20s job 预算 → 事务超时整批回滚 → 同一批行重新入选且死元组
+// 逐轮累积，形成超时级联自增强。复合定位逐行走主键索引点查（dev PG 上
+// EXPLAIN ANALYZE 实证 Nested Loop + PK Index Scan）。参数用两个等长数组经
+// `unnest` 按下标 zip 成行对，与 keys 一一对应。
+//
+// 同 ID 重复的 key 只保留首个出现的 CreatedAt；CreatedAt 或 ID 为空的 key
+// 直接报错——空键必然匹配不到行，静默放过会让该批无限重放，这里把静默失败
+// 提前为显式失败。keys 全空时不执行任何 SQL，返回 nil。
+//
+// 精确命中护栏（复审 A1 收紧）：去重后 keys 非空时，UPDATE 影响行数必须等于
+// keys 数，否则报错（0 行与部分命中同理）。定位键契约失效（典型如误把规范化
+// created_at 当定位值）会匹配不到行却静默成功，本批下一轮原样重选、无限重放；
+// 部分命中则意味着部分行漏标记、会被重复聚合。事务中途行不会消失：选行与标记
+// 在同一事务内，行级清理只删双水位非空的行（cleanuprepo/
+// recordcleanuppostgres.go），分区 DROP 跳过含 NULL 水位行的分区
+// （cleanuprepo/dataretention.go），非并发 DETACH/DROP 需父表排它锁与本事务
+// 互斥——部分命中只可能是部分定位键与库内行不匹配，必须显式失败、整批随事务
+// 回滚。
+func MarkUsageRecordsConsumed(ctx context.Context, exec SQLExecutor, column UsageRecordConsumptionColumn, keys []UsageRecordKey, consumedAt string) error {
 	if !column.valid() {
 		return fmt.Errorf("未知的使用记录统计消费列: %q", column)
 	}
-	unique := make([]string, 0, len(ids))
-	seen := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		if id == "" {
+	unique := make([]UsageRecordKey, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		if key.CreatedAt == "" || key.ID == "" {
+			return fmt.Errorf("使用记录复合定位键缺失 created_at 或 id（id=%q）: 空键必然匹配不到行，会静默导致同一批无限重放", key.ID)
+		}
+		if _, ok := seen[key.ID]; ok {
 			continue
 		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		unique = append(unique, id)
+		seen[key.ID] = struct{}{}
+		unique = append(unique, key)
 	}
 	if len(unique) == 0 {
 		return nil
 	}
-	query := sqldialect.BindSQL(`UPDATE ` + usageRecordsTableSQL +
-		` SET ` + string(column) + ` = ? WHERE id = ANY(?::text[])`)
-	if _, err := exec.ExecContext(ctx, query, consumedAt, unique); err != nil {
+	createdAtValues := make([]string, len(unique))
+	idValues := make([]string, len(unique))
+	for index, key := range unique {
+		createdAtValues[index] = key.CreatedAt
+		idValues[index] = key.ID
+	}
+	query := sqldialect.BindSQL(`UPDATE ` + usageRecordsTableSQL + ` u SET ` + string(column) +
+		` = ? FROM unnest(?::text[], ?::text[]) AS k(a, b)` +
+		` WHERE u.created_at = k.a AND u.id = k.b`)
+	result, err := exec.ExecContext(ctx, query, consumedAt, createdAtValues, idValues)
+	if err != nil {
 		return fmt.Errorf("标记使用记录统计消费水位失败: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("读取使用记录统计消费水位标记影响行数失败: %w", err)
+	}
+	if affected != int64(len(unique)) {
+		return fmt.Errorf("标记使用记录统计消费水位命中 %d/%d 行: 复合定位键与库内行不匹配，检查定位值是否为选行读到的库内原始值", affected, len(unique))
 	}
 	return nil
 }

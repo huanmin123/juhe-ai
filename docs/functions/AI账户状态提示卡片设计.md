@@ -62,7 +62,7 @@
 - `pending_test` 的激活检查。
 - `rate_limited`、`temporary_unavailable` 的恢复复测。
 - `degraded`、`precheck_pending`、`precheck_failed` 的运行态恢复检查。
-- `api_key_pool_unavailable` 的 Key 池复测。
+- （原「`api_key_pool_unavailable` 的 Key 池复测」已随 2026-12-10 多 key 退役删除——Key 池派生可用性与该跳过原因一并移除。）
 - 授权来源的检查驱动状态，但仅在后端能提供来源账户摘要时展示来源时间线。
 
 ### 4.2 时间驱动但非检查
@@ -350,7 +350,7 @@ interface AccountRuntimeProbePresentation {
 
 - 完整列表和状态快照输出相同 presentation 摘要。
 - 快照更新下次检查、traceId、冷却复测和运行态探测字段，并能清除旧值。
-- Key 运行态持久记录补充 `last_trace_id`；`db-service-types`、网关 Key 失败和后台 Key 复测都传递探针 `traceId`，成功或状态清理时同步清理陈旧 trace。账户级 Key 池摘要只在 `last_failure_at IS NOT NULL` 的记录中按 `last_failure_at DESC, key_index ASC, key_fingerprint ASC` 选择最近失败 observation，只在 `next_probe_at IS NOT NULL` 的不可用 Key 中选择最早下次计划；两类候选为空时分别省略 observation 或 schedule 时间。
+- （原「Key 运行态持久记录 `last_trace_id` 与账户级 Key 池摘要 observation/schedule 选择」契约已随 2026-12-10 多 key 退役删除——`account_api_key_runtime_states` 表与账户级 Key 池摘要展示一并移除，账户 trace 只走账户级时间线。）
 - active、pending_test、temporary_unavailable、rate_limited、error、disabled 和所有 effective availability 阻断选择正确摘要。
 - 投影行为唯一（历史双方言时期表述为 SQLite 与 PostgreSQL 投影行为一致，已随 2026-10-25 存储收口退役）。
 - memory 与 Redis 运行态的最近探针、下次探针和 TTL 语义一致。
@@ -360,7 +360,7 @@ interface AccountRuntimeProbePresentation {
 - 每个状态只显示当前主时间线。
 - 不再出现“数据库状态”“进程缓存”“预计释放”“健康成功信号”“失败次数”“来源 IP”“API Key 数”“事前探针”等文案。
 - 成功不显示旧原因和旧 traceId；失败显示同事件原因和 traceId。
-- API Key 池只在补齐持久 traceId 后显示 Key 失败 traceId；字段缺失时只显示时间和原因，不伪造 traceId。
+- （原「API Key 池失败 traceId 展示」条目已随 2026-12-10 多 key 退役删除。）
 - disabled、授权失效、权限不足等动作型状态不显示旧健康检查时间。
 - 计划逾期显示等待调度，不显示为未来时间。
 

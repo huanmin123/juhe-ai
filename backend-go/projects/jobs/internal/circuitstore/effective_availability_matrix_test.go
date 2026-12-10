@@ -54,11 +54,7 @@ func TestAccountEffectiveAvailabilityOwnerBranches(t *testing.T) {
 		{name: "冷却未来边界", mutate: func(i *availabilityInput) { i.cooldownUntil = effFuture }, wantStatus: "instance_cooldown", wantScope: "account", wantRetryAt: effFuture},
 		{name: "冷却过期不阻塞", mutate: func(i *availabilityInput) { i.cooldownUntil = effPast }, wantStatus: "available", available: true},
 		{name: "停调", mutate: func(i *availabilityInput) { i.schedulable = false }, wantStatus: "instance_unschedulable", wantScope: "account"},
-		{name: "key池全不可用", mutate: func(i *availabilityInput) {
-			i.apiKeyAllUnavailable = true
-			i.apiKeyTotal = 3
-			i.apiKeyNextProbeAt = effFuture
-		}, wantStatus: "api_key_pool_unavailable", wantScope: "api_key_pool", wantRetryAt: effFuture},
+		// key 池全不可用臂已随账户多 key 退役删除（2026-12-10）。
 		{name: "运行态降级仍可用", mutate: func(i *availabilityInput) { i.runtimeStatus = "degraded" }, wantStatus: "runtime_degraded", wantScope: "runtime", available: true},
 		{name: "运行态事前确认", mutate: func(i *availabilityInput) { i.runtimeStatus = "precheck_pending" }, wantStatus: "runtime_precheck_pending", wantScope: "runtime"},
 		{name: "运行态策略避让", mutate: func(i *availabilityInput) { i.runtimeStatus = "local_suppressed" }, wantStatus: "runtime_local_suppressed", wantScope: "runtime"},
@@ -188,7 +184,6 @@ func TestFilterStatusForEffectiveAvailabilityStatus(t *testing.T) {
 		{"instance_rate_limited", "rate_limited"},
 		{"source_cooldown", "temporary_unavailable"},
 		{"instance_cooldown", "temporary_unavailable"},
-		{"api_key_pool_unavailable", "temporary_unavailable"},
 		{"runtime_local_suppressed", "temporary_unavailable"},
 		{"runtime_half_open", "temporary_unavailable"},
 		{"runtime_precheck_pending", "temporary_unavailable"},
@@ -264,7 +259,6 @@ func TestPresentationMappingTable(t *testing.T) {
 		{"instance_cooldown", "temporarily_unavailable", "restore_account"},
 		{"instance_quality_isolated", "error", "retry_check"},
 		{"binding_missing", "binding_missing", "bind_group"},
-		{"api_key_pool_unavailable", "key_pool_unavailable", "retry_check"},
 		{"runtime_degraded", "degraded", "restore_account"},
 		{"runtime_local_suppressed", "avoided", "restore_account"},
 		{"runtime_half_open", "verifying", "none"},
@@ -358,10 +352,7 @@ func TestProbeFactsPayloadGating(t *testing.T) {
 	if got := probeFactsPayload(nil, row, now); got != nil {
 		t.Fatalf("nil 可用性应返回 nil: %v", got)
 	}
-	keyPool := blockedAvailability("api_key_pool_unavailable", "", "", "", "", "")
-	if got := probeFactsPayload(&keyPool, row, now); got != nil {
-		t.Fatalf("api_key_pool 阻塞无 probe 事实: %v", got)
-	}
+	// api_key_pool_unavailable 门控臂已随账户多 key 退役删除（2026-12-10）。
 	runtimeBlocked := blockedAvailability("runtime_half_open", "", "", "", "", "")
 	if got := probeFactsPayload(&runtimeBlocked, row, now); got != nil {
 		t.Fatalf("runtime_* 事实由 runtimeAvailability 承载: %v", got)

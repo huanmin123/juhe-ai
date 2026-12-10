@@ -1101,3 +1101,10 @@ func (l *ProjectionItemLoader) loadAccountTags(ctx context.Context, accountIDs [
 func (l *ProjectionItemLoader) table(name string) string {
 	return "juhe_business." + name
 }
+
+// normalizeProviderToken 对齐 normalizeProviderToken（provider/protocol 小写
+// 归一；原 listavailability_sources.go 定义，随 apiKeyRuntime 汇总段退役迁入
+// 本文件的消费点旁）。
+func normalizeProviderToken(value string) string {
+	return strings.ToLower(strings.TrimSpace(value))
+}

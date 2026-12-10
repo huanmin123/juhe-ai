@@ -36,7 +36,7 @@ func newWoRedisStore(t *testing.T) (*RedisStore, *miniredis.Miniredis, *redis.Cl
 func woOpenState(t *testing.T, hash string) State {
 	t.Helper()
 	key := CapabilityKey{
-		CredentialSourceAccountID: "src-1", KeyFingerprint: "fp-1", ClientModel: "m",
+		CredentialSourceAccountID: "src-1", ClientModel: "m",
 		ClientEndpointFamily: "responses", FinalUpstreamModel: "up", UpstreamEndpointMode: "responses_json",
 		DispatchRevision: 1,
 	}
@@ -240,7 +240,7 @@ func stateFixture(t *testing.T, hash string) State {
 	t.Helper()
 	state := State{CapabilityHash: hash, Generation: 1}
 	state.CapabilityKey = CapabilityKey{
-		CredentialSourceAccountID: "src-1", KeyFingerprint: "fp", ClientModel: "m",
+		CredentialSourceAccountID: "src-1", ClientModel: "m",
 		ClientEndpointFamily: "responses", FinalUpstreamModel: "up", UpstreamEndpointMode: "responses_json",
 		DispatchRevision: 1,
 	}

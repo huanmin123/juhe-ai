@@ -26,7 +26,7 @@ func TestBuildBasePayloadOwnerRow(t *testing.T) {
 		configRevision: sql.NullInt64{Int64: 4, Valid: true},
 		providerCode:   "openai", providerName: sql.NullString{String: "OpenAI", Valid: true},
 		providerProtocolProfileID: "profile-1", protocolCode: "openai", protocolVersion: "v1",
-		name: "账户甲", 		concurrencyLimit: 10, priority: 5,
+		name: "账户甲", concurrencyLimit: 10, priority: 5,
 		superPriorityEnabled: 1, fallbackEnabled: 0,
 		status: "active", schedulable: 1,
 		healthCheckModel: " gpt-4o-mini ", healthCheckEndpointMode: "chat_completions",
@@ -288,13 +288,14 @@ func TestHydrateRowDerivations(t *testing.T) {
 	if got := runtimeKeyOf(authorizedRow); got != "acc-1:authorized:sys-1:group-1:auth-acc-1" {
 		t.Fatalf("authorized runtime key 组合不符: %s", got)
 	}
-	// concurrencyAccountIDOf / apiKeyRuntimeAccountIDOf。
-	if concurrencyAccountIDOf(ownerRow) != "acc-1" || apiKeyRuntimeAccountIDOf(ownerRow) != "acc-1" {
-		t.Fatal("owner 行并发/汇总维度为自身")
+	// concurrencyAccountIDOf（apiKeyRuntimeAccountIDOf 随账户多 key 退役删除，
+	// 2026-12-10）。
+	if concurrencyAccountIDOf(ownerRow) != "acc-1" {
+		t.Fatal("owner 行并发维度为自身")
 	}
 	authorizedRow.authorizationInstanceSourceID = sql.NullString{String: "src-1", Valid: true}
-	if concurrencyAccountIDOf(authorizedRow) != "src-1" || apiKeyRuntimeAccountIDOf(authorizedRow) != "src-1" {
-		t.Fatal("authorized 行并发/汇总维度为来源账户")
+	if concurrencyAccountIDOf(authorizedRow) != "src-1" {
+		t.Fatal("authorized 行并发维度为来源账户")
 	}
 	// groupBindingOf。
 	if groupBindingOf(ownerRow) != nil {
@@ -318,16 +319,14 @@ func TestHydrateRowDerivations(t *testing.T) {
 	if bindingGroupID(nil) != "" || bindingStatus(nil) != "" {
 		t.Fatal("nil binding 辅助返回空")
 	}
-	// sourceSchedulablePtr / apiKeyNextProbeAtString。
+	// sourceSchedulablePtr（apiKeyNextProbeAtString 随账户多 key 退役删除，
+	// 2026-12-10）。
 	if sourceSchedulablePtr(ownerRow) != nil {
 		t.Fatal("无 source 调度值返回 nil")
 	}
 	ownerRow.sourceSchedulable = 1
 	if got := sourceSchedulablePtr(ownerRow); got == nil || !*got {
 		t.Fatalf("source 调度数值化: %v", got)
-	}
-	if apiKeyNextProbeAtString(nil) != "" {
-		t.Fatal("nil probe 时间为空")
 	}
 	// authorizationExpired。
 	if authorizationExpired("", now) || authorizationExpired("junk", now) {
@@ -520,7 +519,7 @@ func TestBuildBasePayloadOmitsNullProviderName(t *testing.T) {
 	row := managementRow{
 		id: "acc-generic", systemAccountID: "sys-1", ownerSystemAccountID: "sys-1",
 		providerCode: "", providerName: sql.NullString{},
-		status: "active", schedulable: 1, 	}
+		status: "active", schedulable: 1}
 	payload := buildBasePayload(row, nil, nil)
 	if _, exists := payload["providerName"]; exists {
 		t.Fatalf("NULL provider_name 不得写入 providerName: %v", payload["providerName"])

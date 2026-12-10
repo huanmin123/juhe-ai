@@ -265,11 +265,10 @@ func TestComposeWiresAccountCircuits(t *testing.T) {
 func TestResolveGatewayKeyModelAttemptCapabilityAndMainProbe(t *testing.T) {
 	request := newW2CTestRequest(t, `{"model":"gpt-4o","stream":true}`)
 	account := gatewayruntimecache.OpenAIAccountSecret{
-		ID:                        "acc",
-		DispatchRevision:          int64PtrOf(1),
-		SelectedAPIKeyFingerprint: strPtrOf("fp-1"),
-		ProtocolCode:              "openai",
-		ProtocolVersion:           "v1",
+		ID:               "acc",
+		DispatchRevision: int64PtrOf(1),
+		ProtocolCode:     "openai",
+		ProtocolVersion:  "v1",
 	}
 	route := gatewaydispatch.ResolveGatewayKeyModelAttemptCapability(request, account)
 	if route == nil {
@@ -279,8 +278,7 @@ func TestResolveGatewayKeyModelAttemptCapabilityAndMainProbe(t *testing.T) {
 		t.Fatalf("route = %+v, want the account id and non-probe default", route)
 	}
 	capability := route.Capability
-	if capability.KeyFingerprint != "fp-1" ||
-		capability.ClientModel != "gpt-4o" ||
+	if capability.ClientModel != "gpt-4o" ||
 		capability.ClientEndpointFamily != "chat_completions" ||
 		capability.UpstreamEndpointMode != "chat_sse" ||
 		capability.CredentialSourceAccountID != "acc" ||
@@ -301,11 +299,8 @@ func TestResolveGatewayKeyModelAttemptCapabilityAndMainProbe(t *testing.T) {
 		t.Fatalf("mismatched probe mode = %+v, want non-probe", nonProbe)
 	}
 
-	// A missing key fingerprint stays disabled (Node undefined → disabled).
-	account.SelectedAPIKeyFingerprint = nil
-	if route := gatewaydispatch.ResolveGatewayKeyModelAttemptCapability(request, account); route != nil {
-		t.Fatalf("capability without fingerprint = %+v, want nil", route)
-	}
+	// （缺失 Key 指纹即停用的断言已随多 key 机制退役删除：capability 不再
+	// 携带 KeyFingerprint，凭据身份恒为凭据来源账户。）
 }
 
 func TestMergePermitLostSignalCancelsOnLostPermit(t *testing.T) {

@@ -353,7 +353,7 @@ DeepSeek 开源模型，例如 `DeepSeek-R1`、`DeepSeek-V3` 以及相关公开�
 - DeepSeek 分组本身不承接协议语义；OpenAI-compatible 账户不承接 Anthropic Messages、FIM 或 Chat Prefix beta，DeepSeek Claude Code 账户只承接 Anthropic v1 Messages / Models，不承接 OpenAI Chat 或 Count Tokens
 - API Key 只绑定策略路由；每次请求先由策略路由选择分组，再由账户模型别名、模型目录和协议族定位真实 DeepSeek 上游能力。
 - 会话亲和、IP 级账号回避、本地账号屏蔽、上游桶避让和高并发队列继续使用现有运行态，不为 DeepSeek 另起一套调度状态
-- 如果后续 DeepSeek API Key 账户支持同一账户内多个上游 Key，应复用账户内 Key 故障隔离能力：只摘除当前失败 Key，不因单个 Key 的认证失败、余额不足或限流直接打坏整个账户；第一阶段如果只开放单 Key 表单，则不展示 Key 池配置
+- （原「后续支持同一账户内多个上游 Key 时复用账户内 Key 故障隔离能力」的规划已随 2026-12-10 多 key 退役失效：账户内多 Key 机制整体退役、不再有 Key 池配置入口，多 Key 场景改由批量创建多账户承接；DeepSeek 账户凭据恒单 Key，失败摘除收口为账户级冷却/熔断/错误策略。）
 - 人工单账户测试、模型检测、后台检查和真实网关请求都必须走账号绑定代理；不能只让真实请求走代理、测试请求直连。账户页面不提供多账户批量测试
 
 ### 错误处理、切号与恢复

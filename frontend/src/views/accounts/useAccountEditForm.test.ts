@@ -619,10 +619,7 @@ describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
     try {
       await ctx.openCreate()
       await flushTicks()
-      ctx.form.apiKeys = ['sk-first', 'sk-second']
       ctx.form.apiKey = 'sk-first'
-      ctx.form.apiKeyStrategy = 'weighted_round_robin'
-      ctx.form.apiKeyWeights = [2, 1]
       ctx.form.groupId = 'group-1'
       ctx.form.group = { id: 'group-1', name: '视频分组' }
       ctx.form.notes = '保留说明'
@@ -635,9 +632,8 @@ describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
       expect(ctx.form.connectionPresetCode).toBe('volcengine_ark')
       expect(ctx.currentDomainProtocolCode.value).toBe('volcengine_seedance')
       expect(ctx.form.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3')
-      expect(ctx.form.apiKeys).toEqual(['sk-first', 'sk-second'])
-      expect(ctx.form.apiKeyStrategy).toBe('weighted_round_robin')
-      expect(ctx.form.apiKeyWeights).toEqual([2, 1])
+      // 多 key 退役（设计 §4）：表单只保留唯一 apiKey，协议切换不得丢失。
+      expect(ctx.form.apiKey).toBe('sk-first')
       expect(ctx.form.groupId).toBe('group-1')
       expect(ctx.form.group?.name).toBe('视频分组')
       expect(ctx.form.notes).toBe('保留说明')

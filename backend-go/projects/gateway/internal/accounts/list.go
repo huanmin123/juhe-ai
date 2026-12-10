@@ -342,16 +342,16 @@ type ListItem struct {
 	BalanceQueryEnabled       *bool                         `json:"balanceQueryEnabled,omitempty"`
 	BalanceQueryNextRefreshAt *string                       `json:"balanceQueryNextRefreshAt,omitempty"`
 	BalanceSnapshot           *AccountBalanceSnapshotPublic `json:"balanceSnapshot,omitempty"`
-	// 运行态 overlay 三字段（缺陷修复批次一，hydrateRuntimeOverlay 叠加）：
+	// 运行态 overlay 字段（缺陷修复批次一，hydrateRuntimeOverlay 叠加）：
 	// 全部 omitempty——无运行态事实/端口 nil/读失败时字段缺席；circuitSummary
 	// 的 status=normal 时同样缺席（前端过滤 normal）。runtimeAvailability 刻意
 	// 不发 probePresentation 键（前端零消费，批次一/二纪律保持）；探针 tooltip
 	// 的 lastObservation/traceId 由 availabilityPresentation.probe 承载（批次二
 	// hydrateAvailabilityPresentation 合成，来源=accounts 健康列）；第三批把同
-	// 一 overlay 带到 /my-accounts PG 投影。
-	RuntimeAvailability *AccountRuntimeAvailabilityPublic  `json:"runtimeAvailability,omitempty"`
-	CircuitSummary      *AccountCircuitSummaryPublic       `json:"circuitSummary,omitempty"`
-	APIKeyRuntime       *AccountApiKeyRuntimeSummaryPublic `json:"apiKeyRuntime,omitempty"`
+	// 一 overlay 带到 /my-accounts PG 投影。apiKeyRuntime 字段已随多 key 机制
+	// 退役删除。
+	RuntimeAvailability *AccountRuntimeAvailabilityPublic `json:"runtimeAvailability,omitempty"`
+	CircuitSummary      *AccountCircuitSummaryPublic      `json:"circuitSummary,omitempty"`
 	// AvailabilityPresentation（BUG-0278 批次二）：状态→(status,label,action)
 	// 映射 + 可选 reason/statusBoundary/probe，形状对齐前端
 	// AccountAvailabilityPresentation（accounts.ts:213-223）。由
@@ -2404,7 +2404,9 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 // （OAuth 账户退场后只剩 API Key 账户）。
 var basicEditableCredentialKeys = []string{"base_url", "supported_endpoint_modes"}
 
-var apiKeyEditableCredentialKeys = []string{"api_key", "api_keys", "api_key_strategy", "api_key_weights"}
+// apiKeyEditableCredentialKeys 是编辑面凭据透传键集：多 Key 退役后只剩唯一
+// api_key（AI账户多key退役与批量多账户创建设计 §4）。
+var apiKeyEditableCredentialKeys = []string{"api_key"}
 
 // projectEditableCredentials mirrors projectEditableCredentials: the
 // whitelisted editable credential keys surface unmasked on the edit-basic

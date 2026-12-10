@@ -83,12 +83,7 @@
         <AccountUsageCell
           :account="account"
           :refreshing="balanceRefreshing"
-          :balance-details="balanceDetails"
-          :balance-details-loading="balanceDetailsLoading"
-          :balance-details-error="balanceDetailsError"
-          :load-balance-details="loadBalanceDetails"
           @refresh-balance="$emit('refresh-balance')"
-          @balance-details-request="$emit('balance-details-request', $event)"
         />
       </div>
       <div v-if="accountDisplayExpiresAt(account)" class="account-mobile-meta-item account-mobile-meta-wide">
@@ -114,7 +109,7 @@ import { computed } from 'vue'
 
 import RowActions from '@/components/RowActions.vue'
 import type { RowActionItem } from '@/components/rowActions'
-import type { AccountBalanceDetails, AccountListItem, ProxyProfileOptionSummary } from '@/types/domain'
+import type { AccountListItem, ProxyProfileOptionSummary } from '@/types/domain'
 import AccountConcurrencyEditor from './AccountConcurrencyEditor.vue'
 import AccountPriorityEditor from './AccountPriorityEditor.vue'
 import AccountStatusTag from './AccountStatusTag.vue'
@@ -146,10 +141,6 @@ const props = defineProps<{
   savePriority: (account: AccountListItem, priority: number) => Promise<boolean>
   selected: boolean
   balanceRefreshing?: boolean
-  balanceDetails?: AccountBalanceDetails
-  balanceDetailsLoading?: boolean
-  balanceDetailsError?: string
-  loadBalanceDetails?: (accountId: string) => Promise<AccountBalanceDetails>
 }>()
 
 const emit = defineEmits<{
@@ -161,7 +152,6 @@ const emit = defineEmits<{
   (event: 'cancel-priority-edit', accountId: string): void
   (event: 'cancel-concurrency-edit', accountId: string): void
   (event: 'refresh-balance'): void
-  (event: 'balance-details-request', accountId: string): void
   (event: 'start-priority-edit', accountId: string): void
   (event: 'start-concurrency-edit', accountId: string): void
   (event: 'test'): void

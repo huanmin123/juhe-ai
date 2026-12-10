@@ -87,15 +87,17 @@ func (h *testDB) sealCredentials(t *testing.T, credentials map[string]any) strin
 	return envelope
 }
 
-// seedPoolAccount 写入一个双 Key 池账户（gpt api_key、active、可调度、绑定
+// seedAccount 写入一个单 Key 账户（gpt api_key、active、可调度、绑定
 // 分组，连接面 gpt_openai_v1 + chat 双模式）。connection_driver_code/
 // created_at 为生产 NOT NULL 无默认列，两种夹具统一补齐；revision 38 起协议
 // 身份不落库（连接行 surface 派生）。
-func (h *testDB) seedPoolAccount(t *testing.T, accountID string) (key1, key2 string) {
+// seedAccount 写入一个单 key 账户 fixture（账户多 key 退役后凭据恒为账户唯一
+// api_key；原 seedPoolAccount 池凭据随 api_keys 凭据池退役，2026-12-10）。
+func (h *testDB) seedAccount(t *testing.T, accountID string) string {
 	t.Helper()
-	key1, key2 = "sk-key-one", "sk-key-two"
+	key1 := "sk-key-one"
 	credentials := map[string]any{
-		"api_keys":              []any{key1, key2},
+		"api_key":               key1,
 		"quota_recovery_policy": map[string]any{"windowHours": float64(24)},
 	}
 	h.exec(t, h.store.bind(`
@@ -109,229 +111,19 @@ func (h *testDB) seedPoolAccount(t *testing.T, accountID string) (key1, key2 str
 	h.seedProbeConnection(t, accountID, "gpt_openai_v1", "https://upstream.example.com/v1", "chat_json", "chat_sse")
 	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("groups")+` (id, system_account_id, name, enabled, created_at, updated_at) VALUES ('group-1', 'sys-1', 'g', 1, ?, ?)`), nowMillisText(), nowMillisText())
 	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("group_accounts")+` (group_id, system_account_id, account_id, enabled, created_at, updated_at) VALUES ('group-1', 'sys-1', ?, 1, ?, ?)`), accountID, nowMillisText(), nowMillisText())
-	return key1, key2
+	return key1
 }
 
-func (h *testDB) seedRuntimeState(t *testing.T, accountID, fingerprint string, keyIndex int, status, nextProbeAt string) {
-	t.Helper()
-	h.exec(t, h.store.bind(`
-    INSERT INTO `+h.store.table("account_api_key_runtime_states")+` (
-      id, system_account_id, account_id, key_fingerprint, key_index, status, next_probe_at, created_at, updated_at
-    ) VALUES (?, 'sys-1', ?, ?, ?, ?, ?, ?, ?)`),
-		"state-"+fingerprint, accountID, fingerprint, keyIndex, status, nextProbeAt, nowMillisText(), nowMillisText())
-}
-
-// TestListDueForProbeClaimsAndSkipsFreshLeases 验证到期候选 claim（W27① 修复
-// 后的 PG 生产行为）：到期候选非空且命中后写入 claim 租约；未到期候选与租约
-// 未过期的候选不得返回。
-func TestListDueForProbeClaimsAndSkipsFreshLeases(t *testing.T) {
-	h := openTestDBPostgres(t)
-	key1, _ := h.seedPoolAccount(t, "acc-1")
-	fp1 := h.store.FingerprintAPIKey(key1)
-	h.seedRuntimeState(t, "acc-1", fp1, 0, "temporary_unavailable", plusMillis(-1000))
-	// 未到期候选（next_probe_at 在未来）：不得入选。
-	fpFuture := h.store.FingerprintAPIKey("sk-key-future")
-	h.seedRuntimeState(t, "acc-1", fpFuture, 1, "unverified", plusMillis(60_000))
-
-	candidates, err := h.store.ListDueForProbe(context.Background(), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(candidates) != 1 {
-		t.Fatalf("到期候选必须恰为 1（未到期不入选）: %d %+v", len(candidates), candidates)
-	}
-	candidate := candidates[0]
-	if candidate.AccountID != "acc-1" || candidate.APIKey != key1 || candidate.KeyFingerprint != fp1 {
-		t.Fatalf("candidate=%+v", candidate)
-	}
-	if candidate.ProbeClaimToken == "" || candidate.ProbeClaimedUntil == "" {
-		t.Fatalf("claim 未写入: %+v", candidate)
-	}
-	if candidate.AccountConfigRevision != 1 {
-		t.Fatalf("configRevision=%d", candidate.AccountConfigRevision)
-	}
-
-	// 已领取且租约未到期的候选，下一轮扫描不得重复返回。
-	repeat, err := h.store.ListDueForProbe(context.Background(), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(repeat) != 0 {
-		t.Fatalf("fresh lease 必须被排除: %+v", repeat)
-	}
-}
-
-// TestCooldownMutationsFlow 验证 record success / failure / defer 的 CAS 与
-// 状态迁移语义。
-func TestCooldownMutationsFlow(t *testing.T) {
-	h := openTestDBPostgres(t)
-	key1, _ := h.seedPoolAccount(t, "acc-1")
-	fp1 := h.store.FingerprintAPIKey(key1)
-	h.seedRuntimeState(t, "acc-1", fp1, 0, "temporary_unavailable", plusMillis(-1000))
-	ctx := context.Background()
-
-	// 错误的 expected status → stale_probe_state。
-	result, err := h.store.RecordKeySuccess(ctx, accountquality.KeySuccessInput{
-		AccountID:      "acc-1",
-		KeyFingerprint: fp1,
-		KeyIndex:       0,
-		TrafficSource:  "cooldown_retest",
-		ProbeOutcome:   "complete_success",
-		ObservedAt:     nowMillisText(),
-		Expected: accountquality.KeyMutationExpected{
-			Status: "rate_limited", NextProbeAt: plusMillis(-1000), StateUpdatedAt: plusMillis(0), ProbeClaimToken: "t",
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Changed {
-		t.Fatal("fence 不匹配不得 changed")
-	}
-
-	// 命中 fence → 恢复 active。
-	result, err = h.store.RecordKeySuccess(ctx, accountquality.KeySuccessInput{
-		AccountID:      "acc-1",
-		KeyFingerprint: fp1,
-		KeyIndex:       0,
-		TrafficSource:  "cooldown_retest",
-		ProbeOutcome:   "complete_success",
-		ObservedAt:     nowMillisText(),
-		Expected: accountquality.KeyMutationExpected{
-			Status: "temporary_unavailable", NextProbeAt: plusMillis(-1000), StateUpdatedAt: plusMillis(0),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Changed {
-		t.Fatalf("恢复写入失败: %+v", result)
-	}
-	var status string
-	if err := h.db.QueryRow(`SELECT status FROM juhe_business.account_api_key_runtime_states WHERE account_id='acc-1' AND key_fingerprint=$1`, fp1).Scan(&status); err != nil {
-		t.Fatal(err)
-	}
-	if status != "active" {
-		t.Fatalf("status=%q", status)
-	}
-
-	// 推进时钟：last_attempt_at 幂等围栏要求观测时间严格晚于上次写入。
-	testNow = testNow.Add(2 * time.Second)
-
-	// 失败：先落一次普通上游失败（last_error_code=http_403），避免 Node 同款
-	// generic 守卫在 last_error_code 为 NULL 时的三值逻辑过滤。
-	result, err = h.store.RecordKeyFailure(ctx, accountquality.KeyFailureInput{
-		AccountID:      "acc-1",
-		KeyFingerprint: fp1,
-		KeyIndex:       0,
-		TrafficSource:  "cooldown_retest",
-		ProbeOutcome:   "upstream_failure",
-		Status:         "temporary_unavailable",
-		StatusCode:     403,
-		ObservedAt:     nowMillisText(),
-		Expected: accountquality.KeyMutationExpected{
-			Status: "active", StateUpdatedAt: plusMillis(-2000),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Changed {
-		t.Fatalf("普通失败写入未生效: %+v", result)
-	}
-
-	// 再次推进时钟（幂等围栏要求严格晚于上次 last_attempt_at）。
-	testNow = testNow.Add(2 * time.Second)
-
-	// 失败：generic 额度模式 → rate_limited + cooldown + recovery_started_at。
-	result, err = h.store.RecordKeyFailure(ctx, accountquality.KeyFailureInput{
-		AccountID:         "acc-1",
-		KeyFingerprint:    fp1,
-		KeyIndex:          0,
-		TrafficSource:     "cooldown_retest",
-		ProbeOutcome:      "upstream_failure",
-		QuotaRecoveryMode: "generic",
-		Status:            "rate_limited",
-		StatusCode:        403,
-		ErrorCode:         "insufficient_quota",
-		ErrorMessage:      "上游额度不足",
-		CooldownUntil:     plusMillis(3600_000),
-		ObservedAt:        nowMillisText(),
-		Expected: accountquality.KeyMutationExpected{
-			Status: "temporary_unavailable", StateUpdatedAt: plusMillis(-2000),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Changed {
-		t.Fatalf("失败写入未生效: %+v", result)
-	}
-	var (
-		failureStatus   string
-		cooldownUntil   sql.NullString
-		recoveryStarted sql.NullString
-		nextProbeAt     sql.NullString
-		backoffSeconds  int
-	)
-	if err := h.db.QueryRow(`
-      SELECT status, cooldown_until, recovery_started_at, next_probe_at, probe_backoff_seconds
-      FROM juhe_business.account_api_key_runtime_states WHERE account_id='acc-1' AND key_fingerprint=$1`, fp1).
-		Scan(&failureStatus, &cooldownUntil, &recoveryStarted, &nextProbeAt, &backoffSeconds); err != nil {
-		t.Fatal(err)
-	}
-	if failureStatus != "rate_limited" {
-		t.Fatalf("failure status=%q", failureStatus)
-	}
-	if !cooldownUntil.Valid || cooldownUntil.String != plusMillis(3600_000) {
-		t.Fatalf("cooldown_until=%v", cooldownUntil)
-	}
-	if !recoveryStarted.Valid || recoveryStarted.String != nowMillisText() {
-		t.Fatalf("recovery_started_at=%v", recoveryStarted)
-	}
-	if !nextProbeAt.Valid || nextProbeAt.String == "" {
-		t.Fatal("next_probe_at 必须写入")
-	}
-	// 第一次普通失败已把 backoff 提到 3，generic 失败翻倍为 6（min(3600, 3*2)）。
-	if backoffSeconds != 2*initialProbeBackoffSeconds {
-		t.Fatalf("backoff=%d", backoffSeconds)
-	}
-
-	// 再次推进时钟，然后 defer：breakQuotaRecoveryWindow 清空 recovery_started_at。
-	testNow = testNow.Add(2 * time.Second)
-	result, err = h.store.DeferKeyProbe(ctx, accountquality.KeyDeferInput{
-		AccountID:                "acc-1",
-		KeyFingerprint:           fp1,
-		KeyIndex:                 0,
-		TrafficSource:            "cooldown_retest",
-		ProbeOutcome:             "upstream_failure",
-		DelaySeconds:             60,
-		BreakQuotaRecoveryWindow: true,
-		ObservedAt:               nowMillisText(),
-		Expected: accountquality.KeyMutationExpected{
-			Status: failureStatus, NextProbeAt: nextProbeAt.String, StateUpdatedAt: plusMillis(-2000),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Changed {
-		t.Fatalf("defer 未生效: %+v", result)
-	}
-	if err := h.db.QueryRow(`
-      SELECT recovery_started_at FROM juhe_business.account_api_key_runtime_states
-      WHERE account_id='acc-1' AND key_fingerprint=$1`, fp1).Scan(&recoveryStarted); err != nil {
-		t.Fatal(err)
-	}
-	if recoveryStarted.Valid && recoveryStarted.String != "" {
-		t.Fatalf("breakWindow 必须清空 recovery_started_at: %v", recoveryStarted)
-	}
-}
+// TestListDueForProbeClaimsAndSkipsFreshLeases / TestCooldownMutationsFlow 已随
+// 账户多 key 退役删除（2026-12-10）：ListDueForProbe / claimProbeCandidates /
+// RecordKeySuccess / RecordKeyFailure / DeferKeyProbe 读写
+// account_api_key_runtime_states（schema rev46 DROP），key 级冷却复测链整体
+// 退役；账户级冷却恢复由 J1 冷却恢复道（jobs accounthealth）承载。
 
 // TestMarkPrecheckTemporaryUnavailableFenceOrder 验证 skipReason 的判定顺序。
 func TestMarkPrecheckTemporaryUnavailableFenceOrder(t *testing.T) {
 	h := openTestDBPostgres(t)
-	h.seedPoolAccount(t, "acc-1")
+	h.seedAccount(t, "acc-1")
 	ctx := context.Background()
 
 	// dispatch_revision 不匹配。
@@ -433,7 +225,7 @@ func TestMarkPrecheckTemporaryUnavailableFenceOrder(t *testing.T) {
 // TestFindAccountForTestAvailability 验证 effectiveAvailability 的 DB 分支。
 func TestFindAccountForTestAvailability(t *testing.T) {
 	h := openTestDBPostgres(t)
-	key1, key2 := h.seedPoolAccount(t, "acc-1")
+	h.seedAccount(t, "acc-1")
 	view, err := h.store.LoadAccountForTest(context.Background(), "acc-1")
 	if err != nil {
 		t.Fatal(err)
@@ -459,24 +251,15 @@ func TestFindAccountForTestAvailability(t *testing.T) {
 	}
 	h.exec(t, `UPDATE juhe_business.accounts SET cooldown_until = NULL WHERE id='acc-1'`)
 
-	// 全部 Key 不可用 → api_key_pool_unavailable。
-	fp1 := h.store.FingerprintAPIKey(key1)
-	fp2 := h.store.FingerprintAPIKey(key2)
-	h.seedRuntimeState(t, "acc-1", fp1, 0, "temporary_unavailable", plusMillis(-1000))
-	h.seedRuntimeState(t, "acc-1", fp2, 1, "rate_limited", plusMillis(-1000))
-	view, err = h.store.LoadAccountForTest(context.Background(), "acc-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if view.EffectiveAvailable || view.EffectiveAvailabilityStatus != "api_key_pool_unavailable" {
-		t.Fatalf("pool 不可用必须阻断: %+v", view.EffectiveAvailabilityStatus)
-	}
+	// 「全部 Key 不可用 → api_key_pool_unavailable」臂已随账户多 key 退役删除
+	//（2026-12-10）：key 池运行态与该阻塞状态不复存在。
 }
 
-// TestFindAccountForGroupAndHasAPIKeyEntry 验证分组候选解析与 Key 池校验。
-func TestFindAccountForGroupAndHasAPIKeyEntry(t *testing.T) {
+// TestFindAccountForGroup 验证分组候选解析（Key 池校验断言已随账户多 key
+// 退役删除，2026-12-10：HasAPIKeyEntry/APIKeyEntries 不再存在）。
+func TestFindAccountForGroup(t *testing.T) {
 	h := openTestDBPostgres(t)
-	key1, key2 := h.seedPoolAccount(t, "acc-1")
+	h.seedAccount(t, "acc-1")
 	ctx := context.Background()
 	candidate, err := h.store.FindAccountForGroup(ctx, "group-1", "acc-1", "sys-1")
 	if err != nil {
@@ -496,17 +279,8 @@ func TestFindAccountForGroupAndHasAPIKeyEntry(t *testing.T) {
 	if full.BaseURL != "https://upstream.example.com/v1" {
 		t.Fatalf("base_url=%q", full.BaseURL)
 	}
-	if len(full.APIKeyEntries) != 2 || full.APIKeyEntries[0].Key != key1 || full.APIKeyEntries[1].Key != key2 {
-		t.Fatalf("entries=%+v", full.APIKeyEntries)
-	}
-
-	has, err := h.store.HasAPIKeyEntry(ctx, candidate, h.store.FingerprintAPIKey(key1), key1)
-	if err != nil || !has {
-		t.Fatalf("HasAPIKeyEntry=%v err=%v", has, err)
-	}
-	has, err = h.store.HasAPIKeyEntry(ctx, candidate, h.store.FingerprintAPIKey("sk-rotated"), "sk-rotated")
-	if err != nil || has {
-		t.Fatalf("轮换后的 Key 不得命中: %v %v", has, err)
+	if full.SelectedAPIKey != "sk-key-one" {
+		t.Fatalf("selected key=%q（账户唯一凭据）", full.SelectedAPIKey)
 	}
 
 	// 未绑定该分组的访问者 → nil。
@@ -516,15 +290,15 @@ func TestFindAccountForGroupAndHasAPIKeyEntry(t *testing.T) {
 	}
 }
 
-// TestLoadProbeViewFixedKey 验证探针视图组装与固定 Key 注入。
-func TestLoadProbeViewFixedKey(t *testing.T) {
+// TestLoadProbeViewAccountCredential 验证探针视图组装与账户唯一凭据注入
+// （原 TestLoadProbeViewFixedKey 的固定 Key 池寻址随账户多 key 退役删除，
+// 2026-12-10；凭据断言由 SelectedAPIKey 承载）。
+func TestLoadProbeViewAccountCredential(t *testing.T) {
 	h := openTestDBPostgres(t)
-	key1, _ := h.seedPoolAccount(t, "acc-1")
-	fp1 := h.store.FingerprintAPIKey(key1)
+	h.seedAccount(t, "acc-1")
 	view, err := h.store.LoadProbeView(context.Background(), accountquality.ProbeRequest{
 		AccountID: "acc-1", GroupID: "group-1", SystemAccountID: "sys-1",
 		TrafficSource: "cooldown_retest", Full: false,
-		FixedAPIKey: key1, FixedKeyFingerprint: fp1, FixedKeyIndex: 0,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -532,11 +306,11 @@ func TestLoadProbeViewFixedKey(t *testing.T) {
 	if view == nil {
 		t.Fatal("view 不得为空")
 	}
-	if view.FixedKey == nil || view.FixedKey.Key != key1 || view.HealthCheckModel != "gpt-test" {
+	if view.SelectedAPIKey != "sk-key-one" || view.HealthCheckModel != "gpt-test" {
 		t.Fatalf("view=%+v", view)
 	}
-	if view.BaseURL == "" || len(view.APIKeyEntries) != 2 {
-		t.Fatalf("view 凭据缺失: %+v", view)
+	if view.BaseURL == "" {
+		t.Fatalf("view 连接缺失: %+v", view)
 	}
 	if !view.NormalizeEndpointModes[accountprobe.ModeChatJSON] {
 		t.Fatalf("endpoint modes=%v", view.NormalizeEndpointModes)
@@ -552,7 +326,7 @@ func TestLoadProbeViewFixedKey(t *testing.T) {
 // connection_preset_code 派生、endpoint modes 来自 account_endpoint_modes。
 func TestLoadProbeViewConnectionSurface(t *testing.T) {
 	h := openTestDBPostgres(t)
-	h.seedPoolAccount(t, "conn-1")
+	h.seedAccount(t, "conn-1")
 	view, err := h.store.LoadProbeView(context.Background(), accountquality.ProbeRequest{
 		AccountID: "conn-1", GroupID: "group-1", SystemAccountID: "sys-1", Full: true,
 	})
@@ -581,7 +355,7 @@ func TestLoadProbeViewConnectionSurface(t *testing.T) {
 // 不得进入视图（2026-12-01 映射执行链修复：人工测试/探针必须与网关运行时同口径应用映射）。
 func TestLoadProbeViewCarriesEnabledModelMappings(t *testing.T) {
 	h := openTestDBPostgres(t)
-	h.seedPoolAccount(t, "acc-map")
+	h.seedAccount(t, "acc-map")
 	exactTargetID := h.seedModel(t, "acc-map", "gpt-target")
 	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("account_supported_models")+` (account_id, id, upstream_model, match_mode, created_at) VALUES (?, ?, ?, 'prefix', ?)`),
 		"acc-map", "model-prefix-target", "wan3.0-*", nowMillisText())
@@ -639,7 +413,7 @@ func TestLoadProbeViewCarriesEnabledModelMappings(t *testing.T) {
 // 映射装载（与网关选项上下文 COALESCE(source_accounts.id, accounts.id) 同口径）。
 func TestLoadAccountForGroupAuthorizedInstanceMappings(t *testing.T) {
 	h := openTestDBPostgres(t)
-	h.seedPoolAccount(t, "acc-src")
+	h.seedAccount(t, "acc-src")
 	targetID := h.seedModel(t, "acc-src", "src-target")
 	h.seedMapping(t, "acc-src", "src-alias", "exact", "chat_completions", "conn-acc-src", targetID, "chat_completions", 1)
 	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("resource_authorizations")+` (

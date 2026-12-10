@@ -196,10 +196,11 @@ func TestW10ABatchAndCloneErrorTypes(t *testing.T) {
 }
 
 func TestW10ACloneCredentialProjection(t *testing.T) {
+	// 多 key 退役（设计 §5.8）：克隆上下文凭据投影为单 Key 元数据回显——
+	// api_key_count/api_key_strategy/api_key_weights 三个池字段不再投影，
+	// 配置类字段照常透传。
 	credentials := Credentials{
-		"api_keys":                  []any{"sk-1", "  ", "sk-2"},
-		"api_key_strategy":          "weighted_round_robin",
-		"api_key_weights":           []any{float64(30), float64(0), float64(500), "x"},
+		"api_key":                   "sk-1",
 		"base_url":                  "https://api.example.com",
 		"supported_endpoint_modes":  []any{"chat_completions", "responses"},
 		"service_tier_override":     "flex",
@@ -209,15 +210,6 @@ func TestW10ACloneCredentialProjection(t *testing.T) {
 		"quota_recovery_policy":     map[string]any{"enabled": true},
 	}
 	options := projectCloneCredentialOptions(accountscore.CapabilityDomainChat, credentials)
-	if options.APIKeyCount == nil || *options.APIKeyCount != 2 {
-		t.Fatalf("API Key 计数应跳过空白：%v", options.APIKeyCount)
-	}
-	if options.APIKeyStrategy == nil || *options.APIKeyStrategy != "weighted_round_robin" {
-		t.Fatalf("策略应保留：%v", options.APIKeyStrategy)
-	}
-	if len(options.APIKeyWeights) != 1 || options.APIKeyWeights[0] != 30 {
-		t.Fatalf("非法权重应过滤：%v", options.APIKeyWeights)
-	}
 	if options.BaseURL == nil || *options.BaseURL != "https://api.example.com" {
 		t.Fatalf("Base URL 应保留：%v", options.BaseURL)
 	}
@@ -234,33 +226,15 @@ func TestW10ACloneCredentialProjection(t *testing.T) {
 	if options.QuotaRecoveryPolicy == nil {
 		t.Fatal("额度恢复策略应保留")
 	}
-	// 未支持策略不投影（OAuth 类型维度已随 OAuth 账户退场删除）。
-	minimal := projectCloneCredentialOptions(accountscore.CapabilityDomainChat, Credentials{
+	// 存量池键残留不再投影（归一化写入面已拒绝多 key，迁移后不存在）：
+	// 只剩配置类字段，全部为空。
+	legacy := projectCloneCredentialOptions(accountscore.CapabilityDomainChat, Credentials{
 		"api_key_strategy": "bogus",
+		"api_key_weights":  []any{float64(30)},
 	})
-	if minimal.APIKeyStrategy != nil {
-		t.Fatalf("未知枚举不应投影：%v", minimal.APIKeyStrategy)
-	}
-	if minimal.APIKeyCount != nil {
-		t.Fatalf("无 Key 记录计数应为 nil：%v", minimal.APIKeyCount)
-	}
-
-	// cloneCredentialAPIKeyCount 全分支。
-	if count := cloneCredentialAPIKeyCount(Credentials{"api_keys": []any{strings.Repeat("k", 2)}}); count != 1 {
-		t.Fatalf("api_keys 计数错误：%d", count)
-	}
-	many := []any{}
-	for i := 0; i < 60; i++ {
-		many = append(many, "sk-"+strings.Repeat("x", 1))
-	}
-	if count := cloneCredentialAPIKeyCount(Credentials{"api_keys": many}); count != 50 {
-		t.Fatalf("计数应封顶 50：%d", count)
-	}
-	if count := cloneCredentialAPIKeyCount(Credentials{"api_key": "sk-single"}); count != 1 {
-		t.Fatalf("单 Key 计数应为 1：%d", count)
-	}
-	if count := cloneCredentialAPIKeyCount(Credentials{}); count != 0 {
-		t.Fatalf("空凭据计数应为 0：%d", count)
+	if legacy.BaseURL != nil || legacy.ServiceTierOverride != nil ||
+		len(legacy.SupportedEndpointModes) != 0 {
+		t.Fatalf("池键残留凭据不应投影任何配置字段：%+v", legacy)
 	}
 
 	// parseCloneBalanceConfig 全分支。
@@ -456,21 +430,8 @@ func TestW10ATestSessionCancelReasonAndTask(t *testing.T) {
 	}
 }
 
-func TestW10ARevalidateIneligibleMessage(t *testing.T) {
-	cases := map[string]string{
-		"account_not_active":       "账户当前未启用，不能重新验证 Key 池",
-		"account_unschedulable":    "账户当前不可调度，不能重新验证 Key 池",
-		"config_revision_conflict": "账户配置已被其他操作更新，请刷新后重试",
-		"account_not_found":        "账户不存在或已删除",
-		"no_revalidatable_key":     "当前账户没有可重新验证的不可用 Key",
-		"bogus":                    "当前账户不是启用中的多 Key API Key 池",
-	}
-	for reason, want := range cases {
-		if got := revalidateIneligibleMessage(reason); got != want {
-			t.Fatalf("reason %s：got %q want %q", reason, got, want)
-		}
-	}
-}
+// （TestW10ARevalidateIneligibleMessage 已随多 key 机制退役删除：
+// revalidateIneligibleMessage 文案助手随 revalidate 路由摘除。）
 
 func TestW10AOptionalRuleErrorCodeList(t *testing.T) {
 	if value, err := optionalRuleErrorCodeList([]any{"429", "insufficient_quota"}, "错误码"); err != nil || len(value) != 2 {

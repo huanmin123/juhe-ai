@@ -548,7 +548,9 @@ func TestAccountCircuitScopeKeyEncoding(t *testing.T) {
 		wantErr bool
 	}{
 		{"account", accountScope("acc"), "7:account|3:acc", false},
-		{"key", CircuitScope{Kind: CircuitScopeKey, AccountRuntimeKey: "acc", KeyFingerprint: "fp"}, "3:key|3:acc|2:fp", false},
+		// 账户多 key 退役（2026-12-10）：scope kind "key" 从键词表删除，
+		// 不再编码（既有 key 前缀电路键为可重建运行态）。
+		{"退役 key scope", CircuitScope{Kind: "key", AccountRuntimeKey: "acc"}, "", true},
 		{"protocol_model", protocolModelScope("acc", "prof", "text", "gpt"), "14:protocol_model|3:acc|4:prof|4:text|3:gpt", false},
 		{"非法 lane", protocolModelScope("acc", "prof", "ws", "gpt"), "", true},
 		{"空 runtime key", CircuitScope{Kind: CircuitScopeAccount}, "", true},

@@ -3,7 +3,6 @@ package gatewaydispatch
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -160,94 +159,6 @@ func TestPreparedUpstreamBodyMetadata(t *testing.T) {
 // ---------------------------------------------------------------------------
 // accountpreparation.go
 // ---------------------------------------------------------------------------
-
-func TestSelectAccountApiKeyForDispatchFixedFingerprintExcluded(t *testing.T) {
-	engine, _, _ := newTestEngine(t)
-	account := multiKeyTestAccount("a-1", "key-a", "key-b")
-	fpA := apiKeyFingerprint(engine.Config.Secret, "key-a")
-	account.SelectedAPIKeyFingerprint = &fpA
-	// 固定指纹被排除且无豁免 → 不选择。
-	selected, ok, err := engine.SelectAccountApiKeyForDispatch(context.Background(), account, SelectApiKeyOptions{
-		ExcludeFingerprints: map[string]struct{}{fpA: {}},
-	})
-	if err != nil || ok {
-		t.Fatalf("排除的固定指纹不应选择: ok=%v err=%v", ok, err)
-	}
-	// 豁免指纹 → 选择固定 Key。
-	selected, ok, err = engine.SelectAccountApiKeyForDispatch(context.Background(), account, SelectApiKeyOptions{
-		ExcludeFingerprints:      map[string]struct{}{fpA: {}},
-		AllowExcludedFingerprint: fpA,
-	})
-	if err != nil || !ok {
-		t.Fatalf("豁免指纹应选择: ok=%v err=%v", ok, err)
-	}
-	if selected.SelectedAPIKeyFingerprint == nil || *selected.SelectedAPIKeyFingerprint != fpA {
-		t.Fatalf("fingerprint = %#v", selected.SelectedAPIKeyFingerprint)
-	}
-	// 未知的固定指纹 → 不选择。
-	unknown := "fp-unknown"
-	account.SelectedAPIKeyFingerprint = &unknown
-	if _, ok, _ := engine.SelectAccountApiKeyForDispatch(context.Background(), account, SelectApiKeyOptions{}); ok {
-		t.Fatal("未知固定指纹不应选择")
-	}
-}
-
-func TestSelectAccountApiKeyForDispatchSingleKeyKeepsEmptyFingerprint(t *testing.T) {
-	engine, _, _ := newTestEngine(t)
-	account := testAccounts("a-1")[0] // 单 Key：无池隔离
-	selected, ok, err := engine.SelectAccountApiKeyForDispatch(context.Background(), account, SelectApiKeyOptions{})
-	if err != nil || !ok {
-		t.Fatalf("单 Key 选择: %v %v", ok, err)
-	}
-	if selected.SelectedAPIKeyFingerprint != nil {
-		t.Fatalf("无池隔离时指纹应为空, got %#v", selected.SelectedAPIKeyFingerprint)
-	}
-	if selected.APIKey != account.APIKey {
-		t.Fatal("Key 保持不变")
-	}
-}
-
-func TestAccountAPIKeyCredentialHelpers(t *testing.T) {
-	credentials := accountApiKeySelectionCredentials(AccountCandidate{
-		ID: "a-1", APIKey: "solo", APIKeys: []string{"k1", "k1", " k2 "},
-	})
-	keys := credentials["api_keys"].([]any)
-	if len(keys) != 3 {
-		t.Fatalf("keys = %#v", keys)
-	}
-	entries := accountApiKeyEntries("secret", credentials)
-	// 去空白去重后保留 2 个（k1 与 k2）。
-	if len(entries) != 2 {
-		t.Fatalf("entries = %#v", entries)
-	}
-	if entries[0].weight != 1 {
-		t.Fatalf("默认权重 = %d", entries[0].weight)
-	}
-	weights := []any{float64(5), 2.5, "x"}
-	credentials["api_key_weights"] = weights
-	entries = accountApiKeyEntries("secret", credentials)
-	if entries[0].weight != 5 || entries[1].weight != 1 {
-		t.Fatalf("weights = %d/%d", entries[0].weight, entries[1].weight)
-	}
-	// credentialFloatValue 数值面。
-	if value, ok := credentialFloatValue(json.Number("3.5")); !ok || value != 3.5 {
-		t.Fatalf("json.Number = %v %v", value, ok)
-	}
-	if _, ok := credentialFloatValue("x"); ok {
-		t.Fatal("字符串不是数值")
-	}
-	if _, ok := credentialFloatValue(nil); ok {
-		t.Fatal("nil 不是数值")
-	}
-	if credentialListValue([]any{"a"}, 5) != nil {
-		t.Fatal("越界索引返回 nil")
-	}
-	// 空白 Key 去除。
-	blankCredentials := map[string]any{"api_keys": []any{"  ", "real"}}
-	if entries := accountApiKeyEntries("", blankCredentials); len(entries) != 1 {
-		t.Fatalf("空白 Key 应去除, entries = %d", len(entries))
-	}
-}
 
 func TestWrapCodexPreparationErrorRecordsUsage(t *testing.T) {
 	engine, _, _ := newTestEngine(t)

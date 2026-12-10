@@ -260,18 +260,8 @@ func TestPtrHelpers(t *testing.T) {
 	if stringPtrOrNil("") != nil || *stringPtrOrNil("y") != "y" {
 		t.Fatal("stringPtrOrNil 语义不符")
 	}
-	if derefIntPtr(nil) != 0 || derefIntPtr(newIntPtr(5)) != 5 {
-		t.Fatal("derefIntPtr 语义不符")
-	}
 	if boolPtr(true) == nil || !*boolPtr(true) {
 		t.Fatal("boolPtr 语义不符")
-	}
-	if accountRuntimeSourceId(AccountCandidate{ID: "a"}) != "a" {
-		t.Fatal("无凭据来源时回落账户 ID")
-	}
-	source := "src"
-	if got := accountRuntimeSourceId(AccountCandidate{ID: "a", CredentialSourceAccountID: &source}); got != "src" {
-		t.Fatalf("凭据来源优先, got %q", got)
 	}
 }
 
@@ -719,11 +709,7 @@ func TestAccountAttemptBuilders(t *testing.T) {
 		ID: "a-1", Name: "账号 a-1", VendorCode: "gpt",
 		ProviderProtocolProfileID: "profile", ProtocolCode: "openai", ProtocolVersion: "v1",
 	}
-	attempt := accountApiKeyPoolUnavailableAttempt(account)
-	if attempt.UpstreamURL != "account:api_key_pool_unavailable" || attempt.Message != "账户 API Key 池暂无可用 Key" {
-		t.Fatalf("pool unavailable attempt = %#v", attempt)
-	}
-	attempt = requestRealAttemptLimitExhaustedAttempt(account, 64, 64)
+	attempt := requestRealAttemptLimitExhaustedAttempt(account, 64, 64)
 	if attempt.UpstreamURL != "account:request_attempt_limit_exhausted" || attempt.Message == "" {
 		t.Fatalf("request attempt limit exhausted attempt = %#v", attempt)
 	}
@@ -782,66 +768,6 @@ func TestAccountConcurrencyLimitMessage(t *testing.T) {
 // API Key 轮换重试判定
 // ---------------------------------------------------------------------------
 
-func accountWithKeys(id string, keys ...string) AccountCandidate {
-	account := testAccounts(id)[0]
-	account.APIKeys = keys
-	return account
-}
-
-func TestShouldRetryAnotherAccountApiKeyBranches(t *testing.T) {
-	engine, _, _ := newTestEngine(t)
-	capture := AuditCapture{Context: &frozenAudit{sink: &fakeAuditSink{}}, Sink: &fakeAuditSink{}}
-	fingerprint := "fp-1"
-	account := accountWithKeys("a-1", "k1", "k2")
-	account.SelectedAPIKeyFingerprint = &fingerprint
-
-	if engine.shouldRetryAnotherAccountApiKey(account, false, 0, capture) {
-		t.Fatal("非 Key 级失败不应轮换")
-	}
-	if !engine.shouldRetryAnotherAccountApiKey(account, true, 0, capture) {
-		t.Fatal("Key 级失败且有剩余 Key 应轮换")
-	}
-	if engine.shouldRetryAnotherAccountApiKey(accountWithKeys("a-1", "k1"), true, 0, capture) {
-		t.Fatal("无 SelectedAPIKeyFingerprint 不应轮换")
-	}
-	disabledAccount := accountWithKeys("a-1", "k1", "k2")
-	disabledAccount.SelectedAPIKeyFingerprint = &fingerprint
-	disabledAccount.APIKeyRuntimeStateDisabled = true
-	if engine.shouldRetryAnotherAccountApiKey(disabledAccount, true, 0, capture) {
-		t.Fatal("运行态禁用不应轮换")
-	}
-	if engine.shouldRetryAnotherAccountApiKey(account, true, 2, capture) {
-		t.Fatal("Key 池穷尽不应轮换")
-	}
-	// C308-1：请求级真实出站安全上限不参与 Key 轮换判定——Key 轮换只由
-	// Key 池剩余与去重决定，上限由发送点 check-and-increment 唯一裁决。
-	engine.Config.RequestRealAttemptLimit = 1
-	if !engine.shouldRetryAnotherAccountApiKey(account, true, 0, capture) {
-		t.Fatal("配置请求级上限后 Key 轮换判定不受影响（上限由发送点裁决）")
-	}
-}
-
-func TestShouldTryAnotherAccountApiKeyForRequest(t *testing.T) {
-	engine, _, _ := newTestEngine(t)
-	fingerprint := "fp"
-	account := accountWithKeys("a-1", "k1", "k2")
-	account.SelectedAPIKeyFingerprint = &fingerprint
-	if !engine.shouldTryAnotherAccountApiKeyForRequest(account, 1) {
-		t.Fatal("有剩余 Key 应轮换")
-	}
-	if engine.shouldTryAnotherAccountApiKeyForRequest(account, 2) {
-		t.Fatal("Key 池穷尽不应轮换")
-	}
-	if engine.shouldTryAnotherAccountApiKeyForRequest(accountWithKeys("a-1", "k1"), 0) {
-		t.Fatal("无选中指纹不应轮换")
-	}
-	// C308-1：请求级真实出站安全上限不参与此处判定。
-	engine.Config.RequestRealAttemptLimit = 3
-	if !engine.shouldTryAnotherAccountApiKeyForRequest(account, 0) {
-		t.Fatal("配置请求级上限后 Key 轮换判定不受影响（上限由发送点裁决）")
-	}
-}
-
 func TestAssertGatewayRequestWallBudgetAvailableForAttempt(t *testing.T) {
 	engine, _, _ := newTestEngine(t)
 	coordination := newTestCoordination(t)
@@ -895,23 +821,6 @@ func TestAssertGatewayRequestWallBudgetAvailableForAttemptStartGate(t *testing.T
 	}
 }
 
-func TestShouldRetainTransportFailureForRecovery(t *testing.T) {
-	if !shouldRetainTransportFailureForRecovery("https://u.example/v1", context.Background()) {
-		t.Fatal("https URL 且未取消应保留")
-	}
-	if !shouldRetainTransportFailureForRecovery("http://u.example/v1", nil) {
-		t.Fatal("nil signal 视为未取消")
-	}
-	if shouldRetainTransportFailureForRecovery("account:preparation", context.Background()) {
-		t.Fatal("非 http(s) URL 不保留")
-	}
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if shouldRetainTransportFailureForRecovery("https://u.example", canceled) {
-		t.Fatal("已取消不保留")
-	}
-}
-
 func TestIsLocalRequestFailure(t *testing.T) {
 	if isLocalRequestFailure(errors.New("x")) {
 		t.Fatal("普通错误不是本地请求失败")
@@ -945,132 +854,6 @@ func TestLastStatusMessageAndDeadlinePtr(t *testing.T) {
 		t.Fatalf("deadline ptr = %#v", value)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// recordConfirmedSameAccountApiKeyFailures / recordAccountAPIKeySuccess
-// ---------------------------------------------------------------------------
-
-type recordingAPIKeyEffects struct {
-	failures        []RecordAPIKeyFailureInput
-	successes       []RecordAPIKeySuccessInput
-	failAccounts    []AccountCandidate
-	successAccounts []AccountCandidate
-}
-
-func (r *recordingAPIKeyEffects) CaptureFailureObservation(account AccountCandidate) string {
-	return "obs-" + account.ID
-}
-
-func (r *recordingAPIKeyEffects) RecordFailure(ctx context.Context, account AccountCandidate, input RecordAPIKeyFailureInput) error {
-	r.failures = append(r.failures, input)
-	r.failAccounts = append(r.failAccounts, account)
-	return nil
-}
-
-func (r *recordingAPIKeyEffects) RecordSuccess(ctx context.Context, account AccountCandidate, input RecordAPIKeySuccessInput) error {
-	r.successes = append(r.successes, input)
-	r.successAccounts = append(r.successAccounts, account)
-	return nil
-}
-
-func TestRecordConfirmedSameAccountApiKeyFailures(t *testing.T) {
-	engine, _, _ := newTestEngine(t)
-	effects := &recordingAPIKeyEffects{}
-	engine.APIKeyEffects = effects
-	usage := testUsageContext()
-	successFingerprint := "fp-k1"
-	success := accountWithKeys("a-1", "k1", "k2")
-	success.SelectedAPIKeyFingerprint = &successFingerprint
-	otherFingerprint := "fp-k2"
-	failureAccount := accountWithKeys("a-1", "k1", "k2")
-	failureAccount.SelectedAPIKeyFingerprint = &otherFingerprint
-	// 同账户、不同指纹的失败才被确认（两条同名失败都确认）。
-	err := engine.recordConfirmedSameAccountApiKeyFailures(context.Background(), []PendingAccountApiKeyFailure{
-		{Account: failureAccount, Status: "temporary_unavailable"},
-		{Account: failureAccount, Status: "cooldown"},
-	}, success, &usage)
-	if err != nil {
-		t.Fatalf("recordConfirmedSameAccountApiKeyFailures: %v", err)
-	}
-	if len(effects.failures) != 2 {
-		t.Fatalf("确认失败数 = %d", len(effects.failures))
-	}
-	if effects.failures[0].Source != "same_account_api_key_rotation_confirmed" {
-		t.Fatalf("source = %q", effects.failures[0].Source)
-	}
-	// 空失败列表 / 成功账户无指纹 / 未装配端口全部中性跳过。
-	if err := engine.recordConfirmedSameAccountApiKeyFailures(context.Background(), nil, success, &usage); err != nil {
-		t.Fatalf("空失败列表: %v", err)
-	}
-	noFingerprint := accountWithKeys("a-1", "k1")
-	if err := engine.recordConfirmedSameAccountApiKeyFailures(context.Background(), []PendingAccountApiKeyFailure{{Account: failureAccount}}, noFingerprint, &usage); err != nil {
-		t.Fatalf("成功账户无指纹: %v", err)
-	}
-	engine.APIKeyEffects = nil
-	if err := engine.recordConfirmedSameAccountApiKeyFailures(context.Background(), []PendingAccountApiKeyFailure{{Account: failureAccount}}, success, &usage); err != nil {
-		t.Fatalf("未装配端口: %v", err)
-	}
-	if len(effects.failures) != 2 {
-		t.Fatal("中性路径不应新增失败记录")
-	}
-}
-
-func TestRecordConfirmedSameAccountApiKeyFailuresSkipsOthersAndSameFingerprint(t *testing.T) {
-	engine, _, _ := newTestEngine(t)
-	effects := &recordingAPIKeyEffects{}
-	engine.APIKeyEffects = effects
-	usage := testUsageContext()
-	fp1 := "fp-1"
-	success := accountWithKeys("a-1", "k1", "k2")
-	success.SelectedAPIKeyFingerprint = &fp1
-	// 其他账户的失败不确认。
-	other := accountWithKeys("a-2", "k1")
-	otherFp := "fp-other"
-	other.SelectedAPIKeyFingerprint = &otherFp
-	// 相同指纹的失败不确认（成功 Key 自身的失败）。
-	sameFp := accountWithKeys("a-1", "k1", "k2")
-	sameFp.SelectedAPIKeyFingerprint = &fp1
-	if err := engine.recordConfirmedSameAccountApiKeyFailures(context.Background(), []PendingAccountApiKeyFailure{
-		{Account: other},
-		{Account: sameFp},
-	}, success, &usage); err != nil {
-		t.Fatalf("record: %v", err)
-	}
-	if len(effects.failures) != 0 {
-		t.Fatalf("不应确认任何失败, got %d", len(effects.failures))
-	}
-}
-
-func TestRecordAccountAPIKeySuccess(t *testing.T) {
-	engine, _, _ := newTestEngine(t)
-	effects := &recordingAPIKeyEffects{}
-	engine.APIKeyEffects = effects
-	usage := testUsageContext()
-	fp := "fp-1"
-	success := accountWithKeys("a-1", "k1")
-	success.SelectedAPIKeyFingerprint = &fp
-	if err := engine.recordAccountAPIKeySuccess(context.Background(), success, &usage); err != nil {
-		t.Fatalf("recordAccountAPIKeySuccess: %v", err)
-	}
-	if len(effects.successes) != 1 || effects.successes[0].Source != "upstream_dispatch_success" {
-		t.Fatalf("success 记录 = %#v", effects.successes)
-	}
-	noFingerprint := accountWithKeys("a-1", "k1")
-	if err := engine.recordAccountAPIKeySuccess(context.Background(), noFingerprint, &usage); err != nil {
-		t.Fatalf("无指纹: %v", err)
-	}
-	engine.APIKeyEffects = nil
-	if err := engine.recordAccountAPIKeySuccess(context.Background(), success, &usage); err != nil {
-		t.Fatalf("未装配端口: %v", err)
-	}
-	if len(effects.successes) != 1 {
-		t.Fatal("中性跳过不应新增成功记录")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// capacity.go 纯函数与并发快照
-// ---------------------------------------------------------------------------
 
 func TestGatewayAccountConcurrencyLimitsByAccountID(t *testing.T) {
 	source := "src-1"

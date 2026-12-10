@@ -7,120 +7,61 @@
           <a-popover placement="bottomLeft" trigger="hover">
             <template #content>
               <div class="api-key-help-content">
-                <div><strong>单 Key</strong><span>直接使用当前唯一 Key。</span></div>
-                <template v-if="showApiKeyStrategy">
-                  <div><strong>轮询</strong><span>首次选择或会话 Key 黏性失配后，按 Key 顺序轮流选择；命中会话黏性时复用上次协议成功的 Key。</span></div>
-                  <div><strong>权重</strong><span>首次选择或会话 Key 黏性失配后，按配置权重选择；命中会话黏性时复用上次协议成功的 Key。</span></div>
-                  <div><strong>主备</strong><span>第一行是主 Key，后续是备用 Key；主 Key 失败时，本次请求按顺序切换备用 Key。会话切换到备用 Key 后，在绑定失效前不自动回切主 Key。</span></div>
-                </template>
-                <div v-if="showApiKeyRuntimeDetails"><strong>状态</strong><span>输入框前缀显示当前 Key 的运行状态；不可调度的 Key 会被自动跳过。</span></div>
-                <div v-if="isFailoverMode"><strong>排序</strong><span>主备模式支持拖拽，调整顺序即可调整主备优先级。</span></div>
+                <div><strong>填写</strong><span>粘贴该账户唯一的上游 API Key；创建时粘贴多把 Key（多行或逗号、分号分隔）可批量创建多个账户。</span></div>
+                <div><strong>多 Key</strong><span>账户只绑定一把 Key；多 Key 轮换、故障转移由分组内多账户调度承担，编辑仅支持单 Key。</span></div>
               </div>
             </template>
             <button type="button" class="api-key-help-button" aria-label="API Key 使用说明">
               <QuestionCircleOutlined />
             </button>
           </a-popover>
-          <div class="api-key-label-spacer"></div>
-          <a-tooltip v-if="editing && filledApiKeyCount > 1" title="加载多 Key 运行状态">
-            <a-button
-              type="text"
-              size="small"
-              :loading="apiKeyRuntimeLoading"
-              aria-label="加载多 Key 运行状态"
-              @click="$emit('load-api-key-runtime', true)"
-            >
-              <template #icon><ReloadOutlined /></template>
-            </a-button>
+          <!-- 添加行入口（§5.1 录入形态，2026-12-10 用户裁决）：图标按钮贴标题
+               最右，不占表单纵向空间；仅创建态多行录入显示。 -->
+          <a-tooltip v-if="supportsBatchRows" title="添加 API Key">
+            <button type="button" class="api-key-add-row" aria-label="添加 API Key" @click="addApiKeyRow">
+              <PlusOutlined />
+            </button>
           </a-tooltip>
-          <a-button v-if="showBatchDeleteApiKeys" type="link" size="small" class="api-key-batch-delete-button" @click="batchDeleteApiKeys">
-            批量删除
-          </a-button>
-          <a-radio-group v-if="showApiKeyStrategy" v-model:value="form.apiKeyStrategy" button-style="solid" size="small">
-            <a-radio-button value="failover">主备</a-radio-button>
-            <a-radio-button value="round_robin">轮询</a-radio-button>
-            <a-radio-button value="weighted_round_robin">权重</a-radio-button>
-          </a-radio-group>
         </div>
       </template>
-      <div :class="['api-key-input-list', { 'is-failover': isFailoverMode }]">
-        <div
-          v-for="(_, index) in form.apiKeys"
-          :key="index"
-          :class="['api-key-input-row', { 'is-dragging': dragSourceIndex === index, 'is-drag-over': dragOverIndex === index, 'is-failover': isFailoverMode }]"
-          @dragenter.prevent="handleApiKeyDragEnter(index)"
-          @dragover="handleApiKeyDragOver(index, $event)"
-          @drop="handleApiKeyDrop(index, $event)"
-        >
-          <div v-if="isFailoverMode" class="api-key-drag-cell">
-            <button
-              type="button"
-              class="api-key-drag-handle"
-              draggable="true"
-              :aria-label="`拖动调整第 ${index + 1} 个 Key 顺序，当前为${apiKeyRoleText(index)}`"
-              @dragstart="handleApiKeyDragStart(index, $event)"
-              @dragend="handleApiKeyDragEnd"
-              @keydown.up.prevent="moveApiKeyForMode(index, index - 1)"
-              @keydown.down.prevent="moveApiKeyForMode(index, index + 1)"
-            >
-              <HolderOutlined />
-            </button>
-          </div>
-          <div :class="['api-key-credential-controls', { 'has-weight': showWeightInputs }]">
-            <a-input-password
-              v-model:value="form.apiKeys[index]"
-              autocomplete="new-password"
-              data-lpignore="true"
-              data-1p-ignore="true"
-              data-form-type="other"
-              placeholder="粘贴完整 API Key"
-              @paste="handleApiKeyPaste(index, $event)"
-            >
-              <template v-if="showApiKeyRuntimeDetails" #prefix>
-                <a-tooltip v-if="runtimeErrorReasonText(runtimeDetailForIndex(index))" :title="runtimeErrorReasonText(runtimeDetailForIndex(index))" placement="topLeft">
-                  <a-tag class="api-key-runtime-prefix" :color="runtimeStatusColor(runtimeDetailForIndex(index))">
-                    {{ runtimeStatusText(runtimeDetailForIndex(index)) }}
-                  </a-tag>
-                </a-tooltip>
-                <a-tag v-else class="api-key-runtime-prefix" :color="runtimeStatusColor(runtimeDetailForIndex(index))">
-                  {{ runtimeStatusText(runtimeDetailForIndex(index)) }}
-                </a-tag>
-              </template>
-            </a-input-password>
-            <a-input-number
-              v-if="showWeightInputs"
-              v-model:value="form.apiKeyWeights[index]"
-              :min="1"
-              :max="100"
-              :precision="0"
-              size="small"
-              class="api-key-weight-input"
-              placeholder="权重"
-              @change="normalizeApiKeyWeightAt(index)"
-            />
-          </div>
-          <div class="api-key-row-actions">
-            <a-tooltip v-if="form.apiKeys.length > 1" title="移除 API Key">
-              <a-button type="text" danger @click="removeApiKeyInput(index)">
-                <template #icon><DeleteOutlined /></template>
-              </a-button>
-            </a-tooltip>
-            <a-tooltip title="添加 API Key">
-              <a-button type="text" aria-label="添加 API Key" @click="addApiKeyInput(index)">
-                <template #icon><PlusOutlined /></template>
-              </a-button>
-            </a-tooltip>
-          </div>
+      <!-- 创建态多行录入（多 key 退役设计 §5.1 录入形态，2026-12-10 用户裁决）：
+           每把 Key 独占一行（明文可核对，2026-12-10 用户裁决：创建态不用密码
+           掩码），行右侧删除（≥ 2 行可用），底部「添加」追加空行；内部聚合为
+           单一 api_key 表单值（空白分隔），提交契约不变。编辑态仍为单个密码框
+          （掩码防偷窥已保存的 Key；增删行仅指编辑态调度面，§8.1）。 -->
+      <template v-if="supportsBatchRows">
+        <div v-for="(_, index) in apiKeyRows" :key="rowKey(index)" class="api-key-row">
+          <a-input
+            v-model:value="apiKeyRows[index]"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
+            :placeholder="index === 0 ? '粘贴完整 API Key（多把 Key 可多行粘贴或逐行填写）' : '粘贴 API Key'"
+            @paste="handleApiKeyPaste"
+          />
+          <button
+            v-if="apiKeyRows.length >= 2"
+            type="button"
+            class="api-key-row-remove"
+            :aria-label="`删除第 ${index + 1} 个 API Key`"
+            @click="removeApiKeyRow(index)"
+          >
+            <DeleteOutlined />
+          </button>
         </div>
-      </div>
+      </template>
+      <a-input-password
+        v-else
+        v-model:value="form.apiKey"
+        autocomplete="new-password"
+        data-lpignore="true"
+        data-1p-ignore="true"
+        data-form-type="other"
+        placeholder="粘贴完整 API Key"
+        @paste="handleApiKeyPaste"
+      />
     </a-form-item>
-    <a-alert
-      v-if="filledApiKeyCount > 1"
-      class="multi-key-balance-notice"
-      message="多 Key 余额会逐 Key 查询；仅明确属于各 Key 的独立额度才会合计，账户共享余额不会重复相加。"
-      show-icon
-      type="info"
-    />
     <!-- 仅声明输入型形态的对话账户走连接测试，没有检查模型可占右列：支持协议与
          检查协议依次退化为 Base URL 上方的独立全宽行。五域协议不在此渲染——与
          对话域「支持协议」同位（支持模型下方独占一行，2026-12-02 走查修订）。 -->
@@ -257,15 +198,17 @@
 </template>
 
 <script setup lang="ts">
-import { DeleteOutlined, HolderOutlined, PlusOutlined, QuestionCircleOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons-vue'
+import { DeleteOutlined, PlusOutlined, QuestionCircleOutlined, SyncOutlined } from '@ant-design/icons-vue'
 import { computed, ref, watch } from 'vue'
 
-import { formatDateTime } from '@/shared/formatters'
-import type { AccountApiKeyRuntimeDetail, AccountApiKeyRuntimeStatus } from '@/types/domain'
-import { followBaseUrlAccountName } from './accountNameSuggestion'
+import { message } from '@/lib/antd'
+
+import {
+  extractApiKeysFromText
+} from './apiKeyPaste'
 import type { AccountFormModel } from './accountFormTypes'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
-import { normalizedAccountApiKeys } from './accountCredentials'
+import { followBaseUrlAccountName } from './accountNameSuggestion'
 import { accountUsesConnectionTest } from './accountCapabilityDomains'
 import AccountHealthCheckModelField from './AccountHealthCheckModelField.vue'
 import AccountCheckProtocolField from './AccountCheckProtocolField.vue'
@@ -275,9 +218,8 @@ import type { AccountChatProtocolFaceOption, AccountDomainProtocolOption } from 
 import AccountSupportedModelsSelect from './AccountSupportedModelsSelect.vue'
 
 const props = withDefaults(defineProps<{
-  apiKeyRuntimeDetails?: AccountApiKeyRuntimeDetail[]
-  apiKeyRuntimeLoading?: boolean
-  apiKeyTestDetails?: AccountApiKeyRuntimeDetail[]
+  /** 当前入口是否支持批量创建（管理面新建、非克隆态）；不支持时多 Key 粘贴仅提示。 */
+  batchCreateSupported?: boolean
   baseUrlPlaceholder: string
   editing: boolean
   form: AccountFormModel
@@ -306,6 +248,7 @@ const props = withDefaults(defineProps<{
   baseUrlKeptByProtocolSwitch?: boolean
   title: string
 }>(), {
+  batchCreateSupported: false,
   domainProtocolOptions: () => [],
   domainProtocolLocked: false,
   domainProtocolLoading: false,
@@ -314,7 +257,6 @@ const props = withDefaults(defineProps<{
 })
 
 defineEmits<{
-  (event: 'load-api-key-runtime', force?: boolean): void
   (event: 'model-options-open', open: boolean): void
   (event: 'model-options-search', value: string): void
   (event: 'refresh-models'): void
@@ -351,90 +293,74 @@ const baseUrlHelp = computed(() => ({
   note: providerBaseUrlNote[normalizedProviderCode.value] || ''
 }))
 
-const filledApiKeyCount = computed(() => normalizedAccountApiKeys(props.form).length)
 // 连接测试账户（媒体域与输入型 chat 账户）不渲染「检查模型/检查请求形态」：
 // 测试只验证凭证与上游可达性，健康三件套由后端派生。
 const connectionTest = computed(() =>
   accountUsesConnectionTest(props.form.capabilityDomain, props.form.supportedEndpointModes))
-const showApiKeyStrategy = computed(() => filledApiKeyCount.value > 1)
-const isFailoverMode = computed(() => showApiKeyStrategy.value && props.form.apiKeyStrategy === 'failover')
-const showWeightInputs = computed(() => showApiKeyStrategy.value && props.form.apiKeyStrategy === 'weighted_round_robin')
-const showBatchDeleteApiKeys = computed(() => filledApiKeyCount.value > 1)
-const showApiKeyRuntimeDetails = computed(() => (
-  filledApiKeyCount.value > 0
-  && (
-    Boolean(props.apiKeyTestDetails?.length)
-    || (props.editing && filledApiKeyCount.value > 1 && Boolean(props.apiKeyRuntimeDetails?.length))
-  )
-))
-const activeApiKeyRuntimeDetails = computed<AccountApiKeyRuntimeDetail[]>(() => {
-  if (!showApiKeyRuntimeDetails.value) return []
-  return [...(props.apiKeyTestDetails?.length ? props.apiKeyTestDetails : props.apiKeyRuntimeDetails ?? [])].sort((left, right) => left.keyIndex - right.keyIndex)
+
+// 创建态多行录入（多 key 退役设计 §5.1 录入形态，2026-12-10 用户裁决）：
+// apiKeyRows 是创建态的唯一编辑源——每把 Key 一行，深度 watch 聚合写回单一
+// form.apiKey（空白分隔，trim 后滤空行）；外部来源（克隆/重置装载、粘贴展开）
+// 经 syncRowsFromForm 重拆。批量「将创建 N 个账户」提示收敛到提交确认框
+// （save flow，§5.1 告知条款 2026-12-10 修订），表单内不常驻预览卡片。
+const apiKeyRows = ref<string[]>([''])
+
+function syncRowsFromForm(): void {
+  const keys = props.form.apiKey.split(/\s+/).filter(Boolean)
+  apiKeyRows.value = keys.length ? keys : ['']
+}
+
+function rowsToFormValue(): string {
+  return apiKeyRows.value.map((row) => row.trim()).filter(Boolean).join(' ')
+}
+
+watch(apiKeyRows, () => {
+  props.form.apiKey = rowsToFormValue()
+}, { deep: true })
+
+// 克隆/重置等外部装载走 form.apiKey 直接赋值：与当前行的聚合值不一致时重拆行。
+watch(() => props.form.apiKey, (value) => {
+  if (value !== rowsToFormValue()) syncRowsFromForm()
 })
-const apiKeyRuntimeDetailByKey = ref(new Map<string, AccountApiKeyRuntimeDetail>())
-const runtimeKeyOrder = ref<string[]>([])
-const dragSourceIndex = ref<number | null>(null)
-const dragOverIndex = ref<number | null>(null)
 
-watch(activeApiKeyRuntimeDetails, (details) => {
-  const byKey = new Map<string, AccountApiKeyRuntimeDetail>()
-  for (const detail of details) {
-    const key = props.form.apiKeys[detail.keyIndex]?.trim()
-    if (key) byKey.set(key, detail)
-  }
-  apiKeyRuntimeDetailByKey.value = byKey
-  runtimeKeyOrder.value = props.form.apiKeys.map((key, index) => key.trim() || `draft:${index}`)
-}, { deep: true, immediate: true })
-watch(
-  [() => props.form.apiKeys.length, () => props.form.apiKeyStrategy],
-  () => {
-    syncApiKeyWeights()
-  },
-  { immediate: true },
-)
+const supportsBatchRows = computed(() => props.batchCreateSupported && !props.editing)
 
-function addApiKeyInput(index: number): void {
-  ensureApiKeyInputs()
-  const insertIndex = index + 1
-  props.form.apiKeys.splice(insertIndex, 0, '')
-  props.form.apiKeyWeights.splice(insertIndex, 0, 1)
-  runtimeKeyOrder.value.splice(insertIndex, 0, `draft:${Date.now()}-${insertIndex}`)
+let apiKeyRowSeed = 0
+function rowKey(index: number): number {
+  // v-for key 需要稳定且不与值挂钩：行序号 + 装载代次避免重拆后复用错位。
+  return apiKeyRowSeed * 100 + index
 }
 
-function removeApiKeyInput(index: number): void {
-  ensureApiKeyInputs()
-  if (props.form.apiKeys.length <= 1) return
-  props.form.apiKeys.splice(index, 1)
-  props.form.apiKeyWeights.splice(index, 1)
-  runtimeKeyOrder.value.splice(index, 1)
+function addApiKeyRow(): void {
+  apiKeyRowSeed += 1
+  apiKeyRows.value.push('')
 }
 
-function batchDeleteApiKeys(): void {
-  props.form.apiKey = ''
-  props.form.apiKeys = ['']
-  props.form.apiKeyWeights = [1]
-  runtimeKeyOrder.value = ['draft:0']
+function removeApiKeyRow(index: number): void {
+  if (apiKeyRows.value.length <= 1) return
+  apiKeyRowSeed += 1
+  apiKeyRows.value.splice(index, 1)
 }
 
-function handleApiKeyPaste(index: number, event: ClipboardEvent): void {
+function handleApiKeyPaste(event: ClipboardEvent): void {
   const text = event.clipboardData?.getData('text') ?? ''
-  const keys = extractOpenAIApiKeys(text)
-  if (keys.length <= 1 && !text.includes('\n')) return
-  if (!keys.length) return
+  const keys = extractApiKeysFromText(text)
+  if (keys.length <= 1) return
+  if (props.editing) {
+    event.preventDefault()
+    message.warning('检测到多个 Key：请使用批量创建；编辑仅支持单 Key')
+    return
+  }
+  if (!props.batchCreateSupported) {
+    event.preventDefault()
+    message.warning('检测到多个 Key：当前入口仅支持单个账户创建，请只保留一把 API Key')
+    return
+  }
+  // 批量创建入口：识别到多把 Key 时展开为每行一把供核对（password 型单行
+  // input 会剥换行，2026-12-10 dev 用户实测，故以行拆分代替换行回填）；
+  // 提交时由保存流改走整批原子创建，并在提交前弹确认框列出编号名（§5.1）。
   event.preventDefault()
-  ensureApiKeyInputs()
-  const nextKeys = [...props.form.apiKeys]
-  nextKeys.splice(index, 1, ...keys)
-  props.form.apiKeys = uniqueNonEmptyStrings(nextKeys)
-  props.form.apiKeyWeights = props.form.apiKeys.map((_, keyIndex) => props.form.apiKeyWeights[keyIndex] ?? 1)
-  runtimeKeyOrder.value = props.form.apiKeys.map((key, keyIndex) => key.trim() || `draft:${keyIndex}`)
-  if (!props.form.apiKeys.length) props.form.apiKeys = ['']
-}
-
-function ensureApiKeyInputs(): void {
-  if (props.form.apiKeys.length) return
-  props.form.apiKeys = [props.form.apiKey || '']
-  props.form.apiKeyWeights = [1]
+  apiKeyRows.value = keys
 }
 
 function suggestAccountNameFromBaseUrlPaste(event: ClipboardEvent): void {
@@ -452,131 +378,9 @@ function applyAccountNameFromBaseUrl(value: string): void {
   if (suggested) props.form.name = suggested
 }
 
-function syncApiKeyWeights(): void {
-  props.form.apiKeyWeights = props.form.apiKeys.map((_, index) => normalizeApiKeyWeight(props.form.apiKeyWeights[index]))
-}
-
-function normalizeApiKeyWeightAt(index: number): void {
-  props.form.apiKeyWeights[index] = normalizeApiKeyWeight(props.form.apiKeyWeights[index])
-}
-
-function normalizeApiKeyWeight(value: number | null | undefined): number {
-  const numberValue = Number(value ?? 1)
-  if (!Number.isInteger(numberValue)) return 1
-  return Math.min(100, Math.max(1, numberValue))
-}
-
-function runtimeDetailForIndex(index: number): AccountApiKeyRuntimeDetail | undefined {
-  return apiKeyRuntimeDetailByKey.value.get(runtimeKeyOrder.value[index] ?? props.form.apiKeys[index]?.trim())
-}
-
-function apiKeyRoleText(index: number): string {
-  return index === 0 ? '主 Key' : `备用 Key ${index}`
-}
-
-function moveApiKeyForMode(fromIndex: number, toIndex: number): void {
-  if (!isFailoverMode.value || fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= props.form.apiKeys.length) return
-  const [key] = props.form.apiKeys.splice(fromIndex, 1)
-  const [weight] = props.form.apiKeyWeights.splice(fromIndex, 1)
-  const [runtimeKey] = runtimeKeyOrder.value.splice(fromIndex, 1)
-  if (key === undefined) return
-  props.form.apiKeys.splice(toIndex, 0, key)
-  props.form.apiKeyWeights.splice(toIndex, 0, weight ?? 1)
-  runtimeKeyOrder.value.splice(toIndex, 0, runtimeKey ?? (key.trim() || `draft:${toIndex}`))
-}
-
-function handleApiKeyDragStart(index: number, event: DragEvent): void {
-  if (!isFailoverMode.value) {
-    event.preventDefault()
-    return
-  }
-  dragSourceIndex.value = index
-  dragOverIndex.value = index
-  event.dataTransfer?.setData('text/plain', String(index))
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-}
-
-function handleApiKeyDragEnter(index: number): void {
-  if (dragSourceIndex.value === null) return
-  dragOverIndex.value = index
-}
-
-function handleApiKeyDragOver(index: number, event: DragEvent): void {
-  if (dragSourceIndex.value === null) return
-  event.preventDefault()
-  dragOverIndex.value = index
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-}
-
-function handleApiKeyDrop(index: number, event: DragEvent): void {
-  event.preventDefault()
-  const sourceIndex = dragSourceIndex.value
-  handleApiKeyDragEnd()
-  if (sourceIndex === null) return
-  moveApiKeyForMode(sourceIndex, index)
-}
-
-function handleApiKeyDragEnd(): void {
-  dragSourceIndex.value = null
-  dragOverIndex.value = null
-}
-
-function runtimeStatusText(detail: AccountApiKeyRuntimeDetail | undefined): string {
-  return runtimeStatusMeta(detail?.status).label
-}
-
-function runtimeStatusColor(detail: AccountApiKeyRuntimeDetail | undefined): string {
-  return runtimeStatusMeta(detail?.status).color
-}
-
-function runtimeStatusMeta(status: AccountApiKeyRuntimeStatus | undefined): { label: string; color: string } {
-  switch (status) {
-    case 'active':
-      return { label: '可调度', color: 'green' }
-    case 'unverified':
-      return { label: '待验证', color: 'blue' }
-    case 'temporary_unavailable':
-      return { label: '临时避让', color: 'gold' }
-    case 'rate_limited':
-      return { label: '限流冷却', color: 'orange' }
-    case 'error':
-      return { label: '异常', color: 'red' }
-    case 'disabled':
-      return { label: '已停用', color: 'default' }
-    default:
-      return { label: '未保存', color: 'default' }
-  }
-}
-
-function runtimeErrorReasonText(detail: AccountApiKeyRuntimeDetail | undefined): string {
-  if (!detail || detail.status === 'active') return ''
-  if (detail.lastErrorMessage?.trim()) return detail.lastErrorMessage.trim()
-  if (detail.lastErrorCode?.trim()) return detail.lastErrorCode.trim()
-  if (detail.cooldownUntil) return `冷却至 ${formatDateTime(detail.cooldownUntil)}`
-  if (detail.nextProbeAt) return `下次探测 ${formatDateTime(detail.nextProbeAt)}`
-  return ''
-}
-
-function extractOpenAIApiKeys(value: string): string[] {
-  const matches = value.match(/sk-[^\s,;'"`<>]+/g) ?? []
-  return uniqueNonEmptyStrings(matches.map(cleanApiKeyText))
-}
-
-function cleanApiKeyText(value: string): string {
-  return value.trim().replace(/[)\]}。！？!?.,，;；:：]+$/g, '')
-}
-
-function uniqueNonEmptyStrings(values: string[]): string[] {
-  const output: string[] = []
-  const seen = new Set<string>()
-  for (const value of values) {
-    const text = value.trim()
-    if (!text || seen.has(text)) continue
-    seen.add(text)
-    output.push(text)
-  }
-  return output
-}
+// 行输入是组件内交互，不走 props 初始化；挂载即按当前 form 值拆行（编辑态
+// 不渲染行，此处仅创建态生效）。
+syncRowsFromForm()
 
 </script>
 
@@ -596,14 +400,6 @@ function uniqueNonEmptyStrings(values: string[]): string[] {
   width: 100%;
   gap: 12px;
   align-items: center;
-}
-
-.api-key-label :deep(.ant-radio-group) {
-  margin-left: 0;
-}
-
-.api-key-label-spacer {
-  flex: 1;
 }
 
 .api-key-help-button {
@@ -644,6 +440,66 @@ function uniqueNonEmptyStrings(values: string[]): string[] {
 .api-key-help-content strong {
   color: rgba(0, 0, 0, 0.88);
   font-weight: 600;
+}
+
+/* 创建态多行录入（§5.1 录入形态）：行内密码框 + 行右删除、底部添加。 */
+.api-key-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.api-key-row + .api-key-row {
+  margin-top: 8px;
+}
+
+.api-key-row > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.api-key-row-remove {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+
+.api-key-row-remove:hover,
+.api-key-row-remove:focus-visible {
+  color: var(--juhe-danger);
+  outline: none;
+}
+
+.api-key-add-row {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(0, 0, 0, 0.45);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.api-key-add-row:hover,
+.api-key-add-row:focus-visible {
+  color: var(--juhe-accent);
+  background: var(--juhe-surface-soft);
+  outline: none;
 }
 
 .base-url-label {
@@ -722,10 +578,6 @@ function uniqueNonEmptyStrings(values: string[]): string[] {
   font-size: 11px;
 }
 
-.api-key-batch-delete-button {
-  padding-inline: 0;
-}
-
 .health-check-config-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -791,142 +643,7 @@ function uniqueNonEmptyStrings(values: string[]): string[] {
   width: 100%;
 }
 
-.multi-key-balance-notice {
-  margin: -4px 0 16px;
-}
-
 :deep(.ant-form-item-label > label:has(.api-key-label)) {
   width: 100%;
-}
-
-.api-key-input-list {
-  display: grid;
-  gap: 8px;
-}
-
-.api-key-input-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: center;
-}
-
-.api-key-input-row.is-failover {
-  grid-template-columns: 36px minmax(0, 1fr) auto;
-  gap: 8px;
-}
-
-.api-key-credential-controls {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-}
-
-.api-key-credential-controls.has-weight {
-  grid-template-columns: minmax(0, 1fr) 64px;
-}
-
-.api-key-weight-input {
-  width: 64px;
-}
-
-.api-key-weight-input :deep(.ant-input-number-input) {
-  height: 30px;
-  padding-inline: 8px;
-}
-
-.api-key-drag-cell {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.api-key-drag-handle {
-  display: inline-flex;
-  width: 32px;
-  height: 32px;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--juhe-muted);
-  cursor: grab;
-}
-
-.api-key-drag-handle:active {
-  cursor: grabbing;
-}
-
-.api-key-drag-handle:hover,
-.api-key-drag-handle:focus-visible {
-  background: var(--juhe-surface-soft);
-  color: var(--juhe-accent);
-  outline: none;
-}
-
-.api-key-input-row.is-dragging {
-  opacity: 0.55;
-}
-
-.api-key-input-row.is-drag-over {
-  outline: 1px dashed var(--juhe-accent);
-  outline-offset: 2px;
-}
-
-.api-key-runtime-prefix {
-  display: inline-flex;
-  width: 64px;
-  height: 20px;
-  box-sizing: border-box;
-  align-items: center;
-  justify-content: center;
-  margin-inline-end: 8px;
-  padding: 0 8px 0 0;
-  border: 0;
-  border-inline-end: 1px solid var(--juhe-border-strong);
-  border-radius: 0;
-  background: transparent !important;
-  overflow: hidden;
-  text-align: center;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  line-height: 20px;
-}
-
-.api-key-row-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-@media (max-width: 640px) {
-  .api-key-input-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .api-key-input-row.is-failover {
-    grid-template-columns: 36px minmax(0, 1fr) auto;
-  }
-
-  .api-key-runtime-prefix {
-    width: 58px;
-    margin-inline-end: 6px;
-    padding-inline-end: 6px;
-  }
-
-  .api-key-credential-controls.has-weight {
-    grid-template-columns: minmax(0, 1fr) 58px;
-  }
-
-  .api-key-weight-input {
-    width: 58px;
-  }
-
-  .api-key-row-actions {
-    justify-content: flex-end;
-  }
 }
 </style>

@@ -556,12 +556,10 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	// return-authorization）继续承接归还入口并经 AttachWriteInvalidator 继承
 	// 写后失效扇出（group-stats 脏标记 + K5 gateway runtime / api-key
 	// validation / authorization quota 主题）。
-	// 审计补齐装配（verdict-ak/ap/aa）：授权统计 loader（列表三字段投影）+
-	// API Key 运行明细读取器（/{id}/api-key-runtime 的 items 数据源），见
+	// 审计补齐装配（verdict-ak/ap/aa）：授权统计 loader（列表三字段投影）。
+	// API Key 运行明细读取器已随多 key 机制退役删除，见
 	// compose_account_reads.go。
-	if err := wireAccountReadCompanions(composed, accountStore, authzStore, cfg.Secret); err != nil {
-		return nil, fmt.Errorf("wire account read companions: %w", err)
-	}
+	wireAccountReadCompanions(accountStore, authzStore)
 	// 手动账号测试执行链装配（去跨进程战役：原 jobs internal-api loopback
 	// HTTP 桥删除，执行链抽为共享 backend-go-platform/accounttest 包后在
 	// gateway 进程内装配单持有者队列，见 compose_account_test_local.go）。
@@ -910,17 +908,13 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 		// Runtime-reset port assembly (compose_accounts_reset.go): the
 		// maintenance reset endpoint reaches the gateway runtime surfaces
 		// through this bridge, and reset/activation health-check dispatches
-		// ride the same in-process probe-request outbox row. With the chain
-		// disabled the port stays nil and the endpoint keeps its
-		// self-contained degraded contract.
-		resetBridge, resetBridgeErr := newAccountsRuntimeResetBridge(composed, chainServices, cfg.Secret, healthProbeOutbox)
-		if resetBridgeErr != nil {
-			return nil, fmt.Errorf("compose accounts runtime reset bridge: %w", resetBridgeErr)
-		}
+		// ride the same in-process probe-request outbox row.
+		resetBridge := newAccountsRuntimeResetBridge(composed, chainServices, healthProbeOutbox)
 		accountStore.SetRuntimeResetEffects(resetBridge)
 		// 后台自动探测禁用臂运行态清理端口（总开关设计 §4，复审 M1）：复用
-		// 同一运行时重置桥清理 latency 降级 / Key 运行态池 / 运行时缓存投影；
-		// circuit 运行态走禁用事务内的 dispatch fence outbox 事件（jobs 投影）。
+		// 同一运行时重置桥清理 latency 降级 / 运行时缓存投影（Key 运行态池
+		// 重验证已随多 key 机制退役删除）；circuit 运行态走禁用事务内的
+		// dispatch fence outbox 事件（jobs 投影）。
 		accountStore.SetBackgroundProbeRuntimeCleanup(resetBridge)
 		// M11 runtime handover assembly (F1-1): the traffic-migration route
 		// reaches the gateway session affinity through this bridge (Node
@@ -1010,14 +1004,10 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			// 组级会话绑定服务（策略路由分组会话亲和设计 §3）：独立数据面，
 			// 与账户级亲和同驱动来源（redisCache 置位走 Redis）。
 			GroupAffinity: chainServices.GroupAffinity,
-			// 显式账户错误策略：failureKind / 换 Key 授权 / cooldown-disable
-			// 状态变更 / system quota 归因（Node decideAccountErrorPolicy 接线）。
+			// 显式账户错误策略：failureKind / cooldown-disable 状态变更 /
+			// system quota 归因（Node decideAccountErrorPolicy 接线）。
 			AccountErrorPolicy:        errorPolicyService,
 			AccountErrorPolicyEffects: errorPolicyBridge,
-			// 失败观察代际捕获：进程内 API-Key 失败 guard 直连（Node
-			// captureGatewayAccountApiKeyFailureObservation，failure-dispatch.ts
-			// :421-434 挂起失败观察代际）。
-			AccountAPIKeyObservation: chainServices.AccountAPIKeyGuard,
 			// 失败派发链：request-failure 健康检查派发的进程内 outbox writer +
 			// turn-retry Redis 状态驱动（运行态客户端恒注入，构造失败按组合根
 			// 契约 fail-fast——见 chain_request_failure_health.go /
@@ -1037,11 +1027,8 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			// chain_runtime.go newChainAccountsSelectorWithStats(..., cfg.Secret, ...)
 			// 是同一来源。
 			EngineSecret: cfg.Secret,
-			// B-3（BUG-0174）：账户 API Key 轮转 Redis 计数器（StateClient 为
-			// nil 时返回 nil，引擎保持进程内计数器回退）。
-			KeyRotation: newChainAPIKeyRotationCounterOrNil(chainServices.StateClient, rediscfg.DomainNamespace(cfg.RedisNamespace, rediscfg.DomainRouteState)),
 			// 调用方分级影子观测驱动选择（调用方分级调度设计 §6.1/§6.3）：
-			// 与 turn-retry / KeyRotation 同源的 state Redis 客户端判据，
+			// 与 turn-retry 同源的 state Redis 客户端判据，
 			// 链装配据此选 Redis / memory 存储（部署形态选择，非运行时回退）。
 			StateClient:         chainServices.StateClient,
 			CallerTierNamespace: rediscfg.DomainNamespace(cfg.RedisNamespace, rediscfg.DomainCallerTier),
@@ -1073,10 +1060,9 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			WakeRecoverableWaiter: func(runtimeKey string) {
 				gatewaycircuit.DefaultRecoverableWaitCoordinator.NotifyOneForRuntimeKey(runtimeKey)
 			},
-			// W4-B（BUG-0175）生产接线：D-111 API Key 效果链 + D-132 配置
-			// 策略避让 + D-114 时延降级排序（nil 仅出现在组合测试）。
-			AccountAPIKeyGuard:        chainServices.AccountAPIKeyGuard,
-			APIKeyEffects:             chainAPIKeyEffectsPort{effects: chainServices.AccountAPIKeyEffects, guard: chainServices.AccountAPIKeyGuard},
+			// W4-B（BUG-0175）生产接线：D-132 配置策略避让 + D-114 时延降级
+			// 排序（nil 仅出现在组合测试）。D-111 API Key 效果链已随多 key
+			// 机制退役删除。
 			ConfiguredPolicyAvoidance: chainServices.ConfiguredPolicyAvoidance,
 			ProxyHealthService:        chainServices.ProxyHealth,
 			LatencyService:            chainServices.LatencyDegradation,

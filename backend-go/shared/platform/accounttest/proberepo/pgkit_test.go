@@ -11,7 +11,7 @@ package proberepo
 //     （juhe_business 限定 + $n）；夹具 DDL 与 maintenance 权威生产 DDL
 //     （pg_schema_business_tables.go / pg_schema_business_indexes.go）逐列对齐，
 //     按 groups 夹具先例放宽：不建 FOREIGN KEY（seed 行不满足生产外键链），
-//     保留 store upsert 依赖的 idx_account_api_key_runtime_unique 唯一索引。
+//     （该行提及的唯一索引已随账户多 key 退役删除。）
 //   - 组B（openTestDB SQLite 夹具随 2026-10-25 sqlite 方言退役删除）：
 //     TestListDueForProbeClaimsAndSkipsFreshLeases、TestW12HListDueForProbeArms、
 //     TestW7CListDueForProbeFiltersBrokenCandidates、
@@ -34,10 +34,10 @@ import (
 )
 
 // proberepoBusinessSchemaPG 是探针族消费的业务表（与 maintenance 权威生产 DDL
-// 逐列对齐；FK 放宽见文件头；idx_account_api_key_runtime_unique 为
-// RecordKeySuccess/RecordKeyFailure 的 ON CONFLICT(account_id, key_fingerprint)
-// 生产依赖，必须同名创建）。accounts/proxy_profiles 为全列生产 DDL，
-// models 为本包读面列集（列型与生产一致）。
+// 逐列对齐；FK 放宽见文件头。账户多 key 退役（2026-12-10）：
+// account_api_key_runtime_states 夹具表随之删除（原
+// idx_account_api_key_runtime_unique 为 key 级 upsert 的生产依赖，一并退役）。
+// accounts/proxy_profiles 为全列生产 DDL，models 为本包读面列集（列型与生产一致）。
 const proberepoBusinessSchemaPG = `
 CREATE SCHEMA IF NOT EXISTS juhe_business;
 CREATE TABLE IF NOT EXISTS juhe_business.vendors (
@@ -223,37 +223,8 @@ CREATE TABLE IF NOT EXISTS juhe_business.account_proxy_leases (
   assigned_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL
 );
-CREATE TABLE IF NOT EXISTS juhe_business.account_api_key_runtime_states (
-  id text PRIMARY KEY,
-  system_account_id text NOT NULL,
-  account_id text NOT NULL,
-  key_fingerprint text NOT NULL,
-  key_index integer NOT NULL DEFAULT 0,
-  credential_revision text,
-  status text NOT NULL DEFAULT 'active',
-  failure_count integer NOT NULL DEFAULT 0,
-  consecutive_failures integer NOT NULL DEFAULT 0,
-  success_count bigint NOT NULL DEFAULT 0,
-  cooldown_until text,
-  next_probe_at text,
-  probe_backoff_seconds integer NOT NULL DEFAULT 0,
-  recovery_started_at text,
-  last_attempt_at text,
-  last_success_at text,
-  last_failure_at text,
-  last_error_code text,
-  last_error_message text,
-  last_trace_id text,
-  last_probe_at text,
-  probe_claim_token text,
-  probe_claimed_until text,
-  created_at text NOT NULL,
-  updated_at text NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_account_api_key_runtime_unique
-  ON juhe_business.account_api_key_runtime_states(account_id, key_fingerprint);
-CREATE INDEX IF NOT EXISTS idx_account_api_key_runtime_status
-  ON juhe_business.account_api_key_runtime_states(account_id, status, cooldown_until);
+-- account_api_key_runtime_states 已随账户多 key 退役删除（2026-12-10，
+-- schema rev46 DROP）：fixture 不再建表，store 也不再读写。
 CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
   account_id text NOT NULL,
   id text NOT NULL,

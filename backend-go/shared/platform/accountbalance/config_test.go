@@ -1,6 +1,9 @@
 package accountbalance
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalizeConfigStrictDefaultsAndCustom(t *testing.T) {
 	config, err := NormalizeConfig(map[string]any{"adapter": "builtin", "preferredBuiltinAdapter": "sub2api"})
@@ -38,19 +41,19 @@ func TestNormalizeConfigRejectsAmbiguousOrUnknownFields(t *testing.T) {
 	}
 }
 
-func TestValidateCapabilityNeverSelectsFirstKey(t *testing.T) {
-	credentials := map[string]any{"api_keys": []any{"first", "second", "first"}}
-	keys := EffectiveAPIKeys(credentials)
-	if len(keys) != 2 || keys[0] != "first" || keys[1] != "second" {
-		t.Fatalf("unexpected key pool: %#v", keys)
-	}
-	decision, err := ValidateCapability(CapabilityInput{Credentials: credentials}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decision.Enabled || !decision.AutoDisabledForMultipleKeys {
-		t.Fatalf("multi-key capability must auto-disable: %#v", decision)
-	}
-	// OAuth 账户拒绝臂已随账户类型维度退场删除
+func TestValidateCapabilitySingleKey(t *testing.T) {
+	// 账户多 key 退役（2026-12-10）：api_keys 池键不再是凭据契约的一部分
+	// （原「多 Key 自动停用余额查询」分支删除），余额查询按账户唯一
+	// api_key 判定。OAuth 账户拒绝臂已随账户类型维度退场删除
 	//（PLAN-20261130T030430596Z）：只剩 API Key 一种账户形态。
+	if keys := EffectiveAPIKeys(map[string]any{"api_keys": []any{"first", "second", "first"}}); len(keys) != 0 {
+		t.Fatalf("池键必须被忽略: %#v", keys)
+	}
+	if _, err := ValidateCapability(CapabilityInput{Credentials: map[string]any{"api_keys": []any{"first", "second"}}}, true); err == nil || !strings.Contains(err.Error(), "一个有效的 API Key") {
+		t.Fatalf("池键凭据必须按缺 Key 拒绝: %v", err)
+	}
+	decision, err := ValidateCapability(CapabilityInput{Credentials: map[string]any{"api_key": " solo "}}, true)
+	if err != nil || !decision.Enabled {
+		t.Fatalf("单 key 凭据必须启用: %#v %v", decision, err)
+	}
 }

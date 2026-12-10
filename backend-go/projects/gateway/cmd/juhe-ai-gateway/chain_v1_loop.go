@@ -2527,40 +2527,22 @@ func (l *v1DispatchLoop) confirmLeaseBoundSuccessSideEffects(dispatched gatewayd
 }
 
 // confirmProtocolSuccessSideEffects 镜像 routes.ts:2478-2486 的最终协议
-// 成功结算：挂起的同账户 Key 轮转失败确认 + 胜出 Key 的成功记录（D-111）。
+// 成功结算。原挂起同账户 Key 轮转失败确认（ConfirmSameAccountApiKeyFailures）、
+// 胜出 Key 成功记录（ConfirmAccountAPIKeySuccess）与 Key 指纹会话黏性写回
+// （ConfirmSessionApiKeyFingerprint）已随账户内多 Key 机制退役删除。
 // 结算错误不改写已提交的下游响应（Node 顶层 catch 同样只记日志）。
 func (l *v1DispatchLoop) confirmProtocolSuccessSideEffects(ctx context.Context, dispatched gatewaydispatch.UpstreamDispatchResult, handling gatewayresponse.UpstreamResponseHandlingResult) {
 	if !handling.ProtocolValidatedSuccess {
 		return
 	}
-	if dispatched.ConfirmSameAccountApiKeyFailures != nil {
-		if err := dispatched.ConfirmSameAccountApiKeyFailures(); err != nil {
-			l.c.observability.Logger().Warn("gateway_account_api_key_rotation_confirm_failed", map[string]any{
-				"event":     "gateway_account_api_key_rotation_confirm_failed",
-				"traceId":   l.traceID,
-				"accountId": dispatched.Account.ID,
-				"error":     err.Error(),
-			}, "已确认同账户 API Key 轮转失败结算未完成")
-		}
-	}
-	if dispatched.ConfirmAccountAPIKeySuccess != nil {
-		if err := dispatched.ConfirmAccountAPIKeySuccess(); err != nil {
-			l.c.observability.Logger().Warn("gateway_account_api_key_success_settlement_failed", map[string]any{
-				"event":     "gateway_account_api_key_success_settlement_failed",
-				"traceId":   l.traceID,
-				"accountId": dispatched.Account.ID,
-				"error":     err.Error(),
-			}, "账户 API Key 成功结算未完成")
-		}
-	}
 	// 组级会话亲和（策略路由分组会话亲和设计 §5）：最终协议成功把最终成功派发
-	// 账户所属分组写回/创建组绑定；写回顺序固定为组 → 账户 → Key，本句柄最先
+	// 账户所属分组写回/创建组绑定；写回顺序固定为组 → 账户，本句柄最先
 	// 消费。nil = 无组亲和键（范围外）/ 端口未装配。
 	if dispatched.ConfirmGroupAffinity != nil {
 		dispatched.ConfirmGroupAffinity()
 	}
 	// 账户亲和同层 latch（设计 §5.5）：最终协议成功刷新 30 分钟 lease；owner
-	// 变化且本请求容量拒绝 + 同层时 CAS 重绑到成功账户。组 → 账户 → Key 顺序；
+	// 变化且本请求容量拒绝 + 同层时 CAS 重绑到成功账户。组 → 账户顺序；
 	// 失败只告警，不改写已完成响应。
 	if dispatched.ConfirmSessionAffinityRebind != nil {
 		dispatched.ConfirmSessionAffinityRebind()
@@ -2568,11 +2550,6 @@ func (l *v1DispatchLoop) confirmProtocolSuccessSideEffects(ctx context.Context, 
 	// 会话名额（P1）：账户重绑后写入成功账户名额并释放旧名额；失败只告警。
 	if dispatched.ConfirmSessionAffinitySlot != nil {
 		dispatched.ConfirmSessionAffinitySlot()
-	}
-	// 账户内 Key 会话亲和（设计 §6）：最终协议成功把本尝试选中的上游 Key 指纹
-	// 写回现存同 owner 会话绑定；nil = 无会话键 / 无选中指纹 / 端口未装配。
-	if dispatched.ConfirmSessionApiKeyFingerprint != nil {
-		dispatched.ConfirmSessionApiKeyFingerprint()
 	}
 }
 
@@ -3182,8 +3159,6 @@ func classifyGatewayDispatchExhaustion(lastAttempt *gatewaydispatch.UpstreamAtte
 		return "proxy_link_failed", nil
 	}
 	switch lastAttempt.UpstreamURL {
-	case "account:api_key_pool_unavailable":
-		return "api_key_pool_unavailable", nil
 	case "account:locally_suppressed":
 		return "all_accounts_locally_suppressed", nil
 	// T331：代理链路/配置失败不得记成上游传输失败。usage 侧已归因

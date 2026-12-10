@@ -44,7 +44,7 @@ function apiKeyDraftForm(apiKeys: string[]): AccountFormModel {
   form.baseUrl = 'https://api.openai.com/v1'
   form.supportedModels = [{ model: 'gpt-5.6-sol', matchMode: 'exact' }]
   form.healthCheckModel = 'gpt-5.6-sol'
-  form.apiKeys = [...apiKeys]
+  // 多 key 退役（设计 §4）：草稿凭据只保留唯一 apiKey。
   form.apiKey = apiKeys[0] ?? ''
   return form
 }
@@ -167,7 +167,6 @@ describe('buildAccountDraftTestPayload & buildAccountDraftTestSummary 多协议�
     form.name = '通用多协议草稿'
     form.groupId = 'grp-1'
     form.baseUrl = 'https://relay.example.com'
-    form.apiKeys = ['sk-multi-proto']
     form.apiKey = 'sk-multi-proto'
     form.supportedModels = [{ model: 'claude-sonnet-4-6', matchMode: 'exact' }]
     form.healthCheckModel = 'claude-sonnet-4-6'
@@ -231,7 +230,6 @@ describe('buildAccountDraftTestPayload & buildAccountDraftTestSummary 多协议�
     form.name = '通用跨族编辑账户'
     form.groupId = 'grp-1'
     form.baseUrl = 'https://relay.example.com'
-    form.apiKeys = ['sk-generic-saved']
     form.apiKey = 'sk-generic-saved'
     form.supportedModels = [{ model: 'claude-sonnet-4-6', matchMode: 'exact' }]
     form.healthCheckModel = 'claude-sonnet-4-6'

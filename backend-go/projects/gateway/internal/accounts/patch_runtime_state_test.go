@@ -26,34 +26,6 @@ func seedEnabledProxyProfile(t *testing.T, env *testEnv, ownerID, id string) {
 		VALUES (?, ?, '出口代理', 'http', 'proxy.example.internal', 8080, true, ?, ?)`, id, ownerID, now, now)
 }
 
-// seedPoolAccount inserts an active api_key account carrying a Key pool plus
-// one active runtime-state row per key (the shape the gateway leaves behind).
-func seedPoolAccount(t *testing.T, env *testEnv, ownerID, id, name string, keys []string) {
-	t.Helper()
-	pool := make([]any, 0, len(keys))
-	for _, key := range keys {
-		pool = append(pool, key)
-	}
-	sealed, err := EncryptJSON(testSecret, Credentials{"api_keys": pool, "base_url": "https://api.openai.com/v1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	checkModelID := env.seedSupportItem(t, id, "gpt-4o-mini")
-	env.exec(t, `INSERT INTO accounts (id, system_account_id, connection_driver_code,
-		name, account_type, status, credentials_encrypted, credential_mask,
-		health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, ?, 'gpt', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?)`,
-		id, ownerID, name, sealed, checkModelID, now, now)
-	env.seedAccountConnection(t, id, "gpt_openai_v1")
-	env.exec(t, `UPDATE accounts SET health_check_connection_id = ? WHERE id = ?`, "conn-"+id+"-gpt_openai_v1", id)
-	for index, key := range keys {
-		env.exec(t, `INSERT INTO account_api_key_runtime_states (id, system_account_id, account_id, key_fingerprint, key_index, status, updated_at)
-			VALUES (?, ?, ?, ?, ?, 'active', ?)`,
-			id+"-key-"+key, ownerID, id, fingerprintAccountAPIKey(testSecret, key), index, now)
-	}
-}
-
 // TestPatchConnectionChangeArmsPendingTest mirrors the archive linkage
 // (:591-593): a proxy switch without explicit status input pushes the active
 // account into pending_test and normalizes the runtime state for the
@@ -93,46 +65,8 @@ func TestPatchConnectionChangeArmsPendingTest(t *testing.T) {
 	}
 }
 
-// TestPatchRetainedActiveAPIKeyKeepsConnectionStable mirrors the archive
-// retained-active-Key refinement (:565-579): rotating an isolated Key pool
-// while one surviving Key stays runtime-active is NOT a connection change —
-// the account keeps its active status; dropping every retained active Key is.
-func TestPatchRetainedActiveAPIKeyKeepsConnectionStable(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-	seedPoolAccount(t, env, adminID, "pool-1", "pool-1", []string{"sk-pool-key-1", "sk-pool-key-2"})
-
-	// Keep k1 active, rotate the pool to [k1, k3]: k1 survives with an active
-	// runtime state → not a connection change.
-	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/pool-1",
-		`{"expectedConfigRevision":1,"credentials":{"api_keys":["sk-pool-key-1","sk-pool-key-3"]}}`)
-	if code != http.StatusOK {
-		t.Fatalf("retain patch: %d %v", code, patched)
-	}
-	changed := changedFieldSet(t, patched)
-	if changed["status"] {
-		t.Fatalf("retained active key must keep the account active: %v", changed)
-	}
-	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = 'pool-1' AND status = 'active'`) != 1 {
-		t.Fatal("account must stay active while a retained key is active")
-	}
-
-	// Rotate to a single key: the pool isolation is off, so the membership
-	// rotation is a connection change → pending_test.
-	code, patched = env.do(t, http.MethodPatch, "/__aisys__/api/accounts/pool-1",
-		`{"expectedConfigRevision":2,"credentials":{"api_keys":["sk-pool-key-4"]}}`)
-	if code != http.StatusOK {
-		t.Fatalf("drop patch: %d %v", code, patched)
-	}
-	if !changedFieldSet(t, patched)["status"] {
-		t.Fatal("dropping every retained active key must flip the status linkage")
-	}
-	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = 'pool-1'
-		AND status = 'pending_test' AND last_error_message = '账户配置已保存，等待后台检查'`) != 1 {
-		t.Fatal("unretained pool rotation must arm pending_test")
-	}
-}
+// （TestPatchRetainedActiveAPIKeyKeepsConnectionStable 与 seedPoolAccount
+// 夹具已随多 key 机制退役删除：账户唯一 API Key，无保留 Key 的池轮转语义。）
 
 // TestPatchStatusMutationGuards mirrors assertStatusMutationAllowed
 // (:1938-1944) plus the manual isolation arm: active → temporary_unavailable

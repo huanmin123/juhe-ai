@@ -28,7 +28,6 @@ func keyModelRecoveryTargetTestRoute() gatewayaccounteffects.GatewayKeyModelCapa
 		AccountID: "km-target-acc",
 		Capability: gatewayaccounteffects.CapabilityKey{
 			CredentialSourceAccountID: "km-target-source",
-			KeyFingerprint:            "km-target-fp",
 			ClientModel:               "gpt-test",
 			ClientEndpointFamily:      "chat_completions",
 			FinalUpstreamModel:        "gpt-upstream",

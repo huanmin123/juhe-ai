@@ -35,7 +35,7 @@ Anthropic API Key 当前已经具备可用的原生中转闭环：账户创建�
 | 供应商协议族 | `gpt` + `openai` 协议族（`gpt_openai_v1`）；`openai` 通用供应商已退役 | `anthropic` + `anthropic` 协议族（`anthropic_v1`），只支持 API Key | 已对齐 |
 | 账户形态 | GPT API Key | Anthropic API Key | 已对齐；OAuth / Google OAuth 已于 2026-11-30 全量退场 |
 | Base URL | API Key 可填 OpenAI-compatible 根地址 | API Key 可填 Anthropic-compatible 根地址 | 已对齐 |
-| 多 API Key | 单账户多 key、轮询 / 加权、Key 级故障隔离 | 多 key 可保存并参与轮询 / 加权，已启用 Key 级运行态隔离 | 已对齐 |
+| 多 API Key | （原「单账户多 key、轮询 / 加权、Key 级故障隔离」已随 2026-12-10 多 key 退役删除）账户恒单 Key | （同左）账户恒单 Key | 能力已整体退役，改由批量创建多账户承接（`POST /accounts/batch`） |
 | 客户端兼容能力 | GPT API Key 具备 OpenAI 标准 / Codex Responses；请求侧兼容能力决定是否改写 | Anthropic API Key 具备 Anthropic 原生 / Claude Code 请求能力，不暴露 OpenAI 账号兼容切换 | 正确，不应照搬 |
 | OpenAI-compatible 客户端 | 支持 `/v1/chat/completions`、`/v1/responses` 等 OpenAI v1 入口 | OpenAI Chat / Responses 到 Anthropic Messages 的跨协议桥接已随 2026-11-07 跨协议映射退役，不进入现行实现 | 已退役，不能恢复为隐式能力 |
 | Anthropic native 客户端 | GPT 不适用 | 支持 `Authorization` 和 `x-api-key` 作为本地认证，支持 `/v1/messages` / `/v1/models` | 已落地 |
@@ -68,7 +68,7 @@ Anthropic API Key 当前已经具备可用的原生中转闭环：账户创建�
 
 - 协议感知本地错误渲染：Anthropic native 请求在本地认证、调度失败、端点不支持、无可用账号、请求体非法等本地错误场景返回 Anthropic error shape，不影响 OpenAI-compatible 客户端错误结构。
 - Anthropic 模型映射：native `model` 字段按账户映射改写，其他 raw body 字段保持原样，并沿用大 body JSON 解析边界。
-- Anthropic API Key 池故障隔离：`isAccountApiKeyPoolIsolationEnabled` 已扩展到 Anthropic API Key，Key fingerprint、冷却、复测和账号可用性判断按单 Key 运行态处理。
+- （已随 2026-12-10 多 key 退役删除）原「Anthropic API Key 池故障隔离：`isAccountApiKeyPoolIsolationEnabled` 扩展到 Anthropic API Key，Key fingerprint、冷却、复测和账号可用性判断按单 Key 运行态处理」——Key 池隔离机制已随账户内多 Key 机制整体退役（含 `accountkeystates` 包与两表 DROP），账户凭据恒单 Key，故障隔离收口为账户级冷却/熔断/错误策略。见 [AI账户多key退役与批量多账户创建设计](AI账户多key退役与批量多账户创建设计.md)。
 
 ### P1：影响 Anthropic 作为稳定供应商的能力
 

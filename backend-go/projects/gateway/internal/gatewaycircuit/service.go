@@ -1319,9 +1319,10 @@ func AccountCircuitDispatchRevision(account gatewayruntimecache.OpenAIAccountSec
 	if account.DispatchRevision != nil && *account.DispatchRevision > 0 {
 		return fmt.Sprintf("%d", *account.DispatchRevision), nil
 	}
+	// 多 key 退役（2026-12-10）后凭据材料只有单 api_key：digest 不再并入
+	// apiKeys 池（无池字段），fallback 派发修订指纹随之收敛为单 key 身份。
 	credentialMaterialDigest := sha256Hex(stableSerialize(map[string]any{
 		"apiKey":      account.APIKey,
-		"apiKeys":     anySlice(account.APIKeys),
 		"credentials": accountCircuitCredentialOwnerIdentity(account.Credentials),
 	}))
 	revisionPayload := map[string]any{
@@ -1591,12 +1592,11 @@ func anySlice(values []string) any {
 	return out
 }
 
-// accountCircuitCredentialOwnerIdentity mirrors
-// domain/account-circuit-owner.ts: only upstream connection identity keys.
+// accountCircuitCredentialOwnerIdentity 取上游连接身份键（多 key 退役
+// 2026-12-10 后凭据唯一键为 api_key，api_keys 池键不再是身份键）。
 func accountCircuitCredentialOwnerIdentity(credentials map[string]any) map[string]any {
 	identityKeys := []string{
 		"api_key",
-		"api_keys",
 		"base_url",
 		"supported_endpoint_modes",
 	}

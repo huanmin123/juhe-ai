@@ -900,7 +900,6 @@ func TestW1VClassifyGatewayDispatchExhaustion(t *testing.T) {
 		wantUpstream any
 	}{
 		{"no_attempt", nil, "no_available_account", nil},
-		{"key_pool", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "account:api_key_pool_unavailable"}, "api_key_pool_unavailable", nil},
 		{"suppressed", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "account:locally_suppressed"}, "all_accounts_locally_suppressed", nil},
 		{"concurrency", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "concurrency:limit"}, "account_concurrency_exhausted", nil},
 		{"rpm", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "rpm:limit"}, "account_rpm_exhausted", nil},

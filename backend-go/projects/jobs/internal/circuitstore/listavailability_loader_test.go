@@ -27,10 +27,6 @@ func (stubCredentials) DecryptCredentials(envelope string) (map[string]any, erro
 	return decoded, nil
 }
 
-func (stubCredentials) AccountAPIKeyEntries(credentials map[string]any) []APIKeyPoolEntry {
-	return []APIKeyPoolEntry{}
-}
-
 type stubConcurrency struct {
 	values map[string]int
 	err    error

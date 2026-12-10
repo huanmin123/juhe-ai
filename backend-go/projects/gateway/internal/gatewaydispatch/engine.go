@@ -43,12 +43,6 @@ type EngineConfig struct {
 	// AccountCircuitConfirmationFailuresRequired mirrors the optional
 	// runtime override (nil = settings value).
 	AccountCircuitConfirmationFailuresRequired *int64
-	// KeyModelForegroundQueueWaitMs / PollMs mirror the local dispatch
-	// constants keyModelForegroundQueueWaitMs=1_200 /
-	// keyModelForegroundQueuePollMs=25
-	// (gateway/dispatch/upstream-dispatch.ts:305-306), not config/runtime.ts.
-	KeyModelForegroundQueueWaitMs int64
-	KeyModelForegroundQueuePollMs int64
 	// UpstreamRetryBackoffDelaysMs is the R4 test injection point for the
 	// attempt-loop backoff waits (Node upstream-dispatch.ts 的重试等待)。
 	// 按语义位索引：
@@ -62,12 +56,9 @@ type EngineConfig struct {
 	// CircuitSuppressionDelayLadderMs 同约定，测试直接对 cfg 赋值，运维
 	// 无理由移动生产的可用性重试节奏。
 	UpstreamRetryBackoffDelaysMs []int64
-	// Secret 是 JUHE_AI_SECRET（Node runtimeConfig.secret）：账户 API Key
-	// 指纹 HMAC-SHA256(secret, key) 的密钥（B-1，BUG-0174）。组合根接线前为
-	// 空串；Node createHmac 对空 key 正常计算，空值不产生空串快捷路径，但
-	// 组合根必须与水合层（chainAccountsSelector.secret）注入同一 secret，
-	// dispatch 产出的 SelectedAPIKeyFingerprint 才能与
-	// account_api_key_runtime_states 及探活池命中。
+	// Secret 是 JUHE_AI_SECRET（Node runtimeConfig.secret）。多 key 退役
+	// （2026-12-10）后 dispatch 侧不再派生账户内 Key 指纹，字段保留给既有
+	// 组合根装配面（W3b 收口后如无消费方可一并移除）。
 	Secret string
 }
 
@@ -77,8 +68,6 @@ type EngineConfig struct {
 // 上限（2026-12-06 C308-1 起），默认 64、env
 // JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT（1..50000，非法/越界启动失败）；
 // 组合根在装配时以 env 解析值覆盖（缺省 64；本包无装配，不影响运行时）。
-// KeyModelForegroundQueueWaitMs/PollMs mirror the upstream-dispatch
-// local constants (upstream-dispatch.ts:305-306), not config/runtime.ts.
 func DefaultEngineConfig() EngineConfig {
 	return EngineConfig{
 		AccountConcurrencyRetryBudgetMs:       1_200,
@@ -87,8 +76,6 @@ func DefaultEngineConfig() EngineConfig {
 		SessionAffinityOwnerWaitBudgetMs:      2_000,
 		SessionAffinityWaitPollIntervalMs:     200,
 		RequestRealAttemptLimit:               64,
-		KeyModelForegroundQueueWaitMs:         1_200,
-		KeyModelForegroundQueuePollMs:         25,
 	}
 }
 
@@ -134,7 +121,6 @@ type Engine struct {
 	KeyModel        KeyModelAdmission
 	KeyModelStore   gatewayaccounteffects.KeyModelRuntimeStore
 	Circuits        *gatewaycircuit.CircuitService
-	APIKeyEffects   APIKeyEffectsPort
 	// ResponseTransformer 挂 B-4 跨协议桥响应面（Node transformUpstreamResponse
 	// driver 链；UpstreamResponseTransformer 端口定义在 ports.go）。nil 时上游
 	// 响应按协议直通（B-4 之前的透传行为）。
@@ -148,10 +134,6 @@ type Engine struct {
 	// 依赖倒置：gatewaydispatch 不 import 观察实现包，组合根用 gatewayobs
 	// 装配本钩子。
 	ObserveUpstreamResponseModel func(response *GatewayUpstreamResponse, info UpstreamResponseModelObservationInfo, publish func(model string))
-	// KeyRotation 轮转计数器端口（Node Redis 账户 Key 轮换计数器，
-	// account-api-key-rotation.ts:269-299；B-3，BUG-0174）。nil 时回落包级
-	// 进程内计数器 defaultAPIKeyRotationCounter；组合根下一波接 Redis 实现。
-	KeyRotation APIKeyRotationCounter
 	// SessionIdentity mirrors getGatewaySessionIdentity
 	// (session-identity/index.ts, G14).
 	SessionIdentity func(req *gatewaypreauth.GatewayRequest) SessionIdentityView
@@ -209,16 +191,6 @@ func (e *Engine) warnCircuitBlocked(accountID, phase string) {
 
 // CandidatePipelineOf returns the pipeline facade for this engine.
 func (e *Engine) CandidatePipelineOf() *CandidatePipeline { return NewCandidatePipeline(e) }
-
-// keyRotationOf returns the injected rotation counter; the package-level
-// in-process counter is the fallback while the composition root has not
-// wired a Redis implementation.
-func (e *Engine) keyRotationOf() APIKeyRotationCounter {
-	if e.KeyRotation != nil {
-		return e.KeyRotation
-	}
-	return defaultAPIKeyRotationCounter
-}
 
 // auditCaptureOf adapts the frozen G05 capture context into the dispatch
 // capture: the frozen context wins when it implements the attempt-level

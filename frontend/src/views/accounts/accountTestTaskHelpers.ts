@@ -13,42 +13,21 @@ export const accountDiagnosticAttemptTimeoutsMs = [20_000, 30_000, 40_000] as co
 export const accountImageDiagnosticAttemptTimeoutsMs = [120_000] as const
 /** 后端诊断预算之上的保护缓冲，避免前端在 90.0s 零余量抢杀正在落库的诊断结果。 */
 export const accountTestTaskWaitBufferMs = 10_000
-/** 与后端 probePoolDetailed 并发度（3）对齐，用于多 Key 分批估算等待上限。 */
-export const accountTestPoolKeyConcurrency = 3
-
-export function accountTestApiKeyCount(
-  account?: { apiKeyRuntime?: { total?: number }; credentials?: { api_keys?: string[] } } | null
-): number {
-  const apiKeys = account?.credentials?.api_keys
-  if (Array.isArray(apiKeys) && apiKeys.length > 0) {
-    const nonEmptyCount = apiKeys.filter((item) => typeof item === 'string' && item.trim().length > 0).length
-    if (nonEmptyCount > 0) return nonEmptyCount
-  }
-  const runtimeTotal = account?.apiKeyRuntime?.total
-  if (typeof runtimeTotal === 'number' && Number.isInteger(runtimeTotal) && runtimeTotal > 0) {
-    return runtimeTotal
-  }
-  return 1
-}
-
 export function accountTestDiagnosticBudgetMs(
-  testEndpointMode?: AccountTestTask['testEndpointMode'],
-  apiKeyCount = 1
+  testEndpointMode?: AccountTestTask['testEndpointMode']
 ): number {
+  // 账户多 key 退役（设计 §5.7）：手动测试退回单 key 探测，诊断预算 = 单 key
+  // 各次尝试超时之和，不再按池规模分批放大。
   const timeouts = testEndpointMode === 'images_json'
     ? accountImageDiagnosticAttemptTimeoutsMs
     : accountDiagnosticAttemptTimeoutsMs
-  const singleKeyMs = timeouts.reduce((sum, timeoutMs) => sum + timeoutMs, 0)
-  const normalizedCount = Number.isFinite(apiKeyCount) ? Math.max(1, Math.floor(apiKeyCount || 1)) : 1
-  const batches = Math.ceil(normalizedCount / accountTestPoolKeyConcurrency)
-  return singleKeyMs * batches
+  return timeouts.reduce((sum, timeoutMs) => sum + timeoutMs, 0)
 }
 
 export function accountTestTaskMaxWaitMs(
-  testEndpointMode?: AccountTestTask['testEndpointMode'],
-  apiKeyCount = 1
+  testEndpointMode?: AccountTestTask['testEndpointMode']
 ): number {
-  return accountTestDiagnosticBudgetMs(testEndpointMode, apiKeyCount) + accountTestTaskWaitBufferMs
+  return accountTestDiagnosticBudgetMs(testEndpointMode) + accountTestTaskWaitBufferMs
 }
 
 export function isAbortError(error: unknown): boolean {

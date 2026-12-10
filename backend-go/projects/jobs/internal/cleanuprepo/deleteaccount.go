@@ -514,11 +514,9 @@ func (s *DeletedAccountStore) physicallyDelete(ctx context.Context, rootAccountI
 				return result, err
 			}
 		}
-		// API Key 运行态表与账户显式同批 DELETE（不依赖 FK CASCADE 的隐式
-		// 级联，删除语义由本链自证）。
-		if _, err = exec(fmt.Sprintf(`DELETE FROM %s WHERE account_id IN (%s)`, s.table("account_api_key_runtime_states"), s.Business.BindIn(len(chunk))), args...); err != nil {
-			return result, err
-		}
+		// API Key 运行态表（account_api_key_runtime_states）清理段已随账户
+		// 多 key 退役删除（2026-12-10）：该表由 schema rev46 DROP，账户删除
+		// 链不再显式清理。
 	}
 	for _, chunk := range chunkValues(authorizationIDs, 900) {
 		args := stringSliceToAny(chunk)

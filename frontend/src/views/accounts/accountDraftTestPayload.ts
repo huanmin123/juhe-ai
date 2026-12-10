@@ -185,9 +185,9 @@ function accountDraftTestCredentials(
   accountDetail?: AccountEditBasicDetail | AccountSummary
 ): Record<string, unknown> {
   if (!accountDetail) return credentials
+  // 账户多 key 退役（设计 §4）：凭据仅保留唯一 api_key 的脱敏回传兜底。
   const output = { ...credentials }
   preserveCredentialText(output, accountDetail.credentials, 'api_key')
-  preserveCredentialText(output, accountDetail.credentials, 'api_keys')
   return output
 }
 

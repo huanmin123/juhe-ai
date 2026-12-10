@@ -447,7 +447,7 @@ func adapterCandidate(t *testing.T, secret, baseURL string, dispatchRevision int
 // adapter over the shared execution core:
 // committed → Persisted snapshot; held owner lease → lease_busy（路由 409
 // 余额查询正在进行）；older input vs newer snapshot → stale（路由 409 配置已
-// 变化）。后续测试覆盖单 Key 输入形状钉死、多 Key 手动刷新合并快照与 draft
+// 变化）。后续测试覆盖单 Key 输入形状钉死、退役池候选门禁拒绝与 draft
 // 探测。
 func TestGatewayManualBalanceRefresherOutcomeMapping(t *testing.T) {
 	if testing.Short() {
@@ -500,9 +500,8 @@ func TestGatewayManualBalanceRefresherOutcomeMapping(t *testing.T) {
 
 // TestGatewayManualBalanceRefresherTestDraft covers the non-persisted draft
 // probe against the mock upstream: single-Key stays on the unchanged single-Key
-// path (status fresh), a multi-Key pool returns the merged snapshot
-// （sub2api 订阅口径 → scope=account，值相同 → aggregation=shared），0 Key
-// 仍拒绝。
+// path (status fresh); a retired api_keys pool credential has no effective
+// single key and is rejected（多 key 退役 2026-12-10），0 Key 仍拒绝。
 func TestGatewayManualBalanceRefresherTestDraft(t *testing.T) {
 	if testing.Short() {
 		t.Skip("draft probe test skipped in -short mode")
@@ -529,26 +528,13 @@ func TestGatewayManualBalanceRefresherTestDraft(t *testing.T) {
 		t.Fatalf("single-key draft snapshot must not grow keyCount: %v", snapshot)
 	}
 
-	// 多 Key 草稿：api_keys 池逐 Key 查询 + 合并快照（mock 上游同值 →
-	// scope=account / aggregation=shared / keyCount=2）。
-	merged, err := refresher.TestDraft(context.Background(), accounts.BalanceDraftProbeInput{
+	// 退役池凭据草稿（api_keys 池键，多 key 退役 2026-12-10）：无有效单键
+	// 即拒绝，不再逐 Key 查询与合并快照。
+	if _, err := refresher.TestDraft(context.Background(), accounts.BalanceDraftProbeInput{
 		Credentials: accounts.Credentials{"api_keys": []any{"sk-1", "sk-2"}, "base_url": upstream.URL},
 		Config:      map[string]any{"adapter": "builtin", "intervalMinutes": 5},
-	})
-	if err != nil {
-		t.Fatalf("multi-key draft must execute through the shared multi-key entry: %v", err)
-	}
-	if merged["status"] != "fresh" || merged["remainingUsd"] != "7.250000" {
-		t.Fatalf("multi-key merged snapshot: %v", merged)
-	}
-	if merged["scope"] != "account" || merged["aggregation"] != "shared" {
-		t.Fatalf("multi-key merged scope/aggregation: %v", merged)
-	}
-	if merged["keyCount"] != float64(2) || merged["queriedKeyCount"] != float64(2) {
-		t.Fatalf("multi-key merged keyCount: %v", merged)
-	}
-	if balances, ok := merged["keyBalances"].([]any); !ok || len(balances) != 2 {
-		t.Fatalf("multi-key merged keyBalances: %v", merged["keyBalances"])
+	}); err == nil || err.Error() != "余额查询测试缺少 API Key" {
+		t.Fatalf("retired pool draft must reject, got %v", err)
 	}
 
 	// 0 Key 草稿仍拒绝。
@@ -560,10 +546,10 @@ func TestGatewayManualBalanceRefresherTestDraft(t *testing.T) {
 	}
 }
 
-// multiKeyCandidate builds one manual-refresh candidate whose credentials
-// envelope carries an api_keys pool（多 Key 门禁解除后的候选形状：完整凭据
-// 封套原样直传共享执行核心）.
-func multiKeyCandidate(t *testing.T, secret, baseURL string, keys ...string) accounts.BalanceRefreshCandidate {
+// retiredPoolCandidate builds one manual-refresh candidate whose credentials
+// envelope carries a retired api_keys pool（多 key 退役后的拒绝形态：凭据无
+// 有效唯一 api_key，门禁拒绝）.
+func retiredPoolCandidate(t *testing.T, secret, baseURL string, keys ...string) accounts.BalanceRefreshCandidate {
 	t.Helper()
 	pool := make([]any, 0, len(keys))
 	for _, key := range keys {
@@ -636,12 +622,11 @@ func TestGatewayManualBalanceRefresherSingleKeyInputShapePinned(t *testing.T) {
 	}
 }
 
-// TestGatewayManualBalanceRefresherMultiKeyManualRefresh drives the manual
-// refresh end to end over the shared runner with an api_keys pool candidate:
-// both Keys hit the mock upstream（sub2api quota_limited → scope=key）and the
-// merged snapshot is committed（decimal sum 3.25+3.25=6.5）；0 Key 候选仍被
-// 门禁以既有文案拒绝.
-func TestGatewayManualBalanceRefresherMultiKeyManualRefresh(t *testing.T) {
+// TestGatewayManualBalanceRefresherRetiredPoolCandidate pins the post-retirement
+// gate for an api_keys pool candidate（多 key 退役 2026-12-10）：凭据无唯一
+// 有效 api_key，手动刷新在门禁处以既有文案拒绝，不再驱动共享 runner 逐 Key
+// 查询；0 Key 候选同样被门禁以既有文案拒绝.
+func TestGatewayManualBalanceRefresherRetiredPoolCandidate(t *testing.T) {
 	if testing.Short() {
 		t.Skip("adapter mapping test skipped in -short mode")
 	}
@@ -651,27 +636,10 @@ func TestGatewayManualBalanceRefresherMultiKeyManualRefresh(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	// runner 注入 canned doer（Mock 优先：逐 Key 子查询都回放同一响应）。
 	refresher, _ := newAdapterBalanceRefresher(t, "multi-key-owner", `{"unit":"USD","remaining":"3.25","mode":"quota_limited"}`, false)
-	outcome, err := refresher.RefreshManual(context.Background(), multiKeyCandidate(t, "gateway-adapter-secret", upstream.URL, "sk-multi-1", "sk-multi-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !outcome.Persisted || outcome.Outcome != "committed" {
-		t.Fatalf("multi-key committed outcome: %+v err=%v", outcome, err)
-	}
-	snapshot := outcome.Snapshot
-	if snapshot["status"] != "fresh" || snapshot["remainingUsd"] != "6.5" {
-		t.Fatalf("multi-key merged snapshot: %v", snapshot)
-	}
-	if snapshot["scope"] != "key" || snapshot["aggregation"] != "sum" {
-		t.Fatalf("multi-key merged scope/aggregation: %v", snapshot)
-	}
-	if snapshot["keyCount"] != float64(2) || snapshot["queriedKeyCount"] != float64(2) {
-		t.Fatalf("multi-key merged keyCount: %v", snapshot)
-	}
-	if balances, ok := snapshot["keyBalances"].([]any); !ok || len(balances) != 2 {
-		t.Fatalf("multi-key merged keyBalances: %v", snapshot["keyBalances"])
+	// 退役池候选拒绝（保留既有错误文案，不再产生任何上游查询与快照）。
+	if _, err := refresher.RefreshManual(context.Background(), retiredPoolCandidate(t, "gateway-adapter-secret", upstream.URL, "sk-multi-1", "sk-multi-2")); err == nil || err.Error() != "余额手动刷新输入必须包含一个有效的 API Key" {
+		t.Fatalf("retired pool manual refresh must reject with the existing message, got %v", err)
 	}
 
 	// 0 Key 候选仍拒绝（保留既有错误文案）。

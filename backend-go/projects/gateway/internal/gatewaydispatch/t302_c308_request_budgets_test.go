@@ -85,47 +85,9 @@ func (s *t302RPMFullStore) TryAcquireAsync(_ context.Context, _ string, _ int, o
 }
 
 // ---------------------------------------------------------------------------
-// A：全请求 64 次真实上游 attempt 安全上限（C308-1）
+// A：全请求 64 次真实上游 attempt 安全上限（C308-1）。账户多 key 退役后
+// 账户内无换 Key 轮换，预算消耗跨账户计量（物理凭据去重保持不变）。
 // ---------------------------------------------------------------------------
-
-// TestC308SixtySixKeyAccountStopsAtRealAttemptLimit：66 Key 单账户按池顺序唯一
-// 尝试，恰好 64 次真实出站后请求级预算截断；未尝试的 Key 不产生额外出站。
-func TestC308SixtySixKeyAccountStopsAtRealAttemptLimit(t *testing.T) {
-	server, outbound := t302CountingServer(t, http.StatusInternalServerError)
-	engine, driver, _ := newTestEngine(t)
-	engine.FailureDispatcher = &tryNextKeyDispatcher{}
-	engine.Config.RequestRealAttemptLimit = 64
-	keys := make([]string, 0, 66)
-	for i := 0; i < 66; i++ {
-		keys = append(keys, "key-"+int64ToString(int64(i)))
-	}
-	driver.urlByAccount = map[string][]string{"a-1": {server.URL + "/v1/chat/completions"}}
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := fastDispatchArgs(t, req, []AccountCandidate{multiKeyTestAccount("a-1", keys...)})
-	_, err := engine.FetchFirstAvailableUpstream(context.Background(), args)
-	var attemptErr *UpstreamAttemptError
-	if !errorsAs(err, &attemptErr) {
-		t.Fatalf("expected UpstreamAttemptError, got %v", err)
-	}
-	if !attemptErr.AttemptBudgetExhausted {
-		t.Fatalf("第 65 次发送必须被请求级预算截断, got %+v", attemptErr)
-	}
-	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "account:request_attempt_limit_exhausted" {
-		t.Fatalf("预算截断 marker 不符, got %#v", attemptErr.LastAttempt)
-	}
-	if got := outbound.Load(); got != 64 {
-		t.Fatalf("恰好 64 次真实出站, got %d", got)
-	}
-	if got := args.RequestCoordination.RequestAttemptTracker.Snapshot().RealOutboundAttempts; got != 64 {
-		t.Fatalf("tracker RealOutboundAttempts = %d, want 64", got)
-	}
-	// 预算终态不携带候选排除集（引擎只回 Message/LastAttempt/AttemptBudgetExhausted）：
-	// 截断不扩大排除集，未尝试的 2 把 Key 保持未知（APIKeyEffects 未装配也无从
-	// 写入共享态）。
-	if len(attemptErr.FailedAccountIDs) != 0 {
-		t.Fatalf("FailedAccountIDs = %v, want 空（截断不扩大排除集）", attemptErr.FailedAccountIDs)
-	}
-}
 
 // TestC308HundredSingleKeyAccountsStopAtRealAttemptLimit：100 个单 Key 账户，
 // 恰好 64 次出站后截断，第 65 个账户未发送（不在排除集）。
@@ -169,14 +131,18 @@ func TestC308RealAttemptBudgetPersistsAcrossEngineCalls(t *testing.T) {
 	failServer, outbound := t302CountingServer(t, http.StatusInternalServerError)
 	okServer := sequentialServer(t, 0, http.StatusOK)
 	engine, driver, _ := newTestEngine(t)
-	engine.FailureDispatcher = &tryNextKeyDispatcher{}
+	engine.FailureDispatcher = &skipAccountFailureDispatcher{}
 	engine.Config.RequestRealAttemptLimit = 2
 	driver.urlByAccount = map[string][]string{
 		"a-1":      {failServer.URL + "/v1/chat/completions"},
+		"a-2":      {failServer.URL + "/v1/chat/completions"},
+		"a-3":      {failServer.URL + "/v1/chat/completions"},
 		"a-ok-alt": {okServer.URL + "/v1/chat/completions"},
 	}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := fastDispatchArgs(t, req, []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b")})
+	args := fastDispatchArgs(t, req, testAccounts("a-1", "a-2", "a-3"))
+	// 预算断言要求每账户恰一次真实出站：关闭快失败同账户重试窗口。
+	args.Settings.SameAccountRetryFastFailMaxMs = 0
 	_, err := engine.FetchFirstAvailableUpstream(context.Background(), args)
 	var attemptErr *UpstreamAttemptError
 	if !errorsAs(err, &attemptErr) || !attemptErr.AttemptBudgetExhausted {
@@ -208,13 +174,17 @@ func TestC308RealAttemptLimitBoundaries(t *testing.T) {
 	failServer, failOutbound := t302CountingServer(t, http.StatusInternalServerError)
 	okServer, okOutbound := t302CountingServer(t, http.StatusOK)
 
-	// limit=1：第一把 Key 发送失败后轮换，第二把 Key 在发送点被拒。
+	// limit=1：a-1 发送失败后切换账户，a-2 在发送点被拒。
 	engine, driver, _ := newTestEngine(t)
-	engine.FailureDispatcher = &tryNextKeyDispatcher{}
+	engine.FailureDispatcher = &skipAccountFailureDispatcher{}
 	engine.Config.RequestRealAttemptLimit = 1
-	driver.urlByAccount = map[string][]string{"a-1": {failServer.URL + "/v1/chat/completions"}}
+	driver.urlByAccount = map[string][]string{
+		"a-1": {failServer.URL + "/v1/chat/completions"},
+		"a-2": {failServer.URL + "/v1/chat/completions"},
+	}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := fastDispatchArgs(t, req, []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b")})
+	args := fastDispatchArgs(t, req, testAccounts("a-1", "a-2"))
+	args.Settings.SameAccountRetryFastFailMaxMs = 0
 	_, err := engine.FetchFirstAvailableUpstream(context.Background(), args)
 	var attemptErr *UpstreamAttemptError
 	if !errorsAs(err, &attemptErr) || !attemptErr.AttemptBudgetExhausted {
@@ -224,12 +194,17 @@ func TestC308RealAttemptLimitBoundaries(t *testing.T) {
 		t.Fatalf("limit=1 恰好 1 次出站, got %d", got)
 	}
 
-	// limit=2：恰好两次出站。
+	// limit=2：恰好两次出站（a-3 在发送点被拒）。
 	engine2, driver2, _ := newTestEngine(t)
-	engine2.FailureDispatcher = &tryNextKeyDispatcher{}
+	engine2.FailureDispatcher = &skipAccountFailureDispatcher{}
 	engine2.Config.RequestRealAttemptLimit = 2
-	driver2.urlByAccount = map[string][]string{"a-1": {failServer.URL + "/v1/chat/completions"}}
-	args2 := fastDispatchArgs(t, req, []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b", "key-c")})
+	driver2.urlByAccount = map[string][]string{
+		"a-1": {failServer.URL + "/v1/chat/completions"},
+		"a-2": {failServer.URL + "/v1/chat/completions"},
+		"a-3": {failServer.URL + "/v1/chat/completions"},
+	}
+	args2 := fastDispatchArgs(t, req, testAccounts("a-1", "a-2", "a-3"))
+	args2.Settings.SameAccountRetryFastFailMaxMs = 0
 	_, err = engine2.FetchFirstAvailableUpstream(context.Background(), args2)
 	if !errorsAs(err, &attemptErr) || !attemptErr.AttemptBudgetExhausted {
 		t.Fatalf("limit=2 必须在第三次发送前截断, got %v", err)
@@ -258,27 +233,42 @@ func TestC308RealAttemptLimitBoundaries(t *testing.T) {
 	}
 }
 
-// TestC308KeyModelBusyDoesNotConsumeRequestBudget：Key 模型前台 busy 属于未出
-// 站出口，不消耗请求级真实出站预算。limit=2、两次 busy + 两次真实发送后应
-// 恰好 2 次出站并在第 3 次发送前截断；若把 busy 计入预算，第二次发送就会被
-// 截断（outbound 只剩 1）。
+// TestC308KeyModelBusyDoesNotConsumeRequestBudget：keyModel 前台 busy 属于
+// 未出站出口（M-3 有界等待窗耗尽后跳过候选），不消耗请求级真实出站预算。
+// limit=2：a-1/a-3 busy 跳过、a-2/a-4 各真实发送一次（500 失败）后，a-5 在
+// 发送点被截断；若把 busy 计入预算，第二次发送就会被截断（outbound 只剩 1）。
 func TestC308KeyModelBusyDoesNotConsumeRequestBudget(t *testing.T) {
 	server, outbound := t302CountingServer(t, http.StatusInternalServerError)
 	engine, driver, _ := newTestEngine(t)
-	engine.Config.KeyModelForegroundQueuePollMs = 5
 	engine.Config.RequestRealAttemptLimit = 2
-	engine.FailureDispatcher = &tryNextKeyDispatcher{}
+	engine.FailureDispatcher = &skipAccountFailureDispatcher{}
+	// busy 候选走 M-3 有界等待窗：注入短窗短 poll（生产 1_200 / 25）控制
+	// 测试真实等待时长。
+	setKeyModelForegroundQueue(t, 20, 10)
 	engine.KeyModel = &fakeKeyModelAdmission{statuses: map[string][]gatewayaccounteffects.AttemptPreparationStatus{
-		"a-1": {
-			gatewayaccounteffects.AttemptPreparationBusy,
-			gatewayaccounteffects.AttemptPreparationAdmitted,
-			gatewayaccounteffects.AttemptPreparationBusy,
-			gatewayaccounteffects.AttemptPreparationAdmitted,
-		},
+		"a-1": {gatewayaccounteffects.AttemptPreparationBusy},
+		"a-2": {gatewayaccounteffects.AttemptPreparationAdmitted},
+		"a-3": {gatewayaccounteffects.AttemptPreparationBusy},
+		"a-4": {gatewayaccounteffects.AttemptPreparationAdmitted},
+		"a-5": {gatewayaccounteffects.AttemptPreparationAdmitted},
 	}}
-	driver.urlByAccount = map[string][]string{"a-1": {server.URL + "/v1/chat/completions"}}
+	driver.urlByAccount = map[string][]string{
+		"a-1": {server.URL + "/v1/chat/completions"},
+		"a-2": {server.URL + "/v1/chat/completions"},
+		"a-3": {server.URL + "/v1/chat/completions"},
+		"a-4": {server.URL + "/v1/chat/completions"},
+		"a-5": {server.URL + "/v1/chat/completions"},
+	}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := fastDispatchArgs(t, req, []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b", "key-c", "key-d")})
+	args := fastDispatchArgs(t, req, []AccountCandidate{
+		revisedSingleKeyTestAccount("a-1"),
+		revisedSingleKeyTestAccount("a-2"),
+		revisedSingleKeyTestAccount("a-3"),
+		revisedSingleKeyTestAccount("a-4"),
+		revisedSingleKeyTestAccount("a-5"),
+	})
+	// 预算断言要求每个 admitted 账户恰一次真实出站：关闭快失败同账户重试窗口。
+	args.Settings.SameAccountRetryFastFailMaxMs = 0
 	_, err := engine.FetchFirstAvailableUpstream(context.Background(), args)
 	var attemptErr *UpstreamAttemptError
 	if !errorsAs(err, &attemptErr) || !attemptErr.AttemptBudgetExhausted {
@@ -562,7 +552,6 @@ func TestT302CapacityExitRestoresRPMLastAttemptOverLocalSkips(t *testing.T) {
 	engine.Config.AccountConcurrencyRetryBudgetMs = 0
 	engine.Config.UpstreamRetryBackoffDelaysMs = []int64{5, 5, 5}
 	engine.KeyModel = errorKeyModelAdmission{}
-	engine.Config.KeyModelForegroundQueuePollMs = 1
 	engine.Concurrency = &rpmFullStore{rpmFullAccountID: "a-1", rpmResetAtMs: gatewayupstream.NowMs() + 60_000}
 	driver.urlByAccount = map[string][]string{
 		"a-1": {server.URL + "/v1/chat/completions"},
@@ -570,10 +559,11 @@ func TestT302CapacityExitRestoresRPMLastAttemptOverLocalSkips(t *testing.T) {
 	}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
 	// a-1 带 RPM 上限（纯 RPM 满拒绝）；a-2 必须是可解析 Key 模型能力的
-	// 厂商账户，否则准备阶段被禁用、不会留下本地跳过标记。
-	first := multiKeyTestAccount("a-1", "key-a1")
+	// 厂商账户（带 dispatch revision 的单 Key 账户），否则准备阶段被禁用、
+	// 不会留下本地跳过标记。
+	first := revisedSingleKeyTestAccount("a-1")
 	first.RPMLimit = 10
-	second := multiKeyTestAccount("a-2", "key-a2", "key-a3")
+	second := revisedSingleKeyTestAccount("a-2")
 	second.RPMLimit = 10
 	args := fastDispatchArgs(t, req, []AccountCandidate{first, second})
 	args.WaitForRecoverableFailures = false

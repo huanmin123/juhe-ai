@@ -12,12 +12,11 @@ package main
 //   - gateway-dispatch-candidate-window.repository.ts
 //     (listGatewayDispatchCandidateRows + listGatewayDispatchModelCandidateRows
 //     + orderGatewayDispatchCandidateRowsForDispatch + the fresh quality rows),
-//   - account-api-key-rotation.ts (accountApiKeyEntries +
-//     isAccountApiKeyPoolIsolationEnabled + HMAC fingerprints),
-//   - account-api-key-runtime-state.repository.ts
-//     (loadAccountApiKeyRuntimeStatesByAccountIds),
 //   - proxy.repository.ts (resolveProxyUrlsForProfiles + proxyUrlFromRow),
 //   - openai-endpoint-modes.ts + provider-protocol.ts (runtime endpoint modes).
+//
+// 账户内 API Key 池投影（accountApiKeyEntries / pool isolation /
+// account_api_key_runtime_states 水合）已随多 key 机制退役删除。
 //
 // Every field of the Node OpenAIAccountSecret projection is hydrated; nothing
 // degrades silently (a missing stats quality table or an undecryptable proxy
@@ -565,10 +564,6 @@ func (s *chainAccountsSelector) assembleOpenAIAccountsForGroupResult(ctx context
 		if err != nil {
 			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
 		}
-		apiKeyRuntimeStates, err := s.loadAPIKeyRuntimeStatesByAccountIds(ctx, resourceIDs)
-		if err != nil {
-			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
-		}
 		connectionModes, err := s.loadConnectionEndpointModesByAccountIds(ctx, resourceIDs)
 		if err != nil {
 			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
@@ -607,7 +602,6 @@ func (s *chainAccountsSelector) assembleOpenAIAccountsForGroupResult(ctx context
 				proxyTargets:        proxyTargets,
 				supportedModels:     supportedModels,
 				modelMappings:       modelMappings,
-				apiKeyRuntimeState:  apiKeyRuntimeStates,
 				connectionModes:     connectionModes,
 				protocolConnections: protocolConnections,
 			})
@@ -2059,43 +2053,6 @@ func (s *chainAccountsSelector) loadProtocolConnectionsByAccountIds(ctx context.
 			connection.EndpointModes = append(connection.EndpointModes, mode.String)
 		}
 		result[accountID][family] = connection
-	}
-	return result, rows.Err()
-}
-
-// loadAPIKeyRuntimeStatesByAccountIds mirrors
-// loadAccountApiKeyRuntimeStatesByAccountIds. The Go runtime-state struct
-// carries the dispatch subset (fingerprint / disabled / cooldown /
-// recovery); key_index and next_probe_at stay Node-owned columns.
-func (s *chainAccountsSelector) loadAPIKeyRuntimeStatesByAccountIds(ctx context.Context, accountIDs []string) (map[string][]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState, error) {
-	result := map[string][]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState{}
-	ids := uniqueNonEmpty(accountIDs)
-	if len(ids) == 0 {
-		return result, nil
-	}
-	placeholders := strings.TrimRight(strings.Repeat("?, ", len(ids)), ", ")
-	query := fmt.Sprintf(`SELECT account_id, key_fingerprint, key_index, status, cooldown_until, next_probe_at, recovery_started_at
-		FROM %s WHERE account_id IN (%s)`, s.table("account_api_key_runtime_states"), placeholders)
-	rows, err := s.db.QueryContext(ctx, s.bind(query), rowsArgs(ids)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var accountID string
-		var state gatewayruntimecache.AccountAPIKeyRuntimeSelectionState
-		var keyIndex sql.NullInt64
-		var status sql.NullString
-		var cooldown, nextProbe, recovery sql.NullString
-		if err := rows.Scan(&accountID, &state.Fingerprint, &keyIndex, &status, &cooldown, &nextProbe, &recovery); err != nil {
-			return nil, err
-		}
-		state.Disabled = !status.Valid || status.String != "active"
-		state.CooldownUntil = nullStringPtr(cooldown)
-		state.RecoveryStartedAt = nullStringPtr(recovery)
-		_ = keyIndex
-		_ = nextProbe
-		result[accountID] = append(result[accountID], state)
 	}
 	return result, rows.Err()
 }

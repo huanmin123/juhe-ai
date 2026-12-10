@@ -55,6 +55,13 @@ func EnsurePostgresFiltered(ctx context.Context, db *sql.DB, phase EnsurePhase) 
 		if err := VerifyPostgresBusinessCapabilityDomainShape(ctx, db); err != nil {
 			return PGResult{}, fmt.Errorf("verify accounts.capability_domain shape: %w", err)
 		}
+		// T336/BUG-0386：非破坏相尾部同步回填 usage 热表存量分区 aggressive
+		// autovacuum（幂等 ALTER SET，非 online 且未短路的 expand 路径与
+		// ensure-schema 同终态；父表不支持存储参数、online 路径不挂的原因见
+		// pg_schema_usage_reloptions.go）。
+		if err := ensureUsageRecordsAutovacuumReloptions(ctx, db); err != nil {
+			return PGResult{}, fmt.Errorf("ensure usage_records autovacuum reloptions: %w", err)
+		}
 	}
 	return PGResult{SchemaCount: len(createdSchemas), StatementCount: executed}, nil
 }

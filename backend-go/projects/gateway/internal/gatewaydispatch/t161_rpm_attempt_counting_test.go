@@ -184,57 +184,36 @@ func TestT161RPMCountsSameAccountRetries(t *testing.T) {
 	}
 }
 
-func TestT161RPMCountsKeyRotation(t *testing.T) {
+// TestT161RPMBusyRefundDoesNotConsumeRPM 是 T303② 的行为级方程：keyModel
+// 准入 busy 属于未出站出口（M-3 有界等待窗耗尽后跳过候选），槽位经
+// ReleaseUnused 退还预记，RPM 计数满足 acquire + consume - refund == 实际
+// 出站（此处 0 出站）。
+func TestT161RPMBusyRefundDoesNotConsumeRPM(t *testing.T) {
 	server, outbound := countUpstream(t, http.StatusInternalServerError)
 	engine, driver, _ := newTestEngine(t)
-	store := &t161RPMCountingStore{}
-	engine.Concurrency = store
-	engine.FailureDispatcher = &tryNextKeyDispatcher{}
-	driver.urlByAccount = map[string][]string{"a-1": {server.URL + "/v1/chat/completions"}}
-	account := multiKeyTestAccount("a-1", "key-a", "key-b")
-	account.RPMLimit = 10
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := fastDispatchArgs(t, req, []AccountCandidate{account})
-	if _, err := engine.FetchFirstAvailableUpstream(context.Background(), args); err == nil {
-		t.Fatal("两把 Key 均失败后应返回上游失败")
-	}
-	acquires, consumes := store.counts()
-	if got := store.total(); got != int(outbound.Load()) {
-		t.Fatalf("RPM 计数 = %d（acquire %d + consume %d），实际出站 = %d", got, acquires, consumes, outbound.Load())
-	}
-	if outbound.Load() != 2 || acquires != 1 || consumes != 1 {
-		t.Fatalf("Key 轮换应 1 次占位 + 1 次消费 = 2 次出站：outbound=%d acquire=%d consume=%d", outbound.Load(), acquires, consumes)
-	}
-}
-
-// TestT161RPMEquationWithBusyRefund 是 T303② 的行为级方程：busy 轮询的
-// 未出站重取由 ReleaseUnused 退还，RPM 计数满足
-// acquire + consume - refund == 实际出站。
-func TestT161RPMEquationWithBusyRefund(t *testing.T) {
-	server, outbound := countUpstream(t, http.StatusInternalServerError)
-	engine, driver, _ := newTestEngine(t)
-	engine.Config.KeyModelForegroundQueuePollMs = 5
 	engine.KeyModel = &fakeKeyModelAdmission{statuses: map[string][]gatewayaccounteffects.AttemptPreparationStatus{
-		"a-1": {gatewayaccounteffects.AttemptPreparationBusy, gatewayaccounteffects.AttemptPreparationAdmitted},
+		"a-1": {gatewayaccounteffects.AttemptPreparationBusy},
 	}}
-	engine.FailureDispatcher = &tryNextKeyDispatcher{}
+	// busy 候选走 M-3 有界等待窗：注入短窗短 poll（生产 1_200 / 25）控制
+	// 测试真实等待时长。
+	setKeyModelForegroundQueue(t, 20, 10)
 	store := &t161RPMCountingStore{}
 	engine.Concurrency = store
 	driver.urlByAccount = map[string][]string{"a-1": {server.URL + "/v1/chat/completions"}}
-	account := multiKeyTestAccount("a-1", "key-a", "key-b")
+	account := revisedSingleKeyTestAccount("a-1")
 	account.RPMLimit = 10
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
 	args := fastDispatchArgs(t, req, []AccountCandidate{account})
 	if _, err := engine.FetchFirstAvailableUpstream(context.Background(), args); err == nil {
-		t.Fatal("两把 Key 均失败后应返回上游失败")
+		t.Fatal("busy 跳过候选后应返回上游失败")
 	}
 	acquires, consumes, refunds := store.countsWithRefunds()
 	if got := acquires + consumes - refunds; got != int(outbound.Load()) {
 		t.Fatalf("RPM 计数 = %d（acquire %d + consume %d - refund %d），实际出站 = %d",
 			got, acquires, consumes, refunds, outbound.Load())
 	}
-	if acquires != 2 || consumes != 1 || refunds != 1 || outbound.Load() != 2 {
-		t.Fatalf("busy 重取应 2 次占位（1 次退还）+ 1 次消费 = 2 次出站：acquire=%d consume=%d refund=%d outbound=%d",
+	if acquires != 1 || consumes != 0 || refunds != 1 || outbound.Load() != 0 {
+		t.Fatalf("busy 跳过应 1 次占位（1 次退还）、0 次消费 0 出站：acquire=%d consume=%d refund=%d outbound=%d",
 			acquires, consumes, refunds, outbound.Load())
 	}
 }

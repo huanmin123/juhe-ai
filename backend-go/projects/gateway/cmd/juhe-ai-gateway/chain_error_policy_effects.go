@@ -4,14 +4,15 @@ package main
 // applyExplicitAccountErrorPolicyDecision（policy/account-error-policy.service.ts）
 // 落到 markAccountCooldown / markAccountDisabledByFailure /
 // markAuthorizedAccountBinding{CooldownByContext,DisabledByFailure}
-// （storage/account-runtime-mutation.repository.ts）与 keyScoped 分支
+// （storage/account-runtime-mutation.repository.ts）的移植。决策本身见
+// chain_error_policy.go；本文件只负责「决策 → 持久状态」。keyScoped 分支
 // recordGatewayAccountApiKeyFailure（runtime/account-api-key-effects.service.ts）
-// 的移植。决策本身见 chain_error_policy.go；本文件只负责「决策 → 持久状态」。
+// 已随账户内多 Key 机制退役删除，Key 级失败一律并入账户级冷却/停用。
 //
 // 装配：compose.go 在链条运行服务就绪后构造 bridge（与
 // compose_accounts_reset.go 的 RuntimeResetEffects 同点同模式），经
 // chainRuntimeDeps.AccountErrorPolicyEffects 注入 chainFailureDispatcher；
-// 端口为 nil 时派发器保留决策事实（failureKind / 换 Key / audit 归因），
+// 端口为 nil 时派发器保留决策事实（failureKind / audit 归因），
 // 状态变更跳过并在首次使用时记录一条显式降级日志。
 
 import (
@@ -24,7 +25,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountkeystates"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/inval"
@@ -47,19 +47,16 @@ type chainErrorPolicyFailureInput struct {
 	UpstreamErrorSummary         string
 	UpstreamErrorSummaryResolved bool
 	TraceID                      string
-	// AttemptStartedAtMs 镜像 attemptStartedAt（Key 级记录的 observedAt）。
+	// AttemptStartedAtMs 镜像 attemptStartedAt（诊断归因的观测时点）。
 	AttemptStartedAtMs int64
 }
 
 // chainAccountErrorPolicyEffects 是失败派发器的状态写侧窄口：显式策略决策
-// 的 cooldown/disable 状态变更与 keyScoped 系统 quota 的 Key 级失败记录。
+// 的 cooldown/disable 账户级状态变更。
 type chainAccountErrorPolicyEffects interface {
 	// ApplyAccountErrorPolicyDecision 镜像 applyExplicitAccountErrorPolicyDecision：
 	// 返回 changed 与写入后的账户状态（changed=false 表示守卫竞争未写入）。
 	ApplyAccountErrorPolicyDecision(ctx context.Context, account gatewaydispatch.AccountCandidate, decision accountErrorPolicyDecision, input chainErrorPolicyFailureInput) (bool, string, error)
-	// RecordKeyScopedQuotaFailure 镜像 keyScoped 分支的
-	// recordGatewayAccountApiKeyFailure（status rate_limited + quota 恢复码）。
-	RecordKeyScopedQuotaFailure(ctx context.Context, account gatewaydispatch.AccountCandidate, decision accountErrorPolicyDecision, input chainErrorPolicyFailureInput) error
 }
 
 // explicitAccountErrorPolicyReason 镜像 explicitAccountErrorPolicyReason。
@@ -166,8 +163,8 @@ func authorizedBindingTargetOf(account gatewaydispatch.AccountCandidate) *author
 // ---------------------------------------------------------------------------
 
 // newChainErrorPolicyEffectsBridge 构造状态写侧桥（compose.go 装配点）：
-// 业务库句柄 + K5 运行态失效总线 + accountkeystates（Key 级记录与
-// 池隔离判定）。任一必要协作者缺失时返回错误（组合根 fail-fast）。
+// 业务库句柄 + K5 运行态失效总线。任一必要协作者缺失时返回错误（组合根
+// fail-fast）。
 func newChainErrorPolicyEffectsBridge(composed *composition, secret string) (chainAccountErrorPolicyEffects, *chainErrorPolicyService, error) {
 	if composed.db == nil {
 		return nil, nil, fmt.Errorf("账户错误策略桥缺少业务库句柄")
@@ -175,47 +172,19 @@ func newChainErrorPolicyEffectsBridge(composed *composition, secret string) (cha
 	if strings.TrimSpace(secret) == "" {
 		return nil, nil, fmt.Errorf("账户错误策略桥缺少 JUHE_AI_SECRET")
 	}
-	keyStates, err := accountkeystates.NewStore(accountkeystates.Config{
-		DB:     composed.db,
-		Secret: secret,
-		Now:    time.Now,
-		InvalidateRuntimeCache: func(reason string) {
-			if composed.Bus != nil {
-				composed.Bus.Invalidate(inval.TopicGatewayRuntime, reason)
-			}
-		},
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	pool := func(account gatewaydispatch.AccountCandidate) bool {
-		credentials := account.Credentials
-		if len(account.APIKeys) > 0 {
-			merged := make(map[string]any, len(credentials)+1)
-			for key, value := range credentials {
-				merged[key] = value
-			}
-			merged["api_keys"] = account.APIKeys
-			credentials = merged
-		}
-		return keyStates.IsAccountAPIKeyPoolIsolationEnabled(account.VendorCode, account.ProtocolCode, account.ProtocolVersion, credentials) &&
-			account.SelectedAPIKeyFingerprint != nil
-	}
 	bridge := &chainErrorPolicyEffectsBridge{
-		db:        composed.db,
-		bus:       composed.Bus,
-		keyStates: keyStates,
-		now:       time.Now,
+		db:  composed.db,
+		bus: composed.Bus,
+		now: time.Now,
 	}
-	return bridge, newChainErrorPolicyService(chainErrorPolicyDeps{Now: time.Now, PoolIsolationEnabled: pool}), nil
+	return bridge, newChainErrorPolicyService(chainErrorPolicyDeps{Now: time.Now}), nil
 }
 
 // chainErrorPolicyEffectsBridge 实现 chainAccountErrorPolicyEffects。
 type chainErrorPolicyEffectsBridge struct {
-	db        *sql.DB
-	bus       *inval.Bus
-	keyStates *accountkeystates.Store
-	now       func() time.Time
+	db  *sql.DB
+	bus *inval.Bus
+	now func() time.Time
 }
 
 // ApplyAccountErrorPolicyDecision 镜像 applyExplicitAccountErrorPolicyDecision。
@@ -250,59 +219,9 @@ func (b *chainErrorPolicyEffectsBridge) ApplyAccountErrorPolicyDecision(ctx cont
 	return false, account.Status, nil
 }
 
-// RecordKeyScopedQuotaFailure 镜像 handleFailedUpstreamResponse 的 keyScoped
-// 分支（failure-dispatch.ts:348-367）：status rate_limited、错误码取 quota
-// 恢复模式码、cooldown_until 用决策值、authority/source 固定
-// system_quota_policy。
-func (b *chainErrorPolicyEffectsBridge) RecordKeyScopedQuotaFailure(ctx context.Context, account gatewaydispatch.AccountCandidate, decision accountErrorPolicyDecision, input chainErrorPolicyFailureInput) error {
-	if account.SelectedAPIKeyFingerprint == nil || account.APIKeyRuntimeStateDisabled {
-		return nil
-	}
-	mode := decision.QuotaRecoveryMode
-	if mode == "" {
-		mode = string(quotaRecoveryModeGeneric)
-	}
-	observedAt := b.now().UTC().Format(rfc3339MillisUTC)
-	if input.AttemptStartedAtMs > 0 {
-		observedAt = time.UnixMilli(input.AttemptStartedAtMs).UTC().Format(rfc3339MillisUTC)
-	}
-	_, err := b.keyStates.RecordFailure(ctx, accountkeystates.FailureInput{
-		Account:           accountKeyTargetOf(account),
-		Status:            "rate_limited",
-		StatusCode:        input.StatusCode,
-		ErrorCode:         quotaRecoveryErrorCode(mode),
-		ErrorMessage:      input.UpstreamErrorSummary,
-		TraceID:           input.TraceID,
-		CooldownUntil:     decision.CooldownUntil,
-		QuotaRecoveryMode: mode,
-		ObservedAt:        observedAt,
-		Expected:          accountkeystates.ExpectedProbeState{AccountConfigRevision: account.ConfigRevision},
-	})
-	return err
-}
-
-// accountKeyTargetOf 把候选账户投影为 Key 级运行态写目标。
-func accountKeyTargetOf(account gatewaydispatch.AccountCandidate) accountkeystates.TargetInput {
-	target := accountkeystates.TargetInput{
-		AccountID:                 account.ID,
-		SystemAccountID:           account.SystemAccountID,
-		OwnerSystemAccountID:      account.AccountOwnerSystemAccountID,
-		CredentialSourceAccountID: stringValueOf(account.CredentialSourceAccountID),
-		SelectedAPIKeyFingerprint: stringValueOf(account.SelectedAPIKeyFingerprint),
-		ProviderCode:              account.VendorCode,
-		ProtocolCode:              account.ProtocolCode,
-		ProtocolVersion:           account.ProtocolVersion,
-		APIKey:                    account.APIKey,
-		APIKeys:                   account.APIKeys,
-		Credentials:               account.Credentials,
-		RuntimeStateDisabled:      account.APIKeyRuntimeStateDisabled,
-	}
-	if account.SelectedAPIKeyIndex != nil {
-		target.SelectedAPIKeyIndex = *account.SelectedAPIKeyIndex
-		target.HasSelectedAPIKeyIndex = true
-	}
-	return target
-}
+// RecordKeyScopedQuotaFailure 已随账户内多 Key 机制退役删除：原 keyScoped
+// 系统 quota 决策的 Key 级失败记录（failure-dispatch.ts:348-367）并入账户级
+// 失败流水线（ApplyAccountErrorPolicyDecision 的 markCooldown）。
 
 func stringValueOf(value *string) string {
 	if value == nil {
@@ -803,9 +722,4 @@ func (d *degradedChainErrorPolicyEffects) degrade() {
 func (d *degradedChainErrorPolicyEffects) ApplyAccountErrorPolicyDecision(_ context.Context, account gatewaydispatch.AccountCandidate, _ accountErrorPolicyDecision, _ chainErrorPolicyFailureInput) (bool, string, error) {
 	d.degrade()
 	return false, account.Status, nil
-}
-
-func (d *degradedChainErrorPolicyEffects) RecordKeyScopedQuotaFailure(_ context.Context, _ gatewaydispatch.AccountCandidate, _ accountErrorPolicyDecision, _ chainErrorPolicyFailureInput) error {
-	d.degrade()
-	return nil
 }

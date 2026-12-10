@@ -105,7 +105,7 @@ schema 权威是 maintenance 的 Go DDL（`backend-go/projects/maintenance/inter
 - 清理策略：常规过期清理按统计安全游标追平后处理整日分区；已删除账号 / API Key 的关联明细小批次清理必须使用 `(created_at, id)` 命中分区，不能只按裸 `id` 删除。
 - 安全策略观测列（2026-11-07 schema revision 19 加法）：`security_policy_applied`（integer 0/1，默认 0）= 该请求实际执行了出站脱敏（绑定非默认安全策略且规则集非空，与是否命中无关）；`pii_hits_json`（text 可空）= 仅命中数 > 0 时写入，按规则 label 计数、不含任何原文。两列随分区 DDL 与幂等 ALTER 交付（`pg_schema_usage.go`），jobs `usagewriter` 落列、gateway `statreads` 读面透出，语义见 [API Key 安全策略与出站内容脱敏设计](APIKey安全策略与出站内容脱敏设计.md) §8。
 - 统计游标：`stats.stats_job_state` 继续记录按分区 / 窗口推进的游标，统计写入和游标推进在同一 PostgreSQL 事务提交。
-- 统计聚合批：行数由系统设置 `statsAggregationBatchSize` 控制（默认 2000，100..10000），单批事务硬上限 60 秒；超时回滚整批、消费水位不推进，下一轮幂等重试同一批。授权日摘要先在批内按输出行键（账户 + 日期 + 摘要键）预聚合，批末每键只写一条 UPSERT，再按排序键落库（2026-11-09）；不能改回逐记录展开，否则单批语句数会从百级回到万级。浮点成本列在批内先求和，末位可能与逐条 DB 累加不同（非精确对账数据，可忽略）。
+- 统计聚合批：行数由系统设置 `statsAggregationBatchSize` 控制（默认 2000，100..10000），单批事务硬上限 15 秒（2026-12-10 T336 从 60s 收紧：原 60s 恒被统计聚合 job 的 20s Timeout 截断成纯摆设，15s 让批级护栏真实生效且严格低于 job 预算）；超时回滚整批、消费水位不推进，下一轮幂等重试同一批。授权日摘要先在批内按输出行键（账户 + 日期 + 摘要键）预聚合，批末每键只写一条 UPSERT，再按排序键落库（2026-11-09）；不能改回逐记录展开，否则单批语句数会从百级回到万级。浮点成本列在批内先求和，末位可能与逐条 DB 累加不同（非精确对账数据，可忽略）。
 
 索引白名单与 collation 细节以 `backend-go/projects/maintenance/internal/schema/pg_schema_usage.go` 当前 DDL 为准。
 
@@ -238,7 +238,7 @@ Go 三项目没有 Redis 任务队列（Node 时代的 Redis Streams consumer gr
 - `shared_buffers` 按机器内存约 25% 估算，`effective_cache_size` 按 50% 到 75% 估算（为优化器估值，不占内存）。
 - `work_mem` 保守设置，避免高并发下排序 / hash 聚合放大内存。
 - 打开 `pg_stat_statements`，记录慢 SQL、平均耗时、调用次数和 rows。
-- usage 热表分区开启 aggressive autovacuum，过期数据优先 drop partition。
+- usage 热表分区开启 aggressive autovacuum（2026-12-10 T336 落数值契约，BUG-0386）：`autovacuum_vacuum_scale_factor = 0.05`（5% 死元组触发，默认 0.2 对高频水位标记表滞后）、`autovacuum_vacuum_threshold = 5000`（小分区下限护栏）、`autovacuum_analyze_scale_factor = 0.02`（统计信息及时刷新，选行计划依赖部分索引统计）；不动 cost_delay / cost_limit（保留默认限速，aggressive 不等于抢 IO）。PG 的 reloptions 不从父表继承到分区，且分区父表（relkind='p'）本身不支持存储参数（实测 `ALTER TABLE ... SET` 报 `42809 cannot specify storage parameters for a partitioned table`；父表无堆行，autovacuum 实际作用对象就是各分区，无需父表参数）：每个存量分区由 maintenance schema 幂等 `ALTER TABLE ... SET (...)` 回填（2026-12-10 T336 在 dev PG 实测 42809 后按平台事实把父表从回填范围收窄），新建分区由写入路径 DDL 直接带同款 `WITH (...)`（`shared/platform/usagewriter/partitions.go`）。过期数据优先 drop partition 的现状不变（retention 已是 DETACH + DROP）。
 - 设置 `log_min_duration_statement`，生产初期建议 500ms 到 1000ms。
 - 定期执行 `ANALYZE`，大批导入或离线迁移后必须刷新统计信息。
 

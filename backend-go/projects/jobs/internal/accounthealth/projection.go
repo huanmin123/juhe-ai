@@ -1241,36 +1241,15 @@ func (p *OutcomeProjector) shouldScheduleBalanceAutoDetection(account *projectio
 	if err != nil {
 		return false, fmt.Errorf("解密 J1 投影账户凭据失败: %w", err)
 	}
+	// 账户多 key 退役（2026-12-10）：凭据只接受单 api_key（原 api_keys 池
+	// 去重计数与 legacy 回退随池机制删除），有唯一非空 Key 即可自动探测。
 	var credentials struct {
-		APIKeys []string `json:"api_keys"`
-		APIKey  string   `json:"api_key"`
+		APIKey string `json:"api_key"`
 	}
 	if err := json.Unmarshal(plaintext, &credentials); err != nil {
 		return false, fmt.Errorf("解析 J1 投影账户凭据失败: %w", err)
 	}
-	return effectiveProjectionAPIKeyCount(credentials.APIKeys, credentials.APIKey) >= 1, nil
-}
-
-// effectiveProjectionAPIKeyCount 镜像 effectiveAccountApiKeyCount：去重非空
-// api_keys，缺省回退 legacy api_key。
-func effectiveProjectionAPIKeyCount(apiKeys []string, legacyKey string) int {
-	seen := map[string]bool{}
-	count := 0
-	for _, value := range apiKeys {
-		trimmed := strings.TrimSpace(value)
-		if trimmed == "" || seen[trimmed] {
-			continue
-		}
-		seen[trimmed] = true
-		count++
-	}
-	if count > 0 {
-		return count
-	}
-	if strings.TrimSpace(legacyKey) != "" {
-		return 1
-	}
-	return 0
+	return strings.TrimSpace(credentials.APIKey) != "", nil
 }
 
 // projectedHealthFailureCount 镜像归档同名函数：values 内的安全非负整数优先，

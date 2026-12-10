@@ -453,7 +453,6 @@ function gptForm(): AccountFormModel {
   form.group = { id: 'grp_gpt_override', name: 'GPT 覆盖回归分组' }
   form.supportedModels = [{ model: 'gpt-5.6-sol', matchMode: 'exact' }]
   form.healthCheckModel = 'gpt-5.6-sol'
-  form.apiKeys = ['sk-regression-gpt-override']
   form.apiKey = 'sk-regression-gpt-override'
   return form
 }

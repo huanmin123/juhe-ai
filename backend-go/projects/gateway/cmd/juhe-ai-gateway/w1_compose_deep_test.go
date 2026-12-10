@@ -10,7 +10,8 @@ package main
 //     失败臂与 redis 缓存+状态驱动全链条成功变体。
 //   - compose.go 小适配器（producerLogger）此前零覆盖，这里直接驱动。
 //   - compose_accounts_reset.go 的 quota 成功路径与 guard 记忆由
-//     w1_accounts_reset_test.go 覆盖（复用其 w1sEnsure*Schema fixture）；这里补
+//     （reset 桥 helper 单测已随多 key 机制退役删除：guardAccount / 暂态
+//     generation 记忆 / table-bind 渲染助手全部摘除）；这里补
 //     bridge 构造错误臂、运行态清理分支臂、时延降级两臂、池重验证两臂、
 //     transient 状态加载/清除臂与 quota 各错误臂。
 //   - chain_ports.go 的请求错误诊断与投影 helper 由 w1_ports_arms_test.go 与
@@ -38,13 +39,10 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountkeystates"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproxyhealth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/inval"
 )
 
@@ -200,11 +198,29 @@ type w1qResetFixture struct {
 func w1qNewResetFixture(t *testing.T) *w1qResetFixture {
 	t.Helper()
 	db := newChainFixturePGDatabase(t)
-	w1sEnsureBusinessSchema(t, db)
-	// w1s 共享 DDL 的 accounts 表缺 revalidate 读取列；按 accountkeystates
-	// loadRevalidateAccountRow 的列清单补齐（PG ADD COLUMN；供应商解耦后
-	// 连接身份列是 connection_driver_code，设计 §2.1；revision 45 起
-	// vendor_code 列已删）。
+	for _, ddl := range []string{
+		`CREATE SCHEMA IF NOT EXISTS juhe_business`,
+		`CREATE TABLE IF NOT EXISTS juhe_business.resource_authorizations (
+			id TEXT PRIMARY KEY NOT NULL DEFAULT 'w1q-grant-' || md5(random()::text),
+			resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
+			grantee_type TEXT NOT NULL, grantee_team_id TEXT,
+			status TEXT NOT NULL DEFAULT 'active',
+			expires_at TEXT)`,
+		`CREATE TABLE IF NOT EXISTS juhe_business.accounts (
+			id TEXT PRIMARY KEY, authorization_instance_authorization_id TEXT,
+			deleted_at TEXT)`,
+		`CREATE TABLE IF NOT EXISTS juhe_business.account_connections (
+			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, connection_preset_code TEXT NOT NULL DEFAULT '',
+			protocol_surface_code TEXT, base_url TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
+	} {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatalf("seed business schema: %v", err)
+		}
+	}
+	// w1s 共享 DDL 的 accounts 表缺桥读面所需列，按生产列清单补齐
+	//（PG ADD COLUMN；供应商解耦后连接身份列是 connection_driver_code，
+	// 设计 §2.1；revision 45 起 vendor_code 列已删）。
 	for _, column := range []string{
 		"connection_driver_code TEXT",
 		"account_type TEXT", "status TEXT", "schedulable INTEGER DEFAULT 1",
@@ -218,32 +234,13 @@ func w1qNewResetFixture(t *testing.T) *w1qResetFixture {
 		}
 	}
 	now := time.Date(2026, 9, 14, 10, 0, 0, 0, time.UTC)
-	// （quota stats store 与 settings 读取器参数随授权额度域退役摘除：桥不再
-	// 持有额度门。）
-	guard := gatewayaccounteffects.NewAccountAPIKeyFailureGuard(
-		gatewayaccounteffects.SideEffectsConfig{RuntimeStateDriver: "memory"},
-		nil, nil, nil)
 	bus := inval.New(time.Now)
 	composed := &composition{db: db, Bus: bus}
-	bridge, err := newAccountsRuntimeResetBridge(composed,
-		&chainRuntimeServices{AccountAPIKeyGuard: guard},
-		"w1q-reset-secret",
-		nil)
-	if err != nil {
-		t.Fatalf("构造 reset bridge: %v", err)
-	}
+	bridge := newAccountsRuntimeResetBridge(composed, &chainRuntimeServices{}, nil)
 	// newAccountsRuntimeResetBridge 直接返回具体桥类型（同时满足
-	// RuntimeResetEffects 与 BackgroundProbeRuntimeCleanup 两个端口；桥已无
-	// now 字段——额度门时钟读点随授权额度域退役删除）。
+	// RuntimeResetEffects 与 BackgroundProbeRuntimeCleanup 两个端口；Key
+	// 运行态端口与 guard 已随多 key 机制退役删除）。
 	return &w1qResetFixture{db: db, bus: bus, bridge: bridge, now: now}
-}
-
-func TestW1QResetBridgeConstructionErrorArm(t *testing.T) {
-	if _, err := newAccountsRuntimeResetBridge(&composition{}, &chainRuntimeServices{}, "w1q-secret", nil); err == nil {
-		t.Fatal("缺业务库句柄时 bridge 构造必须报错")
-	} else if !strings.Contains(err.Error(), "accountkeystates") {
-		t.Fatalf("错误 = %v，want 指名 accountkeystates", err)
-	}
 }
 
 func TestW1QResetBridgeClearAvailabilityArms(t *testing.T) {
@@ -278,141 +275,6 @@ func TestW1QResetBridgeClearAvailabilityArms(t *testing.T) {
 		}
 		if len(runtimeReasons) != 1 || runtimeReasons[0] != "account_runtime_reset:acc-w1q-clear" {
 			t.Fatalf("总线原因 = %v，want [account_runtime_reset:acc-w1q-clear]", runtimeReasons)
-		}
-	})
-}
-
-func TestW1QResetBridgeLatencyAndRevalidateArms(t *testing.T) {
-	fixture := w1qNewResetFixture(t)
-	ctx := context.Background()
-
-	t.Run("时延降级桥nil服务臂", func(t *testing.T) {
-		cleared, err := fixture.bridge.ClearNormalRouteLatencyDegradation(ctx, "sys-w1q", "acc-w1q")
-		if err != nil || cleared != 0 {
-			t.Fatalf("nil 时延服务 = (%d, %v)，want (0, nil)", cleared, err)
-		}
-	})
-
-	t.Run("时延降级桥真实服务空索引臂", func(t *testing.T) {
-		fixture.bridge.latency = gatewayproxyhealth.NewLatencyDegradationService(
-			gatewayproxyhealth.NewMemoryRuntimeStateStore(nil), nil, gatewayproxyhealth.LatencyDegradationOptions{})
-		cleared, err := fixture.bridge.ClearNormalRouteLatencyDegradation(ctx, "sys-w1q", "acc-w1q")
-		if err != nil || cleared != 0 {
-			t.Fatalf("空索引清理 = (%d, %v)，want (0, nil)", cleared, err)
-		}
-	})
-
-	t.Run("池重验证参数非法错误臂", func(t *testing.T) {
-		if _, err := fixture.bridge.RevalidateAccountAPIKeyRuntimePool(ctx, "", 0); err == nil {
-			t.Fatal("空账户ID必须报参数无效")
-		} else if !strings.Contains(err.Error(), "参数无效") {
-			t.Fatalf("错误 = %v，want 包含 参数无效", err)
-		}
-	})
-
-	t.Run("池重验证账户缺失投影臂", func(t *testing.T) {
-		result, err := fixture.bridge.RevalidateAccountAPIKeyRuntimePool(ctx, "acc-w1q-missing", 1)
-		if err != nil {
-			t.Fatalf("缺失账户不得报错: %v", err)
-		}
-		if result.Eligible || result.Changed != 0 || result.Reason != accountkeystates.ReasonAccountNotFound {
-			t.Fatalf("缺失账户投影 = %+v，want 未变更 + account_not_found", result)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// compose_accounts_reset.go：transient 状态加载 / 清除臂
-// ---------------------------------------------------------------------------
-
-// w1qFakeTransientStore 实现 gatewayaccounteffects.AccountApiKeyTransientStateStore。
-type w1qFakeTransientStore struct {
-	loadStates []gatewayaccounteffects.AccountApiKeyTransientDispatchState
-	loadErr    error
-	success    gatewayaccounteffects.AccountApiKeyTransientMutationResult
-}
-
-func (s *w1qFakeTransientStore) RecordFailure(context.Context, gatewayaccounteffects.TransientMutationInput) (gatewayaccounteffects.AccountApiKeyTransientMutationResult, error) {
-	return s.success, nil
-}
-
-func (s *w1qFakeTransientStore) RecordSuccess(context.Context, gatewayaccounteffects.TransientMutationInput) (gatewayaccounteffects.AccountApiKeyTransientMutationResult, error) {
-	return s.success, nil
-}
-
-func (s *w1qFakeTransientStore) LoadMany(context.Context, string, []string) ([]gatewayaccounteffects.AccountApiKeyTransientDispatchState, error) {
-	return s.loadStates, s.loadErr
-}
-
-// w1qRedisBridge 复用 fixture 的库与总线，但换成调用方指定的 guard。
-// （settings/now 字段已随授权额度域退役从桥结构删除。）
-func w1qRedisBridge(t *testing.T, fixture *w1qResetFixture, guard *gatewayaccounteffects.AccountAPIKeyFailureGuard) *accountsRuntimeResetBridge {
-	t.Helper()
-	return &accountsRuntimeResetBridge{
-		bus:   fixture.bus,
-		db:    fixture.db,
-		guard: guard,
-	}
-}
-
-func TestW1QResetBridgeTransientStatesArms(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("redis驱动缺状态URL加载错误臂", func(t *testing.T) {
-		fixture := w1qNewResetFixture(t)
-		redisGuard := gatewayaccounteffects.NewAccountAPIKeyFailureGuard(
-			gatewayaccounteffects.SideEffectsConfig{RuntimeStateDriver: "redis"}, nil, nil, nil)
-		bridge := w1qRedisBridge(t, fixture, redisGuard)
-		if _, err := bridge.LoadAPIKeyTransientStates(ctx, "acc-w1q", []string{"fp-w1q"}); err == nil {
-			t.Fatal("redis 驱动缺状态 URL 必须报错")
-		} else if !strings.Contains(err.Error(), "JUHE_AI_REDIS_URL") {
-			t.Fatalf("错误 = %v，want 指名 JUHE_AI_REDIS_URL", err)
-		}
-	})
-
-	t.Run("共享状态加载记忆generation臂", func(t *testing.T) {
-		fixture := w1qNewResetFixture(t)
-		generation := "gen-w1q-1"
-		redisGuard := gatewayaccounteffects.NewAccountAPIKeyFailureGuard(
-			gatewayaccounteffects.SideEffectsConfig{RuntimeStateDriver: "redis"}, nil, nil, nil)
-		redisGuard.SetTransientStateStoreForTest(&w1qFakeTransientStore{
-			success: gatewayaccounteffects.AccountApiKeyTransientMutationResult{Applied: true},
-			loadStates: []gatewayaccounteffects.AccountApiKeyTransientDispatchState{{
-				State: &gatewayaccounteffects.AccountApiKeyTransientState{
-					KeyFingerprint: "fp-w1q",
-					Generation:     generation,
-				},
-			}},
-		})
-		bridge := w1qRedisBridge(t, fixture, redisGuard)
-
-		states, err := bridge.LoadAPIKeyTransientStates(ctx, "acc-w1q", []string{"fp-w1q"})
-		if err != nil {
-			t.Fatalf("加载瞬态状态: %v", err)
-		}
-		if len(states) != 1 || !states[0].HasGeneration || states[0].KeyFingerprint != "fp-w1q" {
-			t.Fatalf("瞬态状态 = %+v，want 1 条带 generation", states)
-		}
-		if got := bridge.rememberedTransientGeneration("acc-w1q", "fp-w1q"); got != generation {
-			t.Fatalf("记忆 generation = %q，want %q", got, generation)
-		}
-
-		// 记忆命中后清除走 CAS 成功臂。
-		one := int64(1)
-		cleared, err := bridge.ClearAPIKeyTransientFailure(ctx, "acc-w1q", "fp-w1q", &one)
-		if err != nil || !cleared {
-			t.Fatalf("记忆命中清除 = (%v, %v)，want (true, nil)", cleared, err)
-		}
-	})
-
-	t.Run("清除瞬态失败缺席与未记忆臂", func(t *testing.T) {
-		fixture := w1qNewResetFixture(t)
-		one := int64(1)
-		if cleared, err := fixture.bridge.ClearAPIKeyTransientFailure(ctx, "acc-w1q", "fp-w1q", nil); cleared || err != nil {
-			t.Fatalf("nil generation = (%v, %v)，want (false, nil)", cleared, err)
-		}
-		if cleared, err := fixture.bridge.ClearAPIKeyTransientFailure(ctx, "acc-w1q", "fp-missing", &one); cleared || err != nil {
-			t.Fatalf("未记忆 generation = (%v, %v)，want (false, nil)", cleared, err)
 		}
 	})
 }

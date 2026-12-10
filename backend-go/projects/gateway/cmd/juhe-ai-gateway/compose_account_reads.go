@@ -5,17 +5,13 @@ package main
 //
 //	AuthorizationStatsSource → authz.Store（internal/authz/stats_loader.go，
 //	                           Node loadResourceAuthorizationStatsByResourceIdsAsync）
-//	APIKeyRuntimeDetailsReader → accountkeystates.Store（internal/accountkeystates/
-//	                           details.go，Node loadAccountApiKeyRuntimeDetailsByAccountIdsAsync）
 //
-// 两个端口都容忍 nil（账户切片保持零值/空 items 降级），装配失败按组合根约定
-// fail-fast：accountkeystates Store 校验业务句柄与运行密钥。
+// 端口容忍 nil（账户切片保持零值/空 items 降级）。API Key 运行明细读取器
+//（APIKeyRuntimeDetailsReader → accountkeystates）已随多 key 机制退役删除。
 
 import (
 	"context"
-	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountkeystates"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authz"
 )
@@ -41,24 +37,9 @@ func (a authorizationStatsSourceAdapter) ResourceAuthorizationStatsByResourceIds
 	return out, nil
 }
 
-// wireAccountReadCompanions wires the two account read companions. keyStates
-// is a dedicated accountkeystates Store instance (stateless over the shared
-// business handle; the runtime-reset bridge builds its own — the stores share
-// the same tables and CAS fences by design).
-func wireAccountReadCompanions(composed *composition, accountStore *accounts.Store, authzStore *authz.Store, secret string) error {
+// wireAccountReadCompanions wires the account read companion.
+func wireAccountReadCompanions(accountStore *accounts.Store, authzStore *authz.Store) {
 	// 授权统计 loader：accounts 列表三字段投影（Node
 	// account-summary.repository.ts:1608-1610）。
 	accountStore.SetAuthorizationStatsSource(authorizationStatsSourceAdapter{store: authzStore})
-	// API Key 运行明细读取器：/accounts/{id}/api-key-runtime 的 items 数据源
-	// （此前组装根从未注入，响应 items 恒为 []）。
-	keyStates, err := accountkeystates.NewStore(accountkeystates.Config{
-		DB:     composed.db,
-		Secret: secret,
-		Now:    time.Now,
-	})
-	if err != nil {
-		return err
-	}
-	accountStore.SetAPIKeyRuntimeDetailsReader(keyStates)
-	return nil
 }

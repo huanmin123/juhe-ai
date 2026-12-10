@@ -1,11 +1,12 @@
 package accounts
 
-// M11 advanced read family: GET /{id}/advanced 与 GET /{id}/api-key-runtime
+// M11 advanced read family: GET /{id}/advanced
 // (Node account-detail.routes.ts + account-advanced-detail.repository.ts +
-// account-interaction-context.repository.ts +
-// account-api-key-runtime.repository.ts + account-api-key-pool-runtime.ts).
-// 两条读共用 parseRequestScopeQuery + canManageResourceOwner 守卫：行必须存在、
-// 未删除且位于请求作用域内。
+// account-interaction-context.repository.ts).
+// 读面共用 parseRequestScopeQuery + canManageResourceOwner 守卫：行必须存在、
+// 未删除且位于请求作用域内。GET /{id}/api-key-runtime 读与
+// APIKeyRuntimeDetailsReader 端口已随多 key 机制退役删除；
+// FindAPIKeyRuntimeAccount 保留（余额刷新路由的账户作用域读取）。
 
 import (
 	"context"
@@ -591,36 +592,13 @@ func projectAdvancedEditableCredentials(credentials Credentials) Credentials {
 }
 
 // APIKeyRuntimeAccount mirrors AccountApiKeyRuntimeAccountProjection
-// (account-api-key-runtime.repository.ts).
+// (account-api-key-runtime.repository.ts). 原 api-key-runtime 明细读响应随
+// 多 key 机制退役删除；本投影保留给余额刷新路由的作用域账户读取。
 type APIKeyRuntimeAccount struct {
 	ID                   string `json:"id"`
 	ConfigRevision       int64  `json:"configRevision"`
 	AccessType           string `json:"accessType"`
 	OwnerSystemAccountID string `json:"ownerSystemAccountId"`
-}
-
-// APIKeyRuntimeResponse mirrors AccountApiKeyRuntimeResponse
-// (account-api-key-pool-runtime.ts). Items ride the narrow
-// APIKeyRuntimeDetailsReader port as pre-rendered Node contract objects.
-type APIKeyRuntimeResponse struct {
-	AccountID      string           `json:"accountId"`
-	ConfigRevision int64            `json:"configRevision"`
-	Items          []map[string]any `json:"items"`
-}
-
-// APIKeyRuntimeDetailsReader is the narrow cross-package port of the api-key
-// runtime projection (Node loadAccountApiKeyRuntimeDetailsByAccountIdsAsync,
-// account_api_key_runtime_states table + the key entries expansion). The
-// composition root bridges it to the accountkeystates slice; a nil reader
-// keeps the empty projection (Node renders [] for accounts without runtime
-// rows).
-type APIKeyRuntimeDetailsReader interface {
-	LoadAPIKeyRuntimeDetails(ctx context.Context, accountID string) ([]map[string]any, error)
-}
-
-// SetAPIKeyRuntimeDetailsReader wires the reader (composition-root handover).
-func (s *Store) SetAPIKeyRuntimeDetailsReader(reader APIKeyRuntimeDetailsReader) {
-	s.apiKeyRuntimeDetails = reader
 }
 
 // FindAPIKeyRuntimeAccount mirrors findAccountApiKeyRuntimeAccountAsync: the
@@ -674,28 +652,5 @@ func (s *Store) FindAPIKeyRuntimeAccount(ctx context.Context, accountID string, 
 		ConfigRevision:       row.configRevision,
 		AccessType:           accessType,
 		OwnerSystemAccountID: row.systemAccountID,
-	}, nil
-}
-
-// LoadAPIKeyRuntimeResponse mirrors loadOwnerAccountApiKeyRuntimeResponse:
-// instance rows never surface the source pool; the reader supplies items.
-func (s *Store) LoadAPIKeyRuntimeResponse(ctx context.Context, account *APIKeyRuntimeAccount) (*APIKeyRuntimeResponse, error) {
-	if account.AccessType != "owner" {
-		return nil, nil
-	}
-	items := []map[string]any{}
-	if s.apiKeyRuntimeDetails != nil {
-		loaded, err := s.apiKeyRuntimeDetails.LoadAPIKeyRuntimeDetails(ctx, account.ID)
-		if err != nil {
-			return nil, err
-		}
-		if loaded != nil {
-			items = loaded
-		}
-	}
-	return &APIKeyRuntimeResponse{
-		AccountID:      account.ID,
-		ConfigRevision: account.ConfigRevision,
-		Items:          items,
 	}, nil
 }

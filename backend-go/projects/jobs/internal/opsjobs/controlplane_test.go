@@ -129,7 +129,6 @@ func incidentRow(scopeKey string, scope CircuitScope, state CircuitIncidentState
 		IncidentID:                   scopeKey + "-incident",
 		CircuitScopeKey:              scopeKey,
 		ScopeKind:                    string(scope.Kind),
-		KeyFingerprint:               scope.KeyFingerprint,
 		ProtocolCode:                 scope.ProtocolProfile,
 		RequestLane:                  scope.RequestLane,
 		ModelFamily:                  scope.ModelBucket,

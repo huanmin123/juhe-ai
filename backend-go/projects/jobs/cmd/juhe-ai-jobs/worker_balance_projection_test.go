@@ -92,71 +92,9 @@ func TestBalanceProjectionMappingSingleKey(t *testing.T) {
 	}
 }
 
-// TestBalanceProjectionMappingMultiKey：多 Key J2 快照映射——合并结果字段
-// 透传，keyBalances 元素键名与 shared KeyBalance 的 camelCase tag 逐键一致
-// （gateway 明细端按 keyFingerprint join 的契约）。
-func TestBalanceProjectionMappingMultiKey(t *testing.T) {
-	source := j2SnapshotJSON(t, accountbalance.Snapshot{
-		Status:          accountbalance.StatusFresh,
-		RemainingUSD:    "5.500000",
-		RawUnit:         accountbalance.RawUnitUSD,
-		Basis:           accountbalance.BasisAPIKeyQuota,
-		LastAttemptAt:   "2026-09-27T07:59:00Z",
-		LastSuccessAt:   "2026-09-27T07:59:00Z",
-		KeyCount:        2,
-		QueriedKeyCount: 2,
-		Scope:           accountbalance.ScopeKey,
-		Aggregation:     accountbalance.AggregationSum,
-		KeyBalances: []accountbalance.KeyBalance{
-			{
-				KeyFingerprint: "fp-a", MaskedKey: "sk-…:key-a", Status: accountbalance.StatusFresh,
-				RemainingUSD: "2.500000", RawUnit: accountbalance.RawUnitUSD,
-				Scope: accountbalance.ScopeKey, Basis: accountbalance.BasisAPIKeyQuota,
-				LastAttemptAt: "2026-09-27T07:59:00Z", LastSuccessAt: "2026-09-27T07:59:00Z",
-			},
-			{
-				KeyFingerprint: "fp-b", MaskedKey: "sk-…:key-b", Status: accountbalance.StatusFailed,
-				ErrorMessage: "上游余额查询超时", LastAttemptAt: "2026-09-27T07:59:00Z",
-			},
-		},
-	})
-	_, serialized, err := projectBalanceSnapshot(source, 3)
-	if err != nil {
-		t.Fatalf("多 Key 映射必须成功: %v", err)
-	}
-	decoded := map[string]any{}
-	if err := json.Unmarshal([]byte(serialized), &decoded); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"keyCount", "queriedKeyCount", "scope", "aggregation", "keyBalances"} {
-		if _, ok := decoded[key]; !ok {
-			t.Fatalf("多 Key 快照缺 %s: %s", key, serialized)
-		}
-	}
-	if decoded["keyCount"] != float64(2) || decoded["queriedKeyCount"] != float64(2) {
-		t.Fatalf("多 Key 计数必须透传: %v", decoded)
-	}
-	if decoded["scope"] != "key" || decoded["aggregation"] != "sum" {
-		t.Fatalf("多 Key 口径字段必须透传: %v", decoded)
-	}
-	entries, ok := decoded["keyBalances"].([]any)
-	if !ok || len(entries) != 2 {
-		t.Fatalf("keyBalances 必须透传 2 个元素: %v", decoded["keyBalances"])
-	}
-	first, ok := entries[0].(map[string]any)
-	if !ok {
-		t.Fatalf("keyBalances 元素必须是对象: %v", entries[0])
-	}
-	for _, key := range []string{"keyFingerprint", "maskedKey", "status", "remainingUsd", "rawUnit", "scope", "basis", "lastAttemptAt", "lastSuccessAt"} {
-		if _, ok := first[key]; !ok {
-			t.Fatalf("keyBalances[0] 缺 %s（gateway 明细端 join 键）: %v", key, first)
-		}
-	}
-	second, ok := entries[1].(map[string]any)
-	if !ok || second["errorMessage"] != "上游余额查询超时" {
-		t.Fatalf("失败 Key 的诊断必须透传: %v", entries[1])
-	}
-}
+// TestBalanceProjectionMappingMultiKey 已随账户多 key 退役删除（2026-12-10）：
+// shared Snapshot 不再有 KeyCount/Scope/Aggregation/KeyBalances 字段，多 Key
+// 合并快照映射不复存在；单 Key 字段透传契约由前后用例覆盖。
 
 // TestBalanceProjectionMappingTransientFields：J2 pending/failed 瞬态快照的
 // 瞬时失败三字段（consecutiveTransientFailures/lastTransientErrorMessage/
@@ -273,25 +211,19 @@ func TestBalanceProjectionUpsertIdempotent(t *testing.T) {
 		LastAttemptAt: "2026-09-27T07:59:00Z",
 		LastSuccessAt: "2026-09-27T07:59:00Z",
 	})
-	multiJSON := j2SnapshotJSON(t, accountbalance.Snapshot{
-		Status:          accountbalance.StatusFresh,
-		RemainingUSD:    "5.500000",
-		RawUnit:         accountbalance.RawUnitUSD,
-		Basis:           accountbalance.BasisAPIKeyQuota,
-		LastAttemptAt:   "2026-09-27T07:59:00Z",
-		LastSuccessAt:   "2026-09-27T07:59:00Z",
-		KeyCount:        2,
-		QueriedKeyCount: 2,
-		Scope:           accountbalance.ScopeKey,
-		Aggregation:     accountbalance.AggregationSum,
-		KeyBalances: []accountbalance.KeyBalance{
-			{KeyFingerprint: "fp-a", MaskedKey: "sk-…:a", Status: accountbalance.StatusFresh, RemainingUSD: "2.500000", Scope: accountbalance.ScopeKey, LastAttemptAt: "2026-09-27T07:59:00Z", LastSuccessAt: "2026-09-27T07:59:00Z"},
-			{KeyFingerprint: "fp-b", MaskedKey: "sk-…:b", Status: accountbalance.StatusFresh, RemainingUSD: "3.000000", Scope: accountbalance.ScopeKey, LastAttemptAt: "2026-09-27T07:59:00Z", LastSuccessAt: "2026-09-27T07:59:00Z"},
-		},
+	// 账户多 key 退役（2026-12-10）：原多 Key 合并快照行改为第二行单 Key
+	// 快照（不同金额/config，行数与幂等语义不变）。
+	secondJSON := j2SnapshotJSON(t, accountbalance.Snapshot{
+		Status:        accountbalance.StatusFresh,
+		RemainingUSD:  "5.500000",
+		RawUnit:       accountbalance.RawUnitUSD,
+		Basis:         accountbalance.BasisWallet,
+		LastAttemptAt: "2026-09-27T07:59:00Z",
+		LastSuccessAt: "2026-09-27T07:59:00Z",
 	})
 	nextRefresh := "2026-09-27T08:05:00Z"
 	seedProjectionSource(t, db, "acc-single", "sys-1", 7, singleJSON, false, nextRefresh)
-	seedProjectionSource(t, db, "acc-multi", "sys-1", 3, multiJSON, false, nextRefresh)
+	seedProjectionSource(t, db, "acc-second", "sys-1", 3, secondJSON, false, nextRefresh)
 	// 账户已删除：J2 行存在但 join 不到 → 跳过（不阻塞其余行）。
 	seedProjectionSource(t, db, "acc-deleted", "sys-2", 1, singleJSON, true, nextRefresh)
 
@@ -360,16 +292,14 @@ func TestBalanceProjectionUpsertIdempotent(t *testing.T) {
 	if single.lastAttemptAt != "2026-09-27T07:59:00Z" || !single.lastSuccessAt.Valid {
 		t.Fatalf("last_attempt/last_success 列语义错误: %+v", single)
 	}
-	// 行 2（多 Key）：逐 Key 明细保留在 stats 行（gateway 明细端契约）。
-	multiDecoded := map[string]any{}
-	if err := json.Unmarshal([]byte(first["acc-multi"].snapshotJSON), &multiDecoded); err != nil {
+	// 行 2（单 Key）：余额直通（原「行 2（多 Key）逐 Key 明细」随账户多 key
+	// 退役删除，2026-12-10）。
+	secondDecoded := map[string]any{}
+	if err := json.Unmarshal([]byte(first["acc-second"].snapshotJSON), &secondDecoded); err != nil {
 		t.Fatal(err)
 	}
-	if multiDecoded["configRevision"] != float64(3) || multiDecoded["keyCount"] != float64(2) {
-		t.Fatalf("多 Key 行 configRevision/keyCount 错误: %v", multiDecoded)
-	}
-	if _, ok := multiDecoded["keyBalances"].([]any); !ok {
-		t.Fatalf("多 Key 行必须携带 keyBalances: %v", multiDecoded)
+	if secondDecoded["configRevision"] != float64(3) || secondDecoded["remainingUsd"] != "5.500000" {
+		t.Fatalf("第二行 configRevision/remainingUsd 错误: %v", secondDecoded)
 	}
 
 	// 第二轮执行：同行覆盖，逐列一致（幂等）。
@@ -380,7 +310,7 @@ func TestBalanceProjectionUpsertIdempotent(t *testing.T) {
 	if len(second) != 2 {
 		t.Fatalf("重复执行不得产生新行: %d", len(second))
 	}
-	for _, accountID := range []string{"acc-single", "acc-multi"} {
+	for _, accountID := range []string{"acc-single", "acc-second"} {
 		if first[accountID] != second[accountID] {
 			t.Fatalf("重复执行后 %s 行必须逐列一致:\nfirst=%+v\nsecond=%+v", accountID, first[accountID], second[accountID])
 		}

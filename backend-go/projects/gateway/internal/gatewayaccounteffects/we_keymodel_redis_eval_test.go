@@ -205,7 +205,7 @@ func TestWeRedisAdmitForegroundBranches(t *testing.T) {
 		t.Fatal("空 attemptId 应报错")
 	}
 	bad := capability
-	bad.KeyFingerprint = ""
+	bad.ClientModel = ""
 	if _, err := store.AdmitForeground(ctx, bad, "a"); err == nil {
 		t.Fatal("非法 capability 应报错")
 	}
@@ -291,26 +291,23 @@ func TestWeRedisMainProbeFenceAndJ1(t *testing.T) {
 	t.Run("ClearMainProbeFence", func(t *testing.T) {
 		scripted := &weScriptedEval{results: []weEvalResult{{value: []any{int64(1)}}, {value: []any{"0"}}}}
 		store := weNewEvalStore(t, scripted.run)
-		fence := KeyModelFenceReference{CapabilityHash: hash, KeyFingerprint: "fp-1", DispatchRevision: 3, OwnerID: "attempt-1"}
-		cleared, err := store.ClearMainProbeFence(ctx, fence, "fp-1")
+		fence := KeyModelFenceReference{CapabilityHash: hash, DispatchRevision: 3, OwnerID: "attempt-1"}
+		cleared, err := store.ClearMainProbeFence(ctx, fence)
 		if err != nil || !cleared {
 			t.Fatalf("cleared = %v err = %v", cleared, err)
 		}
-		if cleared, err := store.ClearMainProbeFence(ctx, fence, "fp-1"); err != nil || cleared {
+		if cleared, err := store.ClearMainProbeFence(ctx, fence); err != nil || cleared {
 			t.Fatalf("0 应为未清理: %v err = %v", cleared, err)
 		}
-		// winner 不一致 → false（无需 EVAL）。
-		if cleared, err := store.ClearMainProbeFence(ctx, fence, "other"); err != nil || cleared {
-			t.Fatalf("winner 不一致应 false: %v err = %v", cleared, err)
-		}
+		// 获胜者指纹比对已随多 key 退役删除（归属由 capabilityHash + ownerID 承载）。
 		badRevision := fence
 		badRevision.DispatchRevision = 0
-		if cleared, _ := store.ClearMainProbeFence(ctx, badRevision, "fp-1"); cleared {
+		if cleared, _ := store.ClearMainProbeFence(ctx, badRevision); cleared {
 			t.Fatal("非法 revision 应 false")
 		}
 		noOwner := fence
 		noOwner.OwnerID = " "
-		if _, err := store.ClearMainProbeFence(ctx, noOwner, "fp-1"); err == nil {
+		if _, err := store.ClearMainProbeFence(ctx, noOwner); err == nil {
 			t.Fatal("空 owner 应报错")
 		}
 	})

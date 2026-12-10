@@ -17,13 +17,22 @@ import (
 //   - juhe_usage.usage_records 按 created_at（text）RANGE 分区，语句文本与
 //     shared/platform/usagewriter/partitions.go 逐字对齐：
 //     CREATE TABLE IF NOT EXISTS juhe_usage."usage_records_YYYYMMDD"
-//     PARTITION OF juhe_usage.usage_records FOR VALUES FROM ('S') TO ('E')。
+//     PARTITION OF juhe_usage.usage_records FOR VALUES FROM ('S') TO ('E')
+//     WITH (aggressive autovacuum reloptions，T336/BUG-0386 设计基线同值同序)。
 //
 // 跨进程幂等依赖 IF NOT EXISTS；进程内由备忘把同一日期键的 DDL 收敛为一次，
 // 失败不进备忘，下一次调用自动重试。分区清理（DETACH/DROP）归 jobs
 // dataretention，本文件只补创建方向。
 
 const usageRecordPartitionPrefix = "usage_records_"
+
+// usageRecordAutovacuumReloptions 与 shared/platform/usagewriter/partitions.go
+// 的同名常量逐字对齐（T336/BUG-0386 aggressive autovacuum reloptions；reloptions
+// 不从父表继承到分区，mock 写入路径新建分区同样自带）。改动必须与
+// usagewriter 侧两处同步。
+const usageRecordAutovacuumReloptions = "autovacuum_vacuum_scale_factor = 0.05" +
+	", autovacuum_vacuum_threshold = 5000" +
+	", autovacuum_analyze_scale_factor = 0.02"
 
 // partitionDateKeyPattern 匹配 created_at 文本前缀的 YYYY-MM-DD 日期部分
 // （created_at 是 text 列，分区键是它的文本前缀语义，不做时区换算）。
@@ -152,5 +161,6 @@ func usageRecordPartitionDDL(dateKey string) (string, error) {
       CREATE TABLE IF NOT EXISTS juhe_usage.%s
       PARTITION OF juhe_usage.usage_records
       FOR VALUES FROM ('%s') TO ('%s')
-    `, quotePGIdentifier(usageRecordPartitionPrefix+normalized), startDate, endDate), nil
+      WITH (%s)
+    `, quotePGIdentifier(usageRecordPartitionPrefix+normalized), startDate, endDate, usageRecordAutovacuumReloptions), nil
 }

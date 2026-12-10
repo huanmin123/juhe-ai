@@ -32,9 +32,11 @@ func TestNodeRedisRecoveryInteropFixture(t *testing.T) {
 		t.Fatalf("ping fixture Redis: %v", err)
 	}
 
+	// 账户多 key 退役（2026-12-10）：CapabilityKey 无 key 维度；Node 驱动侧
+	// 发布的 due state hash 必须使用退役后的 canonical JSON（6 字段、无
+	// keyFingerprint），否则 Redis 存量键族失配作废（运行态可重建）。
 	key := CapabilityKey{
 		CredentialSourceAccountID: sourceID,
-		KeyFingerprint:            "node-go-interop-key-fingerprint",
 		ClientModel:               "gpt-node-go-interop",
 		ClientEndpointFamily:      "chat_completions",
 		FinalUpstreamModel:        "gpt-node-go-interop",

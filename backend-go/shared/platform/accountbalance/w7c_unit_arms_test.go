@@ -336,11 +336,12 @@ func TestW7CValidateCapabilityArms(t *testing.T) {
 	}
 	// 非 API Key 账户拒绝臂已随账户类型维度退场删除
 	//（PLAN-20261130T030430596Z）。
-	decision, err := ValidateCapability(CapabilityInput{
+	// 账户多 key 退役（2026-12-10）：池键凭据不再有效，按缺 Key 拒绝
+	//（原「多 Key 自动停用」分支删除）。
+	if _, err := ValidateCapability(CapabilityInput{
 		Credentials: map[string]any{"api_keys": []any{"k1", "k2"}},
-	}, true)
-	if err != nil || !decision.AutoDisabledForMultipleKeys {
-		t.Fatalf("multi key: %#v %v", decision, err)
+	}, true); err == nil || !strings.Contains(err.Error(), "一个有效的 API Key") {
+		t.Fatalf("multi key: %v", err)
 	}
 	if decision, err := ValidateCapability(CapabilityInput{Credentials: map[string]any{}}, false); err != nil || decision.Enabled {
 		t.Fatalf("disabled: %#v %v", decision, err)
@@ -348,22 +349,23 @@ func TestW7CValidateCapabilityArms(t *testing.T) {
 	if _, err := ValidateCapability(CapabilityInput{Credentials: map[string]any{}}, true); err == nil || !strings.Contains(err.Error(), "一个有效的 API Key") {
 		t.Fatalf("no key: %v", err)
 	}
-	decision, err = ValidateCapability(CapabilityInput{Credentials: map[string]any{"api_key": " solo "}}, true)
-	if err != nil || !decision.Enabled || decision.AutoDisabledForMultipleKeys {
+	decision, err := ValidateCapability(CapabilityInput{Credentials: map[string]any{"api_key": " solo "}}, true)
+	if err != nil || !decision.Enabled {
 		t.Fatalf("enabled single key: %#v %v", decision, err)
 	}
 
-	// EffectiveAPIKeys variants.
-	keys := EffectiveAPIKeys(map[string]any{"api_keys": []string{"a", "a", " b ", ""}})
-	if len(keys) != 2 {
-		t.Fatalf("string pool dedupe: %#v", keys)
+	// EffectiveAPIKeys variants（单 key 契约：池键忽略）。
+	if keys := EffectiveAPIKeys(map[string]any{"api_key": " a ", "api_keys": []any{"ignored"}}); len(keys) != 1 || keys[0] != "a" {
+		t.Fatalf("single key trim: %#v", keys)
 	}
-	keys = EffectiveAPIKeys(map[string]any{"api_keys": []any{1, "a"}})
-	if len(keys) != 1 {
-		t.Fatalf("mixed pool: %#v", keys)
+	if keys := EffectiveAPIKeys(map[string]any{"api_keys": []string{"a", " b "}}); len(keys) != 0 {
+		t.Fatalf("池键必须忽略: %#v", keys)
 	}
 	if keys := EffectiveAPIKeys(map[string]any{"api_key": 42}); len(keys) != 0 {
 		t.Fatalf("non-string single key: %#v", keys)
+	}
+	if keys := EffectiveAPIKeys(map[string]any{"api_key": "   "}); len(keys) != 0 {
+		t.Fatalf("blank key: %#v", keys)
 	}
 }
 

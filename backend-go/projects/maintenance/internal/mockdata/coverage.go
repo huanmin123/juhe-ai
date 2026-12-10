@@ -129,7 +129,6 @@ var coverageAllowEmptyExactTables = map[string]string{
 	"audit_payload_blob_gc":                        "运行时建表：audit payload blob 回收队列由 gateway 运行时维护",
 	"account_health_jobs_input_versions":           "输入版本：业务变更运行时预留快照 epoch（纯运行态）",
 	"account_health_jobs_input_outbox":             "intent outbox：输入快照由运行时发布器消费（纯运行态）",
-	"account_api_key_pool_probe_cursors":           "运行时游标族：账户 Key 池探测游标由常驻进程推进",
 	"account_health_projection_receipts":           "投影回执：由常驻投影写者消费，造数不伪造",
 	"account_list_availability_projections":        "运行时投影族：管理列表可用性投影由 jobs circuitstore 重建",
 	"account_list_availability_projection_index":   "运行时投影族：可用性投影索引由 jobs circuitstore 重建",
@@ -197,15 +196,14 @@ func coverageAssertions() []coverageAssertion {
 	name := CleanupNamePrefix + "%"
 	b := SchemaBusiness
 	return []coverageAssertion{
-		// 业务域：账户状态、路由模式、授权状态、账户内 Key 运行态、自定义模型
-		// status/scope、题库。
+		// 业务域：账户状态、路由模式、授权状态、自定义模型 status/scope、题库。
+		// 账户内 Key 运行态断言已随 revision 46 多 key 退役删除。
 		{Name: "accounts.status.active", Domain: DomainBusiness, Table: qualified(b, "accounts"), Query: fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE status = 'active'", qualified(b, "accounts")), Min: 1},
 		{Name: "accounts.status.unavailable", Domain: DomainBusiness, Table: qualified(b, "accounts"), Query: fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE status IN ('disabled','pending_test','error','rate_limited','temporary_unavailable','expired')", qualified(b, "accounts")), Min: 1},
 		{Name: "route_strategies.mode_distribution", Domain: DomainBusiness, Table: qualified(b, "route_strategies"), Query: fmt.Sprintf("SELECT COUNT(DISTINCT mode) FROM %s", qualified(b, "route_strategies")), Min: 3},
 		{Name: "route_strategies.bindable_group", Domain: DomainBusiness, Table: qualified(b, "route_strategy_groups"), Query: fmt.Sprintf("SELECT COUNT(DISTINCT route_strategy_id) FROM %s", qualified(b, "route_strategy_groups")), Min: 1},
 		{Name: "resource_authorizations.status.active", Domain: DomainBusiness, Table: qualified(b, "resource_authorizations"), Query: fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE status = 'active'", qualified(b, "resource_authorizations")), Min: 1},
 		{Name: "resource_authorizations.status.non_active", Domain: DomainBusiness, Table: qualified(b, "resource_authorizations"), Query: fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE status <> 'active'", qualified(b, "resource_authorizations")), Min: 1},
-		{Name: "account_api_key_runtime_states.status", Domain: DomainBusiness, Table: qualified(b, "account_api_key_runtime_states"), Query: fmt.Sprintf("SELECT COUNT(DISTINCT status) FROM %s", qualified(b, "account_api_key_runtime_states")), Min: 2},
 		{Name: "models.scope.global", Domain: DomainBusiness, Table: qualified(b, "models"), Query: fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE scope = 'global'", qualified(b, "models")), Min: 1},
 		{Name: "models.status_distribution", Domain: DomainBusiness, Table: qualified(b, "models"), Query: fmt.Sprintf("SELECT COUNT(DISTINCT status) FROM %s", qualified(b, "models")), Min: 2},
 		{Name: "model_check_question_bank", Domain: DomainBusiness, Table: qualified(b, "model_check_question_bank"), Query: fmt.Sprintf("SELECT COUNT(*) FROM %s", qualified(b, "model_check_question_bank")), Min: 1},

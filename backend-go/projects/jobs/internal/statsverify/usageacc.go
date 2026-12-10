@@ -26,6 +26,12 @@ type UsageStatsRecordRow struct {
 	OutputImageTokens  *int
 	CostUsd            *float64
 	CreatedAt          string
+
+	// RawCreatedAt carries the raw in-database created_at text exactly as read
+	// by the row SELECT; it only feeds the consumption watermark composite key
+	// (statsagg.UsageRecordKey, BUG-0386). Aggregation logic uses the
+	// canonicalized CreatedAt.
+	RawCreatedAt string
 }
 
 // UsageStatsAccumulator mirrors UsageStatsAccumulator

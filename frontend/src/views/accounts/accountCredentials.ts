@@ -9,6 +9,7 @@ import type { AccountResponseInspectionRuleForm } from './accountResponseInspect
 import type { AccountFormModel } from './accountFormTypes'
 import { loadAccountQuotaRecoveryPolicy } from './accountQuotaRecoveryPolicyTypes'
 import { compactAccountCredentials } from './accountFormDefaults'
+import { extractApiKeysFromText } from './apiKeyPaste'
 import { writeAccountGptRequestOverrides } from './accountGptRequestOverrides'
 import { isVolcengineProviderCode } from '@/shared/providerProtocol'
 
@@ -37,43 +38,19 @@ export function buildAccountCredentials(input: {
 }
 
 function buildApiKeyCredentials(form: AccountFormModel): Record<string, unknown> {
-  const apiKeys = normalizedAccountApiKeys(form)
-  const apiKey = apiKeys[0] ?? form.apiKey
-  const credentials = compactAccountCredentials({
-    api_key: apiKey,
+  // 账户多 key 退役（设计 §4）：解密后 JSON 只保留唯一 `api_key`，多 key 场景
+  // 由批量创建多账户承接（提交链见 useAccountEditSaveFlow 创建分支）。
+  // `api_key` 必须是解析后的单把 Key（E2E 缺陷 F2 修复）：粘贴原文（多行/带
+  // 引号包裹）不能进凭据，否则批量创建时服务端按 `credentials.api_key` +
+  // `apiKeys` 合并去重会多出一个以粘贴原文为 Key 的无效账户；单 Key 场景解析
+  // 值与 trim 原文一致（清洗引号/尾标点是 apiKeyPaste 的既有泛化语义）。
+  return compactAccountCredentials({
+    api_key: extractApiKeysFromText(form.apiKey)[0] ?? form.apiKey.trim(),
     // 火山方舟语音单值凭据（2026-10-17 TTS 迁移批）：speech_token 承载
     // X-Api-Key；speech_appid 为退役遗留键，仅原样回传既有值，空值经 compact
     // 丢弃（可选语义）。
     ...(isVolcengineProviderCode(form.providerCode)
       ? { speech_appid: form.speechAppId.trim(), speech_token: form.speechToken.trim() }
       : {})
-  })
-  if (apiKeys.length > 1) {
-    credentials.api_keys = apiKeys
-    credentials.api_key_strategy = form.apiKeyStrategy
-    if (credentials.api_key_strategy === 'weighted_round_robin') {
-      credentials.api_key_weights = normalizedAccountApiKeyWeights(form, apiKeys.length)
-    }
-  }
-  return credentials
-}
-
-export function normalizedAccountApiKeys(form: AccountFormModel): string[] {
-  const values = form.apiKeys?.length ? form.apiKeys : [form.apiKey]
-  const output: string[] = []
-  const seen = new Set<string>()
-  for (const value of values) {
-    const key = value.trim()
-    if (!key || seen.has(key)) continue
-    seen.add(key)
-    output.push(key)
-  }
-  return output
-}
-
-export function normalizedAccountApiKeyWeights(form: AccountFormModel, count = normalizedAccountApiKeys(form).length): number[] {
-  return Array.from({ length: count }, (_, index) => {
-    const value = Number(form.apiKeyWeights?.[index] ?? 1)
-    return Number.isInteger(value) ? Math.min(100, Math.max(1, value)) : 1
   })
 }

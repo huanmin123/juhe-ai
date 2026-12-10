@@ -594,36 +594,19 @@ func TestCredentialMaterialUsesCredentialBaseURLAndRejectsUnknownJSON(t *testing
 	}
 }
 
-// TestAPIKeyCredentialAcceptsMultiKeyEnvelope 钉死多密钥账户凭据契约
-// （BUG-0263）：api_key 型白名单放行 api_keys/api_key_strategy/
-// api_key_weights；token 优先单把 api_key，缺失时回落池内第一把；池畸形
-// 报明确中文错误；单密钥行为不变。
-func TestAPIKeyCredentialAcceptsMultiKeyEnvelope(t *testing.T) {
-	multiKey := `{"api_key":"key-first","api_keys":["key-first","key-second"],"api_key_strategy":"failover","api_key_weights":[2,1],"base_url":"https://api.example/v1","supported_endpoint_modes":["chat_sse"]}`
-	if err := validateAccountCredentialFields(mustCredentialFields(t, multiKey)); err != nil {
-		t.Fatalf("multi-key envelope must pass the whitelist: %v", err)
-	}
-	// normalize 写入的多密钥信封同时带首把 api_key：token 仍是该首选 key。
-	if token, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", multiKey)); err != nil || token != "key-first" {
-		t.Fatalf("multi-key token=%q err=%v, want key-first", token, err)
-	}
-	// 单把 api_key 缺失、仅有池：取池内第一把（与主链 failover 首选一致）。
-	poolOnly := `{"api_keys":["pool-first","pool-second"],"api_key_strategy":"weighted_round_robin","api_key_weights":[3,1],"base_url":"https://api.example/v1","supported_endpoint_modes":["chat_sse"]}`
-	if err := validateAccountCredentialFields(mustCredentialFields(t, poolOnly)); err != nil {
-		t.Fatalf("pool-only envelope must pass the whitelist: %v", err)
-	}
-	if token, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", poolOnly)); err != nil || token != "pool-first" {
-		t.Fatalf("pool-only token=%q err=%v, want pool-first", token, err)
-	}
-	// 池畸形：非数组 / 空数组 / 元素非字符串 / 全空白元素，均报中文错误。
-	for _, malformed := range []string{
-		`{"api_keys":"key-first"}`,
-		`{"api_keys":[]}`,
-		`{"api_keys":["key-first",42]}`,
-		`{"api_keys":["   "]}`,
+// TestAPIKeyCredentialSingleKeyEnvelope 钉死单 Key 凭据契约（多 key 退役设计
+// §4）：api_key 型白名单随多 Key 退役删除 api_keys/api_key_strategy/
+// api_key_weights 三个池键（归一化写入面已拒绝多 key，存量多 key 凭证迁移后
+// 不存在，未迁移行按 unsupported field 拒绝属预期）；token 只取唯一 api_key。
+func TestAPIKeyCredentialSingleKeyEnvelope(t *testing.T) {
+	// 存量池键残留信封：白名单不再放行（迁移后不存在，属预期拒绝）。
+	for _, legacy := range []string{
+		`{"api_key":"key-first","api_keys":["key-first","key-second"],"api_key_strategy":"failover","api_key_weights":[2,1],"base_url":"https://api.example/v1","supported_endpoint_modes":["chat_sse"]}`,
+		`{"api_keys":["pool-first","pool-second"],"api_key_strategy":"weighted_round_robin","base_url":"https://api.example/v1"}`,
 	} {
-		if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", malformed)); err == nil || !strings.Contains(err.Error(), "api_keys 无效") {
-			t.Fatalf("malformed api_keys %s must fail with a Chinese error: %v", malformed, err)
+		if err := validateAccountCredentialFields(mustCredentialFields(t, legacy)); err == nil ||
+			!strings.Contains(err.Error(), "unsupported") {
+			t.Fatalf("legacy pool envelope must fail the whitelist: %v", err)
 		}
 	}
 	// 单密钥行为不变：仅 api_key 时既过白名单也照常提取。
@@ -638,8 +621,8 @@ func TestAPIKeyCredentialAcceptsMultiKeyEnvelope(t *testing.T) {
 	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"base_url":"https://api.example/v1"}`)); err == nil || !strings.Contains(err.Error(), "no usable token") {
 		t.Fatalf("keyless envelope must fail closed: %v", err)
 	}
-	// 未知字段在 api_key 型下依旧拒绝（白名单只新增三个多密钥键）。
-	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"api_key":"k","api_keys":["k"],"metadata":"x"}`)); err == nil || !strings.Contains(err.Error(), "unsupported") {
+	// 未知字段在 api_key 型下依旧拒绝。
+	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"api_key":"k","metadata":"x"}`)); err == nil || !strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("unknown field must still fail closed: %v", err)
 	}
 }

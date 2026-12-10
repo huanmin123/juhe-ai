@@ -32,7 +32,8 @@ func (p settlementProbeHotQuality) RecordTerminal(context.Context, gatewaydispat
 }
 
 // TestV1SuccessSettlementOrderKeepsLeaseWindowMinimal：锁复位确认 → 释放 →
-// 热质量 → Key 结算的确定顺序；后置钩子执行时释放必须已经完成。
+// 热质量的确定顺序；后置钩子执行时释放必须已经完成。（Key 结算臂已随
+// 多 key 机制退役删除。）
 func TestV1SuccessSettlementOrderKeepsLeaseWindowMinimal(t *testing.T) {
 	loop := newV1TestLoop(t, &recordingFailureSink{})
 	releaseDone := make(chan struct{})
@@ -61,11 +62,6 @@ func TestV1SuccessSettlementOrderKeepsLeaseWindowMinimal(t *testing.T) {
 			record(step)
 			awaitRelease(step)
 		}},
-		ConfirmSameAccountApiKeyFailures: func() error {
-			record("key_settlement")
-			awaitRelease("key_settlement")
-			return nil
-		},
 	}
 	release := func() {
 		record("release")
@@ -74,7 +70,7 @@ func TestV1SuccessSettlementOrderKeepsLeaseWindowMinimal(t *testing.T) {
 	loop.settleSuccessSideEffects(context.Background(), &gatewaypreauth.DispatchContext{}, dispatched,
 		gatewayresponse.UpstreamResponseHandlingResult{ProtocolValidatedSuccess: true}, release)
 
-	want := []string{"lock_confirm", "release", "hot_quality", "key_settlement"}
+	want := []string{"lock_confirm", "release", "hot_quality"}
 	mu.Lock()
 	got := append([]string(nil), order...)
 	mu.Unlock()

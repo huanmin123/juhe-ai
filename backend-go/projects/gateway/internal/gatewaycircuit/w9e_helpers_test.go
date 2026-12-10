@@ -105,14 +105,6 @@ func TestW9EScopeKeyVariants(t *testing.T) {
 	if err != nil || !strings.HasPrefix(key, "account|") && !strings.Contains(key, "acct") {
 		t.Fatalf("account key = %q err=%v", key, err)
 	}
-	// key 作用域需要 fingerprint。
-	if _, err := ScopeKey(Scope{Kind: ScopeKindKey, AccountRuntimeKey: "acct"}); err == nil {
-		t.Fatal("key 作用域缺 fingerprint 必须失败")
-	}
-	keyScope := Scope{Kind: ScopeKindKey, AccountRuntimeKey: "acct", KeyFingerprint: "fp"}
-	if _, err := ScopeKey(keyScope); err != nil {
-		t.Fatal(err)
-	}
 	// protocol_model 需要三个附加字段。
 	if _, err := ScopeKey(Scope{Kind: ScopeKindProtocolModel, AccountRuntimeKey: "acct"}); err == nil {
 		t.Fatal("缺 protocolProfile 必须失败")

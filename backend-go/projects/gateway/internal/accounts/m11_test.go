@@ -1,6 +1,6 @@
 package accounts
 
-// M11 contract tests: the advanced / api-key-runtime / balance /
+// M11 contract tests: the advanced / balance /
 // force-activate / traffic-migration / return-authorization /
 // authorized-dispatch / group-binding route families against the Node archive
 // contract (status + payload copy + row effects).
@@ -202,31 +202,6 @@ func TestM11AdvancedDetailContract(t *testing.T) {
 	code, mine := env.do(t, http.MethodGet, "/__aisys__/api/my-accounts/acc-adv/advanced", "")
 	if code != http.StatusOK || dataMap(t, mine)["id"] != "acc-adv" {
 		t.Fatalf("my-accounts advanced: %d %v", code, mine)
-	}
-}
-
-func TestM11APIKeyRuntimeRead(t *testing.T) {
-	env, _ := newM11TestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-	env.seedM11Account(t, "acc-pool", adminID, "池账户", "api_key", "active", Credentials{"api_keys": []any{"sk-a", "sk-b"}})
-
-	code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/acc-pool/api-key-runtime", "")
-	if code != http.StatusOK {
-		t.Fatalf("api-key-runtime: %d %v", code, payload)
-	}
-	data := dataMap(t, payload)
-	if data["accountId"] != "acc-pool" || data["configRevision"] != float64(1) {
-		t.Fatalf("runtime identity: %v", data)
-	}
-	items, ok := data["items"].([]any)
-	if !ok || len(items) != 0 {
-		t.Fatalf("runtime items default: %v", data["items"])
-	}
-	// Missing account → 404.
-	code, missing := env.do(t, http.MethodGet, "/__aisys__/api/accounts/acc-missing/api-key-runtime", "")
-	if code != http.StatusNotFound || missing["message"] != "账户不存在" {
-		t.Fatalf("missing runtime: %d %v", code, missing)
 	}
 }
 

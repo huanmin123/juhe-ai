@@ -57,13 +57,13 @@
 | 同请求显式 `status` 输入 | 优先于归一化（本请求显式提交的状态是该次操作意图；二态校验已拒绝过程态提交），不被覆盖为 `error` |
 | `recovery_wait` / `failure_observed` / `precheck_pending` / `runtime_degraded` | 清理，取消 due 任务与半开租约；已有 `latency_degraded` 一并清理 |
 | circuit `SUSPECT` / `OPEN` / `HALF_OPEN` / `RECOVERING` | 关闭该账户相关 incident（含子 scope）：禁用事务内推进 dispatch fence 并入队 `dispatch_revision_changed` 事件（既有运行时重置链路 `AdvanceBatchDispatchRevision`），jobs 控制面投影消费事件后按账户关闭全部非 CLOSED circuit 运行态，写审计原因 |
-| Key 冷却 / key-model memory 状态 | 清理探针派生状态 |
+| 冷却 / key-model memory 状态 | 清理探针派生状态（原「Key 冷却」Key 级运行态已随 2026-12-10 多 key 退役删除，清理收口为账户维度） |
 | 特供恢复 | 自动取消并释放名额；手动模式禁止重新设置（400） |
 | 账户锁死 | 自动解除并清理 `account_lock_states` / lock 运行态（来源与授权实例行同款）；手动模式禁止重新锁死（400） |
 | 健康事实 | `next_health_check_at` 置空、失败计数清零、停止更新；`last_health_check_at` / `last_health_success_at` 保留为历史展示 |
-| Redis 运行态 / 速度优先降级 / 探针派生 Key 运行态池 | 禁用事务提交后经装配的运行时重置链路端口清理（latency_degraded、`account_api_key_runtime_states` 按新版本重验证、网关运行时缓存投影失效）；端口未装配降级为仅数据库侧清理并在审计 details 注明，清理失败按 best-effort 留痕 |
+| Redis 运行态 / 速度优先降级 | 禁用事务提交后经装配的运行时重置链路端口清理（latency_degraded、网关运行时缓存投影失效）；端口未装配降级为仅数据库侧清理并在审计 details 注明，清理失败按 best-effort 留痕（原「探针派生 Key 运行态池」`account_api_key_runtime_states` 重验证段已随 2026-12-10 多 key 退役随表删除） |
 
-归一化必须复用现有账户状态变更服务（`schedulable` 联动、运行态列族归一化、`config_revision` 递增、缓存失效、分组统计脏标、审计），禁止裸 UPDATE。禁用事务内同时推进 dispatch fence（`AdvanceBatchDispatchRevision`，入队 circuit 关闭事件）；Redis 运行态 / latency 降级 / Key 运行态池在提交后经运行时重置链路端口清理（见上表）。
+归一化必须复用现有账户状态变更服务（`schedulable` 联动、运行态列族归一化、`config_revision` 递增、缓存失效、分组统计脏标、审计），禁止裸 UPDATE。禁用事务内同时推进 dispatch fence（`AdvanceBatchDispatchRevision`，入队 circuit 关闭事件）；Redis 运行态 / latency 降级在提交后经运行时重置链路端口清理（见上表）。
 
 **二态健康状态**：关闭后健康状态只有 `active`（正常）/ `error`（异常）；`disabled` 是人工停用操作，单独展示，不计入健康状态。`pending_test`、`temporary_unavailable`、`rate_limited`、`quality_isolated` 不允许作为手动模式账户的健康状态，创建 / 编辑提交返回 400。
 

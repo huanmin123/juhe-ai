@@ -23,11 +23,10 @@ const (
 	accountCredentialSecretMaxBytes   = 16 * 1024
 	accountCredentialMetadataMaxBytes = 4096
 	accountCredentialsJSONMaxBytes    = 32 * 1024
-	accountAPIKeyListMaxItems         = 10
 )
 
 var apiKeyAccountCredentialKeys = map[string]bool{
-	"api_key": true, "api_keys": true, "api_key_strategy": true, "api_key_weights": true,
+	"api_key":  true,
 	"base_url": true, "supported_endpoint_modes": true, "service_tier_override": true,
 	"reasoning_effort_override": true, "error_handling_rules": true,
 	"error_handling_rule_overrides": true, "response_inspection_rules": true,
@@ -76,6 +75,12 @@ func NormalizeAccountCredentialsForWrite(value Credentials, defaults *EndpointMo
 		return nil, err
 	}
 	input = stripDeprecatedAccountCredentialKeys(input)
+	// 多 Key 池键退役（AI账户多key退役与批量多账户创建设计 §4）：池键已从
+	// allowlist 删除，退役拒绝先于 allowlist 未知键断言执行，让提交方拿到
+	// 明确的退役引导文案而不是通用「不支持的字段」错误。
+	if err := rejectRetiredAPIKeyPoolKeys(input); err != nil {
+		return nil, err
+	}
 	// 五域声明面退役（AI账户上游接口能力设计 §3）：image/audio/video/
 	// embedding/rerank 账户的凭据不落 supported_endpoint_modes 键——入口即剥，
 	// 历史/混合输入（含显式 null、非数组、未知值）随归一化静默剥离，不再触发
@@ -145,6 +150,24 @@ func stripDeprecatedAccountCredentialKeys(input map[string]any) map[string]any {
 	return sanitized
 }
 
+// rejectRetiredAPIKeyPoolKeys 拒绝多 Key 池提交（多 key 退役设计 §4/§5.2）：
+// 提交含 `api_keys`（长度 ≥1 的数组）或 `api_key_strategy` / `api_key_weights`
+// 键即 400，文案指明多 Key 已退役并引导使用批量创建拆分为多个账户。
+// `api_keys` 为空数组 / null 等非多 Key 形态不触发本断言，落入 allowlist
+// 未知键的通用拒绝（该键集已整体从 allowlist 删除）。
+func rejectRetiredAPIKeyPoolKeys(input map[string]any) error {
+	if list, ok := input["api_keys"].([]any); ok && len(list) >= 1 {
+		return &ValidationError{Message: "多 API Key 账户已退役：单个账户只支持一个 API Key，多把 Key 请使用批量创建拆分为多个账户"}
+	}
+	if _, ok := input["api_key_strategy"]; ok {
+		return &ValidationError{Message: "API Key 策略已随多 Key 退役：单个账户只支持一个 API Key，多把 Key 请使用批量创建拆分为多个账户"}
+	}
+	if _, ok := input["api_key_weights"]; ok {
+		return &ValidationError{Message: "API Key 权重已随多 Key 退役：单个账户只支持一个 API Key，多把 Key 请使用批量创建拆分为多个账户"}
+	}
+	return nil
+}
+
 func normalizeAPIKeyAccountCredentials(input map[string]any, defaults EndpointModeDefaultContext) (Credentials, error) {
 	baseURL, err := requiredCredentialTextInput(input["base_url"], "Base URL", accountCredentialBaseURLMaxBytes)
 	if err != nil {
@@ -153,12 +176,14 @@ func normalizeAPIKeyAccountCredentials(input map[string]any, defaults EndpointMo
 	if err := assertSafeUpstreamBaseURL(baseURL); err != nil {
 		return nil, err
 	}
-	apiKeys, err := normalizeAPIKeyCredentialList(input)
+	// 单 Key 契约（多 key 退役设计 §4）：凭据只携带唯一 `api_key`；池键提交
+	// 已在写入面前置的 rejectRetiredAPIKeyPoolKeys 拒绝，这里只归一化单值。
+	apiKey, err := requiredCredentialTextInput(input["api_key"], "API Key", accountCredentialSecretMaxBytes)
 	if err != nil {
 		return nil, err
 	}
 	credentials := Credentials{
-		"api_key":  apiKeys[0],
+		"api_key":  apiKey,
 		"base_url": baseURL,
 	}
 	// 五域声明面退役（设计 §3）：五域账户不落 supported_endpoint_modes 键，
@@ -169,18 +194,6 @@ func normalizeAPIKeyAccountCredentials(input map[string]any, defaults EndpointMo
 			return nil, err
 		}
 		credentials["supported_endpoint_modes"] = modes
-	}
-	if len(apiKeys) > 1 {
-		credentials["api_keys"] = anyStrings(apiKeys)
-		strategy := normalizeAPIKeyStrategy(credentialField(input, "api_key_strategy").value)
-		credentials["api_key_strategy"] = strategy
-		if strategy == "weighted_round_robin" {
-			weights, err := normalizeAPIKeyWeights(credentialField(input, "api_key_weights").value, len(apiKeys))
-			if err != nil {
-				return nil, err
-			}
-			credentials["api_key_weights"] = weights
-		}
 	}
 	if err := normalizeAccountCredentialPolicies(input, credentials); err != nil {
 		return nil, err
@@ -233,74 +246,6 @@ func anyStrings(values []string) []any {
 		out = append(out, value)
 	}
 	return out
-}
-
-func normalizeAPIKeyCredentialList(input map[string]any) ([]string, error) {
-	rawList, listPresent := input["api_keys"].([]any)
-	var sourceValues []any
-	if listPresent && len(rawList) > 0 {
-		sourceValues = rawList
-	} else if apiKey, present := input["api_key"]; present {
-		sourceValues = []any{apiKey}
-	} else {
-		sourceValues = []any{nil}
-	}
-	if len(sourceValues) > accountAPIKeyListMaxItems {
-		return nil, &ValidationError{Message: fmt.Sprintf("单个账户最多配置 %d 个 API Key", accountAPIKeyListMaxItems)}
-	}
-	output := []string{}
-	seen := map[string]bool{}
-	for _, value := range sourceValues {
-		key, err := requiredCredentialTextInput(value, "API Key", accountCredentialSecretMaxBytes)
-		if err != nil {
-			return nil, err
-		}
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		output = append(output, key)
-	}
-	if len(output) == 0 {
-		return nil, &ValidationError{Message: "API Key不能为空"}
-	}
-	return output, nil
-}
-
-func normalizeAPIKeyStrategy(value any) string {
-	switch value {
-	case "failover":
-		return "failover"
-	case "weighted_round_robin":
-		return "weighted_round_robin"
-	case "round_robin":
-		return "round_robin"
-	}
-	return "failover"
-}
-
-func normalizeAPIKeyWeights(value any, count int) ([]any, error) {
-	list, _ := value.([]any)
-	output := make([]any, 0, count)
-	for index := 0; index < count; index++ {
-		weight, err := normalizeAPIKeyWeight(list, index)
-		if err != nil {
-			return nil, err
-		}
-		output = append(output, weight)
-	}
-	return output, nil
-}
-
-func normalizeAPIKeyWeight(list []any, index int) (float64, error) {
-	if index >= len(list) || list[index] == nil {
-		return 1, nil
-	}
-	number, ok := list[index].(float64)
-	if !ok || number != float64(int64(number)) || number < 1 || number > 100 {
-		return 0, &ValidationError{Message: "API Key 权重必须是 1-100 之间的整数"}
-	}
-	return number, nil
 }
 
 func normalizeAccountCredentialPolicies(input map[string]any, credentials Credentials) error {

@@ -3,8 +3,6 @@ import type { GroupSelection } from '@/shared/groupLabelCache'
 
 import { accountAvailabilityScheduleFormFingerprint, createAccountAvailabilityScheduleForm } from './accountAvailabilitySchedule'
 import {
-  accountApiKeysForForm,
-  accountApiKeyWeightsForForm,
   accountTagNames,
   cloneAccountModelMappings,
   cloneAccountName
@@ -174,9 +172,6 @@ function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFo
     groupId: selectedGroup?.id ?? fallbackGroupId,
     group: selectedGroup,
     apiKey: asString(credentials.api_key) ?? '',
-    apiKeys: accountApiKeysForForm(credentials),
-    apiKeyStrategy: parseAccountApiKeyStrategy(credentials),
-    apiKeyWeights: accountApiKeyWeightsForForm(credentials),
     // 火山方舟语音应用双值凭据（speech_appid/speech_token）：编辑装载原样回填，保存时仅 volcengine 提交。
     speechAppId: asString(credentials.speech_appid) ?? '',
     speechToken: asString(credentials.speech_token) ?? '',
@@ -247,10 +242,8 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
     accountExpiresAt,
     groupId: selectedGroup?.id,
     group: selectedGroup,
+    // 克隆语义为单 key 元数据回显（多 key 退役设计 §5.8）：Key 由用户重建时单把填入。
     apiKey: '',
-    apiKeys: cloneAccountApiKeySlots(credentials),
-    apiKeyStrategy: parseAccountApiKeyStrategy(credentials),
-    apiKeyWeights: cloneAccountApiKeyWeights(credentials),
     baseUrl,
     supportedModels: normalizeSupportedModelInputs(account.supportedModels),
     healthCheckModel: account.healthCheckModel,
@@ -329,13 +322,6 @@ function accountClientCompatibilityForForm(account: Pick<AccountEditBasicDetail,
   return account.clientCompatibility
 }
 
-function parseAccountApiKeyStrategy(credentials: { api_key_strategy?: unknown }): AccountFormModel['apiKeyStrategy'] {
-  const strategy = credentials.api_key_strategy
-  if (strategy === undefined || strategy === null || strategy === '') return 'failover'
-  if (strategy === 'round_robin' || strategy === 'weighted_round_robin' || strategy === 'failover') return strategy
-  throw new AccountEditFormLoadError('账户凭据 API Key 策略异常，请先修正已保存的账户凭据')
-}
-
 function accountEndpointModesForForm(
   account: Pick<AccountEditBasicDetail, 'driverCode' | 'providerProtocolProfileId'>
     & Partial<Pick<AccountEditBasicDetail, 'protocolCode' | 'protocolVersion'>>,
@@ -391,21 +377,6 @@ function cloneProtocolFace(account: AccountCloneContext, providers: ProviderDefi
     ?? provider.protocolProfiles.find((item) => preset && (item.id === preset || item.presetCode === preset))
     ?? provider.protocolProfiles.find((item) => account.protocolFamily && item.protocolFamily === account.protocolFamily)
   return profile?.protocolFaces?.some((item) => item.code === face) ? face : ''
-}
-
-function cloneAccountApiKeySlots(credentials: AccountCloneCredentialOptions): string[] {
-  const count = Number(credentials.api_key_count ?? 1)
-  const slotCount = Number.isInteger(count) ? Math.min(Math.max(count, 1), 50) : 1
-  return Array.from({ length: slotCount }, () => '')
-}
-
-function cloneAccountApiKeyWeights(credentials: AccountCloneCredentialOptions): number[] {
-  const slots = cloneAccountApiKeySlots(credentials)
-  const sourceWeights = Array.isArray(credentials.api_key_weights) ? credentials.api_key_weights : []
-  return slots.map((_, index) => {
-    const value = Number(sourceWeights[index] ?? 1)
-    return Number.isInteger(value) ? Math.min(Math.max(value, 1), 100) : 1
-  })
 }
 
 function accountBalanceFormFields(input: {

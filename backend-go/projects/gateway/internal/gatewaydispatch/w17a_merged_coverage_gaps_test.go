@@ -212,56 +212,12 @@ func TestW17aConcurrencyLimitsSkipEmptyIdentity(t *testing.T) {
 	}
 }
 
-// w17aOverflowRotationCounter 恒返回等于模数的下标，命中加权选择的兜底臂。
-type w17aOverflowRotationCounter struct{}
-
-func (w17aOverflowRotationCounter) NextIndex(context.Context, string, string, int) (int, error) {
-	return 2, nil
-}
-
-func TestW17aAPIKeyRotationNilExcludePlusFallbacks(t *testing.T) {
-	engine := newRotationTestEngine()
-	credentials := poolCredentials([]string{"k1"}, "", nil)
-	entries := accountApiKeyEntries(engine.Config.Secret, credentials)
-	// ExcludeFingerprints 为 nil 的归一化分支。
-	selected, err := selectAccountRuntimeApiKeyEntry(context.Background(), apiKeySelectionInput{
-		AccountID:           "w17a-rotation",
-		credentials:         credentials,
-		RuntimeStates:       nil,
-		entries:             entries,
-		counter:             engine.keyRotationOf(),
-		ExcludeFingerprints: nil,
-	})
-	if err != nil || selected == nil {
-		t.Fatalf("selected = %#v, err = %v", selected, err)
-	}
-	// previous 指纹不在 pool 中 → 回退 candidates[0]。
-	pool := []apiKeyEntry{
-		{key: "k1", fingerprint: "fp-w17a-1", index: 0},
-		{key: "k2", fingerprint: "fp-w17a-2", index: 1},
-	}
-	if got := selectNextAPIKeyAfterFingerprint(pool, pool[:1], "missing-fp"); got.fingerprint != "fp-w17a-1" {
-		t.Fatalf("fallback = %#v", got)
-	}
-	// 加权计数越界（index == 总权重）→ 兜底 entries[0]。
-	weighted := []apiKeyEntry{
-		{key: "k1", fingerprint: "wf-w17a-1", weight: 1},
-		{key: "k2", fingerprint: "wf-w17a-2", weight: 1},
-	}
-	picked, err := selectWeightedAPIKeyEntry(context.Background(), w17aOverflowRotationCounter{}, "w17a-weighted", weighted)
-	if err != nil || picked.key != "k1" {
-		t.Fatalf("picked = %#v, err = %v", picked, err)
-	}
-}
-
 func TestW17aKeyModelCapabilityUsesRevisionAndCredentialSource(t *testing.T) {
 	revision := int64(3)
-	fingerprint := "fp-w17a-dispatch"
 	sourceAccount := "source-account-w17a"
 	account := AccountCandidate{
 		ID:                        "w17a-keymodel",
 		DispatchRevision:          &revision,
-		SelectedAPIKeyFingerprint: &fingerprint,
 		CredentialSourceAccountID: &sourceAccount,
 	}
 	capability := ResolveGatewayKeyModelAttemptCapability(newTestRequest(t, ""), account)

@@ -47,17 +47,6 @@ type w1pCodedError struct{ code string }
 func (e w1pCodedError) Error() string     { return "w1p coded failure" }
 func (e w1pCodedError) ErrorCode() string { return e.code }
 
-// w1pObservationPort 是 chainAPIKeyObservationPort 的可观测 fake。
-type w1pObservationPort struct {
-	epoch  *int64
-	seenID string
-}
-
-func (p *w1pObservationPort) CaptureFailureObservation(account gatewaydispatch.AccountCandidate) *int64 {
-	p.seenID = account.ID
-	return p.epoch
-}
-
 // w1pAuditSink 记录 AttemptAuditSink 调用，用于失败派发审计断言。
 type w1pAuditSink struct {
 	completions     []gatewaydispatch.CompleteAttemptInput
@@ -269,25 +258,6 @@ func TestW1PChainUpstreamHeaderAccountOf(t *testing.T) {
 	}
 	if len(projected.Credentials) != 1 || projected.Credentials["token"] != "sk-w1p" {
 		t.Fatalf("Credentials 投影不匹配：%v", projected.Credentials)
-	}
-}
-
-// TestW1PChainObservationEpochOf：nil 端口 / nil 代际 / 命中代际。
-func TestW1PChainObservationEpochOf(t *testing.T) {
-	account := gatewaydispatch.AccountCandidate{ID: "acc-epoch"}
-	if got := chainObservationEpochOf(nil, account); got != "" {
-		t.Fatalf("nil 端口 epoch = %q，want 空串", got)
-	}
-	if got := chainObservationEpochOf(&w1pObservationPort{}, account); got != "" {
-		t.Fatalf("nil 代际 epoch = %q，want 空串", got)
-	}
-	epoch := int64(42)
-	port := &w1pObservationPort{epoch: &epoch}
-	if got := chainObservationEpochOf(port, account); got != "42" {
-		t.Fatalf("epoch = %q，want 42", got)
-	}
-	if port.seenID != "acc-epoch" {
-		t.Fatalf("观察端口未收到账户：%q", port.seenID)
 	}
 }
 

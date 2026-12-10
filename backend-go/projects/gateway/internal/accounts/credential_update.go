@@ -3,11 +3,10 @@ package accounts
 import "strings"
 
 // Credential patch/merge semantics ported from
-// backend/src/modules/accounts/account-credential-update.ts (BUG-0175
-// D-164/D-165): the credentialsPatch tri-state applies null keys as deletions
-// before the normalization pipeline, and the legacy full-credentials submit
-// pre-merges the multi-Key pool (single api_key replaces api_keys/strategy/
-// weights; a pool submit drops the lone api_key).
+// backend/src/modules/accounts/account-credential-update.ts. 多 Key 池退役后
+// （AI账户多key退役与批量多账户创建设计 §4）凭据只携带唯一 `api_key`：
+// legacy 全记录提交即单 Key 全量语义，不再有池键替换分支；池键提交由
+// NormalizeAccountCredentialsForWrite 的退役断言拒绝。
 
 // applyAccountCredentialsPatch mirrors applyAccountCredentialsPatch: a JSON
 // null patch value deletes the key from the current record; every other value
@@ -31,8 +30,8 @@ func applyAccountCredentialsPatch(current, patch Credentials) Credentials {
 }
 
 // mergeAccountCredentialsForUpdate 是 legacy 全记录提交的凭据合并（API Key
-// 单形态）：请求未携带的可选字段保留现值，api_key 账户解析单 Key / Key 池
-// 替换对。OAuth 凭据合并分支已随 OAuth 退场删除。
+// 单形态）：请求携带的键覆盖现值，未携带的可选字段保留现值；api_key 未携带
+// （或提交为空）时保留现值，避免空提交把唯一凭据清空。
 func mergeAccountCredentialsForUpdate(current, requested Credentials) Credentials {
 	credentials := Credentials{}
 	for key, value := range current {
@@ -43,22 +42,7 @@ func mergeAccountCredentialsForUpdate(current, requested Credentials) Credential
 	}
 	preserveCredentialText(credentials, current, "base_url")
 	preserveCredentialArray(credentials, current, "supported_endpoint_modes")
-	replacesWithSingleKey := hasCredentialText(requested["api_key"]) && !hasCredentialStringArray(requested["api_keys"])
-	replacesWithMultipleKeys := hasCredentialStringArray(requested["api_keys"])
-	if replacesWithSingleKey {
-		delete(credentials, "api_keys")
-		delete(credentials, "api_key_strategy")
-		delete(credentials, "api_key_weights")
-	} else if replacesWithMultipleKeys {
-		delete(credentials, "api_key")
-		preserveCredentialText(credentials, current, "api_key_strategy")
-		preserveCredentialArray(credentials, current, "api_key_weights")
-	} else {
-		preserveCredentialText(credentials, current, "api_key")
-		preserveCredentialArray(credentials, current, "api_keys")
-		preserveCredentialText(credentials, current, "api_key_strategy")
-		preserveCredentialArray(credentials, current, "api_key_weights")
-	}
+	preserveCredentialText(credentials, current, "api_key")
 	return credentials
 }
 
@@ -88,19 +72,4 @@ func preserveCredentialArray(output, source Credentials, key string) {
 func hasCredentialText(value any) bool {
 	text, ok := value.(string)
 	return ok && strings.TrimSpace(text) != ""
-}
-
-// hasCredentialStringArray mirrors hasCredentialStringArray: at least one
-// non-empty text entry.
-func hasCredentialStringArray(value any) bool {
-	list, ok := value.([]any)
-	if !ok {
-		return false
-	}
-	for _, item := range list {
-		if hasCredentialText(item) {
-			return true
-		}
-	}
-	return false
 }

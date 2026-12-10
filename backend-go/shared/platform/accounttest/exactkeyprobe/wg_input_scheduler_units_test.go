@@ -40,7 +40,7 @@ func TestToInputSuccessPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("api_key 装配必须成功: %v", err)
 	}
-	if input.BaseURL != "https://api.test/v1" || len(input.APIKeys) != 1 || input.APIKeys[0].Fingerprint == "" {
+	if input.BaseURL != "https://api.test/v1" || input.Credential.Kind != "api_key" || input.Credential.Ciphertext == "" {
 		t.Fatalf("api_key 输入形状错误: %+v", input)
 	}
 	if input.Provider != "gpt" || input.EndpointMode != "chat_json" || !input.Eligibility.BoundGroup {

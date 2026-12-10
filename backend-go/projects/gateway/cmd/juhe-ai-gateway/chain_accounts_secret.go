@@ -3,8 +3,6 @@ package main
 // G20 phase-3 account secret projection: the openAIAccountSecretFromRow port
 // (openai-account-selector.repository.ts) plus its collaborators:
 //
-//   - account-api-key-rotation.ts: accountApiKeyEntries (HMAC-SHA256
-//     fingerprints over runtimeConfig.secret), isAccountApiKeyPoolIsolationEnabled,
 //   - runtimeOpenAIAccountCredentials (the runtime credential key projection),
 //   - openai-endpoint-modes.ts / anthropic-endpoint-modes.ts /
 //     gemini-endpoint-modes.ts / hybrid account-credentials.ts
@@ -12,13 +10,14 @@ package main
 //   - provider-protocol.ts (defaultBaseUrlForProtocol),
 //   - group-scheduling.ts (normalizeGroupType + parseGroupSchedulingPolicyJson
 //     guards).
+//
+// account-api-key-rotation.ts 投影（accountApiKeyEntries / HMAC 指纹 / pool
+// isolation）已随账户内多 Key 机制退役删除；运行态只取 credentials.api_key
+// 单 Key。
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
 	"net/url"
 	"strings"
@@ -60,7 +59,6 @@ type chainSecretOptions struct {
 	protocolConnections map[string]map[string]gatewayruntimecache.AccountProtocolConnection
 	supportedModels     map[string]chainSupportedModelSet
 	modelMappings       map[string][]gatewayruntimecache.AccountModelMapping
-	apiKeyRuntimeState  map[string][]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState
 }
 
 // openAIAccountSecretFromRow mirrors openAIAccountSecretFromRow: nil without
@@ -100,16 +98,12 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		credentials = map[string]any{}
 	}
 
-	entries := chainAccountAPIKeyEntries(s.secret, credentials)
-	// OAuth 账户已退场：运行态只解析 API Key 凭据（单 Key 或轮转池首 Key）；
-	// 没有可用 API Key 的账户在 hydration 丢弃。
-	apiKey := chainAPIKeyEntriesFirstKey(entries)
+	// OAuth 账户已退场，多 key 池已退役：运行态只解析唯一 API Key 凭据
+	//（credentials.api_key）；没有可用 API Key 的账户在 hydration 丢弃。
+	apiKeyText, _ := credentials["api_key"].(string)
+	apiKey := strings.TrimSpace(apiKeyText)
 	if apiKey == "" {
 		return nil, nil
-	}
-	apiKeys := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		apiKeys = append(apiKeys, entry.key)
 	}
 
 	resourceAccountID := row.resourceAccountID()
@@ -123,8 +117,6 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	if baseURL == "" {
 		return nil, nil
 	}
-	apiKeyPoolEnabled := chainAccountAPIKeyPoolIsolationEnabled(
-		row.resourceVendorCode(), row.resourceConnectionDriverCode(), row.resourceProtocolCode(), row.resourceProtocolVersion(), credentials)
 	// 有效代理目标（代理池设计 §5.2/§10.1）：池绑定写有效成员，直接代理走
 	// 既有 profile 解析；池分支的 ProxyPoolID 恒写，即使本次解析不可用，以便
 	// dispatch 准备阶段识别并执行请求时健康门/租约修复。
@@ -273,7 +265,6 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		QualityEwmaFirstTokenMs:          row.QualityFirstTokenMs,
 		BaseURL:                          baseURL,
 		APIKey:                           apiKey,
-		APIKeys:                          apiKeys,
 		ProxyProfileID:                   nilIfEmpty(proxyProfileID),
 		ProxyPoolID:                      proxyPoolID,
 		ProxyMemberProfileID:             proxyMemberProfileID,
@@ -309,15 +300,6 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	if mappings, ok := options.modelMappings[resourceAccountID]; ok {
 		secret.ModelMappings = append([]gatewayruntimecache.AccountModelMapping{}, mappings...)
 	}
-	if apiKeyPoolEnabled {
-		if states, ok := options.apiKeyRuntimeState[resourceAccountID]; ok {
-			cloned := make([]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState, 0, len(states))
-			for _, state := range states {
-				cloned = append(cloned, state.Clone())
-			}
-			secret.APIKeyRuntimeStates = cloned
-		}
-	}
 	if resourceAccountID != row.ID {
 		secret.CredentialSourceAccountID = &resourceAccountID
 	}
@@ -326,120 +308,14 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 }
 
 // ---------------------------------------------------------------------------
-// api-key rotation pool (account-api-key-rotation.ts)
-// ---------------------------------------------------------------------------
-
-// chainAPIKeyEntry mirrors AccountApiKeyEntry.
-type chainAPIKeyEntry struct {
-	key         string
-	fingerprint string
-	index       int
-	weight      int
-}
-
-func chainAPIKeyEntriesFirstKey(entries []chainAPIKeyEntry) string {
-	if len(entries) == 0 {
-		return ""
-	}
-	return entries[0].key
-}
-
-// chainAccountAPIKeyEntries mirrors accountApiKeyEntries: the plural
-// api_keys rotation list degrades to the single api_key credential, with
-// HMAC-SHA256 fingerprints over the runtime secret.
-func chainAccountAPIKeyEntries(secret string, credentials map[string]any) []chainAPIKeyEntry {
-	var rawKeys []any
-	if raw, ok := credentials["api_keys"].([]any); ok && len(raw) > 0 {
-		rawKeys = raw
-	} else if _, present := credentials["api_key"]; present {
-		rawKeys = []any{credentials["api_key"]}
-	}
-	weights := anyToFloatList(credentials["api_key_weights"])
-	entries := []chainAPIKeyEntry{}
-	seen := map[string]bool{}
-	for index, value := range rawKeys {
-		text, ok := value.(string)
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(text)
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		entries = append(entries, chainAPIKeyEntry{
-			key:         key,
-			fingerprint: chainFingerprintAPIKey(secret, key),
-			index:       index,
-			weight:      chainNormalizeAPIKeyWeight(index, weights),
-		})
-	}
-	return entries
-}
-
-// chainFingerprintAPIKey mirrors fingerprintAccountApiKey
-// (createHmac('sha256', runtimeConfig.secret)). Node's createHmac computes
-// normally with an empty key, so deployments without JUHE_AI_SECRET still get
-// the HMAC digest as the weighted entry id — no empty-string shortcut.
-func chainFingerprintAPIKey(secret, key string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(key))
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-// chainAccountAPIKeyPoolIsolationEnabled mirrors
-// isAccountApiKeyPoolIsolationEnabled. vendorCode 承载账户连接身份（§8：行为
-// 键控按 connection_driver_code，值恒等）；白名单外厂商（含 generic_http 历史空 vendor 形态）
-// 不放行 Key 池隔离。
-func chainAccountAPIKeyPoolIsolationEnabled(vendorCode, connectionDriverCode, protocolCode, protocolVersion string, credentials map[string]any) bool {
-	if !chainAccountAPIKeyPoolProviderSupported(vendorCode, connectionDriverCode, protocolCode, protocolVersion) {
-		return false
-	}
-	return len(chainAccountAPIKeyEntries("", credentials)) > 1
-}
-
-// chainAccountAPIKeyPoolProviderSupported mirrors
-// isAccountAPIKeyPoolProviderSupported. 白名单与 gatewaydispatch/accounts/
-// accountkeystates/proberepo/circuitstore 五处同源副本保持一致（连同本文件共
-// 六处；gpt/xai/deepseek/glm/gemini/anthropic/moonshot 或 anthropic v1 协议档案）。
-func chainAccountAPIKeyPoolProviderSupported(vendorCode, connectionDriverCode, protocolCode, protocolVersion string) bool {
-	_ = connectionDriverCode
-	code := chainNormalizeProviderToken(vendorCode)
-	// 通用中转账户不自动启用厂商专属 Key 池能力（计划 §6.4）；即便测试协议是
-	// Anthropic Messages 也不走 anthropic 协议兜底。
-	if code == "generic" {
-		return false
-	}
-	switch code {
-	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic", "moonshot":
-		return true
-	}
-	if chainNormalizeProviderToken(protocolCode) == "anthropic" && chainNormalizeProviderToken(protocolVersion) == "v1" {
-		return true
-	}
-	return false
-}
-
-func chainNormalizeAPIKeyWeight(index int, weights []float64) int {
-	if index < 0 || index >= len(weights) {
-		return 1
-	}
-	value := weights[index]
-	if value == float64(int(value)) && value >= 1 && value <= 100 {
-		return int(value)
-	}
-	return 1
-}
-
-// ---------------------------------------------------------------------------
 // credential projection (runtimeOpenAIAccountCredentials)
 // ---------------------------------------------------------------------------
 
 // runtimeCredentialsOf mirrors runtimeOpenAIAccountCredentials: only the
-// runtime-relevant credential keys ride on the dispatch secret.
+// runtime-relevant credential keys ride on the dispatch secret. api_key_strategy
+// / api_key_weights 已随多 key 机制退役删除。
 func runtimeCredentialsOf(credentials map[string]any) map[string]any {
 	out := map[string]any{}
-	chainCopyRuntimeCredentialText(credentials, out, "api_key_strategy")
 	chainCopyRuntimeCredentialText(credentials, out, "service_tier_override")
 	chainCopyRuntimeCredentialText(credentials, out, "reasoning_effort_override")
 	// M6 火山语音（契约 §9.2）：语音应用双值凭据随 secret 投影（volcengine
@@ -448,7 +324,6 @@ func runtimeCredentialsOf(credentials map[string]any) map[string]any {
 	chainCopyRuntimeCredentialText(credentials, out, "speech_appid")
 	chainCopyRuntimeCredentialText(credentials, out, "speech_token")
 	chainCopyRuntimeCredentialValue(credentials, out, "supported_endpoint_modes")
-	chainCopyRuntimeCredentialValue(credentials, out, "api_key_weights")
 	chainCopyRuntimeCredentialValue(credentials, out, "error_handling_rules")
 	chainCopyRuntimeCredentialValue(credentials, out, "response_inspection_rules")
 	chainCopyRuntimeCredentialValue(credentials, out, "quota_recovery_policy")
@@ -679,20 +554,6 @@ func anyToAnyList(value any) []any {
 		return list
 	}
 	return nil
-}
-
-func anyToFloatList(value any) []float64 {
-	list, ok := value.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]float64, 0, len(list))
-	for _, item := range list {
-		if number, ok := item.(float64); ok {
-			out = append(out, number)
-		}
-	}
-	return out
 }
 
 func chainStreamFailureCount(value sql.NullInt64) int {

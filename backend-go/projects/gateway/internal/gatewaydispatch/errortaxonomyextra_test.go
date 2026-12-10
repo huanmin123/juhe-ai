@@ -1,15 +1,14 @@
 package gatewaydispatch
 
 import (
-	"context"
 	"errors"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
 	"testing"
-	"time"
 )
 
 // 错误分类与纯函数单元测试：errors.go / attempt.go / util.go /
-// providerprotocol.go / apikeyrotation.go / dispatchsegments.go。
+// dispatchsegments.go（api-key 轮换与 providerprotocol 半区已随多 key 退役
+// 删除，2026-12-10）。
 // 断言只依赖标准库；确定性：所有时间通过注入 gatewayupstream.NowMs 控制。
 
 func TestErrorTaxonomyMessagesAndCodes(t *testing.T) {
@@ -399,26 +398,6 @@ func TestDispatchPriorityTierRoundTrip(t *testing.T) {
 	}
 }
 
-func TestCooldownUntilActiveUsesInjectedClock(t *testing.T) {
-	base := int64(1_000)
-	previous := gatewayupstream.NowMs
-	gatewayupstream.NowMs = func() int64 { return base }
-	t.Cleanup(func() { gatewayupstream.NowMs = previous })
-
-	// RFC3339 只有秒精度，未来/过去时间用整秒偏移构造。
-	future := time.UnixMilli(base + 60_000).UTC().Format(time.RFC3339)
-	past := time.UnixMilli(base - 60_000).UTC().Format(time.RFC3339)
-	if !cooldownUntilActive(future) {
-		t.Fatal("未来冷却时间应视为激活")
-	}
-	if cooldownUntilActive(past) {
-		t.Fatal("过期冷却时间不应视为激活")
-	}
-	if cooldownUntilActive("not-a-date") {
-		t.Fatal("无法解析的冷却时间不应视为激活")
-	}
-}
-
 func TestShouldRecordAbortedUpstreamAttempt(t *testing.T) {
 	if shouldRecordAbortedUpstreamAttempt(&UpstreamRequestAbortedError{Message: "请求已取消"}) {
 		t.Fatal("未开始的取消不应记录 aborted 尝试")
@@ -428,23 +407,6 @@ func TestShouldRecordAbortedUpstreamAttempt(t *testing.T) {
 	}
 	if shouldRecordAbortedUpstreamAttempt(errors.New("x")) {
 		t.Fatal("非取消错误不应记录")
-	}
-}
-
-func TestInProcessAPIKeyRotationCounterModuloLoop(t *testing.T) {
-	counter := newInProcessAPIKeyRotationCounter()
-	ctx := context.Background()
-	for expected := 0; expected < 3; expected++ {
-		index, err := counter.NextIndex(ctx, "acc", "round-robin", 3)
-		if err != nil {
-			t.Fatalf("NextIndex: %v", err)
-		}
-		if index != expected {
-			t.Fatalf("第 %d 次取号 = %d", expected+1, index)
-		}
-	}
-	if index, _ := counter.NextIndex(ctx, "acc", "round-robin", 0); index != 0 {
-		t.Fatalf("modulo<=0 应返回 0, got %d", index)
 	}
 }
 

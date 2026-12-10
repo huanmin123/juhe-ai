@@ -22,9 +22,7 @@ func wgNewProbeStoreFixture(t *testing.T) *proberepo.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.EnsureSchema(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	// EnsureSchema 已随账户多 key 退役删除（2026-12-10）：探针族不再建表。
 	return store
 }
 

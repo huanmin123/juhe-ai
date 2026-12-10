@@ -58,6 +58,11 @@ type UsageStatsRecordRow struct {
 	GroupAuthorizationSourceTeamID   *string
 	CreatedAt                        string
 
+	// RawCreatedAt 是选行 SELECT 读到的库内原始 created_at，仅供水位标记按
+	// (created_at, id) 复合定位使用（MarkUsageRecordsConsumed / UsageRecordKey，
+	// BUG-0386）；聚合逻辑一律用规范化后的 CreatedAt。
+	RawCreatedAt string
+
 	// SourceShardKey 由聚合游标写入（SQLite 分片模式），PG 单库为空。
 	SourceShardKey string
 }

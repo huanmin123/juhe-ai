@@ -160,17 +160,8 @@ CREATE TABLE IF NOT EXISTS juhe_business.account_entry_mappings (
   PRIMARY KEY (id),
   UNIQUE (account_id, source_model, source_endpoint_family)
 );
-CREATE TABLE IF NOT EXISTS juhe_business.account_api_key_runtime_states (
-  id text PRIMARY KEY,
-  system_account_id text NOT NULL,
-  account_id text NOT NULL,
-  key_fingerprint text NOT NULL,
-  key_index integer NOT NULL DEFAULT 0,
-  status text NOT NULL DEFAULT 'active',
-  created_at text NOT NULL,
-  updated_at text NOT NULL,
-  UNIQUE (account_id, key_fingerprint)
-);
+-- account_api_key_runtime_states 已随账户多 key 退役删除（2026-12-10，
+-- schema rev46 DROP）：fixture 不再建表，reader 也不再读取。
 CREATE TABLE IF NOT EXISTS juhe_business.proxy_profiles (
   id text PRIMARY KEY,
   enabled boolean NOT NULL DEFAULT true,
@@ -204,7 +195,7 @@ type connectivityProbeRecorder struct {
 	views map[string]*accountprobe.View
 }
 
-func (p *connectivityProbeRecorder) ManualConnectivityDiagnostics(_ context.Context, view *accountprobe.View, _ bool) (*accountquality.ProbeObservation, []accountprobe.PoolKeyAttempt, error) {
+func (p *connectivityProbeRecorder) ManualConnectivityDiagnostics(_ context.Context, view *accountprobe.View, _ bool) (*accountquality.ProbeObservation, error) {
 	p.mu.Lock()
 	if p.views == nil {
 		p.views = map[string]*accountprobe.View{}
@@ -215,7 +206,7 @@ func (p *connectivityProbeRecorder) ManualConnectivityDiagnostics(_ context.Cont
 	return &accountquality.ProbeObservation{
 		Result:   accountquality.ProbeResult{Success: true, StatusCode: &status},
 		Evidence: accountquality.ProbeEvidence{Connectivity: true},
-	}, nil, nil
+	}, nil
 }
 
 func (p *connectivityProbeRecorder) view(accountID string) *accountprobe.View {

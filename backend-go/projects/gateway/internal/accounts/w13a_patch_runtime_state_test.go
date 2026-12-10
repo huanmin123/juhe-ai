@@ -2,11 +2,10 @@ package accounts
 
 // w13a patch_runtime_state.go 未覆盖臂补齐：nextRuntimeState 状态机全分支
 // 直测（disabled/error、冷却重置、过期、clearRetest 代际保留）、
-// applyRuntimeStateColumns 列差异、冷却端口回退、Key 池隔离与保留活跃 Key
-// 判定、操作变更字段查重。
+// applyRuntimeStateColumns 列差异、冷却端口回退、操作变更字段查重。
+//（Key 池隔离与保留活跃 Key 判定用例已随多 Key 退役删除。）
 
 import (
-	"context"
 	"database/sql"
 	"testing"
 	"time"
@@ -134,74 +133,9 @@ type w13aFixedCooldownSettings struct{ minutes int }
 
 func (s w13aFixedCooldownSettings) DefaultTemporaryUnschedulableMinutes() int { return s.minutes }
 
-func TestW13AAPIKeyPoolIsolationArms(t *testing.T) {
-	// 单 Key 池不隔离。
-	if isAccountAPIKeyPoolIsolationEnabled("gpt", "", "openai", "v1", Credentials{"api_keys": []any{"a"}}) {
-		t.Fatal("单 Key 不应隔离")
-	}
-	// 多 Key gpt 账户隔离。
-	if !isAccountAPIKeyPoolIsolationEnabled("gpt", "", "openai", "v1", Credentials{"api_keys": []any{"a", "b"}}) {
-		t.Fatal("多 Key gpt 应隔离")
-	}
-	// generic_http 已退场：空 vendor + generic_http driver 不再放行池隔离。
-	if isAccountAPIKeyPoolIsolationEnabled("", "generic_http", "openai", "v1", Credentials{"api_keys": []any{"a", "b"}}) {
-		t.Fatal("generic_http 多 Key 不得再隔离")
-	}
-	// anthropic 协议档案支持判定（350-352）。
-	if !isAccountAPIKeyPoolIsolationEnabled("other", "", "anthropic", "v1", Credentials{"api_keys": []any{"a", "b"}}) {
-		t.Fatal("anthropic 协议应支持隔离")
-	}
-}
-
-func TestW13ARetainedActiveAPIKeyState(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-	env.seedAccount(t, "acc-w13a-pool", adminID, "w13a-pool", "active")
-
-	current := Credentials{"api_keys": []any{"sk-w13a-a", "sk-w13a-b"}}
-	next := Credentials{"api_keys": []any{"sk-w13a-b", "sk-w13a-c"}}
-	entries := accountAPIKeyEntries(testSecret, current)
-	if len(entries) == 0 {
-		t.Fatal("应解析出 Key 条目")
-	}
-	now := "2026-09-17T00:00:00.000Z"
-	for _, entry := range entries {
-		env.exec(t, `INSERT INTO account_api_key_runtime_states (id, system_account_id, account_id,
-			key_fingerprint, key_index, status, updated_at) VALUES (?, ?, 'acc-w13a-pool', ?, 0, 'active', ?)`,
-			"w13a-rt-"+entry.Fingerprint[:12], adminID, entry.Fingerprint, now)
-	}
-	// 池中保留的 Key 均为 active → 有保留（367-368 之前的 true 返回）。
-	retained, err := env.store.hasRetainedActiveAccountAPIKeyState(context.Background(), env.db,
-		"acc-w13a-pool", current, next)
-	if err != nil || !retained {
-		t.Fatalf("活跃 Key 保留应返回 true：%v %v", retained, err)
-	}
-	// 保留 Key 全部置为非 active → 无保留（374 false 返回）。
-	env.exec(t, `UPDATE account_api_key_runtime_states SET status = 'disabled' WHERE account_id = 'acc-w13a-pool'`)
-	retained, err = env.store.hasRetainedActiveAccountAPIKeyState(context.Background(), env.db,
-		"acc-w13a-pool", current, next)
-	if err != nil || retained {
-		t.Fatalf("无活跃保留应返回 false：%v %v", retained, err)
-	}
-	// 下一池为空 → 提前 false（356-359）。
-	retained, err = env.store.hasRetainedActiveAccountAPIKeyState(context.Background(), env.db,
-		"acc-w13a-pool", current, Credentials{})
-	if err != nil || retained {
-		t.Fatalf("空下一池应返回 false：%v %v", retained, err)
-	}
-	// 查询错误与扫描错误臂（363-365 前半）。
-	if _, err := env.store.hasRetainedActiveAccountAPIKeyState(context.Background(), &w13aFakeQueryer{
-		probe: func() *sql.Row { return env.db.QueryRow("SELECT 1") },
-	}, "acc", current, next); err == nil {
-		t.Fatal("查询错误应上抛")
-	}
-	if _, err := env.store.hasRetainedActiveAccountAPIKeyState(context.Background(), &w13aFakeQueryer{
-		rows: func() (*sql.Rows, error) { return env.db.Query("SELECT 1 AS one") },
-	}, "acc", current, next); err == nil {
-		t.Fatal("扫描错误应上抛")
-	}
-}
+// （TestW13AAPIKeyPoolIsolationArms / TestW13ARetainedActiveAPIKeyState 已随
+// 多 Key 退役删除——池隔离判定与 Key 池保留臂（及其运行态表）一并退役，
+// 见 AI账户多key退役与批量多账户创建设计 §5.2/§5.5。）
 
 func TestW13AChangesHaveField(t *testing.T) {
 	changes := []PatchChange{{Field: "name"}}

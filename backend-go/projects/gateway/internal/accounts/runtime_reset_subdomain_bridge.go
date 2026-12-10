@@ -33,11 +33,6 @@ type (
 	RuntimeAuthorizedBinding = accountsreset.RuntimeAuthorizedBinding
 	// RuntimeAvailabilityClearResult mirrors the clear outcome tuple.
 	RuntimeAvailabilityClearResult = accountsreset.RuntimeAvailabilityClearResult
-	// AccountAPIKeyRuntimeRevalidation mirrors AccountApiKeyRuntimeRevalidateResult.
-	AccountAPIKeyRuntimeRevalidation = accountsreset.AccountAPIKeyRuntimeRevalidation
-	// AccountAPIKeyTransientSelectionState mirrors the consumed projection of
-	// AccountApiKeyRuntimeSelectionState.
-	AccountAPIKeyTransientSelectionState = accountsreset.AccountAPIKeyTransientSelectionState
 	// RuntimeResetResult mirrors AccountRuntimeResetResult.
 	RuntimeResetResult = accountsreset.RuntimeResetResult
 	// RuntimeResetOutcome mirrors AccountRuntimeResetOutcome.
@@ -47,6 +42,9 @@ type (
 )
 
 // 根包历史私有名 → 子域类型别名（测试字面量沿用旧名，字段已随子域导出）.
+// Key 运行态别名（AccountAPIKeyRuntimeRevalidation /
+// AccountAPIKeyTransientSelectionState / resetAPIKeyEntry）已随多 key 机制
+// 退役删除.
 type (
 	resetSummary                         = accountsreset.ResetSummary
 	patchFailureStateInput               = accountsreset.PatchFailureStateInput
@@ -57,7 +55,6 @@ type (
 	authorizedDispatchResetRow           = accountsreset.AuthorizedDispatchResetRow
 	authorizedDispatchResetBinding       = accountsreset.AuthorizedDispatchResetBinding
 	resetDispatchFenceResult             = accountsreset.ResetDispatchFenceResult
-	resetAPIKeyEntry                     = accountsreset.ResetAPIKeyEntry
 )
 
 // ---- StoreBase 适配 + 子域 Service 构造（活字段，无缓存） ----
@@ -110,10 +107,6 @@ func (s *Store) advanceResetDispatchRevision(ctx context.Context, accountID, tra
 	return s.resetService().AdvanceResetDispatchRevision(ctx, accountID, transitionID, nowMS)
 }
 
-func (s *Store) clearResetAPIKeyTransientStates(ctx context.Context, effects RuntimeResetEffects, accountID string, credentials Credentials) (int, error) {
-	return s.resetService().ClearResetAPIKeyTransientStates(ctx, effects, accountID, credentials)
-}
-
 func (s *Store) findResetSummary(ctx context.Context, accountID string, access AccessScope) (*resetSummary, error) {
 	return s.resetService().FindResetSummary(ctx, accountID, access)
 }
@@ -138,14 +131,6 @@ func unchangedAuthorizedResetResult(row authorizedDispatchResetRow, binding auth
 
 func clearAuthorizedFailureStateColumnsForReset(sets map[string]any, row authorizedDispatchResetRow) bool {
 	return accountsreset.ClearAuthorizedFailureStateColumnsForReset(sets, row)
-}
-
-func fingerprintAccountAPIKey(secret, key string) string {
-	return accountsreset.FingerprintAccountAPIKey(secret, key)
-}
-
-func accountAPIKeyEntries(secret string, credentials Credentials) []resetAPIKeyEntry {
-	return accountsreset.AccountAPIKeyEntries(secret, credentials)
 }
 
 func trimSpaces(value string) string {

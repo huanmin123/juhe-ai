@@ -5,7 +5,6 @@ package circuitstore
 // domain/account-status-presentation.ts（payload 只消费 statusBoundary / probe）。
 
 import (
-	"fmt"
 	"strings"
 	"time"
 )
@@ -45,9 +44,6 @@ type availabilityInput struct {
 	lastHealthCheckAt           string
 	lastHealthCheckErrorCode    string
 	lastHealthCheckErrorMessage string
-	apiKeyAllUnavailable        bool
-	apiKeyTotal                 int
-	apiKeyNextProbeAt           string
 	runtimeStatus               string
 	runtimeReason               string
 }
@@ -68,10 +64,8 @@ func accountEffectiveAvailability(input availabilityInput, now time.Time) effect
 	if blocker := instanceAccountAvailability(input, now); blocker != nil {
 		return *blocker
 	}
-	if input.apiKeyAllUnavailable {
-		return blockedAvailability("api_key_pool_unavailable", "Key 全部不可用", "red", "api_key_pool",
-			fmt.Sprintf("账户内 %d 个 API Key 均不可用，后台探测恢复前不会参与调度", input.apiKeyTotal), input.apiKeyNextProbeAt)
-	}
+	// 账户多 key 退役（2026-12-10）：api_key_pool_unavailable 阻塞臂（Key 全部
+	// 不可用）随 account_api_key_runtime_states 表与 api_keys 凭据池删除。
 	if blocker := runtimeAvailabilityBlocker(input); blocker != nil {
 		return *blocker
 	}
@@ -245,7 +239,7 @@ func filterStatusForEffectiveAvailabilityStatus(status string) string {
 	case "source_rate_limited", "instance_rate_limited":
 		return "rate_limited"
 	case "source_temporary_unavailable", "source_cooldown", "instance_temporary_unavailable",
-		"instance_cooldown", "api_key_pool_unavailable", "runtime_local_suppressed",
+		"instance_cooldown", "runtime_local_suppressed",
 		"runtime_half_open", "runtime_precheck_pending", "runtime_precheck_failed":
 		return "temporary_unavailable"
 	case "authorization_expired", "authorization_paused", "authorization_unavailable",
@@ -359,8 +353,6 @@ func presentationMapping(status string) (string, string) {
 		return "error", "retry_check"
 	case "binding_missing":
 		return "binding_missing", "bind_group"
-	case "api_key_pool_unavailable":
-		return "key_pool_unavailable", "retry_check"
 	case "runtime_degraded":
 		return "degraded", "restore_account"
 	case "runtime_local_suppressed":
@@ -383,8 +375,6 @@ func probeFactsPayload(availability *effectiveAvailability, row managementRow, n
 		return nil
 	}
 	switch {
-	case availability.status == "api_key_pool_unavailable":
-		return nil
 	case strings.HasPrefix(availability.status, "runtime_"):
 		return nil
 	case strings.HasPrefix(availability.status, "source_"):

@@ -1,7 +1,8 @@
 package accounts
 
-// w13g DB 流程补测：FindAdvancedDetail、FindCloneContext、Delete、
-// api-key-runtime/revalidate 路由错误臂。
+// w13g DB 流程补测：FindAdvancedDetail、FindCloneContext、Delete。
+//（api-key-runtime/revalidate 路由错误臂与不可达登记已随多 key 机制退役
+// 删除。）
 //
 // 不可达登记（w13g）：
 // - m11_reads.go:330-334.83 / 334.83-337 mappingRows.Scan err 与 343-345
@@ -16,14 +17,9 @@ package accounts
 // - delete.go:71-73 / 77-80 / 84-86 / 97-99 / 100-102 / 106-108 / 110-112 /
 //   115-117 事务内查询/更新/提交错误臂：事务持有唯一连接（SetMaxOpenConns(1)），
 //   事务存活期间外部 db.Exec DDL 会互等挂死，SQLite 内存库无其他故障注入口。
-// - api_key_runtime_revalidate.go:104-107 auth==nil 臂：RequireAdmin /
-//   RequireSession(true) 中间件在最外层拦截匿名请求，处理器内的
-//   AuthContextFrom 恒非 nil。
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -317,97 +313,4 @@ func TestW13GDeleteArms(t *testing.T) {
 			t.Fatal("应写入删除 tombstone")
 		}
 	})
-}
-
-func TestW13GAPIKeyRuntimeRevalidateRouteArms(t *testing.T) {
-	// 变更守卫按 {accountId, expectedConfigRevision} 指纹去重，敏感场景各自
-	// 使用独立账户，避免重放缓存污染断言。
-	scenarios := []struct {
-		name    string
-		account string
-		run     func(t *testing.T, env *testEnv, base string)
-	}{
-		{"bad-json", "acc-w13g-rev-a", func(t *testing.T, env *testEnv, base string) {
-			if code, _ := env.doRaw(t, http.MethodPost, base, "{not-json"); code != http.StatusBadRequest {
-				t.Fatalf("坏 JSON 应 400：%d", code)
-			}
-		}},
-		{"blank-scope", "acc-w13g-rev-b", func(t *testing.T, env *testEnv, base string) {
-			if code, _ := env.do(t, http.MethodPost, base+"?systemAccountId=%20",
-				`{"expectedConfigRevision":1}`); code != http.StatusBadRequest {
-				t.Fatal("空白作用域应 400")
-			}
-		}},
-		{"effects-nil", "acc-w13g-rev-c", func(t *testing.T, env *testEnv, base string) {
-			if code, payload := env.do(t, http.MethodPost, base, `{"expectedConfigRevision":1}`); code != http.StatusInternalServerError {
-				t.Fatalf("未接线 effects 应 500：%d %v", code, payload)
-			}
-		}},
-		{"effects-error", "acc-w13g-rev-d", func(t *testing.T, env *testEnv, base string) {
-			failing := &fakeRevalidateEffects{err: context.DeadlineExceeded}
-			env.store.SetRuntimeResetEffects(failing)
-			if code, payload := env.do(t, http.MethodPost, base, `{"expectedConfigRevision":1}`); code != http.StatusInternalServerError {
-				t.Fatalf("effects 错误应 500：%d %v", code, payload)
-			}
-		}},
-		{"ineligible-empty-reason", "acc-w13g-rev-e", func(t *testing.T, env *testEnv, base string) {
-			failing := &fakeRevalidateEffects{result: AccountAPIKeyRuntimeRevalidation{Eligible: false}}
-			env.store.SetRuntimeResetEffects(failing)
-			code, payload := env.do(t, http.MethodPost, base, `{"expectedConfigRevision":1}`)
-			if code != http.StatusConflict {
-				t.Fatalf("ineligible 应 409：%d %v", code, payload)
-			}
-			if payload["reason"] != "not_supported" {
-				t.Fatalf("缺省 reason：%v", payload)
-			}
-		}},
-	}
-	for _, scenario := range scenarios {
-		t.Run(scenario.name, func(t *testing.T) {
-			env := newTestEnv(t)
-			adminID := env.login(t, "root", "root-pass", "super_admin")
-			env.seedProviderAndDefaultGroup(t, adminID)
-			env.seedM11Account(t, scenario.account, adminID, "w13g-rev", "api_key", "active", Credentials{
-				"api_keys": []any{"sk-a", "sk-b"}, "base_url": "https://api.example.com/v1",
-			})
-			scenario.run(t, env, "/__aisys__/api/accounts/"+scenario.account+"/api-key-runtime/revalidate")
-		})
-	}
-	// accounts 表缺失 → 读错误 500。
-	t.Run("accounts-drop", func(t *testing.T) {
-		env := newTestEnv(t)
-		adminID := env.login(t, "root", "root-pass", "super_admin")
-		env.seedProviderAndDefaultGroup(t, adminID)
-		env.seedM11Account(t, "acc-w13g-rev-z", adminID, "w13g-rev-z", "api_key", "active", Credentials{
-			"api_keys": []any{"sk-a", "sk-b"}, "base_url": "https://api.example.com/v1",
-		})
-		env.store.SetRuntimeResetEffects(&fakeRevalidateEffects{})
-		env.exec(t, `DROP TABLE accounts`)
-		base := "/__aisys__/api/accounts/acc-w13g-rev-z/api-key-runtime/revalidate"
-		if code, _ := env.do(t, http.MethodPost, base, `{"expectedConfigRevision":1}`); code != http.StatusInternalServerError {
-			t.Fatal("accounts 缺失应 500")
-		}
-	})
-}
-
-func TestW13GIneligibleRevalidateMessages(t *testing.T) {
-	// revalidateIneligibleMessage 全枚举。
-	cases := map[string]string{
-		"account_not_active":       "账户当前未启用",
-		"account_unschedulable":    "账户当前不可调度",
-		"config_revision_conflict": "请刷新后重试",
-		"account_not_found":        "账户不存在或已删除",
-		"no_revalidatable_key":     "没有可重新验证",
-		"whatever":                 "不是启用中的多 Key API Key 池",
-	}
-	for reason, want := range cases {
-		if got := revalidateIneligibleMessage(reason); !strings.Contains(got, want) {
-			t.Fatalf("%s → %s 不含 %s", reason, got, want)
-		}
-	}
-	// 序列化烟测：payload 键序无关。
-	raw, err := json.Marshal(map[string]any{"reason": "not_supported"})
-	if err != nil || !strings.Contains(string(raw), "not_supported") {
-		t.Fatalf("json：%v %v", string(raw), err)
-	}
 }

@@ -167,11 +167,11 @@ func TestRedisStoreMainProbeFenceAndJ1(t *testing.T) {
 		t.Fatalf("fence blocked = %+v err = %v", blocked, err)
 	}
 	// owner 不匹配的清理失败。
-	cleared, err := store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: permit.CapabilityHash, KeyFingerprint: "fp-1", DispatchRevision: 3, OwnerID: "ghost"}, "fp-1")
+	cleared, err := store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: permit.CapabilityHash, DispatchRevision: 3, OwnerID: "ghost"})
 	if err != nil || cleared {
 		t.Fatalf("ghost clear = %v err = %v", cleared, err)
 	}
-	cleared, err = store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: permit.CapabilityHash, KeyFingerprint: "fp-1", DispatchRevision: 3, OwnerID: "main-1"}, "fp-1")
+	cleared, err = store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: permit.CapabilityHash, DispatchRevision: 3, OwnerID: "main-1"})
 	if err != nil || !cleared {
 		t.Fatalf("clear = %v err = %v", cleared, err)
 	}
@@ -179,7 +179,7 @@ func TestRedisStoreMainProbeFenceAndJ1(t *testing.T) {
 	if err := store.RecordMainProbeFailure(ctx, capability, permit); err != nil {
 		t.Fatal(err)
 	}
-	deferred, err := store.DeferMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: permit.CapabilityHash, KeyFingerprint: "fp-1", DispatchRevision: 3, OwnerID: "main-1"})
+	deferred, err := store.DeferMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: permit.CapabilityHash, DispatchRevision: 3, OwnerID: "main-1"})
 	if err != nil || !deferred {
 		t.Fatalf("defer = %v err = %v", deferred, err)
 	}

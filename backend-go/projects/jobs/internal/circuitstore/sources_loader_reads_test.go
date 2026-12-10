@@ -12,8 +12,9 @@ import (
 	"encoding/json"
 )
 
-// stubPoolCredentials 解码 {"keys":[...]} envelope 并按 keys 数量返回 key 池
-// （loadAPIKeyRuntimeSummaries 的隔离与汇总依赖可 Mock）。
+// stubCredentials 仅保留凭据解密（账户多 key 退役，2026-12-10：原
+// stubPoolCredentials 的 Key 池提取方法与 loadAPIKeyRuntimeSummaries 隔离
+// 汇总依赖随 account_api_key_runtime_states 表退役删除）。
 type stubPoolCredentials struct{}
 
 func (stubPoolCredentials) DecryptCredentials(envelope string) (map[string]any, error) {
@@ -22,16 +23,6 @@ func (stubPoolCredentials) DecryptCredentials(envelope string) (map[string]any, 
 		return nil, err
 	}
 	return decoded, nil
-}
-
-func (stubPoolCredentials) AccountAPIKeyEntries(credentials map[string]any) []APIKeyPoolEntry {
-	rawKeys, _ := credentials["keys"].([]any)
-	entries := make([]APIKeyPoolEntry, 0, len(rawKeys))
-	for index, key := range rawKeys {
-		fingerprint, _ := key.(string)
-		entries = append(entries, APIKeyPoolEntry{ID: fingerprint, Fingerprint: fingerprint, Index: index})
-	}
-	return entries
 }
 
 // newSourcesRow 构造最小 managementRow（owner 行默认，按需覆写授权面）。

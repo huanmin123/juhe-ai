@@ -14,7 +14,7 @@ HTTP 状态码、错误码、错误类型和正文可以作为脱敏审计事实
 
 ## 2. 状态变更授权来源
 
-账户、Key、代理、模型和供应商的**具体业务语义状态**只能由用户显式配置的账户错误策略，或本文件明确的受控系统继承策略授权变更。账户 `credentials.error_handling_rules` 命中后，可以按用户配置执行切号、限流、临时不可调用或异常动作；这是执行用户意图，不是系统猜测上游语义。当前唯一系统继承例外是 `system.upstream_insufficient_quota`：仅 HTTP `402`/`403`（稳定额度错误码或高置信余额/额度文本），或带稳定额度错误码的 HTTP `429` 时，才进入额度恢复状态；429 不读文本、裸 429 与普通频控（`AccountRateLimitExceeded` 等）不得命中。对 API Key，优先遵守已校验的供应商恢复时间；没有可靠时间时使用账户 `quota_recovery_policy` 的 duration 策略，默认 60 分钟并由账户/Key canonical seed 在恢复间隔的全局窗口内稳定错峰。系统规则仍优先于账户自定义规则。多 Key 只写失败 fingerprint，通用模式连续确认 30 天后该 Key 进入人工恢复的 `error`。Key 级 `error` 与 `disabled` 都是人工终态：任何被动失败写入（Key 冷却失败登记、Key 级系统额度失败登记，含 UPDATE 与 INSERT ... ON CONFLICT 两条写臂）都必须以 `status NOT IN ('disabled','error')` 守卫跳过，不得把 `error` 改写回 `rate_limited`/`temporary_unavailable`；只有人工恢复动作或本文件授权的匹配恢复证据可以改变它。裸 `403`、泛化 `quota`、权限或内容策略语义不得命中。该规则不写入 `credentials.error_handling_rules`、`system_settings` 或静态 system registry；`quota_recovery_policy` 仅保存账户可配置的恢复参数，授权实例只读继承有效投影。系统还可以依据受控的独立可用性探针写入通用 `temporary_unavailable`，但不得把探针返回的状态码、错误码或正文解释成限流、凭据失效、永久异常等具体原因。
+账户、代理、模型和供应商的**具体业务语义状态**只能由用户显式配置的账户错误策略，或本文件明确的受控系统继承策略授权变更（原「Key 级业务语义状态」域已随 2026-12-10 多 key 退役整体删除，状态收口为账户维度）。账户 `credentials.error_handling_rules` 命中后，可以按用户配置执行切号、限流、临时不可调用或异常动作；这是执行用户意图，不是系统猜测上游语义。当前唯一系统继承例外是 `system.upstream_insufficient_quota`：仅 HTTP `402`/`403`（稳定额度错误码或高置信余额/额度文本），或带稳定额度错误码的 HTTP `429` 时，才进入额度恢复状态；429 不读文本、裸 429 与普通频控（`AccountRateLimitExceeded` 等）不得命中。对 API Key 账户，优先遵守已校验的供应商恢复时间；没有可靠时间时使用账户 `quota_recovery_policy` 的 duration 策略，默认 60 分钟并由账户 canonical seed 在恢复间隔的全局窗口内稳定错峰。系统规则仍优先于账户自定义规则。系统额度继承对额度型上游按账户维度收敛（原「多 Key 只写失败 fingerprint、通用模式 30 天确认后该 Key 进入 `error`、Key 级 `error`/`disabled` 人工终态及其被动写守卫」的 Key 级状态机已随多 key 退役删除；账户级 `error`/`disabled` 仍为人工终态语义，被动失败写不得把 `error` 改写回 `rate_limited`/`temporary_unavailable`，只有人工恢复动作或本文件授权的匹配恢复证据可以改变）。裸 `403`、泛化 `quota`、权限或内容策略语义不得命中。该规则不写入 `credentials.error_handling_rules`、`system_settings` 或静态 system registry；`quota_recovery_policy` 仅保存账户可配置的恢复参数，授权实例只读继承有效投影。系统还可以依据受控的独立可用性探针写入通用 `temporary_unavailable`，但不得把探针返回的状态码、错误码或正文解释成限流、凭据失效、永久异常等具体原因。
 
 传输电路是独立的、非语义状态机，只能记录连接失败、响应头未到达、读取中断、超时或完整 framing 等可观察传输事实。业务请求的首个传输失败只能形成待确认事实；账户级升级必须使用隔离的独立证据、租约和 CAS / generation，恢复必须由独立后台传输探针确认。传输电路不得维护 HTTP 状态码、错误码、错误类型或正文关键词白名单。
 
@@ -58,7 +58,7 @@ OAuth Access Token 刷新链路已于 2026-11-30 随 OAuth 账户退场删除，
 
 已知 JSON 协议的非流式 `2xx` 必须在下游提交前完成完整的 JSON 与协议结构验证。上游伪造 `content-type`、返回畸形 JSON、结构缺字段，或正文超过固定验证窗口时，网关必须终止为 `502` 和 `upstream_protocol_error`；不得先透传未验证正文，再把该 attempt 记为成功。该限制不适用于本来就是二进制下载的未知协议路径。
 
-账户 `credentials.error_handling_rules` 与受控系统继承策略的动作只决定当前账户状态副作用，不决定当前请求是否切号：`retry_next` 只切号，`rate_limited`、`temp_unschedulable`、`error_disabled` 在写入对应账户状态后同样排除当前账户并继续切号；未匹配任一策略的完整非 `2xx` 也按统一 `response.ok=false` 规则切号。`system.upstream_insufficient_quota` 命中后不投递低上下文 `request_failure` 探测，避免其与明确的 `rate_limited` 状态竞争。只有同账户兄弟 Key 轮换仍需要 `retry_next` 明确授权。
+账户 `credentials.error_handling_rules` 与受控系统继承策略的动作只决定当前账户状态副作用，不决定当前请求是否切号：`retry_next` 只切号，`rate_limited`、`temp_unschedulable`、`error_disabled` 在写入对应账户状态后同样排除当前账户并继续切号；未匹配任一策略的完整非 `2xx` 也按统一 `response.ok=false` 规则切号。`system.upstream_insufficient_quota` 命中后不投递低上下文 `request_failure` 探测，避免其与明确的 `rate_limited` 状态竞争。（原「同账户兄弟 Key 轮换需要 `retry_next` 明确授权」约束已随 2026-12-10 多 key 退役失去对象，账户凭据恒单 Key。）
 
 **事实登记（请求级提前耗尽与负面缓存，2026-10-25 实施）**：[请求级提前耗尽与负面缓存](请求级提前耗尽与负面缓存设计.md)是既有耗尽出口的快速到达，不构成账户 / Key / 供应商健康事实。其计数输入只有"完整非 `2xx` 的候选拒绝"这一结构事实（不解析状态码 / 错误码语义，不维护状态码或错误码黑白名单）；达到合取阈值（同上游模型桶内 ≥3 只不同账户且合计 ≥5 次）后停止扫描该桶剩余候选、进入既有统一耗尽出口，不写 `accounts.status`、Key 运行态、共享质量、传输电路、代理健康或供应商状态，不改变切号准入（切号仍是完整非 `2xx` 的统一无条件行为）；账户错误策略命中的失败同样计入其计数（计数语义"请求被多少只账户拒绝"与账户侧副作用正交）。
 
@@ -71,7 +71,7 @@ DNS 解析类失败（`upstream_dns`，含 NXDOMAIN）**不得设置短窗终态
 
 当前来源级避让由公共网关失败路径统一消费：Codex Responses SSE 或 `/responses/compact` 在公共来源作用域下再加入精确 `turnId` 子键，使同一 turn 下多个账户互不覆盖；Claude Code、Gemini 和通用协议请求直接使用公共来源作用域。后续供应商必须接入公共来源层，不能重新拼接外部字段或把协议资源冒充会话。每次 activation 只异步投递同一账户 runtime/config generation 的共享健康检查；control 拒绝、网络失败或 worker 入队失败按 fence 结算 `unknown`，保留短避让且不写账户或 circuit 状态。
 
-该避让只重排同一 dispatch priority tier 内的候选，不能越过健康的高优先级或 fallback 层，也不能泄漏到其他来源、API Key、endpoint 或协议。它不改变账户、Key、账户 circuit 或共享账户可用性；同一 API Key 来源发生路由切换时允许连续。Codex `committed_retry_signal`、其他客户端专属 retryable 语义和普通 availability probe 都不是 transport 证据；账户级 `temporary_unavailable` 仍只能由用户显式策略或独立探活按既有阈值、配置版本和观察栅栏写入；系统额度规则对多 Key API Key 只写当前 Key 的 `rate_limited`，通用模式 30 天后才允许该 Key 进入 `error`，明确 reset 信号不得进入该终局。
+该避让只重排同一 dispatch priority tier 内的候选，不能越过健康的高优先级或 fallback 层，也不能泄漏到其他来源、API Key、endpoint 或协议。它不改变账户、账户 circuit 或共享账户可用性；同一 API Key 来源发生路由切换时允许连续。Codex `committed_retry_signal`、其他客户端专属 retryable 语义和普通 availability probe 都不是 transport 证据；账户级 `temporary_unavailable` 仍只能由用户显式策略或独立探活按既有阈值、配置版本和观察栅栏写入；系统额度继承按账户维度收敛（原「多 Key API Key 只写当前 Key 的 `rate_limited`、通用模式 30 天后进 `error`」的 Key 级规则已随 2026-12-10 多 key 退役删除），明确 reset 信号不得进入终局。
 
 可用性探活按 `account runtime scope + probe kind + config revision` 共享单飞。Redis runtime state 为多实例权威，memory 仅单机进程内回退；同一 generation 只有 owner 可实际执行，source-only joined 触发不得追加真实上游 probe 或 retry-queue follow-up。若同一 worker 执行中已存在普通 `request_failure`，它保留一个延迟尾随任务，待 foreign owner 租约结束后重新获取 generation；这是账户级确认，不能被 source-only joined 语义吞掉。Codex 来源 activation 把 HMAC `stateKey`、账户、`sourceGeneration`、runtime/config、`probeGeneration` 组成有界 source fence（单 generation 至多 64 条），随健康检查 dispatch/IPC 交给真实 worker；worker 完成后回传同一 fence，由持有 gateway 状态的进程只执行 `stateKey + accountId + sourceGeneration` 的精确清理。worker 不得依赖另一个进程的 memory Map，也不得按账户清 Codex 状态。
 
@@ -89,11 +89,11 @@ source-only owner 的 `complete_success` 只清该 generation 中完全匹配的
 
 未知 transport failure 不再使用同一凭据原地重试 token。中间失败形成审计/使用记录事实，并可投递限频的独立健康检查，但不写电路 confirmation、共享质量、Key/账户状态、客户端 IP 避让、代理或上游桶；共享状态必须等待独立探针确认。
 
-同一账户的多个 Key 只有在实际命中 `retry_next` 后才能在本请求内继续按池顺序选择；未知失败不得轮换兄弟 Key。跨账户重复的同一物理凭据在一个请求内只允许命中一次；显式重试仍受总墙钟和 attempt 预算约束。安全预算截断与真实 Key 池穷尽必须使用不同审计结果，均不得写成 Key 或账户死亡。
+账户失败直接进入既有账户级失败流水线（错误策略匹配 → 账户冷却 / 熔断 / 请求内切账户 / 切分组）；跨账户重复的同一物理凭据在一个请求内只允许命中一次；显式重试仍受总墙钟和 attempt 预算约束。安全预算截断与真实候选穷尽必须使用不同审计结果，均不得写成账户死亡。（原「同账户多 Key 按 `retry_next` 池顺序轮换、未知失败不轮换兄弟 Key」的 Key 池语义已随 2026-12-10 多 key 退役删除，账户凭据恒单 Key。）
 
 OAuth / Google OAuth 账户及其 token 刷新、重新授权和 401 自动刷新重试链路已于 2026-11-30 全量退场；`oauthmgmt` 刷新实现、jobs `oauthrefresh` 刷新/保活任务、OAuth 账户锁与 `oauth_credentials_rotated` 失效面均已删除。现行 chat 域账户只有 API Key，完整上游 `401` 只按账户级 `error_handling_rules` 或既有候选切换处理，不存在网关内凭据自动刷新、刷新节流或刷新后同账户重试。
 
-jobs 写入账户 `status`、冷却时间或时间计划闸门后（含 J1 outcome 投影、cleanuprepo 孤儿账户逻辑删除，以及冷却复测 `account_api_key_runtime_states` 的 Key 成功/失败写和 precheck 账户状态写），在 PG 事务提交成功后按变更账户 ID bump 共享状态序号 `juhe-ai:{<namespace>:oauth}:version:state:account:<account_id>`（`oauth` 为历史命名空间名，只增不减、带 TTL、不依赖时钟）；Key 运行态写按来源账户 + 授权实例展开，`DeferKeyProbe` 只推进 `next_probe_at`，不 bump。gateway `gatewayruntimecache` 每次命中 runtime 缓存时以单次 MGET 同时读取凭据版本与本次派发涉及账户/API Key 的状态序号，任一序号变化即重载 PG 快照，候选过滤仍由既有 SQL 完成。正常路径下一次请求即可见；若状态写入与快照装载并发，该次变化最坏退回既有 60 秒窗口。序号键缺失按 0 处理；Redis 不可用时回退既有 60 秒缓存 TTL，不阻塞请求。写入方不得在 PG 提交前 bump，也不得跳过 bump 后仍宣称跨进程可见；该机制只缩短“PG 已提交状态”的可见延迟，不复制状态机、不改变任何账户状态判定。
+jobs 写入账户 `status`、冷却时间或时间计划闸门后（含 J1 outcome 投影、cleanuprepo 孤儿账户逻辑删除与 precheck 账户状态写；原「冷却复测 `account_api_key_runtime_states` 的 Key 成功/失败写」已随 2026-12-10 多 key 退役随表删除），在 PG 事务提交成功后按变更账户 ID bump 共享状态序号 `juhe-ai:{<namespace>:oauth}:version:state:account:<account_id>`（`oauth` 为历史命名空间名，只增不减、带 TTL、不依赖时钟）。gateway `gatewayruntimecache` 每次命中 runtime 缓存时以单次 MGET 同时读取凭据版本与本次派发涉及账户/API Key 的状态序号，任一序号变化即重载 PG 快照，候选过滤仍由既有 SQL 完成。正常路径下一次请求即可见；若状态写入与快照装载并发，该次变化最坏退回既有 60 秒窗口。序号键缺失按 0 处理；Redis 不可用时回退既有 60 秒缓存 TTL，不阻塞请求。写入方不得在 PG 提交前 bump，也不得跳过 bump 后仍宣称跨进程可见；该机制只缩短“PG 已提交状态”的可见延迟，不复制状态机、不改变任何账户状态判定。
 
 客户端重试是新的网关请求，不继承上次请求的失败游标。新请求必须基于当时的优先级、质量、速度、可用状态、全局轮换游标和恢复结果重新选择；因此高优先级账户已经恢复时可以重新选择高优先级账户，而不是机械延续到上次失败账户的下一个号码。
 
@@ -159,7 +159,7 @@ Key 冷却探针的 success、transport failure 和 neutral defer 都必须携�
 - Redis 和 memory 的并发写入、迟到成功/失败、恢复租约和 generation 结果一致。
 - 首次失败及两个独立 confirmation 才能 `OPEN`；同一坏会话高并发始终不能自证死亡，低流量 `SUSPECT` 可由后台探针最终恢复或打开。
 - `SUSPECT` 探针 unknown 保持 generation/计数不变并渐进退避；大量 unknown 不得在 due 队列形成零间隔热循环，也不得推进 `OPEN`。
-- 3 个、6 个和超大 Key 池按顺序唯一尝试；真实池穷尽、64-attempt 安全截断和总墙钟截断可区分且都不污染共享状态。
+- 多候选（3 个、6 个和超大候选集）按顺序唯一尝试；真实候选穷尽、64-attempt 安全截断和总墙钟截断可区分且都不污染共享状态（原「Key 池」维度表述随 2026-12-10 多 key 退役收口为账户候选）。
 - 客户端下一次请求根据当时的质量、速度、优先级和恢复状态重新选号，不延续上次请求的候选游标。
 - 普通事件中的 `error/code/message` 字段保持中性；只有协议声明的失败事件结构触发当前请求失败收尾，输出后稳定结束且不切号。
 - 父账户升级阈值不能配置到 3 以下；两个 OPEN scope、同 scope 重复失败和伪造较大 failure count 均不得升级，第三个当前 OPEN 独立 scope 才能在配置窗口内升级。

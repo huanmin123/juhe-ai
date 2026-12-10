@@ -1,8 +1,10 @@
 # AI 账户主探测与 Key-模型短屏蔽修复设计
 
+> **Key 维度收口标注（2026-12-10 多 key 退役批）。** 本文撰写时账户内多 Key 机制尚在，文中「CapabilityKey = credentialSourceAccountId + keyFingerprint + 模型/入口/映射 + dispatchRevision」等 key 维度表述已随多 key 退役**收口为账户维度**：`CapabilityKey` 删除 `KeyFingerprint` 字段，capability 身份变为「凭据来源账户 × 客户端模型 × 协议形态 × 最终上游模型 × dispatchRevision」（`CapabilityHash` 算法随之变化，Redis 键族 `gateway-account-circuit-key-model:*` 存量键因 hash 失配作废重建）；「Key 池」「兄弟 Key」「逐 Key 池」相关段落失去对象。机制本体（主探测唯一决定账户状态、非主模型短屏蔽、恢复探针、permit 准入）保留，只是不再有 Key 维度。权威契约见 [AI账户多key退役与批量多账户创建设计](AI账户多key退役与批量多账户创建设计.md) §5.6；下文历史表述按此标注理解。
+
 > **历史截面提示。** 本文部分段落撰写于 Node 过渡期，涉及 Node 进程生命周期 / Node worker 承载的句子为历史截面（Node 已于 2026-09-05 归档清零，现行后端为 Go 三项目 `backend-go/projects/{gateway,jobs,maintenance}`，见 `docs/architecture/架构总览.md` 终局声明），不构成当前实现或操作授权。
 
-> 状态：最终实现契约 v1.2，Go 已按本契约落地（2026-11-22 回正：原「代码尚未落地」头注过期——Key-模型短屏蔽已由 gateway `internal/gatewayaccounteffects/keymodelruntime.go`（退避 5s/15s/1m/5m）与 jobs `internal/keymodelrecovery`（1s 扫描、3 次恢复阈值、2 分钟 gap）及 `key-model-memory-recovery` 任务实现，常量与本文 §4.7 逐字一致）。
+> 状态：最终实现契约 v1.2，Go 已按本契约落地（2026-11-22 回正：原「代码尚未落地」头注过期——Key-模型短屏蔽已由 gateway `internal/gatewayaccounteffects/keymodelruntime.go`（退避 5s/15s/1m/5m）与 jobs `internal/keymodelrecovery`（1s 扫描、3 次恢复阈值、2 分钟 gap）及 `key-model-memory-recovery` 任务实现，常量与本文 §4.7 逐字一致；2026-12-10 起 key 维度随多 key 退役收口为账户维度，见文首标注）。
 >
 > 本文是本轮生产调度问题的唯一实现依据，并覆盖 [AI 账户多模型能力健康与精确隔离设计](AI账户多模型能力健康与精确隔离设计.md) 在“非主模型短屏蔽”部分的早期目标方案。它是对现有账户健康探测、API Key 故障隔离和网关调度的局部修复，不采用重做整套多模型账户健康聚合的方案。实现、测试、运行态验证和发布门禁完成前，不能把本文当作已上线能力。文中“固定”参数不得被实现者替换为环境默认值、随机值或未记录的配置；需要调整必须先修改本文并重新走评审。
 
@@ -92,14 +94,13 @@ MainProbe = healthCheckModel + healthCheckEndpointMode + 当前有效映射
 - 授权实例使用来源账户作为 `credentialSourceAccountId`；
 - 授权实例自己的分组、额度、调度开关、到期、冷却和本地避让仍独立执行。
 
-来源账户和授权实例若最终使用相同 `credentialSourceAccountId + keyFingerprint + 模型/入口/映射 + dispatchRevision`，就是同一个物理 `CapabilityKey`，共享 foreground permit 和已确认的 `OPEN`，避免不同实例同时打穿同一上游连接。授权实例自己的分组、额度、状态、到期、代理或映射不同会先经过独立硬门禁；任一字段使最终 CapabilityKey 不同，就不能共享屏蔽。只有已经真实到达上游的 `upstream_not_complete` 才能跨实例写共享 `OPEN`，本地校验、候选为空、`busy`、取消或 `unknown` 不得广播。
+来源账户和授权实例若最终使用相同 `credentialSourceAccountId + 模型/入口/映射 + dispatchRevision`，就是同一个物理 `CapabilityKey`，共享 foreground permit 和已确认的 `OPEN`，避免不同实例同时打穿同一上游连接（原「+ keyFingerprint」组成项已随 2026-12-10 多 key 退役从 CapabilityKey 删除）。授权实例自己的分组、额度、状态、到期、代理或映射不同会先经过独立硬门禁；任一字段使最终 CapabilityKey 不同，就不能共享屏蔽。只有已经真实到达上游的 `upstream_not_complete` 才能跨实例写共享 `OPEN`，本地校验、候选为空、`busy`、取消或 `unknown` 不得广播。
 
 ### 4.3 Key-模型路由键
 
 ```text
 CapabilityKey =
   credentialSourceAccountId
-  + keyFingerprint
   + clientModel
   + clientEndpointFamily
   + finalUpstreamModel
@@ -107,7 +108,9 @@ CapabilityKey =
   + dispatchRevision
 ```
 
-`keyFingerprint` 只使用现有脱敏指纹。不得放入 prompt、工具参数、采样参数、用户正文、token 或明文 Key。映射目标或入口不同，必须形成不同键；凭据、Base URL、协议、模型映射、Key 池或授权变化必须推进 `dispatchRevision`。
+> 2026-12-10 多 key 退役批：原组成项 `keyFingerprint` 已删除（`keymodelruntime.go` CapabilityKey 现为上述 6 字段），`CapabilityHash` 算法随之变化；Redis 键族 `gateway-account-circuit-key-model:*` 存量键因 hash 失配作废重建。
+
+脱敏指纹（如仍出现在历史观测字段中）不得放入 prompt、工具参数、采样参数、用户正文、token 或明文 Key。映射目标或入口不同，必须形成不同键；凭据、Base URL、协议、模型映射或授权变化必须推进 `dispatchRevision`（原「Key 池变化推进 dispatchRevision」随多 key 退役失去对象）。
 
 ### 4.4 运行态 phase
 
@@ -168,7 +171,7 @@ CapabilityKey =
 | `requestIntentLimit` | `8` 个 CapabilityKey/请求 | 防止一次多账户重试扇出无限失败意图，超出只记录诊断 |
 | `j1ConfirmationDebounce` | `2 分钟/来源账户/revision` | 非主模型失败触发 J1 主探测确认的限频；不创建第二个 J1 owner |
 | `foregroundInFlightLimit` | `2` | 同一精确 CapabilityKey 尚未达到协议 `precommit` 的业务请求上限；不是账户并发上限 |
-| `foregroundQueueWait` | `最多 1,200 ms`，且不得超过当前 request 的剩余 wall budget | 当前候选均被前置闸门占用时，只等待一次状态变化并重新枚举；不建立无界队列，也不读取账户并发重试环境变量 |
+| `foregroundQueueWait` | `最多 1,200 ms`，且不得超过当前 request 的剩余 wall budget | 当前候选均被前置闸门占用时，分段轮询等待并重查准入（2026-12-10 多 key 退役收口：候选为账户×模型维度，原「等待一次状态变化后重新枚举换 Key」语境随池退役收口为候选内原地重查）；不建立无界队列，也不读取账户并发重试环境变量 |
 | `foregroundRedisOperationTimeout` | `100 ms/次`，使用同一 attemptId 在 `50 ms` 后最多重试 1 次 | 准入、失败封口和释放的热路径 Redis 上限；最坏等待不超过 `250 ms`，仍失败则精确 fail-closed 并记录原始错误；生产启用前必须验证 Redis p99 小于该上限 |
 | `foregroundPrecommitLease` | `90 秒` | 前置 permit 的可续租故障自愈租约；正常请求在首帧/终态提前释放，进程崩溃后最多遗留 90 秒 |
 | `foregroundLeaseRenewInterval` | `30 秒` | 尚未 `precommit` 时续租；续租失败立即取消该 upstream attempt 并按第 5 节结算，不能继续持有失去的 permit |
@@ -232,7 +235,7 @@ unknown
 ```text
 请求 A 且完整命中 MainProbe
   -> 只申请 foreground permit 吸收同波次并发，不写 Key-模型短屏蔽
-  -> permit busy 时释放账户槽并按现有 Key 轮换/候选继续
+  -> permit busy 时释放账户槽，foregroundQueueWait 有界等待并重查准入，窗口耗尽按候选继续（2026-12-10 多 key 退役收口后无 Key 轮换臂）
   -> 首个真实失败建立 mainProbeFence，继续/复用 J1 主探测确认
   -> 按 J1 request_failure 规则投递主探测确认
   -> 账户状态仍只由 J1 决定
@@ -302,16 +305,16 @@ CapabilityKey + requestId + attemptId + dispatchRevision + observedAt + sourceFe
 4. `HALF_OPEN` 首次成功进入 `RECOVERING`；`RECOVERING` 在计数未达到 3 时按 `recoveringProbeInterval=10 秒` 安排下一次 continuation，达到 3 才回到 `CLOSED`。计数为 0 的 `CLOSED` 才表示可正常派发。
 5. `upstream_not_complete` 将计数清零，回到 `OPEN` 并按固定退避延长 `retryAt`；这表示真实探测失败，不等同于排队超时。
 6. `unknown` 或取消不改变能力结论；仍持有有效 lease 的 owner 释放 lease 后按探测前稳定态返回：原计数为 0 时回到 `OPEN`，原计数大于 0 时回到 `RECOVERING`，两者均设置 `retryAt=now+10 秒` 且不增加 `backoffAttempt`、不修改成功计数或成功时间。失租和 CAS 冲突的 worker 没有写回权，只丢弃本地结果，由当前 owner 的权威 state 决定后续；配置变化的结果标记 `STALE`，旧 generation/revision 不得写回。
-7. 成功只清理同一个 Key-模型，不清理同账户其他 Key、其他模型或账户状态。
+7. 成功只清理同一个模型能力（账户维度 capability），不清理同账户其他模型或账户状态（原「同一个 Key-模型 / 同账户其他 Key」表述随 2026-12-10 多 key 退役收口为账户维度）。
 8. `HALF_OPEN` 的探测租约到期（Redis lease 键随 45 秒 TTL 消失）后，该 state 重新进入 due 扫描：新 worker 的 acquire 允许在 `phase=HALF_OPEN` 且租约不存在时接管，生成新 lease 作为新 fence（generation/dispatchRevision 不变）；旧 owner 的 `Settle` 因 lease ID/过期被拒绝，`Commit` 因 lease 键不匹配返回 `stale`。租约仍有效时不得接管。该接管检查与 `SET NX PX` 在同一 Lua 内原子完成，不引入脚本外读-改-写窗口。
 9. 扫描必须逐项隔离坏 state：due 成员对应的 state 缺失、JSON 解析失败或 capabilityHash 不匹配时，对该成员 `ZREM` 并记录仅含 capabilityHash 前缀的告警后继续处理其余项；只有 Redis 基础设施错误（连接、GET/ZREM 失败等）才让整轮扫描返回错误。
-10. 恢复/显式账户装载构建 Key 池时必须排除 `account_api_key_runtime_states.status='disabled'` 的指纹；该账户可用 Key 为空时返回可识别的「无可用 Key（全部 disabled）」错误，不向上游发送任何请求。
+10. （已随 2026-12-10 多 key 退役删除）原「恢复/显式账户装载构建 Key 池时排除 `account_api_key_runtime_states.status='disabled'` 指纹、全部 disabled 返回无可用 Key 错误」的人工地禁 Key 剔除逻辑随两表 DDL 退役失去对象；账户凭据恒单 Key，人工停用走账户级 `status`。
 
 `recoveryContinuationGlobalReserve=8` 和 `recoveryContinuationSourceReserve=1` 是从全局 32、来源 2 中划出的可借用保留槽。没有到期 continuation 时，普通 `OPEN` probe 可以借用；一旦 continuation 到期，新的普通 probe 不得再占用该槽，已运行的普通 probe 不强杀，空闲后优先服务最老的 continuation。`recoveryContinuationStartSLO=45 秒` 是到期后的启动目标，不是把排队视为失败的计时器；若到期 continuation 因容量持续超过该目标，只产生 `recovery_continuation_slo_breach` 告警并按最老项优先，不能清零成功计数。该保留吞吐不能覆盖无限恢复积压，生产启用前必须用实际探测耗时验证来源级和全局级队列不会持续超标。
 
 `lastRecoverySuccessAt` 只属于当前 `generation + dispatchRevision` 的成功序列：首次真实失败从 `CLOSED` 创建新 generation 时必须清空；达到 3 次成功转为 `CLOSED` 后也不把旧成功时间带入下一次 generation。它不能复用 `lastObservedAt`，也不能在扫描、排队、失租或状态读取时刷新。
 
-恢复不能用 `healthCheckModel` 代替实际失败模型，也不能用 Key-2 的成功恢复 Key-1。
+恢复不能用 `healthCheckModel` 代替实际失败模型（原「不能用 Key-2 的成功恢复 Key-1」约束随多 key 退役失去对象，capability 恒账户维度）。
 
 ### 8.3.1 状态转换表
 
@@ -348,7 +351,7 @@ CapabilityKey + requestId + attemptId + dispatchRevision + observedAt + sourceFe
   -> 上游发送
 ```
 
-如果 `foreground admission` 返回 `busy`，Node 必须立即释放刚拿到的账户并发槽，不得在闸门等待期间占着账户槽；随后把当前 Key 加入本请求的临时排除集，按现有 Key 游标尝试同账户其他 Key，再按原有账户/分组候选顺序继续。只有所有候选都因闸门 `busy` 或既有并发容量暂不可用时，才复用 `foregroundQueueWait` 等待一次共享 Redis admission 事件并重新枚举；等待前和唤醒后都必须重读 state，不能依赖通知不丢失；不创建独立的无界请求队列。
+如果 `foreground admission` 返回 `busy`，Go 网关不得把它当健康失败处理（不写 `key_model OPEN`、不触发 J1）；busy 是容量而非健康，在 `foregroundQueueWait`（最多 1,200 ms，且受当前 request 剩余 wall budget 扣最终响应预留收口）内按 poll 步长分段等待，每段结束重读 state 并重查准入一次：获得许可继续前台路径，窗口耗尽仍 `busy` 时按候选预备期跳过并按原有账户/分组候选顺序继续。历史「把当前 Key 加入临时排除集、按 Key 游标尝试同账户其他 Key、等待后重新枚举」语境已随 2026-12-10 多 key 退役删除：候选收口为账户×模型维度，等待窗在候选内原地分段轮询消费，不再走「释放槽换 Key 轮换重取」臂；等待期间已取得的账户并发槽由本请求持有、随候选出口统一释放（单轮次形态）。等待前和唤醒后都必须重读 state，不能依赖通知不丢失；不创建独立的无界请求队列。
 
 这条顺序同时解决两个竞态：被 `OPEN` 的 Key 不会先消耗账户槽再被丢弃；同一账户的其他模型和其他 Key 仍可使用自己的账户并发预算。foreground 闸门与已有账户硬并发是两层约束，实际发送必须同时持有两者。
 
@@ -381,21 +384,21 @@ CapabilityKey + requestId + attemptId + dispatchRevision + observedAt + sourceFe
 
 ```text
 前 2 个：admitted -> 上游
-其余 8 个：busy -> 释放账户槽 -> 改选其他 Key/账户
+其余 8 个：busy -> 释放账户槽 -> foregroundQueueWait 有界等待并重查准入，窗口耗尽改选其他候选（多 key 退役收口后无同账户其他 Key 臂）
 首个真实失败：原子 OPEN -> 唤醒等待者 -> 该 Key 后续全部 blocked
 ```
 
-如果前 2 个请求在健康情况下很快提交首帧/完成，permit 会即时释放，等待者重新枚举后继续使用；因此不会把健康 Key 永久变成单线程。若只有这一个 Key 且它确实不可用，等待预算耗尽后返回现有的可重试容量/候选耗尽结果，不能再把 8 个请求送到已证实失败的上游。这个结果可能是“没有可用候选”，但不会制造 10 个同一上游失败，也不会把账户误标为异常。
+如果前 2 个请求在健康情况下很快提交首帧/完成，permit 会即时释放，等待者重查准入后继续使用；因此不会把健康能力永久变成单线程。若只有这一个候选（多 key 退役收口后=账户×模型）且它确实不可用，等待预算耗尽后返回现有的可重试容量/候选耗尽结果，不能再把 8 个请求送到已证实失败的上游。这个结果可能是“没有可用候选”，但不会制造 10 个同一上游失败，也不会把账户误标为异常。
 
 #### 8.4.5 MainProbe 的特殊规则
 
 完整命中 `MainProbe` 的请求也可以使用同一前置 permit 来吸收同波次并发，但**绝不创建 `key_model` phase**。首个主模型失败只为失败的完整 `CapabilityKey` 建立短暂的 `mainProbeFence`，并按现有 J1 confirmation lease 触发/复用一个 J1 主探测；J1 探测 owner 绕过该 fence。J1 返回后：
 
-- J1 `complete_success` 且 winner Key 与 fence 的 `keyFingerprint` 相同：只清理该精确 `mainProbeFence`；winner 是其他 Key 时，其他 Key 的 fence 不得被清理，按 fence 剩余 TTL 保持临时避让；
+- J1 `complete_success`（2026-12-10 多 key 退役后 winner Key 维度收口为账户维度）：只清理该精确 `mainProbeFence`；同账户其他 capability 的 fence 不得被清理，按 fence 剩余 TTL 保持临时避让；
 - J1 失败：由现有 J1 账户状态和冷却契约决定，前置 fence 不越权写账户；
 - J1 `unknown`、失租或 CAS 冲突：fence 延后 `unknownRetry` 后重新观察，不写 `accounts.status`。
 
-该 fence 只是同一失败 Key 并发波次的入口协调，不是第二套账户健康状态机；账户状态仍只由 J1 决定，非主模型的 `key_model` 恢复也不能清理它。J1 的 winner Key 必须作为现有结果事实保留并参与 fence CAS，不能只返回账户成功而丢掉物理 Key 身份。
+该 fence 只是同一失败能力并发波次的入口协调，不是第二套账户健康状态机；账户状态仍只由 J1 决定，非主模型的 `key_model` 恢复也不能清理它。J1 的结果事实保留并参与 fence CAS（原「winner Key 指纹」事实随多 key 退役收口为账户维度）。
 
 ### 8.5 重启与多实例
 
@@ -442,10 +445,10 @@ Node 网关负责捕获最终 Key/模型/入口、记录统一观察、提交 ty
 3. 解析客户端模型、入口族、最终映射和上游 endpoint，并枚举账户 API Key；
 4. 过滤对应 CapabilityKey 的 `OPEN/HALF_OPEN/RECOVERING`；
 5. 执行现有配额、并发、会话亲和、质量和优先级排序；
-6. 对最终选定的 CapabilityKey 执行 `admitForeground`；`blocked` 立即换候选，`busy` 释放本次已取得的账户并发槽后换候选；
+6. 对最终选定的 CapabilityKey 执行 `admitForeground`；`blocked` 立即换候选，`busy` 释放本次已取得的账户并发槽后进入 `foregroundQueueWait` 有界等待并重查准入（多 key 退役收口后无换 Key 臂），窗口耗尽仍 `busy` 换候选；
 7. 取得 foreground permit 后才派发上游；响应首个有效协议帧/终态或失败时幂等释放 permit。
 
-Key-模型的 phase 过滤必须在选择最终 Key 前完成，但 foreground permit 必须在最终 Key 已确定后申请；不能提前把整个账户从候选窗口删除。某模型所有 Key 被过滤，或所有未过滤 Key 都返回 `busy` 时，只表示该账户对本次模型暂时没有可派发候选；继续走其他账户、后备分组或一次有界等待，不写账户 `temporary_unavailable`。`busy` 不算业务失败、不能写 `key_model OPEN`，也不能触发 J1。
+Key-模型的 phase 过滤必须在选择最终候选前完成，但 foreground permit 必须在最终账户×模型 capability 已确定后申请；不能提前把整个账户从候选窗口删除（2026-12-10 多 key 退役收口后 Key 过滤语境随 Key 维度退役，候选=账户×模型维度）。候选返回 `busy` 时，只表示该账户对本次模型暂时没有可派发容量；进入 `foregroundQueueWait` 有界等待并重查准入，窗口耗尽后继续走其他账户、后备分组，不写账户 `temporary_unavailable`。`busy` 不算业务失败、不能写 `key_model OPEN`，也不能触发 J1。
 
 运行时状态读取失败不能静默当作 `CLOSED`，也不能借机修改账户健康状态。Node 对同一 state store 只做 1 次 50 毫秒后重试；仍不可读时，对受影响的精确 Key-模型本次按不可选处理并尝试其他已通过硬门禁的 Key/账户，其他 Key、其他模型和账户状态不受影响。必须记录不可读事件并保留原始错误；不能把读取异常伪装成模型健康结论。performance/dev profile 的 Redis state 不可用时按 fail-closed 处理；standalone 使用进程内 memory state，进程重启后状态清空，不跨进程共享。
 
@@ -539,7 +542,7 @@ Node 失败意图固定字段为 `intentId`、`requestId`、`attemptId`、`capab
 - 尚未发出上游请求就取消：`unknown`，不改 phase；
 - 已发出但未完整成功：`upstream_not_complete`，按恢复规则处理；
 - worker 失租、revision 变化或 CAS 冲突：旧结果 `stale`，不能覆盖新状态；
-- `disabled` Key 不得由恢复任务自动复活（不进入恢复/显式探针 Key 池，全部 disabled 时按无可用 Key 错误收口，不发上游请求）；
+- （原「`disabled` Key 不得由恢复任务自动复活」约束已随 2026-12-10 多 key 退役删除——Key 级人工地禁随两表退役失去对象，人工停用走账户级 `status`）；
 - 回滚只关闭新 intent、过滤和 model-recovery owner，不改写 `accounts.status`，不与旧路径双写；
 - 新运行态等待 TTL 或 revision 自然失效；清理任务每 5 分钟运行一次，每轮最多清理 1,000 条 CLOSED 记录。
 
@@ -548,7 +551,7 @@ Node 失败意图固定字段为 `intentId`、`requestId`、`attemptId`、`capab
 | 情况 | 本次请求 | 持久化动作 | 对账户状态 |
 | --- | --- | --- | --- |
 | 精确 state 为 `OPEN/HALF_OPEN/RECOVERING` | 跳过该 Key，尝试其他候选 | 不写 | 不影响 |
-| foreground permit 为 `busy` | 释放账户槽，尝试同账户其他 Key 或其他候选；仅在全候选 busy 时有界等待 | 不写 | 不影响 |
+| foreground permit 为 `busy` | 释放账户槽，`foregroundQueueWait` 有界等待并重查准入（多 key 退役收口后候选=账户维度，无同账户其他 Key 臂）；窗口耗尽仍 busy 换其他候选 | 不写 | 不影响 |
 | `mainProbeFence` 存在 | 跳过同波次 MainProbe 业务请求；J1 owner 可绕过并取得主探测结论 | 不写 `key_model` | 仍只由 J1 决定 |
 | state store 读取失败 | 跳过该 Key，50 ms 后只重试一次 | 写入 `runtime_state_unavailable` 指标 | 不影响 |
 | state store 写入失败 | 当前 Key 本地排除，继续其他候选 | 保留原始错误，不假装 `OPEN` | 不影响 |
@@ -560,9 +563,9 @@ Node 失败意图固定字段为 `intentId`、`requestId`、`attemptId`、`capab
 
 ## 16. 启用与灰度
 
-启用前必须证明：共享 `key_model` 状态、admission permit、lease、generation、Node 捕获/过滤、Go 精确恢复和主/非主写权限已经闭环；普通请求失败可以按限频规则触发 J1 A 探测，但不能直接执行 `request_failure -> 整号 temporary_unavailable` 写入；`protocol_model` 父级升级已隔离；多 Key、授权、映射、多协议、取消、重启和蓝绿测试通过。所有承接流量的 Gateway replica 必须先升级到同一版本并指向同一 Redis namespace，确认没有旧副本绕过 `admitForeground` 后才能承接流量；灰度期间旧/新版本不能混接同一生产流量池。
+启用前必须证明：共享 `key_model` 状态、admission permit、lease、generation、Node 捕获/过滤、Go 精确恢复和主/非主写权限已经闭环；普通请求失败可以按限频规则触发 J1 A 探测，但不能直接执行 `request_failure -> 整号 temporary_unavailable` 写入；`protocol_model` 父级升级已隔离；授权、映射、多协议、取消、重启和蓝绿测试通过（原「多 Key」灰度测试维度已随 2026-12-10 多 key 退役删除）。所有承接流量的 Gateway replica 必须先升级到同一版本并指向同一 Redis namespace，确认没有旧副本绕过 `admitForeground` 后才能承接流量；灰度期间旧/新版本不能混接同一生产流量池。
 
-上线门槛固定为以下全部满足：shadow 阶段 1 小时内 Node 计算的过滤候选与离线回放一致率 100%；UAT 连续 2 小时无主探测误屏蔽、无跨 Key 误屏蔽；单生产分组连续 24 小时 `runtime_state_unavailable` 为 0、`stale` 写入率低于 0.1%、恢复探测超时率低于 5%、候选耗尽率不高于启用前基线的 1.1 倍；Redis state、lease、outbox、Node 和 Go 互操作 smoke 全部通过。任一门槛失败，停止扩大流量并回滚版本，不以配置开关代替故障处置。
+上线门槛固定为以下全部满足：shadow 阶段 1 小时内 Node 计算的过滤候选与离线回放一致率 100%；UAT 连续 2 小时无主探测误屏蔽、无跨能力误屏蔽（原「跨 Key 误屏蔽」随多 key 退役收口为账户维度）；单生产分组连续 24 小时 `runtime_state_unavailable` 为 0、`stale` 写入率低于 0.1%、恢复探测超时率低于 5%、候选耗尽率不高于启用前基线的 1.1 倍；Redis state、lease、outbox、Node 和 Go 互操作 smoke 全部通过。任一门槛失败，停止扩大流量并回滚版本，不以配置开关代替故障处置。
 
 灰度顺序：
 
@@ -575,6 +578,8 @@ Node 失败意图固定字段为 `intentId`、`requestId`、`attemptId`、`capab
 ## 17. 验收矩阵
 
 ### 核心与多 Key
+
+> 本节 1-10 条为账户内多 Key 机制（Key 池隔离）维度用例，已随 2026-12-10 多 key 退役失效：账户凭据恒单 Key，Key-1/Key-2 维度消失，能力收口为「账户 × 模型」维度。fullchain 验收矩阵中对应本节的 `F6 api_key_pool_failover` 子测试已随退役删除，矩阵编号留洞不重排（子测试名即计划编号）。本节保留为历史验收记录，不得作为新实现依据。
 
 1. A/B/C 中主探测 A；B 在 Key-1 失败，Key-2 的 B 仍可调度。
 2. Key-1 的 B `OPEN` 不影响 Key-1 的 A/C。
@@ -592,23 +597,23 @@ Node 失败意图固定字段为 `intentId`、`requestId`、`attemptId`、`capab
 11. 状态码、错误码、错误类型和正文不产生不同的屏蔽业务分支。
 12. 本地校验失败、候选为空、并发拒绝、客户端取消和任务异常不产生共享屏蔽。
 13. 1000 个相同失败只形成一个活动 generation/恢复意图。
-14. 同一 Key-模型只允许一个 half-open lease。
-15. 同一 CapabilityKey 10 并发时最多 2 个未提交请求进入上游；其余请求在发送前改选，不产生失败记录。
-16. `busy` 请求释放已取得的账户并发槽，不在闸门等待期间占槽，不触发 J1 或 `key_model OPEN`。
-17. 首个真实失败原子封口并唤醒等待者；后续等待请求不再发送到该 Key。
+14. 同一能力（账户-模型）只允许一个 half-open lease。
+15. 同一 capability 10 并发时最多 2 个未提交请求进入上游；其余请求在发送前改选，不产生失败记录。
+16. `busy` 请求不占 keyModel 前台许可，不在闸门写 J1 或 `key_model OPEN`；等待期间账户并发槽的处理见 §8.4.1（多 key 退役收口后等待窗在候选内原地消费、槽随候选出口统一释放），不得为等待单独新增占槽出口。
+17. 首个真实失败原子封口并唤醒等待者；后续等待请求不再发送到该能力。
 18. 流式首个有效帧 `precommit` 后释放 foreground permit，长流仍受原账户并发槽管理。
 19. 跨 Gateway 副本丢失 admission 通知时，等待者能通过 state/sequence 重读退出或重新枚举，不永久挂起。
 20. 连续成功阈值未达到时仍保持屏蔽；再次失败按退避延长。
 21. 旧结果晚于新 revision 返回时被拒绝。
 22. Node/Go 重启、双实例竞争和旧 lease 接管保持单 owner。
-23. `disabled` Key 不被自动复活。
+23. （原「`disabled` Key 不被自动复活」已随 2026-12-10 多 key 退役删除，Key 级人工地禁失去对象。）
 
 ### 既有链路、展示和发布
 
 24. 授权、来源状态、分组、额度、实例到期和账户硬状态仍是硬门禁。
-25. Key 轮换、线程池、账户硬并发、配额、会话亲和、代理和质量排序不改变；foreground permit 仅是额外的精确前置约束。
+25. 线程池、账户硬并发、配额、会话亲和、代理和质量排序不改变；foreground permit 仅是额外的精确前置约束（原「Key 轮换」已随 2026-12-10 多 key 退役删除）。
 26. `temporary_unavailable` 账户仍按现有账户门禁停止所有模型；模型 `OPEN` 不能反向恢复账户。
-27. MainProbe 的同波次 fence 不写 `key_model`，J1 owner 可绕过 fence；J1 在其他 Key 上成功不能清理失败 Key 的 fence，账户状态仍只由 J1 决定。
+27. MainProbe 的同波次 fence 不写 `key_model`，J1 owner 可绕过 fence；账户状态仍只由 J1 决定（原「J1 在其他 Key 上成功不能清理失败 Key 的 fence」随多 key 退役收口为账户维度）。
 28. 蓝绿 standby 不运行第二个 model-recovery owner。
 29. Chat、Responses、Messages、GenerateContent、Images 和映射使用独立精确键。
 30. 前端同时显示 J1 账户状态和 Key-模型运行时屏蔽，不把后者伪装成账户状态。
@@ -624,7 +629,7 @@ Node 失败意图固定字段为 `intentId`、`requestId`、`attemptId`、`capab
 - 主探测与模型恢复共用底层探测能力但分离写权限，成功/失败不能互相清状态。
 - 不依赖脆弱的状态码或错误码表。
 - 过滤位于 Key 选择前的精确层，不替换并发、配额、会话、代理和蓝绿逻辑。
-- 并发失败风暴在上游发送前被限制为每个精确 Key-模型最多 2 个未提交请求；`busy` 请求改选或有界等待，不占住账户槽。
+- 并发失败风暴在上游发送前被限制为每个精确能力（多 key 退役收口后=账户×模型）最多 2 个未提交请求；`busy` 请求进入 `foregroundQueueWait` 有界等待或改选候选，不占前台许可。
 
 ### 18.2 残余风险
 
@@ -633,7 +638,7 @@ Node 失败意图固定字段为 `intentId`、`requestId`、`attemptId`、`capab
 3. 现有 `protocol_model` 父级升级若未隔离，局部故障仍会穿透到账户级。
 4. Go 与 Node 若不共享同一权威状态，会出现一边恢复、一边仍屏蔽；共享存储、generation、lease 和 revision 是硬门禁。
 5. 前端账户主状态可能仍为正常，这是保留语义；必须用单独运行时提示表达局部屏蔽。
-6. 每个 Key-模型固定 2 个未提交 permit 会限制“只有一个可用 Key 且响应很慢”的峰值并发；这是阻止 10 条不可撤回失败的必要取舍，必须用多 Key/多账户候选和首帧后释放来保持整体吞吐。
+6. 每个能力（账户-模型）固定 2 个未提交 permit 会限制“只有一个账户且响应很慢”的峰值并发；这是阻止 10 条不可撤回失败的必要取舍，必须用多账户候选和首帧后释放来保持整体吞吐（原「多 Key/多账户」表述随 2026-12-10 多 key 退役收口为多账户候选）。
 
 ### 18.3 失败模式预案
 

@@ -23,7 +23,7 @@ export interface AssistantContentSplit {
 }
 
 export function splitAssistantContent(raw: string): AssistantContentSplit {
-  let reasoningParts: string[] = []
+  const reasoningParts: string[] = []
   let rest = raw
   // 先摘闭合块（可多条）
   rest = rest.replace(THINK_BLOCK_RE, (_, inner: string) => {

@@ -197,7 +197,19 @@ const ArchitectureVersion = "go-projects-v1"
 // databases; golden updated accordingly). The two DROP TABLE statements run
 // via EnsureDestructive with no schema_migrations step (DDL-only revision like
 // the B09 authorization window drops).
-const SchemaRevision int64 = 45
+//
+// Revision 45 is the accounts.vendor_code drop batch (2026-12-08 模型系列前缀
+// 筛选批): the column, its consistency CHECK and FK retire together with the
+// registered accounts-vendor-code-drop step.
+//
+// Revision 46 is the retired account API-key pool drop batch (2026-12-10
+// AI账户多key退役与批量多账户创建设计 §7.3): juhe_business loses
+// account_api_key_runtime_states and account_api_key_pool_probe_cursors (the
+// account-scoped multi-key mechanism retires end to end), plus the
+// account_list_availability_api_key_runtime dirty trigger and its function.
+// The two DROP TABLE statements run via EnsureDestructive with no
+// schema_migrations step (DDL-only revision like revision 44).
+const SchemaRevision int64 = 46
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

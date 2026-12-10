@@ -8,7 +8,7 @@
 
 - 一条命令在指定 PostgreSQL 库上生成完整业务闭环数据，覆盖管理端与公开面的全部页面数据来源。
 - 存储拓扑是**单库多 schema**（与生产一致）：business→`juhe_business`、usage→`juhe_usage`（`usage_records` 日分区；原 shard 目录四表已随 revision 23 删除）、stats→`juhe_stats`（含 `background_task_runs`）、dataset→`juhe_dataset`（公开接口日志与记录清理目标）、chat→`juhe_chat`（`chat_messages` 日分区，已随 AI 问答退役）、codex→`juhe_codex_context`（已随 2026-11-07 Chat bridge 退役删除，造数不再触达）、model-check→`juhe_j3b`（属主）、task-runs→`juhe_stats.background_task_runs`、account-health→`juhe_jobs`（属主）、audit/operation/runtime→`juhe_dataset` 属主表（gateway/jobs 运行时建）。
-- 覆盖 AI 账户（API Key 唯一形态，OAuth 已退场）/ `openai_standard` 客户端 / 多上游 Key、图像生成、模型映射、标签、账号内 Key 运行态、待检查、停用、限流、冷却、错误、不可调度和时间计划等状态样本；覆盖 API Key 的优先级故障转移、轮询、加权轮询、绑定禁用、额度窗口、过期、停用和时间计划样本（business 域已全部交付）。
+- 覆盖 AI 账户（API Key 唯一形态，OAuth 已退场；2026-12-10 多 key 退役后账户凭据恒单 Key，原「多上游 Key / 账号内 Key 运行态」样本随退役删除）、`openai_standard` 客户端、图像生成、模型映射、标签、待检查、停用、限流、冷却、错误、不可调度和时间计划等状态样本；覆盖 API Key 的优先级故障转移、轮询、加权轮询、绑定禁用、额度窗口、过期、停用和时间计划样本（business 域已全部交付）。
 - 默认生成近 31 天明细与监控样本（明细面随 usage 域接线交付）；派生表（`usage_stats_*`、`*_windows`、排行、健康小时、账号质量等）不伪造，全部由 jobs 聚合 / 窗口任务重建；造数清理会整表重置派生面与游标。
 - 可重复执行：每次先按固定清理标识删除上一批数据，再重新插入；执行结束时可选写出摘要，`--verify-mockdata-coverage` 做严格只读覆盖校验。
 
@@ -101,7 +101,7 @@ CoverageReport JSON（`--verify-mockdata-coverage` stdout）：`driver` / `dsn` 
 
 | 域 | schema / 表 | 造数内容 | 状态 |
 | --- | --- | --- | --- |
-| `business` | `juhe_business` | 配套用户 7 个（1 个普通管理员 + 6 个角色用户）、47 个分组（13 个形态样本含 1 个超级分组 + 24 个规模化分组 admin 归属 + 12 个规模化分组样本用户归属；分组类型统一 `personal`，样本含单键可选策略）、25+ AI 账户样本（含状态与类型覆盖、连接面三表、支持模型与入口映射）、路由策略与 API Key 18 条（含本地网关明文 Key，Key 样本含单 IP 并发限制）、96 条授权样本（38 条形态样本含团队来源与授权实例账户 + 36 条规模化团队独占分组授权 + 22 条 inbound 分页补量）、39 个团队（3 个形态样本 + 36 个规模化团队）、代理与代理池样本（池/成员/租约）、公告、模型目录样本、响应检查策略、外部来源系统与 Token、账户测试任务三态、熔断/锁/Key 运行态、媒体任务（video 六状态 + 音频三样本）、题库三态 | 已交付 |
+| `business` | `juhe_business` | 配套用户 7 个（1 个普通管理员 + 6 个角色用户）、47 个分组（13 个形态样本含 1 个超级分组 + 24 个规模化分组 admin 归属 + 12 个规模化分组样本用户归属；分组类型统一 `personal`，样本含单键可选策略）、25+ AI 账户样本（含状态与类型覆盖、连接面三表、支持模型与入口映射；账户凭据恒单 Key——2026-12-10 多 key 退役批删除多 Key 池种子分支，原多 key 池样本账户 `acc_multikey` 保留清理 ID 并改名「余额自动关闭账户」，凭证错误规则等策略样本挂单 Key 账户）、路由策略与 API Key 18 条（含本地网关明文 Key，Key 样本含单 IP 并发限制）、96 条授权样本（38 条形态样本含团队来源与授权实例账户 + 36 条规模化团队独占分组授权 + 22 条 inbound 分页补量）、39 个团队（3 个形态样本 + 36 个规模化团队）、代理与代理池样本（池/成员/租约）、公告、模型目录样本、响应检查策略、外部来源系统与 Token、账户测试任务三态、熔断/锁（Key 运行态两表已随多 key 退役删除，不再造数）、媒体任务（video 六状态 + 音频三样本）、题库三态 | 已交付 |
 | `usage` | `juhe_usage`：`usage_records` 日分区 | 按天插入使用记录并 ensure 日分区；含三条上游响应模型定向样本与音频/视频计量样本；退役的 shard 目录四表不再写入 | 已交付 |
 | `stats` | `juhe_stats`（`background_task_runs`、`account_usage_snapshots`、dirty 标记） | 原始写入面（`background_task_runs` 由本域独占）；派生聚合表不伪造 | 已交付 |
 | `observability` | `juhe_dataset` 维护面（`public_api_logs`、记录清理目标）+ 属主表（`audit_logs` / `operation_logs`） | 公开接口日志、清理目标；属主表缺失时域内跳过；`runtime_logs` 族已随 F1 下架，不再造数 | 已交付 |

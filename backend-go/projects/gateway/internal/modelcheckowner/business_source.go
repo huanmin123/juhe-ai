@@ -946,19 +946,10 @@ func decryptAccountCredentialMaterial(secret, envelope string) (accountCredentia
 	if err := validateAccountCredentialFields(fields); err != nil {
 		return accountCredentialMaterial{}, err
 	}
+	// 单 Key 凭据（多 key 退役设计 §4）：直接取唯一 api_key，多密钥池回落随
+	// 多 Key 退役删除（归一化已拒绝多 key，存量多 key 凭证迁移后不存在）。
 	token, _ := fields["api_key"].(string)
 	token = strings.TrimSpace(token)
-	if token == "" {
-		// 单把 api_key 缺失时回落多密钥池：模型检测是确定性诊断请求，取池中
-		// 第一把（首选 key），与主链 failover 策略的首选一致；不引入运行态轮转。
-		if _, present := fields["api_keys"]; present {
-			first, err := firstAPIKeyFromPool(fields["api_keys"])
-			if err != nil {
-				return accountCredentialMaterial{}, err
-			}
-			token = first
-		}
-	}
 	if token == "" {
 		return accountCredentialMaterial{}, errors.New("J3b Business credential JSON has no usable token")
 	}
@@ -1005,39 +996,16 @@ func validateAccountCredentialFields(fields map[string]any) error {
 	// 实测：worldclawpro terra 账户 2026-10-11）。
 	add("codex_responses_safe_repair_enabled", "codex_responses_strict_intercept_enabled")
 	add(common...)
-	// 多密钥账户（≥2 把 key）由主链 normalize 写入 api_keys/api_key_strategy/
-	// api_key_weights，与单把 api_key 并存；白名单必须放行。
-	add("api_key", "api_keys", "api_key_strategy", "api_key_weights")
+	// 单 Key 凭据（多 key 退役设计 §4）：api_keys/api_key_strategy/api_key_weights
+	// 白名单随多 Key 退役删除。归一化写入面已拒绝多 key，存量多 key 凭证在
+	// 迁移后不存在；未迁移行在模型检测按 unsupported field 报错属预期。
+	add("api_key")
 	for key := range fields {
 		if _, ok := allowed[key]; !ok {
 			return fmt.Errorf("J3b Business credential JSON field %q is unsupported", key)
 		}
 	}
 	return nil
-}
-
-// firstAPIKeyFromPool 解析 api_key 型凭据中的多密钥池并取第一把非空 key。
-// 池非法（非数组、空数组、任一元素非字符串或全为空白）时返回明确错误，
-// 不静默回落到无凭据状态。
-func firstAPIKeyFromPool(raw any) (string, error) {
-	list, ok := raw.([]any)
-	if !ok {
-		return "", errors.New("J3b Business 多密钥账户凭据 api_keys 无效：必须为非空字符串数组")
-	}
-	first := ""
-	for _, item := range list {
-		value, ok := item.(string)
-		if !ok {
-			return "", errors.New("J3b Business 多密钥账户凭据 api_keys 无效：必须为非空字符串数组")
-		}
-		if trimmed := strings.TrimSpace(value); trimmed != "" && first == "" {
-			first = trimmed
-		}
-	}
-	if first == "" {
-		return "", errors.New("J3b Business 多密钥账户凭据 api_keys 无效：数组内没有可用的密钥")
-	}
-	return first, nil
 }
 
 // parseCredentialEndpointModes deliberately permits additional Node-only

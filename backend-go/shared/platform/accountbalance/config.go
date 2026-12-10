@@ -6,12 +6,6 @@ import (
 	"strings"
 )
 
-// MultiKeyMessage 是多 Key 账户余额能力的用户文案（设计
-// docs/functions/AI账户上游余额查询设计.md §3.4）：多 Key 账户不再自动关闭
-// 余额查询，改为逐 Key 查询并在口径明确时合计。gateway 侧另有同文案常量，
-// 属批次 2 接线，本批次只改 shared。
-const MultiKeyMessage = "多 Key 账户余额将按 Key 查询并在口径明确时合计"
-
 type CustomConfig struct {
 	Path             string `json:"path"`
 	RemainingPointer string `json:"remainingPointer,omitempty"`
@@ -33,8 +27,7 @@ type CapabilityInput struct {
 }
 
 type CapabilityDecision struct {
-	Enabled                     bool
-	AutoDisabledForMultipleKeys bool
+	Enabled bool
 }
 
 var jsonPointerPattern = regexp.MustCompile(`^(?:/(?:[^~/]|~[01])*)*$`)
@@ -148,51 +141,34 @@ func ValidateCapability(input CapabilityInput, enabled bool) (CapabilityDecision
 		}
 		return CapabilityDecision{}, nil
 	}
-	keyCount := len(EffectiveAPIKeys(input.Credentials))
-	if keyCount > 1 {
-		return CapabilityDecision{AutoDisabledForMultipleKeys: true}, nil
-	}
+	// 账户多 key 退役（2026-12-10）：原「多 Key 自动停用余额查询」分支随
+	// api_keys 池机制删除，余额查询按账户唯一 api_key 判定。
 	if !enabled {
 		return CapabilityDecision{}, nil
 	}
-	if keyCount != 1 {
+	if len(EffectiveAPIKeys(input.Credentials)) != 1 {
 		return CapabilityDecision{}, fmt.Errorf("上游余额查询需要一个有效的 API Key")
 	}
 	return CapabilityDecision{Enabled: true}, nil
 }
 
+// EffectiveAPIKeys 返回凭据的有效 API Key 列表。账户多 key 退役（2026-12-10）
+// 后凭据只接受单 `api_key`（api_keys 池键不再是凭据契约的一部分，W1-W3 已保证
+// 凭证写入面收口），本函数为既有调用面（余额身份摘要 / J2 候选装载 / 能力
+// 判定）保留，最多返回一个元素；不做池键回落。
 func EffectiveAPIKeys(credentials map[string]any) []string {
-	seen := map[string]struct{}{}
-	keys := make([]string, 0)
-	appendKey := func(value any) {
-		text, ok := value.(string)
-		if !ok {
-			return
-		}
-		text = strings.TrimSpace(text)
-		if text == "" {
-			return
-		}
-		if _, exists := seen[text]; exists {
-			return
-		}
-		seen[text] = struct{}{}
-		keys = append(keys, text)
+	if credentials == nil {
+		return nil
 	}
-	if pool, ok := credentials["api_keys"].([]any); ok {
-		for _, value := range pool {
-			appendKey(value)
-		}
-	} else if pool, ok := credentials["api_keys"].([]string); ok {
-		for _, value := range pool {
-			appendKey(value)
-		}
+	text, ok := credentials["api_key"].(string)
+	if !ok {
+		return nil
 	}
-	if len(keys) > 0 {
-		return keys
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
 	}
-	appendKey(credentials["api_key"])
-	return keys
+	return []string{text}
 }
 
 func integerValue(value any) (int, bool) {

@@ -18,36 +18,8 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 )
 
-func TestW1ResetBridgePureMemoryFace(t *testing.T) {
-	//（桥已无 now 字段：额度门时钟随授权额度域退役删除。）
-	bridge := &accountsRuntimeResetBridge{}
-	// 瞬态代次记忆：写后可读，键按账户+指纹隔离。
-	bridge.rememberTransientGeneration("acc_1", "fp_1", "gen_9")
-	if got := bridge.rememberedTransientGeneration("acc_1", "fp_1"); got != "gen_9" {
-		t.Fatalf("remembered = %q", got)
-	}
-	if got := bridge.rememberedTransientGeneration("acc_1", "fp_x"); got != "" {
-		t.Fatalf("miss = %q", got)
-	}
-	// 未记忆代次：不发起 CAS，报告未清除。
-	cleared, err := bridge.ClearAPIKeyTransientFailure(context.Background(), "acc_1", "fp_missing", w1Int64Ptr(3))
-	if err != nil || cleared {
-		t.Fatalf("unremembered = %v, %v", cleared, err)
-	}
-	// nil 代次：直接未清除。
-	if cleared, err := bridge.ClearAPIKeyTransientFailure(context.Background(), "acc_1", "fp_1", nil); err != nil || cleared {
-		t.Fatalf("nil generation = %v, %v", cleared, err)
-	}
-	// 账户守卫投影：指纹与代次挂载。
-	projected := bridge.guardAccount("acc_1", "fp_1", "gen_9")
-	if projected.ID != "acc_1" || projected.SelectedAPIKeyFingerprint == nil || *projected.SelectedAPIKeyFingerprint != "fp_1" {
-		t.Fatalf("guard account = %+v", projected)
-	}
-	if projected.SelectedAPIKeyTransientGeneration == nil || *projected.SelectedAPIKeyTransientGeneration != "gen_9" {
-		t.Fatalf("generation = %+v", projected.SelectedAPIKeyTransientGeneration)
-	}
-}
-
+// （TestW1ResetBridgePureMemoryFace 已随多 key 机制退役删除：瞬态代次
+// 记忆、ClearAPIKeyTransientFailure 与 guardAccount 投影全部摘除。）
 func w1Int64Ptr(value int64) *int64 { return &value }
 
 func TestW1ProbeOutboxWriterPG(t *testing.T) {

@@ -10,20 +10,6 @@ package main
 //	                                       (Node clearGatewayAccountRuntimeAvailabilityAsync)
 //	ClearNormalRouteLatencyDegradation   → gatewayproxyhealth.LatencyDegradationService.
 //	                                       ClearNormalRouteLatencyDegradationForAccount
-//	RevalidateAccountAPIKeyRuntimePool   → accountkeystates.Store.RevalidatePool
-//	                                       (Node revalidateAccountApiKeyRuntimePoolAsync,
-//	                                       account_api_key_runtime_states; jobs 侧
-//	                                       proberepo 同表同键，两侧读写互通)
-//	LoadAPIKeyTransientStates            → gatewayaccounteffects
-//	                                       AccountAPIKeyFailureGuard.
-//	                                       LoadTransientStatesForDispatch
-//	                                       (RedisAccountApiKeyTransientStateStore.LoadMany
-//	                                       in the redis driver, process-local otherwise)
-//	ClearAPIKeyFailureGuard              → gatewayaccounteffects
-//	                                       AccountAPIKeyFailureGuard.ClearFailureGuard
-//	ClearAPIKeyTransientFailure          → gatewayaccounteffects
-//	                                       AccountAPIKeyFailureGuard.ClearTransientFailure
-//	                                       (generation CAS)
 //	DispatchAccountHealthCheck           → the request-failure health outbox
 //	                                       writer (chain_request_failure_health.go):
 //	                                       one account_health_probe_request_outbox
@@ -33,10 +19,10 @@ package main
 //	                                       internal-api service); fire-and-forget
 //	                                       — a rejected dispatch logs and the
 //	                                       reset continues
-//	APIKeyPoolAllUnavailable             → accountkeystates.Store.AllUnavailable
-//	                                       (Node loadAccountApiKeyRuntimeSummariesByAccountIdsAsync
-//	                                       的 allUnavailable 投影；非池账户按部分可用
-//	                                       处理，与原 nil port 行为一致)
+//
+// Key 运行态端口（RevalidateAccountAPIKeyRuntimePool / LoadAPIKeyTransientStates
+// / ClearAPIKeyFailureGuard / ClearAPIKeyTransientFailure /
+// APIKeyPoolAllUnavailable）已随账户内多 Key 机制退役删除。
 //
 // The bridge is wired through accounts.Store.SetRuntimeResetEffects after the
 // chain runtime services compose; the chain is always assembled since the
@@ -45,70 +31,33 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"fmt"
 	"log/slog"
-	"strings"
-	"sync"
-	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountkeystates"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproxyhealth"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/inval"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
 
 // newAccountsRuntimeResetBridge builds the RuntimeResetEffects port over the
-// composed runtime collaborators. Every collaborator is already non-nil (the
-// chain runtime construction fail-fasts otherwise); the accountkeystates store
-// fails fast on a missing business handle / runtime secret. healthDispatch is
-// the in-process probe-request outbox writer (an inert nil-DB writer keeps
-// the dispatch on its logged skip contract).
-func newAccountsRuntimeResetBridge(composed *composition, services *chainRuntimeServices, secret string, healthDispatch *chainProbeRequestOutboxWriter) (*accountsRuntimeResetBridge, error) {
-	keyStates, err := accountkeystates.NewStore(accountkeystates.Config{
-		DB:     composed.db,
-		Secret: secret,
-		Now:    time.Now,
-		InvalidateRuntimeCache: func(reason string) {
-			if composed.Bus != nil {
-				composed.Bus.Invalidate(inval.TopicGatewayRuntime, reason)
-			}
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
+// composed runtime collaborators. healthDispatch is the in-process
+// probe-request outbox writer (an inert nil-DB writer keeps the dispatch on
+// its logged skip contract).
+func newAccountsRuntimeResetBridge(composed *composition, services *chainRuntimeServices, healthDispatch *chainProbeRequestOutboxWriter) *accountsRuntimeResetBridge {
 	return &accountsRuntimeResetBridge{
-		bus:       composed.Bus,
-		db:        composed.db,
-		latency:   services.LatencyDegradation,
-		guard:     services.AccountAPIKeyGuard,
-		keyStates: keyStates,
-		health:    healthDispatch,
-	}, nil
+		bus:     composed.Bus,
+		latency: services.LatencyDegradation,
+		health:  healthDispatch,
+	}
 }
 
 // accountsRuntimeResetBridge implements accounts.RuntimeResetEffects.
 type accountsRuntimeResetBridge struct {
-	bus       *inval.Bus
-	db        *sql.DB
-	latency   *gatewayproxyhealth.LatencyDegradationService
-	guard     *gatewayaccounteffects.AccountAPIKeyFailureGuard
-	keyStates *accountkeystates.Store
-	health    *chainProbeRequestOutboxWriter
-
-	// transientGenerations remembers the opaque Redis CAS generation strings
-	// reported by LoadAPIKeyTransientStates. The accounts port models the
-	// generation as int64 (HasGeneration gates the tombstone attempt), while
-	// the shared Redis contract carries an opaque string; the bridge resolves
-	// the authoritative string at clear time, and a missing entry (expired
-	// between load and clear) skips the CAS instead of writing a stale tombstone.
-	mu                   sync.Mutex
-	transientGenerations map[string]string
+	bus     *inval.Bus
+	latency *gatewayproxyhealth.LatencyDegradationService
+	health  *chainProbeRequestOutboxWriter
 }
 
 // ClearAccountRuntimeAvailability mirrors clearGatewayAccountRuntimeAvailabilityAsync
@@ -158,61 +107,6 @@ func (b *accountsRuntimeResetBridge) ClearNormalRouteLatencyDegradation(ctx cont
 	})
 }
 
-// RevalidateAccountAPIKeyRuntimePool bridges the api key runtime pool
-// revalidation (accountkeystates.Store.RevalidatePool,
-// revalidateAccountApiKeyRuntimePoolAsync)：eligible/changed/reason 直接投影，
-// 参数非法以错误上抛（Node 抛出同步异常）。
-func (b *accountsRuntimeResetBridge) RevalidateAccountAPIKeyRuntimePool(ctx context.Context, accountID string, expectedConfigRevision int64) (accounts.AccountAPIKeyRuntimeRevalidation, error) {
-	result, err := b.keyStates.RevalidatePool(ctx, accountID, expectedConfigRevision)
-	if err != nil {
-		return accounts.AccountAPIKeyRuntimeRevalidation{}, err
-	}
-	return accounts.AccountAPIKeyRuntimeRevalidation{
-		Eligible: result.Eligible,
-		Changed:  result.Changed,
-		Reason:   result.Reason,
-	}, nil
-}
-
-// LoadAPIKeyTransientStates bridges the guard dispatch projection. The
-// generation strings are remembered for the CAS tombstone below; the int64
-// carrier on the accounts port stays zero (only HasGeneration crosses).
-func (b *accountsRuntimeResetBridge) LoadAPIKeyTransientStates(ctx context.Context, accountID string, keyFingerprints []string) ([]accounts.AccountAPIKeyTransientSelectionState, error) {
-	states, err := b.guard.LoadTransientStatesForDispatch(ctx, accountID, keyFingerprints)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]accounts.AccountAPIKeyTransientSelectionState, 0, len(states))
-	for _, state := range states {
-		item := accounts.AccountAPIKeyTransientSelectionState{KeyFingerprint: state.KeyFingerprint}
-		if state.TransientGeneration != nil && strings.TrimSpace(*state.TransientGeneration) != "" {
-			b.rememberTransientGeneration(accountID, state.KeyFingerprint, strings.TrimSpace(*state.TransientGeneration))
-			item.HasGeneration = true
-		}
-		out = append(out, item)
-	}
-	return out, nil
-}
-
-// ClearAPIKeyFailureGuard bridges the process-local suppression clear.
-func (b *accountsRuntimeResetBridge) ClearAPIKeyFailureGuard(accountID, keyFingerprint string, _ *int64) bool {
-	return b.guard.ClearFailureGuard(b.guardAccount(accountID, keyFingerprint, ""))
-}
-
-// ClearAPIKeyTransientFailure bridges the Redis tombstone CAS. A missing
-// remembered generation (record expired between load and clear) reports
-// not-cleared instead of attempting a stale CAS.
-func (b *accountsRuntimeResetBridge) ClearAPIKeyTransientFailure(ctx context.Context, accountID, keyFingerprint string, transientGeneration *int64) (bool, error) {
-	if transientGeneration == nil {
-		return false, nil
-	}
-	generation := b.rememberedTransientGeneration(accountID, keyFingerprint)
-	if generation == "" {
-		return false, nil
-	}
-	return b.guard.ClearTransientFailure(ctx, b.guardAccount(accountID, keyFingerprint, generation))
-}
-
 // DispatchAccountHealthCheck bridges the reset/activation health-check
 // dispatch over the in-process probe-request outbox (chain_request_failure_health.go
 // → account_health_probe_request_outbox; jobs J1 Runner drains pending rows).
@@ -257,20 +151,13 @@ func (d chainKeyModelHealthDispatcher) DispatchAccountHealthCheck(accountID stri
 
 var _ gatewayaccounteffects.AccountHealthCheckDispatcher = chainKeyModelHealthDispatcher{}
 
-// APIKeyPoolAllUnavailable bridges the pool availability projection
-// (accountkeystates.Store.AllUnavailable)：非池账户 / 无运行态账户返回 false
-// （部分可用），与 Node summaries 缺省投影一致。
-func (b *accountsRuntimeResetBridge) APIKeyPoolAllUnavailable(ctx context.Context, accountID string) (bool, error) {
-	return b.keyStates.AllUnavailable(ctx, accountID)
-}
-
 // ClearDisabledBackgroundProbeRuntime implements accounts.BackgroundProbeRuntimeCleanup
 // over the same runtime collaborators the reset endpoint uses（后台自动探测总
 // 开关禁用臂，复审 M1）：circuit 运行态由禁用事务内的 dispatch fence 事件经
 // jobs 控制面投影关闭（不在本端口），这里清理其余网关面——latency_degraded
-// 速度优先运行态、探针派生 Key 运行态池（按禁用后的新 config_revision 重验
-// 证）与网关运行时缓存投影失效。任一面失败即整体报错，由账户侧按 best-effort
-// 留痕（禁用已提交，清理可经运行时重置端点重放）。
+// 速度优先运行态与网关运行时缓存投影失效（原 Key 运行态池重验证已随多 key
+// 机制退役删除）。任一面失败即整体报错，由账户侧按 best-effort 留痕（禁用已
+// 提交，清理可经运行时重置端点重放）。
 func (b *accountsRuntimeResetBridge) ClearDisabledBackgroundProbeRuntime(ctx context.Context, input accounts.BackgroundProbeRuntimeCleanupInput) (int64, error) {
 	cleared := int64(0)
 	count, err := b.ClearNormalRouteLatencyDegradation(ctx, input.SystemAccountID, input.AccountID)
@@ -278,9 +165,6 @@ func (b *accountsRuntimeResetBridge) ClearDisabledBackgroundProbeRuntime(ctx con
 		return cleared, err
 	}
 	cleared += count
-	if _, err := b.RevalidateAccountAPIKeyRuntimePool(ctx, input.AccountID, input.ExpectedConfigRevision); err != nil {
-		return cleared, err
-	}
 	if _, err := b.ClearAccountRuntimeAvailability(ctx, accounts.RuntimeAvailabilityClearInput{
 		AccountID:             input.AccountID,
 		IncludeBaseAccountKey: true,
@@ -288,55 +172,4 @@ func (b *accountsRuntimeResetBridge) ClearDisabledBackgroundProbeRuntime(ctx con
 		return cleared, err
 	}
 	return cleared, nil
-}
-
-// ---- helpers ----
-
-// guardAccount projects (accountID, fingerprint, generation) onto the
-// OpenAIAccountSecret shape the guard target resolution consumes
-// (accountApiKeyRuntimeTarget).
-func (b *accountsRuntimeResetBridge) guardAccount(accountID, keyFingerprint, transientGeneration string) gatewayruntimecache.OpenAIAccountSecret {
-	fingerprint := keyFingerprint
-	account := gatewayruntimecache.OpenAIAccountSecret{ID: accountID, SelectedAPIKeyFingerprint: &fingerprint}
-	if transientGeneration != "" {
-		generation := transientGeneration
-		account.SelectedAPIKeyTransientGeneration = &generation
-	}
-	return account
-}
-
-func (b *accountsRuntimeResetBridge) rememberTransientGeneration(accountID, keyFingerprint, generation string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.transientGenerations == nil {
-		b.transientGenerations = map[string]string{}
-	}
-	b.transientGenerations[accountID+"\x00"+keyFingerprint] = generation
-}
-
-func (b *accountsRuntimeResetBridge) rememberedTransientGeneration(accountID, keyFingerprint string) string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.transientGenerations[accountID+"\x00"+keyFingerprint]
-}
-
-// table qualifies business tables the way the other composition adapters do:
-// PostgreSQL reaches juhe_business through schema qualification on the shared
-// pool.
-func (b *accountsRuntimeResetBridge) table(name string) string {
-	return "juhe_business." + name
-}
-
-func (b *accountsRuntimeResetBridge) bind(query string) string {
-	var out strings.Builder
-	index := 1
-	for i := 0; i < len(query); i++ {
-		if query[i] == '?' {
-			out.WriteString("$" + fmt.Sprint(index))
-			index++
-		} else {
-			out.WriteByte(query[i])
-		}
-	}
-	return out.String()
 }

@@ -14,7 +14,8 @@ import { validateAccountErrorPolicyRules } from './accountErrorPolicyPayload'
 import type { AccountErrorPolicyRuleForm } from './accountErrorPolicyTypes'
 import { validateAccountResponseInspectionRules } from './accountResponseInspectionPolicyPayload'
 import type { AccountResponseInspectionRuleForm } from './accountResponseInspectionPolicyTypes'
-import { buildAccountCredentials, normalizedAccountApiKeys } from './accountCredentials'
+import { buildAccountCredentials } from './accountCredentials'
+import { ACCOUNT_API_KEY_BATCH_CREATE_LIMIT, extractApiKeysFromText } from './apiKeyPaste'
 import type { AccountFormModel } from './accountFormTypes'
 import {
   buildAccountAvailabilitySchedulePayload,
@@ -40,8 +41,6 @@ import {
 import { isVolcengineProviderCode } from '@/shared/providerProtocol'
 import { buildAccountBalancePayload, validateAccountBalanceForm } from './accountBalanceQuery'
 import { normalizeAccountProtocolFaces } from './accountProtocolFaces'
-
-export const ACCOUNT_API_KEY_BATCH_CREATE_LIMIT = 10
 
 export function validateAccountLockConfigForm(form: AccountFormModel): string | undefined {
   const timeout = Math.trunc(Number(form.lockDeathTimeoutSeconds))
@@ -167,9 +166,15 @@ export function validateAccountSaveForm(input: {
   }
   if (!form.name.trim()) return '请填写账户名称'
   if (!form.groupId) return '请选择加入分组'
-  const apiKeyCount = normalizedAccountApiKeys(form).length
-  if (apiKeyCount === 0) return '请填写 API Key'
-  if (apiKeyCount > ACCOUNT_API_KEY_BATCH_CREATE_LIMIT) return `单个账户最多配置 ${ACCOUNT_API_KEY_BATCH_CREATE_LIMIT} 个 API Key`
+  // 账户多 key 退役（设计 §4/§5.1/§5.2）：凭据只允许唯一 `api_key`；创建态
+  // 粘贴多把 Key 走批量创建（上限内），编辑态出现多把 Key 直接拦截。
+  if (!form.apiKey.trim()) return '请填写 API Key'
+  const pastedKeys = extractApiKeysFromText(form.apiKey)
+  if (editingId) {
+    if (pastedKeys.length > 1) return '检测到多个 Key：请使用批量创建；编辑仅支持单 Key'
+  } else if (pastedKeys.length > ACCOUNT_API_KEY_BATCH_CREATE_LIMIT) {
+    return `一次最多批量创建 ${ACCOUNT_API_KEY_BATCH_CREATE_LIMIT} 个账户，请减少 Key 数量`
+  }
   if (!form.baseUrl.trim()) return '请填写 Base URL'
   const baseUrlValidation = validateOpenAICompatibleBaseUrl(form.baseUrl)
   if (baseUrlValidation) return baseUrlValidation

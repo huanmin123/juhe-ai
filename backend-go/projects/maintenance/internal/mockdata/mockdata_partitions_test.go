@@ -8,6 +8,7 @@ package mockdata
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
@@ -52,7 +53,8 @@ func TestPartitionDDLText(t *testing.T) {
 	}
 	wantUsage := "\n      CREATE TABLE IF NOT EXISTS juhe_usage.\"usage_records_20261025\"\n" +
 		"      PARTITION OF juhe_usage.usage_records\n" +
-		"      FOR VALUES FROM ('2026-10-25') TO ('2026-10-26')\n    "
+		"      FOR VALUES FROM ('2026-10-25') TO ('2026-10-26')\n" +
+		"      WITH (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 5000, autovacuum_analyze_scale_factor = 0.02)\n    "
 	if usage != wantUsage {
 		t.Fatalf("usage DDL = %q, want %q", usage, wantUsage)
 	}
@@ -115,6 +117,29 @@ func TestEnsurePartitionsCreatesDailyPartitions(t *testing.T) {
 	for name, created := range wantPartitions {
 		if !created {
 			t.Fatalf("分区 %s 未创建", name)
+		}
+	}
+
+	// T336/BUG-0386：mock 写入路径新建分区必须自带 aggressive autovacuum
+	// reloptions（与 usagewriter 写入路径同契约，设计基线
+	// docs/functions/PostgreSQL与Redis高性能模式设计.md §PostgreSQL 调优基线）。
+	for _, name := range []string{"usage_records_20261023", "usage_records_20261024"} {
+		var reloptionsText string
+		if err := db.QueryRowContext(ctx, `
+			SELECT c.reloptions::text
+			FROM pg_class c
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'juhe_usage' AND c.relname = $1`, name).Scan(&reloptionsText); err != nil {
+			t.Fatalf("分区 %s 查询 reloptions 失败: %v", name, err)
+		}
+		for _, wantOption := range []string{
+			"autovacuum_vacuum_scale_factor=0.05",
+			"autovacuum_vacuum_threshold=5000",
+			"autovacuum_analyze_scale_factor=0.02",
+		} {
+			if !strings.Contains(reloptionsText, wantOption) {
+				t.Fatalf("分区 %s reloptions 缺少 %s（实际 %s）", name, wantOption, reloptionsText)
+			}
 		}
 	}
 

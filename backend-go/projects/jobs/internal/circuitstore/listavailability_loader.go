@@ -36,20 +36,12 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/opsjobs"
 )
 
-// CredentialCodec 是账户凭据解密与 API Key 池提取能力（proberepo.Store 同源
-// 实现，经组合根注入；可 Mock）。
+// CredentialCodec 是账户凭据解密能力（proberepo.Store 同源实现，经组合根
+// 注入；可 Mock）。账户多 key 退役（2026-12-10）：原 API Key 池提取面
+// （AccountAPIKeyEntries + APIKeyPoolEntry，等价 proberepo.KeyEntry）随
+// api_keys 凭据池删除。
 type CredentialCodec interface {
 	DecryptCredentials(envelope string) (map[string]any, error)
-	AccountAPIKeyEntries(credentials map[string]any) []APIKeyPoolEntry
-}
-
-// APIKeyPoolEntry 是 proberepo.KeyEntry 的包内等价形状。
-type APIKeyPoolEntry struct {
-	ID          string
-	Key         string
-	Fingerprint string
-	Index       int
-	Weight      int
 }
 
 // ConcurrencySource 是 Redis 账户并发读（account-concurrency-v2 键空间）。
@@ -84,7 +76,7 @@ type ProjectionLoadConfig struct {
 	Stats *sql.DB
 	// Secret 是凭据指纹 HMAC 密钥（runtimeConfig.secret 同源）。
 	Secret string
-	// Credentials 缺省时 apiKeyRuntime 汇总不可读（fail closed）。
+	// Credentials 缺省时凭据解密面不可用（fail closed）。
 	Credentials CredentialCodec
 	// Concurrency / RuntimeAvailability 缺省或读取失败时按 Node fail-closed
 	// 语义返回错误（claim 释放重放 + dependency unavailable）。
@@ -164,12 +156,13 @@ type hydratedEntry struct {
 	// lastUsedAt 字段分离；authorized 行公共字段展示授权用量）。
 	sortLastUsedAt *string
 	// nextTransition 候选输入（Node nextTransitionAt 的候选集合）。
+	// 账户多 key 退役（2026-12-10）：apiKeyRuntime.nextProbeAt 候选随
+	// account_api_key_runtime_states 表（schema rev46 DROP）删除。
 	accountExpiresAt               *string // 本账户到期（payload 无此键，仅作候选）
 	authorizationExpiresAt         *string
 	sourceExpiresAt                *string
 	sourceCooldownUntil            *string
 	cooldownUntil                  *string
-	apiKeyNextProbeAt              *string
 	runtimeNextAttemptAt           *string
 	runtimeRecoveryAt              *string
 	statusBoundaryAt               *string
@@ -231,8 +224,8 @@ func (l *ProjectionItemLoader) projectionItemFromEntry(entry hydratedEntry, now 
 	}
 	// Node nextTransitionAt 候选：item.accountExpiresAt / cooldownUntil /
 	// authorizationExpiresAt / instanceSourceExpiresAt /
-	// instanceSourceCooldownUntil / apiKeyRuntime.nextProbeAt /
-	// runtimeAvailability.probePresentation.schedule.nextAttemptAt /
+	// instanceSourceCooldownUntil /（apiKeyRuntime.nextProbeAt 候选已随账户
+	// 多 key 退役删除）runtimeAvailability.probePresentation.schedule.nextAttemptAt /
 	// runtimeAvailability.probePresentation.recoveryAt /
 	// availabilityPresentation.statusBoundary.at + 两个
 	// availability schedule 的下一次检查点。
@@ -242,7 +235,6 @@ func (l *ProjectionItemLoader) projectionItemFromEntry(entry hydratedEntry, now 
 		derefString(entry.authorizationExpiresAt),
 		derefString(entry.sourceExpiresAt),
 		derefString(entry.sourceCooldownUntil),
-		derefString(entry.apiKeyNextProbeAt),
 		derefString(entry.runtimeNextAttemptAt),
 		derefString(entry.runtimeRecoveryAt),
 		derefString(entry.statusBoundaryAt),

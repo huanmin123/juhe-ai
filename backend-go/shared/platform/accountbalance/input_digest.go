@@ -7,19 +7,24 @@ import (
 )
 
 // CredentialBalanceIdentity 计算凭据 JSON 的余额逻辑身份：base_url（余额
-// 端点直接由它构造）+ EffectiveAPIKeys 全池（多 Key 余额是逐 Key 查询的
-// 合并，池内任意成员变化都改变查询结果）。credential_fingerprint 只覆盖
-// 主 Key（sha256(trimmed source secret)），不足以表达这两者——审核轮
-// （BUG-0286 收尾）补齐。两侧共用同一解密后凭据 map：J2 执行核用执行时
-// 解封的 payload，gateway 读端用 DecryptJSON 解密 accounts.credentials_encrypted
-// 的 payload，提取函数唯一（EffectiveAPIKeys），数组保序，不做结构化再
-// 序列化。
+// 端点直接由它构造）+ 账户唯一 api_key。credential_fingerprint 只覆盖
+// sha256(trimmed source secret)，base_url 换绑不推进它——审核轮（BUG-0286
+// 收尾）补齐本身份。账户多 key 退役（2026-12-10）：原「EffectiveAPIKeys 全池
+// 拼接」收口为唯一 Key（单 Key 凭据的池拼接与本实现逐字节一致，存量摘要
+// 不失效）。两侧共用同一解密后凭据 map：J2 执行核用执行时解封的 payload，
+// gateway 读端用 DecryptJSON 解密 accounts.credentials_encrypted 的 payload，
+// 提取函数唯一（EffectiveAPIKeys），不做结构化再序列化。
 func CredentialBalanceIdentity(credentials map[string]any) string {
 	baseURL, _ := credentials["base_url"].(string)
+	keys := EffectiveAPIKeys(credentials)
+	apiKey := ""
+	if len(keys) == 1 {
+		apiKey = keys[0]
+	}
 	canonical := strings.Join([]string{
 		"v1",
 		strings.TrimSpace(baseURL),
-		strings.Join(EffectiveAPIKeys(credentials), "\x1f"),
+		apiKey,
 	}, "\x1f")
 	sum := sha256.Sum256([]byte(canonical))
 	return hex.EncodeToString(sum[:8])
@@ -28,7 +33,7 @@ func CredentialBalanceIdentity(credentials map[string]any) string {
 // BalanceInputDigest 计算余额查询的输入身份摘要：只覆盖决定"这条余额是谁
 // 的、以什么配置查出来的"字段——provider、凭据指纹（credential_fingerprint，
 // 主键材料变化必然变化）、balance_query_config_json 原文（适配器/自定义
-// 指针）、凭据逻辑身份（base_url + 有效 Key 全池，CredentialBalanceIdentity）、
+// 指针）、凭据逻辑身份（base_url + 账户唯一 api_key，CredentialBalanceIdentity）、
 // proxy_profile_id（直接代理绑定：换绑代理改变查询出口与可达性）、
 // proxy_pool_id + 有效租约成员档案 ID（池绑定：代理池设计 §10.3——池绑定
 // 账户的查询出口是租约成员，租约迁移到另一成员视为不同输入并重置刷新代次；

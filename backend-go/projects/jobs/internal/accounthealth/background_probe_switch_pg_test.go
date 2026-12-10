@@ -202,10 +202,11 @@ func w2bGuardInput(t *testing.T, serverURL, accountID string, now time.Time) exa
 		TLSPolicyVersion: "w2b",
 		// httptest 上游是 http://127.0.0.1，须显式放行明文 base URL。
 		AllowInsecureBaseURL: true,
-		APIKeys:              []exactkeyprobe.APIKeyInput{{Index: 0, Fingerprint: "w2b-fp", Credential: exactkeyprobe.CredentialEnvelope{Kind: "api_key", Ciphertext: envelope}}},
-		KeySetFingerprint:    "w2b-keyset",
-		Eligibility:          exactkeyprobe.Eligibility{AccountStatus: "active", Schedulable: true, BoundGroup: true, AuthorizationEligible: true},
-		Schedule:             exactkeyprobe.Schedule{HealthIntervalMS: 60_000, HealthJitterMS: 0, FailureThreshold: 3, FailureRetryMS: 300_000, CooldownNeutralBaseMS: 30_000, CooldownNeutralMaxMS: 900_000, CooldownFailureBackoffMS: 3_000, MaxPauseMinutes: 60, MaxRecoveryHours: 24},
+		// 账户多 key 退役（2026-12-10）：原 APIKeys 池 + KeySetFingerprint
+		// 改为账户唯一凭据（Credential 单封套）。
+		Credential:  exactkeyprobe.CredentialEnvelope{Kind: "api_key", Ciphertext: envelope},
+		Eligibility: exactkeyprobe.Eligibility{AccountStatus: "active", Schedulable: true, BoundGroup: true, AuthorizationEligible: true},
+		Schedule:    exactkeyprobe.Schedule{HealthIntervalMS: 60_000, HealthJitterMS: 0, FailureThreshold: 3, FailureRetryMS: 300_000, CooldownNeutralBaseMS: 30_000, CooldownNeutralMaxMS: 900_000, CooldownFailureBackoffMS: 3_000, MaxPauseMinutes: 60, MaxRecoveryHours: 24},
 	}
 	return input
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"sync"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
@@ -24,7 +23,11 @@ type attemptStop int
 const (
 	attemptStopNone attemptStop = iota
 	attemptStopAccount
-	attemptStopRotation
+	// attemptStopCandidateSkip 是候选内预备期跳过出口（keyModel 准入
+	// busy/blocked/state_unavailable）：跳过本候选继续下一候选，并经
+	// dispatchSingleAccount 的最终锁死门复核（多 key 退役后取代原
+	// attemptStopRotation 的换 key 重入臂）。
+	attemptStopCandidateSkip
 	// attemptStopLocked 表示账号处于锁死窗口（ENGAGED 且未到死亡窗口）：
 	// 终止本账号的 attempt 循环并让候选循环整体停在锁死账号上，不再尝试
 	// 其他候选（设计 §3.4 锁死门）。
@@ -272,73 +275,6 @@ func (e *Engine) accountConcurrencyLaneAcquireOptions(concurrencyLimit int, rpmL
 	return AccountConcurrencyAcquireOptions{Lane: "image", LaneLimit: &laneLimit, RPMLimit: rpmLimit}
 }
 
-// recordConfirmedSameAccountApiKeyFailures mirrors
-// recordConfirmedSameAccountApiKeyFailures.
-func (e *Engine) recordConfirmedSameAccountApiKeyFailures(
-	ctx context.Context,
-	failures []PendingAccountApiKeyFailure,
-	successAccount AccountCandidate,
-	usageContext *gatewaypreauth.GatewayFailureUsageContext,
-) error {
-	if len(failures) == 0 || successAccount.SelectedAPIKeyFingerprint == nil || e.APIKeyEffects == nil {
-		return nil
-	}
-	successSourceID := accountRuntimeSourceId(successAccount)
-	for _, failure := range failures {
-		if accountRuntimeSourceId(failure.Account) != successSourceID {
-			continue
-		}
-		if failure.Account.SelectedAPIKeyFingerprint == nil ||
-			*failure.Account.SelectedAPIKeyFingerprint == *successAccount.SelectedAPIKeyFingerprint {
-			continue
-		}
-		if err := e.APIKeyEffects.RecordFailure(ctx, failure.Account, RecordAPIKeyFailureInput{
-			Status:           failure.Status,
-			StatusCode:       failure.StatusCode,
-			ErrorCode:        failure.ErrorCode,
-			ErrorMessage:     failure.ErrorMessage,
-			MutationContext:  failure.MutationContext,
-			ObservationEpoch: failure.ObservationEpoch,
-			TraceID:          usageContext.TraceID,
-			CooldownUntil:    failure.CooldownUntil,
-			TrafficSource:    usageContext.TrafficSource,
-			ClientIP:         usageContext.ClientIP,
-			APIKeyID:         usageContext.APIKeyID,
-			Source:           "same_account_api_key_rotation_confirmed",
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// recordAccountAPIKeySuccess mirrors recordGatewayAccountApiKeySuccess 的
-// 触发面（D-111，BUG-0175）：上游请求成功后对最终选中的 Key 记录成功观察——
-// guard 复位 + Redis 瞬态避让清理 + 合并持久成功写（持久写的授权由
-// gatewayaccounteffects 的 mutation authority 面裁定：网关普通流量不持持久
-// 写权，仅自动探针的 complete_success 授权持久成功）。效果链未装配
-// （APIKeyEffects == nil）或无选中 Key 时保持中性跳过。
-func (e *Engine) recordAccountAPIKeySuccess(
-	ctx context.Context,
-	successAccount AccountCandidate,
-	usageContext *gatewaypreauth.GatewayFailureUsageContext,
-) error {
-	if e.APIKeyEffects == nil || successAccount.SelectedAPIKeyFingerprint == nil {
-		return nil
-	}
-	return e.APIKeyEffects.RecordSuccess(ctx, successAccount, RecordAPIKeySuccessInput{
-		Source:        "upstream_dispatch_success",
-		TrafficSource: usageContext.TrafficSource,
-	})
-}
-
-func accountRuntimeSourceId(account AccountCandidate) string {
-	if account.CredentialSourceAccountID != nil && *account.CredentialSourceAccountID != "" {
-		return *account.CredentialSourceAccountID
-	}
-	return account.ID
-}
-
 // accountConcurrencyLimitMessage mirrors accountConcurrencyLimitMessage. RPM
 // 拒绝（并发仍有余量、窗口计数已满）按设计 §5.1 输出频次文案并给出窗口重置
 // 倒计时；其余保持既有并发文案。
@@ -386,10 +322,6 @@ func attemptWithIdentity(account AccountCandidate, upstreamURL, message string) 
 		UpstreamURL:               upstreamURL,
 		Message:                   message,
 	}
-}
-
-func accountApiKeyPoolUnavailableAttempt(account AccountCandidate) *UpstreamAttempt {
-	return attemptWithIdentity(account, "account:api_key_pool_unavailable", "账户 API Key 池暂无可用 Key")
 }
 
 // requestRealAttemptLimitExhaustedAttempt 构造请求级真实上游 attempt 安全上限
@@ -566,57 +498,6 @@ func keyModelUnavailableAttempt(account AccountCandidate, reason string) *Upstre
 	return attemptWithIdentity(account, "account:key_model_unavailable", "精确 Key-model 候选暂不可选："+reason)
 }
 
-// shouldRetryAnotherAccountApiKey mirrors shouldRetryAnotherAccountApiKey.
-// 请求级真实出站安全上限不在此判定（C308-1）：上限由发送点的
-// check-and-increment 唯一裁决，Key 轮换只由 Key 池剩余与去重决定。
-func (e *Engine) shouldRetryAnotherAccountApiKey(
-	account AccountCandidate,
-	keyScopedFailure bool,
-	accountApiKeyAttemptCount int,
-	auditCapture AuditCapture,
-) bool {
-	if !keyScopedFailure || account.SelectedAPIKeyFingerprint == nil {
-		return false
-	}
-	if account.APIKeyRuntimeStateDisabled {
-		return false
-	}
-	if len(account.APIKeys) <= accountApiKeyAttemptCount {
-		auditCapture.AddGatewayMetadata("account_api_key_request_pool_exhausted", map[string]any{
-			"accountId":                 account.ID,
-			"accountName":               account.Name,
-			"accountApiKeyAttemptCount": accountApiKeyAttemptCount,
-			"configuredKeyCount":        len(account.APIKeys),
-			"poolExhausted":             true,
-		})
-		return false
-	}
-	auditCapture.AddGatewayMetadata("account_api_key_request_failover_scheduled", map[string]any{
-		"accountId":                 account.ID,
-		"accountName":               account.Name,
-		"selectedApiKeyIndex":       derefIntPtr(account.SelectedAPIKeyIndex),
-		"accountApiKeyAttemptCount": accountApiKeyAttemptCount,
-	})
-	return true
-}
-
-// shouldTryAnotherAccountApiKeyForRequest mirrors
-// shouldTryAnotherAccountApiKeyForRequest. 请求级真实出站安全上限不在此判定
-// （C308-1）：上限由发送点的 check-and-increment 唯一裁决，Key 轮换只由
-// Key 池剩余与去重决定。
-func (e *Engine) shouldTryAnotherAccountApiKeyForRequest(
-	account AccountCandidate,
-	accountApiKeyAttemptCount int,
-) bool {
-	if account.SelectedAPIKeyFingerprint == nil {
-		return false
-	}
-	if len(account.APIKeys) <= accountApiKeyAttemptCount {
-		return false
-	}
-	return true
-}
-
 // assertGatewayRequestWallBudgetAvailableForAttempt mirrors
 // assertGatewayRequestWallBudgetAvailableForAttempt. minimumMeaningfulAttemptMs
 // 是新尝试启动门槛（调度慢失败直切与墙钟收尾修复设计 §4 C1，取
@@ -650,13 +531,6 @@ func (e *Engine) assertGatewayRequestWallBudgetAvailableForAttempt(
 		WallRemainingMs:            wallBudget.RemainingMs(gatewayupstream.NowMs()),
 		MinimumMeaningfulAttemptMs: minimumMeaningfulAttemptMs,
 	}
-}
-
-// shouldRetainTransportFailureForRecovery mirrors
-// shouldRetainTransportFailureForRecovery.
-func shouldRetainTransportFailureForRecovery(upstreamURL string, signal context.Context) bool {
-	return (signal == nil || signal.Err() == nil) &&
-		(strings.HasPrefix(upstreamURL, "http://") || strings.HasPrefix(upstreamURL, "https://"))
 }
 
 // isLocalRequestFailure mirrors the localRequestFailure union check.
@@ -696,13 +570,6 @@ func deadlineMsPtr(deadline *gatewayrouting.NormalRouteAttemptFirstByteDeadline)
 	}
 	value := deadline.EffectiveDeadlineMs
 	return &value
-}
-
-func derefIntPtr(value *int) int {
-	if value == nil {
-		return 0
-	}
-	return *value
 }
 
 func boolPtr(value bool) *bool { return &value }

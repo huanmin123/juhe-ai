@@ -89,7 +89,7 @@ connection_driver_code = moonshot
 保存规则：
 
 - `(vendorCode=moonshot, capabilityDomain=chat, protocolFamily)` 由 registry 唯一解析 preset；创建、PATCH、导入均不再接收 `type`、`accountType`、`oauthType`、`connections[]`、`providerProtocolProfileId`、`endpointModes` 或健康检查连接三件套。
-- 凭据只保存 `api_key`（必填、敏感）；多 API Key 放在凭据 JSON 的 Key 池结构内，不出现 base_url。
+- 凭据只保存单一 `api_key`（必填、敏感；原「多 API Key 放在凭据 JSON 的 Key 池结构内」已随 2026-12-10 多 key 退役删除，账户凭据恒单 Key），不出现 base_url。
 - 新建账户默认 `pending_test`，人工测试或真实模型探针通过后才参与调度。
 - `base_url` 允许改为同协议代理地址，但必须继续通过 SSRF 与 base URL 路径校验；Base URL 语义为版本根，最终 URL 为 `TrimRight(base_url,"/")` 直拼 `/chat/completions`、`/responses` 或 `/messages`，不做版本段补插。
 - 端点形态（chat 域）由 `AllowedEndpointModes(domain, preset)` 自动派生并写入连接行，不再由调用方选择：OpenAI 面 `chat_json`、`chat_sse`、`responses_json`、`responses_sse`，Anthropic 面 `messages_json`、`messages_sse`。

@@ -31,7 +31,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountkeystates"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -264,9 +263,6 @@ func TestChainFailureDispatcherGatewaySkipEnrichesAttempt(t *testing.T) {
 	if _, readErr := response.Body.Read(make([]byte, 1)); readErr == nil {
 		t.Fatal("failed response body must be closed on the skip path")
 	}
-	if result.KeyScopedFailure || result.PendingApiKeyFailure != nil {
-		t.Fatalf("single-key account must not rotate keys: %+v", result)
-	}
 }
 
 // TestChainFailureDispatcherSystemQuota429GenericType：生产真实载荷（稳定额度
@@ -297,11 +293,8 @@ func TestChainFailureDispatcherSystemQuota429GenericType(t *testing.T) {
 	if result.FailureKind != gatewaydispatch.FailureKindExplicitPolicy {
 		t.Fatalf("failureKind=%s want explicit_policy（否则引擎会走同账户 transient 重试）", result.FailureKind)
 	}
-	if result.KeyScopedFailure || result.PendingApiKeyFailure != nil {
-		t.Fatalf("single-key account must not rotate keys: %+v", result)
-	}
-	if effects.applyCalls != 1 || effects.recordCalls != 0 {
-		t.Fatalf("account-level write calls = apply %d / record %d, want 1 / 0", effects.applyCalls, effects.recordCalls)
+	if effects.applyCalls != 1 {
+		t.Fatalf("account-level write calls = apply %d, want 1", effects.applyCalls)
 	}
 	matched := sink.metadataByLabel("account_error_policy_matched")
 	if matched == nil {
@@ -334,65 +327,6 @@ func TestChainFailureDispatcherGatewayBodyTruncated(t *testing.T) {
 	}
 	if got := len(result.LastAttempt.ResponseBodyText); got != int(chainFailureErrorBodyCaptureBytes) {
 		t.Fatalf("captured body length = %d want %d", got, chainFailureErrorBodyCaptureBytes)
-	}
-}
-
-// TestChainFailureDispatcherGatewayKeyRotationFacts：多 Key 账户的自动同账户
-// 换 Key 决策——默认激活（keyScopedFailure + pendingApiKeyFailure），预提交瞬态
-// 响应推迟，Key 运行态禁用时只保留 keyScoped 事实。
-func TestChainFailureDispatcherGatewayKeyRotationFacts(t *testing.T) {
-	fingerprint := "fp_1"
-	account := gatewaydispatch.AccountCandidate{
-		ID: "acc_1", Name: "账户一",
-		APIKeys:                   []string{"key-a", "key-b"},
-		SelectedAPIKeyFingerprint: &fingerprint,
-	}
-	response := failureDispatchUpstreamResponse(t, http.StatusTooManyRequests, "application/json", `{"error":{"message":"rate limited"}}`)
-	sink := &failureDispatchAuditSink{}
-	dispatcher := newFailureDispatcherForTest(nil)
-
-	input := gatewayFailedResponseInput(response, sink, "gateway")
-	input.Account = account
-	input.AccountStateMutationEnabled = true
-	result, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
-		t.Fatalf("handle failed upstream response: %v", err)
-	}
-	if !result.KeyScopedFailure {
-		t.Fatal("alternative keys must activate the same-account key rotation")
-	}
-	if result.PendingApiKeyFailure == nil {
-		t.Fatal("pending api key failure must be captured for confirmation")
-	}
-	if result.PendingApiKeyFailure.Status != "temporary_unavailable" ||
-		result.PendingApiKeyFailure.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("pending failure wrong: %+v", result.PendingApiKeyFailure)
-	}
-
-	// 预提交瞬态响应推迟自动换 Key（dispatcher 拥有同凭据有界重试）。
-	input.DeferAutomaticSameAccountKeyRotation = true
-	deferred, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
-		t.Fatalf("handle deferred failure: %v", err)
-	}
-	if deferred.KeyScopedFailure || deferred.PendingApiKeyFailure != nil {
-		t.Fatalf("deferred rotation facts wrong: %+v", deferred)
-	}
-	input.DeferAutomaticSameAccountKeyRotation = false
-
-	// Key 运行态禁用：keyScoped 事实保留，pending 观测不采集。
-	disabled := account
-	disabled.APIKeyRuntimeStateDisabled = true
-	input.Account = disabled
-	stateDisabled, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
-		t.Fatalf("handle state-disabled failure: %v", err)
-	}
-	if !stateDisabled.KeyScopedFailure {
-		t.Fatal("key-scoped fact must survive the runtime-state disablement")
-	}
-	if stateDisabled.PendingApiKeyFailure != nil {
-		t.Fatalf("state-disabled account must not capture a pending failure: %+v", stateDisabled.PendingApiKeyFailure)
 	}
 }
 
@@ -1199,8 +1133,8 @@ var fixedErrorPolicyClock = func() time.Time {
 	return time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
 }
 
-func newFixedErrorPolicyService(pool func(gatewaydispatch.AccountCandidate) bool) *chainErrorPolicyService {
-	return newChainErrorPolicyService(chainErrorPolicyDeps{Now: fixedErrorPolicyClock, PoolIsolationEnabled: pool})
+func newFixedErrorPolicyService() *chainErrorPolicyService {
+	return newChainErrorPolicyService(chainErrorPolicyDeps{Now: fixedErrorPolicyClock})
 }
 
 // errorPolicyAccount 构造决策输入的候选账户。
@@ -1231,7 +1165,7 @@ func errorPolicyDecide(t *testing.T, service *chainErrorPolicyService, account g
 // TestChainErrorPolicySystemRuleMatrix：系统额度不足规则的命中/排除矩阵与
 // 系统决策形状（rate_limited 冷却 + system 来源 + api_key generic 模式）。
 func TestChainErrorPolicySystemRuleMatrix(t *testing.T) {
-	service := newFixedErrorPolicyService(nil)
+	service := newFixedErrorPolicyService()
 	cases := []struct {
 		name    string
 		status  int
@@ -1277,7 +1211,7 @@ func TestChainErrorPolicySystemRuleMatrix(t *testing.T) {
 // TestChainErrorPolicyQuotaRecoveryHint：显式恢复 hint 优先于策略边界
 // （reset_at 族字段 + retry-after 响应头）。
 func TestChainErrorPolicyQuotaRecoveryHint(t *testing.T) {
-	service := newFixedErrorPolicyService(nil)
+	service := newFixedErrorPolicyService()
 	account := errorPolicyAccount(nil)
 
 	body := `{"error":{"code":"insufficient_quota","message":"quota exceeded","reset_at":1790000000}}`
@@ -1303,7 +1237,7 @@ func TestChainErrorPolicyQuotaRecoveryHint(t *testing.T) {
 // TestChainErrorPolicyOverridesSuppressSystemRule：账户覆盖 delete/replace
 // 抑制系统规则 —— delete 后无决策；replace 后账户规则接管匹配。
 func TestChainErrorPolicyOverridesSuppressSystemRule(t *testing.T) {
-	service := newFixedErrorPolicyService(nil)
+	service := newFixedErrorPolicyService()
 	body := `{"error":{"code":"insufficient_quota","message":"insufficient quota"}}`
 
 	deleted := errorPolicyAccount(map[string]any{
@@ -1335,7 +1269,7 @@ func TestChainErrorPolicyOverridesSuppressSystemRule(t *testing.T) {
 // 先命中先赢；retry_next / error_disabled / rate_limited(duration) 动作映射；
 // 关键字与状态码维度过滤；无规则默认无决策。
 func TestChainErrorPolicyAccountRulePriorityAndActions(t *testing.T) {
-	service := newFixedErrorPolicyService(nil)
+	service := newFixedErrorPolicyService()
 	account := errorPolicyAccount(map[string]any{
 		"error_handling_rules": []any{
 			map[string]any{
@@ -1412,35 +1346,16 @@ func TestChainErrorPolicyAccountRulePriorityAndActions(t *testing.T) {
 	}
 }
 
-// TestChainErrorPolicyKeyScopedPoolIsolation：池隔离开启时系统额度决策带
-// keyScoped 事实（单 Key 账户恒 false）。
-func TestChainErrorPolicyKeyScopedPoolIsolation(t *testing.T) {
-	fingerprint := "fp_1"
-	poolAccount := errorPolicyAccount(nil)
-	poolAccount.SelectedAPIKeyFingerprint = &fingerprint
-	service := newFixedErrorPolicyService(func(account gatewaydispatch.AccountCandidate) bool {
-		return account.SelectedAPIKeyFingerprint != nil
-	})
-	decision := errorPolicyDecide(t, service, poolAccount, http.StatusPaymentRequired, `{"error":{"message":"insufficient quota"}}`)
-	if decision == nil || !decision.KeyScoped {
-		t.Fatalf("pooled account decision = %+v want keyScoped", decision)
-	}
-	single := errorPolicyDecide(t, service, errorPolicyAccount(nil), http.StatusPaymentRequired, `{"error":{"message":"insufficient quota"}}`)
-	if single == nil || single.KeyScoped {
-		t.Fatalf("single-key account decision = %+v want not keyScoped", single)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // 状态写侧桥：SQL 副作用
 // ---------------------------------------------------------------------------
 
-// errorPolicyEffectsFixture 提供桥测试的最小业务表 + 固定时钟桥。
+// errorPolicyEffectsFixture 提供桥测试的最小业务表 + 固定时钟桥。原
+// account_api_key_runtime_states 表与 keyStates Store 随多 key 机制退役删除。
 type errorPolicyEffectsFixture struct {
-	db        *sql.DB
-	bridge    *chainErrorPolicyEffectsBridge
-	keyStates *accountkeystates.Store
-	now       time.Time
+	db     *sql.DB
+	bridge *chainErrorPolicyEffectsBridge
+	now    time.Time
 }
 
 func newErrorPolicyEffectsFixture(t *testing.T) *errorPolicyEffectsFixture {
@@ -1474,17 +1389,6 @@ func newErrorPolicyEffectsFixture(t *testing.T) *errorPolicyEffectsFixture {
 			enabled INTEGER NOT NULL, account_authorization_id TEXT)`,
 		`CREATE TABLE group_account_stats_dirty (
 			group_id TEXT PRIMARY KEY, reason TEXT, updated_at TEXT)`,
-		`CREATE TABLE account_api_key_runtime_states (
-			id TEXT PRIMARY KEY, system_account_id TEXT, account_id TEXT NOT NULL,
-			key_fingerprint TEXT NOT NULL, key_index INTEGER NOT NULL DEFAULT 0,
-			status TEXT NOT NULL DEFAULT 'active', failure_count INTEGER NOT NULL DEFAULT 0,
-			consecutive_failures INTEGER NOT NULL DEFAULT 0, success_count INTEGER NOT NULL DEFAULT 0,
-			cooldown_until TEXT, next_probe_at TEXT, probe_backoff_seconds INTEGER NOT NULL DEFAULT 0,
-			recovery_started_at TEXT, last_attempt_at TEXT, last_failure_at TEXT,
-			last_error_code TEXT, last_error_message TEXT, last_trace_id TEXT,
-			probe_claim_token TEXT, probe_claimed_until TEXT,
-			created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
-			UNIQUE(account_id, key_fingerprint))`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {
@@ -1492,18 +1396,12 @@ func newErrorPolicyEffectsFixture(t *testing.T) *errorPolicyEffectsFixture {
 		}
 	}
 	now := fixedErrorPolicyClock()
-	keyStates, err := accountkeystates.NewStore(accountkeystates.Config{
-		DB: db, Secret: "chain-error-policy-secret",
-		Now: func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatalf("create key states store: %v", err)
-	}
 	bridge := &chainErrorPolicyEffectsBridge{
-		db: db, bus: nil, keyStates: keyStates,
+		db:  db,
+		bus: nil,
 		now: func() time.Time { return now },
 	}
-	return &errorPolicyEffectsFixture{db: db, bridge: bridge, keyStates: keyStates, now: now}
+	return &errorPolicyEffectsFixture{db: db, bridge: bridge, now: now}
 }
 
 func (f *errorPolicyEffectsFixture) seedAccount(t *testing.T, id, status string, configRevision int64) {
@@ -1700,44 +1598,6 @@ func TestChainErrorPolicyEffectsDisableWrites(t *testing.T) {
 	}
 }
 
-// TestChainErrorPolicyEffectsKeyScopedQuotaRecord：keyScoped 系统 quota 决策
-// 写 Key 级运行态（rate_limited + quota 恢复码 + 决策冷却时间）。
-func TestChainErrorPolicyEffectsKeyScopedQuotaRecord(t *testing.T) {
-	fixture := newErrorPolicyEffectsFixture(t)
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_api_key_runtime_states
-		(id, system_account_id, account_id, key_fingerprint, status, created_at, updated_at)
-		VALUES ('state_1', 'sys_owner', 'acc_1', ?, 'active', '2026-09-01T09:00:00.000Z', '2026-09-01T09:00:00.000Z')`),
-		fixture.keyStates.FingerprintAPIKey("key-b")); err != nil {
-		t.Fatalf("seed key state: %v", err)
-	}
-
-	fingerprint := fixture.keyStates.FingerprintAPIKey("key-b")
-	account := errorPolicyAccount(map[string]any{"api_keys": []any{"key-a", "key-b"}})
-	account.SystemAccountID = "sys_owner"
-	account.SelectedAPIKeyFingerprint = &fingerprint
-
-	if err := fixture.bridge.RecordKeyScopedQuotaFailure(context.Background(), account,
-		systemQuotaDecisionOf("generic"), chainErrorPolicyFailureInput{
-			HasStatusCode:        true,
-			StatusCode:           http.StatusPaymentRequired,
-			UpstreamErrorSummary: "insufficient quota",
-		}); err != nil {
-		t.Fatalf("record key scoped failure: %v", err)
-	}
-	var status, cooldownUntil string
-	var errorCode sql.NullString
-	if err := fixture.db.QueryRow(fixtureBind(`SELECT status, last_error_code, COALESCE(cooldown_until, '') FROM account_api_key_runtime_states WHERE account_id = 'acc_1' AND key_fingerprint = ?`),
-		fingerprint).Scan(&status, &errorCode, &cooldownUntil); err != nil {
-		t.Fatalf("read key state: %v", err)
-	}
-	if status != "rate_limited" || !errorCode.Valid || errorCode.String != "api_key_quota_insufficient" {
-		t.Fatalf("key state = %s/%s", status, errorCode.String)
-	}
-	if cooldownUntil != "2026-09-01T11:00:00.000Z" {
-		t.Fatalf("key cooldown_until = %q", cooldownUntil)
-	}
-}
-
 // TestChainErrorPolicyEffectsRuntimeFailureObservationFence：决策时刻陈旧观察
 // 围栏（Node account-runtime-mutation.repository.ts:2296-2325，
 // account-error-policy.service.ts:607-615）—— SQL 追加
@@ -1866,65 +1726,10 @@ func TestChainErrorPolicyEffectsRuntimeFailureObservationFence(t *testing.T) {
 	assertActive(t, "acc_exp")
 }
 
-// failingKeyScopedEffects 注入 Key 级失败写入错误（#2 catch-warn 契约验证）。
-type failingKeyScopedEffects struct {
-	recordErr error
-	recorded  int
-}
-
-func (f *failingKeyScopedEffects) ApplyAccountErrorPolicyDecision(context.Context, gatewaydispatch.AccountCandidate, accountErrorPolicyDecision, chainErrorPolicyFailureInput) (bool, string, error) {
-	return false, "", nil
-}
-
-func (f *failingKeyScopedEffects) RecordKeyScopedQuotaFailure(context.Context, gatewaydispatch.AccountCandidate, accountErrorPolicyDecision, chainErrorPolicyFailureInput) error {
-	f.recorded++
-	return f.recordErr
-}
-
-// TestChainFailureDispatcherKeyScopedWriteFailureContinues：Key 级失败写入
-// 失败按 Node account-api-key-effects.service.ts:141-171 的 catch-warn 语义
-// 处理 —— 不中止当前尝试，请求继续 skip_account 候选故障转移。
-func TestChainFailureDispatcherKeyScopedWriteFailureContinues(t *testing.T) {
-	response := failureDispatchUpstreamResponse(t, http.StatusPaymentRequired, "application/json",
-		`{"error":{"code":"insufficient_quota","message":"insufficient quota"}}`)
-	fingerprint := "fp_keyscoped"
-	account := errorPolicyAccount(nil)
-	account.APIKeys = []string{"key-a", "key-b"}
-	account.SelectedAPIKeyFingerprint = &fingerprint
-
-	effects := &failingKeyScopedEffects{recordErr: errors.New("key-state write down")}
-	dispatcher := &chainFailureDispatcher{
-		policy: newFixedErrorPolicyService(func(candidate gatewaydispatch.AccountCandidate) bool {
-			return candidate.SelectedAPIKeyFingerprint != nil
-		}),
-		effects: effects,
-	}
-	input := gatewayFailedResponseInput(response, &failureDispatchAuditSink{}, "gateway")
-	input.Account = account
-	input.AccountStateMutationEnabled = true
-	result, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
-		t.Fatalf("key-scoped write failure must not abort the attempt: %v", err)
-	}
-	if effects.recorded != 1 {
-		t.Fatalf("key-scoped record attempts = %d want 1", effects.recorded)
-	}
-	if result.Action != gatewaydispatch.FailedResponseActionSkipAccount {
-		t.Fatalf("action=%s want skip_account", result.Action)
-	}
-	if result.FailureKind != gatewaydispatch.FailureKindExplicitPolicy {
-		t.Fatalf("failureKind=%s want explicit_policy", result.FailureKind)
-	}
-	if !result.KeyScopedFailure {
-		t.Fatal("keyScoped decision must still authorize the same-account key rotation")
-	}
-}
-
-// recordingErrorPolicyEffects 记录账户级状态写与 Key 级失败记录两条写入口的
-// 调用次数（keyScoped 账户级守卫的回归验证）。
+// recordingErrorPolicyEffects 记录账户级错误策略写入次数的桩实现
+// （KeyScoped 维度随多 key 机制退役删除，只剩 ApplyAccountErrorPolicyDecision）。
 type recordingErrorPolicyEffects struct {
-	applyCalls  int
-	recordCalls int
+	applyCalls int
 }
 
 func (r *recordingErrorPolicyEffects) ApplyAccountErrorPolicyDecision(context.Context, gatewaydispatch.AccountCandidate, accountErrorPolicyDecision, chainErrorPolicyFailureInput) (bool, string, error) {
@@ -1932,93 +1737,12 @@ func (r *recordingErrorPolicyEffects) ApplyAccountErrorPolicyDecision(context.Co
 	return true, cooldownStatusRateLimited, nil
 }
 
-func (r *recordingErrorPolicyEffects) RecordKeyScopedQuotaFailure(context.Context, gatewaydispatch.AccountCandidate, accountErrorPolicyDecision, chainErrorPolicyFailureInput) error {
-	r.recordCalls++
-	return nil
-}
-
-// TestChainFailureDispatcherKeyScopedSkipsAccountStateWrite：池隔离开启的
-// keyScoped 系统 quota 决策只做 Key 级失败记录 —— 归档
-// account-error-policy.service.ts:261-268 对 keyScoped 提前返回
-// （changed:false，不进入 applyExplicitAccountErrorPolicyDecision），账户级
-// cooldown/disable 状态写不得执行；audit 归因（failure-dispatch.ts:369-383
-// 对 keyScoped 同样写入）、Key 级记录与 explicit_policy failureKind 保持。
-// 对照面：非 keyScoped 的系统 quota 决策仍走账户级状态写。
-func TestChainFailureDispatcherKeyScopedSkipsAccountStateWrite(t *testing.T) {
-	response := failureDispatchUpstreamResponse(t, http.StatusPaymentRequired, "application/json",
-		`{"error":{"code":"insufficient_quota","message":"insufficient quota"}}`)
-	newDispatcher := func(poolOn bool) (*chainFailureDispatcher, *recordingErrorPolicyEffects) {
-		effects := &recordingErrorPolicyEffects{}
-		return &chainFailureDispatcher{
-			policy: newFixedErrorPolicyService(func(candidate gatewaydispatch.AccountCandidate) bool {
-				return poolOn && candidate.SelectedAPIKeyFingerprint != nil
-			}),
-			effects: effects,
-		}, effects
-	}
-
-	// 池隔离开启 → keyScoped 决策：Key 级记录在，账户级写不落。
-	fingerprint := "fp_keyscoped_guard"
-	pooledAccount := errorPolicyAccount(nil)
-	pooledAccount.APIKeys = []string{"key-a", "key-b"}
-	pooledAccount.SelectedAPIKeyFingerprint = &fingerprint
-	dispatcher, effects := newDispatcher(true)
-	sink := &failureDispatchAuditSink{}
-	input := gatewayFailedResponseInput(response, sink, "gateway")
-	input.AuditCapture = gatewaydispatch.AuditCapture{Context: sink, Sink: sink}
-	input.Account = pooledAccount
-	input.AccountStateMutationEnabled = true
-	input.Settings = gatewayruntimecache.GatewaySettings{DefaultTemporaryUnschedulableMinutes: 30}
-	result, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
-		t.Fatalf("handle keyScoped failure: %v", err)
-	}
-	if effects.applyCalls != 0 {
-		t.Fatalf("keyScoped decision must not write account-level state: ApplyAccountErrorPolicyDecision calls = %d", effects.applyCalls)
-	}
-	if effects.recordCalls != 1 {
-		t.Fatalf("key-scoped record calls = %d want 1", effects.recordCalls)
-	}
-	if result.FailureKind != gatewaydispatch.FailureKindExplicitPolicy {
-		t.Fatalf("failureKind=%s want explicit_policy", result.FailureKind)
-	}
-	if !result.KeyScopedFailure {
-		t.Fatal("keyScoped decision must still authorize the same-account key rotation")
-	}
-	if result.PendingApiKeyFailure != nil {
-		t.Fatal("keyScoped failure is recorded directly; no pending key failure may be captured")
-	}
-	policyMetadata := sink.metadataByLabel("account_error_policy_matched")
-	if policyMetadata == nil {
-		t.Fatalf("account_error_policy_matched metadata missing: %+v", sink.metadata)
-	}
-	if keyScoped, ok := policyMetadata.metadata["keyScoped"].(bool); !ok || !keyScoped {
-		t.Fatalf("policy metadata keyScoped = %+v want true", policyMetadata.metadata["keyScoped"])
-	}
-
-	// 池隔离关闭 → 同一上游失败产生非 keyScoped 决策：账户级状态写保持。
-	singleDispatcher, singleEffects := newDispatcher(false)
-	singleInput := gatewayFailedResponseInput(response, &failureDispatchAuditSink{}, "gateway")
-	singleInput.Account = errorPolicyAccount(nil)
-	singleInput.AccountStateMutationEnabled = true
-	singleInput.Settings = gatewayruntimecache.GatewaySettings{DefaultTemporaryUnschedulableMinutes: 30}
-	if _, err := singleDispatcher.HandleFailedUpstreamResponse(context.Background(), singleInput); err != nil {
-		t.Fatalf("handle non-keyScoped failure: %v", err)
-	}
-	if singleEffects.applyCalls != 1 {
-		t.Fatalf("non-keyScoped decision must still apply the account-level state: calls = %d", singleEffects.applyCalls)
-	}
-	if singleEffects.recordCalls != 0 {
-		t.Fatalf("non-keyScoped decision must not record the key-scoped failure: calls = %d", singleEffects.recordCalls)
-	}
-}
-
 // TestChainErrorPolicyNonJSONBodyKeepsEmptyPayload：非 JSON 失败体的
 // errorPayload 恒空（Node failure-dispatch.ts:439-447）—— 决策与 usage 都
 // 不再从捕获文本重解析结构化 code/type；error_codes 维度不命中，keywords /
 // status_codes 维度仍按 bodyText 与状态码生效。
 func TestChainErrorPolicyNonJSONBodyKeepsEmptyPayload(t *testing.T) {
-	service := newFixedErrorPolicyService(nil)
+	service := newFixedErrorPolicyService()
 	const body = `upstream said: {"code":"quota_exceeded_custom"}`
 
 	codeRule := errorPolicyAccount(map[string]any{
@@ -2083,7 +1807,7 @@ func TestChainFailureDispatcherExplicitPolicyFailureKind(t *testing.T) {
 	response := failureDispatchUpstreamResponse(t, http.StatusPaymentRequired, "application/json", body)
 
 	sink := &failureDispatchAuditSink{}
-	dispatcher := &chainFailureDispatcher{policy: newFixedErrorPolicyService(nil)}
+	dispatcher := &chainFailureDispatcher{policy: newFixedErrorPolicyService()}
 	input := gatewayFailedResponseInput(response, sink, "gateway")
 	// metadata 走冻结捕获上下文；sink 同时实现两侧，双挂保证 attempt 记录。
 	input.AuditCapture = gatewaydispatch.AuditCapture{Context: sink, Sink: sink}
@@ -2121,42 +1845,6 @@ func TestChainFailureDispatcherExplicitPolicyFailureKind(t *testing.T) {
 	}
 	if len(opaqueSink.metadata) != 0 {
 		t.Fatalf("opaque failure must not add policy metadata: %+v", opaqueSink.metadata)
-	}
-}
-
-// TestChainFailureDispatcherRetryNextAuthorizesRotation：显式 retry_next
-// 规则不受预提交推迟约束 —— DeferAutomatic 同账户换 Key 事实仍激活。
-func TestChainFailureDispatcherRetryNextAuthorizesRotation(t *testing.T) {
-	response := failureDispatchUpstreamResponse(t, http.StatusInternalServerError, "application/json", `{"error":{"message":"upstream exploded"}}`)
-	fingerprint := "fp_1"
-	account := errorPolicyRuleAccount(map[string]any{
-		"enabled": true, "name": "换号重试", "priority": float64(1), "action": "retry_next",
-		"status_codes": []any{float64(500)},
-	})
-	account.APIKeys = []string{"key-a", "key-b"}
-	account.SelectedAPIKeyFingerprint = &fingerprint
-
-	dispatcher := &chainFailureDispatcher{policy: newFixedErrorPolicyService(nil)}
-	input := gatewayFailedResponseInput(response, &failureDispatchAuditSink{}, "gateway")
-	input.Account = account
-	input.AccountStateMutationEnabled = true
-	input.DeferAutomaticSameAccountKeyRotation = true
-	input.Settings = gatewayruntimecache.GatewaySettings{DefaultTemporaryUnschedulableMinutes: 30}
-	result, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
-		t.Fatalf("handle retry_next failure: %v", err)
-	}
-	if result.FailureKind != gatewaydispatch.FailureKindExplicitPolicy {
-		t.Fatalf("failureKind=%s want explicit_policy", result.FailureKind)
-	}
-	if !result.KeyScopedFailure {
-		t.Fatal("explicit retry_next must authorize the same-account key rotation despite the deferral")
-	}
-	if result.PendingApiKeyFailure == nil {
-		t.Fatal("retry_next rotation must capture the pending key failure")
-	}
-	if result.PendingApiKeyFailure.ErrorMessage == "" {
-		t.Fatal("pending failure should carry the upstream summary for confirmation")
 	}
 }
 
@@ -2227,85 +1915,6 @@ func TestGatewayChain402InsufficientQuotaCooldownsAccount(t *testing.T) {
 // 第七轮审查修复：失败观察代际 / codex usage headers 失败面 / 结构化失败警告
 // ---------------------------------------------------------------------------
 
-// fakeChainAPIKeyObservation implements chainAPIKeyObservationPort with a
-// deterministic epoch sequence.
-type fakeChainAPIKeyObservation struct {
-	accounts []string
-	epoch    int64
-}
-
-func (f *fakeChainAPIKeyObservation) CaptureFailureObservation(account gatewayruntimecache.OpenAIAccountSecret) *int64 {
-	f.accounts = append(f.accounts, account.ID)
-	f.epoch++
-	epoch := f.epoch
-	return &epoch
-}
-
-// unavailableChainAPIKeyObservation mirrors the process-local state being
-// unusable (the guard renders nil).
-type unavailableChainAPIKeyObservation struct{}
-
-func (unavailableChainAPIKeyObservation) CaptureFailureObservation(gatewayruntimecache.OpenAIAccountSecret) *int64 {
-	return nil
-}
-
-// TestChainFailureDispatcherPendingFailureObservationEpoch（缺口 B，归档
-// failure-dispatch.ts:421-434）：确认换 Key 的挂起失败必须携带失败时刻捕获的
-// 进程内观察代际；端口缺席或代际不可用时留空（记录侧 guard 按 stale 拒绝，
-// 不误占 fence）。
-func TestChainFailureDispatcherPendingFailureObservationEpoch(t *testing.T) {
-	fingerprint := "fp_epoch"
-	account := gatewaydispatch.AccountCandidate{
-		ID: "acc_epoch", Name: "账户一",
-		APIKeys:                   []string{"key-a", "key-b"},
-		SelectedAPIKeyFingerprint: &fingerprint,
-	}
-	response := failureDispatchUpstreamResponse(t, http.StatusTooManyRequests, "application/json", `{"error":{"message":"rate limited"}}`)
-	sink := &failureDispatchAuditSink{}
-
-	observation := &fakeChainAPIKeyObservation{}
-	dispatcher := newFailureDispatcherForTest(nil)
-	dispatcher.apiKeyObservation = observation
-
-	input := gatewayFailedResponseInput(response, sink, "gateway")
-	input.Account = account
-	input.AccountStateMutationEnabled = true
-	result, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
-		t.Fatalf("handle failed upstream response: %v", err)
-	}
-	if result.PendingApiKeyFailure == nil {
-		t.Fatal("pending api key failure must be captured for confirmation")
-	}
-	if result.PendingApiKeyFailure.ObservationEpoch != "1" {
-		t.Fatalf("observation epoch = %q want %q", result.PendingApiKeyFailure.ObservationEpoch, "1")
-	}
-	if len(observation.accounts) != 1 || observation.accounts[0] != "acc_epoch" {
-		t.Fatalf("observation capture accounts = %v", observation.accounts)
-	}
-
-	// 端口缺席：挂起失败保留，代际留空。
-	plain := newFailureDispatcherForTest(nil)
-	plainResult, err := plain.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
-		t.Fatalf("handle nil-port failure: %v", err)
-	}
-	if plainResult.PendingApiKeyFailure == nil || plainResult.PendingApiKeyFailure.ObservationEpoch != "" {
-		t.Fatalf("nil-port pending failure wrong: %+v", plainResult.PendingApiKeyFailure)
-	}
-
-	// 代际不可用（进程本地状态不可用）：同样留空。
-	unavailable := newFailureDispatcherForTest(nil)
-	unavailable.apiKeyObservation = unavailableChainAPIKeyObservation{}
-	unavailableResult, err := unavailable.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
-		t.Fatalf("handle unavailable-epoch failure: %v", err)
-	}
-	if unavailableResult.PendingApiKeyFailure == nil || unavailableResult.PendingApiKeyFailure.ObservationEpoch != "" {
-		t.Fatalf("unavailable-epoch pending failure wrong: %+v", unavailableResult.PendingApiKeyFailure)
-	}
-}
-
 // captureSlogWarnings redirects the default slog logger into a buffer for the
 // duration of the test.
 func captureSlogWarnings(t *testing.T) *bytes.Buffer {
@@ -2361,48 +1970,6 @@ func TestChainFailureDispatcherStructuredFailureWarnings(t *testing.T) {
 		if !strings.Contains(captured, fragment) {
 			t.Fatalf("structured failure warnings missing %q, got:\n%s", fragment, captured)
 		}
-	}
-}
-
-// 负例（第八轮审查建议）：keyScoped 决策 + AccountStateMutationEnabled=false
-// 双条件（Node failure-dispatch.ts:348 的 mutationEnabled!==false 门）——
-// Key 级记录跳过、账户级状态写跳过、audit 归因保留。
-func TestChainFailureDispatcherKeyScopedMutationDisabledSkipsBothWrites(t *testing.T) {
-	fingerprint := "fp_neg"
-	response := failureDispatchUpstreamResponse(t, http.StatusPaymentRequired, "application/json", `{"error":{"code":"insufficient_quota","message":"insufficient quota"}}`)
-	sink := &failureDispatchAuditSink{}
-	effects := &recordingErrorPolicyEffects{}
-	dispatcher := &chainFailureDispatcher{
-		policy: newFixedErrorPolicyService(func(candidate gatewaydispatch.AccountCandidate) bool {
-			return candidate.SelectedAPIKeyFingerprint != nil
-		}),
-		effects: effects,
-	}
-
-	input := gatewayFailedResponseInput(response, sink, "gateway")
-	input.Account = gatewaydispatch.AccountCandidate{
-		ID: "acc_neg", Name: "账户负例", VendorCode: "openai",
-		APIKeys:                   []string{"key-a", "key-b"},
-		SelectedAPIKeyFingerprint: &fingerprint,
-	}
-	input.AccountStateMutationEnabled = false
-	input.Settings = gatewayruntimecache.GatewaySettings{DefaultTemporaryUnschedulableMinutes: 30}
-	result, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
-		t.Fatalf("handle keyScoped mutation-disabled failure: %v", err)
-	}
-	if result.FailureKind != gatewaydispatch.FailureKindExplicitPolicy {
-		t.Fatalf("failureKind=%s want explicit_policy (决策仍归因)", result.FailureKind)
-	}
-	if effects.applyCalls != 0 {
-		t.Fatalf("mutation disabled must skip account-level state: applyCalls = %d", effects.applyCalls)
-	}
-	if effects.recordCalls != 0 {
-		t.Fatalf("mutation disabled must skip key-scoped record: recordCalls = %d", effects.recordCalls)
-	}
-	// 归档 :382 的 audit 归因块也在 mutation 门内：禁用时 metadata 同样省略。
-	if policyMetadata := sink.metadataByLabel("account_error_policy_matched"); policyMetadata != nil {
-		t.Fatalf("mutation disabled must skip audit attribution: %+v", policyMetadata.metadata)
 	}
 }
 

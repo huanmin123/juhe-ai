@@ -7,9 +7,9 @@ import (
 )
 
 func testCapability() CapabilityKey {
+	// 多 key 退役（2026-12-10）：能力身份收口为账户维度，不含 keyFingerprint。
 	return CapabilityKey{
 		CredentialSourceAccountID: "source-1",
-		KeyFingerprint:            "fp-1",
 		ClientModel:               "gpt-test",
 		ClientEndpointFamily:      "chat_completions",
 		FinalUpstreamModel:        "gpt-upstream",
@@ -26,7 +26,10 @@ func TestCapabilityHashNodeCompat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonical := `{"clientEndpointFamily":"chat_completions","clientModel":"gpt-test","credentialSourceAccountId":"source-1","dispatchRevision":3,"finalUpstreamModel":"gpt-upstream","keyFingerprint":"fp-1","upstreamEndpointMode":"chat_json"}`
+	// 多 key 退役后 canonical JSON 不再包含 keyFingerprint；hash 算法随字段集
+	// 变更，Redis 键族 gateway-account-circuit-key-model:* 存量键失配（迁移窗
+	// 按前缀清理，状态可重建冷启动）。
+	canonical := `{"clientEndpointFamily":"chat_completions","clientModel":"gpt-test","credentialSourceAccountId":"source-1","dispatchRevision":3,"finalUpstreamModel":"gpt-upstream","upstreamEndpointMode":"chat_json"}`
 	digest := sha256.Sum256([]byte(canonical))
 	if hash != hex.EncodeToString(digest[:]) {
 		t.Fatalf("hash = %s, want %s", hash, hex.EncodeToString(digest[:]))
@@ -44,7 +47,6 @@ func TestNormalizeCapabilityKeyValidations(t *testing.T) {
 		wantErr string
 	}{
 		{name: "缺少 credentialSourceAccountId", mutate: func(k *CapabilityKey) { k.CredentialSourceAccountID = " " }, wantErr: "CapabilityKey 缺少 credentialSourceAccountId"},
-		{name: "缺少 keyFingerprint", mutate: func(k *CapabilityKey) { k.KeyFingerprint = "" }, wantErr: "CapabilityKey 缺少 keyFingerprint"},
 		{name: "dispatchRevision 非正数", mutate: func(k *CapabilityKey) { k.DispatchRevision = 0 }, wantErr: "CapabilityKey dispatchRevision 必须是正整数"},
 	}
 	for _, tt := range tests {

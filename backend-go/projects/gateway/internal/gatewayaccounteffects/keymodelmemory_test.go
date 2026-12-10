@@ -144,8 +144,8 @@ func TestMemoryStoreForegroundAdmissionAndPermits(t *testing.T) {
 	if err != nil || renewed == nil || renewed.LeaseUntilMs < after.Permit.LeaseUntilMs {
 		t.Fatalf("renew = %+v err = %v", renewed, err)
 	}
-	// 丢失租约（未知 attemptId）。
-	lost, err := store.RenewForeground(ctx, KeyModelForegroundPermit{CapabilityHash: capability.KeyFingerprint, AttemptID: "ghost"})
+	// 丢失租约（未知 attemptId + 非法 hash）。
+	lost, err := store.RenewForeground(ctx, KeyModelForegroundPermit{CapabilityHash: "not-a-hash", AttemptID: "ghost"})
 	if err == nil {
 		t.Fatal("invalid hash must error")
 	}
@@ -172,25 +172,21 @@ func TestMemoryStoreMainProbeFenceAndJ1(t *testing.T) {
 	if err != nil || blocked.Status != ForegroundBlocked {
 		t.Fatalf("fence blocked = %+v err = %v", blocked, err)
 	}
-	// 指纹不一致的清理被拒绝。
-	cleared, err := store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, KeyFingerprint: "other", DispatchRevision: 3, OwnerID: "main-1"}, "fp-1")
-	if err != nil || cleared {
-		t.Fatalf("fingerprint mismatch clear = %v err = %v", cleared, err)
-	}
-	// owner 匹配清理成功。
-	cleared, err = store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, KeyFingerprint: "fp-1", DispatchRevision: 3, OwnerID: "main-1"}, "fp-1")
+	// owner 匹配清理成功（获胜者指纹比对已随多 key 退役删除，归属由
+	// capabilityHash + ownerID 承载）。
+	cleared, err := store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, DispatchRevision: 3, OwnerID: "main-1"})
 	if err != nil || !cleared {
 		t.Fatalf("clear = %v err = %v", cleared, err)
 	}
 	// defer：owner 不匹配拒绝，匹配则延长。
-	ok, err := store.DeferMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, KeyFingerprint: "fp-1", DispatchRevision: 3, OwnerID: "ghost"})
+	ok, err := store.DeferMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, DispatchRevision: 3, OwnerID: "ghost"})
 	if err != nil || ok {
 		t.Fatalf("ghost defer = %v err = %v", ok, err)
 	}
 	if err := store.RecordMainProbeFailure(ctx, capability, permit); err != nil {
 		t.Fatal(err)
 	}
-	deferred, err := store.DeferMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, KeyFingerprint: "fp-1", DispatchRevision: 3, OwnerID: "main-1"})
+	deferred, err := store.DeferMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, DispatchRevision: 3, OwnerID: "main-1"})
 	if err != nil || !deferred {
 		t.Fatalf("defer = %v err = %v", deferred, err)
 	}

@@ -214,9 +214,10 @@ func projectBalanceSnapshot(snapshotJSON string, configRevision int64) (*balance
 // （纯函数，供投影与测试共用）：remainingUsd 为规范小数文本直通（gateway 读端
 // 按字符串消费，无货币换算），lastAttemptAt/lastSuccessAt 为 RFC3339 文本直通，
 // 瞬时失败三字段直通（pending/failed 瞬态快照的三振计数与最近失败消息/时间，
-// 成功快照零值省略），多 Key 五字段原样透传，configRevision 一律取 juhe_jobs
-// 行的 config_revision 列（J2 JSON 内无该字段，这也是 gateway 匹配围栏的权威
-// 来源）。
+// 成功快照零值省略），configRevision 一律取 juhe_jobs 行的 config_revision
+// 列（J2 JSON 内无该字段，这也是 gateway 匹配围栏的权威来源）。账户多 key
+// 退役（2026-12-10）：原多 Key 五字段（keyCount/queriedKeyCount/scope/
+// aggregation/keyBalances）随 shared Snapshot 同名字段删除。
 func balanceSnapshotFromJ2(source *accountbalance.Snapshot, configRevision int64) *balanceSnapshotPersist {
 	view := &balanceSnapshotPersist{
 		Status:                    string(source.Status),
@@ -226,10 +227,6 @@ func balanceSnapshotFromJ2(source *accountbalance.Snapshot, configRevision int64
 		ConsecutiveTransientFails: source.ConsecutiveTransientFails,
 		LastTransientErrorMessage: source.LastTransientErrorMessage,
 		LastTransientFailureAt:    source.LastTransientFailureAt,
-		KeyCount:                  source.KeyCount,
-		QueriedKeyCount:           source.QueriedKeyCount,
-		Scope:                     source.Scope,
-		Aggregation:               source.Aggregation,
 	}
 	// BUG-0286：输入身份摘要透传（J2 执行核统一打点，gateway 读端匹配）。
 	view.InputDigest = source.InputDigest
@@ -238,9 +235,6 @@ func balanceSnapshotFromJ2(source *accountbalance.Snapshot, configRevision int64
 	view.RawUnit = optionalString(string(source.RawUnit))
 	view.Basis = optionalString(string(source.Basis))
 	view.ErrorMessage = optionalString(source.ErrorMessage)
-	if len(source.KeyBalances) > 0 {
-		view.KeyBalances = source.KeyBalances
-	}
 	return view
 }
 

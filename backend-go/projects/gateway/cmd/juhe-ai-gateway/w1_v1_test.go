@@ -144,7 +144,6 @@ func TestW1DispatchExhaustionClassification(t *testing.T) {
 		url  string
 		kind string
 	}{
-		{"account:api_key_pool_unavailable", "api_key_pool_unavailable"},
 		{"account:locally_suppressed", "all_accounts_locally_suppressed"},
 		{"concurrency:limit", "account_concurrency_exhausted"},
 		{"rpm:limit", "account_rpm_exhausted"},

@@ -1012,9 +1012,12 @@ type mockAccountSeed struct {
 	cooldownIn  time.Duration
 	errorCode   string
 	errorMsg    string
-	keyPool     int
-	keyStrategy string
 	mappings    []mockMappingSeed
+	// ruleSamples 让账户凭据信封携带账户级错误处理规则（error_handling_rules）
+	// 与响应检查规则（response_inspection_rules）样本：两键是账户级能力
+	//（gateway error_policy / gatewayresponse inspection 消费），与多 key 池
+	// 无关，revision 46 多 key 退役后仍需造数覆盖。
+	ruleSamples bool
 
 	// 连接计划（设计 §2.1）：vendor 为空表示默认 gpt × gpt_openai_v1 × chat。
 	// 2026-11-30 起一个账户只有一个连接 preset（OAuth 与多连接样本退役）。
@@ -1233,12 +1236,11 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 					targetFam: mockEntryTargetFamily, enabled: false},
 			},
 			notes: "Mockdata OpenAI 标准兼容账号，用于客户端兼容、入口映射和标签展示"},
-		{id: CleanupIDPrefix + "acc_multikey", name: CleanupNamePrefix + "多 API Key 轮换账户", owner: guard.adminID,
-			group: groups["main"], slug: "multi-key-pool", status: mockAccountStatusActive,
+		{id: CleanupIDPrefix + "acc_multikey", name: CleanupNamePrefix + "余额自动关闭账户", owner: guard.adminID,
+			group: groups["main"], slug: "balance-auto-close", status: mockAccountStatusActive,
 			priority: 18, concurrency: 70, rpm: 30, balance: true,
-			modelSlots: []int{1, 2}, tags: []string{"多Key", "故障隔离", "余额自动关闭"},
-			keyPool: 4, keyStrategy: "weighted_round_robin",
-			notes: "Mockdata 账户内多 API Key；创建请求携带余额开启状态，最终应自动关闭并保留配置"},
+			modelSlots: []int{1, 2}, tags: []string{"余额自动关闭"}, ruleSamples: true,
+			notes: "Mockdata 余额开启样本（单 key）：创建请求携带余额开启状态，最终应自动关闭并保留配置；账户内多 Key 轮换已随 revision 46 退役"},
 		{id: CleanupIDPrefix + "acc_image", name: CleanupNamePrefix + "图像生成账户", owner: guard.adminID,
 			group: groups["experiment"], slug: "image", status: mockAccountStatusActive,
 			priority: 50, concurrency: 18, domain: contracts.DomainImage, modelSlots: []int{2},
@@ -1662,26 +1664,23 @@ func (w *businessWriter) accountCredentials(seed *mockAccountSeed, declaration [
 	if len(declaration) > 0 {
 		payload["supported_endpoint_modes"] = declaration
 	}
-	if seed.keyPool > 1 {
-		keys := make([]string, 0, seed.keyPool)
-		for keyIndex := 1; keyIndex <= seed.keyPool; keyIndex++ {
-			keys = append(keys, fmt.Sprintf("sk-mockdata-admin-%s-%d-%s", seed.slug, keyIndex, strings.Repeat("m", 20)))
-		}
-		payload["api_key"] = keys[0]
-		payload["api_keys"] = keys
-		payload["api_key_strategy"] = seed.keyStrategy
-		payload["api_key_weights"] = []int{6, 3, 1, 1}
+	// 账户内多 Key 池分支已随 revision 46 多 key 退役删除（AI账户多key退役与
+	// 批量多账户创建设计 §5.8）：mockdata 一律产单 key 凭证样本。error_
+	// handling_rules / response_inspection_rules 是账户级能力（与多 key 池无关，
+	// gateway error_policy 与 gatewayresponse inspection 现行消费），由
+	// ruleSamples 样本账户承载，不随多 key 分支退场。
+	if seed.ruleSamples {
 		payload["error_handling_rules"] = []any{
 			map[string]any{
 				"enabled": true, "name": "Mockdata 429 限流冷却", "priority": 1,
 				"status_codes": []any{429}, "action": "rate_limited",
 				"reset_strategy": "duration", "duration_hours": 2,
-				"description": "Mockdata key 级限流规则",
+				"description": "Mockdata 账户级限流规则",
 			},
 			map[string]any{
 				"enabled": true, "name": "Mockdata 5xx 临时停调", "priority": 2,
 				"status_codes": []any{500, 502, 503}, "action": "temp_unschedulable",
-				"description": "Mockdata key 级临时停调规则",
+				"description": "Mockdata 账户级临时停调规则",
 			},
 		}
 		payload["response_inspection_rules"] = []any{
@@ -1788,18 +1787,10 @@ func maskSecret(value string) string {
 	}
 }
 
-// mockKeyPoolKeys 复刻 accountCredentials 里多 Key 池的明文键列表，供运行态
-// 指纹与凭据保持一致。
-func mockKeyPoolKeys(seed *mockAccountSeed) []string {
-	keys := make([]string, 0, seed.keyPool)
-	for index := 1; index <= seed.keyPool; index++ {
-		keys = append(keys, fmt.Sprintf("sk-mockdata-admin-%s-%d-%s", seed.slug, index, strings.Repeat("m", 20)))
-	}
-	return keys
-}
-
-// seedAccountRuntimeSamples 写入账户运行态样本：Key 级运行态、锁、熔断事件与
-// outbox、模型质量策略/计划/隔离、账户测试任务与时间计划事件。
+// seedAccountRuntimeSamples 写入账户运行态样本：锁、熔断事件与 outbox、模型
+// 质量策略/计划/隔离、账户测试任务与时间计划事件。Key 级运行态样本已随
+// revision 46 多 key 退役删除（AI账户多key退役与批量多账户创建设计 §5.5/§5.8：
+// account_api_key_runtime_states 表退役，运行态由账户级流水线承载）。
 func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGuard, accounts []mockAccountSeed) error {
 	byID := map[string]mockAccountSeed{}
 	for _, account := range accounts {
@@ -1813,48 +1804,6 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 	standard := byID[CleanupIDPrefix+"acc_standard"]
 
 	now := w.stamp()
-	// Key 级运行态：temporary_unavailable / rate_limited / error 三种（覆盖断言
-	// 需要 ≥2 种不同 status）。
-	keyStates := []struct {
-		index     int
-		status    string
-		failures  int
-		successes int
-		message   string
-		code      string
-		probeMin  int
-	}{
-		{index: 1, status: mockAccountStatusTemporary, failures: 2, successes: 8,
-			message: "Mockdata 模拟 key 级 503 冷却", code: "service_unavailable", probeMin: 5},
-		{index: 2, status: mockAccountStatusRateLimit, failures: 5, successes: 21,
-			message: "Mockdata 模拟 key 级限流", code: "rate_limit_exceeded", probeMin: 45},
-		{index: 3, status: mockAccountStatusError, failures: 7, successes: 3,
-			message: "Mockdata 模拟 key 级认证异常", code: "invalid_api_key", probeMin: 15},
-	}
-	keys := mockKeyPoolKeys(&multiKey)
-	for _, state := range keyStates {
-		if state.index >= len(keys) {
-			continue
-		}
-		nextProbe := w.at(time.Duration(state.probeMin) * time.Minute)
-		if err := w.put(tx, "account_api_key_runtime_states", map[string]any{
-			"id":                fmt.Sprintf("%saccount_api_key_runtime_%d", CleanupIDPrefix, state.index),
-			"system_account_id": multiKey.owner, "account_id": multiKey.id,
-			"key_fingerprint": secretHash(keys[state.index]), "key_index": state.index,
-			"credential_revision": "mockdata",
-			"status":              state.status, "failure_count": state.failures,
-			"consecutive_failures": state.failures, "success_count": state.successes,
-			"cooldown_until": nextProbe, "next_probe_at": nextProbe,
-			"probe_backoff_seconds": state.probeMin * 60,
-			"recovery_started_at":   now,
-			"last_attempt_at":       now, "last_success_at": w.at(-2 * time.Minute),
-			"last_failure_at": now, "last_error_code": state.code,
-			"last_error_message": state.message, "last_trace_id": traceFor(state.code),
-			"last_probe_at": w.at(-1 * time.Minute), "created_at": now, "updated_at": now,
-		}); err != nil {
-			return err
-		}
-	}
 
 	// 账户锁状态：一条正常未锁、一条锁住等待，覆盖两个 CHECK 分支。
 	if err := w.put(tx, "account_lock_states", map[string]any{
@@ -1880,7 +1829,8 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		return err
 	}
 
-	// 熔断事件：账户级 OPEN、Key 级 HALF_OPEN、账户级 CLOSED（含保留窗口）。
+	// 熔断事件：账户级 OPEN / HALF_OPEN（含 half-open 租约）/ 账户级 CLOSED
+	//（含保留窗口）。key 作用域样本已随 revision 46 多 key 退役删除。
 	// circuit_scope_key 契约：运行时（gatewaycircuit.ScopeKey）按作用域字段
 	// 经共享包 circuitstate.EncodedScopeKey 派生格式重建并与落库值逐字节断言，
 	// 手写普通 ID 会让孤儿 incident 结清扫描每轮跳过并循环 WARN。
@@ -1918,20 +1868,20 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 	}); err != nil {
 		return err
 	}
-	keyFingerprint := secretHash(keys[1])
 	// evidence key 契约是 SHA256 hex（circuitstore parseEvidenceKeys 强校验，
 	// 非法值会让孤儿 incident 结清扫描每轮失败，T228）：样本用确定性
-	// SHA256 占位而非可读字符串。
+	// SHA256 占位而非可读字符串。key 作用域 HALF_OPEN 样本已随 revision 46
+	// 多 key 退役删除（scope_kind='key' 行由拆分迁移清理），HALF_OPEN 状态
+	// 样本改由账户级 incident 承载。
 	if err := w.put(tx, "account_circuit_incidents", map[string]any{
-		"circuit_scope_key":                       circuitstate.EncodedScopeKey("key", multiKeyRuntimeKey, keyFingerprint),
+		"circuit_scope_key":                       circuitstate.EncodedScopeKey("account", multiKeyRuntimeKey),
 		"account_id":                              multiKey.id,
 		"account_runtime_key":                     CleanupIDPrefix + "runtime_" + multiKey.id,
-		"scope_kind":                              "key",
-		"key_fingerprint":                         keyFingerprint,
+		"scope_kind":                              "account",
 		"incident_id":                             CleanupIDPrefix + "incident_half_open",
 		"parent_incident_id":                      CleanupIDPrefix + "incident_open",
 		"state":                                   "HALF_OPEN",
-		"failure_scope":                           "key",
+		"failure_scope":                           "account",
 		"generation":                              1,
 		"dispatch_revision":                       1,
 		"ledger_revision":                         2,

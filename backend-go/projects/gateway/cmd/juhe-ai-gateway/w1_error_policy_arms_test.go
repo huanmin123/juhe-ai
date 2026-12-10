@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
@@ -960,29 +959,11 @@ func TestW1EPayloadSummaryArms(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestW1EPolicyServiceHelpers(t *testing.T) {
-	// 零值 deps：Now 回落 time.Now，pool 回落恒 false。
+	// 零值 deps：Now 回落 time.Now。（pool 闭包与 seedKeyPart 指纹种子
+	// 助手已随多 key 机制退役删除。）
 	service := newChainErrorPolicyService(chainErrorPolicyDeps{})
 	if delta := time.Since(service.now()); delta < -time.Minute || delta > time.Minute {
 		t.Fatalf("缺省 Now 偏差过大：%v", delta)
-	}
-	if service.pool(gatewaydispatch.AccountCandidate{ID: "acc"}) {
-		t.Fatal("缺省 pool 必须恒 false")
-	}
-
-	if seedKeyPart(nil) != "account" {
-		t.Fatal("nil 指纹必须回落 account")
-	}
-	empty := ""
-	if seedKeyPart(&empty) != "account" {
-		t.Fatal("空指纹必须回落 account")
-	}
-	blank := "   "
-	if seedKeyPart(&blank) != "account" {
-		t.Fatal("空白指纹必须回落 account")
-	}
-	fingerprint := " fp-1 "
-	if seedKeyPart(&fingerprint) != "fp-1" {
-		t.Fatalf("指纹修剪 = %q", seedKeyPart(&fingerprint))
 	}
 
 	if got := formatPriority(2.9); got != "2" {
@@ -1017,16 +998,7 @@ func TestW1EPolicyServiceHelpers(t *testing.T) {
 		t.Fatalf("JSON 载荷投影 = %+v", payload)
 	}
 
-	// quotaRecoveryErrorCode 模式映射。
-	if got := quotaRecoveryErrorCode(string(quotaRecoveryModeExplicitReset)); got != "api_key_quota_insufficient_reset" {
-		t.Fatalf("explicit_reset 码 = %q", got)
-	}
-	if got := quotaRecoveryErrorCode(string(quotaRecoveryModeGeneric)); got != "api_key_quota_insufficient" {
-		t.Fatalf("generic 码 = %q", got)
-	}
-	if got := quotaRecoveryErrorCode(""); got != "api_key_quota_insufficient" {
-		t.Fatalf("空模式码 = %q", got)
-	}
+	// （quotaRecoveryErrorCode 模式映射断言已随多 key 机制退役删除。）
 }
 
 // ---------------------------------------------------------------------------
@@ -1034,7 +1006,7 @@ func TestW1EPolicyServiceHelpers(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestW1EDecideArms(t *testing.T) {
-	service := newFixedErrorPolicyService(nil)
+	service := newFixedErrorPolicyService()
 	settings := gatewayruntimecache.GatewaySettings{DefaultTemporaryUnschedulableMinutes: 30}
 	quotaBody := `{"error":{"code":"insufficient_quota","message":"insufficient quota"}}`
 
@@ -1108,10 +1080,5 @@ func TestW1EDecideArms(t *testing.T) {
 		t.Fatalf("provider_header hint = %+v/%v", decision, err)
 	}
 
-	// pool 恒 true 注入：系统决策携带 keyScoped 事实。
-	poolService := newFixedErrorPolicyService(func(gatewaydispatch.AccountCandidate) bool { return true })
-	decision, err = poolService.Decide(errorPolicyAccount(nil), http.StatusPaymentRequired, nil, quotaBody, w1eParsedBody(t, quotaBody), settings)
-	if err != nil || decision == nil || !decision.KeyScoped {
-		t.Fatalf("pool 注入决策 = %+v/%v", decision, err)
-	}
+	// （pool 恒 true 注入的 keyScoped 决策断言已随多 key 机制退役删除。）
 }

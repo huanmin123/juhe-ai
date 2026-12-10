@@ -65,13 +65,8 @@ export type AccountHealthCheckEndpointMode = Extract<
   | 'embeddings_json'
   | 'rerank_json'
 >
-export type AccountApiKeyRuntimeStatus = 'active' | 'unverified' | 'temporary_unavailable' | 'rate_limited' | 'error' | 'disabled'
-
 export interface AccountCredentials {
   api_key?: string
-  api_keys?: string[]
-  api_key_strategy?: 'round_robin' | 'weighted_round_robin' | 'failover'
-  api_key_weights?: number[]
   /** 旧版凭据副本中的 Base URL；v3 账户连接 Base URL 由账户顶层 baseUrl 承载。 */
   base_url?: string
   /** 旧版凭据副本中的端点形态；端点形态已由 registry 自动派生，仅为兼容读取保留。 */
@@ -129,7 +124,6 @@ export type AccountEffectiveAvailabilityStatus =
   | 'instance_cooldown'
   | 'instance_unschedulable'
   | 'binding_missing'
-  | 'api_key_pool_unavailable'
   | 'runtime_degraded'
   | 'runtime_local_suppressed'
   | 'runtime_half_open'
@@ -145,7 +139,6 @@ export type AccountEffectiveAvailabilityBlockerScope =
   | 'account'
   | 'authorized_instance'
   | 'binding'
-  | 'api_key_pool'
   | 'runtime'
   /** 时间计划闸门：当前不在允许时段内。 */
   | 'schedule'
@@ -275,7 +268,6 @@ export type AccountBalanceBuiltinAdapter = 'sub2api' | 'newapi' | 'openai_billin
 export type AccountBalanceAdapter = 'builtin' | 'custom'
 export type AccountBalanceStatus = 'pending' | 'refreshing' | 'fresh' | 'unlimited' | 'unsupported' | 'failed'
 export type AccountBalanceScope = 'key' | 'account' | 'unknown'
-export type AccountBalanceAggregation = 'sum' | 'shared' | 'unknown'
 
 export interface AccountBalanceQueryConfig {
   adapter: AccountBalanceAdapter
@@ -302,37 +294,8 @@ export interface AccountBalanceSnapshot {
   consecutiveTransientFailures?: number
   lastTransientErrorMessage?: string
   lastTransientFailureAt?: string
-  /** 多 Key 余额的归属口径和聚合方式；列表接口不包含 keyBalances。 */
+  /** 归属口径（多 key 退役设计 §5.8）：单 key 化后恒 'account'，仅为后端契约镜像保留。 */
   scope?: AccountBalanceScope
-  aggregation?: AccountBalanceAggregation
-  keyCount?: number
-  queriedKeyCount?: number
-  keyBalances?: AccountBalanceKeySnapshot[]
-}
-
-/** 服务端返回的逐 Key 公开余额摘要，Key 本身必须已经掩码。 */
-export interface AccountBalanceKeySnapshot {
-  keyFingerprint: string
-  maskedKey: string
-  status: AccountBalanceStatus
-  remainingUsd?: string
-  rawUnit?: 'usd' | 'cny' | 'quota'
-  scope?: AccountBalanceScope
-  basis?: 'api_key_quota' | 'budget' | 'subscription' | 'wallet' | 'custom' | 'unknown'
-  errorMessage?: string
-  lastAttemptAt?: string
-  lastSuccessAt?: string
-}
-
-export interface AccountBalanceDetails {
-  accountId: string
-  configRevision?: number
-  keyCount: number
-  queriedKeyCount: number
-  scope: AccountBalanceScope
-  aggregation: AccountBalanceAggregation
-  updatedAt?: string
-  keyBalances: AccountBalanceKeySnapshot[]
 }
 
 export interface AccountTagsUpdateResult {
@@ -437,8 +400,6 @@ export interface AccountSummary {
   lastHealthCheckErrorCode?: string
   lastHealthCheckErrorMessage?: string
   lastHealthCheckTraceId?: string
-  apiKeyRuntime?: AccountApiKeyRuntimePublicSummary
-  apiKeyRuntimeDetails?: AccountApiKeyRuntimeDetail[]
   streamFailureCount?: number
   streamFailureWindowStartedAt?: string
   balanceQueryEnabled?: boolean
@@ -500,7 +461,6 @@ export interface AccountListItem {
   /** 账户能力域（M1 读通道回显）：六域菜单按域请求，响应域与请求一致；缺省视作对话域。 */
   capabilityDomain?: AccountCapabilityDomain
   status: AccountStatus
-  apiKeyRuntime?: AccountApiKeyRuntimePublicSummary
   concurrencyLimit: number
   /** 每分钟请求上限（RPM 设计 §6.1）：0 表示不限制；授权实例继承来源账户值。 */
   rpmLimit: number
@@ -758,9 +718,6 @@ export interface AccountCloneContext {
 }
 
 export interface AccountCloneCredentialOptions {
-  api_key_count?: number
-  api_key_strategy?: 'round_robin' | 'weighted_round_robin' | 'failover'
-  api_key_weights?: number[]
   base_url?: string
   supported_endpoint_modes?: AccountSupportedEndpointMode[]
   service_tier_override?: AccountGptServiceTierOverride
@@ -867,42 +824,12 @@ export interface AccountBatchEditResult {
   }>
 }
 
-/** 列表和状态快照只返回无诊断、无单 Key 信息的公开聚合。 */
-export interface AccountApiKeyRuntimePublicSummary {
-  total: number
-  active: number
-  temporaryUnavailable: number
-  rateLimited: number
-  error: number
-  disabled: number
-  unavailable: number
-  allUnavailable: boolean
-  nextProbeAt?: string
-}
-
-export interface AccountApiKeyRuntimeDetail {
-  keyIndex: number
-  keyFingerprintPrefix: string
-  keySuffix?: string
-  weight: number
-  status: AccountApiKeyRuntimeStatus
-  failureCount: number
-  consecutiveFailures: number
-  successCount: number
-  cooldownUntil?: string
-  nextProbeAt?: string
-  lastAttemptAt?: string
-  lastSuccessAt?: string
-  lastFailureAt?: string
-  lastErrorCode?: string
-  lastErrorMessage?: string
-  lastTraceId?: string
-}
-
-export interface AccountApiKeyRuntimeResponse {
-  accountId: string
-  configRevision: number
-  items: AccountApiKeyRuntimeDetail[]
+/** 批量创建响应（多 key 退役设计 §6）：整批成功返回 N 个账户摘要，无部分成功形态；201 信封 data 内键为 `accounts`。 */
+export interface AccountBatchCreateResult {
+  accounts: Array<{
+    id: string
+    name: string
+  }>
 }
 
 export interface AccountListResult {
@@ -972,27 +899,6 @@ export interface AccountTestResult {
   errorPolicyAction?: 'none' | 'retry_next' | 'cooldown' | 'disable'
   errorPolicyReason?: string
   testEndpointMode?: AccountSupportedEndpointMode
-  apiKeyPool?: AccountTestApiKeyPoolResult
-}
-
-export interface AccountTestApiKeyPoolResult {
-  total: number
-  tested: number
-  successCount: number
-  failedCount: number
-  requiredSuccessCount: number
-  results: AccountTestApiKeyPoolItemResult[]
-}
-
-export interface AccountTestApiKeyPoolItemResult {
-  keyIndex: number
-  keyPrefix?: string
-  keySuffix?: string
-  success: boolean
-  statusCode?: number
-  errorCode?: string
-  message: string
-  durationMs?: number
 }
 
 export type AccountTestTaskStatus = 'queued' | 'running' | 'success' | 'failed' | 'canceled'

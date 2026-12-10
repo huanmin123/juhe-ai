@@ -73,6 +73,9 @@ func runMaintenance(argv []string) int {
 	if len(argv) > 0 && argv[0] == "migrate-key-client-ip-limit" {
 		return runMigrateKeyClientIPLimitCommand(argv[1:])
 	}
+	if len(argv) > 0 && argv[0] == "migrate-account-apikey-split" {
+		return runMigrateAccountAPIKeySplitCommand(argv[1:])
+	}
 	if len(argv) > 0 && argv[0] == "migrate-media-pricing" {
 		return runMigrateMediaPricingCommand(argv[1:])
 	}

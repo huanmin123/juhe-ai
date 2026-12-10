@@ -29,15 +29,15 @@ type CircuitScopeKind string
 
 const (
 	CircuitScopeAccount       CircuitScopeKind = "account"
-	CircuitScopeKey           CircuitScopeKind = "key"
 	CircuitScopeProtocolModel CircuitScopeKind = "protocol_model"
+	// 账户多 key 退役（2026-12-10）：CircuitScopeKind "key"（账户内单物理
+	// Key 作用域）随 api_keys 凭据池删除；既有 key 前缀电路键为可重建运行态。
 )
 
 // CircuitScope 请求通道只允许 text/image。
 type CircuitScope struct {
 	Kind              CircuitScopeKind `json:"kind"`
 	AccountRuntimeKey string           `json:"account_runtime_key"`
-	KeyFingerprint    string           `json:"key_fingerprint,omitempty"`
 	ProtocolProfile   string           `json:"protocol_profile,omitempty"`
 	RequestLane       string           `json:"request_lane,omitempty"` // text | image | audio | video | realtime（2026-10-04 裁决：媒体 lane 以独立维度入键；M5b realtime 同语义）
 	ModelBucket       string           `json:"model_bucket,omitempty"`
@@ -196,12 +196,6 @@ func AccountCircuitScopeKey(scope CircuitScope) (string, error) {
 	switch scope.Kind {
 	case CircuitScopeAccount:
 		return encodedScopeKey([]string{"account", accountRuntimeKey}), nil
-	case CircuitScopeKey:
-		fingerprint, err := requiredScopePart(scope.KeyFingerprint, "keyFingerprint")
-		if err != nil {
-			return "", err
-		}
-		return encodedScopeKey([]string{"key", accountRuntimeKey, fingerprint}), nil
 	case CircuitScopeProtocolModel:
 		profile, err := requiredScopePart(scope.ProtocolProfile, "protocolProfile")
 		if err != nil {

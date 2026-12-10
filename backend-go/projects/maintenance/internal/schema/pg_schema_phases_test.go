@@ -11,6 +11,14 @@ import (
 // 顺序执行结果不同）。新增破坏性语句或触碰同对象的加法语句都会被本测试拦截。
 // 2026-10-30 B09 退役 authorization_*_usage_range_windows 两表后，当前
 // 破坏性目标为 2 条 DROP TABLE（juhe_stats），加法清单不得再触碰同表。
+// 2026-12-10 revision 46（key 池运行态两表退役）登记唯一豁免：账户列表可用性
+// dirty-triggers 语句（account-list-projection-pg-dirty-triggers）文本内含
+// account_api_key_runtime_states——rev45 存量库 upgrade 的加法相先于破坏相
+// 执行，此时表仍在位，rev45 臂必须照常安装表上触发器（判定顺序 rev46 臂
+// 先行，表缺席时走 Rev46SQL，不会对缺表库执行 CREATE TRIGGER）；破坏相
+// DROP TABLE 使触发器随表消失，两种执行序的终态一致（EnsureAll 单遍序下
+// rev46 臂额外卸载残留函数，分相序下由下一次 ensure 的 rev46 臂幂等收敛）。
+// 触发器是表上的从属对象，不构成「加法相重建破坏相删除对象」。
 func TestPhaseOrderSafety(t *testing.T) {
 	for _, target := range DestructiveTargets() {
 		if target.Table == "" {
@@ -18,6 +26,10 @@ func TestPhaseOrderSafety(t *testing.T) {
 		}
 		for _, statement := range postgresSchemaStatements {
 			if isDestructiveDDL(statement.SQL) {
+				continue
+			}
+			if statement.Source == "account-list-projection-pg-dirty-triggers" &&
+				target.Table == "account_api_key_runtime_states" {
 				continue
 			}
 			// 加法语句同时点名同表与同列（DROP COLUMN 场景）视为触碰；
@@ -47,9 +59,11 @@ func TestPhasePartition(t *testing.T) {
 	// 2026-10-30 B08 撤除 12 条幂等收列语句（业务 9 + codex 3）后破坏相一度
 	// 清零；2026-10-30 B09 退役 authorization_*_usage_range_windows 两表、
 	// revision 44（2026-12-05，T299 ②）退役 usage_scope_range_windows /
-	// usage_range_window_requests 两表，当前破坏性语句为 4 条 DROP TABLE。
-	if destructive != 4 {
-		t.Fatalf("破坏性语句数 = %d, want 4", destructive)
+	// usage_range_window_requests 两表、revision 46（2026-12-10）退役
+	// account_api_key_runtime_states / account_api_key_pool_probe_cursors 两表，
+	// 当前破坏性语句为 6 条 DROP TABLE。
+	if destructive != 6 {
+		t.Fatalf("破坏性语句数 = %d, want 6", destructive)
 	}
 	if additive+destructive != len(postgresSchemaStatements) {
 		t.Fatalf("分相划分不完整：additive %d + destructive %d != total %d",
@@ -58,13 +72,14 @@ func TestPhasePartition(t *testing.T) {
 }
 
 // 目标解析抽核：2026-10-30 B09 退役 authorization_*_usage_range_windows 两表、
-// revision 44 退役 usage_scope_range_windows / usage_range_window_requests 两表
-// 后，当前 4 条破坏性目标均为 DROP TABLE（juhe_stats，列名为空属该形态预期，
-// 见 DestructiveTarget）；循环体保留，新增破坏性语句时按统一形态解析校验。
+// revision 44 退役 usage_scope_range_windows / usage_range_window_requests 两
+// 表、revision 46 退役 key 池运行态两表后，当前 6 条破坏性目标均为 DROP
+// TABLE（列名为空属该形态预期，见 DestructiveTarget）；循环体保留，新增破坏
+// 性语句时按统一形态解析校验。
 func TestDestructiveTargetsParse(t *testing.T) {
 	targets := DestructiveTargets()
-	if len(targets) != 4 {
-		t.Fatalf("解析目标数 = %d, want 4", len(targets))
+	if len(targets) != 6 {
+		t.Fatalf("解析目标数 = %d, want 6", len(targets))
 	}
 	for _, target := range targets {
 		if target.Table == "" {

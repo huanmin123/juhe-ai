@@ -57,7 +57,6 @@ const form = defaultAccountForm(XAI_PROVIDER_CODE, 'openai', fallbackProviders, 
 form.protocolFamily = 'openai'
 form.baseUrl = 'https://api.x.ai/v1'
 form.apiKey = 'xai-form-key'
-form.apiKeys = ['xai-form-key']
 const credentials = buildAccountCredentials({
   errorPolicyRules: [],
   responseInspectionRules: [],

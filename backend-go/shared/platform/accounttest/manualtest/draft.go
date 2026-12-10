@@ -1,9 +1,6 @@
 package manualtest
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"strings"
 
@@ -273,51 +270,6 @@ func normalizeToken(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
 }
 
-// apiKeyEntries 等价 Node accountApiKeyEntries（api_keys 池优先，回落单
-// api_key；去空白去重，index 保留原始下标）。指纹 = HMAC-SHA256(secret, key)。
-func apiKeyEntries(secret string, credentials map[string]any) []accountprobe.KeyEntry {
-	var rawKeys []any
-	if list, ok := credentials["api_keys"].([]any); ok && len(list) > 0 {
-		rawKeys = list
-	} else {
-		rawKeys = []any{credentials["api_key"]}
-	}
-	entries := make([]accountprobe.KeyEntry, 0, len(rawKeys))
-	seen := map[string]bool{}
-	for index, value := range rawKeys {
-		text, ok := value.(string)
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(text)
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		entries = append(entries, accountprobe.KeyEntry{
-			Key:         key,
-			Fingerprint: fingerprintAPIKey(secret, key),
-			Index:       index,
-		})
-	}
-	return entries
-}
-
-func fingerprintAPIKey(secret, key string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(key))
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-// selectedAPIKeyForDraft 等价 openAIDraftAccountSecret 的 API Key 默认凭据
-// 分支（OAuth 账户形态已退场）：Key 池条目优先，否则凭据 api_key。
-func selectedAPIKeyForDraft(draft *DraftSnapshot, entries []accountprobe.KeyEntry) string {
-	if len(entries) > 0 {
-		return entries[0].Key
-	}
-	return credentialText(draft.Credentials, "api_key")
-}
-
 func credentialText(credentials map[string]any, key string) string {
 	if credentials == nil {
 		return ""
@@ -350,9 +302,10 @@ func firstExactDraftSupportedModel(names []string) string {
 	return ""
 }
 
-// draftView 由解密草稿组装探针视图（manualtest executor 消费）。
+// draftView 由解密草稿组装探针视图（manualtest executor 消费）。账户多 key
+// 退役（2026-12-10）：凭据池解析（apiKeyEntries/selectedAPIKeyForDraft）删除，
+// 视图只携带凭据唯一 api_key。
 func draftView(secret string, draft *DraftSnapshot, modelOverride, endpointModeOverride string) *accountprobe.View {
-	entries := apiKeyEntries(secret, draft.Credentials)
 	healthModel := draft.HealthCheckModel
 	// BUG-0255（与 executor.go 保存账户路径同语义）：编辑弹窗草稿测试允许
 	// 选中供应商目录内、但不在草稿 SupportedModels 里的模型（§5.1 自由选模
@@ -388,8 +341,7 @@ func draftView(secret string, draft *DraftSnapshot, modelOverride, endpointModeO
 		ModelMappings:             draft.ModelMappings,
 		BaseURL:                   draftBaseURL(draft.Credentials),
 		Credentials:               draft.Credentials,
-		APIKeyEntries:             entries,
-		SelectedAPIKey:            selectedAPIKeyForDraft(draft, entries),
+		SelectedAPIKey:            credentialText(draft.Credentials, "api_key"),
 		NormalizeEndpointModes:    normalizeDraftEndpointModes(draft),
 	}
 }

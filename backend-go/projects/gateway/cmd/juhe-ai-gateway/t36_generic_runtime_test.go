@@ -45,18 +45,6 @@ func TestChainVideoAdapterRetiredGenericVendorRejected(t *testing.T) {
 	}
 }
 
-// T36 / 2026-11-05 协议面退役：generic_http 与空 vendor 不再是可承载账户，
-// 即使多 Key 也不得启用池隔离；空 vendor 不得作为通配符。
-func TestChainAccountAPIKeyPoolRetiredGenericVendorRejected(t *testing.T) {
-	credentials := map[string]any{"api_keys": []any{"a", "b"}}
-	if chainAccountAPIKeyPoolIsolationEnabled("", "generic_http", "openai", "v1", credentials) {
-		t.Fatal("generic_http 已退役，不得启用池隔离")
-	}
-	if chainAccountAPIKeyPoolIsolationEnabled("", "", "openai", "v1", credentials) {
-		t.Fatal("空 driver + 空 vendor 不得启用池隔离")
-	}
-}
-
 // T36：account_supported_models → models 的真实行保留完整元数据，vendor 为空
 // 不伪造 custom，upstream_model 可用于计价身份解析。
 func TestChainCatalogListAccountSupportedModels(t *testing.T) {

@@ -13,13 +13,13 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountprobe"
 )
 
+// 账户多 key 退役（2026-12-10）：deriveInput 的 credentials/apiKeyRuntime 池
+// 输入已删，派生只看账户与来源账户行状态。
 func w7cDeriveBase() deriveInput {
 	return deriveInput{
 		accessType: "owner", boundGroupID: "group-1", status: "active", schedulable: true,
 		sourceID: "src-1", sourceStatus: "active", sourceSchedulable: true,
-		credentials:   map[string]any{"api_keys": []any{"k1", "k2"}},
-		apiKeyRuntime: map[string]string{},
-		nowMS:         testNow.UnixMilli(),
+		nowMS: testNow.UnixMilli(),
 	}
 }
 
@@ -104,12 +104,7 @@ func TestW7CDeriveAuthorizedBranchMatrix(t *testing.T) {
 		{"instance isolated", func(i *deriveInput) { i.status = "quality_isolated" }, "instance_quality_isolated"},
 		{"instance cooldown", func(i *deriveInput) { i.cooldownUntil = plusMillis(60_000) }, "instance_cooldown"},
 		{"instance unschedulable", func(i *deriveInput) { i.schedulable = false }, "instance_unschedulable"},
-		{"pool unavailable", func(i *deriveInput) {
-			i.apiKeyRuntime = map[string]string{
-				s.FingerprintAPIKey("k1"): "rate_limited",
-				s.FingerprintAPIKey("k2"): "temporary_unavailable",
-			}
-		}, "api_key_pool_unavailable"},
+		// 「pool unavailable」case 已随账户多 key 退役删除（2026-12-10）。
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,32 +175,8 @@ func TestW7CTimestampAndTruthinessHelpers(t *testing.T) {
 	}
 }
 
-func TestW7CAllKeysUnavailableMatrix(t *testing.T) {
-	h := openTestDBPostgres(t)
-	s := h.store
-	credentials := map[string]any{"api_keys": []any{"k1", "k2"}}
-	if s.allKeysUnavailable(nil, nil) {
-		t.Fatal("nil credentials cannot be unavailable")
-	}
-	if s.allKeysUnavailable(map[string]any{"api_key": "solo"}, nil) {
-		t.Fatal("single-key accounts cannot be pool-unavailable")
-	}
-	if s.allKeysUnavailable(credentials, map[string]string{}) {
-		t.Fatal("missing runtime rows default to active")
-	}
-	if s.allKeysUnavailable(credentials, map[string]string{
-		s.FingerprintAPIKey("k1"): "active",
-		s.FingerprintAPIKey("k2"): "rate_limited",
-	}) {
-		t.Fatal("one active key keeps the pool available")
-	}
-	if !s.allKeysUnavailable(credentials, map[string]string{
-		s.FingerprintAPIKey("k1"): "rate_limited",
-		s.FingerprintAPIKey("k2"): "temporary_unavailable",
-	}) {
-		t.Fatal("all inactive keys must block the pool")
-	}
-}
+// TestW7CAllKeysUnavailableMatrix 已随账户多 key 退役删除（2026-12-10）：
+// allKeysUnavailable 池判定与 api_key_pool_unavailable 阻塞状态不复存在。
 
 func TestW7CEndpointModeNormalization(t *testing.T) {
 	// anthropic / gemini / default fallbacks（空连接 modes 回落协议默认）；
@@ -388,11 +359,8 @@ func TestW7CAuthorizedInstanceGroupPath(t *testing.T) {
 func TestW7CSchemaAndStoreGuards(t *testing.T) {
 	h := openTestDBPostgres(t)
 	ctx := context.Background()
-	// EnsureSchema must stay idempotent over the fixture schema prepared by
-	// the pgtestkit prepare hook.
-	if err := h.store.EnsureSchema(ctx); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
-	}
+	// EnsureSchema 幂等断言已随账户多 key 退役删除（2026-12-10）：探针族不再
+	// 建表，夹具 schema 由 pgtestkit prepare hook 预置。
 	if err := h.store.ValidateCoreTables(ctx); err != nil {
 		t.Fatalf("core tables present: %v", err)
 	}
@@ -435,7 +403,7 @@ func TestW7CAssembleProbeViewArms(t *testing.T) {
 		t.Fatal("nil inputs must assemble to nil")
 	}
 	h := openTestDBPostgres(t)
-	key1, _ := h.seedPoolAccount(t, "acc-1")
+	h.seedAccount(t, "acc-1")
 	account, err := h.store.LoadAccountForTest(context.Background(), "acc-1")
 	if err != nil || account == nil {
 		t.Fatalf("account view: %v %v", account, err)
@@ -445,11 +413,11 @@ func TestW7CAssembleProbeViewArms(t *testing.T) {
 		t.Fatalf("candidate: %v %v", candidate, err)
 	}
 	view := AssembleProbeView(account, candidate)
-	if view == nil || view.AccountID != "acc-1" || len(view.APIKeyEntries) != 2 {
+	if view == nil || view.AccountID != "acc-1" {
 		t.Fatalf("assembled view: %+v", view)
 	}
-	if view.SelectedAPIKey != key1 {
-		t.Fatalf("selected key: %q", view.SelectedAPIKey)
+	if view.SelectedAPIKey != "sk-key-one" {
+		t.Fatalf("selected key: %q（账户唯一凭据）", view.SelectedAPIKey)
 	}
 	// FindAccountForTest wraps the summary projection.
 	summary, err := h.store.FindAccountForTest(context.Background(), "acc-1")
@@ -462,10 +430,7 @@ func TestW7CAssembleProbeViewArms(t *testing.T) {
 	if empty, err := h.store.LoadAccountForTest(context.Background(), "  "); err != nil || empty != nil {
 		t.Fatalf("blank id: %v %v", empty, err)
 	}
-	// HasAPIKeyEntry with a nil candidate short-circuits.
-	if has, err := h.store.HasAPIKeyEntry(context.Background(), nil, "f", "k"); err != nil || has {
-		t.Fatalf("nil candidate: %v %v", has, err)
-	}
+	// HasAPIKeyEntry nil-candidate 臂已随账户多 key 退役删除（2026-12-10）。
 	if _, err := h.store.LoadAccountForGroupFull(context.Background(), "w7c-missing"); err != nil {
 		t.Fatalf("missing full reload: %v", err)
 	}

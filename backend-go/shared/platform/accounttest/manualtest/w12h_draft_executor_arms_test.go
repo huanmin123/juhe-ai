@@ -70,37 +70,20 @@ func TestW12HGatewaySupportedDraftProtocol(t *testing.T) {
 	}
 }
 
-func TestW12HAPIKeyEntriesAndSelection(t *testing.T) {
-	credentials := map[string]any{
-		"api_keys": []any{"  sk-a  ", "", 7, "sk-a", "sk-b"},
-	}
-	entries := apiKeyEntries(testSecret, credentials)
-	if len(entries) != 2 || entries[0].Key != "sk-a" || entries[0].Index != 0 || entries[1].Key != "sk-b" || entries[1].Index != 4 {
-		t.Fatalf("池条目不符: %+v", entries)
-	}
-	// api_keys 为空列表时回落单 api_key。
-	fallback := apiKeyEntries(testSecret, map[string]any{"api_keys": []any{}, "api_key": " sk-solo "})
-	if len(fallback) != 1 || fallback[0].Key != "sk-solo" {
-		t.Fatalf("单 key 回落不符: %+v", fallback)
-	}
-
-	// OAuth 账户形态已退场：默认凭据只读 Key 池或 credentials.api_key，
-	// access_token/refresh_token 不再参与选择。
+func TestW12HDraftCredentialSelection(t *testing.T) {
+	// 账户多 key 退役（2026-12-10）：草稿凭据只接受唯一 api_key（原
+	// api_keys 池解析与首选 Key 分支删除）；OAuth 凭据键不参与选择。
 	singleKeyDraft := &DraftSnapshot{Credentials: map[string]any{"api_key": " sk-solo "}}
-	if got := selectedAPIKeyForDraft(singleKeyDraft, nil); got != "sk-solo" {
+	if got := credentialText(singleKeyDraft.Credentials, "api_key"); got != "sk-solo" {
 		t.Fatalf("单 api_key 凭据 = %q", got)
 	}
 	oauthOnlyDraft := &DraftSnapshot{Credentials: map[string]any{"access_token": "at", "refresh_token": "rt"}}
-	if got := selectedAPIKeyForDraft(oauthOnlyDraft, nil); got != "" {
+	if got := credentialText(oauthOnlyDraft.Credentials, "api_key"); got != "" {
 		t.Fatalf("仅 OAuth 凭据必须为空串: %q", got)
 	}
-	apiKeyDraft := &DraftSnapshot{Credentials: credentials}
-	if got := selectedAPIKeyForDraft(apiKeyDraft, entries); got != "sk-a" {
-		t.Fatalf("api_key 池首选 = %q", got)
-	}
-	emptyPool := &DraftSnapshot{Credentials: map[string]any{}}
-	if got := selectedAPIKeyForDraft(emptyPool, nil); got != "" {
-		t.Fatalf("空池必须为空串: %q", got)
+	emptyDraft := &DraftSnapshot{Credentials: map[string]any{}}
+	if got := credentialText(emptyDraft.Credentials, "api_key"); got != "" {
+		t.Fatalf("空凭据必须为空串: %q", got)
 	}
 	if got := credentialText(nil, "access_token"); got != "" {
 		t.Fatalf("nil credentials 必须为空: %q", got)
@@ -237,66 +220,19 @@ func TestW12HDiagnosticsErrorClassification(t *testing.T) {
 	}
 }
 
-func TestW12HBuildResultAndPoolMessageArms(t *testing.T) {
+func TestW12HBuildResultArms(t *testing.T) {
 	executor := &Executor{now: func() time.Time { return time.Unix(0, 0) }}
 	task := manualTestTask("")
 	code := 200
 	observation := &accountquality.ProbeObservation{Result: accountquality.ProbeResult{
 		Success: true, StatusCode: &code, Message: "ok", FirstTokenMS: 120,
 	}}
-	built := executor.buildResult(task, &accountprobe.View{}, observation, nil, time.Unix(0, 0).Add(-time.Second))
+	built := executor.buildResult(task, &accountprobe.View{}, observation, time.Unix(0, 0).Add(-time.Second))
 	if !built.Success || !strings.Contains(built.envelopeJSON, `"firstTokenMs":120`) {
 		t.Fatalf("firstToken 信封不符: %+v %s", built, built.envelopeJSON)
 	}
-
-	// 池摘要：全失败携带错误码、DurationMs；tested<total 的文案；全失败文案。
-	poolAttempts := []accountprobe.PoolKeyAttempt{
-		{Entry: accountprobe.KeyEntry{Key: "sk-key-aaaaaaaa", Index: 0}, Observation: &accountquality.ProbeObservation{Result: accountquality.ProbeResult{
-			Success: false, Message: "bad", ErrorCode: "invalid_api_key", DurationMs: 35,
-		}}},
-		{Entry: accountprobe.KeyEntry{Key: "sk-key-bbbbbbbb", Index: 1}, Observation: &accountquality.ProbeObservation{Result: accountquality.ProbeResult{
-			Success: false, Message: "worse", ErrorCode: "timeout",
-		}}},
-	}
-	built = executor.buildResult(task, &accountprobe.View{APIKeyEntries: []accountprobe.KeyEntry{
-		{Key: "sk-key-aaaaaaaa", Index: 0}, {Key: "sk-key-bbbbbbbb", Index: 1},
-	}}, observation, poolAttempts, time.Unix(0, 0))
-	if built.Success {
-		t.Fatal("全失败池不应成功")
-	}
-	if !strings.Contains(built.Message, "API Key 池测试未通过：0/2") {
-		t.Fatalf("全失败文案不符: %q", built.Message)
-	}
-	if !strings.Contains(built.envelopeJSON, `"durationMs":35`) || !strings.Contains(built.envelopeJSON, `"errorCode":"invalid_api_key"`) {
-		t.Fatalf("池明细不符: %s", built.envelopeJSON)
-	}
-
-	// 部分未测试的成功文案（suffix）。
-	message := poolTestMessage(&apiKeyPoolResult{Total: 3, Tested: 2, SuccessCount: 1, FailedCount: 1, Results: []poolItemResult{}})
-	if !strings.Contains(message, "2/3，1 个 Key 可用，1 个 Key 未通过，1 个未测试") {
-		t.Fatalf("部分未测试文案不符: %q", message)
-	}
-	message = poolTestMessage(&apiKeyPoolResult{Total: 2, Tested: 2, SuccessCount: 2, FailedCount: 0})
-	if !strings.Contains(message, "API Key 池测试通过：已测 2/2，2 个 Key 可用") {
-		t.Fatalf("全通过文案不符: %q", message)
-	}
-	message = poolTestMessage(&apiKeyPoolResult{Total: 3, Tested: 1, SuccessCount: 0, FailedCount: 1})
-	if !strings.Contains(message, "API Key 池测试未完成：0/3") {
-		t.Fatalf("未完成文案不符: %q", message)
-	}
-}
-
-func TestW12HKeySliceForDisplayArms(t *testing.T) {
-	if keySliceForDisplay("", 0, 4) != nil {
-		t.Fatal("空 key 必须为 nil")
-	}
-	if keySliceForDisplay("sk", -1, 2) != nil {
-		t.Fatal("负 start 必须为 nil")
-	}
-	if got := keySliceForDisplay("sk-abc", 2, 99); got == nil || *got != "-abc" {
-		t.Fatalf("end 截断不符: %v", got)
-	}
-	if keySliceForDisplay("sk", 1, 1) != nil {
-		t.Fatal("start>=end 必须为 nil")
+	// 结果信封不再携带 apiKeyPool 池摘要（账户多 key 退役，2026-12-10）。
+	if strings.Contains(built.envelopeJSON, "apiKeyPool") {
+		t.Fatalf("信封不得再携带池摘要: %s", built.envelopeJSON)
 	}
 }

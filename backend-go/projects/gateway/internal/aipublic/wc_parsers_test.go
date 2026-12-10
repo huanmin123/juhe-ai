@@ -214,7 +214,7 @@ func TestWCParseAccountListQuery(t *testing.T) {
 	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&targetGroupName="+long)); issue != zodStringMax(80) {
 		t.Fatalf("groupName 过长: %q", issue)
 	}
-	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&modelPrefix=")); issue != zodStringMin(1) {
+	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&modelPrefix=")); issue != zodStringMin(3) {
 		t.Fatalf("modelPrefix 空白: %q", issue)
 	}
 	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&providerCode=gpt")); issue != zodUnrecognizedKeys("providerCode") {

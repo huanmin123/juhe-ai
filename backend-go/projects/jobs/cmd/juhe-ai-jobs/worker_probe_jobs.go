@@ -33,15 +33,18 @@ const probePerUpstreamConcurrency = 60
 // 上限为各自 60 之和）。
 var probeUpstreamLimiter = upstreamlimit.NewLimiter(probePerUpstreamConcurrency)
 
-// wireProbeFamily 把探针依赖族的三个任务翻转为 GoWired：
+// wireProbeFamily 把探针依赖族的任务翻转为 GoWired：
 //   - account-quality-refresh（RefreshRunner：统计刷新 + 失败前置确认入队，
 //     队列执行 PrecheckRunner：Prober/AccountReader/PrecheckMutation 由
 //     proberepo + accountprobe 提供）；
-//   - account-api-key-cooldown-retest（CooldownRetestRunner 扫描 + 异步队列，
-//     CooldownCandidateSource/CooldownMutation 由 proberepo 提供）；
 //   - normal-route-speed-first-recovery-probe（opsjobs.SpeedFirstProbeRunner，
 //     SpeedFirstClaimStore 由 proberepo 的 Redis 降级运行态实现提供，与 Node
 //     网关共用同一键空间，不引入第二 writer）。
+//
+// 账户多 key 退役（2026-12-10）：原 account-api-key-cooldown-retest
+// （CooldownRetestRunner 的 key 级冷却复测扫描 + 异步队列）随两表 DROP
+// （schema rev46）与凭据池整体退役；账户级冷却恢复由 J1 冷却恢复道
+// （accounthealth scheduler 候选 SQL + gateway markAccountCooldown）承载。
 //
 // 探针上游调用在 jobs 侧直接发起（accountprobe 移植 Node 协议诊断栈的
 // 后台探针窄路径），不经任何跨进程回调。
@@ -61,13 +64,10 @@ func (a *workerAssembly) wireProbeFamily(ctx context.Context) error {
 	}
 	a.addCloser(business.close)
 
-	// 探针族辅助表幂等建表；核心业务表缺失时 fail closed 登记本族三个任务
-	// disabled（对齐 balance-detect 的契约校验模式，不阻塞其他 job）。
-	if err := store.EnsureSchema(ctx); err != nil {
-		a.registerProbeFamilyDisabled("探针族 schema 初始化失败：" + err.Error())
-		_ = business.close()
-		return nil
-	}
+	// 核心业务表缺失时 fail closed 登记本族任务 disabled（对齐 balance-detect
+	// 的契约校验模式，不阻塞其他 job）。探针族辅助表建表（EnsureSchema）已随
+	// 账户多 key 退役删除：account_api_key_runtime_states 表 schema rev46 DROP，
+	// 探针族不再建表也不再读写。
 	if err := store.ValidateCoreTables(ctx); err != nil {
 		a.registerProbeFamilyDisabled("业务库契约校验失败：" + err.Error())
 		_ = business.close()
@@ -123,15 +123,6 @@ func (a *workerAssembly) wireProbeFamily(ctx context.Context) error {
 		Mutation:    store,
 		Concurrency: a.config.ProbeConcurrency,
 	})
-	cooldown := accountquality.NewCooldownRetestRunner(accountquality.CooldownDeps{
-		Reader:       store,
-		Prober:       probeService,
-		Candidates:   store,
-		Mutation:     store,
-		Settings:     settings,
-		Concurrency:  concurrency,
-		QueueWorkers: a.config.ProbeConcurrency,
-	})
 	refresh := accountquality.NewRefreshRunner(accountquality.RefreshDeps{
 		Store:       statsStore,
 		Settings:    settings,
@@ -144,16 +135,12 @@ func (a *workerAssembly) wireProbeFamily(ctx context.Context) error {
 	})
 	a.addCloser(func() error {
 		precheck.StopAndDrain(a.config.DrainTimeout)
-		cooldown.StopAndDrain(a.config.DrainTimeout)
 		_ = statsStore.Close()
 		return nil
 	})
 
 	a.scheduleWiredJob("account-quality-refresh", func(taskCtx context.Context, _ jobsched.TaskContext) (jobsched.TaskResult, error) {
 		return jobsched.TaskResult{}, refresh.Run(taskCtx)
-	})
-	a.scheduleWiredJob("account-api-key-cooldown-retest", func(taskCtx context.Context, _ jobsched.TaskContext) (jobsched.TaskResult, error) {
-		return jobsched.TaskResult{}, cooldown.Scan(taskCtx)
 	})
 
 	// 非对话账户连通性健康检查（连接测试通道，独立于 J1 模型检查）：
@@ -283,7 +270,6 @@ func (a *workerAssembly) wireProbeFamily(ctx context.Context) error {
 // disabled（电路族复用探针族业务库/探针服务，schema/契约失败时一并 fail closed）。
 func (a *workerAssembly) registerProbeFamilyDisabled(reason string) {
 	a.registerDisabledJob("account-quality-refresh", reason)
-	a.registerDisabledJob("account-api-key-cooldown-retest", reason)
 	a.registerDisabledJob("account-connectivity-health", reason)
 	a.registerDisabledJob("normal-route-speed-first-recovery-probe", reason)
 	a.registerDisabledJob("account-circuit-control-plane-maintenance", "同探针族失败："+reason)

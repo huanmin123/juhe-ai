@@ -16,7 +16,7 @@ import (
 // and the status/cancel reads). The worker-side lifecycle (mark running,
 // complete, fail, maintenance) lives in jobs/internal/manualtestrepo over the
 // same three tables — gateway and jobs share the tables with a split read/
-// write surface, mirroring the accountkeystates precedent. The diagnostics
+// write surface. The diagnostics
 // execution itself is dispatched through TestDispatchEffects.
 //
 // SQL and message copy follow the Node repository verbatim; the dialect

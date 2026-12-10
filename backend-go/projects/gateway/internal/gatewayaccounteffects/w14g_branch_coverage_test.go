@@ -11,18 +11,10 @@ package gatewayaccounteffects
 //     前置分支先返回。
 //   - keymodelmemory.go RecordFailure 的 CapabilityHash 重复校验（331-333）：
 //     validateFailureIntent 已用同一输入校验过。
-//   - apikeyguard.go rememberLocalAPISuppressionLocked 的 delayIndex<0 分支
-//     （427-429）：failureCount = current+1 恒 ≥ 1。
-//   - apikeyguard.go fences 淘汰循环的 oldestKey=="" break（483-484）：range
-//     非空 map 时 key 恒非空。
-//   - apikeyeffects.go 成功写入异步合并分支（176-187/301-317/350-357）：依赖
-//     真实 timer 竞态，且已知并行负载 flake（TestWeAPIKeyEffects...），不新增
-//     长等待异步测试。
-//   - apikeytransient.go/keymodelredis.go 的 clientForUse ParseURL 失败分支
-//     （apikeytransient.go 324-326/379-381/388-390）：构造函数已先行校验同一
-//     URL，clientForUse 复析同串不可能新失败。
-//   - apikeytransient.go mustJSON/newUUID 错误分支（639-649）与
-//     keymodelruntime.go json.Marshal 纯结构分支（157-159/188-190/231-233）。
+//   - keymodelruntime.go json.Marshal 纯结构分支（157-159/188-190/231-233）。
+//
+// 多 key 退役（2026-12-10）：apikeyguard/apikeyeffects/apikeytransient 家族
+// 文件整体删除，对应登记条目与测试一并退役。
 //   - keymodelrecovery.go Sweep 续租 ticker/超时分支（296-316）依赖 10s/30s
 //     真实定时器、223-225 为负数钳制防御。
 
@@ -32,8 +24,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
 var w14gErr = errors.New("w14g injected fault")
@@ -142,7 +132,7 @@ func TestW14GMemoryStoreBranches(t *testing.T) {
 		t.Fatalf("非法 capability 主探针失败必须报错")
 	}
 	// Clear/Defer fence 非法 hash。
-	if _, err := store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: "bad", KeyFingerprint: "fp", OwnerID: "o"}, "fp"); err == nil {
+	if _, err := store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: "bad", OwnerID: "o"}); err == nil {
 		t.Fatalf("非法 hash 清理 fence 必须报错")
 	}
 	if _, err := store.DeferMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: "bad"}); err == nil {
@@ -233,22 +223,22 @@ func w14gRedisStoreWithRunner(t *testing.T, runner func(script string, keys []st
 
 func TestW14GRedisStoreEvalCorruptionBranches(t *testing.T) {
 	ctx := context.Background()
-	fence := KeyModelFenceReference{CapabilityHash: w14gCapabilityHash(t), KeyFingerprint: "fp", OwnerID: "owner", DispatchRevision: 1}
+	fence := KeyModelFenceReference{CapabilityHash: w14gCapabilityHash(t), OwnerID: "owner", DispatchRevision: 1}
 	steps := []struct {
 		name   string
 		runner func(script string, keys []string, args []string) (any, error)
 		act    func(store *RedisKeyModelRuntimeStore) error
 	}{
 		{"clear eval 失败", func(string, []string, []string) (any, error) { return nil, w14gErr }, func(store *RedisKeyModelRuntimeStore) error {
-			_, err := store.ClearMainProbeFence(ctx, fence, "fp")
+			_, err := store.ClearMainProbeFence(ctx, fence)
 			return err
 		}},
 		{"clear 非数组", func(string, []string, []string) (any, error) { return "nope", nil }, func(store *RedisKeyModelRuntimeStore) error {
-			_, err := store.ClearMainProbeFence(ctx, fence, "fp")
+			_, err := store.ClearMainProbeFence(ctx, fence)
 			return err
 		}},
 		{"clear 非法整数", func(string, []string, []string) (any, error) { return []any{"x"}, nil }, func(store *RedisKeyModelRuntimeStore) error {
-			_, err := store.ClearMainProbeFence(ctx, fence, "fp")
+			_, err := store.ClearMainProbeFence(ctx, fence)
 			return err
 		}},
 		{"defer eval 失败", func(string, []string, []string) (any, error) { return nil, w14gErr }, func(store *RedisKeyModelRuntimeStore) error {
@@ -289,113 +279,8 @@ func TestW14GRedisStoreEvalCorruptionBranches(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// apikeytransient.go
-// ---------------------------------------------------------------------------
-
-func TestW14GTransientStoreBranches(t *testing.T) {
-	store, server := newTransientStoreForTest(t, 0)
-	ctx := context.Background()
-	// 携带 KeyIndex 的目标（走 keyIndex 格式化分支）后关闭 Redis。
-	keyIndex := 2
-	target := AccountApiKeyTransientTarget{AccountID: "acc", KeyFingerprint: "fp", KeyIndex: &keyIndex}
-	server.Close()
-	if _, err := store.mutate(ctx, transientMutationArgs{operation: "record_failure", target: target}); err == nil {
-		t.Fatalf("关闭 Redis 后 mutate 必须失败")
-	}
-	// 关闭 Redis 后 LoadMany eval 失败。
-	if _, err := store.LoadMany(ctx, "acc", []string{"fp"}); err == nil {
-		t.Fatalf("关闭 Redis 后 LoadMany 必须失败")
-	}
-	// 缺失 keys 的 LoadMany 正常返回（脚本会合成默认状态或空态）。
-	live, _ := newTransientStoreForTest(t, 0)
-	if _, err := live.LoadMany(ctx, "acc", []string{"w14g-missing"}); err != nil {
-		t.Fatalf("缺失状态 LoadMany 失败: %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // apikeyguard.go
 // ---------------------------------------------------------------------------
-
-func w14gGuardAccount() gatewayruntimecache.OpenAIAccountSecret {
-	return guardTestAccount("w14g-acc", "fp-1")
-}
-
-func TestW14GGuardBranches(t *testing.T) {
-	ctx := context.Background()
-	// memory 驱动：非法账号捕获观测为 nil。
-	memoryGuard, clock := newGuardForTest(t, "memory")
-	if memoryGuard.CaptureFailureObservation(gatewayruntimecache.OpenAIAccountSecret{ID: "x"}) != nil {
-		t.Fatalf("非法账号捕获观测必须为 nil")
-	}
-	// redis 驱动（无 store 工厂）：
-	redisGuard, _ := newGuardForTest(t, "redis")
-	if ok, err := redisGuard.RecordTransientFailure(ctx, w14gGuardAccount(), APIKeyStatusError); ok || err != nil {
-		t.Fatalf("非 redis 驱动语义混用应短路: %v %v", ok, err)
-	}
-	_ = clock
-	// LoadTransientStatesForDispatch 非 redis 驱动 → 本地状态。
-	if states, err := memoryGuard.LoadTransientStatesForDispatch(ctx, "w14g-acc", []string{"fp-1"}); err != nil || states == nil {
-		t.Fatalf("非 redis 驱动必须回退本地状态: %+v %v", states, err)
-	}
-	// 空账号 / 空 fingerprints。
-	if states, err := redisGuard.LoadTransientStatesForDispatch(ctx, "  ", []string{"fp"}); err != nil || len(states) != 0 {
-		t.Fatalf("空账号必须返回空")
-	}
-	if states, err := redisGuard.LoadTransientStatesForDispatch(ctx, "w14g-acc", nil); err != nil || len(states) != 0 {
-		t.Fatalf("空指纹列表必须返回空")
-	}
-	// ClearTransientFailure：合法 target（带 generation）+ 缺 store 工厂 → 错误。
-	generation := "gen-1"
-	account := w14gGuardAccount()
-	account.SelectedAPIKeyTransientGeneration = &generation
-	if _, err := redisGuard.ClearTransientFailure(ctx, account); err == nil {
-		t.Fatalf("缺 store 工厂必须失败")
-	}
-	// RecordSuccessGuard 非法账号 → false。
-	if redisGuard.RecordSuccessGuard(gatewayruntimecache.OpenAIAccountSecret{ID: "x"}) {
-		t.Fatalf("非法账号成功守卫必须为 false")
-	}
-	// SnapshotForTest redis 驱动 → 空。
-	if snapshot := redisGuard.SnapshotForTest(); len(snapshot) != 0 {
-		t.Fatalf("redis 驱动快照必须为空")
-	}
-	// 过期抑制项在快照中被跳过。
-	target := AccountApiKeyRuntimeTarget{AccountID: "w14g-acc", KeyFingerprint: "fp-1"}
-	memoryGuard.rememberLocalAPISuppressionLocked(target, APIKeyStatusError, nil)
-	clock.Advance(time.Hour)
-	if snapshot := memoryGuard.SnapshotForTest(); len(snapshot) != 0 {
-		t.Fatalf("过期抑制不应出现在快照: %+v", snapshot)
-	}
-	// redis 驱动 rememberLocalAPISuppressionLocked 直接短路。
-	redisGuard.rememberLocalAPISuppressionLocked(target, APIKeyStatusError, nil)
-	if len(redisGuard.SnapshotForTest()) != 0 {
-		t.Fatalf("redis 驱动不应保留本地抑制")
-	}
-	// 连续失败达到延迟档位上限（count 8 → delayIndex 7 被钳到末档）。
-	for i := 0; i < 8; i++ {
-		memoryGuard.rememberLocalAPISuppressionLocked(target, APIKeyStatusError, nil)
-	}
-	memoryGuard.mu.Lock()
-	suppression := memoryGuard.suppressions["w14g-acc:fp-1"]
-	memoryGuard.mu.Unlock()
-	if suppression == nil || suppression.FailureCount != 8 {
-		t.Fatalf("抑制计数 = %+v", suppression)
-	}
-	// transientStateStore 缺工厂错误。
-	if _, err := redisGuard.transientStateStore(); err == nil {
-		t.Fatalf("缺 store 工厂必须失败")
-	}
-	// 携带 index + generation 的 target 解析。
-	index := 3
-	full := w14gGuardAccount()
-	full.SelectedAPIKeyIndex = &index
-	full.SelectedAPIKeyTransientGeneration = &generation
-	parsed, ok := accountAPIKeyRuntimeTarget(full)
-	if !ok || parsed.KeyIndex == nil || *parsed.KeyIndex != 3 || parsed.TransientGeneration != generation {
-		t.Fatalf("target 解析 = %+v ok=%v", parsed, ok)
-	}
-}
 
 // ---------------------------------------------------------------------------
 // sideeffects.go / policyavoidance.go / sideeffectqueue.go

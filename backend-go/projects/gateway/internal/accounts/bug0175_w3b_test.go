@@ -1,6 +1,7 @@
 package accounts
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -61,11 +62,25 @@ func TestCredentialsSingleKeyReplacesPool(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 
-	// Create with a three-Key weighted pool (D-165 setup).
-	code, created := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
+	// 多 key 退役（设计 §5.2）：池凭证创建（api_keys 非空数组）整批 400 拒绝，
+	// 文案指明退役并引导批量创建。
+	code, rejected := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
 		`{"providerCode":"gpt","name":"pool","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1",
 		"credentials":{"api_keys":["sk-pool-1","sk-pool-2","sk-pool-3"],"api_key_strategy":"weighted_round_robin",
 		"api_key_weights":[1,2,3],"base_url":"https://api.openai.com/v1"},
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini","status":"active"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("pool create must be rejected: %d %v", code, rejected)
+	}
+	if !strings.Contains(fmt.Sprint(rejected["message"]), "多 API Key 账户已退役") {
+		t.Fatalf("pool create must carry the retirement copy: %v", rejected)
+	}
+
+	// 单 Key 创建 + legacy credentials 全记录提交替换 api_key（单 Key 全量
+	// 语义；池键替换分支已随多 Key 退役删除）。
+	code, created := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
+		`{"providerCode":"gpt","name":"pool","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1",
+		"credentials":{"api_key":"sk-single-original-1234567890","base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini","status":"active"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, created)
@@ -73,16 +88,6 @@ func TestCredentialsSingleKeyReplacesPool(t *testing.T) {
 	id := dataMap(t, created)["id"].(string)
 	revision := dataMap(t, created)["configRevision"].(float64)
 
-	var pool Credentials
-	if err := DecryptJSON(testSecret, env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id), &pool); err != nil {
-		t.Fatal(err)
-	}
-	if _, hasPool := pool["api_keys"]; !hasPool {
-		t.Fatalf("pool fixture missing api_keys: %v", pool)
-	}
-
-	// Submitting a lone api_key through the legacy credentials input deletes
-	// the stale pool fields before normalization (mergeAccountCredentialsForUpdate).
 	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id,
 		`{"expectedConfigRevision":`+floatText(revision)+`,"credentials":{"api_key":"sk-single-rotated-9876543210"}}`)
 	if code != http.StatusOK {
@@ -94,6 +99,11 @@ func TestCredentialsSingleKeyReplacesPool(t *testing.T) {
 	}
 	if unsealed["api_key"] != "sk-single-rotated-9876543210" {
 		t.Fatalf("api_key not replaced: %v", unsealed)
+	}
+	// 未携带的可选字段保留现值（mergeAccountCredentialsForUpdate 单 Key 全量
+	// 语义），池键在凭证 JSON 中不存在。
+	if unsealed["base_url"] != "https://api.openai.com/v1" {
+		t.Fatalf("base_url must be preserved: %v", unsealed)
 	}
 	for _, stale := range []string{"api_keys", "api_key_strategy", "api_key_weights"} {
 		if _, exists := unsealed[stale]; exists {

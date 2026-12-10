@@ -43,7 +43,6 @@ func probeView(baseURL string) *View {
 		BaseURL:                 baseURL,
 		Credentials:             map[string]any{},
 		SelectedAPIKey:          "sk-test",
-		APIKeyEntries:           []KeyEntry{{Key: "sk-test", Fingerprint: "fp-default", Index: 0}},
 		NormalizeEndpointModes: map[EndpointMode]bool{
 			ModeChatJSON: true, ModeChatSSE: true, ModeResponsesJSON: true, ModeResponsesSSE: true,
 		},
@@ -273,13 +272,11 @@ func TestProbeLimitedQuotaFailure(t *testing.T) {
 	defer server.Close()
 
 	view := probeView(server.URL)
-	view.FixedKey = &KeyEntry{Key: "sk-fixed", Fingerprint: "fp-1", Index: 1}
 	source := &fakeSource{view: view}
 	service := newTestService(t, source)
 	observation, err := service.Probe(context.Background(), accountquality.ProbeRequest{
 		AccountID: "acc-1", GroupID: "group-1", SystemAccountID: "sys-1",
 		TrafficSource: "cooldown_retest", Full: false,
-		FixedAPIKey: "sk-fixed", FixedKeyFingerprint: "fp-1", FixedKeyIndex: 1,
 	})
 	if err != nil {
 		t.Fatal(err)

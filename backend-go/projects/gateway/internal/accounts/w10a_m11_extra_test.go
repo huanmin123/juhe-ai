@@ -1,9 +1,9 @@
 package accounts
 
-// w10a 第四批：m11 读取投影（valueOrSource）、错误类型消息、Key 池供应商支持判定、授权调度不可用消息全分支、retryQueue 清理。
+// w10a 第四批：m11 读取投影（valueOrSource）、错误类型消息、授权调度不可用消息全分支、retryQueue 清理。
+// （Key 池供应商支持判定用例已随多 Key 退役删除——判定函数与机制本身一并退役。）
 
 import (
-	"context"
 	"database/sql"
 	"testing"
 )
@@ -35,39 +35,6 @@ func TestW10AErrorTypeMessages(t *testing.T) {
 	}
 	if errTrafficSameAccount.Error() != "目标账户不能和当前账户相同" {
 		t.Fatal("errTrafficSameAccount 消息不一致")
-	}
-}
-
-func TestW10AIsAPIKeyPoolProviderSupported(t *testing.T) {
-	// gpt（大小写归一）。
-	for _, code := range []string{gptVendorCode, "GPT", "Gpt"} {
-		if !isAccountAPIKeyPoolProviderSupported(code, "", "", "") {
-			t.Fatalf("%s 应支持 API Key 池", code)
-		}
-	}
-	// deepseek / glm / gemini / xai / moonshot（2026-12-01 与 dispatch/cmd 副本对齐）。
-	for _, code := range []string{"deepseek", "glm", "gemini", "xai", "moonshot"} {
-		if !isAccountAPIKeyPoolProviderSupported(code, "", "", "") {
-			t.Fatalf("%s 应支持 API Key 池", code)
-		}
-	}
-	// 通用连接器与 openai 兼容供应商已退场：空 vendor 不再放行。
-	if isAccountAPIKeyPoolProviderSupported("", "generic_http", "openai", "v1") {
-		t.Fatal("generic_http 不得再支持 API Key 池")
-	}
-	if isAccountAPIKeyPoolProviderSupported("openai", "", "openai", "v1") {
-		t.Fatal("openai 兼容供应商不得再支持 API Key 池")
-	}
-	// anthropic 协议档案。
-	if !isAccountAPIKeyPoolProviderSupported("", "", anthropicProtocolCodeConstant, anthropicProtocolVersionConstant) {
-		t.Fatal("anthropic 协议档案应支持")
-	}
-	// anthropic 供应商代码。
-	if !isAccountAPIKeyPoolProviderSupported(anthropicProviderCode, "", "", "") {
-		t.Fatal("anthropic 供应商应支持")
-	}
-	if isAccountAPIKeyPoolProviderSupported("weird-vendor", "", "", "") {
-		t.Fatal("未识别供应商不应支持")
 	}
 }
 
@@ -243,12 +210,5 @@ func TestW10ARetryQueueClearAndDelete(t *testing.T) {
 	}
 }
 
-func TestW10AHasRetainedActiveAccountAPIKeyState(t *testing.T) {
-	// 空指纹 → false 臂；有效指纹 → 存在 true。
-	env := newTestEnv(t)
-	row, err := env.store.hasRetainedActiveAccountAPIKeyState(context.Background(), env.db, "no-such",
-		Credentials{}, Credentials{})
-	if err != nil || row {
-		t.Fatalf("空 next 指纹应返回 false：%v %v", row, err)
-	}
-}
+// （TestW10AHasRetainedActiveAccountAPIKeyState 已随多 Key 退役删除——
+// hasRetainedActiveAccountAPIKeyState 与 Key 池隔离保留臂一并退役。）

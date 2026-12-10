@@ -63,14 +63,8 @@ func TestSuccessSettlementClosuresDetachedFromRequestContext(t *testing.T) {
 	if complete != 1 || ctxErr != nil {
 		t.Fatalf("锁成功结算须以未取消 ctx 恰执行一次：complete=%d ctxErr=%v", complete, ctxErr)
 	}
-	// 同闭包族的 Key 失败确认与成功记录在请求 ctx 取消后不得报错（effects
-	// 未装配时为中性跳过，装配时 IO 已脱离请求生命周期）。
-	if err := result.ConfirmSameAccountApiKeyFailures(); err != nil {
-		t.Fatalf("Key 失败确认: %v", err)
-	}
-	if err := result.ConfirmAccountAPIKeySuccess(); err != nil {
-		t.Fatalf("Key 成功记录: %v", err)
-	}
+	// 同闭包族的 Key 失败确认 / Key 成功记录已随多 key 退役删除；
+	// 组亲和/会话亲和闭包的脱离语义由 attemptoutcomes 消费点覆盖。
 }
 
 func TestPostVerdictSettlementWithoutCancelWiring(t *testing.T) {
@@ -85,10 +79,11 @@ func TestPostVerdictSettlementWithoutCancelWiring(t *testing.T) {
 	if got := len(declared.FindAllString(source, -1)); got != 3 {
 		t.Fatalf("attemptoutcomes.go 应恰有 3 处脱离声明，实际 %d", got)
 	}
-	// 恰 13 处出现：3 声明 + 10 消费（成功臂 7 闭包 + 透传臂锁确认 +
-	// 交接后出口 helper 的 unknown / upstream_not_complete 两臂）。
-	if got := len(regexp.MustCompile(`settleCtx`).FindAllString(source, -1)); got != 13 {
-		t.Fatalf("结算闭包应恰 13 处引用脱离 ctx（3 声明 + 10 消费），实际 %d", got)
+	// 恰 10 处出现：3 声明 + 7 消费（成功臂 3 亲和闭包 + 锁确认；透传臂锁
+	// 确认；交接后出口 helper 的 unknown / upstream_not_complete 两臂）。
+	// Key 失败确认 / Key 成功记录闭包已随多 key 退役删除。
+	if got := len(regexp.MustCompile(`settleCtx`).FindAllString(source, -1)); got != 10 {
+		t.Fatalf("结算闭包应恰 10 处引用脱离 ctx（3 声明 + 7 消费），实际 %d", got)
 	}
 	dispatch, err := os.ReadFile("upstreamdispatch.go")
 	if err != nil {

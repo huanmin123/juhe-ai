@@ -161,10 +161,11 @@ func (s *OpsJobsStore) ReplaceAccountDispatchRevision(ctx context.Context, accou
 // ---- 类型转换（形状层，无语义改写）----
 
 func convertScope(scope opsjobs.CircuitScope) Scope {
+	// 账户多 key 退役（2026-12-10）：KeyFingerprint 透传删除（scope kind "key"
+	// 退役；circuitstate.Scope.KeyFingerprint 字段为平台包共享形状，保留不动）。
 	return Scope{
 		Kind:              string(scope.Kind),
 		AccountRuntimeKey: scope.AccountRuntimeKey,
-		KeyFingerprint:    scope.KeyFingerprint,
 		ProtocolProfile:   scope.ProtocolProfile,
 		RequestLane:       scope.RequestLane,
 		ModelBucket:       scope.ModelBucket,
@@ -175,7 +176,6 @@ func toScope(scope Scope) opsjobs.CircuitScope {
 	return opsjobs.CircuitScope{
 		Kind:              opsjobs.CircuitScopeKind(scope.Kind),
 		AccountRuntimeKey: scope.AccountRuntimeKey,
-		KeyFingerprint:    scope.KeyFingerprint,
 		ProtocolProfile:   scope.ProtocolProfile,
 		RequestLane:       scope.RequestLane,
 		ModelBucket:       scope.ModelBucket,

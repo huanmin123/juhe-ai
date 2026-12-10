@@ -91,7 +91,7 @@ func TestB3H23HalfOpenExpiredLeaseTakeover(t *testing.T) {
 func TestB3H23SelectDueAndPureAcquireTakeover(t *testing.T) {
 	now := time.Unix(60_000, 0).UTC()
 	base := State{
-		CapabilityKey: CapabilityKey{CredentialSourceAccountID: "src", KeyFingerprint: "fp", ClientModel: "m",
+		CapabilityKey: CapabilityKey{CredentialSourceAccountID: "src", ClientModel: "m",
 			ClientEndpointFamily: "chat", FinalUpstreamModel: "up", UpstreamEndpointMode: "chat_json", DispatchRevision: 3},
 		CapabilityHash: "hash", Generation: 1, Phase: HalfOpen, RetryAt: now.Add(-time.Minute),
 	}

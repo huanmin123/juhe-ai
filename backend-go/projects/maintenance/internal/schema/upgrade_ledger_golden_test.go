@@ -103,9 +103,10 @@ func TestPostgresDestructiveStatementCountGolden(t *testing.T) {
 	// juhe_codex_context 3 条）后破坏相一度清零；2026-10-30 B09 退役
 	// authorization_*_usage_range_windows 两表 +2；2026-12-05 T299②
 	// revision 44 退役 usage_scope_range_windows / usage_range_window_requests
-	// 两表再 +2，当前为 4 条 DROP TABLE；如为有意新增破坏性语句，更新本
-	// golden 并递增 contracts.SchemaRevision。
-	if destructive != 4 {
-		t.Fatalf("破坏性语句数 = %d, want 4——当前 schema 为 4 条 DROP TABLE（B09 授权范围窗口退役 2 + revision 44 usage 范围窗口退役 2）；如为有意新增破坏性语句，更新本 golden 并递增 contracts.SchemaRevision", destructive)
+	// 两表再 +2；2026-12-10 revision 46 退役 account_api_key_runtime_states /
+	// account_api_key_pool_probe_cursors 两表再 +2，当前为 6 条 DROP TABLE；
+	// 如为有意新增破坏性语句，更新本 golden 并递增 contracts.SchemaRevision。
+	if destructive != 6 {
+		t.Fatalf("破坏性语句数 = %d, want 6——当前 schema 为 6 条 DROP TABLE（B09 授权范围窗口退役 2 + revision 44 usage 范围窗口退役 2 + revision 46 key 池运行态退役 2）；如为有意新增破坏性语句，更新本 golden 并递增 contracts.SchemaRevision", destructive)
 	}
 }

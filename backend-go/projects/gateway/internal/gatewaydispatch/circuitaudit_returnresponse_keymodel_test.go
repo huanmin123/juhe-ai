@@ -33,7 +33,6 @@ func TestReturnResponseBranchSettlesKeyModelPermit(t *testing.T) {
 		AccountID: "km-rr-acc",
 		Capability: gatewayaccounteffects.CapabilityKey{
 			CredentialSourceAccountID: "km-rr-source",
-			KeyFingerprint:            "km-rr-fp",
 			ClientModel:               "gpt-test",
 			ClientEndpointFamily:      "chat_completions",
 			FinalUpstreamModel:        "gpt-upstream",
@@ -68,27 +67,20 @@ func TestReturnResponseBranchSettlesKeyModelPermit(t *testing.T) {
 		Response: failed,
 	}
 
-	retryKey := false
-	skipAccount := false
 	keepSlot := false
 	var result *UpstreamDispatchResult
 	attemptIndex := 1
 	account := testAccounts("a-1")[0]
 	loop := upstreamAttemptLoopContext{
-		in:                         h.input,
-		account:                    account,
-		upstreamUrls:               []string{"https://upstream.example/v1/chat/completions"},
-		usageContext:               h.input.usageContext,
-		auditCapture:               h.input.auditCapture,
-		signal:                     h.input.signal,
-		accountApiKeyAttemptCount:  ptrInt(0),
-		concurrencySlot:            &ConcurrencySlot{Acquired: true},
-		excludedApiKeyFingerprints: map[string]struct{}{},
-		keepConcurrencySlotRef:     &keepSlot,
-		pendingApiKeyFailuresRef:   h.input.pendingApiKeyFailures,
-		retryAccountApiKeyRef:      &retryKey,
-		skipAccountRef:             &skipAccount,
-		resultRef:                  &result,
+		in:                     h.input,
+		account:                account,
+		upstreamUrls:           []string{"https://upstream.example/v1/chat/completions"},
+		usageContext:           h.input.usageContext,
+		auditCapture:           h.input.auditCapture,
+		signal:                 h.input.signal,
+		concurrencySlot:        &ConcurrencySlot{Acquired: true},
+		keepConcurrencySlotRef: &keepSlot,
+		resultRef:              &result,
 	}
 	responseCtx := upstreamAttemptResponseContext{
 		loop:                          &loop,

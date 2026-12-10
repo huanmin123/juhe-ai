@@ -1,10 +1,10 @@
 package gatewaydispatch
 
 // BUG-0379（T303/T306）：未派发出口的电路确认句柄与 Key 模型前台许可兜底
-// 结算。修复前：候选在并发槽拒绝、RPM 槽内拒绝、Key 池不可用、去重拒绝、
-// 锁行读失败、取消等「已准备未出站」出口直接丢弃句柄/许可——确认租约悬挂
-// 约 30 分钟（confirmationLeaseDurationMs），期间同 scope 只能取得 observer
-// 句柄，SUSPECT 无法按真实确认探测升级 OPEN；前台许可与续租 goroutine 残留。
+// 结算。修复前：候选在并发槽拒绝、RPM 槽内拒绝、锁行读失败、取消等「已
+// 准备未出站」出口直接丢弃句柄/许可——确认租约悬挂约 30 分钟
+// （confirmationLeaseDurationMs），期间同 scope 只能取得 observer 句柄，
+// SUSPECT 无法按真实确认探测升级 OPEN；前台许可与续租 goroutine 残留。
 // 测试断言：出口真实到达（审计 metadata 标签）后同 scope 能再次取得确认
 // 句柄（租约已按 unknown 中性结算释放；被占时 PrepareAttempt 返回的是
 // Dispatchable + observer）、「已选中」路径不结算（所有权随结果转出链面）、
@@ -13,11 +13,9 @@ package gatewaydispatch
 // SUSPECT 的确认间隔与 unknown 结算退避在真实 settings 下为秒级：测试注入
 // 1ms 退避 settings 并用可控时钟推进跨过退避窗，不依赖真实 sleep。容量类
 // 出口会进入整池 post-cycle 容量等待重扫：用毫秒级 ServerRetryBudget 让等
-// 待轮快速耗尽 handoff。Key 池不可用出口用无关 holder 身份预录 Key 指纹
-// （入口按账户级过滤不命中 holder，候选仍进入派发窗口），单轮请求直达目标
-// 出口；去重拒绝出口由「第一轮确认尝试 500 → 按请求换 Key → 第二轮同 scope
-// 注册被拒」的轮换构造驱动（同请求内第二次确认注册必须经一次真实失败才会
-// 到达，纯预录会先被入口过滤剔除）。
+// 待轮快速耗尽 handoff。账户多 key 退役（2026-12-10）后 Key 池不可用与
+// 请求级去重拒绝出口失去自然触发面（账户内换 Key 轮换已删除），对应用例
+// 一并退役；「已准备未出站」兜底语义由其余出口继续覆盖。
 
 import (
 	"context"
@@ -33,7 +31,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 )
 
 // mutableClock 是引擎电路 store/service 共享的可控时钟：测试显式推进毫秒
@@ -94,6 +91,15 @@ func circuitTestAccount(id string) AccountCandidate {
 	account.VendorCode = "gpt"
 	account.ProtocolCode = "openai"
 	account.ProtocolVersion = "v1"
+	return account
+}
+
+// revisedCircuitTestAccount 构造带稳定 dispatch revision 的单 Key 账户
+// （多 key 退役后账户唯一 key 即 APIKey 字段）：电路 SUSPECT 与引擎
+// PrepareAttempt 的 revision 一致性依赖该字段。
+func revisedCircuitTestAccount(id string) AccountCandidate {
+	account := circuitTestAccount(id)
+	account.DispatchRevision = ptrInt64(1)
 	return account
 }
 
@@ -184,66 +190,6 @@ func assertConfirmationLeaseReleased(t *testing.T, circuits *gatewaycircuit.Circ
 	}
 }
 
-// engineDispatchIdentityForAccount 构造与引擎尝试一致的派发身份，供预录
-// request attempt tracker 驱动去重拒绝 / Key 池不可用出口。
-func engineDispatchIdentityForAccount(t *testing.T, account AccountCandidate, keyFingerprint string) gatewayrouting.GatewayDispatchAttemptIdentity {
-	t.Helper()
-	runtimeKey, err := gatewayAccountRuntimeKey(account)
-	if err != nil {
-		t.Fatalf("账户运行键解析失败：%v", err)
-	}
-	protocolModelKey, err := gatewayrouting.GatewayAttemptProtocolModelKey(runtimeKey, account.ProtocolCode, account.ProtocolVersion, "gpt-test")
-	if err != nil {
-		t.Fatalf("协议模型键解析失败：%v", err)
-	}
-	return gatewayrouting.GatewayDispatchAttemptIdentity{
-		AccountRuntimeKey:     runtimeKey,
-		PhysicalCredentialKey: accountPhysicalCredentialKey(account),
-		ProtocolModelKey:      protocolModelKey,
-		KeyFingerprint:        keyFingerprint,
-	}
-}
-
-// recordTrackerDispatchAttempt 把与引擎尝试同构的身份预录进共享 tracker：
-// 带 Key 指纹的记录使轮换循环一开始即排除全部 Key（Key 池不可用出口），
-// 带确认标记的记录使同账户确认尝试被去重拒绝（请求级去重出口）。
-func recordTrackerDispatchAttempt(t *testing.T, tracker *gatewayrouting.GatewayRequestAttemptTracker, account AccountCandidate, keyFingerprint string, matchingConfirmation bool) {
-	t.Helper()
-	registration, err := tracker.TryRecordDispatchAttempt(gatewayrouting.GatewayDispatchAttemptRecordInput{
-		GatewayDispatchAttemptIdentity: engineDispatchIdentityForAccount(t, account, keyFingerprint),
-		MatchingConfirmation:           matchingConfirmation,
-	})
-	if err != nil {
-		t.Fatalf("tracker 预录失败：%v", err)
-	}
-	if !registration.Allowed {
-		t.Fatalf("tracker 预录应被接受，reason=%s", registration.Reason)
-	}
-}
-
-// recordTrackerFingerprintClaim 用无关 holder 身份把 Key 指纹预录进共享
-// tracker：runtime / credential / protocol-model 均用独立 holder 值，入口
-// 按账户级过滤（CanAttemptAccount）不会命中 holder，候选仍进入派发窗口；
-// 指纹进入 Snapshot().AttemptedKeyFingerprints，使 Key 选择阶段排除该指纹
-// （dispatchSingleAccount 的 excludedApiKeyFingerprints 注入）。
-func recordTrackerFingerprintClaim(t *testing.T, tracker *gatewayrouting.GatewayRequestAttemptTracker, keyFingerprint string) {
-	t.Helper()
-	registration, err := tracker.TryRecordDispatchAttempt(gatewayrouting.GatewayDispatchAttemptRecordInput{
-		GatewayDispatchAttemptIdentity: gatewayrouting.GatewayDispatchAttemptIdentity{
-			AccountRuntimeKey:     "bug0379-key-pool-holder",
-			PhysicalCredentialKey: "bug0379-key-pool-holder",
-			ProtocolModelKey:      "bug0379-key-pool-holder:openai:v1:gpt-test",
-			KeyFingerprint:        keyFingerprint,
-		},
-	})
-	if err != nil {
-		t.Fatalf("tracker 指纹预录失败：%v", err)
-	}
-	if !registration.Allowed {
-		t.Fatalf("tracker 指纹预录应被接受，reason=%s", registration.Reason)
-	}
-}
-
 // cancelOnFirstAcquireStore 首次占位请求即取消请求 signal 并返回容量拒绝：
 // 驱动「确认句柄已准备、并发短等被取消」的未派发出口（waitForDelayMs 对已
 // 取消 signal 立即返回，不依赖真实 sleep）。
@@ -303,39 +249,6 @@ func TestDispatchUndispatchedCandidateSettlesCircuitAttempt(t *testing.T) {
 			},
 		},
 		{
-			name: "Key池不可用",
-			wire: func(t *testing.T, engine *Engine, _ *fakeDriver, _ *fakeFailureDispatcher, args *FetchFirstAvailableUpstreamArgs) {
-				// 预录带固定 Key 指纹的无关 holder 身份（入口按账户级过滤
-				// 不命中 holder，候选仍进入派发窗口）：Snapshot 的已尝试指纹
-				// 使 Key 选择阶段排除固定指纹，池隔离开启（gpt + 两把 Key）
-				// 下固定指纹即整个池 → 选择失败 → Key 池不可用未派发出口。
-				// 不修改候选账户字段：电路 dispatch revision 由凭据材料派生，
-				// 改 APIKeys 会让引擎 PrepareAttempt 按 revision 漂移重置
-				// SUSPECT（ReplaceDispatchRevision → CLOSED），兜底语义失真。
-				fingerprint := apiKeyFingerprint(engine.Config.Secret, "key-a")
-				recordTrackerFingerprintClaim(t, args.RequestCoordination.RequestAttemptTracker, fingerprint)
-				args.Accounts[0].SelectedAPIKeyFingerprint = ptrString(fingerprint)
-			},
-			expectAuditLabel: "account_api_key_pool_unavailable_dispatch_skip",
-		},
-		{
-			name:           "请求级去重拒绝",
-			upstreamStatus: http.StatusInternalServerError,
-			wire: func(t *testing.T, engine *Engine, _ *fakeDriver, dispatcher *fakeFailureDispatcher, args *FetchFirstAvailableUpstreamArgs) {
-				// 失败派发器注入按请求换 Key：第一轮确认尝试出站 500（失败
-				// 响应臂按既有语义结算句柄与许可）后按请求轮换第二轮；第二轮
-				// 同 scope 注册被请求级去重拒绝（第一轮注册已占用
-				// protocol-model 键），到达「只结算 Key 模型许可、不结算电路
-				// 句柄」的去重出口；兜底对该出口的电路句柄幂等结算（首个终态
-				// 已由失败臂拥有，退化为幂等回读）。
-				dispatcher.failedResult = FailedUpstreamResponseResult{
-					Action:                  FailedResponseActionSkipAccount,
-					TryNextApiKeyForRequest: true,
-				}
-			},
-			expectAuditLabel: "gateway_request_attempt_deduplicated",
-		},
-		{
 			name: "请求取消",
 			wire: func(t *testing.T, engine *Engine, _ *fakeDriver, _ *fakeFailureDispatcher, args *FetchFirstAvailableUpstreamArgs) {
 				signalCtx, cancel := context.WithCancel(context.Background())
@@ -350,11 +263,12 @@ func TestDispatchUndispatchedCandidateSettlesCircuitAttempt(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			engine, driver, dispatcher, circuits, memoryStore, clock := newCircuitWiredEngine(t)
-			// 候选统一用带稳定 dispatch revision（DispatchRevision=1）的双 Key
-			// 池隔离账户：markAccountSuspect 的 SUSPECT 与引擎 PrepareAttempt 的
-			// dispatch revision 必须一致，否则 revision 漂移会把 SUSPECT 重置为
-			// CLOSED（ReplaceDispatchRevision），兜底语义失真。
-			account := multiKeyTestAccount("a-1", "key-a", "key-b")
+			// 候选统一用带稳定 dispatch revision（DispatchRevision=1）的单 Key
+			// 账户（多 key 退役后唯一形态）：markAccountSuspect 的 SUSPECT 与
+			// 引擎 PrepareAttempt 的 dispatch revision 必须一致，否则 revision
+			// 漂移会把 SUSPECT 重置为 CLOSED（ReplaceDispatchRevision），兜底
+			// 语义失真。
+			account := revisedCircuitTestAccount("a-1")
 			upstreamStatus := http.StatusOK
 			if tc.upstreamStatus != 0 {
 				upstreamStatus = tc.upstreamStatus
@@ -603,8 +517,8 @@ func (s *recordingKeyModelStore) RecordMainProbeFailure(ctx context.Context, cap
 	return s.inner.RecordMainProbeFailure(ctx, capability, permit)
 }
 
-func (s *recordingKeyModelStore) ClearMainProbeFence(ctx context.Context, fence gatewayaccounteffects.KeyModelFenceReference, winnerKeyFingerprint string) (bool, error) {
-	return s.inner.ClearMainProbeFence(ctx, fence, winnerKeyFingerprint)
+func (s *recordingKeyModelStore) ClearMainProbeFence(ctx context.Context, fence gatewayaccounteffects.KeyModelFenceReference) (bool, error) {
+	return s.inner.ClearMainProbeFence(ctx, fence)
 }
 
 func (s *recordingKeyModelStore) DeferMainProbeFence(ctx context.Context, fence gatewayaccounteffects.KeyModelFenceReference) (bool, error) {
@@ -649,7 +563,7 @@ func TestKeyModelPermitReleasedOnUndispatchedExit(t *testing.T) {
 	engine.KeyModelStore = store
 	engine.KeyModel = realKeyModelAdmission{}
 	engine.Locks = &lockStateErrorLocks{err: errors.New("锁运行态读取失败")}
-	account := multiKeyTestAccount("a-1", "key-a", "key-b")
+	account := revisedCircuitTestAccount("a-1")
 	driver.urlByAccount = map[string][]string{
 		"a-1": {failServer.URL + "/v1/chat/completions"},
 	}
@@ -737,7 +651,7 @@ func TestAccountLockObservationReadFailureFailsOpenBeforeDispatch(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			engine, driver, _ := newTestEngine(t)
 			engine.Locks = &lockStateErrorLocks{err: tc.lockErr}
-			account := multiKeyTestAccount("a-1", "key-a", "key-b")
+			account := revisedCircuitTestAccount("a-1")
 			driver.urlByAccount = map[string][]string{
 				"a-1": {okServer.URL + "/v1/chat/completions"},
 			}

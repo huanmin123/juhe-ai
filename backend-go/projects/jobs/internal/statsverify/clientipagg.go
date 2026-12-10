@@ -130,11 +130,11 @@ func (s *Store) AggregateClientIPStatsBatch(ctx context.Context, limit int, now 
 	if err := s.writeClientIPAggregates(ctx, tx, aggregatable, updatedAt, location, now); err != nil { //nolint:staticcheck // windows derived inside from the loaded location
 		return 0, err
 	}
-	consumedIDs := make([]string, 0, len(rows))
+	consumedKeys := make([]statsagg.UsageRecordKey, 0, len(rows))
 	for _, row := range rows {
-		consumedIDs = append(consumedIDs, row.ID)
+		consumedKeys = append(consumedKeys, statsagg.UsageRecordKey{CreatedAt: row.RawCreatedAt, ID: row.ID})
 	}
-	if err := statsagg.MarkUsageRecordsConsumed(ctx, tx, statsagg.UsageRecordConsumptionClientIPStats, consumedIDs, updatedAt); err != nil {
+	if err := statsagg.MarkUsageRecordsConsumed(ctx, tx, statsagg.UsageRecordConsumptionClientIPStats, consumedKeys, updatedAt); err != nil {
 		return 0, err
 	}
 	last := rows[len(rows)-1]
@@ -302,6 +302,11 @@ func (s *Store) selectClientIPUsageRecords(ctx context.Context, q queryer, safeC
 			&costUsd, &row.CreatedAt); err != nil {
 			return nil, fmt.Errorf("解码 client-ip 统计 usage_records 行失败: %w", err)
 		}
+		// Keep the raw in-database created_at before it is canonicalized below
+		// (ParseRFC3339 + NowIso): the consumption watermark matches rows by
+		// (created_at, id) composite equality and must use the raw value
+		// (BUG-0386).
+		row.RawCreatedAt = row.CreatedAt
 		if row.ClientIP, err = sqlStringPtr(clientIP); err != nil {
 			return nil, err
 		}

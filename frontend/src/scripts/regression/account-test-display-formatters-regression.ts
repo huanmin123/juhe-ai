@@ -1,9 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-import type { AccountDraftTestAccountPayload } from '@/api/client'
 import type { AccountSummary, AccountTestResult, AccountTestTask } from '@/types/domain'
-import { draftApiKeyTestRuntimeDetailsForPayload } from '../../views/accounts/accountDraftApiKeyTestRuntime'
 import {
   accountTestSingleOutputLines
 } from '../../views/accounts/accountTestDisplayFormatters'
@@ -39,35 +37,7 @@ const successResult = resultFixture(apiKeyAccount, {
   traceId: 'trace_test_display',
   durationMs: 1234,
   firstTokenMs: 320,
-  testEndpointMode: 'chat_sse',
-  apiKeyPool: {
-    total: 2,
-    tested: 2,
-    successCount: 1,
-    failedCount: 1,
-    requiredSuccessCount: 1,
-    results: [
-      {
-        keyIndex: 0,
-        keyPrefix: 'sk-a',
-        keySuffix: 'good',
-        success: true,
-        statusCode: 200,
-        message: 'OpenAI Responses 测试通过',
-        durationMs: 900
-      },
-      {
-        keyIndex: 1,
-        keyPrefix: 'sk-b',
-        keySuffix: 'fail',
-        success: false,
-        statusCode: 401,
-        errorCode: 'invalid_api_key',
-        message: 'invalid api key',
-        durationMs: 120
-      }
-    ]
-  }
+  testEndpointMode: 'chat_sse'
 })
 const successLines = accountTestSingleOutputLines({
   account: apiKeyAccount,
@@ -83,47 +53,6 @@ assertLineIncludes(successLines, '供应商：OpenAI', '单账号输出应展示
 assertLineIncludes(successLines, '测试请求形态：Chat Completions (Streaming)', 'API Key 默认请求形态应展示当前 endpoint mode')
 assertLineIncludes(successLines, 'traceId：trace_test_display', '成功输出应展示 traceId')
 assertLineIncludes(successLines, '实际请求形态：Chat Completions (Streaming)', '成功输出应展示实际请求形态')
-assertLineIncludes(successLines, 'API Key 池结果：可用 1/2，已测试 2 个', 'Key 池输出应展示汇总')
-assertLineIncludes(successLines, 'API Key sk-a...good 测试结果：通过，HTTP 200，耗时 0.90s', 'Key 池输出应展示成功 Key 的前后缀和结果')
-assertLineIncludes(successLines, 'API Key sk-b...fail 测试结果：失败，HTTP 401，耗时 0.12s，错误码 invalid_api_key，invalid api key', 'Key 池输出应展示失败 Key 的前后缀和结果')
-const shortCircuitPoolLines = accountTestSingleOutputLines({
-  account: apiKeyAccount,
-  testEndpointMode: 'account_default',
-  selectedEndpointModeText: 'Chat Completions (Streaming)',
-  model: 'gpt-5.1',
-  providerLabel: () => 'OpenAI',
-  result: {
-    ...successResult,
-    apiKeyPool: {
-      ...successResult.apiKeyPool!,
-      total: 3,
-      tested: 2,
-      successCount: 1,
-      failedCount: 1
-    }
-  },
-  running: false
-})
-assertLineIncludes(shortCircuitPoolLines, 'API Key 池结果：可用 1/3，已测试 2 个，未测试 1 个', '首个成功短路结果必须明确未测试 Key 数量')
-const duplicatedApiKeyPoolResult = {
-  ...successResult,
-  apiKeyPool: {
-    ...successResult.apiKeyPool!,
-    results: successResult.apiKeyPool!.results.map((item) => item.keyIndex === 1
-      ? { ...item, message: 'HTTP 401；invalid_api_key；invalid api key' }
-      : item)
-  }
-}
-const duplicatedApiKeyPoolLines = accountTestSingleOutputLines({
-  account: apiKeyAccount,
-  testEndpointMode: 'account_default',
-  selectedEndpointModeText: 'Chat Completions (Streaming)',
-  model: 'gpt-5.1',
-  providerLabel: () => 'OpenAI',
-  result: duplicatedApiKeyPoolResult,
-  running: false
-})
-assertLineIncludes(duplicatedApiKeyPoolLines, 'API Key sk-b...fail 测试结果：失败，HTTP 401，耗时 0.12s，错误码 invalid_api_key，invalid api key', 'Key 池行不应在消息中重复状态码和错误码')
 assertLineIncludes(successLines, 'pong', '成功输出应展示返回内容')
 assertLineIncludes(successLines, '✓ 测试完成！  总耗时：1.2s，首 token：0.32s', '成功输出应展示总耗时和首 token')
 const mappedResult = resultFixture(apiKeyAccount, {
@@ -173,23 +102,6 @@ const sameModelMappingLines = accountTestSingleOutputLines({
 })
 assertLineIncludes(sameModelMappingLines, '模型映射：Responses / gpt-5.5 -> Chat Completions / gpt-5.5', '仅协议族发生映射时也必须展示映射关系')
 assertLineIncludes(sameModelMappingLines, '实际上游模型：gpt-5.5', '映射前后模型名相同时也必须展示实际上游模型')
-const draftTestPayload = draftApiKeyPayload(['sk-a-draft-good', 'sk-b-draft-fail'])
-const draftRuntimeDetails = draftApiKeyTestRuntimeDetailsForPayload({ account: draftTestPayload, result: successResult }, draftTestPayload)
-assertEqual(draftRuntimeDetails?.length, 2, '草稿 Key 池测试结果应映射到每个输入 Key')
-assertEqual(draftRuntimeDetails?.[0]?.status, 'active', '草稿测试成功 Key 应展示可用状态')
-assertEqual(draftRuntimeDetails?.[1]?.status, 'temporary_unavailable', '草稿测试失败 Key 应展示临时避让状态')
-assertEqual(draftRuntimeDetails?.[1]?.lastErrorMessage, 'invalid api key', '草稿测试失败 Key 应保留 tooltip 错误消息')
-const changedDraftRuntimeDetails = draftApiKeyTestRuntimeDetailsForPayload(
-  { account: draftTestPayload, result: successResult },
-  draftApiKeyPayload(['sk-a-draft-good', 'sk-c-draft-new'])
-)
-assertEqual(changedDraftRuntimeDetails, undefined, '草稿 Key 改动后不应继续展示旧测试状态')
-const singleDraftTestPayload = draftApiKeyPayload(['sk-single-draft'])
-const singleDraftRuntimeDetails = draftApiKeyTestRuntimeDetailsForPayload(
-  { account: singleDraftTestPayload, result: resultFixture(apiKeyAccount, { success: false, message: '单 Key 测试失败' }) },
-  singleDraftTestPayload
-)
-assertEqual(singleDraftRuntimeDetails, undefined, '单个 API Key 草稿测试不应展示 Key 池逐项状态')
 
 const runningTask = taskFixture(oauthAccount, {
   status: 'running',
@@ -229,36 +141,6 @@ const imageRunningLines = accountTestSingleOutputLines({
 assertLineIncludes(imageRunningLines, '本次诊断最长等待 120s（最长保护等待 130s），超时会自动停止', '图片测试运行中必须展示 120s 诊断预算与 130s 保护上限')
 assertLineIncludes(imageRunningLines, '图像生成测试中：本次诊断最长等待 120s', '图片测试运行中必须明确等待真实生图')
 
-const multiKeyAccount = accountFixture({
-  id: 'account_test_display_multi_key',
-  name: '多 Key 池账户',
-  apiKeyRuntime: {
-    total: 4,
-    active: 4,
-    temporaryUnavailable: 0,
-    rateLimited: 0,
-    error: 0,
-    disabled: 0,
-    unavailable: 0,
-    allUnavailable: false
-  }
-})
-const multiKeyRunningLines = accountTestSingleOutputLines({
-  account: multiKeyAccount,
-  activeTask: taskFixture(multiKeyAccount, {
-    status: 'running',
-    startedAt: new Date(Date.now() - 1500).toISOString(),
-    message: 'worker 已接收'
-  }),
-  runObservedRunningAtMs: Date.now() - 1500,
-  testEndpointMode: 'chat_sse',
-  selectedEndpointModeText: 'Chat Completions (Streaming)',
-  model: 'gpt-5.1',
-  providerLabel: () => 'OpenAI',
-  running: true
-})
-assertLineIncludes(multiKeyRunningLines, '本次诊断最长等待 180s（最长保护等待 190s），超时会自动停止', '4 把 Key 分 2 批运行中必须展示 180s 诊断预算与 190s 保护上限')
-
 const displayFormattersSource = readFileSync(fileURLToPath(new URL('../../views/accounts/accountTestDisplayFormatters.ts', import.meta.url)), 'utf8')
 if (displayFormattersSource.includes('const diagnosticAttemptTimeoutsMs') || displayFormattersSource.includes('const imageDiagnosticTimeoutsMs') || displayFormattersSource.includes('const imageDiagnosticAttemptTimeoutsMs')) {
   throw new Error('accountTestDisplayFormatters 不得重复定义私有超时常量，必须从 accountTestTaskHelpers 单源导入')
@@ -268,6 +150,9 @@ if (displayFormattersSource.includes('parseTaskTime') || displayFormattersSource
 }
 if (!displayFormattersSource.includes('runObservedRunningAtMs')) {
   throw new Error('运行耗时展示必须基于本地观测起点 runObservedRunningAtMs（页面刷新续接后从续接点重记）')
+}
+if (/apiKeyPool|apiKeyCount|accountTestApiKeyPreview/.test(displayFormattersSource)) {
+  throw new Error('账户多 key 退役（设计 §5.7）后测试展示不得保留 Key 池逐项输出与分批预算口径')
 }
 assertLineIncludes(runningLines, '运行耗时：', '运行中输出必须展示本地观测口径的运行耗时')
 
@@ -443,34 +328,9 @@ function assertLineIncludes(lines: Array<{ text: string }>, expected: string, me
   }
 }
 
-function draftApiKeyPayload(apiKeys: string[]): AccountDraftTestAccountPayload {
-  return {
-    providerCode: 'openai',
-    providerProtocolProfileId: 'profile_openai_openai_v1',
-    name: '草稿 Key 池账户',
-    protocolFamily: 'openai',
-    baseUrl: 'https://api.test/v1',
-    credentials: {
-      api_key: apiKeys[0],
-      api_keys: apiKeys,
-      api_key_strategy: 'round_robin'
-    },
-    concurrencyLimit: 1,
-    priority: 0,
-    supportedModels: ['gpt-5.1'],
-    modelMappings: [],
-    groupId: 'group_test_display'
-  }
-}
-
 function assertLineExcludes(lines: Array<{ text: string }>, unexpected: string, message: string): void {
   if (lines.some((line) => line.text.includes(unexpected))) {
     throw new Error(`${message}，不应出现 ${unexpected}；实际输出：${lines.map((line) => line.text).join(' | ')}`)
   }
 }
 
-function assertEqual<T>(actual: T, expected: T, message: string): void {
-  if (actual !== expected) {
-    throw new Error(`${message}，实际 ${String(actual)}`)
-  }
-}

@@ -29,7 +29,6 @@ const (
 // Durable incident scope kinds mirror AccountCircuitScopeKind.
 const (
 	IncidentScopeKindAccount       = "account"
-	IncidentScopeKindKey           = "key"
 	IncidentScopeKindProtocolModel = "protocol_model"
 	IncidentScopeKindKeyModel      = "key_model"
 )
@@ -73,7 +72,6 @@ type IncidentRecord struct {
 	AccountID                       string   `json:"accountId"`
 	AccountRuntimeKey               string   `json:"accountRuntimeKey"`
 	ScopeKind                       string   `json:"scopeKind"`
-	KeyFingerprint                  *string  `json:"keyFingerprint,omitempty"`
 	ProtocolCode                    *string  `json:"protocolCode,omitempty"`
 	RequestLane                     *string  `json:"requestLane,omitempty"`
 	ModelFamily                     *string  `json:"modelFamily,omitempty"`
@@ -121,7 +119,6 @@ type CompareAndSetIncidentInput struct {
 	AccountRuntimeKey               string   `json:"accountRuntimeKey"`
 	CircuitScopeKey                 string   `json:"circuitScopeKey"`
 	ScopeKind                       string   `json:"scopeKind"`
-	KeyFingerprint                  *string  `json:"keyFingerprint,omitempty"`
 	ProtocolCode                    *string  `json:"protocolCode,omitempty"`
 	RequestLane                     *string  `json:"requestLane,omitempty"`
 	ModelFamily                     *string  `json:"modelFamily,omitempty"`
@@ -1322,9 +1319,6 @@ func buildPersistIncidentInput(
 		StateUpdatedAtMs:                int64Ptr(desiredState.UpdatedAtMs),
 		NowMs:                           int64Ptr(b.now()),
 	}
-	if scope.Kind == ScopeKindKey {
-		input.KeyFingerprint = strPtr(scope.KeyFingerprint)
-	}
 	if scope.Kind == ScopeKindProtocolModel {
 		input.ProtocolCode = strPtr(scope.ProtocolProfile)
 		input.RequestLane = strPtr(scope.RequestLane)
@@ -1600,12 +1594,6 @@ func IncidentToRuntimeState(incident IncidentRecord, hierarchyScopeKeys map[stri
 	switch incident.ScopeKind {
 	case IncidentScopeKindAccount:
 		scope = Scope{Kind: ScopeKindAccount, AccountRuntimeKey: incident.AccountRuntimeKey}
-	case IncidentScopeKindKey:
-		scope = Scope{
-			Kind:              ScopeKindKey,
-			AccountRuntimeKey: incident.AccountRuntimeKey,
-			KeyFingerprint:    requiredIncidentPart(incident.KeyFingerprint, "keyFingerprint"),
-		}
 	default:
 		scope = Scope{
 			Kind:              ScopeKindProtocolModel,

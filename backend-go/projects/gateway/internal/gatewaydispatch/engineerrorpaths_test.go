@@ -81,7 +81,6 @@ func newAttemptErrorHarness(t *testing.T) *attemptErrorHarness {
 		failedAccountIDs:              map[string]struct{}{},
 		recoverableFailedAccountIDs:   map[string]struct{}{},
 		capacityLimitFailures:         newCapacityFailuresRef(nil),
-		pendingApiKeyFailures:         newPendingFailuresRef(nil),
 		lastAttempt:                   &harness.lastAttempt,
 		auditAttemptIndex:             &auditIndex,
 		concurrencyRetryWaitBudgetMs:  ptrInt64(1_200),
@@ -99,31 +98,21 @@ func newAccountLockObservationRef(value *AccountLockObservation) **AccountLockOb
 func newCapacityFailuresRef(value []AccountCapacityLimitFailure) *[]AccountCapacityLimitFailure {
 	return &value
 }
-func newPendingFailuresRef(value []PendingAccountApiKeyFailure) *[]PendingAccountApiKeyFailure {
-	return &value
-}
 func ptrInt(value int) *int { return &value }
 
 func (h *attemptErrorHarness) errorContext(account AccountCandidate, failure error, mutate func(*upstreamAttemptErrorContext)) (upstreamAttemptErrorContext, errorKind, errorStop, error) {
-	retryKey := false
-	skipAccount := false
 	keepSlot := false
 	var result *UpstreamDispatchResult
 	loop := upstreamAttemptLoopContext{
-		in:                         h.input,
-		account:                    account,
-		upstreamUrls:               []string{"https://upstream.example/v1/chat/completions"},
-		usageContext:               h.input.usageContext,
-		auditCapture:               h.input.auditCapture,
-		signal:                     h.input.signal,
-		accountApiKeyAttemptCount:  ptrInt(0),
-		concurrencySlot:            &ConcurrencySlot{Acquired: true},
-		excludedApiKeyFingerprints: map[string]struct{}{},
-		keepConcurrencySlotRef:     &keepSlot,
-		pendingApiKeyFailuresRef:   h.input.pendingApiKeyFailures,
-		retryAccountApiKeyRef:      &retryKey,
-		skipAccountRef:             &skipAccount,
-		resultRef:                  &result,
+		in:                     h.input,
+		account:                account,
+		upstreamUrls:           []string{"https://upstream.example/v1/chat/completions"},
+		usageContext:           h.input.usageContext,
+		auditCapture:           h.input.auditCapture,
+		signal:                 h.input.signal,
+		concurrencySlot:        &ConcurrencySlot{Acquired: true},
+		keepConcurrencySlotRef: &keepSlot,
+		resultRef:              &result,
 	}
 	errorCtx := upstreamAttemptErrorContext{
 		loop:                          loop,
@@ -333,33 +322,6 @@ func TestHandleUpstreamAttemptErrorProvenTimeoutClassified(t *testing.T) {
 	}
 }
 
-func TestHandleUpstreamAttemptErrorRetryAnotherApiKeyWithPendingFailure(t *testing.T) {
-	harness := newAttemptErrorHarness(t)
-	harness.engine.FailureDispatcher = &fakeFailureDispatcher{
-		failedResult:   FailedUpstreamResponseResult{Action: FailedResponseActionSkipAccount},
-		opaqueFailover: true,
-	}
-	effects := &recordingAPIKeyEffects{}
-	harness.engine.APIKeyEffects = effects
-	fingerprint := "fp-1"
-	account := accountWithKeys("a-1", "k1", "k2")
-	account.SelectedAPIKeyFingerprint = &fingerprint
-	started := &PrimaryStartedGatewayTransportError{Err: &StartedTransportError{Err: errors.New("连接被重置")}}
-	_, kind, stop, err := harness.errorContext(account, started, func(errorCtx *upstreamAttemptErrorContext) {
-		errorCtx.loop.accountApiKeyAttemptCount = ptrInt(0)
-	})
-	if err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if kind != errorKindHandled || stop.kind != errorStopRetryKey {
-		t.Fatalf("kind=%v stop=%#v", kind, stop)
-	}
-	pending := *harness.input.pendingApiKeyFailures
-	if len(pending) != 1 || pending[0].Status != "temporary_unavailable" || pending[0].ObservationEpoch != "obs-a-1" {
-		t.Fatalf("pending = %#v", pending)
-	}
-}
-
 func TestHandleUpstreamAttemptErrorLockBlocksCrossAccount(t *testing.T) {
 	harness := newAttemptErrorHarness(t)
 	harness.input.accountLockTrafficEnabled = true
@@ -442,98 +404,6 @@ func TestDispatchTransportFailureSkipsToNextAccount(t *testing.T) {
 		t.Fatalf("错误处理调用 = %d", dispatcher.handleErrorCalls.Load())
 	}
 	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.AccountID != "a-2" {
-		t.Fatalf("lastAttempt = %#v", attemptErr.LastAttempt)
-	}
-}
-
-// TestDispatchKeyScopedTransportFailureRotatesKeys: Key 级传输失败轮换同账户
-// Key 池，池穷尽后账户失败。
-func TestDispatchKeyScopedTransportFailureRotatesKeys(t *testing.T) {
-	engine, driver, dispatcher := newTestEngine(t)
-	dispatcher.keyScopedFailure.Store(true)
-	driver.urlByAccount = map[string][]string{
-		"a-1": {"https://127.0.0.1:9/v1/chat/completions"},
-	}
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	accounts := []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b")}
-	_, err := engine.FetchFirstAvailableUpstream(context.Background(), fastDispatchArgs(t, req, accounts))
-	var attemptErr *UpstreamAttemptError
-	if !errorsAs(err, &attemptErr) {
-		t.Fatalf("expected UpstreamAttemptError, got %v", err)
-	}
-	if dispatcher.handleErrorCalls.Load() < 2 {
-		t.Fatalf("Key 轮换必须重试错误处理, calls = %d", dispatcher.handleErrorCalls.Load())
-	}
-	// 池穷尽后 lastAttempt 保留最后一次传输失败（shouldRetry 的池穷尽分支先于
-	// Key 选择失败）。
-	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.TransportFailureKind != TransportFailureKindConnection {
-		t.Fatalf("lastAttempt = %#v", attemptErr.LastAttempt)
-	}
-}
-
-// partsErrorDriver 覆盖请求部件构建以注入准备错误（可按账户限定）。
-type partsErrorDriver struct {
-	fakeDriver
-	err            error
-	errByAccountID map[string]error
-}
-
-func (f *partsErrorDriver) BuildGatewayUpstreamRequestParts(ctx context.Context, req *gatewaypreauth.GatewayRequest, account AccountCandidate, identity UsageIdentity, requestClientCompatibility string) (PreparedRequestParts, error) {
-	if f.err != nil {
-		return PreparedRequestParts{}, f.err
-	}
-	if accountErr, ok := f.errByAccountID[account.ID]; ok {
-		return PreparedRequestParts{}, accountErr
-	}
-	return f.fakeDriver.BuildGatewayUpstreamRequestParts(ctx, req, account, identity, requestClientCompatibility)
-}
-
-func TestDispatchValidationAndAdapterPreparationErrorsRethrow(t *testing.T) {
-	for index, failure := range []error{
-		&gatewaypreauth.GatewayRequestValidationError{Message: "校验"},
-		&mockAdapterContractError{message: "adapter", statusCode: 400},
-	} {
-		engine, driver, _ := newTestEngine(t)
-		partsDriver := &partsErrorDriver{errByAccountID: map[string]error{"a-1": failure}}
-		okServer := sequentialServer(t, 0, 500)
-		partsDriver.urlByAccount = map[string][]string{
-			"a-1": {okServer.URL + "/v1/chat/completions"},
-		}
-		engine.Driver = partsDriver
-		_ = driver
-		req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-		_, err := engine.FetchFirstAvailableUpstream(context.Background(), fastDispatchArgs(t, req, testAccounts("a-1")))
-		if !errors.Is(err, failure) {
-			t.Fatalf("case %d: 必须重抛 %v, got %v", index, failure, err)
-		}
-		okServer.Close()
-	}
-}
-
-// keyScopedErrorDriver 的错误由 FailureDispatcher 判定为 Key 级。
-func TestDispatchPreparationKeyScopedErrorRotatesKey(t *testing.T) {
-	okServer := sequentialServer(t, 0, 500)
-	defer okServer.Close()
-	engine, driver, dispatcher := newTestEngine(t)
-	dispatcher.keyScopedFailure.Store(true)
-	keyPartsDriver := &partsErrorDriver{errByAccountID: map[string]error{"a-1": errors.New("准备失败")}}
-	keyPartsDriver.urlByAccount = map[string][]string{
-		"a-1": {okServer.URL + "/v1/chat/completions"},
-	}
-	engine.Driver = keyPartsDriver
-	_ = driver
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	accounts := []AccountCandidate{multiKeyTestAccount("a-1", "key-a", "key-b")}
-	_, err := engine.FetchFirstAvailableUpstream(context.Background(), fastDispatchArgs(t, req, accounts))
-	var attemptErr *UpstreamAttemptError
-	if !errorsAs(err, &attemptErr) {
-		t.Fatalf("expected UpstreamAttemptError, got %v", err)
-	}
-	// 两次 Key 各自经历一次准备错误处理（Key 级失败驱动轮换）。
-	if dispatcher.handleErrorCalls.Load() < 2 {
-		t.Fatalf("Key 级准备失败必须轮换 Key, calls = %d", dispatcher.handleErrorCalls.Load())
-	}
-	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "account:preparation" {
 		t.Fatalf("lastAttempt = %#v", attemptErr.LastAttempt)
 	}
 }
@@ -956,13 +826,8 @@ func TestDispatchResponsePrecommitDeadlinePopulated(t *testing.T) {
 		t.Fatal("并发释放与首字标记必须存在")
 	}
 	result.MarkFirstOutput()
-	// Confirm 闭包可安全调用（无装配端口时中性）。
-	if err := result.ConfirmSameAccountApiKeyFailures(); err != nil {
-		t.Fatalf("ConfirmSameAccountApiKeyFailures: %v", err)
-	}
-	if err := result.ConfirmAccountAPIKeySuccess(); err != nil {
-		t.Fatalf("ConfirmAccountAPIKeySuccess: %v", err)
-	}
+	// Confirm 闭包可安全调用（无装配端口时中性）。多 key 退役后
+	// ConfirmSameAccountApiKeyFailures / ConfirmAccountAPIKeySuccess 已删除。
 	if err := result.ConfirmAccountLockSuccess(); err != nil {
 		t.Fatalf("ConfirmAccountLockSuccess: %v", err)
 	}
@@ -995,4 +860,48 @@ func TestFirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead(t *testin
 		}
 	}
 	writer.Wait()
+}
+
+// partsErrorDriver 覆盖请求部件构建以注入准备错误（可按账户限定）。
+// 多 key 退役恢复：Key 级准备错误轮换分支已随 Key 池退役，仅保留非账户级
+// 准备错误整请求重抛的用例。
+type partsErrorDriver struct {
+	fakeDriver
+	err            error
+	errByAccountID map[string]error
+}
+
+func (f *partsErrorDriver) BuildGatewayUpstreamRequestParts(ctx context.Context, req *gatewaypreauth.GatewayRequest, account AccountCandidate, identity UsageIdentity, requestClientCompatibility string) (PreparedRequestParts, error) {
+	if f.err != nil {
+		return PreparedRequestParts{}, f.err
+	}
+	if accountErr, ok := f.errByAccountID[account.ID]; ok {
+		return PreparedRequestParts{}, accountErr
+	}
+	return f.fakeDriver.BuildGatewayUpstreamRequestParts(ctx, req, account, identity, requestClientCompatibility)
+}
+
+// TestDispatchValidationAndAdapterPreparationErrorsRethrow: 准备期非账户级
+// 错误（请求校验错误 / 适配器契约错误）必须整请求原样重抛，不得吞掉或
+// 降级为账户跳过。
+func TestDispatchValidationAndAdapterPreparationErrorsRethrow(t *testing.T) {
+	for index, failure := range []error{
+		&gatewaypreauth.GatewayRequestValidationError{Message: "校验"},
+		&mockAdapterContractError{message: "adapter", statusCode: 400},
+	} {
+		engine, driver, _ := newTestEngine(t)
+		partsDriver := &partsErrorDriver{errByAccountID: map[string]error{"a-1": failure}}
+		okServer := sequentialServer(t, 0, 500)
+		partsDriver.urlByAccount = map[string][]string{
+			"a-1": {okServer.URL + "/v1/chat/completions"},
+		}
+		engine.Driver = partsDriver
+		_ = driver
+		req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
+		_, err := engine.FetchFirstAvailableUpstream(context.Background(), fastDispatchArgs(t, req, testAccounts("a-1")))
+		if !errors.Is(err, failure) {
+			t.Fatalf("case %d: 必须重抛 %v, got %v", index, failure, err)
+		}
+		okServer.Close()
+	}
 }

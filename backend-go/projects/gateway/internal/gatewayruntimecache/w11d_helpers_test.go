@@ -623,25 +623,24 @@ func TestW11DTypesCloneArms(t *testing.T) {
 		t.Fatalf("克隆 = %+v", cloned)
 	}
 
-	// CloneStaticOpenAIAccountSecret：可选切片与运行态。
+	// CloneStaticOpenAIAccountSecret：可选切片与运行态（多 key 退役后无
+	// APIKeys/APIKeyRuntimeStates 字段）。
 	account := testAccount("a_c", "sys")
 	account.SupportedEndpointModes = []string{"chat"}
 	account.SupportedModels = []string{"m1"}
-	account.APIKeys = []string{"sk-1", "sk-2"}
-	account.APIKeyRuntimeStates = []AccountAPIKeyRuntimeSelectionState{{APIKeyID: "k", Fingerprint: "f"}}
 	account.ModelMappings = []AccountModelMapping{{SourceModel: "m1", UpstreamModel: "m2", RuntimeSource: &config}}
 	account.CurrentConcurrency = whIntPtr(3)
 	secret := CloneStaticOpenAIAccountSecret(account)
-	if secret.CurrentConcurrency != nil || len(secret.APIKeyRuntimeStates) != 1 || len(secret.ModelMappings) != 1 {
+	if secret.CurrentConcurrency != nil || len(secret.ModelMappings) != 1 {
 		t.Fatalf("账户克隆 = %+v", secret)
 	}
 	if secret.ModelMappings[0].RuntimeSource == nil || *secret.ModelMappings[0].RuntimeSource != "{}" {
 		t.Fatal("映射克隆必须复制指针字段")
 	}
-	// 空切片分支：SupportedEndpointModes/APIKeys/APIKeyRuntimeStates 为 nil。
+	// 空切片分支：SupportedEndpointModes 为 nil。
 	bare := testAccount("a_bare", "sys")
 	bareClone := CloneStaticOpenAIAccountSecret(bare)
-	if bareClone.SupportedEndpointModes != nil || bareClone.APIKeys != nil || bareClone.APIKeyRuntimeStates != nil {
+	if bareClone.SupportedEndpointModes != nil {
 		t.Fatal("nil 切片克隆必须保持 nil")
 	}
 

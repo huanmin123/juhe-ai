@@ -324,21 +324,20 @@ func TestW13AGuardFingerprintArms(t *testing.T) {
 	if fingerprint = guardFingerprint(request, "accounts.lock"); fingerprint["accountId"] != "" {
 		t.Fatalf("lock 指纹应含账户占位：%v", fingerprint)
 	}
-	// credentialGuardFingerprint：api_keys 池、单 api_key、空记录；OAuth 身份
-	// 字段已随账户形态退场，不再参与指纹。
-	pool := credentialGuardFingerprint(map[string]any{"api_keys": []any{" sk-a ", 3, ""}})
-	if pool == "" {
-		t.Fatal("api_keys 池应产出指纹")
+	// credentialGuardFingerprint：单 api_key、空记录；api_keys 池读取与 OAuth
+	// 身份字段已随多 Key 退役，不再参与指纹。
+	if pool := credentialGuardFingerprint(map[string]any{"api_keys": []any{" sk-a ", 3, ""}}); pool != "" {
+		t.Fatalf("api_keys 池读取已退役，不得产出指纹：%q", pool)
 	}
 	single := credentialGuardFingerprint(map[string]any{"api_key": "sk-b"})
-	if single == "" || single == pool {
-		t.Fatal("单 Key 应产出不同指纹")
+	if single == "" {
+		t.Fatal("单 Key 应产出指纹")
 	}
 	if identity := credentialGuardFingerprint(map[string]any{"identity_token": "tok-1"}); identity != "" {
 		t.Fatalf("已退役 OAuth 身份字段不得产出指纹：%q", identity)
 	}
-	if credentialGuardFingerprint(map[string]any{"api_keys": []any{}}) != "" {
-		t.Fatal("空池应无指纹")
+	if credentialGuardFingerprint(map[string]any{}) != "" {
+		t.Fatal("空记录应无指纹")
 	}
 	if credentialGuardFingerprint("not-a-record") != "" {
 		t.Fatal("非对象应无指纹")

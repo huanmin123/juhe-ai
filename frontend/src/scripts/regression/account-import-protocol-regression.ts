@@ -88,7 +88,8 @@ for (const account of accounts) {
   assertFalse(has(credentials, 'base_url'), `${label} credentials 不再写 base_url（baseUrl 位于账户行）`)
   assertFalse(has(credentials, 'supported_endpoint_modes'), `${label} credentials 不再写 supported_endpoint_modes`)
   assertFalse(has(credentials, 'refresh_token') || has(credentials, 'access_token'), `${label} 不得包含 OAuth 凭据`)
-  assertTrue(typeof credentials.api_key === 'string' || Array.isArray(credentials.api_keys), `${label} 必须包含 api_key 或 api_keys`)
+  assertTrue(typeof credentials.api_key === 'string' && credentials.api_key.trim() !== '', `${label} 必须包含单把 api_key`)
+  assertFalse(has(credentials, 'api_keys'), `${label} 不得提交已退役的 api_keys 池键（多 key 退役设计 §5.8）`)
 
   if (account.capabilityDomain && account.capabilityDomain !== 'chat') {
     assertTrue(['video', 'audio', 'image', 'embedding', 'rerank'].includes(account.capabilityDomain), `${label} capabilityDomain 非对话域取值非法`)
@@ -155,7 +156,9 @@ assertFalse(/## connections 条目字段/.test(accountImportProtocolMarkdown), '
 assertFalse(/\| `healthCheckEndpointMode` \| 是 \|/.test(accountImportProtocolMarkdown), '协议 Markdown 不应再把 healthCheckEndpointMode 暴露为 v3 必填字段')
 assertMatch(accountImportProtocolMarkdown, /OAuth 账户已退役/, '协议 Markdown 应明确 OAuth 账户已退役')
 assertMatch(accountImportProtocolMarkdown, /`type: "oauth"` \/ `type: "google_oauth"` 的行会被明确拒绝/, '协议 Markdown 应说明旧 OAuth 行被拒绝')
-assertMatch(accountImportProtocolMarkdown, /`credentials.api_key`（单个 Key）或 `credentials.api_keys`/, '协议 Markdown 应说明单 Key 与多 Key 凭据')
+assertMatch(accountImportProtocolMarkdown, /必须且只能有 `credentials\.api_key`（单个 Key 字符串）/, '协议 Markdown 凭据规则应说明仅接受单把 api_key')
+assertFalse(/api_keys（非空字符串数组，最多 10 个）/.test(accountImportProtocolMarkdown), '协议 Markdown 不得再说明 api_keys 数组凭据')
+assertMatch(aiConversionPrompt, /credentials\.api_keys 多 Key 数组已退役/, 'AI 提示词应说明多 Key 凭据已退役并拆分为单 Key 账户行')
 assertMatch(accountImportProtocolMarkdown, /目录不是门禁/, '协议 Markdown 应说明目录不是门禁')
 assertMatch(accountImportProtocolMarkdown, /`modelMappings` 只做协议等价的账号模型别名/, '协议 Markdown 应说明 modelMappings 只做协议等价别名')
 assertMatch(accountImportProtocolMarkdown, /不接受 `credentials\.anthropic_version` 或 `credentials\.anthropic_beta`/, '协议 Markdown 应明确 Anthropic header 不属于账号凭据')

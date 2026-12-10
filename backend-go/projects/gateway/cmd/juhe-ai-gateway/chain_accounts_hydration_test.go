@@ -36,13 +36,11 @@ func TestChainAccountsSelectorHydratesFullSecret(t *testing.T) {
 	seed(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
 		VALUES ('proxy_1', '出口一', 'http', '10.0.0.8', 8080, 'alice', ?, 1, ?, ?)`, proxyPassword, now, now)
 
-	// Rotation pool account: two api keys with weights + one disabled
-	// runtime state + a proxy profile binding.
+	// Rotation pool account 已随多 key 机制退役：本用例改写为单 key 账户 +
+	// proxy profile binding。
 	credentials, err := accounts.EncryptJSON("chain-test-secret", map[string]any{
-		"api_keys":         []any{"sk-pool-key-a", "sk-pool-key-b", "sk-pool-key-a"},
-		"api_key_weights":  []any{2.0, 3.0},
-		"base_url":         "https://pool.example.com/v1",
-		"api_key_strategy": "weighted_round_robin",
+		"api_key":  "sk-pool-key-a",
+		"base_url": "https://pool.example.com/v1",
 	})
 	if err != nil {
 		t.Fatalf("encrypt credentials: %v", err)
@@ -58,9 +56,6 @@ func TestChainAccountsSelectorHydratesFullSecret(t *testing.T) {
 	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id, created_at)
 		VALUES ('acc_pool', 'asm_acc_pool_gpt-test', 'gpt-test', 'exact', 'mdl_gpt-test', ?)`, now)
 	seed(`UPDATE accounts SET health_check_connection_id = 'conn_acc_pool', health_check_supported_model_id = 'asm_acc_pool_gpt-test' WHERE id = 'acc_pool'`)
-	seed(`INSERT INTO account_api_key_runtime_states (account_id, key_fingerprint, key_index, status, cooldown_until, recovery_started_at, updated_at)
-		VALUES ('acc_pool', ?, 1, 'temporary_unavailable', '2026-09-04T01:00:00.000Z', '2026-09-03T23:00:00.000Z', ?)`,
-		chainFingerprintAPIKey("chain-test-secret", "sk-pool-key-b"), now)
 
 	// Fresh quality row on the stats database (a far-future last_sample_at
 	// keeps the 24h freshness window satisfied regardless of the wall clock).
@@ -88,19 +83,9 @@ func TestChainAccountsSelectorHydratesFullSecret(t *testing.T) {
 		t.Fatalf("pool account missing from result: %+v", result.Diagnostics)
 	}
 
-	// Rotation pool projection: deduped api keys ride on the secret from the
-	// credentials alone。APIKeyRuntimeStates 过渡为空：pool isolation 门依赖行内
-	// provider 身份，候选窗口 provider_code 投影拆除后（供应商与上游协议面重构
-	// 设计 §8）该门恒不触发——见 chainCandidateRow.ProviderCode 过渡注释；pool
-	// isolation 的后续归属由组合根切片重定义。
-	if len(pool.APIKeys) != 2 || pool.APIKeys[0] != "sk-pool-key-a" || pool.APIKeys[1] != "sk-pool-key-b" {
-		t.Fatalf("apiKeys = %v", pool.APIKeys)
-	}
+	// Single-key projection（多 key 池已退役）：secret 只带唯一 API Key。
 	if pool.APIKey != "sk-pool-key-a" {
 		t.Fatalf("apiKey = %q", pool.APIKey)
-	}
-	if len(pool.APIKeyRuntimeStates) != 0 {
-		t.Fatalf("apiKeyRuntimeStates 过渡恒空 = %+v", pool.APIKeyRuntimeStates)
 	}
 
 	// Proxy profile hydration (Node proxyUrlFromRow).

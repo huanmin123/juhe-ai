@@ -17,7 +17,11 @@ import (
 // backend/src/storage/postgres-usage-record-partitions.ts：
 // 写入前把批内 createdAt 解析为 YYYYMMDD 日期键，对缺失的每日分区执行
 // CREATE TABLE IF NOT EXISTS ... PARTITION OF juhe_usage.usage_records
-// FOR VALUES FROM ('YYYY-MM-DD') TO ('次日')。
+// FOR VALUES FROM ('YYYY-MM-DD') TO ('次日')，并按 T336/BUG-0386 设计基线
+//（docs/functions/PostgreSQL与Redis高性能模式设计.md §PostgreSQL 调优基线）
+// 携带 aggressive autovacuum WITH reloptions（PG 的 reloptions 不从父表继承
+// 到分区，新建分区必须自带；存量分区由 maintenance schema 的幂等
+// ALTER ... SET 回填——分区父表 relkind='p' 不支持存储参数，无参数可设）。
 //
 // 并发语义与 Node 一致：跨进程依赖 IF NOT EXISTS 幂等；进程内由
 // ensuredPartitionDateKeys 备忘 + 串行化把同一日期键的 DDL 收敛为一次，
@@ -26,6 +30,28 @@ import (
 
 // usageRecordPartitionPrefix mirrors usageRecordPartitionPrefix.
 const usageRecordPartitionPrefix = "usage_records_"
+
+// aggressive autovacuum reloptions（T336/BUG-0386 设计基线：
+// docs/functions/PostgreSQL与Redis高性能模式设计.md §PostgreSQL 调优基线）。
+// usage 热表高频水位标记 UPDATE 产生死元组，默认 autovacuum_vacuum_scale_factor
+// 0.2 对按天分区滞后；PG 的 reloptions 不从父表继承到分区，故新建分区 DDL
+// 直接携带 WITH（存量分区由 maintenance schema 幂等 ALTER ... SET 回填；
+// 分区父表 relkind='p' 不支持存储参数，2026-12-10 dev PG 实测 42809）。
+// 不动 autovacuum_vacuum_cost_delay / cost_limit（保留默认限速，aggressive
+// 不等于抢 IO）。maintenance/internal/mockdata/partitions.go 的副本 DDL 与本
+// 文本逐字对齐，改动必须两处同步。
+const (
+	usageRecordAutovacuumVacuumScaleFactor  = "0.05"
+	usageRecordAutovacuumVacuumThreshold    = "5000"
+	usageRecordAutovacuumAnalyzeScaleFactor = "0.02"
+
+	// usageRecordAutovacuumReloptions 是 CREATE TABLE ... PARTITION OF 的
+	// WITH 子句体（PG reloptions 数值参数接受裸数字字面量），maintenance
+	// schema 回填的 ALTER ... SET 使用同值同序文本。
+	usageRecordAutovacuumReloptions = "autovacuum_vacuum_scale_factor = " + usageRecordAutovacuumVacuumScaleFactor +
+		", autovacuum_vacuum_threshold = " + usageRecordAutovacuumVacuumThreshold +
+		", autovacuum_analyze_scale_factor = " + usageRecordAutovacuumAnalyzeScaleFactor
+)
 
 // usageRecordPartitionDateKeyPattern mirrors the Node
 // usageRecordPartitionDateKeyFromIso regex: a YYYY-MM-DD prefix.
@@ -218,7 +244,8 @@ func ensurePostgresUsageRecordPartitionsChecked(
       CREATE TABLE IF NOT EXISTS juhe_usage.%s
       PARTITION OF juhe_usage.usage_records
       FOR VALUES FROM ('%s') TO ('%s')
-    `, quotePgIdentifier(partitionName), startDate, endDate)
+      WITH (%s)
+    `, quotePgIdentifier(partitionName), startDate, endDate, usageRecordAutovacuumReloptions)
 		if exists != nil {
 			present, queryErr := exists(ctx, partitionName)
 			if queryErr != nil {

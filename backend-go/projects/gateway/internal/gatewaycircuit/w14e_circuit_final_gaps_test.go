@@ -94,27 +94,6 @@ func TestW14EBridgeConflictNestedErrorArms(t *testing.T) {
 		}
 	})
 
-	t.Run("key scope persists fingerprint", func(t *testing.T) {
-		store := newNonExpiringMemoryStore(t)
-		db := &mockControlPlaneDB{}
-		bridge := w14eNewBridge(t, store, db, nil)
-		keyScope := Scope{Kind: ScopeKindKey, AccountRuntimeKey: "w14e-nest", KeyFingerprint: "fp-1"}
-		state := ClosedState(keyScope, "7", 1, "t1", 900)
-		state.Phase = PhaseSuspect
-		bridge.Observe(keyScope, state)
-		w14eWaitWorkersDone(t, bridge)
-		db.mu.Lock()
-		count := len(db.casCalls)
-		var input CompareAndSetIncidentInput
-		if count > 0 {
-			input = db.casCalls[0]
-		}
-		db.mu.Unlock()
-		if count != 1 || input.KeyFingerprint == nil || *input.KeyFingerprint != "fp-1" {
-			t.Fatalf("key scope cas = (%d, %+v)", count, input)
-		}
-	})
-
 	t.Run("conflict refresh error then recover", func(t *testing.T) {
 		store := newNonExpiringMemoryStore(t)
 		db := &mockControlPlaneDB{}

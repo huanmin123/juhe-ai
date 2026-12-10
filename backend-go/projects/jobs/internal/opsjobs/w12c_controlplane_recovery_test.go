@@ -752,11 +752,14 @@ func TestW12CIncidentToRuntimeStateArms(t *testing.T) {
 		check   func(t *testing.T, state CircuitState)
 	}{
 		{
-			name: "key 缺 fingerprint",
+			// 账户多 key 退役（2026-12-10）：key scope 不再映射为运行态
+			// CircuitScope（key_model durable incident 仍按 key_fingerprint
+			// 列标识），scopeKind=key 直接按无效作用域拒绝。
+			name: "key scope 无效",
 			mutate: func(r *CircuitIncidentRecord) {
 				r.ScopeKind = "key"
 			},
-			wantErr: "keyFingerprint",
+			wantErr: "scopeKind 无效: key",
 		},
 		{
 			name: "protocol_model 缺 protocolCode",

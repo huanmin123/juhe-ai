@@ -21,12 +21,7 @@ type fakeRuntimeEffects struct {
 	mu                    sync.Mutex
 	clearCalls            []RuntimeAvailabilityClearInput
 	latencyCleared        int64
-	revalidated           AccountAPIKeyRuntimeRevalidation
-	transientStates       []AccountAPIKeyTransientSelectionState
-	failureGuardCleared   []string
-	transientCleared      []string
 	healthCheckDispatches [][2]string
-	poolAllUnavailable    bool
 	failClearRuntime      bool
 }
 
@@ -44,41 +39,10 @@ func (f *fakeRuntimeEffects) ClearNormalRouteLatencyDegradation(context.Context,
 	return f.latencyCleared, nil
 }
 
-func (f *fakeRuntimeEffects) RevalidateAccountAPIKeyRuntimePool(context.Context, string, int64) (AccountAPIKeyRuntimeRevalidation, error) {
-	return f.revalidated, nil
-}
-
-func (f *fakeRuntimeEffects) LoadAPIKeyTransientStates(_ context.Context, _ string, keyFingerprints []string) ([]AccountAPIKeyTransientSelectionState, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]AccountAPIKeyTransientSelectionState{}, f.transientStates...), nil
-}
-
-func (f *fakeRuntimeEffects) ClearAPIKeyFailureGuard(_ string, keyFingerprint string, _ *int64) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.failureGuardCleared = append(f.failureGuardCleared, keyFingerprint)
-	return len(f.transientStates) > 0
-}
-
-func (f *fakeRuntimeEffects) ClearAPIKeyTransientFailure(_ context.Context, _ string, keyFingerprint string, generation *int64) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if generation == nil {
-		return false, nil
-	}
-	f.transientCleared = append(f.transientCleared, keyFingerprint)
-	return true, nil
-}
-
 func (f *fakeRuntimeEffects) DispatchAccountHealthCheck(accountID, reason string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.healthCheckDispatches = append(f.healthCheckDispatches, [2]string{accountID, reason})
-}
-
-func (f *fakeRuntimeEffects) APIKeyPoolAllUnavailable(context.Context, string) (bool, error) {
-	return f.poolAllUnavailable, nil
 }
 
 // ---- 第 1 段：凭据规范化域 ----
@@ -104,45 +68,23 @@ func TestNormalizeAPIKeyCredentialsForWrite(t *testing.T) {
 		t.Fatal("single key must not gain the api_keys list")
 	}
 
-	// Multi-key pool: strategy defaults to failover, weights only for the
-	// weighted strategy (normalizeApiKeyAccountCredentials).
-	normalized, err = NormalizeAccountCredentialsForWrite(Credentials{
+	// 多 Key 池提交一律拒绝（多 key 退役设计 §4）：api_keys 非空数组与策略 /
+	// 权重键返回退役引导文案，不再有池解析（normalizeAPIKeyCredentialList /
+	// Strategy / Weights 已删）。
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_keys":         []any{"sk-b", "sk-a", "sk-b"},
 		"base_url":         "https://api.openai.com/v1",
 		"api_key_strategy": "weighted_round_robin",
 		"api_key_weights":  []any{float64(3)},
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
+	}, nil); err == nil || !strings.Contains(err.Error(), "多 API Key 账户已退役") {
+		t.Fatalf("pool submit: %v", err)
 	}
-	keys, _ := normalized["api_keys"].([]any)
-	if len(keys) != 2 || keys[0] != "sk-b" || keys[1] != "sk-a" {
-		t.Fatalf("dedupe+trim: %v", normalized["api_keys"])
-	}
-	if normalized["api_key"] != "sk-b" || normalized["api_key_strategy"] != "weighted_round_robin" {
-		t.Fatalf("pool strategy: %v", normalized)
-	}
-	weights, _ := normalized["api_key_weights"].([]any)
-	if len(weights) != 2 || weights[0] != float64(3) || weights[1] != float64(1) {
-		// Node normalizeApiKeyWeight: absent entries fall back to 1.
-		t.Fatalf("weights fallback: %v", weights)
-	}
-	// Blank entries throw like Node requiredTextInput (normalizeApiKeyCredentialList).
 	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
-		"api_keys": []any{"sk-b", "  "},
-		"base_url": "https://api.openai.com/v1",
-	}, nil); err == nil || err.Error() != "API Key不能为空" {
-		t.Fatalf("blank key entry: %v", err)
-	}
-
-	// Weight outside 1-100 is rejected (normalizeApiKeyWeight).
-	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
-		"api_keys":         []any{"sk-b", "sk-a"},
-		"base_url":         "https://api.openai.com/v1",
-		"api_key_strategy": "weighted_round_robin",
-		"api_key_weights":  []any{float64(1), float64(400)},
-	}, nil); err == nil || err.Error() != "API Key 权重必须是 1-100 之间的整数" {
-		t.Fatalf("weight range: %v", err)
+		"api_key":         "sk-b",
+		"base_url":        "https://api.openai.com/v1",
+		"api_key_weights": []any{float64(1), float64(400)},
+	}, nil); err == nil || !strings.Contains(err.Error(), "退役") {
+		t.Fatalf("weights submit: %v", err)
 	}
 
 	// Unknown keys are rejected with the Node copy.

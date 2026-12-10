@@ -59,11 +59,7 @@ func TestW1MiscSmallAdapters(t *testing.T) {
 	if !strings.HasPrefix(owner, "gateway-manual-") || len(owner) != len("gateway-manual-")+12 {
 		t.Fatalf("owner id 契约不符 = %q", owner)
 	}
-	// 降级错误策略副作用：RecordKeyScopedQuotaFailure 恒 nil。
-	degraded := &degradedChainErrorPolicyEffects{}
-	if err := degraded.RecordKeyScopedQuotaFailure(context.Background(), gatewaydispatch.AccountCandidate{}, accountErrorPolicyDecision{}, chainErrorPolicyFailureInput{}); err != nil {
-		t.Fatalf("降级 RecordKeyScopedQuotaFailure = %v", err)
-	}
+	// （降级 RecordKeyScopedQuotaFailure 恒 nil 断言已随多 key 机制退役删除。）
 	// CORS 投影。
 	config := &runtimeConfig{CORSAllowAnyOrigin: true, CORSAllowedOrigins: []string{"https://a.example"}}
 	policy := config.corsPolicy()

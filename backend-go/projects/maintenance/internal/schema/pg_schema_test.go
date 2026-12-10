@@ -233,7 +233,12 @@ import (
 // juhe_business -1（accounts vendor/driver 一致性 CHECK 幂等 ALTER DO 块
 // 撤除：CHECK 与列由 revision 45 accounts-vendor-code-drop 步骤删除，fresh
 // 建表即终态；dirty-triggers 语句原位改写为四臂形状、不另计语句）。
-const goldenPostgresSchemaStatementCount = 685
+// 685→680：2026-12-10 账户内多 Key 退役批（revision 46）——juhe_business -5
+// （account_api_key_runtime_states / account_api_key_pool_probe_cursors 两表
+// CREATE 撤除、五枚 key 池运行态索引撤除、破坏相新增 2 条 DROP TABLE 走
+// Source account-apikey-pool-retirement，与 revision 44 同口径；key 池运行态
+// 触发器与函数是 dirty-triggers 语句内文本原位改写为五臂形状、不另计语句）。
+const goldenPostgresSchemaStatementCount = 680
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -328,7 +333,10 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// 403→402：revision 45 vendor_code 退役批 -1（accounts
 	// vendor/driver 一致性 CHECK 幂等 ALTER DO 块撤除；dirty-triggers 语句
 	// 原位改写为四臂形状不另计语句）。
-	"juhe_business": 402,
+	// 402→397：2026-12-10 账户内多 Key 退役批（revision 46）-5（key 池运行态
+	// 两表 CREATE 撤除 + 五枚索引撤除 + 破坏相 2 条 DROP TABLE；dirty-triggers
+	// 语句原位改写为五臂形状不另计语句）。
+	"juhe_business": 397,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -726,10 +734,11 @@ func TestPostgresAccountsHealthCheckContract(t *testing.T) {
 		t.Fatalf("account-endpoint-mode-pg-check must recreate the named endpoint_mode CHECK")
 	}
 	// 顺手项：dirty 触发器 ROW() 比较纳入健康检查连接列（revision 45 起
-	// fresh 原文不再引用 vendor_code，逐臂断言见下）。
-	headEnd := strings.Index(dirtyTriggers, dirtyTriggersShapeGuardRev45Head)
+	// fresh 原文不再引用 vendor_code，逐臂断言见下）。revision 46 起 fresh
+	// 原文第一臂由 rev46 臂判定头收口（其后才是 rev45/rev39 存量形状臂）。
+	headEnd := strings.Index(dirtyTriggers, dirtyTriggersShapeGuardRev46Head)
 	if headEnd < 0 {
-		t.Fatalf("dirty trigger shape guard missing the revision 45 arm head")
+		t.Fatalf("dirty trigger shape guard missing the revision 46 arm head")
 	}
 	freshArm := dirtyTriggers[:headEnd]
 	for _, fragment := range []string{

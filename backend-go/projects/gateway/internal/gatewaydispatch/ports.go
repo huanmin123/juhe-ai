@@ -276,7 +276,6 @@ type FailedUpstreamResponseInput struct {
 	ClientIPAccountAvoidance             gatewaypreauth.ClientIPAccountAvoidanceTracker
 	AccountStateMutationEnabled          bool
 	AutomaticAccountStateMutationEnabled bool
-	DeferAutomaticSameAccountKeyRotation bool
 }
 
 // Failed response action union mirrors the Node action union.
@@ -291,30 +290,15 @@ const (
 	FailureKindExplicitPolicy = "explicit_policy"
 )
 
-// PendingAccountApiKeyFailure mirrors PendingAccountApiKeyFailure.
-type PendingAccountApiKeyFailure struct {
-	Account          AccountCandidate
-	Status           string // 'temporary_unavailable' | ...
-	StatusCode       int
-	ErrorCode        string
-	ErrorMessage     string
-	MutationContext  map[string]any
-	ObservationEpoch string
-	CooldownUntil    *string
-}
-
 // FailedUpstreamResponseResult mirrors the result union.
 type FailedUpstreamResponseResult struct {
 	// Action is 'return_response' | 'skip_account' |
 	// 'retry_with_compatibility_recovery'.
-	Action                  string
-	Response                *GatewayUpstreamResponse
-	Recovery                CompatibilityRecovery
-	LastAttempt             *UpstreamAttempt
-	FailureKind             string
-	TryNextApiKeyForRequest bool
-	KeyScopedFailure        bool
-	PendingApiKeyFailure    *PendingAccountApiKeyFailure
+	Action      string
+	Response    *GatewayUpstreamResponse
+	Recovery    CompatibilityRecovery
+	LastAttempt *UpstreamAttempt
+	FailureKind string
 	// UpstreamStageRecorded 标记失败派发器已为本尝试写入 upstream.fetch_headers
 	// 阶段（gateway 流量分支）；经引擎带入 UpstreamDispatchResult 后，链面对
 	// 同一 attempt 不再重复发射该 stage。
@@ -355,9 +339,8 @@ type UpstreamRequestErrorInput struct {
 
 // UpstreamRequestErrorResult mirrors the result union.
 type UpstreamRequestErrorResult struct {
-	Action           string // 'skip_account' | ''
-	LastAttempt      *UpstreamAttempt
-	KeyScopedFailure bool
+	Action      string // 'skip_account' | ''
+	LastAttempt *UpstreamAttempt
 }
 
 // ---------------------------------------------------------------------------
@@ -606,14 +589,6 @@ type SessionAffinityPort interface {
 	RememberAsync(ctx context.Context, sessionAffinityKey, accountID string, scope AffinityScope)
 	// ForgetAsync mirrors forgetOpenAIAccountForSessionAsync.
 	ForgetAsync(ctx context.Context, sessionAffinityKey, accountID string) error
-	// StickyApiKeyFingerprintAsync 返回会话绑定中属于 accountID 的上游 Key 指纹
-	// （账户内 Key 会话黏性读）：绑定缺失、过期、owner 不匹配或读取失败均返回
-	// 空串（降级为无黏性），读取失败按既有亲和读取失败路径告警；读不刷新 TTL。
-	StickyApiKeyFingerprintAsync(ctx context.Context, sessionAffinityKey, accountID string) string
-	// RememberApiKeyFingerprintAsync 在最终协议成功后把该次使用的上游 Key 指纹
-	// 写回现存同 owner 绑定：不创建绑定、不改 owner；记录缺失/过期/owner 不匹配
-	// 或指纹非法时跳过；写回刷新绑定 TTL。
-	RememberApiKeyFingerprintAsync(ctx context.Context, sessionAffinityKey, accountID, upstreamApiKeyFingerprint string)
 }
 
 // SessionAffinityRebindPort 是账户亲和同层 latch 的最终成功重绑可选面。
@@ -808,9 +783,6 @@ type RuntimeCachePort interface {
 	// ResolveCachedGroupUsageAccessMetadataAsync mirrors
 	// resolveCachedGroupUsageAccessMetadataAsync.
 	ResolveCachedGroupUsageAccessMetadataAsync(ctx context.Context, groupID, systemAccountID string) (gatewayruntimecache.GroupUsageAccessMetadata, bool, error)
-	// LoadApiKeyTransientStatesForDispatch mirrors
-	// loadGatewayAccountApiKeyTransientStatesForDispatch.
-	LoadApiKeyTransientStatesForDispatch(ctx context.Context, accountID string, fingerprints []string) ([]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState, error)
 }
 
 // CachedAccountsOptions mirrors the loader options.
@@ -896,43 +868,6 @@ type SuppressionWaitInput struct {
 	RouteCoordinationBudget  *gatewayrouting.RouteCoordinationBudget
 	GatewayRequestWallBudget *gatewayrouting.GatewayRequestWallBudget
 	Signal                   context.Context
-}
-
-// APIKeyEffectsPort mirrors runtime/account-api-key-effects.service.ts.
-type APIKeyEffectsPort interface {
-	// CaptureFailureObservation mirrors
-	// captureGatewayAccountApiKeyFailureObservation.
-	CaptureFailureObservation(account AccountCandidate) string
-	// RecordFailure mirrors recordGatewayAccountApiKeyFailure.
-	RecordFailure(ctx context.Context, account AccountCandidate, input RecordAPIKeyFailureInput) error
-	// RecordSuccess mirrors recordGatewayAccountApiKeySuccess（D-111，BUG-0175：
-	// 成功侧 guard 复位 + Redis 瞬态避让清理 + 合并持久成功写）。与 Node 一致，
-	// 写失败只记日志不中断请求，实现恒返回 nil。
-	RecordSuccess(ctx context.Context, account AccountCandidate, input RecordAPIKeySuccessInput) error
-}
-
-// RecordAPIKeyFailureInput mirrors the record input.
-type RecordAPIKeyFailureInput struct {
-	Status           string
-	StatusCode       int
-	ErrorCode        string
-	ErrorMessage     string
-	MutationContext  map[string]any
-	ObservationEpoch string
-	TraceID          string
-	CooldownUntil    *string
-	TrafficSource    string
-	ClientIP         string
-	APIKeyID         string
-	Source           string
-}
-
-// RecordAPIKeySuccessInput mirrors recordGatewayAccountApiKeySuccess 的输入
-// 投影（source / trafficSource / mutationContext）。
-type RecordAPIKeySuccessInput struct {
-	Source          string
-	TrafficSource   string
-	MutationContext map[string]any
 }
 
 // KeyModelAdmission mirrors runtime/key-model-attempt.ts

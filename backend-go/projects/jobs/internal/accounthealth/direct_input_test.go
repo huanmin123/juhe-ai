@@ -181,7 +181,9 @@ func directInputLifecycleCandidateValues() []driver.Value {
 // 池解析路径）。
 func directInputLifecycleCandidateValuesFor(accountID string) []driver.Value {
 	secret := "direct-input-rows-lifecycle-secret"
-	credentials, err := exactkeyprobe.EncryptV1Envelope(secret, []byte(`{"api_keys":["sk-test"]}`))
+	// 账户多 key 退役（2026-12-10）：夹具凭据为账户唯一 api_key（原 api_keys
+	// 池封套不再是凭据契约）。
+	credentials, err := exactkeyprobe.EncryptV1Envelope(secret, []byte(`{"api_key":"sk-test"}`))
 	if err != nil {
 		panic(err)
 	}

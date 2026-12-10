@@ -1,13 +1,12 @@
 package accountprobe
 
-// w12h 补充 arms：分级重试/池诊断的取消与升级路径、executeAttempt 前置错误、
-// 请求头捕获（oauth/codex/流式）、读循环边界、分类矩阵与协议载荷提取。
-// 本文件补充登记的不可达语句：
+// w12h 补充 arms：分级诊断的取消与升级路径、executeAttempt 前置错误、
+// 请求头捕获（codex/流式）、读循环边界、分类矩阵与协议载荷提取。
+// 池诊断相关臂（probePool/probePoolDetailed/attemptStaged）已随账户多 key
+// 退役（2026-12-10）删除。本文件补充登记的不可达语句：
 //   - probe.go executeAttempt 的 NewRequestWithContext 错误（原 413）：URL 已
 //     由信封 Build 校验，构造不会失败（W4 起构造收口 Build，原注册项随
 //     buildUpstreamURL 退出）；
-//   - probe.go probePoolDetailed 的“没有返回结果”（324）：ctx 取消在循环入口
-//     先行返回，无法构造空结果到达；
 //   - probe.go NewService 的 SharedClient 错误（122）：空代理 URL 的共享客户端
 //     构造不会失败；
 //   - protocol.go cwdOrEmpty 的 Getwd 错误（327）：测试进程工作目录恒有效
@@ -29,7 +28,8 @@ import (
 
 var w12hErrReader = errors.New("w12h 注入读取错误")
 
-// 取消的 ctx 直接命中 probeFixedKey / probePoolDetailed 的取消入口。
+// 取消的 ctx 直接命中 probeFixedKey / attemptWithTimeout 的取消入口；
+// 凭据缺失经 executeAttempt 守卫转为失败观测（不抛队列错误）。
 func TestW12HProbeCancellationArms(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"juhe"},"finish_reason":"stop"}]}`))
@@ -41,21 +41,18 @@ func TestW12HProbeCancellationArms(t *testing.T) {
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 
-	entry := &view.APIKeyEntries[0]
-	if observation, err := service.probeFixedKey(canceled, view, entry, false, nil); err == nil || observation != nil {
-		t.Fatalf("取消的 fixed-key 必须立即返回: %+v %v", observation, err)
+	if observation, err := service.probeFixedKey(canceled, view, false, nil); err == nil || observation != nil {
+		t.Fatalf("取消的分级诊断必须立即返回: %+v %v", observation, err)
 	}
 	emptyView := probeView(server.URL)
-	emptyView.APIKeyEntries = nil
-	if _, _, err := service.probePoolDetailed(ctx, emptyView, false, nil); err == nil || !strings.Contains(err.Error(), "缺少可用 API Key") {
-		t.Fatalf("空池必须报错: %v", err)
-	}
-	if _, _, err := service.probePoolDetailed(canceled, view, false, nil); !errors.Is(err, context.Canceled) {
-		t.Fatalf("取消的池诊断必须返回取消: %v", err)
+	emptyView.SelectedAPIKey = ""
+	observation := service.attemptWithTimeout(ctx, emptyView, time.Second, false)
+	if observation == nil || observation.Result.Success || !strings.Contains(observation.Result.Message, "缺少可用凭据") {
+		t.Fatalf("凭据缺失必须转为失败观测: %+v", observation)
 	}
 }
 
-// 单 Key 分级：超时且已触达上游时升级到下一阶段。
+// 分级诊断：超时且已触达上游时升级到下一阶段。
 func TestW12HAttemptStagedEscalation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(300 * time.Millisecond)
@@ -64,8 +61,10 @@ func TestW12HAttemptStagedEscalation(t *testing.T) {
 	defer server.Close()
 	service := w7cService(t, &fakeSource{}, []time.Duration{60 * time.Millisecond, 5 * time.Second}, 0)
 	view := probeView(server.URL)
-	entry := &view.APIKeyEntries[0]
-	observation := service.attemptStaged(context.Background(), view, entry)
+	observation, err := service.probeFixedKey(context.Background(), view, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if observation == nil || !observation.Result.Success {
 		t.Fatalf("升级后第二轮应成功: %+v", observation)
 	}
@@ -84,19 +83,18 @@ func TestW12HExecuteAttemptArms(t *testing.T) {
 	noModes := probeView(server.URL)
 	noModes.NormalizeEndpointModes = map[EndpointMode]bool{}
 	noModes.HealthCheckEndpointMode = ""
-	if _, err := service.executeAttempt(ctx, noModes, nil, time.Second, false); err == nil {
+	if _, err := service.executeAttempt(ctx, noModes, time.Second, false); err == nil {
 		t.Fatal("无请求形态必须失败")
 	}
 	// Base URL 缺失 → 构造失败(信封 buildUpstreamURL 阶段)。
 	noBase := probeView("")
-	if _, err := service.executeAttempt(ctx, noBase, nil, time.Second, false); err == nil || !strings.Contains(err.Error(), "base_url") {
+	if _, err := service.executeAttempt(ctx, noBase, time.Second, false); err == nil || !strings.Contains(err.Error(), "base_url") {
 		t.Fatalf("缺失 base_url 必须失败: %v", err)
 	}
 	// 凭据缺失。
 	noKey := probeView(server.URL)
-	noKey.SelectedAPIKey = ""
-	entry := &KeyEntry{Key: "   "}
-	if _, err := service.executeAttempt(ctx, noKey, entry, time.Second, false); err == nil || !strings.Contains(err.Error(), "缺少可用凭据") {
+	noKey.SelectedAPIKey = "   "
+	if _, err := service.executeAttempt(ctx, noKey, time.Second, false); err == nil || !strings.Contains(err.Error(), "缺少可用凭据") {
 		t.Fatalf("凭据缺失必须失败: %v", err)
 	}
 }
@@ -197,14 +195,17 @@ func TestW12HReadLoopArms(t *testing.T) {
 	big := build(func(*http.Request) io.ReadCloser {
 		return io.NopCloser(strings.NewReader(strings.Repeat("x", 300*1024)))
 	})
-	observation := big.attemptStaged(ctx, view(), &view().APIKeyEntries[0])
+	observation, err := big.probeFixedKey(ctx, view(), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if observation == nil {
 		t.Fatal("超大响应必须返回观测")
 	}
 
 	// 读取器返回 (0, nil)：循环零字节跳出。
 	zero := build(func(*http.Request) io.ReadCloser { return io.NopCloser(&w12hZeroReader{}) })
-	if observation := zero.attemptStaged(ctx, view(), &view().APIKeyEntries[0]); observation == nil {
+	if observation, err := zero.probeFixedKey(ctx, view(), false, nil); err != nil || observation == nil {
 		t.Fatal("零字节读取必须返回观测")
 	}
 
@@ -213,7 +214,10 @@ func TestW12HReadLoopArms(t *testing.T) {
 		body, _ := io.ReadAll(request.Body)
 		return io.NopCloser(io.MultiReader(strings.NewReader(`{"choices":[{"message":{"content":"`+challengeAnswerFromBody(body)+`"},"finish_reason":"stop"}]}`), &w12hFailReader{}))
 	})
-	observation = withErr.attemptStaged(ctx, view(), &view().APIKeyEntries[0])
+	observation, err = withErr.probeFixedKey(ctx, view(), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if observation == nil || !observation.Result.Success {
 		t.Fatalf("尾部读取错误不得覆盖语义成功: %+v", observation)
 	}

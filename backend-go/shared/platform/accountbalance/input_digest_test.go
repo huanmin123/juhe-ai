@@ -59,52 +59,54 @@ func TestBalanceInputDigestContract(t *testing.T) {
 	}
 }
 
-// CredentialBalanceIdentity 契约：base_url 与有效 Key 全池任一变化必须改变
-// 身份；主 Key 指纹（credential_fingerprint）覆盖不到的池内次成员与端点
-// 编辑由该身份补齐（审核轮）。
+// CredentialBalanceIdentity 契约（账户多 key 退役后，2026-12-10）：base_url
+// 与账户唯一 api_key 任一变化必须改变身份；主 Key 指纹
+// （credential_fingerprint）覆盖不到的端点编辑由该身份补齐（审核轮）。
+// 单 Key 凭据的池拼接与单值实现逐字节一致，存量摘要不失效。
 func TestCredentialBalanceIdentityContract(t *testing.T) {
 	base := CredentialBalanceIdentity(map[string]any{
 		"base_url": "https://api.openai.com",
-		"api_keys": []any{"sk-a", "sk-b"},
+		"api_key":  "sk-a",
 	})
 	if base == "" || len(base) != 16 {
 		t.Fatalf("身份应为 16 位 hex: %q", base)
 	}
 	if again := CredentialBalanceIdentity(map[string]any{
 		"base_url": "https://api.openai.com",
-		"api_keys": []any{"sk-a", "sk-b"},
+		"api_key":  "sk-a",
 	}); again != base {
 		t.Fatal("同凭据身份必须确定")
 	}
 	if changed := CredentialBalanceIdentity(map[string]any{
 		"base_url": "https://api.openai.com",
-		"api_keys": []any{"sk-a", "sk-c"},
+		"api_key":  "sk-c",
 	}); changed == base {
-		t.Fatal("Key 池次成员变化必须改变身份（fingerprint 覆盖不到的盲区）")
+		t.Fatal("api_key 变化必须改变身份（fingerprint 覆盖不到的盲区）")
 	}
 	if changed := CredentialBalanceIdentity(map[string]any{
 		"base_url": "https://relay.example.com",
-		"api_keys": []any{"sk-a", "sk-b"},
+		"api_key":  "sk-a",
 	}); changed == base {
 		t.Fatal("base_url 变化必须改变身份（余额端点直接由它构造）")
 	}
 	if trimmed := CredentialBalanceIdentity(map[string]any{
 		"base_url": "https://api.openai.com",
-		"api_keys": []any{" sk-a ", "sk-b"},
+		"api_key":  " sk-a ",
 	}); trimmed != base {
 		t.Fatal("Key 外围空白不得改变身份（EffectiveAPIKeys 提取语义两侧一致）")
 	}
 	if changed := CredentialBalanceIdentity(map[string]any{
 		"base_url": "https://api.openai.com/",
-		"api_keys": []any{"sk-a", "sk-b"},
+		"api_key":  "sk-a",
 	}); changed == base {
 		t.Fatal("base_url 尾斜杠必须改变身份（端点路径归一不做原文改写）")
 	}
-	if changed := CredentialBalanceIdentity(map[string]any{
+	// 池键忽略：仅 api_keys 的凭据身份与缺 Key 凭据一致（池键不再是凭据契约）。
+	if poolOnly := CredentialBalanceIdentity(map[string]any{
 		"base_url": "https://api.openai.com",
-		"api_keys": []any{"sk-a", "sk-b", "sk-c"},
-	}); changed == base {
-		t.Fatal("Key 池追加成员必须改变身份")
+		"api_keys": []any{"sk-a"},
+	}); poolOnly != CredentialBalanceIdentity(map[string]any{"base_url": "https://api.openai.com"}) {
+		t.Fatal("api_keys 池键必须被忽略（单 key 契约）")
 	}
 }
 

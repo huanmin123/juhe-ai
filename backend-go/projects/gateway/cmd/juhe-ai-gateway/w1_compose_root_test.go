@@ -540,13 +540,13 @@ func TestW1OComposeChainRuntimeServicesMemorySuccess(t *testing.T) {
 		"Affinity":        services.Affinity != nil,
 		// （AuthzQuota/QuotaStats 两项随授权额度域退役：组合根不再装配
 		// 额度门服务，chainRuntimeServices 不再有这两个槽位。）
-		"APIKeyQuota":               services.APIKeyQuota != nil,
-		"InflightQuota":             services.InflightQuota != nil,
-		"Accounts":                  services.Accounts != nil,
-		"Identity":                  services.Identity != nil,
-		"LatencyDegradation":        services.LatencyDegradation != nil,
-		"AccountAPIKeyGuard":        services.AccountAPIKeyGuard != nil,
-		"AccountAPIKeyEffects":      services.AccountAPIKeyEffects != nil,
+		"APIKeyQuota":        services.APIKeyQuota != nil,
+		"InflightQuota":      services.InflightQuota != nil,
+		"Accounts":           services.Accounts != nil,
+		"Identity":           services.Identity != nil,
+		"LatencyDegradation": services.LatencyDegradation != nil,
+		// （AccountAPIKeyGuard/AccountAPIKeyEffects 两项随多 key 机制退役：
+		// chainRuntimeServices 不再有这两个槽位。）
 		"ConfiguredPolicyAvoidance": services.ConfiguredPolicyAvoidance != nil,
 		"AccountCircuits":           services.AccountCircuits != nil,
 		"ClientIPSlots":             services.ClientIPSlots != nil,

@@ -34,7 +34,6 @@ function mountedApiKeyCreateFlow() {
   form.group = { id: form.groupId, name: 'API Key 创建分组' }
   form.baseUrl = 'https://api.openai.com/v1'
   form.apiKey = 'sk-create'
-  form.apiKeys = ['sk-create']
   form.supportedModels = [{ model: 'gpt-5.2', matchMode: 'exact' }]
   form.healthCheckModel = 'gpt-5.2'
   form.healthCheckEndpointMode = 'chat_sse'
@@ -121,7 +120,6 @@ describe('useAccountEditSaveFlow API Key 创建（多协议载荷）', () => {
       .mockResolvedValue({ id: 'acc-blocked', status: 'pending_test' })
     const flow = mountedApiKeyCreateFlow()
     flow.form.apiKey = ''
-    flow.form.apiKeys = ['']
     try {
       await flow.ctx.saveAccount()
       expect(createSpy).not.toHaveBeenCalled()

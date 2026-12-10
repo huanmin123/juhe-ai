@@ -178,12 +178,8 @@ func TestW13G8ProjectionCredentialsAdapter(t *testing.T) {
 	if err != nil || credentials["api_key"] != "sk-w13g8" {
 		t.Fatalf("合法 envelope 必须解码: %v %v", credentials, err)
 	}
-	if entries := adapter.AccountAPIKeyEntries(credentials); len(entries) != 1 {
-		t.Fatalf("api_key 凭据必须产出 1 个池条目: %d", len(entries))
-	}
-	if entries := adapter.AccountAPIKeyEntries(map[string]any{}); len(entries) != 0 {
-		t.Fatalf("空凭据必须产出 0 个池条目: %d", len(entries))
-	}
+	// AccountAPIKeyEntries 已随账户多 key 退役删除（2026-12-10）：凭据恒为
+	// 账户唯一 api_key，由上方 DecryptCredentials 断言承载。
 	_ = handle
 }
 

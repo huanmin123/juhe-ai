@@ -24,17 +24,7 @@ func TestW1NormalizeErrorIdentifier(t *testing.T) {
 	if got := normalizeErrorIdentifier("  "); got != "" {
 		t.Fatalf("blank = %q", got)
 	}
-	if got := seedKeyPart(nil); got != "account" {
-		t.Fatalf("nil fingerprint = %q", got)
-	}
-	blank := "  "
-	if got := seedKeyPart(&blank); got != "account" {
-		t.Fatalf("blank fingerprint = %q", got)
-	}
-	fingerprint := " fp_1 "
-	if got := seedKeyPart(&fingerprint); got != "fp_1" {
-		t.Fatalf("fingerprint = %q", got)
-	}
+	//（seedKeyPart 断言已随多 key 机制退役删除。）
 	if got := formatPriority(12.7); got != "12" {
 		t.Fatalf("priority = %q", got)
 	}

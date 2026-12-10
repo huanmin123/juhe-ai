@@ -15,22 +15,13 @@ import (
 //	                                       Node clearGatewayAccountRuntimeAvailabilityAsync)
 //	ClearNormalRouteLatencyDegradation   → gatewayproxyhealth.LatencyDegradationService.
 //	                                       ClearNormalRouteLatencyDegradationForAccount
-//	RevalidateAccountAPIKeyRuntimePool   → the api key runtime pool probe scheduler
-//	                                       (Node revalidateAccountApiKeyRuntimePoolAsync,
-//	                                       account_api_key_runtime_states table)
-//	LoadAPIKeyTransientStates            → gatewayaccounteffects transient store LoadMany
-//	                                       (RedisAccountApiKeyTransientStateStore or the
-//	                                       process-local fallback)
-//	ClearAPIKeyFailureGuard              → gatewayaccounteffects AccountAPIKeyFailureGuard.
-//	                                       ClearFailureGuard (process-local suppressions)
-//	ClearAPIKeyTransientFailure          → gatewayaccounteffects AccountAPIKeyFailureGuard.
-//	                                       ClearTransientFailure (Redis tombstone)
 //	DispatchAccountHealthCheck           → the health-check dispatcher
 //	                                       (Node dispatchAccountHealthCheck,
 //	                                       internal-api service)
-//	APIKeyPoolAllUnavailable             → the api key runtime pool summary projection
-//	                                       (Node loadAccountApiKeyRuntimeSummariesByAccountIdsAsync,
-//	                                       allUnavailable flag)
+//
+// Key 运行态端口（RevalidateAccountAPIKeyRuntimePool / LoadAPIKeyTransientStates
+// / ClearAPIKeyFailureGuard / ClearAPIKeyTransientFailure /
+// APIKeyPoolAllUnavailable）已随账户内多 Key 机制退役删除。
 //
 // A nil port keeps the endpoint self-contained for tests: runtime clears
 // report unchanged/zero and the health-check dispatch is skipped. Production
@@ -39,12 +30,7 @@ import (
 type RuntimeResetEffects interface {
 	ClearAccountRuntimeAvailability(ctx context.Context, input RuntimeAvailabilityClearInput) (RuntimeAvailabilityClearResult, error)
 	ClearNormalRouteLatencyDegradation(ctx context.Context, systemAccountID, accountID string) (int64, error)
-	RevalidateAccountAPIKeyRuntimePool(ctx context.Context, accountID string, expectedConfigRevision int64) (AccountAPIKeyRuntimeRevalidation, error)
-	LoadAPIKeyTransientStates(ctx context.Context, accountID string, keyFingerprints []string) ([]AccountAPIKeyTransientSelectionState, error)
-	ClearAPIKeyFailureGuard(accountID, keyFingerprint string, transientGeneration *int64) bool
-	ClearAPIKeyTransientFailure(ctx context.Context, accountID, keyFingerprint string, transientGeneration *int64) (bool, error)
 	DispatchAccountHealthCheck(accountID, reason string)
-	APIKeyPoolAllUnavailable(ctx context.Context, accountID string) (bool, error)
 }
 
 // RuntimeAvailabilityClearInput mirrors AccountRuntimeAvailabilityClearTarget
@@ -74,21 +60,6 @@ type RuntimeAuthorizedBinding struct {
 type RuntimeAvailabilityClearResult struct {
 	Cleared    bool
 	FailedKeys []string
-}
-
-// AccountAPIKeyRuntimeRevalidation mirrors AccountApiKeyRuntimeRevalidateResult.
-type AccountAPIKeyRuntimeRevalidation struct {
-	Eligible bool
-	Changed  int
-	Reason   string
-}
-
-// AccountAPIKeyTransientSelectionState mirrors the consumed projection of
-// AccountApiKeyRuntimeSelectionState.
-type AccountAPIKeyTransientSelectionState struct {
-	KeyFingerprint      string
-	TransientGeneration int64
-	HasGeneration       bool
 }
 
 // effectsOrNil resolves the wired port for the reset paths (装配断线时保持

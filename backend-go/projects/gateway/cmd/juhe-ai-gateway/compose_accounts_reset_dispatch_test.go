@@ -25,8 +25,8 @@ const (
 	resetDispatchTestSecret    = "reset-dispatch-secret"
 )
 
-// newResetDispatchComposition 提供派发装配所需的最小 composition
-// （accountkeystates 构造只 fail-fast 空句柄/空密钥，派发路径不触库）。
+// newResetDispatchComposition 提供派发装配所需的最小 composition（桥构造
+// 不再触库；原 accountkeystates 构造已随多 key 机制退役删除）。
 func newResetDispatchComposition(t *testing.T) *composition {
 	t.Helper()
 	db := pgtestkit.New(t)
@@ -47,10 +47,7 @@ func newResetDispatchBridge(t *testing.T, composed *composition) (accounts.Runti
 	if err := writer.ensureSchema(context.Background()); err != nil {
 		t.Fatalf("ensure outbox schema: %v", err)
 	}
-	resetEffects, err := newAccountsRuntimeResetBridge(composed, &chainRuntimeServices{}, resetDispatchTestSecret, writer)
-	if err != nil {
-		t.Fatalf("assemble runtime reset bridge: %v", err)
-	}
+	resetEffects := newAccountsRuntimeResetBridge(composed, &chainRuntimeServices{}, writer)
 	return resetEffects, writer
 }
 
@@ -108,11 +105,8 @@ func TestAccountsRuntimeResetBridgeDispatchRejectedKeepsReset(t *testing.T) {
 	// inert writer（chain 关闭/缺业务库句柄的装配形态）：派发按
 	// input_unavailable 拒绝——fire-and-forget，端口不 panic、不向调用方传
 	// 错、不写行，reset 继续。
-	inert, err := newAccountsRuntimeResetBridge(composed, &chainRuntimeServices{}, resetDispatchTestSecret,
+	inert := newAccountsRuntimeResetBridge(composed, &chainRuntimeServices{},
 		newChainProbeRequestOutboxWriter(nil, 65_000))
-	if err != nil {
-		t.Fatalf("assemble inert reset bridge: %v", err)
-	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -18,7 +18,6 @@ import (
 	"io"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
@@ -105,91 +104,6 @@ func TestW13g3AttemptErrorTransportHandlerFailures(t *testing.T) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// API Key 轮换策略选择
-// ---------------------------------------------------------------------------
-
-func TestW13g3ApiKeyRotationStrategySelection(t *testing.T) {
-	entries := []apiKeyEntry{
-		{key: "k1", fingerprint: "fp1", index: 0, weight: 3},
-		{key: "k2", fingerprint: "fp2", index: 1, weight: 1},
-	}
-	strategy := map[string]any{"rotation_strategy": "weighted_round_robin"}
-
-	t.Run("weighted selection lands by weight cursor", func(t *testing.T) {
-		counter := &w13g3Counter{index: 0}
-		selected, err := selectWeightedAPIKeyEntry(context.Background(), counter, "a-1", entries)
-		if err != nil || selected.fingerprint != "fp1" {
-			t.Fatalf("selected = %#v err = %v", selected, err)
-		}
-		counter.index = 3
-		selected, err = selectWeightedAPIKeyEntry(context.Background(), counter, "a-1", entries)
-		if err != nil || selected.fingerprint != "fp2" {
-			t.Fatalf("selected = %#v err = %v", selected, err)
-		}
-	})
-
-	t.Run("counter error surfaces", func(t *testing.T) {
-		counter := &w13g3Counter{err: errW13g3}
-		if _, err := selectWeightedAPIKeyEntry(context.Background(), counter, "a-1", entries); !errors.Is(err, errW13g3) {
-			t.Fatalf("expected counter error, got %v", err)
-		}
-	})
-
-	t.Run("runtime selection filters and recovers", func(t *testing.T) {
-		cooldown := time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
-		input := apiKeySelectionInput{
-			AccountID:   "a-1",
-			entries:     entries,
-			credentials: strategy,
-			RuntimeStates: []gatewayruntimecache.AccountAPIKeyRuntimeSelectionState{
-				{Fingerprint: "fp2", Disabled: true},
-			},
-			ExcludeFingerprints: map[string]struct{}{"fp1": {}},
-		}
-		// 全部候选被排除/禁用 → 无选择。
-		selected, err := selectAccountRuntimeApiKeyEntry(context.Background(), input)
-		if err != nil || selected != nil {
-			t.Fatalf("selected = %#v err = %v", selected, err)
-		}
-		// 冷却中的候选作为 recovery 兜底：fp2 被禁用、fp1 冷却且未被排除。
-		input.RuntimeStates = []gatewayruntimecache.AccountAPIKeyRuntimeSelectionState{
-			{Fingerprint: "fp1", CooldownUntil: &cooldown},
-			{Fingerprint: "fp2", Disabled: true},
-		}
-		input.ExcludeFingerprints = nil
-		selected, err = selectAccountRuntimeApiKeyEntry(context.Background(), input)
-		if err != nil || selected == nil || selected.fingerprint != "fp1" {
-			t.Fatalf("recovery selection = %#v err = %v", selected, err)
-		}
-		// continuation 环回到下一把候选。
-		input.RuntimeStates = nil
-		input.ExcludeFingerprints = map[string]struct{}{"fp2": {}}
-		input.ContinueAfterFingerprint = "fp2"
-		selected, err = selectAccountRuntimeApiKeyEntry(context.Background(), input)
-		if err != nil || selected == nil || selected.fingerprint != "fp1" {
-			t.Fatalf("continuation selection = %#v err = %v", selected, err)
-		}
-	})
-}
-
-// w13g3Counter 是确定性的轮换计数器。
-type w13g3Counter struct {
-	index int
-	err   error
-}
-
-func (c *w13g3Counter) NextIndex(ctx context.Context, accountID, scope string, total int) (int, error) {
-	if c.err != nil {
-		return 0, c.err
-	}
-	return c.index, nil
-}
-
-// ---------------------------------------------------------------------------
-// capture / reader / 模型能力 / 映射过滤 单元
-// ---------------------------------------------------------------------------
-
 func TestW13g3RollingCaptureCompaction(t *testing.T) {
 	capture := &rollingBufferCapture{Limit: 1 << 20}
 	capture.Push([]byte("ab"))
@@ -232,31 +146,26 @@ func (r *w13g3ClosableReader) Close() error               { r.closed = true; ret
 
 func TestW13g3KeyModelCapabilityForRoute(t *testing.T) {
 	revision := int64(2)
-	fingerprint := "fp-1"
-	t.Run("requires fingerprint and revision", func(t *testing.T) {
-		if gatewayKeyModelCapabilityForRoute(AccountCandidate{DispatchRevision: &revision}, "m", "chat_completions", false) != nil {
-			t.Fatal("missing fingerprint must disable the capability")
-		}
-		if gatewayKeyModelCapabilityForRoute(AccountCandidate{SelectedAPIKeyFingerprint: &fingerprint}, "m", "chat_completions", false) != nil {
+	t.Run("requires revision", func(t *testing.T) {
+		// 能力身份收口为账户维度（多 key 退役），指纹门槛已删除。
+		if gatewayKeyModelCapabilityForRoute(AccountCandidate{}, "m", "chat_completions", false) != nil {
 			t.Fatal("missing revision must disable the capability")
 		}
 	})
 	t.Run("direct route resolves upstream mode", func(t *testing.T) {
 		capability := gatewayKeyModelCapabilityForRoute(AccountCandidate{
-			SelectedAPIKeyFingerprint: &fingerprint,
-			DispatchRevision:          &revision,
+			DispatchRevision: &revision,
 		}, "gpt-test", "chat_completions", true)
-		if capability == nil || capability.FinalUpstreamModel != "gpt-test" || capability.KeyFingerprint != "fp-1" || capability.DispatchRevision != 2 {
+		if capability == nil || capability.FinalUpstreamModel != "gpt-test" || capability.DispatchRevision != 2 {
 			t.Fatalf("capability = %#v", capability)
 		}
 	})
 	t.Run("mapping rewrites model and family", func(t *testing.T) {
 		account := AccountCandidate{
-			VendorCode:                "gpt",
-			ProtocolCode:              "openai",
-			ProtocolVersion:           "v1",
-			SelectedAPIKeyFingerprint: &fingerprint,
-			DispatchRevision:          &revision,
+			VendorCode:       "gpt",
+			ProtocolCode:     "openai",
+			ProtocolVersion:  "v1",
+			DispatchRevision: &revision,
 			// §5.3/§6.2：支持项持映射目标名（exact 锚点），映射源是独立别名。
 			SupportedModels: []string{"gpt-upstream"},
 			ModelMappings: []gatewayruntimecache.AccountModelMapping{{
@@ -276,9 +185,9 @@ func TestW13g3KeyModelCapabilityForRoute(t *testing.T) {
 			t.Fatal("unknown upstream family must disable the capability")
 		}
 	})
-	t.Run("resolve disables without model or fingerprint", func(t *testing.T) {
+	t.Run("resolve disables without revision", func(t *testing.T) {
 		if ResolveGatewayKeyModelAttemptCapability(newTestRequest(t, `{"model":"gpt-test"}`), testAccounts("a-1")[0]) != nil {
-			t.Fatal("accounts without selected keys must stay disabled")
+			t.Fatal("accounts without dispatch revision must stay disabled")
 		}
 	})
 }

@@ -567,7 +567,7 @@ stateDiagram-v2
 
 `RECOVERING` 不允许普通请求无租约进入。每次只能有一个匹配当前 generation 的 recovery canary lease；canary 形成完整 transport framing 后原子递增 `recoveringSuccesses`，等待建议 3 秒恢复间隔后再允许下一个独立 lease。连续 3 个不同 lease 形成完整 framing 才关闭自动 transport circuit。这里的 `CLOSED` 只表示 transport 怀疑解除；若结果只是 `framing_complete_neutral`，仍不得恢复账户 / Key 业务运行态或持久状态，业务恢复继续要求匹配 provenance 的 `complete_success`。任意本地可验证 transport 失败或用户显式策略失败动作立即进入 `OPEN` 并增加退避；取消、没有形成真实 attempt 或旧 generation 结果只释放租约，不计成功或失败。后台恢复探针和受控真实请求都必须先取得该 lease，且恢复探针不进入业务热质量统计。
 
-派发引擎在候选循环经 `PrepareAttempt` 取得的确认句柄（SUSPECT 确认租约；非 `CLOSED` 账户在 `PrepareAttempt` 直接阻断、不产生句柄，`HALF_OPEN` 探测由链面独立 probe lease 管理）未随结果转出时——候选在并发槽拒绝、RPM 槽内拒绝、Key 池不可用、请求级去重、派发前锁行读失败、请求取消等未真实出站出口被跳过，或单候选处理以错误终态返回——引擎必须在候选处理结束按 `unknown` 中性结算该句柄并立即释放租约（BUG-0379，2026-12-06 补）。结算实现是「首个终态拥有租约」的幂等语义：重复或并发的结算调用只产生一次终态并返回同一结果，不清除失败证据、不推进相位；与既有失败响应臂同语义，`unknown` 结算会推进退避尝试计数并设置 `retryAtMs`（属于租约归还的一部分，不是新的失败证据）。句柄已被准入互斥等既有显式结算点结算时，兜底结算自然退化为幂等回读。已选中候选的句柄所有权随 `UpstreamDispatchResult` 转出，由链面 post-verdict 按实际结局分类结算，引擎不得提前结算。未派发出口不结算会让确认租约悬挂整个租约期（约 30 分钟），期间同 scope 后续请求只能取得 observer 句柄，SUSPECT 无法按真实确认探测升级 `OPEN`。
+派发引擎在候选循环经 `PrepareAttempt` 取得的确认句柄（SUSPECT 确认租约；非 `CLOSED` 账户在 `PrepareAttempt` 直接阻断、不产生句柄，`HALF_OPEN` 探测由链面独立 probe lease 管理）未随结果转出时——候选在并发槽拒绝、RPM 槽内拒绝、请求级去重、派发前锁行读失败、请求取消等未真实出站出口被跳过（原枚举中的「Key 池不可用」出口已随 2026-12-10 多 key 退役消失），或单候选处理以错误终态返回——引擎必须在候选处理结束按 `unknown` 中性结算该句柄并立即释放租约（BUG-0379，2026-12-06 补）。结算实现是「首个终态拥有租约」的幂等语义：重复或并发的结算调用只产生一次终态并返回同一结果，不清除失败证据、不推进相位；与既有失败响应臂同语义，`unknown` 结算会推进退避尝试计数并设置 `retryAtMs`（属于租约归还的一部分，不是新的失败证据）。句柄已被准入互斥等既有显式结算点结算时，兜底结算自然退化为幂等回读。已选中候选的句柄所有权随 `UpstreamDispatchResult` 转出，由链面 post-verdict 按实际结局分类结算，引擎不得提前结算。未派发出口不结算会让确认租约悬挂整个租约期（约 30 分钟），期间同 scope 后续请求只能取得 observer 句柄，SUSPECT 无法按真实确认探测升级 `OPEN`。
 
 ### 7.2 Redis 状态
 
@@ -909,7 +909,7 @@ routeCoordinationBudget
 | --- | --- |
 | 显式账户错误策略 | 用户配置优先；可直接 `retry_next / cooldown / disable`，不被自动热质量覆盖 |
 | 响应检查策略 | 只有用户在前端显式配置时才能读取响应语义；其明确 runtime avoidance 高于普通候选排序 |
-| 账户内多 Key 隔离 | 仅本地 Key 准备失败或用户显式 Key 动作建立 Key 电路；所有 Key 不可执行才推进账户层 |
+| 账户内多 Key 隔离 | （已随 2026-12-10 多 key 退役整体删除，账户凭据恒单 Key）原「仅本地 Key 准备失败或用户显式 Key 动作建立 Key 电路；所有 Key 不可执行才推进账户层」不再适用，Key 级电路随机制消失 |
 | IP 级账号回避 | 继续作为来源局部辅助，不承担全局异常账号保护 |
 | 上游桶健康 | 继续识别 Base URL / provider 公共故障；可独立确认的代理链路建立失败按 T320 归因、不产生上游桶样本，无法证明代理特征的 CONNECT 读写失败/超时等仍按普通 transport 失败识别 |
 | `recovery_wait / precheck_pending` | 继续负责后台确认和持久状态升级；短账户电路先处理秒级止损 |
@@ -921,12 +921,12 @@ routeCoordinationBudget
 
 当前实现把完整非 `2xx` 作为当前候选的 opaque 失败，按 `response.ok=false` 排除当前账户并继续统一调度；禁止从状态码、错误类型、正文或普通事件 payload 推导未配置的共享业务状态。维护时必须同时守住以下边界：
 
-- 未配置用户高级规则时，完整 `2xx` 的 JSON/SSE payload 保持透明；所有端点的完整非 `2xx` 排除当前候选并继续调度，不写 Key、账户、IP 避让、热质量失败或上游桶语义状态；候选耗尽后只返回网关统一错误。
+- 未配置用户高级规则时，完整 `2xx` 的 JSON/SSE payload 保持透明；所有端点的完整非 `2xx` 排除当前候选并继续调度，不写账户、IP 避让、热质量失败或上游桶语义状态（原「不写 Key 运行态」随 2026-12-10 多 key 退役失去对象）；候选耗尽后只返回网关统一错误。
 - `system_default` Codex / Gemini CLI 等规则只解释协议声明的结构并渲染客户端结果，不能依据 code/type/message 产生账户状态副作用。
-- 同账户多 Key 不因未知错误重试；命中显式 `retry_next` 时才使用请求内去重、墙钟和物理凭据去重。
+- （原「同账户多 Key 不因未知错误重试、显式 `retry_next` 兄弟 Key 重放授权」已随 2026-12-10 多 key 退役删除，账户凭据恒单 Key。）
 - 图片与其他副作用 POST 禁止隐式重放；`semanticCommitted=false` 不代表上游未执行或未计费。
 - preparation / dispatch / routes 必须共享显式策略的状态动作与统一切号决策，任何完整非 `2xx` 都不得因为未命中用户策略而停在当前账户。
-- 回归必须同时覆盖“状态码互换不改变共享副作用”“未知 `non-2xx` 排除当前账户并切后备”“用户 `rate_limited/temp_unschedulable/error_disabled` 写状态后仍切后备且不轮换兄弟 Key”“普通 `data.error` 不构成结构失败”“伪造二进制 Content-Type 不跳过 JSON 协议校验”与“语义提交后不拼接第二候选”。
+- 回归必须同时覆盖“状态码互换不改变共享副作用”“未知 `non-2xx` 排除当前账户并切后备”“用户 `rate_limited/temp_unschedulable/error_disabled` 写状态后仍切后备”“普通 `data.error` 不构成结构失败”“伪造二进制 Content-Type 不跳过 JSON 协议校验”与“语义提交后不拼接第二候选”（原「不轮换兄弟 Key」断言随 2026-12-10 多 key 退役删除）。
 
 短账户电路成功恢复不能提前清除用户显式 TTL，也不能直接把持久异常账号改为 `active`。持久状态恢复仍由后台健康检查、冷却复测或人工操作负责。
 

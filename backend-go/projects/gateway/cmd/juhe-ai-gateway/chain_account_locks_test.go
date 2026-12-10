@@ -1,23 +1,19 @@
 package main
 
-// ENGAGED 锁运行链桥接（chain_account_locks.go）与波1遗留接线（EngineSecret /
-// KeyRotation）的组合根单测。归档对照基线：
+// ENGAGED 锁运行链桥接（chain_account_locks.go）与波1遗留接线
+//（EngineSecret）的组合根单测。归档对照基线：
 // storage/account-lock.repository.ts :93-123 / :280-317 / :337-387 / :393-494 /
-// :487-494 / :516-531；account-api-key-rotation.ts :269-299。
+// :487-494 / :516-531。（KeyRotation 装配已随多 key 机制退役删除。）
 
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	miniredis "github.com/alicebob/miniredis/v2"
-	redis "github.com/redis/go-redis/v9"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -1008,23 +1004,17 @@ func TestSampleLockDelayMsBounds(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 组合根接线：AccountLocks / EngineSecret / KeyRotation
+// 组合根接线：AccountLocks / EngineSecret
 // ---------------------------------------------------------------------------
 
 type stubLocks struct{ gatewaydispatch.AccountLocks }
-
-type stubRotation struct {
-	gatewaydispatch.APIKeyRotationCounter
-}
 
 func TestComposeGatewayChainWiresLocksSecretAndRotation(t *testing.T) {
 	fixture := newChainFixture(t)
 	deps := chainSmokeDeps(t, fixture, gatewaypreauth.SystemClock{}, "")
 	stubbedLocks := stubLocks{}
-	stubbedRotation := stubRotation{}
 	deps.AccountLocks = &stubbedLocks
 	deps.EngineSecret = "wired-secret"
-	deps.KeyRotation = &stubbedRotation
 	// C308-1（2026-12-06）：请求级真实上游 attempt 安全上限取专用 env 解析值
 	//（deps.RequestRealAttemptLimit，JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT），
 	// 不再从 ConcurrencyGlobalMax 派生；组合根用 env 解析值覆盖 engine 编译期
@@ -1044,11 +1034,7 @@ func TestComposeGatewayChainWiresLocksSecretAndRotation(t *testing.T) {
 	if chain.engine.Config.RequestRealAttemptLimit != 7500 {
 		t.Fatalf("engine.Config.RequestRealAttemptLimit = %d, want 7500", chain.engine.Config.RequestRealAttemptLimit)
 	}
-	if chain.engine.KeyRotation != gatewaydispatch.APIKeyRotationCounter(&stubbedRotation) {
-		t.Fatalf("engine.KeyRotation = %T, want the injected stub", chain.engine.KeyRotation)
-	}
-
-	// 未注入的装配保持显式降级（AccountLocks）与进程内回退（KeyRotation）。
+	// 未注入的装配保持显式降级（AccountLocks）。
 	degradedDeps := chainSmokeDeps(t, fixture, gatewaypreauth.SystemClock{}, "")
 	degradedChain, degradedShutdown, degradedErr := composeGatewayChain(degradedDeps)
 	if degradedErr != nil {
@@ -1058,20 +1044,18 @@ func TestComposeGatewayChainWiresLocksSecretAndRotation(t *testing.T) {
 	if _, ok := degradedChain.engine.Locks.(*disabledAccountLocks); !ok {
 		t.Fatalf("degraded engine.Locks = %T, want disabledAccountLocks", degradedChain.engine.Locks)
 	}
-	if degradedChain.engine.KeyRotation != nil {
-		t.Fatalf("degraded engine.KeyRotation = %T, want nil (in-process fallback)", degradedChain.engine.KeyRotation)
-	}
 	// RequestRealAttemptLimit 零值（异常构造）不得破坏 engine 编译期 64 默认。
 	if degradedChain.engine.Config.RequestRealAttemptLimit != 64 {
 		t.Fatalf("degraded request real attempt limit = %d, want the 64 default", degradedChain.engine.Config.RequestRealAttemptLimit)
 	}
 }
 
-// TestComposeWiresAccountLockSecretRotationFromConfig locks the compose.go
-// wiring text: EngineSecret/KeyRotation/AccountLocks ride the composition root
-// exactly at the documented sources（水合层 cfg.Secret 同源 + StateClient 同源
-// + 锁运行面恒装配）。这与 compose_account_balance_refresh_test.go 的源码接线
-// 断言同一模式——完整 composeSystemAPI 装配过重，此处锁定关键接线文本。
+// TestComposeWiresAccountLockSecretFromConfig locks the compose.go wiring
+// text: EngineSecret/AccountLocks ride the composition root exactly at the
+// documented sources（水合层 cfg.Secret 同源 + 锁运行面恒装配）。这与
+// compose_account_balance_refresh_test.go 的源码接线断言同一模式——完整
+// composeSystemAPI 装配过重，此处锁定关键接线文本。KeyRotation 装配已随多
+// key 机制退役删除。
 func TestComposeWiresAccountLockSecretRotationFromConfig(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("compose.go"))
 	if err != nil {
@@ -1081,82 +1065,10 @@ func TestComposeWiresAccountLockSecretRotationFromConfig(t *testing.T) {
 	for _, needle := range []string{
 		"EngineSecret: cfg.Secret,",
 		"AccountLocks: accountLockPort,",
-		`KeyRotation: newChainAPIKeyRotationCounterOrNil(chainServices.StateClient, rediscfg.DomainNamespace(cfg.RedisNamespace, rediscfg.DomainRouteState)),`,
 		"newChainAccountLocks(composed.db, func(reason string) {",
 	} {
 		if !strings.Contains(text, needle) {
 			t.Fatalf("compose.go missing wiring %q", needle)
 		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Redis 轮转计数器适配器（归档 account-api-key-rotation.ts :269-299）
-// ---------------------------------------------------------------------------
-
-func TestChainAPIKeyRotationRedisCounter(t *testing.T) {
-	server := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-	counter := newChainAPIKeyRotationCounterOrNil(client, "route-state")
-	if counter == nil {
-		t.Fatal("redis client must build the adapter")
-	}
-	ctx := context.Background()
-
-	// (value - 1) % modulo 序列：0,1,2,0（Node :285）。
-	for step, want := range []int{0, 1, 2, 0} {
-		got, err := counter.NextIndex(ctx, "acc-1", "round-robin", 3)
-		if err != nil || got != want {
-			t.Fatalf("NextIndex seq[%d] = (%d, %v), want %d", step, got, err, want)
-		}
-	}
-	// weighted 键段独立计数。
-	if got, err := counter.NextIndex(ctx, "acc-1", "weighted", 7); err != nil || got != 0 {
-		t.Fatalf("weighted NextIndex = (%d, %v), want (0, nil)", got, err)
-	}
-	// modulo <= 0 直接 0 且不建键（Node :274）。
-	if got, err := counter.NextIndex(ctx, "acc-1", "round-robin", 0); err != nil || got != 0 {
-		t.Fatalf("modulo 0 NextIndex = (%d, %v), want (0, nil)", got, err)
-	}
-
-	// 键名：juhe-ai:route-state:account-api-key:<strategy>:<base64url(accountId)>
-	//（归档 :297-299 字面量，无命名空间后缀）。
-	wantKey := "juhe-ai:{route-state}:account-api-key:round-robin:" +
-		base64.RawURLEncoding.EncodeToString([]byte("acc-1"))
-	if chainAccountAPIKeyRotationKeyNS("route-state", "acc-1", "round-robin") != wantKey {
-		t.Fatalf("key = %s, want %s", chainAccountAPIKeyRotationKeyNS("route-state", "acc-1", "round-robin"), wantKey)
-	}
-	// 不同账户键隔离。
-	if got, err := counter.NextIndex(ctx, "acc-2", "round-robin", 3); err != nil || got != 0 {
-		t.Fatalf("second account NextIndex = (%d, %v), want fresh counter", got, err)
-	}
-
-	// 键集合：round-robin/weighted 两个策略段 + 第二账户的独立键。
-	keys, err := client.Keys(ctx, "juhe-ai:{route-state}:account-api-key:*").Result()
-	if err != nil {
-		t.Fatalf("keys: %v", err)
-	}
-	wantKeys := map[string]bool{
-		wantKey: true,
-		"juhe-ai:{route-state}:account-api-key:weighted:" + base64.RawURLEncoding.EncodeToString([]byte("acc-1")):    true,
-		"juhe-ai:{route-state}:account-api-key:round-robin:" + base64.RawURLEncoding.EncodeToString([]byte("acc-2")): true,
-	}
-	if len(keys) != len(wantKeys) {
-		t.Fatalf("keys = %v, want %v", keys, wantKeys)
-	}
-	for _, key := range keys {
-		if !wantKeys[key] {
-			t.Fatalf("unexpected key %v in %v", key, keys)
-		}
-		ttl, ttlErr := client.TTL(ctx, key).Result()
-		if ttlErr != nil || ttl <= 0 || ttl > 30*24*time.Hour {
-			t.Fatalf("ttl of %s = %v, %v; want within the 30d window", key, ttl, ttlErr)
-		}
-	}
-
-	// nil 客户端：保持引擎的进程内回退。
-	if newChainAPIKeyRotationCounterOrNil(nil, "") != nil {
-		t.Fatal("nil client must yield nil adapter")
 	}
 }

@@ -12,9 +12,7 @@ package main
 //   - WithAccountAPIKeySuccess（2026-09-20 删除）：消费点
 //     Service.RecordCompletedUpstreamAttempt 在当前 Go 运行链无调用方（完成
 //     尝试记账走 chainFinalizationUsage 直投 recorder），端口保持 nil 不产生
-//     任何行为；真实组件 gatewayaccounteffects.AccountAPIKeyEffects 的
-//     RecordSuccess 依赖 SelectedAPIKeyFingerprint 等运行态字段，端口投影
-//     同样不带。端口、字段与其消费块已从 gatewayusage 删除（删除前实现见
+//     任何行为。端口、字段与其消费块已从 gatewayusage 删除（删除前实现见
 //     git 历史）。
 //
 // 本文件只组合既有真实组件，不新增业务语义。

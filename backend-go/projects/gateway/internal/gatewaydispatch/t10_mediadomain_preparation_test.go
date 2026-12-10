@@ -23,25 +23,16 @@ type t10WriteBackAffinityPort struct {
 	GroupAffinityPort
 }
 
-func (t10WriteBackAffinityPort) RememberApiKeyFingerprintAsync(context.Context, string, string, string) {
-}
 func (t10WriteBackAffinityPort) RememberGroupAsync(context.Context, string, string, string) {}
 
 // TestT10EmptyAffinityKeyDisablesSuccessWriteBack：媒体域 preflight 清空亲和
 // 键后，引擎成功侧写回闭包按空键契约返回 nil（链面 nil 检查跳过）——成功后
-// 没有会话/组亲和写回（设计 §8 验收：成功后也没有亲和写回）。
+// 没有会话/组亲和写回（设计 §8 验收：成功后也没有亲和写回）。会话 Key 指纹
+// 写回闭包已随账户多 key 退役删除，仅保留组绑定写回的空键契约断言。
 func TestT10EmptyAffinityKeyDisablesSuccessWriteBack(t *testing.T) {
-	fingerprint := "fp_key_1"
-	account := AccountCandidate{ID: "acc_1", SelectedAPIKeyFingerprint: &fingerprint}
 	port := t10WriteBackAffinityPort{}
-	if got := newConfirmSessionApiKeyFingerprintFunc(port, context.Background(), "", account); got != nil {
-		t.Fatal("空会话键不得构造 Key 指纹写回闭包")
-	}
 	if got := newConfirmGroupAffinityFunc(port, context.Background(), "", "strategy_1", "grp_1"); got != nil {
 		t.Fatal("空组亲和键不得构造组绑定写回闭包")
-	}
-	if got := newConfirmSessionApiKeyFingerprintFunc(port, context.Background(), "aff-key", account); got == nil {
-		t.Fatal("非空键对照组必须构造写回闭包（对话域行为不变）")
 	}
 	if got := newConfirmGroupAffinityFunc(port, context.Background(), "gak", "strategy_1", "grp_1"); got == nil {
 		t.Fatal("非空键对照组必须构造写回闭包（对话域行为不变）")

@@ -1,5 +1,5 @@
-// 全链路验收 Stage 2：mock 故障注入矩阵（计划 §3 R1-R5 / F1-F7 / G1-G2，
-// 全部无真号、无外呼）。所有场景共享一个隔离夹具（真实 gateway + 真实 jobs
+// 全链路验收 Stage 2：mock 故障注入矩阵（计划 §3 R1-R5 / F1-F8 / G1-G2，
+// 全部无真号、无外呼；F6 Key 池 failover 已随多 key 机制退役删除）。所有场景共享一个隔离夹具（真实 gateway + 真实 jobs
 // worker + 场景控制器 mock 上游），资源按场景唯一命名互不干扰；wall budget
 // 由即时 mock 场景与短故障循环保证（单场景最慢 ~15s，为 F7 的同账户重试间隔
 // 与 R5 的 10s 首字截止所必需）。
@@ -902,49 +902,6 @@ func fullchainF5(t *testing.T, f *fullchainFixture) {
 	})
 }
 
-// F6 多 Key 池：首 key 401 / 次 key ok → 同账户服务成功。
-func fullchainF6(t *testing.T, f *fullchainFixture) {
-	firstKey := fullchainUpstreamKey(t, "F6-k1")
-	secondKey := fullchainUpstreamKey(t, "F6-k2")
-	route := f.newRoute("F6", "normal", []fullchainGroupSpec{
-		{accounts: []fullchainAccountSpec{{
-			key: firstKey,
-			extra: map[string]any{
-				"credentials": map[string]any{
-					"api_key":          firstKey,
-					"api_keys":         []any{firstKey, secondKey},
-					"api_key_strategy": "failover",
-				},
-			},
-		}}},
-	}, nil, nil)
-	f.mock.script(firstKey, platformmock.ScenarioStatus401)
-
-	response := f.chat(route.apiKey, chatBody(acceptanceModel, "F6-Key池"))
-	if response.Status != http.StatusOK {
-		t.Fatalf("F6 status=%d body=%s", response.Status, response.Body)
-	}
-	if got := len(f.mock.protocolCallsByKey(firstKey)); got != 1 {
-		t.Fatalf("F6 first key hits=%d want 1", got)
-	}
-	if got := len(f.mock.protocolCallsByKey(secondKey)); got != 1 {
-		t.Fatalf("F6 second key hits=%d want 1", got)
-	}
-
-	t.Run("usage_attribution", func(t *testing.T) {
-		f.requireUsageChain(t)
-		f.waitUsageRecords(t, route.apiKeyID, func(records []fullchainUsageRecord) bool {
-			success := 0
-			for _, record := range records {
-				if record.Success && record.AccountID == route.accountIDs[0] {
-					success++
-				}
-			}
-			return success == 1
-		}, "single success row on the pooled account")
-	})
-}
-
 // F7 候选耗尽：组内全 500 → 客户端 503 统一消息；各账户状态不变。
 func fullchainF7(t *testing.T, f *fullchainFixture) {
 	exhaustA := fullchainUpstreamKey(t, "F7-a")
@@ -1116,8 +1073,8 @@ func TestFullchainStage2Matrix(t *testing.T) {
 	t.Run("F3_system_quota_rate_limited", func(t *testing.T) { fullchainF3(t, f) })
 	t.Run("F4_explicit_error_disabled", func(t *testing.T) { fullchainF4(t, f) })
 	t.Run("F5_committed_stream_no_splice", func(t *testing.T) { fullchainF5(t, f) })
-	t.Run("F6_api_key_pool_failover", func(t *testing.T) { fullchainF6(t, f) })
-	t.Run("F7_candidates_exhausted_503", func(t *testing.T) { fullchainF7(t, f) })
+	// （F6_api_key_pool_failover 已随账户内多 Key 机制退役删除：账户唯一
+	// API Key 直接进账户级失败流水线，Key 池 failover 场景不存在。）	t.Run("F7_candidates_exhausted_503", func(t *testing.T) { fullchainF7(t, f) })
 	t.Run("F8_upstream_content_encoding_none", func(t *testing.T) { fullchainF8(t, f) })
 	t.Run("G1_personal_policy_pool_wait", func(t *testing.T) { fullchainG1(t, f) })
 	t.Run("G2_normal_group_concurrency_next_account", func(t *testing.T) { fullchainG2(t, f) })

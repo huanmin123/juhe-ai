@@ -1100,8 +1100,9 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 			return nil, fmt.Errorf("解密媒体任务账户凭据失败: %w", err)
 		}
 	}
-	entries := chainAccountAPIKeyEntries(m.secret, credentials)
-	account.Credential = chainAPIKeyEntriesFirstKey(entries)
+	// 多 key 池已退役：媒体任务账户凭据只取唯一 api_key。
+	apiKeyText, _ := credentials["api_key"].(string)
+	account.Credential = strings.TrimSpace(apiKeyText)
 	account.Credentials = credentials
 	return &account, nil
 }

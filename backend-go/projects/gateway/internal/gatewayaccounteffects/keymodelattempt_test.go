@@ -2,6 +2,7 @@ package gatewayaccounteffects
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -78,7 +79,7 @@ func (m *mockKeyModelStore) RecordMainProbeFailure(_ context.Context, capability
 	return nil
 }
 
-func (m *mockKeyModelStore) ClearMainProbeFence(context.Context, KeyModelFenceReference, string) (bool, error) {
+func (m *mockKeyModelStore) ClearMainProbeFence(context.Context, KeyModelFenceReference) (bool, error) {
 	return true, nil
 }
 
@@ -253,7 +254,7 @@ func TestAttemptMainProbeWritesFence(t *testing.T) {
 	}
 	dispatcher.mu.Lock()
 	defer dispatcher.mu.Unlock()
-	if dispatcher.fence == nil || dispatcher.fence.OwnerID != "attempt-1" || dispatcher.fence.DispatchRevision != 3 || dispatcher.fence.KeyFingerprint != "fp-1" {
+	if dispatcher.fence == nil || dispatcher.fence.OwnerID != "attempt-1" || dispatcher.fence.DispatchRevision != 3 {
 		t.Fatalf("fence = %+v", dispatcher.fence)
 	}
 	if dispatcher.fence.CapabilityHash != mustCapabilityHash(testCapability()) {
@@ -302,7 +303,7 @@ func TestAttemptRenewalSuccessReschedules(t *testing.T) {
 
 func TestAttemptRecordFailureErrorFallsBackToRelease(t *testing.T) {
 	store := newMockKeyModelStore()
-	store.recordFailureErr = errRedisStateURLRequired()
+	store.recordFailureErr = errors.New("redis 状态 URL 未配置")
 	attempt, _, _ := prepareAttemptForTest(t, store, GatewayKeyModelCapability{AccountID: "acc-1", Capability: testCapability()}, NewGatewayKeyModelFailureBudget())
 	if err := attempt.ReportUpstreamNotComplete(context.Background()); err != nil {
 		t.Fatal(err)

@@ -1,8 +1,11 @@
 import { api } from '@/api/client'
 import { useSubmitAction } from '@/composables/useSubmitAction'
 import { message } from '@/lib/antd'
+import { Modal } from 'ant-design-vue'
+import { h } from 'vue'
 import type {
   AccountAdvancedDetail,
+  AccountBatchCreateResult,
   AccountCreateResult,
   AccountEditBasicDetail,
   AccountListItem,
@@ -17,7 +20,6 @@ import type { AccountResponseInspectionRuleForm } from './accountResponseInspect
 import type { AccountScopeParams } from './accountOperationScope'
 import { exactSupportedModelNames, normalizeSupportedModelInputs, validateSupportedModelInputs } from './accountSupportedModels'
 import {
-  ACCOUNT_API_KEY_BATCH_CREATE_LIMIT,
   buildAccountSavePayload,
   validateAccountLockConfigForm,
   validateAccountSaveForm,
@@ -25,7 +27,7 @@ import {
 } from './accountSavePayload'
 import { validateOpenAICompatibleBaseUrl } from './accountBaseUrlValidation'
 import { capabilityDomainIsMedia } from './accountCapabilityDomains'
-import { normalizedAccountApiKeys } from './accountCredentials'
+import { batchAccountPreviewNames, describeAccountBatchCreateError, extractApiKeysFromText } from './apiKeyPaste'
 import {
   normalizeFormTagNames,
   type AccountModelSelectOption
@@ -118,6 +120,17 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
       reportValidationFailure(lockConfigValidationMessage)
       return
     }
+    // 批量创建入口约束（多 key 退役设计 §5.1/§6，公开面 my-accounts 不提供批量创建）：
+    // 识别到多把 Key 仅在管理面新建（非克隆）入口放行，其余入口要求只保留一把。
+    const batchApiKeys = extractApiKeysFromText(options.form.apiKey)
+    const batchCreate = !options.editingId.value
+      && batchApiKeys.length >= 2
+      && options.isManagementView.value
+      && !options.cloningSourceId?.value
+    if (!options.editingId.value && batchApiKeys.length >= 2 && !batchCreate) {
+      reportValidationFailure('批量创建仅在管理面新建入口支持；请只保留一把 API Key')
+      return
+    }
 
     const advancedDetail = options.editingId.value
       ? options.editingAccountAdvancedDetail.value
@@ -183,6 +196,24 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
         message.success('账户已更新')
         options.modalOpen.value = false
         return
+      } else if (batchCreate) {
+        // 提交前确认（§5.1 告知条款 2026-12-10 修订）：表单内不常驻预览卡片，
+        // 点「创建」时列出编号名，确认才提交、取消中止并保持弹窗。
+        const previewNames = batchAccountPreviewNames(
+          options.form.name.trim() || '账户',
+          batchApiKeys.length
+        )
+        const confirmed = await confirmBatchCreate(batchApiKeys.length, previewNames)
+        // 取消确认：正常返回（submitAction 自动复位 saving），弹窗保持供继续编辑。
+        if (!confirmed) return
+        // 整批原子创建（设计 §6）：请求 = 创建载荷 + apiKeys；响应 = N 个账户摘要
+        //（id/name）。任一账户失败整批回滚，前端弹窗保持打开供修改后重试。
+        const created = await api.accounts.createBatch(
+          { ...payload, apiKeys: batchApiKeys },
+          options.createScopeParams.value
+        )
+        await saveCreatedAccountLockConfigs(created.accounts.map((item) => item.id))
+        showBatchCreateResult(created.accounts)
       } else {
         const created = await createApiKeyAccount(payload)
         await saveCreatedAccountLockConfig(created)
@@ -192,6 +223,19 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
       await options.loadData()
     } catch (error) {
       console.error(error)
+      if (batchCreate) {
+        // 名称冲突（account_batch_name_conflict）与 Key 校验失败
+        //（account_batch_key_invalid）按后端结构化错误逐条呈现（设计 §6）。
+        const batchErrorText = describeAccountBatchCreateError(error)
+        if (batchErrorText) {
+          Modal.error({
+            title: '批量创建失败',
+            content: h('div', { style: 'white-space: pre-wrap' }, batchErrorText),
+            okText: '知道了'
+          })
+          return
+        }
+      }
       message.error(options.extractApiErrorMessage(error, '保存账户失败'))
     }
   })
@@ -427,6 +471,39 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
       : api.myAccounts.create(payload)
   }
 
+  /** 批量创建成功结果（多 key 退役设计 §5.1.4）：列出 N 个编号账户名。 */
+  // 批量创建提交前确认（§5.1 告知条款 2026-12-10 修订）：Modal.confirm 结果经
+  // Promise 桥接——onOk/onCancel 时才落定，取消返回 false 由调用方中止提交。
+  function confirmBatchCreate(count: number, names: string[]): Promise<boolean> {
+    return new Promise((resolve) => {
+      Modal.confirm({
+        title: `将创建 ${count} 个账户`,
+        content: h(
+          'div',
+          { style: 'max-height: 280px; overflow-y: auto; white-space: pre-wrap' },
+          names.join('\n')
+        ),
+        okText: '创 建',
+        cancelText: '取 消',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false)
+      })
+    })
+  }
+
+  function showBatchCreateResult(items: AccountBatchCreateResult['accounts']): void {
+    const lines = items.map((item, index) => `${index + 1}. ${item.name}`)
+    Modal.success({
+      title: `已批量创建 ${items.length} 个账户`,
+      content: h(
+        'div',
+        { style: 'max-height: 280px; overflow-y: auto; white-space: pre-wrap' },
+        lines.join('\n')
+      ),
+      okText: '知道了'
+    })
+  }
+
   return {
     lastValidationFailure,
     saveAccount,
@@ -438,8 +515,7 @@ export function validateBasicEditCredentialFields(form: AccountFormModel): strin
   if (!form.baseUrl.trim()) return '请填写 Base URL'
   const baseUrlValidation = validateOpenAICompatibleBaseUrl(form.baseUrl)
   if (baseUrlValidation) return baseUrlValidation
-  const apiKeyCount = normalizedAccountApiKeys(form).length
-  if (apiKeyCount > ACCOUNT_API_KEY_BATCH_CREATE_LIMIT) return `单个账户最多配置 ${ACCOUNT_API_KEY_BATCH_CREATE_LIMIT} 个 API Key`
+  if (!form.apiKey.trim()) return '请填写 API Key'
   return undefined
 }
 

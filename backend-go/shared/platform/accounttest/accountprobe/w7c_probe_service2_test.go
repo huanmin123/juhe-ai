@@ -1,7 +1,7 @@
 package accountprobe
 
 // w7c third wave: images/anthropic/gemini execute arms, interrupted reads,
-// attemptStaged escalation, buildUpstreamURL branches, and the limited
+// staged escalation, buildUpstreamURL branches, and the limited
 // quota-message rule.
 
 import (
@@ -159,16 +159,18 @@ func (t *w7cCaptureTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	}, nil
 }
 
-func TestW7CAttemptStagedAndReadArms(t *testing.T) {
-	// attemptStaged returns the first success and skips later stages.
+func TestW7CStagedProbeAndReadArms(t *testing.T) {
+	// probeFixedKey returns the first success and skips later stages.
 	okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + challengeAnswerFromRequest(r) + `"},"finish_reason":"stop"}]}`))
 	}))
 	defer okServer.Close()
 	view := probeView(okServer.URL)
-	view.FixedKey = &view.APIKeyEntries[0]
 	service := newTestService(t, &fakeSource{view: view})
-	observation := service.attemptStaged(context.Background(), view, &view.APIKeyEntries[0])
+	observation, err := service.probeFixedKey(context.Background(), view, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if observation == nil || !observation.Result.Success {
 		t.Fatalf("staged success: %+v", observation)
 	}
@@ -197,7 +199,7 @@ func TestW7CAttemptStagedAndReadArms(t *testing.T) {
 	}))
 	defer hijack.Close()
 	hijackView := probeView(hijack.URL)
-	_, err = service.executeAttempt(context.Background(), hijackView, &hijackView.APIKeyEntries[0], 5*time.Second, false)
+	_, err = service.executeAttempt(context.Background(), hijackView, 5*time.Second, false)
 	if err != nil {
 		t.Fatalf("interrupted read: %v", err)
 	}
@@ -286,12 +288,8 @@ func TestW7CHybridAndLimitedArms(t *testing.T) {
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + challengeAnswerFromRequest(r) + `"},"finish_reason":"stop"}]}`))
 	}))
 	defer server.Close()
-	poolView := probeView(server.URL)
-	poolView.APIKeyEntries = []KeyEntry{
-		{Key: "sk-1", Fingerprint: "fp-1", Index: 0},
-		{Key: "sk-2", Fingerprint: "fp-2", Index: 1},
-	}
-	observation, err := failingProbe(t, &fakeSource{view: poolView}).ProbeAccountView(context.Background(), accountquality.ProbeRequest{AccountID: "acc-1"})
+	accountView := probeView(server.URL)
+	observation, err := failingProbe(t, &fakeSource{view: accountView}).ProbeAccountView(context.Background(), accountquality.ProbeRequest{AccountID: "acc-1"})
 	if err != nil || observation == nil || !observation.Result.Success {
 		t.Fatalf("ProbeAccountView: %+v %v", observation, err)
 	}

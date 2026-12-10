@@ -54,7 +54,6 @@ func (l *fakeLogger) findByEvent(event string) *logEvent {
 type mockReader struct {
 	accounts map[string]*AccountForTest
 	group    map[string]*OpenAIAccountCandidate
-	keys     map[string]bool // "candidateID|fingerprint|apiKey"
 }
 
 func (m *mockReader) FindAccountForTest(ctx context.Context, accountID string) (*AccountForTest, error) {
@@ -62,9 +61,6 @@ func (m *mockReader) FindAccountForTest(ctx context.Context, accountID string) (
 }
 func (m *mockReader) FindAccountForGroup(ctx context.Context, groupID, accountID, systemAccountID string) (*OpenAIAccountCandidate, error) {
 	return m.group[accountID], nil
-}
-func (m *mockReader) HasAPIKeyEntry(ctx context.Context, candidate *OpenAIAccountCandidate, fingerprint, apiKey string) (bool, error) {
-	return m.keys[candidate.ID+"|"+fingerprint+"|"+apiKey], nil
 }
 
 type mockProber struct {
@@ -104,65 +100,6 @@ func (m *mockPrecheckMutation) MarkPrecheckTemporaryUnavailable(ctx context.Cont
 	m.inputs = append(m.inputs, input)
 	return m.result, nil
 }
-
-type mockCooldownCandidates struct {
-	candidates []CooldownProbeCandidate
-}
-
-func (m *mockCooldownCandidates) ListDueForProbe(ctx context.Context, limit int) ([]CooldownProbeCandidate, error) {
-	if limit < len(m.candidates) {
-		return m.candidates[:limit], nil
-	}
-	return m.candidates, nil
-}
-
-type mockCooldownMutation struct {
-	mu        sync.Mutex
-	success   KeyMutationResult
-	failures  int
-	deferred  int
-	lastDefer *KeyDeferInput
-	lastFail  *KeyFailureInput
-}
-
-func (m *mockCooldownMutation) RecordKeySuccess(ctx context.Context, input KeySuccessInput) (KeyMutationResult, error) {
-	return m.success, nil
-}
-func (m *mockCooldownMutation) RecordKeyFailure(ctx context.Context, input KeyFailureInput) (KeyMutationResult, error) {
-	m.mu.Lock()
-	m.failures++
-	m.lastFail = &input
-	m.mu.Unlock()
-	return KeyMutationResult{Changed: true}, nil
-}
-func (m *mockCooldownMutation) DeferKeyProbe(ctx context.Context, input KeyDeferInput) (KeyMutationResult, error) {
-	m.mu.Lock()
-	m.deferred++
-	m.lastDefer = &input
-	m.mu.Unlock()
-	return KeyMutationResult{Changed: true}, nil
-}
-
-func (m *mockCooldownMutation) failSnapshot() *KeyFailureInput {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.lastFail == nil {
-		return nil
-	}
-	copied := *m.lastFail
-	return &copied
-}
-
-func (m *mockCooldownMutation) deferSnapshot() *KeyDeferInput {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.lastDefer == nil {
-		return nil
-	}
-	copied := *m.lastDefer
-	return &copied
-}
-
 func baseAccount(id string) *AccountForTest {
 	return &AccountForTest{
 		ID: id, Name: "账户-" + id, Status: AccountStatusActive, Schedulable: true,
@@ -311,198 +248,6 @@ func TestPrecheckRecentDedup(t *testing.T) {
 	waitFor(t, func() bool { return logger.findByEvent("background_account_quality_failure_precheck_discarded") != nil })
 	if runner.Enqueue(precheckCandidate("acc-1")) {
 		t.Fatal("30 分钟内重复入队应被拒绝")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// cooldown-retest
-
-func cooldownCandidate(accountID, fingerprint, apiKey string) CooldownProbeCandidate {
-	return CooldownProbeCandidate{
-		AccountID: accountID, AccountName: "账户-" + accountID, KeyFingerprint: fingerprint, KeyIndex: 0,
-		APIKey: apiKey, Status: AccountStatusRateLimited,
-		NextProbeAt: "2026-09-04T07:00:00.000Z", StateUpdatedAt: "2026-09-04T07:00:00.000Z",
-		AccountConfigRevision: 3, ProbeClaimToken: "token-1", ProbeClaimedUntil: "2026-09-04T07:05:00.000Z",
-	}
-}
-
-func cooldownReader() *mockReader {
-	return &mockReader{
-		accounts: map[string]*AccountForTest{"acc-1": baseAccount("acc-1")},
-		group:    map[string]*OpenAIAccountCandidate{"acc-1": dispatchCandidate("acc-1")},
-		keys:     map[string]bool{"acc-1|fp-1|sk-key": true},
-	}
-}
-
-func TestCooldownRestoresOnSuccess(t *testing.T) {
-	logger := &fakeLogger{}
-	prober := &mockProber{observation: successObservation()}
-	mutation := &mockCooldownMutation{}
-	runner := NewCooldownRetestRunner(CooldownDeps{
-		Logger: logger, Reader: cooldownReader(), Prober: prober, Mutation: mutation,
-		Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 4 }, QueueWorkers: 1,
-	})
-	runner.Enqueue(cooldownCandidate("acc-1", "fp-1", "sk-key"), 24)
-	waitFor(t, func() bool { return logger.findByEvent("background_account_api_key_cooldown_retest_restored") != nil })
-	if mutation.success.Changed {
-		// RecordKeySuccess mock 默认 zero 值，这里只验证事件。
-		_ = mutation
-	}
-	if prober.lastRequest.TrafficSource != "cooldown_retest" || prober.lastRequest.FixedKeyFingerprint != "fp-1" {
-		t.Fatalf("探针请求应钉住 Key: %+v", prober.lastRequest)
-	}
-}
-
-func TestCooldownQuotaExplicitReset(t *testing.T) {
-	logger := &fakeLogger{}
-	status := 402
-	body := `{"error":{"code":"insufficient_quota","message":"余额不足","reset_at":1798000000}}`
-	prober := &mockProber{observation: &ProbeObservation{
-		Result:   ProbeResult{Success: false, StatusCode: &status, ResponseBodyText: body},
-		Evidence: ProbeEvidence{HasRealUpstreamAttempt: true, UpstreamCompleted: true, UpstreamStatus: 402},
-	}}
-	mutation := &mockCooldownMutation{}
-	runner := NewCooldownRetestRunner(CooldownDeps{
-		Logger: logger, Reader: cooldownReader(), Prober: prober, Mutation: mutation,
-		Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 4 }, QueueWorkers: 1,
-	})
-	runner.Enqueue(cooldownCandidate("acc-1", "fp-1", "sk-key"), 24)
-	waitFor(t, func() bool { return mutation.failSnapshot() != nil })
-	last := mutation.failSnapshot()
-	if last.Status != AccountStatusRateLimited || last.ErrorCode != QuotaRecoveryExplicitErrorCode {
-		t.Fatalf("explicit_reset 状态/错误码不符: %+v", last)
-	}
-	if last.CooldownUntil == "" {
-		t.Fatal("explicit_reset 应带上游冷却时间")
-	}
-	event := logger.findByEvent("background_account_api_key_quota_retest_failed")
-	if event == nil || event.message != "API Key 额度仍不足，已严格按上游恢复时间等待下次复测" {
-		t.Fatalf("文案不符: %+v", event)
-	}
-}
-
-func TestCooldownQuotaRecoveryTimeout(t *testing.T) {
-	logger := &fakeLogger{}
-	status := 402
-	prober := &mockProber{observation: &ProbeObservation{
-		Result:   ProbeResult{Success: false, StatusCode: &status, Message: "insufficient quota"},
-		Evidence: ProbeEvidence{HasRealUpstreamAttempt: true, UpstreamCompleted: true, UpstreamStatus: 402},
-	}}
-	mutation := &mockCooldownMutation{}
-	runner := NewCooldownRetestRunner(CooldownDeps{
-		Logger: logger, Reader: cooldownReader(), Prober: prober, Mutation: mutation,
-		Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 4 }, QueueWorkers: 1,
-	})
-	candidate := cooldownCandidate("acc-1", "fp-1", "sk-key")
-	// 上次错误码为 generic 且恢复已开始超过 30 天 → 判定超时。
-	candidate.LastErrorCode = QuotaRecoveryGenericErrorCode
-	candidate.RecoveryStartedAt = "2026-07-01T00:00:00.000Z"
-	runner.Enqueue(candidate, 24)
-	waitFor(t, func() bool { return mutation.failSnapshot() != nil })
-	last := mutation.failSnapshot()
-	if last.Status != AccountStatusError || last.ErrorCode != QuotaRecoveryTimeoutErrorCode || last.CooldownUntil != "" {
-		t.Fatalf("30 天超时收口不符: %+v", last)
-	}
-	event := logger.findByEvent("background_account_api_key_quota_recovery_timeout")
-	if event == nil || event.message != "API Key 额度连续确认失败已达到 30 天，进入人工恢复的异常状态" {
-		t.Fatalf("文案不符: %+v", event)
-	}
-}
-
-func TestCooldownTransportFailureRecords(t *testing.T) {
-	logger := &fakeLogger{}
-	// 传输不完整（连接失败，无完整 framing）→ upstream_failure → 记失败。
-	prober := &mockProber{observation: &ProbeObservation{
-		Result:   ProbeResult{Success: false, ErrorCode: "upstream_500", Message: "Internal Server Error", TraceID: "trace-1"},
-		Evidence: ProbeEvidence{HasRealUpstreamAttempt: true, TransportFailureKind: TransportFailureConnection},
-	}}
-	mutation := &mockCooldownMutation{}
-	runner := NewCooldownRetestRunner(CooldownDeps{
-		Logger: logger, Reader: cooldownReader(), Prober: prober, Mutation: mutation,
-		Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 4 }, QueueWorkers: 1,
-	})
-	runner.Enqueue(cooldownCandidate("acc-1", "fp-1", "sk-key"), 24)
-	waitFor(t, func() bool { return mutation.failSnapshot() != nil })
-	last := mutation.failSnapshot()
-	// 无前次额度错误码 → breakQuotaRecoveryWindow=false（与 Node 一致）。
-	if last.Status != AccountStatusTemporaryUnavail || last.ErrorCode != "upstream_500" || last.BreakQuotaRecoveryWindow {
-		t.Fatalf("upstream_failure 记录不符: %+v", last)
-	}
-	if last.ProbeOutcome != "upstream_failure" {
-		t.Fatalf("probeOutcome 不符: %s", last.ProbeOutcome)
-	}
-}
-
-func TestCooldownNeutralDefers(t *testing.T) {
-	logger := &fakeLogger{}
-	// 探针任务失败（无上游尝试）→ probe_task_failure → defer 60s。
-	prober := &mockProber{observation: &ProbeObservation{Result: ProbeResult{}, Evidence: ProbeEvidence{}}}
-	mutation := &mockCooldownMutation{}
-	runner := NewCooldownRetestRunner(CooldownDeps{
-		Logger: logger, Reader: cooldownReader(), Prober: prober, Mutation: mutation,
-		Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 4 }, QueueWorkers: 1,
-	})
-	runner.Enqueue(cooldownCandidate("acc-1", "fp-1", "sk-key"), 24)
-	waitFor(t, func() bool { return mutation.deferSnapshot() != nil })
-	if mutation.deferSnapshot().DelaySeconds != CooldownDefaultDeferSeconds {
-		t.Fatalf("中性结果默认顺延 60s: %d", mutation.deferSnapshot().DelaySeconds)
-	}
-	if logger.findByEvent("background_account_api_key_cooldown_retest_task_failed") == nil {
-		t.Fatal("应有 task_failed 事件")
-	}
-}
-
-func TestCooldownDiscardPaths(t *testing.T) {
-	t.Run("凭据已轮换", func(t *testing.T) {
-		logger := &fakeLogger{}
-		reader := cooldownReader()
-		reader.keys = map[string]bool{} // Key 不存在
-		prober := &mockProber{}
-		runner := NewCooldownRetestRunner(CooldownDeps{
-			Logger: logger, Reader: reader, Prober: prober, Mutation: &mockCooldownMutation{},
-			Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 4 }, QueueWorkers: 1,
-		})
-		runner.Enqueue(cooldownCandidate("acc-1", "fp-1", "sk-key"), 24)
-		waitFor(t, func() bool {
-			return logger.findByEvent("background_account_api_key_cooldown_retest_stale_credential_discarded") != nil
-		})
-		if prober.calls != 0 {
-			t.Fatal("凭据轮换不应触发探针")
-		}
-	})
-	t.Run("账户已失效", func(t *testing.T) {
-		logger := &fakeLogger{}
-		reader := &mockReader{accounts: map[string]*AccountForTest{"acc-1": {ID: "acc-1", Status: AccountStatusError, Schedulable: false}}}
-		runner := NewCooldownRetestRunner(CooldownDeps{
-			Logger: logger, Reader: reader, Prober: &mockProber{}, Mutation: &mockCooldownMutation{},
-			Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 4 }, QueueWorkers: 1,
-		})
-		runner.Enqueue(cooldownCandidate("acc-1", "fp-1", "sk-key"), 24)
-		waitFor(t, func() bool { return logger.findByEvent("background_account_api_key_cooldown_retest_discarded") != nil })
-	})
-}
-
-func TestCooldownScanRespectsSlots(t *testing.T) {
-	logger := &fakeLogger{}
-	mutation := &mockCooldownMutation{}
-	runner := NewCooldownRetestRunner(CooldownDeps{
-		Logger: logger, Reader: cooldownReader(), Prober: &mockProber{observation: successObservation()},
-		Mutation: mutation,
-		Candidates: &mockCooldownCandidates{candidates: []CooldownProbeCandidate{
-			cooldownCandidate("acc-1", "fp-1", "sk-key"),
-			cooldownCandidate("acc-1", "fp-2", "sk-key2"),
-			cooldownCandidate("acc-1", "fp-3", "sk-key3"),
-		}},
-		Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 2 }, QueueWorkers: 1,
-	})
-	if err := runner.Scan(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool { return logger.findByEvent("background_account_api_key_cooldown_retest_completed") != nil })
-	event := logger.findByEvent("background_account_api_key_cooldown_retest_completed")
-	// 队列空闲 → 槽位 2，limit=min(batch=10, slots=2)=2。
-	if event.fields["candidateCount"] != 2 {
-		t.Fatalf("候选应按剩余槽位圈定为 2: %v", event.fields)
 	}
 }
 
@@ -672,9 +417,6 @@ func (b *blockingReader) FindAccountForTest(ctx context.Context, accountID strin
 }
 func (b *blockingReader) FindAccountForGroup(ctx context.Context, groupID, accountID, systemAccountID string) (*OpenAIAccountCandidate, error) {
 	return nil, nil
-}
-func (b *blockingReader) HasAPIKeyEntry(ctx context.Context, candidate *OpenAIAccountCandidate, fingerprint, apiKey string) (bool, error) {
-	return false, nil
 }
 
 // cleanupRunner 在测试结束时排空队列（不阻断用例执行）。

@@ -60,8 +60,8 @@ assert.doesNotMatch(
   '克隆凭据选项类型不得容纳建号秘密'
 )
 assert.match(loaderSource, /const credentials = account\.credentialOptions/)
-assert.match(basicLoaderSource, /apiKeyStrategy:\s*parseAccountApiKeyStrategy\(credentials\)/, '编辑 loader 必须使用统一 API Key 策略解析')
-assert.match(cloneLoaderSource, /apiKeyStrategy:\s*parseAccountApiKeyStrategy\(credentials\)/, '克隆 loader 必须使用统一 API Key 策略解析')
+assert.match(basicLoaderSource, /apiKey:\s*asString\(credentials\.api_key\)\s*\?\?\s*''/, '编辑 loader 必须回填唯一 api_key')
+assert.match(cloneLoaderSource, /apiKey:\s*''/, '克隆语义为单 key 元数据回显，Key 由用户重建时单把填入')
 assert.match(
   cloneLoaderSource,
   /const providerProtocolProfileId = String\(account\.providerProtocolProfileId \?\? ''\)\.trim\(\)/,
@@ -77,7 +77,16 @@ assert.doesNotMatch(
   /providerIdentity|profileForConnectionPreset|PresetForProfileID|PresetProfileID/,
   '克隆 loader 不得在前端反查 preset 与档案映射（T254 单一映射在 registry）'
 )
-assert.equal((loaderSource.match(/function parseAccountApiKeyStrategy\(/g) ?? []).length, 1, 'API Key 策略解析函数只能定义一处')
+assert.doesNotMatch(
+  loaderSource,
+  /parseAccountApiKeyStrategy|cloneAccountApiKeySlots|cloneAccountApiKeyWeights/,
+  'API Key 池策略与槽位解析已随多 key 机制退役（多 key 退役设计 §5.8）'
+)
+assert.doesNotMatch(
+  cloneOptionsTypeSource,
+  /api_key_count|api_key_strategy|api_key_weights/,
+  '克隆凭据选项类型不得保留多 Key 池字段'
+)
 
 const defaults = defaultAccountForm('gpt', 'openai', providers)
 const context: AccountCloneContext = {
@@ -91,9 +100,6 @@ const context: AccountCloneContext = {
   notes: '只复制表单配置',
   status: 'active',
   credentialOptions: {
-    api_key_count: 2,
-    api_key_strategy: 'weighted_round_robin',
-    api_key_weights: [3, 7],
     base_url: 'https://api.openai.com/v1',
     supported_endpoint_modes: ['responses_json', 'responses_sse'],
     service_tier_override: 'priority',
@@ -131,10 +137,7 @@ const loaded = buildAccountCloneFormLoad({
   selectedGroup: { id: context.boundGroupId!, name: context.boundGroupName! }
 })
 assert.equal(loaded.patch.baseUrl, 'https://api.openai.com/v1')
-assert.equal(loaded.patch.apiKey, '')
-assert.deepEqual(loaded.patch.apiKeys, ['', ''])
-assert.equal(loaded.patch.apiKeyStrategy, 'weighted_round_robin')
-assert.deepEqual(loaded.patch.apiKeyWeights, [3, 7])
+assert.equal(loaded.patch.apiKey, '', '克隆不回填来源 Key，Key 由用户重建时单把填入（多 key 退役设计 §5.8）')
 assert.equal(loaded.patch.protocolFamily, 'openai')
 assert.equal(loaded.patch.status, 'active')
 assert.equal(loaded.patch.serviceTierOverride, 'priority')
@@ -147,7 +150,6 @@ assert.equal(loaded.patch.balanceQueryRemainingPointer, '/data/remaining')
 assert.equal(loaded.patch.balanceQueryDivisor, '100')
 assert.equal(loaded.patch.groupId, 'group-clone-source')
 assert.deepEqual(loaded.patch.group, { id: 'group-clone-source', name: '克隆来源分组' })
-loaded.patch.apiKeys = ['clone-key-a', 'clone-key-b']
 const savePayload = buildAccountSavePayload({
   accounts: [],
   form: loaded.patch,
@@ -157,35 +159,14 @@ const savePayload = buildAccountSavePayload({
 })
 assert.equal(savePayload.groupId, 'group-clone-source', '克隆保存请求必须携带来源分组')
 assert.equal(savePayload.status, 'active', '克隆保存请求必须携带来源状态')
-assert.equal(savePayload.credentials.api_key_strategy, 'weighted_round_robin', '克隆保存请求必须携带 API Key 池策略')
-assert.deepEqual(savePayload.credentials.api_key_weights, [3, 7], '克隆保存请求必须携带 API Key 池权重')
-assert.equal(savePayload.balanceQueryEnabled, true, '多 API Key 余额查询不再被前端自动停用，克隆必须保留来源启用状态')
-assert.equal(savePayload.balanceQueryConfig?.adapter, 'custom', '克隆保存请求必须透传余额查询配置')
-
-const roundRobinContext: AccountCloneContext = {
-  ...context,
-  id: 'account-clone-round-robin-source',
-  credentialOptions: {
-    ...context.credentialOptions,
-    api_key_strategy: 'round_robin'
-  }
-}
-const roundRobinLoaded = buildAccountCloneFormLoad({
-  account: roundRobinContext,
-  defaults,
-  providers,
-  selectedGroup: { id: context.boundGroupId!, name: context.boundGroupName! }
-})
-assert.equal(roundRobinLoaded.patch.apiKeyStrategy, 'round_robin', '克隆表单必须回显轮询策略')
-roundRobinLoaded.patch.apiKeys = ['round-robin-key-a', 'round-robin-key-b']
-const roundRobinSavePayload = buildAccountSavePayload({
-  accounts: [],
-  form: roundRobinLoaded.patch,
-  errorPolicyRules: roundRobinLoaded.errorPolicyRules,
-  responseInspectionRules: roundRobinLoaded.responseInspectionRules,
-  providers
-})
-assert.equal(roundRobinSavePayload.credentials.api_key_strategy, 'round_robin', '克隆保存请求必须保留轮询策略')
+assert.equal('api_key' in savePayload.credentials, false, '克隆保存不回填来源 Key：空 Key 凭据经 compact 丢弃（键不存在），由用户重建时填入（多 key 退役设计 §5.8）')
+assert.equal('api_key_strategy' in savePayload.credentials, false, '克隆保存不得再提交 API Key 池策略')
+assert.equal(
+  'balanceQueryEnabled' in savePayload,
+  false,
+  '克隆保存态无 Key（Key 由用户重建时填入）：余额配置按「无 Key 不提交」契约整体缺席，而非被前端停用；表单层透传已由上方 loaded.patch 断言覆盖（多 key 退役设计 §5.8）'
+)
+assert.equal('balanceQueryConfig' in savePayload, false, '克隆态无 Key 时余额查询配置随同一契约不提交')
 
 // T254：媒体 preset（openspeech/ark 等）的档案身份由后端 clone-context 按
 // registry 投影；前端原样装载，不再用回显 preset 反查档案。后端缺投影时保持

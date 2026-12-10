@@ -34,6 +34,12 @@ type createIndexSpec struct {
 // EnsurePostgresFilteredOnline 与 EnsurePostgresFiltered 同语义，但加法相中的
 // CREATE INDEX 走 CONCURRENTLY（专用连接、逐条、不在事务内），其余语句仍按
 // 既有语句级锁重试执行。只应由 upgrade --phase=expand --online 调用。
+//
+// 与 EnsurePostgresFiltered 的尾部钩子差异（T336/BUG-0386 裁决）：能力域形状
+// 校验照常执行（纯读，无锁副作用）；usage_records 存量分区 autovacuum 回填
+// 不挂——首次新增 reloptions 的 ALTER SET 实测取 AccessExclusiveLock（毫秒级
+// 元数据锁，阻塞读写），不能进入在线窗口；该库由下一次 ensure-schema 补齐
+// 终态（见 pg_schema_usage_reloptions.go）。
 func EnsurePostgresFilteredOnline(ctx context.Context, db *sql.DB, phase EnsurePhase) (PGResult, error) {
 	createdSchemas := make(map[string]bool)
 	executed := 0

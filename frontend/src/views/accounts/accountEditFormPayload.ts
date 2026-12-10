@@ -6,7 +6,6 @@ import type {
   ProviderModelReasoningEffort,
   ProviderModelServiceTier
 } from '@/types/domain'
-import { asString } from './accountBasicFormatters'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import type { AccountFormModel } from './accountFormTypes'
 import { normalizeAccountModelMappings } from './accountModelMappingInput'
@@ -135,21 +134,4 @@ export function normalizeFormTagNames(value: string[]): string[] {
 
 function stableTagKey(value: string[]): string {
   return normalizeFormTagNames(value).sort().join('\n')
-}
-
-export function accountApiKeysForForm(credentials: Record<string, unknown>): string[] {
-  const values = Array.isArray(credentials.api_keys)
-    ? credentials.api_keys
-    : [credentials.api_key]
-  const keys = values.map((value) => asString(value) ?? '').filter(Boolean)
-  return keys.length ? keys : ['']
-}
-
-export function accountApiKeyWeightsForForm(credentials: Record<string, unknown>): number[] {
-  const keys = accountApiKeysForForm(credentials)
-  const rawWeights = Array.isArray(credentials.api_key_weights) ? credentials.api_key_weights : []
-  return keys.map((_, index) => {
-    const value = Number(rawWeights[index] ?? 1)
-    return Number.isInteger(value) ? Math.min(100, Math.max(1, value)) : 1
-  })
 }

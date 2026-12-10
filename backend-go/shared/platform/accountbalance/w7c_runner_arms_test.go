@@ -99,13 +99,9 @@ func TestW7CCandidateEligibilityMatrix(t *testing.T) {
 		t.Fatalf("eligibility report: %#v", report)
 	}
 
-	// 多 Key 放宽（设计 AI账户上游余额查询设计.md §3.4）：keyCount>=1 的候选
-	// 不再被单 Key 硬门禁拒绝，照常进入执行链（逐 Key 执行由执行核心承担）。
-	multiKey := w7cBalanceCandidate(t, store, "w7c-keys", func(c *Candidate) { c.APIKeyCount = 2 })
-	report, err = runner.RunPeriodic(context.Background(), []Candidate{multiKey})
-	if err != nil || report.Executed != 1 || len(report.Errors) != 0 {
-		t.Fatalf("multi-key candidate must stay eligible: %#v %v", report, err)
-	}
+	// 账户多 key 退役（2026-12-10）：原「多 Key 放宽」（APIKeyCount>=1 候选
+	// 照常执行）回归随 api_keys 凭据池删除；凭据恒为账户唯一 api_key，
+	// 资格与执行语义由上方标准候选用例覆盖。
 
 	first := w7cBalanceCandidate(t, store, "w7c-first", func(c *Candidate) { c.FirstProbe = false; c.BalanceEnabled = false })
 	report, err = runner.RunFirstProbe(context.Background(), []Candidate{first})

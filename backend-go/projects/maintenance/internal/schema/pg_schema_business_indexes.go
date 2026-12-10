@@ -528,38 +528,10 @@ BEGIN
 END
 $do$`,
 	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE UNIQUE INDEX IF NOT EXISTS idx_account_api_key_runtime_unique
-      ON account_api_key_runtime_states(account_id, key_fingerprint)`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE INDEX IF NOT EXISTS idx_account_api_key_runtime_status
-      ON account_api_key_runtime_states(account_id, status, cooldown_until)`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE INDEX IF NOT EXISTS idx_account_api_key_runtime_probe
-      ON account_api_key_runtime_states(account_id, status, next_probe_at ASC, updated_at ASC, key_index ASC)
-      WHERE next_probe_at IS NOT NULL`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE INDEX IF NOT EXISTS idx_account_api_key_runtime_probe_claim
-      ON account_api_key_runtime_states(status, next_probe_at ASC, probe_claimed_until ASC)
-      WHERE next_probe_at IS NOT NULL`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE INDEX IF NOT EXISTS idx_account_api_key_runtime_owner
-      ON account_api_key_runtime_states(system_account_id, account_id)`,
-	},
+	// 账户内多 Key 运行态五枚索引（idx_account_api_key_runtime_unique / status /
+	// probe / probe_claim / owner）2026-12-10 随 account_api_key_runtime_states
+	// 表退役（AI账户多key退役与批量多账户创建设计 §7.3，revision 46）：fresh
+	// DDL 不再创建，存量索引随破坏相 DROP TABLE 一并消失，无需独立 DROP INDEX。
 	{
 		SchemaName: "juhe_business",
 		Source:     "business",

@@ -82,8 +82,7 @@ type PatchInput struct {
 	CredentialsPresent   bool
 	// CredentialsPatch marks the credentialsPatch input (BUG-0175 D-164):
 	// null patch keys delete fields from the current record, while the legacy
-	// credentials input pre-merges through mergeAccountCredentialsForUpdate
-	// (D-165 pool replacement).
+	// credentials input pre-merges through mergeAccountCredentialsForUpdate.
 	CredentialsPatch bool
 	// SupportedModelItems 是管理 API 的支持项对象载荷（自定义模型与模型映射
 	// 设计 §11.2，{model, matchMode}）。SupportedModelsPresent 表示显式提交
@@ -613,14 +612,15 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 	// balanceIdentityChangedFlag 供提交后的余额快照清理端口使用（缺口 2）。
 	balanceIdentityChangedFlag := false
 	// 连接面拆分（归档 :556-579）：connectionChanged 在凭据/代理两段之后按
-	// connectionsChanged || proxyChanged || baseURLChanged ||
-	// (apiKeyMembershipChanged && !retainedActiveAPIKey) 组装，见下方状态机
-	// 分支。connections 整替换同样是连接事实变化，必须并入终值；resolvedPatchConnections
-	// 保留到凭据段外层，供 connections-only 请求同步凭据影子副本。
+	// proxyChanged || baseURLChanged || apiKeyMembershipChanged 组装，见下方
+	// 状态机分支。connections 整替换同样是连接事实变化，必须并入终值；
+	// resolvedPatchConnections 保留到凭据段外层，供 connections-only 请求同步
+	// 凭据影子副本。
 	proxyChanged := false
 	baseURLChanged := false
+	// apiKeyMembershipChanged 在单 Key 契约下承载「api_key 值变化」语义
+	// （多 key 退役设计 §5.2），沿用既有 pending_test 联动状态机。
 	apiKeyMembershipChanged := false
-	retainedActiveAPIKey := false
 	connectionChanged := false
 	supportedModelsChanged := false
 	modelMappingsChanged := false
@@ -1300,7 +1300,7 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 		// 归档 patchOwnerAccountInTransaction（account-management-patch
 		// .repository.ts:338-345）：credentialsPatch 走 null=删键合并，
 		// legacy credentials 走 mergeAccountCredentialsForUpdate 预合并
-		// （api_key 单 Key 替换清空旧池，BUG-0175 D-164/D-165）。
+		//（单 Key 全量语义，池键替换分支随多 Key 退役删除）。
 		var next Credentials
 		if input.CredentialsPresent {
 			requested := input.Credentials
@@ -1362,7 +1362,10 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 			if credentialValueJSONText(current["base_url"]) != credentialValueJSONText(normalized["base_url"]) {
 				baseURLChanged = true
 			}
-			if !accountApiKeyPoolMembershipEqual(current, normalized) {
+			// 单 Key 凭据变更语义（多 key 退役设计 §5.2）：api_key 值变化即视同
+			// 连接事实变化，进入既有 pending_test + 激活检查联动；池成员比较随
+			// 多 Key 退役删除。
+			if credentialValueJSONText(current["api_key"]) != credentialValueJSONText(normalized["api_key"]) {
 				apiKeyMembershipChanged = true
 			}
 			if credentialValueJSONText(current["supported_endpoint_modes"]) != credentialValueJSONText(normalized["supported_endpoint_modes"]) {
@@ -1541,29 +1544,14 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 	// 映射保存契约的一部分（模型测试账户的检查形态/连接 mode 校验仍在）。
 
 	// 连接面组装 + 状态机（归档 account-management-patch.repository.ts
-	// :556-637）：connectionChanged = 代理切换 || base_url 变化 || (Key 池
-	// 成员轮换且没有保留的活跃 Key)。当连接变化、没有显式 status 输入且调度
-	// 后状态不是 disabled 时，账户被推入 pending_test 等待后台健康检查；
-	// status/schedulable 随后驱动 nextRuntimeState 归一化（缺口登记的
-	// 冷却/错误态归一化分支链）。
-	if apiKeyMembershipChanged && !baseURLChanged && !proxyChanged &&
-		row.status == "active" && row.schedulable == 1 {
-		poolCredentials := currentCredentials
-		if credentialsChanged {
-			poolCredentials = nextCredentials
-		}
-		if isAccountAPIKeyPoolIsolationEnabled(row.providerCode, row.connectionDriverCode,
-			row.protocolCode, row.protocolVersion, poolCredentials) {
-			retained, err := s.hasRetainedActiveAccountAPIKeyState(ctx, tx, row.id,
-				currentCredentials, poolCredentials)
-			if err != nil {
-				return nil, err
-			}
-			retainedActiveAPIKey = retained
-		}
-	}
+	// :556-637）：connectionChanged = 代理切换 || base_url 变化 || api_key 变化。
+	// 单 Key 凭据变更语义（多 key 退役设计 §5.2）：api_key 值变化即推入
+	// pending_test，Key 池成员保留臂（retainedActiveAPIKey）随多 Key 退役删除。
+	// 当连接变化、没有显式 status 输入且调度后状态不是 disabled 时，账户被推入
+	// pending_test 等待后台健康检查；status/schedulable 随后驱动
+	// nextRuntimeState 归一化（缺口登记的冷却/错误态归一化分支链）。
 	connectionChanged = proxyChanged || baseURLChanged ||
-		(apiKeyMembershipChanged && !retainedActiveAPIKey) || patchConnectionPlan != nil
+		apiKeyMembershipChanged || patchConnectionPlan != nil
 
 	hasStatusInput := input.Status != nil
 	requestedStatus := row.status
@@ -2787,26 +2775,6 @@ func (s *Store) loadAccountModelMappings(ctx context.Context, q queryer, account
 		mappings = append(mappings, mapping)
 	}
 	return mappings, rows.Err()
-}
-
-// accountApiKeyPoolMembershipEqual mirrors accountApiKeyFingerprintSetsEqual:
-// the effective (trimmed, deduplicated) Key pools must match.
-func accountApiKeyPoolMembershipEqual(left, right Credentials) bool {
-	leftKeys := EffectiveAccountApiKeys(left)
-	rightKeys := EffectiveAccountApiKeys(right)
-	if len(leftKeys) != len(rightKeys) {
-		return false
-	}
-	seen := map[string]bool{}
-	for _, key := range leftKeys {
-		seen[key] = true
-	}
-	for _, key := range rightKeys {
-		if !seen[key] {
-			return false
-		}
-	}
-	return true
 }
 
 // parseStoredBalanceConfig decodes a stored/canonical balance config JSON

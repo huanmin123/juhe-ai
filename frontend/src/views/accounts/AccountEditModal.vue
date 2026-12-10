@@ -91,9 +91,7 @@
             >
               <AccountApiKeySection
                 v-if="isApiKeyForm && !authorizedEditing"
-                :api-key-runtime-details="apiKeyRuntimeDetails"
-                :api-key-runtime-loading="apiKeyRuntimeLoading"
-                :api-key-test-details="apiKeyTestDetails"
+                :batch-create-supported="batchCreateSupported"
                 :base-url-placeholder="baseUrlPlaceholder"
                 :editing="editing"
                 :form="form"
@@ -112,7 +110,6 @@
                 :domain-protocol-value="domainProtocolValue"
                 :base-url-kept-by-protocol-switch="baseUrlKeptByProtocolSwitch"
                 :title="credentialTitle"
-                @load-api-key-runtime="(force) => $emit('load-api-key-runtime', force)"
                 @model-options-open="$emit('model-options-open', $event)"
                 @model-options-search="$emit('model-options-search', $event)"
                 @refresh-models="$emit('refresh-models')"
@@ -650,7 +647,7 @@ import { message } from '@/lib/antd'
 import { formatDateTime } from '@/shared/formatters'
 import { api } from '@/api/client'
 import { defaultAccountNameFromBaseUrl } from './accountNameSuggestion'
-import type { AccountAdvancedDetail, AccountApiKeyRuntimeDetail, AccountEditBasicDetail, AccountTagSummary, ProviderDefinition, ProviderModelApiProtocol, ProxyPoolOptionSummary, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { AccountAdvancedDetail, AccountEditBasicDetail, AccountTagSummary, ProviderDefinition, ProviderModelApiProtocol, ProxyPoolOptionSummary, ProviderProtocolProfileDefinition } from '@/types/domain'
 import AccountAvailabilityScheduleSection from './AccountAvailabilityScheduleSection.vue'
 import { peakWindowsToTimeSchedulePreset } from '@/views/shared/timeSchedule'
 import AccountApiKeySection from './AccountApiKeySection.vue'
@@ -724,11 +721,10 @@ const props = withDefaults(defineProps<{
   baseUrlKeptByProtocolSwitch?: boolean
   accountDetail?: AccountEditBasicDetail
   accountAdvancedDetail?: AccountAdvancedDetail
-  apiKeyRuntimeDetails?: AccountApiKeyRuntimeDetail[]
-  apiKeyRuntimeLoading?: boolean
   advancedLoaded?: boolean
   advancedLoading?: boolean
-  apiKeyTestDetails?: AccountApiKeyRuntimeDetail[]
+  /** 批量创建入口（多 key 退役设计 §5.1）：管理面新建、非克隆态时允许粘贴多 Key。 */
+  batchCreateSupported?: boolean
   /** 授权实例详情态：复用编辑表单渲染，表单级只读、凭据区不渲染、无底部按钮。 */
   authorizedEditing: boolean
   baseUrlPlaceholder: string
@@ -779,7 +775,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   advancedLoaded: false,
   advancedLoading: false,
-  apiKeyRuntimeLoading: false,
+  batchCreateSupported: false,
   balanceQueryCanRun: false,
   balanceQueryLoading: false,
   capabilityDomain: 'chat',
@@ -1167,7 +1163,6 @@ const emit = defineEmits<{
   (event: 'balance-query'): void
   (event: 'cancel'): void
   (event: 'delete-tag', tagId: string): void
-  (event: 'load-api-key-runtime', force?: boolean): void
   (event: 'group-options-dropdown', open: boolean): void
   (event: 'group-options-search', value: string): void
   (event: 'model-options-open', open: boolean): void

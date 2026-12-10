@@ -1,5 +1,7 @@
 # AI 账户多模型能力健康与精确隔离设计
 
+> **Key 维度收口标注（2026-12-10 多 key 退役批）。** 本文撰写时账户内多 Key 机制尚在，文中的 Key 运行态求交、凭据枚举、keyFingerprint 等 key 维度表述已随多 key 退役**收口为账户维度**（`CapabilityKey` 删除 KeyFingerprint 字段，账户凭据恒单 Key）；机制的现行实现契约以 [AI 账户主探测与Key模型短屏蔽修复设计](AI账户主探测与Key模型短屏蔽修复设计.md) 与 [AI账户多key退役与批量多账户创建设计](AI账户多key退役与批量多账户创建设计.md) §5.6 为准。
+
 > 状态：目标设计，尚未实现。
 >
 > 本文只解决一个问题：同一 AI 账户配置多个模型时，一个模型失败不能拖死其他仍可用模型，同时失败模型也不能继续被无限调度。
@@ -284,9 +286,9 @@ leaseGeneration
 
 1. 应用现有账户硬状态、授权、到期、分组和时间计划门禁；
 2. 完成模型映射和协议桥接，得到 `CapabilityRouteKey`；
-3. 枚举当前可用凭据，为每个凭据生成 `CapabilityAttemptKey`；
-4. 分别求交 Key 运行态、transport 电路和 model capability phase；
-5. 在剩余 Attempt 中按现有 Key 池和账户调度策略选择；
+3. 按账户唯一凭据生成 `CapabilityAttemptKey`（原「枚举当前可用凭据」的多 Key 池枚举已随 2026-12-10 多 key 退役收口为账户唯一凭据）；
+4. 分别求交 transport 电路和 model capability phase（原「Key 运行态」求交随多 key 退役删除）；
+5. 在剩余 Attempt 中按现有账户调度策略选择；
 6. 全部被过滤时进入现有后备分组或有界等待，不回退使用已 OPEN 的模型能力。
 
 必须删除两条旧行为：

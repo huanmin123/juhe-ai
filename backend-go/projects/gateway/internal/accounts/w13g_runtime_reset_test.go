@@ -89,14 +89,10 @@ const w13gStrictOutboxDDL = `CREATE TABLE IF NOT EXISTS account_circuit_outbox (
 // quotaFlipSecond 等开关随授权额度域退役删除。）
 type w13gEffects struct {
 	*fakeRuntimeEffects
-	mu             sync.Mutex
-	failLatency    bool
-	failRevalidate bool
-	failLoadTrans  bool
-	failClearTrans bool
-	onClear        func(e *w13gEffects)
-	onLatency      func(e *w13gEffects)
-	onRevalidate   func(e *w13gEffects)
+	mu          sync.Mutex
+	failLatency bool
+	onClear     func(e *w13gEffects)
+	onLatency   func(e *w13gEffects)
 }
 
 func (w *w13gEffects) ClearAccountRuntimeAvailability(ctx context.Context, in RuntimeAvailabilityClearInput) (RuntimeAvailabilityClearResult, error) {
@@ -114,30 +110,6 @@ func (w *w13gEffects) ClearNormalRouteLatencyDegradation(ctx context.Context, si
 		hook(w)
 	}
 	return w.fakeRuntimeEffects.ClearNormalRouteLatencyDegradation(ctx, sid, aid)
-}
-
-func (w *w13gEffects) RevalidateAccountAPIKeyRuntimePool(ctx context.Context, id string, rev int64) (AccountAPIKeyRuntimeRevalidation, error) {
-	if w.failRevalidate {
-		return AccountAPIKeyRuntimeRevalidation{}, context.DeadlineExceeded
-	}
-	if hook := w.onRevalidate; hook != nil {
-		hook(w)
-	}
-	return w.fakeRuntimeEffects.RevalidateAccountAPIKeyRuntimePool(ctx, id, rev)
-}
-
-func (w *w13gEffects) LoadAPIKeyTransientStates(ctx context.Context, id string, fps []string) ([]AccountAPIKeyTransientSelectionState, error) {
-	if w.failLoadTrans {
-		return nil, context.DeadlineExceeded
-	}
-	return w.fakeRuntimeEffects.LoadAPIKeyTransientStates(ctx, id, fps)
-}
-
-func (w *w13gEffects) ClearAPIKeyTransientFailure(ctx context.Context, id, fp string, gen *int64) (bool, error) {
-	if w.failClearTrans {
-		return false, context.DeadlineExceeded
-	}
-	return w.fakeRuntimeEffects.ClearAPIKeyTransientFailure(ctx, id, fp, gen)
 }
 
 // w13gSeedAuthInstance 建立授权实例最小 fixture：owner 源账户 + active 授权 +
@@ -424,111 +396,6 @@ func TestW13GRuntimeResetOwnerRuntimeFailureArms(t *testing.T) {
 	}
 }
 
-func TestW13GRuntimeResetAPIKeySurfaces(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-	env.seedAccount(t, "acc-w13g-ak1", adminID, "w13g-ak1", "active")
-	env.exec(t, `UPDATE accounts SET status = 'error', last_error_code = 'e',
-		last_error_message = 'm' WHERE id = 'acc-w13g-ak1'`)
-
-	// Revalidate 端口失败 → failed 含 api_key_runtime。
-	effects := &w13gEffects{fakeRuntimeEffects: &fakeRuntimeEffects{}}
-	effects.failRevalidate = true
-	env.store.SetRuntimeResetEffects(effects)
-	outcome, err := env.store.ResetAccountRuntimeState(context.Background(), "acc-w13g-ak1", 1,
-		AccessScope{ViewerID: adminID, IsAdmin: true})
-	if err != nil || outcome == nil {
-		t.Fatalf("revalidate 失败重置异常：%v", err)
-	}
-	if !strings.Contains(strings.Join(outcome.Result.Failed, "|"), "api_key_runtime") {
-		t.Fatalf("revalidate 失败应记 failed：%v", outcome.Result.Failed)
-	}
-
-	// Revalidate eligible + changed → cleared 含 api_key_runtime 且计数透传。
-	env.seedAccount(t, "acc-w13g-ak2", adminID, "w13g-ak2", "active")
-	env.exec(t, `UPDATE accounts SET status = 'error', last_error_code = 'e',
-		last_error_message = 'm' WHERE id = 'acc-w13g-ak2'`)
-	effects2 := &w13gEffects{fakeRuntimeEffects: &fakeRuntimeEffects{}}
-	effects2.fakeRuntimeEffects.revalidated = AccountAPIKeyRuntimeRevalidation{Eligible: true, Changed: 2}
-	env.store.SetRuntimeResetEffects(effects2)
-	outcome, err = env.store.ResetAccountRuntimeState(context.Background(), "acc-w13g-ak2", 1,
-		AccessScope{ViewerID: adminID, IsAdmin: true})
-	if err != nil || outcome == nil {
-		t.Fatalf("revalidate 重置失败：%v", err)
-	}
-	if outcome.Result.APIKeyRuntimeRevalidated != 2 ||
-		!strings.Contains(strings.Join(outcome.Result.Cleared, "|"), "api_key_runtime") {
-		t.Fatalf("revalidated 计数：%+v", outcome.Result)
-	}
-
-	// LoadAPIKeyTransientStates 失败 → failed 含 api_key_transient。
-	env.seedAccount(t, "acc-w13g-ak3", adminID, "w13g-ak3", "active")
-	env.exec(t, `UPDATE accounts SET status = 'error', last_error_code = 'e',
-		last_error_message = 'm' WHERE id = 'acc-w13g-ak3'`)
-	effects3 := &w13gEffects{fakeRuntimeEffects: &fakeRuntimeEffects{}}
-	effects3.failLoadTrans = true
-	env.store.SetRuntimeResetEffects(effects3)
-	outcome, err = env.store.ResetAccountRuntimeState(context.Background(), "acc-w13g-ak3", 1,
-		AccessScope{ViewerID: adminID, IsAdmin: true})
-	if err != nil || outcome == nil {
-		t.Fatalf("transient 失败重置异常：%v", err)
-	}
-	if !strings.Contains(strings.Join(outcome.Result.Failed, "|"), "api_key_transient") {
-		t.Fatalf("transient 失败应记 failed：%v", outcome.Result.Failed)
-	}
-
-	// ClearAPIKeyTransientFailure 失败 → 同样 failed 含 api_key_transient。
-	env.seedAccount(t, "acc-w13g-ak4", adminID, "w13g-ak4", "active")
-	env.exec(t, `UPDATE accounts SET status = 'error', last_error_code = 'e',
-		last_error_message = 'm' WHERE id = 'acc-w13g-ak4'`)
-	sealed, err := EncryptJSON(testSecret, Credentials{"api_key": "sk-w13g-ak4"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	env.exec(t, `UPDATE accounts SET credentials_encrypted = ? WHERE id = 'acc-w13g-ak4'`, sealed)
-	effects4 := &w13gEffects{fakeRuntimeEffects: &fakeRuntimeEffects{}}
-	effects4.failClearTrans = true
-	effects4.fakeRuntimeEffects.transientStates = []AccountAPIKeyTransientSelectionState{{
-		KeyFingerprint:      fingerprintAccountAPIKey(testSecret, "sk-w13g-ak4"),
-		TransientGeneration: 7, HasGeneration: true,
-	}}
-	env.store.SetRuntimeResetEffects(effects4)
-	outcome, err = env.store.ResetAccountRuntimeState(context.Background(), "acc-w13g-ak4", 1,
-		AccessScope{ViewerID: adminID, IsAdmin: true})
-	if err != nil || outcome == nil {
-		t.Fatalf("clear transient 失败重置异常：%v", err)
-	}
-	if !strings.Contains(strings.Join(outcome.Result.Failed, "|"), "api_key_transient") {
-		t.Fatalf("clear transient 失败应记 failed：%v", outcome.Result.Failed)
-	}
-
-	// 多 key 池 + generation 命中 → transient 清理计数 >0 且 cleared 记录。
-	env.seedAccount(t, "acc-w13g-ak5", adminID, "w13g-ak5", "active")
-	env.exec(t, `UPDATE accounts SET status = 'error', last_error_code = 'e',
-		last_error_message = 'm' WHERE id = 'acc-w13g-ak5'`)
-	multi, err := EncryptJSON(testSecret, Credentials{"api_keys": []any{"sk-w13g-a", "sk-w13g-b"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	env.exec(t, `UPDATE accounts SET credentials_encrypted = ? WHERE id = 'acc-w13g-ak5'`, multi)
-	effects5 := &w13gEffects{fakeRuntimeEffects: &fakeRuntimeEffects{}}
-	effects5.fakeRuntimeEffects.transientStates = []AccountAPIKeyTransientSelectionState{{
-		KeyFingerprint:      fingerprintAccountAPIKey(testSecret, "sk-w13g-a"),
-		TransientGeneration: 3, HasGeneration: true,
-	}}
-	env.store.SetRuntimeResetEffects(effects5)
-	outcome, err = env.store.ResetAccountRuntimeState(context.Background(), "acc-w13g-ak5", 1,
-		AccessScope{ViewerID: adminID, IsAdmin: true})
-	if err != nil || outcome == nil {
-		t.Fatalf("transient 计数重置失败：%v", err)
-	}
-	if outcome.Result.APIKeyTransientCleared < 1 ||
-		!strings.Contains(strings.Join(outcome.Result.Cleared, "|"), "api_key_transient") {
-		t.Fatalf("transient 计数：%+v", outcome.Result)
-	}
-}
-
 func TestW13GRuntimeResetSummaryDropArms(t *testing.T) {
 	// Latency 回调里 DROP accounts → current summary 读取失败向上传播。
 	t.Run("current-summary", func(t *testing.T) {
@@ -549,7 +416,9 @@ func TestW13GRuntimeResetSummaryDropArms(t *testing.T) {
 			t.Fatal("current summary 读失败应报错")
 		}
 	})
-	// Revalidate 回调里 DROP accounts → final summary 读取失败向上传播。
+	// Latency 回调里 DROP accounts → final summary 读取失败向上传播
+	//（revalidate 端口已随多 key 机制退役删除，final 读失败注入点改挂
+	// onLatency）。
 	t.Run("final-summary", func(t *testing.T) {
 		env := newTestEnv(t)
 		adminID := env.login(t, "root", "root-pass", "super_admin")
@@ -558,8 +427,8 @@ func TestW13GRuntimeResetSummaryDropArms(t *testing.T) {
 		env.exec(t, `UPDATE accounts SET status = 'error', last_error_code = 'e',
 			last_error_message = 'm' WHERE id = 'acc-w13g-sd2'`)
 		effects := &w13gEffects{fakeRuntimeEffects: &fakeRuntimeEffects{}}
-		effects.onRevalidate = func(e *w13gEffects) {
-			e.onRevalidate = nil
+		effects.onLatency = func(e *w13gEffects) {
+			e.onLatency = nil
 			env.exec(t, `DROP TABLE accounts`)
 		}
 		env.store.SetRuntimeResetEffects(effects)
@@ -568,7 +437,7 @@ func TestW13GRuntimeResetSummaryDropArms(t *testing.T) {
 			t.Fatal("final summary 读失败应报错")
 		}
 	})
-	// Revalidate 回调里 DROP lock 表 → final lock 读失败 → failed 含 lock_state。
+	// Latency 回调里 DROP lock 表 → final lock 读失败 → failed 含 lock_state。
 	t.Run("final-lock", func(t *testing.T) {
 		env := newTestEnv(t)
 		adminID := env.login(t, "root", "root-pass", "super_admin")
@@ -577,8 +446,8 @@ func TestW13GRuntimeResetSummaryDropArms(t *testing.T) {
 		env.exec(t, `UPDATE accounts SET status = 'error', last_error_code = 'e',
 			last_error_message = 'm' WHERE id = 'acc-w13g-sd3'`)
 		effects := &w13gEffects{fakeRuntimeEffects: &fakeRuntimeEffects{}}
-		effects.onRevalidate = func(e *w13gEffects) {
-			e.onRevalidate = nil
+		effects.onLatency = func(e *w13gEffects) {
+			e.onLatency = nil
 			env.exec(t, `DROP TABLE account_lock_states`)
 		}
 		env.store.SetRuntimeResetEffects(effects)
@@ -998,42 +867,13 @@ func TestW13GAdvanceResetDispatchRevision(t *testing.T) {
 }
 
 func TestW13GResetPureHelpers(t *testing.T) {
-	// accountAPIKeyEntries：非字符串 key 跳过、空白裁剪、去重。
-	entries := accountAPIKeyEntries("sec", Credentials{"api_keys": []any{float64(1), "  sk-w13g-x  ", "sk-w13g-x"}})
-	if len(entries) != 1 {
-		t.Fatalf("key 过滤与去重：%v", entries)
-	}
-	if fingerprintAccountAPIKey("sec", "sk-w13g-x") != entries[0].Fingerprint {
-		t.Fatalf("fingerprint：%v", entries)
-	}
-	// 无 api_keys 时回落单 key。
-	entries = accountAPIKeyEntries("sec", Credentials{"api_key": " sk-single "})
-	if len(entries) != 1 || fingerprintAccountAPIKey("sec", "sk-single") != entries[0].Fingerprint {
-		t.Fatalf("单 key 回落：%v", entries)
-	}
+	// （accountAPIKeyEntries / fingerprintAccountAPIKey /
+	// clearResetAPIKeyTransientStates 断言已随多 key 机制退役删除。）
 
 	// trimSpaces 尾部空白。
 	if got := trimSpaces("a\t \n"); got != "a" {
 		t.Fatalf("尾部裁剪：%q", got)
 	}
-
-	// clearResetAPIKeyTransientStates：load 失败传播。
-	fx := &fakeRuntimeEffects{}
-	env := newTestEnv(t)
-	env.store.SetRuntimeResetEffects(fx)
-	if _, err := env.store.clearResetAPIKeyTransientStates(context.Background(), w13gLoadFailEffects{fakeRuntimeEffects: &fakeRuntimeEffects{}},
-		"acc-w13g-x", Credentials{"api_key": "sk-w13g-x"}); err == nil {
-		t.Fatal("load 失败应传播")
-	}
-}
-
-// w13gLoadFailEffects 只覆写 LoadAPIKeyTransientStates 的失败。
-type w13gLoadFailEffects struct {
-	*fakeRuntimeEffects
-}
-
-func (w13gLoadFailEffects) LoadAPIKeyTransientStates(context.Context, string, []string) ([]AccountAPIKeyTransientSelectionState, error) {
-	return nil, context.DeadlineExceeded
 }
 
 func TestW13GFindResetSummaryScopes(t *testing.T) {

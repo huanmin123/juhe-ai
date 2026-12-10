@@ -233,21 +233,22 @@ func ProbeOpenAI(ctx context.Context, input Input, credential CredentialEnvelope
 }
 
 // ProbeExactKeyModel reuses the frozen J1 direct probe executor but deliberately
-// bypasses its account-health cursor and outcome projection. The caller selects
-// one physical key and one already-resolved model route; this function does not
-// write accounts.status or any J1 cursor.
-func ProbeExactKeyModel(ctx context.Context, input Input, keyFingerprint, finalModel, endpointMode string, options ProbeOptions) ProbeResult {
+// bypasses its account-health cursor and outcome projection. The caller pins one
+// already-resolved model route; this function does not write accounts.status or
+// any J1 cursor. 账户多 key 退役（2026-12-10）：凭据池匹配输入（keyFingerprint
+// 在 APIKeys 池内查找）收口为账户唯一 key（input.Credential）——keyModel 短屏蔽
+// 收口为账户维度后，恢复探针按账户唯一 key 探测指定模型；keyModel 机制本体
+// （CapabilityHash canonical JSON 与 gateway 逐字节一致）保留。
+func ProbeExactKeyModel(ctx context.Context, input Input, finalModel, endpointMode string, options ProbeOptions) ProbeResult {
 	input.HealthModel = strings.TrimSpace(finalModel)
 	input.EndpointMode = strings.TrimSpace(endpointMode)
 	if input.HealthModel == "" || input.EndpointMode == "" {
 		return taskFailure("key_model_route_invalid", "Key-model 探测路由缺失")
 	}
-	for _, key := range input.APIKeys {
-		if key.Fingerprint == strings.TrimSpace(keyFingerprint) {
-			return ProbeOpenAI(ctx, input, key.Credential, options)
-		}
+	if strings.TrimSpace(input.Credential.Ciphertext) == "" {
+		return taskFailure("key_model_key_unavailable", "账户凭据不可用")
 	}
-	return taskFailure("key_model_key_unavailable", "原失败 API Key 已不可用")
+	return ProbeOpenAI(ctx, input, input.Credential, options)
 }
 
 func validateInput(input Input, options ProbeOptions) error {

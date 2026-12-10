@@ -21,24 +21,24 @@ func TestMoonshotSecretDerivesProfileFromConnectionPreset(t *testing.T) {
 		t.Fatalf("encrypt: %v", err)
 	}
 	cases := []struct {
-		name       string
-		preset     string
-		protocol   string
-		baseURL    string
+		name        string
+		preset      string
+		protocol    string
+		baseURL     string
 		wantProfile string
 	}{
 		{
-			name:       "anthropic",
-			preset:     "moonshot_anthropic_v1",
-			protocol:   "anthropic",
-			baseURL:    "https://api.moonshot.cn/anthropic/v1",
+			name:        "anthropic",
+			preset:      "moonshot_anthropic_v1",
+			protocol:    "anthropic",
+			baseURL:     "https://api.moonshot.cn/anthropic/v1",
 			wantProfile: "profile_moonshot_anthropic_v1",
 		},
 		{
-			name:       "openai",
-			preset:     "moonshot_openai_v1",
-			protocol:   "openai",
-			baseURL:    "https://api.moonshot.cn/v1",
+			name:        "openai",
+			preset:      "moonshot_openai_v1",
+			protocol:    "openai",
+			baseURL:     "https://api.moonshot.cn/v1",
 			wantProfile: "profile_moonshot_openai_v1",
 		},
 	}
@@ -70,8 +70,8 @@ func TestMoonshotSecretDerivesProfileFromConnectionPreset(t *testing.T) {
 			if secretOut.ProtocolCode != tc.protocol || secretOut.ProtocolVersion != "v1" {
 				t.Fatalf("协议 = %q/%q, want %q/v1", secretOut.ProtocolCode, secretOut.ProtocolVersion, tc.protocol)
 			}
-			if len(secretOut.APIKeys) != 1 || secretOut.APIKeys[0] != "sk-moonshot" {
-				t.Fatalf("APIKeys = %v, want 单 Key", secretOut.APIKeys)
+			if secretOut.APIKey != "sk-moonshot" {
+				t.Fatalf("APIKey = %q, want sk-moonshot", secretOut.APIKey)
 			}
 		})
 	}

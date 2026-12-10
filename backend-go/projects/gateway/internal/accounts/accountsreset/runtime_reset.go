@@ -2,9 +2,7 @@ package accountsreset
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -73,7 +71,9 @@ func (s *Service) forUpdate() string {
 
 const runtimeResetAction = "runtime_reset"
 
-// RuntimeResetResult mirrors AccountRuntimeResetResult.
+// RuntimeResetResult mirrors AccountRuntimeResetResult. Key 运行态两个计数
+// （apiKeyRuntimeRevalidated / apiKeyTransientCleared）已随多 key 机制退役
+// 删除。
 type RuntimeResetResult struct {
 	ID                        string   `json:"id"`
 	ConfigRevision            int64    `json:"configRevision"`
@@ -84,8 +84,6 @@ type RuntimeResetResult struct {
 	DispatchEligible          bool     `json:"dispatchEligible"`
 	GatewayRuntime            string   `json:"gatewayRuntime"`
 	LatencyDegradationCleared int64    `json:"latencyDegradationCleared"`
-	APIKeyRuntimeRevalidated  int      `json:"apiKeyRuntimeRevalidated"`
-	APIKeyTransientCleared    int      `json:"apiKeyTransientCleared"`
 	Cleared                   []string `json:"cleared"`
 	Skipped                   []string `json:"skipped"`
 	Failed                    []string `json:"failed"`
@@ -191,8 +189,6 @@ func (s *Service) ResetAccountRuntimeState(ctx context.Context, accountID string
 	healthCheckRequired := false
 	healthCheckReason := ""
 	failed := []string{}
-	apiKeyRuntimeRevalidated := 0
-	apiKeyTransientCleared := 0
 	var dispatchRevision *int64
 	dispatchFenceAdvanced := false
 	preserveConfiguredPolicyAvoidance := IsExplicitAccountErrorPolicyCooldown(before.LastErrorCode.String, before.LastErrorMessage.String)
@@ -421,6 +417,9 @@ func (s *Service) ResetAccountRuntimeState(ctx context.Context, accountID string
 		effects.DispatchAccountHealthCheck(id, healthCheckReason)
 	}
 
+	// Key 运行态清理两臂（api_key_runtime 重验证 + api_key_transient 暂态
+	// 清除）已随账户内多 Key 机制退役删除。
+
 	// Current summary refresh.
 	current, err := s.FindResetSummary(ctx, id, access)
 	if err != nil {
@@ -434,32 +433,6 @@ func (s *Service) ResetAccountRuntimeState(ctx context.Context, accountID string
 		}
 		status = current.Status
 		schedulable = current.Schedulable
-	}
-	if before.AccessType != "authorized" {
-		if effects != nil {
-			revalidated, err := effects.RevalidateAccountAPIKeyRuntimePool(ctx, id, configRevision)
-			if err != nil {
-				failed = append(failed, "api_key_runtime")
-			} else if revalidated.Eligible {
-				apiKeyRuntimeRevalidated = revalidated.Changed
-				if apiKeyRuntimeRevalidated > 0 {
-					addCleared("api_key_runtime")
-				}
-			}
-		}
-	}
-	if before.AccessType != "authorized" {
-		if effects != nil {
-			clearedCount, err := s.ClearResetAPIKeyTransientStates(ctx, effects, id, before.Credentials)
-			if err != nil {
-				failed = append(failed, "api_key_transient")
-			} else {
-				apiKeyTransientCleared = clearedCount
-				if apiKeyTransientCleared > 0 {
-					addCleared("api_key_transient")
-				}
-			}
-		}
 	}
 
 	final, err := s.FindResetSummary(ctx, id, access)
@@ -491,8 +464,7 @@ func (s *Service) ResetAccountRuntimeState(ctx context.Context, accountID string
 	}
 	dispatchEligible := !finalLockBlocked && finalAvailable && finalSchedulable
 
-	changed := len(changedFields) > 0 || runtimeClearCleared || latencyDegradationCleared > 0 ||
-		apiKeyRuntimeRevalidated > 0 || apiKeyTransientCleared > 0 || dispatchFenceAdvanced
+	changed := len(changedFields) > 0 || runtimeClearCleared || latencyDegradationCleared > 0 || dispatchFenceAdvanced
 
 	result := RuntimeResetResult{
 		ID:                        id,
@@ -504,8 +476,6 @@ func (s *Service) ResetAccountRuntimeState(ctx context.Context, accountID string
 		DispatchEligible:          dispatchEligible,
 		GatewayRuntime:            "unavailable",
 		LatencyDegradationCleared: latencyDegradationCleared,
-		APIKeyRuntimeRevalidated:  apiKeyRuntimeRevalidated,
-		APIKeyTransientCleared:    apiKeyTransientCleared,
 		Cleared:                   sortedKeySet(cleared),
 		Skipped:                   sortedKeySet(skipped),
 		Failed:                    failed,
@@ -1399,48 +1369,6 @@ func newResetDispatchTransitionID() string {
 // business/circuit_control_plane constant the batch fence also writes).
 func circuitProjectionKey() string { return circuitcontrolplane.ProjectionKey }
 
-// FingerprintAccountAPIKey mirrors fingerprintAccountApiKey: HMAC-SHA256 over
-// the runtime secret, hex-encoded.
-func FingerprintAccountAPIKey(secret, key string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(key))
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-type ResetAPIKeyEntry struct {
-	Fingerprint string
-}
-
-// AccountAPIKeyEntries mirrors accountApiKeyEntries (the fingerprint subset
-// the transient clear needs).
-func AccountAPIKeyEntries(secret string, credentials accountscore.Credentials) []ResetAPIKeyEntry {
-	trimKey := func(value any) (string, bool) {
-		text, ok := value.(string)
-		if !ok {
-			return "", false
-		}
-		key := TrimSpaces(text)
-		return key, key != ""
-	}
-	var rawKeys []any
-	if list, ok := credentials["api_keys"].([]any); ok && len(list) > 0 {
-		rawKeys = list
-	} else if single, present := credentials["api_key"]; present {
-		rawKeys = []any{single}
-	}
-	entries := []ResetAPIKeyEntry{}
-	seen := map[string]bool{}
-	for _, value := range rawKeys {
-		key, ok := trimKey(value)
-		if !ok || seen[key] {
-			continue
-		}
-		seen[key] = true
-		entries = append(entries, ResetAPIKeyEntry{Fingerprint: FingerprintAccountAPIKey(secret, key)})
-	}
-	return entries
-}
-
 func TrimSpaces(value string) string {
 	start, end := 0, len(value)
 	for start < end && (value[start] == ' ' || value[start] == '\t' || value[start] == '\n' || value[start] == '\r') {
@@ -1452,45 +1380,8 @@ func TrimSpaces(value string) string {
 	return value[start:end]
 }
 
-// ClearResetAPIKeyTransientStates mirrors the api key transient-clear block.
-func (s *Service) ClearResetAPIKeyTransientStates(ctx context.Context, effects RuntimeResetEffects, accountID string, credentials accountscore.Credentials) (int, error) {
-	entries := AccountAPIKeyEntries(s.store.Secret(), credentials)
-	fingerprints := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		fingerprints = append(fingerprints, entry.Fingerprint)
-	}
-	states, err := effects.LoadAPIKeyTransientStates(ctx, accountID, fingerprints)
-	if err != nil {
-		return 0, err
-	}
-	stateByFingerprint := map[string]AccountAPIKeyTransientSelectionState{}
-	for _, state := range states {
-		stateByFingerprint[state.KeyFingerprint] = state
-	}
-	cleared := 0
-	for _, entry := range entries {
-		state, ok := stateByFingerprint[entry.Fingerprint]
-		var generation *int64
-		if ok && state.HasGeneration {
-			generation = &state.TransientGeneration
-		}
-		didClear := effects.ClearAPIKeyFailureGuard(accountID, entry.Fingerprint, generation)
-		// A Redis transient record may already have expired from the dispatch
-		// projection; the generation is still the authoritative CAS fence and
-		// is tombstoned when it exists.
-		if generation != nil {
-			if transientCleared, err := effects.ClearAPIKeyTransientFailure(ctx, accountID, entry.Fingerprint, generation); err != nil {
-				return cleared, err
-			} else if transientCleared {
-				didClear = true
-			}
-		}
-		if didClear {
-			cleared++
-		}
-	}
-	return cleared, nil
-}
+// ClearResetAPIKeyTransientStates（api key 暂态清除块）已随账户内多 Key 机制
+// 退役删除。
 
 // ---- summary read + availability ----
 
@@ -1757,14 +1648,8 @@ func (s *Service) ResetEffectiveAvailability(ctx context.Context, account *Reset
 	if !account.Schedulable {
 		return false
 	}
-	// apiKeyPoolAvailability via the port (allUnavailable).
-	if account.AccessType != "authorized" {
-		if effects := s.effectsOrNil(); effects != nil {
-			if allUnavailable, err := effects.APIKeyPoolAllUnavailable(ctx, account.ID); err == nil && allUnavailable {
-				return false
-			}
-		}
-	}
+	// apiKeyPoolAvailability（effects 端口 allUnavailable 投影）已随账户内
+	// 多 Key 机制退役删除：可承接性回归纯账户状态。
 	return true
 }
 

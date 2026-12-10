@@ -1,9 +1,12 @@
 package proberepo
 
-// 授权实例读面（2026-11-21）：实例行不承载资源事实——凭据列是 "{}" 占位、
-// 无自身连接行，身份/健康检查/Key 运行态都归来源账户。LoadAccountForTest
-// 必须按来源账户投影，否则 jobs account-connectivity-health 会在解密占位
-// 凭据时把实例按候选缺失跳过。非实例行保持原有投影。
+// 授权实例读面（2026-11-21，账户多 key 退役修订 2026-12-10）：实例行不承载
+// 资源事实——凭据列是 "{}" 占位、无自身连接行，身份/健康检查都归来源账户。
+// LoadAccountForTest 必须按来源账户投影，否则 jobs
+// account-connectivity-health 会在解密占位凭据时把实例按候选缺失跳过。非实例
+// 行保持原有投影。原「Key 运行态归来源账户」投影与池不可用阻断断言随
+// account_api_key_runtime_states 表（schema rev46 DROP）删除，凭据恒为来源
+// 账户唯一 api_key。
 
 import (
 	"context"
@@ -44,12 +47,9 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 	h.exec(t, `INSERT INTO juhe_business.group_accounts (group_id, system_account_id, account_id, enabled, created_at, updated_at)
 		VALUES ('group-health', 'sys-grantee', 'inst-health', 1, $1, $1)`, nowMillisText())
 
-	// Key 运行态只写在来源账户上（网关对授权实例按 CredentialSourceAccountID
-	// 落库）；实例读面必须读来源，才能反映池不可用。
-	fpOne := h.store.FingerprintAPIKey("sk-src-one")
-	fpTwo := h.store.FingerprintAPIKey("sk-src-two")
-	h.seedRuntimeState(t, "src-health", fpOne, 0, "temporary_unavailable", plusMillis(-1000))
-	h.seedRuntimeState(t, "src-health", fpTwo, 1, "rate_limited", plusMillis(-1000))
+	// Key 运行态 seed 已随账户多 key 退役删除（2026-12-10）：原「Key 运行态只
+	// 写在来源账户上（按 CredentialSourceAccountID 落库）」的池不可用投影随
+	// account_api_key_runtime_states 表（schema rev46 DROP）删除。
 
 	view, err := h.store.LoadAccountForTest(ctx, "inst-health")
 	if err != nil || view == nil {
@@ -65,18 +65,16 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 	if len(keys) != 2 || keys[0] != "sk-src-one" || keys[1] != "sk-src-two" {
 		t.Fatalf("实例凭据必须取来源封套: %#v", view.Credentials)
 	}
-	if view.APIKeyRuntime[fpOne] != "temporary_unavailable" || view.APIKeyRuntime[fpTwo] != "rate_limited" {
-		t.Fatalf("实例 Key 运行态必须按来源账户统计: %#v", view.APIKeyRuntime)
-	}
 	if len(view.SupportedModels) != 1 || view.SupportedModels[0] != "gpt-health-model" {
 		t.Fatalf("实例支持模型必须取来源: %#v", view.SupportedModels)
 	}
 	if view.BoundGroupID != "group-health" {
 		t.Fatalf("实例绑定分组 = %q", view.BoundGroupID)
 	}
-	if view.EffectiveAvailable || view.EffectiveAvailabilityStatus != "api_key_pool_unavailable" {
-		t.Fatalf("来源 Key 池全部不可用必须阻断: available=%t status=%q",
-			view.EffectiveAvailable, view.EffectiveAvailabilityStatus)
+	// APIKeyRuntime 统计与 api_key_pool_unavailable 阻塞臂已随账户多 key 退役
+	// 删除（2026-12-10）。
+	if !view.EffectiveAvailable {
+		t.Fatalf("单 key 来源账户必须可用: %q", view.EffectiveAvailabilityStatus)
 	}
 
 	// 探针视图必须使用来源连接/凭据（runner 的后续 LoadAccountForGroup 路径）。
@@ -89,8 +87,8 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 	if probe.BaseURL != "https://source.example.com/v1" || probe.ConnectionPresetCode != "gpt_openai_v1" {
 		t.Fatalf("实例探针连接必须取来源: base=%q preset=%q", probe.BaseURL, probe.ConnectionPresetCode)
 	}
-	if probe.SelectedAPIKey != "sk-src-one" || len(probe.APIKeyEntries) != 2 {
-		t.Fatalf("实例探针凭据必须取来源: selected=%q entries=%+v", probe.SelectedAPIKey, probe.APIKeyEntries)
+	if probe.SelectedAPIKey != "sk-src-one" {
+		t.Fatalf("实例探针凭据必须取来源: selected=%q", probe.SelectedAPIKey)
 	}
 
 	// 实例自身没有连接行。
@@ -106,18 +104,16 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 	//（PLAN-20261130T030430596Z）：账户只剩 API Key 形态，来源事实投影由上方
 	// src-health 覆盖。
 
-	// 非实例对照：自身凭据与（空）运行态读取不变。
-	h.seedPoolAccount(t, "acc-plain")
+	// 非实例对照：自身凭据读取不变（账户多 key 退役后为单 key 凭据）。
+	h.seedAccount(t, "acc-plain")
 	plain, err := h.store.LoadAccountForTest(ctx, "acc-plain")
 	if err != nil || plain == nil {
 		t.Fatalf("普通账户视图: view=%v err=%v", plain, err)
 	}
-	plainKeys, _ := plain.Credentials["api_keys"].([]any)
-	if len(plainKeys) != 2 || plainKeys[0] != "sk-key-one" || plainKeys[1] != "sk-key-two" {
+	if plain.Credentials["api_key"] != "sk-key-one" {
 		t.Fatalf("普通账户凭据被错误改道: %#v", plain.Credentials)
 	}
-	if len(plain.APIKeyRuntime) != 0 || !plain.EffectiveAvailable {
-		t.Fatalf("普通账户运行态/可用性被错误改道: runtime=%#v available=%t",
-			plain.APIKeyRuntime, plain.EffectiveAvailable)
+	if !plain.EffectiveAvailable {
+		t.Fatalf("普通账户可用性被错误改道: %q", plain.EffectiveAvailabilityStatus)
 	}
 }

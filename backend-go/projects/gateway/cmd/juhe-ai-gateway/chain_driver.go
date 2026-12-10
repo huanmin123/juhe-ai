@@ -150,10 +150,10 @@ func chainGptRequestOverrideModelCandidates(providerCode, model string) []string
 }
 
 // PrepareGatewayUpstreamAccount mirrors prepareGatewayUpstreamAccount. The
-// api-key rotation halves of the Node prepare live on the engine
-// (SelectAccountApiKeyForDispatch) and the codex OAuth request-parts halves
-// run in BuildGatewayUpstreamRequestParts, so the registry-level prepare is
-// the identity pass-through over the already-hydrated secret.
+// api-key rotation and codex OAuth request-parts halves of the Node prepare
+// are retired together with the multi-key credential pool and OAuth accounts
+// (multi-key retirement, 2026-12-10), so the registry-level prepare is the
+// identity pass-through over the already-hydrated single api_key secret.
 func (d *chainProviderDriver) PrepareGatewayUpstreamAccount(_ context.Context, account gatewaydispatch.AccountCandidate) (gatewaydispatch.AccountCandidate, error) {
 	return account, nil
 }
@@ -1105,10 +1105,9 @@ func upstreamHeadersOf(req *gatewaypreauth.GatewayRequest, account gatewaydispat
 	}
 	deleteHeadersWithPrefixFold(headers, "x-forwarded-")
 	deleteHeadersWithPrefixFold(headers, "x-vercel-")
+	// 出站鉴权 credential 恒为账户唯一 API Key（多 key 池回落已随多 key
+	// 机制退役删除）。
 	credential := account.APIKey
-	if credential == "" && len(account.APIKeys) > 0 {
-		credential = account.APIKeys[0]
-	}
 	switch normalizeProtocol(account.ProtocolCode) {
 	case driverProtocolAnthropic:
 		applyAnthropicUpstreamAuthHeaders(headers, account, credential)

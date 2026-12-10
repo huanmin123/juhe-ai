@@ -55,18 +55,16 @@ func TestW13ANormalizeModelMappingBodyArms(t *testing.T) {
 }
 
 func TestW13ARequiredCredentialSourceAndTags(t *testing.T) {
-	// requiredAccountCredentialSource 全分支（API Key 单形态）。
+	// requiredAccountCredentialSource 全分支（多 key 退役后凭据只携带唯一
+	// api_key，池读取分支已删）。
 	if _, err := requiredAccountCredentialSource(Credentials{}); err == nil {
 		t.Fatal("空 API Key 应拒绝")
 	}
-	if got, err := requiredAccountCredentialSource(Credentials{"api_keys": []any{"", "sk-b"}}); err != nil || got != "sk-b" {
-		t.Fatalf("池应取首个非空 Key：%q %v", got, err)
+	if _, err := requiredAccountCredentialSource(Credentials{"api_key": "   "}); err == nil {
+		t.Fatal("空白 API Key 应拒绝")
 	}
 	if got, err := requiredAccountCredentialSource(Credentials{"api_key": " sk "}); err != nil || got != "sk" {
 		t.Fatalf("单 Key 应去空白：%q %v", got, err)
-	}
-	if got, err := requiredAccountCredentialSource(Credentials{"api_keys": []any{3}, "api_key": "sk-a"}); err != nil || got != "sk-a" {
-		t.Fatalf("池无非字符串项应回落 api_key：%q %v", got, err)
 	}
 
 	// normalizeAccountTagNamesInput：nil / 非数组 / 非字符串项 / 空白跳过 / 去重 / 超量。
@@ -113,32 +111,29 @@ func TestW13ACredentialsNormalizeArms(t *testing.T) {
 	if stripped := stripDeprecatedAccountCredentialKeys(input); len(stripped) != len(input) {
 		t.Fatalf("无废弃键应原样返回：%v", stripped)
 	}
-	// normalizeAPIKeyCredentialList：池优先、空池回退 api_key、超量、去重。
-	if _, err := normalizeAPIKeyCredentialList(map[string]any{"api_key": ""}); err == nil {
+	// 单 Key 契约（多 key 退役设计 §4）：api_key 缺失 / 空白 / 空串拒绝；
+	// 多 Key 池键提交（api_keys 非空数组 / api_key_strategy / api_key_weights）
+	// 一律 400 并给出退役引导文案（rejectRetiredAPIKeyPoolKeys）。
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{"api_key": ""}, &defaults); err == nil {
 		t.Fatal("空 Key 应拒绝")
 	}
-	if got, err := normalizeAPIKeyCredentialList(map[string]any{
-		"api_key": "sk-a", "api_keys": []any{" sk-b ", "sk-b", "sk-c"},
-	}); err != nil || !reflect.DeepEqual(got, []string{"sk-b", "sk-c"}) {
-		t.Fatalf("池应优先并去重：%v %v", got, err)
+	multiKeyCases := []Credentials{
+		{"api_keys": []any{"sk-a", "sk-b"}, "base_url": "https://api.example.com/v1"},
+		{"api_keys": []any{"sk-a"}, "base_url": "https://api.example.com/v1"},
+		{"api_key": "sk", "api_key_strategy": "failover", "base_url": "https://api.example.com/v1"},
+		{"api_key": "sk", "api_key_weights": []any{float64(2)}, "base_url": "https://api.example.com/v1"},
 	}
-	big := []any{}
-	for i := 0; i < accountAPIKeyListMaxItems+1; i++ {
-		big = append(big, "sk-"+string(rune('A'+i)))
+	for _, credentials := range multiKeyCases {
+		if _, err := NormalizeAccountCredentialsForWrite(credentials, &defaults); err == nil ||
+			!strings.Contains(err.Error(), "退役") {
+			t.Fatalf("多 Key 提交应拒绝并给出退役文案：%v %v", credentials, err)
+		}
 	}
-	if _, err := normalizeAPIKeyCredentialList(map[string]any{"api_keys": big}); err == nil {
-		t.Fatal("超量 Key 应拒绝")
-	}
-	// 策略与权重。
-	if normalizeAPIKeyStrategy("bogus") != "failover" || normalizeAPIKeyStrategy("round_robin") != "round_robin" {
-		t.Fatal("策略归一不一致")
-	}
-	if weights, err := normalizeAPIKeyWeights([]any{float64(2), nil}, 3); err != nil ||
-		len(weights) != 3 || weights[0] != float64(2) || weights[1] != float64(1) || weights[2] != float64(1) {
-		t.Fatalf("缺省权重应为 1：%v %v", weights, err)
-	}
-	if _, err := normalizeAPIKeyWeights([]any{float64(0)}, 1); err == nil {
-		t.Fatal("非法权重应拒绝")
+	// 空数组 / null 形态不触发退役文案，落入 allowlist 未知键的通用拒绝。
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
+		"api_keys": []any{}, "base_url": "https://api.example.com/v1",
+	}, &defaults); err == nil || !strings.Contains(err.Error(), "不支持的字段") {
+		t.Fatalf("空 api_keys 应按未知键拒绝：%v", err)
 	}
 
 	// api_key 缺 base URL。

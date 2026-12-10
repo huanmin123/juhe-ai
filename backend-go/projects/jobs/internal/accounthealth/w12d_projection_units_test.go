@@ -25,16 +25,8 @@ import (
 //   - config.go equalPath 非 Windows 分支：当前 GOOS=windows。
 
 func TestW12dProjectionPureHelpers(t *testing.T) {
-	// effectiveProjectionAPIKeyCount：去重/空白/legacy 回退。
-	if got := effectiveProjectionAPIKeyCount([]string{" a ", "a", "", "b"}, ""); got != 2 {
-		t.Fatalf("api keys count=%d", got)
-	}
-	if got := effectiveProjectionAPIKeyCount(nil, " legacy "); got != 1 {
-		t.Fatalf("legacy fallback=%d", got)
-	}
-	if got := effectiveProjectionAPIKeyCount([]string{" "}, " "); got != 0 {
-		t.Fatalf("empty count=%d", got)
-	}
+	// effectiveProjectionAPIKeyCount 已随账户多 key 退役删除（2026-12-10）：
+	// API Key 池计数不再出现在投影里，凭据恒为账户唯一 api_key。
 	// projectedHealthFailureCount：values 优先，非法值回退。
 	outcome := Outcome{FailureCount: 3, Projection: &Projection{Values: map[string]any{"health_check_failure_count": float64(9)}}}
 	if got := projectedHealthFailureCount(outcome); got != 9 {

@@ -63,7 +63,8 @@ func TestKeysMatchGatewayKeySpace(t *testing.T) {
 func TestScopeKeyMatchesOpsJobsContract(t *testing.T) {
 	scopes := []opsjobs.CircuitScope{
 		accountScope("acc-1"),
-		{Kind: opsjobs.CircuitScopeKey, AccountRuntimeKey: "acc-1", KeyFingerprint: "fp"},
+		// 账户多 key 退役（2026-12-10）：scope kind "key" 往返用例随键词表
+		// 收缩删除。
 		{Kind: opsjobs.CircuitScopeProtocolModel, AccountRuntimeKey: "acc:1", ProtocolProfile: "openai", RequestLane: "text", ModelBucket: "gpt-4o"},
 	}
 	for _, scope := range scopes {

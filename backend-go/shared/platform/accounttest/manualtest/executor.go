@@ -21,8 +21,9 @@ import (
 //     accountTestDraftSnapshot；解密/规范化失败回退保存账户路径）；
 //   - 保存账户路径：proberepo 视图解析（find_account_for_test +
 //     find_openai_account_for_group 双查询投影）；
-//   - 诊断执行：accountprobe.ManualDiagnostics（Key 池 / 单凭据分级，
-//     [10s,20s,30s]，images_json 单次 120s）；
+//   - 诊断执行：accountprobe.ManualDiagnostics（账户唯一凭据分级，
+//     [20s,30s,40s]，images_json 单次 120s；原 Key 池诊断与结果信封的
+//     apiKeyPool 池摘要随账户多 key 退役删除）；
 //   - 结果写回：result_json 信封对齐 Node AccountTestResult（诊断失败走
 //     fail + 信封，配置错误走 fail 无信封，取消走 cancel）。
 //
@@ -49,7 +50,7 @@ type SavedAccountSource interface {
 
 // ExecutorOptions 组装执行器。
 type ExecutorOptions struct {
-	// Probe 是诊断引擎（手动测试分支：池 / 单凭据分级）。
+	// Probe 是诊断引擎（手动测试分支：账户唯一凭据分级）。
 	Probe *accountprobe.Service
 	// SavedAccounts 提供保存账户路径视图；nil 时保存账户路径任务按
 	// “账户不存在”失败（draft 路径不受影响）。
@@ -110,14 +111,13 @@ func (e *Executor) Execute(ctx context.Context, task accounttest.ManualTestTaskR
 		report(formatStageProgressMessage(progress))
 	}
 	var observation *accountquality.ProbeObservation
-	var poolAttempts []accountprobe.PoolKeyAttempt
 	var diagErr error
 	if connectionTest {
 		// 连接测试任务（model / test_endpoint_mode 均为 NULL）：只验证凭证与
 		// 上游可达性，不调用模型、不生成产物。
-		observation, poolAttempts, diagErr = e.probe.ManualConnectivityDiagnosticsWithProgress(ctx, view, limited, stageProgress)
+		observation, diagErr = e.probe.ManualConnectivityDiagnosticsWithProgress(ctx, view, limited, stageProgress)
 	} else {
-		observation, poolAttempts, diagErr = e.probe.ManualDiagnosticsWithProgress(ctx, view, limited, stageProgress)
+		observation, diagErr = e.probe.ManualDiagnosticsWithProgress(ctx, view, limited, stageProgress)
 	}
 	if diagErr != nil {
 		// 连接测试在账户没有可用探测形态、草稿缺连接 preset 等配置错误上会
@@ -131,7 +131,7 @@ func (e *Executor) Execute(ctx context.Context, task accounttest.ManualTestTaskR
 	}
 	// ManualDiagnostics 的服务端契约：至少一个分级阶段，返回非 nil 观测或
 	// 非 nil 错误，原 `observation == nil` 兜底不可达，w12h 授权后删除。
-	result := e.buildResult(task, view, observation, poolAttempts, startedAt)
+	result := e.buildResult(task, view, observation, startedAt)
 	return accounttest.ManualTestTaskExecutorResult{
 		Success:    result.Success,
 		Message:    result.Message,
@@ -217,26 +217,6 @@ func (e *Executor) resolveView(ctx context.Context, task accounttest.ManualTestT
 
 // ---- 结果信封（Node AccountTestResult 的 worker 写回投影）----
 
-type poolItemResult struct {
-	KeyIndex   int     `json:"keyIndex"`
-	KeyPrefix  *string `json:"keyPrefix,omitempty"`
-	KeySuffix  *string `json:"keySuffix,omitempty"`
-	Success    bool    `json:"success"`
-	StatusCode *int    `json:"statusCode,omitempty"`
-	ErrorCode  string  `json:"errorCode,omitempty"`
-	Message    string  `json:"message"`
-	DurationMs *int64  `json:"durationMs,omitempty"`
-}
-
-type apiKeyPoolResult struct {
-	Total                int              `json:"total"`
-	Tested               int              `json:"tested"`
-	SuccessCount         int              `json:"successCount"`
-	FailedCount          int              `json:"failedCount"`
-	RequiredSuccessCount int              `json:"requiredSuccessCount"`
-	Results              []poolItemResult `json:"results"`
-}
-
 type testResultEnvelope struct {
 	AccountID                 string            `json:"accountId"`
 	AccountName               string            `json:"accountName"`
@@ -257,7 +237,6 @@ type testResultEnvelope struct {
 	FirstTokenMS              *int64            `json:"firstTokenMs,omitempty"`
 	DurationMs                *int64            `json:"durationMs,omitempty"`
 	AccountStatus             string            `json:"accountStatus,omitempty"`
-	APIKeyPool                *apiKeyPoolResult `json:"apiKeyPool,omitempty"`
 }
 
 type builtResult struct {
@@ -267,7 +246,9 @@ type builtResult struct {
 }
 
 // buildResult 组装结果信封并序列化（Node complete/fail 的 result_json）。
-func (e *Executor) buildResult(task accounttest.ManualTestTaskRecord, view *accountprobe.View, observation *accountquality.ProbeObservation, poolAttempts []accountprobe.PoolKeyAttempt, startedAt time.Time) builtResult {
+// 原 apiKeyPool 池摘要投影（buildPoolSummary/poolTestMessage）随账户多 key
+// 退役（2026-12-10）删除：结果信封只承载账户唯一凭据的单次诊断。
+func (e *Executor) buildResult(task accounttest.ManualTestTaskRecord, view *accountprobe.View, observation *accountquality.ProbeObservation, startedAt time.Time) builtResult {
 	result := observation.Result
 	connectionTest := isConnectionTestTask(task)
 	testKind := capabilitydomain.TestKindModel
@@ -303,79 +284,10 @@ func (e *Executor) buildResult(task accounttest.ManualTestTaskRecord, view *acco
 	}
 	durationMS := e.now().Sub(startedAt).Milliseconds()
 	envelope.DurationMs = &durationMS
-	if len(poolAttempts) > 0 {
-		pool := buildPoolSummary(len(view.APIKeyEntries), poolAttempts)
-		envelope.APIKeyPool = pool
-		envelope.Success = pool.SuccessCount >= 1
-		envelope.ErrorCode = ""
-		if !envelope.Success {
-			envelope.ErrorCode = result.ErrorCode
-		}
-		envelope.Message = poolTestMessage(pool)
-	}
 	// 信封字段均为 JSON 安全类型（string/bool/数字/指针），序列化不会失败，
 	// 原错误分支不可达，w12h 授权后删除。
 	encoded, _ := marshalJSONEnvelope(envelope)
 	return builtResult{Success: envelope.Success, Message: envelope.Message, envelopeJSON: encoded}
-}
-
-// buildPoolSummary 等价 accountApiKeyPoolSummaryResult 的池投影（tested 为
-// 已完成 Key 数，results 按 entry.index 升序）。
-func buildPoolSummary(total int, poolAttempts []accountprobe.PoolKeyAttempt) *apiKeyPoolResult {
-	items := make([]poolItemResult, 0, len(poolAttempts))
-	successCount := 0
-	for _, attempt := range poolAttempts {
-		result := attempt.Observation.Result
-		if result.Success {
-			successCount++
-		}
-		item := poolItemResult{
-			KeyIndex:   attempt.Entry.Index,
-			KeyPrefix:  keySliceForDisplay(attempt.Entry.Key, 0, 4),
-			KeySuffix:  keySliceForDisplay(attempt.Entry.Key, maxInt(0, len(attempt.Entry.Key)-4), len(attempt.Entry.Key)),
-			Success:    result.Success,
-			StatusCode: result.StatusCode,
-			ErrorCode:  result.ErrorCode,
-			Message:    result.Message,
-		}
-		if result.DurationMs > 0 {
-			duration := result.DurationMs
-			item.DurationMs = &duration
-		}
-		items = append(items, item)
-	}
-	return &apiKeyPoolResult{
-		Total:                total,
-		Tested:               len(items),
-		SuccessCount:         successCount,
-		FailedCount:          len(items) - successCount,
-		RequiredSuccessCount: 1,
-		Results:              items,
-	}
-}
-
-// poolTestMessage 对齐 accountApiKeyPoolTestMessage 文案（逐分支一致）。
-func poolTestMessage(pool *apiKeyPoolResult) string {
-	if pool.SuccessCount >= 1 {
-		skippedCount := pool.Total - pool.Tested
-		if skippedCount < 0 {
-			skippedCount = 0
-		}
-		suffix := ""
-		if skippedCount > 0 {
-			suffix = fmt.Sprintf("，%d 个未测试", skippedCount)
-		}
-		if pool.FailedCount > 0 {
-			return fmt.Sprintf("API Key 池测试通过：已测 %d/%d，%d 个 Key 可用，%d 个 Key 未通过%s",
-				pool.Tested, pool.Total, pool.SuccessCount, pool.FailedCount, suffix)
-		}
-		return fmt.Sprintf("API Key 池测试通过：已测 %d/%d，%d 个 Key 可用%s",
-			pool.Tested, pool.Total, pool.SuccessCount, suffix)
-	}
-	if pool.Tested < pool.Total {
-		return fmt.Sprintf("API Key 池测试未完成：0/%d 个 Key 可用", pool.Total)
-	}
-	return fmt.Sprintf("API Key 池测试未通过：0/%d 个 Key 可用", pool.Total)
 }
 
 // reportProgress 对齐 accountDiagnosticAttemptMessage：maxTotalTimeoutMs 取
@@ -425,20 +337,6 @@ func formatStageProgressMessage(progress accountprobe.StageProgress) string {
 	)
 }
 
-func keySliceForDisplay(key string, start, end int) *string {
-	if key == "" || start < 0 {
-		return nil
-	}
-	if end > len(key) {
-		end = len(key)
-	}
-	if start >= end {
-		return nil
-	}
-	value := key[start:end]
-	return &value
-}
-
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {
@@ -446,11 +344,4 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func maxInt(left, right int) int {
-	if left > right {
-		return left
-	}
-	return right
 }

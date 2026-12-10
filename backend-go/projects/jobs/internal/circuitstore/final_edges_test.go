@@ -48,15 +48,14 @@ func TestComposeEntryAuthorizedFullChain(t *testing.T) {
 	row.boundGroupLocalFallbackEnabled = 1
 	row.lastUsedAt = sql.NullString{String: "2026-08-01T00:00:00.000Z", Valid: true}
 	entry, err := loader.composeEntry(composeInput{
-		row:           row,
-		payload:       buildBasePayload(row, nil, nil),
-		now:           now,
-		timezone:      time.UTC,
-		todayUsage:    usageValue{RequestCount: 3, TotalTokens: 30, TotalCost: 0.3},
-		authTotal:     usageValue{RequestCount: 300, LastUsedAt: "2026-09-01T00:00:00.000Z"},
-		concurrency:   2,
-		circuit:       publicCircuitSummary{Status: "recovering", Reason: "http_502", Since: "2026-09-01T00:00:00.000Z"},
-		apiKeyRuntime: &apiKeyRuntimeSummary{Total: 2, Active: 1, Unavailable: 1, NextProbeAt: effFuture},
+		row:         row,
+		payload:     buildBasePayload(row, nil, nil),
+		now:         now,
+		timezone:    time.UTC,
+		todayUsage:  usageValue{RequestCount: 3, TotalTokens: 30, TotalCost: 0.3},
+		authTotal:   usageValue{RequestCount: 300, LastUsedAt: "2026-09-01T00:00:00.000Z"},
+		concurrency: 2,
+		circuit:     publicCircuitSummary{Status: "recovering", Reason: "http_502", Since: "2026-09-01T00:00:00.000Z"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -84,17 +83,13 @@ func TestComposeEntryAuthorizedFullChain(t *testing.T) {
 	if entry.boundGroupID != "group-1" || entry.authorizationID != "auth-1" || entry.sourceAccountID != "src-1" {
 		t.Fatalf("绑定/授权标识不符: %+v", entry)
 	}
-	// circuit + apiKeyRuntime payload 键。
+	// circuit payload 键（apiKeyRuntime 键随账户多 key 退役删除，2026-12-10）。
 	circuitPayload, ok := entry.payload["circuitSummary"].(map[string]any)
 	if !ok || circuitPayload["status"] != "recovering" {
 		t.Fatalf("circuitSummary 键不符: %v", entry.payload["circuitSummary"])
 	}
-	apiKeyPayload, ok := entry.payload["apiKeyRuntime"].(map[string]any)
-	if !ok || apiKeyPayload["total"] != 2 {
-		t.Fatalf("apiKeyRuntime 键不符: %v", entry.payload["apiKeyRuntime"])
-	}
-	if entry.apiKeyNextProbeAt == nil || *entry.apiKeyNextProbeAt != effFuture {
-		t.Fatalf("apiKey next probe 候选应保留: %v", entry.apiKeyNextProbeAt)
+	if _, exists := entry.payload["apiKeyRuntime"]; exists {
+		t.Fatal("payload 不得再携带 apiKeyRuntime 键（账户多 key 退役）")
 	}
 	// 授权状态非 active → 实例状态派生为 disabled。
 	paused := row

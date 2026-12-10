@@ -464,9 +464,8 @@ func (p *CircuitIncidentProjector) buildInput(state CircuitState, nowMS int64) (
 		UpdatedAtMS:                     state.UpdatedAtMS,
 	}}
 	switch state.Scope.Kind {
-	case CircuitScopeKey:
-		fingerprint := state.Scope.KeyFingerprint
-		input.Incident.KeyFingerprint = &fingerprint
+	// 账户多 key 退役（2026-12-10）：CircuitScopeKey 投影分支删除（scope
+	// kind "key" 随凭据池退役）。
 	case CircuitScopeProtocolModel:
 		protocolCode := state.Scope.ProtocolProfile
 		requestLane := state.Scope.RequestLane

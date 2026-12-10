@@ -60,14 +60,16 @@ func w12bProbeState() State {
 	return state
 }
 
-func w12bAPIKeyInput(t *testing.T, fingerprint string) exactkeyprobe.Input {
+// 账户多 key 退役（2026-12-10）：原指纹寻址的 APIKeys 池输入改为账户唯一
+// 凭据（input.Credential 单封套）。
+func w12bAPIKeyInput(t *testing.T) exactkeyprobe.Input {
 	t.Helper()
 	ciphertext, err := exactkeyprobe.EncryptV1Envelope(w12bProbeSecret, []byte(`{"api_key":"sk-w12b-key"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	input := w12bProbeInput("")
-	input.APIKeys = []exactkeyprobe.APIKeyInput{{Fingerprint: fingerprint, Credential: exactkeyprobe.CredentialEnvelope{Kind: "api_key", Ciphertext: ciphertext}}}
+	input.Credential = exactkeyprobe.CredentialEnvelope{Kind: "api_key", Ciphertext: ciphertext}
 	return input
 }
 
@@ -88,7 +90,7 @@ func TestW12bDefaultProbeSuccess(t *testing.T) {
 	}))
 	defer server.Close()
 
-	input := w12bAPIKeyInput(t, key().KeyFingerprint)
+	input := w12bAPIKeyInput(t)
 	input.BaseURL = server.URL
 	input.AllowInsecureBaseURL = true
 	state := w12bProbeState()
@@ -104,7 +106,7 @@ func TestW12bDefaultProbeUpstreamNeutral(t *testing.T) {
 	}))
 	defer server.Close()
 
-	input := w12bAPIKeyInput(t, key().KeyFingerprint)
+	input := w12bAPIKeyInput(t)
 	input.BaseURL = server.URL
 	input.AllowInsecureBaseURL = true
 	state := w12bProbeState()
@@ -121,12 +123,13 @@ func TestW12bDefaultProbeTaskFailureArms(t *testing.T) {
 	if got := defaultProbe(context.Background(), state, w12bProbeInput("http://127.0.0.1:1")); got != Unknown {
 		t.Fatalf("路由缺失应返回 unknown: %s", got)
 	}
-	// 指纹未命中 → task failure。
-	input3 := w12bAPIKeyInput(t, "w12b-other-fingerprint")
-	input3.BaseURL = "http://127.0.0.1:1"
+	// 凭据缺失 → task failure（key_model_key_unavailable）退化为 Unknown。
+	// 账户多 key 退役（2026-12-10）：原「指纹未命中 → task failure」臂随
+	// 指纹寻址输入删除，凭据缺失是 ProbeExactKeyModel 的本地短路分支。
+	input3 := w12bProbeInput("http://127.0.0.1:1")
 	state3 := w12bProbeState()
 	if got := defaultProbe(context.Background(), state3, input3); got != Unknown {
-		t.Fatalf("指纹未命中应返回 unknown: %s", got)
+		t.Fatalf("凭据缺失应返回 unknown: %s", got)
 	}
 }
 
@@ -139,7 +142,7 @@ func TestW12bDefaultProbeMissingSecretDegradesToUnknown(t *testing.T) {
 	}))
 	defer server.Close()
 
-	input := w12bAPIKeyInput(t, key().KeyFingerprint)
+	input := w12bAPIKeyInput(t)
 	input.BaseURL = server.URL
 	input.AllowInsecureBaseURL = true
 	state := w12bProbeState()

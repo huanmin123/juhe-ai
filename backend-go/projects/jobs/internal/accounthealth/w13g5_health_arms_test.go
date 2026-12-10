@@ -134,10 +134,11 @@ func TestW13g5HealthExecutorRequestFenceArms(t *testing.T) {
 	if err != nil || outcome.ErrorCode != "request_deadline_elapsed" {
 		t.Fatalf("过期必须失败: %+v %v", outcome, err)
 	}
-	// api key pool 缺失臂：先恢复未过期的 deadline，避免命中前序时间门。
+	// 凭据缺失臂（账户多 key 退役后原 api_key_pool_missing 池守卫更名，
+	// 2026-12-10）：先恢复未过期的 deadline，避免命中前序时间门。
 	request.Deadline = time.Now().Add(time.Hour)
 	outcome, err = ExecuteInputProbe(context.Background(), nil, OwnerLease{}, input, request, exactkeyprobe.ProbeOptions{})
-	if err != nil || outcome.ErrorCode != "api_key_pool_missing" {
-		t.Fatalf("API Key pool 缺失必须失败: %+v %v", outcome, err)
+	if err != nil || outcome.ErrorCode != "account_credential_missing" {
+		t.Fatalf("账户凭据缺失必须失败: %+v %v", outcome, err)
 	}
 }

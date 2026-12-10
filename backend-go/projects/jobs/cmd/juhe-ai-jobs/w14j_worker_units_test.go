@@ -115,11 +115,10 @@ func TestW14JScanNullTime(t *testing.T) {
 
 // TestW14JCredentialPredicates 覆盖凭据判定与小转换器分支。
 func TestW14JCredentialPredicates(t *testing.T) {
-	if !hasAtLeastOneAPIKey(map[string]any{"api_keys": []any{"  k1 ", ""}}) {
-		t.Fatal("api_keys 含非空项必须 true")
-	}
-	if hasAtLeastOneAPIKey(map[string]any{"api_keys": []any{""}}) {
-		t.Fatal("api_keys 全空必须 false")
+	// 账户多 key 退役（2026-12-10）：hasAtLeastOneAPIKey 只读账户唯一
+	// api_key，api_keys 池键不再是凭据契约（恒 false）。
+	if hasAtLeastOneAPIKey(map[string]any{"api_keys": []any{"  k1 ", ""}}) {
+		t.Fatal("api_keys 池键必须被忽略")
 	}
 	if hasAtLeastOneAPIKey(map[string]any{"api_keys": 123}) {
 		t.Fatal("api_keys 类型错误必须 false")

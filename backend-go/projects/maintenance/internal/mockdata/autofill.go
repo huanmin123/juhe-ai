@@ -272,7 +272,6 @@ var autofillSkipExactTables = map[string]string{
 	"accounts":                                   "域业务表：seedBusiness 写入 AI 账户",
 	"account_connections":                        "域业务表：seedBusiness 写入账户连接面",
 	"account_endpoint_modes":                     "域业务表：seedBusiness 写入账户连接 mode 集合",
-	"account_api_key_runtime_states":             "域业务表：seedBusiness 写入账户内 Key 运行态",
 	"account_supported_models":                   "域业务表：seedBusiness 写入账户支持模型",
 	"account_entry_mappings":                     "域业务表：seedBusiness 写入账户入口映射",
 	"account_tags":                               "域业务表：seedBusiness 写入账户标签",
@@ -372,7 +371,6 @@ var autofillSkipExactTables = map[string]string{
 	// —— 运行时投影 / 游标 / 触发器族：行由常驻进程（jobs circuitstore、健康
 	// 投影写者、探测游标推进器）或表触发器重建与消费，占位行会让本机后端读到
 	// 伪造的投影状态。
-	"account_api_key_pool_probe_cursors":                 "运行时游标族：账户 Key 池探测游标由常驻进程推进",
 	"account_health_projection_receipts":                 "运行时投影族：J1 投影回执由常驻投影写者消费",
 	"account_list_availability_projections":              "运行时投影族：管理列表可用性投影由 jobs circuitstore 重建",
 	"account_list_availability_projection_index":         "运行时投影族：可用性投影索引由 jobs circuitstore 重建",

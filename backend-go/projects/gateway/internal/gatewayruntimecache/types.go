@@ -292,29 +292,6 @@ func (m AccountModelMapping) Clone() AccountModelMapping {
 	return out
 }
 
-// AccountAPIKeyRuntimeSelectionState mirrors AccountApiKeyRuntimeSelectionState
-// (storage/account-api-key-rotation.ts) runtime subset carried on the secret.
-type AccountAPIKeyRuntimeSelectionState struct {
-	APIKeyID          string  `json:"apiKeyId"`
-	Fingerprint       string  `json:"fingerprint"`
-	Disabled          bool    `json:"disabled"`
-	CooldownUntil     *string `json:"cooldownUntil,omitempty"`
-	FailureCount      int     `json:"failureCount"`
-	LastErrorCode     *string `json:"lastErrorCode,omitempty"`
-	RecoveryStartedAt *string `json:"recoveryStartedAt,omitempty"`
-	Generation        *string `json:"generation,omitempty"`
-}
-
-// Clone mirrors the per-state spread clone.
-func (s AccountAPIKeyRuntimeSelectionState) Clone() AccountAPIKeyRuntimeSelectionState {
-	out := s
-	out.CooldownUntil = cloneString(s.CooldownUntil)
-	out.LastErrorCode = cloneString(s.LastErrorCode)
-	out.RecoveryStartedAt = cloneString(s.RecoveryStartedAt)
-	out.Generation = cloneString(s.Generation)
-	return out
-}
-
 // OpenAIAccountSecret mirrors OpenAIAccountSecret
 // (storage/openai-account-selector.types.ts) field by field. It carries
 // decrypted upstream credentials and therefore never leaves the process:
@@ -362,25 +339,18 @@ type OpenAIAccountSecret struct {
 	SupportedModels []string `json:"supportedModels,omitempty"`
 	// SupportedPatterns 是 prefix 支持项的带星完整模式（match_mode='prefix'
 	// 的 upstream_model 原名，末尾单星）；解析按前缀体匹配、后缀非空才命中。
-	SupportedPatterns                 []string                             `json:"supportedPatterns,omitempty"`
-	ModelMappings                     []AccountModelMapping                `json:"modelMappings,omitempty"`
-	HealthCheckModel                  string                               `json:"healthCheckModel"`
-	HealthCheckEndpointMode           string                               `json:"healthCheckEndpointMode"`
-	QualityScore                      *float64                             `json:"qualityScore,omitempty"`
-	QualityState                      *string                              `json:"qualityState,omitempty"`
-	QualityEwmaFirstTokenMs           *float64                             `json:"qualityEwmaFirstTokenMs,omitempty"`
-	CurrentConcurrency                *int                                 `json:"currentConcurrency,omitempty"`
-	BaseURL                           string                               `json:"baseUrl"`
-	APIKey                            string                               `json:"apiKey"`
-	APIKeys                           []string                             `json:"apiKeys,omitempty"`
-	APIKeyRuntimeStates               []AccountAPIKeyRuntimeSelectionState `json:"apiKeyRuntimeStates,omitempty"`
-	SelectedAPIKeyFingerprint         *string                              `json:"selectedApiKeyFingerprint,omitempty"`
-	SelectedAPIKeyIndex               *int                                 `json:"selectedApiKeyIndex,omitempty"`
-	SelectedAPIKeyTransientGeneration *string                              `json:"selectedApiKeyTransientGeneration,omitempty"`
-	SelectedAPIKeyRecoveryStartedAt   *string                              `json:"selectedApiKeyRecoveryStartedAt,omitempty"`
-	APIKeyRuntimeStateDisabled        bool                                 `json:"apiKeyRuntimeStateDisabled,omitempty"`
-	CredentialSourceAccountID         *string                              `json:"credentialSourceAccountId,omitempty"`
-	ProxyProfileID                    *string                              `json:"proxyProfileId,omitempty"`
+	SupportedPatterns         []string              `json:"supportedPatterns,omitempty"`
+	ModelMappings             []AccountModelMapping `json:"modelMappings,omitempty"`
+	HealthCheckModel          string                `json:"healthCheckModel"`
+	HealthCheckEndpointMode   string                `json:"healthCheckEndpointMode"`
+	QualityScore              *float64              `json:"qualityScore,omitempty"`
+	QualityState              *string               `json:"qualityState,omitempty"`
+	QualityEwmaFirstTokenMs   *float64              `json:"qualityEwmaFirstTokenMs,omitempty"`
+	CurrentConcurrency        *int                  `json:"currentConcurrency,omitempty"`
+	BaseURL                   string                `json:"baseUrl"`
+	APIKey                    string                `json:"apiKey"`
+	CredentialSourceAccountID *string               `json:"credentialSourceAccountId,omitempty"`
+	ProxyProfileID            *string               `json:"proxyProfileId,omitempty"`
 	// ProxyPoolID / ProxyMemberProfileID 是池绑定账户的运行态判别与有效成员
 	// （代理池设计 §10.1）：池绑定账户的 ProxyProfileID 为有效成员档案；直接
 	// 代理账户两字段为空。ProxyPoolID 非空触发 dispatch 准备阶段的请求时健康门
@@ -425,29 +395,17 @@ type AccountProtocolConnection struct {
 }
 
 // CloneStaticOpenAIAccountSecret mirrors cloneStaticOpenAIAccountSecret: the
-// per-request volatile fields (currentConcurrency, selected api key placement)
-// are stripped so the cached snapshot stays static.
+// per-request volatile fields (currentConcurrency) are stripped so the cached
+// snapshot stays static. 多 key 退役（2026-12-10）后无 selected api key 放置
+// 字段与 key 运行态快照可剥离。
 func CloneStaticOpenAIAccountSecret(account OpenAIAccountSecret) OpenAIAccountSecret {
 	out := account
 	out.CurrentConcurrency = nil
-	out.SelectedAPIKeyFingerprint = nil
-	out.SelectedAPIKeyIndex = nil
-	out.SelectedAPIKeyTransientGeneration = nil
-	out.SelectedAPIKeyRecoveryStartedAt = nil
 	if account.SupportedEndpointModes != nil {
 		out.SupportedEndpointModes = append([]string(nil), account.SupportedEndpointModes...)
 	}
 	out.SupportedModels = append([]string(nil), account.SupportedModels...)
 	out.SupportedPatterns = append([]string(nil), account.SupportedPatterns...)
-	if account.APIKeys != nil {
-		out.APIKeys = append([]string(nil), account.APIKeys...)
-	}
-	if account.APIKeyRuntimeStates != nil {
-		out.APIKeyRuntimeStates = make([]AccountAPIKeyRuntimeSelectionState, len(account.APIKeyRuntimeStates))
-		for i, state := range account.APIKeyRuntimeStates {
-			out.APIKeyRuntimeStates[i] = state.Clone()
-		}
-	}
 	out.ModelMappings = make([]AccountModelMapping, len(account.ModelMappings))
 	for i, mapping := range account.ModelMappings {
 		out.ModelMappings[i] = mapping.Clone()

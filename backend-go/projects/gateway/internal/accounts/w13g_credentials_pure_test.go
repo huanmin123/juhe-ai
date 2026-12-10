@@ -28,9 +28,11 @@ package accounts
 //   在裸解析层已被拒绝，到达 url.Parse 级检查时 query/fragment 恒为空。
 
 import (
+	"fmt"
 	"math"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -74,7 +76,8 @@ func TestW13GCredentialsNormalizeTypeAndKeyGates(t *testing.T) {
 	if _, ok := normalized["codex_responses_safe_repair_enabled"]; ok {
 		t.Fatal("废弃键应被剥离")
 	}
-	// api_keys 与 api_key 均缺失 → 列表回落 nil 元素 → "API Key不能为空"。
+	// api_key 缺失 → 直接报 "API Key不能为空"（单 Key 契约，多 key 退役设计
+	// §4：池列表回落已删）。
 	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"base_url": "https://api.example.com",
 	}, nil); err == nil || !strings.Contains(err.Error(), "API Key不能为空") {
@@ -101,19 +104,27 @@ func TestW13GCredentialsNormalizeTypeAndKeyGates(t *testing.T) {
 	}, nil); err == nil || !strings.Contains(err.Error(), "必须是数组") {
 		t.Fatalf("modes 非数组：%v", err)
 	}
-	// 多 key 加权策略：权重非法。
+	// 多 key 池键提交（多 key 退役设计 §4）：api_keys / 策略 / 权重一律 400
+	// 退役文案，不再有池解析与权重校验。
 	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_keys": []any{"sk-a", "sk-b"}, "api_key_strategy": "weighted_round_robin",
 		"api_key_weights": []any{float64(1), float64(101)},
 		"base_url":        "https://api.example.com",
-	}, nil); err == nil || !strings.Contains(err.Error(), "权重") {
-		t.Fatalf("权重越界：%v", err)
+	}, nil); err == nil || !strings.Contains(err.Error(), "多 API Key 账户已退役") {
+		t.Fatalf("多 key 提交应拒绝：%v", err)
 	}
-	// 凭据整体超限（10 个 4KB key，内容互异避免去重）。
-	oversize := Credentials{"api_keys": []any{}, "base_url": "https://api.example.com"}
-	for index := 0; index < 10; index++ {
-		oversize["api_keys"] = append(oversize["api_keys"].([]any), "sk-"+strings.Repeat("k", 4096)+"-"+string(rune('a'+index)))
+	// 凭据整体超限（错误策略规则关键字数组无单条长度上限，keywords 造大
+	// payload；多 key 退役后 api_keys 造数通道已不可用）。
+	oversize := Credentials{"api_key": "sk", "base_url": "https://api.example.com"}
+	rules := []any{}
+	for index := 0; index < 40; index++ {
+		rules = append(rules, map[string]any{
+			"enabled": true, "name": fmt.Sprintf("r-%d", index), "priority": float64(index + 1),
+			"action": "retry_next", "status_codes": []any{float64(429)},
+			"keywords": []any{strings.Repeat("k", 1024) + "-" + strconv.Itoa(index)},
+		})
 	}
+	oversize["error_handling_rules"] = rules
 	if _, err := NormalizeAccountCredentialsForWrite(oversize, nil); err == nil ||
 		!strings.Contains(err.Error(), "整体大小") {
 		t.Fatalf("凭据整体超限：%v", err)
@@ -436,7 +447,7 @@ func TestW13GQuotaRecoveryPolicyArms(t *testing.T) {
 
 func TestW13GEndpointModeDriverArms(t *testing.T) {
 	// xai 驱动：pinned 上下文非法 modes。
-	xai := endpointModeDefaultContext{providerCode: "xai", 
+	xai := endpointModeDefaultContext{providerCode: "xai",
 		protocolCode: "openai", protocolVersion: "v1", providerProtocolProfileID: xaiOpenAIV1ProfileID}
 	if _, err := normalizeEndpointModesForWrite(opt("x"), xai); err == nil ||
 		!strings.Contains(err.Error(), "必须是数组") {

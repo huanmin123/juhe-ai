@@ -162,37 +162,18 @@ func BalanceConfigError(message string) error {
 	return &accountscore.ValidationError{Message: message}
 }
 
-// EffectiveAccountApiKeys mirrors effectiveAccountApiKeys: the deduplicated,
-// trimmed pool (api_keys wins over the legacy api_key singleton).
+// EffectiveAccountApiKeys 返回账户凭据的有效 API Key 列表。账户多 key 退役
+// （2026-12-10）：凭据唯一键为 credentials_encrypted.api_key，原 api_keys 池
+// 优先读取随池机制整体退役，不做池键回落；列表至多一个元素（键缺失或空白
+// 返回空列表），余额能力校验、指纹与快照维度继续以「有效 key 集合」口径
+// 消费本函数。
 func EffectiveAccountApiKeys(credentials accountscore.Credentials) []string {
-	pool := []any{}
-	if credentials != nil {
-		if list, ok := credentials["api_keys"].([]any); ok {
-			pool = list
-		}
+	if credentials == nil {
+		return []string{}
 	}
-	seen := map[string]bool{}
-	keys := []string{}
-	for _, item := range pool {
-		text, ok := item.(string)
-		if !ok {
-			continue
-		}
-		trimmed := strings.TrimSpace(text)
-		if trimmed == "" || seen[trimmed] {
-			continue
-		}
-		seen[trimmed] = true
-		keys = append(keys, trimmed)
-	}
-	if len(keys) > 0 {
-		return keys
-	}
-	if credentials != nil {
-		if legacy, ok := credentials["api_key"].(string); ok {
-			if trimmed := strings.TrimSpace(legacy); trimmed != "" {
-				return []string{trimmed}
-			}
+	if apiKey, ok := credentials["api_key"].(string); ok {
+		if trimmed := strings.TrimSpace(apiKey); trimmed != "" {
+			return []string{trimmed}
 		}
 	}
 	return []string{}

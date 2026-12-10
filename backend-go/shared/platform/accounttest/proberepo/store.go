@@ -1,13 +1,10 @@
 // Package proberepo 为 jobs 探针族（account-quality-refresh 的失败前置确认、
-// account-api-key-cooldown-retest、normal-route-speed-first-recovery-probe）
-// 提供仓储侧移植：
+// normal-route-speed-first-recovery-probe）提供仓储侧移植：
 //   - AccountReader（等价 Node find_account_for_test /
 //     find_openai_account_for_group 的被消费字段，含 effectiveAvailability
 //     派生链 domain/account-effective-availability.ts 的 DB 分支）；
 //   - PrecheckMutation（mark_account_precheck_temporary_unavailable 的
 //     fence 校验顺序与 CAS 写入）；
-//   - CooldownCandidateSource / CooldownMutation
-//     （account_api_key_runtime_states 的到期候选 claim 与 record/defer CAS）；
 //   - accountprobe.CandidateSource（探针视图组装）；
 //   - Redis 降级运行态（normal-route-latency-degradation.service.ts 的
 //     state/claim/probe-index 契约，键与 Lua 逐字节对照）。
@@ -23,8 +20,8 @@ import (
 	"time"
 )
 
-// AccountStateVersionBumper 是账户运行态版本栅栏写入端口（B3b/B4）：Key 运行
-// 态 PG 写成功后按受影响账户递增共享序号，gateway runtime 缓存下一次读重载。
+// AccountStateVersionBumper 是账户运行态版本栅栏写入端口（B3b/B4）：账户状态
+// PG 写成功后按受影响账户递增共享序号，gateway runtime 缓存下一次读重载。
 type AccountStateVersionBumper interface {
 	BumpAccountState(ctx context.Context, accountID string) error
 }
@@ -33,11 +30,11 @@ type AccountStateVersionBumper interface {
 type Config struct {
 	// DB 是业务库句柄（PostgreSQL juhe_business schema）。
 	DB *sql.DB
-	// Secret 为凭据封套与 Key 指纹 HMAC 密钥（Node runtimeConfig.secret）。
+	// Secret 为凭据封套与 API Key 指纹 HMAC 密钥（Node runtimeConfig.secret）。
 	Secret string
 	// Now 注入时间源；为空取 UTC time.Now。
 	Now func() time.Time
-	// StateVersion 是 Key 运行态/账户状态版本写入端口；nil 保持既有窗口。
+	// StateVersion 是账户状态版本写入端口；nil 保持既有窗口。
 	StateVersion AccountStateVersionBumper
 }
 

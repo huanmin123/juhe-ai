@@ -1,8 +1,8 @@
 package gatewaydispatch
 
-// w13g3 第六轮（dispatch 收尾）：候选过滤空原因回退、固定指纹排除、Key 池
-// 瞬态代选择、失败处理器未知动作落点、PendingApiKeyFailure 换 Key、带期限
-// 的竞态中止、空正文管道。全部 fake 驱动。
+// w13g3 第六轮（dispatch 收尾）：候选过滤空原因回退、失败处理器未知动作
+// 落点、带期限的竞态中止、空正文管道。全部 fake 驱动。
+// （固定指纹排除 / Key 池瞬态代选择用例已随账户多 key 退役删除。）
 //
 // 追加不可达/不可稳定触发登记：
 //   - attemptoutcomes.go:87（half-open 成功结算的 complete 分支）：
@@ -15,8 +15,6 @@ package gatewaydispatch
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -64,85 +62,6 @@ type w13g3SilentMismatchDriver struct {
 
 func (d *w13g3SilentMismatchDriver) GatewayRequestCapabilityMismatchReason(req *gatewaypreauth.GatewayRequest, accounts []AccountCandidate) string {
 	return ""
-}
-
-func TestW13g3FixedFingerprintExcludedSkipsAccount(t *testing.T) {
-	h := newW13g3Harness(t)
-	secret := ""
-	account := w13g3PoolAccount("a-1")
-	// 预置固定指纹（与池内第一把一致），并在请求级排除它 → 池暂不可用。
-	fixed := apiKeyFingerprint("pool-key-1", secret)
-	account.SelectedAPIKeyFingerprint = &fixed
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := w13g3Args(t, req, []AccountCandidate{account})
-	_, err := h.engine.FetchFirstAvailableUpstream(context.Background(), args)
-	var attemptErr *UpstreamAttemptError
-	if !errorsAs(err, &attemptErr) {
-		t.Fatalf("expected attempt error, got %v", err)
-	}
-}
-
-func TestW13g3TransientGenerationSelection(t *testing.T) {
-	h := newW13g3Harness(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"gen"}`))
-	}))
-	defer server.Close()
-	h.driver.urlByAccount = map[string][]string{"a-1": {server.URL + "/v1/chat/completions"}}
-	generation := "gen-1"
-	recovery := "recovery-1"
-	account := w13g3PoolAccount("a-1")
-	account.APIKeyRuntimeStates = []gatewayruntimecache.AccountAPIKeyRuntimeSelectionState{
-		{Fingerprint: apiKeyFingerprint("", "pool-key-1"), Generation: &generation, RecoveryStartedAt: &recovery},
-		{Fingerprint: apiKeyFingerprint("", "pool-key-2"), Generation: &generation, RecoveryStartedAt: &recovery},
-	}
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := w13g3Args(t, req, []AccountCandidate{account})
-	result, err := h.engine.FetchFirstAvailableUpstream(context.Background(), args)
-	if err != nil {
-		t.Fatalf("dispatch: %v", err)
-	}
-	if result.Account.SelectedAPIKeyTransientGeneration == nil || *result.Account.SelectedAPIKeyTransientGeneration != "gen-1" {
-		t.Fatalf("transient generation = %v", result.Account.SelectedAPIKeyTransientGeneration)
-	}
-}
-
-func TestW13g3PendingApiKeyFailureRotatesKey(t *testing.T) {
-	h := newW13g3Harness(t)
-	failServer := httptestW13g3StatusServer(t, http.StatusInternalServerError)
-	defer failServer.Close()
-	okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"rotated"}`))
-	}))
-	defer okServer.Close()
-	h.driver.urlByAccount = map[string][]string{
-		"a-1": {failServer.URL + "/v1/chat/completions"},
-		"a-2": {okServer.URL + "/v1/chat/completions"},
-	}
-	// a-1 失败响应携带待定 Key 失败并请求换 Key → 记入 pending 列表。
-	h.dispatcher.failedResult = FailedUpstreamResponseResult{
-		Action:                  FailedResponseActionSkipAccount,
-		TryNextApiKeyForRequest: true,
-		PendingApiKeyFailure:    &PendingAccountApiKeyFailure{Account: w13g3PoolAccount("a-1"), Status: "temporary_unavailable"},
-	}
-	accounts := []AccountCandidate{w13g3PoolAccount("a-1"), w13g3PoolAccount("a-2")}
-	accounts[0].SupportedModels = []string{"gpt-test"}
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	args := w13g3Args(t, req, accounts)
-	args.Settings.TemporaryUnschedulableRetryAttempts = 0
-	result, err := h.engine.FetchFirstAvailableUpstream(context.Background(), args)
-	if err != nil {
-		t.Fatalf("dispatch: %v", err)
-	}
-	if result.Account.ID != "a-2" {
-		t.Fatalf("account = %s", result.Account.ID)
-	}
-	// 结算待定失败不返回错误。
-	if err := result.ConfirmSameAccountApiKeyFailures(); err != nil {
-		t.Fatalf("confirm pending failures: %v", err)
-	}
 }
 
 func TestW13g3UnknownHandlerActionEndsSkip(t *testing.T) {

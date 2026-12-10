@@ -10,10 +10,9 @@ package accounts
 // 与 jobs 的范围差异（取证裁决，详见 docs/bug/问题-0278-账户列表运行态overlay缺失.md）：
 //   - sourceProbePayload（source_* 探针分支）不移植：gateway 第一批 effective
 //     合成（list.go ownerEffectiveAvailability + list_runtime_overlay.go
-//     applyRuntimeOverlayAvailability）只产出 instance_* / api_key_pool_unavailable
-//     / runtime_* / available 状态，从不产出 source_*（授权实例行的来源臂
-//     blocker 不在列表状态机内），source 探针输入列（source_last_health_check_*
-//     等）也不在本批扩列清单内；
+//     applyRuntimeOverlayAvailability）只产出 instance_* / runtime_* / available
+//     状态，从不产出 source_*（授权实例行的来源臂 blocker 不在列表状态机内），
+//     source 探针输入列（source_last_health_check_* 等）也不在本批扩列清单内；
 //   - statusBoundary 只保留 gateway 可达分支：instance_expired（account_expires_at）、
 //     instance_cooldown（cooldown_until）。jobs 的 runtime_local_suppressed →
 //     policy_ttl_expiry 边界需要 runtime recoveryAt 输入（jobs 从
@@ -156,8 +155,6 @@ func presentationMapping(status string) (string, string) {
 		return "out_of_window", "none"
 	case "binding_missing":
 		return "binding_missing", "bind_group"
-	case "api_key_pool_unavailable":
-		return "key_pool_unavailable", "retry_check"
 	case "runtime_degraded":
 		return "degraded", "restore_account"
 	case "runtime_local_suppressed":
@@ -217,14 +214,12 @@ func availabilityStatusBoundaryAt(status string, row listRow) string {
 }
 
 // availabilityProbeFacts 对齐 jobs probeFactsPayload 的 hasProbeFact 门控：
-// api_key_pool_unavailable 与 runtime_* 不产 probe（runtime 事实由
-// runtimeAvailability 承载，Node 在该分支仅复用同一事实对象且前端零消费
-// probePresentation）；source_* 分支不移植（文件头差异说明）；唯一产出探针的
-// 可达状态是 instance_pending_test（activation_check）。
+// runtime_* 不产 probe（runtime 事实由 runtimeAvailability 承载，Node 在该
+// 分支仅复用同一事实对象且前端零消费 probePresentation）；source_* 分支不
+// 移植（文件头差异说明）；唯一产出探针的可达状态是 instance_pending_test
+// （activation_check）。
 func availabilityProbeFacts(status string, row listRow, now time.Time) *AccountProbeSummaryPublic {
 	switch {
-	case status == "api_key_pool_unavailable":
-		return nil
 	case strings.HasPrefix(status, "runtime_"):
 		return nil
 	case strings.HasPrefix(status, "source_"):

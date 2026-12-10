@@ -18,10 +18,6 @@ import {
   buildAccountBasicEditSnapshot,
   buildAccountBasicUpdatePatch
 } from '../../src/views/accounts/accountEditPatch'
-import {
-  createSavedAccountApiKeyRuntimeSnapshot,
-  visibleSavedAccountApiKeyRuntimeDetails
-} from '../../src/views/accounts/accountApiKeyRuntimeDisplay'
 import { accountListParams } from '../../src/api/params'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
@@ -162,7 +158,6 @@ assert.match(
 assert.match(tagSelectSource, /@dropdown-visible-change="\$emit\('dropdown-visible-change', \$event\)"/, '标签选择器必须透传下拉展开事件')
 assert.match(apiKeySectionSource, /@dropdown-visible-change="\$emit\('model-options-open', \$event\)"/, 'API Key 支持模型下拉必须发出按需加载事件')
 assert.match(editModalSource, /<AccountApiKeySection[\s\S]*?@model-options-open="\$emit\('model-options-open', \$event\)"[\s\S]*?@model-options-search="\$emit\('model-options-search', \$event\)"/, '账户弹窗必须把 API Key 模型展开和搜索事件传到页面加载器')
-assert.match(editFormSource, /async function loadAccountApiKeyRuntimeDetails\(force = false\)[\s\S]*?apiKeys\.length < 2[\s\S]*?fetchAccountApiKeyRuntimeForEdit/, 'API Key 运行态只能由显式多 Key 加载动作请求')
 assert.match(saveFlowSource, /if \(options\.editingId\.value && !options\.accountAdvancedDetailLoaded\.value\)[\s\S]*?saveBasicAccountEdit\(\)/, '未加载高级配置时必须走基础字段增量保存')
 assert.doesNotMatch(
   `${savePayloadSource}\n${draftTestPayloadSource}`,
@@ -346,7 +341,7 @@ for (const [sectionName, source] of [['API Key', apiKeySectionSource]] as const)
   assert.doesNotMatch(source, /<a-form-item required tooltip=/, `${sectionName} 支持模型说明不得由表单标签尾部自动渲染`)
   // 「可留空/自动推荐」注记 span（e28fb5719 起仅在 OAuth 侧存在）是标题与说明图标之间的合法节点
   assert.match(source, /<span>支持模型<\/span>(?:\s*<span[^>]*class="supported-models-auto-hint"[^>]*>[\s\S]*?<\/span>)?\s*<a-tooltip[^>]*>\s*<QuestionCircleOutlined class="supported-models-help"/s, `${sectionName} 支持模型说明图标必须紧跟标题（注记 span 可选）`)
-  const supportedModelsLabelSource = sourceBetween(source, '<div class="supported-models-label">', '</div>')
+  const supportedModelsLabelSource = sourceBetween(source, '<div class="supported-models-label"', '</div>')
   const supportedModelsControlSource = sourceBetween(supportedModelsSelectSource, '<div class="supported-models-control">', '</div>')
   assert.match(supportedModelsLabelSource, /class="supported-models-refresh-button"/, `${sectionName} 刷新按钮必须位于支持模型标签行最右侧`)
   assert.match(supportedModelsLabelSource, /aria-label="从上游同步可新增模型"/, `${sectionName} 刷新按钮必须提供中文无障碍名称`)
@@ -363,43 +358,6 @@ for (const [sectionName, source] of [['API Key', apiKeySectionSource]] as const)
   assert.match(source, /\.supported-models-control\s*:deep\(\.ant-select\)\s*\{[^}]*flex:\s*1[\s\S]*?min-width:\s*0/, `${sectionName} 支持模型选择器必须占据剩余宽度且允许收缩`)
   assert.match(source, /\.supported-models-refresh-button\s*\{[^}]*width:\s*24px[\s\S]*?height:\s*24px/, `${sectionName} 支持模型刷新按钮必须保持 24px 尺寸`)
 }
-
-const savedRuntimeResponse = {
-  accountId: 'account-runtime-display',
-  configRevision: 7,
-  items: [
-    { keyIndex: 0, keyFingerprintPrefix: 'fingerprint-a', keySuffix: 'aaa1', weight: 1, status: 'active' as const, failureCount: 0, consecutiveFailures: 0, successCount: 1 },
-    { keyIndex: 1, keyFingerprintPrefix: 'fingerprint-b', keySuffix: 'bbb2', weight: 1, status: 'temporary_unavailable' as const, failureCount: 2, consecutiveFailures: 2, successCount: 0 }
-  ]
-}
-const savedRuntimeSnapshot = createSavedAccountApiKeyRuntimeSnapshot({
-  accountId: 'account-runtime-display',
-  configRevision: 7,
-  apiKeys: ['sk-saved-a', 'sk-saved-b'],
-  response: savedRuntimeResponse
-})
-assert(savedRuntimeSnapshot, '相同账户和配置版本应接受保存态 Key 运行明细')
-assert.equal(visibleSavedAccountApiKeyRuntimeDetails(savedRuntimeSnapshot, [' sk-saved-a ', 'sk-saved-b'])?.length, 2, '未修改保存 Key 时应展示运行状态')
-assert.equal(visibleSavedAccountApiKeyRuntimeDetails(savedRuntimeSnapshot, ['sk-edited-a', 'sk-saved-b']), undefined, '编辑 Key 后必须隐藏旧运行状态')
-assert.equal(visibleSavedAccountApiKeyRuntimeDetails(savedRuntimeSnapshot, ['sk-saved-a', '', 'sk-saved-b']), undefined, '新增 Key 输入行后必须隐藏旧运行状态')
-assert.equal(visibleSavedAccountApiKeyRuntimeDetails(savedRuntimeSnapshot, ['sk-saved-a']), undefined, '删除 Key 后必须隐藏旧运行状态')
-assert.deepEqual(
-  visibleSavedAccountApiKeyRuntimeDetails(savedRuntimeSnapshot, ['sk-saved-b', 'sk-saved-a'])?.map((item) => ({
-    keyIndex: item.keyIndex,
-    keyFingerprintPrefix: item.keyFingerprintPrefix
-  })),
-  [
-    { keyIndex: 0, keyFingerprintPrefix: 'fingerprint-b' },
-    { keyIndex: 1, keyFingerprintPrefix: 'fingerprint-a' }
-  ],
-  '重排 Key 后必须按 Key 身份重映射运行状态，避免按旧 keyIndex 错贴'
-)
-assert.equal(createSavedAccountApiKeyRuntimeSnapshot({
-  accountId: 'account-runtime-display',
-  configRevision: 8,
-  apiKeys: ['sk-saved-a', 'sk-saved-b'],
-  response: savedRuntimeResponse
-}), undefined, '配置版本不一致时不得接受并行返回的旧运行状态')
 
 const form = defaultAccountForm('gpt', 'openai', providers)
 const createInheritedRules = systemInheritedErrorPolicyRulesPreview()

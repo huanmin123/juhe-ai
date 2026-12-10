@@ -114,11 +114,8 @@ func TestChainBackgroundProbeDisableClosesCircuitIncidents(t *testing.T) {
 		t.Fatalf("accounts store: %v", err)
 	}
 	// 生产桥作为清理端口（compose.go 同款装配；settings 读取器参数已随
-	// 授权额度域退役从桥构造摘除）。
-	resetBridge, err := newAccountsRuntimeResetBridge(&composition{db: db}, &chainRuntimeServices{}, secret, nil)
-	if err != nil {
-		t.Fatalf("reset bridge: %v", err)
-	}
+	// 授权额度域退役从桥构造摘除，key guard 参数已随多 key 机制退役摘除）。
+	resetBridge := newAccountsRuntimeResetBridge(&composition{db: db}, &chainRuntimeServices{}, nil)
 	accountStore.SetBackgroundProbeRuntimeCleanup(resetBridge)
 
 	disabled := false

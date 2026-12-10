@@ -334,18 +334,6 @@ func TestW2PatchSmallHelpers(t *testing.T) {
 			t.Fatalf("active 无冷却：%q", got)
 		}
 	})
-	t.Run("pool membership", func(t *testing.T) {
-		if !accountApiKeyPoolMembershipEqual(
-			Credentials{"api_keys": []any{"k1", "k2"}},
-			Credentials{"api_keys": []any{"k2", "k1"}}) {
-			t.Fatal("键集合等价应命中")
-		}
-		if accountApiKeyPoolMembershipEqual(
-			Credentials{"api_keys": []any{"k1"}},
-			Credentials{"api_keys": []any{"k2"}}) {
-			t.Fatal("键不同不应命中")
-		}
-	})
 	t.Run("scheduleToMap 往返", func(t *testing.T) {
 		schedule := &AvailabilitySchedule{Enabled: true, Timezone: "UTC", Mode: "allow_windows",
 			Windows: []ScheduleWindow{{DaysOfWeek: []int{1}, Start: "00:00", End: "01:00"}}}

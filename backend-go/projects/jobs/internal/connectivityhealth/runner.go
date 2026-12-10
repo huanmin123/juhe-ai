@@ -38,8 +38,8 @@ const (
 	// transientRetryDelay 是网络/5xx 等非认证失败的复测间隔上限：只记录事实、
 	// 不改账户状态，但也不按 24h 周期把上游故障拖到一天后才重试。
 	transientRetryDelay = 5 * time.Minute
-	probeTimeout       = 60 * time.Second
-	defaultConcurrency = 4
+	probeTimeout        = 60 * time.Second
+	defaultConcurrency  = 4
 	// maxConcurrency 是连通性通道的总并发上限（2026-11-22 用户裁决：与对话
 	// 通道 J1/ProbeConcurrency 的默认 512 对齐；goroutine 不占真实线程）；
 	// perUpstreamConcurrency 是同一上游 base_url origin 的并发上限（2026-11-22
@@ -61,7 +61,7 @@ type AccountReader interface {
 
 // ProbeRunner 是 accountprobe.Service 的连接测试诊断面。
 type ProbeRunner interface {
-	ManualConnectivityDiagnostics(ctx context.Context, view *accountprobe.View, limited bool) (*accountquality.ProbeObservation, []accountprobe.PoolKeyAttempt, error)
+	ManualConnectivityDiagnostics(ctx context.Context, view *accountprobe.View, limited bool) (*accountquality.ProbeObservation, error)
 }
 
 // StateVersionBumper 在账户状态写入成功后通知 gateway 运行态缓存失效。
@@ -440,7 +440,7 @@ func (r *Runner) processCandidate(ctx context.Context, item candidate, schedule 
 	defer func() { <-upstreamSem }()
 
 	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
-	observation, _, probeErr := r.prober.ManualConnectivityDiagnostics(probeCtx, view, true)
+	observation, probeErr := r.prober.ManualConnectivityDiagnostics(probeCtx, view, true)
 	cancel()
 	now := r.now().UTC()
 	if probeErr != nil {

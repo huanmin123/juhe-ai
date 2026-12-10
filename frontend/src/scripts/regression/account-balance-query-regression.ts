@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 import {
-  accountBalanceWillAutoDisable,
   buildAccountBalancePayload,
   canManuallyRefreshAccountBalance,
   formatAccountBalance,
@@ -24,7 +23,7 @@ assert.deepEqual(formatAccountBalance({ status: 'fresh', remainingUsd: '-0.25003
 }, '成功的透支余额必须展示实际负值，而不是查询失败')
 assert.deepEqual(formatAccountBalance({ status: 'failed', remainingUsd: '7.31', errorMessage: '上游超时' }), {
   text: '余额查询失败', tone: 'failed', tooltip: '上游超时', refreshing: false, visible: true
-})
+}, '单 key 化后失败态不再区分逐 Key 部分失败口径')
 assert.deepEqual(formatAccountBalance({ status: 'unlimited' }), {
   text: '不限额', tone: 'unlimited', tooltip: undefined, refreshing: false, visible: true
 })
@@ -86,8 +85,10 @@ assert.equal(
   '目标账户不在当前页时不应产生无意义更新'
 )
 
+// 账户多 key 退役（设计 §5.8）：余额配置跟随唯一 api_key；无 Key 时不提交配置，
+// 多 key 合计与自动停用判定已随池机制退役。
 const apiKeyForm = {
-  apiKeys: ['sk-one'], balanceQueryEnabled: true,
+  apiKey: 'sk-one', balanceQueryEnabled: true,
   balanceQueryAdapter: 'builtin', balanceQueryIntervalMinutes: 5,
   balanceQueryCustomPath: '', balanceQueryRemainingPointer: '', balanceQueryTotalPointer: '',
   balanceQueryUsedPointer: '', balanceQueryDivisor: ''
@@ -96,22 +97,16 @@ assert.deepEqual(buildAccountBalancePayload(apiKeyForm), {
   balanceQueryEnabled: true,
   balanceQueryConfig: { adapter: 'builtin', intervalMinutes: 5 }
 })
-assert.deepEqual(buildAccountBalancePayload({ ...apiKeyForm, apiKeys: ['sk-one', 'sk-two'] }), {
-  balanceQueryEnabled: true,
-  balanceQueryConfig: { adapter: 'builtin', intervalMinutes: 5 }
-})
-assert.equal(accountBalanceWillAutoDisable({ ...apiKeyForm, apiKeys: ['sk-one', 'sk-two'] }), false)
-assert.equal(accountBalanceWillAutoDisable({ ...apiKeyForm, apiKeys: ['sk-one', ' sk-one '] }), false, '重复 Key 不应误判为多 Key')
-assert.equal(validateAccountBalanceForm({ ...apiKeyForm, apiKeys: ['sk-one', 'sk-two'] }), undefined, '多 Key 余额查询不能阻断保存')
+assert.equal(buildAccountBalancePayload({ ...apiKeyForm, apiKey: '' }), undefined, '无 API Key 时不得提交余额配置')
+assert.equal(validateAccountBalanceForm({ ...apiKeyForm, apiKey: '  ' }), '上游余额查询需要有效的 API Key')
 assert.deepEqual(buildAccountBalancePayload({
   ...apiKeyForm,
-  apiKeys: ['sk-one', 'sk-two'],
   balanceQueryAdapter: 'custom',
   balanceQueryCustomPath: ''
 }), {
   balanceQueryEnabled: true,
   balanceQueryConfig: { adapter: 'custom', intervalMinutes: 5, custom: {} }
-}, '多 Key 自定义配置仍按当前表单提交，由后端校验配置')
+}, '自定义配置仍按当前表单提交，由后端校验配置')
 assert.equal(validateAccountBalanceForm(apiKeyForm), undefined)
 assert.match(validateAccountBalanceForm({
   ...apiKeyForm,
@@ -128,39 +123,30 @@ const advancedPayloadFields = {
   modelMappings: [], tags: [], proxyProfileId: null, accountExpiresAt: null,
   availabilitySchedule: null, groupId: 'group-a', notes: ''
 } as const
-const multiKeyAdvancedPayload = {
+const baselineWithBalancePayload = {
   ...advancedPayloadFields,
-  credentials: {
-    base_url: 'https://api.openai.com/v1', api_key: 'sk-one',
-    api_keys: ['sk-one', 'sk-two'], api_key_strategy: 'round_robin', api_key_weights: [1, 1]
-  },
+  credentials: { base_url: 'https://api.openai.com/v1', api_key: 'sk-one' },
   balanceQueryEnabled: false,
   balanceQueryConfig: { adapter: 'builtin', intervalMinutes: 5 }
 } as unknown as AccountSavePayload
-const singleKeyAdvancedPayload = {
+const currentWithoutBalancePayload = {
   ...advancedPayloadFields,
   credentials: { base_url: 'https://api.openai.com/v1', api_key: 'sk-one' },
   balanceQueryEnabled: false
 } as unknown as AccountSavePayload
-const deletedMultiKeyPatch = buildAccountAdvancedUpdatePatch(
-  singleKeyAdvancedPayload,
-  multiKeyAdvancedPayload,
+const unchangedPatch = buildAccountAdvancedUpdatePatch(
+  currentWithoutBalancePayload,
+  baselineWithBalancePayload,
   11
 )
-assert.ok(deletedMultiKeyPatch, '删除备用 Key 后应提交凭据差量')
 assert.equal(
-  Object.prototype.hasOwnProperty.call(deletedMultiKeyPatch, 'balanceQueryConfig'),
-  false,
-  '多 Key 余额配置在当前 payload 缺失时不得提交 null'
+  unchangedPatch,
+  undefined,
+  '两侧余额开关均为关闭且当前 payload 缺失余额配置时不得产生差量：余额配置缺失不回传 null（仅基线携带的差异不进入 PATCH）'
 )
-assert.deepEqual(deletedMultiKeyPatch?.credentialsPatch, {
-  api_keys: null,
-  api_key_strategy: null,
-  api_key_weights: null
-}, '删除多 Key 元数据必须保留 credentialsPatch null 删除标记')
 const explicitBalanceConfigPatch = buildAccountAdvancedUpdatePatch(
-  { ...singleKeyAdvancedPayload, balanceQueryConfig: { adapter: 'builtin', intervalMinutes: 10 } },
-  multiKeyAdvancedPayload,
+  { ...currentWithoutBalancePayload, balanceQueryConfig: { adapter: 'builtin', intervalMinutes: 10 } },
+  baselineWithBalancePayload,
   11
 )
 assert.deepEqual(explicitBalanceConfigPatch?.balanceQueryConfig, {
@@ -169,7 +155,6 @@ assert.deepEqual(explicitBalanceConfigPatch?.balanceQueryConfig, {
 
 const usageCellSource = readFileSync('../frontend/src/views/accounts/AccountUsageCell.vue', 'utf8')
 const editSectionSource = readFileSync('../frontend/src/views/accounts/AccountBalanceQuerySection.vue', 'utf8')
-const apiKeySectionSource = readFileSync('../frontend/src/views/accounts/AccountApiKeySection.vue', 'utf8')
 const basicInfoSource = readFileSync('../frontend/src/views/accounts/AccountBasicInfoSection.vue', 'utf8')
 const saveFlowSource = readFileSync('../frontend/src/views/accounts/useAccountEditSaveFlow.ts', 'utf8')
 const savePayloadSource = readFileSync('../frontend/src/views/accounts/accountSavePayload.ts', 'utf8')
@@ -180,7 +165,8 @@ assert.match(usageCellSource, /ReloadOutlined/, '余额刷新必须使用裸刷�
 assert.match(balanceHelperSource, /查询失败/, '失败状态必须统一显示查询失败')
 assert.match(usageCellSource, /balanceDisplay\.tooltip/, '失败原因必须通过 tooltip 展示')
 assert.match(usageCellSource, /v-if="account\.balanceQueryEnabled" class="balance-row"/, '余额开启后必须始终保留人工刷新入口')
-assert.match(usageCellSource, /balanceDisplay\.visible[\s\S]*?balance-text/, '只有余额文本按快照可见性控制')
+assert.doesNotMatch(usageCellSource, /balance-details|keyBalances|isMultiKey/, '逐 Key 余额明细 popover 已随多 key 机制退役')
+assert.doesNotMatch(balanceHelperSource, /无法安全合计|queriedKeyCount/, '多 key 合计与部分失败口径已退役')
 assert.match(balanceHelperSource, /text: tone === 'refreshing' \? '查询中' : '待查询'/, '无余额快照时必须展示明确状态，不能只留下刷新图标')
 assert.doesNotMatch(usageCellSource, /props\.account\.status === 'active'/, '人工刷新不得依赖账户状态')
 assert.match(usageCellSource, /v-if="balanceDisplay\.tone !== 'failed'" class="balance-label"/, '余额查询失败不能带“剩余：”前缀')
@@ -188,8 +174,7 @@ assert.match(editSectionSource, /balance-query-header/, '余额查询开关应�
 assert.match(editSectionSource, /QuestionCircleOutlined/, '余额查询应提供帮助说明')
 assert.match(basicInfoSource, /<a-radio value="active">可调度<\/a-radio>/, '账户表单应允许选择可调度状态')
 assert.match(basicInfoSource, /statusSelectionExplicit/, '账户状态选择必须记录用户显式选择')
-assert.match(apiKeySectionSource, /多 Key 余额会逐 Key 查询/, 'API Key 区域必须明确提示多 Key 查询口径')
-assert.match(savePayloadSource, /buildAccountBalancePayload\(input\.form\)/, '统一账户保存 payload 必须明确提交多 Key 余额配置')
+assert.match(savePayloadSource, /buildAccountBalancePayload\(input\.form\)/, '统一账户保存 payload 必须明确提交余额配置')
 assert.doesNotMatch(saveFlowSource, /已因多 Key 自动关闭余额查询/, '保存成功后不能提示自动关闭余额查询')
 assert.match(editSectionSource, /测试查询/, '余额配置应提供无副作用测试入口')
 assert.match(editSectionSource, /仅验证当前配置，不会保存/, '余额测试必须明确不会保存表单或快照')
@@ -202,15 +187,10 @@ assert.doesNotMatch(editSectionSource, /Sub2API|New API|LiteLLM|user_balance/, '
 assert.match(accountsViewSource, /buildAccountBalancePayload\(form\)/, '编辑页测试必须构建当前余额配置')
 assert.match(accountsViewSource, /currentDraftTestPayload\(\)/, '编辑页测试必须使用当前未保存账户草稿')
 assert.match(accountsViewSource, /testBalanceDraft\(/, '编辑页测试必须调用无副作用草稿接口')
-assert.doesNotMatch(accountsViewSource, /balanceQueryResult/, '编辑页不能保留余额测试结果状态')
+assert.doesNotMatch(accountsViewSource, /balanceQueryResult|balanceDetailsRequests|loadBalanceDetails/, '编辑页不能保留余额测试结果状态或逐 Key 明细请求链')
 assert.match(accountsApiSource, /testBalanceDraft:/, '账户 API 必须提供无副作用草稿余额测试')
 assert.match(accountsApiSource, /refreshBalance:\s*\(id: string,\s*params\?:/, '正式余额刷新不能再接收未保存配置')
-assert.doesNotMatch(usageCellSource, /props\.loadBalanceDetails\(/, '余额明细只能由父层统一加载，子组件不得重复调用 loader')
-assert.match(usageCellSource, /emit\('balance-details-request', props\.account\.id\)/, 'Popover 打开时应请求父层加载余额明细')
-assert.match(accountsViewSource, /const balanceDetailsRequests = new Map/, '余额明细请求必须维护 in-flight Promise')
-assert.match(accountsViewSource, /const inFlight = balanceDetailsRequests\.get\(accountId\)[\s\S]*?if \(inFlight\) return inFlight/, '同一账户的并发余额明细请求必须复用')
-assert.match(accountsViewSource, /const isCurrentRequest = \(\): boolean => balanceDetailsRequests\.get\(accountId\) === requestRef\.value/, '过期余额明细请求不得更新当前状态')
-assert.match(accountsViewSource, /const errors = new Map\(balanceDetailsErrors\.value\)[\s\S]*?errors\.delete\(accountId\)/, '余额明细成功后必须清除此前错误')
+assert.doesNotMatch(accountsApiSource, /balance\/details|balanceDetails/, '逐 Key 余额明细接口已随多 key 机制退役')
 const listRefreshSource = /async function refreshAccountBalance[\s\S]*?\n}/.exec(accountsViewSource)?.[0] ?? ''
 assert.match(listRefreshSource, /updateLoadedAccountBalance\(accountId, snapshot\)/, '列表刷新应通过 shallowRef 列表入口替换当前账户行')
 assert.ok(

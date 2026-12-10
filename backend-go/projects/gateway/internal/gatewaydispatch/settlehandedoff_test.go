@@ -123,7 +123,6 @@ func newHandoffRealKeyModelAttempt(t *testing.T, store *handoffProbeKeyModelStor
 			AccountID: "a-1",
 			Capability: gatewayaccounteffects.CapabilityKey{
 				CredentialSourceAccountID: "a-1",
-				KeyFingerprint:            "key-a",
 				ClientModel:               "gpt-test",
 				ClientEndpointFamily:      "openai_chat",
 				FinalUpstreamModel:        "gpt-test",
@@ -228,7 +227,7 @@ func TestHandleUpstreamAttemptResponseHandleErrorSettlesKeyModelPermit(t *testin
 		engine.KeyModelStore = store
 		engine.KeyModel = handoffAdmissionWithScheduler{scheduler: scheduler}
 		engine.FailureDispatcher = &handoffStubFailureDispatcher{err: errors.New("失败派发器内部错误")}
-		account := multiKeyTestAccount("a-1", "key-a", "key-b")
+		account := revisedCircuitTestAccount("a-1")
 		driver.urlByAccount = map[string][]string{
 			"a-1": {failServer.URL + "/v1/chat/completions"},
 		}

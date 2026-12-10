@@ -27,10 +27,11 @@ const (
 	LeaseKindRecovery     = "recovery"
 )
 
-// Scope kinds.
+// Scope kinds. 多 key 退役（2026-12-10）：key 作用域随账户内 Key 池删除，
+// 派发面只新建 account / protocol_model 作用域（存量 key 作用域 incident 行
+// 由迁移命令统计并清理，设计 §7.2）。
 const (
 	ScopeKindAccount       = "account"
-	ScopeKindKey           = "key"
 	ScopeKindProtocolModel = "protocol_model"
 )
 
@@ -335,12 +336,6 @@ func ScopeKey(scope Scope) (string, error) {
 	switch scope.Kind {
 	case ScopeKindAccount:
 		return encodedScopeKey("account", accountRuntimeKey), nil
-	case ScopeKindKey:
-		keyFingerprint, err := requiredScopePart(scope.KeyFingerprint, "keyFingerprint")
-		if err != nil {
-			return "", err
-		}
-		return encodedScopeKey("key", accountRuntimeKey, keyFingerprint), nil
 	case ScopeKindProtocolModel:
 		protocolProfile, err := requiredScopePart(scope.ProtocolProfile, "protocolProfile")
 		if err != nil {

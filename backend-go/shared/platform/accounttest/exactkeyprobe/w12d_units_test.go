@@ -44,7 +44,7 @@ func TestW12dDirectInputToInputArms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid: %v", err)
 	}
-	if input.AccountID != "w12d-din" || len(input.APIKeys) != 1 {
+	if input.AccountID != "w12d-din" || input.Credential.Kind != "api_key" || input.Credential.Ciphertext == "" {
 		t.Fatalf("input=%+v", input)
 	}
 	cases := []struct {
@@ -58,9 +58,9 @@ func TestW12dDirectInputToInputArms(t *testing.T) {
 		{"expired", func(d *DirectInput) { d.ExpiresAt = now.Add(-time.Minute) }, "epoch 或有效期无效"},
 		{"missing tls policy", func(d *DirectInput) { d.TLSPolicy = " " }, "TLS policy"},
 		{"unsupported protocol metadata", func(d *DirectInput) { d.Account.ProtocolCode = "gopher" }, "protocol_code 与 profile 不一致"},
-		{"empty key pool", func(d *DirectInput) {
+		{"empty api key", func(d *DirectInput) {
 			d.Account.CredentialsEncrypted = testEnvelope(t, secret, `{"api_key":""}`)
-		}, "API Key pool 为空"},
+		}, "凭据缺少非空 api_key"},
 		{"undecryptable credentials", func(d *DirectInput) {
 			d.Account.CredentialsEncrypted = "not-an-envelope"
 		}, "凭据"},

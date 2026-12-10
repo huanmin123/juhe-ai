@@ -82,9 +82,7 @@ func (f *fakeDriver) GatewayRequestCapabilityMismatchReason(req *gatewaypreauth.
 type fakeFailureDispatcher struct {
 	handleFailedCalls atomic.Int64
 	// failedResult is returned by HandleFailedUpstreamResponse.
-	failedResult FailedUpstreamResponseResult
-	// skipAccount controls HandleUpstreamRequestError's action.
-	keyScopedFailure atomic.Bool
+	failedResult     FailedUpstreamResponseResult
 	handleErrorCalls atomic.Int64
 	opaqueFailover   bool
 }
@@ -114,9 +112,8 @@ func (f *fakeFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Context
 func (f *fakeFailureDispatcher) HandleUpstreamRequestError(ctx context.Context, input UpstreamRequestErrorInput) (UpstreamRequestErrorResult, error) {
 	f.handleErrorCalls.Add(1)
 	return UpstreamRequestErrorResult{
-		Action:           FailedResponseActionSkipAccount,
-		LastAttempt:      &UpstreamAttempt{AccountID: input.Account.ID, UpstreamURL: input.UpstreamURL, Message: input.Error.Error()},
-		KeyScopedFailure: f.keyScopedFailure.Load(),
+		Action:      FailedResponseActionSkipAccount,
+		LastAttempt: &UpstreamAttempt{AccountID: input.Account.ID, UpstreamURL: input.UpstreamURL, Message: input.Error.Error()},
 	}, nil
 }
 
@@ -260,13 +257,6 @@ func (f *fakeAffinity) ForgetAsync(ctx context.Context, sessionAffinityKey, acco
 	return nil
 }
 
-func (f *fakeAffinity) StickyApiKeyFingerprintAsync(ctx context.Context, sessionAffinityKey, accountID string) string {
-	return ""
-}
-
-func (f *fakeAffinity) RememberApiKeyFingerprintAsync(ctx context.Context, sessionAffinityKey, accountID, upstreamApiKeyFingerprint string) {
-}
-
 type fakeClientIPConcurrency struct{}
 
 func (f *fakeClientIPConcurrency) Acquire(ctx context.Context, input ClientIPConcurrencyInput) (ClientIPConcurrencyDecision, error) {
@@ -324,10 +314,6 @@ func (f *fakeCache) ListCachedOpenAIAccountsForGroupAsync(ctx context.Context, g
 
 func (f *fakeCache) ResolveCachedGroupUsageAccessMetadataAsync(ctx context.Context, groupID, systemAccountID string) (gatewayruntimecache.GroupUsageAccessMetadata, bool, error) {
 	return gatewayruntimecache.GroupUsageAccessMetadata{}, false, nil
-}
-
-func (f *fakeCache) LoadApiKeyTransientStatesForDispatch(ctx context.Context, accountID string, fingerprints []string) ([]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState, error) {
-	return nil, nil
 }
 
 type fakeLocks struct{}

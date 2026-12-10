@@ -38,6 +38,40 @@ func TestRev39AccountTypeRetirementPreflightAndApply(t *testing.T) {
 	exec(`ALTER TABLE juhe_business.accounts
 		ADD CONSTRAINT accounts_vendor_driver_consistency_check
 		CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code)`)
+	// pre-46 形状回拨（第二段）：key 池运行态表在 rev39 执行时点（多 key 时代）
+	// 存在，revision 46 fresh 终态已删；rev39 形状臂的冻结触发器文本要装
+	// account_list_availability_api_key_runtime 触发器，缺表会 42P01。列形状
+	// 取 rev46 破坏相删除前的 fresh DDL 原文（git show 已提交版本），仅存在性
+	// 与触发器安装相关。
+	exec(`CREATE TABLE IF NOT EXISTS juhe_business.account_api_key_runtime_states (
+      id text PRIMARY KEY,
+      system_account_id text NOT NULL,
+      account_id text NOT NULL,
+      key_fingerprint text NOT NULL,
+      key_index integer NOT NULL DEFAULT 0,
+      credential_revision text,
+      status text NOT NULL DEFAULT 'active',
+      failure_count integer NOT NULL DEFAULT 0,
+      consecutive_failures integer NOT NULL DEFAULT 0,
+      success_count bigint NOT NULL DEFAULT 0,
+      cooldown_until text,
+      next_probe_at text,
+      probe_backoff_seconds integer NOT NULL DEFAULT 0,
+      recovery_started_at text,
+      last_attempt_at text,
+      last_success_at text,
+      last_failure_at text,
+      last_error_code text,
+      last_error_message text,
+      last_trace_id text,
+      last_probe_at text,
+      probe_claim_token text,
+      probe_claimed_until text,
+      created_at text NOT NULL,
+      updated_at text NOT NULL,
+      FOREIGN KEY (system_account_id) REFERENCES juhe_business.system_accounts(id) ON DELETE CASCADE,
+      FOREIGN KEY (account_id) REFERENCES juhe_business.accounts(id) ON DELETE CASCADE
+    )`)
 	exec(`INSERT INTO juhe_business.system_accounts
 		(id, username, display_name, role, status, password_hash, created_at, updated_at)
 		VALUES ('sys-rev39', 'sys-rev39', 'rev39', 'user', 'active', 'x', $1, $1)

@@ -128,21 +128,23 @@ func TestW2RuntimeResetOwnerDeepBranches(t *testing.T) {
 			t.Fatalf("error 账户重置后回到 pending_test：%s", got)
 		}
 	})
-	t.Run("多 Key 池瞬态清理", func(t *testing.T) {
+	t.Run("单 Key 瞬态清理", func(t *testing.T) {
+		// 多 key 退役（设计 §5.8）：凭证只携带唯一 api_key；运行态重置的 Key
+		// 瞬态清理段由 W3 批次收口，此处保持单 key fixture 验证重置链路。
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{
-			"providerCode":"gpt","name":"多Key重置",
-			"protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","credentials":{"api_key":"sk-pool-1","api_keys":["sk-pool-1","sk-pool-2"],
-			"api_key_strategy":"failover","base_url":"https://api.openai.com/v1"},
+			"providerCode":"gpt","name":"池重置",
+			"protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","credentials":{"api_key":"sk-pool-1",
+			"base_url":"https://api.openai.com/v1"},
 			"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini"}`)
 		if code != http.StatusCreated {
-			t.Fatalf("多 Key 创建失败：%d %v", code, payload)
+			t.Fatalf("单 Key 创建失败：%d %v", code, payload)
 		}
 		id := dataMap(t, payload)["id"].(string)
 		env.exec(t, `UPDATE accounts SET status = 'cooldown', cooldown_until = '2030-01-01T00:00:00Z' WHERE id = ?`, id)
 		code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/"+id+"/runtime-reset",
 			`{"expectedConfigRevision":1}`)
 		if code != http.StatusOK {
-			t.Fatalf("多 Key 重置失败：%d %v", code, payload)
+			t.Fatalf("重置失败：%d %v", code, payload)
 		}
 		if dataMap(t, payload)["apiKeyTransientCleared"] == nil {
 			t.Fatalf("响应缺少 Key 瞬态清理统计：%v", dataMap(t, payload))

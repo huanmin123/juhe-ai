@@ -2,11 +2,26 @@ package gatewayaccounteffects
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
+
+// newUUID 生成 RFC 4122 v4 形态的 lease/续期 ID（原 apikeytransient.go 共享
+// helper，key 池退役后由 key-model 恢复 runner 唯一消费；rand 不可用时回落
+// 纳秒时间戳保持非空语义）。
+func newUUID() string {
+	var bytes [16]byte
+	if _, err := rand.Read(bytes[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	bytes[6] = (bytes[6] & 0x0f) | 0x40
+	bytes[8] = (bytes[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", bytes[0:4], bytes[4:6], bytes[6:8], bytes[8:10], bytes[10:16])
+}
 
 // Key-model memory recovery runner constants (key-model-memory-recovery.ts).
 const (

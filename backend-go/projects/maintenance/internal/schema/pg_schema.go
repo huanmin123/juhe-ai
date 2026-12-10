@@ -163,6 +163,12 @@ func EnsurePostgres(ctx context.Context, db *sql.DB) (PGResult, error) {
 	if err := VerifyPostgresBusinessCapabilityDomainShape(ctx, db); err != nil {
 		return PGResult{}, fmt.Errorf("verify accounts.capability_domain shape: %w", err)
 	}
+	// T336/BUG-0386：usage 热表存量分区 aggressive autovacuum 回填（幂等
+	// ALTER SET；父表不支持存储参数见 pg_schema_usage_reloptions.go；挂点
+	// 形态与能力域校验同款）。
+	if err := ensureUsageRecordsAutovacuumReloptions(ctx, db); err != nil {
+		return PGResult{}, fmt.Errorf("ensure usage_records autovacuum reloptions: %w", err)
+	}
 	return PGResult{SchemaCount: len(createdSchemas), StatementCount: len(postgresSchemaStatements)}, nil
 }
 

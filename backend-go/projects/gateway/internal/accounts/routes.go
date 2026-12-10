@@ -3,6 +3,7 @@ package accounts
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -81,6 +82,10 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	k.Register("GET "+prefix+"/accounts/{id}/edit-basic", admin(d.scoped(d.detail)))
 	k.Register("GET "+prefix+"/accounts/{id}/clone-context", admin(d.scoped(d.cloneContext)))
 	k.Register("POST "+prefix+"/accounts", d.mountGuarded(d.create, "accounts.create", false))
+	// 批量创建（AI账户多key退役与批量多账户创建设计 §6）：多 Key 退役后多把
+	// Key 场景由整批原子创建 N 个单 Key 账户承接；权限面与单创建一致
+	//（accounts.create，owner-scoped）。公开面 my-accounts 不提供批量端点。
+	k.Register("POST "+prefix+"/accounts/batch", d.mountGuarded(d.createBatch, "accounts.create", false))
 	k.Register("PATCH "+prefix+"/accounts/{id}", admin(d.scoped(d.patchBasic)))
 	k.Register("PATCH "+prefix+"/accounts/{id}/tags", admin(d.scoped(d.patchTags)))
 	k.Register("POST "+prefix+"/accounts/{id}/lock", d.mountGuarded(d.lock(true), "accounts.lock", false))
@@ -98,9 +103,6 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 
 	// Runtime-reset family (维护者 6f9739e96, account-detail.routes.ts).
 	d.mountRuntimeResetRoutes(k, prefix)
-
-	// API Key runtime pool revalidate (BUG-0162, account-detail.routes.ts).
-	d.mountAPIKeyRuntimeRevalidateRoutes(k, prefix)
 
 	// Account test diagnostic family (account-test-dispatch.routes.ts +
 	// account-test-session.routes.ts + account-test-status.routes.ts; the
@@ -355,18 +357,76 @@ func (d *Deps) detail(w http.ResponseWriter, r *http.Request) {
 	kernel.WriteOK(w, detail, "")
 }
 
-func (d *Deps) create(w http.ResponseWriter, r *http.Request) {
+// requireCreateAccess 统一 create / createBatch 的登录与 scope 预检。
+func (d *Deps) requireCreateAccess(w http.ResponseWriter, r *http.Request) bool {
 	auth := authsys.AuthContextFrom(r)
 	if auth == nil {
 		kernel.WriteError(w, http.StatusUnauthorized, "请先登录")
-		return
+		return false
 	}
 	if !scopeQueryOK(r) {
 		kernel.WriteBadRequest(w, "系统账号 ID 不能为空")
+		return false
+	}
+	return true
+}
+
+// assertCreateCloneDomain M2 克隆契约（create 与 createBatch 共用）：
+// cloneSourceId 携带时复用 clone-context 的访问范围/归属/授权实例禁克隆判定
+// 加载源账户（源不存在/已删除/越权 404，授权实例 403，读取不稳定 409），并
+// 断言目标域 = 源域；随后走普通创建全量校验。不携带该字段 = 普通新建。
+// 返回 false 表示错误响应已写出。
+func (d *Deps) assertCreateCloneDomain(w http.ResponseWriter, r *http.Request, input CreateInput) bool {
+	if input.CloneSourceID == nil {
+		return true
+	}
+	context, err := d.Store.FindCloneContext(r.Context(), *input.CloneSourceID, requestScope(r))
+	if err != nil {
+		var forbidden *CloneInteractionForbiddenError
+		var conflict *CloneInteractionConflictError
+		if errors.As(err, &forbidden) {
+			kernel.WriteError(w, http.StatusForbidden, forbidden.Message)
+			return false
+		}
+		if errors.As(err, &conflict) {
+			kernel.WriteError(w, http.StatusConflict, conflict.Error())
+			return false
+		}
+		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
+		return false
+	}
+	if context == nil {
+		kernel.WriteError(w, http.StatusNotFound, "账户不存在")
+		return false
+	}
+	requestedDomain := input.CapabilityDomain
+	if strings.TrimSpace(requestedDomain) == "" {
+		requestedDomain = accountscore.CapabilityDomainChat
+	}
+	if context.CapabilityDomain != requestedDomain {
+		kernel.WriteBadRequest(w, "克隆账户能力域必须与源账户一致")
+		return false
+	}
+	return true
+}
+
+func (d *Deps) create(w http.ResponseWriter, r *http.Request) {
+	if !d.requireCreateAccess(w, r) {
 		return
 	}
 	var body map[string]any
 	if !kernel.DecodeJSON(w, r, &body) {
+		return
+	}
+	d.createFromBody(w, r, body)
+}
+
+// createFromBody 是单账户创建的共享主体（create 与 createBatch 单 Key 分支
+// 共用）：schema 解析、克隆域断言、Store.Create、操作日志与 201 响应。
+func (d *Deps) createFromBody(w http.ResponseWriter, r *http.Request, body map[string]any) {
+	auth := authsys.AuthContextFrom(r)
+	if auth == nil {
+		kernel.WriteError(w, http.StatusUnauthorized, "请先登录")
 		return
 	}
 	input, message := createBody(body)
@@ -374,38 +434,8 @@ func (d *Deps) create(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteBadRequest(w, message)
 		return
 	}
-	// M2 克隆契约：cloneSourceId 携带时复用 clone-context 的访问范围/归属/
-	// 授权实例禁克隆判定加载源账户（源不存在/已删除/越权 404，授权实例 403，
-	// 读取不稳定 409），并断言目标域 = 源域；随后走普通创建全量校验。不携带
-	// 该字段 = 普通新建。
-	if input.CloneSourceID != nil {
-		context, err := d.Store.FindCloneContext(r.Context(), *input.CloneSourceID, requestScope(r))
-		if err != nil {
-			var forbidden *CloneInteractionForbiddenError
-			var conflict *CloneInteractionConflictError
-			if errors.As(err, &forbidden) {
-				kernel.WriteError(w, http.StatusForbidden, forbidden.Message)
-				return
-			}
-			if errors.As(err, &conflict) {
-				kernel.WriteError(w, http.StatusConflict, conflict.Error())
-				return
-			}
-			kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
-			return
-		}
-		if context == nil {
-			kernel.WriteError(w, http.StatusNotFound, "账户不存在")
-			return
-		}
-		requestedDomain := input.CapabilityDomain
-		if strings.TrimSpace(requestedDomain) == "" {
-			requestedDomain = accountscore.CapabilityDomainChat
-		}
-		if context.CapabilityDomain != requestedDomain {
-			kernel.WriteBadRequest(w, "克隆账户能力域必须与源账户一致")
-			return
-		}
+	if !d.assertCreateCloneDomain(w, r, input) {
+		return
 	}
 	result, err := d.Store.Create(r.Context(), input, requestScope(r))
 	if err != nil {
@@ -443,6 +473,124 @@ func (d *Deps) create(w http.ResponseWriter, r *http.Request) {
 	setNoStoreHeaders(w)
 	kernel.WriteJSON(w, http.StatusCreated, map[string]any{
 		"data":    map[string]any{"id": result.ID, "status": result.Status, "configRevision": result.ConfigRevision},
+		"message": "",
+	})
+}
+
+// batchCreateAPIKeysBody 提取批量创建专用键 apiKeys（不在创建 schema 白名单
+// 内，提取后从 body 移除再走 createBody 严格解析）。缺失 = 无列表（纯单 Key
+// 表单提交）；非数组形态 400。
+func batchCreateAPIKeysBody(body map[string]any) ([]any, string) {
+	value, exists := body["apiKeys"]
+	if !exists || value == nil {
+		return nil, ""
+	}
+	list, ok := value.([]any)
+	if !ok {
+		return nil, "apiKeys 必须是字符串数组"
+	}
+	return list, ""
+}
+
+// createBatch 是批量创建入口（AI账户多key退役与批量多账户创建设计 §6）：
+// 请求体 = 现有创建 payload + apiKeys 列表，服务端 trim 去重合并表单
+// credentials.api_key 为待创建 Key 列表；单 Key（0/1 把）等价普通创建，2..20
+// 把在单事务内整批原子创建 N 个编号账户，任一失败整批回滚。
+func (d *Deps) createBatch(w http.ResponseWriter, r *http.Request) {
+	if !d.requireCreateAccess(w, r) {
+		return
+	}
+	var body map[string]any
+	if !kernel.DecodeJSON(w, r, &body) {
+		return
+	}
+	rawAPIKeys, message := batchCreateAPIKeysBody(body)
+	if message != "" {
+		kernel.WriteBadRequest(w, message)
+		return
+	}
+	delete(body, "apiKeys")
+	input, message := createBody(body)
+	if message != "" {
+		kernel.WriteBadRequest(w, message)
+		return
+	}
+	if !d.assertCreateCloneDomain(w, r, input) {
+		return
+	}
+	keys, err := mergeBatchCreateAPIKeys(input, rawAPIKeys)
+	if err != nil {
+		d.writeError(w, err)
+		return
+	}
+	if len(keys) <= 1 {
+		// 单 Key 分支（设计 §6「1 把时等价普通创建」的实现选择）：唯一 Key
+		// 合并回表单 credentials.api_key 后复用既有 POST /accounts 单创建链，
+		// 语义与现状完全一致，不加编号；0 把时同样落入单创建链的
+		// 「API Key不能为空」400。
+		if len(keys) == 1 {
+			credentials, _ := body["credentials"].(map[string]any)
+			if credentials == nil {
+				credentials = map[string]any{}
+			}
+			credentials["api_key"] = keys[0]
+			body["credentials"] = credentials
+		}
+		d.createFromBody(w, r, body)
+		return
+	}
+	result, err := d.Store.CreateBatch(r.Context(), input, keys, requestScope(r))
+	if err != nil {
+		d.writeError(w, err)
+		return
+	}
+	if d.Sink != nil {
+		auth := authsys.AuthContextFrom(r)
+		access := requestScope(r)
+		// 一次批量操作记录 N 个账户 id：主目标只承载操作本身，逐账户走
+		// Targets（Relation=created，契约形状与 batch-update 的 targets 一致）。
+		targets := make([]authsys.OperationLogTarget, 0, len(result.Accounts))
+		names := make([]string, 0, len(result.Accounts))
+		for _, item := range result.Accounts {
+			names = append(names, item.Name)
+			targets = append(targets, authsys.OperationLogTarget{
+				TargetType:                 "account",
+				TargetID:                   item.ID,
+				TargetName:                 item.Name,
+				TargetOwnerSystemAccountID: result.OwnerSystemAccountID,
+				Relation:                   "created",
+			})
+		}
+		credentials := safeCredentialsChange(body["credentials"])
+		d.Sink.Record(authsys.OperationLogEntry{
+			ActorSystemAccountID:          auth.SystemAccountID,
+			ActorUsername:                 auth.Username,
+			ActorDisplayName:              auth.DisplayName,
+			ActorRole:                     auth.Role,
+			OperationScopeSystemAccountID: result.OwnerSystemAccountID,
+			Mode:                          operationMode(access),
+			Module:                        "accounts",
+			Action:                        "create",
+			OperationKey:                  "accounts.create",
+			ResourceType:                  "account",
+			ResourceName:                  "AI 账户批量创建",
+			Summary: fmt.Sprintf("批量创建 AI 账户：%d 个账户（%s）",
+				len(result.Accounts), strings.Join(names, "、")),
+			Changes: append([]authsys.OperationLogChange{
+				{Field: "name", Label: "名称", After: strings.Join(names, "、")},
+				{Field: "providerCode", Label: "供应商", After: strings.TrimSpace(textString(body["providerCode"]))},
+				{Field: "type", Label: "账户类型", After: strings.TrimSpace(textString(body["type"]))},
+				{Field: "status", Label: "状态", After: result.Accounts[0].Status},
+			}, credentials),
+			Targets: targets,
+			Viewers: []authsys.OperationLogViewer{
+				{SystemAccountID: result.OwnerSystemAccountID, Reason: "resource_owner"},
+			},
+		}, r)
+	}
+	setNoStoreHeaders(w)
+	kernel.WriteJSON(w, http.StatusCreated, map[string]any{
+		"data":    map[string]any{"accounts": result.Accounts},
 		"message": "",
 	})
 }
@@ -781,7 +929,7 @@ func actorResolver(r *http.Request) string {
 // account id and the lock configuration fields.
 func guardFingerprint(r *http.Request, operationKey string) map[string]any {
 	if operationKey == "accounts.create" {
-		return map[string]any{
+		fingerprint := map[string]any{
 			"owner":        strings.TrimSpace(r.URL.Query().Get("systemAccountId")),
 			"providerCode": kernel.TextField(kernel.BodyField(r, "providerCode")),
 			"type":         kernel.TextField(kernel.BodyField(r, "type")),
@@ -789,6 +937,13 @@ func guardFingerprint(r *http.Request, operationKey string) map[string]any {
 			"credential":   credentialGuardFingerprint(kernel.BodyField(r, "credentials")),
 			"status":       AccountCreationStatusInput(kernel.BodyField(r, "status")).Status,
 		}
+		// 批量创建（POST /accounts/batch）：apiKeys 列表参与指纹，避免不同
+		// 批量提交被幂等防护误判为重复请求（列表内容只以稳定 hash 参与，
+		// 不落原文）。
+		if list, ok := kernel.BodyField(r, "apiKeys").([]any); ok {
+			fingerprint["apiKeys"] = kernel.HashStableValue(list)
+		}
+		return fingerprint
 	}
 	if operationKey == "accounts.import" {
 		return map[string]any{
@@ -821,17 +976,8 @@ func credentialGuardFingerprint(value any) string {
 }
 
 func apiKeyCredentialFingerprintSource(record map[string]any) string {
-	if list, ok := record["api_keys"].([]any); ok {
-		keys := []string{}
-		for _, item := range list {
-			if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
-				keys = append(keys, strings.TrimSpace(text))
-			}
-		}
-		if len(keys) > 0 {
-			return strings.Join(keys, "\n")
-		}
-	}
+	// 单 Key 契约（多 key 退役设计 §4）：守卫指纹只看唯一 api_key；api_keys
+	// 池读取随多 Key 退役删除（池键提交已在归一化写入面拒绝）。
 	if text, ok := record["api_key"].(string); ok {
 		return text
 	}
@@ -842,6 +988,7 @@ func apiKeyCredentialFingerprintSource(record map[string]any) string {
 func (d *Deps) writeError(w http.ResponseWriter, err error) {
 	var conflict *ConflictError
 	var revision *RevisionConflictError
+	var batchValidation *BatchCreateError
 	var validation *ValidationError
 	var forbidden *editBasicForbiddenError
 	var tagInUse *TagInUseError
@@ -850,6 +997,18 @@ func (d *Deps) writeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &batchConflict):
 		kernel.WriteJSON(w, http.StatusConflict, map[string]string{"message": batchConflict.Error()})
+	case errors.As(err, &batchValidation):
+		// 批量创建结构化校验错误：与带码 ValidationError 同一 {code,message}
+		// 信封，附加机器可读载荷（conflictNames / keyErrors），前端按 code
+		// 分支渲染，不解析 Message 文案。
+		payload := map[string]any{"code": batchValidation.Code, "message": batchValidation.Message}
+		if len(batchValidation.ConflictNames) > 0 {
+			payload["conflictNames"] = batchValidation.ConflictNames
+		}
+		if len(batchValidation.KeyErrors) > 0 {
+			payload["keyErrors"] = batchValidation.KeyErrors
+		}
+		kernel.WriteJSON(w, http.StatusBadRequest, payload)
 	case errors.As(err, &batchAccess):
 		status := http.StatusNotFound
 		if batchAccess.SameScope() {

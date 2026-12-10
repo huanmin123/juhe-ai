@@ -1231,69 +1231,6 @@ func TestW1XRuntimeCacheAndGuardArms(t *testing.T) {
 	}
 }
 
-// w1xGuardRedisFixture 建一个 redis 驱动的 API Key 失败守卫（miniredis 后端）。
-func w1xGuardRedisFixture(t *testing.T, server *miniredis.Miniredis) *gatewayaccounteffects.AccountAPIKeyFailureGuard {
-	t.Helper()
-	factory := func() (gatewayaccounteffects.AccountApiKeyTransientStateStore, error) {
-		return gatewayaccounteffects.NewRedisAccountApiKeyTransientStateStore(
-			gatewayaccounteffects.RedisAccountApiKeyTransientStateStoreOptions{
-				RedisURL:  "redis://" + server.Addr(),
-				Namespace: "w1x-test",
-			})
-	}
-	return gatewayaccounteffects.NewAccountAPIKeyFailureGuard(
-		gatewayaccounteffects.SideEffectsConfig{RuntimeStateDriver: "redis"},
-		gatewayaccounteffects.SystemClock{}, nil, factory)
-}
-
-func TestW1XLoadTransientStatesWithGeneration(t *testing.T) {
-	server := miniredis.RunT(t)
-	guard := w1xGuardRedisFixture(t, server)
-	generation := "gen-w1x-1"
-	account := gatewayruntimecache.OpenAIAccountSecret{
-		ID:                                "w1x-acc",
-		SelectedAPIKeyFingerprint:         strPtr("fp-w1x"),
-		SelectedAPIKeyTransientGeneration: &generation,
-	}
-	if _, err := guard.RecordTransientFailure(context.Background(), account, gatewayaccounteffects.AccountApiKeyFailureStatus("rate_limited")); err != nil {
-		t.Fatalf("record transient failure: %v", err)
-	}
-	port := newChainRuntimeCachePort(nil)
-	port.guard = guard
-	states, err := port.LoadApiKeyTransientStatesForDispatch(context.Background(), "w1x-acc", []string{"fp-w1x"})
-	if err != nil {
-		t.Fatalf("LoadApiKeyTransientStatesForDispatch: %v", err)
-	}
-	if len(states) != 1 || states[0].Generation == nil || strings.TrimSpace(*states[0].Generation) == "" {
-		t.Fatalf("瞬态代数投影错误: %+v", states)
-	}
-}
-
-func TestW1XCaptureFailureObservationArms(t *testing.T) {
-	guard := gatewayaccounteffects.NewAccountAPIKeyFailureGuard(
-		gatewayaccounteffects.SideEffectsConfig{RuntimeStateDriver: "memory"},
-		gatewayaccounteffects.SystemClock{}, nil, nil)
-	port := chainAPIKeyEffectsPort{guard: guard}
-
-	// 无选中指纹：无法定位 Key 运行态 -> 空观察。
-	if observation := port.CaptureFailureObservation(gatewaydispatch.AccountCandidate{ID: "w1x-acc"}); observation != "" {
-		t.Fatalf("无指纹观察 = %q, want 空串", observation)
-	}
-	// 带指纹：观察 epoch 为十进制整数文本。
-	observation := port.CaptureFailureObservation(gatewaydispatch.AccountCandidate{
-		ID:                        "w1x-acc",
-		SelectedAPIKeyFingerprint: strPtr("fp-w1x"),
-	})
-	if observation == "" {
-		t.Fatal("带指纹必须产生观察 epoch")
-	}
-	for _, symbol := range observation {
-		if symbol < '0' || symbol > '9' {
-			t.Fatalf("观察 epoch 必须是十进制文本: %q", observation)
-		}
-	}
-}
-
 func TestW1XConfiguredPolicyResolveLocalArms(t *testing.T) {
 	ctx := context.Background()
 	long := int64(24 * 3600)
@@ -1534,11 +1471,10 @@ func TestW1XKeyModelAdmissionPrepareBridge(t *testing.T) {
 	}
 	request := newW2CTestRequest(t, `{"model":"gpt-4o","stream":true}`)
 	account := gatewayruntimecache.OpenAIAccountSecret{
-		ID:                        "w1x-acc",
-		DispatchRevision:          int64PtrOf(1),
-		SelectedAPIKeyFingerprint: strPtr("fp-w1x"),
-		ProtocolCode:              "openai",
-		ProtocolVersion:           "v1",
+		ID:               "w1x-acc",
+		DispatchRevision: int64PtrOf(1),
+		ProtocolCode:     "openai",
+		ProtocolVersion:  "v1",
 	}
 	route := gatewaydispatch.ResolveGatewayKeyModelAttemptCapability(request, account)
 	if route == nil {
@@ -1944,20 +1880,6 @@ func TestW1XConfiguredPolicyInnerResolveErrorArm(t *testing.T) {
 	})
 	if err == nil || resolved != nil || completed {
 		t.Fatalf("内层解析错误必须透传: (%+v, %v, %v)", resolved, completed, err)
-	}
-}
-
-func TestW1XGuardTransientStoreFactoryErrorArm(t *testing.T) {
-	factory := func() (gatewayaccounteffects.AccountApiKeyTransientStateStore, error) {
-		return nil, errors.New("w1x 瞬态存储构造失败")
-	}
-	guard := gatewayaccounteffects.NewAccountAPIKeyFailureGuard(
-		gatewayaccounteffects.SideEffectsConfig{RuntimeStateDriver: "redis"},
-		gatewayaccounteffects.SystemClock{}, nil, factory)
-	port := newChainRuntimeCachePort(nil)
-	port.guard = guard
-	if _, err := port.LoadApiKeyTransientStatesForDispatch(context.Background(), "w1x-acc", []string{"fp"}); err == nil {
-		t.Fatal("瞬态存储构造失败必须透传")
 	}
 }
 

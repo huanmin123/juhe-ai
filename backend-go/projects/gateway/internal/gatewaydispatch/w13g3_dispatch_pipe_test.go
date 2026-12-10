@@ -7,7 +7,6 @@ package gatewaydispatch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 
@@ -18,28 +17,6 @@ import (
 // ---------------------------------------------------------------------------
 // 凭据收窄 / 消息归一
 // ---------------------------------------------------------------------------
-
-func TestW13g3CredentialFloatValue(t *testing.T) {
-	cases := []struct {
-		value any
-		want  float64
-		ok    bool
-	}{
-		{float64(3.5), 3.5, true},
-		{float32(1.5), 1.5, true},
-		{int(2), 2, true},
-		{int64(7), 7, true},
-		{json.Number("4.25"), 4.25, true},
-		{json.Number("bad"), 0, false},
-		{"text", 0, false},
-	}
-	for _, tc := range cases {
-		got, ok := credentialFloatValue(tc.value)
-		if ok != tc.ok || got != tc.want {
-			t.Fatalf("credentialFloatValue(%#v) = %v %v", tc.value, got, ok)
-		}
-	}
-}
 
 func TestW13g3NormalizeAnthropicMessage(t *testing.T) {
 	t.Run("non map passes through", func(t *testing.T) {
@@ -169,8 +146,4 @@ func (f *w13g3FallbackCache) ResolveCachedGroupUsageAccessMetadataAsync(ctx cont
 		return gatewayruntimecache.GroupUsageAccessMetadata{}, false, f.resolveErr
 	}
 	return gatewayruntimecache.GroupUsageAccessMetadata{}, true, nil
-}
-
-func (f *w13g3FallbackCache) LoadApiKeyTransientStatesForDispatch(ctx context.Context, accountID string, fingerprints []string) ([]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState, error) {
-	return nil, nil
 }

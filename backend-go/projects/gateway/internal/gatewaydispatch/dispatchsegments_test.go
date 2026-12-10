@@ -734,7 +734,7 @@ func TestMatrixKHardTerminalNotRevived(t *testing.T) {
 	assertReleaseEvent(t, audit, 1, "seg-1", "segment_entry_no_ordinary_candidate")
 }
 
-// 矩阵 l（合法预约预算）：KeyRotation / SameAccountRetry / 有效锁租约保留预约
+// 矩阵 l（合法预约预算）：SameAccountRetry / 有效锁租约保留预约
 // 上下文，不被账户 ID 去重误挡，不增加翻回或重试预算。钉住豁免语义见矩阵 g；
 // 此处锁定：重复 ID 候选切段不去重 + 有效租约与钉住预约组合照常尝试、零释放。
 func TestMatrixLReservationsNotDeduplicated(t *testing.T) {

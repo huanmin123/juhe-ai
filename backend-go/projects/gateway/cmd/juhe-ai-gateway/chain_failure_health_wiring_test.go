@@ -347,7 +347,7 @@ func TestChainFailureDispatcherDispatchesRequestFailureHealthCheck(t *testing.T)
 	if err := systemFixture.writer.ensureSchema(context.Background()); err != nil {
 		t.Fatalf("ensure system fixture schema: %v", err)
 	}
-	systemDispatcher := &chainFailureDispatcher{policy: newFixedErrorPolicyService(nil), healthDispatch: systemFixture.dispatcher()}
+	systemDispatcher := &chainFailureDispatcher{policy: newFixedErrorPolicyService(), healthDispatch: systemFixture.dispatcher()}
 	systemInput := gatewayFailedResponseInput(
 		failureDispatchUpstreamResponse(t, http.StatusPaymentRequired, "application/json",
 			`{"error":{"code":"insufficient_quota","message":"insufficient quota"}}`),

@@ -8,50 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
-
-func TestWeAPIKeyEffectsCoalesceTimerFiresFlush(t *testing.T) {
-	writer := &weAPIKeyWriter{successResult: APIKeyWriteResult{Changed: true}, successDone: make(chan struct{}, 1)}
-	guard := NewAccountAPIKeyFailureGuard(SideEffectsConfig{}, nil, nil, nil)
-	invalidations := 0
-	effects, scheduler, _ := weNewEffects(t, "", writer, guard, func() { invalidations++ })
-	effects.RecordSuccess(context.Background(), weAPIKeyAccount("acc-1"), RecordSuccessInput{
-		Source: "probe", TrafficSource: string(TrafficSourceAccountHealthCheck), MutationContext: weAutomaticSuccessContext(),
-	})
-	if scheduler.Pending() != 1 {
-		t.Fatalf("合并定时器应挂起, pending = %d", scheduler.Pending())
-	}
-	// 到点自然触发（不经 FlushSuccessWritesForTest）。
-	scheduler.Fire()
-	if writer.successCount() != 1 {
-		t.Fatalf("success writes = %d, want 1", writer.successCount())
-	}
-	if invalidations != 1 {
-		t.Fatalf("invalidations = %d, want 1", invalidations)
-	}
-}
-
-func TestWeAPIKeyEffectsAsyncWriteErrorSwallowed(t *testing.T) {
-	writer := &weAPIKeyWriter{failureErr: errors.New("db 失败"), failureDone: make(chan struct{}, 1)}
-	guard := NewAccountAPIKeyFailureGuard(SideEffectsConfig{RuntimeStateDriver: "redis"}, nil, nil, nil)
-	invalidations := 0
-	effects, _, _ := weNewEffects(t, "redis", writer, guard, func() { invalidations++ })
-	effects.RecordFailure(context.Background(), weAPIKeyAccount("acc-1"), RecordFailureInput{
-		Status:          APIKeyStatusRateLimited,
-		TrafficSource:   TrafficSourceGateway,
-		MutationContext: weExplicitFailureContext(),
-	})
-	select {
-	case <-writer.failureDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("异步写入未完成")
-	}
-	if invalidations != 0 {
-		t.Fatalf("失败写入不应失效缓存: %d", invalidations)
-	}
-}
 
 // ---------------------------------------------------------------------------
 // keymodelattempt.go：MainProbe 围栏写失败与 Redis store 选择缓存
@@ -131,16 +88,6 @@ func TestWeAttemptReleaseAfterReleasedIsNoop(t *testing.T) {
 // apikeyguard.go / keymodelmemory.go 精补分支
 // ---------------------------------------------------------------------------
 
-func TestWeGuardRejectsEmptyAccountIDTarget(t *testing.T) {
-	guard, _ := newGuardForTest(t, "")
-	// 有指纹但账户 ID 为空：target 无效，按未选择 key 处理。
-	account := gatewayruntimecache.OpenAIAccountSecret{Status: "active", SelectedAPIKeyFingerprint: stringPtr("fp-1")}
-	decision := guard.RecordFailureGuard(account, GatewayAccountApiKeyFailureGuardInput{TrafficSource: TrafficSourceGateway})
-	if decision.Reason != GuardReasonNotSelectedAPIKey {
-		t.Fatalf("reason = %s", decision.Reason)
-	}
-}
-
 func TestWeMemoryMainProbeRemovesActivePermit(t *testing.T) {
 	store := NewInMemoryKeyModelRuntimeStore(nil)
 	ctx := context.Background()
@@ -171,7 +118,7 @@ func TestWeMemoryRecordFailureStaleRevisionAndCapacity(t *testing.T) {
 	staleStore := NewInMemoryKeyModelRuntimeStore(nil)
 	staleStore.mu.Lock()
 	staleStore.states[hash] = KeyModelState{
-		CapabilityKey:  CapabilityKey{CredentialSourceAccountID: "source-1", KeyFingerprint: "fp-1", ClientModel: "gpt-test", ClientEndpointFamily: "chat_completions", FinalUpstreamModel: "gpt-upstream", UpstreamEndpointMode: "chat_json", DispatchRevision: 5},
+		CapabilityKey:  CapabilityKey{CredentialSourceAccountID: "source-1", ClientModel: "gpt-test", ClientEndpointFamily: "chat_completions", FinalUpstreamModel: "gpt-upstream", UpstreamEndpointMode: "chat_json", DispatchRevision: 5},
 		CapabilityHash: hash, Phase: KeyModelPhaseOpen,
 	}
 	staleStore.mu.Unlock()

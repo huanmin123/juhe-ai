@@ -72,13 +72,15 @@ const rateLimitedRule: AccountErrorPolicyRuleForm = {
 
 describe('buildAccountSavePayload 媒体创建（五域退役：payload 不携带声明集）', () => {
   it('缺省值分支：凭据不携带 supported_endpoint_modes，调度/到期/计划/余额默认与 chat 同源', () => {
-    const form = mediaForm('video', { apiKeys: ['sk-default'] })
+    const form = mediaForm('video', { apiKey: 'sk-default' })
     expect(form.supportedEndpointModes).toEqual([])
     const payload = buildPayload(form)
     // ① 上游接口能力：五域凭据归一化不落该键（设计 §3）
     expect(payload.capabilityDomain).toBe('video')
     expect(payload.credentials).not.toHaveProperty('supported_endpoint_modes')
-    // ② 多 Key 策略缺省不产生池键
+    // ② 多 Key 池键已退役（设计 §4）：凭据只携带唯一 api_key
+    expect(payload.credentials.api_key).toBe('sk-default')
+    expect(payload.credentials).not.toHaveProperty('api_keys')
     expect(payload.credentials).not.toHaveProperty('api_key_strategy')
     // ③ 优先级/超级优先/降级备用（chat 同源默认）
     expect(payload.priority).toBe(0)
@@ -94,16 +96,14 @@ describe('buildAccountSavePayload 媒体创建（五域退役：payload 不携�
     expect(payload.credentials).not.toHaveProperty('error_handling_rules')
   })
 
-  it('用户配置分支：表单残留声明集不进 payload，优先级/特权、多 Key 策略权重、到期、余额、时间计划、错误策略全量携带', () => {
+  it('用户配置分支：表单残留声明集不进 payload，优先级/特权、到期、余额、时间计划、错误策略全量携带', () => {
     const form = mediaForm('audio', {
       // 五域表单不持有声明集；此处显式注入残留值，钉住「payload 恒剥离」语义。
       supportedEndpointModes: ['audio_speech', 'realtime_session'],
       priority: 5,
       privilege: 'super_priority',
       accountExpiresAt: dayjs('2026-12-31T00:00:00Z'),
-      apiKeys: ['sk-a', 'sk-b'],
-      apiKeyStrategy: 'weighted_round_robin',
-      apiKeyWeights: [3, 1],
+      apiKey: 'sk-single',
       balanceQueryEnabled: true,
       balanceQueryAdapter: 'builtin',
       balanceQueryIntervalMinutes: 10
@@ -116,10 +116,11 @@ describe('buildAccountSavePayload 媒体创建（五域退役：payload 不携�
     const payload = buildPayload(form, [rateLimitedRule])
     // ①
     expect(payload.credentials).not.toHaveProperty('supported_endpoint_modes')
-    // ②
-    expect(payload.credentials.api_keys).toEqual(['sk-a', 'sk-b'])
-    expect(payload.credentials.api_key_strategy).toBe('weighted_round_robin')
-    expect(payload.credentials.api_key_weights).toEqual([3, 1])
+    // ② 多 Key 池键已退役：凭据只携带唯一 api_key
+    expect(payload.credentials.api_key).toBe('sk-single')
+    expect(payload.credentials).not.toHaveProperty('api_keys')
+    expect(payload.credentials).not.toHaveProperty('api_key_strategy')
+    expect(payload.credentials).not.toHaveProperty('api_key_weights')
     // ③
     expect(payload.priority).toBe(5)
     expect(payload.superPriorityEnabled).toBe(true)
@@ -151,8 +152,7 @@ describe('buildAccountAdvancedUpdatePatch 媒体编辑（五域退役：声明�
       balanceQueryEnabled: true,
       balanceQueryAdapter: 'builtin',
       balanceQueryIntervalMinutes: 5,
-      apiKeys: ['sk-x', 'sk-y'],
-      apiKeyStrategy: 'round_robin'
+      apiKey: 'sk-x'
     })
     currentForm.availabilitySchedule = {
       ...currentForm.availabilitySchedule,
@@ -175,8 +175,9 @@ describe('buildAccountAdvancedUpdatePatch 媒体编辑（五域退役：声明�
     expect(delta?.availabilitySchedule).toBeDefined()
     // ⑦（凭据面差量）
     expect(Array.isArray(delta?.credentialsPatch?.error_handling_rules)).toBe(true)
-    // ②（凭据面差量：策略）
-    expect(delta?.credentialsPatch?.api_key_strategy).toBe('round_robin')
+    // ②（凭据面差量：单 Key 变化，多 key 退役设计 §5.2）
+    expect(delta?.credentialsPatch?.api_key).toBe('sk-x')
+    expect(delta?.credentialsPatch).not.toHaveProperty('api_key_strategy')
     // ①（声明集已退役，凭据差量恒不含 supported_endpoint_modes）
     expect(delta?.credentialsPatch).not.toHaveProperty('supported_endpoint_modes')
   })
@@ -253,12 +254,9 @@ describe('buildAccountEditFormLoad 媒体编辑装载（七项落表单）', () 
     return { account, advanced }
   }
 
-  it('优先级/特权/多 Key 策略权重/到期/余额/时间计划/错误策略全量装载；声明集不进表单（五域退役）', () => {
+  it('优先级/特权/单 Key/到期/余额/时间计划/错误策略全量装载；声明集不进表单（五域退役）', () => {
     const credentials = {
       api_key: 'vk-1',
-      api_keys: ['vk-1', 'vk-2'],
-      api_key_strategy: 'weighted_round_robin',
-      api_key_weights: [2, 1],
       base_url: 'https://ark.cn-beijing.volces.com/api/v3',
       supported_endpoint_modes: VIDEO_GROUP,
       error_handling_rules: [{
@@ -287,10 +285,8 @@ describe('buildAccountEditFormLoad 媒体编辑装载（七项落表单）', () 
     expect(load.patch.rpmLimit).toBe(0)
     // ① 声明集不装载（设计 §3：五域表单不持有「上游接口能力」）
     expect(load.patch.supportedEndpointModes).toEqual([])
-    // ② 多 Key 策略与权重
-    expect(load.patch.apiKeys).toEqual(['vk-1', 'vk-2'])
-    expect(load.patch.apiKeyStrategy).toBe('weighted_round_robin')
-    expect(load.patch.apiKeyWeights).toEqual([2, 1])
+    // ② 单 Key 装载（多 key 退役设计 §5.2：编辑仅支持单 Key）
+    expect(load.patch.apiKey).toBe('vk-1')
     // ④ 到期时间
     expect(load.patch.accountExpiresAt).toBeDefined()
     expect(load.patch.accountExpiresAt?.year()).toBe(2026)

@@ -136,10 +136,8 @@ $$`,
 		`CREATE TABLE juhe_business.group_accounts (
 		  account_id text NOT NULL
 		)`,
-		// 来源 pg_schema_business_tables.go:1124。
-		`CREATE TABLE juhe_business.account_api_key_runtime_states (
-		  account_id text PRIMARY KEY REFERENCES juhe_business.accounts(id) ON DELETE CASCADE
-		)`,
+		// account_api_key_runtime_states 夹具表已随账户多 key 退役删除
+		// （2026-12-10）：schema rev46 DROP 后账户删除链不再显式清理该表。
 	}
 	for _, statement := range statements {
 		if _, err := sqlDB.ExecContext(ctx, statement); err != nil {
@@ -162,7 +160,6 @@ $$`,
 		`INSERT INTO juhe_business.account_entry_mappings (id, account_id, target_supported_model_id, target_connection_id) VALUES ('aem-1', 'acc-t289-root', 'asm-1', 'conn-1')`,
 		`INSERT INTO juhe_business.account_tag_bindings (account_id, tag_id) VALUES ('acc-t289-root', 'tag-1')`,
 		`INSERT INTO juhe_business.group_accounts (account_id) VALUES ('acc-t289-root')`,
-		`INSERT INTO juhe_business.account_api_key_runtime_states (account_id) VALUES ('acc-t289-root')`,
 	}
 	for _, statement := range seed {
 		if _, err := sqlDB.ExecContext(ctx, statement); err != nil {
@@ -210,7 +207,6 @@ $$`,
 		"account_entry_mappings",
 		"account_tag_bindings",
 		"group_accounts",
-		"account_api_key_runtime_states",
 	} {
 		var count int
 		if err := sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM juhe_business.`+table).Scan(&count); err != nil {

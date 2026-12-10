@@ -356,12 +356,6 @@ func TestW1NListAccountsForGroupQueryErrorArms(t *testing.T) {
 			},
 		},
 		{
-			name: "hydration runtime_states 缺失",
-			prepare: func(t *testing.T, db *sql.DB) {
-				w1nDropTables(t, db, "account_api_key_runtime_states")
-			},
-		},
-		{
 			name: "hydration proxy_profiles 缺失",
 			prepare: func(t *testing.T, db *sql.DB) {
 				if _, err := db.Exec(`UPDATE accounts SET proxy_profile_id = 'w1n_px_err'`); err != nil {
@@ -423,13 +417,7 @@ func TestW1NHydrationLoadsEmptyIDs(t *testing.T) {
 		if mappings == nil || len(mappings) != 0 {
 			t.Fatalf("mappings = %+v, want 非 nil 空 map", mappings)
 		}
-		states, err := fixture.selector.loadAPIKeyRuntimeStatesByAccountIds(ctx, ids)
-		if err != nil {
-			t.Fatalf("loadAPIKeyRuntimeStatesByAccountIds(%v): %v", ids, err)
-		}
-		if states == nil || len(states) != 0 {
-			t.Fatalf("states = %+v, want 非 nil 空 map", states)
-		}
+		// （loadAPIKeyRuntimeStatesByAccountIds 已随多 key 机制退役删除。）
 		quality, err := fixture.selector.loadFreshQualityRows(ctx, ids, "2026-01-01T00:00:00.000Z")
 		if err != nil {
 			t.Fatalf("loadFreshQualityRows(%v): %v", ids, err)
@@ -560,28 +548,10 @@ func TestW1NOpenAIAccountSecretFromRowCredentialVariants(t *testing.T) {
 	fixture := newChainFixture(t)
 	ctx := context.Background()
 	ownerAccess := &chainAccountAccess{accountAccessType: chainAccountAccessOwner}
-	fingerprint := chainFingerprintAPIKey("chain-test-secret", "sk-w1n-pool-b")
-	runtimeStates := map[string][]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState{
-		"w1n_row_pool": {{
-			APIKeyID:      "w1n_state_1",
-			Fingerprint:   fingerprint,
-			Disabled:      true,
-			CooldownUntil: strPtr("2026-09-04T01:00:00.000Z"),
-		}},
-		"w1n_row_scalar": {{
-			APIKeyID:    "w1n_state_2",
-			Fingerprint: "w1n_ignored",
-		}},
-		"w1n_row_unsupported": {{
-			APIKeyID:    "w1n_state_3",
-			Fingerprint: "w1n_unsupported",
-		}},
-	}
+	// （runtimeStates 指纹夹具已随多 key 机制退役删除：运行态只解析唯一
+	// credentials.api_key。）
 	poolRow := w1nSecretRow("w1n_row_pool", "api_key", "gpt",
-		mustEncryptCredentials(t, map[string]any{
-			"api_keys":        []any{"sk-w1n-pool-a", "sk-w1n-pool-b", "sk-w1n-pool-a"},
-			"api_key_weights": []any{2.0, 5.0},
-		}))
+		mustEncryptCredentials(t, map[string]any{"api_key": "sk-w1n-pool-a"}))
 	scalarRow := w1nSecretRow("w1n_row_scalar", "api_key", "openai",
 		mustEncryptCredentials(t, map[string]any{"api_key": "sk-w1n-solo"}))
 	modesRow := w1nSecretRow("w1n_row_modes", "api_key", "openai",
@@ -612,41 +582,20 @@ func TestW1NOpenAIAccountSecretFromRowCredentialVariants(t *testing.T) {
 		verify      func(t *testing.T, secret *gatewayruntimecache.OpenAIAccountSecret)
 	}{
 		{
-			name:    "api_keys 数组池化投影",
-			row:     poolRow,
-			options: chainSecretOptions{apiKeyRuntimeState: runtimeStates},
+			name: "唯一 api_key 投影（多 key 池已退役）",
+			row:  poolRow,
 			verify: func(t *testing.T, secret *gatewayruntimecache.OpenAIAccountSecret) {
 				if secret.APIKey != "sk-w1n-pool-a" {
 					t.Fatalf("apiKey = %q, want sk-w1n-pool-a", secret.APIKey)
 				}
-				if len(secret.APIKeys) != 2 || secret.APIKeys[0] != "sk-w1n-pool-a" || secret.APIKeys[1] != "sk-w1n-pool-b" {
-					t.Fatalf("apiKeys = %v（重复键必须去重）", secret.APIKeys)
-				}
-				if len(secret.APIKeyRuntimeStates) != 1 {
-					t.Fatalf("池化开启必须附着 runtime states: %+v", secret.APIKeyRuntimeStates)
-				}
-				state := secret.APIKeyRuntimeStates[0]
-				if state.Fingerprint != fingerprint || !state.Disabled {
-					t.Fatalf("runtime state = %+v", state)
-				}
-				if state.CooldownUntil == nil || *state.CooldownUntil != "2026-09-04T01:00:00.000Z" {
-					t.Fatalf("runtime state cooldownUntil = %v", state.CooldownUntil)
-				}
 			},
 		},
 		{
-			name:    "api_key 标量单键不启用池化",
-			row:     scalarRow,
-			options: chainSecretOptions{apiKeyRuntimeState: runtimeStates},
+			name: "api_key 标量投影",
+			row:  scalarRow,
 			verify: func(t *testing.T, secret *gatewayruntimecache.OpenAIAccountSecret) {
 				if secret.APIKey != "sk-w1n-solo" {
 					t.Fatalf("apiKey = %q", secret.APIKey)
-				}
-				if len(secret.APIKeys) != 1 || secret.APIKeys[0] != "sk-w1n-solo" {
-					t.Fatalf("apiKeys = %v", secret.APIKeys)
-				}
-				if len(secret.APIKeyRuntimeStates) != 0 {
-					t.Fatalf("单键必须关闭池化，runtime states = %+v", secret.APIKeyRuntimeStates)
 				}
 			},
 		},
@@ -676,36 +625,15 @@ func TestW1NOpenAIAccountSecretFromRowCredentialVariants(t *testing.T) {
 			},
 		},
 		{
-			name:    "非池化 provider 隔离开关关闭",
-			row:     unsupportedRow,
-			options: chainSecretOptions{apiKeyRuntimeState: runtimeStates},
-			verify: func(t *testing.T, secret *gatewayruntimecache.OpenAIAccountSecret) {
-				if secret.APIKey != "k1" {
-					t.Fatalf("apiKey = %q", secret.APIKey)
-				}
-				if len(secret.APIKeys) != 2 {
-					t.Fatalf("apiKeys = %v", secret.APIKeys)
-				}
-				if len(secret.APIKeyRuntimeStates) != 0 {
-					t.Fatalf("不受支持 provider 必须关闭池化: %+v", secret.APIKeyRuntimeStates)
-				}
-			},
+			name:        "仅 api_keys 无 api_key 的凭据静默丢弃（单 key 语义）",
+			row:         unsupportedRow,
+			wantDropped: true,
 		},
 		{
-			name:    "oauth 类型不启用池化",
-			row:     oauthPoolRow,
-			options: chainSecretOptions{apiKeyRuntimeState: runtimeStates},
-			verify: func(t *testing.T, secret *gatewayruntimecache.OpenAIAccountSecret) {
-				if secret.APIKey != "w1n-oauth-token" {
-					t.Fatalf("apiKey = %q（oauth 必须解析 access_token）", secret.APIKey)
-				}
-				if secret.APIKeys != nil {
-					t.Fatalf("oauth 类型 apiKeys 必须保持 nil: %v", secret.APIKeys)
-				}
-				if len(secret.APIKeyRuntimeStates) != 0 {
-					t.Fatalf("oauth 类型必须关闭池化: %+v", secret.APIKeyRuntimeStates)
-				}
-			},
+			// OAuth 账户已退场：access_token/api_keys 凭据不再解析为可用 key。
+			name:        "oauth 类型凭据静默丢弃",
+			row:         oauthPoolRow,
+			wantDropped: true,
 		},
 		{
 			name: "非 active 状态关闭超优先投影",

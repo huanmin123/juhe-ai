@@ -21,7 +21,6 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountkeystates"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayclientip"
@@ -98,14 +97,6 @@ type chainRuntimeServices struct {
 	// driver is not redis — the client_secrets endpoint degrades explicitly
 	// (503), it has no correct non-redis behavior.
 	RealtimeTokens *realtimetoken.Service
-	// AccountAPIKeyGuard is the process-local api-key failure guard
-	// (gatewayaccounteffects); the runtime-reset bridge reaches the failure
-	// guard / transient tombstone clears through it.
-	AccountAPIKeyGuard *gatewayaccounteffects.AccountAPIKeyFailureGuard
-	// AccountAPIKeyEffects 是 D-111（BUG-0175 W4-B）的账户 API Key 运行态
-	// 效果链（guard + 瞬态避让 + 合并持久写），经 chainAPIKeyEffectsPort
-	// 挂上 dispatch 的 APIKeyEffectsPort。
-	AccountAPIKeyEffects *gatewayaccounteffects.AccountAPIKeyEffects
 	// ConfiguredPolicyAvoidance 是 D-132（BUG-0175 W4-B）的配置策略账号避让
 	// 写读面（gateway-configured-account-policy-avoidance 键空间）。
 	ConfiguredPolicyAvoidance *gatewayaccounteffects.ConfiguredPolicyAvoidanceService
@@ -744,48 +735,9 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 		},
 	})
 
-	// ---- account api-key failure guard (redis transient tombstones) ----
-	// gatewayaccounteffects module state: the Redis transient tombstones
-	// through the lazy store factory (Node gatewayAccountApiKeyTransientStateStore()).
-	guardConfig := gatewayaccounteffects.SideEffectsConfig{RuntimeStateDriver: "redis"}
-	guardFactory := func() (gatewayaccounteffects.AccountApiKeyTransientStateStore, error) {
-		return gatewayaccounteffects.NewRedisAccountApiKeyTransientStateStore(gatewayaccounteffects.RedisAccountApiKeyTransientStateStoreOptions{
-			RedisURL:  cfg.RedisURL,
-			Namespace: rediscfg.DomainNamespace(cfg.RedisNamespace, rediscfg.DomainKeyModel),
-		})
-	}
-	services.AccountAPIKeyGuard = gatewayaccounteffects.NewAccountAPIKeyFailureGuard(guardConfig, gatewayaccounteffects.SystemClock{}, nil, guardFactory)
-
-	// ---- W4-B（BUG-0175）：D-111 API Key 效果链 + D-132 配置策略避让 ----
-	// Key 级持久写走 accountkeystates（Node db-service record_account_api_key_*
-	// 的进程内直写），运行态失效经 K5 总线。
-	keyStatesStore, keyStatesErr := accountkeystates.NewStore(accountkeystates.Config{
-		DB:     composed.db,
-		Secret: cfg.Secret,
-		Now:    time.Now,
-		InvalidateRuntimeCache: func(reason string) {
-			if composed.Bus != nil {
-				composed.Bus.Invalidate(inval.TopicGatewayRuntime, reason)
-			}
-		},
-	})
-	if keyStatesErr != nil {
-		services.Close()
-		return nil, fmt.Errorf("create account api-key effects key states store: %w", keyStatesErr)
-	}
-	services.AccountAPIKeyEffects = gatewayaccounteffects.NewAccountAPIKeyEffects(
-		guardConfig,
-		services.AccountAPIKeyGuard,
-		&chainAccountAPIKeyWriter{keyStates: keyStatesStore},
-		func() {
-			if composed.Bus != nil {
-				composed.Bus.Invalidate(inval.TopicGatewayRuntime, "gateway_account_api_key_runtime")
-			}
-		},
-		gatewayaccounteffects.SystemClock{},
-		gatewayaccounteffects.RealScheduler{},
-		gatewayaccounteffects.SlogLogger(slog.Default()),
-	)
+	// ---- W4-B（BUG-0175）：D-132 配置策略避让 ----
+	// D-111 API Key 效果链（guard + 瞬态避让 + Key 级持久写）已随账户内多
+	// Key 机制退役删除。
 
 	// D-132：避让状态存储在 redis 运行态（与 jobs 只读消费同一
 	// `juhe-ai:<ns>:state:gateway-configured-account-policy-avoidance:` 键空间）。

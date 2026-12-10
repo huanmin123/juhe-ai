@@ -322,17 +322,10 @@ func (r *PostgresDirectInputReader) load(ctx context.Context, limit int, ignoreS
 			// 授权额度资格门（authorizationQuotaEligible）已随授权额度退役
 			// 移除：授权有效性由 validateDirectAuthorization 的状态/到期判定
 			// 承接。
-			disabledFingerprints := []string(nil)
-			if accountID != "" {
-				// B3-H25：恢复/显式探针不得使用人工置 disabled 的 Key。仅显式
-				// 账户装载（LoadAccount，恢复探针与人工测试入口）接入该查询；
-				// 周期 J1 扫描面维持既有语义。
-				disabledFingerprints, err = loadDisabledKeyFingerprints(ctx, tx, candidate.account.ID)
-				if err != nil {
-					return 0, err
-				}
-			}
-			direct := exactkeyprobe.DirectInput{Account: candidate.account, Authorization: candidate.authorization, Source: candidate.source, Binding: candidate.binding, Proxy: candidate.proxy, InputVersion: candidate.inputVersion, IssuedAt: now, ExpiresAt: now.Add(r.inputTTL), TLSPolicy: "j1-direct-upstream-v1", Schedule: schedule, DisabledKeyFingerprints: disabledFingerprints}
+			// B3-H25 的 disabled Key 指纹剔除已随账户多 key 退役删除
+			// （2026-12-10）：account_api_key_runtime_states 表（schema rev46
+			// DROP）与凭据池都不复存在，输入只携带账户唯一凭据。
+			direct := exactkeyprobe.DirectInput{Account: candidate.account, Authorization: candidate.authorization, Source: candidate.source, Binding: candidate.binding, Proxy: candidate.proxy, InputVersion: candidate.inputVersion, IssuedAt: now, ExpiresAt: now.Add(r.inputTTL), TLSPolicy: "j1-direct-upstream-v1", Schedule: schedule}
 			input, failure, err := buildDirectCandidateInput(candidate, direct, r.credentialSecret, now)
 			if err != nil {
 				return 0, err
@@ -712,33 +705,6 @@ ORDER BY CASE WHEN a.status = 'pending_test' THEN 0 ELSE 1 END,
   CASE WHEN a.status IN ('temporary_unavailable', 'rate_limited') THEN a.cooldown_until ELSE a.next_health_check_at END ASC NULLS FIRST,
   a.last_health_check_at ASC NULLS FIRST, a.created_at ASC, a.id ASC
 LIMIT $2 OFFSET $5`
-
-// loadDisabledKeyFingerprints 读取业务库中该账户被人工置 disabled 的 Key
-// 指纹（B3-H25）。与凭据解封共用 JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET
-// 派生的 HMAC 指纹列，因此可直接与 exactkeyprobe 构建的 Key 池比对。
-func loadDisabledKeyFingerprints(ctx context.Context, tx *sql.Tx, accountID string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx,
-		`SELECT key_fingerprint FROM juhe_business.account_api_key_runtime_states WHERE account_id = $1 AND status = 'disabled'`,
-		accountID)
-	if err != nil {
-		return nil, fmt.Errorf("读取 PG direct input disabled Key 指纹失败: %w", err)
-	}
-	defer rows.Close()
-	result := make([]string, 0, 4)
-	for rows.Next() {
-		var fingerprint string
-		if err := rows.Scan(&fingerprint); err != nil {
-			return nil, fmt.Errorf("解码 PG direct input disabled Key 指纹失败: %w", err)
-		}
-		if strings.TrimSpace(fingerprint) != "" {
-			result = append(result, fingerprint)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("遍历 PG direct input disabled Key 指纹失败: %w", err)
-	}
-	return result, nil
-}
 
 func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 	var result directCandidate

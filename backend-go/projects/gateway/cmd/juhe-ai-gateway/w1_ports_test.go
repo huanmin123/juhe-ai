@@ -19,7 +19,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayresponse"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
@@ -279,28 +278,9 @@ func TestW1LocalSessionAffinityLifecycle(t *testing.T) {
 	}
 }
 
-// w1ObservationPortStub 是 chainAPIKeyObservationPort 的可控 stub。
-type w1ObservationPortStub struct {
-	epoch *int64
-}
-
-func (s w1ObservationPortStub) CaptureFailureObservation(gatewayruntimecache.OpenAIAccountSecret) *int64 {
-	return s.epoch
-}
-
 func TestW1ObservationEpochAndHeaderAccount(t *testing.T) {
 	candidate := gatewaydispatch.AccountCandidate{ID: "acc_1", APIKey: "sk-x", VendorCode: "openai"}
-	// 观察纪元：缺席端口 / 空纪元 / 有纪元（十进制字符串）。
-	if got := chainObservationEpochOf(nil, candidate); got != "" {
-		t.Fatalf("nil port = %q", got)
-	}
-	if got := chainObservationEpochOf(w1ObservationPortStub{}, candidate); got != "" {
-		t.Fatalf("nil epoch = %q", got)
-	}
-	epoch := int64(42)
-	if got := chainObservationEpochOf(w1ObservationPortStub{epoch: &epoch}, candidate); got != "42" {
-		t.Fatalf("epoch = %q", got)
-	}
+	// （观察纪元断言已随多 key 机制退役删除：失败观察端口与纪元投影不再存在。）
 	// 头部账户投影：派发候选字段逐一映射。
 	headerAccount := chainUpstreamHeaderAccountOf(candidate)
 	if headerAccount.ID != "acc_1" || headerAccount.APIKey != "sk-x" || headerAccount.ProviderCode != "openai" {

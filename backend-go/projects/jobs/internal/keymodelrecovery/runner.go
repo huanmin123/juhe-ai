@@ -379,7 +379,7 @@ func defaultProbe(ctx context.Context, state State, input exactkeyprobe.Input) O
 // account-health 输入读取器以 JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET
 // 加密（见 accounthealth/config.go），这里读取同一契约变量。
 func probeWithDialGuard(ctx context.Context, state State, input exactkeyprobe.Input, guard *upstreamhttp.DialGuard) Outcome {
-	result := exactkeyprobe.ProbeExactKeyModel(ctx, input, state.KeyFingerprint, state.FinalUpstreamModel, state.UpstreamEndpointMode, exactkeyprobe.ProbeOptions{Secret: os.Getenv("JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET"), Timeout: ProbeTimeout, MaxResponseBytes: 256 * 1024, DialGuard: guard})
+	result := exactkeyprobe.ProbeExactKeyModel(ctx, input, state.FinalUpstreamModel, state.UpstreamEndpointMode, exactkeyprobe.ProbeOptions{Secret: os.Getenv("JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET"), Timeout: ProbeTimeout, MaxResponseBytes: 256 * 1024, DialGuard: guard})
 	if result.Outcome == exactkeyprobe.OutcomeSuccess {
 		return CompleteSuccess
 	}

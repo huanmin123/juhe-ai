@@ -10,7 +10,7 @@ import {
   readAccountTestRunSession,
   writeAccountTestRunSession
 } from '../../views/accounts/accountTestRunSession'
-import { accountTestApiKeyCount, accountTestTaskMaxWaitMs } from '../../views/accounts/accountTestTaskHelpers'
+import { accountTestTaskMaxWaitMs } from '../../views/accounts/accountTestTaskHelpers'
 
 const storage = createMemoryStorage()
 Object.defineProperty(globalThis, 'window', {
@@ -95,24 +95,20 @@ clearAccountTestRunSession(false, accountA.id)
 assert.equal(readAccountTestRunSession(false, accountA.id), undefined, '清理账户 A 不应残留其测试终端内容')
 assert.equal(readAccountTestRunSession(false, accountB.id)?.sessionId, 'session_b', '清理账户 A 不应覆盖账户 B 快照')
 
-const multiKeyAccount = accountFixture('account_session_multi_key', '多 Key 账户')
-multiKeyAccount.credentials = {
-  api_key: 'sk-pool-secret-1',
-  api_keys: ['sk-pool-secret-1', 'sk-pool-secret-2', 'sk-pool-secret-3', 'sk-pool-secret-4']
-}
-writeAccountTestRunSession(snapshotFixture(multiKeyAccount, 'session_multi', 'task_multi'))
-const multiKeyRaw = storage.getItem(findStorageKey(storage, encodeURIComponent(multiKeyAccount.id))) ?? ''
-assert.equal(multiKeyRaw.includes('sk-pool-secret-'), false, '多 Key 会话快照绝不得保存 credentials 明文')
-const restoredMultiKey = readAccountTestRunSession(false, multiKeyAccount.id)
-assert.ok(restoredMultiKey, '多 Key 账户会话应可恢复')
-assert.equal('credentials' in restoredMultiKey.testingAccount, false, '多 Key 恢复账户不得携带 credentials 字段')
-assert.equal(accountTestApiKeyCount(restoredMultiKey.testingAccount), 4, '刷新恢复后必须保留非敏感 apiKeyCount 以维持分批等待上限')
+const singleKeyAccount = accountFixture('account_session_single_key', '单 Key 账户')
+singleKeyAccount.credentials = { api_key: 'sk-pool-secret-1' }
+writeAccountTestRunSession(snapshotFixture(singleKeyAccount, 'session_single', 'task_single'))
+const singleKeyRaw = storage.getItem(findStorageKey(storage, encodeURIComponent(singleKeyAccount.id))) ?? ''
+assert.equal(singleKeyRaw.includes('sk-pool-secret-'), false, '单 Key 会话快照绝不得保存 credentials 明文')
+const restoredSingleKey = readAccountTestRunSession(false, singleKeyAccount.id)
+assert.ok(restoredSingleKey, '单 Key 账户会话应可恢复')
+assert.equal('credentials' in restoredSingleKey.testingAccount, false, '单 Key 恢复账户不得携带 credentials 字段')
 assert.equal(
-  accountTestTaskMaxWaitMs(restoredMultiKey.activeTask.testEndpointMode, accountTestApiKeyCount(restoredMultiKey.testingAccount)),
-  190_000,
-  '4 把 Key 账户刷新恢复后最大等待上限应保持 190s'
+  accountTestTaskMaxWaitMs(restoredSingleKey.activeTask.testEndpointMode),
+  100_000,
+  '单 key 化后手动测试最大等待 = 单 key 诊断预算（20s+30s+40s）+ 10s 缓冲，不再按池规模放大'
 )
-clearAccountTestRunSession(false, multiKeyAccount.id)
+clearAccountTestRunSession(false, singleKeyAccount.id)
 
 console.log('账户测试终端会话回归通过：A/B 按账户隔离、12 小时 TTL、视图隔离和凭据脱敏均符合预期')
 
@@ -246,6 +242,13 @@ function createMemoryStorage(): Storage {
     }
   }
 }
+
+const taskHelpersSource = readFileSync(fileURLToPath(new URL('../../views/accounts/accountTestTaskHelpers.ts', import.meta.url)), 'utf8')
+assert.doesNotMatch(
+  taskHelpersSource,
+  /accountTestApiKeyCount|accountTestPoolKeyConcurrency/,
+  '账户多 key 退役（设计 §5.7）后手动测试不得保留按池规模分批的辅助函数'
+)
 
 const accountTestModalSource = readFileSync(fileURLToPath(new URL('../../views/accounts/useAccountTestModal.ts', import.meta.url)), 'utf8')
 assert.match(accountTestModalSource, /accountTestSessionHeartbeatIntervalMs\s*=\s*5000/, '测试会话心跳间隔应为 5000ms')

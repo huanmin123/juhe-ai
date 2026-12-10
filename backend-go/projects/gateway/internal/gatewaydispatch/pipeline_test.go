@@ -494,10 +494,6 @@ func (f *fakeCacheFallback) ResolveCachedGroupUsageAccessMetadataAsync(ctx conte
 	return gatewayruntimecache.GroupUsageAccessMetadata{}, true, nil
 }
 
-func (f *fakeCacheFallback) LoadApiKeyTransientStatesForDispatch(ctx context.Context, accountID string, fingerprints []string) ([]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState, error) {
-	return nil, nil
-}
-
 // allDegradedPort reports bypassedAllDegraded for every candidate set.
 type allDegradedPort struct{}
 

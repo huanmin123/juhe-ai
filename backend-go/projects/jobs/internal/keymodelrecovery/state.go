@@ -53,9 +53,14 @@ const (
 	Unknown             Outcome = "unknown"
 )
 
+// 账户多 key 退役（2026-12-10）：CapabilityKey 移除 KeyFingerprint——
+// keyModel 熔断收口为账户维度，CapabilityHash canonical JSON 与
+// gateway gatewayaccounteffects.capabilityHashPayload（6 字段字典序）逐字节
+// 一致；hash 算法变更使 Redis 存量 state/due/closed 等键族失配作废（可重建
+// 运行态，短暂全冷后按既有恢复节奏重建）。旧 state JSON 内的 keyFingerprint
+// 字段解码时忽略。
 type CapabilityKey struct {
 	CredentialSourceAccountID string `json:"credentialSourceAccountId"`
-	KeyFingerprint            string `json:"keyFingerprint"`
 	ClientModel               string `json:"clientModel"`
 	ClientEndpointFamily      string `json:"clientEndpointFamily"`
 	FinalUpstreamModel        string `json:"finalUpstreamModel"`
@@ -182,16 +187,16 @@ func Hash(key CapabilityKey) (string, error) {
 		return "", err
 	}
 	// Struct field order is deliberately lexicographic to match the canonical
-	// JSON contract used by Node.
+	// JSON contract used by Node / gateway（capabilityHashPayload 6 字段形状，
+	// 与 gatewayaccounteffects.CapabilityHash 逐字节一致）。
 	payload := struct {
 		ClientEndpointFamily      string `json:"clientEndpointFamily"`
 		ClientModel               string `json:"clientModel"`
 		CredentialSourceAccountID string `json:"credentialSourceAccountId"`
 		DispatchRevision          int64  `json:"dispatchRevision"`
 		FinalUpstreamModel        string `json:"finalUpstreamModel"`
-		KeyFingerprint            string `json:"keyFingerprint"`
 		UpstreamEndpointMode      string `json:"upstreamEndpointMode"`
-	}{key.ClientEndpointFamily, key.ClientModel, key.CredentialSourceAccountID, key.DispatchRevision, key.FinalUpstreamModel, key.KeyFingerprint, key.UpstreamEndpointMode}
+	}{key.ClientEndpointFamily, key.ClientModel, key.CredentialSourceAccountID, key.DispatchRevision, key.FinalUpstreamModel, key.UpstreamEndpointMode}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
@@ -202,8 +207,8 @@ func Hash(key CapabilityKey) (string, error) {
 
 func (key CapabilityKey) Validate() error {
 	for name, value := range map[string]string{
-		"credentialSourceAccountId": key.CredentialSourceAccountID, "keyFingerprint": key.KeyFingerprint,
-		"clientModel": key.ClientModel, "clientEndpointFamily": key.ClientEndpointFamily,
+		"credentialSourceAccountId": key.CredentialSourceAccountID,
+		"clientModel":               key.ClientModel, "clientEndpointFamily": key.ClientEndpointFamily,
 		"finalUpstreamModel": key.FinalUpstreamModel, "upstreamEndpointMode": key.UpstreamEndpointMode,
 	} {
 		if strings.TrimSpace(value) == "" {

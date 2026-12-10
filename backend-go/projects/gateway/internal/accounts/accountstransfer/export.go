@@ -157,8 +157,10 @@ type ExportOptions struct {
 	MatchedAccounts *int
 }
 
+// apiKeyExportCredentialKeys 是导出凭据白名单：多 Key 池三键随多 Key 退役
+// 删除（AI账户多key退役与批量多账户创建设计 §5.8），导出只携带单 Key 凭据。
 var apiKeyExportCredentialKeys = []string{
-	"api_key", "api_keys", "api_key_strategy", "api_key_weights", "base_url",
+	"api_key", "base_url",
 	"supported_endpoint_modes", "service_tier_override", "reasoning_effort_override",
 	"error_handling_rules", "response_inspection_rules", "quota_recovery_policy",
 }

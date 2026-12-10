@@ -14,7 +14,6 @@ assert.equal(form.status, 'pending_test', '新账户状态必须默认待检查�
 form.name = '有界探活表单回归'
 form.groupId = 'grp-test'
 form.apiKey = 'sk-test'
-form.apiKeys = ['sk-test']
 form.baseUrl = 'https://api.openai.com/v1'
 form.supportedModels = [{ model: 'gpt-5.4-mini', matchMode: 'exact' }]
 form.healthCheckModel = 'gpt-5.4-mini'

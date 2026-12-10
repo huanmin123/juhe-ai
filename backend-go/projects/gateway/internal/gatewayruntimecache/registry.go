@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 	redis "github.com/redis/go-redis/v9"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 )
 
 // ---------------------------------------------------------------------------

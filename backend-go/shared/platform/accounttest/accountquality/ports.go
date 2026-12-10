@@ -18,21 +18,19 @@ type SystemClock = timeclock.SystemClock
 type SettingsNumber func(key string, min, max int) int
 
 // 默认间隔常量（Node scheduler 注册处的取值范围）。
+// 账户多 key 退役（2026-12-10）：`account-api-key-cooldown-retest`（按 key
+// 指纹逐 key 复测）worker 整体退役，cooldown 复测参数常量随之删除；账户级
+// 冷却复测由 J1 冷却恢复道承载（见 jobs accounthealth）。
 const (
 	AccountQualityRefreshIntervalMinSeconds = 60
 	AccountQualityRefreshIntervalMaxSeconds = 3600
 	AccountQualityWindowMinMinutes          = 1
 	AccountQualityWindowMaxMinutes          = 60
-	CooldownRetestIntervalMinSeconds        = 1
-	CooldownRetestIntervalMaxSeconds        = 3600
-	CooldownRetestMaxBackoffMinHours        = 1
-	CooldownRetestMaxBackoffMaxHours        = 24 * 30
 )
 
 // 批大小默认值（Node runtimeConfig.background 默认）。
 const (
-	DefaultPrecheckBatchSize       = 10
-	DefaultCooldownRetestBatchSize = 10
+	DefaultPrecheckBatchSize = 10
 )
 
 // QueueConcurrency 返回全局共享队列并发（Node globalSharedQueueConcurrency）。
@@ -57,18 +55,15 @@ type ProbeRequest struct {
 	GroupID string
 	// TrafficSource 取值 runtime_recovery_probe（precheck）| cooldown_retest。
 	TrafficSource string
-	// Full 为 true 时 precheck 使用 full 诊断；cooldown-retest 使用 limited。
+	// Full 为 true 时 precheck 使用 full 诊断；恢复探测使用 limited。
+	// 账户多 key 退役（2026-12-10）后两者都是单 key（账户唯一 key）分级诊断。
 	Full bool
-	// FixedAPIKey/FixedKeyFingerprint/FixedKeyIndex 钉住复测的具体 Key。
-	FixedAPIKey         string
-	FixedKeyFingerprint string
-	FixedKeyIndex       int
 	// ProbeModel 钉住本次探针使用的上游模型（可空）。账户电路恢复探测传入
 	// 熔断 scope 的 modelBucket，使探测模型与熔断作用域一致（真实流量用的
 	// 就是这个模型）；钉住模型不走健康检查模型的 SupportedModels 校验——
 	// 上游对该模型的裁决（含 404 model_not_found）就是真实探针结果。为空时
 	// 保持账户健康检查模型默认逻辑，既有调用方（quality-refresh、
-	// cooldown-retest、speed-first、手动测试）行为不变。
+	// speed-first、手动测试）行为不变。
 	ProbeModel string
 }
 
@@ -100,9 +95,6 @@ type AccountReader interface {
 	FindAccountForTest(ctx context.Context, accountID string) (*AccountForTest, error)
 	// FindAccountForGroup 返回可执行候选（includeUnavailable/ignoreAvailability=true）。
 	FindAccountForGroup(ctx context.Context, groupID, accountID, systemAccountID string) (*OpenAIAccountCandidate, error)
-	// HasAPIKeyEntry 校验 keyFingerprint+apiKey 是否仍在当前凭据池
-	// （等价 accountApiKeyEntries(...).find(...)）。
-	HasAPIKeyEntry(ctx context.Context, candidate *OpenAIAccountCandidate, fingerprint, apiKey string) (bool, error)
 }
 
 // OpenAIAccountCandidate 是 find_openai_account_for_group 的最小视图。
@@ -122,12 +114,6 @@ type PrecheckMutationResult struct {
 	SkippedReason string
 }
 
-// KeyMutationResult 等价 record_account_api_key_success/failure 与
-// defer_account_api_key_probe 的返回（changed）。
-type KeyMutationResult struct {
-	Changed bool
-}
-
 // PrecheckMutation 是 mark_account_precheck_temporary_unavailable 的窄 port。
 // 实现方必须按 Node precheckTemporaryUnavailableSkipReason 的 fence 校验顺序
 // 返回 skippedReason（invalid_precheck_fence / account_missing / hard_unavailable /
@@ -144,76 +130,6 @@ type PrecheckMutationInput struct {
 	PrecheckStartedAt        string
 	ExpectedDispatchRevision int64
 	ExpectedStatus           string
-}
-
-// CooldownCandidateSource 是 list_account_api_key_runtime_states_due_for_probe
-// 的窄 port。
-type CooldownCandidateSource interface {
-	ListDueForProbe(ctx context.Context, limit int) ([]CooldownProbeCandidate, error)
-}
-
-// CooldownMutation 覆盖三个 Key 运行态写入 port：
-// record_account_api_key_success / record_account_api_key_failure /
-// defer_account_api_key_probe。
-type CooldownMutation interface {
-	RecordKeySuccess(ctx context.Context, input KeySuccessInput) (KeyMutationResult, error)
-	RecordKeyFailure(ctx context.Context, input KeyFailureInput) (KeyMutationResult, error)
-	DeferKeyProbe(ctx context.Context, input KeyDeferInput) (KeyMutationResult, error)
-}
-
-// KeyMutationExpected 是三个写入共享的 CAS fence 字段。
-type KeyMutationExpected struct {
-	Status                string
-	NextProbeAt           string
-	StateUpdatedAt        string
-	ProbeClaimToken       string
-	AccountConfigRevision int64
-}
-
-// KeySuccessInput 对应 type: 'record_account_api_key_success'。
-// KeyFingerprint/KeyIndex 锚定被复测的 Key（Node 侧经 account.selectedApiKey*
-// 传入；Go 侧显式字段，仓储用它定位 account_api_key_runtime_states 行）。
-type KeySuccessInput struct {
-	AccountID      string
-	KeyFingerprint string
-	KeyIndex       int
-	TrafficSource  string
-	ProbeOutcome   string
-	ObservedAt     string
-	Expected       KeyMutationExpected
-}
-
-// KeyFailureInput 对应 type: 'record_account_api_key_failure'。
-type KeyFailureInput struct {
-	AccountID                string
-	KeyFingerprint           string
-	KeyIndex                 int
-	TrafficSource            string
-	ProbeOutcome             string
-	QuotaRecoveryMode        string
-	Status                   string
-	StatusCode               int
-	ErrorCode                string
-	ErrorMessage             string
-	CooldownUntil            string
-	TraceID                  string
-	BreakQuotaRecoveryWindow bool
-	ObservedAt               string
-	Expected                 KeyMutationExpected
-}
-
-// KeyDeferInput 对应 type: 'defer_account_api_key_probe'。
-type KeyDeferInput struct {
-	AccountID                string
-	KeyFingerprint           string
-	KeyIndex                 int
-	TrafficSource            string
-	ProbeOutcome             string
-	QuotaRecoveryMode        string
-	DelaySeconds             int
-	BreakQuotaRecoveryWindow bool
-	ObservedAt               string
-	Expected                 KeyMutationExpected
 }
 
 // RuntimeCacheInvalidator 对应 clearGatewayRuntimeCache()：质量缓存刷新后

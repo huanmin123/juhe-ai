@@ -86,14 +86,12 @@ func TestUpstreamTransportForAttempt(t *testing.T) {
 
 func TestGatewayKeyModelRouteMatchesMainProbe(t *testing.T) {
 	revision := int64(1)
-	fingerprint := "fp-probe"
 	account := AccountCandidate{
-		ID:                        "a-1",
-		VendorCode:                "gpt",
-		HealthCheckModel:          "gpt-probe",
-		HealthCheckEndpointMode:   "chat_sse",
-		DispatchRevision:          &revision,
-		SelectedAPIKeyFingerprint: &fingerprint,
+		ID:                      "a-1",
+		VendorCode:              "gpt",
+		HealthCheckModel:        "gpt-probe",
+		HealthCheckEndpointMode: "chat_sse",
+		DispatchRevision:        &revision,
 	}
 	capability := gatewayKeyModelCapabilityForRoute(account, "gpt-probe", gatewayrouting.EndpointFamilyChatCompletions, true)
 	if capability == nil {
@@ -106,13 +104,8 @@ func TestGatewayKeyModelRouteMatchesMainProbe(t *testing.T) {
 	if gatewayKeyModelRouteMatchesMainProbe(account, "other", gatewayrouting.EndpointFamilyChatCompletions, true, *capability) {
 		t.Fatal("不同模型不应匹配")
 	}
-	// 无指纹时无能力键。
-	noFingerprint := account
-	noFingerprint.SelectedAPIKeyFingerprint = nil
-	if gatewayKeyModelCapabilityForRoute(noFingerprint, "gpt-probe", gatewayrouting.EndpointFamilyChatCompletions, true) != nil {
-		t.Fatal("无指纹不应产生能力键")
-	}
-	// revision < 1 时无能力键。
+	// revision < 1 时无能力键（能力身份收口为账户维度，不再依赖选中 Key
+	// 指纹）。
 	zero := int64(0)
 	noRevision := account
 	noRevision.DispatchRevision = &zero
@@ -125,8 +118,7 @@ func TestResolveGatewayKeyModelAttemptCapabilityVariants(t *testing.T) {
 	// 非 POST 不产生能力。
 	getReq := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil))
 	revision := int64(1)
-	fingerprint := "fp"
-	account := AccountCandidate{DispatchRevision: &revision, SelectedAPIKeyFingerprint: &fingerprint}
+	account := AccountCandidate{DispatchRevision: &revision}
 	if ResolveGatewayKeyModelAttemptCapability(getReq, account) != nil {
 		t.Fatal("GET 请求无能力")
 	}

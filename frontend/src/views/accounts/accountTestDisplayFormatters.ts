@@ -1,12 +1,9 @@
 import type { AccountListItem, AccountTestResult, AccountTestTask } from '@/types/domain'
 
-import { accountDiagnosticMessageWithoutRepeatedFields } from './accountDiagnosticMessages'
-
 import type { AccountTestEndpointMode } from './accountTestFlow'
 import {
   accountDiagnosticAttemptTimeoutsMs,
   accountImageDiagnosticAttemptTimeoutsMs,
-  accountTestApiKeyCount,
   accountTestDiagnosticBudgetMs,
   accountTestTaskMaxWaitMs
 } from './accountTestTaskHelpers'
@@ -28,7 +25,6 @@ export interface AccountTestOutputLine {
 interface SingleAccountTestOutputOptions {
   account?: AccountListItem
   activeTask?: AccountTestTask
-  apiKeyCount?: number
   /** 本地首次观察到任务 running 的时刻（纯本地时钟域，页面刷新续接后从续接点重记） */
   runObservedRunningAtMs?: number
   testEndpointMode: AccountTestEndpointMode
@@ -90,7 +86,6 @@ export function accountTestSingleOutputLines(options: SingleAccountTestOutputOpt
     lines.push(...accountTestSingleRunningOutputLines({
       account,
       activeTask: options.activeTask,
-      apiKeyCount: options.apiKeyCount ?? accountTestApiKeyCount(account),
       model: options.model,
       runObservedRunningAtMs: options.runObservedRunningAtMs,
       testEndpointMode: options.activeTask?.testEndpointMode ?? options.testEndpointMode
@@ -131,7 +126,6 @@ export function accountTestSingleOutputLines(options: SingleAccountTestOutputOpt
   if (!connectionTest) {
     lines.push(accountTestActualProtocolLine(account, options.result))
   }
-  lines.push(...accountTestApiKeyPoolOutputLines(options.result))
   if (imageTest) {
     lines.push({
       text: options.result.success ? '图像生成响应有效，测试通过。' : diagnosticParts.message || options.result.message,
@@ -198,7 +192,6 @@ function accountTestModelMappingOutputLines(
 export function accountTestSingleRunningOutputLines(input: {
   account: AccountListItem
   activeTask?: AccountTestTask
-  apiKeyCount?: number
   model: string
   runObservedRunningAtMs?: number
   testEndpointMode?: AccountTestEndpointMode
@@ -209,9 +202,8 @@ export function accountTestSingleRunningOutputLines(input: {
     ? Math.max(0, Date.now() - input.runObservedRunningAtMs)
     : undefined
   const effectiveEndpointMode = resolvedTaskEndpointMode(task?.testEndpointMode ?? input.testEndpointMode)
-  const apiKeyCount = input.apiKeyCount ?? accountTestApiKeyCount(input.account)
-  const diagnosticBudgetMs = accountTestDiagnosticBudgetMs(effectiveEndpointMode, apiKeyCount)
-  const maxWaitMs = accountTestTaskMaxWaitMs(effectiveEndpointMode, apiKeyCount)
+  const diagnosticBudgetMs = accountTestDiagnosticBudgetMs(effectiveEndpointMode)
+  const maxWaitMs = accountTestTaskMaxWaitMs(effectiveEndpointMode)
   const lines: AccountTestOutputLine[] = [
     { text: '正在走账户配置的真实请求流程...', tone: 'warning' },
     { text: `使用模型：${input.model}`, tone: 'success' },
@@ -253,12 +245,11 @@ export function accountTestTaskStatusText(status: AccountTestTask['status']): st
 
 export function accountTestDiagnosticAttemptWindowText(
   elapsedMs: number,
-  testEndpointMode?: AccountTestEndpointMode,
-  apiKeyCount = 1
+  testEndpointMode?: AccountTestEndpointMode
 ): string {
   const effectiveEndpointMode = resolvedTaskEndpointMode(testEndpointMode)
   const timeoutSchedule = diagnosticAttemptTimeoutsForMode(testEndpointMode)
-  const maxWaitMs = accountTestTaskMaxWaitMs(effectiveEndpointMode, apiKeyCount)
+  const maxWaitMs = accountTestTaskMaxWaitMs(effectiveEndpointMode)
   let cursor = 0
   for (let index = 0; index < timeoutSchedule.length; index += 1) {
     const timeoutMs = timeoutSchedule[index]
@@ -303,49 +294,4 @@ function fallbackProtocolText(account: AccountListItem): string {
   // 无实际请求形态时按账户身份协议（全名）回退，不再输出 OpenAI API /
   // Messages API / generateContent 等旧族名。
   return accountIdentityProtocolTextForAccount(account)
-}
-
-function accountTestApiKeyPoolOutputLines(result: AccountTestResult): AccountTestOutputLine[] {
-  const pool = result.apiKeyPool
-  if (!pool?.results.length) return []
-  const untestedCount = Math.max(0, pool.total - pool.tested)
-  const lines: AccountTestOutputLine[] = [
-    {
-      text: `API Key 池结果：可用 ${pool.successCount}/${pool.total}，已测试 ${pool.tested} 个${untestedCount > 0 ? `，未测试 ${untestedCount} 个` : ''}`,
-      tone: pool.failedCount > 0 ? 'warning' : 'success'
-    }
-  ]
-  for (const item of pool.results) {
-    const statusText = item.success ? '通过' : '失败'
-    const statusCodeText = typeof item.statusCode === 'number' ? `，HTTP ${item.statusCode}` : ''
-    const durationText = item.durationMs !== undefined
-      ? `，耗时 ${formatAccountTestDuration(item.durationMs)}`
-      : ''
-    const errorCodeText = item.errorCode ? `，错误码 ${item.errorCode}` : ''
-    const message = accountDiagnosticMessageWithoutRepeatedFields(item.message, {
-      statusCode: item.statusCode,
-      errorCode: item.errorCode
-    })
-    const messageText = message ? `，${message}` : ''
-    lines.push({
-      text: `API Key ${accountTestApiKeyPreview(item)} 测试结果：${statusText}${statusCodeText}${durationText}${errorCodeText}${messageText}`,
-      tone: item.success ? 'success' : 'error'
-    })
-  }
-  return lines
-}
-
-function accountTestApiKeyPreview(
-  item: NonNullable<AccountTestResult['apiKeyPool']>['results'][number]
-): string {
-  const prefix = previewPart(item.keyPrefix)
-  const suffix = previewPart(item.keySuffix)
-  if (prefix && suffix) return `${prefix}...${suffix}`
-  if (prefix) return `${prefix}...`
-  if (suffix) return `...${suffix}`
-  return `#${item.keyIndex + 1}`
-}
-
-function previewPart(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : ''
 }

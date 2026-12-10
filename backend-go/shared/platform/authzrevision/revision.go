@@ -50,11 +50,14 @@ type Snapshot struct {
 	ProtocolCode         string `json:"protocolCode"`
 	ProtocolVersion      string `json:"protocolVersion"`
 	CapabilityDomain     string `json:"capabilityDomain"`
-	// APIKeyPoolFingerprint is derived inside Load from the decrypted
-	// credential payload. It is an HMAC (never the material itself). The
+	// APIKeyFingerprint is derived inside Load from the decrypted credential
+	// payload. It is an HMAC (never the material itself). The
 	// accounts.credential_fingerprint column is deliberately not part of the
-	// canonical input.
-	APIKeyPoolFingerprint string           `json:"apiKeyPoolFingerprint,omitempty"`
+	// canonical input. 字段由 APIKeyPoolFingerprint（全池 HMAC）随多 Key 退役
+	// 收敛为单 Key 凭据身份（AI账户多key退役与批量多账户创建设计 §4）；算法
+	// 变化使授权修订指纹整体重算——升级后首次凭据读取即按新算法重算并刷新
+	// 授权修订，属预期行为，无兼容分支。
+	APIKeyFingerprint     string           `json:"apiKeyFingerprint,omitempty"`
 	ProxyProfile          *ProxyProfile    `json:"proxyProfile,omitempty"`
 	ProxyPool             *ProxyPool       `json:"proxyPool,omitempty"`
 	Connections           []Connection     `json:"connections"`
@@ -154,7 +157,7 @@ func Load(ctx context.Context, db Queryer, accountID, secret string) (Snapshot, 
 	if err := accountcrypto.DecryptJSON(secret, credentialsEncrypted, &credentials); err != nil {
 		return Snapshot{}, fmt.Errorf("解密账户 %s 凭据失败: %w", accountID, err)
 	}
-	snap.APIKeyPoolFingerprint = apiKeyPoolFingerprint(secret, credentials)
+	snap.APIKeyFingerprint = apiKeyFingerprint(secret, credentials)
 
 	if proxyProfileID.Valid && strings.TrimSpace(proxyProfileID.String) != "" {
 		profile, err := loadProxyProfile(ctx, db, proxyProfileID.String)
@@ -323,45 +326,27 @@ func decodeEndpointModes(raw string) ([]string, error) {
 	return modes, nil
 }
 
-// apiKeyPoolFingerprint derives the credential-identity HMAC from the
-// decrypted payload: the full effective key list in stored order, not only the
-// first key that accounts.credential_fingerprint covers. Replacing, adding,
-// removing or reordering a pool member is a material change. OAuth subject
-// 指纹已随 OAuth 账户形态退场删除（PLAN-20261130T030430596Z）。
+// apiKeyFingerprint derives the credential-identity HMAC from the decrypted
+// payload. 多 Key 退役后凭据只携带唯一 `api_key`（AI账户多key退役与批量多账
+// 户创建设计 §4）：凭证身份收敛为单 Key HMAC，canonical 域为
+// `api_key\x00` + key（域前缀保持与原全池算法 `api_key_pool\x00...` 的域分隔
+// 语义）。替换 Key 即凭证身份变化。算法变化使授权修订指纹整体重算：升级后
+// 首次凭据读取即按新算法重算并按既有 revision 机制刷新授权修订，属预期，
+// 不保留旧算法兼容分支。OAuth subject 指纹已随 OAuth 账户形态退场删除
+//（PLAN-20261130T030430596Z）。
 //
 // The value is HMAC-SHA256 with the runtime secret; raw material never reaches
 // the snapshot, stored revisions or logs.
-func apiKeyPoolFingerprint(secret string, credentials map[string]any) string {
-	trimmed := func(value any) string {
-		text, ok := value.(string)
-		if !ok {
-			return ""
-		}
-		return strings.TrimSpace(text)
-	}
-	keys := []string{}
-	if list, ok := credentials["api_keys"].([]any); ok {
-		for _, item := range list {
-			if value := trimmed(item); value != "" {
-				keys = append(keys, value)
-			}
-		}
-	} else if list, ok := credentials["api_keys"].([]string); ok {
-		for _, item := range list {
-			if value := strings.TrimSpace(item); value != "" {
-				keys = append(keys, value)
-			}
-		}
-	}
-	if len(keys) == 0 {
-		if value := trimmed(credentials["api_key"]); value != "" {
-			keys = append(keys, value)
-		}
-	}
-	if len(keys) == 0 {
+func apiKeyFingerprint(secret string, credentials map[string]any) string {
+	value, ok := credentials["api_key"].(string)
+	if !ok {
 		return ""
 	}
-	return credentialIdentityHMAC(secret, "api_key_pool\x00"+strings.Join(keys, "\x1f"))
+	key := strings.TrimSpace(value)
+	if key == "" {
+		return ""
+	}
+	return credentialIdentityHMAC(secret, "api_key\x00"+key)
 }
 
 func credentialIdentityHMAC(secret, canonical string) string {

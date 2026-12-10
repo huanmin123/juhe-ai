@@ -34,23 +34,21 @@ func t10NewHealthOutboxFixture(t *testing.T) *healthOutboxFixture {
 	return fixture
 }
 
-// t10FailedResponseInput 构造带 lane 与多 Key 账户的 gateway 失败响应输入。
+// t10FailedResponseInput 构造带 lane 的 gateway 失败响应输入（账户唯一
+// API Key，多 key 池已退役）。
 func t10FailedResponseInput(t *testing.T, response *gatewaydispatch.GatewayUpstreamResponse, sink *failureDispatchAuditSink, lane string) gatewaydispatch.FailedUpstreamResponseInput {
 	t.Helper()
 	input := gatewayFailedResponseInput(response, sink, "gateway")
 	input.RequestLane = lane
 	input.Req = gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "http://gateway.local/v1/chat/completions", nil))
-	input.Account = gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "账户一",}
-	fingerprint := "fp_key_1"
-	input.Account.SelectedAPIKeyFingerprint = &fingerprint
-	input.Account.APIKeys = []string{"fp_key_1", "fp_key_2"}
+	input.Account = gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "账户一"}
 	return input
 }
 
-// TestT10MediaDomainFailedResponseNoAutomaticRotationNoHealthDispatch：
-// 媒体创建失败（无规则命中）不派发请求失败健康检查、不轮换兄弟 Key；text
-// 对照组保持既有行为（派发一次 + 自动轮换授权）。
-func TestT10MediaDomainFailedResponseNoAutomaticRotationNoHealthDispatch(t *testing.T) {
+// TestT10MediaDomainFailedResponseNoHealthDispatch：媒体创建失败（无规则
+// 命中）不派发请求失败健康检查（同账户兄弟 Key 轮换授权已随多 key 机制退役
+// 删除，失败直接进入账户级失败流水线）；text 对照组保持既有行为（派发一次）。
+func TestT10MediaDomainFailedResponseNoHealthDispatch(t *testing.T) {
 	for _, lane := range t10MediaLanes {
 		t.Run(lane, func(t *testing.T) {
 			fixture := t10NewHealthOutboxFixture(t)
@@ -65,41 +63,34 @@ func TestT10MediaDomainFailedResponseNoAutomaticRotationNoHealthDispatch(t *test
 			if result.Action != gatewaydispatch.FailedResponseActionSkipAccount {
 				t.Fatalf("action = %s, want skip_account（统一候选边界不变）", result.Action)
 			}
-			if result.KeyScopedFailure {
-				t.Fatal("无规则命中的媒体失败不得轮换兄弟 Key")
-			}
 			if rows := fixture.count(t); rows != 0 {
 				t.Fatalf("媒体创建失败不得派发请求失败健康检查, rows = %d", rows)
 			}
 		})
 	}
 
-	// text 对照组：健康检查派发一次 + 自动兄弟 Key 轮换授权（既有行为）。
+	// text 对照组：健康检查派发一次（既有行为）。
 	fixture := t10NewHealthOutboxFixture(t)
 	sink := &failureDispatchAuditSink{}
 	dispatcher := &chainFailureDispatcher{healthDispatch: fixture.dispatcher()}
-	textResult, err := dispatcher.HandleFailedUpstreamResponse(context.Background(),
+	if _, err := dispatcher.HandleFailedUpstreamResponse(context.Background(),
 		t10FailedResponseInput(t, failureDispatchUpstreamResponse(t, http.StatusInternalServerError,
-			"application/json", `{"error":{"message":"boom"}}`), sink, "text"))
-	if err != nil {
+			"application/json", `{"error":{"message":"boom"}}`), sink, "text")); err != nil {
 		t.Fatalf("text 对照组: %v", err)
-	}
-	if !textResult.KeyScopedFailure {
-		t.Fatal("text 对照组必须保持自动兄弟 Key 轮换授权")
 	}
 	if rows := fixture.count(t); rows != 1 {
 		t.Fatalf("text 对照组必须派发一次健康检查, rows = %d", rows)
 	}
 }
 
-// TestT10MediaDomainExplicitRetryNextStillRotates：媒体创建失败命中显式
-// retry_next 规则时，兄弟 Key 轮换授权保留（设计 §4.1：显式错误策略决策仍
-// 生效），健康检查派发仍被媒体域切断。
-func TestT10MediaDomainExplicitRetryNextStillRotates(t *testing.T) {
+// TestT10MediaDomainExplicitRetryNextNoHealthDispatch：媒体创建失败命中显式
+// retry_next 规则时，健康检查派发仍被媒体域切断（兄弟 Key 轮换授权已随多
+// key 机制退役删除，失败统一走账户级失败流水线）。
+func TestT10MediaDomainExplicitRetryNextNoHealthDispatch(t *testing.T) {
 	fixture := t10NewHealthOutboxFixture(t)
 	sink := &failureDispatchAuditSink{}
 	dispatcher := &chainFailureDispatcher{
-		policy:         newFixedErrorPolicyService(nil),
+		policy:         newFixedErrorPolicyService(),
 		healthDispatch: fixture.dispatcher(),
 	}
 	input := t10FailedResponseInput(t, failureDispatchUpstreamResponse(t, http.StatusInternalServerError,
@@ -110,12 +101,8 @@ func TestT10MediaDomainExplicitRetryNextStillRotates(t *testing.T) {
 			"keywords": []any{"系统过载"},
 		}},
 	}
-	result, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input)
-	if err != nil {
+	if _, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input); err != nil {
 		t.Fatalf("handle failed response: %v", err)
-	}
-	if !result.KeyScopedFailure {
-		t.Fatal("显式 retry_next 决策必须保留媒体域兄弟 Key 轮换授权")
 	}
 	if rows := fixture.count(t); rows != 0 {
 		t.Fatalf("媒体域显式决策同样不派发健康检查, rows = %d", rows)

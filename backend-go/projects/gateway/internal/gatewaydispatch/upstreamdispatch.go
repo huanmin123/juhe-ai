@@ -54,28 +54,18 @@ type UpstreamDispatchResult struct {
 	// UpstreamStageRecorded 标记该上游响应的 upstream.fetch_headers 阶段已由
 	// 失败派发器入库（gateway 流量非 2xx 终态交回链面的情形），链面不得对
 	// 同一 attempt 重复发射 stage。零值 = 未记录，链面照常发射。
-	UpstreamStageRecorded            bool
-	ReleaseConcurrency               func()
-	MarkFirstOutput                  func()
-	ConfirmSameAccountApiKeyFailures func() error
-	// ConfirmAccountAPIKeySuccess 镜像成功侧结算（D-111，BUG-0175）：
-	// recordGatewayAccountApiKeySuccess 的触发点——协议成功后在链上消费一次，
-	// guard 复位 + Redis 瞬态避让清理 + 合并持久成功写。nil = 效果链未装配。
-	ConfirmAccountAPIKeySuccess func() error
-	// ConfirmSessionApiKeyFingerprint 是账户内 Key 会话亲和的最终成功写回句柄：
-	// 链面仅在最终协议成功结算（confirmProtocolSuccessSideEffects）消费一次，
-	// 把本尝试选中的上游 Key 指纹写回现存同 owner 会话绑定（不创建、不改
-	// owner）；2xx 响应头阶段不执行。nil = 无会话键 / 无选中指纹 / 端口未装配。
-	ConfirmSessionApiKeyFingerprint func()
+	UpstreamStageRecorded bool
+	ReleaseConcurrency    func()
+	MarkFirstOutput       func()
 	// ConfirmGroupAffinity 是组级会话黏性的最终成功写回句柄（策略路由分组会话
-	// 亲和设计 §5）：链面在 confirmProtocolSuccessSideEffects 中按组 → 账户 →
-	// Key 顺序消费（本句柄最先），把最终成功派发账户所属分组写回/创建组绑定；
+	// 亲和设计 §5）：链面在 confirmProtocolSuccessSideEffects 中按组 → 账户
+	// 顺序消费（本句柄最先），把最终成功派发账户所属分组写回/创建组绑定；
 	// 2xx 响应头阶段不执行。nil = 无组亲和键 / 端口未装配。
 	ConfirmGroupAffinity func()
 	// ConfirmSessionAffinityRebind 是账户亲和同层 latch 的最终成功结算句柄：
 	// 同 owner 时刷新 30 分钟 lease；owner 变化且本请求容量拒绝 + 同层时 CAS
-	// 重绑到最终成功账户。链面在组亲和之后、Key 指纹之前消费一次；2xx 头
-	// 阶段不执行。nil = 无会话键/无 owner/端口未装配。
+	// 重绑到最终成功账户。链面在组亲和之后消费一次；2xx 头阶段不执行。
+	// nil = 无会话键/无 owner/端口未装配。
 	ConfirmSessionAffinityRebind func()
 	// ConfirmSessionAffinitySlot 是最终成功后的会话名额结算句柄：写入/刷新
 	// 成功账户名额，owner 变化时释放旧名额；名额满时 LRU 驱逐。链面在账户
@@ -1006,7 +996,6 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 	}()
 
 	var capacityLimitFailures []AccountCapacityLimitFailure
-	var pendingApiKeyFailures []PendingAccountApiKeyFailure
 
 	// 逐段状态机（设计 5.1）：按分派段顺序推进。每段先按原顺序处理普通候选
 	// （可调度性只由真实尝试路径的既有硬门决定）；段内普通候选真实耗尽或被
@@ -1204,7 +1193,6 @@ wholePoolRound:
 						failedAccountIDs:                     failedAccountIDs,
 						recoverableFailedAccountIDs:          recoverableFailedAccountIDs,
 						capacityLimitFailures:                &capacityLimitFailures,
-						pendingApiKeyFailures:                &pendingApiKeyFailures,
 						lastAttempt:                          &lastAttempt,
 						semanticCommitFailure:                &terminalUpstreamFailure,
 						auditAttemptIndex:                    &auditAttemptIndex,

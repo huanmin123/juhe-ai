@@ -4,15 +4,11 @@
 package exactkeyprobe
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
@@ -33,15 +29,12 @@ type DirectInput struct {
 	ExpiresAt     time.Time
 	TLSPolicy     string
 	Schedule      Schedule
-	// DisabledKeyFingerprints 是业务库 account_api_key_runtime_states 中人工
-	// 置 disabled 的 Key 指纹（B3-H25）：恢复/显式探针构建 Key 池时必须排除，
-	// 不得对人工禁用的 Key 发起上游请求。读面由 jobs accounthealth reader 注入。
-	DisabledKeyFingerprints []string
 }
 
-// ErrNoAvailableAPIKey 表示凭据池里的 Key 全部被人工禁用（或池为空），
-// 探针不得发上游请求。错误文件面可被 errors.Is 识别。
-var ErrNoAvailableAPIKey = errors.New("PG direct input 的 API Key pool 无可用 Key")
+// ErrNoAvailableAPIKey 表示账户凭据缺少有效 API Key（多 key 退役后账户只有
+// 单 api_key，无 key 即不可探测），探针不得发上游请求。错误面可被 errors.Is
+// 识别（jobs LoadAccount 把该失败原样返回给恢复探针调用方）。
+var ErrNoAvailableAPIKey = errors.New("PG direct input 的凭据缺少有效 API Key")
 
 type DirectAccount struct {
 	ID                                         string
@@ -201,26 +194,15 @@ func (d DirectInput) ToInput(secret string, now time.Time) (Input, error) {
 		}
 		result.Proxy = &proxy
 	}
-	keys := directAPIKeys(credentials)
-	if len(keys) == 0 {
-		return Input{}, fmt.Errorf("PG direct input 的 API Key pool 为空")
+	apiKey := directCredentialKey(credentials)
+	if apiKey == "" {
+		return Input{}, fmt.Errorf("%w（凭据缺少非空 api_key）", ErrNoAvailableAPIKey)
 	}
-	disabled := directDisabledFingerprintSet(d.DisabledKeyFingerprints)
-	for index, key := range keys {
-		fingerprint := directKeyFingerprint(secret, key)
-		if _, blocked := disabled[fingerprint]; blocked {
-			continue
-		}
-		ciphertext, err := EncryptV1Envelope(secret, []byte(`{"api_key":`+mustJSON(key)+`}`))
-		if err != nil {
-			return Input{}, err
-		}
-		result.APIKeys = append(result.APIKeys, APIKeyInput{Index: index, Fingerprint: fingerprint, Credential: CredentialEnvelope{Kind: "api_key", Ciphertext: ciphertext}})
+	ciphertext, err := EncryptV1Envelope(secret, []byte(`{"api_key":`+mustJSON(apiKey)+`}`))
+	if err != nil {
+		return Input{}, err
 	}
-	if len(result.APIKeys) == 0 {
-		return Input{}, fmt.Errorf("%w（全部 Key 为 disabled）", ErrNoAvailableAPIKey)
-	}
-	result.KeySetFingerprint = directKeySetFingerprint(result.APIKeys)
+	result.Credential = CredentialEnvelope{Kind: "api_key", Ciphertext: ciphertext}
 	return result, nil
 }
 
@@ -528,44 +510,11 @@ func decryptJSONObject(secret, encrypted, label string) (map[string]json.RawMess
 	return result, nil
 }
 
-func directDisabledFingerprintSet(fingerprints []string) map[string]struct{} {
-	if len(fingerprints) == 0 {
-		return nil
-	}
-	result := make(map[string]struct{}, len(fingerprints))
-	for _, fingerprint := range fingerprints {
-		fingerprint = strings.TrimSpace(fingerprint)
-		if fingerprint != "" {
-			result[fingerprint] = struct{}{}
-		}
-	}
-	return result
-}
-
-func directAPIKeys(credentials map[string]json.RawMessage) []string {
-	values := make([]string, 0)
-	if raw, found := credentials["api_keys"]; found {
-		_ = json.Unmarshal(raw, &values)
-	}
-	if len(values) == 0 {
-		if key, found := directString(credentials, "api_key"); found {
-			values = []string{key}
-		}
-	}
-	seen := make(map[string]struct{}, len(values))
-	result := make([]string, 0, len(values))
-	for _, value := range values {
-		key := strings.TrimSpace(value)
-		if key == "" {
-			continue
-		}
-		if _, duplicate := seen[key]; duplicate {
-			continue
-		}
-		seen[key] = struct{}{}
-		result = append(result, key)
-	}
-	return result
+// directCredentialKey 提取凭据 JSON 的单 `api_key`（多 key 退役后凭据契约
+// 只接受单键；api_keys 池键不再是读取面的一部分）。
+func directCredentialKey(credentials map[string]json.RawMessage) string {
+	key, _ := directString(credentials, "api_key")
+	return key
 }
 
 func directProxyEnvelope(secret string, proxy DirectProxy) (CredentialEnvelope, error) {
@@ -616,30 +565,6 @@ func directTime(values map[string]json.RawMessage, key string) (time.Time, bool)
 	}
 	parsed, err := time.Parse(time.RFC3339, value)
 	return parsed, err == nil
-}
-
-func directKeyFingerprint(secret, key string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(key))
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-func directKeySetFingerprint(keys []APIKeyInput) string {
-	fingerprints := make([]string, 0, len(keys))
-	for _, key := range keys {
-		fingerprints = append(fingerprints, key.Fingerprint)
-	}
-	sort.Strings(fingerprints)
-	var hash uint32 = 2166136261
-	for _, fingerprint := range fingerprints {
-		for _, character := range fingerprint {
-			hash ^= uint32(character)
-			hash *= 16777619
-		}
-		hash ^= 0
-		hash *= 16777619
-	}
-	return fmt.Sprintf("%08x", hash)
 }
 
 func mustJSON(value string) string {

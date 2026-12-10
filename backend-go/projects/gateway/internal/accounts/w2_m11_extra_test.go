@@ -5,7 +5,6 @@ package accounts
 // m11_test.go 覆盖，此处补齐 reader 注入、读错误映射与纯函数分支。
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,55 +12,6 @@ import (
 	"testing"
 	"time"
 )
-
-// fakeAPIKeyRuntimeDetails 是 APIKeyRuntimeDetailsReader 的可回放桩。
-type fakeAPIKeyRuntimeDetails struct {
-	items []map[string]any
-	err   error
-}
-
-func (f *fakeAPIKeyRuntimeDetails) LoadAPIKeyRuntimeDetails(_ context.Context, _ string) ([]map[string]any, error) {
-	return f.items, f.err
-}
-
-func TestW2APIKeyRuntimeReaderPort(t *testing.T) {
-	env, _ := newM11TestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-	env.seedM11Account(t, "acc-runtime-w2", adminID, "运行时账户", "api_key", "active",
-		Credentials{"api_key": "sk-runtime-secret"})
-
-	// 未注入 reader：items 为空列表。
-	response, err := env.store.LoadAPIKeyRuntimeResponse(context.Background(), &APIKeyRuntimeAccount{
-		ID: "acc-runtime-w2", AccessType: "owner", ConfigRevision: 1,
-	})
-	if err != nil || response == nil || len(response.Items) != 0 {
-		t.Fatalf("无 reader 响应不一致：%+v %v", response, err)
-	}
-	// 非 owner（授权实例）不读 runtime 细节。
-	response, err = env.store.LoadAPIKeyRuntimeResponse(context.Background(), &APIKeyRuntimeAccount{
-		ID: "acc-runtime-w2", AccessType: "authorized", ConfigRevision: 1,
-	})
-	if err != nil || response != nil {
-		t.Fatalf("授权实例应返回 nil：%+v %v", response, err)
-	}
-
-	// 注入 reader：正常返回与错误透传。
-	details := &fakeAPIKeyRuntimeDetails{items: []map[string]any{{"fingerprint": "fp-1", "status": "active"}}}
-	env.store.SetAPIKeyRuntimeDetailsReader(details)
-	response, err = env.store.LoadAPIKeyRuntimeResponse(context.Background(), &APIKeyRuntimeAccount{
-		ID: "acc-runtime-w2", AccessType: "owner", ConfigRevision: 7,
-	})
-	if err != nil || response == nil || len(response.Items) != 1 || response.ConfigRevision != 7 {
-		t.Fatalf("reader 注入后响应不一致：%+v %v", response, err)
-	}
-	details.err = errors.New("读取失败")
-	if _, err = env.store.LoadAPIKeyRuntimeResponse(context.Background(), &APIKeyRuntimeAccount{
-		ID: "acc-runtime-w2", AccessType: "owner",
-	}); err == nil {
-		t.Fatal("reader 错误应透传")
-	}
-}
 
 func TestW2WriteM11ReadError(t *testing.T) {
 	// 行为存疑：m11 读面的 writeM11ReadError 对所有错误（包括

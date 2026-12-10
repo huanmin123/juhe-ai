@@ -469,7 +469,6 @@ func TestAccountLockHoldKeyModelAttemptSettled(t *testing.T) {
 		AccountID: "a-1",
 		Capability: gatewayaccounteffects.CapabilityKey{
 			CredentialSourceAccountID: "km-hold-source",
-			KeyFingerprint:            "km-hold-fp",
 			ClientModel:               "gpt-test",
 			ClientEndpointFamily:      "chat_completions",
 			FinalUpstreamModel:        "gpt-upstream",

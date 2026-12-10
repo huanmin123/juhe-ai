@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/inval"
 )
 
 func w1UpstreamFailure(status int, body string) *gatewaydispatch.GatewayUpstreamResponse {
@@ -24,7 +26,7 @@ func w1UpstreamFailure(status int, body string) *gatewaydispatch.GatewayUpstream
 func TestW1HandleFailedUpstreamResponseArms(t *testing.T) {
 	dispatcher := &chainFailureDispatcher{}
 	ctx := context.Background()
-	account := gatewaydispatch.AccountCandidate{ID: "acc_1",}
+	account := gatewaydispatch.AccountCandidate{ID: "acc_1"}
 	// 诊断流量：直返上游响应，不进候选切换。
 	diagnosticInput := gatewaydispatch.FailedUpstreamResponseInput{
 		Account: account, UpstreamURL: "https://u/v1/chat/completions",
@@ -81,7 +83,7 @@ func TestW1HandleUpstreamRequestErrorArms(t *testing.T) {
 	dispatcher := &chainFailureDispatcher{}
 	ctx := context.Background()
 	input := gatewaydispatch.UpstreamRequestErrorInput{
-		Account:     gatewaydispatch.AccountCandidate{ID: "acc_1",},
+		Account:     gatewaydispatch.AccountCandidate{ID: "acc_1"},
 		UpstreamURL: "https://u/v1/chat/completions", Error: context.DeadlineExceeded,
 		AuditAttemptIndex: 2,
 	}
@@ -104,7 +106,10 @@ func TestW1HandleFailedUpstreamResponsePolicyArms(t *testing.T) {
 	// updated_at）已全部进入 maintenance bootstrap 的 accounts 生产 DDL，
 	// fresh DDL 夹具原生携带，无需测试内补列（原 ADD COLUMN 循环随 DDL
 	// 同步删除）。
-	bridge := w1EffectsBridge(t, fixture)
+	bridge, _, err := newChainErrorPolicyEffectsBridge(&composition{db: fixture.db, Bus: inval.New(time.Now)}, fixture.apiKeySecret)
+	if err != nil {
+		t.Fatalf("effects bridge: %v", err)
+	}
 	dispatcher := &chainFailureDispatcher{effects: bridge}
 	gatewayInput := func(account gatewaydispatch.AccountCandidate, status int, body string) gatewaydispatch.FailedUpstreamResponseInput {
 		input := gatewaydispatch.FailedUpstreamResponseInput{
@@ -115,8 +120,9 @@ func TestW1HandleFailedUpstreamResponsePolicyArms(t *testing.T) {
 		input.UsageContext.TrafficSource = gatewayTrafficSource
 		return input
 	}
-	// 系统配额规则命中（402 + 配额标记）→ 显式策略 + Key 级配额记录 + 冷却写。
-	quotaAccount := gatewaydispatch.AccountCandidate{ID: fixture.accountID,}
+	// 系统配额规则命中（402 + 配额标记）→ 显式策略 + 账户级冷却写
+	//（Key 级配额记录已随多 key 机制退役并入账户级流水线）。
+	quotaAccount := gatewaydispatch.AccountCandidate{ID: fixture.accountID}
 	result, err := dispatcher.HandleFailedUpstreamResponse(context.Background(),
 		gatewayInput(quotaAccount, http.StatusPaymentRequired,
 			`{"error":{"message":"insufficient quota remaining","code":"insufficient_quota"}}`))

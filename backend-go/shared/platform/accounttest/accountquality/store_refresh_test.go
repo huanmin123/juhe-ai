@@ -226,3 +226,6 @@ func TestRefreshHonorsFenceAssertion(t *testing.T) {
 		t.Fatalf("fence 校验失败应中断刷新: %v", err)
 	}
 }
+
+// ptrF64 返回 float64 指针（原 score_quota_test 辅助，随该文件退役移入本文件）。
+func ptrF64(value float64) *float64 { return &value }

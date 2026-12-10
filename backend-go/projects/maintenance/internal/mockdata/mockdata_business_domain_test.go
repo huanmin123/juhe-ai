@@ -1,14 +1,15 @@
 package mockdata
 
 // business 域内容的 PG 集成断言：与覆盖断言和页面数据来源对齐的关键状态样本
-// （账户状态、路由模式、授权状态、Key 运行态、模型 scope/status、题库、媒体
-// 任务状态分布、授权实例）。
+// （账户状态、路由模式、授权状态、账户级凭据规则样本、模型 scope/status、
+// 题库、媒体任务状态分布、授权实例）。
 
 import (
 	"context"
 	"testing"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcrypto"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 )
 
@@ -104,9 +105,34 @@ func TestBusinessDomainContent(t *testing.T) {
 	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaBusiness, "resource_authorizations") + " WHERE effective_source_type = 'team'"); n < 1 {
 		t.Fatal("缺团队授权样本")
 	}
-	// Key 级运行态两种以上状态。
-	if n := count("SELECT COUNT(DISTINCT status) FROM " + qualified(SchemaBusiness, "account_api_key_runtime_states")); n < 2 {
-		t.Fatalf("Key 运行态状态分布 %d < 2", n)
+	// 账户级规则样本：ruleSamples 账户（余额自动关闭账户）的凭据信封携带
+	// error_handling_rules（限流冷却 + 临时停调）与 response_inspection_rules
+	//（输出污染切号）——revision 46 多 key 退役后两键仍是账户级能力
+	//（gateway error_policy / gatewayresponse inspection 消费）。
+	var ruleEnvelope string
+	if err := env.db.QueryRowContext(ctx, "SELECT credentials_encrypted FROM "+b+" WHERE id = $1",
+		CleanupIDPrefix+"acc_multikey").Scan(&ruleEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	var rulePayload map[string]any
+	if err := accountcrypto.DecryptJSON(mockDefaultRuntimeSecret, ruleEnvelope, &rulePayload); err != nil {
+		t.Fatalf("解密规则样本账户凭据: %v", err)
+	}
+	errorRules, ok := rulePayload["error_handling_rules"].([]any)
+	if !ok || len(errorRules) < 2 {
+		t.Fatalf("缺账户级错误处理规则样本: %v", rulePayload["error_handling_rules"])
+	}
+	inspectionRules, ok := rulePayload["response_inspection_rules"].([]any)
+	if !ok || len(inspectionRules) < 1 {
+		t.Fatalf("缺账户级响应检查规则样本: %v", rulePayload["response_inspection_rules"])
+	}
+	firstErrorRule, _ := errorRules[0].(map[string]any)
+	if firstErrorRule["action"] != "rate_limited" {
+		t.Fatalf("错误处理规则样本形态不符: %v", firstErrorRule)
+	}
+	firstInspectionRule, _ := inspectionRules[0].(map[string]any)
+	if firstInspectionRule["action"] != "retry_next_account" {
+		t.Fatalf("响应检查规则样本形态不符: %v", firstInspectionRule)
 	}
 	// 模型目录：global scope 承载 draft/disabled 状态样本（personal 已退役）。
 	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaBusiness, "models") + " WHERE scope = 'global'"); n < 1 {

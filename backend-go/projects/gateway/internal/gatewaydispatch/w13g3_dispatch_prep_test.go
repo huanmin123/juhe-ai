@@ -1088,12 +1088,7 @@ func TestW13g3SuccessResultClosures(t *testing.T) {
 		if err := result.ConfirmAccountLockSuccess(); err != nil {
 			t.Fatalf("confirm lock success: %v", err)
 		}
-		if err := result.ConfirmSameAccountApiKeyFailures(); err != nil {
-			t.Fatalf("confirm key failures: %v", err)
-		}
-		if err := result.ConfirmAccountAPIKeySuccess(); err != nil {
-			t.Fatalf("confirm api key success: %v", err)
-		}
+		// Key 失败确认 / Key 成功记录闭包已随多 key 退役删除。
 	})
 	t.Run("failed response return keeps closures inert", func(t *testing.T) {
 		h := newW13g3Harness(t)
@@ -1110,9 +1105,6 @@ func TestW13g3SuccessResultClosures(t *testing.T) {
 		}
 		if result.Response == nil || result.Response.Status() != http.StatusForbidden {
 			t.Fatalf("failed response must be returned: %#v", result.Response)
-		}
-		if err := result.ConfirmSameAccountApiKeyFailures(); err != nil {
-			t.Fatalf("inert confirm: %v", err)
 		}
 		if result.ConfirmHalfOpenSuccess() {
 			t.Fatal("return-response half-open confirm must be false")

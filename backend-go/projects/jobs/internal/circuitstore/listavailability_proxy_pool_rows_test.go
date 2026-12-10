@@ -262,11 +262,11 @@ func TestResolvedProxyProfileIDInstanceFallback(t *testing.T) {
 func TestBuildBasePayloadDirectTargetType(t *testing.T) {
 	direct := managementRow{
 		id: "acc-direct", systemAccountID: "sys-1", ownerSystemAccountID: "sys-1",
-		providerCode: "openai", status: "active", schedulable: 1, 		configuredProxyProfileID: mustNullString("proxy-1"),
-		resolvedProxyProfileID:   mustNullString("proxy-1"),
-		proxyProfileName:         mustNullString("主代理"),
-		proxyProfileType:         mustNullString("http"),
-		proxyProfileEnabled:      1,
+		providerCode: "openai", status: "active", schedulable: 1, configuredProxyProfileID: mustNullString("proxy-1"),
+		resolvedProxyProfileID: mustNullString("proxy-1"),
+		proxyProfileName:       mustNullString("主代理"),
+		proxyProfileType:       mustNullString("http"),
+		proxyProfileEnabled:    1,
 	}
 	payload := buildBasePayload(direct, nil, nil)
 	if payload["proxyTargetType"] != "profile" || payload["proxyProfileId"] != "proxy-1" {

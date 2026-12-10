@@ -44,16 +44,12 @@ func (l *ProjectionItemLoader) hydratePage(ctx context.Context, page *management
 	// 任一失败 → fail closed）。
 	runtimeKeys := make([]string, 0, len(rows))
 	concurrencyIDs := make([]string, 0, len(rows))
-	sourceAccountIDs := make([]string, 0, len(rows))
 	balanceOwnerIDs := make([]string, 0, len(rows))
 	for i := range rows {
 		row := rows[i]
 		authorized := isAuthorizedRow(row)
 		runtimeKeys = append(runtimeKeys, runtimeKeyOf(row))
 		concurrencyIDs = append(concurrencyIDs, concurrencyAccountIDOf(row))
-		if authorized && row.authorizationInstanceSourceID.Valid && row.authorizationInstanceSourceID.String != "" {
-			sourceAccountIDs = append(sourceAccountIDs, row.authorizationInstanceSourceID.String)
-		}
 		if !authorized && booleanValue(row.balanceQueryEnabled) {
 			balanceOwnerIDs = append(balanceOwnerIDs, row.id)
 		}
@@ -74,10 +70,6 @@ func (l *ProjectionItemLoader) hydratePage(ctx context.Context, page *management
 	if err != nil {
 		return nil, err
 	}
-	apiKeyRuntimeByAccount, err := l.loadAPIKeyRuntimeSummaries(ctx, sourceAccountIDs)
-	if err != nil {
-		return nil, err
-	}
 
 	entries := make([]hydratedEntry, 0, len(rows))
 	for i := range rows {
@@ -89,17 +81,16 @@ func (l *ProjectionItemLoader) hydratePage(ctx context.Context, page *management
 		payload := buildBasePayload(row, tags, locksByAccount[row.id])
 		key := runtimeKeyOf(row)
 		entry, composeErr := l.composeEntry(composeInput{
-			row:           row,
-			payload:       payload,
-			now:           now,
-			timezone:      timezone,
-			todayUsage:    todayUsage[row.id],
-			authTotal:     authorizationTotal[row.id],
-			runtime:       runtimeByKeys[key],
-			circuit:       circuitsByKeys[key],
-			concurrency:   concurrencyValues[concurrencyAccountIDOf(row)],
-			balance:       balanceByAccount[row.id],
-			apiKeyRuntime: apiKeyRuntimeByAccount[apiKeyRuntimeAccountIDOf(row)],
+			row:         row,
+			payload:     payload,
+			now:         now,
+			timezone:    timezone,
+			todayUsage:  todayUsage[row.id],
+			authTotal:   authorizationTotal[row.id],
+			runtime:     runtimeByKeys[key],
+			circuit:     circuitsByKeys[key],
+			concurrency: concurrencyValues[concurrencyAccountIDOf(row)],
+			balance:     balanceByAccount[row.id],
 		})
 		if composeErr != nil {
 			return nil, composeErr
@@ -131,13 +122,6 @@ func concurrencyAccountIDOf(row managementRow) string {
 	return row.id
 }
 
-func apiKeyRuntimeAccountIDOf(row managementRow) string {
-	if row.authorizationInstanceSourceID.Valid && row.authorizationInstanceSourceID.String != "" {
-		return row.authorizationInstanceSourceID.String
-	}
-	return row.id
-}
-
 type groupBinding struct {
 	groupID         string
 	groupBindStatus string // bound | authorization_unavailable
@@ -160,17 +144,16 @@ func groupBindingOf(row managementRow) *groupBinding {
 
 // composeInput 是单账户快照合成的输入集合。
 type composeInput struct {
-	row           managementRow
-	payload       map[string]any
-	now           time.Time
-	timezone      *time.Location
-	todayUsage    usageValue
-	authTotal     usageValue
-	runtime       AccountRuntimeAvailability
-	circuit       publicCircuitSummary
-	concurrency   int
-	balance       *balanceSnapshotRecord
-	apiKeyRuntime *apiKeyRuntimeSummary
+	row         managementRow
+	payload     map[string]any
+	now         time.Time
+	timezone    *time.Location
+	todayUsage  usageValue
+	authTotal   usageValue
+	runtime     AccountRuntimeAvailability
+	circuit     publicCircuitSummary
+	concurrency int
+	balance     *balanceSnapshotRecord
 }
 
 // composeEntry 对齐 getAccountStatusSnapshotFromProjections 的单账户合成：
@@ -213,21 +196,11 @@ func (l *ProjectionItemLoader) composeEntry(input composeInput) (hydratedEntry, 
 		}
 	}
 
-	// ---- apiKeyRuntime（public 汇总形状）----
-	var apiKeyPublic map[string]any
-	apiKeyAllUnavailable := false
-	apiKeyTotal := 0
-	var apiKeyNextProbeAt *string
-	if input.apiKeyRuntime != nil {
-		apiKeyPublic = input.apiKeyRuntime.publicPayload()
-		apiKeyAllUnavailable = input.apiKeyRuntime.AllUnavailable
-		apiKeyTotal = input.apiKeyRuntime.Total
-		if input.apiKeyRuntime.NextProbeAt != "" {
-			apiKeyNextProbeAt = &input.apiKeyRuntime.NextProbeAt
-		}
-	}
-
 	// ---- effectiveAvailability（状态机输入集合）----
+	// 账户多 key 退役（2026-12-10）：原 apiKeyRuntime public 汇总输入
+	// （api_key_pool_unavailable 阻塞臂与 nextProbeAt）随
+	// account_api_key_runtime_states 表删除。
+
 	availability := accountEffectiveAvailability(availabilityInput{
 		accessType:                  accessTypeOf(authorized),
 		boundGroupID:                bindingGroupID(binding),
@@ -250,9 +223,6 @@ func (l *ProjectionItemLoader) composeEntry(input composeInput) (hydratedEntry, 
 		lastHealthCheckAt:           row.lastHealthCheckAt.String,
 		lastHealthCheckErrorCode:    row.lastHealthCheckErrorCode.String,
 		lastHealthCheckErrorMessage: diagnosticText(row.lastHealthCheckErrorMessage.String),
-		apiKeyAllUnavailable:        apiKeyAllUnavailable,
-		apiKeyTotal:                 apiKeyTotal,
-		apiKeyNextProbeAt:           apiKeyNextProbeAtString(apiKeyNextProbeAt),
 		runtimeStatus:               runtimeStatus,
 		runtimeReason:               runtimeReason,
 	}, now)
@@ -315,9 +285,6 @@ func (l *ProjectionItemLoader) composeEntry(input composeInput) (hydratedEntry, 
 	if circuit := circuitSummaryPayload(input.circuit); circuit != nil {
 		payload["circuitSummary"] = circuit
 	}
-	if apiKeyPublic != nil {
-		payload["apiKeyRuntime"] = apiKeyPublic
-	}
 	if presentation := presentationPayload(&availability, row, runtimeRecoveryAt, now); presentation != nil {
 		payload["availabilityPresentation"] = presentation
 	}
@@ -374,7 +341,6 @@ func (l *ProjectionItemLoader) composeEntry(input composeInput) (hydratedEntry, 
 		sourceExpiresAt:                textPtrOf(row.sourceAccountExpiresAt),
 		sourceCooldownUntil:            textPtrOf(row.sourceCooldownUntil),
 		cooldownUntil:                  textPtrOf(row.cooldownUntil),
-		apiKeyNextProbeAt:              apiKeyNextProbeAt,
 		runtimeNextAttemptAt:           runtimeNextAttemptAt,
 		runtimeRecoveryAt:              runtimeRecoveryAt,
 		statusBoundaryAt:               statusBoundaryAtOf(&availability, row, runtimeRecoveryAt),
@@ -403,13 +369,6 @@ func sourceSchedulablePtr(row managementRow) *bool {
 	}
 	value := booleanValue(row.sourceSchedulable)
 	return &value
-}
-
-func apiKeyNextProbeAtString(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }
 
 func authorizationExpired(expiresAt string, now time.Time) bool {

@@ -17,11 +17,11 @@ import (
 
 func newKitPGRecordStore(rec *pgRecorder) *RecordCleanupStore {
 	return &RecordCleanupStore{
-		Stats:        openRecorderPG(rec),
-		Dataset:      openRecorderPG(rec),
-		Business:     openRecorderPG(rec),
-		Now:          kitNow,
-		Timezone:     func(context.Context) (*time.Location, error) { return kitZone(), nil },
+		Stats:    openRecorderPG(rec),
+		Dataset:  openRecorderPG(rec),
+		Business: openRecorderPG(rec),
+		Now:      kitNow,
+		Timezone: func(context.Context) (*time.Location, error) { return kitZone(), nil },
 	}
 }
 

@@ -337,18 +337,15 @@ func TestHandleUpstreamAttemptErrorProxyConnectFailureRegistersRecoverableFailur
 	}
 }
 
-// TestHandleUpstreamAttemptErrorProxyConnectFailureSkipsApiKeyRotation：代理
-// 主机连接失败是代理链路问题，不能因 opaque failover / 文本确认态进入同账户
-// Key 轮换——轮换只会继续反向代理链路重试；必须直接跳过账户并登记代理记忆。
-func TestHandleUpstreamAttemptErrorProxyConnectFailureSkipsApiKeyRotation(t *testing.T) {
+// TestHandleUpstreamAttemptErrorProxyConnectFailureSkipsAccount：代理主机
+// 连接失败是代理链路问题，不能因 opaque failover / 文本确认态进入同账户
+// 重试——重试只会继续反向代理链路；必须直接跳过账户并登记代理记忆。
+func TestHandleUpstreamAttemptErrorProxyConnectFailureSkipsAccount(t *testing.T) {
 	harness := newAttemptErrorHarness(t)
 	harness.engine.FailureDispatcher = &fakeFailureDispatcher{opaqueFailover: true}
 	profileID := "proxy-1"
-	fingerprint := "fp-1"
 	account := testAccounts("a-1")[0]
 	account.ProxyProfileID = &profileID
-	account.SelectedAPIKeyFingerprint = &fingerprint
-	account.APIKeys = []string{"key-1", "key-2"}
 	proxyErr := &PrimaryStartedGatewayTransportError{Err: &DialPhaseTransportError{
 		Err: &StartedTransportError{Err: &url.Error{
 			Op:  "Post",
@@ -357,12 +354,9 @@ func TestHandleUpstreamAttemptErrorProxyConnectFailureSkipsApiKeyRotation(t *tes
 		}},
 		ProxyFailure: ProxyFailureConnect,
 	}}
-	errorCtx, kind, stop, err := harness.errorContext(account, proxyErr, nil)
+	_, kind, stop, err := harness.errorContext(account, proxyErr, nil)
 	if err != nil {
 		t.Fatalf("err = %v", err)
-	}
-	if errorCtx.loop.retryAccountApiKeyRef != nil && *errorCtx.loop.retryAccountApiKeyRef {
-		t.Fatal("代理主机连接失败不得进入同账户 Key 轮换")
 	}
 	if kind != errorKindHandled || stop.kind != errorStopSkipAccount {
 		t.Fatalf("kind=%v stop=%#v", kind, stop)
@@ -379,8 +373,8 @@ func TestHandleUpstreamAttemptErrorProxyConnectFailureSkipsApiKeyRotation(t *tes
 }
 
 // TestHandleUpstreamAttemptErrorProxyFailureMatrix 锁定 T320 两轴行为：
-// 三类代理链路失败都跳过账户并写代理记忆，不写 IP 来源回避、不轮换 Key、
-// 不喂账户电路/热质量、不进同账户同 Key 重试；只有连接级导出可恢复失败。
+// 三类代理链路失败都跳过账户并写代理记忆，不写 IP 来源回避、不进同账户
+// 重试、不喂账户电路/热质量；只有连接级导出可恢复失败。
 func TestHandleUpstreamAttemptErrorProxyFailureMatrix(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -396,11 +390,8 @@ func TestHandleUpstreamAttemptErrorProxyFailureMatrix(t *testing.T) {
 			harness := newAttemptErrorHarness(t)
 			harness.engine.FailureDispatcher = &fakeFailureDispatcher{opaqueFailover: true}
 			profileID := "proxy-1"
-			fingerprint := "fp-1"
 			account := testAccounts("a-1")[0]
 			account.ProxyProfileID = &profileID
-			account.SelectedAPIKeyFingerprint = &fingerprint
-			account.APIKeys = []string{"key-1", "key-2"}
 
 			circuitAttempt, mutations := newConfirmationCircuitAttempt(t, "a-1")
 			mutationBaseline := mutations.Load()
@@ -416,7 +407,7 @@ func TestHandleUpstreamAttemptErrorProxyFailureMatrix(t *testing.T) {
 				Err:          &StartedTransportError{Err: errors.New("proxy link failed")},
 				ProxyFailure: testCase.kind,
 			}}
-			errorCtx, kind, stop, err := harness.errorContext(account, proxyErr, func(errorCtx *upstreamAttemptErrorContext) {
+			_, kind, stop, err := harness.errorContext(account, proxyErr, func(errorCtx *upstreamAttemptErrorContext) {
 				errorCtx.loop.in.accountCircuitAttempt = circuitAttempt
 				errorCtx.keyModelAttempt = keyModelAttempt
 				errorCtx.hotQualityAttempt = &hotQualityAttemptHandle{
@@ -434,9 +425,6 @@ func TestHandleUpstreamAttemptErrorProxyFailureMatrix(t *testing.T) {
 			}
 			if retryReservations != 0 {
 				t.Fatalf("代理链路失败不得进入同账户同 Key 重试, reservations = %d", retryReservations)
-			}
-			if errorCtx.loop.retryAccountApiKeyRef != nil && *errorCtx.loop.retryAccountApiKeyRef {
-				t.Fatal("代理链路失败不得进入同账户 Key 轮换")
 			}
 			if _, ok := harness.input.failedAccountIDs["a-1"]; !ok {
 				t.Fatal("代理链路失败必须进入失败集合")

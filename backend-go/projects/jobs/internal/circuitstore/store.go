@@ -65,12 +65,8 @@ func ScopeKey(scope Scope) (string, error) {
 	switch scope.Kind {
 	case "account":
 		return encodedScopeKey("account", accountRuntimeKey), nil
-	case "key":
-		keyFingerprint, err := requiredScopePart(scope.KeyFingerprint, "keyFingerprint")
-		if err != nil {
-			return "", err
-		}
-		return encodedScopeKey("key", accountRuntimeKey, keyFingerprint), nil
+	// 账户多 key 退役（2026-12-10）：scope kind "key"（账户内单物理 Key 作用
+	// 域）随 api_keys 凭据池删除；Redis 既有 key 前缀电路键为可重建运行态。
 	case "protocol_model":
 		protocolProfile, err := requiredScopePart(scope.ProtocolProfile, "protocolProfile")
 		if err != nil {

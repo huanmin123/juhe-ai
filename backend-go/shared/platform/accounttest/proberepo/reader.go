@@ -45,7 +45,6 @@ type AccountForTestView struct {
 	HealthCheckEndpointMode   string
 	SupportedModels           []string
 	Credentials               map[string]any
-	APIKeyRuntime             map[string]string // fingerprint -> status
 	// EffectiveAvailabilityStatus 为不可用时的 status 值（诊断用）。
 	EffectiveAvailabilityStatus string
 	HasEffectiveStatus          bool
@@ -192,10 +191,6 @@ func (s *Store) LoadAccountForTest(ctx context.Context, accountID string) (*Acco
 	if err != nil {
 		return nil, err
 	}
-	apiKeyRuntime, err := s.loadAPIKeyRuntimeStatuses(ctx, resourceAccountID)
-	if err != nil {
-		return nil, err
-	}
 	nowMS := s.nowMS()
 	available, statusValue, hasStatus, limited, deriveErr := s.deriveEffectiveAvailability(deriveInput{
 		accessType:             ternary(authzID.String != "", "authorized", "owner"),
@@ -216,7 +211,6 @@ func (s *Store) LoadAccountForTest(ctx context.Context, accountID string) (*Acco
 		sourceErrorCode:        sourceErrorCode.String,
 		sourceErrorMessage:     sourceErrorMessage.String,
 		credentials:            credentialsMap,
-		apiKeyRuntime:          apiKeyRuntime,
 		nowMS:                  nowMS,
 	})
 	if deriveErr != nil {
@@ -258,7 +252,6 @@ func (s *Store) LoadAccountForTest(ctx context.Context, accountID string) (*Acco
 	view.HealthCheckEndpointMode = healthMode.String
 	view.SupportedModels = supportedModels
 	view.Credentials = credentialsMap
-	view.APIKeyRuntime = apiKeyRuntime
 	view.EffectiveAvailabilityStatus = statusValue
 	view.HasEffectiveStatus = hasStatus
 	view.AvailabilityLimited = limited
@@ -376,27 +369,6 @@ func (s *Store) loadModelMappings(ctx context.Context, accountID string) ([]acco
 	return mappings, nil
 }
 
-func (s *Store) loadAPIKeyRuntimeStatuses(ctx context.Context, accountID string) (map[string]string, error) {
-	query := fmt.Sprintf(`SELECT key_fingerprint, status FROM %s WHERE account_id = ?`, s.table("account_api_key_runtime_states"))
-	rows, err := s.db.QueryContext(ctx, s.bind(query), accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	states := map[string]string{}
-	for rows.Next() {
-		var fingerprint, status sql.NullString
-		if err := rows.Scan(&fingerprint, &status); err != nil {
-			return nil, err
-		}
-		if fingerprint.String == "" {
-			continue
-		}
-		states[fingerprint.String] = status.String
-	}
-	return states, rows.Err()
-}
-
 // deriveInput 是 effectiveAvailability 派生的输入集合。
 type deriveInput struct {
 	accessType             string
@@ -417,7 +389,6 @@ type deriveInput struct {
 	sourceErrorCode        string
 	sourceErrorMessage     string
 	credentials            map[string]any
-	apiKeyRuntime          map[string]string
 	nowMS                  int64
 }
 
@@ -521,30 +492,9 @@ func (s *Store) deriveEffectiveAvailability(input deriveInput) (avail bool, stat
 	if !input.schedulable {
 		return false, "instance_unschedulable", true, limited, nil
 	}
-	// apiKeyPoolAvailability：全部 Key 不可用（runtime 状态缺省视为 active）。
-	if s.allKeysUnavailable(input.credentials, input.apiKeyRuntime) {
-		return false, "api_key_pool_unavailable", true, limited, nil
-	}
 	// runtimeAvailability 分支（gateway 进程内运行态）未迁移。
 	limited = limited || input.accessType == "authorized"
 	return true, "", false, limited, nil
-}
-
-func (s *Store) allKeysUnavailable(credentials map[string]any, runtime map[string]string) bool {
-	if credentials == nil {
-		return false
-	}
-	entries := s.AccountAPIKeyEntries(credentials)
-	if len(entries) < 2 {
-		return false
-	}
-	for _, entry := range entries {
-		status, ok := runtime[entry.Fingerprint]
-		if !ok || status == "active" || status == "" {
-			return false
-		}
-	}
-	return true
 }
 
 func isPastInstant(value string, nowMS int64) (bool, error) {
@@ -597,10 +547,9 @@ type CandidateAccount struct {
 	ConnectionPresetCode string
 	ConnectionModes      []string
 	Credentials          map[string]any
-	APIKeys              []string
-	// SelectedAPIKey 为默认凭据（无 Key 池条目时使用；API Key 取首把 Key）。
+	// SelectedAPIKey 是账户唯一有效凭据（凭据 JSON 单 `api_key`；多 key 池
+	// 投影 APIKeys/APIKeyEntries 已随账户多 key 退役删除，2026-12-10）。
 	SelectedAPIKey string
-	APIKeyEntries  []KeyEntry
 	// ModelMappings 是账户（授权实例取来源账户）启用中的模型映射；探针按本次
 	// 人工测试选择的 model/mode 应用一跳上游路由。
 	ModelMappings []accountprobe.ModelMapping
@@ -808,17 +757,9 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		connectionModes = modes
 	}
 	profileID, _ := exactkeyprobe.ConnectionPresetProfileID(connectionPreset)
-	entries := s.AccountAPIKeyEntries(credentialsMap)
-	selectedKey := ""
-	if len(entries) > 0 {
-		selectedKey = entries[0].Key
-	}
+	selectedKey := s.SelectedAPIKey(credentialsMap)
 	if selectedKey == "" {
 		return nil, nil
-	}
-	apiKeys := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		apiKeys = append(apiKeys, entry.Key)
 	}
 	var availabilityScheduleGatePtr *int
 	if availabilityScheduleGate.Valid {
@@ -845,9 +786,7 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		ConnectionPresetCode:        connectionPreset,
 		ConnectionModes:             connectionModes,
 		Credentials:                 credentialsMap,
-		APIKeys:                     apiKeys,
 		SelectedAPIKey:              selectedKey,
-		APIKeyEntries:               entries,
 		AvailabilityScheduleGate:    availabilityScheduleGatePtr,
 	}
 	// 账户模型映射按事实账户装载（授权实例取来源账户，源被软删/缺失时回落实例
@@ -1020,28 +959,7 @@ func (s *Store) activeAuthorizationOwnerByID(ctx context.Context, authorizationI
 	return owner.String, true, nil
 }
 
-// HasAPIKeyEntry 实现 accountquality.AccountReader：keyFingerprint+apiKey 是否
-// 仍在当前凭据池（等价 accountApiKeyEntries(...).find(...)）。
-func (s *Store) HasAPIKeyEntry(ctx context.Context, candidate *accountquality.OpenAIAccountCandidate, fingerprint, apiKey string) (bool, error) {
-	if candidate == nil {
-		return false, nil
-	}
-	full, err := s.LoadAccountForGroupFull(ctx, candidate.ID)
-	if err != nil {
-		return false, err
-	}
-	if full == nil {
-		return false, nil
-	}
-	for _, entry := range full.APIKeyEntries {
-		if entry.Fingerprint == fingerprint && entry.Key == apiKey {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// LoadAccountForGroupFull 按账户 ID 重载候选凭据（HasAPIKeyEntry 使用）。
+// LoadAccountForGroupFull 按账户 ID 重载候选凭据（恢复探针/预热读取使用）。
 func (s *Store) LoadAccountForGroupFull(ctx context.Context, accountID string) (*CandidateAccount, error) {
 	query := fmt.Sprintf(`
     SELECT a.id, a.name, a.status, a.connection_driver_code,
@@ -1070,11 +988,7 @@ func (s *Store) LoadAccountForGroupFull(ctx context.Context, accountID string) (
 	if err != nil {
 		return nil, nil
 	}
-	entries := s.AccountAPIKeyEntries(credentialsMap)
-	selectedKey := ""
-	if len(entries) > 0 {
-		selectedKey = entries[0].Key
-	}
+	selectedKey := s.SelectedAPIKey(credentialsMap)
 	return &CandidateAccount{
 		OpenAIAccountCandidate: accountquality.OpenAIAccountCandidate{
 			ID:                  id.String,
@@ -1088,7 +1002,6 @@ func (s *Store) LoadAccountForGroupFull(ctx context.Context, accountID string) (
 		ProviderCode:                vendor.String,
 		ProtocolVersion:             protocolVersion.String,
 		Credentials:                 credentialsMap,
-		APIKeyEntries:               entries,
 		SelectedAPIKey:              selectedKey,
 	}, nil
 }
@@ -1139,15 +1052,6 @@ func (s *Store) LoadProbeView(ctx context.Context, req accountquality.ProbeReque
 		NormalizeEndpointModes: NormalizedEndpointModes(candidate.ProtocolCode, candidate.ConnectionModes),
 		ProxyURL:               candidate.ProxyURL,
 	}
-	entries := make([]accountprobe.KeyEntry, 0, len(candidate.APIKeyEntries))
-	for _, entry := range candidate.APIKeyEntries {
-		entries = append(entries, accountprobe.KeyEntry{Key: entry.Key, Fingerprint: entry.Fingerprint, Index: entry.Index})
-	}
-	view.APIKeyEntries = entries
-	if req.FixedAPIKey != "" {
-		view.FixedKey = &accountprobe.KeyEntry{Key: req.FixedAPIKey, Fingerprint: req.FixedKeyFingerprint, Index: req.FixedKeyIndex}
-		view.SelectedAPIKey = req.FixedAPIKey
-	}
 	return view, nil
 }
 
@@ -1179,17 +1083,7 @@ func AssembleProbeView(account *AccountForTestView, candidate *CandidateAccount)
 		QuotaRecoveryPolicy:    candidate.QuotaRecoveryPolicy,
 		NormalizeEndpointModes: NormalizedEndpointModes(candidate.ProtocolCode, candidate.ConnectionModes),
 		ProxyURL:               candidate.ProxyURL,
-		APIKeyEntries:          candidateKeyEntries(candidate),
 	}
-}
-
-// candidateKeyEntries 投影候选凭据池为探针 Key 明细。
-func candidateKeyEntries(candidate *CandidateAccount) []accountprobe.KeyEntry {
-	entries := make([]accountprobe.KeyEntry, 0, len(candidate.APIKeyEntries))
-	for _, entry := range candidate.APIKeyEntries {
-		entries = append(entries, accountprobe.KeyEntry{Key: entry.Key, Fingerprint: entry.Fingerprint, Index: entry.Index})
-	}
-	return entries
 }
 
 // LoadProxyURL 把代理档案解析为出站 URL（socks5 升级 socks5h、启停/host/port

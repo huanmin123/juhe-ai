@@ -104,9 +104,9 @@ func TestUnhandedOffPermitSettledByFunctionLevelDeferOnLockReadFailure(t *testin
 	admission := &admitRecordingAdmission{}
 	engine.KeyModel = admission
 	engine.Locks = &observationThenErrorLocks{}
-	// 双 Key 账户是 Key 模型能力解析的前提：单 Key 候选的 SelectedAPIKeyFingerprint
-	// 为空，能力解析返回 nil，准入保持 disabled（许可从未取得，断言空转）。
-	account := multiKeyTestAccount("a-1", "key-a", "key-b")
+	// 带 dispatch revision 的单 Key 账户（多 key 退役后唯一形态）即可解析
+	// Key 模型能力（能力身份已收口为账户维度，不再依赖选中 Key 指纹）。
+	account := revisedCircuitTestAccount("a-1")
 	driver.urlByAccount = map[string][]string{
 		"a-1": {failServer.URL + "/v1/chat/completions"},
 	}

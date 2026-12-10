@@ -74,11 +74,10 @@ func TestChainKeyModelAdmissionWiresAttemptDispatcher(t *testing.T) {
 	}
 	request := newW2CTestRequest(t, `{"model":"gpt-4o","stream":true}`)
 	account := gatewayruntimecache.OpenAIAccountSecret{
-		ID:                        "w2x-acc",
-		DispatchRevision:          int64PtrOf(1),
-		SelectedAPIKeyFingerprint: strPtr("fp-w2x"),
-		ProtocolCode:              "openai",
-		ProtocolVersion:           "v1",
+		ID:               "w2x-acc",
+		DispatchRevision: int64PtrOf(1),
+		ProtocolCode:     "openai",
+		ProtocolVersion:  "v1",
 	}
 	route := gatewaydispatch.ResolveGatewayKeyModelAttemptCapability(request, account)
 	if route == nil {

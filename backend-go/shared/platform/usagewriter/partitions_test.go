@@ -144,17 +144,20 @@ func TestEnsurePostgresUsageRecordPartitionsCreatesMissingPartitions(t *testing.
 	if len(statements) != 2 {
 		t.Fatalf("issued %d statements, want 2: %v", len(statements), statements)
 	}
-	// Node [...new Set(...)] 保留首次出现顺序。
+	// Node [...new Set(...)] 保留首次出现顺序。T336/BUG-0386：DDL 末尾必须
+	// 携带 aggressive autovacuum WITH reloptions。
 	wantFragments := [][]string{
 		{
 			`CREATE TABLE IF NOT EXISTS juhe_usage."usage_records_20260909"`,
 			"PARTITION OF juhe_usage.usage_records",
 			"FOR VALUES FROM ('2026-09-09') TO ('2026-09-10')",
+			"WITH (" + usageRecordAutovacuumReloptions + ")",
 		},
 		{
 			`CREATE TABLE IF NOT EXISTS juhe_usage."usage_records_20260910"`,
 			"PARTITION OF juhe_usage.usage_records",
 			"FOR VALUES FROM ('2026-09-10') TO ('2026-09-11')",
+			"WITH (" + usageRecordAutovacuumReloptions + ")",
 		},
 	}
 	for index, fragments := range wantFragments {
@@ -163,6 +166,26 @@ func TestEnsurePostgresUsageRecordPartitionsCreatesMissingPartitions(t *testing.
 				t.Fatalf("statement[%d] %q missing %q", index, statements[index], fragment)
 			}
 		}
+	}
+}
+
+// TestBug0386PartitionDDLCarriesExactAutovacuumReloptions 锁定 T336/BUG-0386
+// WITH 子句的精确拼接：完整文本、值序与常量绑定（wantFragments 的片段断言只
+// 验证包含，抓不住 Sprintf 参数错位）。
+func TestBug0386PartitionDDLCarriesExactAutovacuumReloptions(t *testing.T) {
+	recorder := &partitionDDLRecorder{}
+	ensured := &ensuredPartitionDateKeys{}
+	if err := ensurePostgresUsageRecordPartitions(
+		t.Context(), recorder, ensured, []string{"2026-09-09T08:00:00.000Z"}); err != nil {
+		t.Fatalf("ensure err = %v", err)
+	}
+	statements := recorder.recorded()
+	if len(statements) != 1 {
+		t.Fatalf("issued %d statements, want 1", len(statements))
+	}
+	wantWith := "WITH (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 5000, autovacuum_analyze_scale_factor = 0.02)"
+	if strings.Count(statements[0], wantWith) != 1 {
+		t.Fatalf("statement %q 必须恰好携带一次 %q（设计基线 docs/functions/PostgreSQL与Redis高性能模式设计.md §PostgreSQL 调优基线）", statements[0], wantWith)
 	}
 }
 

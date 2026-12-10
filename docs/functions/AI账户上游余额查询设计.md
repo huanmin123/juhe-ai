@@ -8,7 +8,7 @@
 
 ## 1. 目标
 
-为 API Key 类型 AI 账户查询上游中转当前可用余额，并在“我的 AI 账户”列表的“用量（日）”单元格中展示。余额查询是辅助能力，不参与本地用量统计、额度判断、账户状态、健康检查或网关调度，也不能阻止多 Key 账户创建、编辑或参与网关轮换。用户可以主动开启；新建账户未主动开启时，系统在首次健康检查成功后异步探测一次，确认支持才自动开启。
+为 API Key 类型 AI 账户查询上游中转当前可用余额，并在“我的 AI 账户”列表的“用量（日）”单元格中展示。余额查询是辅助能力，不参与本地用量统计、额度判断、账户状态、健康检查或网关调度。用户可以主动开启；新建账户未主动开启时，系统在首次健康检查成功后异步探测一次，确认支持才自动开启。
 
 首期保持轻量：
 
@@ -16,9 +16,9 @@
 - 默认每 5 分钟刷新，可配置 1 至 10 分钟。
 - 只保存当前查询结果，不保存余额历史，不做余额告警。
 - 新账户只做一次内置适配器自动探测；不做管理员模板、脚本解析或任意 HTTP 请求配置。
-- OAuth 账户及其订阅额度刷新已于 2026-11-30 全量退场；余额查询只面向 API Key 账户，可使用单 Key 或多 Key 查询。多 Key 逐 Key 请求只返回掩码明细，只有所有结果明确属于独立 Key 配额且单位一致时才安全合计。
+- OAuth 账户及其订阅额度刷新已于 2026-11-30 全量退场；余额查询只面向 API Key 账户，按账户唯一 Key 查询（账户内多 Key 逐 Key 查询与全池合计已于 2026-12-10 随多 key 退役删除，见 [AI账户多key退役与批量多账户创建设计](AI账户多key退役与批量多账户创建设计.md)）。
 
-当前 Node 任务所有者支持上述多 Key 查询。`backend-go` 仍处于迁移阶段，本次不改动其 J2 单 Key handover；当 Go 任务所有者开启时，Node 手动刷新入口会明确拒绝多 Key 请求，避免进入不兼容的 Go 契约。Go 迁移完成后需同步逐 Key 输入、结果和投影契约，再取消该门禁。
+当前生产运行时由 Go jobs J2 承载周期刷新与手动刷新；Node 时期「多 Key 逐 Key 查询、安全合计与 Node/Go 门禁」为历史截面（Node 已于 2026-09-05 归档，多 Key 已于 2026-12-10 退役），不构成现行契约。
 
 ## 2. 页面口径
 
@@ -30,7 +30,7 @@
 剩余：$7.31  ⟳
 ```
 
-多 Key 且可安全合计时显示 `总剩余：$890.17`；账户级共享额度显示 `共享余额：$890.17`；口径未知、结果部分失败或单位不一致时不显示伪造总额，改显示诊断状态，点击金额查看每个 Key。
+账户级共享额度显示 `共享余额：$890.17`；口径未知时不显示伪造总额，改显示诊断状态（原「多 Key 合计 / 逐 Key 明细」展示已随 2026-12-10 多 key 退役删除）。
 
 - 刷新入口使用 `ReloadOutlined` 图标，不显示边框、背景或“刷新”文字。
 - 图标悬浮提示“刷新余额”，查询期间旋转。
@@ -47,8 +47,6 @@
 | `unlimited` | `剩余：不限额` | 上游明确报告无限额度 |
 | `unsupported` | `余额查询失败` | 按用户周期继续查询，悬浮显示原因 |
 | `failed` | `余额查询失败` | 当前查询失败，悬浮显示本次错误 |
-| 多 Key 部分失败 | `部分失败（8/10）` | 不把成功子集当作总余额 |
-| 多 Key 不可合计 | `无法安全合计` | 保留逐 Key 明细和原因 |
 
 `fresh` 金额允许为零或负数。零表示额度或钱包恰好耗尽；负数表示上游已允许透支，展示为 `-$0.25`，不得归零、截断或误报为查询失败。只有 Sub2API 明确的订阅哨兵值 `-1` 才表示 `unlimited`，钱包、预算和配额的其他负值仍是实际余额。
 
@@ -65,7 +63,7 @@ AI 账户新增/编辑弹窗增加“余额查询”开关，交互与时间计�
 - 自定义类型额外显示查询路径、认证方式、余额字段路径、可选总额/已用字段路径和换算除数。
 - 配置区提供“测试查询”按钮，非持久化说明只放在标题帮助提示中。测试结果不在表单内保留，通过页面顶部消息显示成功金额或失败原因。
 
-只有 `type=api_key`、至少一个有效 Key、非授权实例账户可以开启。多 Key 时前端提示逐 Key 查询和安全合计规则；后端根据最终合并后的凭据执行同一规则，不能依赖前端隐藏或关闭开关。
+只有 API Key 账户、凭据含有效 Key、非授权实例账户可以开启；后端按账户唯一 Key 执行同一校验，不能依赖前端隐藏或关闭开关。
 
 ## 3. 数据契约
 
@@ -111,8 +109,8 @@ interface AccountBalanceQueryConfig {
 - 关闭功能时 `balance_query_enabled=false`，配置可保留，重新开启时恢复表单。
 - 开启或修改适配器时把 `balance_query_next_refresh_at` 设为当前时间；关闭时清空。
 - `balance_query_enabled=false && balance_query_config_json='{}'` 时，非空的 `balance_query_next_refresh_at` 只表示首次自动探测尚未完成，不表示已开启周期余额刷新；该记录只能由首次健康检查成功创建，或由探测自身按条件延后 / 清除。
-- 最终有效 API Key 数量必须至少为 1；多 Key 不再自动关闭余额查询，保存后按 Key 查询。
-- Key 集合、Base URL、代理或配置变化时刷新代次立即失效，旧查询不能写回新凭据集合。
+- 凭据必须含有效 API Key；多 Key 自动关闭余额查询的旧规则已随多 key 退役失去对象（账户恒单 Key）。
+- API Key、Base URL、代理或配置变化时刷新代次立即失效，旧查询不能写回新凭据。
 - `intervalMinutes` 必须为 1 至 10 的整数。
 - `adapter=builtin` 时可保存系统最近一次严格查询成功的 `preferredBuiltinAdapter`；该字段不在前端显示，也不能由普通表单任意填写。
 - `adapter=custom` 时不允许保存 `preferredBuiltinAdapter`。
@@ -133,20 +131,10 @@ interface RelayBalanceSnapshot {
   basis?: 'api_key_quota' | 'subscription' | 'wallet' | 'key_budget'
   scope?: 'key' | 'account' | 'unknown'
   aggregation?: 'sum' | 'shared' | 'unknown'
-  keyCount?: number
-  queriedKeyCount?: number
-  keyBalances?: Array<{
-    keyFingerprint: string
-    maskedKey: string
-    status: RelayBalanceSnapshot['status']
-    remainingUsd?: string
-    scope?: 'key' | 'account' | 'unknown'
-    errorMessage?: string
-    lastAttemptAt?: string
-    lastSuccessAt?: string
-  }>
 }
 ```
+
+> 原契约中的 `keyCount` / `queriedKeyCount` / `keyBalances`（逐 Key 明细）三字段已随 2026-12-10 多 key 退役删除，存量字段不再写入。
 
 - 金额使用 decimal string，禁止用浮点数作为持久化事实。
 - `refresh_status` 与 `snapshot_json.status` 使用同一状态值。
@@ -154,7 +142,7 @@ interface RelayBalanceSnapshot {
 - `next_refresh_after` 只用于向前端展示下次刷新时间，不参与 worker 候选查询；调度事实固定读取账户表的 `balance_query_next_refresh_at`。
 - `last_error_message` 只保存适合展示的错误摘要，不保存响应正文或密钥。
 - `failed` 时 `snapshot_json` 不得保留 `remainingUsd`、`rawRemaining` 或旧成功金额。
-- `keyBalances` 只写统计库，列表投影必须剥离；明细接口按需返回掩码 Key。逐 Key 记录与当前配置代次整批替换，禁止混代拼接。
+- 快照与当前配置代次整批替换，禁止混代拼接（原逐 Key 明细 `keyBalances` 的剥离与明细接口规则随多 key 退役删除）。
 
 ### 3.3 索引
 
@@ -171,17 +159,18 @@ WHERE status = 'active'
 
 业务库和统计库相互独立，禁止跨库 JOIN 判断到期。worker 直接按上述账户索引读取 `balance_query_next_refresh_at <= now` 的候选；列表展示再按当前页账户 ID 批量读取统计快照。候选扫描使用统一稳定排序：`balance_query_next_refresh_at ASC, id ASC`（历史双方言时期表述为 SQLite 与 PostgreSQL 同一排序，现行为 PostgreSQL 单形态），单轮固定上限，禁止无界扫描。
 
-### 3.4 多 Key 状态收敛
+### 3.4 凭据状态收敛
 
-多 Key 是账户凭据和网关轮换能力，余额查询只是附属功能。创建和更新账户时按以下顺序收敛状态：
+> 本节原为「多 Key 状态收敛」（逐 Key 有界并发 + 全池精确合计），已随 2026-12-10 多 key 退役改写为单 Key 口径；多 Key 机制历史契约见 [AI账户多key退役与批量多账户创建设计](AI账户多key退役与批量多账户创建设计.md)。
 
-1. 先完成凭据合并、空值清理、重复 Key 校验和最终有效 Key 列表归一化。
-2. 最终有效 Key 数量为 1 时沿用单 Key 查询；大于 1 时在共享 deadline 内按有界并发逐 Key 查询。
-3. 只有全部 Key 返回明确的独立 `scope=key` 且单位、basis 一致时才由服务端精确求和；`scope=account` 只展示共享值，`unknown` 或混合口径禁止合计。
-4. 部分失败必须保留 `queriedKeyCount/keyCount` 和逐 Key 错误，不把成功子集当作权威总额；部分失败文案 `多 Key 余额查询部分失败（x/y）` 的 x 为失败 Key 数、y 为总 Key 数。部分失败与口径不一致都是确定性余额诊断，按原样落快照（保留逐 Key 明细），不进入单 Key 临时失败三振序列。
-5. 查询期间账户配置或 Key 集合变化时，复用配置版本与条件写保护丢弃旧结果；旧请求不能重新写回快照、下次刷新时间或启用状态。
+账户凭据恒为单 Key，余额查询按该唯一 Key 执行。创建和更新账户时按以下顺序收敛状态：
 
-前端提示用于解释自动收敛，后端最终状态是唯一事实来源。普通编辑、管理端编辑、直接管理 API 和导入创建都必须遵守同一规则，不能只修一个页面入口。
+1. 先完成凭据归一、空值清理和有效 Key 校验（去空白、非空）。
+2. 按账户唯一 Key 执行单 Key 查询；`scope=key` / `scope=account` 按快照口径展示，`unknown` 不伪造总额。
+3. 查询失败按余额诊断落快照，进入第 8 节临时失败三振序列，不改变账户状态或用户开关。
+4. 查询期间账户配置或凭据变化时，复用配置版本与条件写保护丢弃旧结果；旧请求不能重新写回快照、下次刷新时间或启用状态。
+
+后端最终状态是唯一事实来源。普通编辑、管理端编辑、直接管理 API 和导入创建都必须遵守同一规则，不能只修一个页面入口。
 
 ## 4. 适配器
 
@@ -202,8 +191,8 @@ interface AccountBalanceAdapterDriver {
 - 15 秒是手动刷新、草稿测试、首次自动探测、上线扫描和周期刷新共用的单账户总预算，不新增用户配置项；后台刷新仍保持单轮最多 100 个、并发 4、同账户 30 秒租约，避免慢上游把任务放大为无界等待。
 - 自定义路径必须是以 `/` 开头的相对路径；解析后必须与账户 Base URL 同源。
 - 只解析 JSON；状态码、鉴权失败、超时、超限和字段错误映射为中文错误摘要。
-- 外部查询失败不修改账户状态、最近错误、冷却、Key 运行态或网关调度事实；仅允许按本设计更新余额快照和余额自身的下次刷新时间。
-- 多 Key 的部分失败、口径不一致和未知 scope 是余额诊断，不改变账户状态或用户开关。
+- 外部查询失败不修改账户状态、最近错误、冷却或网关调度事实；仅允许按本设计更新余额快照和余额自身的下次刷新时间。
+- 口径未知（scope 不可判）是余额诊断，不改变账户状态或用户开关。
 
 首批内置规则：
 
@@ -254,7 +243,7 @@ One API、New API、OneHub、DoneHub 和 Veloera 的当前源码将 API Key 不�
 
 go-only 形态下，J2 周期余额刷新（jobs 进程 `shared/platform/accountbalance` 服务）在每轮已结算 outcome 后都把该账户的 `balance_query_next_refresh_at` 推进为下一轮刷新时间，与上文第 5 条“成功、临时失败、确定性失败和 `unsupported` 都写当前快照并按用户配置周期安排下次刷新”一致：成功（`fresh`/`unlimited`）与失败（临时失败、连续失败达到阈值后的 `failed`、`unsupported`）结果均按账户余额配置的刷新周期（缺省 5 分钟）加统一的逐轮随机偏移窗口推进，与 `juhe_jobs.account_balance_snapshots.next_refresh_at` 同源同值，失败账户按配置周期等待下一轮而不是按扫描节奏高频重试；上游未返回（transport 失败转为临时诊断）同样结算为 outcome 并推进，仅本地输入/解密错误未产生 outcome 时不推进。写回以 `config_revision` 加候选冻结时的到期值作 fence（自愈账户到期值为 `NULL`，对应 `IS NULL` fence），fence 未命中（期间被手动刷新或配置修改抢先调度）只跳过本次推进，不算失败。更新该列会命中 `accounts` 上的语句级触发器并置可用性 dirty 标记，这是依赖该列做失效检测的设计内行为。首次自动探测的到期推进仍由自动探测使能链负责，手动刷新的到期调度仍由管理端刷新接口负责，两者不走该推进路径。已知排除类：读侧候选扫描只接受 RFC3339 文本（毫秒截断 UTC），历史使能链在 PG 分支曾以原生时间绑定写入 PG 渲染文本，此类非 RFC3339 存量值会被读侧永久跳过——账户不进入"探针→推进"闭环，需按问题-0196 遗留 #4 做格式核查/回填后方可享受周期推进。
 
-go-only 投影与多 Key 执行落点（2026-09-27）：J2 每轮已结算快照落在 `juhe_jobs.account_balance_snapshots`，由 jobs wired job `account-balance-stats-projection`（每分钟、独立 lane、全量 UPSERT、幂等）投影到 `juhe_stats.account_usage_snapshots`（kind='relay_balance'），列集合与冲突键对齐既有 stats 契约，`configRevision` 取 J2 行 `config_revision` 列——第 6 节"账户列表接口按当前页账户 ID 批量加载 relay_balance 快照"与余额明细接口都以该表为读端；gateway 列表投影在 `ListPage` 水合阶段按页批量读取并按 `BalanceSnapshotMatchesConfiguration`（启用 + 余额输入身份摘要匹配，见下段）决定是否携带 `balanceSnapshot`。2026-10-07 起（BUG-0286）判据改为余额输入身份摘要：J2 执行核（`ExecuteAccountBalanceQuery`，周期/首探/SQLite 自动探测/手动刷新四路共用入口）在快照负载落 `inputDigest = BalanceInputDigest(provider_code, credential_fingerprint, balance_query_config_json 列原文, 凭据逻辑身份, proxy_profile_id)`——凭据逻辑身份 = `CredentialBalanceIdentity`（解密凭据提取 `base_url` 与 `EffectiveAPIKeys` 有效 Key 全池；`credential_fingerprint` 只覆盖主 Key，次成员/端点/出口变化由后两个输入补齐，同日审核轮扩参），gateway 读端对账户当前列值现算同一摘要并要求相等（读端 SELECT 扩 `credentials_encrypted`/`proxy_profile_id`，bridge 闭包解密后同一函数提取，单行解密失败该账户摘要空串 = 不显示快照并留痕）；投影白名单透传该字段。原「configRevision 相等 + `next_refresh_after` 毫秒相等或双空」判据被替换——config_revision 是全账户级版本，任何编辑（改名/备注/状态等非余额字段）都会推进并打断余额显示直到下一轮刷新，next_refresh 毫秒相等则把每个刷新周期边界的投影滞后（≤1 分钟）变成显示空洞；输入身份判据下非余额相关编辑不再打断显示，换 Key（含多 Key 池成员）/改 base_url/改适配器配置/换绑代理仍立即失效并在下一轮查询（≤5 分钟）自愈（代理档案行内编辑不失效——账户行未动，与原判据覆盖面对称），旧形状快照（无 inputDigest 或旧算法摘要）按不匹配处理随下一轮写入自愈。运行态围栏类 config_revision 用途（派发 CAS、probe fencing、冷却守卫等）不受影响，owner 视图输出 `balanceQueryEnabled/balanceQueryNextRefreshAt/balanceSnapshot`，授权视图不返回，列表投影按白名单剥离 `keyBalances`（逐 Key 明细只走明细接口）。多 Key 执行面按第 3.4 节语义落地在共享核心 `ExecuteAccountBalanceQuery`（逐 Key 有界并发 + 共享 deadline + 精确合计），周期刷新、首次探测、手动刷新与草稿测试统一经该入口，单 Key 输入原样委托单 Key 路径零变化。
+go-only 投影与执行落点（2026-09-27；原「多 Key 执行落点」表述已随 2026-12-10 多 key 退役收口为单 Key）：J2 每轮已结算快照落在 `juhe_jobs.account_balance_snapshots`，由 jobs wired job `account-balance-stats-projection`（每分钟、独立 lane、全量 UPSERT、幂等）投影到 `juhe_stats.account_usage_snapshots`（kind='relay_balance'），列集合与冲突键对齐既有 stats 契约，`configRevision` 取 J2 行 `config_revision` 列——第 6 节"账户列表接口按当前页账户 ID 批量加载 relay_balance 快照"与余额明细接口都以该表为读端；gateway 列表投影在 `ListPage` 水合阶段按页批量读取并按 `BalanceSnapshotMatchesConfiguration`（启用 + 余额输入身份摘要匹配，见下段）决定是否携带 `balanceSnapshot`。2026-10-07 起（BUG-0286）判据改为余额输入身份摘要：J2 执行核（`ExecuteAccountBalanceQuery`，周期/首探/自动探测/手动刷新共用入口）在快照负载落 `inputDigest = BalanceInputDigest(provider_code, credential_fingerprint, balance_query_config_json 列原文, 凭据逻辑身份, proxy_profile_id)`——凭据逻辑身份 = `CredentialBalanceIdentity`（解密凭据提取 `base_url` 与账户唯一 `api_key`；原 `EffectiveAPIKeys` 有效 Key 全池口径随多 key 退役收口），gateway 读端对账户当前列值现算同一摘要并要求相等（读端 SELECT 扩 `credentials_encrypted`/`proxy_profile_id`，bridge 闭包解密后同一函数提取，单行解密失败该账户摘要空串 = 不显示快照并留痕）；投影白名单透传该字段。原「configRevision 相等 + `next_refresh_after` 毫秒相等或双空」判据被替换——config_revision 是全账户级版本，任何编辑（改名/备注/状态等非余额字段）都会推进并打断余额显示直到下一轮刷新，next_refresh 毫秒相等则把每个刷新周期边界的投影滞后（≤1 分钟）变成显示空洞；输入身份判据下非余额相关编辑不再打断显示，换 Key /改 base_url/改适配器配置/换绑代理仍立即失效并在下一轮查询（≤5 分钟）自愈（代理档案行内编辑不失效——账户行未动，与原判据覆盖面对称），旧形状快照（无 inputDigest 或旧算法摘要）按不匹配处理随下一轮写入自愈。运行态围栏类 config_revision 用途（派发 CAS、probe fencing、冷却守卫等）不受影响，owner 视图输出 `balanceQueryEnabled/balanceQueryNextRefreshAt/balanceSnapshot`，授权视图不返回（原 `keyBalances` 逐 Key 明细剥离规则随多 key 退役删除）。单 Key 执行面落地在共享核心 `ExecuteAccountBalanceQuery`，周期刷新、首次探测、手动刷新与草稿测试统一经该入口。
 
 J2 租约互斥模型（2026-11-01 手动刷新互斥粒度下沉）：`juhe_jobs.account_balance_owner_leases` 的 `lease_key` 参数化为两个 key 空间——周期/首探批次仍用全局 `account-balance-owner` 行（单批次 writer：一轮只允许一个执行端持锁扫描，fence 世代防止旧批次写回，语义不变）；手动刷新按账户使用独立租约行 `account-balance-owner-manual:<accountId>`（TTL 与 gateway 进程内装配一致为 1 分钟），不同账户的手动刷新互不阻挡；该下沉需同时满足 manual trigger、装配 `ManualOwnerLeaseKeyPrefix` 且恰单 input（runner `runInputs` 的 key 推导条件），任一不满足即回落全局 key——jobs 侧 `Service` 装配未设 prefix，其已无生产调用方的 manual HTTP 端点恒走全局 key。同账户并发手动刷新（双管理员/双端）由 manual owner 行自身互斥（同 key 竞争 `Acquire`，无同 owner 重入分支），到不了账户租约；`juhe_jobs.account_balance_account_leases` 账户级租约承担的是**跨 key 空间**互斥（手动与周期/首探同时查同一账户）：仅该账户的刷新返回 409（`lease_busy`），其他账户不受影响。账户租约接管收窄为「`lease_until` 过期即接管，`fence_token+1`」，删除原「或原持有者全局 owner 行失效即接管」分支：该分支按硬编码全局 key 查原持有者的 owner 行，而手动持有者的 owner 行在其他 key 空间、在该全局行中恒不存在，分支会放行任何调用者在其最长 15 秒上游探测中途立即抢锁——参数化后删除该分支是跨 key 空间公平竞争的必要条件。接管时点此前与此后都是账户租约自身的 `lease_until`（原条件 OR 左臂恒在），删除分支同时保证不再抢走「owner 行已过期或不存在但账户租约仍存活」的合法持有者。fence 世代是唯一的旧持有者拦截机制：每次快照/outcome 写入事务先验调用者自己的 owner lease 再验账户租约，owner/fence 不匹配返回 `ErrOwnerLeaseLost`/`ErrAccountLeaseLost`；`ErrOutcomeStale` 是 outcome `request_id` 幂等冲突语义，不参与租约 fence 拒绝；manual 路径上它经快照 CAS 未命中臂可达（取账户租约之前已有更高代次快照落盘时），`request_id` 幂等臂因 manual 输入 `IssuedAt` 每次刷新新鲜生成、RequestID 随之变化而工程不可达。
 
@@ -287,7 +276,7 @@ POST /__aisys__/api/accounts/balance/test-draft
 ```
 
 - 请求体包含当前未保存账户草稿和当前余额查询配置，新建与编辑使用同一契约。
-- 服务端只构造内存账户快照并请求上游，复用当前 Base URL、全部有效 API Key、代理和适配器；多 Key 仍遵守逐 Key 查询与安全合计规则。
+- 服务端只构造内存账户快照并请求上游，复用当前 Base URL、账户唯一 API Key、代理和适配器。
 - 不保存账户配置，不修改开关，不写调度时间，不领取正式刷新租约，不删除或写入余额快照。
 - 查询结果只返回当前请求；前端通过顶部消息提示结果，不改变表单、列表金额或已保存账户状态。
 - 用户点击账户“确定”后才保存余额配置；保存后的后台任务按调度时间查询，不要求保存动作同步等待余额接口。
@@ -301,7 +290,7 @@ POST /__aisys__/api/accounts/balance/test-draft
 
 「首次激活」按创建形态分两条等价路径：`pending_test` 创建的账户由待检查激活探活（转换 `activation_success`，期望状态 `pending_test`）写入意图；创建事务直接以 `active` 落地的账户由创建后派发的 `reason="activation"` 首探写入意图——该显式首探成功同样分类为 `activation_success`，投影期望状态为 `active`（2026-10-24 T56 修复前该形态被分类为 `health_success`，探测意图永不写入，余额自动探测恒空转）。`reason="activation"` 仅创建首探与 `pending_test` 重置两处派发，后者期望状态已是 `pending_test`，不依赖上述 active 分支。
 
-2026-11-03 T110 补齐上述两条路径的失联情形：`active` 账户的 activation 首探失败，或其结果因期间配置变更被判 `stale` 时，首次成功会来自周期健康检查（`health_success`）或冷却恢复（`cooldown_success`）。投影以 pre-update 的 `last_health_success_at` 为 NULL/空识别「从未成功健康检查」，在这两类成功分支同样写一次探测意图。该回退只对从未成功过的账户生效：已有成功记录的周期检查、旧账户和普通编辑不写；`unsupported` 清除意图后账户已有成功记录，周期/冷却路径不会重复创建意图（`pending_test` 重置与连接身份重置是下述明示的重新获得机会）。自动探测面向「有至少一个有效 API Key 的物理 API Key 账户」：创建期的「单 Key」只是 activation 首探的派发条件，不是自动探测的限制，多 Key 账户首次成功同样写一次意图，执行面按逐 Key 查询。授权实例在投影侧直接跳过（`authorization_instance_source_account_id` 或 `authorization_instance_authorization_id` 任一有值即在 transition 判断与凭据解密之前返回），与规则 2 的「非授权实例」一致。连接身份变更导致健康成功记录被清空（如 Base URL / 代理变化，或 Key 池变更后无活跃 Key；需后台探测开启且非 audio/video 域）或恢复到 `pending_test` 时，下一次成功检查重新获得一次自动探测机会——这是有意的余额身份变化行为；名称、优先级、备注等普通编辑不清空健康成功记录，也不会写意图。2026-11-03 T110 修复前该路径的探测意图永久丢失。
+2026-11-03 T110 补齐上述两条路径的失联情形：`active` 账户的 activation 首探失败，或其结果因期间配置变更被判 `stale` 时，首次成功会来自周期健康检查（`health_success`）或冷却恢复（`cooldown_success`）。投影以 pre-update 的 `last_health_success_at` 为 NULL/空识别「从未成功健康检查」，在这两类成功分支同样写一次探测意图。该回退只对从未成功过的账户生效：已有成功记录的周期检查、旧账户和普通编辑不写；`unsupported` 清除意图后账户已有成功记录，周期/冷却路径不会重复创建意图（`pending_test` 重置与连接身份重置是下述明示的重新获得机会）。自动探测面向「凭据含有效 API Key 的物理 API Key 账户」，按账户唯一 Key 执行（原「多 Key 账户首次成功同样写意图、执行面逐 Key 查询」表述已随多 key 退役删除）。授权实例在投影侧直接跳过（`authorization_instance_source_account_id` 或 `authorization_instance_authorization_id` 任一有值即在 transition 判断与凭据解密之前返回），与规则 2 的「非授权实例」一致。连接身份变更导致健康成功记录被清空（如 Base URL / 代理变化，或凭据变更；需后台探测开启且非 audio/video 域）或恢复到 `pending_test` 时，下一次成功检查重新获得一次自动探测机会——这是有意的余额身份变化行为；名称、优先级、备注等普通编辑不清空健康成功记录，也不会写意图。2026-11-03 T110 修复前该路径的探测意图永久丢失。
 
 2026-11-29 T260 补齐媒体域通道的同款缺口：2026-11-21 起媒体域与只声明输入型形态的 chat 账户由连通性健康检查通道（jobs `connectivityhealth`）承载，该通道此前只写健康事实、不写探测意图——非对话域新建账户（图像/音频/视频/向量/重排）的自动探测意图永不写入，余额永不自动开启（生产实证：图像域 xAI 账户健康成功后 `balance_query_next_refresh_at` 恒空）。连通性通道的成功分支现按同款契约写意图：资格硬条件（非授权实例、`api_key`、未开启（`enabled=0` 且配置为空对象，空串按未配置口径归一））照常生效，激活/恢复也不豁免；机会条件为首次成功（pre-update `last_health_success_at` 为空）或激活/恢复场景（`pending_test` 激活、认证失败恢复）其一成立，后者豁免「从未成功」判定、对齐标准链 `activation_success` 的既有语义。探针成功本身已隐含凭据可解密且存在可用 Key，无需重复解密校验；无 Key/不支持上游的收口由 balance-detect worker 执行核兜底。
 
@@ -331,10 +320,10 @@ go-only 补偿路径（jobs `worker_balance_detect`）的意图推进与清除�
 - 从未成功且没有可保留结果时，前两次临时失败保存 `status='pending'`，列表显示“待重试（1/3 或 2/3）”，而不是“查询失败”。
 - 连续第 3 次本地 transport 失败才保存 `status='failed'`、清除旧金额并显示最近错误；后续本地 transport 失败把计数封顶在 3，并继续按账户配置周期查询。完整 framing 中性，不推进该序列；正式查询成功按余额快照自身代次清理临时诊断并继续用户配置周期。
 - 确定性结果只包括账户缺少 Base URL 或单一 API Key、自定义查询缺少配置、跨 Origin 路径、全部内置适配器确定性不匹配以及明确的本地配置校验失败；完整上游 HTTP 状态码不属于确定性能力判断。后台保存 `status='unsupported'` 和可解释原因，并继续写入下一次刷新时间；错误类型只影响展示与诊断，不决定是否继续调度。
-- 多 Key 不属于确定性查询错误；worker 和人工刷新可以处理已启用的多 Key 账户，部分失败和未知口径只作为余额诊断。
+- 口径未知不属于确定性查询错误；worker 和人工刷新可以处理已启用的账户，未知口径只作为余额诊断。
 - 内置适配器会继续按偏好和全量回退顺序识别。只要本轮存在本地 transport 未完成且最终未命中，就按临时错误累计；完整 HTTP 结果保持中性，全部候选都形成确定性不匹配或只返回 `unsupported` 时保存诊断并等待下一周期。
 - 失败次数随现有 `relay_balance` 快照 JSON 保存，不新增数据库列、不重建非业务 schema。配置关闭或更换后删除旧快照，自然清零失败序列。
-- `balance_query_enabled=1` 表示用户意愿开启，启用期间 `balance_query_next_refresh_at` 必须保持下一次计划；`relay_balance.status='unsupported'` 仅保存可解释原因。只有用户关闭余额查询、账户变成不支持的多 Key、或账户删除时才允许清空计划。
+- `balance_query_enabled=1` 表示用户意愿开启，启用期间 `balance_query_next_refresh_at` 必须保持下一次计划；`relay_balance.status='unsupported'` 仅保存可解释原因。只有用户关闭余额查询或账户删除时才允许清空计划。
 
 ## 9. 安全边界
 
@@ -351,8 +340,7 @@ go-only 补偿路径（jobs `worker_balance_detect`）的意图推进与清除�
 
 - 创建账户时默认关闭；首次创建链路投递的健康检查成功后可按第 7 节自动开启。保存时选择 `active` 的未配置单 API Key 账户也必须投递一次该检查，但保持 `active` 状态不变；这避免保存前测试或克隆来源状态绕过余额自动探测。
 - 编辑配置后如果开启，清空旧适配器快照并立即到期；如果关闭，保留配置但删除 `relay_balance` 快照，列表立即隐藏。
-- 创建或编辑多 Key 账户时保留用户明确提交的余额开关；Key 集合变化会清理旧快照并立即启动新的查询代次。
-- 多 Key 账户减少为单 Key 后继续按当前开关工作，但旧 Key 快照不得复用到新集合。
+- 创建或编辑账户时保留用户明确提交的余额开关；API Key 变化会清理旧快照并立即启动新的查询代次。
 - 有效 Key 数量以凭据归一化后的去空白、去重结果为准。标准创建、完整编辑、基础编辑、管理端、自有账户接口、批量编辑和导入最终都进入同一写入规则；不能在路由层用局部凭据或仅靠前端隐藏判断。
 - 配置版本递增与余额代次更新在同一业务库事务完成；Key 集合、Base URL、代理或适配器变化后，统计侧旧 `relay_balance` 快照必须被条件写保护淘汰。
 - 删除物理账户时沿用现有账户清理流程删除对应快照。
@@ -378,10 +366,8 @@ go-only 补偿路径（jobs `worker_balance_detect`）的意图推进与清除�
 - 已开启但尚无快照的不可自动调度账户显示“待查询”并明确提示恢复可调度后自动查询、也可手动刷新，避免把状态边界误解为缓存未更新。
 - 新增和编辑弹窗“测试查询”使用当前表单草稿，无持久化副作用；成功金额只通过顶部消息显示。
 - 编辑弹窗的“测试查询”位于“刷新周期”输入框右侧，不再单独占据一行；桌面和移动端无重叠或横向溢出。
-- 新建多 Key 账户即使请求携带余额开启状态也能正常保存，最终保留 `balanceQueryEnabled=true` 和余额刷新时间，并按逐 Key 规则查询。
-- 多 Key 草稿点击“测试查询”时逐 Key 请求；只有明确独立 Key 配额才显示总额，否则返回逐 Key 诊断。
-- 单 Key 已开启账户增加第二个有效 Key 时保存成功，旧快照失效，新的多 Key 代次按规则查询。
-- 多 Key 账户减少为单 Key 后按当前开关继续工作，旧 Key 结果不能写回。
+- 新建账户即使请求携带余额开启状态也能正常保存，最终保留 `balanceQueryEnabled=true` 和余额刷新时间，并按账户唯一 Key 查询。
+- 草稿点击“测试查询”时按账户唯一 Key 请求；结果按快照口径展示，口径未知时不伪造总额（原多 Key 草稿逐 Key 请求验收随多 key 退役删除）。
 - 前端隐藏、基础编辑、完整编辑、管理端和直接 API 写入都不能绕过后端的 Key scope、权限和代次校验。
 
 ## 12. 非目标
@@ -391,4 +377,4 @@ go-only 补偿路径（jobs `worker_balance_detect`）的意图推进与清除�
 - 对旧账户、周期健康检查或所有中转持续自动探测。
 - 任意 Header、第二套密钥、POST 请求或脚本解析。
 - 余额参与本地用量、额度、路由、质量评分或账户健康状态。
-- 因余额接口不支持、鉴权失败、网络失败或多 Key 部分失败，不自动关闭用户开关；这些都属于余额诊断，不改变账户调度事实。
+- 因余额接口不支持、鉴权失败或网络失败，不自动关闭用户开关；这些都属于余额诊断，不改变账户调度事实。

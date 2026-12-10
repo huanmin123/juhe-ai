@@ -31,9 +31,7 @@ func w9hProbeStoreFixture(t *testing.T) (*proberepo.Store, *proberepoStoreHandle
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := probeStore.EnsureSchema(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	// EnsureSchema 已随账户多 key 退役删除（2026-12-10）。
 	handle := &proberepoStoreHandle{db: db}
 	return probeStore, handle
 }

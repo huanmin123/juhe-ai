@@ -257,36 +257,8 @@ func TestW1PassiveScheduleJitterWindowMs(t *testing.T) {
 }
 
 func TestW1AccountsSecretHelpers(t *testing.T) {
-	// chainAccountAPIKeyPoolProviderSupported。openai 兼容已退役，仅九家真实厂商；
-	// 用 gpt 验证支持臂，openai 必须拒绝。
-	if !chainAccountAPIKeyPoolProviderSupported("gpt", "", "gpt", "v1") {
-		t.Fatal("gpt 必须支持")
-	}
-	if chainAccountAPIKeyPoolProviderSupported("OpenAI ", "", "openai", "v1") {
-		t.Fatal("已退役 openai 兼容不得支持")
-	}
-	if !chainAccountAPIKeyPoolProviderSupported("unknown", "", "anthropic", "v1") {
-		t.Fatal("anthropic v1 必须支持")
-	}
-	if chainAccountAPIKeyPoolProviderSupported("unknown", "", "anthropic", "v2") {
-		t.Fatal("anthropic v2 不得支持")
-	}
-	if chainAccountAPIKeyPoolProviderSupported("", "", "", "") {
-		t.Fatal("空不得支持")
-	}
-	// chainNormalizeAPIKeyWeight。
-	weights := []float64{50, 0, 150, 2.5}
-	if chainNormalizeAPIKeyWeight(0, weights) != 50 {
-		t.Fatal("正常权重必须保留")
-	}
-	for index := 1; index < 4; index++ {
-		if chainNormalizeAPIKeyWeight(index, weights) != 1 {
-			t.Fatalf("index %d 必须回 1", index)
-		}
-	}
-	if chainNormalizeAPIKeyWeight(-1, weights) != 1 || chainNormalizeAPIKeyWeight(9, weights) != 1 {
-		t.Fatal("越界必须回 1")
-	}
+	// （chainAccountAPIKeyPoolProviderSupported 与 chainNormalizeAPIKeyWeight
+	// 断言已随多 key 机制退役删除：Key 池与权重不再存在。）
 	// chainNormalizeGroupType。
 	if _, _, err := chainNormalizeGroupType(sql.NullString{}); err == nil {
 		t.Fatal("NULL 类型必须报错（不得静默归 personal）")

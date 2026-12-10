@@ -19,26 +19,6 @@ import (
 // / failed-response / error branches of the attempt loop
 // (dispatch/upstream-dispatch.ts).
 
-// newConfirmSessionApiKeyFingerprintFunc 构造账户内 Key 会话黏性的最终成功写回
-// 闭包：把本尝试选中的上游 Key 指纹写回现存同 owner 会话绑定（服务端语义只
-// 更新、不创建、不改 owner）。无会话键、无选中指纹（非池隔离开启路径不导出
-// 指纹）或端口未装配时返回 nil，链面 nil 检查自然跳过。捕获 WithoutCancel
-// 上下文：写回发生在响应完成之后，请求 ctx 可能已被取消。
-func newConfirmSessionApiKeyFingerprintFunc(port SessionAffinityPort, ctx context.Context, sessionAffinityKey string, account AccountCandidate) func() {
-	if port == nil || sessionAffinityKey == "" || account.SelectedAPIKeyFingerprint == nil {
-		return nil
-	}
-	fingerprint := trimString(*account.SelectedAPIKeyFingerprint)
-	if fingerprint == "" {
-		return nil
-	}
-	writeCtx := context.WithoutCancel(ctx)
-	accountID := account.ID
-	return func() {
-		port.RememberApiKeyFingerprintAsync(writeCtx, sessionAffinityKey, accountID, fingerprint)
-	}
-}
-
 // newConfirmGroupAffinityFunc 构造组级会话黏性的最终成功写回闭包（策略路由分
 // 组会话亲和设计 §5）：把最终成功派发账户所属分组写回/创建组绑定。无组亲和键、
 // 无落组或端口未装配时返回 nil。捕获 WithoutCancel 上下文，与 Key 指纹写回同
@@ -311,7 +291,6 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 			responsePrecommitDeadlineAtMs = &value
 		}
 		accountLockLeaseRelease := in.createAccountLockLeaseRelease(false)
-		confirmFailures := append([]PendingAccountApiKeyFailure{}, *c.loop.pendingApiKeyFailuresRef...)
 		affinityOwnerID := in.args.SessionAffinityOwnerAccountID
 		var affinityFailures []AccountCapacityLimitFailure
 		if in.capacityLimitFailures != nil {
@@ -358,26 +337,13 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 			AuditAttemptIndex:  *in.auditAttemptIndex,
 			ReleaseConcurrency: onceFunc(c.loop.concurrencySlot.Release),
 			MarkFirstOutput:    c.markFirstOutput,
-			ConfirmSameAccountApiKeyFailures: func() error {
-				return e.recordConfirmedSameAccountApiKeyFailures(settleCtx, confirmFailures, c.account, usageContext)
-			},
-			// D-111（BUG-0175）：成功侧结算随协议成功在链上消费（Node
-			// recordGatewayAccountApiKeySuccess 的成功触发点；nil 端口时为
-			// 中性 no-op）。
-			ConfirmAccountAPIKeySuccess: func() error {
-				return e.recordAccountAPIKeySuccess(settleCtx, c.account, usageContext)
-			},
-			// 账户内 Key 会话亲和（设计 §5/§6）：闭包携带本尝试选中的上游 Key
-			// 指纹，链面仅在最终协议成功结算消费一次；2xx 响应头阶段不执行，
-			// 写回失败只告警、不改写已完成响应。
-			ConfirmSessionApiKeyFingerprint: newConfirmSessionApiKeyFingerprintFunc(e.Affinity, settleCtx, in.args.SessionAffinityKey, c.account),
 			// 组级会话黏性（策略路由分组会话亲和设计 §5）：闭包携带本尝试落组
-			// 的组绑定写回，链面仅在最终协议成功结算消费一次（组 → 账户 → Key
-			// 顺序由链面结算块保证）；写回失败只告警，不改写已完成响应。
+			// 的组绑定写回，链面仅在最终协议成功结算消费一次（组 → 账户顺序
+			// 由链面结算块保证）；写回失败只告警，不改写已完成响应。
 			ConfirmGroupAffinity: newConfirmGroupAffinityFunc(e.GroupAffinity, settleCtx, in.args.GroupAffinityKey, in.args.RouteStrategyID, usageContext.GroupID),
 			// 账户亲和同层 latch（同层单向粘性设计 §5.5）：同 owner 刷新 lease；
 			// owner 变化且本请求容量拒绝 + 同层时 CAS 重绑到成功账户。链面仅在
-			// 最终协议成功结算消费一次（组 → 账户 → Key 顺序中的“账户”层）。
+			// 最终协议成功结算消费一次（组 → 账户顺序中的“账户”层）。
 			ConfirmSessionAffinityRebind:         newConfirmSessionAffinityRebindFunc(e.Affinity, settleCtx, in.args.SessionAffinityKey, affinityOwnerID, c.account.ID, in.args.SessionAffinityOwnerEstablished, affinityOwnerCapacityRejected, in.args.SessionAffinityOwnerSoftBusy, in.args.SessionAffinitySlotFallback, affinitySameLayer, affinityScope, in.args.AuditCapture),
 			ConfirmSessionAffinitySlot:           newConfirmSessionAffinitySlotFunc(e.Affinity, settleCtx, in.args.SessionAffinityKey, affinityOwnerID, c.account.ID, accountHardConcurrencyLimit(c.account), c.account.RPMLimit, in.args.SessionAffinitySlotFallback, in.args.AuditCapture),
 			SessionAffinityOwnerAccountID:        affinityOwnerID,
@@ -441,9 +407,6 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 		ClientIPAccountAvoidance:             in.args.ClientIPAccountAvoidanceTracker,
 		AccountStateMutationEnabled:          in.args.AccountStateMutationEnabled,
 		AutomaticAccountStateMutationEnabled: in.automaticAccountStateMutationAllowed,
-		DeferAutomaticSameAccountKeyRotation: !c.firstByteDeadlineTriggeredRef.Load() &&
-			halfOpenLeaseUnclaimed(c.loop.halfOpenLease) &&
-			isTransientSameAccountHttpStatus(response.Status()),
 	})
 	if handleErr != nil {
 		auditCapture.CompleteAttempt(c.auditAttemptID, CompleteAttemptInput{
@@ -509,20 +472,19 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 			AttemptStartedAt:     c.attemptStartedAt,
 			EffectiveServiceTier: c.loop.effectiveServiceTier,
 			// BUG-0343：同成功臂，生效思考级别随结果带出供链面回填。
-			EffectiveReasoningEffort:         c.loop.effectiveReasoningEffort,
-			TimeoutProfile:                   in.timeoutProfile,
-			AttemptIndex:                     *c.attemptIndex,
-			AuditAttemptIndex:                *in.auditAttemptIndex,
-			UpstreamStageRecorded:            failedResponseResult.UpstreamStageRecorded,
-			ReleaseConcurrency:               onceFunc(c.loop.concurrencySlot.Release),
-			MarkFirstOutput:                  c.markFirstOutput,
-			ConfirmSameAccountApiKeyFailures: func() error { return nil },
+			EffectiveReasoningEffort: c.loop.effectiveReasoningEffort,
+			TimeoutProfile:           in.timeoutProfile,
+			AttemptIndex:             *c.attemptIndex,
+			AuditAttemptIndex:        *in.auditAttemptIndex,
+			UpstreamStageRecorded:    failedResponseResult.UpstreamStageRecorded,
+			ReleaseConcurrency:       onceFunc(c.loop.concurrencySlot.Release),
+			MarkFirstOutput:          c.markFirstOutput,
 			// BUG-0247 项 1：ReturnResponse 分支补齐成功侧结算回调，与
 			// response.OK() 分支同构（Node 的调用点是 routes.ts:2481-2483
 			// protocolValidatedSuccess 时 completeAccountLockSuccessAsync；Go
 			// 以结果字段承载，chain 面租约相关确认集
 			// confirmLeaseBoundSuccessSideEffects 消费——BUG-0377 P3-6 后与
-			// Key/亲和结算分离，保证确认先于租约释放）。
+			// 亲和结算分离，保证确认先于租约释放）。
 			// 本分支只承载非 2xx 透传（协议验证成功在链上恒为 false，回调
 			// 当面不会被触发），字段补齐是结构对齐：透传响应若未来通过协议
 			// 校验，锁复位随结果可达，无需再造分支。
@@ -600,23 +562,6 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 	in.failedAccountIDs[c.account.ID] = struct{}{}
 	delete(in.recoverableFailedAccountIDs, c.account.ID)
 
-	// API-key rotation decision (Node
-	// shouldTryAnotherAccountApiKeyForRequest / shouldRetryAnotherAccountApiKey).
-	// 请求级真实出站安全上限不参与此处判定（C308-1）：上限由发送点的
-	// check-and-increment 唯一裁决，Key 轮换只由 Key 池剩余与去重决定。
-	tryNextKey := false
-	if failedResponseResult.TryNextApiKeyForRequest {
-		tryNextKey = e.shouldTryAnotherAccountApiKeyForRequest(c.account, *c.loop.accountApiKeyAttemptCount)
-	} else {
-		tryNextKey = e.shouldRetryAnotherAccountApiKey(c.account, failedResponseResult.KeyScopedFailure, *c.loop.accountApiKeyAttemptCount, auditCapture)
-	}
-	if !c.firstByteDeadlineTriggeredRef.Load() && halfOpenLeaseUnclaimed(c.loop.halfOpenLease) && tryNextKey {
-		if failedResponseResult.PendingApiKeyFailure != nil {
-			*c.loop.pendingApiKeyFailuresRef = append(*c.loop.pendingApiKeyFailuresRef, *failedResponseResult.PendingApiKeyFailure)
-		}
-		*c.loop.retryAccountApiKeyRef = true
-		return responseKindContinue, responseStopRetryKey, nil
-	}
 	if in.requestLane == "text" && !c.firstByteDeadlineTriggeredRef.Load() &&
 		halfOpenLeaseUnclaimed(c.loop.halfOpenLease) &&
 		failedResponseResult.Action == FailedResponseActionSkipAccount &&
@@ -729,26 +674,10 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 			_ = c.keyModelAttempt.ReportUnknown(ctx)
 		}
 	}
-	retryAnotherAccountApiKey := false
-	{
-		failoverAllowed := e.FailureDispatcher.IsOpaqueUpstreamFailoverAllowed(in.args.Req) ||
-			(in.requestLane == "text" && in.accountCircuitAttempt != nil && in.accountCircuitAttempt.IsConfirmation())
-		// 代理链路失败不是 Key 级故障：轮换同账户其他 Key 只会反向代理链路
-		// 重试并继续烧请求预算。此类失败直接走下方 skip-account 臂。
-		retryAnotherAccountApiKey = failoverAllowed && !localRequestFailure && !proxyAttributed &&
-			provenStartedTransportFailure && !neutralFirstByteDeadline &&
-			signal.Err() == nil && !c.firstByteDeadlineTriggeredRef.Load() &&
-			halfOpenLeaseUnclaimed(c.loop.halfOpenLease) &&
-			e.shouldTryAnotherAccountApiKeyForRequest(c.account, *c.loop.accountApiKeyAttemptCount)
-	}
-	deferredConfirmationFailure := false
-	if retryAnotherAccountApiKey && in.accountCircuitAttempt != nil {
-		deferredConfirmationFailure = in.accountCircuitAttempt.DeferConfirmationTransportFailureForKeyRotation()
-	}
 	// 代理链路失败不是账户/模型的 transport 证据：不能进入热质量终态，
 	// 否则一次代理认证/证书问题会拉低所有同代理账户的热质量。
 	confirmedTransportQuality := in.accountCircuitAttempt != nil && in.accountCircuitAttempt.IsConfirmation() &&
-		!localRequestFailure && !proxyAttributed && provenStartedTransportFailure && !neutralFirstByteDeadline && !deferredConfirmationFailure
+		!localRequestFailure && !proxyAttributed && provenStartedTransportFailure && !neutralFirstByteDeadline
 	{
 		terminal := HotQualityTerminal{OutcomeClass: HotQualityOutcomeUnknown, FailureScope: "none", Source: "request_lifecycle"}
 		if confirmedTransportQuality {
@@ -847,10 +776,9 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 			ErrorCode: "unproven_upstream_transport_failure", ErrorMessage: err.Error(),
 		})
 		auditCapture.AddGatewayMetadata("gateway_unproven_upstream_transport_failure", map[string]any{
-			"accountId":      c.account.ID,
-			"keyFingerprint": derefStringPtr(c.account.SelectedAPIKeyFingerprint),
-			"requestLane":    in.requestLane,
-			"endpoint":       usageContext.Endpoint,
+			"accountId":   c.account.ID,
+			"requestLane": in.requestLane,
+			"endpoint":    usageContext.Endpoint,
 		})
 		// 原 unsafe URL 的账户临时不可用标记分支（engine.AccountState.
 		// MarkTemporaryUnavailableWithCacheInvalidation）已删：生产组合根按
@@ -907,7 +835,7 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 	if !proxyAttributed {
 		rememberUpstreamAttemptFailure(in.args, c.account, c.upstreamURL, "upstream_request", *in.lastAttempt, err.Error())
 	}
-	if requestErrorResult.Action == FailedResponseActionSkipAccount && !retryAnotherAccountApiKey {
+	if requestErrorResult.Action == FailedResponseActionSkipAccount {
 		if *in.lastAttempt != nil {
 			failure := circuitTransportFailure(err, (*in.lastAttempt).Message)
 			if failure.kind == TransportFailureKindTimeout {
@@ -916,11 +844,11 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 				(*in.lastAttempt).TransportFailureKind = TransportFailureKindConnection
 			}
 		}
-		if in.accountCircuitAttempt != nil && signal.Err() == nil && !deferredConfirmationFailure && !dialPhaseTransportFailure {
+		if in.accountCircuitAttempt != nil && signal.Err() == nil && !dialPhaseTransportFailure {
 			failure := circuitTransportFailure(err, lastMessageOf(*in.lastAttempt))
 			_, _ = in.accountCircuitAttempt.ReportTransportFailure(ctx, gatewaycircuit.TransportFailure{Kind: failure.kind, Reason: failure.reason})
 		}
-		// 代理链路失败不得进入同账户同 Key 重试：代理链路未变化，重试只会
+		// 代理链路失败不得进入同账户重试：代理链路未变化，重试只会
 		// 重复打同一个坏代理并延迟代理记忆。直接落到下方代理导出/跳过臂。
 		if !proxyAttributed && in.requestLane == "text" && provenStartedTransportFailure && !neutralFirstByteDeadline &&
 			!c.firstByteDeadlineTriggeredRef.Load() && halfOpenLeaseUnclaimed(c.loop.halfOpenLease) {
@@ -1008,32 +936,10 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 		}
 		return errorKindHandled, errorStop{kind: errorStopSkipAccount}, nil
 	}
-	if !retryAnotherAccountApiKey {
-		in.failedAccountIDs[c.account.ID] = struct{}{}
-	}
-	if in.accountCircuitAttempt != nil && signal.Err() == nil && !deferredConfirmationFailure && !dialPhaseTransportFailure {
+	in.failedAccountIDs[c.account.ID] = struct{}{}
+	if in.accountCircuitAttempt != nil && signal.Err() == nil && !dialPhaseTransportFailure {
 		failure := circuitTransportFailure(err, lastMessageOf(*in.lastAttempt))
 		_, _ = in.accountCircuitAttempt.ReportTransportFailure(ctx, gatewaycircuit.TransportFailure{Kind: failure.kind, Reason: failure.reason})
-	}
-	if retryAnotherAccountApiKey {
-		if c.keyModelAttempt != nil {
-			_ = c.keyModelAttempt.ReportUpstreamNotComplete(ctx)
-		}
-		if shouldRetainTransportFailureForRecovery(c.upstreamURL, signal) &&
-			c.account.SelectedAPIKeyFingerprint != nil &&
-			!c.account.APIKeyRuntimeStateDisabled &&
-			len(c.account.APIKeys) > *c.loop.accountApiKeyAttemptCount &&
-			e.APIKeyEffects != nil {
-			observationEpoch := e.APIKeyEffects.CaptureFailureObservation(c.account)
-			*c.loop.pendingApiKeyFailuresRef = append(*c.loop.pendingApiKeyFailuresRef, PendingAccountApiKeyFailure{
-				Account:          c.account,
-				Status:           "temporary_unavailable",
-				ObservationEpoch: observationEpoch,
-				ErrorMessage:     err.Error(),
-			})
-		}
-		*c.loop.retryAccountApiKeyRef = true
-		return errorKindHandled, errorStop{kind: errorStopRetryKey}, nil
 	}
 	// BUG-0379 收口：错误臂尾部出口（派发器返回非 skip_account 的未知动作，
 	// 当前生产派发器不可达的防御性出口）不留许可悬挂——已证实上游启动未完成，

@@ -14,7 +14,6 @@ import (
 func gatewayaccounteffectsCapabilityKeyForW14E() gatewayaccounteffects.CapabilityKey {
 	return gatewayaccounteffects.CapabilityKey{
 		CredentialSourceAccountID: "w14e-km",
-		KeyFingerprint:            "fp",
 		ClientModel:               "gpt-x",
 		ClientEndpointFamily:      "chat_completions",
 		FinalUpstreamModel:        "gpt-x-up",

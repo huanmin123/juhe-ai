@@ -164,44 +164,16 @@ func TestW1ChainClientIPAvoidanceKeepsPriorityTiersWhenWholeTierAvoided(t *testi
 }
 
 func TestW1DispatchKeyProjectionHelpers(t *testing.T) {
-	// 持久化变更上下文：空 map → nil；非法 JSON → nil；合法 → 解码。
-	if chainMutationContextOf(nil) != nil || chainMutationContextOf(map[string]any{}) != nil {
-		t.Fatal("空 map 必须 nil")
-	}
-	if chainMutationContextOf(map[string]any{"quotaRecoveryMode": 1}) != nil {
-		t.Fatal("非法载荷必须 nil")
-	}
-	context := chainMutationContextOf(map[string]any{"quotaRecoveryMode": "daily_reset"})
-	if context == nil || context.QuotaRecoveryMode != "daily_reset" {
-		t.Fatalf("context = %+v", context)
-	}
-	if got := chainQuotaRecoveryModeOf(map[string]any{}); got != "" {
-		t.Fatalf("empty mode = %q", got)
-	}
-	if got := chainQuotaRecoveryModeOf(map[string]any{"quotaRecoveryMode": "duration"}); got != "duration" {
-		t.Fatalf("mode = %q", got)
-	}
-	// 观察纪元：空 / 非法 / 合法。
-	if chainObservationEpochPtrOf("") != nil || chainObservationEpochPtrOf("abc") != nil {
-		t.Fatal("空与非法必须 nil")
-	}
-	if got := chainObservationEpochPtrOf(" 42 "); got == nil || *got != 42 {
-		t.Fatalf("epoch = %v", got)
-	}
+	// （chainMutationContextOf / chainQuotaRecoveryModeOf /
+	// chainObservationEpochPtrOf / nilStringFrom 断言已随多 key 机制退役
+	// 删除，对应助手不再存在。）
 	// 空串指针助手。
-	if nilStringFrom("") != nil || nilStringFrom("  ") != nil || nilStringPtr("") != nil {
+	if nilStringPtr("") != nil {
 		t.Fatal("空白必须 nil")
 	}
-	if got := nilStringFrom("x"); got == nil || *got != "x" {
-		t.Fatalf("nilStringFrom = %v", got)
-	}
 	// 解引用助手。
-	if derefStringValue(nil) != "" || derefInt64Ptr2(nil) != 0 {
+	if derefInt64Ptr2(nil) != 0 {
 		t.Fatal("nil 解引用必须零值")
-	}
-	value := "v"
-	if derefStringValue(&value) != "v" {
-		t.Fatal("解引用必须取值")
 	}
 	number := int64(9)
 	if derefInt64Ptr2(&number) != 9 {

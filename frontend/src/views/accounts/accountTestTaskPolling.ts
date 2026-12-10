@@ -2,7 +2,6 @@ import type { AccountListItem, AccountTestResult, AccountTestTask } from '@/type
 
 import { type AccountTestEndpointMode, failedAccountTestResult } from './accountTestFlow'
 import {
-  accountTestApiKeyCount,
   accountTestQueuedWindowMs,
   accountTestTaskMaxWaitMs,
   waitForPollDelay
@@ -86,9 +85,7 @@ export async function waitForAccountTestResult(options: WaitForAccountTestResult
       onTaskSettled?.(task.id)
       return timeoutResult
     }
-    const keyCount = accountTestApiKeyCount(account)
     await waitForPollDelay(signal, accountTestRunRemainingWaitMs({
-      keyCount,
       runningObservedAtMs,
       submittedAtMs: options.submittedAtMs,
       status: task.status,
@@ -130,7 +127,7 @@ export function accountTestTaskTimeoutResult(input: AccountTestTimeoutWindowInpu
     return undefined
   }
   const effectiveMode = input.testEndpointMode === 'account_default' ? undefined : input.testEndpointMode
-  const maxWaitMs = accountTestTaskMaxWaitMs(effectiveMode, accountTestApiKeyCount(input.account))
+  const maxWaitMs = accountTestTaskMaxWaitMs(effectiveMode)
   if (Date.now() - runningObservedAtMs < maxWaitMs) {
     return undefined
   }
@@ -147,7 +144,6 @@ export function accountTestTaskTimeoutResult(input: AccountTestTimeoutWindowInpu
 
 /** 轮询间隔受剩余等待窗口约束：超出窗口即不再等待（下一轮循环由超时判定收口）。 */
 export function accountTestRunRemainingWaitMs(input: {
-  keyCount: number
   runningObservedAtMs?: number
   status: AccountTestTask['status']
   submittedAtMs: number
@@ -159,6 +155,6 @@ export function accountTestRunRemainingWaitMs(input: {
   if (input.status !== 'running' || input.runningObservedAtMs === undefined) {
     return 0
   }
-  return accountTestTaskMaxWaitMs(input.testEndpointMode, input.keyCount)
+  return accountTestTaskMaxWaitMs(input.testEndpointMode)
     - (Date.now() - input.runningObservedAtMs)
 }

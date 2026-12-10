@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountquality"
@@ -37,10 +36,6 @@ var ImageDiagnosticRetryTimeouts = []time.Duration{120 * time.Second}
 // 同链路同预算。
 var ConnectivityRetryTimeouts = []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second}
 
-// maxPoolKeyConcurrency 是多 Key 池模型测试的单阶段最大并发度；
-// 连接测试（ConnectivityOnly）严格保持逐 Key 串行（并发度 1）。
-const maxPoolKeyConcurrency = 3
-
 // StageProgress 描述分级诊断进入某阶段时的进度信息，供上层按需上报任务状态。
 type StageProgress struct {
 	Stage            int
@@ -58,13 +53,6 @@ type ProgressCallback func(StageProgress)
 type CandidateSource interface {
 	// LoadProbeView 返回探针所需的完整视图；账户/候选缺失时返回 (nil, nil)。
 	LoadProbeView(ctx context.Context, req accountquality.ProbeRequest) (*View, error)
-}
-
-// KeyEntry 是账户凭据池内的一个 API Key（等价 Node AccountApiKeyEntry）。
-type KeyEntry struct {
-	Key         string
-	Fingerprint string
-	Index       int
 }
 
 // ModelMapping 是账户模型映射的只读投影。它与业务表
@@ -123,11 +111,11 @@ type View struct {
 	// 映射；由共享 accountmodel.ResolveMapping 解析，未命中时保持请求原名。
 	ModelMappings []ModelMapping
 	// BaseURL 与凭据来自分组候选（授权实例取来源账户）。
+	// 账户多 key 退役（2026-12-10）：凭据池投影（APIKeyEntries/KeyEntry/
+	// FixedKey）随 Key 池机制退役，探针只消费账户唯一凭据 SelectedAPIKey。
 	BaseURL             string
 	Credentials         map[string]any
-	APIKeyEntries       []KeyEntry
-	SelectedAPIKey      string // 默认凭据（无 Key 池条目时使用）
-	FixedKey            *KeyEntry
+	SelectedAPIKey      string
 	QuotaRecoveryPolicy map[string]any
 	// NormalizeEndpointModes 是 credentials.supported_endpoint_modes 归一化后的
 	// 支持集合（由仓储层按协议归一化注入）。
@@ -226,10 +214,10 @@ func applyProbeModelOverride(view *View, req accountquality.ProbeRequest) {
 	}
 }
 
-// Probe 实现 accountquality.Prober。
-//   - Full=true：precheck 的 Key 池诊断（Node runAccountApiKeyPoolDiagnostic，
-//     allowSingleEntry）——对全部未禁用 Key 做分级尝试，任一成功即胜出；
-//   - Full=false：cooldown-retest 的单 Key 有限诊断（diagnostics=limited）。
+// Probe 实现 accountquality.Prober。账户多 key 退役（2026-12-10）：原 Full=true
+// 的 Key 池诊断（Node runAccountApiKeyPoolDiagnostic）与 Full=false 的单 Key
+// 有限诊断合并为账户唯一凭据（SelectedAPIKey）的分级诊断；Full 差异只保留
+// limited 失败文案脱敏。
 func (s *Service) Probe(ctx context.Context, req accountquality.ProbeRequest) (*accountquality.ProbeObservation, error) {
 	view, err := s.source.LoadProbeView(ctx, req)
 	if err != nil {
@@ -240,11 +228,7 @@ func (s *Service) Probe(ctx context.Context, req accountquality.ProbeRequest) (*
 		return nil, fmt.Errorf("账户 %s 不在当前分组或凭据不可用，无法执行网关测试", req.AccountID)
 	}
 	applyProbeModelOverride(view, req)
-	limited := !req.Full
-	if req.Full {
-		return s.probePool(ctx, view, false)
-	}
-	return s.probeFixedKey(ctx, view, view.FixedKey, limited, nil)
+	return s.probeFixedKey(ctx, view, !req.Full, nil)
 }
 
 // ProbeAccountView 供速度优先探针复用：按候选解析视图后发起完整诊断。
@@ -257,56 +241,45 @@ func (s *Service) ProbeAccountView(ctx context.Context, req accountquality.Probe
 		return nil, fmt.Errorf("账户 %s 不在当前分组或凭据不可用，无法执行网关测试", req.AccountID)
 	}
 	applyProbeModelOverride(view, req)
-	return s.probePool(ctx, view, false)
+	return s.probeFixedKey(ctx, view, false, nil)
 }
 
 // ManualDiagnostics 是手动账号测试的诊断入口（对齐 Node worker 侧
-// runOpenAIAccountTestWithoutStateMutation 的分支选择）：
-//   - api_key 类型且凭据池可测（>1 把 Key）→ Key 池完整诊断
-//     （Node runAccountApiKeyPoolTestIfNeeded → runAccountApiKeyPoolDiagnostic）；
-//   - 其余 → 单凭据分级诊断（testOpenAIAccountWithDiagnosticRetries 的
-//     stage 循环；limited 只影响失败文案脱敏）；
+// runOpenAIAccountTestWithoutStateMutation）：账户唯一凭据的分级诊断
+// （testOpenAIAccountWithDiagnosticRetries 的 stage 循环；limited 只影响失败
+// 文案脱敏）。原凭据池分支（>1 把 Key 时 runAccountApiKeyPoolDiagnostic 的
+// 并发池诊断与逐 Key 摘要）已随账户多 key 退役（2026-12-10）删除。
 //   - images_json 形态走单次 120s 长预算（Node accountImageDiagnosticRetryTimeoutMs），
 //     其余形态走 [20s, 30s, 40s] 分级（2026-10-07 随 BUG-0287 上调；连接测试
 //     视图另有专用 [10s, 20s, 30s]，见 ConnectivityRetryTimeouts）。
-func (s *Service) ManualDiagnostics(ctx context.Context, view *View, limited bool) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
+func (s *Service) ManualDiagnostics(ctx context.Context, view *View, limited bool) (*accountquality.ProbeObservation, error) {
 	return s.ManualDiagnosticsWithProgress(ctx, view, limited, nil)
 }
 
 // ManualDiagnosticsWithProgress 是带阶段进度回调的手动诊断入口。
-func (s *Service) ManualDiagnosticsWithProgress(ctx context.Context, view *View, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
+func (s *Service) ManualDiagnosticsWithProgress(ctx context.Context, view *View, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, error) {
 	if view == nil {
-		return nil, nil, errors.New("探针视图缺失")
+		return nil, errors.New("探针视图缺失")
 	}
 	staged := s.withScheduleForView(view)
-	if len(view.APIKeyEntries) > 1 {
-		return staged.probePoolDetailed(ctx, view, limited, onProgress)
-	}
-	if len(view.APIKeyEntries) > 0 {
-		observation, err := staged.probeFixedKey(ctx, view, &view.APIKeyEntries[0], limited, onProgress)
-		return observation, nil, err
-	}
-	// 无 Key 池条目：回落到调用方给定的默认凭据（entry=nil 表示"使用
-	// SelectedAPIKey"）。
-	observation, err := staged.probeFixedKey(ctx, view, nil, limited, onProgress)
-	return observation, nil, err
+	return staged.probeFixedKey(ctx, view, limited, onProgress)
 }
 
 // ManualConnectivityDiagnostics 是连接测试诊断入口：只验证凭证与上游可达性，
 // 不调用模型、不生成产物。模式由连接器注册表按账户已声明形态选择；Key 池、
 // 代理、分级超时与 limited 脱敏沿用 ManualDiagnostics 同一链路。
-func (s *Service) ManualConnectivityDiagnostics(ctx context.Context, view *View, limited bool) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
+func (s *Service) ManualConnectivityDiagnostics(ctx context.Context, view *View, limited bool) (*accountquality.ProbeObservation, error) {
 	return s.ManualConnectivityDiagnosticsWithProgress(ctx, view, limited, nil)
 }
 
 // ManualConnectivityDiagnosticsWithProgress 是带阶段进度回调的连接测试诊断入口。
-func (s *Service) ManualConnectivityDiagnosticsWithProgress(ctx context.Context, view *View, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
+func (s *Service) ManualConnectivityDiagnosticsWithProgress(ctx context.Context, view *View, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, error) {
 	if view == nil {
-		return nil, nil, errors.New("探针视图缺失")
+		return nil, errors.New("探针视图缺失")
 	}
 	mode, _, ok := ConnectivityProbeModeForView(view)
 	if !ok {
-		return nil, nil, errors.New("账户没有可用于连接测试的请求形态")
+		return nil, errors.New("账户没有可用于连接测试的请求形态")
 	}
 	stagedView := *view
 	stagedView.ConnectivityOnly = true
@@ -363,13 +336,11 @@ func stageProgressMode(view *View) EndpointMode {
 	return raw
 }
 
-// probeFixedKey 对单个固定凭据执行分级诊断（Node runAccountApiKeyPoolDiagnostic
-// 的 stage 循环：仅“真实上游尝试后超时”晋级下一阶段）。
-// entry 为 nil 时使用 view.SelectedAPIKey（oauth / google_oauth 单凭据臂；
-// Node testOpenAIAccountWithDiagnosticRetries 的凭据由网关按账户类型解析，
-// 不要求 API Key），凭据缺失由 executeAttempt 的凭据守卫以失败观测收口
-// （Node：网关链路内的凭据异常转为失败结果，不抛出队列错误）。
-func (s *Service) probeFixedKey(ctx context.Context, view *View, entry *KeyEntry, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, error) {
+// probeFixedKey 对账户唯一凭据（view.SelectedAPIKey）执行分级诊断
+// （Node testOpenAIAccountWithDiagnosticRetries 的 stage 循环：仅“真实上游
+// 尝试后超时”晋级下一阶段）。凭据缺失由 executeAttempt 的凭据守卫以失败
+// 观测收口（Node：网关链路内的凭据异常转为失败结果，不抛出队列错误）。
+func (s *Service) probeFixedKey(ctx context.Context, view *View, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, error) {
 	totalBudget := totalStageBudget(s.retryTimeouts)
 	mode := stageProgressMode(view)
 	connectivityOnly := view != nil && view.ConnectivityOnly
@@ -388,7 +359,7 @@ func (s *Service) probeFixedKey(ctx context.Context, view *View, entry *KeyEntry
 				ConnectivityOnly: connectivityOnly,
 			})
 		}
-		observation := s.attemptWithTimeout(ctx, view, entry, s.retryTimeouts[stage], limited)
+		observation := s.attemptWithTimeout(ctx, view, s.retryTimeouts[stage], limited)
 		lastObservation = observation
 		if observation.Result.Success {
 			return observation, nil
@@ -403,181 +374,9 @@ func (s *Service) probeFixedKey(ctx context.Context, view *View, entry *KeyEntry
 	return lastObservation, nil
 }
 
-// PoolKeyAttempt 是池诊断的单 Key 明细（manualtest 组装池摘要信封消费）。
-type PoolKeyAttempt struct {
-	Entry       KeyEntry
-	Observation *accountquality.ProbeObservation
-}
-
-// probePool 等价 runAccountApiKeyPoolDiagnostic 的阶段循环：每个 Key 维护
-// nextStage；同一阶段内模型测试按上限 3 并发尝试（连接测试串行），成功即胜出
-// 并取消同波次兄弟 Key，仅“真实上游尝试后超时”晋级下一阶段，其余结果视为该 Key 完成。
-func (s *Service) probePool(ctx context.Context, view *View, limited bool) (*accountquality.ProbeObservation, error) {
-	winner, _, err := s.probePoolDetailed(ctx, view, limited, nil)
-	return winner, err
-}
-
-// probePoolDetailed 返回胜出观测与已完成 Key 的明细（entry.index 升序，
-// 对齐 Node diagnostic.attempts 的排序契约）。
-func (s *Service) probePoolDetailed(ctx context.Context, view *View, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
-	entries := make([]KeyEntry, len(view.APIKeyEntries))
-	copy(entries, view.APIKeyEntries)
-	if len(entries) == 0 {
-		return nil, nil, errors.New("探针候选缺少可用 API Key")
-	}
-	type pendingKey struct {
-		entry     KeyEntry
-		nextStage int
-		completed bool
-	}
-	pending := make([]*pendingKey, len(entries))
-	results := make(map[int]*accountquality.ProbeObservation)
-	for index := range entries {
-		pending[index] = &pendingKey{entry: entries[index]}
-	}
-	totalBudget := totalStageBudget(s.retryTimeouts)
-	mode := stageProgressMode(view)
-	connectivityOnly := view != nil && view.ConnectivityOnly
-
-	var mu sync.Mutex
-	var winner *accountquality.ProbeObservation
-
-	for stage := 0; stage < len(s.retryTimeouts); stage++ {
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		stageItems := make([]*pendingKey, 0, len(pending))
-		for _, item := range pending {
-			if !item.completed && item.nextStage == stage {
-				stageItems = append(stageItems, item)
-			}
-		}
-		if len(stageItems) == 0 {
-			continue
-		}
-		if onProgress != nil {
-			onProgress(StageProgress{
-				Stage:            stage + 1,
-				TotalStages:      len(s.retryTimeouts),
-				StageTimeout:     s.retryTimeouts[stage],
-				TotalBudget:      totalBudget,
-				Mode:             mode,
-				ConnectivityOnly: connectivityOnly,
-			})
-		}
-
-		poolConcurrency := maxPoolKeyConcurrency
-		if connectivityOnly {
-			poolConcurrency = 1
-		}
-		if len(stageItems) < poolConcurrency {
-			poolConcurrency = len(stageItems)
-		}
-
-		stageCtx, cancelStage := context.WithCancel(ctx)
-		jobs := make(chan *pendingKey, len(stageItems))
-		for _, item := range stageItems {
-			jobs <- item
-		}
-		close(jobs)
-
-		stageTimeout := s.retryTimeouts[stage]
-		var wg sync.WaitGroup
-		for worker := 0; worker < poolConcurrency; worker++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for item := range jobs {
-					if stageCtx.Err() != nil {
-						return
-					}
-					observation := s.attemptWithTimeout(stageCtx, view, &item.entry, stageTimeout, limited)
-					if observation == nil {
-						continue
-					}
-					if observation.Result.Success {
-						mu.Lock()
-						if winner == nil {
-							winner = observation
-						}
-						item.completed = true
-						results[item.entry.Index] = observation
-						mu.Unlock()
-						cancelStage()
-						return
-					}
-					mu.Lock()
-					hasWinner := winner != nil
-					canceledByWinner := hasWinner &&
-						ctx.Err() == nil &&
-						stageCtx.Err() != nil &&
-						(observation.Evidence.Canceled ||
-							(!observation.Evidence.UpstreamCompleted &&
-								(observation.Evidence.UpstreamStatus == 0 ||
-									(observation.Evidence.UpstreamStatus >= 200 && observation.Evidence.UpstreamStatus < 300))))
-					if !canceledByWinner {
-						if observation.Evidence.TimedOut &&
-							observation.Evidence.HasRealUpstreamAttempt &&
-							stage+1 < len(s.retryTimeouts) {
-							item.nextStage = stage + 1
-						} else {
-							item.completed = true
-							results[item.entry.Index] = observation
-						}
-					}
-					mu.Unlock()
-				}
-			}()
-		}
-		wg.Wait()
-		cancelStage()
-
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		if winner != nil {
-			break
-		}
-	}
-	attempts := make([]PoolKeyAttempt, 0, len(results))
-	for index := range entries {
-		if observation, ok := results[entries[index].Index]; ok && observation != nil {
-			attempts = append(attempts, PoolKeyAttempt{Entry: entries[index], Observation: observation})
-		}
-	}
-	if winner != nil {
-		return winner, attempts, nil
-	}
-	// Node：winner 缺失时取首个完成结果（diagnostic?.winner?.value ?? diagnostic?.attempts[0]?.value，
-	// attempts 按 entry.index 升序）。
-	for _, attempt := range attempts {
-		return attempt.Observation, attempts, nil
-	}
-	return nil, attempts, errors.New("账户的 API Key 池诊断没有返回结果")
-}
-
-// attemptStaged 对单个 Key 走完整分级序列（Node 单 Key 的 stage 循环）。
-func (s *Service) attemptStaged(ctx context.Context, view *View, entry *KeyEntry) *accountquality.ProbeObservation {
-	var last *accountquality.ProbeObservation
-	for stage := 0; stage < len(s.retryTimeouts); stage++ {
-		observation := s.attemptWithTimeout(ctx, view, entry, s.retryTimeouts[stage], false)
-		last = observation
-		if observation == nil || observation.Result.Success {
-			return observation
-		}
-		escalate := observation.Evidence.TimedOut &&
-			observation.Evidence.HasRealUpstreamAttempt &&
-			stage+1 < len(s.retryTimeouts)
-		if !escalate {
-			return observation
-		}
-	}
-	return last
-}
-
 // attemptWithTimeout 以给定预算执行一次真实上游请求并分类结果
 // （等价 Node 单个 diagnostic attempt）。
-func (s *Service) attemptWithTimeout(ctx context.Context, view *View, entry *KeyEntry, timeout time.Duration, limited bool) *accountquality.ProbeObservation {
+func (s *Service) attemptWithTimeout(ctx context.Context, view *View, timeout time.Duration, limited bool) *accountquality.ProbeObservation {
 	if s.slots != nil {
 		select {
 		case s.slots <- struct{}{}:
@@ -602,7 +401,7 @@ func (s *Service) attemptWithTimeout(ctx context.Context, view *View, entry *Key
 			return canceledObservation(view)
 		}
 	}
-	attempt, err := s.executeAttempt(ctx, view, entry, timeout, limited)
+	attempt, err := s.executeAttempt(ctx, view, timeout, limited)
 	if err != nil {
 		return classifyAttemptError(view, err, timeout, limited, s.nowMS())
 	}
@@ -660,17 +459,16 @@ func upstreamAuthStrategy(view *View) upstreamenvelope.AuthStrategy {
 // 保留调用方职责（§3.2/§9.4）——探针内容、账户与凭据选择、transport、超时、
 // 重试、评分、结算；method、URL/query、标准/认证/身份头、body 编码与适配器
 // 包装全部由 Build 承担。
-func (s *Service) executeAttempt(ctx context.Context, view *View, entry *KeyEntry, timeout time.Duration, limited bool) (*accountquality.ProbeObservation, error) {
+func (s *Service) executeAttempt(ctx context.Context, view *View, timeout time.Duration, limited bool) (*accountquality.ProbeObservation, error) {
 	routedView, endpointMode, model, routeErr := resolveProbeView(view)
 	if routeErr != nil {
 		return nil, routeErr
 	}
 	protocol := DiagnosticProtocol(protocolCodeForView(routedView))
 	challenge := CreateOutputChallenge()
+	// 账户多 key 退役（2026-12-10）：凭据恒取账户唯一 api_key（原
+	// entry.Key 池条目覆盖分支删除）。
 	apiKey := view.SelectedAPIKey
-	if entry != nil {
-		apiKey = entry.Key
-	}
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, errors.New("探针候选缺少可用凭据")
 	}

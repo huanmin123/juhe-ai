@@ -5,7 +5,7 @@ package accounts
 // tooltip（最近检查/HTTP 状态/错误码/traceId/下次检查）不可见。本文件锁定：
 //   - 合成纯函数分支（healthObservation 成功/失败/HTTP 状态/错误码/traceId、
 //     schedule none/scheduled/due_waiting、label/reason 优先级、
-//     runtime_*/api_key_pool_unavailable 不产 probe、observationId 派生稳定）；
+//     runtime_* 不产 probe、observationId 派生稳定）；
 //   - 列表端到端（扩列后 ListPage 返回 availabilityPresentation、缺列行降级、
 //     合成发生在批次一 effective 重算之后）。
 //
@@ -56,7 +56,6 @@ func TestPresentationMappingVocabulary(t *testing.T) {
 		{"schedule_out_of_window", "out_of_window", "none"},
 		{"instance_unschedulable", "disabled", "enable_account"},
 		{"instance_expired", "expired", "renew_authorization"},
-		{"api_key_pool_unavailable", "key_pool_unavailable", "retry_check"},
 		{"runtime_degraded", "degraded", "restore_account"},
 		{"runtime_local_suppressed", "avoided", "restore_account"},
 		{"runtime_half_open", "verifying", "none"},
@@ -194,9 +193,8 @@ func TestSchedulePayloadStateBranches(t *testing.T) {
 }
 
 // TestAvailabilityProbeFactsGating locks the hasProbeFact gate：
-// 仅 instance_pending_test 产出 activation_check 探针；runtime_* /
-// api_key_pool_unavailable 不产 probe（jobs 同款门控），source_* 恒 nil
-// （gateway 不产出该状态族，分支不移植）。
+// 仅 instance_pending_test 产出 activation_check 探针；runtime_* 不产 probe
+// （jobs 同款门控），source_* 恒 nil（gateway 不产出该状态族，分支不移植）。
 func TestAvailabilityProbeFactsGating(t *testing.T) {
 	now := time.Now()
 	row := presentationRowFor("acc-gate")
@@ -227,7 +225,7 @@ func TestAvailabilityProbeFactsGating(t *testing.T) {
 		t.Fatalf("observation 与 next 均缺应不产探针（缺列行降级）：%v", neither)
 	}
 
-	for _, status := range []string{"api_key_pool_unavailable", "runtime_half_open", "runtime_degraded",
+	for _, status := range []string{"runtime_half_open", "runtime_degraded",
 		"runtime_precheck_failed", "instance_error", "available", "source_error", "source_pending_test"} {
 		if probe := availabilityProbeFacts(status, row, now); probe != nil {
 			t.Fatalf("%s 不应产 probe：%v", status, probe)

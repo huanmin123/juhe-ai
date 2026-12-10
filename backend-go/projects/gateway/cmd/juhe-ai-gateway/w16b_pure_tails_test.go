@@ -24,8 +24,7 @@ package main
 //  6. compose_account_test_local.go wireInProcessAccountTestDispatch 的队列
 //     env 非法值 fail-closed 臂（基线 180-182）。
 //  7. compose_account_reads.go authorizationStatsSourceAdapter 读错误透传臂
-//     与 wireAccountReadCompanions 空 secret 的 accountkeystates 构造错误臂
-//     （基线 31-33 / 60-62）。
+//     （wireAccountReadCompanions 空 secret 失败臂已随多 key 机制退役删除。）
 //
 // 隔离说明：数据库臂使用 pgtestkit 隔离 PG 库与关闭句柄，不触碰任何真实
 // 数据库与 Redis 实例；不改变任何全局状态（os.Args/env 用 t.Setenv）。
@@ -36,9 +35,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
-
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authz"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -176,19 +172,6 @@ func TestW16BAccountReadCompanionsArms(t *testing.T) {
 		t.Fatalf("关闭句柄必须报错, got %+v", stats)
 	}
 
-	// wireAccountReadCompanions 空 secret：accountkeystates.NewStore 构造失败
-	// （60-62）。业务/授权 store 用独立有效 pgtestkit 隔离 PG 库打开。
-	db := pgtestkit.New(t)
-	accountStore, err := accounts.NewStore(db, "w16b-secret", time.Now, func(kind string) string { return kind })
-	if err != nil {
-		t.Fatalf("create account store: %v", err)
-	}
-	validAuthz, err := authz.NewStore(db, time.Now)
-	if err != nil {
-		t.Fatalf("create valid authz store: %v", err)
-	}
-	composed := &composition{db: db}
-	if err := wireAccountReadCompanions(composed, accountStore, validAuthz, ""); err == nil {
-		t.Fatal("空 secret 必须让 keyStates 构造失败")
-	}
+	// （wireAccountReadCompanions 空 secret 失败臂已随多 key 机制退役删除：
+	// keyStates 构造摘除后该函数无 error 返回、无 secret 参数。）
 }

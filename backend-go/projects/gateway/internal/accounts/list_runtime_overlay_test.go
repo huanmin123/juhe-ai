@@ -1,12 +1,16 @@
 package accounts
 
 // 列表运行态 overlay 回归（缺陷修复批次一，修复前必红）：管理面账户列表此前
-// 从不返回 runtimeAvailability / circuitSummary / apiKeyRuntime，被熔断或
-// 运行态抑制的账户在列表显示为"可调度"（effectiveAvailability 恒实例臂），
-// 前端运行态色、探针 tooltip 与"重新验证 Key 池"入口不可见。本文件锁定：
-//   - 四字段（三 overlay + effectiveAvailability 运行态分支）的投影与降级；
+// 从不返回 runtimeAvailability / circuitSummary，被熔断或运行态抑制的账户在
+// 列表显示为"可调度"（effectiveAvailability 恒实例臂），前端运行态色与
+// 探针 tooltip 不可见。本文件锁定：
+//   - overlay 字段（runtimeAvailability / circuitSummary +
+//     effectiveAvailability 运行态分支）的投影与降级；
 //   - runtimeKey 派生（owner 行=账户 id；authorized 实例行=authorized 键）；
 //   - nil 端口 / 读失败的字段缺席降级（页面不 500）。
+//
+// （apiKeyRuntime 池摘要 overlay 与"重新验证 Key 池"入口已随多 key 机制
+// 退役删除，对应断言一并摘除。）
 //
 // 禁止 go test 的批次约束下由主代理统一执行；下列"修复前必红"注释逐一给出
 // 修复前会失败的断言依据。
@@ -51,22 +55,6 @@ func (f *fakeCircuitSummarySource) LoadCircuitSummariesByRuntimeKeys(_ context.C
 	return f.byKeys, nil
 }
 
-// fakeAPIKeyRuntimeSummarySource records the requested account ids and serves
-// a fixed pool summary map.
-type fakeAPIKeyRuntimeSummarySource struct {
-	requested [][]string
-	byIDs     map[string]AccountApiKeyRuntimeSummaryPublic
-	err       error
-}
-
-func (f *fakeAPIKeyRuntimeSummarySource) LoadAPIKeyRuntimeSummariesByAccountIds(_ context.Context, accountIDs []string) (map[string]AccountApiKeyRuntimeSummaryPublic, error) {
-	f.requested = append(f.requested, append([]string(nil), accountIDs...))
-	if f.err != nil {
-		return nil, f.err
-	}
-	return f.byIDs, nil
-}
-
 func overlayListItems(t *testing.T, env *testEnv, path string) map[string]map[string]any {
 	t.Helper()
 	code, payload := env.do(t, http.MethodGet, path, "")
@@ -77,12 +65,11 @@ func overlayListItems(t *testing.T, env *testEnv, path string) map[string]map[st
 }
 
 // TestListPageHydratesRuntimeOverlay locks the batch overlay: the owner row
-// with all three facts carries runtimeAvailability + circuitSummary +
-// apiKeyRuntime, effectiveAvailability 重算命中 api_key_pool 分支（分支顺序：
-// 实例臂 → api_key_pool → runtime，池全不可用先于运行态抑制），normal 的
-// circuit 摘要保持缺席。
+// with both facts carries runtimeAvailability + circuitSummary，
+// effectiveAvailability 重算命中 runtime 分支（实例臂 → runtime），normal 的
+// circuit 摘要保持缺席。（apiKeyRuntime 池摘要臂已随多 key 机制退役删除。）
 //
-// 修复前必红：ListItem 无三个 overlay 字段（JSON 缺键），且
+// 修复前必红：ListItem 无两个 overlay 字段（JSON 缺键），且
 // effectiveAvailability.status 恒 "available"（实例臂）——两处断言都失败。
 func TestListPageHydratesRuntimeOverlay(t *testing.T) {
 	env := newTestEnv(t)
@@ -97,9 +84,6 @@ func TestListPageHydratesRuntimeOverlay(t *testing.T) {
 	env.store.SetCircuitSummarySource(&fakeCircuitSummarySource{byKeys: map[string]AccountCircuitSummaryPublic{
 		"acc-ov-1": {Status: "avoided", Reason: "connect_failed", Since: "2026-10-03T00:00:01.000Z", NextCheckAt: "2026-10-03T00:01:00.000Z"},
 		"acc-ov-2": {Status: "normal"},
-	}})
-	env.store.SetAPIKeyRuntimeSummarySource(&fakeAPIKeyRuntimeSummarySource{byIDs: map[string]AccountApiKeyRuntimeSummaryPublic{
-		"acc-ov-1": {Total: 3, Active: 0, TemporaryUnavailable: 1, RateLimited: 1, Error: 1, Unavailable: 3, AllUnavailable: true, NextProbeAt: "2026-10-03T01:00:00.000Z"},
 	}})
 
 	items := overlayListItems(t, env, "/__aisys__/api/accounts")
@@ -119,30 +103,15 @@ func TestListPageHydratesRuntimeOverlay(t *testing.T) {
 	if circuit["status"] != "avoided" || circuit["reason"] != "connect_failed" || circuit["nextCheckAt"] != "2026-10-03T00:01:00.000Z" {
 		t.Fatalf("circuitSummary 形状不符：%v", circuit)
 	}
-	keyRuntime, ok := item["apiKeyRuntime"].(map[string]any)
-	if !ok {
-		t.Fatalf("apiKeyRuntime 应出现：%v", item)
-	}
-	if keyRuntime["total"] != float64(3) || keyRuntime["active"] != float64(0) ||
-		keyRuntime["temporaryUnavailable"] != float64(1) || keyRuntime["rateLimited"] != float64(1) ||
-		keyRuntime["error"] != float64(1) || keyRuntime["disabled"] != float64(0) ||
-		keyRuntime["unavailable"] != float64(3) || keyRuntime["allUnavailable"] != true {
-		t.Fatalf("apiKeyRuntime 形状不符（前 8 字段必须齐备）：%v", keyRuntime)
-	}
-	if keyRuntime["nextProbeAt"] != "2026-10-03T01:00:00.000Z" {
-		t.Fatalf("apiKeyRuntime.nextProbeAt：%v", keyRuntime)
-	}
 	effective := item["effectiveAvailability"].(map[string]any)
-	if effective["available"] != false || effective["status"] != "api_key_pool_unavailable" ||
-		effective["blockerScope"] != "api_key_pool" ||
-		effective["reason"] != "账户内 3 个 API Key 均不可用，后台探测恢复前不会参与调度" ||
-		effective["retryAt"] != "2026-10-03T01:00:00.000Z" {
-		t.Fatalf("effectiveAvailability 应重算 api_key_pool 分支：%v", effective)
+	if effective["available"] != false || effective["status"] != "runtime_local_suppressed" ||
+		effective["blockerScope"] != "runtime" {
+		t.Fatalf("effectiveAvailability 应重算 runtime 抑制分支：%v", effective)
 	}
 
-	// 无运行态事实的行：三字段缺席（JSON 键集回归），effective 保持基线。
+	// 无运行态事实的行：两字段缺席（JSON 键集回归），effective 保持基线。
 	other := items["acc-ov-2"]
-	requireMissingKeys(t, other, "runtimeAvailability", "circuitSummary", "apiKeyRuntime")
+	requireMissingKeys(t, other, "runtimeAvailability", "circuitSummary")
 	otherEffective := other["effectiveAvailability"].(map[string]any)
 	if otherEffective["available"] != true || otherEffective["status"] != "available" {
 		t.Fatalf("无事实行 effective 应保持基线可调度：%v", otherEffective)
@@ -153,15 +122,10 @@ func TestListPageHydratesRuntimeOverlay(t *testing.T) {
 	if len(runtimeSource.requested) != 1 || len(runtimeSource.requested[0]) != 2 {
 		t.Fatalf("runtime 源应一次批量读 2 键：%v", runtimeSource.requested)
 	}
-	keySource := env.store.apiKeyRuntimeSummarySource.(*fakeAPIKeyRuntimeSummarySource)
-	if len(keySource.requested) != 1 || len(keySource.requested[0]) != 2 {
-		t.Fatalf("apiKeyRuntime 源应一次批量读 2 id：%v", keySource.requested)
-	}
 }
 
 // TestListPageRuntimeDegradedBranchKeepsAvailable locks the degraded branch:
-// runtime_degraded 不阻断（available=true、色 gold、blockerScope=runtime），
-// 且 api_key_pool 未全不可用时不产出池分支。
+// runtime_degraded 不阻断（available=true、色 gold、blockerScope=runtime）。
 //
 // 修复前必红：effective.status 恒 "available"，runtime_degraded 分支不可达。
 func TestListPageRuntimeDegradedBranchKeepsAvailable(t *testing.T) {
@@ -172,9 +136,6 @@ func TestListPageRuntimeDegradedBranchKeepsAvailable(t *testing.T) {
 
 	env.store.SetRuntimeAvailabilitySource(&fakeRuntimeAvailabilitySource{byKeys: map[string]AccountRuntimeAvailabilityPublic{
 		"acc-ov-deg": {Status: "degraded"},
-	}})
-	env.store.SetAPIKeyRuntimeSummarySource(&fakeAPIKeyRuntimeSummarySource{byIDs: map[string]AccountApiKeyRuntimeSummaryPublic{
-		"acc-ov-deg": {Total: 2, Active: 2, Unavailable: 0, AllUnavailable: false},
 	}})
 
 	items := overlayListItems(t, env, "/__aisys__/api/accounts")
@@ -224,7 +185,7 @@ func TestListPageRuntimeOverlayNilPortsKeepFieldsAbsent(t *testing.T) {
 
 	items := overlayListItems(t, env, "/__aisys__/api/accounts")
 	item := items["acc-ov-nil"]
-	requireMissingKeys(t, item, "runtimeAvailability", "circuitSummary", "apiKeyRuntime")
+	requireMissingKeys(t, item, "runtimeAvailability", "circuitSummary")
 	if effective := item["effectiveAvailability"].(map[string]any); effective["available"] != true {
 		t.Fatalf("nil 端口 effective 应保持基线：%v", effective)
 	}
@@ -240,11 +201,10 @@ func TestListPageRuntimeOverlaySourceErrorDegrades(t *testing.T) {
 	env.seedAccount(t, "acc-ov-err", adminID, "ov-err", "active")
 	env.store.SetRuntimeAvailabilitySource(&fakeRuntimeAvailabilitySource{err: errors.New("runtime down")})
 	env.store.SetCircuitSummarySource(&fakeCircuitSummarySource{err: errors.New("control plane down")})
-	env.store.SetAPIKeyRuntimeSummarySource(&fakeAPIKeyRuntimeSummarySource{err: errors.New("key states down")})
 
 	items := overlayListItems(t, env, "/__aisys__/api/accounts")
 	item := items["acc-ov-err"]
-	requireMissingKeys(t, item, "runtimeAvailability", "circuitSummary", "apiKeyRuntime")
+	requireMissingKeys(t, item, "runtimeAvailability", "circuitSummary")
 	if effective := item["effectiveAvailability"].(map[string]any); effective["available"] != true {
 		t.Fatalf("读失败 effective 应保持基线：%v", effective)
 	}
@@ -253,7 +213,8 @@ func TestListPageRuntimeOverlaySourceErrorDegrades(t *testing.T) {
 // TestListPageAuthorizedInstanceRuntimeOverlayKeyDerivation locks the
 // authorized-instance derivation: the overlay keys must use
 // `{id}:authorized:{systemAccountId}:{boundGroupId}:{authorizationId}`（绑定
-// 齐全时）且 apiKeyRuntime 解析到来源账户 id——派生键不命中即字段缺席。
+// 齐全时）——派生键不命中即字段缺席。（apiKeyRuntime 来源账户解析已随
+// 多 key 机制退役删除。）
 //
 // 修复前必红：overlay 字段不存在，且 effective.status 恒基线实例臂。
 func TestListPageAuthorizedInstanceRuntimeOverlayKeyDerivation(t *testing.T) {
@@ -288,10 +249,6 @@ func TestListPageAuthorizedInstanceRuntimeOverlayKeyDerivation(t *testing.T) {
 	env.store.SetRuntimeAvailabilitySource(&fakeRuntimeAvailabilitySource{byKeys: map[string]AccountRuntimeAvailabilityPublic{
 		derivedKey: {Status: "local_suppressed", Reason: "实例行运行态抑制"},
 	}})
-	env.store.SetAPIKeyRuntimeSummarySource(&fakeAPIKeyRuntimeSummarySource{byIDs: map[string]AccountApiKeyRuntimeSummaryPublic{
-		// 池摘要按来源账户 id 读（jobs apiKeyRuntimeAccountIDOf 语义）。
-		"acc-rt-src": {Total: 2, Active: 1, TemporaryUnavailable: 1, Unavailable: 1, AllUnavailable: false},
-	}})
 
 	env.login(t, "member1", "member-pass", "user")
 	items := overlayListItems(t, env, "/__aisys__/api/my-accounts")
@@ -308,9 +265,6 @@ func TestListPageAuthorizedInstanceRuntimeOverlayKeyDerivation(t *testing.T) {
 	}
 	if runtime["status"] != "local_suppressed" || runtime["reason"] != "实例行运行态抑制" {
 		t.Fatalf("authorized 行 runtimeAvailability 形状不符：%v", runtime)
-	}
-	if keyRuntime, ok := instance["apiKeyRuntime"].(map[string]any); !ok || keyRuntime["total"] != float64(2) {
-		t.Fatalf("authorized 行 apiKeyRuntime 应解析来源账户 id：%v", instance)
 	}
 	effective := instance["effectiveAvailability"].(map[string]any)
 	if effective["available"] != false || effective["status"] != "runtime_local_suppressed" ||
@@ -351,14 +305,8 @@ func TestListItemRuntimeKeyDerivation(t *testing.T) {
 	if got := listItemRuntimeKey(noGroup); got != "acc-2" {
 		t.Fatalf("缺分组应回落：%q", got)
 	}
-	// apiKeyRuntime 查找 id：实例行解析来源账户，owner 行用自身。
-	instance := ListItem{ID: "acc-3", AuthorizationInstanceSourceAccountID: strPtr("acc-src")}
-	if got := listItemAPIKeyRuntimeAccountID(instance); got != "acc-src" {
-		t.Fatalf("实例行池摘要应解析来源账户 id：%q", got)
-	}
-	if got := listItemAPIKeyRuntimeAccountID(owner); got != "acc-1" {
-		t.Fatalf("owner 行池摘要应用自身 id：%q", got)
-	}
+	// （apiKeyRuntime 池摘要 id 解析断言已随多 key 机制退役删除。）
+	_ = owner
 }
 
 // strPtr is the local string pointer helper（invalidation_test.go 的 stringPtr

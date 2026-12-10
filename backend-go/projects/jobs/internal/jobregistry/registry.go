@@ -265,8 +265,17 @@ func ScheduledEntries() []Entry {
 			JobName: "account-api-key-cooldown-retest", Category: CategoryScheduled, Kind: "probe", DefaultRole: "ops-worker",
 			Hotspot: true, SingleOwner: false, Shardable: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
 			Writes:   []string{"business:account_api_key_runtime_states", "usage-catalog:usage_records"},
-			GoStatus: GoWired, GoPackage: "accountquality + proberepo + accountprobe",
-			GoBinding: "CooldownRetestRunner 经组合根接线：CooldownCandidateSource（到期候选 claim CAS）与 CooldownMutation（record/defer + config_revision CAS）由 proberepo 提供，探针走 accountprobe limited 诊断",
+			GoStatus: GoEliminatedByDesign, GoPackage: "accountquality + proberepo + accountprobe",
+			// 账户多 key 退役（2026-12-10 设计 §5.7/§7.3）：key 级冷却复测道
+			// （CooldownRetestRunner 扫描 + 异步队列，读写
+			// account_api_key_runtime_states）随该表 schema rev46 DROP 与
+			// api_keys 凭据池整体退役；账户级冷却恢复由 J1 冷却恢复道
+			// （accounthealth scheduler 候选 SQL + gateway markAccountCooldown）
+			// 承载。本条目保留为 eliminated 记录：告警/审计面按 job 名排除
+			// （与 usage-hot-window-refresh 的 eliminated 形态一致，T334 类
+			// stats_job_state 遗留游标告警同规则排除），组合根不再装配该 worker，
+			// 也不得按本条目重建装配。
+			GoBinding: "revision 46 两表退役后整体移除：key 级冷却复测无运行时读方，worker 不再装配；账户级恢复走 J1 冷却恢复道",
 		},
 		{
 			JobName: "normal-route-speed-first-recovery-probe", Category: CategoryScheduled, Kind: "probe", DefaultRole: "ops-worker",
@@ -402,10 +411,15 @@ func QueueEntries() []Entry {
 			GoBinding: "Go 网关与统计库同进程共享 DB，额度判定走统计库精确读；Node 每分钟快照构建 IPC 生产者未迁移"},
 		{JobName: "manual-account-test-queue", Category: CategoryLocalQueue, Kind: "probe", DefaultRole: "ops-worker",
 			Writes: []string{"business:account_test_tasks"}, GoStatus: GoOwnedElsewhere, GoPackage: "gateway（共享 backend-go-platform/accounttest）",
-			GoBinding: "ManualTestQueue 引擎 + manualtestrepo 双模仓储 + manualtest 执行器全链路随 gateway 组合根长驻（Start 启动维护 + sweep + Run 消费），诊断经 accountprobe.ManualDiagnostics（Key 池 / 单凭据分级）；jobs 不再运行本队列"},
+			GoBinding: "ManualTestQueue 引擎 + manualtestrepo 双模仓储 + manualtest 执行器全链路随 gateway 组合根长驻（Start 启动维护 + sweep + Run 消费），诊断经 accountprobe.ManualDiagnostics（账户唯一凭据分级；原 Key 池分支随账户多 key 退役删除）；jobs 不再运行本队列"},
 		{JobName: "account-api-key-cooldown-retest-queue", Category: CategoryLocalQueue, Kind: "probe", DefaultRole: "ops-worker",
 			Hotspot: true, LeaseRequired: true, Writes: []string{"business:account_api_key_runtime_states", "usage-catalog:usage_records"},
-			GoStatus: GoWired, GoPackage: "accountquality + proberepo + accountprobe", GoBinding: "CooldownRetestRunner 队列随组合根探针家族接线执行"},
+			// GoEliminatedByDesign（账户多 key 退役，2026-12-10）：RetryQueue
+			// 本体保留（speed-first 恢复探针消费），key 级冷却复测队列随
+			// account_api_key_runtime_states 表（schema rev46 DROP）与
+			// CooldownRetestRunner 整体退役；告警/审计按 job 名排除（与上方
+			// scheduled 条目同规则）。
+			GoStatus: GoEliminatedByDesign, GoPackage: "accountquality + proberepo + accountprobe", GoBinding: "revision 46 表退役后整体移除：队列与 runner 不再装配，账户级恢复走 J1 冷却恢复道"},
 		{JobName: "account-quality-failure-precheck-queue", Category: CategoryLocalQueue, Kind: "probe", DefaultRole: "ops-worker",
 			LeaseRequired: true, Writes: []string{"business:accounts"}, GoStatus: GoWired, GoPackage: "accountquality + proberepo + accountprobe",
 			GoBinding: "PrecheckRunner 队列随组合根探针家族接线执行"},

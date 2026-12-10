@@ -12,9 +12,9 @@ package accounthealth
 // terminal ignored receipt + 水位打标路径，不触达 accounts 行锁链）。
 
 import (
-	"fmt"
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"

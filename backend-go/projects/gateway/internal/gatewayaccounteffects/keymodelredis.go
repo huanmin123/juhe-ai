@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
+	"github.com/redis/go-redis/v9"
 )
 
 // KeyModelRedisGroup mirrors the redis group name shared with Node
@@ -361,22 +361,13 @@ func (s *RedisKeyModelRuntimeStore) RecordMainProbeFailure(ctx context.Context, 
 	return err
 }
 
-// ClearMainProbeFence implements KeyModelRuntimeStore.
-func (s *RedisKeyModelRuntimeStore) ClearMainProbeFence(ctx context.Context, fence KeyModelFenceReference, winnerKeyFingerprint string) (bool, error) {
+// ClearMainProbeFence implements KeyModelRuntimeStore. 多 key 退役后无获胜者
+// 指纹比对：fence 归属只按 capabilityHash + ownerID 判定（原 winnerKeyFingerprint
+// 参数与 fence.KeyFingerprint 比对随 key 维度删除），Lua 脚本与键结构不变。
+func (s *RedisKeyModelRuntimeStore) ClearMainProbeFence(ctx context.Context, fence KeyModelFenceReference) (bool, error) {
 	hash, err := requiredCapabilityHash(fence.CapabilityHash)
 	if err != nil {
 		return false, err
-	}
-	keyFingerprint, err := requireKeyModelText(fence.KeyFingerprint, "keyFingerprint")
-	if err != nil {
-		return false, err
-	}
-	winner, err := requireKeyModelText(winnerKeyFingerprint, "winnerKeyFingerprint")
-	if err != nil {
-		return false, err
-	}
-	if keyFingerprint != winner {
-		return false, nil
 	}
 	if !isSafeInteger(fence.DispatchRevision) || fence.DispatchRevision < 1 {
 		return false, nil
@@ -429,14 +420,18 @@ func (s *RedisKeyModelRuntimeStore) DeferMainProbeFence(ctx context.Context, fen
 	return value == 1, nil
 }
 
-// ClaimJ1Confirmation implements KeyModelRuntimeStore.
+// ClaimJ1Confirmation implements KeyModelRuntimeStore. 多 key 退役后无 key
+// 维度：原 `j1-confirmation` 哨兵 KeyFingerprint 字段随 CapabilityKey 收口
+// 删除，哨兵改为账户维度占位——其余必填字段沿用同一 `j1-confirmation` 占位
+// 文本，Redis 键结构（prefix:j1Confirmation:sourceHash:revision）与 Lua 脚本
+// 参数不变；sourceHash 值随 capability hash 算法变更整体失配（迁移窗按前缀
+// 清理，限频状态可重建）。
 func (s *RedisKeyModelRuntimeStore) ClaimJ1Confirmation(ctx context.Context, sourceAccountID string, dispatchRevision int64) (bool, error) {
 	if _, err := requireKeyModelText(sourceAccountID, "credentialSourceAccountId"); err != nil {
 		return false, err
 	}
 	sourceHash, err := CapabilityHash(CapabilityKey{
 		CredentialSourceAccountID: sourceAccountID,
-		KeyFingerprint:            "j1-confirmation",
 		ClientModel:               "j1-confirmation",
 		ClientEndpointFamily:      "j1-confirmation",
 		FinalUpstreamModel:        "j1-confirmation",
@@ -519,6 +514,17 @@ func toAnySlice(values []string) []any {
 		out = append(out, value)
 	}
 	return out
+}
+
+// mustJSON 序列化 Lua cjson 线形态载荷（原 apikeytransient.go 共享 helper，
+// key 池退役后由 key-model 失败意图写入唯一消费；marshal 失败即 panic——
+// 输入是受控结构体，不存在运行时失败路径）。
+func mustJSON(value any) string {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	return string(encoded)
 }
 
 // recordKeyModelFailureScript mirrors recordKeyModelFailureScript byte for

@@ -103,7 +103,7 @@ func TestRunInputsRenewsOwnerLeaseAcrossBatch(t *testing.T) {
 // input 按 fence 既有语义落 Errors（input1 的 outcome 写入与 input2 的账户
 // 租约获取都被 owner/fence 校验拒绝）——fence 是失租的最终防线，本测试
 // 锁定的是「不再浪费上游调用」与「剩余 inputs 计入 Skipped」两条新增契约
-//（5 inputs 串行：失租置位后 index=2 的检查点 break，remaining=2 计入
+// （5 inputs 串行：失租置位后 index=2 的检查点 break，remaining=2 计入
 // Skipped；input2 恰在置位前越过检查点、走 skipped 计数 + Errors，1+2=3）。
 func TestRunInputsStopsRemainingInputsWhenOwnerLeaseLost(t *testing.T) {
 	store := openKitPostgresStore(t)

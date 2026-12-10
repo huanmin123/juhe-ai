@@ -251,9 +251,6 @@ func TestW14ESuppressionFilterWithoutPredicate(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestW14EScopeRequiredParts(t *testing.T) {
-	if _, err := ScopeKey(Scope{Kind: ScopeKindKey, AccountRuntimeKey: "acc", KeyFingerprint: " "}); err == nil {
-		t.Fatal("key scope without fingerprint must fail")
-	}
 	if _, err := ScopeKey(Scope{Kind: ScopeKindProtocolModel, AccountRuntimeKey: "acc", ProtocolProfile: "p", RequestLane: LaneText}); err == nil {
 		t.Fatal("protocol scope without model bucket must fail")
 	}

@@ -367,45 +367,19 @@ func TestW1ObserveSpeedFirstResponseOutcome(t *testing.T) {
 }
 
 // TestW1ConfirmProtocolSuccessSideEffects 覆盖最终协议成功结算（D-111）：
-// 非 ProtocolValidatedSuccess 直接返回；Key 侧结算钩子的缺席、成功与失败臂
-// （失败只告警，不改写已提交响应）。锁复位/半开确认属「租约仍在行上」的
-// 确认集，已拆至 confirmLeaseBoundSuccessSideEffects（BUG-0377 P3-6），由
-// TestW1ConfirmLeaseBoundSuccessSideEffects 覆盖。
+// 非 ProtocolValidatedSuccess 直接返回。（Key 侧结算钩子的缺席、成功与失败
+// 臂已随多 key 机制退役删除；锁复位/半开确认属「租约仍在行上」的确认集，
+// 已拆至 confirmLeaseBoundSuccessSideEffects（BUG-0377 P3-6），由
+// TestW1ConfirmLeaseBoundSuccessSideEffects 覆盖。）
 func TestW1ConfirmProtocolSuccessSideEffects(t *testing.T) {
 	loop, _ := w1LoopWithEngine(t, &w1FakeLocks{})
-	calls := 0
-	mkConfirm := func() func() error {
-		return func() error { calls++; return errors.New("结算失败") }
-	}
 	handlingPlain := gatewayresponse.UpstreamResponseHandlingResult{}
 	dispatched := gatewaydispatch.UpstreamDispatchResult{}
-	// 未过协议门：任何钩子都不得调用。
+	// 未过协议门：直接返回。
 	loop.confirmProtocolSuccessSideEffects(context.Background(), dispatched, handlingPlain)
-	if calls != 0 {
-		t.Fatalf("协议门必须拦截调用 = %d", calls)
-	}
 	handling := gatewayresponse.UpstreamResponseHandlingResult{ProtocolValidatedSuccess: true}
 	// 钩子全部缺席：安全。
 	loop.confirmProtocolSuccessSideEffects(context.Background(), dispatched, handling)
-	// 钩子全部失败：只告警。
-	dispatchedErr := gatewaydispatch.UpstreamDispatchResult{
-		ConfirmSameAccountApiKeyFailures: mkConfirm(),
-		ConfirmAccountAPIKeySuccess:      mkConfirm(),
-	}
-	loop.confirmProtocolSuccessSideEffects(context.Background(), dispatchedErr, handling)
-	if calls != 2 {
-		t.Fatalf("失败结算必须全部触发 = %d", calls)
-	}
-	// 钩子全部成功。
-	ok := 0
-	dispatchedOK := gatewaydispatch.UpstreamDispatchResult{
-		ConfirmSameAccountApiKeyFailures: func() error { ok++; return nil },
-		ConfirmAccountAPIKeySuccess:      func() error { ok++; return nil },
-	}
-	loop.confirmProtocolSuccessSideEffects(context.Background(), dispatchedOK, handling)
-	if ok != 2 {
-		t.Fatalf("成功结算必须全部触发 = %d", ok)
-	}
 }
 
 // TestW1ConfirmLeaseBoundSuccessSideEffects 覆盖租约相关成功确认集

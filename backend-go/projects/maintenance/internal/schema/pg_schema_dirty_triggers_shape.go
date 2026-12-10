@@ -12,13 +12,18 @@ import "strings"
 // health_check_supported_model_id，均在 rev30 回写步骤 42703 中断），而
 // 为每个途经时点冻结一层文本不可维护。
 //
-// 落地：pg_schema_business_tables.go 该语句的 DO 包装按 accounts 列形状四选一——
+// 落地：pg_schema_business_tables.go 该语句的 DO 包装按 accounts 列形状五选一——
 //   - account_type 在位（fresh bootstrap 库、revision 38 更名后到 rev39 前）：
 //     执行 fresh 原文（语句内 verbatim 保留；revision 45 起 fresh 建表无
-//     vendor_code，原文 ROW 比较同步去引用，fresh 库 bootstrap 形状与 digest
-//     不变）；
-//   - account_type 缺席且 vendor_code 缺席（revision 45 删列后的目标形状，
-//     fresh 库 upgrade 路径同形状）：执行
+//     vendor_code，原文 ROW 比较同步去引用；revision 46 起 fresh 建表无
+//     account_api_key_runtime_states，原文同步去 key 池触发器与函数，fresh 库
+//     bootstrap 形状与 digest 不变）；
+//   - account_type 缺席、vendor_code 缺席且 key 池运行态表缺席（revision 46
+//     删表后的目标形状，fresh 库 upgrade 路径同形状）：执行
+//     DirtyTriggersStatementRev46SQL（无 key 池触发器与函数，臂内附带卸载
+//     残留函数）；
+//   - account_type 缺席、vendor_code 缺席且 key 池运行态表在位（revision 45
+//     存量形状，破坏相 DROP 之前的加法相途经形态）：执行
 //     DirtyTriggersStatementRev45SQL（ROW 比较不再引用 vendor_code）；
 //   - account_type 缺席且 vendor_code 在位且 health_check_supported_model_id
 //     在位（revision 39-44 存量形状）：执行
@@ -641,6 +646,22 @@ BEGIN
     WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
       AND column_name = 'account_type'
   ) THEN
+`
+
+// dirtyTriggersShapeGuardRev46Head 是 DO 块中 revision 46 臂的判定头：
+// account_type 缺席（revision 39 已 DROP）、vendor_code 缺席（revision 45 已
+// DROP）且 account_api_key_runtime_states 缺席（revision 46 破坏相已 DROP，
+// to_regclass 双探针之一）时安装 DirtyTriggersStatementRev46SQL。判定必须先
+// 于 rev45 臂——rev46 后存量库若先落 rev45 臂会执行 CREATE TRIGGER
+// account_list_availability_api_key_runtime ON account_api_key_runtime_states，
+// 表已不存在直接 42P01 中断 ensure。rev45 存量库（key 池运行态表仍在位）跳过
+// 本臂走 rev45 臂；rev39-44 存量库（vendor_code 在位）跳过前两臂。
+const dirtyTriggersShapeGuardRev46Head = `
+  ELSIF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
+      AND column_name = 'vendor_code'
+  ) AND to_regclass('juhe_business.account_api_key_runtime_states') IS NULL THEN
 `
 
 // dirtyTriggersShapeGuardRev45Head 是 DO 块中 revision 45 臂的判定头：
@@ -1300,3 +1321,41 @@ var DirtyTriggersStatementRev45SQL = strings.ReplaceAll(
 	strings.ReplaceAll(DirtyTriggersStatementRev39SQL,
 		"\n    new_accounts.vendor_code,\n", "\n"),
 	"\n    old_accounts.vendor_code,\n", "\n")
+
+// dirtyTriggersStatementRev46RuntimeFunctionBlock / dirtyTriggersStatement-
+// Rev46RuntimeTriggerBlock 是 revision 46 派生时从 Rev45SQL 原位删除的两段
+// （逐字取自 Rev39SQL 冻结文本，不得改写）：key 池运行态触发器函数与
+// account_list_availability_api_key_runtime 触发器随
+// account_api_key_runtime_states 表退役（AI账户多key退役与批量多账户创建
+// 设计 §7.3）。两段都以换行界定，删除后其余行间空行保持原样。
+const dirtyTriggersStatementRev46RuntimeFunctionBlock = `
+CREATE OR REPLACE FUNCTION account_list_availability_runtime_state_dirty_trigger()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = juhe_business, public
+AS $function$
+BEGIN
+  PERFORM juhe_business.account_list_availability_mark_dirty_accounts(ARRAY[COALESCE(NEW.account_id, OLD.account_id)], 'api_key_runtime_changed');
+  RETURN COALESCE(NEW, OLD);
+END;
+$function$;
+`
+
+const dirtyTriggersStatementRev46RuntimeTriggerBlock = `DROP TRIGGER IF EXISTS account_list_availability_api_key_runtime ON account_api_key_runtime_states;
+CREATE TRIGGER account_list_availability_api_key_runtime
+AFTER INSERT OR UPDATE OR DELETE ON account_api_key_runtime_states
+FOR EACH ROW EXECUTE FUNCTION account_list_availability_runtime_state_dirty_trigger();
+`
+
+// DirtyTriggersStatementRev46SQL 是 revision 46（account-apikey-pool-retirement，
+// AI账户多key退役与批量多账户创建设计 §7.3）目标形状的账户列表可用性脏标记
+// 触发器组最终文本：与 Rev45SQL 相比去掉 key 池运行态触发器及其函数，并在
+// 尾部附带卸载升级前残留的函数（破坏相 DROP TABLE 已让表上触发器随表消失，
+// 函数成为无依赖死代码，IF EXISTS 幂等）。由 Rev45SQL 单点运行时派生（原位
+// 删除两段 + 追加卸载行），杜绝三份长文本手工漂移；rev46 臂（key 池运行态表
+// 缺席）安装本文本。不得与 Rev45SQL/Rev39SQL/LegacySQL 互相同步。
+var DirtyTriggersStatementRev46SQL = strings.ReplaceAll(
+	strings.ReplaceAll(DirtyTriggersStatementRev45SQL,
+		dirtyTriggersStatementRev46RuntimeFunctionBlock, ""),
+	dirtyTriggersStatementRev46RuntimeTriggerBlock, "") +
+	"DROP FUNCTION IF EXISTS juhe_business.account_list_availability_runtime_state_dirty_trigger();\n"

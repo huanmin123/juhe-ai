@@ -532,12 +532,13 @@ func AdaptChannelSource(input any, mode string, state *AdapterState) {
 			continue
 		}
 		apiKeys := sourceAPIKeyList(record["key"])
-		if len(apiKeys) == 0 || len(apiKeys) > 10 {
-			if len(apiKeys) == 0 {
-				skipSourceRecord(state, index+1, "Channel 缺少 API Key")
-			} else {
-				skipSourceRecord(state, index+1, "Channel API Key 数量超过 10 条")
-			}
+		if len(apiKeys) == 0 {
+			skipSourceRecord(state, index+1, "Channel 缺少 API Key")
+			continue
+		}
+		if len(apiKeys) > 1 {
+			// 多 key 退役设计 §5.8：多 key 记录整条拒绝，提示拆分为单 Key 行。
+			skipSourceRecord(state, index+1, "Channel "+multiKeyRetiredImportMessage)
 			continue
 		}
 		baseURL := sourceText(record["base_url"])
@@ -553,7 +554,7 @@ func AdaptChannelSource(input any, mode string, state *AdapterState) {
 			name = fmt.Sprintf("%s Channel %d", SourceLabel(mode), index+1)
 		}
 		channelModels := sourceModelStrings(record["models"])
-		account, skipReason := buildSourceAPIKeyAccount(apiKeys, baseURL, name,
+		account, skipReason := buildSourceAPIKeyAccount(apiKeys[0], baseURL, name,
 			sourceGroupName(record["group"], fmt.Sprintf("%s 导入", SourceLabel(mode))),
 			normalizeChannelStatus(record["status"]), "", 0, 0, -1, "", "", channelModels, "")
 		if account == nil {
@@ -650,12 +651,13 @@ func AdaptCPAAPIKeyEntry(value any, index int, label, groupName, baseURL string,
 		keyValue = firstPresent(record, "api-key", "api_key", "key")
 	}
 	apiKeys := sourceAPIKeyList(keyValue)
-	if len(apiKeys) == 0 || len(apiKeys) > 10 {
-		if len(apiKeys) == 0 {
-			skipSourceRecord(state, index, "缺少 API Key")
-		} else {
-			skipSourceRecord(state, index, "API Key 数量超过 10 条")
-		}
+	if len(apiKeys) == 0 {
+		skipSourceRecord(state, index, "缺少 API Key")
+		return
+	}
+	if len(apiKeys) > 1 {
+		// 多 key 退役设计 §5.8：多 key 记录整条拒绝，提示拆分为单 Key 行。
+		skipSourceRecord(state, index, multiKeyRetiredImportMessage)
 		return
 	}
 	// record may be a nil map: reads stay nil-safe and firstSourceText skips
@@ -668,7 +670,7 @@ func AdaptCPAAPIKeyEntry(value any, index int, label, groupName, baseURL string,
 		skipSourceRecord(state, index, "API Key Base URL 不符合上游地址策略")
 		return
 	}
-	account, skipReason := buildSourceAPIKeyAccount(apiKeys, resolved,
+	account, skipReason := buildSourceAPIKeyAccount(apiKeys[0], resolved,
 		fmt.Sprintf("%s %d", label, index), groupName, "active", "", 0, 0, -1, "", "", models, vendorHint)
 	if account == nil {
 		skipSourceRecord(state, index, skipReason)
@@ -701,19 +703,31 @@ type adaptedAccountInput struct {
 	models []string
 }
 
+// multiKeyRetiredImportMessage 是导入通道的多 Key 拒绝文案（多 key 退役设计
+// §5.8）：多 key 场景由批量创建多账户承接，导入只接受单 Key 记录。
+const multiKeyRetiredImportMessage = "多 API Key 账户已退役：请将每把 Key 拆分为独立的单 Key 账户行后导入"
+
 func adaptAPIKeyAccount(input adaptedAccountInput, state *AdapterState) (map[string]any, string) {
 	countIgnoredRecordKeys(input.credentials, map[string]bool{
 		"api_key": true, "api_keys": true, "key": true, "base_url": true,
 	}, state)
-	apiKeys := sourceAPIKeyList(firstPresent(input.credentials, "api_key", "api_keys", "key"))
-	if len(apiKeys) == 0 || len(apiKeys) > 10 {
+	// 导入凭证含 api_keys 一律报错（多 key 退役设计 §5.8）：不做池搬运，
+	// 提示拆分为单 key 账户行；CCS 强制 failover 改写随多 Key 退役删除。
+	if list, ok := input.credentials["api_keys"].([]any); ok && len(list) >= 1 {
+		return nil, multiKeyRetiredImportMessage
+	}
+	apiKeys := sourceAPIKeyList(firstPresent(input.credentials, "api_key", "key"))
+	if len(apiKeys) == 0 {
 		return nil, "缺少可用 API Key"
+	}
+	if len(apiKeys) > 1 {
+		return nil, multiKeyRetiredImportMessage
 	}
 	baseURL := sourceText(input.credentials["base_url"])
 	if baseURL != "" && !SafeSourceBaseURL(baseURL, state) {
 		return nil, "Base URL 不符合上游地址策略"
 	}
-	return buildSourceAPIKeyAccount(apiKeys, baseURL, input.name, input.groupName, input.status,
+	return buildSourceAPIKeyAccount(apiKeys[0], baseURL, input.name, input.groupName, input.status,
 		input.proxyRef, input.concurrency, input.rpm, input.priority, input.notes, input.accountExpires,
 		input.models, "")
 }
@@ -741,7 +755,9 @@ func applySourceConnections(account map[string]any, baseURL, preset string) {
 
 // buildSourceAPIKeyAccount mirrors buildApiKeyAccount: absent numeric fields
 // use the -1 sentinel and stay out of the document. rpm 走 0 哨兵（>0 才写
-// rpmLimit，见 AI账户每分钟请求上限设计 §6.4）。
+// rpmLimit，见 AI账户每分钟请求上限设计 §6.4）。apiKey 是唯一上游凭据（多
+// key 退役设计 §5.8）：调用方在上游拒绝多 key 记录，本函数不再写池键与
+// 强制 failover 策略。
 //
 // 供应商身份不再固定 openai：按来源模型列表经 vendorinfer 推断十家真实厂商（generic 不参与推断），
 // 用 registry 的 openai_v1 preset 与对应档案字面量落 providerCode /
@@ -749,7 +765,7 @@ func applySourceConnections(account map[string]any, baseURL, preset string) {
 // 派生 connection_driver_code 连接驱动列），不再落 accounts.vendor_code 列
 // （该列停写退役）。无法确定、跨厂商冲突或无兼容 preset 时返回
 // (nil, reason)，调用方跳过该条来源记录并把原因写入报告（含模型样本）。
-func buildSourceAPIKeyAccount(apiKeys []string, baseURL, name, groupName, status, proxyRef string, concurrency, rpm, priority int, notes, accountExpires string, models []string, vendorHint string) (map[string]any, string) {
+func buildSourceAPIKeyAccount(apiKey, baseURL, name, groupName, status, proxyRef string, concurrency, rpm, priority int, notes, accountExpires string, models []string, vendorHint string) (map[string]any, string) {
 	target, skipReason := resolveSourceVendor(vendorHint, models)
 	if skipReason != "" {
 		return nil, skipReason
@@ -766,19 +782,11 @@ func buildSourceAPIKeyAccount(apiKeys []string, baseURL, name, groupName, status
 		"status":       status,
 		"groupName":    groupName,
 		"credentials": map[string]any{
-			"api_key":  apiKeys[0],
+			"api_key":  apiKey,
 			"base_url": baseURL,
 		},
 	}
 	applySourceConnections(account, baseURL, target.Preset)
-	if len(apiKeys) > 1 {
-		list := make([]any, 0, len(apiKeys))
-		for _, key := range apiKeys {
-			list = append(list, key)
-		}
-		account["credentials"].(map[string]any)["api_keys"] = list
-		account["credentials"].(map[string]any)["api_key_strategy"] = "failover"
-	}
 	if proxyRef != "" {
 		account["proxyRef"] = proxyRef
 	}

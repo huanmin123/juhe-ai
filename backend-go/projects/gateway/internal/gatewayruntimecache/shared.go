@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	redis "github.com/redis/go-redis/v9"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
+	redis "github.com/redis/go-redis/v9"
 )
 
 // SharedCache mirrors the Node createSharedJsonCache surface actually used by

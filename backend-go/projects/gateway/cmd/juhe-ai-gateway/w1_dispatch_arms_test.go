@@ -13,13 +13,11 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayclientip"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
@@ -88,13 +86,6 @@ func (p *w1fAffinityPort) ForgetAsync(_ context.Context, sessionKey, accountID s
 	return nil
 }
 
-func (p *w1fAffinityPort) StickyApiKeyFingerprintAsync(context.Context, string, string) string {
-	return ""
-}
-
-func (p *w1fAffinityPort) RememberApiKeyFingerprintAsync(context.Context, string, string, string) {
-}
-
 // w1fAccountView 是 gatewayresponse.AccountView 的非 OpenAI 实现（窄口回落
 // 分支覆盖）。
 type w1fAccountView struct {
@@ -152,91 +143,8 @@ func w1fImageBodyRequest(t *testing.T, path string, rawBody []byte, parsed map[s
 // chain_dispatch.go：mutation context / epoch / deref 辅助
 // ---------------------------------------------------------------------------
 
-func TestW1FDispatchMutationContextArms(t *testing.T) {
-	t.Run("空映射保持 nil", func(t *testing.T) {
-		if chainMutationContextOf(nil) != nil {
-			t.Fatalf("nil 映射必须返回 nil")
-		}
-		if chainMutationContextOf(map[string]any{}) != nil {
-			t.Fatalf("空映射必须返回 nil")
-		}
-		if mode := chainQuotaRecoveryModeOf(nil); mode != "" {
-			t.Fatalf("nil 映射的恢复模式 = %q, want 空串", mode)
-		}
-	})
-
-	t.Run("字段名大小写不敏感投影", func(t *testing.T) {
-		context := chainMutationContextOf(map[string]any{
-			"authority":         "confirmed_same_account_key_rotation",
-			"trafficSource":     "gateway",
-			"quotaRecoveryMode": "explicit_reset",
-		})
-		if context == nil {
-			t.Fatal("合法映射必须投影成功")
-		}
-		if context.Authority != gatewayaccounteffects.MutationAuthorityConfirmedSameAccountKeyRotation {
-			t.Fatalf("authority = %q", context.Authority)
-		}
-		if context.TrafficSource != "gateway" {
-			t.Fatalf("trafficSource = %q", context.TrafficSource)
-		}
-		if context.QuotaRecoveryMode != gatewayaccounteffects.QuotaRecoveryMode("explicit_reset") {
-			t.Fatalf("quotaRecoveryMode = %q", context.QuotaRecoveryMode)
-		}
-		if mode := chainQuotaRecoveryModeOf(map[string]any{"quotaRecoveryMode": "generic"}); mode != "generic" {
-			t.Fatalf("恢复模式 = %q, want generic", mode)
-		}
-	})
-
-	t.Run("marshal 失败回落 nil", func(t *testing.T) {
-		if context := chainMutationContextOf(map[string]any{"bad": make(chan int)}); context != nil {
-			t.Fatalf("不可编码载荷必须返回 nil, got %+v", context)
-		}
-	})
-
-	t.Run("字段类型不匹配回落 nil", func(t *testing.T) {
-		// 数字写入 string 字段：marshal 成功但 unmarshal 失败。
-		if context := chainMutationContextOf(map[string]any{"authority": 123}); context != nil {
-			t.Fatalf("类型不匹配必须返回 nil, got %+v", context)
-		}
-		if mode := chainQuotaRecoveryModeOf(map[string]any{"quotaRecoveryMode": 123}); mode != "" {
-			t.Fatalf("类型不匹配的恢复模式 = %q, want 空串", mode)
-		}
-	})
-
-	t.Run("observation epoch 归一化", func(t *testing.T) {
-		if chainObservationEpochPtrOf("") != nil {
-			t.Fatalf("空串必须返回 nil")
-		}
-		if chainObservationEpochPtrOf("   ") != nil {
-			t.Fatalf("纯空白必须返回 nil")
-		}
-		if chainObservationEpochPtrOf("abc") != nil {
-			t.Fatalf("非数字必须返回 nil")
-		}
-		parsed := chainObservationEpochPtrOf(" 456 ")
-		if parsed == nil || *parsed != 456 {
-			t.Fatalf("epoch = %+v, want 456", parsed)
-		}
-	})
-}
-
-func TestW1FDispatchDerefHelpers(t *testing.T) {
-	value := "x"
-	number := int64(9)
-	if derefStringValue(nil) != "" || derefStringValue(&value) != "x" {
-		t.Fatalf("derefStringValue 分支错误")
-	}
-	if derefInt64Ptr2(nil) != 0 || derefInt64Ptr2(&number) != 9 {
-		t.Fatalf("derefInt64Ptr2 分支错误")
-	}
-	if derefInt64(nil) != 0 || derefInt64(&number) != 9 {
-		t.Fatalf("derefInt64 分支错误")
-	}
-	if bodyOf(nil) != nil {
-		t.Fatalf("bodyOf(nil) 必须返回 nil")
-	}
-}
+// （chain_dispatch.go 的 mutation context / quota recovery mode /
+// observation epoch 投影助手已随多 key 机制退役删除，对应分支单测一并删除。）
 
 func TestW1FAvoidanceAccountsProjection(t *testing.T) {
 	binding := "sys-bind"
@@ -423,116 +331,6 @@ func TestW1FResponseAccountEffectsNoOps(t *testing.T) {
 		t.Fatalf("未知视图回落 = %+v ok %v, want ID 回落且 ok=false", fallback, ok)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// chain_dispatch.go：账户 API Key 运行态写侧桥（真 SQLite store）
-// ---------------------------------------------------------------------------
-
-func TestW1FAccountAPIKeyWriterSQLite(t *testing.T) {
-	fixture := newErrorPolicyEffectsFixture(t)
-	keyStates := fixture.keyStates
-	ctx := context.Background()
-
-	// 既有夹具表缺生产 DDL 的 last_success_at 列；RecordSuccess 的 upsert
-	// 会写该列，这里在测试内补齐（不改既有夹具文件）。
-	if _, err := fixture.db.Exec(`ALTER TABLE account_api_key_runtime_states ADD COLUMN last_success_at TEXT`); err != nil {
-		t.Fatalf("补齐 last_success_at 列: %v", err)
-	}
-
-	fingerprint := keyStates.FingerprintAPIKey("sk-pool-1")
-	poolAccount := gatewayruntimecache.OpenAIAccountSecret{
-		ID:                        "acc_w1f_writer",
-		SystemAccountID:           "sys_owner",
-		VendorCode:                "gpt",
-		ProtocolCode:              "openai",
-		APIKeys:                   []string{"sk-pool-1", "sk-pool-2"},
-		SelectedAPIKeyFingerprint: &fingerprint,
-	}
-	writer := &chainAccountAPIKeyWriter{keyStates: keyStates}
-
-	// 非 pool 账户（单 Key）保持跳过语义。
-	singleFingerprint := keyStates.FingerprintAPIKey("sk-single")
-	single := poolAccount
-	single.ID = "acc_w1f_single"
-	single.APIKeys = []string{"sk-single"}
-	single.SelectedAPIKeyFingerprint = &singleFingerprint
-	skipped, err := writer.RecordFailure(ctx, gatewayaccounteffects.AccountAPIKeyFailureWrite{
-		Account: single,
-		Input: gatewayaccounteffects.AccountAPIKeyFailureWriteInput{
-			Status:     gatewayaccounteffects.APIKeyStatusRateLimited,
-			ObservedAt: "2026-09-01T10:00:00.000Z",
-		},
-	})
-	if err != nil {
-		t.Fatalf("单 Key 写入: %v", err)
-	}
-	if skipped.Changed || skipped.SkippedReason == nil || *skipped.SkippedReason != "not_api_key_pool_account" {
-		t.Fatalf("单 Key 结果 = %+v, want 未变更且带跳过原因", skipped)
-	}
-
-	// pool 账户失败写入：状态/错误来源/指纹落库。
-	cooldownUntil := "2026-09-01T11:00:00.000Z"
-	failure, err := writer.RecordFailure(ctx, gatewayaccounteffects.AccountAPIKeyFailureWrite{
-		Account: poolAccount,
-		Input: gatewayaccounteffects.AccountAPIKeyFailureWriteInput{
-			Status:        gatewayaccounteffects.APIKeyStatusRateLimited,
-			StatusCode:    int64PtrOf(429),
-			ErrorCode:     strPtr("rate_limit_exceeded"),
-			ErrorMessage:  strPtr("上游限流"),
-			TraceID:       strPtr("trace-w1f"),
-			CooldownUntil: &cooldownUntil,
-			ObservedAt:    "2026-09-01T10:00:00.000Z",
-		},
-	})
-	if err != nil {
-		t.Fatalf("失败写入: %v", err)
-	}
-	if !failure.Changed || failure.SkippedReason != nil {
-		t.Fatalf("失败写入结果 = %+v, want 已变更无跳过", failure)
-	}
-	var status, cooldown, errorCode, errorMessage, traceID, storedFingerprint string
-	if err := fixture.db.QueryRow(`SELECT status, cooldown_until, last_error_code, last_error_message, last_trace_id, key_fingerprint
-		FROM account_api_key_runtime_states WHERE account_id = ?`, poolAccount.ID).
-		Scan(&status, &cooldown, &errorCode, &errorMessage, &traceID, &storedFingerprint); err != nil {
-		t.Fatalf("读取失败状态行: %v", err)
-	}
-	if status != "rate_limited" {
-		t.Fatalf("状态 = %q, want rate_limited", status)
-	}
-	if cooldown == "" || storedFingerprint != fingerprint {
-		t.Fatalf("冷却/指纹 = %q/%q, want 非空且指纹一致", cooldown, storedFingerprint)
-	}
-	if errorCode != "rate_limit_exceeded" || errorMessage != "上游限流" || traceID != "trace-w1f" {
-		t.Fatalf("失败来源 = %q/%q/%q", errorCode, errorMessage, traceID)
-	}
-
-	// 成功写入：状态复位、冷却清空、成功计数累加。
-	success, err := writer.RecordSuccess(ctx, gatewayaccounteffects.AccountAPIKeySuccessWrite{
-		Account:    poolAccount,
-		ObservedAt: "2026-09-01T12:00:00.000Z",
-	})
-	if err != nil {
-		t.Fatalf("成功写入: %v", err)
-	}
-	if !success.Changed || success.SkippedReason != nil {
-		t.Fatalf("成功写入结果 = %+v, want 已变更无跳过", success)
-	}
-	var activeStatus string
-	var successCount int
-	var clearedCooldown sql.NullString
-	if err := fixture.db.QueryRow(`SELECT status, success_count, cooldown_until
-		FROM account_api_key_runtime_states WHERE account_id = ?`, poolAccount.ID).
-		Scan(&activeStatus, &successCount, &clearedCooldown); err != nil {
-		t.Fatalf("读取成功状态行: %v", err)
-	}
-	if activeStatus != "active" || successCount != 1 || clearedCooldown.Valid {
-		t.Fatalf("成功复位 = %q/%d/%+v, want active/1/NULL", activeStatus, successCount, clearedCooldown)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// chain_preflight.go：超限自动降级拒绝
-// ---------------------------------------------------------------------------
 
 func TestW1FImagePreflightOversizedAutoDowngrade(t *testing.T) {
 	megabytes := int64(1)

@@ -19,7 +19,7 @@ package main
 //     错误臂、newChainListAvailabilityDirtyMarker 闭包错误臂。
 //  4. 组合根直驱 composeChainRuntimeServices（PG fixture schema +
 //     memory/redis 驱动轴变体）覆盖 quota shared namespace、key-model
-//     选择器错误臂与 keyStates/效果链运行态失效闭包。
+//     选择器错误臂。keyStates/效果链运行态失效闭包已随多 key 机制退役删除。
 //
 // 恒不可达守卫登记（证据见各块注释，未硬凑）：
 //   - chain_apikey_rotation_redis.go 74（INCR ≥ 1 + Lua 取模非负，
@@ -47,7 +47,7 @@ package main
 //     空/解析，circuit 先失败）、497（newChainAccountCircuitService 的
 //     URL 判空与 327 行 circuit 相同，capacity/closedRetention 为常量，
 //     NewCircuitService 零值 options 不报错）、664（NewIdentityService
-//     仅在空 secret 报错，空 secret 已在 606 行 accountkeystates.NewStore
+//     仅在空 secret 报错
 //     先失败）、681（NewAffinityService 的 validateIdentitySecret 同空
 //     secret 条件，同上先失败）、526（ProxyHealthService 的唯一 logWarn
 //     触发点是上游桶避让 TTL 到期后的半开探测租约发放，需要桶先进入
@@ -68,7 +68,7 @@ package main
 //     已取消即返回 aborted；Acquire 与 321 行之间无挂起点，同帧内
 //     ctx 无法从 nil 变为 cancelled，除非引入并发取消的非确定性时序）。
 //     （w3 保留：该分支是并发取消测试手段的限制，不是死代码，维持登记）
-//   - chain_error_policy_effects.go 189（accountkeystates.NewStore 仅在
+//   - chain_error_policy_effects.go 189（
 //     db==nil / 空 secret 报错，172/175 行已先守卫）、782
 //     （Go 1.24+ crypto/rand.Read 恒成功）。
 //   - chain_account_locks.go 530（NormalizeLockRetryIntervalSeconds
@@ -110,7 +110,6 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountkeystates"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayclientip"
@@ -511,24 +510,8 @@ func (w2aErrResult) RowsAffected() (int64, error) {
 	return 0, errors.New("w2a: rows affected unavailable")
 }
 
-// ---------------------------------------------------------------------------
-// chain_apikey_rotation_redis.go：63（ctx == nil 守卫）
-// ---------------------------------------------------------------------------
-
-func TestW2AAPIKeyRotationNilContextGuard(t *testing.T) {
-	counter := &chainAPIKeyRotationRedisCounter{client: w2aRefusedRedisClient()}
-	defer func() { _ = counter.client.Close() }()
-	// ctx 为 nil 且 modulo > 0：63-65 行把 nil 换成 context.Background()，
-	// 随后脚本执行在拒连客户端上失败（68-73 行错误出口）。
-	_, err := counter.NextIndex(nil, "w2a-acc", "juhe-ai:{dev}:w2a-rot", 5)
-	if err == nil {
-		t.Fatalf("NextIndex with nil ctx on refused client must fail")
-	}
-	// modulo <= 0 的直通臂（57-59 行）保持既有覆盖。
-	if index, err := counter.NextIndex(context.Background(), "w2a-acc", "juhe-ai:{dev}:w2a-rot", 0); err != nil || index != 0 {
-		t.Fatalf("modulo<=0 must return 0,nil, got %d,%v", index, err)
-	}
-}
+// （chain_apikey_rotation_redis.go 的 ctx == nil 守卫单测已随多 key 机制
+// 退役整文件删除而一并删除。）
 
 // ---------------------------------------------------------------------------
 // chain_turn_retry_redis.go：137（CompareSetJSON marshal 错误）、167（OrNil
@@ -749,35 +732,10 @@ func TestW2AErrorPolicyEffectsBridgeClosures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build bridge: %v", err)
 	}
-	// 构造池账户指纹（accountkeystates 与 effects 同 secret 同派生）。
-	probe, err := accountkeystates.NewStore(accountkeystates.Config{DB: db, Secret: "w2a-bridge-secret", Now: time.Now})
-	if err != nil {
-		t.Fatalf("build probe store: %v", err)
-	}
-	entries := probe.AccountAPIKeyEntries(map[string]any{"api_keys": []any{"sk-w2a-a", "sk-w2a-b"}})
-	if len(entries) == 0 {
-		t.Fatalf("no api key entries derived")
-	}
-	fingerprint := entries[0].Fingerprint
-	account := gatewaydispatch.AccountCandidate{
-		ID:                        "w2a-pool-acc",
-		SystemAccountID:           "sys_owner",
-		VendorCode:                "openai",
-		ProtocolCode:              "openai",
-		ProtocolVersion:           "v1",
-		APIKeys:                   []string{"sk-w2a-a", "sk-w2a-b"},
-		SelectedAPIKeyFingerprint: &fingerprint,
-	}
-	// keyStates.RecordFailure 落库成功 → finishMutation → inval 闭包
-	//（183-184，composed.Bus 非 nil，K5 Invalidate 也执行）。
-	if err := bridge.RecordKeyScopedQuotaFailure(context.Background(), account, accountErrorPolicyDecision{QuotaRecoveryMode: "generic"}, chainErrorPolicyFailureInput{
-		StatusCode:    429,
-		HasStatusCode: true,
-		TraceID:       "w2a-trace",
-	}); err != nil {
-		t.Fatalf("record key scoped quota failure: %v", err)
-	}
-	// 直接触发 invalidateRuntime 的 bus 分支（739-741）。
+	// （原 keyStates.RecordFailure 落库 → finishMutation → inval 闭包断言已随
+	// 多 key 机制退役删除：RecordKeyScopedQuotaFailure 端口删除。）
+	_ = db
+	// 直接触发 invalidateRuntime 的 bus 分支。
 	concreteBridge, ok := bridge.(*chainErrorPolicyEffectsBridge)
 	if !ok {
 		t.Fatalf("bridge must be the concrete effects bridge, got %T", bridge)
@@ -1218,36 +1176,7 @@ func TestW2AComposeRuntimeInvalidationClosures(t *testing.T) {
 	}
 	defer services.Close()
 
-	// 派生池账户 Key 指纹（与 effects 内部 keyStates 同 secret 同派生）。
-	probe, err := accountkeystates.NewStore(accountkeystates.Config{DB: db, Secret: cfg.Secret, Now: time.Now})
-	if err != nil {
-		t.Fatalf("probe store: %v", err)
-	}
-	entries := probe.AccountAPIKeyEntries(map[string]any{"api_keys": []any{"sk-w2a-compose-a", "sk-w2a-compose-b"}})
-	if len(entries) == 0 {
-		t.Fatalf("no fingerprint derived")
-	}
-	fingerprint := entries[0].Fingerprint
-	account := gatewayruntimecache.OpenAIAccountSecret{
-		ID:                        "w2a-compose-pool",
-		SystemAccountID:           "sys_owner",
-		VendorCode:                "openai",
-		ProtocolCode:              "openai",
-		ProtocolVersion:           "v1",
-		APIKeys:                   []string{"sk-w2a-compose-a", "sk-w2a-compose-b"},
-		SelectedAPIKeyFingerprint: &fingerprint,
-	}
-	// effects.RecordFailure（memory 驱动 = 同步写）：显式用户策略授权
-	// 上下文让守卫放行持久写 → keyStates.RecordFailure 落库 changed →
-	// markRuntimeStateChanged → keyStates 失效闭包（600-603）→
-	// effects.invalidateRuntimeCache（613-616）。
-	services.AccountAPIKeyEffects.RecordFailure(context.Background(), account, gatewayaccounteffects.RecordFailureInput{
-		Status:        "rate_limited",
-		Source:        "w2a_test",
-		TrafficSource: "gateway",
-		MutationContext: &gatewayaccounteffects.AccountApiKeyPersistentMutationContext{
-			Authority:     "explicit_user_policy",
-			TrafficSource: "gateway",
-		},
-	})
+	// （原 keyStates/effects.RecordFailure 运行态失效闭包断言已随多 key 机制
+	// 退役删除：AccountAPIKeyEffects 效果链删除。）本用例保留
+	// composeChainRuntimeServices 的 redis 驱动装配成功断言。
 }

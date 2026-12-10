@@ -2,6 +2,8 @@ package accountquality
 
 // w12h 补充 arms（三）：runner 失败日志与取消、队列出队顺序与停机、
 // precheck/logger 小臂。
+// 账户多 key 退役（2026-12-10）：quota.go / cooldown.go（key 级冷却复测）
+// 已退役，额度恢复/冷却复测 arms 断言随实现同批删除，store 助手小臂保留。
 // refresh runner 族与 stale 过滤矩阵走 pgkit_test.go 的 newQualityStorePostgres
 // （StatsPostgres 生产臂）。原 TestW12HLoadQualityRowCorruptionMatrix（损坏行
 // 读取归一化矩阵，依赖 SQLite 弱类型 text 直入 integer 列）与
@@ -190,61 +192,6 @@ func TestW12HQueuePumpStoppedAndOrdering(t *testing.T) {
 	waitFor(t, func() bool { return !queue2.HasKey("later") })
 }
 
-func TestW12HResolveDecisionValidPolicyQuotaArms(t *testing.T) {
-	// 候选带合法策略 → generic 冷却按策略边界计算。
-	valid := &OpenAIAccountCandidate{QuotaRecoveryPolicy: map[string]any{
-		"api_key": map[string]any{"reset_strategy": "duration", "duration_minutes": float64(45)},
-	}}
-	status := 402
-	decision := ResolveQuotaRetestDecision(
-		ProbeResult{StatusCode: &status, Message: "insufficient quota"},
-		ProbeEvidence{}, valid, "", "", "", time.Now())
-	if decision.CooldownUntil == "" {
-		t.Fatal("合法策略决策应带冷却时间")
-	}
-	parsed, err := time.Parse(time.RFC3339, decision.CooldownUntil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	elapsed := parsed.Sub(time.Now())
-	if elapsed < 20*time.Minute || elapsed > 46*time.Minute {
-		t.Fatalf("策略化冷却应贴近 45 分钟边界: %s", elapsed)
-	}
-}
-
-func TestW12HQuotaBoundaryHelpers(t *testing.T) {
-	// 极近边界：intervalMs<1 钳制为 1（schedule 边界等于 now）。
-	durationOne := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(0)}}
-	schedule := QuotaRecoveryScheduleForAccount(durationOne)
-	if schedule.DurationMinutes == nil || *schedule.DurationMinutes != 0 {
-		t.Fatalf("零 duration 应合并: %+v", schedule)
-	}
-	// duration 无 minutes 配置 → 默认 60（scheduleBoundary 默认分支）。
-	plain := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration}}
-	boundary := scheduleBoundary(*plain.APIKey, time.Date(2026, 9, 17, 10, 0, 0, 0, time.UTC))
-	if !boundary.Equal(time.Date(2026, 9, 17, 11, 0, 0, 0, time.UTC)) {
-		t.Fatalf("duration 默认 60 分钟边界不符: %v", boundary)
-	}
-	// daily 无 hour 配置 → 0 点；timezone 空 → UTC。
-	emptyTz := QuotaRecoverySchedule{ResetStrategy: StrategyDaily}
-	boundary = scheduleBoundary(emptyTz, time.Date(2026, 9, 17, 10, 0, 0, 0, time.UTC))
-	if !boundary.Equal(time.Date(2026, 9, 18, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("daily 默认 0 点边界不符: %v", boundary)
-	}
-	// weekly 无 day/hour 配置 → 周日 0 点。
-	weekly := QuotaRecoverySchedule{ResetStrategy: StrategyWeekly}
-	boundary = scheduleBoundary(weekly, time.Date(2026, 9, 17, 10, 0, 0, 0, time.UTC)) // 周四
-	if !boundary.Equal(time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("weekly 默认周日 0 点边界不符: %v", boundary)
-	}
-	// api_key 槽位（唯一保留的策略项）逐字段合并。
-	policy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: intPtr(5)}}
-	merged := QuotaRecoveryScheduleForAccount(policy)
-	if merged.DailyResetHour == nil || *merged.DailyResetHour != 5 {
-		t.Fatalf("api_key 槽位不符: %+v", merged)
-	}
-}
-
 func TestW12HStaleFilterMatrixAndOrphanMinuteCleanup(t *testing.T) {
 	store, clock, lookup := newQualityStorePostgres(t)
 	ctx := context.Background()
@@ -304,117 +251,7 @@ func TestW12HStaleFilterMatrixAndOrphanMinuteCleanup(t *testing.T) {
 	}
 }
 
-func TestW12HCooldownScanCountsSkippedDuplicates(t *testing.T) {
-	logger := &fakeLogger{}
-	runner := NewCooldownRetestRunner(CooldownDeps{
-		Logger: logger, Reader: cooldownReader(), Prober: &mockProber{observation: successObservation()},
-		Mutation: &w12hFailingCooldownMutation{},
-		Candidates: &mockCooldownCandidates{candidates: []CooldownProbeCandidate{
-			cooldownCandidate("acc-1", "fp-1", "sk-key"),
-			cooldownCandidate("acc-1", "fp-1", "sk-key"),
-		}},
-		Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 4 }, QueueWorkers: 1,
-	})
-	if err := runner.Scan(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool { return logger.findByEvent("background_account_api_key_cooldown_retest_completed") != nil })
-	event := logger.findByEvent("background_account_api_key_cooldown_retest_completed")
-	if event.fields["enqueuedCount"] != 1 || event.fields["skippedQueuedCount"] != 1 {
-		t.Fatalf("去重计数不符: %v", event.fields)
-	}
-	// 结束排空，避免泄漏 goroutine。
-	runner.StopAndDrain(2 * time.Second)
-}
-
-func TestW12HQuotaRemainingDirectArms(t *testing.T) {
-	// errorType 稳定码。
-	if !SystemInsufficientQuotaRuleMatches(403, "", "insufficient_balance", "") {
-		t.Fatal("errorType 稳定码必须命中")
-	}
-	// findFirstField 非对象输入。
-	if got := findFirstField("str", []string{"reset_at"}); got != nil {
-		t.Fatalf("字符串输入必须为 nil: %v", got)
-	}
-	// parsePositiveSeconds 数值臂。
-	if got := parsePositiveSeconds(2.5); got == nil || *got != 3 {
-		t.Fatalf("浮点秒向上取整不符: %v", got)
-	}
-	if parsePositiveSeconds("0") != nil {
-		t.Fatal("零秒必须为 nil")
-	}
-	// 槽位配置带时区覆盖（ForAccount 的 timezone 合并分支）。
-	policy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(45), Timezone: "Europe/Berlin"}}
-	merged := QuotaRecoveryScheduleForAccount(policy)
-	if merged.Timezone != "Europe/Berlin" {
-		t.Fatalf("时区合并不符: %+v", merged)
-	}
-	// 零时长策略：边界=now → intervalMs<1 钳制。
-	zeroDuration := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(0)}}
-	until := QuotaRecoveryCooldownUntil(zeroDuration, "seed-9", time.Date(2026, 9, 17, 10, 0, 0, 0, time.UTC))
-	if _, err := time.Parse(time.RFC3339, until); err != nil {
-		t.Fatalf("零时长冷却时间不可解析: %v", err)
-	}
-	// utf16 代理对（显式 rune 避免编码歧义）。
-	if got := utf16CodeUnits(string(rune(0x1F600))); len(got) != 2 || got[0] != 0xD83D {
-		t.Fatalf("代理对拆分不符: %v", got)
-	}
-	// JitterWindowMs 微小间隔触发上限钳制。
-	if got := JitterWindowMs(1); got != 0 {
-		t.Fatalf("JitterWindowMs(1) 应被 interval/2 钳制为 0: %d", got)
-	}
-}
-
-func TestW12HCooldownMessageDepthAndDefaultBatch(t *testing.T) {
-	// error.error 逐层嵌套 message，超过 8 层后放弃。
-	deep := `{"error":{"message":"deep-message"}}`
-	for i := 0; i < 10; i++ {
-		deep = `{"error":` + deep + `}`
-	}
-	// 逐层 error 嵌套使深度超过 8：findErrorMessage 直接放弃。
-	if got := findErrorMessage(parseJSONValue(deep), 0); got != "" {
-		t.Fatalf("超深 error.message 必须放弃: %q", got)
-	}
-	// parseUpstreamMessage 回落原文前 240 字符。
-	fallback := parseUpstreamMessage(deep)
-	if !strings.HasPrefix(fallback, `{"error":`) {
-		t.Fatalf("回落原文不符: %q", fallback)
-	}
-	if got := findErrorCode(map[string]any{"code": 42}); got != "" {
-		t.Fatalf("非字符串 code 必须为空: %q", got)
-	}
-	// BatchSize 缺省 → 默认 10。
-	runner := NewCooldownRetestRunner(CooldownDeps{
-		Logger: &fakeLogger{}, Reader: cooldownReader(), Prober: &mockProber{}, Mutation: &w12hFailingCooldownMutation{},
-		Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 1 }, QueueWorkers: 1,
-	})
-	if runner.batchSize != DefaultCooldownRetestBatchSize {
-		t.Fatalf("默认批大小不符: %d", runner.batchSize)
-	}
-	runner.StopAndDrain(time.Second)
-}
-
 func TestW12HSmallHelperArms(t *testing.T) {
-	now := time.Date(2026, 9, 17, 10, 0, 0, 0, time.UTC)
-	// firstHeader 多候选与缺失。
-	headers := map[string]string{"x-ratelimit-reset": "1789700400000"}
-	if got := firstHeader(headers, "x-quota-reset-at", "x-ratelimit-reset"); got != "1789700400000" {
-		t.Fatalf("firstHeader 候选序不符: %q", got)
-	}
-	if got := firstHeader(map[string]string{}, "x-quota-reset-at"); got != "" {
-		t.Fatalf("缺失头应为空: %q", got)
-	}
-	// parseProviderResetHeader 三个分支。
-	if parseProviderResetHeader("", now) != nil {
-		t.Fatal("空 reset 头必须为 nil")
-	}
-	if got := parseProviderResetHeader("1789700400000", now); got == nil {
-		t.Fatal("毫秒 reset 头必须解析")
-	}
-	if parseProviderResetHeader("1000", now) != nil {
-		t.Fatal("过去 reset 头必须为 nil")
-	}
-	// bounded 三分支。
 	if bounded(5, 10, 20) != 10 || bounded(30, 10, 20) != 20 || bounded(15, 10, 20) != 15 {
 		t.Fatal("bounded 钳制不符")
 	}
@@ -482,40 +319,6 @@ func TestW12HSmallHelperArms(t *testing.T) {
 	NopLogger{}.Info("e", nil, "m")
 	NopLogger{}.Warn("e", nil, "m")
 	NopLogger{}.Error("e", nil, "m")
-	// findErrorMessage 非对象输入。
-	if findErrorMessage("str", 0) != "" {
-		t.Fatal("非对象必须为空")
-	}
-	// DeterministicOffsetMs 零窗口。
-	if DeterministicOffsetMs(0, "s") != 0 {
-		t.Fatal("零窗口必须为 0")
-	}
-	// JitterWindowMs 微小间隔钳制。
-	if JitterWindowMs(1) != 0 {
-		t.Fatal("JitterWindowMs(1) 必须钳制 0")
-	}
-	// quotaRecoveryDelaySeconds 零时长策略触发下限钳制。
-	zero := &OpenAIAccountCandidate{ID: "acc-1", QuotaRecoveryPolicy: map[string]any{
-		"api_key": map[string]any{"reset_strategy": "duration", "duration_minutes": float64(0)},
-	}}
-	// 零时长被策略归一化拒绝 → 回落默认 60 分钟边界（56 分钟偏移窗口）。
-	if got := quotaRecoveryDelaySeconds(zero, "fp", "", now); got <= CooldownQuotaMinDeferSeconds {
-		t.Fatalf("回落默认边界顺延应远大于下限: %d", got)
-	}
-	// errorType 稳定码 quota 子串双臂。
-	if !SystemInsufficientQuotaRuleMatches(403, "plain", "xquota", "") {
-		t.Fatal("errorType quota 子串必须命中")
-	}
-	// 时区覆盖合并分支。
-	policy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(45), Timezone: "Europe/Berlin"}}
-	if merged := QuotaRecoveryScheduleForAccount(policy); merged.Timezone != "Europe/Berlin" {
-		t.Fatalf("时区合并不符: %+v", merged)
-	}
-	// 零时长冷却（intervalMs<1 钳制分支）。
-	zeroPolicy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(0)}}
-	if until := QuotaRecoveryCooldownUntil(zeroPolicy, "seed", now); until == "" {
-		t.Fatal("零时长冷却应产出时间")
-	}
 }
 
 func TestW12HPGModeStoreHelpersAndSchemaError(t *testing.T) {

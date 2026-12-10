@@ -1,9 +1,9 @@
 package accountprobe
 
-// w7c service-level probe coverage: staged escalation, pool diagnostics,
-// manual diagnostics dispatch, cancellation and slot exhaustion, transport
-// failure classification, and request helpers（原各形态请求构造断言随 W4
-// 接线移至 w4_envelope_final_wiring_test.go）。
+// w7c service-level probe coverage: staged escalation, manual diagnostics
+// dispatch, cancellation and slot exhaustion, transport failure
+// classification, and request helpers（原各形态请求构造断言随 W4 接线移至
+// w4_envelope_final_wiring_test.go；池诊断断言随账户多 key 退役删除）。
 
 import (
 	"context"
@@ -80,49 +80,33 @@ func TestW7CManualDiagnosticsDispatch(t *testing.T) {
 
 	// nil view guard.
 	service := w7cService(t, &fakeSource{}, nil, 0)
-	if _, _, err := service.ManualDiagnostics(ctx, nil, false); err == nil || !strings.Contains(err.Error(), "视图缺失") {
+	if _, err := service.ManualDiagnostics(ctx, nil, false); err == nil || !strings.Contains(err.Error(), "视图缺失") {
 		t.Fatalf("nil view: %v", err)
 	}
 
-	// Multi-key api_key view takes the pool path and reports attempts.
-	// 池内模型测试并发执行，任一 Key 胜出即取消兄弟：最终已完成明细应为 1..2 条且均为成功（被取消兄弟不得污染失败）。
-	poolView := probeView(server.URL)
-	poolView.APIKeyEntries = []KeyEntry{
-		{Key: "sk-1", Fingerprint: "fp-1", Index: 0},
-		{Key: "sk-2", Fingerprint: "fp-2", Index: 1},
-	}
-	poolView.SelectedAPIKey = "sk-1"
-	observation, attempts, err := service.ManualDiagnostics(ctx, poolView, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if observation == nil || !observation.Result.Success || len(attempts) < 1 || len(attempts) > len(poolView.APIKeyEntries) {
-		t.Fatalf("pool diagnostics: %+v attempts=%d", observation, len(attempts))
-	}
-	for _, attempt := range attempts {
-		if attempt.Observation == nil || !attempt.Observation.Result.Success {
-			t.Fatalf("concurrent short-circuit must not record canceled sibling as failed: %+v", attempts)
-		}
-	}
-
-	// Single-key view takes the fixed-key path with no pool attempts.
+	// 账户唯一凭据（SelectedAPIKey）直接分级诊断（原 >1 把 Key 的池诊断
+	// 分支已随账户多 key 退役删除）。
 	singleView := probeView(server.URL)
-	singleView.APIKeyEntries = singleView.APIKeyEntries[:1]
-	observation, attempts, err = service.ManualDiagnostics(ctx, singleView, true)
-	if err != nil || attempts != nil {
-		t.Fatalf("single key: %+v %v", attempts, err)
+	observation, err := service.ManualDiagnostics(ctx, singleView, true)
+	if err != nil {
+		t.Fatalf("single key: %v", err)
 	}
 	if observation == nil || !observation.Result.Success {
 		t.Fatalf("single key observation: %+v", observation)
 	}
 
-	// 视图无 Key 池条目时，单凭据臂回落到 SelectedAPIKey（默认凭据）探活。
+	// limited 与 full 模式同链路（limited 只影响失败文案脱敏）。
+	observation, err = service.ManualDiagnostics(ctx, singleView, false)
+	if err != nil || observation == nil || !observation.Result.Success {
+		t.Fatalf("full diagnostics: %+v %v", observation, err)
+	}
+
+	// 凭据变化即时生效：换 SelectedAPIKey 后上游收到新凭据（无池缓存）。
 	fallbackView := probeView(server.URL)
 	fallbackView.ProviderProtocolProfileID = ""
-	fallbackView.APIKeyEntries = nil
 	fallbackView.SelectedAPIKey = "fallback-token"
-	observation, attempts, err = service.ManualDiagnostics(ctx, fallbackView, false)
-	if err != nil || observation == nil || !observation.Result.Success || attempts != nil {
+	observation, err = service.ManualDiagnostics(ctx, fallbackView, false)
+	if err != nil || observation == nil || !observation.Result.Success {
 		t.Fatalf("fallback diagnostics: %+v %v", observation, err)
 	}
 	authMu.Lock()
@@ -132,14 +116,13 @@ func TestW7CManualDiagnosticsDispatch(t *testing.T) {
 		t.Fatalf("fallback credential must reach upstream: %q", gotAuth)
 	}
 
-	// A view with neither entries nor a selected credential fails closed as a
-	// failed observation（Node：网关链路内的凭据缺失转为失败结果，不抛出
-	// 队列错误），full 模式保留凭据守卫的错误原文。
+	// A view without a selected credential fails closed as a failed
+	// observation（Node：网关链路内的凭据缺失转为失败结果，不抛出队列错误），
+	// full 模式保留凭据守卫的错误原文。
 	brokenView := probeView(server.URL)
-	brokenView.APIKeyEntries = nil
 	brokenView.SelectedAPIKey = ""
-	observation, attempts, err = service.ManualDiagnostics(ctx, brokenView, false)
-	if err != nil || observation == nil || observation.Result.Success || attempts != nil {
+	observation, err = service.ManualDiagnostics(ctx, brokenView, false)
+	if err != nil || observation == nil || observation.Result.Success {
 		t.Fatalf("broken view: %+v %v", observation, err)
 	}
 	if !strings.Contains(observation.Result.Message, "缺少可用凭据") {
@@ -161,8 +144,6 @@ func TestW7CStagedEscalationOnRealUpstreamTimeout(t *testing.T) {
 	defer server.Close()
 
 	view := probeView(server.URL)
-	view.APIKeyEntries = []KeyEntry{{Key: "sk-1", Fingerprint: "fp-1", Index: 0}}
-	view.FixedKey = &view.APIKeyEntries[0]
 	source := &fakeSource{view: view}
 	// Two short stages force one escalation; the third observation wins.
 	service, err := NewService(Options{Source: source, Secret: "s", Client: http.DefaultClient, RetryTimeouts: []time.Duration{30 * time.Millisecond, 300 * time.Millisecond}})
@@ -186,12 +167,11 @@ func TestW7CStagedEscalationOnRealUpstreamTimeout(t *testing.T) {
 func TestW7CCancellationAndSlotExhaustion(t *testing.T) {
 	// Case 1: cancellation while the probe waits for a concurrency slot.
 	slotView := probeView("https://upstream.example.com")
-	slotView.APIKeyEntries = []KeyEntry{{Key: "sk-1", Fingerprint: "fp-1", Index: 0}}
 	service := w7cService(t, &fakeSource{view: slotView}, nil, 1)
 	service.slots <- struct{}{} // occupy the only slot
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	observation := service.attemptWithTimeout(canceled, slotView, &slotView.APIKeyEntries[0], time.Second, false)
+	observation := service.attemptWithTimeout(canceled, slotView, time.Second, false)
 	if observation == nil || !observation.Evidence.Canceled || observation.Result.ErrorCode != "server_diagnostic_cancelled" {
 		t.Fatalf("slot-wait cancellation: %+v", observation)
 	}
@@ -206,14 +186,13 @@ func TestW7CCancellationAndSlotExhaustion(t *testing.T) {
 	defer close(release)
 
 	inFlightView := probeView(server.URL)
-	inFlightView.APIKeyEntries = []KeyEntry{{Key: "sk-1", Fingerprint: "fp-1", Index: 0}}
 	inFlight := w7cService(t, &fakeSource{view: inFlightView}, nil, 1)
 	ctx, cancelInFlight := context.WithCancel(context.Background())
 	go func() {
 		time.Sleep(80 * time.Millisecond)
 		cancelInFlight()
 	}()
-	observation = inFlight.attemptWithTimeout(ctx, inFlightView, &inFlightView.APIKeyEntries[0], 10*time.Second, false)
+	observation = inFlight.attemptWithTimeout(ctx, inFlightView, 10*time.Second, false)
 	if observation == nil || observation.Result.Success || observation.Evidence.Canceled {
 		t.Fatalf("in-flight cancellation: %+v", observation)
 	}
@@ -224,10 +203,9 @@ func TestW7CCancellationAndSlotExhaustion(t *testing.T) {
 
 func TestW7CTransportFailureClassification(t *testing.T) {
 	view := probeView("https://127.0.0.1:1")
-	view.APIKeyEntries = []KeyEntry{{Key: "sk-1", Fingerprint: "fp-1", Index: 0}}
 	service := newTestService(t, &fakeSource{view: view})
 
-	observation := service.attemptWithTimeout(context.Background(), view, &view.APIKeyEntries[0], time.Second, false)
+	observation := service.attemptWithTimeout(context.Background(), view, time.Second, false)
 	if observation == nil || observation.Result.Success {
 		t.Fatalf("connection failure observation: %+v", observation)
 	}
@@ -240,7 +218,7 @@ func TestW7CTransportFailureClassification(t *testing.T) {
 	// Node 等价：testOpenAIAccount 的 catch 路径统一经过
 	// accountTestResultWithDiagnosticsMode → limitedAccountTestMessage，传输层
 	// 失败在 limited 下同样脱敏为“上游请求失败”，传输证据保留。
-	limited := service.attemptWithTimeout(context.Background(), view, &view.APIKeyEntries[0], time.Second, true)
+	limited := service.attemptWithTimeout(context.Background(), view, time.Second, true)
 	if limited == nil || limited.Result.Success || limited.Evidence.TransportFailureKind != "connection" {
 		t.Fatalf("limited transport: %+v", limited)
 	}
@@ -261,12 +239,11 @@ func TestW7CTransportFailureClassification(t *testing.T) {
 	defer hang.Close()
 	defer close(release)
 	hangView := probeView(hang.URL)
-	hangView.APIKeyEntries = []KeyEntry{{Key: "sk-1", Fingerprint: "fp-1", Index: 0}}
-	fullTimeout := service.attemptWithTimeout(context.Background(), hangView, &hangView.APIKeyEntries[0], 30*time.Millisecond, false)
+	fullTimeout := service.attemptWithTimeout(context.Background(), hangView, 30*time.Millisecond, false)
 	if fullTimeout == nil || !fullTimeout.Evidence.TimedOut || fullTimeout.Result.ErrorCode != "server_diagnostic_timeout" || fullTimeout.Result.Message != "账户测试超时" {
 		t.Fatalf("full timeout: %+v", fullTimeout)
 	}
-	limitedTimeout := service.attemptWithTimeout(context.Background(), hangView, &hangView.APIKeyEntries[0], 30*time.Millisecond, true)
+	limitedTimeout := service.attemptWithTimeout(context.Background(), hangView, 30*time.Millisecond, true)
 	if limitedTimeout == nil || !limitedTimeout.Evidence.TimedOut || limitedTimeout.Result.ErrorCode != "server_diagnostic_timeout" {
 		t.Fatalf("limited timeout evidence: %+v", limitedTimeout)
 	}

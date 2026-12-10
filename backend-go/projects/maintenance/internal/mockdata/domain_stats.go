@@ -562,10 +562,12 @@ func (w *statsWriter) seedAccountUsageSnapshots(tx *sql.Tx) error {
 	return w.putRelayBalanceSnapshot(tx)
 }
 
-// putRelayBalanceSnapshot 给多 Key 余额账户写一条 kind='relay_balance' 的余额
-// 快照（键名对齐 jobs balanceSnapshotPersist / shared accountbalance.Snapshot
+// putRelayBalanceSnapshot 给余额自动关闭样本账户写一条 kind='relay_balance' 的
+// 余额快照（键名对齐 jobs balanceSnapshotPersist / shared accountbalance.Snapshot
 // 的 camelCase 词表；inputDigest 是 mock 占位，网关读端按现算摘要比对不匹配时
-// 等下一轮 J2 刷新自愈）。
+// 等下一轮 J2 刷新自愈）。keyBalances / keyCount / queriedKeyCount / aggregation
+// 逐 key 池摘要字段已随 revision 46 多 key 退役删除
+// （AI账户多key退役与批量多账户创建设计 §5.8：余额查询收口单 key）。
 func (w *statsWriter) putRelayBalanceSnapshot(tx *sql.Tx) error {
 	account, ok, err := w.mockAccount(statsBalanceAccountID)
 	if err != nil {
@@ -576,33 +578,17 @@ func (w *statsWriter) putRelayBalanceSnapshot(tx *sql.Tx) error {
 		return nil
 	}
 	lastAttempt := w.at(-2 * time.Minute)
-	keyBalance := func(index int) map[string]any {
-		key := fmt.Sprintf("sk-mockdata-admin-multi-key-pool-%d-%s", index, "mmmmmmmmmmmmmmmmmmmm")
-		return map[string]any{
-			"keyFingerprint": secretHash(key),
-			"maskedKey":      maskSecret(key),
-			"status":         "fresh",
-			"remainingUsd":   fmt.Sprintf("%.4f", 64.21-float64(index)*12.5),
-			"rawUnit":        "usd",
-			"scope":          "account",
-			"basis":          "wallet",
-		}
-	}
 	payload, err := w.putJSON(map[string]any{
-		"status":          "fresh",
-		"configRevision":  1,
-		"inputDigest":     CleanupIDPrefix + "relay-balance-input-digest",
-		"remainingUsd":    "115.9200",
-		"rawRemaining":    "115.92",
-		"rawUnit":         "usd",
-		"basis":           "wallet",
-		"lastAttemptAt":   lastAttempt,
-		"lastSuccessAt":   lastAttempt,
-		"keyCount":        4,
-		"queriedKeyCount": 2,
-		"scope":           "account",
-		"aggregation":     "sum",
-		"keyBalances":     []any{keyBalance(1), keyBalance(2)},
+		"status":         "fresh",
+		"configRevision": 1,
+		"inputDigest":    CleanupIDPrefix + "relay-balance-input-digest",
+		"remainingUsd":   "115.9200",
+		"rawRemaining":   "115.92",
+		"rawUnit":        "usd",
+		"basis":          "wallet",
+		"lastAttemptAt":  lastAttempt,
+		"lastSuccessAt":  lastAttempt,
+		"scope":          "account",
 	})
 	if err != nil {
 		return err

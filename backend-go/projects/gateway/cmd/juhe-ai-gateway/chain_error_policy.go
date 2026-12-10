@@ -61,7 +61,9 @@ const systemQuotaRuleName = "上游额度不足"
 // 决策形状（AccountErrorPolicyDecision）
 // ---------------------------------------------------------------------------
 
-// accountErrorPolicyDecision 镜像 AccountErrorPolicyDecision。
+// accountErrorPolicyDecision 镜像 AccountErrorPolicyDecision。KeyScoped 维度
+// 已随账户内多 Key 机制退役：全部失败一律走账户级流水线（错误策略 →
+// 冷却/熔断/切账户/切分组）。
 type accountErrorPolicyDecision struct {
 	Action                  string // 'retry_next' | 'cooldown' | 'disable'
 	RuleName                string
@@ -69,7 +71,6 @@ type accountErrorPolicyDecision struct {
 	RuleSource              string // 'system' | 'account'
 	CooldownUntil           string
 	CooldownStatus          string // 'rate_limited' | 'temporary_unavailable'
-	KeyScoped               bool
 	QuotaRecoveryMode       string // '' | 'generic' | 'explicit_reset'
 	QuotaRecoveryHintSource string // '' | 'reset_at' | 'retry_after' | 'provider_header'
 }
@@ -85,19 +86,14 @@ const (
 )
 
 // chainErrorPolicyDeps 携带决策服务的运行时协作者。零值可用：Now 缺省
-// time.Now，PoolIsolationEnabled 缺省恒 false（等价单 Key 账户的 Node 投影）。
+// time.Now。
 type chainErrorPolicyDeps struct {
 	Now func() time.Time
-	// PoolIsolationEnabled 镜像 isAccountApiKeyPoolIsolationEnabled(...) &&
-	// Boolean(selectedApiKeyFingerprint)：生产装配经 accountkeystates.Store
-	// 提供真实实现，测试注入桩。
-	PoolIsolationEnabled func(account gatewaydispatch.AccountCandidate) bool
 }
 
 // chainErrorPolicyService 是决策服务的无状态载体。
 type chainErrorPolicyService struct {
-	now  func() time.Time
-	pool func(account gatewaydispatch.AccountCandidate) bool
+	now func() time.Time
 }
 
 func newChainErrorPolicyService(deps chainErrorPolicyDeps) *chainErrorPolicyService {
@@ -105,11 +101,7 @@ func newChainErrorPolicyService(deps chainErrorPolicyDeps) *chainErrorPolicyServ
 	if now == nil {
 		now = func() time.Time { return time.Now() }
 	}
-	pool := deps.PoolIsolationEnabled
-	if pool == nil {
-		pool = func(gatewaydispatch.AccountCandidate) bool { return false }
-	}
-	return &chainErrorPolicyService{now: now, pool: pool}
+	return &chainErrorPolicyService{now: now}
 }
 
 // Decide 镜像 decideAccountErrorPolicy：2xx 无决策；先试系统额度规则（未被
@@ -198,7 +190,7 @@ func (s *chainErrorPolicyService) systemQuotaDecision(
 	var recoveryMode string
 	var hintSource string
 	var hintCooldownUntil string
-	seed := account.ID + ":" + seedKeyPart(account.SelectedAPIKeyFingerprint)
+	seed := account.ID
 	if hint := extractAPIKeyQuotaRecoveryHint(bodyText, responseHeaderMapOf(header), s.now()); hint != nil {
 		recoveryMode = string(hint.Mode)
 		hintSource = hint.Source
@@ -206,7 +198,6 @@ func (s *chainErrorPolicyService) systemQuotaDecision(
 	} else {
 		recoveryMode = string(quotaRecoveryModeGeneric)
 	}
-	keyScoped := s.pool(account)
 
 	var cooldownUntil string
 	if hintCooldownUntil != "" {
@@ -234,7 +225,6 @@ func (s *chainErrorPolicyService) systemQuotaDecision(
 		RuleSource:              "system",
 		CooldownStatus:          cooldownStatusRateLimited,
 		CooldownUntil:           cooldownUntil,
-		KeyScoped:               keyScoped,
 		QuotaRecoveryMode:       recoveryMode,
 		QuotaRecoveryHintSource: hintSource,
 	}, nil
@@ -271,13 +261,6 @@ func (s *chainErrorPolicyService) accountRuleDecision(
 		CooldownStatus: cooldownStatusTemporaryUnavailable,
 		CooldownUntil:  until,
 	}, nil
-}
-
-func seedKeyPart(fingerprint *string) string {
-	if fingerprint != nil && strings.TrimSpace(*fingerprint) != "" {
-		return strings.TrimSpace(*fingerprint)
-	}
-	return "account"
 }
 
 func formatPriority(priority float64) string {
@@ -1166,14 +1149,6 @@ type apiKeyQuotaRecoveryHint struct {
 	Mode          apiKeyQuotaRecoveryMode
 	CooldownUntil string
 	Source        string // 'reset_at' | 'retry_after' | 'provider_header'
-}
-
-// quotaRecoveryErrorCode 镜像 quotaRecoveryErrorCode。
-func quotaRecoveryErrorCode(mode string) string {
-	if mode == string(quotaRecoveryModeExplicitReset) {
-		return "api_key_quota_insufficient_reset"
-	}
-	return "api_key_quota_insufficient"
 }
 
 // extractAPIKeyQuotaRecoveryHint 镜像 extractApiKeyQuotaRecoveryHint：

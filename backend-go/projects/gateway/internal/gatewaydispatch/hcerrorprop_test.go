@@ -8,7 +8,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
-// 高并发分组准备路径的错误传播与 Key 选择瞬态状态错误。
+// 高并发分组准备路径的错误传播。
 
 type errorLaneConcurrencyStore struct{}
 
@@ -50,25 +50,5 @@ func TestPrepareDispatchAccountsHighConcurrencyErrorsPropagate(t *testing.T) {
 				t.Fatalf("expected 端口爆炸, got %v", err)
 			}
 		})
-	}
-}
-
-// errorTransientCache 的瞬态 Key 状态加载报错。
-type errorTransientCache struct {
-	fakeCache
-}
-
-func (errorTransientCache) LoadApiKeyTransientStatesForDispatch(ctx context.Context, accountID string, fingerprints []string) ([]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState, error) {
-	return nil, errPortBoom
-}
-
-func TestSelectAccountApiKeyTransientStateError(t *testing.T) {
-	engine, _, _ := newTestEngine(t)
-	engine.Cache = &errorTransientCache{}
-	// 双 Key 触发池隔离并读取瞬态状态。
-	account := multiKeyTestAccount("a-1", "key-a", "key-b")
-	_, ok, err := engine.SelectAccountApiKeyForDispatch(context.Background(), account, SelectApiKeyOptions{})
-	if !errors.Is(err, errPortBoom) || ok {
-		t.Fatalf("expected 端口爆炸, got ok=%v err=%v", ok, err)
 	}
 }

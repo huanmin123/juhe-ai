@@ -175,10 +175,6 @@ func w14eIncidentRecord(scope Scope, incidentID string, generation int64) Incide
 		LedgerRevision:               3,
 		ConfirmationFailuresRequired: 1,
 	}
-	if scope.Kind == ScopeKindKey {
-		fingerprint := scope.KeyFingerprint
-		record.KeyFingerprint = &fingerprint
-	}
 	if scope.Kind == ScopeKindProtocolModel {
 		profile := scope.ProtocolProfile
 		lane := scope.RequestLane
@@ -192,8 +188,6 @@ func w14eIncidentRecord(scope Scope, incidentID string, generation int64) Incide
 
 func incidentScopeKind(scope Scope) string {
 	switch scope.Kind {
-	case ScopeKindKey:
-		return IncidentScopeKindKey
 	case ScopeKindProtocolModel:
 		return IncidentScopeKindProtocolModel
 	default:
@@ -778,13 +772,6 @@ func TestW14EIncidentToRuntimeStateMapping(t *testing.T) {
 	}
 	if state.HalfOpenOrigin == nil || *state.HalfOpenOrigin != PhaseOpen {
 		t.Fatalf("halfOpenOrigin = %v", state.HalfOpenOrigin)
-	}
-	// key 作用域映射。
-	keyScope := Scope{Kind: ScopeKindKey, AccountRuntimeKey: "w14e-map", KeyFingerprint: "fp"}
-	keyRecord := w14eIncidentRecord(keyScope, "inc-key", 1)
-	keyState := IncidentToRuntimeState(keyRecord, map[string]string{})
-	if keyState.Scope.KeyFingerprint != "fp" {
-		t.Fatalf("key scope = %+v", keyState.Scope)
 	}
 	// 恢复相位映射。
 	recovering := leasePurpose

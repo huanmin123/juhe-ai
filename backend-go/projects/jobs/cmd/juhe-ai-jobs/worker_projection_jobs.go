@@ -22,7 +22,8 @@ import (
 // 依赖门禁（逐项登记 disabled，不静默跳过）：
 //   - JUHE_AI_REDIS_URL + 合法 namespace：concurrency/runtime
 //     availability 为 Redis 单实现（同 Node 网关键空间）；
-//   - JUHE_AI_SECRET：apiKeyRuntime 汇总需凭据解密与 Key 指纹；
+//   - JUHE_AI_SECRET：LoadItems 物化载荷需凭据解密（apiKeyRuntime 汇总读面
+//     已随账户多 key 退役删除，2026-12-10）；
 //   - 探针族（proberepo 凭据解码）与 OAuth 族（schedule 边界同步）已装配。
 //
 // 原 databaseDriver=postgres 门禁（Node PostgreSQL-only 物化器，非 PG 分支
@@ -45,12 +46,12 @@ func (a *workerAssembly) wireListProjectionFamily(ctx context.Context, business 
 	}
 	if a.config.Secret == "" {
 		a.registerDisabledJob(jobName,
-			"缺 JUHE_AI_SECRET（apiKeyRuntime 汇总需凭据解密与 Key 指纹，fail closed）")
+			"缺 JUHE_AI_SECRET（LoadItems 物化载荷需凭据解密，fail closed）")
 		return nil
 	}
 	if probeStore == nil {
 		a.registerDisabledJob(jobName,
-			"探针族未装配（凭据解码器不可用），LoadItems 物化载荷缺 apiKeyRuntime 读面")
+			"探针族未装配（凭据解码器不可用），LoadItems 物化载荷缺凭据解密读面")
 		return nil
 	}
 	if a.accountOpsStore == nil {
@@ -159,21 +160,12 @@ func (p projectionRuntimeProbe) Probe(ctx context.Context) (runtimeAvailabilityA
 	return true, true, nil
 }
 
-// projectionCredentials 适配 proberepo.Store 的凭据解码与 Key 池提取。
+// projectionCredentials 适配 proberepo.Store 的凭据解码。账户多 key 退役
+// （2026-12-10）：原 Key 池提取适配（AccountAPIKeyEntries →
+// circuitstore.APIKeyPoolEntry）随 api_keys 凭据池与 circuitstore 同名 codec
+// 方法删除。
 type projectionCredentials struct{ store *proberepo.Store }
 
 func (p projectionCredentials) DecryptCredentials(envelope string) (map[string]any, error) {
 	return p.store.DecryptCredentials(envelope)
-}
-
-func (p projectionCredentials) AccountAPIKeyEntries(credentials map[string]any) []circuitstore.APIKeyPoolEntry {
-	entries := p.store.AccountAPIKeyEntries(credentials)
-	output := make([]circuitstore.APIKeyPoolEntry, 0, len(entries))
-	for _, entry := range entries {
-		output = append(output, circuitstore.APIKeyPoolEntry{
-			ID: entry.ID, Key: entry.Key, Fingerprint: entry.Fingerprint,
-			Index: entry.Index, Weight: entry.Weight,
-		})
-	}
-	return output
 }

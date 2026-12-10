@@ -78,9 +78,6 @@ export function defaultAccountForm(
     groupId: undefined,
     group: undefined,
     apiKey: '',
-    apiKeys: [''],
-    apiKeyStrategy: 'failover',
-    apiKeyWeights: [1],
     // Base URL 预填按能力域取值（2026-12-06 按域预填契约）：该域投影登记
     // （domainDefaultBaseUrls）优先，无登记的域回落档案 baseUrl（chat 首域
     // 投影值）；无档案时回落 provider 级 baseUrl，与旧行为一致。

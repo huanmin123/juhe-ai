@@ -57,7 +57,6 @@ type dispatchSingleAccountInput struct {
 	failedAccountIDs             map[string]struct{}
 	recoverableFailedAccountIDs  map[string]struct{}
 	capacityLimitFailures        *[]AccountCapacityLimitFailure
-	pendingApiKeyFailures        *[]PendingAccountApiKeyFailure
 	lastAttempt                  **UpstreamAttempt
 	// semanticCommitFailure 在"上游响应已开始、正文传输失败"（proven body
 	// transport failure）时置位：此时请求语义已提交，不允许换目标重放。
@@ -65,7 +64,7 @@ type dispatchSingleAccountInput struct {
 	auditAttemptIndex            *int
 	concurrencyRetryWaitBudgetMs *int64
 	// sessionAffinityOwnerWaitBudgetMs 是账户亲和 owner 的请求级剩余等待
-	// 额度（独立于通用并发预算）；key 轮换重取与整池重试共用同一递减值。
+	// 额度（独立于通用并发预算）；owner 短等与整池重试共用同一递减值。
 	sessionAffinityOwnerWaitBudgetMs *int64
 	keyModelFailureBudget            *gatewayaccounteffects.GatewayKeyModelFailureBudget
 	accountCircuitAttempt            *gatewaycircuit.Attempt
@@ -127,7 +126,7 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 	// BUG-0379 复审 C1：activeAccountLockObservation 是请求级共享变量，跨候选
 	// 复用；进入新候选前必须清零，否则前一候选（已观察到锁行）的观察会让本
 	// 候选的派发前读失败被误判为「本账户已观察到锁行」而错误终止（M4 口径
-	// 要求按账户判定）。同一次候选处理内的多尝试（Key 轮换）仍共享本轮观察。
+	// 要求按账户判定）。同一次候选处理内的多尝试（同账户重试）仍共享本轮观察。
 	if in.activeAccountLockObservation != nil {
 		*in.activeAccountLockObservation = nil
 	}
@@ -330,126 +329,22 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		}
 	}
 
-	// API-key rotation loop (Node do { ... } while (retryAccountApiKey)).
-	excludedApiKeyFingerprints := map[string]struct{}{}
-	for _, fingerprint := range in.coordination.RequestAttemptTracker.Snapshot().AttemptedKeyFingerprints {
-		excludedApiKeyFingerprints[fingerprint] = struct{}{}
-	}
-	pendingAccountApiKeyFailures := *in.pendingApiKeyFailures
-	accountApiKeyAttemptCount := 0
-	previousSelectedApiKeyFingerprint := ""
-	reacquireConcurrencyForNextKey := false
-	// keyModelForegroundWaitStartedAtMs mirrors keyModelForegroundWaitStartedAtMs
-	// (upstream-dispatch.ts:850): the busy wait window starts on the first busy
-	// rejection of this account and is cleared once an attempt is admitted or
-	// disabled again. 0 means unset.
-	keyModelForegroundWaitStartedAtMs := int64(0)
-	retryAccountApiKey := false
+	// 单 key 账户候选内单轮次（账户多 key 退役，2026-12-10）：无账户内 Key
+	// 轮换 do/while、无 keyModel busy/blocked 换 key 臂——账户唯一 key 失败
+	// 直接进入既有账户级失败流水线（错误策略 → 冷却/熔断/请求内切账户/切
+	// 分组）。64 次请求级真实 attempt 预算、墙钟与跨账户物理凭据去重保持不变。
 	skipAccount := false
-	// lockedStop 标记本轮轮换循环因锁死门终止：退出后必须让整请求停在锁死
+	// lockedStop 标记本轮候选处理因锁死门终止：退出后必须让整请求停在锁死
 	// 账号上（dispatchResultLocked），而不是继续下一候选。
 	lockedStop := false
-	// attemptLimitStop 标记本轮轮换循环因请求级真实上游 attempt 安全上限到达
+	// attemptLimitStop 标记本轮候选处理因请求级真实上游 attempt 安全上限到达
 	// 而终止（C308-1）：整个请求的终态，退出后直接返回
 	// dispatchResultRequestAttemptLimit，不再继续候选/段/整池。
 	attemptLimitStop := false
 	var accountScopedResult *UpstreamDispatchResult
 
-	// 会话黏性（账户内 Key 会话亲和，设计 §5）：每次 dispatchSingleAccount 调用
-	// 至多读取一次，且仅在会话键非空、账户满足池隔离边界时读取；只作用于首轮
-	// 普通 Key 选择，后续轮换由排除集与 ContinueAfterFingerprint 接管。读取失败
-	// 端口内降级为空串（无黏性），不影响请求。
-	stickyLookupDone := false
-	resolvePreferredApiKeyFingerprint := func(account AccountCandidate) string {
-		if stickyLookupDone {
-			return ""
-		}
-		stickyLookupDone = true
-		if in.args.SessionAffinityKey == "" || e.Affinity == nil {
-			return ""
-		}
-		entries := accountApiKeyEntries(e.Config.Secret, accountApiKeySelectionCredentials(account))
-		if !isAccountApiKeyPoolIsolationEnabled(account, entries) {
-			return ""
-		}
-		return e.Affinity.StickyApiKeyFingerprintAsync(ctx, in.args.SessionAffinityKey, account.ID)
-	}
-
-rotationLoop:
+candidatePass:
 	for {
-		retryAccountApiKey = false
-		skipAccount = false
-		if reacquireConcurrencyForNextKey {
-			requestWaitBudgetMs := *in.concurrencyRetryWaitBudgetMs
-			ownerWaitBudgetMs := int64(0)
-			ownerFixedPollMs := int64(0)
-			if in.args.SessionAffinityOwnerAccountID != "" && originalAccount.ID == in.args.SessionAffinityOwnerAccountID {
-				ownerWaitBudgetMs = sessionAffinityOwnerWaitBudgetMs(e.Config.SessionAffinityOwnerWaitBudgetMs, in.args.SessionAffinityWaitPlanned, in.args.SessionAffinityWaitRemainingMs)
-				if in.sessionAffinityOwnerWaitBudgetMs != nil {
-					ownerWaitBudgetMs = *in.sessionAffinityOwnerWaitBudgetMs
-				}
-				requestWaitBudgetMs = ownerWaitBudgetMs
-				if ownerWaitBudgetMs > 0 {
-					ownerFixedPollMs = e.Config.SessionAffinityWaitPollIntervalMs
-				}
-			}
-			acquired, waitedMs, remainingWaitBudgetMs, acquireErr := e.acquireAccountConcurrencyWithShortRetry(
-				ctx, signal, concurrencyAccountID, originalAccount.ConcurrencyLimit, originalAccount.RPMLimit,
-				requestWaitBudgetMs, gatewayprotoLane(in.requestLane), in.args.GroupSchedulingPolicy,
-				in.coordination.ServerRetryBudget, ownerFixedPollMs,
-			)
-			if acquireErr != nil {
-				releaseTransientState()
-				return dispatchResultContinue, nil, acquireErr
-			}
-			// BUG-0247 项 2：Key 轮换重取同样按实际短等递减请求级预算
-			//（Node upstream-dispatch.ts:866）。
-			if ownerWaitBudgetMs > 0 {
-				outcome := "capacity_rejected"
-				if acquired.Acquired {
-					outcome = "acquired"
-				}
-				in.args.AuditCapture.AddGatewayMetadata("session_affinity_affinity_wait", map[string]any{
-					"accountId": originalAccount.ID,
-					"waitedMs":  waitedMs,
-					"outcome":   outcome,
-				})
-				gatewayusage.RecordGatewaySessionAffinityAffinityWaitMetric(waitedMs)
-				if in.sessionAffinityOwnerWaitBudgetMs != nil {
-					consumeSessionAffinityOwnerWaitBudget(in.sessionAffinityOwnerWaitBudgetMs, waitedMs)
-				}
-				*in.concurrencyRetryWaitBudgetMs = remainingAfterAffinityOwnerWait(*in.concurrencyRetryWaitBudgetMs, waitedMs, in.coordination.ServerRetryBudget)
-			} else {
-				*in.concurrencyRetryWaitBudgetMs = remainingWaitBudgetMs
-			}
-			concurrencySlot = acquired
-			reacquireConcurrencyForNextKey = false
-			// P0-1（PLAN-20260918T142845703Z）: 生产并发实现未 Acquired 时
-			// Release 为 nil（cmd/juhe-ai-gateway/chain_dispatch.go:247-248）；
-			// 未获取出口 break 后循环出口仍会执行 releaseTransientState，故先
-			// 填充 no-op 兜底（同上方 162-167 行首取路径）再判定，避免 nil
-			// Release panic。
-			if concurrencySlot.MarkFirstOutput == nil {
-				concurrencySlot.MarkFirstOutput = func() {}
-			}
-			if concurrencySlot.Release == nil {
-				concurrencySlot.Release = func() {}
-			}
-			if !concurrencySlot.Acquired {
-				attempt, failure := accountCapacityLimitRejection(originalAccount, concurrencySlot, waitedMs)
-				*in.lastAttempt = attempt
-				*in.capacityLimitFailures = append(*in.capacityLimitFailures, failure)
-				skipAccount = true
-				break rotationLoop
-			}
-			// 新槽的首次出站由 TryAcquire 计数覆盖。
-			rpmAttemptCovered = true
-			// T303②：Key 轮换重取是普通占槽（无预留），同首取路径参与
-			// 「未出站退还」；busy 轮询里未出站即重取的旧槽已由显式释放走
-			// ReleaseUnused，此新槽未出站再释放时同样退还。
-			wrapConcurrencySlotRPMRefund(&concurrencySlot)
-		}
-
 		account := originalAccount
 		effectiveServiceTier := usageContext.EffectiveServiceTier
 		if effectiveServiceTier == "" {
@@ -472,8 +367,8 @@ rotationLoop:
 			return dispatchResultContinue, nil, urlErr
 		}
 		if len(upstreamUrls) == 0 {
-			// 上游 URL 构造为空是静默跳过候选的独立原因（对齐 :pool_unavailable
-			// 的审计 metadata 写法），无痕迹会导致该账户看起来凭空消失。
+			// 上游 URL 构造为空是静默跳过候选的独立原因（沿用账户级跳过
+			// marker 的审计 metadata 写法），无痕迹会导致该账户看起来凭空消失。
 			auditCapture.AddGatewayMetadata("account_upstream_urls_empty_dispatch_skip", map[string]any{
 				"accountId":   account.ID,
 				"accountName": account.Name,
@@ -481,52 +376,7 @@ rotationLoop:
 			})
 			registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, account.ID)
 			skipAccount = true
-			break rotationLoop
-		}
-
-		sameAccountRetrySelectionActive := *in.activeSameAccountRetryID != "" &&
-			in.coordination.SameAccountRetry != nil &&
-			*in.activeSameAccountRetryID == in.coordination.SameAccountRetry.RetryID
-		accountForApiKeySelection := account
-		if in.coordination.SameAccountRetry != nil && !sameAccountRetrySelectionActive && account.SelectedAPIKeyFingerprint != nil {
-			stripped := account
-			stripped.SelectedAPIKeyFingerprint = nil
-			stripped.SelectedAPIKeyIndex = nil
-			stripped.SelectedAPIKeyTransientGeneration = nil
-			stripped.SelectedAPIKeyRecoveryStartedAt = nil
-			accountForApiKeySelection = stripped
-		}
-		selectedAccount, selected, selectErr := e.SelectAccountApiKeyForDispatch(ctx, accountForApiKeySelection, SelectApiKeyOptions{
-			ExcludeFingerprints:        excludedApiKeyFingerprints,
-			ContinueAfterFingerprint:   previousSelectedApiKeyFingerprint,
-			PreferredApiKeyFingerprint: resolvePreferredApiKeyFingerprint(account),
-			AllowExcludedFingerprint: func() string {
-				if sameAccountRetrySelectionActive && in.coordination.SameAccountRetry.Account.SelectedAPIKeyFingerprint != nil {
-					return *in.coordination.SameAccountRetry.Account.SelectedAPIKeyFingerprint
-				}
-				return ""
-			}(),
-		})
-		if selectErr != nil {
-			releaseTransientState()
-			return dispatchResultContinue, nil, selectErr
-		}
-		if !selected {
-			*in.lastAttempt = accountApiKeyPoolUnavailableAttempt(account)
-			in.failedAccountIDs[account.ID] = struct{}{}
-			registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, account.ID)
-			auditCapture.AddGatewayMetadata("account_api_key_pool_unavailable_dispatch_skip", map[string]any{
-				"accountId":   account.ID,
-				"accountName": account.Name,
-			})
-			skipAccount = true
-			break rotationLoop
-		}
-		account = selectedAccount
-		if account.SelectedAPIKeyFingerprint != nil {
-			accountApiKeyAttemptCount++
-			excludedApiKeyFingerprints[*account.SelectedAPIKeyFingerprint] = struct{}{}
-			previousSelectedApiKeyFingerprint = *account.SelectedAPIKeyFingerprint
+			break candidatePass
 		}
 
 		requestParts, partsErr := e.BuildPreparedUpstreamRequestParts(ctx, in.args.Req, account, *usageContext, in.args.RequestClientCompatibility)
@@ -570,21 +420,14 @@ rotationLoop:
 					*in.lastAttempt = requestErrorResult.LastAttempt
 				}
 				in.failedAccountIDs[account.ID] = struct{}{}
-				retryAccountApiKey = requestErrorResult.KeyScopedFailure &&
-					halfOpenLeaseUnclaimed(halfOpenLease) &&
-					e.shouldRetryAnotherAccountApiKey(account, true, accountApiKeyAttemptCount, auditCapture)
-				if retryAccountApiKey {
-					continue rotationLoop
-				}
-				// 准备失败最终失败（不再换 Key）：账户在本请求内已无后续可发送
-				// 尝试，登记请求级本地耗尽集合（T302）。
+				// 准备失败最终失败（单 key 账户无换 Key 臂）：账户在本请求内已无
+				// 后续可发送尝试，登记请求级本地耗尽集合（T302）。
 				registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, account.ID)
 				skipAccount = true
 			}
 			if skipAccount {
-				break rotationLoop
+				break candidatePass
 			}
-			continue
 		}
 
 		headers := requestParts.Headers
@@ -606,30 +449,22 @@ rotationLoop:
 		}
 
 		kind, stop, loopErr := e.runUpstreamAttemptLoop(ctx, upstreamAttemptLoopContext{
-			in:                                   &in,
-			account:                              account,
-			concurrencyAccountID:                 concurrencyAccountID,
-			rpmAttemptCovered:                    &rpmAttemptCovered,
-			headers:                              headers,
-			body:                                 body,
-			upstreamUrls:                         upstreamUrls,
-			effectiveServiceTier:                 effectiveServiceTier,
-			effectiveReasoningEffort:             requestParts.EffectiveReasoningEffort,
-			excludedApiKeyFingerprints:           excludedApiKeyFingerprints,
-			accountApiKeyAttemptCount:            &accountApiKeyAttemptCount,
-			concurrencySlot:                      &concurrencySlot,
-			halfOpenLease:                        halfOpenLease,
-			keepConcurrencySlotRef:               &keepConcurrencySlot,
-			pendingApiKeyFailuresRef:             &pendingAccountApiKeyFailures,
-			retryAccountApiKeyRef:                &retryAccountApiKey,
-			skipAccountRef:                       &skipAccount,
-			resultRef:                            &accountScopedResult,
-			reacquireConcurrencyRef:              &reacquireConcurrencyForNextKey,
-			previousSelectedFingerprintRef:       &previousSelectedApiKeyFingerprint,
-			keyModelForegroundWaitStartedAtMsRef: &keyModelForegroundWaitStartedAtMs,
-			usageContext:                         usageContext,
-			auditCapture:                         auditCapture,
-			signal:                               signal,
+			in:                       &in,
+			account:                  account,
+			concurrencyAccountID:     concurrencyAccountID,
+			rpmAttemptCovered:        &rpmAttemptCovered,
+			headers:                  headers,
+			body:                     body,
+			upstreamUrls:             upstreamUrls,
+			effectiveServiceTier:     effectiveServiceTier,
+			effectiveReasoningEffort: requestParts.EffectiveReasoningEffort,
+			concurrencySlot:          &concurrencySlot,
+			halfOpenLease:            halfOpenLease,
+			keepConcurrencySlotRef:   &keepConcurrencySlot,
+			resultRef:                &accountScopedResult,
+			usageContext:             usageContext,
+			auditCapture:             auditCapture,
+			signal:                   signal,
 		})
 		if loopErr != nil {
 			releaseTransientState()
@@ -639,40 +474,36 @@ rotationLoop:
 		case attemptLoopSelected:
 			releaseTransientState()
 			return dispatchResultSelected, accountScopedResult, nil
-		case attemptLoopRetryKey:
-			continue rotationLoop
 		}
 		switch stop {
 		case attemptStopAccount:
-			break rotationLoop
-		case attemptStopRotation:
-			continue rotationLoop
+			// 尝试内锁死门已判定的账户级跳过：直接继续下一候选，不重复过最终
+			// 锁死门（与既有出口语义逐字节一致）。
+		case attemptStopCandidateSkip:
+			// 候选内预备期跳过（keyModel 准入不可用）：候选内跳过出口绕过了
+			// 尝试内锁死门，经最终锁死门复核（原 Key 池不可用出口同型）。
+			skipAccount = true
 		case attemptStopLocked:
 			lockedStop = true
-			break rotationLoop
 		case attemptStopRequestAttemptLimit:
 			attemptLimitStop = true
-			break rotationLoop
 		}
-		// Node loops the do/while only on retryAccountApiKey.
-		if !retryAccountApiKey {
-			break rotationLoop
-		}
+		// 单 key 账户候选内单轮次：无轮换重入。
+		break candidatePass
 	}
 
 	releaseTransientState()
-	*in.pendingApiKeyFailures = pendingAccountApiKeyFailures
 	// 请求级真实上游 attempt 安全上限到达（C308-1）：整个请求的终态，先于
 	// lockedStop 判定返回——不再尝试其他候选/段/整池，不写锁死门，由链面
 	// 渲染固定 503 gateway_request_attempt_limit_exhausted 契约。
 	if attemptLimitStop {
 		return dispatchResultRequestAttemptLimit, nil, nil
 	}
-	// 最终锁死门（M3 复审）：Key 池不可用、Key 安全上限、准备期 skip 等
-	// 候选内跳过出口（skipAccount）绕过尝试内的锁死门，锁死窗口内同样不得切换
-	// 到其他候选。已经过尝试内锁死门判定的出口（attemptStopAccount，含显式策略
-	// 失败）不重复判定：显式策略已由失败派发器把账户置为不可调度，锁行可能仍
-	// 处于阻断态，不得在此反向钉住请求。未锁账户行为不变。
+	// 最终锁死门（M3 复审）：准备期 skip（无上游 URL、准备失败、keyModel 准入
+	// 不可选）等候选内跳过出口（skipAccount）绕过尝试内的锁死门，锁死窗口内
+	// 同样不得切换到其他候选。已经过尝试内锁死门判定的出口（attemptStopAccount，
+	// 含显式策略失败）不重复判定：显式策略已由失败派发器把账户置为不可调度，
+	// 锁行可能仍处于阻断态，不得在此反向钉住请求。未锁账户行为不变。
 	if !lockedStop && skipAccount && in.accountLockTrafficEnabled && e.Locks != nil {
 		lockState, stateErr := e.Locks.FindStateAsync(ctx, originalAccount.ID)
 		switch {
@@ -690,46 +521,44 @@ rotationLoop:
 	// 构造点（response.OK 与 ReturnResponse 分支）写入，且每次写入后立即
 	// 返回 responseKindSelected；runUpstreamAttemptLoop 将其映射为
 	// attemptLoopSelected 后，上面的 switch 已提前 return dispatchResultSelected。
-	// 因此轮换循环正常退出（break / 条件假）时 resultRef 必然未被写入，
+	// 因此候选轮次正常退出（break）时 resultRef 必然未被写入，
 	// 旧的 nil 检查分支不可达，已删。
 	// M-2（BUG-0174）: a single-account terminal skip continues the cycle with
 	// the next candidate (Node upstream-dispatch.ts:619 for-of). skipAccount
-	// is true exactly when this account's rotation loop ended through one of
-	// the per-account terminals; retryAccountApiKey is always false here (the
-	// rotation loop continues itself on retry). Whole-cycle termination is
-	// only ever returned as an error above.
+	// is true exactly when this account's candidate pass ended through one of
+	// the per-account terminals. Whole-cycle termination is only ever returned
+	// as an error above.
 	//
-	// 终端路径归类（对照归档 upstream-dispatch.ts，单账户跳过 vs 整组终止）：
-	// 单账户跳过（skipAccount，只结束本账户 Key 轮换 do/while，同周期继续
-	// 其余候选）：
-	//   - :894  无上游 URL（break）
-	//   - :918  请求级 Key 尝试安全上限——已随 C308-1 退役（Go 侧多 Key 专用
-	//     早退门删除；请求级预算由发送点 check-and-increment 唯一裁决，见
-	//     dispatchResultRequestAttemptLimit）
-	//   - :967  Key 池不可用（failedAccountIds + break）
-	//   - :1087-1089 准备失败 skip_account（failedAccountIds + continue → 退出）
-	//   - :1275-1276 attempt 去重拒绝（skipAccount + break）
-	//   - :1543-1547 响应失败 skip（账户锁跨账户阻断或默认；skipAccount + break）
-	//   - :1816-1823 传输失败 skip_account（skipAccount + break）
-	//   - :1839-1840 其余传输失败终局（skipAccount + break）
+	// 终端路径归类（账户多 key 退役后的单轮次形态，历史对照归档
+	// upstream-dispatch.ts）：
+	// 单账户跳过（skipAccount / attemptStopAccount，同周期继续其余候选）：
+	//   - 归档 :894  无上游 URL（break）
+	//   - 归档 :967  Key 池不可用——随多 key 退役删除（账户唯一 key 直用）
+	//   - 归档 :1087-1089 准备失败 skip_account（failedAccountIds + break）
+	//   - 归档 :1275-1276 attempt 去重拒绝（attemptStopAccount）
+	//   - 归档 :1543-1547 响应失败 skip（账户锁跨账户阻断或默认；attemptStopAccount）
+	//   - 归档 :1816-1823 传输失败 skip_account（attemptStopAccount）
+	//   - 归档 :1839-1840 其余传输失败终局（attemptStopAccount）
+	//   - keyModel 准入 busy/blocked/state_unavailable（attemptStopCandidateSkip，
+	//     经最终锁死门复核）
 	// 整组终止（Node throw → Go 以 error 返回 loopErr，FetchFirstAvailableUpstream
 	// 直接向上传播）：
-	//   - :620 请求中止 throwIfRequestAborted
-	//   - :782-791 并发获取错误
-	//   - :1050-1057 准备 rethrow：中止 / local protocol /
+	//   - 归档 :620 请求中止 throwIfRequestAborted
+	//   - 归档 :782-791 并发获取错误
+	//   - 归档 :1050-1057 准备 rethrow：中止 / local protocol /
 	//     非账户级 adapter / 非账户级 validation
-	//   - :1099 墙钟预算断言错误
-	//   - :1549-1551 GatewayRequestWallBudgetExhaustedError
-	//   - :1653-1665 非账户级 local/validation/adapter
-	//   - :1666-1703 first-byte deadline：wall_precommit → 墙钟耗尽；否则
+	//   - 归档 :1099 墙钟预算断言错误
+	//   - 归档 :1549-1551 GatewayRequestWallBudgetExhaustedError
+	//   - 归档 :1653-1665 非账户级 local/validation/adapter
+	//   - 归档 :1666-1703 first-byte deadline：wall_precommit → 墙钟耗尽；否则
 	//     NormalRouteFirstByteCutoverError
-	//   - :1704-1725 中止后记录 + rethrow
-	//   - :1726-1758 未证实的传输失败 rethrow
-	// 继续 Key 轮换（do/while 条件真，非跳过）：
-	//   - :1092-1095 准备失败可换 Key（retryAccountApiKey=true）
-	//   - :1228 / :1251 key-model busy/blocked/state_unavailable
-	//   - :1521-1522 响应失败换 Key
-	//   - :1836-1837 传输失败换 Key
+	//   - 归档 :1704-1725 中止后记录 + rethrow
+	//   - 归档 :1726-1758 未证实的传输失败 rethrow
+	// 继续 Key 轮换（归档 do/while 臂）——随多 key 退役全部删除：
+	//   - 归档 :1092-1095 准备失败可换 Key
+	//   - 归档 :1228 / :1251 key-model busy/blocked/state_unavailable
+	//   - 归档 :1521-1522 响应失败换 Key
+	//   - 归档 :1836-1837 传输失败换 Key
 	if lockedStop {
 		// 锁死门终止：不进入同周期其余候选（设计 §3.4 第 3 条）。并发槽与
 		// 半开租约已由上方 releaseTransientState 释放。
@@ -738,13 +567,23 @@ rotationLoop:
 	return dispatchResultContinue, nil, nil
 }
 
+// M-3（BUG-0174）busy 前台有界等待窗常量（归档 upstream-dispatch.ts:305-306
+// 本地常量的 Go 镜像）：生产默认与 v1.2 契约一致（窗 1_200ms / poll 25ms）。
+// 多 key 退役（2026-12-10）收口后等待窗只在 runUpstreamAttemptLoop 的 busy
+// 分支消费，注入点从 EngineConfig 字段收口为本包级变量（测试直接赋值缩短
+// 等待，与原 EngineConfig 字段注入形态等价；Deliberately not env-backed，
+// 运维无理由移动生产的 busy 等待节奏）。
+var (
+	keyModelForegroundQueueWaitMs int64 = 1_200
+	keyModelForegroundQueuePollMs int64 = 25
+)
+
 // attemptLoopKind carries the loop outcome.
 type attemptLoopKind int
 
 const (
 	attemptLoopExhausted attemptLoopKind = iota
 	attemptLoopSelected
-	attemptLoopRetryKey
 )
 
 // runUpstreamAttemptLoop mirrors the `for (const upstreamUrl of upstreamUrls)
@@ -764,6 +603,11 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 	// 随请求取消失效）。许可交接给出站执行/响应处理时清空持有引用：已选中路径
 	// 的许可随结果转出链面 post-verdict 结算，出站后的出口归响应/错误处理链负责。
 	var pendingKeyModelAttempt *gatewayaccounteffects.GatewayKeyModelAttempt
+
+	// M-3（BUG-0174）busy 前台有界等待窗起点（归档 :629/:980-984）：函数级
+	// 持有，busy 首次记录、非 busy 准入清零（归档 :1044），窗口跨 attempt
+	// 循环在本候选内累计消费。
+	keyModelForegroundWaitStartedAtMs := int64(0)
 	defer func() {
 		if pendingKeyModelAttempt == nil {
 			return
@@ -817,11 +661,13 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 			if keyErr != nil {
 				return attemptLoopExhausted, attemptStopNone, keyErr
 			}
+			// 多 key 退役后无账户内 Key 指纹维度：identity 恒不带 KeyFingerprint
+			//（与原非池隔离账户形态一致），账户唯一 key 的物理凭据身份由
+			// PhysicalCredentialKey 承载（跨账户物理凭据去重保留）。
 			dispatchAttemptIdentity := gatewayrouting.GatewayDispatchAttemptIdentity{
 				AccountRuntimeKey:     accountRuntimeKey,
 				PhysicalCredentialKey: accountPhysicalCredentialKey(c.account),
 				ProtocolModelKey:      protocolModelKey,
-				KeyFingerprint:        derefStringPtr(c.account.SelectedAPIKeyFingerprint),
 			}
 			attemptTier := gatewayAccountDispatchPriorityTier(c.account, in.args.ModelPriority)
 			if in.primaryDispatchTier != "" && attemptTier != in.primaryDispatchTier {
@@ -929,8 +775,8 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 					preparation = gatewayaccounteffects.GatewayKeyModelAttemptPreparation{Status: gatewayaccounteffects.AttemptPreparationDisabled}
 				} else if route := ResolveGatewayKeyModelAttemptCapability(in.args.Req, c.account); route == nil {
 					// key-model-capability.ts:31-32: a route without model /
-					// endpoint family / key fingerprint / dispatch revision
-					// stays disabled instead of admitting the zero capability.
+					// endpoint family / dispatch revision stays disabled instead
+					// of admitting the zero capability.
 					preparation = gatewayaccounteffects.GatewayKeyModelAttemptPreparation{Status: gatewayaccounteffects.AttemptPreparationDisabled}
 				} else {
 					prepared, prepErr := e.KeyModel.Prepare(ctx, e.KeyModelStore, gatewayaccounteffects.PrepareGatewayKeyModelAttemptInput{
@@ -944,104 +790,97 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 						RecoveryTarget: gatewayKeyModelRecoveryTarget(route, usageContext),
 					})
 					if prepErr != nil {
-						// upstream-dispatch.ts:1240-1242: release the slot and let
-						// the rotation loop re-acquire it for the next key.
-						c.concurrencySlot.Release()
-						// P0-1（PLAN-20260918T142845703Z）: 生产 Release 非幂等
-						//（cmd/juhe-ai-gateway/chain_dispatch.go:256 直接归还计数），
-						// 显式释放后立即中和为 no-op：reacquire 失败出口
-						//（acquireErr 分支）此刻仍持有旧槽引用，其
-						// releaseTransientState 不得二次释放旧槽。
-						c.concurrencySlot.Release = func() {}
-						*c.reacquireConcurrencyRef = true
+						// 单 key 账户无换 key 重入（原 release 并发槽 + 重取 +
+						// attemptLoopRetryKey 臂随轮换循环退役）：准入状态不可读
+						// 按候选预备期跳过出口处理，并发槽由候选出口
+						// releaseTransientState 统一释放。
 						*in.lastAttempt = keyModelUnavailableAttempt(c.account, "state_unavailable")
-						*c.retryAccountApiKeyRef = true
-						return attemptLoopRetryKey, attemptStopNone, nil
+						return attemptLoopExhausted, attemptStopCandidateSkip, nil
 					}
 					preparation = prepared
 				}
 				if preparation.Status == gatewayaccounteffects.AttemptPreparationBusy ||
 					preparation.Status == gatewayaccounteffects.AttemptPreparationBlocked {
-					if c.account.SelectedAPIKeyFingerprint != nil {
-						// upstream-dispatch.ts:1168-1175: admission rejection
-						// committed no upstream request, so it must not consume
-						// the same-account key attempt budget.
-						if *c.accountApiKeyAttemptCount > 0 {
-							*c.accountApiKeyAttemptCount--
+					// M-3（BUG-0174）busy 前台有界等待窗（v1.2 契约，不随多 key
+					// 退役回退；归档 :980-1044）：busy 是容量而非健康。多 key 退役
+					// 收口后候选=账户×模型维度、无换 key 重入臂，等待窗在本候选
+					// 内原地分段轮询消费：窗内且 wall budget 扣最终响应预留充足
+					// 时按 poll 步长等待，每段结束重查准入一次；获得许可继续前台
+					// 路径，窗口耗尽仍 busy/blocked 走下方候选预备期跳过。
+					if preparation.Status == gatewayaccounteffects.AttemptPreparationBusy {
+						if keyModelForegroundWaitStartedAtMs == 0 {
+							keyModelForegroundWaitStartedAtMs = gatewayupstream.NowMs()
 						}
-						if preparation.Status == gatewayaccounteffects.AttemptPreparationBlocked {
-							// The physical key is unavailable for this attempt;
-							// mark it tried before rotating (upstream-dispatch.ts:1180-1181).
-							c.excludedApiKeyFingerprints[*c.account.SelectedAPIKeyFingerprint] = struct{}{}
-						} else {
-							// M-3（BUG-0174）busy 等待窗（upstream-dispatch.ts:1183-1194）:
-							// busy 是容量而非健康。在本账户 1200ms 前台窗内且 wall
-							// budget 充足时保留该 Key（下一轮可再选它），超窗剔除。
+						for {
 							nowMs := gatewayupstream.NowMs()
-							if *c.keyModelForegroundWaitStartedAtMsRef == 0 {
-								*c.keyModelForegroundWaitStartedAtMsRef = nowMs
-							}
-							waitRemainingMs := e.Config.KeyModelForegroundQueueWaitMs -
-								(nowMs - *c.keyModelForegroundWaitStartedAtMsRef)
+							waitRemainingMs := keyModelForegroundQueueWaitMs -
+								(nowMs - keyModelForegroundWaitStartedAtMs)
 							requestRemainingMs := in.coordination.GatewayRequestWallBudget.RemainingMs(nowMs) -
 								gatewayrouting.DefaultGatewayFinalResponseReserveMs
-							if waitRemainingMs > 0 && requestRemainingMs > 0 {
-								delete(c.excludedApiKeyFingerprints, *c.account.SelectedAPIKeyFingerprint)
-							} else {
-								c.excludedApiKeyFingerprints[*c.account.SelectedAPIKeyFingerprint] = struct{}{}
+							// 等待时长对齐归档 :1219-1226：min(poll, 窗口余量,
+							// wall 余量-最终响应预留)，非恒 poll。
+							waitMs := minInt64(
+								keyModelForegroundQueuePollMs,
+								minInt64(
+									maxInt64(0, waitRemainingMs),
+									maxInt64(0, requestRemainingMs),
+								),
+							)
+							if waitMs <= 0 {
+								break
 							}
-						}
-						// upstream-dispatch.ts:1196: busy/blocked also advances
-						// the continue-after cursor so the next selection starts
-						// after this key.
-						*c.previousSelectedFingerprintRef = *c.account.SelectedAPIKeyFingerprint
-					}
-					// upstream-dispatch.ts:1198-1199: release the slot and let
-					// the rotation loop re-acquire it for the next key attempt.
-					c.concurrencySlot.Release()
-					// P0-1（PLAN-20260918T142845703Z）: 同上 prepErr 分支——
-					// 显式释放后中和，防止 reacquire 失败出口二次释放旧槽。
-					c.concurrencySlot.Release = func() {}
-					*c.reacquireConcurrencyRef = true
-					*in.lastAttempt = keyModelUnavailableAttempt(c.account, string(preparation.Status))
-					auditCapture.AddGatewayMetadata("key_model_foreground_dispatch_skip", map[string]any{
-						"accountId":      c.account.ID,
-						"keyFingerprint": derefStringPtr(c.account.SelectedAPIKeyFingerprint),
-						"capabilityHash": preparation.CapabilityHash,
-						"outcome":        string(preparation.Status),
-						"wakeSequence":   preparation.WakeSequence,
-					})
-					*c.retryAccountApiKeyRef = true
-					if preparation.Status == gatewayaccounteffects.AttemptPreparationBusy {
-						// M-3（BUG-0174）等待时长对齐 upstream-dispatch.ts:1219-1226:
-						// min(poll, 窗口余量, wall 余量-最终响应预留)，非恒 poll。
-						elapsedMs := int64(0)
-						if startedAtMs := *c.keyModelForegroundWaitStartedAtMsRef; startedAtMs != 0 {
-							elapsedMs = gatewayupstream.NowMs() - startedAtMs
-						}
-						waitMs := minInt64(
-							e.Config.KeyModelForegroundQueuePollMs,
-							minInt64(
-								maxInt64(0, e.Config.KeyModelForegroundQueueWaitMs-elapsedMs),
-								maxInt64(0, in.coordination.GatewayRequestWallBudget.RemainingMs(gatewayupstream.NowMs())-gatewayrouting.DefaultGatewayFinalResponseReserveMs),
-							),
-						)
-						if waitMs > 0 {
 							if err := waitForDelayMs(signal, waitMs); err != nil {
 								return attemptLoopExhausted, attemptStopNone, &UpstreamRequestAbortedError{Message: "请求已取消"}
 							}
+							route := ResolveGatewayKeyModelAttemptCapability(in.args.Req, c.account)
+							if route == nil {
+								break
+							}
+							// 等待段结束重查准入（归档轮换重入的候选内原地等价物；
+							// attemptID 与首次准入同构、每次生成新值）。
+							rePrepared, rePrepErr := e.KeyModel.Prepare(ctx, e.KeyModelStore, gatewayaccounteffects.PrepareGatewayKeyModelAttemptInput{
+								Route:          *route,
+								RequestID:      usageContext.TraceID,
+								AttemptID:      "keymodel:" + usageContext.TraceID + ":" + int64ToString(int64(attemptIndex)) + ":" + int64ToString(int64(*in.auditAttemptIndex+1)) + ":" + uuid4String(),
+								FailureBudget:  in.keyModelFailureBudget,
+								RecoveryTarget: gatewayKeyModelRecoveryTarget(route, usageContext),
+							})
+							if rePrepErr != nil {
+								// 准入状态不可读：与首次 Prepare 同出口（候选预备期跳过）。
+								*in.lastAttempt = keyModelUnavailableAttempt(c.account, "state_unavailable")
+								return attemptLoopExhausted, attemptStopCandidateSkip, nil
+							}
+							preparation = rePrepared
+							if rePrepared.Status != gatewayaccounteffects.AttemptPreparationBusy {
+								break
+							}
 						}
 					}
-					return attemptLoopRetryKey, attemptStopNone, nil
+					if preparation.Status == gatewayaccounteffects.AttemptPreparationAdmitted {
+						keyModelAttempt = preparation.Attempt
+						// BUG-0379：同步登记到函数级持有引用，未交接出口由 defer 兜底结算。
+						pendingKeyModelAttempt = preparation.Attempt
+						// 归档 :1044：非 busy 准入关闭本候选的前台等待窗。
+						keyModelForegroundWaitStartedAtMs = 0
+					} else {
+						// 单 key 账户无换 key 臂（blocked 或 busy 等待窗耗尽仍 busy）：
+						// 该账户×模型 capability 当前不可承接，按候选预备期跳过出口
+						// 交账户级失败流水线（经最终锁死门复核）。
+						*in.lastAttempt = keyModelUnavailableAttempt(c.account, string(preparation.Status))
+						auditCapture.AddGatewayMetadata("key_model_foreground_dispatch_skip", map[string]any{
+							"accountId":      c.account.ID,
+							"capabilityHash": preparation.CapabilityHash,
+							"outcome":        string(preparation.Status),
+							"wakeSequence":   preparation.WakeSequence,
+						})
+						return attemptLoopExhausted, attemptStopCandidateSkip, nil
+					}
 				}
 				if preparation.Status == gatewayaccounteffects.AttemptPreparationAdmitted {
 					keyModelAttempt = preparation.Attempt
 					// BUG-0379：同步登记到函数级持有引用，未交接出口由 defer 兜底结算。
 					pendingKeyModelAttempt = preparation.Attempt
 				}
-				// upstream-dispatch.ts:1231: a non-busy admission closes the
-				// account's foreground wait window.
-				*c.keyModelForegroundWaitStartedAtMsRef = 0
 				if keyModelAttempt != nil && in.accountCircuitAttempt != nil {
 					_, _ = in.accountCircuitAttempt.ReportUnknown(ctx)
 					in.accountCircuitAttempt = nil
@@ -1060,9 +899,10 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 			attemptRegistration, regErr := in.coordination.RequestAttemptTracker.TryRecordDispatchAttempt(gatewayrouting.GatewayDispatchAttemptRecordInput{
 				GatewayDispatchAttemptIdentity: dispatchAttemptIdentity,
 				MatchingConfirmation:           in.accountCircuitAttempt != nil && in.accountCircuitAttempt.IsConfirmation(),
-				AllowKeyRotation:               *c.accountApiKeyAttemptCount > 1,
-				SemanticRetryID:                in.semanticRetryID,
-				SameAccountRetryID:             *in.activeSameAccountRetryID,
+				// 单 key 账户无轮换重入：同一 identity 每请求至多注册一次。
+				AllowKeyRotation:   false,
+				SemanticRetryID:    in.semanticRetryID,
+				SameAccountRetryID: *in.activeSameAccountRetryID,
 			})
 			if regErr != nil {
 				return attemptLoopExhausted, attemptStopNone, regErr
@@ -1078,7 +918,6 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 					"accountId":             c.account.ID,
 					"accountRuntimeKey":     accountRuntimeKey,
 					"physicalCredentialKey": accountPhysicalCredentialKey(c.account),
-					"keyFingerprint":        derefStringPtr(c.account.SelectedAPIKeyFingerprint),
 					"reason":                attemptRegistration.Reason,
 					"coordinationScope":     in.coordination.Scope,
 				})
@@ -1283,8 +1122,6 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				case responseStopRetrySameAccount:
 					attemptIndex++
 					continue
-				case responseStopRetryKey:
-					return attemptLoopRetryKey, attemptStopNone, nil
 				case responseStopSkipAccount:
 					return attemptLoopExhausted, attemptStopAccount, nil
 				case responseStopAccountLocked:
@@ -1334,8 +1171,6 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 			case errorStopRetrySameAccount:
 				attemptIndex++
 				continue
-			case errorStopRetryKey:
-				return attemptLoopRetryKey, attemptStopNone, nil
 			case errorStopURLBreak:
 				break
 			}
@@ -1346,39 +1181,22 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 
 // upstreamAttemptLoopContext carries the loop state.
 type upstreamAttemptLoopContext struct {
-	in                         *dispatchSingleAccountInput
-	account                    AccountCandidate
-	concurrencyAccountID       string
-	rpmAttemptCovered          *bool
-	headers                    http.Header
-	body                       []byte
-	upstreamUrls               []string
-	effectiveServiceTier       string
-	effectiveReasoningEffort   string
-	excludedApiKeyFingerprints map[string]struct{}
-	accountApiKeyAttemptCount  *int
-	concurrencySlot            *ConcurrencySlot
-	halfOpenLease              HalfOpenLease
-	keepConcurrencySlotRef     *bool
-	pendingApiKeyFailuresRef   *[]PendingAccountApiKeyFailure
-	retryAccountApiKeyRef      *bool
-	skipAccountRef             *bool
-	resultRef                  **UpstreamDispatchResult
-	// reacquireConcurrencyRef mirrors reacquireConcurrencyForNextKey
-	// (upstream-dispatch.ts:849): set when the key-model admission path
-	// released the slot so the outer rotation loop re-acquires it before the
-	// next key attempt.
-	reacquireConcurrencyRef *bool
-	// previousSelectedFingerprintRef mirrors previousSelectedApiKeyFingerprint
-	// (upstream-dispatch.ts:848); the key-model busy/blocked branch advances
-	// the continue-after cursor too (upstream-dispatch.ts:1196).
-	previousSelectedFingerprintRef *string
-	// keyModelForegroundWaitStartedAtMsRef mirrors
-	// keyModelForegroundWaitStartedAtMs (upstream-dispatch.ts:850); 0 = unset.
-	keyModelForegroundWaitStartedAtMsRef *int64
-	usageContext                         *gatewaypreauth.GatewayFailureUsageContext
-	auditCapture                         AuditCapture
-	signal                               context.Context
+	in                       *dispatchSingleAccountInput
+	account                  AccountCandidate
+	concurrencyAccountID     string
+	rpmAttemptCovered        *bool
+	headers                  http.Header
+	body                     []byte
+	upstreamUrls             []string
+	effectiveServiceTier     string
+	effectiveReasoningEffort string
+	concurrencySlot          *ConcurrencySlot
+	halfOpenLease            HalfOpenLease
+	keepConcurrencySlotRef   *bool
+	resultRef                **UpstreamDispatchResult
+	usageContext             *gatewaypreauth.GatewayFailureUsageContext
+	auditCapture             AuditCapture
+	signal                   context.Context
 }
 
 // responseKind / stop tags for handleUpstreamAttemptResponse.
@@ -1394,7 +1212,6 @@ type responseStopKind int
 const (
 	responseStopNone responseStopKind = iota
 	responseStopRetrySameAccount
-	responseStopRetryKey
 	responseStopSkipAccount
 	responseStopSemanticRetry
 	// responseStopAccountLocked 是锁死门否决跨账号切换的终态停止（设计
@@ -1500,7 +1317,6 @@ const (
 	errorStopNone errorStopKind = iota
 	errorStopSkipAccount
 	errorStopRetrySameAccount
-	errorStopRetryKey
 	errorStopURLBreak
 	// errorStopAccountLocked 是传输失败侧的锁死门终态：与
 	// responseStopAccountLocked 同义，终止跨账号切换。

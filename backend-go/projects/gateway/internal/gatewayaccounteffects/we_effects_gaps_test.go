@@ -247,7 +247,7 @@ func TestWeMemoryRecordMainProbeFailureBranches(t *testing.T) {
 		t.Fatalf("围栏期间应阻断: %+v", blocked)
 	}
 	// owner 不匹配的清理/延后是 no-op。
-	if cleared, err := store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, OwnerID: "other"}, ""); err != nil || cleared {
+	if cleared, err := store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, OwnerID: "other"}); err != nil || cleared {
 		t.Fatalf("owner 不匹配清理 = %v err = %v", cleared, err)
 	}
 	if deferred, err := store.DeferMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, OwnerID: "other"}); err != nil || deferred {
@@ -257,7 +257,7 @@ func TestWeMemoryRecordMainProbeFailureBranches(t *testing.T) {
 	if deferred, err := store.DeferMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, OwnerID: "ghost"}); err != nil || !deferred {
 		t.Fatalf("延后 = %v err = %v", deferred, err)
 	}
-	if cleared, err := store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, OwnerID: "ghost"}, ""); err != nil || !cleared {
+	if cleared, err := store.ClearMainProbeFence(ctx, KeyModelFenceReference{CapabilityHash: hash, OwnerID: "ghost"}); err != nil || !cleared {
 		t.Fatalf("清理 = %v err = %v", cleared, err)
 	}
 	// 非法 hash 参数。
@@ -445,98 +445,6 @@ func TestWeAttemptRenewSkipsAfterRelease(t *testing.T) {
 	attempt2.renew()
 	scheduler.Fire()
 	scheduler2.Fire()
-}
-
-func TestWeAttemptObservedAtFromAttemptStart(t *testing.T) {
-	// RecordFailure 的 AttemptStartedAt 优先于时钟读数。
-	writer := &weAPIKeyWriter{failureResult: APIKeyWriteResult{Changed: true}}
-	guard := NewAccountAPIKeyFailureGuard(SideEffectsConfig{}, nil, nil, nil)
-	effects, _, _ := weNewEffects(t, "", writer, guard, nil)
-	started := "2025-12-31T23:59:59.000Z"
-	effects.RecordFailure(context.Background(), weAPIKeyAccount("acc-1"), RecordFailureInput{
-		Status:           APIKeyStatusRateLimited,
-		TrafficSource:    TrafficSourceGateway,
-		MutationContext:  weExplicitFailureContext(),
-		AttemptStartedAt: &started,
-	})
-	if writer.failureCount() != 1 {
-		t.Fatalf("failure writes = %d", writer.failureCount())
-	}
-	if got := writer.failureWrites[0].Input.ObservedAt; got != started {
-		t.Fatalf("ObservedAt = %s, want %s", got, started)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// apikeyguard.go：ClearTransientFailure 分支与围栏 epoch 溢出复位
-// ---------------------------------------------------------------------------
-
-func TestWeGuardClearTransientFailureBranches(t *testing.T) {
-	ctx := context.Background()
-	account := guardTestAccount("acc-1", "fp-1")
-
-	// memory 驱动：直接 no-op。
-	memoryGuard, _ := newGuardForTest(t, "")
-	if cleared, err := memoryGuard.ClearTransientFailure(ctx, account); cleared || err != nil {
-		t.Fatalf("memory 驱动应 no-op: %v err = %v", cleared, err)
-	}
-
-	// redis 驱动但缺 transient generation：no-op。
-	redisGuard, _ := newGuardForTest(t, "redis")
-	if cleared, err := redisGuard.ClearTransientFailure(ctx, account); cleared || err != nil {
-		t.Fatalf("缺 generation 应 no-op: %v err = %v", cleared, err)
-	}
-
-	// 带 generation：走 store 成功路径。
-	generation := "gen-1"
-	withGeneration := guardTestAccount("acc-1", "fp-1")
-	withGeneration.SelectedAPIKeyTransientGeneration = &generation
-	store := &weTransientStore{}
-	redisGuard.SetTransientStateStoreForTest(store)
-	if cleared, err := redisGuard.ClearTransientFailure(ctx, withGeneration); err != nil || !cleared {
-		t.Fatalf("cleared = %v err = %v", cleared, err)
-	}
-	// store 错误传播。
-	redisGuard.SetTransientStateStoreForTest(&weTransientStore{err: errors.New("redis 失败")})
-	if _, err := redisGuard.ClearTransientFailure(ctx, withGeneration); err == nil {
-		t.Fatal("store 错误应传播")
-	}
-	// applied=false 但状态已是 success → 视为已清理。
-	redisGuard.SetTransientStateStoreForTest(&weSuccessObservationStore{})
-	cleared, err := redisGuard.ClearTransientFailure(ctx, withGeneration)
-	if err != nil || !cleared {
-		t.Fatalf("success 状态应视为已清理: %v err = %v", cleared, err)
-	}
-}
-
-// weSuccessObservationStore 的 RecordSuccess 返回 applied=false 但状态为 success。
-type weSuccessObservationStore struct {
-	weTransientStore
-}
-
-func (s *weSuccessObservationStore) RecordSuccess(context.Context, TransientMutationInput) (AccountApiKeyTransientMutationResult, error) {
-	kind := "success"
-	state := &AccountApiKeyTransientState{ObservationKind: kind, SchemaVersion: 1}
-	return AccountApiKeyTransientMutationResult{Applied: false, Reason: TransientReasonApplied, State: state}, nil
-}
-
-func TestWeGuardObservationEpochOverflowResets(t *testing.T) {
-	guard, _ := newGuardForTest(t, "")
-	guard.mu.Lock()
-	guard.observationEpoch = safeIntegerMax
-	guard.fences["stale"] = &LocalApiKeyObservationFence{LatestEpoch: 1, ExpiresAtMs: 9_999_999_999}
-	epoch := guard.nextLocalAPIKeyObservationEpochLocked()
-	guard.mu.Unlock()
-	// 契约：epoch 溢出时复位为 1 并清空全部围栏（避免 int64 溢出破坏新旧比较）。
-	if epoch != 1 {
-		t.Fatalf("epoch = %d, want 1", epoch)
-	}
-	guard.mu.Lock()
-	count := len(guard.fences)
-	guard.mu.Unlock()
-	if count != 0 {
-		t.Fatalf("溢出后围栏应清空, got %d", count)
-	}
 }
 
 // ---------------------------------------------------------------------------

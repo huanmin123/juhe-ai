@@ -61,9 +61,8 @@ func TestW16KRecoveryResolverArms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("构造 w16k 探针 store 失败: %v", err)
 	}
-	if err := store.EnsureSchema(context.Background()); err != nil {
-		t.Fatalf("w16k 探针 store schema 初始化失败: %v", err)
-	}
+	// EnsureSchema 已随账户多 key 退役删除（2026-12-10）：探针族不再建表，
+	// 夹具以 probeCoreTablesPGDDL 直接预置。
 	w16kInsertProbeAccount(t, db, "")
 	if _, err := db.Exec(`DROP TABLE IF EXISTS juhe_business.groups`); err != nil {
 		t.Fatalf("删除 w16k groups 表失败: %v", err)

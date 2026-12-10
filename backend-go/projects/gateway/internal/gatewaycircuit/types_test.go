@@ -19,11 +19,6 @@ func TestScopeKeyEncoding(t *testing.T) {
 			want:  "7:account|4:acc1",
 		},
 		{
-			name:  "key scope",
-			scope: Scope{Kind: ScopeKindKey, AccountRuntimeKey: "acc1", KeyFingerprint: "fp"},
-			want:  "3:key|4:acc1|2:fp",
-		},
-		{
 			name: "protocol_model scope",
 			scope: Scope{
 				Kind: ScopeKindProtocolModel, AccountRuntimeKey: "a", ProtocolProfile: "p",

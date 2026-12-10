@@ -7,8 +7,7 @@ import type {
   AccountImportOptions,
   AccountImportResult,
   AccountImportSourceMode,
-  AccountApiKeyRuntimeResponse,
-  AccountBalanceDetails,
+  AccountBatchCreateResult,
   AccountAdvancedDetail,
   AccountCreateResult,
   AccountCloneContext,
@@ -48,6 +47,15 @@ import { accountListParams, accountOptionsParams } from '../params'
 export interface AccountCreatePayload extends Record<string, unknown> {
   capabilityDomain?: AccountCapabilityDomain
   cloneSourceId?: string
+}
+
+/**
+ * 批量创建载荷（多 key 退役设计 §6，仅管理面）：请求 = 现有创建载荷 + apiKeys；
+ * 服务端按 apiKeys 与表单 apiKey 合并去重为待创建列表，编号名预校验冲突后
+ * 整批原子创建。公开面 my-accounts 不提供批量创建（设计 §3 非目标）。
+ */
+export interface AccountBatchCreatePayload extends AccountCreatePayload {
+  apiKeys: string[]
 }
 
 // 列表查询序列化后追加能力域过滤参数（M1 读通道 domain 参数；前端六域菜单恒传具体域）。
@@ -144,8 +152,6 @@ export interface AccountRuntimeResetResult {
   dispatchEligible: boolean
   gatewayRuntime: 'cleared' | 'unchanged' | 'unavailable'
   latencyDegradationCleared: number
-  apiKeyRuntimeRevalidated: number
-  apiKeyTransientCleared: number
   cleared: string[]
   skipped: string[]
   failed: string[]
@@ -159,20 +165,18 @@ export const accountsApi = {
   editBasicDetail: (id: string, params?: ListParams) => unwrap<AccountEditBasicDetail>(http.get(`/accounts/${id}/edit-basic`, { params })),
   advancedDetail: (id: string, params?: ListParams) => unwrap<AccountAdvancedDetail>(http.get(`/accounts/${id}/advanced`, { params })),
   cloneContext: (id: string, params?: ListParams) => unwrap<AccountCloneContext>(http.get(`/accounts/${id}/clone-context`, { params })),
-  apiKeyRuntime: (id: string, params?: ListParams) => unwrap<AccountApiKeyRuntimeResponse>(http.get(`/accounts/${id}/api-key-runtime`, { params })),
-  revalidateApiKeyRuntime: (id: string, payload: { expectedConfigRevision: number }, params?: ListParams) => unwrap<{ id: string; configRevision: number; changed: number }>(http.post(`/accounts/${id}/api-key-runtime/revalidate`, payload, { params })),
   runtimeReset: (id: string, payload: { expectedConfigRevision: number }, params?: ListParams) => unwrap<AccountRuntimeResetResult>(http.post(`/accounts/${id}/runtime-reset`, payload, { params })),
   export: (payload: AccountExportPayload, params?: ListParams) => unwrap<AccountExportResult>(http.post('/accounts/export', payload, { params })),
   importPreview: (payload: AccountImportRequestPayload, params?: ListParams) => unwrap<AccountImportResult>(http.post('/accounts/import/preview', payload, { params })),
   importConfirm: (payload: AccountImportRequestPayload, params?: ListParams) => unwrap<AccountImportResult>(http.post('/accounts/import/confirm', payload, { params })),
   create: (payload: AccountCreatePayload, params?: ListParams) => unwrap<AccountCreateResult>(http.post('/accounts', payload, { params })),
+  createBatch: (payload: AccountBatchCreatePayload, params?: ListParams) => unwrap<AccountBatchCreateResult>(http.post('/accounts/batch', payload, { params })),
   update: (id: string, payload: AccountUpdatePayload, params?: ListParams) => unwrap<AccountMutationResult>(http.patch(`/accounts/${id}`, payload, { params })),
   lock: (id: string, payload?: AccountLockMutationPayload, params?: ListParams) => unwrap<Record<string, unknown>>(http.post(`/accounts/${id}/lock`, payload ?? {}, { params })),
   unlock: (id: string, payload?: AccountLockMutationPayload, params?: ListParams) => unwrap<Record<string, unknown>>(http.post(`/accounts/${id}/unlock`, payload ?? {}, { params })),
   updateLockConfig: (id: string, payload: AccountLockMutationPayload, params?: ListParams) => unwrap<Record<string, unknown>>(http.post(`/accounts/${id}/lock-config`, payload, { params })),
   forceActivate: (id: string, params?: ListParams) => unwrap<AccountSummary>(http.post(`/accounts/${id}/force-activate`, { acknowledgedAccountAvailable: true }, { params })),
   refreshBalance: (id: string, params?: ListParams) => unwrap<AccountSummary['balanceSnapshot']>(http.post(`/accounts/${id}/balance/refresh`, {}, { params })),
-  balanceDetails: (id: string, params?: ListParams) => unwrap<AccountBalanceDetails>(http.get(`/accounts/${id}/balance/details`, { params })),
   testBalanceDraft: (payload: AccountBalanceDraftTestPayload, params?: ListParams) => unwrap<AccountSummary['balanceSnapshot']>(http.post('/accounts/balance/test-draft', payload, { params })),
   refreshModelCatalog: (payload: { account: AccountModelCatalogDiscoveryAccountPayload }, params?: ListParams, options?: RequestControlOptions) => unwrap<AccountModelCatalogRefreshResult>(http.post('/accounts/model-catalog/refresh', payload, { params, signal: options?.signal })),
   batchEditContext: (accountIds: string[], fields: AccountBatchEditContextField[], params?: ListParams) => unwrap<AccountBatchEditContextItem[]>(http.post('/accounts/batch-edit-context', { accountIds, fields }, { params })),
@@ -209,8 +213,6 @@ export const myAccountsApi = {
   editBasicDetail: (id: string) => unwrap<AccountEditBasicDetail>(http.get(`/my-accounts/${id}/edit-basic`)),
   advancedDetail: (id: string) => unwrap<AccountAdvancedDetail>(http.get(`/my-accounts/${id}/advanced`)),
   cloneContext: (id: string) => unwrap<AccountCloneContext>(http.get(`/my-accounts/${id}/clone-context`)),
-  apiKeyRuntime: (id: string) => unwrap<AccountApiKeyRuntimeResponse>(http.get(`/my-accounts/${id}/api-key-runtime`)),
-  revalidateApiKeyRuntime: (id: string, payload: { expectedConfigRevision: number }) => unwrap<{ id: string; configRevision: number; changed: number }>(http.post(`/my-accounts/${id}/api-key-runtime/revalidate`, payload)),
   runtimeReset: (id: string, payload: { expectedConfigRevision: number }) => unwrap<AccountRuntimeResetResult>(http.post(`/my-accounts/${id}/runtime-reset`, payload)),
   export: (payload: AccountExportPayload) => unwrap<AccountExportResult>(http.post('/my-accounts/export', payload)),
   importPreview: (payload: AccountImportRequestPayload) => unwrap<AccountImportResult>(http.post('/my-accounts/import/preview', payload)),
@@ -222,7 +224,6 @@ export const myAccountsApi = {
   updateLockConfig: (id: string, payload: AccountLockMutationPayload) => unwrap<Record<string, unknown>>(http.post(`/my-accounts/${id}/lock-config`, payload)),
   forceActivate: (id: string) => unwrap<AccountSummary>(http.post(`/my-accounts/${id}/force-activate`, { acknowledgedAccountAvailable: true })),
   refreshBalance: (id: string) => unwrap<AccountSummary['balanceSnapshot']>(http.post(`/my-accounts/${id}/balance/refresh`, {})),
-  balanceDetails: (id: string) => unwrap<AccountBalanceDetails>(http.get(`/my-accounts/${id}/balance/details`)),
   testBalanceDraft: (payload: AccountBalanceDraftTestPayload) => unwrap<AccountSummary['balanceSnapshot']>(http.post('/my-accounts/balance/test-draft', payload)),
   refreshModelCatalog: (payload: { account: AccountModelCatalogDiscoveryAccountPayload }, options?: RequestControlOptions) => unwrap<AccountModelCatalogRefreshResult>(http.post('/my-accounts/model-catalog/refresh', payload, { signal: options?.signal })),
   batchEditContext: (accountIds: string[], fields: AccountBatchEditContextField[]) => unwrap<AccountBatchEditContextItem[]>(http.post('/my-accounts/batch-edit-context', { accountIds, fields })),

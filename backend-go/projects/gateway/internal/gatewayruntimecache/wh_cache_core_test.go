@@ -368,11 +368,7 @@ func TestWhTypeClones(t *testing.T) {
 	if got := mapping.Clone(); got.RuntimeSource == mapping.RuntimeSource || *got.RuntimeSource != source {
 		t.Fatal("映射克隆指针契约失败")
 	}
-	state := AccountAPIKeyRuntimeSelectionState{CooldownUntil: whStringPtr("c"), LastErrorCode: whStringPtr("e"), Generation: whStringPtr("g")}
-	clonedState := state.Clone()
-	if clonedState.CooldownUntil == state.CooldownUntil || *clonedState.CooldownUntil != "c" {
-		t.Fatal("运行态克隆指针契约失败")
-	}
+	// AccountAPIKeyRuntimeSelectionState 及其 Clone 已随账户多 key 退役删除。
 	if got := cloneInt64(nil); got != nil {
 		t.Fatal("nil cloneInt64 必须返回 nil")
 	}

@@ -63,8 +63,10 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 	}
 	result := w2PreviewSource(t, env, document, importSourceSub2Api, adminID)
 
+	// 多 key 退役（设计 §5.8）：含 api_keys 的来源记录整条跳过，提示拆分为
+	// 单 Key 账户行。
 	source := result.Source
-	if source.Mode != importSourceSub2Api || source.Records != 7 || source.Accepted != 2 || source.Skipped != 5 {
+	if source.Mode != importSourceSub2Api || source.Records != 7 || source.Accepted != 1 || source.Skipped != 6 {
 		t.Fatalf("来源摘要不一致：%+v", source)
 	}
 	// 未识别字段计数：顶层 1（unknown_top）+ 代理 extra 1 + 账户 legacy_field 1。
@@ -72,8 +74,8 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 		t.Fatalf("忽略字段计数不一致：%d", source.IgnoredFields)
 	}
 
-	if len(result.Accounts) != 2 {
-		t.Fatalf("应产出 2 个可导入账户：%+v", result.Accounts)
+	if len(result.Accounts) != 1 {
+		t.Fatalf("应产出 1 个可导入账户：%+v", result.Accounts)
 	}
 	first := result.Accounts[0]
 	if first.Name == nil || *first.Name != "密钥账户" || first.Action != importActionCreate {
@@ -88,17 +90,14 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 	if first.ProxyRef == nil || *first.ProxyRef != "sub2api-proxy-1" {
 		t.Fatalf("代理引用映射不一致：%+v", first)
 	}
-	second := result.Accounts[1]
-	if second.Name == nil || *second.Name != "多密钥账户" || second.Action != importActionCreate {
-		t.Fatalf("第二个账户项不一致：%+v", second)
-	}
 
 	// 代理改写：ref 序号化、type 归一化为小写；停用代理不进入文档。
 	if len(result.Proxies) != 1 || result.Proxies[0].Ref == nil || *result.Proxies[0].Ref != "sub2api-proxy-1" {
 		t.Fatalf("代理项不一致：%+v", result.Proxies)
 	}
 
-	// 跳过原因逐项落进来源消息（上限 8 条内全量展开）。
+	// 跳过原因逐项落进来源消息（上限 8 条内全量展开）；多密钥记录带退役
+	// 引导文案。
 	text := w2SourceText(result)
 	for _, expected := range []string{
 		"引用的来源代理不存在",
@@ -106,38 +105,37 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 		"只支持 OpenAI 平台账户",
 		"账户类型不是可导入的 API Key",
 		"缺少 credentials",
+		"多 API Key 账户已退役",
 	} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("来源消息缺少 %q：%s", expected, text)
 		}
 	}
 
-	// 执行导入验证凭据转换落库：多 api_keys → failover 列表。
+	// 执行导入验证凭据落库：多 key 记录不落库，只有单 key 账户写入。
 	executed, err := env.store.ExecuteImport(context.Background(), document, importSourceSub2Api, ImportOptions{},
 		AccessScope{ViewerID: adminID, IsAdmin: true})
 	if err != nil {
 		t.Fatalf("ExecuteImport 错误：%v", err)
 	}
-	if !executed.Imported || executed.Summary.Accounts.Create != 2 {
+	if !executed.Imported || executed.Summary.Accounts.Create != 1 {
 		t.Fatalf("执行汇总不一致：%+v", executed.Summary)
 	}
 	var sealed string
-	if err := env.db.QueryRow(`SELECT credentials_encrypted FROM accounts WHERE name = '多密钥账户'`).Scan(&sealed); err != nil {
-		t.Fatalf("多密钥账户未落库：%v", err)
+	if err := env.db.QueryRow(`SELECT credentials_encrypted FROM accounts WHERE name = '密钥账户'`).Scan(&sealed); err != nil {
+		t.Fatalf("密钥账户未落库：%v", err)
 	}
 	var credentials Credentials
 	if err := DecryptJSON(testSecret, sealed, &credentials); err != nil {
 		t.Fatalf("凭据解密失败：%v", err)
 	}
-	if credentials["api_key"] != "sk-a-1" {
+	if credentials["api_key"] != "sk-live-1" {
 		t.Fatalf("主密钥不一致：%v", credentials["api_key"])
 	}
-	keys, ok := credentials["api_keys"].([]any)
-	if !ok || len(keys) != 2 || keys[0] != "sk-a-1" || keys[1] != "sk-a-2" {
-		t.Fatalf("failover 密钥列表不一致（masked/重复/空白/非字符串应被丢弃）：%v", credentials["api_keys"])
-	}
-	if credentials["api_key_strategy"] != "failover" {
-		t.Fatalf("密钥策略不一致：%v", credentials["api_key_strategy"])
+	for _, stale := range []string{"api_keys", "api_key_strategy", "api_key_weights"} {
+		if _, exists := credentials[stale]; exists {
+			t.Fatalf("退役池键 %s 不应落库：%v", stale, credentials)
+		}
 	}
 }
 

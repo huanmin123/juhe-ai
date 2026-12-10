@@ -188,7 +188,6 @@ func TestW1TDriverRequestPartsTailArms(t *testing.T) {
 	driver := newChainProviderDriver()
 	ctx := context.Background()
 
-
 	t.Run("codex oauth 请求覆盖凭据非法报错", func(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodPost, "/v1/responses", `{"model":"gpt-x"}`)
 		account := gatewaydispatch.AccountCandidate{
@@ -403,14 +402,13 @@ func TestW1TDriverEndpointModeBridgeArms(t *testing.T) {
 func TestW1TDriverHeaderAndCompatHelpers(t *testing.T) {
 	req := w1tNewRequest(t, http.MethodPost, "/v1/chat/completions", `{"model":"m"}`)
 
-	t.Run("APIKeys 兜底凭据", func(t *testing.T) {
-		account := gatewaydispatch.AccountCandidate{ID: "acc_w1t_keys", ProtocolCode: "openai", APIKeys: []string{"sk-fallback"}}
+	t.Run("APIKey 单凭据出站头", func(t *testing.T) {
+		account := gatewaydispatch.AccountCandidate{ID: "acc_w1t_keys", ProtocolCode: "openai", APIKey: "sk-fallback"}
 		headers := upstreamHeadersOf(req, account)
 		if headers.Get("Authorization") != "Bearer sk-fallback" {
 			t.Fatalf("Authorization = %q, want Bearer sk-fallback", headers.Get("Authorization"))
 		}
 	})
-
 
 	t.Run("兼容 model override 缺省为空", func(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"input":"x"}`))
@@ -775,16 +773,8 @@ func TestW1TRuntimeComposeRedisDriverClosures(t *testing.T) {
 	_ = client
 	ctx := context.Background()
 
-	// 守卫惰性 redis store 工厂闭包。
-	account := gatewayruntimecache.OpenAIAccountSecret{ID: "acc-w1t", SystemAccountID: "sys-w1t"}
-	if _, err := services.AccountAPIKeyGuard.LoadTransientStatesForDispatch(ctx, "acc-w1t", []string{"fp-w1t"}); err != nil {
-		t.Fatalf("LoadTransientStatesForDispatch: %v", err)
-	}
-
-	// API Key 效果链：持久写 + runtime 失效闭包。
-	services.AccountAPIKeyEffects.RecordFailure(ctx, account, gatewayaccounteffects.RecordFailureInput{
-		Status: gatewayaccounteffects.APIKeyStatusError,
-	})
+	// （AccountAPIKeyGuard 惰性 redis store 工厂闭包与 API Key 效果链持久写
+	// 断言已随多 key 机制退役删除。）
 
 	// 配置策略避让写侧 + 失效闭包。
 	if err := services.ConfiguredPolicyAvoidance.SuppressGatewayAccountLocallyForSeconds(ctx,

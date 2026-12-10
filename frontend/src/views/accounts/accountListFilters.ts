@@ -56,7 +56,6 @@ function statusFilterForEffectiveAvailability(status: AccountEffectiveAvailabili
     || status === 'source_cooldown'
     || status === 'instance_temporary_unavailable'
     || status === 'instance_cooldown'
-    || status === 'api_key_pool_unavailable'
     || status === 'runtime_local_suppressed'
     || status === 'runtime_half_open'
     || status === 'runtime_precheck_pending'

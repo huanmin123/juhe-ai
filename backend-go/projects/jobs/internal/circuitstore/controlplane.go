@@ -969,7 +969,11 @@ var casIncidentStates = map[string]bool{
 	"CLOSED": true, "SUSPECT": true, "OPEN": true, "HALF_OPEN": true,
 	"RECOVERING": true, "PERSISTING": true, "SHADOWED_BY_PERSISTENT": true,
 }
-var casScopeKinds = map[string]bool{"account": true, "key": true, "protocol_model": true, "key_model": true}
+
+// 账户多 key 退役（2026-12-10）：scope kind "key" 从 CAS 词表删除（账户内单
+// 物理 Key 作用域随凭据池退役）；"key_model" 保留（keyModel 短屏蔽收口为账户
+// 维度后，durable incident 行仍按 key_fingerprint 列标识模型能力）。
+var casScopeKinds = map[string]bool{"account": true, "protocol_model": true, "key_model": true}
 var casLeasePurposes = map[string]bool{"confirmation": true, "half_open": true, "recovery": true, "cooldown_retest": true, "background_probe": true}
 var casFailureClasses = map[string]bool{"connect_failed": true, "timeout_before_complete": true, "read_interrupted": true, "incomplete_response": true, "explicit_policy": true}
 
@@ -1023,10 +1027,6 @@ func casValidateScopeShape(v *opsjobs.IncidentCASRow) error {
 	case "account":
 		if v.KeyFingerprint != nil || v.ProtocolCode != nil || v.RequestLane != nil || v.ModelFamily != nil || casHasKeyModelFields(v) {
 			return errors.New("account scope cannot carry key/protocol/model fields")
-		}
-	case "key":
-		if v.KeyFingerprint == nil || v.ProtocolCode != nil || v.RequestLane != nil || v.ModelFamily != nil || casHasKeyModelFields(v) {
-			return errors.New("key scope requires only key fingerprint")
 		}
 	case "protocol_model":
 		if v.KeyFingerprint != nil || v.ProtocolCode == nil || v.RequestLane == nil || v.ModelFamily == nil || casHasKeyModelFields(v) {
