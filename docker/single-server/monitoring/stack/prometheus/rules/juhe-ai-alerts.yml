@@ -83,12 +83,12 @@ groups:
           description: "该任务距上次成功完成超过 2 小时（各任务周期 5s-60m）。已排除 24h 级任务 expired-deleted-account-cleanup、upstream-client-version-refresh 与已退役的 chat-retention-cleanup、xai-grok-usage-refresh、oauth-keepalive-token-refresh、openai-oauth-access-token-refresh。查 jobs 日志中该任务名与 lane/resource_lane_busy。"
 
       - alert: AppStatsCursorStalled
-        expr: juhe_app_stats_cursor_lag_minutes_since_success > 180
+        expr: juhe_app_stats_cursor_lag_minutes_since_success{cursor_job!~"usage_hot_window_refresh"} > 180
         for: 15m
         labels: {severity: warning, alert_family: app}
         annotations:
           summary: "统计游标停摆：{{ $labels.cursor_job }}"
-          description: "统计游标距上次成功推进超过 3 小时，对应统计面会停更。查 juhe_stats.stats_job_state.last_error_message 与 jobs 日志。"
+          description: "统计游标距上次成功推进超过 3 小时，对应统计面会停更。已排除 2026-12-05 退役的 usage_hot_window_refresh（rev44 移除 worker 装配，T334；其遗留游标行已于 2026-12-11 从 stats_job_state 清理）。查 juhe_stats.stats_job_state.last_error_message 与 jobs 日志。"
 
       - alert: AppAccountUnavailableSurge
         expr: juhe_app_account_status_accounts{status="temporary_unavailable"} - juhe_app_account_status_accounts{status="temporary_unavailable"} offset 1h > 20
