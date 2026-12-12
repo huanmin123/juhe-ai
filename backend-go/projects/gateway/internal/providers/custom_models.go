@@ -990,6 +990,7 @@ var providerModelToolTokens = map[string]bool{
 	"skills":                  true,
 	"computer_use":            true,
 	"mcp":                     true,
+	"video_read":              true,
 	"tool_search":             true,
 	"structured_outputs":      true,
 	"url_context":             true,

@@ -314,6 +314,7 @@
           "skills",
           "computer_use",
           "mcp",
+          "video_read",
           "tool_search"
         ]
       },
@@ -347,7 +348,7 @@
       "outputModalities": [
         "text"
       ],
-      "releaseDate": "2026-11-18",
+      "releaseDate": "2026-11-17",
       "shutdownDate": "",
       "sourceExchangeRateDate": "",
       "sourcePricingCurrency": "",
@@ -411,7 +412,7 @@
       "outputModalities": [
         "text"
       ],
-      "releaseDate": "2026-11-18",
+      "releaseDate": "2026-11-17",
       "shutdownDate": "",
       "sourceExchangeRateDate": "",
       "sourcePricingCurrency": "",
@@ -549,7 +550,7 @@
       "outputModalities": [
         "text"
       ],
-      "releaseDate": "2026-09-30",
+      "releaseDate": "2026-09-29",
       "shutdownDate": "",
       "sourceExchangeRateDate": "",
       "sourcePricingCurrency": "",

@@ -658,6 +658,7 @@ const modelToolLabels: Record<string, string> = {
   skills: '技能',
   computer_use: '计算机操作',
   mcp: 'MCP',
+  video_read: '视频理解',
   tool_search: '工具搜索',
   structured_outputs: '结构化输出',
   url_context: 'URL 上下文'

@@ -16,6 +16,8 @@ import {
   modelInfoItems,
   modelPriceSlots,
   modelPriceTable,
+  modelToolLabel,
+  modelToolOptions,
   trimNumber,
   type ModelPriceSlot
 } from './providerModelFormatters'
@@ -525,5 +527,12 @@ describe('向量/重排六分类拆分（2026-11-21）', () => {
     expect(customModelPriceFields('qwen', 'rerank').map((field) => field.key)).toEqual(['inputUsdPer1M'])
     expect(defaultProtocolsForModelCategory('embedding')).toEqual(['embeddings'])
     expect(defaultProtocolsForModelCategory('rerank')).toEqual(['rerank'])
+  })
+})
+
+describe('modelToolLabel / modelToolOptions（工具词表）', () => {
+  it('2026-12-12 词表扩键：video_read 展示为「视频理解」并进多选项（2026-12-12 校准批）', () => {
+    expect(modelToolLabel('video_read')).toBe('视频理解')
+    expect(modelToolOptions.some((option) => option.value === 'video_read' && option.label === '视频理解')).toBe(true)
   })
 })

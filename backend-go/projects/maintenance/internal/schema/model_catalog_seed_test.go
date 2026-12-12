@@ -64,7 +64,10 @@ func TestModelCatalogSeedRowsPinnedCount(t *testing.T) {
 	// → 235；2026-11-30 Kimi（moonshot）接入批 +3（kimi-k3.1-pro /
 	// kimi-k3.1-pro-highspeed / kimi-k3，moonshot 3）→ 238；2026-12-12
 	// GPT-6.3 Astra 新增批 +1（官方 changelog Dec 11 明文发布日，gpt 75→76）
-	// → 239。
+	// → 239；同日存量行校准批 +0 行新增（gpt-6.2-astra/sol releaseDate
+	// 2026-11-18→2026-11-17、gpt-6.1-sol 2026-09-30→2026-09-29，官方 changelog
+	// Nov 17 / Sep 29 明文回校 T339；gpt-6.3-astra 工具矩阵补 video_read 键
+	// T338），行数不变 → 239。
 	if len(modelCatalogSeedRows) != 239 {
 		t.Fatalf("model catalog seed rows = %d, want 239 (stale snapshot? rerun the generator from backend-go/shared/platform/usagepricing/billing/catalogdata/*.json)", len(modelCatalogSeedRows))
 	}
@@ -243,7 +246,7 @@ func TestModelSeedEndpointModesDistribution(t *testing.T) {
 		}
 	}
 	// 身份与可见性按投影规则搬运：抽查首行（gpt-6.3-astra，2026-12-11 发布
-	// 排 gpt 段最前；其后为 2026-11-19 的 gpt-live-1.1 与同日 2026-11-18 的
+	// 排 gpt 段最前；其后为 2026-11-19 的 gpt-live-1.1 与同日 2026-11-17 的
 	// gpt-6.2-astra/sol）。
 	first := rows[0]
 	if first.VendorCode != "gpt" || first.PublicModel != "gpt-6.3-astra" || first.UpstreamModel != "gpt-6.3-astra" {

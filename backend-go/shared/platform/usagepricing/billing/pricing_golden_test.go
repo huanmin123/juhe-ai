@@ -297,10 +297,10 @@ func TestListProviderModelPricingOrderAndVendor(t *testing.T) {
 	// compareProviderModels: catalog order first, but the release-date rule
 	// outranks it when only one side defines catalog order: the 2026-12-11
 	// gpt-6.3-astra row (changelog Dec 11) sorts first, then the 2026-11-19
-	// gpt-live-1.1 row (no catalog order), then the 2026-11-18
+	// gpt-live-1.1 row (no catalog order), then the 2026-11-17
 	// gpt-6.2 rows (same date -> model ID 字典序 astra 在前), the 2026-11-04
 	// gpt-image-2.6 rows, then the 2026-10-26 gpt-6.1-terra row, the
-	// 2026-09-30 gpt-6.1-sol row, the 2026-09-22 gpt-6-sol/luna rows, then
+	// 2026-09-29 gpt-6.1-sol row, the 2026-09-22 gpt-6-sol/luna rows, then
 	// the 2026-09-08 gpt-image-2.5 rows (also no catalog order) sort ahead of
 	// gpt-6-astra (catalog_order -1, 2026-09-03), the 2026-08-10
 	// gpt-5.6-cyber row (no catalog order), then gpt-5.6-sol (order 0).
