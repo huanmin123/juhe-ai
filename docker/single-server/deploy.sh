@@ -165,6 +165,7 @@ if [[ " ${TARGETS[*]} " == *" gateway "* ]]; then
       exit 1
     fi
     rm -f "$FRONTEND_BASELINE"
+    mkdir -p docker/single-server/build
     rm -rf docker/single-server/build/frontend-dist
     cp -r frontend/dist docker/single-server/build/frontend-dist
     echo "== [0/6] 上传前端到 $SERVER:$SERVER_DIR/build/frontend-dist（旧目录备份）=="
