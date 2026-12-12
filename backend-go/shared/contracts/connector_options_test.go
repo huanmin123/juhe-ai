@@ -25,11 +25,12 @@ import (
 // vendorSeedDefaultModels 是 maintenance pgSeedProviders 各 vendor
 // DefaultSupportedModelsJSON 的引用副本（2026-11-26 核对，原序保留；
 // 2026-11-30 按 Kimi账号接入设计补 moonshot 三款 K3 模型；
-// 2026-12-01 协议面放宽批补 minimax 两款 M3 对话模型）。
+// 2026-12-01 协议面放宽批补 minimax 两款 M3 对话模型；
+// 2026-12-12 GPT-6.3 Astra 新增批置顶 gpt-6.3-astra）。
 // 上游种子调整时同步本副本；矩阵名超出本副本即破坏「默认清单迁移」来源
 // 约束（设计 §11.1：一次性迁入，不新增第二来源）。
 var vendorSeedDefaultModels = map[string][]string{
-	VendorGPT:        {"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-terra", "gpt-5.6-sol"},
+	VendorGPT:        {"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-terra", "gpt-5.6-sol"},
 	VendorXAI:        {"grok-4.7", "grok-4.6", "grok-4.5", "grok-imagine-video-1.5"},
 	VendorDeepSeek:   {"deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-pro"},
 	VendorAnthropic:  {"claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-sonnet-5"},
@@ -294,10 +295,10 @@ func TestConnectorOptionsDomainFilterAndModes(t *testing.T) {
 		t.Fatalf("rerank 域连接器 = %v, want [generic.generic_openai_v1 qwen.qwen_dashscope]", rerankIDs(rerank))
 	}
 
-	// 默认矩阵抽查：gpt chat 9 条（原序）、xai video 单条、minimax video、
+	// 默认矩阵抽查：gpt chat 10 条（原序）、xai video 单条、minimax video、
 	// volcengine audio、qwen chat 显式无默认。
 	gptChat := connectorOptionByID(t, chat, "gpt.gpt_openai_v1")
-	if len(gptChat.DefaultSupportedModels) != 9 || gptChat.DefaultSupportedModels[0].Model != "gpt-6.2-sol" {
+	if len(gptChat.DefaultSupportedModels) != 10 || gptChat.DefaultSupportedModels[0].Model != "gpt-6.3-astra" {
 		t.Fatalf("gpt chat 默认 = %v", gptChat.DefaultSupportedModels)
 	}
 	video := ConnectorOptionsForDomain(DomainVideo)

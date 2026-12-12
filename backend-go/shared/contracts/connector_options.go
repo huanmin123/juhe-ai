@@ -330,7 +330,7 @@ func exactModels(models ...string) connectorDomainDefaultModels {
 // connectorVendorDomainDefaults 是十家 vendor × 六域默认矩阵的唯一定义。
 // 归域依据（内置目录行的 Mode / SupportedAPIProtocolsJSON，逐条核对见
 // 计划-20261125T134956381Z §8 盘点与本包测试）：
-//   - gpt：清单 9 条全部目录 Mode=chat；video/audio/image/embedding 域
+//   - gpt：清单 10 条全部目录 Mode=chat；video/audio/image/embedding 域
 //     清单无条目（sora/tts/whisper/image 系仅在内置目录计价层，非运营默认）。
 //   - xai：grok-4.7/4.6/4.5 目录 chat；grok-imagine-video-1.5 目录 video；
 //     image 域清单无条目（grok-imagine-image 系仅目录行）。
@@ -350,8 +350,9 @@ func exactModels(models ...string) connectorDomainDefaultModels {
 var connectorVendorDomainDefaults = map[string]map[string]connectorDomainDefaultModels{
 	VendorGPT: {
 		DomainChat: exactModels(
-			"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",
-			"gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-terra", "gpt-5.6-sol",
+			"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra",
+			"gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6-astra",
+			"gpt-5.6-terra", "gpt-5.6-sol",
 		),
 		DomainVideo:     noVendorDefault("vendor 默认清单无 video 域条目（sora 系仅在内置目录计价层）"),
 		DomainAudio:     noVendorDefault("vendor 默认清单无 audio 域条目（tts/whisper 系仅在内置目录计价层）"),

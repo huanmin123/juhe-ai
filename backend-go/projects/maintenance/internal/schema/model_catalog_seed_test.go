@@ -62,15 +62,17 @@ func TestModelCatalogSeedRowsPinnedCount(t *testing.T) {
 	// Image 2.6 两行 + Live 1.1、Qwen qwen4-max/qwen3.8-omni-flash、MiniMax
 	// M3.1-Flash + H3-Image/H3-Image-Highspeed、火山 seedream-5-5/seedance-2-5-flash）
 	// → 235；2026-11-30 Kimi（moonshot）接入批 +3（kimi-k3.1-pro /
-	// kimi-k3.1-pro-highspeed / kimi-k3，moonshot 3）→ 238。
-	if len(modelCatalogSeedRows) != 238 {
-		t.Fatalf("model catalog seed rows = %d, want 238 (stale snapshot? rerun the generator from backend-go/shared/platform/usagepricing/billing/catalogdata/*.json)", len(modelCatalogSeedRows))
+	// kimi-k3.1-pro-highspeed / kimi-k3，moonshot 3）→ 238；2026-12-12
+	// GPT-6.3 Astra 新增批 +1（官方 changelog Dec 11 明文发布日，gpt 75→76）
+	// → 239。
+	if len(modelCatalogSeedRows) != 239 {
+		t.Fatalf("model catalog seed rows = %d, want 239 (stale snapshot? rerun the generator from backend-go/shared/platform/usagepricing/billing/catalogdata/*.json)", len(modelCatalogSeedRows))
 	}
 	perProvider := map[string]int{}
 	for _, row := range modelCatalogSeedRows {
 		perProvider[row.ProviderCode]++
 	}
-	want := map[string]int{"gpt": 75, "xai": 17, "deepseek": 3, "anthropic": 18, "gemini": 35, "glm": 24, "minimax": 22, "volcengine": 21, "qwen": 20, "moonshot": 3}
+	want := map[string]int{"gpt": 76, "xai": 17, "deepseek": 3, "anthropic": 18, "gemini": 35, "glm": 24, "minimax": 22, "volcengine": 21, "qwen": 20, "moonshot": 3}
 	if len(perProvider) != len(want) {
 		t.Fatalf("vendor set = %v, want %v", perProvider, want)
 	}
@@ -220,7 +222,7 @@ func TestModelSeedEndpointModesDistribution(t *testing.T) {
 		`["chat_json","chat_sse","count_tokens","generate_content_json","generate_content_sse"]`: 1,
 		`["chat_json","chat_sse","count_tokens","generate_content_json","generate_content_sse","interactions_json","interactions_sse"]`: 15,
 		`["chat_json","chat_sse","messages_json","messages_sse","responses_json","responses_sse"]`:                                      6,
-		`["chat_json","chat_sse","responses_json","responses_sse"]`:                                                                     45,
+		`["chat_json","chat_sse","responses_json","responses_sse"]`:                                                                     46,
 		`["embed_content"]`:   2,
 		`["embeddings_json"]`: 1,
 		`["rerank_json"]`:     1,
@@ -240,10 +242,11 @@ func TestModelSeedEndpointModesDistribution(t *testing.T) {
 			t.Fatalf("mode set %s rows = %d, want %d", modesJSON, distribution[modesJSON], wantCount)
 		}
 	}
-	// 身份与可见性按投影规则搬运：抽查首行（gpt-live-1.1，2026-11-19 发布
-	// 排 gpt 段最前；其后为同日 2026-11-18 的 gpt-6.2-astra/sol）。
+	// 身份与可见性按投影规则搬运：抽查首行（gpt-6.3-astra，2026-12-11 发布
+	// 排 gpt 段最前；其后为 2026-11-19 的 gpt-live-1.1 与同日 2026-11-18 的
+	// gpt-6.2-astra/sol）。
 	first := rows[0]
-	if first.VendorCode != "gpt" || first.PublicModel != "gpt-live-1.1" || first.UpstreamModel != "gpt-live-1.1" {
+	if first.VendorCode != "gpt" || first.PublicModel != "gpt-6.3-astra" || first.UpstreamModel != "gpt-6.3-astra" {
 		t.Fatalf("first projected row identity = %s/%s/%s", first.VendorCode, first.PublicModel, first.UpstreamModel)
 	}
 	if first.Status != modelSeedStatusActive || !first.CatalogVisible {
