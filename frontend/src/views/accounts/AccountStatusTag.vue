@@ -1,38 +1,30 @@
 <template>
   <div class="status-cell">
-    <a-tooltip v-if="tooltipLines.length" placement="topLeft">
-      <template #title>
-        <div class="status-tooltip">
-          <div v-for="line in tooltipLines" :key="line" class="status-tooltip-line">
-            <span>{{ line }}</span>
-            <a-button
-              v-if="line.startsWith('traceId：')"
-              class="trace-copy-button"
-              type="text"
-              size="small"
-              aria-label="复制 traceId"
-              title="复制 traceId"
-              @click.stop="copyTraceId"
-            >
-              <CopyOutlined />
-            </a-button>
+    <!-- 提示只挂各自标签：状态详情挂主状态标签，附属徽章各自说明。
+         禁止 Tooltip 嵌套（外层再包住整组会让相邻标签的提示同时弹出）。 -->
+    <span class="status-tag-group">
+      <a-tooltip v-if="tooltipLines.length" placement="topLeft">
+        <template #title>
+          <div class="status-tooltip">
+            <div v-for="line in tooltipLines" :key="line" class="status-tooltip-line">
+              <span>{{ line }}</span>
+              <a-button
+                v-if="line.startsWith('traceId：')"
+                class="trace-copy-button"
+                type="text"
+                size="small"
+                aria-label="复制 traceId"
+                title="复制 traceId"
+                @click.stop="copyTraceId"
+              >
+                <CopyOutlined />
+              </a-button>
+            </div>
           </div>
-        </div>
-      </template>
-      <span class="status-tag-group">
+        </template>
         <StatusTag class="status-tag" :color="accountStatusColor(account)" :label="accountStatusText(account)" />
-        <a-tooltip v-if="manualModeTag" :title="manualModeTooltip">
-          <StatusTag class="status-tag priority-tag" :color="manualModeTag.color" :label="manualModeTag.label" />
-        </a-tooltip>
-        <StatusTag v-if="lockTag" class="status-tag priority-tag" :color="lockTag.color" :label="lockTag.label" />
-        <StatusTag v-if="account.superPriorityEnabled" class="status-tag priority-tag" :color="dispatchFlagActive ? 'gold' : 'default'" :label="dispatchFlagActive ? '超级优先' : '超级优先暂停'" />
-        <StatusTag v-if="account.fallbackEnabled" class="status-tag priority-tag" :color="dispatchFlagActive ? 'purple' : 'default'" :label="dispatchFlagActive ? '降级备用' : '备用暂停'" />
-        <StatusTag v-if="account.expeditedRecoveryEnabled && !manualModeTag" class="status-tag priority-tag" color="cyan" label="特供" />
-        <StatusTag v-if="account.expeditedOverLimit" class="status-tag priority-tag" color="volcano" label="已超限" />
-      </span>
-    </a-tooltip>
-    <span v-else class="status-tag-group">
-      <StatusTag class="status-tag" :color="accountStatusColor(account)" :label="accountStatusText(account)" />
+      </a-tooltip>
+      <StatusTag v-else class="status-tag" :color="accountStatusColor(account)" :label="accountStatusText(account)" />
       <a-tooltip v-if="manualModeTag" :title="manualModeTooltip">
         <StatusTag class="status-tag priority-tag" :color="manualModeTag.color" :label="manualModeTag.label" />
       </a-tooltip>
