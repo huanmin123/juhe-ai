@@ -386,15 +386,15 @@ func TestDeriveActiveDispatchSegments(t *testing.T) {
 	}
 }
 
-// TestDispatchPriorityTierRoundTrip：四元 tier 与引擎 tier 口径互转。
+// TestDispatchPriorityTierRoundTrip：七元复合 tier 与引擎 tier 口径互转。
 func TestDispatchPriorityTierRoundTrip(t *testing.T) {
 	account := testAccountWithPriority("a-1", 7)
 	tier := dispatchPriorityTierOf(account, nil)
 	if tier.String() != gatewayAccountDispatchPriorityTier(account, nil) {
 		t.Fatalf("tier 往返不一致: %s vs %s", tier.String(), gatewayAccountDispatchPriorityTier(account, nil))
 	}
-	if tier.Priority != 7 {
-		t.Fatalf("四元组 Priority 位 = %d", tier.Priority)
+	if tier.FamilyTier != 7 {
+		t.Fatalf("七元组 FamilyTier 位 = %d", tier.FamilyTier)
 	}
 }
 

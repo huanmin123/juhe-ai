@@ -214,6 +214,18 @@ type chainCandidateRow struct {
 	// COALESCE 只在 source 行缺失（LEFT JOIN 未命中）时落到账户自身值。
 	CapabilityDomain sql.NullString
 
+	// FamilyID / FamilyTier / FamilySuperPriorityEnabled / FamilyFallbackEnabled /
+	// FamilyLockEnabled 是候选行所属族容器投影（父子账户设计 §9.2）：资源账户
+	// 经 source_accounts.family_id 或 accounts.family_id 命中族行，独立账户
+	// LEFT JOIN 未命中时 FamilyID 为零值。族级排序键取父表三列，独立账户在
+	// Go 侧按「单账户族」回退到自身 fallback/super/priority；族级锁死供派发
+	// 切换边界使用（§16.3）。
+	FamilyID                   sql.NullString
+	FamilyTier                 sql.NullInt64
+	FamilySuperPriorityEnabled sql.NullInt64
+	FamilyFallbackEnabled      sql.NullInt64
+	FamilyLockEnabled          sql.NullInt64
+
 	// ConnectionBaseURL / ConnectionPresetCode 是单连接事实源投影（B4 第一批，
 	// 设计 §2.1「Base URL 属于连接行」）：候选窗口按资源账户（授权实例经
 	// source_accounts，直连账户落自身）解析唯一连接事实——
@@ -313,7 +325,18 @@ var chainCandidateColumns = `group_accounts.account_id,
 			source_accounts.proxy_pool_id AS resource_proxy_pool_id,
 			source_accounts.concurrency_limit AS resource_concurrency_limit,
 			source_accounts.rpm_limit AS resource_rpm_limit,
-			COALESCE(source_accounts.capability_domain, accounts.capability_domain) AS capability_domain`
+			COALESCE(source_accounts.capability_domain, accounts.capability_domain) AS capability_domain,
+			-- 族容器投影（父子账户设计 §9.2）：资源账户归属的族，直连子账户落
+			-- accounts.family_id，授权实例经 source_accounts；独立账户族行未命中，
+			-- FamilyID 保持 NULL，Go 侧按单账户族回退。
+			family.id AS family_id,
+			family.family_tier AS family_tier,
+			-- account_families 三列是 boolean，候选行与扫描目标是整型；
+			-- 在投影处归一，避免 boolean 直接扫进 sql.NullInt64 或在
+			-- COALESCE(boolean, 0) 上触发 PG 42883。
+			CASE WHEN family.super_priority_enabled THEN 1 ELSE 0 END AS family_super_priority_enabled,
+			CASE WHEN family.fallback_enabled THEN 1 ELSE 0 END AS family_fallback_enabled,
+			CASE WHEN family.lock_enabled THEN 1 ELSE 0 END AS family_lock_enabled`
 
 // chainCandidateModelTail extends the model-candidate window projection.
 const chainCandidateModelTail = `,
@@ -385,9 +408,53 @@ func chainMediaArmReplacement(armed bool) []string {
 
 // chainCandidateFrom unlocks the index-free variant of the Node candidate
 // window (the INDEXED BY hint is SQLite-specific tuning and omitted here).
+// family 是族容器 LEFT JOIN（父子账户设计 §9.2）：资源账户 = 授权实例取
+// source_accounts.family_id，直连子账户落 accounts.family_id；独立账户无行。
 const chainCandidateFrom = `FROM %s group_accounts
 			INNER JOIN %s accounts ON accounts.id = group_accounts.account_id
-			LEFT JOIN %s source_accounts ON source_accounts.id = accounts.authorization_instance_source_account_id`
+			LEFT JOIN %s source_accounts ON source_accounts.id = accounts.authorization_instance_source_account_id
+			LEFT JOIN %s family ON family.id = COALESCE(source_accounts.family_id, accounts.family_id)`
+
+// chainFamilyOrderBy 是候选窗口的族级复合排序键（父子账户设计 §9.2）：
+// 族级 fallback → 族级 super → 族档位，随后族内子账户 fallback → super →
+// priority。独立账户视作「档位 = 自身 priority、族内序号 = 0」的单账户族，
+// 前三个键回退到自身 fallback/super/priority，后三个键恒 0（与 Go 侧
+// orderChainCandidateRowsForDispatch 的比较顺序逐项一致）。
+const chainFamilyOrderBy = `(CASE WHEN family.id IS NULL
+				THEN (CASE WHEN COALESCE(group_accounts.local_fallback_enabled, 0) = 1 OR COALESCE(accounts.fallback_enabled, 0) = 1 THEN 1 ELSE 0 END)
+				ELSE (CASE WHEN family.fallback_enabled THEN 1 ELSE 0 END) END) ASC,
+			(CASE WHEN family.id IS NULL
+				THEN (CASE WHEN COALESCE(group_accounts.local_super_priority_enabled, 0) = 1 OR COALESCE(accounts.super_priority_enabled, 0) = 1 THEN 1 ELSE 0 END)
+				ELSE (CASE WHEN family.super_priority_enabled THEN 1 ELSE 0 END) END) DESC,
+			(CASE WHEN family.id IS NULL
+				THEN COALESCE(group_accounts.local_priority, accounts.priority, 0)
+				ELSE COALESCE(family.family_tier, 0) END) ASC,
+			(CASE WHEN family.id IS NULL THEN 0
+				WHEN COALESCE(group_accounts.local_fallback_enabled, 0) = 1 OR COALESCE(accounts.fallback_enabled, 0) = 1 THEN 1 ELSE 0 END) ASC,
+			(CASE WHEN family.id IS NULL THEN 0
+				WHEN COALESCE(group_accounts.local_super_priority_enabled, 0) = 1 OR COALESCE(accounts.super_priority_enabled, 0) = 1 THEN 1 ELSE 0 END) DESC,
+			(CASE WHEN family.id IS NULL THEN 0
+				ELSE COALESCE(group_accounts.local_priority, accounts.priority, 0) END) ASC`
+
+// chainFamilyOrderByRanked 是模型候选窗口外层 ranked_rows 的同一复合键：
+// ranked_rows 只暴露投影别名（family_id / family_* / local_* / accounts 列），
+// 不再持有 group_accounts / family 别名，故按别名重写，语义与
+// chainFamilyOrderBy 逐项一致。
+const chainFamilyOrderByRanked = `(CASE WHEN family_id IS NULL
+				THEN (CASE WHEN COALESCE(local_fallback_enabled, 0) = 1 OR COALESCE(fallback_enabled, 0) = 1 THEN 1 ELSE 0 END)
+				ELSE COALESCE(family_fallback_enabled, 0) END) ASC,
+			(CASE WHEN family_id IS NULL
+				THEN (CASE WHEN COALESCE(local_super_priority_enabled, 0) = 1 OR COALESCE(super_priority_enabled, 0) = 1 THEN 1 ELSE 0 END)
+				ELSE COALESCE(family_super_priority_enabled, 0) END) DESC,
+			(CASE WHEN family_id IS NULL
+				THEN COALESCE(local_priority, priority, 0)
+				ELSE COALESCE(family_tier, 0) END) ASC,
+			(CASE WHEN family_id IS NULL THEN 0
+				WHEN COALESCE(local_fallback_enabled, 0) = 1 OR COALESCE(fallback_enabled, 0) = 1 THEN 1 ELSE 0 END) ASC,
+			(CASE WHEN family_id IS NULL THEN 0
+				WHEN COALESCE(local_super_priority_enabled, 0) = 1 OR COALESCE(super_priority_enabled, 0) = 1 THEN 1 ELSE 0 END) DESC,
+			(CASE WHEN family_id IS NULL THEN 0
+				ELSE COALESCE(local_priority, priority, 0) END) ASC`
 
 // chainEligibleRow mirrors EligibleOpenAIGroupAccountSelection.
 type chainEligibleRow struct {
@@ -660,7 +727,7 @@ func (s *chainAccountsSelector) expandConnectionsTable(query string) string {
 func (s *chainAccountsSelector) listChatPinnedCandidateRows(ctx context.Context, groupID, groupOwnerSystemAccountID, accountID string) ([]chainCandidateRow, error) {
 	query := s.expandConnectionsTable(strings.NewReplacer(
 		"{columns}", chainCandidateColumns,
-		"{from}", fmt.Sprintf(chainCandidateFrom, s.table("group_accounts"), s.table("accounts"), s.table("accounts")),
+		"{from}", fmt.Sprintf(chainCandidateFrom, s.table("group_accounts"), s.table("accounts"), s.table("accounts"), s.table("account_families")),
 	).Replace(`SELECT {columns},
 			NULL AS quality_score, NULL AS quality_state, NULL AS quality_ewma_first_token_ms
 			{from}
@@ -736,6 +803,11 @@ func candidateScanDest(row *chainCandidateRow) []any {
 		&row.ResourceConcurrencyLimit,
 		&row.ResourceRPMLimit,
 		&row.CapabilityDomain,
+		&row.FamilyID,
+		&row.FamilyTier,
+		&row.FamilySuperPriorityEnabled,
+		&row.FamilyFallbackEnabled,
+		&row.FamilyLockEnabled,
 	}
 }
 
@@ -754,15 +826,14 @@ func (s *chainAccountsSelector) listCandidateRows(ctx context.Context, groupID s
 	where := strings.NewReplacer(replacements...).Replace(chainCandidateWhere)
 	query := s.expandConnectionsTable(strings.NewReplacer(
 		"{columns}", chainCandidateColumns,
-		"{from}", fmt.Sprintf(chainCandidateFrom, s.table("group_accounts"), s.table("accounts"), s.table("accounts")),
+		"{from}", fmt.Sprintf(chainCandidateFrom, s.table("group_accounts"), s.table("accounts"), s.table("accounts"), s.table("account_families")),
 		"{where}", where,
+		"{familyOrder}", chainFamilyOrderBy,
 	).Replace(`SELECT {columns},
 			NULL AS quality_score, NULL AS quality_state, NULL AS quality_ewma_first_token_ms
 			{from} {where}
 			ORDER BY
-				(CASE WHEN COALESCE(group_accounts.local_fallback_enabled, 0) = 1 OR COALESCE(accounts.fallback_enabled, 0) = 1 THEN 1 ELSE 0 END) ASC,
-				(CASE WHEN COALESCE(group_accounts.local_super_priority_enabled, 0) = 1 OR COALESCE(accounts.super_priority_enabled, 0) = 1 THEN 1 ELSE 0 END) DESC,
-				group_accounts.local_priority ASC,
+				{familyOrder},
 				group_accounts.created_at ASC,
 				group_accounts.account_id ASC
 			LIMIT ?`))
@@ -822,7 +893,7 @@ func (s *chainAccountsSelector) listModelCandidateRows(ctx context.Context, grou
 	}
 	replacements := append([]string{"{statusSet}", statusSet}, chainMediaArmReplacement(mediaAdmission)...)
 	where := strings.NewReplacer(replacements...).Replace(chainCandidateWhere)
-	tables := fmt.Sprintf(chainCandidateFrom, s.table("group_accounts"), s.table("accounts"), s.table("accounts"))
+	tables := fmt.Sprintf(chainCandidateFrom, s.table("group_accounts"), s.table("accounts"), s.table("accounts"), s.table("account_families"))
 	supportedModelsTable := s.table("account_supported_models")
 	mappingsTable := s.table("account_entry_mappings")
 	query := s.expandConnectionsTable(strings.NewReplacer(
@@ -830,6 +901,7 @@ func (s *chainAccountsSelector) listModelCandidateRows(ctx context.Context, grou
 		"{tail}", chainCandidateModelTail,
 		"{tables}", tables,
 		"{where}", where,
+		"{familyOrderRanked}", chainFamilyOrderByRanked,
 		"{supportedModels}", supportedModelsTable,
 		"{mappings}", mappingsTable,
 	).Replace(`WITH eligible_rows AS (
@@ -910,9 +982,7 @@ func (s *chainAccountsSelector) listModelCandidateRows(ctx context.Context, grou
 		WHERE model_rank < 3
 		ORDER BY
 			model_rank ASC,
-			(CASE WHEN COALESCE(local_fallback_enabled, 0) = 1 OR COALESCE(fallback_enabled, 0) = 1 THEN 1 ELSE 0 END) ASC,
-			(CASE WHEN COALESCE(local_super_priority_enabled, 0) = 1 OR COALESCE(super_priority_enabled, 0) = 1 THEN 1 ELSE 0 END) DESC,
-			COALESCE(local_priority, priority, 0) ASC,
+			{familyOrderRanked},
 			binding_created_at ASC,
 			account_id ASC
 		LIMIT ?`))
@@ -1026,19 +1096,30 @@ func orderChainCandidateRowsForDispatch(rows []chainEligibleRow, modelRanks map[
 		if lr, rr := chainModelRank(l, modelRanks), chainModelRank(r, modelRanks); lr != rr {
 			return lr < rr
 		}
-		if lf, rf := chainFallbackRank(l), chainFallbackRank(r); lf != rf {
+		// 族级复合键（父子账户设计 §9.2）：族级 fallback → super → 族档位，
+		// 再比族内子账户 fallback → super → priority；独立账户按单账户族回退。
+		if lf, rf := chainFamilyFallbackRank(l), chainFamilyFallbackRank(r); lf != rf {
 			return lf < rf
 		}
-		if ls, rs := chainSuperRank(l), chainSuperRank(r); ls != rs {
+		if ls, rs := chainFamilySuperRank(l), chainFamilySuperRank(r); ls != rs {
 			return ls > rs
 		}
-		if lp, rp := chainPriorityRank(l), chainPriorityRank(r); lp != rp {
+		if lt, rt := chainFamilyTierRank(l), chainFamilyTierRank(r); lt != rt {
+			return lt < rt
+		}
+		if lf, rf := chainChildFallbackRank(l), chainChildFallbackRank(r); lf != rf {
+			return lf < rf
+		}
+		if ls, rs := chainChildSuperRank(l), chainChildSuperRank(r); ls != rs {
+			return ls > rs
+		}
+		if lp, rp := chainChildPriorityRank(l), chainChildPriorityRank(r); lp != rp {
 			return lp < rp
 		}
-		// 到达此处时 model/fallback/super/priority 全平 ⇒ bucket key 相同且
-		// 桶内行数 >=2 ⇒ compareChainQuality 必然执行；它对相异行以
-		// collator（名字）或 ID 收尾恒非零，返回 0 仅剩“名称与 ID 双重复”
-		// 的行，此时 ID 比较也恒 false（稳定序保持原位）。
+		// 到达此处时 model/族级键/族内键全平 ⇒ bucket key 相同且桶内行数 >=2
+		// ⇒ compareChainQuality 必然执行；它对相异行以 collator（名字）或 ID
+		// 收尾恒非零，返回 0 仅剩“名称与 ID 双重复”的行，此时 ID 比较也恒
+		// false（稳定序保持原位）。
 		if chainBucketKey(l) == chainBucketKey(r) && chainBucketSize(out, chainBucketKey(l)) >= 2 {
 			if delta := compareChainQuality(l, r, collator); delta != 0 {
 				return delta < 0
@@ -1080,8 +1161,61 @@ func chainPriorityRank(row *chainCandidateRow) int {
 	return row.Priority
 }
 
+// chainFamilyFallbackRank / chainFamilySuperRank / chainFamilyTierRank 是族级
+// 排序键：族成员取父容器三列；独立账户视作单账户族，分别回退到自身
+// fallback/super/priority（父子账户设计 §9.2）。
+func chainFamilyFallbackRank(row *chainCandidateRow) int {
+	if row.FamilyID.Valid {
+		return boolToInt(row.FamilyFallbackEnabled.Valid && row.FamilyFallbackEnabled.Int64 == 1)
+	}
+	return chainFallbackRank(row)
+}
+
+func chainFamilySuperRank(row *chainCandidateRow) int {
+	if row.FamilyID.Valid {
+		return boolToInt(row.FamilySuperPriorityEnabled.Valid && row.FamilySuperPriorityEnabled.Int64 == 1)
+	}
+	return chainSuperRank(row)
+}
+
+func chainFamilyTierRank(row *chainCandidateRow) int {
+	if row.FamilyID.Valid {
+		if row.FamilyTier.Valid {
+			return int(row.FamilyTier.Int64)
+		}
+		return 0
+	}
+	return chainPriorityRank(row)
+}
+
+// chainChildFallbackRank / chainChildSuperRank / chainChildPriorityRank 是族内
+// 子账户排序键：仅族成员参与（子账户自己的特权与 priority 只在同族兄弟之间
+// 生效）；独立账户后三个键恒 0（§9.2 复合键的 false/false/0 尾）。
+func chainChildFallbackRank(row *chainCandidateRow) int {
+	if !row.FamilyID.Valid {
+		return 0
+	}
+	return chainFallbackRank(row)
+}
+
+func chainChildSuperRank(row *chainCandidateRow) int {
+	if !row.FamilyID.Valid {
+		return 0
+	}
+	return chainSuperRank(row)
+}
+
+func chainChildPriorityRank(row *chainCandidateRow) int {
+	if !row.FamilyID.Valid {
+		return 0
+	}
+	return chainPriorityRank(row)
+}
+
 func chainBucketKey(row *chainCandidateRow) string {
-	return fmt.Sprintf("%d:%d:%d", chainFallbackRank(row), chainSuperRank(row), chainPriorityRank(row))
+	return fmt.Sprintf("%d:%d:%d:%d:%d:%d",
+		chainFamilyFallbackRank(row), chainFamilySuperRank(row), chainFamilyTierRank(row),
+		chainChildFallbackRank(row), chainChildSuperRank(row), chainChildPriorityRank(row))
 }
 
 func chainBucketSize(rows []chainEligibleRow, key string) int {

@@ -154,6 +154,9 @@ func (d *Deps) listAccounts(w http.ResponseWriter, r *http.Request) {
 		Page: page, PageSize: pageSize,
 		Keyword: query.Keyword, ModelPrefix: query.ModelPrefix,
 		GroupID: groupFilter,
+		// 公开面一期保持 P3 之前的账户平铺（父子账户设计 §1.3/§15）：
+		// 子账户可见、不返回父容器行。
+		FlatFamilyView: true,
 	}
 	if profileFilter != "" {
 		options.ProviderProtocolProfileID = profileFilter
@@ -705,7 +708,8 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 func (d *Deps) findDuplicateAccount(ctx context.Context, ownerID, driverCode, groupID, name string) bool {
 	result, err := d.AiAccounts.ListPage(ctx, accounts.AccessScope{ViewerID: ownerID}, accounts.ListOptions{
 		Page: 1, PageSize: 20, ExactName: name,
-		GroupID: groupID,
+		GroupID:        groupID,
+		FlatFamilyView: true,
 	})
 	if err != nil {
 		return false
@@ -721,7 +725,7 @@ func (d *Deps) findDuplicateAccount(ctx context.Context, ownerID, driverCode, gr
 
 // readAccountItem re-reads one account row for the response projection.
 func (d *Deps) readAccountItem(r *http.Request, accountID, ownerID string) *accounts.ListItem {
-	result, err := d.AiAccounts.ListPage(r.Context(), accounts.AccessScope{ViewerID: ownerID}, accounts.ListOptions{IDs: []string{accountID}, Page: 1, PageSize: 1})
+	result, err := d.AiAccounts.ListPage(r.Context(), accounts.AccessScope{ViewerID: ownerID}, accounts.ListOptions{IDs: []string{accountID}, Page: 1, PageSize: 1, IncludeFamilyMembers: true})
 	if err != nil {
 		return nil
 	}
@@ -1250,7 +1254,8 @@ func (d *Deps) resolveAccountGroupFilter(r *http.Request, parsed *accountUpdateB
 	// 传入，ModelPrefix 语义不同不能替代）。
 	result, err := d.AiAccounts.ListPage(r.Context(), access, accounts.ListOptions{
 		IDs: []string{basic.ID}, Page: 1, PageSize: 1,
-		GroupID: existing.ID,
+		GroupID:        existing.ID,
+		FlatFamilyView: true,
 	})
 	if err != nil {
 		return nil, err
@@ -1270,7 +1275,7 @@ func (d *Deps) resolveAccountGroupFilter(r *http.Request, parsed *accountUpdateB
 func (d *Deps) readAccountGroupItem(r *http.Request, access accounts.AccessScope, groupID string) (*accounts.ListItem, error) {
 	// Node resolves the group summary via findGroupSummary; the public target
 	// only needs id/name, both carried by the bound-group projection.
-	result, err := d.AiAccounts.ListPage(r.Context(), access, accounts.ListOptions{GroupID: groupID, Page: 1, PageSize: 1})
+	result, err := d.AiAccounts.ListPage(r.Context(), access, accounts.ListOptions{GroupID: groupID, Page: 1, PageSize: 1, FlatFamilyView: true})
 	if err != nil {
 		return nil, err
 	}

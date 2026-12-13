@@ -117,8 +117,8 @@ assertEqual((sourceExampleBlock.match(/"models": "gpt-5\.2"/g) ?? []).length, 2,
 assertMatch(sourceExampleBlock, /models:\r?\n\s+- gpt-5\.2/, 'CLIProxyAPI 示例必须携带 models 列表')
 
 // ---- AI 提示词 ----
-assertMatch(aiConversionPrompt, /juhe-ai-account-import v4 JSON/, 'AI 提示词应要求输出 v4 导入协议 JSON')
-assertMatch(aiConversionPrompt, /协议 v4/, 'AI 提示词应引用协议 Markdown v4')
+assertMatch(aiConversionPrompt, /juhe-ai-account-import JSON/, 'AI 提示词应要求输出导入协议 JSON')
+assertMatch(aiConversionPrompt, /协议 v4 \/ v5/, 'AI 提示词应引用协议 Markdown v4 / v5')
 assertFalse(/v3 JSON/.test(aiConversionPrompt), 'AI 提示词不得再要求输出 v3')
 assertMatch(aiConversionPrompt, /协议文件优先于你的默认认知/, 'AI 提示词应保持协议优先约束')
 assertMatch(aiConversionPrompt, /只输出合法 JSON/, 'AI 提示词应继续禁止输出解释或 Markdown')
@@ -133,14 +133,17 @@ assertMatch(aiConversionPrompt, /generic 可跨协议族/, 'AI 提示词应说�
 assertTrue(aiConversionPrompt.includes('协议矩阵'), 'AI 提示词应以协议矩阵为准，不维护易漂移的供应商枚举')
 assertFalse(aiConversionPrompt.includes('仅 gpt / deepseek'), 'AI 提示词不得再保留漏 xai 的 Responses 供应商枚举')
 assertTrue(accountImportProtocolMarkdown.includes('| `xai` | chat / video / image | `openai`（`chat_completions` / `responses`） |'), '协议矩阵必须声明 xai 的 Chat Completions / Responses')
-assertMatch(aiConversionPrompt, /version 固定为数字 4/, 'AI 提示词应固定 version 4')
+assertMatch(aiConversionPrompt, /独立账户输出 version 4/, 'AI 提示词应说明独立账户使用 version 4')
+assertMatch(aiConversionPrompt, /才输出 version 5 并用 families\[\]\.members\[\] 表达/, 'AI 提示词应说明父子账户使用 version 5 families[].members[]')
 assertMatch(aiConversionPrompt, /不要提交 providerProtocolProfileId、connections、endpointModes/, 'AI 提示词应禁止旧连接与端点形态字段')
 assertMatch(aiConversionPrompt, /OAuth 账户已退役/, 'AI 提示词应说明 OAuth 账户已退役')
 assertMatch(aiConversionPrompt, /跨协议映射（含 Responses -> Chat Completions）已退役，提交会被拒绝/, 'AI 提示词应说明 Responses 到 Chat 跨协议映射已退役')
 
 // ---- 协议 Markdown ----
-assertMatch(accountImportProtocolMarkdown, /# juhe-ai AI 账户导入协议 v4/, '协议 Markdown 标题应为 v4')
-assertMatch(accountImportProtocolMarkdown, /`version` \| 是 \| number \| 当前固定为 `4`/, '协议 Markdown 字段表应固定 version 4')
+assertMatch(accountImportProtocolMarkdown, /# juhe-ai AI 账户导入协议 v4 \/ v5/, '协议 Markdown 标题应为 v4 / v5')
+assertMatch(accountImportProtocolMarkdown, /`version` 为 `4`（独立账户）或 `5`（含 `families\[\]` 父子账户）/, '协议 Markdown 字段表应说明 version 4 / 5')
+assertTrue(accountImportProtocolMarkdown.includes('成员名由族名按顺序派生，不写 `name`'), '协议 Markdown 必须说明成员不写 name、由族名派生')
+assertFalse(/成员只写子账户专属字段：`ref`、`name`/.test(accountImportProtocolMarkdown), '协议 Markdown 不得再把 name 列为成员可写字段')
 assertMatch(accountImportProtocolMarkdown, /`protocolFace` \| 十家厂商对话域必填；generic 有 protocols 时可省略 \| string \|/, '协议 Markdown 必须把 protocolFace 暴露为十家厂商对话域必填、generic 有 protocols 时可省略')
 assertMatch(accountImportProtocolMarkdown, /`protocols` \| 否 \| string\[\] \|/, '协议 Markdown 必须暴露 protocols 支持协议集合')
 assertMatch(accountImportProtocolMarkdown, /`testProtocol` \| 否 \| string \|/, '协议 Markdown 必须暴露 testProtocol 测试协议')
@@ -165,15 +168,15 @@ assertMatch(accountImportProtocolMarkdown, /不接受 `credentials\.anthropic_ve
 assertMatch(accountImportProtocolMarkdown, /`proxyRef` 和 `proxyProfileId` 不能同时填写/, '协议 Markdown 应继续说明代理字段互斥')
 
 // ---- 导入弹窗 UI 文案 ----
-assertMatch(importModalSource, /粘贴 juhe-ai-account-import v4 JSON/, '导入弹窗占位符应提示 v4 协议')
-assertMatch(importModalSource, /只接受 juhe-ai-account-import v4 JSON/, '导入弹窗应声明只接受 v4')
+assertMatch(importModalSource, /粘贴 juhe-ai-account-import v4 \/ v5 JSON/, '导入弹窗占位符应提示 v4 / v5 协议')
+assertMatch(importModalSource, /接受 juhe-ai-account-import v4 \/ v5 JSON/, '导入弹窗应声明接受 v4 / v5')
 assertFalse(/兼容 v1\/v2/.test(importModalSource), '导入弹窗不得再宣称兼容 v1/v2/v3')
-assertMatch(importModalSource, /juhe-ai-account-import-v4-/, '协议 Markdown 下载文件名应带 v4')
+assertMatch(importModalSource, /juhe-ai-account-import-v4-v5-/, '协议 Markdown 下载文件名应带 v4-v5')
 assertMatch(importModalSource, /accountIdentityProtocolText\(\{\s*protocolFace: item\.protocolFace/, '导入预览协议列应按条目 protocolFace 渲染，不凭协议族猜协议')
 assertMatch(importModalSource, /title: '协议', dataIndex: 'protocolFamily'/, '导入预览应展示协议列而不是类型列')
 assertFalse(/accountType/.test(importModalSource), '导入弹窗不应再引用 accountType')
 
-console.log('账户导入协议回归通过：v4 模板、AI 提示词与协议 Markdown 的字段/协议矩阵/OAuth 退场语义一致，模板账号通过协议面与健康检查同规则复算')
+console.log('账户导入协议回归通过：v4/v5 模板、AI 提示词与协议 Markdown 的字段/协议矩阵/OAuth 退场语义一致，模板账号通过协议面与健康检查同规则复算')
 
 function has(record: Record<string, unknown> | object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(record, key)

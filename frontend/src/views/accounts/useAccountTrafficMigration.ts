@@ -28,6 +28,16 @@ interface UseAccountTrafficMigrationOptions {
   groupNameForAccount: AccountGroupIdResolver
   isManagementView: ComputedRef<boolean>
   loadData: () => Promise<void>
+  /**
+   * 按来源覆盖迁移候选账户池（缺省只用 accounts）：返回 undefined 表示沿用 accounts。
+   * 目标下拉、默认目标与提交校验共用同一候选池。
+   */
+  candidateAccountsForSource?: (source: AccountListItem) => AccountListItem[] | undefined
+  /**
+   * 跨页搜索迁移目标（可选）：按关键字返回同分组可调度独立账户，结果并入候选池。
+   * 未提供时仍只使用当前已加载列表。
+   */
+  searchCandidateAccounts?: (source: AccountListItem, keyword: string) => Promise<AccountListItem[]>
 }
 
 export function useAccountTrafficMigration(options: UseAccountTrafficMigrationOptions) {
@@ -40,6 +50,10 @@ export function useAccountTrafficMigration(options: UseAccountTrafficMigrationOp
     targetAccount: undefined as AccountSelection | undefined,
     sourceStatus: 'unchanged' as AccountTrafficMigrationSourceStatus
   })
+  const trafficMigrationSearchRows = ref<AccountListItem[]>([])
+  const trafficMigrationTargetSearching = ref(false)
+  let trafficMigrationSearchSeq = 0
+  let trafficMigrationSearchTimer: number | undefined
 
   const trafficMigrationTargetOptions = computed(() => (
     trafficMigrationTargetOptionsForSource(trafficMigrationSourceAccount.value)
@@ -58,19 +72,83 @@ export function useAccountTrafficMigration(options: UseAccountTrafficMigrationOp
         return
       }
       trafficMigrationModeState.value = mode
-      if (mode === 'outbound' && !trafficMigrationForm.targetAccountId) {
-        selectDefaultTrafficTarget(trafficMigrationSourceAccount.value)
+      if (mode === 'outbound') {
+        if (!trafficMigrationForm.targetAccountId) {
+          selectDefaultTrafficTarget(trafficMigrationSourceAccount.value)
+        }
+        if (options.searchCandidateAccounts) void searchTrafficMigrationTargets()
       }
     }
   })
 
+  function candidateAccounts(source?: AccountListItem): AccountListItem[] {
+    const base = (source && options.candidateAccountsForSource?.(source)) || options.accounts.value
+    if (!trafficMigrationSearchRows.value.length) return base
+    const seen = new Set(base.map((account) => account.id))
+    return [
+      ...base,
+      ...trafficMigrationSearchRows.value.filter((account) => !seen.has(account.id))
+    ]
+  }
+
+  // 跨页搜索结果不在 accounts 里：分组解析回退到搜索行，否则目标会被分组门误过滤。
+  function groupIdForMigrationAccount(id: string): string | undefined {
+    return trafficMigrationSearchRows.value.find((account) => account.id === id)?.boundGroupId
+      ?? options.groupIdForAccount(id)
+  }
+
+  function groupNameForMigrationAccount(id: string): string | undefined {
+    return trafficMigrationSearchRows.value.find((account) => account.id === id)?.boundGroupName
+      ?? options.groupNameForAccount(id)
+  }
+
   function trafficMigrationTargetOptionsForSource(source?: AccountListItem) {
     return buildTrafficMigrationTargetOptions(
-      options.accounts.value,
+      candidateAccounts(source),
       source,
-      options.groupIdForAccount,
-      options.groupNameForAccount
+      groupIdForMigrationAccount,
+      groupNameForMigrationAccount
     )
+  }
+
+  async function searchTrafficMigrationTargets(keyword = ''): Promise<void> {
+    const source = trafficMigrationSourceAccount.value
+    if (!source || !options.searchCandidateAccounts) return
+    const seq = ++trafficMigrationSearchSeq
+    trafficMigrationTargetSearching.value = true
+    try {
+      const rows = await options.searchCandidateAccounts(source, keyword.trim())
+      if (seq !== trafficMigrationSearchSeq) return
+      trafficMigrationSearchRows.value = rows
+    } catch (error) {
+      if (seq !== trafficMigrationSearchSeq) return
+      console.error(error)
+      message.error('目标账户加载失败')
+    } finally {
+      if (seq === trafficMigrationSearchSeq) trafficMigrationTargetSearching.value = false
+    }
+  }
+
+  function handleTrafficMigrationTargetSearch(keyword: string): void {
+    clearTrafficMigrationSearchTimer()
+    trafficMigrationSearchTimer = window.setTimeout(() => {
+      trafficMigrationSearchTimer = undefined
+      void searchTrafficMigrationTargets(keyword)
+    }, 250)
+  }
+
+  function clearTrafficMigrationSearchTimer(): void {
+    if (trafficMigrationSearchTimer !== undefined) {
+      window.clearTimeout(trafficMigrationSearchTimer)
+      trafficMigrationSearchTimer = undefined
+    }
+  }
+
+  function resetTrafficMigrationSearch(): void {
+    trafficMigrationSearchSeq += 1
+    trafficMigrationSearchRows.value = []
+    trafficMigrationTargetSearching.value = false
+    clearTrafficMigrationSearchTimer()
   }
 
   function selectDefaultTrafficTarget(source?: AccountListItem): AccountListItem | undefined {
@@ -79,11 +157,12 @@ export function useAccountTrafficMigration(options: UseAccountTrafficMigrationOp
       trafficMigrationForm.targetAccount = undefined
       return undefined
     }
-    const target = options.accounts.value.find((candidate) => (
-      canUseAsTrafficMigrationTarget(source, candidate, options.groupIdForAccount)
+    const candidates = candidateAccounts(source)
+    const target = candidates.find((candidate) => (
+      canUseAsTrafficMigrationTarget(source, candidate, groupIdForMigrationAccount)
     ))
     trafficMigrationForm.targetAccountId = target?.id ?? ''
-    trafficMigrationForm.targetAccount = target ? accountSelectionForId(target.id, options.accounts.value, trafficMigrationTargetOptions.value) : undefined
+    trafficMigrationForm.targetAccount = target ? accountSelectionForId(target.id, candidates, trafficMigrationTargetOptions.value) : undefined
     rememberAccountSelection(trafficMigrationForm.targetAccount)
     return target
   }
@@ -93,6 +172,7 @@ export function useAccountTrafficMigration(options: UseAccountTrafficMigrationOp
     trafficMigrationSourceAccount.value = undefined
     trafficMigrationForm.targetAccountId = ''
     trafficMigrationForm.targetAccount = undefined
+    resetTrafficMigrationSearch()
   }
 
   function openTrafficMigration(account: AccountListItem) {
@@ -120,12 +200,16 @@ export function useAccountTrafficMigration(options: UseAccountTrafficMigrationOp
     trafficMigrationForm.sourceStatus = 'unchanged'
     trafficMigrationForm.targetAccountId = ''
     trafficMigrationForm.targetAccount = undefined
+    resetTrafficMigrationSearch()
     const inbound = canReceiveTrafficInbound(account, options.groupIdForAccount)
     trafficMigrationModeState.value = inbound ? 'inbound' : 'outbound'
     const target = inbound ? undefined : selectDefaultTrafficTarget(account)
     trafficMigrationModalOpen.value = true
-    if (!inbound && !target) {
-      message.warning('当前没有可迁移到的同分组可用账户')
+    if (!inbound) {
+      if (options.searchCandidateAccounts) void searchTrafficMigrationTargets()
+      if (!target) {
+        message.warning('当前没有可迁移到的同分组可用账户')
+      }
     }
   }
 
@@ -136,8 +220,9 @@ export function useAccountTrafficMigration(options: UseAccountTrafficMigrationOp
       message.warning('请选择目标账户')
       return
     }
-    const target = options.accounts.value.find((account) => account.id === trafficMigrationForm.targetAccountId)
-    if (!target || !canUseAsTrafficMigrationTarget(source, target, options.groupIdForAccount)) {
+    const candidates = candidateAccounts(source)
+    const target = candidates.find((account) => account.id === trafficMigrationForm.targetAccountId)
+    if (!target || !canUseAsTrafficMigrationTarget(source, target, groupIdForMigrationAccount)) {
       message.warning('请选择同分组内正常可用的目标账户')
       return
     }
@@ -209,8 +294,10 @@ export function useAccountTrafficMigration(options: UseAccountTrafficMigrationOp
   }
 
   return {
+    handleTrafficMigrationTargetSearch,
     openTrafficMigration,
     saveTrafficMigration,
+    searchTrafficMigrationTargets,
     submitTrafficMigration,
     trafficInboundAvailable,
     trafficMigrationForm,
@@ -218,6 +305,7 @@ export function useAccountTrafficMigration(options: UseAccountTrafficMigrationOp
     trafficMigrationModalOpen,
     trafficMigrationSaving,
     trafficMigrationSourceAccount,
-    trafficMigrationTargetOptions
+    trafficMigrationTargetOptions,
+    trafficMigrationTargetSearching
   }
 }

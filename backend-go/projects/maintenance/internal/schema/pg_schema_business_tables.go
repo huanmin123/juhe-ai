@@ -695,6 +695,7 @@ $$`,
       expedited_recovery_enabled integer NOT NULL DEFAULT 0 CHECK (expedited_recovery_enabled IN (0, 1)),
       capability_domain text NOT NULL DEFAULT 'chat' CHECK (capability_domain IN ('chat','video','audio','image','embedding','rerank')),
       protocol_face text NOT NULL CHECK (protocol_face IN ('chat_completions','responses','messages','generate_content','video','audio','image','embedding','rerank')),
+      family_id text,
       health_check_connection_id text,
       health_check_supported_model_id text,
       health_check_endpoint_mode text CHECK (health_check_endpoint_mode IN ('images_json', 'chat_json', 'chat_sse', 'responses_json', 'responses_sse', 'messages_json', 'messages_sse', 'message_token_counting', 'generate_content_json', 'generate_content_sse', 'interactions_json', 'interactions_sse', 'count_tokens', 'embed_content', 'embeddings_json', 'rerank_json', 'audio_speech', 'audio_transcription_json', 'video_create', 'video_get', 'video_content', 'video_cancel', 'audio_job_create', 'audio_job_get', 'audio_job_content', 'audio_job_cancel', 'realtime_session')),
@@ -1404,6 +1405,77 @@ $$`,
       created_at text NOT NULL,
       updated_at text NOT NULL
     )`,
+	},
+	{
+		// account_families 是父子账户一期的父容器（AI账户父子账户与多Key容器
+		// 设计 §4.1，revision 47）。父容器只承载共享配置与族级调度属性，不是
+		// 调度实体：没有 Key/健康检查/余额/运行态列，也不进 group_accounts。
+		// shared_config 是父层共享配置的 canonical JSON（只含 shared 对象）；
+		// Base URL、分组、到期与连接身份保存为顶层列，父读面不再从子账户取值。
+		// group_id 表单必选但数据库保留可空：分组物理删除时 SET NULL，父行
+		// 转为未分组，父编辑保存时要求重新选组，与普通账户一致。
+		// super/fallback 是族级调度特权，两者互斥；lock_enabled 是族级锁死
+		// 切换边界，均不写子账户同名列。建表位置必须在 groups 之后：group_id
+		// 外键引用 groups(id)，而 accounts 先于本表创建，accounts.family_id
+		// 的外键由紧随其后的守卫 DO 块补挂。
+		SchemaName: "juhe_business",
+		Source:     "account-families-table",
+		SQL: `CREATE TABLE IF NOT EXISTS account_families (
+      id text PRIMARY KEY,
+      system_account_id text NOT NULL,
+      name text NOT NULL,
+      base_url text NOT NULL,
+      group_id text,
+      account_expires_at text,
+      provider_code text NOT NULL,
+      protocol_family text NOT NULL,
+      connection_preset_code text,
+      capability_domain text NOT NULL DEFAULT 'chat' CHECK (capability_domain IN ('chat','video','audio','image','embedding','rerank')),
+      shared_config text NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(shared_config::jsonb) = 'object'),
+      family_tier integer NOT NULL DEFAULT 0 CHECK (family_tier >= 0),
+      super_priority_enabled boolean NOT NULL DEFAULT false,
+      fallback_enabled boolean NOT NULL DEFAULT false,
+      lock_enabled boolean NOT NULL DEFAULT false,
+      config_revision integer NOT NULL DEFAULT 1,
+      created_at text NOT NULL,
+      updated_at text NOT NULL,
+      deleted_at text,
+      CONSTRAINT account_families_privilege_exclusive_check CHECK (NOT (super_priority_enabled AND fallback_enabled)),
+      FOREIGN KEY (system_account_id) REFERENCES system_accounts(id),
+      FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE SET NULL
+    )`,
+	},
+	{
+		// accounts.family_id 加法列（revision 47）：NULL = 普通独立账户，
+		// 非 NULL = 子账户。CREATE TABLE accounts 已内联该列；存量库由本语句
+		// 幂等补列，旧二进制忽略该列并继续调度子账户。
+		SchemaName: "juhe_business",
+		Source:     "account-family-pg-column",
+		SQL:        `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS family_id text`,
+	},
+	{
+		// accounts.family_id 外键必须在 account_families 建表之后补挂：
+		// accounts 先于父表创建，内联外键会引用尚不存在的表。ON DELETE
+		// RESTRICT 禁止子账户仍在时物理删除父容器；父删除是应用层软删。
+		SchemaName: "juhe_business",
+		Source:     "account-families-account-fk",
+		SQL: `DO $$
+BEGIN
+  IF to_regclass('juhe_business.accounts') IS NOT NULL
+     AND to_regclass('juhe_business.account_families') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1
+       FROM pg_constraint AS constraint_row
+       JOIN pg_class AS relation ON relation.oid = constraint_row.conrelid
+       JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+       WHERE namespace.nspname = 'juhe_business'
+         AND relation.relname = 'accounts'
+         AND constraint_row.conname = 'accounts_family_id_fk'
+     ) THEN
+    EXECUTE 'ALTER TABLE juhe_business.accounts ADD CONSTRAINT accounts_family_id_fk FOREIGN KEY (family_id) REFERENCES juhe_business.account_families(id) ON DELETE RESTRICT';
+  END IF;
+END
+$$`,
 	},
 	{
 		// group_authorization_settings 目标形态（revision 31 授权治理简化）：

@@ -36,6 +36,18 @@ type ListOptions struct {
 	// audio | image，空串 = 不过滤。非法值由路由面 400 拒绝（共享契约），
 	// 规范化层再兜底为不过滤。
 	Domain string
+	// FamilyID 是父子账户成员页内部过滤（GET /account-families/{id}/members）：
+	// 非空时只返回该族子账户；主列表为空时强制 accounts.family_id IS NULL，
+	// 避免子账户平铺进主列表。
+	FamilyID string
+	// IncludeFamilyMembers 只供按 ID 取单行的内部深读显式放行子账户
+	// （人工测试、单账户流量迁移、强制激活）：枚举面（主列表、options、
+	// 批量、导出分页）永不置位，子账户仍不出现在候选列表里。
+	IncludeFamilyMembers bool
+	// FlatFamilyView 是公开面 /my-accounts 的一期平铺口径：父子账户管理面
+	// 未在公开面开放（设计 §1.3/§15），公开列表保持 P3 之前的账户平铺——
+	// 子账户可见、不返回父容器行。管理面主列表永不置位。
+	FlatFamilyView bool
 }
 
 // AccountListSortFields mirrors the allowed list sort field set（供应商排序键

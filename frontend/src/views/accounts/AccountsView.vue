@@ -19,6 +19,7 @@
       message="正在加载连接器目录…"
     />
     <AccountFilterToolbar
+      v-if="!familyManageDetail"
       v-model:filter-drawer-open="filterDrawerOpen"
       :active-filter-count="activeAdvancedFilterCount"
       :export-loading="exportLoading"
@@ -71,6 +72,7 @@
     </AccountFilterToolbar>
 
     <AccountBatchToolbar
+      v-if="!familyManageDetail"
       :all-loaded-selected="allLoadedAccountsSelected"
       :deletable-count="selectedDeletableAccountCount"
       :edit-disabled="batchEditDisabled"
@@ -87,7 +89,7 @@
     <AccountBatchEditModal
       v-if="batchEditOpen"
       v-model:open="batchEditOpen"
-      :accounts="selectedAccounts"
+      :accounts="batchEditTargets"
       :capability-domain="capabilityDomain"
       :is-management-view="isManagementView"
       :providers="availableProviders"
@@ -99,6 +101,23 @@
       :scope-params="accountScopeParams"
       :tags="accountTagOptions"
       @saved="handleBatchEditSaved"
+    />
+
+    <AccountFamilyEditModal
+      v-if="familyBatchOpen"
+      :open="familyBatchOpen"
+      :batch-count="familyBatchTargets.length"
+      :family="familyBatchDetail"
+      :saving="familyBatchSaving"
+      :group-options="groupOptions"
+      :providers="availableProviders"
+      :is-management-view="isManagementView"
+      :system-account-id="familyBatchTargets[0]
+        ? accountOperationSystemAccountId(familyBatchTargets[0], accountScopeParams)
+        : undefined"
+      @close="familyBatchOpen = false"
+      @batch-save="saveFamilyBatch"
+      @group-options-dropdown="openFamilyGroupOptions"
     />
 
     <AccountBatchDisableConfirmModal
@@ -129,8 +148,67 @@
       @imported="handleImportCompleted"
     />
 
+    <div v-if="familyManageDetail" class="family-manage">
+      <div class="family-manage-header">
+        <div class="family-manage-heading">
+          <a-button type="text" @click="closeFamilyManage">
+            <ArrowLeftOutlined />
+            返回账户列表
+          </a-button>
+          <div class="family-manage-title">
+            <TeamOutlined />
+            <span>{{ familyManageDetail.name }}</span>
+            <AccountFamilyStatusTag v-if="familyManageRow" :account="familyManageRow" />
+          </div>
+        </div>
+        <a-button type="primary" @click="openFamilyMemberAdd">
+          <PlusOutlined />
+          添加账户
+        </a-button>
+      </div>
+      <AccountList
+        :accounts="familyMemberAccounts"
+        :balance-refreshing-ids="balanceRefreshingIds"
+        :can-clone="canCloneAccount"
+        :can-delete="canDeleteAccount"
+        :can-edit="canEditAccount"
+        :can-select="canSelectFamilyMember"
+        :columns="familyMemberColumns"
+        :editing-concurrency-account-id="editingConcurrencyAccountId"
+        :editing-priority-account-id="editingPriorityAccountId"
+        :empty-description="familyMemberEmptyDescription"
+        :group-name="accountGroupNameForRow"
+        :has-active-filters="false"
+        :is-management-view="isManagementView"
+        :is-selected="isAccountSelected"
+        :loading="familyMembersLoading"
+        :loading-more="false"
+        :menu-items="accountMenuItemsForRow"
+        :mobile-accounts="familyMemberAccounts"
+        :mobile-has-more="false"
+        :pagination="familyMemberPagination"
+        :proxy="proxyById"
+        :refreshing="false"
+        :save-concurrency="saveFamilyMemberConcurrency"
+        :save-priority="saveFamilyMemberPriority"
+        :table-scroll-x="tableScrollX"
+        :table-scroll-y="tableScrollY"
+        @cancel-priority-edit="closePriorityEditor"
+        @cancel-concurrency-edit="closeConcurrencyEditor"
+        @delete="handleFamilyMemberDelete"
+        @edit="handleAccountEdit"
+        @menu-click="handleFamilyMemberMenuClick"
+        @refresh-balance="refreshAccountBalance"
+        @sort-change="handleFamilyMemberSortChange"
+        @start-priority-edit="startPriorityEditor"
+        @start-concurrency-edit="startConcurrencyEditor"
+        @test="openTestModal"
+      />
+    </div>
+
     <AccountList
-      :accounts="filteredAccounts"
+      v-if="!familyManageDetail"
+      :accounts="displayAccounts"
       :can-clone="canCloneAccount"
       :can-delete="canDeleteAccount"
       :can-edit="canEditAccount"
@@ -138,14 +216,14 @@
       :columns="managedColumns"
       :editing-concurrency-account-id="editingConcurrencyAccountId"
       :editing-priority-account-id="editingPriorityAccountId"
-      :group-name="groupNameForAccount"
+      :group-name="accountGroupNameForRow"
       :has-active-filters="Boolean(filters.keyword.trim()) || activeAdvancedFilterCount > 0"
       :is-management-view="isManagementView"
       :is-selected="isAccountSelected"
       :loading="loading"
       :loading-more="mobileLoadingMore"
-      :menu-items="accountMenuItems"
-      :mobile-accounts="mobileVisibleAccounts"
+      :menu-items="accountMenuItemsForRow"
+      :mobile-accounts="displayMobileAccounts"
       :mobile-has-more="mobileHasMoreAccounts"
       :pagination="accountTablePagination"
       :proxy="proxyById"
@@ -160,9 +238,10 @@
       @cancel-priority-edit="closePriorityEditor"
       @cancel-concurrency-edit="closeConcurrencyEditor"
       @clone="openClone"
-      @delete="removeAccount"
-      @edit="openEdit"
-      @menu-click="handleAccountMenuClick"
+      @delete="handleAccountDelete"
+      @edit="handleAccountEdit"
+      @members="openFamilyManage"
+      @menu-click="handleAccountMenuClickWithFamily"
       @mobile-load-more="loadMoreMobileAccounts"
       @mobile-refresh="refreshMobileAccounts"
       @refresh-balance="refreshAccountBalance"
@@ -171,6 +250,33 @@
       @start-concurrency-edit="startConcurrencyEditor"
       @test="openTestModal"
       @toggle-selection="toggleAccountSelection"
+    />
+    <AccountFamilyEditModal
+      :open="familyEditOpen"
+      :family="familyEditDetail"
+      :saving="familyEditSaving"
+      :group-options="familyEditGroupOptions"
+      :providers="availableProviders"
+      :is-management-view="isManagementView"
+      :system-account-id="familyEditSystemAccountId"
+      @close="familyEditOpen = false"
+      @save="saveFamilyEdit"
+      @group-options-dropdown="openFamilyGroupOptions"
+    />
+    <AccountFamilyMemberAddModal
+      :open="familyMemberAddOpen"
+      :saving="familyMemberAddSaving"
+      @close="familyMemberAddOpen = false"
+      @submit="submitFamilyMemberAdd"
+    />
+    <AccountFamilyTrafficMigrationModal
+      :open="familyMigrateOpen"
+      :family="familyMigrateFamily"
+      :target-options="familyMigrateTargetOptions"
+      :target-searching="familyMigrateTargetSearching"
+      @close="closeFamilyMigrate"
+      @search="handleFamilyMigrateTargetSearch"
+      @submit="submitFamilyMigrate"
     />
 
     <AccountTestModal
@@ -216,6 +322,7 @@
       :confirm-loading="modalConfirmLoading"
       :credential-title="selectedProtocolTitle"
       :editing="Boolean(editingId)"
+      :family-member="editingFamilyMember"
       :cloning="Boolean(cloningSourceId)"
       :account-detail="editingAccountDetail"
       :account-advanced-detail="editingAccountAdvancedDetail"
@@ -288,12 +395,16 @@
       :saving="trafficMigrationSaving"
       :source-account="trafficMigrationSourceAccount"
       :target-options="trafficMigrationTargetOptions"
+      :target-searching="trafficMigrationTargetSearching"
+      @search="handleTrafficMigrationTargetSearch"
       @save="submitTrafficMigration"
     />
   </a-card>
 </template>
 
 <script setup lang="ts">
+import { ArrowLeftOutlined, PlusOutlined, TeamOutlined } from '@ant-design/icons-vue'
+import { Modal } from 'ant-design-vue'
 import { message } from '@/lib/antd'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -308,11 +419,26 @@ import { api } from '@/api/client'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { copyTextToClipboard } from '@/shared/clipboard'
 import { groupLabelForId } from '@/shared/groupLabelCache'
-import type { AccountBatchEditResult, AccountListItem, AccountMutationResult, AccountSummary } from '@/types/domain'
+import { accountOperationScopeParams, accountOperationSystemAccountId } from './accountOperationScope'
+import type {
+  AccountBatchEditResult,
+  AccountFamilyBatchUpdatePayload,
+  AccountFamilyDetail,
+  AccountFamilyUpdatePayload,
+  AccountListItem,
+  AccountMutationResult,
+  AccountSummary
+} from '@/types/domain'
+import type { AccountFormModel } from './accountFormTypes'
+import type { AccountSavePayload } from './accountSavePayload'
 import AccountBatchDisableConfirmModal from './AccountBatchDisableConfirmModal.vue'
 import AccountBatchDeleteConfirmModal from './AccountBatchDeleteConfirmModal.vue'
 import AccountBatchToolbar from './AccountBatchToolbar.vue'
 import AccountEditModal from './AccountEditModal.vue'
+import AccountFamilyEditModal from './AccountFamilyEditModal.vue'
+import AccountFamilyMemberAddModal from './AccountFamilyMemberAddModal.vue'
+import AccountFamilyStatusTag from './AccountFamilyStatusTag.vue'
+import AccountFamilyTrafficMigrationModal from './AccountFamilyTrafficMigrationModal.vue'
 import AccountFilterToolbar from './AccountFilterToolbar.vue'
 import AccountList from './AccountList.vue'
 import {
@@ -329,6 +455,8 @@ import {
   accountTableScrollY,
   buildAccountTableColumns,
   accountColumnSortOrder as resolveAccountColumnSortOrder,
+  normalizeAccountTableSorts,
+  withAccountTableSortOrder
 } from './accountTableColumns'
 import { ACCOUNT_CAPABILITY_DOMAINS, DOMAIN_MODEL_MODES, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import { profileDefaultBaseUrlForDomain } from './accountConnectorProviderDefinitions'
@@ -336,14 +464,20 @@ import { providerModelsForProtocolProfile } from './accountEditFormPayload'
 import { exactSupportedModelNames, normalizeSupportedModelInputs } from './accountSupportedModels'
 import { loadAccountProviderModelOptionsResource } from './useAccountProviderModelOptions'
 import {
+  accountFamilyMenuItems,
   accountMenuItems,
   canBatchEditAccount,
   canToggleAccountStatus,
   canCloneAccount,
   canDeleteAccount,
   canEditAccount,
-  canSelectAccountForBatch
+  canSelectAccountForBatch,
+  isFamilyAccount
 } from './accountRules'
+import { sortFamilyMemberRows } from './accountFamilyMemberSort'
+import {
+  ACCOUNT_FAMILY_FALLBACK_CONFIRMATION
+} from './accountFamilySharedConfig'
 import { useAccountBatchActions } from './useAccountBatchActions'
 import { useAccountEditForm } from './useAccountEditForm'
 import { useAccountEditTestAction } from './useAccountEditTestAction'
@@ -355,9 +489,9 @@ import { useAccountEditGroupOptions } from './useAccountEditGroupOptions'
 import { useAccountListData } from './useAccountListData'
 import { useAccountProxyOptions } from './useAccountProxyOptions'
 import { useAccountMenuActions } from './useAccountMenuActions'
-import { accountOperationScopeParams, accountOperationSystemAccountId } from './accountOperationScope'
-import { mergeAuthorizedDispatchMutation } from './accountListMutations'
+import { mergeAuthorizedDispatchMutation, replaceAccountBalanceSnapshot } from './accountListMutations'
 import type { AuthorizedAccountDispatchPayload } from '@/api/domains/accounts'
+import type { AccountListSortParam } from '@/api/client'
 import { buildAccountBalancePayload, formatAccountBalance } from './accountBalanceQuery'
 import { useAccountRemovalActions } from './useAccountRemovalActions'
 import { useAccountSelectionActions } from './useAccountSelectionActions'
@@ -374,6 +508,24 @@ const AccountTrafficMigrationModal = defineAsyncComponent(() => import('./Accoun
 
 const importModalOpen = ref(false)
 const batchEditOpen = ref(false)
+// 父子混选批量编辑：父行与独立账户字段集不同，按先独立账户、后父账户两次提交，
+// 两次都只写各自支持的字段并分别汇总成功/跳过（设计 §13.5）。
+const familyBatchOpen = ref(false)
+const familyBatchSaving = ref(false)
+const familyEditSaving = ref(false)
+const familyBatchDetail = ref<AccountFamilyDetail>()
+const familyBatchTargets = ref<AccountListItem[]>([])
+const pendingFamilyBatchTargets = ref<AccountListItem[]>([])
+// 父子混选且独立账户只有 1 个时，账户批量编辑端点（最少 2 个）无法承接：
+// 先完成父账户阶段，保存成功后再打开该独立账户的普通编辑弹窗。
+const pendingFamilyBatchIndependentEdit = ref<AccountListItem[]>([])
+watch(familyBatchOpen, (open) => {
+  if (!open) pendingFamilyBatchIndependentEdit.value = []
+})
+// 取消账户批量编辑时放弃未执行的父账户阶段；保存成功后由 handleBatchEditSaved 先消费 pending。
+watch(batchEditOpen, (open) => {
+  if (!open) pendingFamilyBatchTargets.value = []
+})
 const balanceRefreshingIds = ref(new Set<string>())
 const editingPriorityAccountId = ref<string>()
 const prioritySavingIds = ref(new Set<string>())
@@ -452,6 +604,587 @@ watch(
   { immediate: true }
 )
 
+// 父子账户（设计 §15 P5）：服务端主列表直接返回 rowType=family 父行与独立账户，
+// 子账户默认不返回；成员页、父详情、父编辑与族级操作全部走 account-families 端点。
+const displayAccounts = computed(() => filteredAccounts.value)
+const displayMobileAccounts = computed(() => mobileVisibleAccounts.value)
+const familyManageId = ref<string>()
+const familyManageDetail = ref<AccountFamilyDetail>()
+const familyMembers = ref<AccountListItem[]>([])
+const familyMembersLoading = ref(false)
+const familyManageRow = computed<AccountListItem | undefined>(() => (familyManageId.value
+  ? accounts.value.find((item) => item.id === familyManageId.value && item.rowType === 'family')
+  : undefined))
+// 成员页的列排序在页面内完成（成员上限 20）：可排序字段与方向语义同主列表，但不改
+// 主列表的服务端排序状态；每次进入成员页回到默认的优先级升序。
+const familyMemberSorts = ref<AccountListSortParam[]>([{ field: 'priority', order: 'asc' }])
+const familyMemberAccounts = computed<AccountListItem[]>(() => (
+  sortFamilyMemberRows(familyMembers.value, familyMemberSorts.value)
+))
+const familyMemberPagination = computed(() => ({
+  current: 1,
+  pageSize: Math.max(1, familyMemberAccounts.value.length),
+  total: familyMemberAccounts.value.length,
+  showSizeChanger: false,
+  showQuickJumper: false,
+  hideOnSinglePage: true
+}))
+// 成员页右上角提供新增入口（2026-12-12 用户裁决）：只填 API Key 与调度参数，
+// 其余共享配置由父层自动继承；最少保留一个子账户，最后一个删除时父账户一并删除。
+const familyMemberEmptyDescription = '该父账户下还没有子账户。'
+const familyMemberAddOpen = ref(false)
+const familyMemberAddSaving = ref(false)
+const familyEditOpen = ref(false)
+const familyEditId = ref<string>()
+const familyEditDetail = ref<AccountFamilyDetail>()
+const familyEditRow = computed<AccountListItem | undefined>(() => (familyEditId.value
+  ? accounts.value.find((item) => item.id === familyEditId.value)
+  : undefined))
+// 父编辑沿用账户编辑的分组选项（懒加载）：打开下拉前按当前系统账户作用域加载；
+// 选项未加载时用列表行回填的分组标签补位，避免下拉显示裸 ID。
+const familyEditGroupOptions = computed(() => {
+  const base = groupOptions.value
+  const groupId = familyEditDetail.value?.groupId
+  if (!groupId || base.some((item) => item.value === groupId)) return base
+  return [{ label: groupLabelForId(groupId) ?? groupId, value: groupId }, ...base]
+})
+
+function openFamilyGroupOptions(open: boolean): void {
+  if (!open) return
+  setEditGroupOptionScope({
+    systemAccountId: isManagementView.value ? accountScopeParams.value?.systemAccountId ?? '' : undefined,
+    selectedIds: familyEditDetail.value?.groupId ? [familyEditDetail.value.groupId] : []
+  })
+  void loadGroupOptions()
+}
+
+// 父编辑共享配置的选项作用域：取族行自身绑定的归属系统账户；列表行缺失时回退
+// 到页面级作用域（与普通账户编辑一致）。
+const familyEditSystemAccountId = computed<string | undefined>(() => (
+  familyEditRow.value
+    ? accountOperationSystemAccountId(familyEditRow.value, accountScopeParams.value)
+    : accountScopeParams.value?.systemAccountId
+))
+
+const familyMigrateOpen = ref(false)
+const familyMigrateId = ref<string>()
+const familyMigrateFamily = ref<AccountFamilyDetail>()
+const familyMigrateSearchRows = ref<AccountListItem[]>([])
+const familyMigrateTargetSearching = ref(false)
+let familyMigrateSearchSeq = 0
+let familyMigrateSearchTimer: number | undefined
+// 整族迁出的目标是同分组的真实可调度独立账户：迁入的是真实会话，目标必须真实存在。
+// 当前已加载页 + 关键字跨页搜索结果合并去重，避免要求用户先翻到目标所在页。
+const familyMigrateCandidateRows = computed(() => {
+  const seen = new Set(accounts.value.map((row) => row.id))
+  return [
+    ...accounts.value,
+    ...familyMigrateSearchRows.value.filter((row) => !seen.has(row.id))
+  ]
+})
+const familyMigrateTargetOptions = computed(() => {
+  const family = familyMigrateFamily.value
+  if (!family?.groupId) return []
+  return familyMigrateCandidateRows.value
+    .filter((row) => !isFamilyAccount(row)
+      && row.status === 'active'
+      && row.schedulable
+      && row.boundGroupId === family.groupId)
+    .map((row) => ({ label: row.name, value: row.id }))
+})
+
+async function searchFamilyMigrateTargets(keyword = ''): Promise<void> {
+  const family = familyMigrateFamily.value
+  if (!family?.groupId) return
+  const seq = ++familyMigrateSearchSeq
+  familyMigrateTargetSearching.value = true
+  try {
+    const params = {
+      keyword: keyword.trim() || undefined,
+      groupId: family.groupId,
+      schedulable: 'enabled' as const,
+      page: 1,
+      pageSize: 50
+    }
+    const result = isManagementView.value
+      ? await api.accounts.list({ ...accountScopeParams.value, ...params })
+      : await api.myAccounts.list(params)
+    if (seq !== familyMigrateSearchSeq) return
+    familyMigrateSearchRows.value = result.items.filter((row) => !isFamilyAccount(row))
+  } catch (error) {
+    if (seq !== familyMigrateSearchSeq) return
+    console.error(error)
+    message.error('目标账户加载失败')
+  } finally {
+    if (seq === familyMigrateSearchSeq) familyMigrateTargetSearching.value = false
+  }
+}
+
+function handleFamilyMigrateTargetSearch(keyword: string): void {
+  clearFamilyMigrateSearchTimer()
+  familyMigrateSearchTimer = window.setTimeout(() => {
+    familyMigrateSearchTimer = undefined
+    void searchFamilyMigrateTargets(keyword)
+  }, 250)
+}
+
+function clearFamilyMigrateSearchTimer(): void {
+  if (familyMigrateSearchTimer !== undefined) {
+    window.clearTimeout(familyMigrateSearchTimer)
+    familyMigrateSearchTimer = undefined
+  }
+}
+
+function resetFamilyMigrateSearch(): void {
+  familyMigrateSearchSeq += 1
+  familyMigrateSearchRows.value = []
+  familyMigrateTargetSearching.value = false
+  clearFamilyMigrateSearchTimer()
+}
+
+function closeFamilyMigrate(): void {
+  familyMigrateOpen.value = false
+  resetFamilyMigrateSearch()
+}
+
+function familyScopeFor(familyId: string) {
+  const row = accounts.value.find((item) => item.id === familyId)
+  return row
+    ? accountOperationScopeParams(row, accountScopeParams.value)
+    : accountScopeParams.value
+}
+
+async function fetchFamilyDetail(familyId: string): Promise<AccountFamilyDetail | undefined> {
+  try {
+    return await api.accounts.familyDetail(familyId, familyScopeFor(familyId))
+  } catch (error) {
+    message.error(extractApiErrorMessage(error, '读取父账户失败'))
+    return undefined
+  }
+}
+
+async function loadFamilyMembers(familyId: string): Promise<void> {
+  familyMembersLoading.value = true
+  try {
+    const result = await api.accounts.familyMembers(familyId, familyScopeFor(familyId))
+    // 成员页已关闭或切换到其他父账户时，丢弃迟到的成员响应。
+    if (familyManageId.value !== familyId) return
+    familyMembers.value = result.items
+  } catch (error) {
+    message.error(extractApiErrorMessage(error, '读取子账户失败'))
+  } finally {
+    familyMembersLoading.value = false
+  }
+}
+
+async function refreshFamilyManage(id = familyManageId.value): Promise<void> {
+  if (!id) return
+  const detail = await fetchFamilyDetail(id)
+  if (!detail) return
+  familyManageDetail.value = detail
+  await loadFamilyMembers(id)
+}
+
+function updateFamilyMemberRow(accountId: string, patch: Partial<AccountListItem>): void {
+  familyMembers.value = familyMembers.value.map((item) => (
+    item.id === accountId ? { ...item, ...patch } : item
+  ))
+}
+
+// 成员页不提供行选择（2026-12-12 用户裁决）：子账户不参与批量动作，成员列表不传行选择，
+// 表格选择列与移动端选择框都不渲染；这里保留恒假的判定供列表组件入参使用。
+function canSelectFamilyMember(): boolean {
+  return false
+}
+
+function accountGroupNameForRow(accountId: string): string | undefined {
+  const memberRow = familyMemberAccounts.value.find((item) => item.id === accountId)
+  return memberRow?.boundGroupName ?? groupNameForAccount(accountId)
+}
+
+function accountMenuItemsForRow(account: AccountListItem) {
+  if (isFamilyAccount(account)) return accountFamilyMenuItems(account)
+  return accountMenuItems(account)
+}
+
+async function openFamilyManage(account: AccountListItem): Promise<void> {
+  if (!isFamilyAccount(account)) return
+  const detail = await fetchFamilyDetail(account.id)
+  if (!detail) return
+  familyMemberSorts.value = [{ field: 'priority', order: 'asc' }]
+  familyManageId.value = account.id
+  familyManageDetail.value = detail
+  familyMembers.value = []
+  await loadFamilyMembers(account.id)
+}
+
+function closeFamilyManage(): void {
+  familyManageId.value = undefined
+  familyManageDetail.value = undefined
+  familyMembers.value = []
+}
+
+// 最近一次点开编辑的子账户（成员行带 familyId）；是否处于子账户形态由 editingFamilyMember
+// 按账户 id 推导，普通账户再次打开时自然失效。
+const editingFamilyMemberId = ref<string>()
+
+async function handleAccountEdit(account: AccountListItem): Promise<void> {
+  if (isFamilyAccount(account)) {
+    const detail = await fetchFamilyDetail(account.id)
+    if (!detail) return
+    familyEditId.value = account.id
+    familyEditDetail.value = detail
+    familyEditOpen.value = true
+    // 父编辑按父表连接身份的厂商/协议档案解析协议候选：连接器目录投影按需装载，
+    // 未打开过普通账户编辑时还没有拉取（失败由列表数据层统一置错误态）。
+    void ensureConnectorCatalog()
+    return
+  }
+  // 成员行的父基线字段在编辑弹窗里只读（设计 §13.3）。
+  editingFamilyMemberId.value = account.familyId ? account.id : undefined
+  void openEdit(account)
+}
+
+async function handleAccountDelete(accountId: string): Promise<void> {
+  const account = displayAccounts.value.find((item) => item.id === accountId)
+    ?? accounts.value.find((item) => item.id === accountId)
+  if (!account || !isFamilyAccount(account)) {
+    void removeAccount(accountId)
+    return
+  }
+  // 父删除是整族删除（设计 §5.3/§13.5）：先确认，再软删父容器 + 全部子账户。
+  Modal.confirm({
+    title: '删除父账户及全部子账户？',
+    content: `父账户「${account.name}」及其 ${account.memberCount ?? 0} 个子账户将一并删除，且不可恢复。`,
+    okText: '删除父账户及子账户',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: async () => {
+      try {
+        await api.accounts.deleteFamily(account.id, familyScopeFor(account.id))
+        if (familyManageId.value === account.id) closeFamilyManage()
+        if (familyEditId.value === account.id) familyEditOpen.value = false
+        await loadData({ quiet: true })
+        message.success(`已删除父账户「${account.name}」及其子账户`)
+      } catch (error) {
+        message.error(extractApiErrorMessage(error, '删除父账户失败'))
+        throw error
+      }
+    }
+  })
+}
+
+// 子账户是普通账户：成员页复用主列表的编辑 / 测试 / 余额查询入口与弹窗，
+// 这里只保留成员新增、删除、限频/优先级与菜单分发。
+function openFamilyMemberAdd(): void {
+  if (!familyManageId.value) return
+  familyMemberAddOpen.value = true
+}
+
+async function submitFamilyMemberAdd(payload: {
+  apiKey: string
+  priority: number
+  concurrencyLimit: number
+  rpmLimit: number
+}): Promise<void> {
+  const familyId = familyManageId.value
+  if (!familyId) return
+  familyMemberAddSaving.value = true
+  try {
+    await api.accounts.addFamilyMember(familyId, payload, familyScopeFor(familyId))
+    familyMemberAddOpen.value = false
+    message.success('子账户已添加')
+    await refreshFamilyManage(familyId)
+    void loadData({ quiet: true })
+  } catch (error) {
+    message.error(extractApiErrorMessage(error, '添加子账户失败'))
+  } finally {
+    familyMemberAddSaving.value = false
+  }
+}
+
+async function deleteFamilyMember(accountId: string): Promise<boolean> {
+  try {
+    const response = await api.accounts.delete(accountId, accountOperationScopeParams(
+      familyMembers.value.find((item) => item.id === accountId) ?? ({} as AccountListItem),
+      accountScopeParams.value
+    ))
+    const outcome = (response?.data as { data?: { familyDeleted?: boolean; familyId?: string } } | undefined)?.data
+    return Boolean(outcome?.familyDeleted)
+  } catch (error) {
+    message.error(extractApiErrorMessage(error, '删除子账户失败'))
+    return false
+  }
+}
+
+async function handleFamilyMemberDelete(accountId: string): Promise<void> {
+  const family = familyManageDetail.value
+  if (!family || !familyManageId.value) return
+  const member = familyMemberAccounts.value.find((item) => item.id === accountId)
+  if (family.memberCount <= 1) {
+    // 最少保留一个子账户：删除最后一个子账户等同于删除整族，必须先提示父账户
+    // 也会一并删除（2026-12-12 用户裁决）。
+    Modal.confirm({
+      title: '删除最后一个子账户？',
+      content: `「${member?.apiKeyPreview || '该子账户'}」是最后一个子账户。删除后父账户「${family.name}」也会一并删除，且不可恢复。`,
+      okText: '删除父账户及子账户',
+      okType: 'danger',
+      cancelText: '取消',
+      onOk: async () => {
+        const familyDeleted = await deleteFamilyMember(accountId)
+        if (!familyDeleted) {
+          // 其他客户端抢先把父账户删除/最后成员变化时，按实际结果刷新而不是假装成功。
+          await refreshFamilyManage(family.id)
+          return
+        }
+        closeFamilyManage()
+        if (familyEditId.value === family.id) familyEditOpen.value = false
+        await loadData({ quiet: true })
+        message.success(`已删除父账户「${family.name}」及其最后一个子账户`)
+      }
+    })
+    return
+  }
+  const familyDeleted = await deleteFamilyMember(accountId)
+  if (familyDeleted) {
+    closeFamilyManage()
+    message.success(`父账户「${family.name}」已无子账户，已随最后一个子账户一并删除`)
+  } else {
+    message.success('子账户已删除')
+    await refreshFamilyManage(familyManageId.value)
+  }
+  void loadData({ quiet: true })
+}
+
+async function handleFamilyMemberMenuClick(event: { key: string | number }, account: AccountListItem): Promise<void> {
+  // 子账户是真实 accounts 行：编辑/测试/余额/迁移/锁死/状态等操作全部走普通账户链路，
+  // 操作结束后刷新成员页与父行聚合。
+  await handleAccountMenuClick(event, account)
+  await refreshFamilyManage()
+  void loadData({ quiet: true })
+}
+
+async function saveFamilyMemberConcurrency(
+  account: AccountListItem,
+  limits: { concurrencyLimit: number; rpmLimit: number }
+): Promise<boolean> {
+  if (!familyManageId.value) return false
+  if (!canEditAccount(account)) {
+    message.warning('当前子账户无权修改限频')
+    return false
+  }
+  const configRevision = Number(account.configRevision)
+  if (!Number.isInteger(configRevision) || configRevision < 1) {
+    message.warning('子账户配置版本缺失，请刷新后重试')
+    return false
+  }
+  try {
+    const updated = await api.accounts.update(
+      account.id,
+      { ...limits, expectedConfigRevision: configRevision },
+      accountOperationScopeParams(account, accountScopeParams.value)
+    )
+    updateFamilyMemberRow(account.id, { ...limits, configRevision: updated.configRevision })
+    message.success('子账户限频已保存')
+    await refreshFamilyManage()
+    void loadData({ quiet: true })
+    return true
+  } catch (error) {
+    message.error(extractApiErrorMessage(error, '保存子账户限频失败'))
+    return false
+  }
+}
+
+async function saveFamilyMemberPriority(account: AccountListItem, priority: number): Promise<boolean> {
+  if (!familyManageId.value) return false
+  if (!canEditAccount(account)) {
+    message.warning('当前子账户无权修改优先级')
+    return false
+  }
+  if (priority === account.priority) return true
+  const configRevision = Number(account.configRevision)
+  if (!Number.isInteger(configRevision) || configRevision < 1) {
+    message.warning('子账户配置版本缺失，请刷新后重试')
+    return false
+  }
+  try {
+    const updated = await api.accounts.update(
+      account.id,
+      { priority, expectedConfigRevision: configRevision },
+      accountOperationScopeParams(account, accountScopeParams.value)
+    )
+    updateFamilyMemberRow(account.id, { priority, configRevision: updated.configRevision })
+    message.success('子账户优先级已保存')
+    await refreshFamilyManage()
+    void loadData({ quiet: true })
+    return true
+  } catch (error) {
+    message.error(extractApiErrorMessage(error, '保存子账户优先级失败'))
+    return false
+  }
+}
+
+async function saveFamilyEdit(payload: AccountFamilyUpdatePayload): Promise<void> {
+  const familyId = familyEditId.value
+  if (!familyId) return
+  familyEditSaving.value = true
+  try {
+    const detail = await api.accounts.updateFamily(familyId, payload, familyScopeFor(familyId))
+    familyEditOpen.value = false
+    familyEditDetail.value = detail
+    message.success(payload.shared
+      ? `父账户已保存，共享配置已同步到 ${detail.memberCount} 个子账户`
+      : '父账户已保存')
+    if (familyManageId.value === familyId) {
+      familyManageDetail.value = detail
+      await loadFamilyMembers(familyId)
+    }
+    await loadData({ quiet: true })
+  } catch (error) {
+    message.error(extractApiErrorMessage(error, '保存父账户失败'))
+  } finally {
+    familyEditSaving.value = false
+  }
+}
+
+function handleAccountMenuClickWithFamily(event: { key: string | number }, account: AccountListItem): void {
+  if (isFamilyAccount(account)) {
+    void handleFamilyMenuAction(String(event.key), account)
+    return
+  }
+  handleAccountMenuClick(event, account)
+}
+
+async function handleFamilyMenuAction(key: string, account: AccountListItem): Promise<void> {
+  const familyId = account.id
+  const revision = Number(account.configRevision)
+  if (!Number.isInteger(revision) || revision < 1) {
+    message.warning('父账户配置版本缺失，请刷新列表后重试')
+    return
+  }
+  try {
+    if (key === 'family-super-priority-on' || key === 'family-super-priority-off') {
+      const enabled = key === 'family-super-priority-on'
+      await api.accounts.updateFamily(familyId, {
+        expectedConfigRevision: revision,
+        superPriorityEnabled: enabled,
+        fallbackEnabled: false
+      }, familyScopeFor(familyId))
+      message.success(enabled ? '整族已设为超级优先' : '已取消整族超级优先')
+      await refreshFamilyAfterParentMutation(familyId)
+      return
+    }
+    if (key === 'family-fallback-on' || key === 'family-fallback-off') {
+      const enabled = key === 'family-fallback-on'
+      const applyFallback = async (): Promise<void> => {
+        await api.accounts.updateFamily(familyId, {
+          expectedConfigRevision: revision,
+          superPriorityEnabled: false,
+          fallbackEnabled: enabled
+        }, familyScopeFor(familyId))
+        message.success(enabled ? '整族已设为降级备用' : '已取消整族降级备用')
+        await refreshFamilyAfterParentMutation(familyId)
+      }
+      if (!enabled) {
+        await applyFallback()
+        return
+      }
+      // 开启降级备用与父编辑保存同口径：执行前说明整族只在主池不可用后才尝试。
+      Modal.confirm({
+        ...ACCOUNT_FAMILY_FALLBACK_CONFIRMATION,
+        cancelText: '取消',
+        onOk: () => applyFallback().catch((error) => {
+          message.error(extractApiErrorMessage(error, '父账户操作失败'))
+        })
+      })
+      return
+    }
+    if (key === 'family-migrate-traffic') {
+      const detail = await fetchFamilyDetail(familyId)
+      if (!detail) return
+      resetFamilyMigrateSearch()
+      familyMigrateId.value = familyId
+      familyMigrateFamily.value = detail
+      familyMigrateOpen.value = true
+      void searchFamilyMigrateTargets()
+      return
+    }
+    if (key === 'family-lock' || key === 'family-unlock') {
+      const enabled = key === 'family-lock'
+      await api.accounts.setFamilyLock(familyId, enabled, familyScopeFor(familyId))
+      message.success(enabled
+        ? '整族已锁死：请求只在族内子账户之间切换'
+        : '已解除整族锁死')
+      await refreshFamilyAfterParentMutation(familyId)
+      return
+    }
+    if (key === 'family-toggle-status') {
+      const enable = account.status === 'disabled'
+      const result = await api.accounts.setFamilyStatus(
+        familyId,
+        enable ? 'active' : 'disabled',
+        familyScopeFor(familyId)
+      )
+      // 批量动作按成功/跳过汇总（设计 §13.5）：状态无需变更的成员计入跳过。
+      message.success(`已${enable ? '启用' : '停用'} ${result.changedCount} 个子账户${result.skippedCount > 0 ? `，跳过 ${result.skippedCount} 个` : ''}`)
+      await refreshFamilyAfterParentMutation(familyId)
+    }
+  } catch (error) {
+    message.error(extractApiErrorMessage(error, '父账户操作失败'))
+  }
+}
+
+async function refreshFamilyAfterParentMutation(familyId: string): Promise<void> {
+  await loadData({ quiet: true })
+  if (familyManageId.value === familyId) await refreshFamilyManage(familyId)
+}
+
+async function submitFamilyMigrate(payload: {
+  targetAccountId: string
+  sourceStatus: 'unchanged' | 'temporary_unavailable' | 'disabled'
+}): Promise<void> {
+  const familyId = familyMigrateId.value
+  if (!familyId) return
+  const target = familyMigrateCandidateRows.value.find((row) => row.id === payload.targetAccountId)
+  if (!target) {
+    message.warning('请选择有效的目标账户')
+    return
+  }
+  try {
+    const result = await api.accounts.migrateFamilyTraffic(familyId, payload, familyScopeFor(familyId))
+    familyMigrateOpen.value = false
+    if (result.migratedCount === 0) {
+      message.warning('当前没有可迁移的子账户')
+    } else {
+      const statusText = payload.sourceStatus === 'unchanged'
+        ? '子账户状态不变'
+        : payload.sourceStatus === 'disabled'
+          ? '子账户已停用'
+          : '子账户已设为临时不可调用'
+      message.success(`已迁移整族 ${result.migratedCount} 个子账户的会话到「${target.name}」；${statusText}${result.skippedCount ? `，${result.skippedCount} 个不可调度子账户跳过` : ''}`)
+    }
+    await refreshFamilyAfterParentMutation(familyId)
+  } catch (error) {
+    message.error(extractApiErrorMessage(error, '迁移整族流量失败'))
+  }
+}
+
+/**
+ * 父子账户创建的数据层入口：保存流程只依赖这里。走真实批量创建接口并携带
+ * `relationMode=family`，服务端单事务创建父容器 + N 个子账户。
+ */
+async function createAccountFamily(context: {
+  payload: AccountSavePayload
+  apiKeys: string[]
+  form: AccountFormModel
+}): Promise<void> {
+  await api.accounts.createBatch({
+    ...context.payload,
+    apiKeys: context.apiKeys,
+    relationMode: 'family'
+  }, createScopeParams.value)
+}
+
 const {
   proxies,
   pools: proxyOptionPools,
@@ -529,6 +1262,13 @@ function updateLoadedAccountRevision(accountId: string, configRevision: number):
 }
 
 async function refreshAccountMutationRows(mutation: AccountMutationResult): Promise<void> {
+  // 成员页的子账户不在主列表里：保存/行内操作后刷新成员列表与父行聚合，不按子账户
+  // ID 回查主列表（列表接口默认排除子账户）。
+  if (familyMembers.value.some((item) => item.id === mutation.id)) {
+    await refreshFamilyManage()
+    void loadData({ quiet: true })
+    return
+  }
   markAccountMutation(mutation)
   if (mutation.authorizationInstancesAffected) {
     await reloadAccountPageAfterMutation()
@@ -590,6 +1330,8 @@ async function refreshAccountBalance(accountId: string) {
       ? await api.accounts.refreshBalance(accountId, accountScopeParams.value)
       : await api.myAccounts.refreshBalance(accountId)
     updateLoadedAccountBalance(accountId, snapshot)
+    // 成员页的子账户不在主列表：余额快照同步写回成员行，避免刷新后列仍显示旧值。
+    familyMembers.value = replaceAccountBalanceSnapshot(familyMembers.value, accountId, snapshot)
     if (snapshot?.status === 'failed' || snapshot?.status === 'unsupported') {
       if (snapshot.status === 'unsupported') {
         message.warning(snapshot.errorMessage || '当前配置未找到可用余额接口')
@@ -616,6 +1358,31 @@ async function saveAccountPriority(account: AccountListItem, priority: number): 
   if (!Number.isInteger(priority) || priority < 0) {
     message.warning('优先级必须是大于等于 0 的整数')
     return false
+  }
+  // 父行的“优先级”就是族档位：展示与编辑形态同普通账户一致，但只写父层。
+  if (account.rowType === 'family') {
+    if (priority === (account.familyTier ?? 0)) return true
+    const configRevision = Number(account.configRevision)
+    if (!Number.isInteger(configRevision) || configRevision < 1) {
+      message.warning('父账户配置版本缺失，请刷新列表后重试')
+      return false
+    }
+    try {
+      const detail = await api.accounts.updateFamily(account.id, {
+        expectedConfigRevision: configRevision,
+        familyTier: priority
+      }, familyScopeFor(account.id))
+      updateLoadedAccount({
+        ...account,
+        familyTier: detail.familyTier,
+        configRevision: detail.configRevision
+      })
+      message.success('族档位已更新')
+      return true
+    } catch (error) {
+      message.error(extractApiErrorMessage(error, '更新族档位失败'))
+      return false
+    }
   }
   if (priority === account.priority) return true
   if (prioritySavingIds.value.has(account.id)) return false
@@ -783,6 +1550,13 @@ const {
   requiredKeys: ['name'],
   minVisible: 1
 })
+// 成员页复用主列表的列设置，只把表头的排序方向换成成员页自己的排序状态。
+// 子账户没有展示名称：成员页首列改为「API Key」，单元格由 accountDisplayName 统一
+// 渲染 Key 掩码；列宽、排序与主列表名称列保持一致。
+const familyMemberColumns = computed(() => withAccountTableSortOrder(
+  managedColumns.value.map((column) => (column.key === 'name' ? { ...column, title: 'API Key' } : column)),
+  familyMemberSorts.value
+))
 const tableScrollX = computed(() => accountTableScrollX(isManagementView.value))
 const tableScrollY = computed(accountTableScrollY)
 
@@ -797,6 +1571,12 @@ function handleAccountSortChange(sorts: Parameters<typeof handleAccountListSortC
   closePriorityEditor()
   closeConcurrencyEditor()
   handleAccountListSortChange(sorts)
+}
+
+function handleFamilyMemberSortChange(sorts: Parameters<typeof handleAccountListSortChange>[0]): void {
+  closePriorityEditor()
+  closeConcurrencyEditor()
+  familyMemberSorts.value = normalizeAccountTableSorts(sorts)
 }
 
 function tableChangeAction(value: unknown): string | undefined {
@@ -828,6 +1608,8 @@ watch(() => authState.revision.value, () => {
   clearSelection()
 })
 const batchEditableAccounts = computed(() => selectedAccounts.value.filter(canBatchEditAccount))
+// 父行与独立账户字段集不同：账户批量编辑弹窗只接收独立账户，父行由父批量弹窗处理。
+const batchEditTargets = computed(() => selectedAccounts.value.filter((account) => !isFamilyAccount(account)))
 const batchDisableTargets = computed(() => selectedAccounts.value
   .filter(canToggleAccountStatus)
   .filter((account) => account.status !== 'disabled'))
@@ -956,6 +1738,8 @@ const {
   ensureProviderDefinition,
   loadGroupOptions,
   loadData,
+  createAccountFamily,
+  canCreateAccountFamily: () => isManagementView.value,
   refreshAccountMutationRows,
   providerDefinitions,
   providers,
@@ -970,6 +1754,11 @@ function handleAccountModelOptionsOpen(open: boolean): void {
   }
   void loadCurrentProviderModelOptions()
 }
+
+// 只有正在编辑的就是那个示例成员时才进入子账户形态：弹窗没打开成、换成新建或
+// 编辑别的账户都不残留上一次的标记。
+const editingFamilyMember = computed(() => Boolean(editingId.value
+  && editingFamilyMemberId.value === editingId.value))
 
 let modelCatalogSyncController: AbortController | undefined
 let modelCatalogSyncRequestId = 0
@@ -1315,10 +2104,32 @@ const {
   trafficMigrationModalOpen,
   trafficMigrationSaving,
   trafficMigrationSourceAccount,
-  trafficMigrationTargetOptions
+  trafficMigrationTargetOptions,
+  trafficMigrationTargetSearching,
+  handleTrafficMigrationTargetSearch
 } = useAccountTrafficMigration({
   accountScopeParams,
   accounts,
+  // 子账户做迁移来源时，候选池 = 同族兄弟 + 主列表独立账户：真实目标都必须在
+  // accounts 行里存在；父容器不是账户，不进入候选。
+  candidateAccountsForSource: (source) => (source.familyId
+    ? [...familyMembers.value, ...accounts.value.filter((row) => row.rowType !== 'family')]
+    : undefined),
+  searchCandidateAccounts: async (source, keyword) => {
+    const groupId = groupIdForAccount(source.id)
+    if (!groupId) return []
+    const params = {
+      keyword: keyword || undefined,
+      groupId,
+      schedulable: 'enabled' as const,
+      page: 1,
+      pageSize: 50
+    }
+    const result = isManagementView.value
+      ? await api.accounts.list({ ...accountScopeParams.value, ...params })
+      : await api.myAccounts.list(params)
+    return result.items.filter((row) => !isFamilyAccount(row))
+  },
   extractApiErrorMessage,
   groupIdForAccount,
   groupNameForAccount,
@@ -1362,7 +2173,23 @@ const {
   isManagementView,
   loadData,
   pruneSelection,
-  removeLoadedAccount
+  removeLoadedAccount,
+  onAccountRemoved: async (accountId: string) => {
+    if (!familyMembers.value.some((item) => item.id === accountId)) return
+    // 成员页子账户不在主列表：删除成功后立即移除成员行并重算父行聚合；最后
+    // 一个子账户删除会连带删除父容器，此时成员页退回列表。
+    familyMembers.value = familyMembers.value.filter((item) => item.id !== accountId)
+    const familyId = familyManageId.value
+    if (!familyId) return
+    try {
+      familyManageDetail.value = await api.accounts.familyDetail(familyId, familyScopeFor(familyId))
+    } catch {
+      closeFamilyManage()
+      await loadData({ quiet: true })
+      return
+    }
+    await loadFamilyMembers(familyId)
+  }
 })
 const proxyByIdMapRef = computed(() => proxyByIdMap(proxies.value))
 
@@ -1376,13 +2203,18 @@ const accountBaseUrlPlaceholder = computed(() => {
 })
 
 function groupIdForAccount(accountId: string) {
+  // 子账户不在主列表 accountById 里：回退到成员行或当前父详情的分组，让流量迁移
+  // 候选的「同分组」规则对成员行成立。
   return accountById.value.get(accountId)?.boundGroupId
+    ?? familyMembers.value.find((item) => item.id === accountId)?.boundGroupId
+    ?? familyManageDetail.value?.groupId
 }
 
 function groupNameForAccount(accountId: string) {
   const account = accountById.value.get(accountId)
-  if (!account) return undefined
-  return account.boundGroupName ?? groupLabelForId(account.boundGroupId)
+  if (account) return account.boundGroupName ?? groupLabelForId(account.boundGroupId)
+  return familyMembers.value.find((item) => item.id === accountId)?.boundGroupName
+    ?? familyManageDetail.value?.groupName
 }
 
 async function copyText(value: string) {
@@ -1447,18 +2279,95 @@ async function handleImportCompleted() {
   await loadData({ forceOptions: true })
 }
 
-function openBatchEdit(): void {
+async function openFamilyBatch(targets: AccountListItem[]): Promise<void> {
+  if (!targets.length) return
+  const detail = await fetchFamilyDetail(targets[0].id)
+  if (!detail) return
+  familyBatchTargets.value = [...targets]
+  familyBatchDetail.value = detail
+  familyBatchOpen.value = true
+}
+
+async function openBatchEdit(): Promise<void> {
   if (batchEditDisabled.value) {
     message.warning(batchEditDisabledReason.value)
+    return
+  }
+  const familyTargets = selectedAccounts.value.filter(isFamilyAccount)
+  const independentTargets = selectedAccounts.value.filter((account) => !isFamilyAccount(account))
+  if (independentTargets.length === 1 && familyTargets.length) {
+    // 账户批量编辑要求至少 2 个独立账户：单独立账户 + 父账户混选先完成父账户
+    // 阶段，保存后再打开该独立账户的普通编辑弹窗，避免批量弹窗直接拒绝提交。
+    pendingFamilyBatchIndependentEdit.value = [...independentTargets]
+    message.info(`父子混选：先编辑 ${familyTargets.length} 个父账户，保存后继续编辑 1 个独立账户`)
+    await openFamilyBatch(familyTargets)
+    return
+  }
+  if (independentTargets.length) {
+    // 父子混选：先按账户字段编辑独立账户，保存后接着打开父账户批量编辑。
+    pendingFamilyBatchTargets.value = familyTargets
+    if (familyTargets.length) {
+      message.info(`父子混选：先编辑 ${independentTargets.length} 个独立账户，保存后再编辑 ${familyTargets.length} 个父账户`)
+    }
+    batchEditOpen.value = true
+    return
+  }
+  if (familyTargets.length) {
+    await openFamilyBatch(familyTargets)
     return
   }
   batchEditOpen.value = true
 }
 
+async function saveFamilyBatch(updates: AccountFamilyBatchUpdatePayload['updates']): Promise<void> {
+  const pendingIndependent = pendingFamilyBatchIndependentEdit.value
+  const targets = familyBatchTargets.value.map((account) => ({
+    familyId: account.id,
+    configRevision: Number(account.configRevision)
+  }))
+  if (!targets.length) return
+  familyBatchSaving.value = true
+  try {
+    const result = await api.accounts.batchUpdateFamilies({ targets, updates }, accountScopeParams.value)
+    familyBatchOpen.value = false
+    for (const item of result.items) updateLoadedAccountRevision(item.familyId, item.configRevision)
+    const skipped = result.skipped.length
+    const skippedDetail = result.skipped.slice(0, 3).map((item) => {
+      const name = familyBatchTargets.value.find((account) => account.id === item.familyId)?.name ?? item.familyId
+      return `${name}：${item.reason}`
+    }).join('；')
+    if (result.items.length === 0) {
+      message.error(`父账户批量编辑失败：${skippedDetail || '没有可更新的父账户'}`)
+    } else if (skipped > 0) {
+      message.warning(`父账户批量编辑完成：成功 ${result.items.length} 个，跳过 ${skipped} 个（${skippedDetail}）`)
+    } else {
+      message.success(`父账户批量编辑完成：成功 ${result.items.length} 个`)
+    }
+    clearSelection()
+    await reloadAccountPageAfterMutation()
+    // 单独立账户 + 父账户混选：父账户阶段全部成功后继续普通编辑该独立账户；
+    // 有跳过时先让用户处理父账户结果，不把一个被跳过的批次带到下一步。
+    if (skipped === 0 && result.items.length > 0 && pendingIndependent.length) {
+      message.info('父账户已保存，继续编辑独立账户')
+      await openEdit(pendingIndependent[0])
+    }
+  } catch (error) {
+    message.error(extractApiErrorMessage(error, '父账户批量编辑失败'))
+  } finally {
+    familyBatchSaving.value = false
+  }
+}
+
 async function handleBatchEditSaved(result: AccountBatchEditResult): Promise<void> {
   for (const item of result.items) updateLoadedAccountRevision(item.id, item.configRevision)
+  const pendingFamilyTargets = pendingFamilyBatchTargets.value
+  pendingFamilyBatchTargets.value = []
   clearSelection()
   await reloadAccountPageAfterMutation()
+  if (pendingFamilyTargets.length) {
+    message.info(`独立账户已保存，继续编辑 ${pendingFamilyTargets.length} 个父账户`)
+    await openFamilyBatch(pendingFamilyTargets)
+  }
 }
 
 onMounted(() => {
@@ -1471,6 +2380,36 @@ onMounted(() => {
   border: 1px solid var(--juhe-border);
   border-radius: 16px;
   box-shadow: 0 10px 28px rgba(34, 40, 43, 0.04);
+}
+
+.family-manage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.family-manage-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.family-manage-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.family-manage-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--juhe-fg);
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .accounts-connector-catalog-alert {

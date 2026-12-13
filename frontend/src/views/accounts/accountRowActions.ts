@@ -10,6 +10,8 @@ export type AccountRowActionOptions = {
   canClone: boolean
   canDelete: boolean
   canEdit: boolean
+  /** 父子账户父行：成员/编辑保留在操作列，删除与族级操作合并进“更多”。 */
+  family?: boolean
   groupName?: string
   menuItems: AccountMenuItem[]
 }
@@ -29,6 +31,13 @@ export function buildAccountRowActions(options: AccountRowActionOptions): RowAct
   }
 
   const list: RowActionItem[] = []
+  if (options.family) {
+    list.push({ key: 'members', label: '成员', icon: 'members', tone: 'info' })
+    if (options.canEdit) {
+      list.push({ key: 'edit', label: '编辑', icon: 'edit', tone: 'primary' })
+    }
+    return list
+  }
   if (options.canEdit) {
     list.push({ key: 'edit', label: '编辑', icon: 'edit', tone: 'primary' })
   }
@@ -45,7 +54,24 @@ export function buildAccountRowActions(options: AccountRowActionOptions): RowAct
   return list
 }
 
+// 整族删除由页面级 handleAccountDelete 统一确认（含父账户 + 成员数），
+// 行操作层不再重复弹一次确认框。
+function buildFamilyDeleteAction(): RowActionItem {
+  return {
+    key: 'delete',
+    label: '删除整族',
+    icon: 'delete',
+    tone: 'danger'
+  }
+}
+
 export function buildAccountMoreActions(options: AccountRowActionOptions): RowActionItem[] {
+  if (options.family) {
+    return [
+      ...options.menuItems,
+      ...(options.canDelete ? [buildFamilyDeleteAction()] : [])
+    ]
+  }
   return accountMenuItemsWithClone(
     options.menuItems,
     !isAuthorizedAccount(options.account) && !isAuthorizationInstanceAccount(options.account) && options.canClone

@@ -194,7 +194,7 @@ export interface AccountListParams extends ListParams {
 
 export type AccountExportFilters = Omit<AccountListParams, 'systemAccountId' | 'page' | 'pageSize'>
 export type AccountExportPayload =
-  | { accountIds: string[] }
+  | { accountIds?: string[]; familyIds?: string[] }
   | { filters: AccountExportFilters }
 
 export interface AccountOptionParams extends ListParams {

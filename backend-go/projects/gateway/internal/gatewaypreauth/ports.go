@@ -288,13 +288,17 @@ type SchedulingExclusions struct {
 	ExcludedAccountIDs []string
 }
 
-// DispatchPriorityTier 与 gatewaydispatch.DispatchPriorityTier 同形：四元
-// modelRank:fallbackRank:superRank:priority（不得折算为 account.Priority）。
+// DispatchPriorityTier 与 gatewaydispatch.DispatchPriorityTier 同形：七元复合
+// 键 modelRank:familyFallback:familySuper:familyTier:childFallback:childSuper:
+// childPriority（不得折算为账户 Priority）。
 type DispatchPriorityTier struct {
-	ModelRank    int64
-	FallbackRank int64
-	SuperRank    int64
-	Priority     int64
+	ModelRank          int64
+	FamilyFallbackRank int64
+	FamilySuperRank    int64
+	FamilyTier         int64
+	ChildFallbackRank  int64
+	ChildSuperRank     int64
+	ChildPriority      int64
 }
 
 // DispatchSegment 与 gatewaydispatch.DispatchSegment 同形：准备层最终候选顺序

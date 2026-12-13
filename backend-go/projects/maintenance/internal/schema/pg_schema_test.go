@@ -238,7 +238,11 @@ import (
 // CREATE 撤除、五枚 key 池运行态索引撤除、破坏相新增 2 条 DROP TABLE 走
 // Source account-apikey-pool-retirement，与 revision 44 同口径；key 池运行态
 // 触发器与函数是 dirty-triggers 语句内文本原位改写为五臂形状、不另计语句）。
-const goldenPostgresSchemaStatementCount = 680
+// 680→685：2026-12-13 父子账户容器批（revision 47）——juhe_business +5
+// （account_families 建表、accounts.family_id 幂等 ADD COLUMN、
+// account-families-account-fk 守卫 DO 块、父容器名唯一索引与子账户
+// family_id 部分索引；纯加法、无数据步骤）。
+const goldenPostgresSchemaStatementCount = 685
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -336,7 +340,9 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// 402→397：2026-12-10 账户内多 Key 退役批（revision 46）-5（key 池运行态
 	// 两表 CREATE 撤除 + 五枚索引撤除 + 破坏相 2 条 DROP TABLE；dirty-triggers
 	// 语句原位改写为五臂形状不另计语句）。
-	"juhe_business": 397,
+	// 397→402：2026-12-13 父子账户容器批（revision 47）+5（account_families
+	// 建表、accounts.family_id 列、外键 DO 块、两枚索引）。
+	"juhe_business": 402,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -517,8 +523,10 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 130→125：revision 44（2026-12-05，T299 ②）旧范围窗口表退役批随两表
 	// 撤除 5 条媒体 ALTER（usage_range_window_requests/usage_scope_range_windows
 	// 侧加列），ALTER TABLE ADD COLUMN 回落 125。
-	if alterColumns != 125 {
-		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 125", alterColumns)
+	// 125→126：revision 47 父子账户容器批 +1（accounts.family_id 幂等 ALTER；
+	// account_families 建表内联列不另计）。
+	if alterColumns != 126 {
+		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 126", alterColumns)
 	}
 	// B08（2026-10-30）撤除 12 条幂等收列语句后为 0；保留计数断言以防新增
 	// DROP COLUMN 绕过 golden 评审。
@@ -563,8 +571,10 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 28→27：2026-12-08 accounts.vendor_code 退役批（revision 45）——accounts
 	// vendor/driver 一致性 CHECK 幂等 ALTER DO 块随列退役撤除（CHECK 由
 	// revision 45 accounts-vendor-code-drop 步骤删除，fresh 建表即终态）。
-	if doBlocks != 27 {
-		t.Fatalf("DO block count = %d, want 27", doBlocks)
+	// 27→28：2026-12-13 revision 47 父子账户容器批 +1
+	// （account-families-account-fk：accounts.family_id 外键幂等补挂）。
+	if doBlocks != 28 {
+		t.Fatalf("DO block count = %d, want 28", doBlocks)
 	}
 	if extensions != 1 {
 		t.Fatalf("CREATE EXTENSION count = %d, want 1", extensions)

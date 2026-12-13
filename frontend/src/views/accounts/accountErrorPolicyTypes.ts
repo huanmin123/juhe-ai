@@ -24,6 +24,9 @@ export interface AccountErrorPolicyRuleOverrideForm {
   rule_index?: number
 }
 
+/** 系统错误规则覆盖的线上形状：与表单形状一致（原样写入 credentials）；契约类型按此命名。 */
+export type AccountErrorPolicyRuleOverridePayload = AccountErrorPolicyRuleOverrideForm
+
 /** A system rule rendered as the account's global default until the first edit. */
 export interface AccountErrorPolicyInheritedRule extends AccountErrorPolicyRuleForm {
   id: string

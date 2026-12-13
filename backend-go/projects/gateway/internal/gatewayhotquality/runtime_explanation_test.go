@@ -23,7 +23,7 @@ func TestOrderGatewayAccountsByHotQualityReturnsFirstGroupDecisionExplanation(t 
 	// standalone memory 运行态随存储形态退役删除）。
 	server := miniredis.RunT(t)
 	runtime, err := GetGatewayHotQualityRuntime(ctx, RuntimeDriverConfig{
-		RedisURL:  "redis://" + server.Addr(),
+		RedisURL:       "redis://" + server.Addr(),
 		RedisNamespace: "exp-explain",
 	})
 	if err != nil {
@@ -93,8 +93,13 @@ func TestOrderGatewayAccountsByHotQualityReturnsFirstGroupDecisionExplanation(t 
 			AccountRuntimeKey: runtimeKey,
 			RouteScopeKey:     routeScopeKey,
 			ConfigurationTier: GatewayAccountConfigurationTier{
-				ModelMatchRank: modelRank(view, nil),
-				Priority:       view.Priority,
+				ModelMatchRank:             modelRank(view, nil),
+				FamilyFallbackEnabled:      view.FamilyFallbackEnabled,
+				FamilySuperPriorityEnabled: view.FamilySuperPriorityEnabled,
+				FamilyTier:                 view.FamilyTier,
+				ChildFallbackEnabled:       view.ChildFallbackEnabled,
+				ChildSuperPriorityEnabled:  view.ChildSuperPriorityEnabled,
+				ChildPriority:              view.ChildPriority,
 			},
 			StableBindingOrder: index,
 			HotQuality:         selectionViewOrNil(snapshot),

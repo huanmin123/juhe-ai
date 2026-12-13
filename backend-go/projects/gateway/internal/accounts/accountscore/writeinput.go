@@ -167,6 +167,9 @@ type CreateInput struct {
 	// 非空时由路由层经 FindCloneContext 加载源账户并断言目标域 = 源域；
 	// 不携带 = 普通新建。
 	CloneSourceID *string
+	// FamilyID 是父子账户一期的父容器归属（设计 §4.2）：非空 = 子账户，
+	// 由族创建内核在同一事务内填写；普通创建保持 nil，落 family_id NULL。
+	FamilyID *string
 }
 
 // EndpointModeDefaultContext 是凭据写入的端点形态派生上下文：协议族单选后

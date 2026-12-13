@@ -74,7 +74,8 @@ func (s *Store) ensureResourceStillOwned(ctx context.Context, tx *sql.Tx, resour
 	case "account":
 		var currentOwner string
 		err := tx.QueryRowContext(ctx, s.bind(`SELECT system_account_id FROM `+s.table("accounts")+`
-			WHERE id = ? AND deleted_at IS NULL AND authorization_instance_authorization_id IS NULL`), resourceID).Scan(&currentOwner)
+			WHERE id = ? AND deleted_at IS NULL AND authorization_instance_authorization_id IS NULL
+				AND family_id IS NULL`), resourceID).Scan(&currentOwner)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}

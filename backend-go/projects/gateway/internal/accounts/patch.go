@@ -58,6 +58,12 @@ type PatchResult struct {
 	// BackgroundProbeDetails。
 	BackgroundProbeEvent   string        `json:"-"`
 	BackgroundProbeDetails []PatchChange `json:"-"`
+
+	// postCommitBackgroundProbeDisabling / postCommitManualDisableCleanup 是
+	// patchBody 在未提交模式下留给父级 fan-out 的提交后动作标记；普通 PATCH
+	// 由 patchBody 自己提交并立即消费，不对外暴露。
+	postCommitBackgroundProbeDisabling bool
+	postCommitManualDisableCleanup     bool
 }
 
 // PatchInput is the validated basic-edit payload: the account-edit-basic
@@ -166,6 +172,53 @@ type PatchInput struct {
 // （空串 = 本次补丁只含使用侧字段）。来源账户的资源事实（凭据、连接、代理、
 // 模型/映射、健康检查、余额、到期时间、时间计划、探活策略）由来源账户持有，
 // 实例只能本地启停、改名/备注/标签、清失败态和绑定自己的分组。
+// familyChildBaselineFieldMessage 返回子账户普通 PATCH 中命中父基线字段的
+// 第一条提示（空串 = 只改子账户专属字段）。
+func familyChildBaselineFieldMessage(input PatchInput) string {
+	switch {
+	case input.Name != nil:
+		return "子账户名称由父账户统一生成，不支持修改"
+	case input.BaseURL != nil:
+		return "子账户 Base URL 由父账户统一维护，请编辑父账户"
+	case input.ProtocolsPresent || input.TestProtocol != nil:
+		return "子账户协议配置由父账户统一维护，请编辑父账户"
+	case input.GroupIDPresent:
+		return "子账户分组由父账户统一维护，请编辑父账户"
+	case input.AccountExpiresAtPresent:
+		return "子账户到期时间由父账户统一维护，请编辑父账户"
+	case input.SupportedModelsPresent:
+		return "子账户支持模型由父账户统一维护，请编辑父账户"
+	case input.ModelMappingsPresent:
+		return "子账户模型别名由父账户统一维护，请编辑父账户"
+	case input.HealthCheckModel != nil:
+		return "子账户检查模型由父账户统一维护，请编辑父账户"
+	case input.ProxyProfileIDPresent || input.ProxyPoolIDPresent:
+		return "子账户代理配置由父账户统一维护，请编辑父账户"
+	case input.TagsPresent:
+		return "子账户标签由父账户统一维护，请编辑父账户"
+	case input.AvailabilitySchedulePresent:
+		return "子账户时间计划由父账户统一维护，请编辑父账户"
+	case input.TemporaryUnavailableContinuousProbeEnabled != nil || input.BackgroundProbeEnabled != nil:
+		return "子账户探测开关由父账户统一维护，请编辑父账户"
+	case input.CredentialsPresent && familySharedCredentialPresent(input.Credentials):
+		return "子账户服务等级、思考级别与错误/响应规则由父账户统一维护，请编辑父账户"
+	default:
+		return ""
+	}
+}
+
+func familySharedCredentialPresent(credentials Credentials) bool {
+	for _, key := range []string{
+		"service_tier_override", "reasoning_effort_override",
+		"error_handling_rules", "error_handling_rule_overrides", "response_inspection_rules",
+	} {
+		if _, exists := credentials[key]; exists {
+			return true
+		}
+	}
+	return false
+}
+
 func authorizedInstanceSourceFieldMessage(input PatchInput) string {
 	switch {
 	case input.CredentialsPresent:
@@ -305,14 +358,27 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 // CAS 与错误类型保持不变；死锁重试由外层 Patch 承担）。
 func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchInput, access AccessScope) (*PatchResult, error) {
 	ctx = ensureCtx(ctx)
-	// expectedConfigRevision >= 1 由全部 HTTP 入口先行校验（routes.go
-	// patchBody/tagsPatchBody/runtime patchBody、m11_routes.go groupBinding
-	// 同判据；aipublic 从行内 config_revision 读入），store 层不再重复。
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	result, err := s.patchBody(ctx, tx, accountID, input, access, true, false)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// patchBody 是账户 PATCH 的单事务主体。commitAndFinish=false 时只写事务并
+// 返回结果（提交后动作标记保存在 PatchResult 私有字段），由父级 fan-out 在
+// 外层事务提交后统一调用 finishPatchPostCommit；普通 PATCH 直接提交并完成
+// 缓存失效/探针投递。
+func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, input PatchInput, access AccessScope, commitAndFinish bool, allowFamilyBaseline bool) (*PatchResult, error) {
+	ctx = ensureCtx(ctx)
+	// expectedConfigRevision >= 1 由全部 HTTP 入口先行校验（routes.go
+	// patchBody/tagsPatchBody/runtime patchBody、m11_routes.go groupBinding
+	// 同判据；aipublic 从行内 config_revision 读入），store 层不再重复。
 
 	scoped := access.ManageableID()
 	scopeClause := ""
@@ -388,8 +454,10 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 		// supported_endpoint_modes 重封时按该协议取完整能力集；COALESCE 投影
 		// 使未迁移库 / 原始夹具行按空串走迁移前允许集。
 		protocolFace string
+		// familyID 非空表示子账户：父基线字段只允许父编辑 fan-out 写入。
+		familyID sql.NullString
 	}
-	err = tx.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.config_revision,
+	err := tx.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.config_revision,
 			accounts.system_account_id, accounts.name, accounts.notes,
 			accounts.credentials_encrypted, accounts.status, accounts.concurrency_limit,
 			accounts.rpm_limit,
@@ -437,7 +505,7 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 			accounts.last_health_check_error_message, accounts.last_health_check_trace_id,
 			accounts.authorization_instance_authorization_id,
 			accounts.expedited_recovery_enabled, accounts.background_probe_enabled, accounts.capability_domain,
-			COALESCE(accounts.protocol_face, '') AS protocol_face
+			COALESCE(accounts.protocol_face, '') AS protocol_face, accounts.family_id
 		FROM `+s.table("accounts")+` accounts
 		WHERE accounts.id = ?
 			AND accounts.deleted_at IS NULL`+scopeClause+`
@@ -460,7 +528,7 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 		&row.lastHealthCheckAt, &row.lastHealthSuccessAt, &row.healthCheckFailureCount,
 		&row.healthCheckFailureStart, &row.lastHealthStatusCode, &row.lastHealthErrorCode,
 		&row.lastHealthErrorMessage, &row.lastHealthTraceID, &row.authorizationID,
-		&row.expeditedRecoveryEnabled, &row.backgroundProbeEnabled, &row.capabilityDomain, &row.protocolFace)
+		&row.expeditedRecoveryEnabled, &row.backgroundProbeEnabled, &row.capabilityDomain, &row.protocolFace, &row.familyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -497,6 +565,15 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 	if row.authorizationID.Valid {
 		if message := authorizedInstanceSourceFieldMessage(input); message != "" {
 			return nil, &ValidationError{Message: message, Code: "authorized_instance_source_field_rejected"}
+		}
+	}
+	// 子账户父基线只读（父子账户设计 §7.3/§10.3）：Base URL、分组、到期、
+	// 协议/模型/映射/检查模型/代理/标签/时间计划/探测开关与策略与模型凭据
+	// 均由父编辑 fan-out 写入；普通账户 PATCH 直写子账户时拒绝。父编辑内部
+	// fan-out 以 allowFamilyBaseline=true 调用 patchBody。
+	if row.familyID.Valid && !allowFamilyBaseline {
+		if message := familyChildBaselineFieldMessage(input); message != "" {
+			return nil, &ValidationError{Message: message, Code: "family_baseline_field_rejected"}
 		}
 	}
 	// 归档 patchAccountFailureStateInTransaction（account-management-patch
@@ -2243,9 +2320,21 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 			return nil, err
 		}
 	}
+	result.postCommitBackgroundProbeDisabling = backgroundProbeDisabling
+	result.postCommitManualDisableCleanup = manualDisableCleanup
+	if !commitAndFinish {
+		return result, nil
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.finishPatchPostCommit(ctx, result)
+	return result, nil
+}
+
+// finishPatchPostCommit 执行账户 PATCH 提交后的余额快照旧代次清理、运行态
+// 清理与缓存失效；普通 PATCH 与父账户 fan-out 共用，必须在事务提交后调用。
+func (s *Store) finishPatchPostCommit(ctx context.Context, result *PatchResult) {
 	// 余额快照旧代次清理（归档 accounts.routes.ts:355-364：balanceIdentityChanged
 	// 时调用 cleanupAccountBalanceSnapshotAfterSave）。Node 的
 	// balanceAutoDisabledForMultipleApiKeys 在归档 validateAccountBalanceCapability
@@ -2267,14 +2356,14 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 	// 关闭）。端口缺席降级为仅数据库侧清理；失败按 best-effort 留痕（禁用已
 	// 提交，不回滚业务结果），明细随 account_background_probe_disabled 审计
 	// 事件落操作日志。
-	if backgroundProbeDisabling || manualDisableCleanup {
+	if result.postCommitBackgroundProbeDisabling || result.postCommitManualDisableCleanup {
 		if cleanup := s.backgroundProbeRuntimeCleanup; cleanup != nil {
 			if _, err := cleanup.ClearDisabledBackgroundProbeRuntime(ctx, BackgroundProbeRuntimeCleanupInput{
 				AccountID:              result.ID,
 				SystemAccountID:        result.OwnerSystemAccountID,
 				ExpectedConfigRevision: result.ConfigRevision,
 			}); err != nil {
-				if backgroundProbeDisabling {
+				if result.postCommitBackgroundProbeDisabling {
 					slog.Warn("后台自动探测已关闭，但网关运行态清理失败",
 						"event", "account_background_probe_disabled_runtime_cleanup_failed",
 						"accountId", result.ID, "error", err)
@@ -2285,17 +2374,16 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 						"event", "account_disabled_runtime_cleanup_failed",
 						"accountId", result.ID, "error", err)
 				}
-			} else if backgroundProbeDisabling {
+			} else if result.postCommitBackgroundProbeDisabling {
 				result.BackgroundProbeDetails = append(result.BackgroundProbeDetails,
 					PatchChange{Field: "runtimeCleanup", Before: "待清理", After: "已清理"})
 			}
-		} else if backgroundProbeDisabling {
+		} else if result.postCommitBackgroundProbeDisabling {
 			result.BackgroundProbeDetails = append(result.BackgroundProbeDetails,
 				PatchChange{Field: "runtimeCleanup", Before: "待清理", After: "运行态清理端口未装配，仅完成数据库侧清理"})
 		}
 	}
 	s.finishPatchSideEffects(ctx, result)
-	return result, nil
 }
 
 // releaseAccountLockAndQualityEnforcement ends the account's lock state with an

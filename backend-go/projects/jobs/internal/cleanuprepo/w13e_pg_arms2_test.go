@@ -350,6 +350,9 @@ func TestW13ePGDeletedAccountArms(t *testing.T) {
 	runPGStages(t, stages, func(t *testing.T, stage pgStage) error {
 		rec := newPGRecorder()
 		pgAccountSeed(rec)
+		// P4 父容器清理：两个 fail-closed 诊断查询按空结果返回。
+		rec.script("FROM juhe_business.account_families", []string{"id"}, nil)
+		rec.script("FROM juhe_business.account_families", []string{"id"}, nil)
 		store := newStore(t, rec, stage.failOn)
 		summary, err := store.CleanupExpired(ctx)
 		if err != nil {
@@ -378,6 +381,8 @@ func TestW13ePGDeletedAccountArms(t *testing.T) {
 	{
 		rec := newPGRecorder()
 		pgAccountSeed(rec)
+		rec.script("FROM juhe_business.account_families", []string{"id"}, nil)
+		rec.script("FROM juhe_business.account_families", []string{"id"}, nil)
 		store := newStore(t, rec, "account_tag_bindings")
 		summary, err := store.CleanupExpired(ctx)
 		if err != nil && !strings.Contains(err.Error(), "account_tag_bindings") {

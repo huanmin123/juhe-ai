@@ -65,6 +65,9 @@ var coverageAllowEmptyExactTables = map[string]string{
 	"runtime_log_event_facets":       "历史 F1 索引表已停写",
 	"runtime_log_file_cursors":       "历史 F1 索引表已清退（生产已核实不存在）",
 	"runtime_log_index_owner_leases": "历史 F1 索引表已停写",
+	// 父容器（revision 47）由管理面父子账户创建/导入写入；造数域当前不写族，
+	// 空表是合法状态。P2b/P3 起管理面写入后可能非空（非空时白名单不生效）。
+	"account_families": "父子账户父容器：造数域当前不写族，空表为合法状态",
 	// stats 派生聚合族（cleanupAggregateResetTables 同源）：由常驻 jobs 从使用
 	// 明细重建，造数重置后、重建完成前为空是正确状态。
 	"usage_stats_totals":                           "派生聚合族：由常驻 jobs 从使用明细重建，造数重置后重建完成前为空是正确状态",

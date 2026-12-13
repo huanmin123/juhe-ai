@@ -1216,7 +1216,7 @@ func (v *AccountForTestView) manualContext() *ManualTestContext {
 // (findAccountSummary visibility + findAccountForTest credentials merge).
 func (s *Store) FindAccountForTestView(ctx context.Context, access AccessScope, accountID string) (*AccountForTestView, error) {
 	ctx = ensureCtx(ctx)
-	page, err := s.ListPage(ctx, access, ListOptions{IDs: []string{accountID}, PageSize: 1})
+	page, err := s.ListPage(ctx, access, ListOptions{IDs: []string{accountID}, PageSize: 1, IncludeFamilyMembers: true})
 	if err != nil {
 		return nil, err
 	}

@@ -49,6 +49,15 @@ type GatewayAccountConfigurationTier struct {
 	FallbackEnabled      bool
 	SuperPriorityEnabled bool
 	Priority             int
+	// 父子账户复合键（设计 §9.2）：族级键先于子账户键。独立账户把自身
+	// fallback/super/priority 映射到 Family*，Child* 保持零值；族成员
+	// Family* 取父表键、Child* 取子账户自身键。
+	FamilyFallbackEnabled      bool
+	FamilySuperPriorityEnabled bool
+	FamilyTier                 int
+	ChildFallbackEnabled       bool
+	ChildSuperPriorityEnabled  bool
+	ChildPriority              int
 }
 
 // HotQualitySelectionWindowSnapshot carries the window fields candidate
@@ -249,22 +258,37 @@ func GatewayAccountConfigurationTierKey(tier GatewayAccountConfigurationTier) (s
 	if err != nil {
 		return "", err
 	}
-	priority, err := normalizedSafeInteger(int64(tier.Priority), "priority")
+	familyTier, err := normalizedSafeInteger(int64(tier.FamilyTier), "familyTier")
 	if err != nil {
 		return "", err
 	}
-	fallback := 0
-	if tier.FallbackEnabled {
-		fallback = 1
+	childPriority, err := normalizedSafeInteger(int64(tier.ChildPriority), "childPriority")
+	if err != nil {
+		return "", err
 	}
-	super := 0
-	if tier.SuperPriorityEnabled {
-		super = 1
+	familyFallback := 0
+	if tier.FamilyFallbackEnabled {
+		familyFallback = 1
+	}
+	familySuper := 0
+	if tier.FamilySuperPriorityEnabled {
+		familySuper = 1
+	}
+	childFallback := 0
+	if tier.ChildFallbackEnabled {
+		childFallback = 1
+	}
+	childSuper := 0
+	if tier.ChildSuperPriorityEnabled {
+		childSuper = 1
 	}
 	return "model=" + strconv.Itoa(int(modelMatchRank)) +
-		"|fallback=" + strconv.Itoa(fallback) +
-		"|super=" + strconv.Itoa(super) +
-		"|priority=" + strconv.Itoa(int(priority)), nil
+		"|familyFallback=" + strconv.Itoa(familyFallback) +
+		"|familySuper=" + strconv.Itoa(familySuper) +
+		"|familyTier=" + strconv.Itoa(int(familyTier)) +
+		"|fallback=" + strconv.Itoa(childFallback) +
+		"|super=" + strconv.Itoa(childSuper) +
+		"|priority=" + strconv.Itoa(int(childPriority)), nil
 }
 
 // DecideHotQualityCandidate mirrors decideHotQualityCandidate.

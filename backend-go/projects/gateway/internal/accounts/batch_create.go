@@ -3,7 +3,6 @@ package accounts
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
@@ -59,11 +58,20 @@ type BatchCreateError struct {
 
 func (e *BatchCreateError) Error() string { return e.Message }
 
+// BatchCreatedFamily 是父子模式创建的父容器摘要；独立模式为 nil。
+type BatchCreatedFamily struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	ConfigRevision int64  `json:"configRevision"`
+	MemberCount    int    `json:"memberCount"`
+}
+
 // BatchCreateResult 是批量创建的事务后汇总：归属与逐账户摘要（操作日志与
-// 响应渲染共用）。
+// 响应渲染共用）。Family 仅在 relationMode=family 时非空。
 type BatchCreateResult struct {
 	OwnerSystemAccountID string
 	Accounts             []BatchCreatedAccount
+	Family               *BatchCreatedFamily
 }
 
 // mergeBatchCreateAPIKeys 合并表单 credentials.api_key 与 apiKeys 列表为「待
@@ -133,25 +141,7 @@ func assertBatchCreateAPIKeys(keys []string) error {
 // 截断保留编号后缀完整（总长 ≤ maxAccountNameLength 个字符，与 PATCH 名称
 // 校验同口径）。
 func batchCreateNumberedNames(base string, count int) []string {
-	names := make([]string, 0, count)
-	baseRunes := []rune(base)
-	for index := 1; index <= count; index++ {
-		suffix := "-" + strconv.Itoa(index)
-		suffixRunes := []rune(suffix)
-		name := base + suffix
-		if len(baseRunes)+len(suffixRunes) > maxAccountNameLength {
-			keep := maxAccountNameLength - len(suffixRunes)
-			if keep > len(baseRunes) {
-				keep = len(baseRunes)
-			}
-			if keep < 0 {
-				keep = 0
-			}
-			name = string(baseRunes[:keep]) + suffix
-		}
-		names = append(names, name)
-	}
-	return names
+	return accountscore.BatchNumberedNames(base, count)
 }
 
 // assertBatchCreateNamesUnique 校验编号名唯一性（设计 §6 校验顺序第 4 步）：

@@ -334,6 +334,17 @@ type OpenAIAccountSecret struct {
 	// 授权实例按来源账户 COALESCE 语义；五域退役修订：派发候选按「账户域 =
 	// 请求域」域闸门圈定，域为空（历史投影/测试零值）按 chat 语义处理）。
 	CapabilityDomain string `json:"capabilityDomain,omitempty"`
+	// FamilyID / FamilyLockEnabled 是账户所属族容器与族级锁死投影（父子账户
+	// 设计 §9.2/§16.3）：族成员由父表带出，独立账户为空/false；派发切换在
+	// 族锁死开启后只允许在本族候选之间进行，族内无可用候选时失败闭合。
+	FamilyID          string `json:"familyId,omitempty"`
+	FamilyLockEnabled bool   `json:"familyLockEnabled,omitempty"`
+	// FamilyTier / FamilySuperPriorityEnabled / FamilyFallbackEnabled 是族级
+	// 调度键（设计 §9.2）：独立账户为零值，下游质量分层与派发优先级保持
+	// 「族级键先于子账户键」的复合顺序时必须与自身键分开消费。
+	FamilyTier                 int  `json:"familyTier,omitempty"`
+	FamilySuperPriorityEnabled bool `json:"familySuperPriorityEnabled,omitempty"`
+	FamilyFallbackEnabled      bool `json:"familyFallbackEnabled,omitempty"`
 	// SupportedModels 是 exact 支持项具体名（account_supported_models
 	// match_mode='exact' 的 upstream_model，自定义模型与模型映射设计 §5.1）。
 	SupportedModels []string `json:"supportedModels,omitempty"`

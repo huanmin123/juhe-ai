@@ -16,6 +16,7 @@ const props = defineProps<{
   canClone: boolean
   canDelete: boolean
   canEdit: boolean
+  family?: boolean
   groupName?: string
   menuItems: AccountMenuItem[]
 }>()
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   (event: 'clone'): void
   (event: 'delete'): void
   (event: 'edit'): void
+  (event: 'members'): void
   (event: 'menu-click', menuEvent: { key: string | number }): void
   (event: 'test'): void
 }>()
@@ -34,6 +36,7 @@ const actionOptions = computed<AccountRowActionOptions>(() => ({
   canClone: props.canClone,
   canDelete: props.canDelete,
   canEdit: props.canEdit,
+  family: props.family,
   groupName: props.groupName,
   menuItems: props.menuItems
 }))
@@ -42,6 +45,10 @@ const actions = computed<RowActionItem[]>(() => buildAccountRowActions(actionOpt
 const moreItems = computed<RowActionItem[]>(() => buildAccountMoreActions(actionOptions.value))
 
 function handleActionClick(key: string) {
+  if (key === 'members') {
+    emit('members')
+    return
+  }
   if (key === 'bind-group') {
     emit('bind-group')
     return

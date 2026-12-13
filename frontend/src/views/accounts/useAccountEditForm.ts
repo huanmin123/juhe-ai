@@ -131,6 +131,14 @@ export interface UseAccountEditFormOptions {
   ensureProviderDefinition: (providerCode: string, systemAccountId?: string, force?: boolean) => Promise<ProviderDefinition | undefined>
   loadGroupOptions: (keyword?: string, force?: boolean, scopeOverride?: Partial<AccountGroupOptionsScope>, loadOptions?: AccountGroupOptionsLoadOptions) => Promise<void>
   loadData: () => Promise<void>
+  /** 父子账户创建的数据层入口（设计 §15 P1）：多 Key 确认选“父子账户”时调用。 */
+  createAccountFamily?: (context: {
+    payload: AccountSavePayload
+    apiKeys: string[]
+    form: AccountFormModel
+  }) => Promise<void> | void
+  /** 当前入口是否提供“父子账户”创建方式。 */
+  canCreateAccountFamily?: () => boolean
   refreshAccountMutationRows: (mutation: AccountMutationResult) => Promise<void>
   focusCreatedAccount?: (account: AccountSummary) => void
   /** 创建被「未选系统账户」guard 拦截时触发（页面可借此打开筛选抽屉引导选择）。 */
@@ -328,6 +336,8 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     form,
     isManagementView: options.isManagementView,
     loadData: options.loadData,
+    createAccountFamily: options.createAccountFamily,
+    canCreateAccountFamily: options.canCreateAccountFamily,
     refreshAccountMutationRows: options.refreshAccountMutationRows,
     providerModelOptions,
     modalOpen,

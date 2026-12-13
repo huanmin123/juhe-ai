@@ -270,6 +270,7 @@ var autofillSkipExactTables = map[string]string{
 	"super_group_members":                        "域业务表：seedBusiness 写入超级分组绑定",
 	"group_accounts":                             "域业务表：seedBusiness 写入分组-账户绑定",
 	"accounts":                                   "域业务表：seedBusiness 写入 AI 账户",
+	"account_families":                           "域业务表：父容器由管理面族创建/导入写入；autofill 全 true 占位会违反特权互斥 CHECK，且伪造父容器会污染列表聚合",
 	"account_connections":                        "域业务表：seedBusiness 写入账户连接面",
 	"account_endpoint_modes":                     "域业务表：seedBusiness 写入账户连接 mode 集合",
 	"account_supported_models":                   "域业务表：seedBusiness 写入账户支持模型",

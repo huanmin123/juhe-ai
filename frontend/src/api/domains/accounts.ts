@@ -12,6 +12,16 @@ import type {
   AccountCreateResult,
   AccountCloneContext,
   AccountEditBasicDetail,
+  AccountFamilyBatchUpdatePayload,
+  AccountFamilyBatchUpdateResult,
+  AccountFamilyDeleteResult,
+  AccountFamilyDetail,
+  AccountFamilyMemberAddPayload,
+  AccountFamilyMemberAddResult,
+  AccountFamilyMemberListResult,
+  AccountFamilyStatusResult,
+  AccountFamilyTrafficMigrationResult,
+  AccountFamilyUpdatePayload,
   AccountListResult,
   AccountMutationResult,
   AuthorizedAccountDispatchMutationResult,
@@ -39,6 +49,7 @@ import type {
   RequestControlOptions
 } from '../contracts'
 import type { AccountCapabilityDomain } from '@/views/accounts/accountCapabilityDomains'
+import { accountFamilyDetailWithDefaults } from '@/shared/accountFamilySharedConfigWire'
 import { http, noTimeout, unwrap } from '../http'
 import { accountListParams, accountOptionsParams } from '../params'
 
@@ -56,6 +67,8 @@ export interface AccountCreatePayload extends Record<string, unknown> {
  */
 export interface AccountBatchCreatePayload extends AccountCreatePayload {
   apiKeys: string[]
+  /** 关系模式：independent 缺省；family 创建 1 个父容器 + N 个子账户。 */
+  relationMode?: 'independent' | 'family'
 }
 
 // 列表查询序列化后追加能力域过滤参数（M1 读通道 domain 参数；前端六域菜单恒传具体域）。
@@ -202,6 +215,24 @@ export const accountsApi = {
   cancelTestSession: (sessionId: string, params?: ListParams) => unwrap<AccountTestSession>(http.post(`/accounts/test-sessions/${sessionId}/cancel`, {}, { ...noTimeout, params })),
   testTask: (taskId: string, params?: ListParams, options?: RequestControlOptions) => unwrap<AccountTestTask>(http.get(`/accounts/test-tasks/${taskId}`, { ...noTimeout, params, signal: options?.signal })),
   cancelTestTask: (taskId: string, params?: ListParams) => unwrap<AccountTestTask>(http.post(`/accounts/test-tasks/${taskId}/cancel`, {}, { ...noTimeout, params })),
+  // 父子账户（管理面）：父容器不是 accounts 行，读写走独立族端点。父详情
+  // canonical shared 的空集合/空串/缺省 true 键会被 omitempty 省略，统一在
+  // API 边界补齐，避免表单回填与共享配置比较读到 undefined。
+  familyDetail: async (id: string, params?: ListParams) => accountFamilyDetailWithDefaults(
+    await unwrap<AccountFamilyDetail>(http.get(`/account-families/${id}`, { params }))
+  ),
+  updateFamily: async (id: string, payload: AccountFamilyUpdatePayload, params?: ListParams) => accountFamilyDetailWithDefaults(
+    await unwrap<AccountFamilyDetail>(http.patch(`/account-families/${id}`, payload, { params }))
+  ),
+  deleteFamily: (id: string, params?: ListParams) => unwrap<AccountFamilyDeleteResult>(http.delete(`/account-families/${id}`, { params })),
+  setFamilyLock: async (id: string, enabled: boolean, params?: ListParams) => accountFamilyDetailWithDefaults(
+    await unwrap<AccountFamilyDetail>(http.post(`/account-families/${id}/${enabled ? 'lock' : 'unlock'}`, {}, { params }))
+  ),
+  setFamilyStatus: (id: string, status: 'active' | 'disabled', params?: ListParams) => unwrap<AccountFamilyStatusResult>(http.post(`/account-families/${id}/status`, { status }, { params })),
+  migrateFamilyTraffic: (id: string, payload: { targetAccountId: string; sourceStatus?: AccountTrafficMigrationSourceStatus }, params?: ListParams) => unwrap<AccountFamilyTrafficMigrationResult>(http.post(`/account-families/${id}/traffic-migration`, payload, { params })),
+  batchUpdateFamilies: (payload: AccountFamilyBatchUpdatePayload, params?: ListParams) => unwrap<AccountFamilyBatchUpdateResult>(http.post('/account-families/batch-update', payload, { params })),
+  familyMembers: (id: string, params?: ListParams) => unwrap<AccountFamilyMemberListResult>(http.get(`/account-families/${id}/members`, { params })),
+  addFamilyMember: (id: string, payload: AccountFamilyMemberAddPayload, params?: ListParams) => unwrap<AccountFamilyMemberAddResult>(http.post(`/account-families/${id}/members`, payload, { params })),
   delete: (id: string, params?: ListParams) => http.delete(`/accounts/${id}`, { params })
 }
 

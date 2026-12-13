@@ -34,8 +34,12 @@ const (
 	// generate_content，五域账户 = 域名），读取侧只接受 v4——v3 及更早导入包
 	// 没有协议字段（等于已不存在的「全部面」），明确拒绝，不向后兼容。
 	AccountImportProtocolVersion = 4
-	AccountExportMaxAccounts     = 500
-	AccountExportListPageSize    = 200
+	// AccountImportProtocolVersionFamily 是 v5 嵌套父子账户协议（AI账户父子
+	// 账户与多Key容器设计 §10.4）：顶层 families[]，父容器字段 + shared +
+	// members[]；独立账户仍写 accounts[]。读取侧同时接受 v4/v5。
+	AccountImportProtocolVersionFamily = 5
+	AccountExportMaxAccounts           = 500
+	AccountExportListPageSize          = 200
 )
 
 // ExportProxy mirrors AccountExportProxy.
@@ -132,14 +136,18 @@ type ExportDocument struct {
 	Proxies    []ExportProxy     `json:"proxies,omitempty"`
 	ProxyPools []ExportProxyPool `json:"proxyPools,omitempty"`
 	Accounts   []ExportAccount   `json:"accounts"`
+	// Families 是 v5 父容器嵌套段；独立账户导出保持 v4 形状时省略。
+	Families []ExportFamily `json:"families,omitempty"`
 }
 
 // ExportSummary mirrors the result summary block.
 type ExportSummary struct {
 	Accounts        int   `json:"accounts"`
+	Families        int   `json:"families,omitempty"`
 	Proxies         int   `json:"proxies"`
 	ProxyPools      int   `json:"proxyPools"`
 	SkippedAccounts int   `json:"skippedAccounts"`
+	SkippedFamilies int   `json:"skippedFamilies,omitempty"`
 	MatchedAccounts *int  `json:"matchedAccounts,omitempty"`
 	Truncated       *bool `json:"truncated,omitempty"`
 }
@@ -154,6 +162,7 @@ type ExportResult struct {
 // bookkeeping (matchedAccounts flows into the summary + log).
 type ExportOptions struct {
 	AccountIDs      []string
+	FamilyIDs       []string
 	MatchedAccounts *int
 }
 
@@ -170,28 +179,62 @@ var apiKeyExportCredentialKeys = []string{
 // counted, and proxy references are materialized once per profile.
 func (s *Service) ExportAccounts(ctx context.Context, options ExportOptions, access accountscore.AccessScope) (*ExportResult, error) {
 	ctx = accountscore.EnsureCtx(ctx)
-	ids := NormalizeExportAccountIDs(options.AccountIDs)
-	rows, err := s.loadExportRows(ctx, ids, access)
-	if err != nil {
-		return nil, err
+	accountIDs := NormalizeExportAccountIDs(options.AccountIDs)
+	familyIDs := NormalizeExportAccountIDs(options.FamilyIDs)
+	if len(accountIDs) == 0 && len(familyIDs) == 0 {
+		return nil, &accountscore.ValidationError{Message: "请选择要导出的 AI 账户"}
+	}
+	if len(accountIDs)+len(familyIDs) > AccountExportMaxAccounts {
+		return nil, &accountscore.ValidationError{Message: fmt.Sprintf("单次最多导出 %d 个项目", AccountExportMaxAccounts)}
+	}
+	rows := []ExportAccountRow{}
+	if len(accountIDs) > 0 {
+		var err error
+		rows, err = s.loadExportRows(ctx, accountIDs, access)
+		if err != nil {
+			return nil, err
+		}
 	}
 	byID := map[string]*ExportAccountRow{}
 	for index := range rows {
 		byID[rows[index].id] = &rows[index]
 	}
-	ordered := make([]*ExportAccountRow, 0, len(ids))
-	for _, id := range ids {
+	ordered := make([]*ExportAccountRow, 0, len(accountIDs))
+	for _, id := range accountIDs {
 		if row := byID[id]; row != nil {
+			// 子账户不按独立账户平铺导出（AI账户父子账户设计 §10.1）：
+			// 直接选择子账户 ID 或筛选命中子账户时跳过并计入 skipped，
+			// 族关系只能通过父行 families[] 导出保留。
+			if row.familyID.Valid && row.familyID.String != "" {
+				continue
+			}
 			ordered = append(ordered, row)
 		}
 	}
-	if len(ordered) == 0 {
+	families, memberProjection, err := s.loadExportFamilies(ctx, familyIDs, access)
+	if err != nil {
+		return nil, err
+	}
+	memberCount := 0
+	for index := range families {
+		memberCount += len(families[index].memberIDs)
+	}
+	if len(families) > 0 && len(ordered)+memberCount > MaxImportedAccounts {
+		return nil, &accountscore.ValidationError{Message: fmt.Sprintf("父子账户导出单次最多 %d 个账户（成员计入上限）", MaxImportedAccounts)}
+	}
+	if len(ordered) == 0 && len(families) == 0 {
+		if len(accountIDs) > 0 {
+			return nil, &accountscore.ValidationError{Message: "没有可导出的自有 AI 账户（子账户请通过父账户导出）"}
+		}
 		return nil, &accountscore.ValidationError{Message: "没有可导出的自有 AI 账户"}
 	}
 
 	result := &ExportResult{}
 	result.Document.Type = AccountImportProtocolType
 	result.Document.Version = AccountImportProtocolVersion
+	if len(families) > 0 {
+		result.Document.Version = AccountImportProtocolVersionFamily
+	}
 	result.Document.Accounts = []ExportAccount{}
 	proxyRefs := map[string]string{}
 	poolRefs := map[string]bool{}
@@ -203,12 +246,25 @@ func (s *Service) ExportAccounts(ctx context.Context, options ExportOptions, acc
 		}
 		result.Document.Accounts = append(result.Document.Accounts, exported)
 	}
-	result.Summary.Accounts = len(result.Document.Accounts)
+	for index := range families {
+		exported, err := s.buildExportFamily(ctx, &families[index], memberProjection, proxyRefs, poolRefs,
+			&result.Document.Proxies, &result.Document.ProxyPools)
+		if err != nil {
+			return nil, err
+		}
+		result.Document.Families = append(result.Document.Families, exported)
+	}
+	result.Summary.Accounts = len(result.Document.Accounts) + memberCount
+	result.Summary.Families = len(result.Document.Families)
 	result.Summary.Proxies = len(result.Document.Proxies)
 	result.Summary.ProxyPools = len(result.Document.ProxyPools)
-	result.Summary.SkippedAccounts = len(ids) - len(result.Document.Accounts)
+	result.Summary.SkippedAccounts = len(accountIDs) - len(result.Document.Accounts)
 	if result.Summary.SkippedAccounts < 0 {
 		result.Summary.SkippedAccounts = 0
+	}
+	result.Summary.SkippedFamilies = len(familyIDs) - len(result.Document.Families)
+	if result.Summary.SkippedFamilies < 0 {
+		result.Summary.SkippedFamilies = 0
 	}
 	result.Summary.MatchedAccounts = options.MatchedAccounts
 	return result, nil
@@ -234,6 +290,7 @@ func NormalizeExportAccountIDs(values []string) []string {
 // ExportAccountRow is the per-account projection the export needs.
 type ExportAccountRow struct {
 	id                     string
+	familyID               sql.NullString
 	providerCode           string
 	name                   string
 	notes                  sql.NullString
@@ -286,7 +343,7 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 		scopeClause = " AND accounts.system_account_id = ?"
 		args = append(args, scoped)
 	}
-	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT accounts.id, COALESCE(accounts.connection_driver_code, '') AS provider_code,
+	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.family_id, COALESCE(accounts.connection_driver_code, '') AS provider_code,
 				accounts.name, accounts.notes,
 			accounts.status, accounts.schedulable, accounts.credentials_encrypted,
 			COALESCE((SELECT check_model.upstream_model
@@ -327,7 +384,7 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 		var row ExportAccountRow
 		var schedulable, superPriority, fallback, backgroundProbe, continuousProbe int64
 		var authorizationID, sourceAccountID sql.NullString
-		if err := rows.Scan(&row.id, &row.providerCode, &row.name,
+		if err := rows.Scan(&row.id, &row.familyID, &row.providerCode, &row.name,
 			&row.notes, &row.Status, &schedulable, &row.credentialsEncrypted,
 			&row.healthCheckModel, &row.capabilityDomain, &row.proxyProfileID,
 			&row.proxyPoolID,
@@ -748,6 +805,7 @@ func StrPtrOrNil(value string) *string {
 type ExportBody struct {
 	ByIDs      bool
 	AccountIDs []string
+	FamilyIDs  []string
 	Filters    map[string]any
 }
 
@@ -758,35 +816,51 @@ type ExportBody struct {
 func ParseExportBody(body map[string]any) (ExportBody, bool) {
 	for key := range body {
 		switch key {
-		case "accountIds", "filters":
+		case "accountIds", "familyIds", "filters":
 		default:
 			return ExportBody{}, false
 		}
 	}
 	_, hasAccountIDs := body["accountIds"]
+	_, hasFamilyIDs := body["familyIds"]
 	_, hasFilters := body["filters"]
-	if hasAccountIDs && hasFilters {
+	if hasFilters && (hasAccountIDs || hasFamilyIDs) {
 		// accountExportByIdsRequestSchema / accountExportByFiltersRequestSchema
 		// are both .strict(): a body with both keys matches neither branch.
 		return ExportBody{}, false
 	}
-	if raw, ok := body["accountIds"]; ok && raw != nil {
-		list, ok := raw.([]any)
-		if !ok {
-			return ExportBody{}, false
+	parseIDs := func(key string) ([]string, bool) {
+		raw, exists := body[key]
+		if !exists || raw == nil {
+			return nil, true
 		}
-		if len(list) < 1 || len(list) > AccountExportMaxAccounts {
-			return ExportBody{}, false
+		list, ok := raw.([]any)
+		if !ok || len(list) < 1 || len(list) > AccountExportMaxAccounts {
+			return nil, false
 		}
 		ids := []string{}
 		for _, item := range list {
 			text, ok := item.(string)
 			if !ok || strings.TrimSpace(text) == "" {
-				return ExportBody{}, false
+				return nil, false
 			}
 			ids = append(ids, text)
 		}
-		return ExportBody{ByIDs: true, AccountIDs: ids}, true
+		return ids, true
+	}
+	accountIDs, ok := parseIDs("accountIds")
+	if !ok {
+		return ExportBody{}, false
+	}
+	familyIDs, ok := parseIDs("familyIds")
+	if !ok {
+		return ExportBody{}, false
+	}
+	if hasAccountIDs || hasFamilyIDs {
+		if len(accountIDs)+len(familyIDs) == 0 || len(accountIDs)+len(familyIDs) > AccountExportMaxAccounts {
+			return ExportBody{}, false
+		}
+		return ExportBody{ByIDs: true, AccountIDs: accountIDs, FamilyIDs: familyIDs}, true
 	}
 	rawFilters, ok := body["filters"].(map[string]any)
 	if !ok {

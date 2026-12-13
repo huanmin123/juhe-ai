@@ -1,6 +1,9 @@
 <template>
   <div v-if="columnKey === 'name'" class="resource-name-cell">
-    <span class="resource-name-text">{{ accountDisplayName(account) }}</span>
+    <span class="resource-name-text">
+      <TeamOutlined v-if="isFamily" class="family-name-icon" />
+      {{ accountDisplayName(account) }}
+    </span>
     <span v-if="isAuthorizedAccount(account)" class="authorized-account-line">
       <span class="authorized-account-badge">（{{ authorizedAccountOwnerBadgeText(account) }}）</span>
       <a-tooltip>
@@ -14,15 +17,17 @@
   <span v-else-if="columnKey === 'systemAccount'" :class="account.systemAccountName ? 'name-cell' : 'muted-cell'">
     {{ account.systemAccountName || '-' }}
   </span>
-  <span v-else-if="columnKey === 'notes'" class="account-notes-text">{{ account.notes || '-' }}</span>
+  <span v-else-if="columnKey === 'notes'" class="account-notes-text">{{ isFamily ? '—' : (account.notes || '-') }}</span>
   <template v-else-if="columnKey === 'group'">
     <a-tooltip v-if="currentGroupName" :title="currentGroupName">
       <span class="account-group-text">{{ currentGroupName }}</span>
     </a-tooltip>
     <span v-else class="muted-cell">未加入</span>
   </template>
+  <AccountFamilyStatusTag v-else-if="columnKey === 'status' && isFamily" :account="account" />
   <AccountStatusTag v-else-if="columnKey === 'status'" :account="account" />
   <template v-else-if="columnKey === 'proxy'">
+    <!-- 父行按 canonical 共享配置展示代理/代理池（设计 §6.1）；未绑定显示不使用。 -->
     <a-tooltip v-if="proxyText" :title="proxyTooltip">
       <a-tag :color="proxyTagColor">{{ proxyText }}</a-tag>
     </a-tooltip>
@@ -31,7 +36,7 @@
   <AccountConcurrencyEditor
     v-else-if="columnKey === 'concurrency'"
     :current-concurrency="account.currentConcurrency"
-    :editable="canEdit(account)"
+    :editable="canEdit(account) && !isFamily"
     :editing="concurrencyEditing"
     :limit="account.concurrencyLimit"
     :rpm-current="account.rpmCurrent"
@@ -52,7 +57,7 @@
     v-else-if="columnKey === 'priority'"
     :editable="canEdit(account)"
     :editing="priorityEditing"
-    :priority="account.priority"
+    :priority="isFamily ? (account.familyTier ?? 0) : account.priority"
     :save-priority="(priority) => savePriority(account, priority)"
     @cancel-edit="$emit('cancel-priority-edit', account.id)"
     @start-edit="$emit('start-priority-edit', account.id)"
@@ -64,6 +69,7 @@
     {{ formatDateTime(accountDisplayExpiresAt(account)) }}
   </span>
   <template v-else-if="columnKey === 'availabilitySchedule'">
+    <!-- 父行展示共享时间计划值，不再以 — 占位（设计 §6.1）。 -->
     <a-tooltip :title="accountScheduleSummary(account.availabilitySchedule)">
       <a-tag class="schedule-tag" :color="accountScheduleTagColor(account.availabilitySchedule)">
         {{ accountScheduleSummary(account.availabilitySchedule) }}
@@ -76,23 +82,26 @@
     :can-clone="canClone(account)"
     :can-delete="canDelete(account)"
     :can-edit="canEdit(account)"
+    :family="isFamily"
     :group-name="groupName(account.id)"
     :menu-items="menuItems(account)"
     @bind-group="$emit('bind-group', account)"
     @clone="$emit('clone', account)"
     @delete="$emit('delete', account)"
     @edit="$emit('edit', account)"
+    @members="$emit('members', account)"
     @menu-click="$emit('menu-click', $event, account)"
     @test="$emit('test', account)"
   />
 </template>
 
 <script setup lang="ts">
-import { InfoCircleOutlined } from '@ant-design/icons-vue'
+import { InfoCircleOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { computed } from 'vue'
 
 import type { AccountListItem, ProxyProfileOptionSummary } from '@/types/domain'
 import AccountConcurrencyEditor from './AccountConcurrencyEditor.vue'
+import AccountFamilyStatusTag from './AccountFamilyStatusTag.vue'
 import AccountPriorityEditor from './AccountPriorityEditor.vue'
 import AccountRowActions from './AccountRowActions.vue'
 import AccountStatusTag from './AccountStatusTag.vue'
@@ -115,6 +124,7 @@ defineEmits<{
   (event: 'clone', account: AccountListItem): void
   (event: 'delete', account: AccountListItem): void
   (event: 'edit', account: AccountListItem): void
+  (event: 'members', account: AccountListItem): void
   (event: 'menu-click', menuEvent: { key: string | number }, account: AccountListItem): void
   (event: 'cancel-priority-edit', accountId: string): void
   (event: 'cancel-concurrency-edit', accountId: string): void
@@ -140,7 +150,8 @@ const props = defineProps<{
   balanceRefreshing?: boolean
 }>()
 
-const currentGroupName = computed(() => props.groupName(props.account.id))
+const currentGroupName = computed(() => props.account.boundGroupName ?? props.groupName(props.account.id))
+const isFamily = computed(() => props.account.rowType === 'family')
 
 // 池绑定四态展示（代理池设计 §9.3）：proxyTargetType + proxyMember*/proxyPool* 驱动，
 // 池账户不再误显示「不使用」；直接代理保持原有名称（类型）标签与 tooltip。
@@ -219,6 +230,11 @@ const proxyTooltip = computed(() => proxyView.value.tooltip)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.family-name-icon {
+  margin-right: 4px;
+  color: var(--juhe-accent-mid);
 }
 
 .authorized-account-badge {

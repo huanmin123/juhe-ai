@@ -178,6 +178,16 @@ type GatewayHotQualityAccountView struct {
 	FallbackEnabled           bool
 	SuperPriorityEnabled      bool
 	Priority                  int
+	// Family* 是族级复合键（父子账户设计 §9.2）：独立账户为零值；与
+	// FallbackEnabled/SuperPriorityEnabled/Priority 的子账户键一起组成
+	// 「族级键 → 子账户键」完整分层键，质量重排不得跨层。
+	FamilyFallbackEnabled      bool
+	FamilySuperPriorityEnabled bool
+	FamilyTier                 int
+	// Child* 是族内子账户键；独立账户为零值（自身键已映射到 Family*）。
+	ChildFallbackEnabled      bool
+	ChildSuperPriorityEnabled bool
+	ChildPriority             int
 }
 
 // GatewayAccountRuntimeKey mirrors gatewayAccountRuntimeKey
@@ -329,10 +339,16 @@ func OrderGatewayAccountsByHotQuality[T any](
 				AccountRuntimeKey: runtimeKey,
 				RouteScopeKey:     routeScopeKey,
 				ConfigurationTier: GatewayAccountConfigurationTier{
-					ModelMatchRank:       modelRank(view, input.ModelPriorityRankByAccountID),
-					FallbackEnabled:      view.FallbackEnabled,
-					SuperPriorityEnabled: view.SuperPriorityEnabled,
-					Priority:             view.Priority,
+					ModelMatchRank:             modelRank(view, input.ModelPriorityRankByAccountID),
+					FallbackEnabled:            view.FallbackEnabled,
+					SuperPriorityEnabled:       view.SuperPriorityEnabled,
+					Priority:                   view.Priority,
+					FamilyFallbackEnabled:      view.FamilyFallbackEnabled,
+					FamilySuperPriorityEnabled: view.FamilySuperPriorityEnabled,
+					FamilyTier:                 view.FamilyTier,
+					ChildFallbackEnabled:       view.ChildFallbackEnabled,
+					ChildSuperPriorityEnabled:  view.ChildSuperPriorityEnabled,
+					ChildPriority:              view.ChildPriority,
 				},
 				StableBindingOrder: stableOrders[runtimeKey],
 				HotQuality:         selectionViewOrNil(snapshots[index]),

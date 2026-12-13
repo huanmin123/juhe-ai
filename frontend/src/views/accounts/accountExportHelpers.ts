@@ -4,6 +4,17 @@ import type { AccountStatusFilterValue } from './accountFormTypes'
 import { accountStatusFilterQuery } from './accountListFilters'
 
 export const ACCOUNT_EXPORT_MAX_ACCOUNTS = 500
+/**
+ * 含父行的整族导出与导入协议共用 50 账户上限（成员计入）；纯独立账户导出
+ * 沿用 500。服务端 export.go 对 families 非空时按 50 校验，前端提前同口径提示。
+ */
+export const ACCOUNT_EXPORT_MAX_FAMILY_ACCOUNTS = 50
+
+export function accountExportSelectionLimit(accounts: AccountListItem[]): number {
+  return accounts.some((account) => account.rowType === 'family')
+    ? ACCOUNT_EXPORT_MAX_FAMILY_ACCOUNTS
+    : ACCOUNT_EXPORT_MAX_ACCOUNTS
+}
 
 export interface AccountExportFilterState {
   keyword: string
@@ -38,8 +49,30 @@ export function accountExportFiltersFromState(filters: AccountExportFilterState,
   }
 }
 
-export function accountExportPayloadByIds(accounts: AccountListItem[]): { accountIds: string[] } {
-  return { accountIds: accounts.map((account) => account.id) }
+/**
+ * 勾选导出载荷（父子账户设计 §10.4）：父行写 familyIds 并按整族嵌套导出，
+ * 独立账户写 accountIds；两者可同时出现，服务端输出 v5。
+ */
+export function accountExportPayloadByIds(
+  accounts: AccountListItem[]
+): { accountIds?: string[]; familyIds?: string[] } {
+  const accountIds = accounts
+    .filter((account) => account.rowType !== 'family')
+    .map((account) => account.id)
+  const familyIds = accounts
+    .filter((account) => account.rowType === 'family')
+    .map((account) => account.id)
+  return {
+    ...(accountIds.length ? { accountIds } : {}),
+    ...(familyIds.length ? { familyIds } : {})
+  }
+}
+
+/** 导出上限按“独立账户 + 全部成员”合计（父行计 memberCount）。 */
+export function accountExportSelectionSize(accounts: AccountListItem[]): number {
+  return accounts.reduce((total, account) => (
+    total + (account.rowType === 'family' ? Math.max(1, account.memberCount ?? 1) : 1)
+  ), 0)
 }
 
 export function accountExportFilename(accountCount: number, targetState: AccountExportTargetState): string {

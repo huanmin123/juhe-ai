@@ -5,7 +5,7 @@ import { message } from '@/lib/antd'
 import type { AccountListItem } from '@/types/domain'
 import { accountOperationScopeParams, type AccountScopeParams } from './accountOperationScope'
 import { accountBatchConcurrency, runWithConcurrency } from './accountBatchExecution'
-import { canBatchDeleteAccount } from './accountRules'
+import { canBatchDeleteAccount, isFamilyAccount } from './accountRules'
 
 interface UseAccountRemovalActionsOptions {
   accountById: ComputedRef<Map<string, AccountListItem>>
@@ -17,6 +17,8 @@ interface UseAccountRemovalActionsOptions {
   loadData: (options?: { quiet?: boolean }) => Promise<void>
   pruneSelection: (selectableAccountIds: Set<string>) => void
   removeLoadedAccount: (accountId: string) => boolean
+  /** 单账户删除成功后的页面钩子（成员页用它刷新成员列表与父行聚合）。 */
+  onAccountRemoved?: (accountId: string) => Promise<void> | void
 }
 
 export function useAccountRemovalActions(options: UseAccountRemovalActionsOptions) {
@@ -39,6 +41,7 @@ export function useAccountRemovalActions(options: UseAccountRemovalActionsOption
         await api.myAccounts.delete(id)
       }
       await removeLoadedRemovedAccount(id)
+      await options.onAccountRemoved?.(id)
       message.success('账户已删除，关联记录将在一个月后由后台物理清理')
     } catch (error) {
       console.error(error)
@@ -57,11 +60,15 @@ export function useAccountRemovalActions(options: UseAccountRemovalActionsOption
     }
     const hide = message.loading(`正在批量删除账户（${selected.length} 个）...`, 0)
     try {
-      const results = await runWithConcurrency(selected, accountBatchConcurrency, (account) => (
-        options.isManagementView.value
-          ? api.accounts.delete(account.id, accountOperationScopeParams(account, options.accountScopeParams.value))
-          : api.myAccounts.delete(account.id)
-      ))
+      const results = await runWithConcurrency(selected, accountBatchConcurrency, async (account): Promise<unknown> => {
+        if (options.isManagementView.value) {
+          // 父行整族删除走族级端点，普通账户仍走单账户删除。
+          return isFamilyAccount(account)
+            ? await api.accounts.deleteFamily(account.id, accountOperationScopeParams(account, options.accountScopeParams.value))
+            : await api.accounts.delete(account.id, accountOperationScopeParams(account, options.accountScopeParams.value))
+        }
+        return await api.myAccounts.delete(account.id)
+      })
       const failedCount = results.filter((result) => result.status === 'rejected').length
       if (failedCount === 0) {
         message.success('账户已批量删除，关联记录将在一个月后由后台物理清理')

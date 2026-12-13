@@ -1,7 +1,7 @@
 <template>
   <article class="account-mobile-card">
     <div class="account-mobile-card-head">
-      <a-checkbox :checked="selected" :disabled="!canSelect" @change="$emit('toggle-selection')" />
+      <a-checkbox v-if="showSelection" :checked="selected" :disabled="!canSelect" @change="$emit('toggle-selection')" />
       <div class="account-mobile-card-title">
         <div class="account-mobile-name-row">
           <span class="account-mobile-name">{{ accountDisplayName(account) }}</span>
@@ -14,10 +14,11 @@
           </a-tooltip>
         </div>
         <div class="account-mobile-tags">
-          <a-tooltip :title="accountScheduleSummary(account.availabilitySchedule)">
+          <a-tooltip v-if="!isFamilyAccount(account)" :title="accountScheduleSummary(account.availabilitySchedule)">
             <a-tag :color="accountScheduleTagColor(account.availabilitySchedule)">{{ accountScheduleSummary(account.availabilitySchedule) }}</a-tag>
           </a-tooltip>
-          <AccountStatusTag :account="account" />
+          <AccountFamilyStatusTag v-if="isFamilyAccount(account)" :account="account" />
+          <AccountStatusTag v-else :account="account" />
           <a-tag
             v-for="tag in account.tags ?? []"
             :key="tag.id || tag.name"
@@ -50,7 +51,7 @@
         <span>限频</span>
         <AccountConcurrencyEditor
           :current-concurrency="account.currentConcurrency"
-          :editable="canEdit"
+          :editable="canEdit && !isFamilyAccount(account)"
           :editing="concurrencyEditing"
           :limit="account.concurrencyLimit"
           :rpm-current="account.rpmCurrent"
@@ -70,7 +71,7 @@
             :editable="canEdit"
             :editing="priorityEditing"
             mobile
-            :priority="account.priority"
+            :priority="isFamilyAccount(account) ? (account.familyTier ?? 0) : account.priority"
             :save-priority="(priority) => savePriority(account, priority)"
             @cancel-edit="$emit('cancel-priority-edit', account.id)"
             @start-edit="$emit('start-priority-edit', account.id)"
@@ -111,6 +112,7 @@ import RowActions from '@/components/RowActions.vue'
 import type { RowActionItem } from '@/components/rowActions'
 import type { AccountListItem, ProxyProfileOptionSummary } from '@/types/domain'
 import AccountConcurrencyEditor from './AccountConcurrencyEditor.vue'
+import AccountFamilyStatusTag from './AccountFamilyStatusTag.vue'
 import AccountPriorityEditor from './AccountPriorityEditor.vue'
 import AccountStatusTag from './AccountStatusTag.vue'
 import AccountUsageCell from './AccountUsageCell.vue'
@@ -122,7 +124,7 @@ import {
 } from './accountBasicFormatters'
 import { formatDateTime, isAuthorizedAccount } from './accountFormatters'
 import { accountScheduleSummary, accountScheduleTagColor } from './accountAvailabilitySchedule'
-import { accountMenuItemsWithClone, authorizedAccountOwnerBadgeText, authorizedAccountSourceToneClass, authorizedAccountTooltip } from './accountRules'
+import { accountMenuItemsWithClone, authorizedAccountOwnerBadgeText, authorizedAccountSourceToneClass, authorizedAccountTooltip, isFamilyAccount } from './accountRules'
 import { accountProxyPresentation } from './accountProxyDisplay'
 
 const props = defineProps<{
@@ -141,12 +143,15 @@ const props = defineProps<{
   savePriority: (account: AccountListItem, priority: number) => Promise<boolean>
   selected: boolean
   balanceRefreshing?: boolean
+  // 是否渲染选择框：与表格的选择列同进退，不带行选择的列表（成员子页面）不渲染。
+  showSelection: boolean
 }>()
 
 const emit = defineEmits<{
   (event: 'clone'): void
   (event: 'delete'): void
   (event: 'edit'): void
+  (event: 'members'): void
   (event: 'bind-group'): void
   (event: 'menu-click', menuEvent: { key: string | number }): void
   (event: 'cancel-priority-edit', accountId: string): void
@@ -166,6 +171,11 @@ const proxyTooltip = computed(() => proxyView.value.tooltip)
 const proxyToneClass = computed(() => (proxyView.value.tone === 'error' ? 'proxy-error' : ''))
 const prioritySuffix = computed(() => {
   if (!props.account.fallbackEnabled) return ''
+  // 族行不是调度候选（恒不带 schedulable / effectiveAvailability）：整族备用是否生效
+  // 按可调度成员数判定；名称与父行状态标签同一口径。
+  if (isFamilyAccount(props.account)) {
+    return (props.account.availableCount ?? 0) > 0 ? '整族备用' : '整族备用暂停'
+  }
   // 与 AccountStatusTag「降级备用 / 备用暂停」同源：时间计划闸门关闭（非时间段）时不算可调度。
   const dispatchActive = props.account.effectiveAvailability?.available
     ?? (props.account.status === 'active' && props.account.schedulable)
@@ -173,10 +183,13 @@ const prioritySuffix = computed(() => {
 })
 const actions = computed<RowActionItem[]>(() => {
   const list: RowActionItem[] = []
+  if (isFamilyAccount(props.account)) {
+    list.push({ key: 'members', label: '成员', icon: 'members', tone: 'info' })
+  }
   if (props.canEdit) {
     list.push({ key: 'edit', label: '编辑', icon: 'edit', tone: 'primary' })
   }
-  if (props.canDelete) {
+  if (props.canDelete && !isFamilyAccount(props.account)) {
     list.push({
       key: 'delete',
       label: '删除',
@@ -189,6 +202,18 @@ const actions = computed<RowActionItem[]>(() => {
   return list
 })
 const moreActions = computed<AccountMenuItem[]>(() => {
+  if (isFamilyAccount(props.account)) {
+    const familyDelete: AccountMenuItem = {
+      key: 'delete',
+      label: '删除整族',
+      icon: 'delete',
+      tone: 'danger'
+    }
+    return [
+      ...props.menuItems,
+      ...(props.canDelete ? [familyDelete] : [])
+    ]
+  }
   return accountMenuItemsWithClone(props.menuItems, props.canClone)
 })
 const authorizedActions = computed<RowActionItem[]>(() => {
@@ -200,6 +225,10 @@ const authorizedActions = computed<RowActionItem[]>(() => {
 })
 
 function handleActionClick(key: string) {
+  if (key === 'members') {
+    emit('members')
+    return
+  }
   if (key === 'bind-group') {
     emit('bind-group')
     return

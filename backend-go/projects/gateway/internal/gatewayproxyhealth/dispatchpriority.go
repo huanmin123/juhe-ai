@@ -17,6 +17,15 @@ type DispatchPriorityAccountView struct {
 	Priority             *float64
 	SuperPriorityEnabled *bool
 	FallbackEnabled      *bool
+	// 父子账户复合键（设计 §9.2）：Family* 为族级键，Child* 为族内子账户键。
+	// 未设置 Family* 的调用方按独立账户语义把已有三字段映射到族级键、子账户
+	// 键零值，保持既有非族调用方行为。
+	FamilyFallbackEnabled      *bool
+	FamilySuperPriorityEnabled *bool
+	FamilyTier                 *float64
+	ChildFallbackEnabled       *bool
+	ChildSuperPriorityEnabled  *bool
+	ChildPriority              *float64
 }
 
 // DispatchPriorityOrderOptions mirrors GatewayDispatchPriorityOrderOptions; a
@@ -26,21 +35,48 @@ type DispatchPriorityOrderOptions struct {
 }
 
 // GatewayAccountDispatchPriorityTier mirrors gatewayAccountDispatchPriorityTier.
+// 键顺序：模型档位 → 族级 fallback/super/tier → 子账户 fallback/super/priority。
 func GatewayAccountDispatchPriorityTier(account DispatchPriorityAccountView, options DispatchPriorityOrderOptions) string {
 	modelRank := gatewayAccountDispatchModelRank(account.ID, options)
+	familyFallback := optionalDispatchBool(account.FamilyFallbackEnabled, optionalDispatchBool(account.FallbackEnabled, false))
+	familySuper := optionalDispatchBool(account.FamilySuperPriorityEnabled, optionalDispatchBool(account.SuperPriorityEnabled, false))
+	familyTier := optionalDispatchNumber(account.FamilyTier, optionalDispatchNumber(account.Priority, 0))
+	childFallback := optionalDispatchBool(account.ChildFallbackEnabled, false)
+	childSuper := optionalDispatchBool(account.ChildSuperPriorityEnabled, false)
+	childPriority := optionalDispatchNumber(account.ChildPriority, 0)
 	fallbackRank := 0
-	if account.FallbackEnabled != nil && *account.FallbackEnabled {
+	if familyFallback {
 		fallbackRank = 1
 	}
 	superRank := 1
-	if account.SuperPriorityEnabled != nil && *account.SuperPriorityEnabled {
+	if familySuper {
 		superRank = 0
 	}
-	priority := 0.0
-	if account.Priority != nil && !math.IsNaN(*account.Priority) && !math.IsInf(*account.Priority, 0) {
-		priority = math.Trunc(*account.Priority)
+	childFallbackRank := 0
+	if childFallback {
+		childFallbackRank = 1
 	}
-	return fmt.Sprintf("%d:%d:%d:%d", modelRank, fallbackRank, superRank, int64(priority))
+	childSuperRank := 1
+	if childSuper {
+		childSuperRank = 0
+	}
+	return fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d",
+		modelRank, fallbackRank, superRank, int64(familyTier),
+		childFallbackRank, childSuperRank, int64(childPriority))
+}
+
+func optionalDispatchBool(value *bool, fallback bool) bool {
+	if value == nil {
+		return fallback
+	}
+	return *value
+}
+
+func optionalDispatchNumber(value *float64, fallback float64) float64 {
+	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) {
+		return fallback
+	}
+	return math.Trunc(*value)
 }
 
 // PreserveGatewayAccountDispatchPriorityTiers mirrors

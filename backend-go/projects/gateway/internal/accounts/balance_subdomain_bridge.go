@@ -9,8 +9,8 @@ import (
 	"time"
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountsbalance"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	accountbalance "github.com/huanminabc/juhe-ai/backend-go-platform/accountbalance"
 )
 
@@ -214,7 +214,7 @@ func (s *Store) ForceActivatePending(ctx context.Context, accountID string, acce
 // findForceActivateSummary re-reads the sanitized account summary
 // (Node findAccountSummaryAsync with the owner access).
 func (s *Store) findForceActivateSummary(ctx context.Context, accountID, ownerID string) (*ListItem, error) {
-	result, err := s.ListPage(ctx, AccessScope{ViewerID: ownerID}, ListOptions{IDs: []string{accountID}, Page: 1, PageSize: 1})
+	result, err := s.ListPage(ctx, AccessScope{ViewerID: ownerID}, ListOptions{IDs: []string{accountID}, Page: 1, PageSize: 1, IncludeFamilyMembers: true})
 	if err != nil {
 		return nil, err
 	}

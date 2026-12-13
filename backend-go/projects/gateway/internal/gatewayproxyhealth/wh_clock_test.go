@@ -228,11 +228,11 @@ func TestWhAccountRuntimeKeys(t *testing.T) {
 func TestWhDispatchPriorityTierEdges(t *testing.T) {
 	// 模型 rank 缺失 → 3（unknown），负 rank → 0，nil map → 0。
 	rankMissing := GatewayAccountDispatchPriorityTier(DispatchPriorityAccountView{ID: "a"}, DispatchPriorityOrderOptions{ModelRankByAccountID: map[string]int{"b": 1}})
-	if rankMissing != "3:0:1:0" {
+	if rankMissing != "3:0:1:0:0:1:0" {
 		t.Fatalf("未知 rank tier = %q", rankMissing)
 	}
 	negative := GatewayAccountDispatchPriorityTier(DispatchPriorityAccountView{ID: "a"}, DispatchPriorityOrderOptions{ModelRankByAccountID: map[string]int{"a": -4}})
-	if negative != "0:0:1:0" {
+	if negative != "0:0:1:0:0:1:0" {
 		t.Fatalf("负 rank tier = %q", negative)
 	}
 	// NaN/Inf priority 退化为 0；superPriority 折叠 superRank。
@@ -243,17 +243,17 @@ func TestWhDispatchPriorityTierEdges(t *testing.T) {
 	tier := GatewayAccountDispatchPriorityTier(DispatchPriorityAccountView{
 		ID: "a", Priority: &nan, SuperPriorityEnabled: &super, FallbackEnabled: &fallback,
 	}, DispatchPriorityOrderOptions{})
-	if tier != "0:1:0:0" {
+	if tier != "0:1:0:0:0:1:0" {
 		t.Fatalf("NaN priority tier = %q", tier)
 	}
 	tier = GatewayAccountDispatchPriorityTier(DispatchPriorityAccountView{ID: "a", Priority: &inf}, DispatchPriorityOrderOptions{})
-	if tier != "0:0:1:0" {
+	if tier != "0:0:1:0:0:1:0" {
 		t.Fatalf("Inf priority tier = %q", tier)
 	}
 	// 小数 priority 截断。
 	p := 7.9
 	tier = GatewayAccountDispatchPriorityTier(DispatchPriorityAccountView{ID: "a", Priority: &p}, DispatchPriorityOrderOptions{})
-	if tier != "0:0:1:7" {
+	if tier != "0:0:1:7:0:1:0" {
 		t.Fatalf("截断 priority tier = %q", tier)
 	}
 }

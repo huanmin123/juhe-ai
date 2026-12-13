@@ -64,20 +64,46 @@ func PreserveGatewayAccountDispatchPriorityTiers(
 }
 
 // GatewayAccountDispatchPriorityTier mirrors gatewayAccountDispatchPriorityTier.
+// 父子账户复合键（设计 §9.2）：族级 fallback/super/tier 先于子账户
+// fallback/super/priority；独立账户把自身键映射到族级三键、子账户键零值。
 func GatewayAccountDispatchPriorityTier(
 	account gatewayruntimecache.OpenAIAccountSecret,
 	options DispatchPriorityTierInput,
 ) string {
 	modelRank := gatewayAccountDispatchModelRank(account.ID, options)
+	familyFallback := account.FallbackEnabled
+	familySuper := account.SuperPriorityEnabled
+	familyTier := account.Priority
+	childFallback := false
+	childSuper := false
+	childPriority := 0
+	if account.FamilyID != "" {
+		familyFallback = account.FamilyFallbackEnabled
+		familySuper = account.FamilySuperPriorityEnabled
+		familyTier = account.FamilyTier
+		childFallback = account.FallbackEnabled
+		childSuper = account.SuperPriorityEnabled
+		childPriority = account.Priority
+	}
 	fallbackRank := 0
-	if account.FallbackEnabled {
+	if familyFallback {
 		fallbackRank = 1
 	}
 	superRank := 1
-	if account.SuperPriorityEnabled {
+	if familySuper {
 		superRank = 0
 	}
-	return strconv.Itoa(modelRank) + ":" + strconv.Itoa(fallbackRank) + ":" + strconv.Itoa(superRank) + ":" + strconv.Itoa(account.Priority)
+	childFallbackRank := 0
+	if childFallback {
+		childFallbackRank = 1
+	}
+	childSuperRank := 1
+	if childSuper {
+		childSuperRank = 0
+	}
+	return strconv.Itoa(modelRank) + ":" + strconv.Itoa(fallbackRank) + ":" + strconv.Itoa(superRank) +
+		":" + strconv.Itoa(familyTier) + ":" + strconv.Itoa(childFallbackRank) + ":" +
+		strconv.Itoa(childSuperRank) + ":" + strconv.Itoa(childPriority)
 }
 
 func gatewayAccountDispatchModelRank(accountID string, options DispatchPriorityTierInput) int {

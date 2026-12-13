@@ -319,3 +319,36 @@ describe('myAccountsApi 请求形状', () => {
     expect(payloadOf(lastRequest())).toEqual({})
   })
 })
+
+describe('父子账户父详情响应归一', () => {
+  it('familyDetail / updateFamily / setFamilyLock 补齐 shared 的 omitempty 缺省键', async () => {
+    installCaptureAdapter({
+      id: 'afam_1',
+      shared: {
+        providerCode: 'gpt',
+        protocolFamily: 'openai',
+        capabilityDomain: 'image',
+        supportedModels: [{ model: 'gpt-image-1', matchMode: 'exact' }],
+        healthCheckModel: 'gpt-image-1',
+        tags: ['保留标签'],
+        temporaryUnavailableContinuousProbeEnabled: false
+      }
+    })
+    const details = [
+      await accountsApi.familyDetail('afam_1'),
+      await accountsApi.updateFamily('afam_1', { expectedConfigRevision: 1 } as never),
+      await accountsApi.setFamilyLock('afam_1', true)
+    ]
+    for (const detail of details) {
+      expect(detail.shared.protocols).toEqual([])
+      expect(detail.shared.testProtocol).toBe('')
+      expect(detail.shared.modelMappings).toEqual([])
+      expect(detail.shared.errorPolicyRules).toEqual([])
+      expect(detail.shared.responseInspectionRules).toEqual([])
+      expect(detail.shared.backgroundProbeEnabled).toBe(true)
+      // 已出现的键不改写。
+      expect(detail.shared.tags).toEqual(['保留标签'])
+      expect(detail.shared.temporaryUnavailableContinuousProbeEnabled).toBe(false)
+    }
+  })
+})

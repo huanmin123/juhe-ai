@@ -6,7 +6,7 @@ import type { AccountListItem } from '@/types/domain'
 import { isAuthorizedAccount } from './accountFormatters'
 import { accountOperationScopeParams } from './accountOperationScope'
 import { accountBatchConcurrency, runWithConcurrency } from './accountBatchExecution'
-import { canBatchManageAccount, canBatchRestoreAccount, canToggleAccountStatus } from './accountRules'
+import { canBatchManageAccount, canBatchRestoreAccount, canToggleAccountStatus, isFamilyAccount } from './accountRules'
 
 interface UseAccountBatchActionsOptions {
   accountScopeParams: ComputedRef<{ systemAccountId: string } | undefined>
@@ -32,6 +32,18 @@ export function useAccountBatchActions(options: UseAccountBatchActionsOptions) {
     try {
       const results = await runWithConcurrency(selected, accountBatchConcurrency, async (account): Promise<unknown> => {
         const payload = payloadBuilder(account)
+        if (isFamilyAccount(account)) {
+          // 父行只能整族启停：走族级 status 端点，不把父 ID 写进 accounts PATCH。
+          const status = payload.status
+          if (status !== 'active' && status !== 'disabled') {
+            throw new Error(`父账户「${account.name}」不支持该批量字段`)
+          }
+          return await api.accounts.setFamilyStatus(
+            account.id,
+            status,
+            accountOperationScopeParams(account, options.accountScopeParams.value)
+          )
+        }
         if (isAuthorizedAccount(account)) {
           const configRevision = Number(account.configRevision)
           if (!Number.isInteger(configRevision) || configRevision < 1) {

@@ -171,6 +171,11 @@ assert.doesNotMatch(
 )
 assert.match(
   accountsViewSource,
+  /async function refreshAccountMutationRows\(mutation: AccountMutationResult\): Promise<void> \{[\s\S]{0,300}familyMembers\.value\.some\(\(item\) => item\.id === mutation\.id\)[\s\S]{0,120}refreshFamilyManage\(\)/,
+  '成员页子账户不在主列表：保存/行内操作后必须刷新成员列表与父行聚合，不按子账户 ID 回查主列表'
+)
+assert.match(
+  accountsViewSource,
   /pageReloadRequired = accountUpdateAffectsPageWindow\(account\)[\s\S]{0,220}if \(pageReloadRequired\) await reloadAccountPageAfterMutation\(\)/,
   '排序或筛选变化必须等待服务端分页窗口刷新'
 )

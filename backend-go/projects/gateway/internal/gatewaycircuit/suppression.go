@@ -116,6 +116,15 @@ type SuppressibleAccount struct {
 	Priority             int64
 	ModelRank            int64
 	HasModelRank         bool
+	// 父子账户复合键（设计 §9.2）：族级键先于子账户键；独立账户
+	// FamilyID 为空时由 dispatchPriorityTier 把自身三键映射到族级三键。
+	FamilyID                   string
+	FamilyFallbackEnabled      bool
+	FamilySuperPriorityEnabled bool
+	FamilyTier                 int64
+	ChildFallbackEnabled       bool
+	ChildSuperPriorityEnabled  bool
+	ChildPriority              int64
 }
 
 // SuppressionFilterResult mirrors LocalAccountSuppressionFilterResult.
@@ -1035,15 +1044,39 @@ func dispatchPriorityTier(account SuppressibleAccount, modelRankByAccountID map[
 			modelRank = unknownGatewayDispatchModelRank
 		}
 	}
+	familyFallback := account.FallbackEnabled
+	familySuper := account.SuperPriorityEnabled
+	familyTier := account.Priority
+	childFallback := false
+	childSuper := false
+	childPriority := int64(0)
+	if account.FamilyID != "" {
+		familyFallback = account.FamilyFallbackEnabled
+		familySuper = account.FamilySuperPriorityEnabled
+		familyTier = account.FamilyTier
+		childFallback = account.ChildFallbackEnabled
+		childSuper = account.ChildSuperPriorityEnabled
+		childPriority = account.ChildPriority
+	}
 	fallbackRank := int64(0)
-	if account.FallbackEnabled {
+	if familyFallback {
 		fallbackRank = 1
 	}
 	superRank := int64(1)
-	if account.SuperPriorityEnabled {
+	if familySuper {
 		superRank = 0
 	}
-	return fmt.Sprintf("%d:%d:%d:%d", modelRank, fallbackRank, superRank, account.Priority)
+	childFallbackRank := int64(0)
+	if childFallback {
+		childFallbackRank = 1
+	}
+	childSuperRank := int64(1)
+	if childSuper {
+		childSuperRank = 0
+	}
+	return fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d",
+		modelRank, fallbackRank, superRank, familyTier,
+		childFallbackRank, childSuperRank, childPriority)
 }
 
 func isNaNInt64(value int64) bool { return false }

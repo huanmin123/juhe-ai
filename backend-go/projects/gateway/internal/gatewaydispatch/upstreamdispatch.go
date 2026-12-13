@@ -178,13 +178,18 @@ type RequestCoordinationContext struct {
 	// TotalTimeLane 是总时间软观察的档位输入（设计 5.2）：链面以超时豁免
 	// 布尔 + 估算输入 token 与 SpeedFirstLargeInputTokenThreshold 比较算好
 	// 后传入；零值 = normal 档。
-	TotalTimeLane                  TotalTimeLane
-	ServerRetryBudget              *gatewaypreauth.ServerRetryBudget
-	GatewayRequestWallBudget       *gatewayrouting.GatewayRequestWallBudget
-	RouteCoordinationBudget        *gatewayrouting.RouteCoordinationBudget
-	RequestAttemptTracker          *gatewayrouting.GatewayRequestAttemptTracker
-	SameAccountRetry               *SameAccountRetry
-	AccountLockRetryLease          *AccountLockRetryLease
+	TotalTimeLane            TotalTimeLane
+	ServerRetryBudget        *gatewaypreauth.ServerRetryBudget
+	GatewayRequestWallBudget *gatewayrouting.GatewayRequestWallBudget
+	RouteCoordinationBudget  *gatewayrouting.RouteCoordinationBudget
+	RequestAttemptTracker    *gatewayrouting.GatewayRequestAttemptTracker
+	SameAccountRetry         *SameAccountRetry
+	AccountLockRetryLease    *AccountLockRetryLease
+	// FamilyLockFamilyID / FamilyLockAccountID 是请求级族级锁死边界（父子账户
+	// 设计 §16.3）：首次派发进入 lock_enabled 族后由引擎写回，后续引擎重试
+	// （流式重派、速度优先切换、分组回退）继续沿用，不得因重入而重新选族。
+	FamilyLockFamilyID             string
+	FamilyLockAccountID            string
 	SemanticRetryID                string
 	RequestBodyOverride            *RequestBodyOverride
 	NormalRouteFirstByteConfig     *gatewayrouting.NormalRouteFirstByteRuntimeConfig
@@ -615,6 +620,16 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 	var lastAttempt *UpstreamAttempt
 	terminalUpstreamFailure := false
 	auditAttemptIndex := 0
+	// lockedFamilyID 是族级锁死边界（父子账户设计 §16.3）：本请求首次真正
+	// 派发到 lock_enabled 族后即钉住该族，后续候选只允许同族子账户；整池耗尽
+	// 仍无成功时返回 FamilyLockHoldError（不切后备分组）。空串表示尚未进入
+	// 任何锁死族。边界存入请求级 coordination，跨引擎重试保持，不因重入选族。
+	lockedFamilyID := coordination.FamilyLockFamilyID
+	lockedFamilyAccountID := coordination.FamilyLockAccountID
+	defer func() {
+		coordination.FamilyLockFamilyID = lockedFamilyID
+		coordination.FamilyLockAccountID = lockedFamilyAccountID
+	}()
 	concurrencyRetryWaitBudgetMs := e.Config.AccountConcurrencyRetryBudgetMs
 	// 账户亲和 owner 使用独立于通用 1.2s 的共享 1-2s 预算：请求开始时按
 	// 配置与名额规划剩余额度初始化，key 重取/整池重试共用同一递减值，避免
@@ -1117,6 +1132,12 @@ wholePoolRound:
 						rescanSkippedAccountIDs = append(rescanSkippedAccountIDs, originalAccount.ID)
 						continue
 					}
+					// 族级锁死切换边界（父子账户设计 §16.3）：请求首次进入锁死族
+					// 后，其余族的候选一律跳过；族内候选照常尝试。族内耗尽由整池
+					// 尾部 FamilyLockHoldError 失败闭合，不跨族、不切后备分组。
+					if lockedFamilyID != "" && originalAccount.FamilyID != lockedFamilyID {
+						continue
+					}
 					var accountCircuitAttempt *gatewaycircuitAttemptFacade
 					if e.Circuits != nil {
 						model := requestModelOrEmpty(args.Req)
@@ -1166,6 +1187,16 @@ wholePoolRound:
 							continue
 						}
 						accountCircuitAttempt = preparation.Attempt
+					}
+					// 族级锁死在真正派发前钉住（电路拦截等未派发出口不锁定，
+					// 仍允许换族）：之后本请求只在本族子账户之间切换。
+					if lockedFamilyID == "" && originalAccount.FamilyLockEnabled && originalAccount.FamilyID != "" {
+						lockedFamilyID = originalAccount.FamilyID
+						lockedFamilyAccountID = originalAccount.ID
+						auditCapture.AddGatewayMetadata("family_lock_engaged", map[string]any{
+							"familyId":  lockedFamilyID,
+							"accountId": lockedFamilyAccountID,
+						})
 					}
 					kind, singleResult, loopErr := e.dispatchSingleAccount(ctx, dispatchSingleAccountInput{
 						args:                                 &args,
@@ -1661,6 +1692,17 @@ wholePoolRound:
 	//     顺序重建段后重新进入段循环（reload 顺序重新生成 opaque 段 ID）；
 	//   - 整池 break（无可恢复失败、等待预算移交、本地抑制耗尽）→ 走既有
 	//     UpstreamAttemptError 最终失败路径。
+
+	// 族级锁死失败闭合（父子账户设计 §16.3）：本请求已进入锁死族且整池无
+	// 成功，禁止落到普通 UpstreamAttemptError（链面会切后备分组），交还客户端
+	// 重试；同族子账户已在候选循环内全部尝试过。
+	if lockedFamilyID != "" {
+		return UpstreamDispatchResult{}, &FamilyLockHoldError{
+			FamilyID:  lockedFamilyID,
+			AccountID: lockedFamilyAccountID,
+			Message:   "账户所属族已锁死，族内无可用账户，本次请求不切换到其他族",
+		}
+	}
 
 	return UpstreamDispatchResult{}, &UpstreamAttemptError{
 		Message:                 buildUpstreamAttemptFailureMessage(len(args.Accounts), lastAttempt),

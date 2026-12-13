@@ -125,11 +125,11 @@ func TestWIGatewayDispatchModelRank(t *testing.T) {
 	if ModelRankByAccountID(nil) != nil {
 		t.Fatal("nil priority 必须返回 nil map")
 	}
-	// tier 字符串组合：model:fallback:super:priority。
+	// tier 字符串组合：model:familyFallback:familySuper:familyTier:childFallback:childSuper:childPriority。
 	tier := GatewayAccountDispatchPriorityTier(gatewayruntimecache.OpenAIAccountSecret{
 		ID: "a", Priority: 7, SuperPriorityEnabled: true,
 	}, DispatchPriorityTierInput{ModelRankByAccountID: map[string]int{"a": 1}})
-	if want := "1:0:0:7"; tier != want {
+	if want := "1:0:0:7:0:1:0"; tier != want {
 		t.Fatalf("tier=%q want %q", tier, want)
 	}
 	// 单账户时 tier 保持直接返回副本（len<2 快路径）。

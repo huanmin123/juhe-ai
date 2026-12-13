@@ -58,9 +58,11 @@
           :value="targetAccountId"
           :selected-account="targetAccount"
           :options="targetOptions"
-          placeholder="请选择可迁移的可用账户"
+          :loading="targetSearching"
+          placeholder="输入账户名称搜索可迁移的可用账户"
           show-search
-          :filter-option="filterOption"
+          :filter-option="false"
+          @search="$emit('search', $event)"
           @update:value="handleTargetAccountIdUpdate"
           @update:selected-account="$emit('update:targetAccount', $event)"
         />
@@ -92,6 +94,7 @@ const props = defineProps<{
   targetAccountId: string
   targetAccount?: AccountSelection
   targetOptions: Array<{ label: string; value: string }>
+  targetSearching?: boolean
   sourceStatus: AccountTrafficMigrationSourceStatus
 }>()
 
@@ -135,14 +138,8 @@ const emit = defineEmits<{
   (event: 'update:targetAccountId', value: string): void
   (event: 'update:targetAccount', value: AccountSelection | undefined): void
   (event: 'update:sourceStatus', value: AccountTrafficMigrationSourceStatus): void
+  (event: 'search', value: string): void
 }>()
-
-function filterOption(input: string, option?: { label?: string | number }) {
-  const keyword = input.trim()
-  if (!keyword) return true
-  const label = String(option?.label ?? '')
-  return label === keyword || label.startsWith(keyword)
-}
 
 function handleModeChange(value: unknown) {
   if (value === 'inbound' || value === 'outbound') {

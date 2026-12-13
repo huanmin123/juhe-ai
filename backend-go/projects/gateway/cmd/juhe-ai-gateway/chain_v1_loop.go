@@ -434,10 +434,13 @@ func engineDispatchSegmentsOf(segments []gatewaypreauth.DispatchSegment) []gatew
 		out = append(out, gatewaydispatch.DispatchSegment{
 			OpaqueSegmentID: segment.OpaqueSegmentID,
 			Tier: gatewaydispatch.DispatchPriorityTier{
-				ModelRank:    segment.Tier.ModelRank,
-				FallbackRank: segment.Tier.FallbackRank,
-				SuperRank:    segment.Tier.SuperRank,
-				Priority:     segment.Tier.Priority,
+				ModelRank:          segment.Tier.ModelRank,
+				FamilyFallbackRank: segment.Tier.FamilyFallbackRank,
+				FamilySuperRank:    segment.Tier.FamilySuperRank,
+				FamilyTier:         segment.Tier.FamilyTier,
+				ChildFallbackRank:  segment.Tier.ChildFallbackRank,
+				ChildSuperRank:     segment.Tier.ChildSuperRank,
+				ChildPriority:      segment.Tier.ChildPriority,
 			},
 			Accounts: segment.Accounts,
 		})
@@ -1342,6 +1345,22 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 		}, "account_lock_hold_dispatch_denied", map[string]any{
 			"accountId":    lockHold.AccountID,
 			"errorMessage": lockHold.Error(),
+		})
+	}
+	// 族级锁死失败闭合（父子账户设计 §16.3）：族内已无可用子账户，本请求
+	// 不跨族、不切后备分组，按既有锁死语义交还客户端重试。
+	var familyLockHold *gatewaydispatch.FamilyLockHoldError
+	if errors.As(dispatchErr, &familyLockHold) {
+		return l.renderClientHandoffWithMetadata(streamServerRetryExhaustedInput{
+			message:        "账户所属族已锁死，族内无可用账户，请客户端重试",
+			retryReason:    "family_lock_hold",
+			errorCode:      gatewaypreauth.GatewayStreamClientRetryErrorCode,
+			usageContext:   l.current.UsageContext,
+			clientStrategy: &l.current.ClientStrategy,
+		}, "family_lock_hold_dispatch_denied", map[string]any{
+			"familyId":     familyLockHold.FamilyID,
+			"accountId":    familyLockHold.AccountID,
+			"errorMessage": familyLockHold.Error(),
 		})
 	}
 	var attempt *gatewaydispatch.UpstreamAttemptError

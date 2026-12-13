@@ -114,6 +114,9 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	// M11 advanced/balance/traffic/return/dispatch/group family.
 	d.mountM11Routes(k, prefix)
 
+	// 父子账户成员端点（P3 读面）：管理面与用户面同构。
+	d.mountFamilyMemberRoutes(k, prefix)
+
 	// Self surface (forceSelfAccessScope).
 	k.Register("GET "+prefix+"/my-accounts", self(d.listHandler(true)))
 	k.Register("GET "+prefix+"/my-accounts/options", self(d.optionsHandler(true)))
@@ -228,7 +231,7 @@ func (d *Deps) listHandler(selfOnly bool) http.HandlerFunc {
 		if !selfOnly {
 			access = requestScope(r)
 		}
-		d.list(w, r, access)
+		d.list(w, r, access, selfOnly)
 	}
 }
 
@@ -243,7 +246,7 @@ func (d *Deps) optionsHandler(selfOnly bool) http.HandlerFunc {
 	}
 }
 
-func (d *Deps) list(w http.ResponseWriter, r *http.Request, access AccessScope) {
+func (d *Deps) list(w http.ResponseWriter, r *http.Request, access AccessScope, selfOnly bool) {
 	query := r.URL.Query()
 	// domain 过滤（AI 账户能力域拆分 M1 读通道，管理面 /accounts 与用户面
 	// /my-accounts 共用本处理器）：空缺省=不过滤，"all" 与 modelPrefix/type
@@ -280,6 +283,9 @@ func (d *Deps) list(w http.ResponseWriter, r *http.Request, access AccessScope) 
 		Status:                    statusQueryValue(query.Get("status")),
 		Schedulable:               schedulableQueryValue(query.Get("schedulable")),
 		Domain:                    domain,
+		// 公开面 /my-accounts 一期保持平铺账户视图：不返回不可操作的父行，
+		// 子账户维持 P3 之前的可见形态（设计 §1.3/§15，复审 M4）。
+		FlatFamilyView: selfOnly,
 	}
 	result, err := d.Store.ListPage(r.Context(), access, options)
 	if err != nil {
@@ -504,6 +510,23 @@ func (d *Deps) createBatch(w http.ResponseWriter, r *http.Request) {
 	if !kernel.DecodeJSON(w, r, &body) {
 		return
 	}
+	relationMode := "independent"
+	if rawMode, exists := body["relationMode"]; exists {
+		mode, ok := rawMode.(string)
+		if !ok {
+			kernel.WriteBadRequest(w, "relationMode 必须是字符串")
+			return
+		}
+		relationMode = strings.TrimSpace(mode)
+		if relationMode != "" && relationMode != "independent" && relationMode != "family" {
+			kernel.WriteBadRequest(w, "relationMode 只支持 independent 或 family")
+			return
+		}
+		if relationMode == "" {
+			relationMode = "independent"
+		}
+	}
+	delete(body, "relationMode")
 	rawAPIKeys, message := batchCreateAPIKeysBody(body)
 	if message != "" {
 		kernel.WriteBadRequest(w, message)
@@ -523,7 +546,12 @@ func (d *Deps) createBatch(w http.ResponseWriter, r *http.Request) {
 		d.writeError(w, err)
 		return
 	}
-	if len(keys) <= 1 {
+	var result *BatchCreateResult
+	if relationMode == "family" {
+		// 父子模式：1..20 把 Key 都创建 1 个父容器 + N 个子账户；父子同一
+		// 事务，任一失败整族回滚（设计 §5.1，v5 先于本入口上线）。
+		result, err = d.Store.CreateBatchFamily(r.Context(), input, keys, requestScope(r))
+	} else if len(keys) <= 1 {
 		// 单 Key 分支（设计 §6「1 把时等价普通创建」的实现选择）：唯一 Key
 		// 合并回表单 credentials.api_key 后复用既有 POST /accounts 单创建链，
 		// 语义与现状完全一致，不加编号；0 把时同样落入单创建链的
@@ -538,8 +566,9 @@ func (d *Deps) createBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		d.createFromBody(w, r, body)
 		return
+	} else {
+		result, err = d.Store.CreateBatch(r.Context(), input, keys, requestScope(r))
 	}
-	result, err := d.Store.CreateBatch(r.Context(), input, keys, requestScope(r))
 	if err != nil {
 		d.writeError(w, err)
 		return
@@ -549,8 +578,18 @@ func (d *Deps) createBatch(w http.ResponseWriter, r *http.Request) {
 		access := requestScope(r)
 		// 一次批量操作记录 N 个账户 id：主目标只承载操作本身，逐账户走
 		// Targets（Relation=created，契约形状与 batch-update 的 targets 一致）。
-		targets := make([]authsys.OperationLogTarget, 0, len(result.Accounts))
-		names := make([]string, 0, len(result.Accounts))
+		targets := make([]authsys.OperationLogTarget, 0, len(result.Accounts)+1)
+		names := make([]string, 0, len(result.Accounts)+1)
+		if result.Family != nil {
+			names = append(names, result.Family.Name)
+			targets = append(targets, authsys.OperationLogTarget{
+				TargetType:                 "account_family",
+				TargetID:                   result.Family.ID,
+				TargetName:                 result.Family.Name,
+				TargetOwnerSystemAccountID: result.OwnerSystemAccountID,
+				Relation:                   "created",
+			})
+		}
 		for _, item := range result.Accounts {
 			names = append(names, item.Name)
 			targets = append(targets, authsys.OperationLogTarget{
@@ -562,6 +601,14 @@ func (d *Deps) createBatch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		credentials := safeCredentialsChange(body["credentials"])
+		summary := fmt.Sprintf("批量创建 AI 账户：%d 个账户（%s）", len(result.Accounts), strings.Join(names, "、"))
+		resourceType := "account"
+		resourceName := "AI 账户批量创建"
+		if result.Family != nil {
+			summary = fmt.Sprintf("创建父子账户：1 个父账户 + %d 个子账户（%s）", len(result.Accounts), result.Family.Name)
+			resourceType = "account_family"
+			resourceName = "AI 父子账户创建"
+		}
 		d.Sink.Record(authsys.OperationLogEntry{
 			ActorSystemAccountID:          auth.SystemAccountID,
 			ActorUsername:                 auth.Username,
@@ -572,10 +619,9 @@ func (d *Deps) createBatch(w http.ResponseWriter, r *http.Request) {
 			Module:                        "accounts",
 			Action:                        "create",
 			OperationKey:                  "accounts.create",
-			ResourceType:                  "account",
-			ResourceName:                  "AI 账户批量创建",
-			Summary: fmt.Sprintf("批量创建 AI 账户：%d 个账户（%s）",
-				len(result.Accounts), strings.Join(names, "、")),
+			ResourceType:                  resourceType,
+			ResourceName:                  resourceName,
+			Summary:                       summary,
 			Changes: append([]authsys.OperationLogChange{
 				{Field: "name", Label: "名称", After: strings.Join(names, "、")},
 				{Field: "providerCode", Label: "供应商", After: strings.TrimSpace(textString(body["providerCode"]))},
@@ -589,8 +635,12 @@ func (d *Deps) createBatch(w http.ResponseWriter, r *http.Request) {
 		}, r)
 	}
 	setNoStoreHeaders(w)
+	data := map[string]any{"accounts": result.Accounts}
+	if result.Family != nil {
+		data["family"] = result.Family
+	}
 	kernel.WriteJSON(w, http.StatusCreated, map[string]any{
-		"data":    map[string]any{"accounts": result.Accounts},
+		"data":    data,
 		"message": "",
 	})
 }
@@ -860,12 +910,12 @@ func (d *Deps) remove(w http.ResponseWriter, r *http.Request) {
 		resourceName = before.Name
 		ownerID = before.OwnerSystemAccountID
 	}
-	deleted, err := d.Store.Delete(r.Context(), r.PathValue("id"), access)
+	outcome, err := d.Store.DeleteAccount(r.Context(), r.PathValue("id"), access)
 	if err != nil {
 		d.writeError(w, err)
 		return
 	}
-	if !deleted {
+	if outcome == nil || !outcome.Deleted {
 		kernel.WriteError(w, http.StatusNotFound, "账户不存在")
 		return
 	}
@@ -893,6 +943,13 @@ func (d *Deps) remove(w http.ResponseWriter, r *http.Request) {
 		}, r)
 	}
 	setNoStoreHeaders(w)
+	if outcome.FamilyDeleted {
+		kernel.WriteOK(w, map[string]any{
+			"familyDeleted": true,
+			"familyId":      outcome.FamilyID,
+		}, "")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -957,6 +1014,9 @@ func guardFingerprint(r *http.Request, operationKey string) map[string]any {
 		"accountId": strings.TrimSpace(r.PathValue("id")),
 		"timeout":   kernel.BodyField(r, "lockDeathTimeoutSeconds"),
 		"interval":  kernel.BodyField(r, "lockRetryIntervalSeconds"),
+		// 整族启停与普通状态写共用 accounts.update 防重键：status 必须参与指纹，
+		// 否则 TTL 内停用后立即启用会被误判为重复请求（复审 M3）。
+		"status": kernel.BodyField(r, "status"),
 	}
 }
 

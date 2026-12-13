@@ -123,6 +123,9 @@ type AccountWriter interface {
 	// CreateAccount mirrors Store.Create; the executor only consumes the
 	// created id and status (the facade adapter projects CreateResult).
 	CreateAccount(ctx context.Context, input accountscore.CreateInput, access accountscore.AccessScope) (accountID, status string, err error)
+	// CreateFamily mirrors Store.CreateFamily（父子账户设计 §5.2/§10.4）：
+	// 父容器 + 全部子账户同一事务，任一失败整族回滚。导入执行器按族调用。
+	CreateFamily(ctx context.Context, input accountscore.FamilyCreateInput, access accountscore.AccessScope) (*accountscore.FamilyCreateResult, error)
 	// ReplaceAccountSupportedModels mirrors
 	// Store.replaceAccountSupportedModels (write.go).
 	ReplaceAccountSupportedModels(ctx context.Context, q accountscore.Queryer, accountID, providerCode string, items []accountscore.SupportedModelInput, nowISO string) error

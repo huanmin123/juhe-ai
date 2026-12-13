@@ -245,9 +245,10 @@ func TestW14EOrderGatewayAccountsErrorArms(t *testing.T) {
 	t.Run("tier key overflow priority", func(t *testing.T) {
 		store := &mockHotQualityStore{t: t}
 		runtime, _, _ := newTestRuntime(store, &w14eExplorationStore{t: t})
-		huge := testAccount("acc-huge", math.MaxInt64)
+		huge := testAccount("acc-huge", 0)
+		huge.FamilyTier = math.MaxInt64
 		input := w14eOrderInput([]GatewayHotQualityAccountView{huge}, nil)
-		if _, err := OrderGatewayAccountsByHotQuality(context.Background(), runtime, input); err == nil || !strings.Contains(err.Error(), "priority") {
+		if _, err := OrderGatewayAccountsByHotQuality(context.Background(), runtime, input); err == nil || !strings.Contains(err.Error(), "familyTier") {
 			t.Fatalf("err = %v", err)
 		}
 	})

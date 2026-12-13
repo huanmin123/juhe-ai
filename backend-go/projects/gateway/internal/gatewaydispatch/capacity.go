@@ -213,12 +213,23 @@ func preserveDispatchPriorityTiers(before, after []AccountCandidate, modelPriori
 }
 
 func dispatchPriorityView(account *AccountCandidate) gatewayproxyhealth.DispatchPriorityAccountView {
-	return gatewayproxyhealth.DispatchPriorityAccountView{
+	view := gatewayproxyhealth.DispatchPriorityAccountView{
 		ID:                   account.ID,
 		Priority:             newFloat64(float64(account.Priority)),
 		SuperPriorityEnabled: &account.SuperPriorityEnabled,
 		FallbackEnabled:      &account.FallbackEnabled,
 	}
+	// 父子账户复合键（设计 §9.2）：族内子账户使用族级键 + 子账户自身键；
+	// 独立账户保持族级 nil，由 tier 函数回落到上面三个字段。
+	if account.FamilyID != "" {
+		view.FamilyFallbackEnabled = &account.FamilyFallbackEnabled
+		view.FamilySuperPriorityEnabled = &account.FamilySuperPriorityEnabled
+		view.FamilyTier = newFloat64(float64(account.FamilyTier))
+		view.ChildFallbackEnabled = &account.FallbackEnabled
+		view.ChildSuperPriorityEnabled = &account.SuperPriorityEnabled
+		view.ChildPriority = newFloat64(float64(account.Priority))
+	}
+	return view
 }
 
 func newFloat64(value float64) *float64 { return &value }

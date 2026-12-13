@@ -167,6 +167,30 @@ const accountsPGFixtureSchema = `
       UNIQUE (super_group_id, member_group_id),
       UNIQUE (super_group_id, priority)
     );
+	CREATE TABLE IF NOT EXISTS juhe_business.account_families (
+      id text PRIMARY KEY,
+      system_account_id text NOT NULL,
+      name text NOT NULL,
+      base_url text NOT NULL,
+      group_id text,
+      account_expires_at text,
+      provider_code text NOT NULL,
+      protocol_family text NOT NULL,
+      connection_preset_code text,
+      capability_domain text NOT NULL DEFAULT 'chat' CHECK (capability_domain IN ('chat','video','audio','image','embedding','rerank')),
+      shared_config text NOT NULL DEFAULT '{}',
+      family_tier integer NOT NULL DEFAULT 0 CHECK (family_tier >= 0),
+      super_priority_enabled boolean NOT NULL DEFAULT false,
+      fallback_enabled boolean NOT NULL DEFAULT false,
+      lock_enabled boolean NOT NULL DEFAULT false,
+      config_revision integer NOT NULL DEFAULT 1,
+      created_at text NOT NULL,
+      updated_at text NOT NULL,
+      deleted_at text,
+      CONSTRAINT account_families_privilege_exclusive_check CHECK (NOT (super_priority_enabled AND fallback_enabled))
+    );
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_account_families_owner_name_unique_lower
+      ON juhe_business.account_families (system_account_id, lower(name)) WHERE deleted_at IS NULL;
 	CREATE TABLE IF NOT EXISTS juhe_business.accounts (
       id text PRIMARY KEY,
       config_revision integer NOT NULL DEFAULT 1,
@@ -182,6 +206,8 @@ const accountsPGFixtureSchema = `
       -- 容错（原始插入行缺协议），生产形状自 revision 41 起 NOT NULL；值域与
       -- revision 41 同为九值（4 个对话协议面 + 5 个域名面）。
       protocol_face text CHECK (protocol_face IS NULL OR protocol_face IN ('chat_completions','responses','messages','generate_content','video','audio','image','embedding','rerank')),
+      -- revision 47：父子账户子账户归属；NULL = 普通独立账户。
+      family_id text,
       oauth_type text,
       name text NOT NULL,
       -- revision 38：旧 protocol_code/protocol_version 列退役，协议身份由

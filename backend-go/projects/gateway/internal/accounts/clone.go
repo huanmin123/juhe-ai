@@ -223,6 +223,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		balanceQueryConfigJSON   string
 		authorizationID          sql.NullString
 		sourceAccountID          sql.NullString
+		familyID                 sql.NullString
 		capabilityDomain         string
 		protocolFace             string
 		boundGroupID             sql.NullString
@@ -230,7 +231,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		boundGroupBindingUpdAt   sql.NullString
 		boundGroupRecordUpdAt    sql.NullString
 	}
-	err := s.db.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.config_revision,
+	err := s.db.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.family_id, accounts.config_revision,
 			accounts.system_account_id, COALESCE(accounts.connection_driver_code, '') AS provider_code,
 			'' AS provider_protocol_profile_id,
 			accounts.health_check_connection_id,
@@ -272,7 +273,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		WHERE accounts.id = ?
 			AND accounts.deleted_at IS NULL`+scopeClause+`
 		LIMIT 1`), args...).Scan(
-		&row.id, &row.configRevision, &row.systemAccountID, &row.providerCode,
+		&row.id, &row.familyID, &row.configRevision, &row.systemAccountID, &row.providerCode,
 		&row.providerProtocolProfileID, &row.healthCheckConnectionID, &row.currentHealthCheckPreset,
 		&row.currentBaseURL,
 		&row.protocolCode, &row.protocolVersion, &row.capabilityDomain,
@@ -292,6 +293,11 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	// 子账户不提供克隆（父子账户设计 §5.3/§10.1）：需要新 Key 走成员新增，
+	// 需要独立账户走普通创建，克隆会把子账户复制成脱离父容器的独立账户。
+	if row.familyID.Valid && row.familyID.String != "" {
+		return nil, false, &CloneInteractionForbiddenError{Message: "子账户不提供克隆"}
 	}
 	// 供应商解耦（设计 §2.1/§9.11）：克隆面档案由健康检查连接 preset 派生，
 	// 空 preset（无健康检查连接）保持空串，前端按不完整配置拒绝提交。

@@ -44,11 +44,22 @@ function accountItem(overrides: Partial<AccountListItem> = {}): AccountListItem 
   } as AccountListItem
 }
 
-function setup(options: { accounts?: AccountListItem[]; isManagementView?: boolean } = {}) {
+function setup(options: {
+  accounts?: AccountListItem[]
+  isManagementView?: boolean
+  /** 只存在于覆盖候选池里的账户：分组解析一并覆盖，供候选池钩子用例使用。 */
+  extraCandidates?: AccountListItem[]
+  candidateAccountsForSource?: (source: AccountListItem) => AccountListItem[] | undefined
+  searchCandidateAccounts?: (source: AccountListItem, keyword: string) => Promise<AccountListItem[]>
+} = {}) {
   const accounts = ref(options.accounts ?? [
     accountItem(),
     accountItem({ id: 'acc-sibling', name: '同组账户' })
   ])
+  const resolveAccount = (id: string) => (
+    accounts.value.find((account) => account.id === id)
+    ?? options.extraCandidates?.find((account) => account.id === id)
+  )
   const loadData = vi.fn().mockResolvedValue(undefined)
   let result!: ReturnType<typeof useAccountTrafficMigration>
   const scope = effectScope()
@@ -56,9 +67,11 @@ function setup(options: { accounts?: AccountListItem[]; isManagementView?: boole
     result = useAccountTrafficMigration({
       accountScopeParams: computed(() => undefined),
       accounts,
+      candidateAccountsForSource: options.candidateAccountsForSource,
+      searchCandidateAccounts: options.searchCandidateAccounts,
       extractApiErrorMessage: (_error, fallback) => fallback,
-      groupIdForAccount: (id) => accounts.value.find((account) => account.id === id)?.boundGroupId,
-      groupNameForAccount: (id) => accounts.value.find((account) => account.id === id)?.boundGroupName,
+      groupIdForAccount: (id) => resolveAccount(id)?.boundGroupId,
+      groupNameForAccount: (id) => resolveAccount(id)?.boundGroupName,
       isManagementView: computed(() => options.isManagementView ?? true),
       loadData
     })
@@ -184,5 +197,80 @@ describe('useAccountTrafficMigration 全部迁入', () => {
 
     expect(hook.trafficMigrationMode.value).toBe('outbound')
     expect(message.warning).toHaveBeenCalledWith('当前账户不满足迁入条件，需正常可调度且已加入启用分组')
+  })
+})
+
+describe('useAccountTrafficMigration 按来源覆盖候选池', () => {
+  // 来源不满足迁入条件（走迁出）；覆盖池账户不在 accounts 里，只能经钩子进入候选。
+  function setupWithPoolHook(matchSource: boolean) {
+    return setup({
+      accounts: [accountItem({ status: 'temporary_unavailable' })],
+      extraCandidates: [accountItem({ id: 'acc-extra', name: '覆盖池账户' })],
+      candidateAccountsForSource: (source) => (matchSource ? [source, accountItem({ id: 'acc-extra', name: '覆盖池账户' })] : undefined)
+    })
+  }
+
+  it('来源命中覆盖时，目标下拉、默认目标与提交校验都取自覆盖池', async () => {
+    vi.mocked(api.accounts.migrateTraffic).mockResolvedValue({
+      sourceAccount: accountItem({ status: 'temporary_unavailable' }),
+      targetAccount: accountItem({ id: 'acc-extra', name: '覆盖池账户' }),
+      migratedSessionCount: 2,
+      sourceStatus: 'unchanged'
+    } as never)
+    const hook = setupWithPoolHook(true)
+    hook.openTrafficMigration(hook.accounts.value[0])
+
+    expect(hook.trafficMigrationMode.value).toBe('outbound')
+    expect(hook.trafficMigrationTargetOptions.value.map((option) => option.value)).toEqual(['acc-extra'])
+    expect(hook.trafficMigrationForm.targetAccountId).toBe('acc-extra')
+
+    await hook.submitTrafficMigration()
+
+    expect(api.accounts.migrateTraffic).toHaveBeenCalledWith('acc-target', {
+      targetAccountId: 'acc-extra',
+      sourceStatus: 'unchanged'
+    }, { systemAccountId: 'sys-1' })
+  })
+
+  it('关键字搜索结果并入候选池：跨页目标可选择并提交', async () => {
+    const source = accountItem({ id: 'acc-source', name: '来源账户', status: 'temporary_unavailable' })
+    const remote = accountItem({ id: 'acc-remote', name: '跨页目标' })
+    const searchCandidateAccounts = vi.fn().mockResolvedValue([remote])
+    const hook = setup({
+      accounts: [source],
+      searchCandidateAccounts
+    })
+    hook.openTrafficMigration(source)
+    await hook.searchTrafficMigrationTargets('跨页')
+    expect(searchCandidateAccounts).toHaveBeenLastCalledWith(source, '跨页')
+    expect(hook.trafficMigrationTargetOptions.value.map((option) => option.value)).toContain('acc-remote')
+
+    hook.trafficMigrationForm.targetAccountId = 'acc-remote'
+    vi.mocked(api.accounts.migrateTraffic).mockResolvedValue({
+      sourceAccount: source,
+      targetAccount: remote,
+      migratedSessionCount: 1,
+      sourceStatus: 'unchanged'
+    } as never)
+    await hook.submitTrafficMigration()
+
+    expect(api.accounts.migrateTraffic).toHaveBeenCalledWith('acc-source', {
+      targetAccountId: 'acc-remote',
+      sourceStatus: 'unchanged'
+    }, { systemAccountId: 'sys-1' })
+  })
+
+  it('钩子未命中时沿用 accounts，不在 accounts 里的账户不能成为目标', async () => {
+    const hook = setupWithPoolHook(false)
+    hook.openTrafficMigration(hook.accounts.value[0])
+
+    expect(hook.trafficMigrationTargetOptions.value).toEqual([])
+    expect(message.warning).toHaveBeenCalledWith('当前没有可迁移到的同分组可用账户')
+
+    hook.trafficMigrationForm.targetAccountId = 'acc-extra'
+    await hook.submitTrafficMigration()
+
+    expect(message.warning).toHaveBeenCalledWith('请选择同分组内正常可用的目标账户')
+    expect(api.accounts.migrateTraffic).not.toHaveBeenCalled()
   })
 })

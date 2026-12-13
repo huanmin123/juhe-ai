@@ -198,6 +198,7 @@ func (s *Store) trafficInboundSources(ctx context.Context, targetID string, plan
 			LIMIT 1
 		) primary_group ON TRUE
 		WHERE a.deleted_at IS NULL
+			AND a.family_id IS NULL
 			AND a.id <> ?
 			AND primary_group.group_id = ?
 			AND a.system_account_id = ?

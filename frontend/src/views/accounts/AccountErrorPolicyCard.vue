@@ -174,7 +174,7 @@
 
 <script setup lang="ts">
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
-import { computed, h, ref } from 'vue'
+import { computed, h, ref, watch } from 'vue'
 
 import {
   accountErrorPolicyPresets,
@@ -218,17 +218,25 @@ const props = withDefaults(defineProps<{
   providerCode?: string
   readonly?: boolean
   inheritedErrorPolicyRules?: AccountErrorPolicyInheritedRule[]
+  /** 为 true 时策略面板与全部规则行保持展开：整卡 inert 的只读展示下折叠头不可点，规则的值须直接可见。 */
+  keepExpanded?: boolean
 }>(), {
   baseUrl: '',
   providerCode: '',
   readonly: false,
-  inheritedErrorPolicyRules: () => [],
+  keepExpanded: false,
+  inheritedErrorPolicyRules: () => []
 })
 
 const policyActiveKeys = ref<string[]>([])
 const activeRuleKeys = ref<string[]>([])
 const guideOpen = ref(false)
 const actionOptions = accountErrorActionSelectOptions
+
+watch(() => props.keepExpanded, (keepExpanded) => {
+  policyActiveKeys.value = keepExpanded ? ['policy'] : []
+  if (!keepExpanded) activeRuleKeys.value = []
+}, { immediate: true })
 const displayRules = computed<DisplayRule[]>(() => [
   ...props.inheritedErrorPolicyRules.filter((rule) => !isOverridden(rule.id)).map((rule) => ({
     key: `inherited:${rule.id}`,
@@ -243,6 +251,15 @@ const displayRules = computed<DisplayRule[]>(() => [
     rule
   }))
 ])
+// 规则随账户详情异步到达：保持展开时按当前规则列表展开全部规则行；非保持展开形态
+// 不介入规则行的开合（保持用户自己的展开/收起）。
+watch(
+  () => (props.keepExpanded ? displayRules.value.map((item) => item.key) : undefined),
+  (keys) => {
+    if (keys) activeRuleKeys.value = keys
+  },
+  { immediate: true }
+)
 const enabledRuleCount = computed(() => displayRules.value.filter((item) => item.rule.enabled !== false).length)
 const contextGuide = computed(() => resolveAccountErrorPolicyContextGuide({
   baseUrl: props.baseUrl,

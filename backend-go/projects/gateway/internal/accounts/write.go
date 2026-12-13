@@ -1014,6 +1014,13 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// 已退役，INSERT 不再写协议列——协议身份由连接行 registry surface 派生
 	// （读面经 shared/platform/accountidentity）。revision 39 起账户类型维度
 	// 与 OAuth 派生列整体删除，INSERT 只写 API Key 账户事实。
+	// revision 47：family_id 由族创建内核在同一事务内填写；普通创建保持 NULL。
+	familyIDValue := sql.NullString{}
+	if input.FamilyID != nil {
+		if familyID := strings.TrimSpace(*input.FamilyID); familyID != "" {
+			familyIDValue = sql.NullString{String: familyID, Valid: true}
+		}
+	}
 	if _, err := tx.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("accounts")+`
 		(id, system_account_id,
 		 name, status, credentials_encrypted, credential_fingerprint, credential_mask,
@@ -1027,10 +1034,10 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		 balance_query_enabled, balance_query_config_json, background_probe_enabled,
 		 temporary_unavailable_continuous_probe_enabled,
 			expedited_recovery_enabled, capability_domain, connection_driver_code,
-			protocol_face,
+			protocol_face, family_id,
 			stream_failure_count, stream_failure_window_started_at, balance_query_next_refresh_at,
 			created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		id, systemAccountID,
 		strings.TrimSpace(input.Name), nextStatus, sealed, fingerprint, mask,
 		proxyProfileID, proxyPoolID, concurrencyLimit, rpmLimit,
@@ -1039,7 +1046,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		sql.NullString{}, lastErrorCode, lastErrorMessage,
 		balanceQueryEnabledInt, balanceQueryConfigJSON, backgroundProbeEnabled, temporaryProbeEnabled,
 		boolInt(expeditedRecoveryEnabled), domain, connectionDriverCode,
-		plan.testProtocol,
+		plan.testProtocol, familyIDValue,
 		0, sql.NullString{}, balanceNextRefreshAt,
 		nowISO, nowISO); err != nil {
 		if duplicate := duplicateAccountNameError(err, strings.TrimSpace(input.Name)); duplicate != nil {

@@ -174,10 +174,13 @@ func projectDispatchSegmentsToPreauth(segments []DispatchSegment) []gatewaypreau
 		out = append(out, gatewaypreauth.DispatchSegment{
 			OpaqueSegmentID: segment.OpaqueSegmentID,
 			Tier: gatewaypreauth.DispatchPriorityTier{
-				ModelRank:    segment.Tier.ModelRank,
-				FallbackRank: segment.Tier.FallbackRank,
-				SuperRank:    segment.Tier.SuperRank,
-				Priority:     segment.Tier.Priority,
+				ModelRank:          segment.Tier.ModelRank,
+				FamilyFallbackRank: segment.Tier.FamilyFallbackRank,
+				FamilySuperRank:    segment.Tier.FamilySuperRank,
+				FamilyTier:         segment.Tier.FamilyTier,
+				ChildFallbackRank:  segment.Tier.ChildFallbackRank,
+				ChildSuperRank:     segment.Tier.ChildSuperRank,
+				ChildPriority:      segment.Tier.ChildPriority,
 			},
 			Accounts: segment.Accounts,
 		})

@@ -261,12 +261,8 @@ export function useAccountTestModels(input: UseAccountTestModelsInput) {
     selectedIds: string[],
     signal: AbortSignal
   ): Promise<AccountTestOptions> {
-    const payload = {
-      account: context.payload,
-      keyword: keyword || undefined,
-      limit: 50,
-      selectedIds
-    }
+    const params = { keyword: keyword || undefined, limit: 50, selectedIds }
+    const payload = { account: context.payload, ...params }
     return input.isManagementView.value
       ? api.accounts.testDraftOptions(
         payload,

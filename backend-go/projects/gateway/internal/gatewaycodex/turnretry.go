@@ -324,9 +324,16 @@ func preserveCodexDispatchPriorityTiers(baseAccounts, reorderedAccounts []gatewa
 					AccountAuthorizationID:    derefString(account.AccountAuthorizationID),
 					CredentialSourceAccountID: derefString(account.CredentialSourceAccountID),
 				},
-				FallbackEnabled:      account.FallbackEnabled,
-				SuperPriorityEnabled: account.SuperPriorityEnabled,
-				Priority:             int64(account.Priority),
+				FallbackEnabled:            account.FallbackEnabled,
+				SuperPriorityEnabled:       account.SuperPriorityEnabled,
+				Priority:                   int64(account.Priority),
+				FamilyID:                   account.FamilyID,
+				FamilyFallbackEnabled:      account.FamilyFallbackEnabled,
+				FamilySuperPriorityEnabled: account.FamilySuperPriorityEnabled,
+				FamilyTier:                 int64(account.FamilyTier),
+				ChildFallbackEnabled:       account.FallbackEnabled,
+				ChildSuperPriorityEnabled:  account.SuperPriorityEnabled,
+				ChildPriority:              int64(account.Priority),
 			})
 		}
 		return output

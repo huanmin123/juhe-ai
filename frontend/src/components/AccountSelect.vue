@@ -12,6 +12,7 @@
     :preference-key="preferenceKey"
     v-bind="$attrs"
     @change="handleChange"
+    @search="handleSearch"
     @update:value="handleUpdateValue"
   />
 </template>
@@ -74,6 +75,7 @@ const emit = defineEmits<{
   (event: 'update:selectedAccount', value: AccountSelection | undefined): void
   (event: 'update:selectedAccounts', value: AccountSelection[]): void
   (event: 'change', value: SelectValue, option: unknown): void
+  (event: 'search', value: string): void
 }>()
 
 const baseOptions = computed(() => (
@@ -116,6 +118,10 @@ function handleUpdateValue(value: SelectValue) {
 function handleChange(value: SelectValue, option: unknown) {
   emitSelectedAccounts(value)
   emit('change', value, option)
+}
+
+function handleSearch(value: string) {
+  emit('search', value)
 }
 
 function selectedValues(value: SelectValue): Array<string | undefined> {

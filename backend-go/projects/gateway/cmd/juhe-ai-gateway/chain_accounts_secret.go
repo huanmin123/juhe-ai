@@ -257,6 +257,11 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		ClientCompatibility:              clientCompatibility,
 		SupportedEndpointModes:           supportedEndpointModes,
 		CapabilityDomain:                 string(capabilityDomain),
+		FamilyID:                         row.FamilyID.String,
+		FamilyLockEnabled:                row.FamilyID.Valid && row.FamilyLockEnabled.Valid && row.FamilyLockEnabled.Int64 == 1,
+		FamilyTier:                       int(familyInt64(row.FamilyTier)),
+		FamilySuperPriorityEnabled:       row.FamilyID.Valid && familyInt64(row.FamilySuperPriorityEnabled) == 1,
+		FamilyFallbackEnabled:            row.FamilyID.Valid && familyInt64(row.FamilyFallbackEnabled) == 1,
 		SupportedModels:                  []string{},
 		ModelMappings:                    []gatewayruntimecache.AccountModelMapping{},
 		HealthCheckEndpointMode:          row.HealthCheckEndpointMode.String,
@@ -601,6 +606,14 @@ func chainRFC3339Millis(value string) (int64, error) {
 		return 0, fmt.Errorf("%s必须是带 Z 或数值 offset 的 RFC3339 时间", value)
 	}
 	return parsed.UnixMilli(), nil
+}
+
+// familyInt64 读取族级投影的可空整数；未命中族行时为零值。
+func familyInt64(value sql.NullInt64) int64 {
+	if !value.Valid {
+		return 0
+	}
+	return value.Int64
 }
 
 // nullInt64Ptr converts a nullable SQL integer into the optional int64 the

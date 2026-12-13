@@ -21,39 +21,91 @@ import (
 // reserveAndEnqueueAccountHealthJobsInputInTransaction). Returns (false, nil)
 // when the account is missing or outside the access scope.
 func (s *Store) Delete(ctx context.Context, accountID string, access AccessScope) (bool, error) {
-	ctx = ensureCtx(ctx)
-	id := strings.TrimSpace(accountID)
-	if id == "" {
-		return false, nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	outcome, err := s.DeleteAccount(ctx, accountID, access)
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	return outcome != nil && outcome.Deleted, nil
+}
 
+// DeleteOutcome 是普通账户删除的结果；最后一个小账户删除时会连带软删父容器。
+type DeleteOutcome struct {
+	Deleted           bool
+	DeletedAccountIDs []string
+	FamilyDeleted     bool
+	FamilyID          string
+}
+
+// DeleteAccount 是 Delete 的带结果版本：除返回是否删除外，还告诉调用方
+// 被删账户集合与最后成员删除时连带删除的父容器。
+func (s *Store) DeleteAccount(ctx context.Context, accountID string, access AccessScope) (*DeleteOutcome, error) {
+	ctx = ensureCtx(ctx)
+	id := strings.TrimSpace(accountID)
+	if id == "" {
+		return nil, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	accountIDs, familyID, familyDeleted, err := s.softDeleteAccountInTx(ctx, tx, id, access)
+	if err != nil {
+		return nil, err
+	}
+	if len(accountIDs) == 0 {
+		return nil, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.finishDeleteSideEffects(ctx, accountIDs)
+	return &DeleteOutcome{
+		Deleted: true, DeletedAccountIDs: accountIDs,
+		FamilyDeleted: familyDeleted, FamilyID: familyID,
+	}, nil
+}
+
+// softDeleteAccountInTx 在调用方事务内软删账户及其授权实例；若该账户是族内
+// 最后一个活子账户，同事务软删父容器（设计 §5.3/§8.1）。返回空 accountIDs
+// 表示账户不存在或越权。
+func (s *Store) softDeleteAccountInTx(ctx context.Context, tx *sql.Tx, accountID string, access AccessScope) ([]string, string, bool, error) {
 	scoped := access.ManageableID()
 	scopeClause := ""
-	args := []any{id}
+	args := []any{accountID}
 	if scoped != "" {
 		scopeClause = " AND accounts.system_account_id = ?"
 		args = append(args, scoped)
 	}
 	var rowID, systemAccountID string
 	var authorizationID sql.NullString
-	err = tx.QueryRowContext(ctx, s.bind(`SELECT id, system_account_id, authorization_instance_authorization_id
+	var familyID sql.NullString
+	err := tx.QueryRowContext(ctx, s.bind(`SELECT id, system_account_id, authorization_instance_authorization_id, family_id
 		FROM `+s.table("accounts")+`
 		WHERE id = ?
 			AND deleted_at IS NULL`+scopeClause), args...).
-		Scan(&rowID, &systemAccountID, &authorizationID)
+		Scan(&rowID, &systemAccountID, &authorizationID, &familyID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return nil, "", false, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, "", false, err
 	}
 	if authorizationID.Valid && authorizationID.String != "" {
-		return false, &ValidationError{Message: "授权账户请使用归还操作"}
+		return nil, "", false, &ValidationError{Message: "授权账户请使用归还操作"}
+	}
+	// 父行先锁（与 DeleteFamily 的 global 顺序一致：父 → 子），再计数与判定
+	// 最后成员。两个并发删除各自删掉一个子账户时，无锁会都看到对方未提交行
+	// 仍存活而漏删父容器；父行 FOR UPDATE 把最后成员判定串行化。
+	familyRowLocked := false
+	if familyID.Valid && strings.TrimSpace(familyID.String) != "" {
+		var lockedFamilyID string
+		lockErr := tx.QueryRowContext(ctx, s.bind(`SELECT id FROM `+s.table("account_families")+`
+			WHERE id = ? FOR UPDATE`), familyID.String).Scan(&lockedFamilyID)
+		if lockErr != nil && !errors.Is(lockErr, sql.ErrNoRows) {
+			return nil, "", false, lockErr
+		}
+		familyRowLocked = lockErr == nil
 	}
 
 	actor := access.ViewerID
@@ -61,28 +113,28 @@ func (s *Store) Delete(ctx context.Context, accountID string, access AccessScope
 	// Node deletes the resource-owner authorization chain first, inside the
 	// same transaction (account-delete-cleanup.repository.ts:145-148).
 	if err := s.revokeAccountAuthorizationsForDeletedResource(ctx, tx, rowID, actor, deletedAt); err != nil {
-		return false, err
+		return nil, "", false, err
 	}
 	instanceRows, err := tx.QueryContext(ctx, s.bind(`SELECT id
-		FROM `+s.table("accounts")+`
-		WHERE authorization_instance_source_account_id = ?
-			AND deleted_at IS NULL
-		ORDER BY created_at ASC, id ASC`), rowID)
+	FROM `+s.table("accounts")+`
+	WHERE authorization_instance_source_account_id = ?
+		AND deleted_at IS NULL
+	ORDER BY created_at ASC, id ASC`), rowID)
 	if err != nil {
-		return false, err
+		return nil, "", false, err
 	}
 	accountIDs := []string{rowID}
 	for instanceRows.Next() {
 		var instanceID string
 		if err := instanceRows.Scan(&instanceID); err != nil {
 			instanceRows.Close()
-			return false, err
+			return nil, "", false, err
 		}
 		accountIDs = append(accountIDs, instanceID)
 	}
 	instanceRows.Close()
 	if err := instanceRows.Err(); err != nil {
-		return false, err
+		return nil, "", false, err
 	}
 
 	for _, account := range accountIDs {
@@ -95,50 +147,47 @@ func (s *Store) Delete(ctx context.Context, accountID string, access AccessScope
 				updated_at = ?
 			WHERE deleted_at IS NULL AND id = ?`), deletedAt, actor, deletedAt, account)
 		if err != nil {
-			return false, err
+			return nil, "", false, err
 		}
 		if affected, _ := result.RowsAffected(); affected != 1 {
-			return false, nil
+			return nil, "", false, nil
 		}
 	}
 	// Health-input tombstones ride the same transaction for the health-capable
 	// providers/types (account-delete-cleanup.repository.ts:259-275).
 	if err := s.enqueueDeletedAccountHealthTombstones(ctx, tx, accountIDs, deletedAt); err != nil {
-		return false, err
+		return nil, "", false, err
 	}
 	for _, account := range accountIDs {
 		if _, err := tx.ExecContext(ctx, s.bind(`DELETE FROM `+s.table("account_tag_bindings")+` WHERE account_id = ?`), account); err != nil {
-			return false, err
+			return nil, "", false, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return false, err
+	familyDeleted := false
+	familyIDValue := ""
+	if familyRowLocked {
+		familyIDValue = familyID.String
+		var remaining int
+		if err := tx.QueryRowContext(ctx, s.bind(`SELECT COUNT(*) FROM `+s.table("accounts")+`
+			WHERE family_id = ? AND deleted_at IS NULL`), familyIDValue).Scan(&remaining); err != nil {
+			return nil, "", false, err
+		}
+		if remaining == 0 {
+			if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("account_families")+`
+				SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`),
+				deletedAt, deletedAt, familyIDValue); err != nil {
+				return nil, "", false, err
+			}
+			familyDeleted = true
+		}
+	} else if familyID.Valid {
+		// 父行已不存在或并发的整族删除已接管：仍返回族 ID 供调用方刷新，
+		// 但不谎报本次删除了父容器。
+		familyIDValue = familyID.String
 	}
-	// Post-commit invalidation (T2 audit; Node
-	// account-delete-cleanup.repository.ts:197-201): one lookup flush per
-	// deleted account plus one whole-surface runtime invalidation,
-	// best-effort.
-	s.finishDeleteSideEffects(ctx, accountIDs)
-	return true, nil
+	return accountIDs, familyIDValue, familyDeleted, nil
 }
 
-// revokeAccountAuthorizationsForDeletedResource mirrors
-// revokeAccountAuthorizationsForDeletedResource(Async)
-// (account-delete-cleanup.repository.ts:420-492): the authorization rows of
-// the deleted account resource (resource_type='account') lose their quota
-// scope bindings first, then grants, sources and authorizations flip to the
-// 'revoked' terminal state inside the caller's transaction.
-//
-// This store mirrors the PG async arm verbatim: grants 'revoked'
-// (COALESCE-preserving), sources 'revoked' with
-// ended_reason='account_deleted' (active/superseded), authorizations
-// 'revoked' unconditionally with the effective source nulled and
-// revoked_reason='account_deleted', quota scope bindings deleted outright —
-// everything terminating at 'revoked'（'returned' 排除谓词已随 revision 33
-// 归还退役收敛：该状态不再写入，存量由迁移归并）. 原 SQLite 臂的逐 grant
-// 运行态同步域（revokeResourceAuthorizationGrant →
-// syncResourceAuthorizationGrantRuntime）已随 sqlite 存储形态删除批次退役
-// （D17）。
 func (s *Store) revokeAccountAuthorizationsForDeletedResource(ctx context.Context, tx *sql.Tx, accountID, actor, deletedAt string) error {
 	var authorizationIDs []string
 	authRows, err := tx.QueryContext(ctx, s.bind(`SELECT id

@@ -96,7 +96,7 @@
 
 <script setup lang="ts">
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
-import { computed, h, ref } from 'vue'
+import { computed, h, ref, watch } from 'vue'
 
 import {
   createBlankAccountResponseInspectionRule,
@@ -120,14 +120,31 @@ const rules = defineModel<AccountResponseInspectionRuleForm[]>('rules', { requir
 
 const props = withDefaults(defineProps<{
   readonly?: boolean
+  /** 为 true 时策略面板与全部规则行保持展开：整卡 inert 的只读展示下折叠头不可点，规则的值须直接可见。 */
+  keepExpanded?: boolean
 }>(), {
-  readonly: false
+  readonly: false,
+  keepExpanded: false
 })
 
 const policyActiveKeys = ref<string[]>([])
 const activeRuleKeys = ref<string[]>([])
 const guideOpen = ref(false)
 const enabledRuleCount = computed(() => rules.value.filter((rule) => rule.enabled !== false).length)
+
+watch(() => props.keepExpanded, (keepExpanded) => {
+  policyActiveKeys.value = keepExpanded ? ['policy'] : []
+  if (!keepExpanded) activeRuleKeys.value = []
+}, { immediate: true })
+// 规则随账户详情异步到达：保持展开时按当前规则列表展开全部规则行；非保持展开形态
+// 不介入规则行的开合（保持用户自己的展开/收起）。
+watch(
+  () => (props.keepExpanded ? rules.value.map((_, index) => ruleKey(index)) : undefined),
+  (keys) => {
+    if (keys) activeRuleKeys.value = keys
+  },
+  { immediate: true }
+)
 
 function openPolicy(): void {
   policyActiveKeys.value = ['policy']

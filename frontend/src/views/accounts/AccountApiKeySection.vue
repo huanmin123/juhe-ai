@@ -8,7 +8,7 @@
             <template #content>
               <div class="api-key-help-content">
                 <div><strong>填写</strong><span>粘贴该账户唯一的上游 API Key；创建时粘贴多把 Key（多行或逗号、分号分隔）可批量创建多个账户。</span></div>
-                <div><strong>多 Key</strong><span>账户只绑定一把 Key；多 Key 轮换、故障转移由分组内多账户调度承担，编辑仅支持单 Key。</span></div>
+                <div><strong>多 Key</strong><span>一个账户只绑一把 Key；有多把 Key 时请创建多个账户，放入同一分组即可实现轮换与故障转移。</span></div>
               </div>
             </template>
             <button type="button" class="api-key-help-button" aria-label="API Key 使用说明">
@@ -62,11 +62,15 @@
         @paste="handleApiKeyPaste"
       />
     </a-form-item>
+    <!-- 父子账户一期创建关系（设计 §5.1/§13.1）：不在表单常驻展示；
+         多 Key 提交确认时由保存流让用户选择“多账户”或“父子账户”。 -->
     <!-- 仅声明输入型形态的对话账户走连接测试，没有检查模型可占右列：支持协议与
          检查协议依次退化为 Base URL 上方的独立全宽行。五域协议不在此渲染——与
          对话域「支持协议」同位（支持模型下方独占一行，2026-12-02 走查修订）。 -->
     <AccountProtocolField
       v-if="connectionTest && form.capabilityDomain === 'chat'"
+      :inert="baselineReadonly"
+      :class="{ 'account-baseline-readonly': baselineReadonly }"
       :form="form"
       :editing="editing"
       :face-options="faceOptions"
@@ -79,11 +83,14 @@
     />
     <AccountCheckProtocolField
       v-if="connectionTest"
+      :inert="baselineReadonly"
+      :class="{ 'account-baseline-readonly': baselineReadonly }"
       :form="form"
       :face-options="faceOptions"
       @update-test-protocol="$emit('update-test-protocol', $event)"
     />
-    <a-form-item required>
+    <!-- Base URL 属父基线共享字段（子账户编辑只读）：inert 阻断鼠标与键盘，值照常显示。 -->
+    <a-form-item required :inert="baselineReadonly" :class="{ 'account-baseline-readonly': baselineReadonly }">
       <template #label>
         <span class="base-url-label">Base URL</span>
         <a-popover placement="bottomLeft" trigger="hover">
@@ -126,7 +133,8 @@
       hint="自动生成 · 跟随 Base URL"
       required
     />
-    <a-form-item required>
+    <!-- 支持模型属父基线共享字段（子账户编辑只读）：inert 阻断鼠标与键盘，值照常显示。 -->
+    <a-form-item required :inert="baselineReadonly" :class="{ 'account-baseline-readonly': baselineReadonly }">
       <template #label>
         <!-- BUG-0385：本 FormItem 无 name（label 无 for），点击 label 行空白会按
              HTML 隐式激活规则转发给 label 内第一个 labelable 后代——恰好是右侧
@@ -170,6 +178,8 @@
          Base URL 之间）；检查协议随检查模型进入下方两列网格。 -->
     <AccountProtocolField
       v-if="!connectionTest || form.capabilityDomain !== 'chat'"
+      :inert="baselineReadonly"
+      :class="{ 'account-baseline-readonly': baselineReadonly }"
       :form="form"
       :editing="editing"
       :face-options="faceOptions"
@@ -187,10 +197,14 @@
         :models-loading="modelsLoading"
         :protocol-code="protocolCode"
         :protocol-version="protocolVersion"
+        :inert="baselineReadonly"
+        :class="{ 'account-baseline-readonly': baselineReadonly }"
       />
       <AccountCheckProtocolField
         :form="form"
         :face-options="faceOptions"
+        :inert="baselineReadonly"
+        :class="{ 'account-baseline-readonly': baselineReadonly }"
         @update-test-protocol="$emit('update-test-protocol', $event)"
       />
     </div>
@@ -199,10 +213,11 @@
 
 <script setup lang="ts">
 import { DeleteOutlined, PlusOutlined, QuestionCircleOutlined, SyncOutlined } from '@ant-design/icons-vue'
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 
 import { message } from '@/lib/antd'
 
+import { ACCOUNT_BASELINE_READONLY_KEY } from './accountBaselineReadonly'
 import {
   extractApiKeysFromText
 } from './apiKeyPaste'
@@ -264,6 +279,11 @@ defineEmits<{
   (event: 'update-test-protocol', face: string): void
   (event: 'select-domain-protocol', code: string): void
 }>()
+
+// 子账户编辑（父基线只读）注入：Base URL、支持模型、支持协议、检查协议与检查模型
+// 属父基线共享字段，由父账户编辑统一维护；API Key 与其余专属字段不受影响。
+// 弹窗未进入子账户编辑形态时未 provide，缺省 false，行为与现状一致。
+const baselineReadonly = inject(ACCOUNT_BASELINE_READONLY_KEY, ref(false))
 
 // Base URL 帮助只展示当前供应商相关的填写说明（示例取该供应商的默认 Base URL），
 // 避免所有供应商共用一份大而全的说明。

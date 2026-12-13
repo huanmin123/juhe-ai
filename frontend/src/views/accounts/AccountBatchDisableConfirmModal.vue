@@ -20,6 +20,9 @@
       <div class="batch-disable-list">
         <div v-for="account in accounts" :key="account.id" class="batch-disable-item">
           {{ accountDisplayName(account) }}
+          <span v-if="account.rowType === 'family'" class="batch-disable-family">
+            （整族 {{ account.memberCount ?? 0 }} 个子账户）
+          </span>
         </div>
       </div>
     </div>
@@ -64,5 +67,10 @@ const emit = defineEmits<{
 
 .batch-disable-item:last-child {
   border-bottom: 0;
+}
+
+.batch-disable-family {
+  color: var(--juhe-muted);
+  font-size: 12px;
 }
 </style>

@@ -764,7 +764,7 @@ func (p chainHotQualityPort) OrderAsync(ctx context.Context, input gatewaydispat
 // chainHotQualityAccountViewOf mirrors the Node UpstreamAccount projection
 // the ordering pipeline reads.
 func chainHotQualityAccountViewOf(account gatewaydispatch.AccountCandidate) gatewayhotquality.GatewayHotQualityAccountView {
-	return gatewayhotquality.GatewayHotQualityAccountView{
+	view := gatewayhotquality.GatewayHotQualityAccountView{
 		ID:                        account.ID,
 		AccountAccessType:         account.AccountAccessType,
 		BindingSystemAccountID:    derefStringPtr(account.BindingSystemAccountID),
@@ -777,6 +777,25 @@ func chainHotQualityAccountViewOf(account gatewaydispatch.AccountCandidate) gate
 		SuperPriorityEnabled:      account.SuperPriorityEnabled,
 		Priority:                  account.Priority,
 	}
+	if account.FamilyID == "" {
+		// 独立账户按单账户族回退：自身键映射到族级三键，子账户三键零值。
+		view.FamilyFallbackEnabled = account.FallbackEnabled
+		view.FamilySuperPriorityEnabled = account.SuperPriorityEnabled
+		view.FamilyTier = account.Priority
+		return view
+	}
+	// 族成员：族级键取父表投影，子账户键保留自身值；主语义字段（fallback/
+	// super）取族级或子账户任一为真，供质量层的主备/特权判断使用。
+	view.FamilyFallbackEnabled = account.FamilyFallbackEnabled
+	view.FamilySuperPriorityEnabled = account.FamilySuperPriorityEnabled
+	view.FamilyTier = account.FamilyTier
+	view.ChildFallbackEnabled = account.FallbackEnabled
+	view.ChildSuperPriorityEnabled = account.SuperPriorityEnabled
+	view.ChildPriority = account.Priority
+	view.FallbackEnabled = account.FamilyFallbackEnabled || account.FallbackEnabled
+	view.SuperPriorityEnabled = account.FamilySuperPriorityEnabled || account.SuperPriorityEnabled
+	view.Priority = account.FamilyTier
+	return view
 }
 
 // newChainHotQualityLifecycleFactory mounts the G12 attempt lifecycle

@@ -349,8 +349,9 @@ export function useAccountMenuActions(options: UseAccountMenuActionsOptions) {
     }
   }
 
-  function handleAccountMenuClick(event: { key: string | number }, account: AccountListItem) {
-    void handleAccountMenu(String(event.key), account)
+  function handleAccountMenuClick(event: { key: string | number }, account: AccountListItem): Promise<void> {
+    // 返回 Promise 供成员页等待动作完成后再刷新成员列表；列表页模板不关心返回值。
+    return handleAccountMenu(String(event.key), account)
   }
 
 

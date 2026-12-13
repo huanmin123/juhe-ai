@@ -145,7 +145,7 @@ func TestSuppressionRedisManaged(t *testing.T) {
 }
 
 func TestDispatchPriorityTierPreservation(t *testing.T) {
-	// Tiers: modelRank:fallback:super:priority.
+	// Tiers: modelRank:familyFallback:familySuper:familyTier:childFallback:childSuper:childPriority.
 	make := func(id string, priority int64, super, fallback bool) SuppressibleAccount {
 		return SuppressibleAccount{
 			SuppressibleGatewayAccount: SuppressibleGatewayAccount{ID: id},
@@ -158,8 +158,22 @@ func TestDispatchPriorityTierPreservation(t *testing.T) {
 	if out[0].ID != "a" || out[1].ID != "b" {
 		t.Fatalf("tier order not preserved: %v", out)
 	}
-	if tier := DispatchPriorityTier(make("a", 3, true, true), map[string]int64{"a": 2}); tier != "2:1:0:3" {
+	if tier := DispatchPriorityTier(make("a", 3, true, true), map[string]int64{"a": 2}); tier != "2:1:0:3:0:1:0" {
 		t.Fatalf("tier = %s", tier)
+	}
+	// 族内子账户：族级键先于子账户键，跨族重排不得越过族档位。
+	familyChild := func(id string, familyTier, childPriority int64) SuppressibleAccount {
+		return SuppressibleAccount{
+			SuppressibleGatewayAccount: SuppressibleGatewayAccount{ID: id},
+			FamilyID:                   "fam", FamilyTier: familyTier,
+			ChildPriority: childPriority, FamilySuperPriorityEnabled: true,
+		}
+	}
+	familyBase := []SuppressibleAccount{familyChild("f0", 0, 9), familyChild("f1", 1, 0)}
+	familyReordered := []SuppressibleAccount{familyChild("f1", 1, 0), familyChild("f0", 0, 9)}
+	familyOut := preserveDispatchPriorityTiers(familyBase, familyReordered, nil)
+	if familyOut[0].ID != "f0" || familyOut[1].ID != "f1" {
+		t.Fatalf("family tier order not preserved: %v", familyOut)
 	}
 	// Unknown model ranks fall back to rank 3.
 	if tier := DispatchPriorityTier(make("z", 0, false, false), map[string]int64{}); !strings.HasPrefix(tier, "3:0:1:") {

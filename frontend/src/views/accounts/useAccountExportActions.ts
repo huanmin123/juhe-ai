@@ -8,7 +8,8 @@ import {
   accountExportFilename,
   accountExportFiltersFromState,
   accountExportPayloadByIds,
-  ACCOUNT_EXPORT_MAX_ACCOUNTS,
+  accountExportSelectionLimit,
+  accountExportSelectionSize,
   downloadJsonFile,
   type AccountExportTargetState
 } from './accountExportHelpers'
@@ -84,8 +85,10 @@ export function useAccountExportActions(config: UseAccountExportActionsConfig) {
       message.warning('所选账户没有可导出的自有 AI 账户')
       return
     }
-    if (exportableAccounts.length > ACCOUNT_EXPORT_MAX_ACCOUNTS) {
-      message.warning(`单次最多导出 ${ACCOUNT_EXPORT_MAX_ACCOUNTS} 个账户，请先筛选或分批次导出`)
+    const selectionSize = accountExportSelectionSize(exportableAccounts)
+    const selectionLimit = accountExportSelectionLimit(exportableAccounts)
+    if (selectionSize > selectionLimit) {
+      message.warning(`单次最多导出 ${selectionLimit} 个账户（父账户按全部成员计入），请先筛选或分批次导出`)
       return
     }
     exportLoading.value = true
@@ -124,6 +127,8 @@ function accountFilterExportSuccessMessage(summary: AccountExportResult['summary
 }
 
 function canExportAccount(account: AccountListItem): boolean {
+  // 父容器没有凭据，但可整族导出（members 嵌套）；独立账户仍需凭据可见与可编辑。
+  if (account.rowType === 'family') return account.permissions?.canEdit !== false
   return account.accessType !== 'authorized'
     && account.permissions?.canViewCredentials !== false
     && account.permissions?.canEdit !== false

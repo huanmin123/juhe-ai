@@ -391,7 +391,7 @@ function accountCredentials(input: {
   })
 }
 
-function normalizeAccountTags(value: AccountFormModel['tags']): string[] {
+export function normalizeAccountTags(value: AccountFormModel['tags']): string[] {
   const output: string[] = []
   const seen = new Set<string>()
   for (const item of value ?? []) {
@@ -405,7 +405,7 @@ function normalizeAccountTags(value: AccountFormModel['tags']): string[] {
   return output
 }
 
-function validateAccountTags(value: AccountFormModel['tags']): string | undefined {
+export function validateAccountTags(value: AccountFormModel['tags']): string | undefined {
   const normalized = normalizeAccountTags(value)
   if (normalized.length > 24) return '单个账户最多配置 24 个标签'
   if (normalized.some((item) => item.length > 40)) return '账户标签不能超过 40 个字符'

@@ -1,8 +1,8 @@
 import { api } from '@/api/client'
 import { useSubmitAction } from '@/composables/useSubmitAction'
 import { message } from '@/lib/antd'
-import { Modal } from 'ant-design-vue'
-import { h } from 'vue'
+import { Modal, Radio } from 'ant-design-vue'
+import { defineComponent, h, ref, watch, type ComputedRef, type Ref } from 'vue'
 import type {
   AccountAdvancedDetail,
   AccountBatchCreateResult,
@@ -12,7 +12,6 @@ import type {
   AccountMutationResult,
   ProviderDefinition
 } from '@/types/domain'
-import { ref, watch, type ComputedRef, type Ref } from 'vue'
 
 import type { AccountErrorPolicyRuleForm } from './accountErrorPolicyTypes'
 import type { AccountFormModel } from './accountFormTypes'
@@ -43,6 +42,8 @@ type ReadonlyValue<T> = {
   readonly value: T
 }
 
+export type AccountBatchCreateRelationMode = 'independent' | 'family'
+
 interface UseAccountEditSaveFlowOptions {
   accountAdvancedDetailLoaded: ReadonlyValue<boolean>
   accountErrorPolicyRules: Ref<AccountErrorPolicyRuleForm[]>
@@ -60,6 +61,17 @@ interface UseAccountEditSaveFlowOptions {
   form: AccountFormModel
   isManagementView: ComputedRef<boolean>
   loadData: () => Promise<void>
+  /**
+   * 父子账户创建的数据层入口（设计 §15 P5）：多 Key 提交确认选“父子账户”时调用，
+   * 由页面以 relationMode=family 的批量创建接口实现。
+   */
+  createAccountFamily?: (context: {
+    payload: AccountSavePayload
+    apiKeys: string[]
+    form: AccountFormModel
+  }) => Promise<void> | void
+  /** 当前入口是否提供“父子账户”创建方式；不提供时多 Key 只确认“多账户”。 */
+  canCreateAccountFamily?: () => boolean
   refreshAccountMutationRows: (mutation: AccountMutationResult) => Promise<void>
   providerModelOptions: ReadonlyValue<AccountModelSelectOption[]>
   modalOpen: Ref<boolean>
@@ -159,6 +171,12 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
       payload.cloneSourceId = options.cloningSourceId.value
     }
 
+    // 父子账户一期 P1（2026-12-12 用户裁决）：创建表单不常驻“账户关系”，
+    // 多 Key 提交时在确认框里选择“多账户 / 父子账户”；单 Key 始终是普通新建。
+    const familyCreateAvailable = batchCreate
+      && Boolean(options.createAccountFamily)
+      && Boolean(options.canCreateAccountFamily?.())
+
     try {
       if (options.editingId.value) {
         if (configRevision === undefined) return
@@ -203,17 +221,35 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
           options.form.name.trim() || '账户',
           batchApiKeys.length
         )
-        const confirmed = await confirmBatchCreate(batchApiKeys.length, previewNames)
-        // 取消确认：正常返回（submitAction 自动复位 saving），弹窗保持供继续编辑。
-        if (!confirmed) return
-        // 整批原子创建（设计 §6）：请求 = 创建载荷 + apiKeys；响应 = N 个账户摘要
-        //（id/name）。任一账户失败整批回滚，前端弹窗保持打开供修改后重试。
-        const created = await api.accounts.createBatch(
-          { ...payload, apiKeys: batchApiKeys },
-          options.createScopeParams.value
-        )
-        await saveCreatedAccountLockConfigs(created.accounts.map((item) => item.id))
-        showBatchCreateResult(created.accounts)
+        let relationMode: AccountBatchCreateRelationMode = 'independent'
+        if (familyCreateAvailable) {
+          // 提供父子账户时，确认框同时承担告知条款：选创建方式并查看编号名，
+          // 取消则中止并保持弹窗。
+          const chosen = await confirmBatchCreateMode(batchApiKeys.length, previewNames)
+          if (!chosen) return
+          relationMode = chosen
+        } else {
+          const confirmed = await confirmBatchCreate(batchApiKeys.length, previewNames)
+          // 取消确认：正常返回（submitAction 自动复位 saving），弹窗保持供继续编辑。
+          if (!confirmed) return
+        }
+        if (relationMode === 'family') {
+          await options.createAccountFamily!({
+            payload,
+            apiKeys: batchApiKeys,
+            form: options.form
+          })
+          message.success(`父子账户已创建：1 个父账户 + ${batchApiKeys.length} 个子账户`)
+        } else {
+          // 整批原子创建（设计 §6）：请求 = 创建载荷 + apiKeys；响应 = N 个账户摘要
+          //（id/name）。任一账户失败整批回滚，前端弹窗保持打开供修改后重试。
+          const created = await api.accounts.createBatch(
+            { ...payload, apiKeys: batchApiKeys },
+            options.createScopeParams.value
+          )
+          await saveCreatedAccountLockConfigs(created.accounts.map((item) => item.id))
+          showBatchCreateResult(created.accounts)
+        }
       } else {
         const created = await createApiKeyAccount(payload)
         await saveCreatedAccountLockConfig(created)
@@ -487,6 +523,54 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
         cancelText: '取 消',
         onOk: () => resolve(true),
         onCancel: () => resolve(false)
+      })
+    })
+  }
+
+  /**
+   * 多 Key 创建确认（父子账户一期 §13.1，2026-12-12 用户裁决）：表单不选关系，
+   * 点击创建时按 Key 数量在这里选择“多账户”或“父子账户”，确认后才创建。
+   */
+  function confirmBatchCreateMode(
+    count: number,
+    names: string[]
+  ): Promise<AccountBatchCreateRelationMode | null> {
+    return new Promise((resolve) => {
+      const mode = ref<AccountBatchCreateRelationMode>('independent')
+      const content = h(defineComponent({
+        name: 'BatchCreateModeChoice',
+        setup() {
+          return () => h('div', [
+            h('div', { style: 'margin-bottom: 12px; color: var(--juhe-muted);' },
+              '请选择创建方式：',
+            ),
+            h(Radio.Group, {
+              value: mode.value,
+              'onUpdate:value': (value: AccountBatchCreateRelationMode) => {
+                mode.value = value
+              }
+            }, () => [
+              h(Radio, { value: 'independent' }, () => `多账户：创建 ${count} 个独立账户`),
+              h(Radio, { value: 'family' }, () => `父子账户：1 个父账户 + ${count} 个子账户`)
+            ]),
+            h('div', {
+              style: 'margin-top: 12px; padding: 10px 12px; border: 1px solid var(--juhe-border); border-radius: 8px; background: var(--juhe-surface-soft); color: var(--juhe-muted); font-size: 12px; line-height: 1.6;'
+            }, mode.value === 'family'
+              ? '父账户不持有 API Key；每把 Key 创建一个子账户，成员创建后固定。'
+              : '每把 API Key 创建一个独立账户，沿用现有批量创建。'),
+            h('div', {
+              style: 'margin-top: 10px; max-height: 180px; overflow-y: auto; white-space: pre-wrap; font-size: 12px; color: var(--juhe-muted);'
+            }, names.join('\n'))
+          ])
+        }
+      }))
+      Modal.confirm({
+        title: `检测到 ${count} 个 API Key`,
+        content,
+        okText: '继续创建',
+        cancelText: '取 消',
+        onOk: () => resolve(mode.value),
+        onCancel: () => resolve(null)
       })
     })
   }

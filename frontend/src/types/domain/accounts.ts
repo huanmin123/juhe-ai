@@ -2,6 +2,8 @@ import type { AccountGroupBindStatus, AccountProtocolFamily, AccountStatus, Acco
 import type { AuthorizationSourceSummary } from './authorizations'
 import type { AccountUsageSummary } from './usage-stats'
 import type { AccountCapabilityDomain } from '@/views/accounts/accountCapabilityDomains'
+import type { AccountErrorHandlingRulePayload, AccountErrorPolicyRuleOverridePayload } from '@/views/accounts/accountErrorPolicyTypes'
+import type { AccountResponseInspectionRulePayload } from '@/views/accounts/accountResponseInspectionPolicyTypes'
 
 export type AccountClientCompatibility = 'openai_standard' | 'codex_responses' | 'anthropic_native' | 'claude_code'
 export type AccountGptServiceTierOverride = string
@@ -438,6 +440,22 @@ export interface AccountSummary {
 
 export interface AccountListItem {
   id: string
+  /** 行类型（父子账户一期）：缺省/account = 普通账户，family = 父容器聚合行。 */
+  rowType?: 'account' | 'family'
+  /** 所属父容器 ID（子账户管理子页面的成员行带；设计 §6.2）：子账户编辑据此把父基线字段渲染为只读。 */
+  familyId?: string
+  /** 子账户 Key 掩码预览（仅成员行）：首 8 位 + `...` + 末 8 位；子账户不展示内部名称。 */
+  apiKeyPreview?: string
+  /** 父容器成员数（仅 family 行，未删除子账户数）。 */
+  memberCount?: number
+  /** 当前可调度子账户数（仅 family 行）。 */
+  availableCount?: number
+  /** 子账户基础状态计数（仅 family 行）。 */
+  statusCounts?: AccountFamilyStatusCounts
+  /** 父容器族档位（仅 family 行）：越小越靠前；子账户 priority 只在族内排序。 */
+  familyTier?: number
+  /** 族级锁死（仅 family 行）：请求只在族内切换，不写子账户锁死。 */
+  familyLockEnabled?: boolean
   configRevision?: number
   systemAccountId?: string
   systemAccountName?: string
@@ -566,6 +584,8 @@ export interface AccountListItem {
 export interface AccountEditBasicDetail {
   id: string
   configRevision: number
+  /** 子账户 Key 掩码预览（首 8 位 + `...` + 末 8 位）；编辑标题用它替代内部名称。 */
+  apiKeyPreview?: string
   systemAccountId?: string
   ownerSystemAccountId: string
   /** 连接驱动身份（vendor_code 退役 §4.1）：编辑表单回填档案身份的数据源。 */
@@ -830,7 +850,182 @@ export interface AccountBatchCreateResult {
     id: string
     name: string
   }>
+  /** relationMode=family 时返回父容器摘要（父子账户设计 §5.1）。 */
+  family?: {
+    id: string
+    name: string
+    configRevision: number
+    memberCount: number
+  }
 }
+
+/** 父子账户一期：父行子账户基础状态计数。 */
+export interface AccountFamilyStatusCounts {
+  active: number
+  pendingTest: number
+  disabled: number
+  error: number
+  temporaryUnavailable: number
+}
+
+/**
+ * 父层共享配置（父子账户设计 §7.1）：父详情返回的 canonical `shared_config`，字段名与账户保存载荷的
+ * 同名字段一致；父编辑保存时去掉连接身份后整包提交（§7.2），fan-out 到全部
+ * 子账户。错误与响应规则在账户里序列化在 credentials 内，这里平铺成类型化
+ * 字段——父层不使用 credentials 容器，任何情况下不携带 api_key。
+ */
+export interface AccountFamilySharedConfig extends AccountFamilySharedConfigPatch {
+  /** 连接身份（只读）：前端据此解析协议候选与模型目录，不进 PATCH。 */
+  providerCode: string
+  protocolFamily: AccountProtocolFamily
+  connectionPresetCode?: string
+  /** 能力域（只读）：父编辑按域渲染共享字段，不进 PATCH。 */
+  capabilityDomain?: AccountCapabilityDomain
+}
+
+/**
+ * 父编辑可改的共享字段；出现即整包覆盖（代理/代理池、到期时间计划用 null 表示清除）。
+ * 读取父详情时后端按 omitempty 省略空集合/空串/缺省 true 的探测开关，
+ * 调用方须先经 `accountFamilySharedConfigWithDefaults` 补齐再迭代或比较。
+ */
+export interface AccountFamilySharedConfigPatch {
+  protocols: string[]
+  testProtocol: string
+  supportedModels: AccountSupportedModelInput[]
+  healthCheckModel?: string
+  proxyProfileId?: string | null
+  proxyPoolId?: string | null
+  tags: string[]
+  availabilitySchedule?: AccountAvailabilitySchedule | null
+  temporaryUnavailableContinuousProbeEnabled: boolean
+  /** 后台自动探测总开关；缺省按开启理解（与账户行口径一致）。 */
+  backgroundProbeEnabled?: boolean
+  /** 账号模型别名（父统一）：创建时复制给子账户，之后由父编辑维护。 */
+  modelMappings: AccountModelMapping[]
+  /** 上游请求覆盖（父统一；账户里序列化在 credentials 内，父层用类型化字段承载）。 */
+  serviceTierOverride?: AccountGptServiceTierOverride
+  reasoningEffortOverride?: AccountGptReasoningEffortOverride
+  errorPolicyRules: AccountErrorHandlingRulePayload[]
+  errorHandlingRuleOverrides?: AccountErrorPolicyRuleOverridePayload[]
+  responseInspectionRules: AccountResponseInspectionRulePayload[]
+}
+
+/**
+ * 父编辑上下文（设计 §7.1）：父字段 + 父表 canonical 共享配置 + 成员数。不返回成员行：
+ * 子账户列表由子页面经成员接口读取（§6.2），行形状与主列表一致。
+ */
+export interface AccountFamilyDetail {
+  id: string
+  name: string
+  baseUrl: string
+  groupId?: string
+  groupName?: string
+  configRevision: number
+  memberCount: number
+  /** 连接身份（只读，父表顶层列）：与 shared 内同名只读键一致。 */
+  providerCode?: string
+  protocolFamily?: AccountProtocolFamily
+  connectionPresetCode?: string
+  capabilityDomain?: AccountCapabilityDomain
+  /** 族级排序键：越小越靠前；子账户 priority 只在族内排序。 */
+  familyTier: number
+  /** 族级特权：作用于整族在父层级的调度分层，不改子账户自己的特权。 */
+  superPriorityEnabled: boolean
+  fallbackEnabled: boolean
+  /** 族级锁死：请求只在族内子账户之间切换，不写子账户锁死。 */
+  lockEnabled: boolean
+  /** 到期是共享字段，位置保持在父字段（随 Base URL、分组一起读写）。 */
+  accountExpiresAt?: string
+  /** 父表 canonical 共享配置；父编辑据此回填表单。 */
+  shared: AccountFamilySharedConfig
+}
+
+/** 父编辑提交（设计 §7.2）：只更新父层共享字段，子账户专属字段走独立账户编辑。 */
+export interface AccountFamilyUpdatePayload {
+  expectedConfigRevision: number
+  name?: string
+  baseUrl?: string
+  groupId?: string
+  accountExpiresAt?: string | null
+  familyTier?: number
+  /** 族级特权（父层级）：只作用于整族调度分层，不写子账户标记。 */
+  superPriorityEnabled?: boolean
+  fallbackEnabled?: boolean
+  /** 族级锁死：只允许族内切换，不写子账户锁死。 */
+  lockEnabled?: boolean
+  /** 共享配置整包覆盖并 fan-out；不带表示保持。不得携带连接身份或 credentials。 */
+  shared?: AccountFamilySharedConfigPatch
+}
+
+/** 父行批量编辑（设计 §10.4/§13.5）：只接受族级字段，shared 按字段合并到现有 canonical。 */
+export interface AccountFamilyBatchUpdatePayload {
+  targets: Array<{ familyId: string; configRevision?: number }>
+  updates: {
+    shared?: Partial<AccountFamilySharedConfigPatch>
+    familyTier?: number
+    superPriorityEnabled?: boolean
+    fallbackEnabled?: boolean
+    lockEnabled?: boolean
+  }
+}
+
+export interface AccountFamilyBatchUpdateResult {
+  items: Array<{ familyId: string; configRevision: number; changedFields: string[] }>
+  skipped: Array<{ familyId: string; reason: string }>
+}
+
+/** 整族启停结果：按子账户汇总成功/跳过。 */
+export interface AccountFamilyStatusResult {
+  familyId: string
+  status: 'active' | 'disabled'
+  changedCount: number
+  skippedCount: number
+  configRevision: number
+}
+
+/** 整族迁出结果：可调度子账户逐个迁出，不可调度跳过计数。 */
+export interface AccountFamilyTrafficMigrationResult {
+  familyId: string
+  migratedCount: number
+  skippedCount: number
+  configRevision: number
+}
+
+/** 显式整族删除结果。 */
+export interface AccountFamilyDeleteResult {
+  familyId: string
+  deletedAccountIds: string[]
+}
+
+/** 成员新增（设计 §6.2）：只提交子账户专属字段，父层共享配置由服务端继承。 */
+export interface AccountFamilyMemberAddPayload {
+  apiKey: string
+  priority?: number
+  concurrencyLimit?: number
+  rpmLimit?: number
+  superPriorityEnabled?: boolean
+  fallbackEnabled?: boolean
+  notes?: string
+}
+
+export interface AccountFamilyMemberAddResult {
+  member: {
+    id: string
+    name: string
+    status: AccountStatus
+    configRevision: number
+  }
+  familyConfigRevision: number
+}
+
+/** 成员列表响应：行形状与主列表一致，带 familyId 与只读 Key 掩码。 */
+export interface AccountFamilyMemberListResult {
+  items: AccountListItem[]
+  total: number
+}
+
+/** 父子模式创建关系（批量创建载荷扩展，设计 §5.1）。 */
+export type AccountRelationMode = 'independent' | 'family'
 
 export interface AccountListResult {
   items: AccountListItem[]
@@ -991,6 +1186,13 @@ export interface AccountImportSummary {
     skip: number
     failed: number
   }
+  /** v5 嵌套父子账户的父容器汇总；v4 导入包省略。 */
+  families?: {
+    total: number
+    create: number
+    skip: number
+    failed: number
+  }
   proxies: {
     total: number
     create: number
@@ -1023,6 +1225,28 @@ export interface AccountImportItem {
   messages: string[]
   warnings: string[]
   accountId?: string
+  /** v5 子账户条目所属父容器（执行成功后回填）；独立账户为空。 */
+  familyId?: string
+}
+
+/** v5 嵌套导入预览的父容器条目；成员嵌套在 members[]，不进入顶层 accounts。 */
+export interface AccountImportFamilyItem {
+  index: number
+  ref?: string
+  name?: string
+  baseUrl?: string
+  groupId?: string
+  groupName?: string
+  familyTier?: number
+  superPriorityEnabled?: boolean
+  fallbackEnabled?: boolean
+  lockEnabled?: boolean
+  accountExpiresAt?: string
+  action: 'create' | 'reuse' | 'skip' | 'failed'
+  messages: string[]
+  warnings: string[]
+  familyId?: string
+  members: AccountImportItem[]
 }
 
 export interface AccountImportProxyItem {
@@ -1075,15 +1299,46 @@ export interface AccountExportAccount {
   notes?: string
 }
 
+export interface AccountExportFamilyMember {
+  ref: string
+  name?: string
+  status: 'active' | 'pending_test' | 'disabled'
+  credentials: AccountCredentials
+  priority?: number
+  concurrencyLimit?: number
+  rpmLimit?: number
+  superPriorityEnabled?: boolean
+  fallbackEnabled?: boolean
+  notes?: string
+}
+
+/** v5 families[] 父容器导出行：共享配置在 shared，成员在 members[]。 */
+export interface AccountExportFamily {
+  ref: string
+  name: string
+  baseUrl: string
+  groupId?: string
+  groupName?: string
+  familyTier?: number
+  superPriorityEnabled?: boolean
+  fallbackEnabled?: boolean
+  lockEnabled?: boolean
+  accountExpiresAt?: string
+  shared: AccountFamilySharedConfig
+  members: AccountExportFamilyMember[]
+}
+
 export interface AccountImportResult {
   type: 'juhe-ai-account-import'
-  /** 导入协议版本：v3 为当前导出/读取格式，读取侧兼容 v1/v2 的 API Key 行。 */
+  /** 导入协议版本：v4 为独立账户格式，v5 增加父子账户 families 嵌套；读取侧兼容更早的 API Key 行。 */
   version: number
   mode: 'preview' | 'import'
   canImport: boolean
   imported: boolean
   summary: AccountImportSummary
   accounts: AccountImportItem[]
+  /** v5 嵌套父子账户预览：父容器条目，成员在 members[]；v4 包省略。 */
+  families?: AccountImportFamilyItem[]
   proxies: AccountImportProxyItem[]
   /** 池引用预览行（§9.4）：服务端按需返回；缺失时不渲染该表（前端不本地推导）。 */
   pools?: AccountImportPoolItem[]
@@ -1093,18 +1348,26 @@ export interface AccountImportResult {
 
 export interface AccountExportDocument {
   type: 'juhe-ai-account-import'
-  /** v4：账户行使用 protocolFamily + protocolFace + baseUrl（一个账户恰好一个协议）；读取侧只接受 v4。 */
-  version: 4
+  /** v4 为独立账户扁平导出；v5 增加 families[] 嵌套父子账户。 */
+  version: 4 | 5
   proxies?: Array<Record<string, unknown>>
+  proxyPools?: Array<Record<string, unknown>>
   accounts: AccountExportAccount[]
+  /** v5：父容器与成员嵌套导出，成员不进入 accounts[]。 */
+  families?: AccountExportFamily[]
 }
 
 export interface AccountExportResult {
   document: AccountExportDocument
   summary: {
     accounts: number
+    /** v5 导出的父容器数；纯独立账户导出省略。 */
+    families?: number
     proxies: number
+    proxyPools?: number
     skippedAccounts: number
+    /** 子账户或父行按 ID 直选时跳过的数量；纯独立账户导出省略。 */
+    skippedFamilies?: number
     matchedAccounts?: number
     truncated?: boolean
   }

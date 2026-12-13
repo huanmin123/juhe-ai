@@ -24,9 +24,9 @@
     <template #emptyText>
       <a-empty
         class="page-empty-card"
-        :description="hasActiveFilters
+        :description="emptyDescription ?? (hasActiveFilters
           ? '没有匹配的账户。请调整或重置筛选条件。'
-          : '还没有账户。点击「添加账户」直接开始配置。'"
+          : '还没有账户。点击「添加账户」直接开始配置。')"
       />
     </template>
     <template #bodyCell="{ column, record }">
@@ -50,6 +50,7 @@
         @clone="$emit('clone', $event)"
         @delete="$emit('delete', $event.id)"
         @edit="$emit('edit', $event)"
+        @members="$emit('members', $event)"
         @menu-click="$emit('menu-click', $event, record)"
         @refresh-balance="$emit('refresh-balance', $event)"
         @start-priority-edit="$emit('start-priority-edit', $event)"
@@ -64,6 +65,7 @@
         :can-delete="canDelete(record)"
         :can-edit="canEdit(record)"
         :can-select="canSelect(record)"
+        :show-selection="rowSelection !== undefined"
         :group-name="groupName(record.id)"
         :is-management-view="isManagementView"
         :menu-items="menuItems(record)"
@@ -79,6 +81,7 @@
         @delete="$emit('delete', record.id)"
         @clone="$emit('clone', record)"
         @edit="$emit('edit', record)"
+        @members="$emit('members', record)"
         @bind-group="$emit('bind-group', record)"
         @menu-click="$emit('menu-click', $event, record)"
         @refresh-balance="$emit('refresh-balance', record.id)"
@@ -109,6 +112,8 @@ defineProps<{
   columns: Array<Record<string, unknown>>
   editingConcurrencyAccountId?: string
   editingPriorityAccountId?: string
+  // 没有新建入口的列表（成员子页面）传入专用空态文案；不传沿用账户列表的两套文案。
+  emptyDescription?: string
   groupName: (accountId: string) => string | undefined
   hasActiveFilters?: boolean
   isManagementView: boolean
@@ -121,7 +126,8 @@ defineProps<{
   pagination: Record<string, unknown>
   proxy: (proxyProfileId?: string) => ProxyProfileOptionSummary | undefined
   refreshing: boolean
-  rowSelection: Record<string, unknown>
+  // 不传即不出行选择（成员子页面）：表格没有选择列，移动端卡片也没有选择框。
+  rowSelection?: Record<string, unknown>
   saveConcurrency: (account: AccountListItem, limits: { concurrencyLimit: number; rpmLimit: number }) => Promise<boolean>
   savePriority: (account: AccountListItem, priority: number) => Promise<boolean>
   tableScrollX: number
@@ -138,6 +144,7 @@ defineEmits<{
   (event: 'delete', accountId: string): void
   (event: 'edit', account: AccountListItem): void
   (event: 'menu-click', menuEvent: { key: string | number }, account: AccountListItem): void
+  (event: 'members', account: AccountListItem): void
   (event: 'mobile-load-more'): void
   (event: 'mobile-refresh'): void
   (event: 'refresh-balance', accountId: string): void

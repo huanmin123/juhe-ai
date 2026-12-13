@@ -74,7 +74,7 @@ func TestW9ABusinessSchemaContract(t *testing.T) {
 // TestW9ABusinessSchemaFrozenEntries freezes the contract version and a
 // set of load-bearing table entries that Gateway owners depend on.
 func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
-	if BusinessSchemaVersion != "business-postgres-gateway-v32" {
+	if BusinessSchemaVersion != "business-postgres-gateway-v33" {
 		t.Fatalf("schema version drifted: %q", BusinessSchemaVersion)
 	}
 	for _, table := range []string{
@@ -83,6 +83,7 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 		"account_entry_mappings", "account_supported_models", "announcements",
 		"account_circuit_incidents", "account_circuit_outbox",
 		"proxy_profiles", "proxy_pools", "proxy_pool_members", "account_proxy_leases",
+		"account_families",
 	} {
 		if _, ok := BusinessSchema[table]; !ok {
 			t.Fatalf("required table %s missing from contract", table)
@@ -141,10 +142,65 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 			}
 		}
 	}
-	for _, required := range []string{"connection_driver_code", "protocol_face", "health_check_connection_id", "health_check_supported_model_id"} {
+	for _, required := range []string{"connection_driver_code", "protocol_face", "family_id", "health_check_connection_id", "health_check_supported_model_id"} {
 		if !containsString(accounts.Columns, required) {
 			t.Fatalf("accounts column %s missing from contract", required)
 		}
+	}
+	hasFamilyFK := false
+	for _, fk := range accounts.ForeignKeys {
+		if strings.Join(fk.Columns, ",") == "family_id" && fk.RefTable == "account_families" &&
+			strings.Join(fk.RefColumns, ",") == "id" && fk.OnDelete == "RESTRICT" {
+			hasFamilyFK = true
+		}
+	}
+	if !hasFamilyFK {
+		t.Fatalf("accounts.family_id RESTRICT foreign key drifted: %+v", accounts.ForeignKeys)
+	}
+	families := BusinessSchema["account_families"]
+	for _, required := range []string{
+		"shared_config", "base_url", "group_id", "account_expires_at", "provider_code",
+		"protocol_family", "connection_preset_code", "capability_domain", "family_tier",
+		"super_priority_enabled", "fallback_enabled", "lock_enabled", "deleted_at",
+	} {
+		if !containsString(families.Columns, required) {
+			t.Fatalf("account_families column %s missing from contract", required)
+		}
+	}
+	hasFamilyGroupFK := false
+	for _, fk := range families.ForeignKeys {
+		if strings.Join(fk.Columns, ",") == "group_id" && fk.RefTable == "groups" &&
+			strings.Join(fk.RefColumns, ",") == "id" && fk.OnDelete == "SET NULL" {
+			hasFamilyGroupFK = true
+		}
+	}
+	if !hasFamilyGroupFK {
+		t.Fatalf("account_families.group_id SET NULL foreign key drifted: %+v", families.ForeignKeys)
+	}
+	// 两枚 family 索引必须带结构化定义：accounts.family_id 是普通部分索引，
+	// 校验器可完整核对列/唯一性/谓词；父名唯一索引含 lower(name) 表达式，
+	// 校验器至少核对非表达式列集（T117d 口径）。只登记名字会让索引被改成
+	// 普通全表索引也不 fail-closed。
+	hasAccountsFamilyIndex := false
+	for _, def := range accounts.IndexDefinitions {
+		if def.Name == "idx_accounts_family_id" && !def.Unique &&
+			strings.Join(def.Columns, ",") == "family_id" && def.Predicate == "family_id IS NOT NULL" {
+			hasAccountsFamilyIndex = true
+		}
+	}
+	if !hasAccountsFamilyIndex {
+		t.Fatalf("accounts idx_accounts_family_id partial index definition drifted: %+v", accounts.IndexDefinitions)
+	}
+	hasFamilyNameUnique := false
+	for _, def := range families.IndexDefinitions {
+		if def.Name == "idx_account_families_owner_name_unique_lower" && def.Unique &&
+			strings.Join(def.Columns, ",") == "system_account_id,lower(name)" &&
+			def.Predicate == "deleted_at IS NULL" {
+			hasFamilyNameUnique = true
+		}
+	}
+	if !hasFamilyNameUnique {
+		t.Fatalf("account_families owner-name unique index definition drifted: %+v", families.IndexDefinitions)
 	}
 	compositeHealthModelFK := false
 	for _, fk := range accounts.ForeignKeys {

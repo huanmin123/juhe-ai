@@ -239,7 +239,9 @@ func (d *Deps) runExportAccounts(w http.ResponseWriter, r *http.Request, access 
 	var result *ExportResult
 	var err error
 	if parsed.ByIDs {
-		result, err = d.Store.ExportAccounts(r.Context(), ExportOptions{AccountIDs: parsed.AccountIDs}, access)
+		result, err = d.Store.ExportAccounts(r.Context(), ExportOptions{
+			AccountIDs: parsed.AccountIDs, FamilyIDs: parsed.FamilyIDs,
+		}, access)
 	} else {
 		var accountIDs []string
 		accountIDs, err = d.Store.CollectExportIDs(r.Context(), parsed.Filters, access)
@@ -247,8 +249,22 @@ func (d *Deps) runExportAccounts(w http.ResponseWriter, r *http.Request, access 
 			err = &ValidationError{Message: "当前筛选条件下没有匹配的 AI 账户"}
 		}
 		if err == nil {
+			// 筛选导出按主列表口径命中父行（rowType=family，ID 前缀 afam_）：
+			// 父行必须转入 FamilyIDs 走嵌套导出，不能当账户 ID 平铺（父子账户
+			// 设计 §10.4）。子账户不会出现在筛选结果里。
+			plainAccountIDs := make([]string, 0, len(accountIDs))
+			familyIDs := make([]string, 0, len(accountIDs))
+			for _, id := range accountIDs {
+				if strings.HasPrefix(id, "afam_") {
+					familyIDs = append(familyIDs, id)
+					continue
+				}
+				plainAccountIDs = append(plainAccountIDs, id)
+			}
 			matched := len(accountIDs)
-			result, err = d.Store.ExportAccounts(r.Context(), ExportOptions{AccountIDs: accountIDs, MatchedAccounts: &matched}, access)
+			result, err = d.Store.ExportAccounts(r.Context(), ExportOptions{
+				AccountIDs: plainAccountIDs, FamilyIDs: familyIDs, MatchedAccounts: &matched,
+			}, access)
 		}
 	}
 	if err != nil {

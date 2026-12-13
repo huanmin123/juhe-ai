@@ -80,7 +80,7 @@ describe('describeAccountBatchCreateError 结构化错误呈现（设计 §6）'
 
   it('account_batch_name_conflict 列出全部冲突名', () => {
     const text = describeAccountBatchCreateError(structuredBatchError({
-      error_code: 'account_batch_name_conflict',
+      code: 'account_batch_name_conflict',
       conflictNames: ['GPT 池-1', 'GPT 池-3']
     }))
     expect(text).toContain('以下账户名称已存在')
@@ -90,7 +90,7 @@ describe('describeAccountBatchCreateError 结构化错误呈现（设计 §6）'
 
   it('account_batch_key_invalid 逐条列出序号与原因，缺失原因回落通用文案', () => {
     const text = describeAccountBatchCreateError(structuredBatchError({
-      error_code: 'account_batch_key_invalid',
+      code: 'account_batch_key_invalid',
       keyErrors: [
         { index: 0, message: 'Key 格式不合法' },
         { index: 2 }
@@ -105,8 +105,8 @@ describe('describeAccountBatchCreateError 结构化错误呈现（设计 §6）'
     expect(describeAccountBatchCreateError(new Error('普通错误'))).toBeUndefined()
     expect(describeAccountBatchCreateError(undefined)).toBeUndefined()
     expect(describeAccountBatchCreateError(new AxiosError('网络中断', AxiosError.ERR_NETWORK))).toBeUndefined()
-    expect(describeAccountBatchCreateError(structuredBatchError({ error_code: 'account_batch_name_conflict' }))).toBeUndefined()
-    expect(describeAccountBatchCreateError(structuredBatchError({ error_code: 'unknown_code' }))).toBeUndefined()
+    expect(describeAccountBatchCreateError(structuredBatchError({ code: 'account_batch_name_conflict' }))).toBeUndefined()
+    expect(describeAccountBatchCreateError(structuredBatchError({ code: 'unknown_code' }))).toBeUndefined()
   })
 })
 

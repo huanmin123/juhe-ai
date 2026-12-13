@@ -19,6 +19,11 @@ import {
 export type AccountGroupIdResolver = (accountId: string) => string | undefined
 export type AuthorizedAccountSourceTone = 'normal' | 'warning' | 'danger'
 
+/** 父子账户一期：父容器聚合行不是调度实体，也不参与批量/克隆/测试等账户级动作。 */
+export function isFamilyAccount(account: AccountListItem): boolean {
+  return account.rowType === 'family'
+}
+
 export function authorizedAccountOwnerBadgeText(account: AccountListItem): string {
   return `${account.ownerSystemAccountName || '其他用户'}授权`
 }
@@ -93,6 +98,8 @@ export function canBatchDeleteAccount(account: AccountListItem): boolean {
 }
 
 export function canCloneAccount(account: AccountListItem): boolean {
+  // 父容器没有账户行，子账户按 2026-12-12 用户裁决不提供克隆；独立账户行为不变。
+  if (isFamilyAccount(account) || account.familyId) return false
   return !isAuthorizedAccount(account)
     && canEditAccount(account)
     && account.permissions?.canViewCredentials !== false
@@ -121,12 +128,19 @@ export function canToggleAccountStatus(account: AccountListItem): boolean {
 }
 
 export function canBatchEditAccount(account: AccountListItem): boolean {
+  // 父行参与批量编辑走族级批量端点（设计 §13.5）：只要求可编辑，不要求凭据可见。
+  if (isFamilyAccount(account)) return account.permissions?.canEdit !== false
   return !isAuthorizedAccount(account)
     && hasAccountEditPermission(account)
     && account.permissions?.canViewCredentials !== false
 }
 
 export function canSelectAccountForBatch(account: AccountListItem): boolean {
+  if (isFamilyAccount(account)) {
+    return canBatchEditAccount(account)
+      || canBatchManageAccount(account)
+      || canBatchDeleteAccount(account)
+  }
   return canBatchEditAccount(account)
     || canBatchManageAccount(account)
     || canBatchRestoreAccount(account)
@@ -135,6 +149,7 @@ export function canSelectAccountForBatch(account: AccountListItem): boolean {
 }
 
 export function canBatchRestoreAccount(account: AccountListItem): boolean {
+  if (isFamilyAccount(account)) return false
   if (isAccountPackageExpiredStatus(account)) return false
   if (account.status === 'pending_test') return false
   if (isAuthorizedAccount(account)) {
@@ -200,6 +215,7 @@ export function canUseBoundAuthorizedAccount(account: AccountListItem): boolean 
 }
 
 export function canTestAccount(account: AccountListItem): boolean {
+  if (isFamilyAccount(account)) return false
   if (!isGatewayTestableAccountProfile(account)) return false
   if (isAuthorizedAccount(account)) {
     if (!account.boundGroupId || account.permissions?.canUse === false) return false
@@ -237,6 +253,8 @@ export function canManageGroupAccounts(group: { accessType?: string; permissions
 
 export function canUseAsTrafficMigrationTarget(source: AccountListItem, target: AccountListItem, groupIdForAccount: AccountGroupIdResolver): boolean {
   if (target.id === source.id) return false
+  // 父容器不是可承接会话的调度实体，普通账户迁移目标候选必须排除父行。
+  if (isFamilyAccount(target)) return false
   if (target.providerProtocolProfileId !== source.providerProtocolProfileId) return false
   if (groupIdForAccount(target.id) !== groupIdForAccount(source.id)) return false
   if (isAuthorizedAccount(source)) {
@@ -264,6 +282,8 @@ export function canReceiveTrafficInbound(account: AccountListItem, groupIdForAcc
 }
 
 export function accountMenuItems(account: AccountListItem): AccountMenuItem[] {
+  // 父容器的操作由 accountFamilyMenuItems 单独建模，不继承账户测试/迁移/锁死等运行态动作。
+  if (isFamilyAccount(account)) return []
   const items: AccountMenuItem[] = []
   if (isAuthorizedAccount(account)) {
     if (canTestAccount(account)) {
@@ -344,6 +364,61 @@ export function accountMenuItems(account: AccountListItem): AccountMenuItem[] {
     }
   }
   return items.map(normalizeAccountMenuItem)
+}
+
+// 父容器的“更多”操作（父子账户一期）：族级动作与子账户动作分开建模，
+// 不把父行当成普通账户套用账户级菜单。族级特权统一带「整族」前缀点名作用维度
+//（与父行状态标签、父编辑“特权”下拉一致），子账户沿用账户级名称。
+export function accountFamilyMenuItems(account: AccountListItem): AccountMenuItem[] {
+  if (!isFamilyAccount(account)) return []
+  const memberCount = account.memberCount ?? 0
+  const availableCount = account.availableCount ?? 0
+  const canEnableDispatchFlag = account.status === 'active' || account.status === 'pending_test'
+  const canEnableSuperPriority = canEnableDispatchFlag || account.status === 'temporary_unavailable'
+  const items: AccountMenuItem[] = []
+  if ((canEnableSuperPriority && !account.fallbackEnabled) || account.superPriorityEnabled) {
+    items.push({
+      key: account.superPriorityEnabled ? 'family-super-priority-off' : 'family-super-priority-on',
+      label: account.superPriorityEnabled ? '取消整族超级优先' : '整族超级优先',
+      icon: 'superPriority',
+      tone: account.superPriorityEnabled ? 'default' : 'warning'
+    })
+  }
+  if ((canEnableDispatchFlag && !account.superPriorityEnabled) || account.fallbackEnabled) {
+    items.push({
+      key: account.fallbackEnabled ? 'family-fallback-off' : 'family-fallback-on',
+      label: account.fallbackEnabled ? '取消整族降级备用' : '整族降级备用',
+      icon: 'fallback',
+      tone: account.fallbackEnabled ? 'default' : 'purple'
+    })
+  }
+  if (availableCount > 0) {
+    items.push({ key: 'family-migrate-traffic', label: '迁移整族流量', icon: 'migrate', tone: 'purple' })
+  }
+  const locked = Boolean(account.familyLockEnabled)
+  items.push({
+    key: locked ? 'family-unlock' : 'family-lock',
+    label: locked ? '解除整族锁死' : '锁死整族',
+    icon: locked ? 'enable' : 'pause',
+    tone: locked ? 'success' : 'danger',
+    confirmTitle: locked
+      ? `确认解除「${account.name}」的整族锁死？`
+      : `确认锁死整族「${account.name}」？锁死期间请求只在族内子账户之间切换，不切出该族。`,
+    confirmOkText: locked ? '解除锁死' : '锁死整族'
+  })
+  const allDisabled = account.status === 'disabled'
+  items.push({
+    key: 'family-toggle-status',
+    label: allDisabled ? '启用整族' : '停用整族',
+    danger: !allDisabled,
+    icon: allDisabled ? 'enable' : 'stop',
+    tone: allDisabled ? 'success' : 'danger',
+    confirmTitle: allDisabled
+      ? `确认启用「${account.name}」已停用的子账户？`
+      : `确认停用整族「${account.name}」的 ${memberCount} 个子账户？停用后整族不再参与调度。`,
+    confirmOkText: allDisabled ? '启用整族' : '停用整族'
+  })
+  return items
 }
 
 // 锁死与清理运行状态是低频运维操作，统一放在常用操作之后、人工隔离/停用账户之前，避免挤占菜单头部。

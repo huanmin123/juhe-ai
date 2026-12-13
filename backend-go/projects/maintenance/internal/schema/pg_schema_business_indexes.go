@@ -117,6 +117,13 @@ var postgresSchemaBusinessIndexes = []PGStatement{
 		SQL:        `CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_owner_name_unique_lower ON accounts(system_account_id, lower(name)) WHERE deleted_at IS NULL`,
 	},
 	{
+		// 子账户按父容器反查（成员列表/父行聚合，revision 47）。部分索引只覆盖
+		// family_id 非空的子账户行，独立账户不占索引项。
+		SchemaName: "juhe_business",
+		Source:     "account-family-pg-index",
+		SQL:        `CREATE INDEX IF NOT EXISTS idx_accounts_family_id ON accounts(family_id) WHERE family_id IS NOT NULL`,
+	},
+	{
 		SchemaName: "juhe_business",
 		Source:     "business",
 		SQL: `CREATE INDEX IF NOT EXISTS idx_accounts_owner_all_name_lookup
@@ -621,6 +628,14 @@ $do$`,
 		SchemaName: "juhe_business",
 		Source:     "groups-target-unique-indexes",
 		SQL:        `CREATE UNIQUE INDEX IF NOT EXISTS idx_groups_owner_default_unique ON groups(system_account_id) WHERE is_default = 1`,
+	},
+	{
+		// 父容器名在 owner 内未删除族中唯一（AI账户父子账户与多Key容器设计
+		// §4.1，revision 47）：lower(name) 与普通账户名同口径大小写不敏感；
+		// 父创建/改名还必须与同 owner 的未删除账户名互斥，应用层事务校验。
+		SchemaName: "juhe_business",
+		Source:     "account-families-owner-name-unique-index",
+		SQL:        `CREATE UNIQUE INDEX IF NOT EXISTS idx_account_families_owner_name_unique_lower ON account_families(system_account_id, lower(name)) WHERE deleted_at IS NULL`,
 	},
 	{
 		// super_group_members 成员侧引用索引：分组级停用/删除/改类型前的

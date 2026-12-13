@@ -80,6 +80,24 @@ const accountDeleteRuntimeInvalidationReason = "account_deleted"
 // the create tail (repositories.ts:2443).
 const accountCreateRuntimeInvalidationReason = "account_created"
 
+// accountFamilyRuntimeInvalidationReason 是父容器族级配置（族档位、族级
+// 特权、族级锁死）提交后的网关运行时失效 reason。这些字段不 fan-out 到
+// 子账户修订号，候选窗口的族级排序键与锁死边界必须显式失效一次。
+const accountFamilyRuntimeInvalidationReason = "account_family_patched"
+
+// invalidateFamilyRuntime 是父容器族级配置提交后的 best-effort 运行时失效
+// 通道（与账户编辑同型：失败只记 warn，不回滚已提交事务）。
+func (s *Store) invalidateFamilyRuntime(reason, familyID string) {
+	if s.invalidator == nil {
+		return
+	}
+	if err := s.invalidator.InvalidateGatewayRuntime(reason); err != nil {
+		slog.Warn("父账户族级配置已提交，但网关运行时缓存失效失败",
+			"event", "account_family_patch_runtime_invalidation_failed",
+			"familyId", familyID, "reason", reason, "error", err)
+	}
+}
+
 // finishPatchSideEffects mirrors applyAccountPatchPostCommitEffects' sync arm:
 // the group-stats dirty marker (groupStatsAffected: groupChanged ||
 // dispatchBindingChanged), the per-account lookup flush and the conditional

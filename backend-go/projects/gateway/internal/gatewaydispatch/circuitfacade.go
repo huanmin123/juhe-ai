@@ -22,15 +22,7 @@ import (
 type gatewaycircuitAttemptFacade = gatewaycircuit.Attempt
 
 func gatewayproxyhealthViewOf(account AccountCandidate) gatewayproxyhealth.DispatchPriorityAccountView {
-	priority := float64(account.Priority)
-	super := account.SuperPriorityEnabled
-	fallback := account.FallbackEnabled
-	return gatewayproxyhealth.DispatchPriorityAccountView{
-		ID:                   account.ID,
-		Priority:             &priority,
-		SuperPriorityEnabled: &super,
-		FallbackEnabled:      &fallback,
-	}
+	return dispatchPriorityView(&account)
 }
 
 func gatewayproxyhealthTierOf(view gatewayproxyhealth.DispatchPriorityAccountView, _ float64, priority *gatewayrouting.GatewayAccountModelPriority) string {

@@ -209,7 +209,15 @@ const ArchitectureVersion = "go-projects-v1"
 // account_list_availability_api_key_runtime dirty trigger and its function.
 // The two DROP TABLE statements run via EnsureDestructive with no
 // schema_migrations step (DDL-only revision like revision 44).
-const SchemaRevision int64 = 46
+//
+// Revision 47 is the account family container batch (AI账户父子账户与多Key容器
+// 设计 §4.1/§4.2/§11.1): juhe_business gains account_families (canonical
+// shared_config, connection identity / expiry columns, family tier, family-level
+// privileges and lock switch) plus accounts.family_id with its partial index and
+// ON DELETE RESTRICT foreign key. Pure additive DDL, no data migration and no
+// schema_migrations step; every existing accounts row keeps family_id NULL and
+// behaves exactly as an independent account.
+const SchemaRevision int64 = 47
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

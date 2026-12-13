@@ -61,6 +61,9 @@ type NormalizedListOptions struct {
 	Status                    string
 	Schedulable               string
 	Domain                    string
+	FamilyID                  string
+	IncludeFamilyMembers      bool
+	FlatFamilyView            bool
 }
 
 // normalizeListOptions mirrors normalizeAccountListOptions: deduplicated sort
@@ -137,6 +140,9 @@ func normalizeListOptions(options ListOptions) NormalizedListOptions {
 		Status:                    strings.TrimSpace(options.Status),
 		Schedulable:               schedulable,
 		Domain:                    domain,
+		FamilyID:                  strings.TrimSpace(options.FamilyID),
+		IncludeFamilyMembers:      options.IncludeFamilyMembers,
+		FlatFamilyView:            options.FlatFamilyView,
 	}
 }
 
@@ -144,6 +150,16 @@ func normalizeListOptions(options ListOptions) NormalizedListOptions {
 type TagSummary struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+}
+
+// AccountFamilyStatusCounts 是父行子账户基础状态计数（父子账户设计 §6.1）。
+type AccountFamilyStatusCounts struct {
+	Active               int `json:"active"`
+	ScheduleOutOfWindow  int `json:"scheduleOutOfWindow"`
+	PendingTest          int `json:"pendingTest"`
+	Disabled             int `json:"disabled"`
+	Error                int `json:"error"`
+	TemporaryUnavailable int `json:"temporaryUnavailable"`
 }
 
 // Permissions mirrors AccountListPermissions (ownerPermissions()).
@@ -221,12 +237,24 @@ type LockStatePublic struct {
 // the runtime tracker, not a stats column), always rendered as a number (0
 // when the port is nil or the account is missing from the read).
 type ListItem struct {
-	ID                     string  `json:"id"`
-	ConfigRevision         int64   `json:"configRevision"`
-	SystemAccountID        *string `json:"systemAccountId,omitempty"`
-	SystemAccountName      *string `json:"systemAccountName,omitempty"`
-	OwnerSystemAccountID   string  `json:"ownerSystemAccountId"`
-	OwnerSystemAccountName *string `json:"ownerSystemAccountName,omitempty"`
+	ID string `json:"id"`
+	// RowType 区分主列表行类型：account（普通/授权账户）或 family（父容器）。
+	RowType string `json:"rowType,omitempty"`
+	// FamilyID/APIKeyPreview 只在子账户成员端点返回：成员页用 Key 掩码替代名称。
+	FamilyID      *string `json:"familyId,omitempty"`
+	APIKeyPreview string  `json:"apiKeyPreview,omitempty"`
+	// 父行聚合字段（rowType=family）：成员数、有效可调度数、状态计数、族档位、
+	// 族级锁死。普通账户不输出。
+	MemberCount            *int                       `json:"memberCount,omitempty"`
+	AvailableCount         *int                       `json:"availableCount,omitempty"`
+	StatusCounts           *AccountFamilyStatusCounts `json:"statusCounts,omitempty"`
+	FamilyTier             *int                       `json:"familyTier,omitempty"`
+	FamilyLockEnabled      *bool                      `json:"familyLockEnabled,omitempty"`
+	ConfigRevision         int64                      `json:"configRevision"`
+	SystemAccountID        *string                    `json:"systemAccountId,omitempty"`
+	SystemAccountName      *string                    `json:"systemAccountName,omitempty"`
+	OwnerSystemAccountID   string                     `json:"ownerSystemAccountId"`
+	OwnerSystemAccountName *string                    `json:"ownerSystemAccountName,omitempty"`
 	// DriverCode 是连接驱动身份投影（账户列表模型系列筛选与 vendor_code 退役
 	// 设计 §4.1，替代退役的 providerCode 供应商字段）：值 = accounts 表
 	// connection_driver_code（授权实例行经来源回退），仅供功能内部派生。
@@ -1024,6 +1052,14 @@ func (s *Store) modelSeriesFilter(prefix string, args *[]any) string {
 // through an id IN clause (access_type='authorized' rows).
 func (s *Store) listFilters(options NormalizedListOptions, scoped, now string, authorized map[string]bool, args *[]any) string {
 	clauses := []string{"accounts.deleted_at IS NULL"}
+	// 子账户只通过族成员端点读取：主列表/options/授权/批量等枚举面默认排除；
+	// 成员端点显式带 FamilyID 时只取该族成员（父子账户设计 §6.1/§10.1）。
+	if options.FamilyID != "" {
+		clauses = append(clauses, "accounts.family_id = ?")
+		*args = append(*args, options.FamilyID)
+	} else if !options.IncludeFamilyMembers && !options.FlatFamilyView {
+		clauses = append(clauses, "accounts.family_id IS NULL")
+	}
 	// Node account-management-list.repository.ts:331-334: revoke and return
 	// only flip the runtime authorization row status, so the stamped instance
 	// is hidden through this unconditional status guard (admin and self alike;
@@ -1170,8 +1206,23 @@ func listSortColumn(field, nowLiteral string) string {
 
 // ListPage mirrors listAccountManagementItemsPageAsync + the hydrate step
 // (owner mode): scope + filters, pinned sort order, pageSize+1 probe, the
-// paged total upper bound, tag and lock hydration.
+// paged total upper bound, tag and lock hydration. 主列表同时返回父容器行
+// （rowType=family）并隐藏子账户；成员端点显式设置 FamilyID 时只返回该族
+// 子账户（父子账户设计 §6.1/§6.2）。
 func (s *Store) ListPage(ctx context.Context, access AccessScope, options ListOptions) (*ListPageResult, error) {
+	normalized := normalizeListOptions(options)
+	if normalized.FlatFamilyView {
+		// 公开面一期平铺口径：只查账户行（含子账户），不返回父容器，也不
+		// 进入父子混排管线（父子账户设计 §1.3/§15）。
+		return s.listPageAccounts(ctx, access, options)
+	}
+	if normalized.FamilyID != "" {
+		return s.listPageAccounts(ctx, access, options)
+	}
+	return s.listPageWithFamilies(ctx, access, options, normalized)
+}
+
+func (s *Store) listPageAccounts(ctx context.Context, access AccessScope, options ListOptions) (*ListPageResult, error) {
 	ctx = ensureCtx(ctx)
 	normalized := normalizeListOptions(options)
 	scoped := access.ManageableID()
@@ -1914,7 +1965,8 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 	}
 	normalized := normalizeListOptions(options)
 	now := isoMillis(s.now())
-	clauses := []string{"accounts.deleted_at IS NULL", "accounts.authorization_instance_authorization_id IS NULL"}
+	clauses := []string{"accounts.deleted_at IS NULL", "accounts.authorization_instance_authorization_id IS NULL",
+		"accounts.family_id IS NULL"}
 	args := []any{}
 	if scoped != "" {
 		clauses = append(clauses, "accounts.system_account_id = ?")

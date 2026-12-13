@@ -20,35 +20,47 @@ type SchedulingExclusions struct {
 	ExcludedAccountIDs []string
 }
 
-// DispatchPriorityTier 与 gatewaycircuit.dispatchPriorityTier 的四元
-// modelRank:fallbackRank:superRank:priority 对齐（设计 5.1：tier 沿用引擎既有
-// 四元组，不得折算为 account.Priority 数值）。
+// DispatchPriorityTier 与 gatewayAccountDispatchPriorityTier 的七元复合键
+// 对齐（父子账户设计 §9.2）：modelRank → 族级 fallback/super/tier → 子账户
+// fallback/super/priority。层序沿用引擎既有 tier 函数，不得折算为账户
+// Priority 数值；独立账户的自身键由族级三键承载、子账户三键为零。
 type DispatchPriorityTier struct {
-	ModelRank    int64
-	FallbackRank int64
-	SuperRank    int64
-	Priority     int64
+	ModelRank          int64
+	FamilyFallbackRank int64
+	FamilySuperRank    int64
+	FamilyTier         int64
+	ChildFallbackRank  int64
+	ChildSuperRank     int64
+	ChildPriority      int64
 }
 
-// String 按 gatewaycircuit.dispatchPriorityTier 的 "model:fallback:super:priority"
+// String 按 gatewayAccountDispatchPriorityTier 的
+// "model:familyFallback:familySuper:familyTier:childFallback:childSuper:childPriority"
 // 形状输出（审计字段与既有 tier 口径一致）。
 func (t DispatchPriorityTier) String() string {
 	return strconv.FormatInt(t.ModelRank, 10) + ":" +
-		strconv.FormatInt(t.FallbackRank, 10) + ":" +
-		strconv.FormatInt(t.SuperRank, 10) + ":" +
-		strconv.FormatInt(t.Priority, 10)
+		strconv.FormatInt(t.FamilyFallbackRank, 10) + ":" +
+		strconv.FormatInt(t.FamilySuperRank, 10) + ":" +
+		strconv.FormatInt(t.FamilyTier, 10) + ":" +
+		strconv.FormatInt(t.ChildFallbackRank, 10) + ":" +
+		strconv.FormatInt(t.ChildSuperRank, 10) + ":" +
+		strconv.FormatInt(t.ChildPriority, 10)
 }
 
 // parseDispatchPriorityTier 解析 gatewayAccountDispatchPriorityTier 的产出
-// （单一 tier 口径：四元组由既有函数计算，这里只做形状转换；该函数输出恒为
-// "m:f:s:p"，解析失败仅可能来自非引擎产出的手工输入，回落零值）。
+// （单一 tier 口径：七元组由既有函数计算，这里只做形状转换；该函数输出恒为
+// 七段，解析失败仅可能来自非引擎产出的手工输入，回落零值）。
 func parseDispatchPriorityTier(raw string) DispatchPriorityTier {
 	parts := strings.Split(raw, ":")
-	if len(parts) != 4 {
+	if len(parts) != 7 {
 		return DispatchPriorityTier{}
 	}
 	var tier DispatchPriorityTier
-	values := [4]*int64{&tier.ModelRank, &tier.FallbackRank, &tier.SuperRank, &tier.Priority}
+	values := [7]*int64{
+		&tier.ModelRank, &tier.FamilyFallbackRank, &tier.FamilySuperRank,
+		&tier.FamilyTier, &tier.ChildFallbackRank, &tier.ChildSuperRank,
+		&tier.ChildPriority,
+	}
 	for i, part := range parts {
 		value, err := strconv.ParseInt(part, 10, 64)
 		if err != nil {

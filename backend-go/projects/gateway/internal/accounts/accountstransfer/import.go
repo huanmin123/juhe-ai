@@ -67,6 +67,8 @@ type ImportSummary struct {
 	Accounts ImportAccountsSummary `json:"accounts"`
 	Proxies  ImportProxiesSummary  `json:"proxies"`
 	Groups   ImportGroupsSummary   `json:"groups"`
+	// Families 是 v5 嵌套导入的父容器汇总；v4 文档省略，保持既有响应形状。
+	Families *ImportFamiliesSummary `json:"families,omitempty"`
 }
 
 // ImportItem mirrors AccountImportItem.
@@ -95,6 +97,8 @@ type ImportItem struct {
 	Messages     []string `json:"messages"`
 	Warnings     []string `json:"warnings"`
 	AccountID    *string  `json:"accountId,omitempty"`
+	// FamilyID 是 v5 子账户条目所属父容器（执行成功后回填）；独立账户为空。
+	FamilyID *string `json:"familyId,omitempty"`
 }
 
 // ImportProxyItem mirrors AccountImportProxyItem.
@@ -117,6 +121,7 @@ type ImportResult struct {
 	Imported  bool                `json:"imported"`
 	Summary   ImportSummary       `json:"summary"`
 	Accounts  []ImportItem        `json:"accounts"`
+	Families  []ImportFamilyItem  `json:"families,omitempty"`
 	Proxies   []ImportProxyItem   `json:"proxies"`
 	Messages  []string            `json:"messages"`
 	Source    ImportSourceSummary `json:"source"`
@@ -389,6 +394,9 @@ type NormalizedImportAccount struct {
 	// backgroundProbeEnabled 是导入包的后台自动探测总开关（总开关设计 §8）：
 	// nil = 未提交（缺省开启，行为零变化）；显式关闭落手动模式导入语义。
 	backgroundProbeEnabled *bool
+	// temporaryUnavailableContinuousProbeEnabled 是父层共享配置的持续探活
+	// 开关（v5 族导入）；独立账户导入仍按既有列默认值处理。
+	temporaryUnavailableContinuousProbeEnabled *bool
 
 	// Messages aliases the plan item's message list (Node aliases
 	// item.messages into the normalized source).
@@ -418,6 +426,7 @@ type importAccountPlan struct {
 type ImportPlan struct {
 	result             *ImportResult
 	accounts           []importAccountPlan
+	families           []importFamilyPlan
 	proxies            []importProxyPlan
 	groupIDsByKey      map[string]string
 	groupNamesToCreate map[string]ImportGroupCreatePlan
@@ -542,7 +551,7 @@ func (s *Service) buildImportPlan(ctx context.Context, data any, sourceMode stri
 	result.Source = source
 
 	validationMessages := []string{}
-	rawAccounts, rawProxies, documentVersion, ok := validateImportRoot(adaptedData, &validationMessages)
+	rawAccounts, rawFamilies, rawProxies, documentVersion, ok := validateImportRoot(adaptedData, &validationMessages)
 	if !ok {
 		result.Messages = append(result.Messages, validationMessages...)
 		return emptyPlan, nil
@@ -558,24 +567,66 @@ func (s *Service) buildImportPlan(ctx context.Context, data any, sourceMode stri
 	groupIDsByKey := map[string]string{}
 	groupNamesToCreate := map[string]ImportGroupCreatePlan{}
 	accounts := make([]importAccountPlan, 0, len(rawAccounts))
-	for index, raw := range rawAccounts {
-		plan, err := s.planImportAccount(ctx, raw, index+1, planCtx, proxyByRef, groupIDsByKey, groupNamesToCreate)
+	allPlans := make([]*importAccountPlan, 0, len(rawAccounts))
+	nextAccountIndex := 1
+	for _, raw := range rawAccounts {
+		plan, err := s.planImportAccount(ctx, raw, nextAccountIndex, planCtx, proxyByRef, groupIDsByKey, groupNamesToCreate)
 		if err != nil {
 			return nil, err
 		}
+		nextAccountIndex++
 		accounts = append(accounts, plan)
 	}
-	markDuplicateImportItems(accounts, planCtx.skipDuplicates())
+	for index := range accounts {
+		allPlans = append(allPlans, &accounts[index])
+	}
+	families := make([]importFamilyPlan, 0, len(rawFamilies))
+	for index, raw := range rawFamilies {
+		plan, err := s.planImportFamily(ctx, raw, index+1, planCtx, proxyByRef, groupIDsByKey, groupNamesToCreate, &nextAccountIndex)
+		if err != nil {
+			return nil, err
+		}
+		families = append(families, plan)
+	}
+	for familyIndex := range families {
+		for memberIndex := range families[familyIndex].members {
+			allPlans = append(allPlans, &families[familyIndex].members[memberIndex])
+		}
+	}
+	markDuplicateImportItems(allPlans, planCtx.skipDuplicates())
+	normalizeImportFamilyActions(families)
 
 	result.Proxies = renderImportProxyItems(proxyPlans)
 	result.Accounts = renderImportAccountItems(accounts)
-	result.Summary = buildImportSummary(result.Accounts, result.Proxies, groupNamesToCreate)
+	result.Families = renderImportFamilyItems(families)
+	allItems := append([]ImportItem{}, result.Accounts...)
+	for familyIndex := range result.Families {
+		allItems = append(allItems, result.Families[familyIndex].Members...)
+	}
+	result.Summary = buildImportSummary(allItems, result.Proxies, groupNamesToCreate)
+	familySummary := &ImportFamiliesSummary{Total: len(result.Families)}
+	for familyIndex := range result.Families {
+		switch result.Families[familyIndex].Action {
+		case ImportActionCreate:
+			familySummary.Create++
+		case ImportActionSkip:
+			familySummary.Skip++
+		default:
+			familySummary.Failed++
+		}
+	}
+	if len(result.Families) > 0 {
+		result.Summary.Families = familySummary
+	} else {
+		familySummary = &ImportFamiliesSummary{}
+	}
 	result.CanImport = result.Summary.Accounts.Failed == 0 &&
 		result.Summary.Proxies.Failed == 0 &&
+		familySummary.Failed == 0 &&
 		result.Summary.Accounts.Create > 0
 
 	return &ImportPlan{
-		result: result, accounts: accounts, proxies: proxyPlans,
+		result: result, accounts: accounts, families: families, proxies: proxyPlans,
 		groupIDsByKey: groupIDsByKey, groupNamesToCreate: groupNamesToCreate,
 		Options: rawOptions,
 	}, nil
@@ -586,17 +637,16 @@ func (s *Service) buildImportPlan(ctx context.Context, data any, sourceMode stri
 // importRootKeys 增加顶层 proxyPools（代理池设计 §8.4 导入协议）：第一版只读
 // 引用，不创建池；目标环境缺失/停用池时按账户级失败明确拒绝（不静默丢绑、
 // 不直连）。
-var importRootKeys = map[string]bool{"type": true, "version": true, "proxies": true, "proxyPools": true, "accounts": true}
+var importRootKeys = map[string]bool{"type": true, "version": true, "proxies": true, "proxyPools": true, "accounts": true, "families": true}
 
-// validateImportRoot 校验导入文档根形状并解析协议版本。v2（自定义模型与模型
-// 映射设计 §11.5，AI账户导入协议）：supportedModels 为 {model, matchMode}
-// 对象数组；v1（旧导出文件与适配器合成文档）：字符串数组逐项 exact。旧二进制
-// 拒绝 v2 不在本仓范围，不做运行时双读之外的反向兼容。
-func validateImportRoot(data any, messages *[]string) (rawAccounts, rawProxies []any, documentVersion int, ok bool) {
+// validateImportRoot 校验导入文档根形状并解析协议版本。v4 = 扁平 accounts；
+// v5 = 扁平 accounts + 嵌套 families[].members[]（AI账户父子账户设计 §10.4）。
+// 读取侧同时接受 v4 与 v5；v3 及更早明确拒绝。
+func validateImportRoot(data any, messages *[]string) (rawAccounts, rawFamilies, rawProxies []any, documentVersion int, ok bool) {
 	record, isRecord := data.(map[string]any)
 	if !isRecord {
 		*messages = append(*messages, "导入内容必须是 JSON 对象")
-		return nil, nil, 0, false
+		return nil, nil, nil, 0, false
 	}
 	appendUnknownImportFields(record, importRootKeys, "导入内容", messages)
 	if text, isText := record["type"].(string); !isText || text != AccountImportProtocolType {
@@ -605,17 +655,16 @@ func validateImportRoot(data any, messages *[]string) (rawAccounts, rawProxies [
 	version := 0
 	if rawVersion, isNumber := record["version"].(float64); isNumber {
 		candidate := int(rawVersion)
-		// 读取侧只接受 v4（2026-12-01 账户协议单选，不向后兼容）：v3 及更早
-		// 导入包没有协议字段（等于已不存在的「全部面」），明确拒绝。
-		if candidate == AccountImportProtocolVersion {
+		if candidate == AccountImportProtocolVersion || candidate == AccountImportProtocolVersionFamily {
 			version = candidate
 		}
 	}
 	if version == 0 {
-		*messages = append(*messages, fmt.Sprintf("version 必须是 %d（v3 及更早导入包已不再支持：一个账户恰好一个协议，请重新导出或在每个账户行补齐 protocolFace）", AccountImportProtocolVersion))
+		*messages = append(*messages, fmt.Sprintf("version 必须是 %d 或 %d（v3 及更早导入包已不再支持：一个账户恰好一个协议，请重新导出或在每个账户行补齐 protocolFace）",
+			AccountImportProtocolVersion, AccountImportProtocolVersionFamily))
 	}
 	if len(*messages) > 0 {
-		return nil, nil, 0, false
+		return nil, nil, nil, 0, false
 	}
 
 	rawProxies, _ = record["proxies"].([]any)
@@ -637,22 +686,48 @@ func validateImportRoot(data any, messages *[]string) (rawAccounts, rawProxies [
 			*messages = append(*messages, "accounts 必须是数组")
 		}
 	}
+	rawFamilies, _ = record["families"].([]any)
+	if _, exists := record["families"]; exists {
+		if version < AccountImportProtocolVersionFamily {
+			*messages = append(*messages, fmt.Sprintf("families 仅支持 version %d 导入包", AccountImportProtocolVersionFamily))
+		} else if _, isArray := record["families"].([]any); !isArray {
+			*messages = append(*messages, "families 必须是数组")
+		}
+	}
 	if len(*messages) > 0 {
-		return nil, nil, 0, false
+		return nil, nil, nil, 0, false
 	}
-	if len(rawAccounts) == 0 {
-		*messages = append(*messages, "accounts 至少需要 1 条账户")
-		return nil, nil, 0, false
+	if version < AccountImportProtocolVersionFamily && len(rawFamilies) > 0 {
+		*messages = append(*messages, fmt.Sprintf("families 仅支持 version %d 导入包", AccountImportProtocolVersionFamily))
+		return nil, nil, nil, 0, false
 	}
-	if len(rawAccounts) > MaxImportedAccounts {
-		*messages = append(*messages, fmt.Sprintf("accounts 单次最多导入 %d 条", MaxImportedAccounts))
-		return nil, nil, 0, false
+	totalAccounts := len(rawAccounts)
+	for _, rawFamily := range rawFamilies {
+		family, isObject := rawFamily.(map[string]any)
+		if !isObject {
+			continue
+		}
+		if members, isArray := family["members"].([]any); isArray {
+			totalAccounts += len(members)
+		}
+	}
+	if totalAccounts == 0 {
+		*messages = append(*messages, "accounts 或 families 至少需要 1 条账户")
+		return nil, nil, nil, 0, false
+	}
+	if totalAccounts > MaxImportedAccounts {
+		*messages = append(*messages, fmt.Sprintf("单次最多导入 %d 条账户（父子账户的成员计入）", MaxImportedAccounts))
+		return nil, nil, nil, 0, false
+	}
+	if len(rawFamilies) > MaxImportedAccounts {
+		*messages = append(*messages, fmt.Sprintf("families 单次最多导入 %d 个父容器", MaxImportedAccounts))
+		return nil, nil, nil, 0, false
 	}
 	if len(rawProxies) > MaxImportedProxies {
 		*messages = append(*messages, fmt.Sprintf("proxies 单次最多导入 %d 条", MaxImportedProxies))
-		return nil, nil, 0, false
+		return nil, nil, nil, 0, false
 	}
-	return rawAccounts, rawProxies, version, true
+	return rawAccounts, rawFamilies, rawProxies, version, true
 }
 
 func appendUnknownImportFields(record map[string]any, allowed map[string]bool, label string, messages *[]string) {
@@ -1433,7 +1508,7 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	}
 	// Parsed for validation parity only; the column default owns the effective
 	// value in this slice.
-	ImportOptionalBooleanField(record, "temporaryUnavailableContinuousProbeEnabled", "账户 temporaryUnavailableContinuousProbeEnabled", messages)
+	source.temporaryUnavailableContinuousProbeEnabled = ImportOptionalBooleanField(record, "temporaryUnavailableContinuousProbeEnabled", "账户 temporaryUnavailableContinuousProbeEnabled", messages)
 	// 后台自动探测总开关（总开关设计 §8 导入语义）：显式关闭落手动模式——
 	// 缺省状态改停用（保留「凭据未验证」安全门，预览消息提示手动启用），显式
 	// 状态仅允许 active / error / disabled，不产生 pending_test。
@@ -2142,10 +2217,10 @@ func accountImportGroupKey(name string) string {
 }
 
 // markDuplicateImportItems mirrors markDuplicateAccountImportItems.
-func markDuplicateImportItems(accounts []importAccountPlan, skipDuplicates bool) {
+func markDuplicateImportItems(accounts []*importAccountPlan, skipDuplicates bool) {
 	seenName := map[string]int{}
 	for index := range accounts {
-		plan := &accounts[index]
+		plan := accounts[index]
 		if plan.item.Action == ImportActionFailed {
 			continue
 		}
@@ -2159,6 +2234,36 @@ func markDuplicateImportItems(accounts []importAccountPlan, skipDuplicates bool)
 			plan.item.Messages = append(plan.item.Messages, fmt.Sprintf("与第 %d 条账户名称重复", first))
 		} else {
 			seenName[nameKey] = plan.source.index
+		}
+	}
+}
+
+// normalizeImportFamilyActions 把成员计划结果收敛到族级：族失败时全部成员
+// 一律按失败呈现（不留下“族失败但成员仍可创建”的矛盾预览），成员任一非
+// create 也让整族失败（2026-12-13 用户裁决：整族失败、其他族继续）。
+func normalizeImportFamilyActions(families []importFamilyPlan) {
+	for familyIndex := range families {
+		family := &families[familyIndex]
+		memberFailure := false
+		for memberIndex := range family.members {
+			if family.members[memberIndex].item.Action != ImportActionCreate {
+				memberFailure = true
+				break
+			}
+		}
+		if memberFailure && family.item.Action == ImportActionCreate {
+			family.item.Action = ImportActionFailed
+			family.item.Messages = append(family.item.Messages, "子账户计划失败，整族不会导入")
+		}
+		if family.item.Action == ImportActionCreate {
+			continue
+		}
+		for memberIndex := range family.members {
+			member := &family.members[memberIndex]
+			if member.item.Action == ImportActionCreate {
+				member.item.Action = ImportActionFailed
+				member.item.Messages = append(member.item.Messages, "所属族计划失败，子账户不会导入")
+			}
 		}
 	}
 }
@@ -2272,9 +2377,10 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 		createdProxyByRef[proxy.source.ref] = proxyID
 	}
 
-	// 2. Proxy refs created during this run resolve onto their accounts.
-	for index := range plan.accounts {
-		account := &plan.accounts[index]
+	// 2. Proxy refs created during this run resolve onto their accounts
+	//（族成员同样消费族级 proxyRef，必须一起解析）。
+	allPlans := importPlanAccountPointers(plan)
+	for _, account := range allPlans {
 		if account.item.Action != ImportActionCreate || account.source.proxyRef == "" || account.proxyProfileID != "" {
 			continue
 		}
@@ -2289,8 +2395,7 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 	for index := range plan.proxies {
 		proxyPlanByRef[plan.proxies[index].source.ref] = true
 	}
-	for index := range plan.accounts {
-		account := &plan.accounts[index]
+	for _, account := range allPlans {
 		if account.item.Action != ImportActionCreate || account.source.proxyRef == "" || account.proxyProfileID != "" {
 			continue
 		}
@@ -2315,8 +2420,7 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 			}
 			plan.result.Summary.Groups.Create--
 			plan.result.Summary.Groups.Failed++
-			for index := range plan.accounts {
-				account := &plan.accounts[index]
+			for _, account := range allPlans {
 				if account.source.groupName != "" &&
 					accountImportGroupKey(account.source.groupName) == key &&
 					account.item.Action == ImportActionCreate {
@@ -2378,11 +2482,32 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 		}
 	}
 
+	// 6. Families: parent + members in one transaction; conflict/error rolls
+	// back the whole family and continues with the next one.
+	s.executeImportFamilyPlan(ctx, plan, access)
+
 	plan.result.Accounts = renderImportAccountItems(plan.accounts)
+	plan.result.Families = renderImportFamilyItems(plan.families)
 	plan.result.Proxies = renderImportProxyItems(plan.proxies)
+	recountImportPlanSummary(plan)
 	plan.result.Imported = true
 	plan.result.CanImport = false
 	return nil
+}
+
+// importPlanAccountPointers 汇总独立账户与族成员的指针，供代理解析/分组
+// 失败等执行前阶段统一处理。
+func importPlanAccountPointers(plan *ImportPlan) []*importAccountPlan {
+	accounts := make([]*importAccountPlan, 0, len(plan.accounts))
+	for index := range plan.accounts {
+		accounts = append(accounts, &plan.accounts[index])
+	}
+	for familyIndex := range plan.families {
+		for memberIndex := range plan.families[familyIndex].members {
+			accounts = append(accounts, &plan.families[familyIndex].members[memberIndex])
+		}
+	}
+	return accounts
 }
 
 // PlanSkipDuplicates mirrors PlanSkipDuplicates (facade tests call it directly).
@@ -2489,6 +2614,9 @@ func ImportCreateInput(source *NormalizedImportAccount, groupID, proxyProfileID,
 	// M2 导入严格校验：包内推导域随创建负载落列，执行链经 Store.Create 对
 	// ⊆ allowed 重验（不信任预览结果）。
 	input.CapabilityDomain = source.capabilityDomain
+	if source.temporaryUnavailableContinuousProbeEnabled != nil {
+		input.TemporaryUnavailableContinuousProbeEnabled = source.temporaryUnavailableContinuousProbeEnabled
+	}
 	if source.backgroundProbeEnabled != nil && !*source.backgroundProbeEnabled {
 		// 手动模式导入（总开关设计 §8）：开关随负载落列；状态不 remap——
 		// active 保持 active（显式提交即账户所有者选择，凭据安全门已由缺省

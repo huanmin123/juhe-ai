@@ -37,19 +37,28 @@ func hqCandidate(label string, tier GatewayAccountConfigurationTier, mutate func
 func baseOf(payload HotQualityCandidatePayload) HotQualityCandidate { return payload.Candidate }
 
 func normalTier() GatewayAccountConfigurationTier {
-	return GatewayAccountConfigurationTier{ModelMatchRank: 0, FallbackEnabled: false, SuperPriorityEnabled: false, Priority: 0}
+	return GatewayAccountConfigurationTier{ModelMatchRank: 0}
 }
 
 func fallbackTier() GatewayAccountConfigurationTier {
-	return GatewayAccountConfigurationTier{ModelMatchRank: 1, FallbackEnabled: true, SuperPriorityEnabled: false, Priority: 0}
+	return GatewayAccountConfigurationTier{
+		ModelMatchRank:        1,
+		FallbackEnabled:       true,
+		FamilyFallbackEnabled: true,
+	}
 }
 
 func TestGatewayAccountConfigurationTierKey(t *testing.T) {
-	key, err := GatewayAccountConfigurationTierKey(GatewayAccountConfigurationTier{ModelMatchRank: 2, FallbackEnabled: true, SuperPriorityEnabled: false, Priority: -3})
+	key, err := GatewayAccountConfigurationTierKey(GatewayAccountConfigurationTier{
+		ModelMatchRank:        2,
+		FallbackEnabled:       true,
+		FamilyFallbackEnabled: true,
+		FamilyTier:            -3,
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if key != "model=2|fallback=1|super=0|priority=-3" {
+	if key != "model=2|familyFallback=1|familySuper=0|familyTier=-3|fallback=0|super=0|priority=0" {
 		t.Fatalf("key = %s", key)
 	}
 	if _, err := GatewayAccountConfigurationTierKey(GatewayAccountConfigurationTier{ModelMatchRank: -1}); err == nil || err.Error() != "modelMatchRank 不能为负数" {
@@ -286,6 +295,43 @@ func TestDecideHotQualityCandidateSoftBusyWithinTier(t *testing.T) {
 	// 同层：非软忙即使更慢也排在软忙前；跨层：普通层软忙仍先于 fallback 层。
 	if strings.Join(labels, ",") != "idle-slow,soft-fast,fallback" {
 		t.Fatalf("labels = %v", labels)
+	}
+}
+
+func TestDecideHotQualityCandidateDoesNotCrossFamilyLayers(t *testing.T) {
+	// 父子账户设计 §9.2：质量重排只在同一配置层内生效，族级 tier 与族内子账户
+	// priority 都是层键的一部分；更快的低层候选不得越过上层候选。
+	quality := func(ewma float64) func(*HotQualityCandidate) {
+		return func(candidate *HotQualityCandidate) {
+			candidate.HotQuality = &HotQualitySelectionSnapshot{
+				SampleState:      HotQualitySampleKnown,
+				ReliabilityLevel: HotQualityReliabilityHealthy,
+				FirstByteEwma5m:  floatPtr(ewma),
+			}
+		}
+	}
+	familyAFirst := normalTier()
+	familyASecond := normalTier()
+	familyASecond.ChildPriority = 5
+	familyB := normalTier()
+	familyB.FamilyTier = 1
+	candidates := []HotQualityCandidatePayload{
+		hqCandidate("family-a-first-slow", familyAFirst, quality(500)),
+		hqCandidate("family-a-second-fast", familyASecond, quality(100)),
+		hqCandidate("family-b-fastest", familyB, quality(50)),
+	}
+	decision, err := DecideHotQualityCandidate(DecideHotQualityCandidateInput[HotQualityCandidatePayload]{
+		RouteScopeKey: "scope", Mode: HotQualityModeCostFirst, Base: baseOf, Candidates: candidates,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	labels := make([]string, 0, len(decision.OrderedCandidates))
+	for _, payload := range decision.OrderedCandidates {
+		labels = append(labels, payload.Payload.label)
+	}
+	if strings.Join(labels, ",") != "family-a-first-slow,family-a-second-fast,family-b-fastest" {
+		t.Fatalf("质量重排跨越族层: %v", labels)
 	}
 }
 

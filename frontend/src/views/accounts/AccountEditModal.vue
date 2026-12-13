@@ -20,8 +20,10 @@
         {{ displayTitle }}
       </span>
       <div v-else class="modal-title-bar">
-        <span class="modal-title-static">{{ authorizedEditing ? '授权账户详情' : '编辑账户' }}</span>
+        <span class="modal-title-static">{{ authorizedEditing ? '授权账户详情' : (familyMember ? '编辑子账户' : '编辑账户') }}</span>
+        <span v-if="familyMember" class="modal-title-key">{{ familyMemberKeyPreview || 'Key 未返回' }}</span>
         <a-input
+          v-else
           v-model:value="form.name"
           class="modal-title-name"
           :disabled="authorizedEditing"
@@ -132,6 +134,8 @@
                 :proxy-options="proxyOptions"
                 :proxy-pools="proxyPools"
                 :proxy-options-loading="proxyOptionsLoading"
+                :inert="baselineReadonly"
+                :class="{ 'account-baseline-readonly': baselineReadonly }"
                 @proxy-options-dropdown="$emit('proxyOptionsDropdown', $event)"
                 @proxy-options-search="$emit('proxyOptionsSearch', $event)"
               />
@@ -228,14 +232,19 @@
                   <div v-else-if="advancedPending" class="advanced-loading">
                     <a-button type="primary" @click="emit('advanced-open')">加载高级配置</a-button>
                   </div>
-                  <div v-else class="advanced-section-stack">
+                  <div
+                    v-else
+                    class="advanced-section-stack"
+                    :inert="baselineReadonly"
+                    :class="{ 'account-baseline-readonly': baselineReadonly }"
+                  >
                       <AccountGptRequestOverridesSection
                         v-if="!isMediaDomain"
                         :form="form"
                         :model-options="modelOptions"
                         :models-loading="modelsLoading"
                         :protocol-code="selectedProtocolProfile?.protocolCode"
-                        :readonly="authorizedEditing"
+                        :readonly="authorizedEditing || baselineReadonly"
                       />
 
                       <AccountStrategySection
@@ -244,7 +253,7 @@
                         :mapping-source-model-options="mappingSourceModelOptions"
                         :mapping-upstream-model-options="mappingUpstreamModelOptions"
                         :selected-protocol-profile="selectedProtocolProfile"
-                        :authorized-editing="authorizedEditing"
+                        :authorized-editing="authorizedEditing || baselineReadonly"
                         @mapping-source-model-options-open="$emit('mapping-model-options-open', $event)"
                         @mapping-source-model-options-search="$emit('mapping-model-options-search', $event)"
                       />
@@ -267,7 +276,7 @@
                     <a-button type="primary" @click="emit('advanced-open')">加载高级配置</a-button>
                   </div>
                   <div v-else class="advanced-section-stack">
-                      <section class="form-section probe-toggle-row">
+                      <section class="form-section probe-toggle-row" :inert="baselineReadonly" :class="{ 'account-baseline-readonly': baselineReadonly }">
                         <div class="probe-toggle-label">
                           <span>后台自动探测</span>
                           <a-tooltip title="关闭后系统不再自动检查/恢复本账户；手动测试和真实请求不受影响。特供、锁死等依赖自动恢复的功能将不可用。">
@@ -283,7 +292,7 @@
                         />
                       </section>
 
-                      <section v-if="!isMediaDomain" class="form-section probe-toggle-row">
+                      <section v-if="!isMediaDomain" class="form-section probe-toggle-row" :inert="baselineReadonly" :class="{ 'account-baseline-readonly': baselineReadonly }">
                         <div class="probe-toggle-label">
                           <span>持续恢复探活</span>
                           <a-tooltip :title="continuousProbeTooltipText">
@@ -358,6 +367,8 @@
                       <AccountExtraInfoSection
                         :form="form"
                         :readonly="authorizedEditing"
+                        :inert="baselineReadonly"
+                        :class="{ 'account-baseline-readonly': baselineReadonly }"
                       />
 
                       <AccountBalanceQuerySection
@@ -389,6 +400,8 @@
                         :form="form"
                         :readonly="authorizedEditing"
                         :peak-presets="providerPeakPresets"
+                        :inert="baselineReadonly"
+                        :class="{ 'account-baseline-readonly': baselineReadonly }"
                       />
                     </div>
                 </AccountAdvancedCard>
@@ -414,11 +427,17 @@
                         v-model:error-handling-rule-overrides="form.errorHandlingRuleOverrides"
                         :inherited-error-policy-rules="inheritedErrorPolicyRules"
                         :readonly="authorizedEditing"
+                        :inert="baselineReadonly"
+                        :keep-expanded="baselineReadonly"
+                        :class="{ 'account-baseline-readonly': baselineReadonly }"
                       />
 
                       <AccountResponseInspectionPolicyCard
                         v-model:rules="responseInspectionRules"
                         :readonly="authorizedEditing"
+                        :inert="baselineReadonly"
+                        :keep-expanded="baselineReadonly"
+                        :class="{ 'account-baseline-readonly': baselineReadonly }"
                       />
                     </div>
                 </AccountAdvancedCard>
@@ -641,7 +660,7 @@
 <script setup lang="ts">
 import { FlagOutlined, HeartOutlined, QuestionCircleOutlined, ScheduleOutlined, SlidersOutlined, SwapOutlined, WalletOutlined } from '@ant-design/icons-vue'
 import { Modal } from 'ant-design-vue'
-import { computed, ref, watch } from 'vue'
+import { computed, provide, ref, watch } from 'vue'
 
 import { message } from '@/lib/antd'
 import { formatDateTime } from '@/shared/formatters'
@@ -661,6 +680,7 @@ import AccountGroupField from './AccountGroupField.vue'
 import AccountProxyField from './AccountProxyField.vue'
 import AccountResponseInspectionPolicyCard from './AccountResponseInspectionPolicyCard.vue'
 import AccountStrategySection from './AccountStrategySection.vue'
+import { ACCOUNT_BASELINE_READONLY_KEY } from './accountBaselineReadonly'
 import { statusText } from './accountFormatters'
 import {
   defaultAccountEndpointModes,
@@ -668,6 +688,7 @@ import {
 } from './accountEndpointModes'
 import { DEFAULT_ACCOUNT_CONCURRENCY_LIMIT } from './accountOptions'
 import { accountValidationErrorStep, validateAccountSaveForm } from './accountSavePayload'
+import { accountKeyPreview } from './accountBasicFormatters'
 import { capabilityDomainIsMedia, capabilityDomainSupportsDeclaration, profileSupportsCapabilityDomain } from './accountCapabilityDomains'
 import { applyMediaCreateDefaults } from './accountMediaCreateDefaults'
 import { isVolcengineProviderCode } from '@/shared/providerProtocol'
@@ -739,6 +760,8 @@ const props = withDefaults(defineProps<{
   confirmLoading: boolean
   credentialTitle: string
   editing: boolean
+  /** 子账户编辑形态：父基线共享字段（Base URL、分组、代理等）在本弹窗只读，由父账户编辑统一维护；Key、调度参数等专属字段保持可编辑。 */
+  familyMember?: boolean
   form: AccountFormModel
   groupOptions: SelectOption[]
   groupOptionsLoading: boolean
@@ -780,6 +803,7 @@ const props = withDefaults(defineProps<{
   balanceQueryLoading: false,
   capabilityDomain: 'chat',
   cloning: false,
+  familyMember: false,
   domainProtocolLocked: false,
   domainProtocolLoading: false,
   domainProtocolOptions: () => [],
@@ -789,6 +813,24 @@ const props = withDefaults(defineProps<{
   testButtonDisabled: false,
   testLoading: false
 })
+
+// 子账户编辑（父子账户家族）形态：父基线共享字段只读标记。弹窗模板内的只读区域
+// 直接绑定，混排子组件（AccountApiKeySection / AccountGroupField / AccountMetaFields）
+// 经 provide/inject 注入后各自标记内部只读字段；familyMember 缺省 false 时不加
+// inert 与置灰，新建/克隆/普通编辑行为与 DOM 均不变。只读范围与规则写在设计文档
+// §13.3，弹窗里不放说明文案（2026-12-12 用户裁决）。策略与模型（账号模型别名、
+// 上游请求覆盖）由父账户统一维护，同样只读；子账户专属字段（Key、状态、调度参数、
+// 锁死配置、余额查询配置、说明等）保持可编辑，2026-12-12 用户裁决：子账户能配置的
+// 字段不禁用。
+const baselineReadonly = computed(() => Boolean(props.familyMember))
+provide(ACCOUNT_BASELINE_READONLY_KEY, baselineReadonly)
+
+// 子账户没有可编辑名称：标题显示已保存 Key 的掩码（首 8 位 + ... + 末 8 位），
+// 与成员页「API Key」列同源；接口未返回预览且详情没有明文 Key 时显示占位。
+const familyMemberKeyPreview = computed(() => props.accountDetail?.apiKeyPreview
+  || accountKeyPreview(typeof props.accountDetail?.credentials?.api_key === 'string'
+    ? props.accountDetail.credentials.api_key
+    : props.form.apiKey))
 
 // 媒体域（video/audio/image）分发开关：三段式表单与对话双形态互斥。
 const isMediaDomain = computed(() =>
@@ -1308,6 +1350,18 @@ const emit = defineEmits<{
   background: var(--juhe-surface);
 }
 
+.modal-title-key {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--juhe-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--juhe-fg);
+}
+
 .modal-title-chip {
   display: inline-flex;
   align-items: center;
@@ -1457,6 +1511,23 @@ const emit = defineEmits<{
   margin: 16px 2px 0;
   color: var(--juhe-faint);
   font-size: 12px;
+}
+
+/* ---- 子账户编辑（familyMember）父基线只读区：inert 负责阻断鼠标与键盘交互，这里只做置灰视觉 ---- */
+
+/* 被标记元素分布在 AccountApiKeySection / AccountGroupField / AccountMetaFields
+   等子组件模板里，规则须全局生效（:global）。 */
+:global(.account-baseline-readonly) {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+
+/* 只读形态下两张规则卡保持展开以显示规则行；卡内的编辑动作与空状态里的添加按钮不显示。 */
+:global(.account-baseline-readonly .error-policy-actions),
+:global(.account-baseline-readonly .response-policy-actions),
+:global(.account-baseline-readonly .rule-actions),
+:global(.account-baseline-readonly .ant-empty-footer) {
+  display: none;
 }
 
 .lock-runtime-state {

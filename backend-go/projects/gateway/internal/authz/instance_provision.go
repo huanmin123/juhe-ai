@@ -120,7 +120,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		protocolFace            string
 	}
 	err = tx.QueryRowContext(ctx, s.bind(`SELECT `+sourceAccountColumns+` FROM `+s.table("accounts")+`
-		WHERE id = ? AND deleted_at IS NULL LIMIT 1`), in.SourceAccountID).
+		WHERE id = ? AND deleted_at IS NULL AND family_id IS NULL LIMIT 1`), in.SourceAccountID).
 		Scan(&source.connectionDriverCode, &source.protocolCode,
 			&source.protocolVersion, &source.name, &source.concurrencyLimit,
 			&source.rpmLimit,

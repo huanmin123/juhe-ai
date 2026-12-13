@@ -95,9 +95,14 @@
             <strong>{{ previewResult.summary.groups.create }}</strong>
             <em>将自动创建</em>
           </div>
-          <div class="summary-item" :class="{ danger: previewResult.summary.accounts.failed || previewResult.summary.proxies.failed }">
+          <div v-if="previewResult.summary.families" class="summary-item">
+            <span>父账户</span>
+            <strong>{{ previewResult.summary.families.create }}</strong>
+            <em>将创建 / 共 {{ previewResult.summary.families.total }}</em>
+          </div>
+          <div class="summary-item" :class="{ danger: previewResult.summary.accounts.failed || previewResult.summary.proxies.failed || previewResult.summary.families?.failed }">
             <span>错误</span>
-            <strong>{{ previewResult.summary.accounts.failed + previewResult.summary.proxies.failed }}</strong>
+            <strong>{{ previewResult.summary.accounts.failed + previewResult.summary.proxies.failed + (previewResult.summary.families?.failed ?? 0) }}</strong>
             <em>修正后再导入</em>
           </div>
         </div>
@@ -155,6 +160,30 @@
           </template>
         </a-table>
 
+        <!-- v5 嵌套父子账户预览（父子账户设计 §10.4）：父容器单独成表，成员不进入
+             顶层账户表；成员失败原因汇总到父行提示，避免只显示父行“校验通过”。 -->
+        <a-table
+          v-if="previewResult.families?.length"
+          class="proxy-preview-table"
+          size="small"
+          :columns="familyColumns"
+          :data-source="previewResult.families"
+          :pagination="false"
+          row-key="index"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'members'">
+              <span>{{ record.members.length }} 个</span>
+            </template>
+            <template v-else-if="column.key === 'action'">
+              <a-tag :color="actionColor(record.action)">{{ actionText(record.action) }}</a-tag>
+            </template>
+            <template v-else-if="column.key === 'message'">
+              <span :class="{ 'row-error': record.messages.length || familyMemberErrors(record) }">{{ familyItemMessage(record) }}</span>
+            </template>
+          </template>
+        </a-table>
+
         <a-table
           v-if="previewResult.proxies.length"
           class="proxy-preview-table"
@@ -208,7 +237,7 @@ import { api } from '@/api/client'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { copyTextToClipboard } from '@/shared/clipboard'
 import { providerDisplayName } from '@/shared/providerDisplay'
-import type { AccountImportItem, AccountImportOptions, AccountImportPoolItem, AccountImportProxyItem, AccountImportResult, AccountImportSourceMode } from '@/types/domain'
+import type { AccountImportFamilyItem, AccountImportItem, AccountImportOptions, AccountImportPoolItem, AccountImportProxyItem, AccountImportResult, AccountImportSourceMode } from '@/types/domain'
 import {
   ACCOUNT_CAPABILITY_DOMAINS,
   ACCOUNT_CAPABILITY_DOMAIN_LABELS,
@@ -294,6 +323,22 @@ function accountItemMessage(item: AccountImportItem): string {
   if (item.action !== 'create' || !domain || domain === 'chat') return base
   return base === '校验通过' ? MEDIA_IMPORT_PENDING_NOTICE : `${base}；${MEDIA_IMPORT_PENDING_NOTICE}`
 }
+
+// v5 父行提示：单条成员失败不要被父行「校验通过」掩盖，最多列两个成员原因。
+function familyMemberErrors(item: AccountImportFamilyItem): boolean {
+  return item.members.some((member) => member.action === 'failed' || member.messages.length > 0)
+}
+
+function familyItemMessage(item: AccountImportFamilyItem): string {
+  const parts = [itemMessage(item), `${item.members.length} 个成员`]
+  for (const member of item.members) {
+    if (member.action !== 'failed' && member.messages.length === 0) continue
+    const label = member.name ?? member.ref ?? `#${member.index}`
+    parts.push(`${label}：${member.messages.join('；')}`)
+    if (parts.length >= 4) break
+  }
+  return parts.join('；')
+}
 const options = reactive<Required<AccountImportOptions>>({
   createMissingGroups: true,
   createMissingProxies: true,
@@ -312,10 +357,10 @@ const sourceEditorTitle = computed(() => sourceMode.value === 'native' ? '导入
 const sourcePlaceholder = computed(() => sourceMode.value === 'cpa'
   ? '粘贴 CLIProxyAPI config.yaml 或 Codex auth JSON'
   : sourceMode.value === 'native'
-    ? '粘贴 juhe-ai-account-import v4 JSON'
+    ? '粘贴 juhe-ai-account-import v4 / v5 JSON'
     : `粘贴 ${sourceModeLabel(sourceMode.value)} 的 JSON 数据`)
 const sourceDescription = computed(() => sourceMode.value === 'native'
-  ? '原生模式只接受 juhe-ai-account-import v4 JSON，并保持严格字段校验；每个对话域账户必须声明唯一 protocolFace，v3 及更早导入包不再支持。'
+  ? '原生模式接受 juhe-ai-account-import v4 / v5 JSON，并保持严格字段校验；v5 支持 families 嵌套父子账户，每个对话域账户必须声明唯一 protocolFace，v3 及更早导入包不再支持。'
   : `${sourceModeLabel(sourceMode.value)} 模式只提取可确认的 OpenAI API Key 账户；OAuth 账户已退役，不支持的供应商和非核心字段会在预览中跳过或计数忽略。`)
 const sourceGuide = computed(() => {
   if (sourceMode.value === 'native') return aiConversionPrompt
@@ -382,6 +427,15 @@ const accountColumns = [
   { title: '提示', key: 'message', width: 260 }
 ]
 
+const familyColumns = [
+  { title: '#', dataIndex: 'index', key: 'index', width: 64 },
+  { title: '父账户名称', dataIndex: 'name', key: 'name', width: 180 },
+  { title: '分组', dataIndex: 'groupName', key: 'groupName', width: 140 },
+  { title: '成员', key: 'members', width: 90 },
+  { title: '动作', key: 'action', width: 100 },
+  { title: '提示', key: 'message' }
+]
+
 const proxyColumns = [
   { title: '#', dataIndex: 'index', key: 'index', width: 64 },
   { title: '代理 ref', dataIndex: 'ref', key: 'ref', width: 160 },
@@ -422,7 +476,7 @@ async function copySourceExample() {
 
 function downloadProtocolMarkdown() {
   const timestamp = new Date().toISOString().slice(0, 10)
-  downloadTextFile(`juhe-ai-account-import-v4-${timestamp}.md`, accountImportProtocolMarkdown, 'text/markdown;charset=utf-8')
+  downloadTextFile(`juhe-ai-account-import-v4-v5-${timestamp}.md`, accountImportProtocolMarkdown, 'text/markdown;charset=utf-8')
   message.success('协议说明 Markdown 已导出')
 }
 
@@ -453,11 +507,16 @@ async function confirmImport() {
       ? await api.accounts.importConfirm(payload, props.scopeParams)
       : await api.myAccounts.importConfirm(payload)
     const created = previewResult.value.summary.accounts.create
+    const createdFamilies = previewResult.value.summary.families?.create ?? 0
     const skipped = previewResult.value.summary.accounts.skip
     const sourceSkipped = previewResult.value.source.skipped
-    message.success(`导入完成：创建 ${created} 个账户，跳过 ${skipped + sourceSkipped} 个`)
+    const familyText = createdFamilies > 0 ? `、${createdFamilies} 个父账户` : ''
+    message.success(`导入完成：创建 ${created} 个账户${familyText}，跳过 ${skipped + sourceSkipped} 个`)
     emit('imported')
-    if (previewResult.value.summary.accounts.failed === 0) {
+    const failed = previewResult.value.summary.accounts.failed
+      + previewResult.value.summary.proxies.failed
+      + (previewResult.value.summary.families?.failed ?? 0)
+    if (failed === 0) {
       emit('update:open', false)
     }
   } catch (error) {

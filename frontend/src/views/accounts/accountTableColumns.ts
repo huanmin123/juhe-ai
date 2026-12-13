@@ -36,6 +36,20 @@ export function accountColumnSortOrder(sorts: AccountListSortParam[], field: Acc
   return sort.order === 'asc' ? 'ascend' : 'descend'
 }
 
+/**
+ * 给已套用列设置的列换一套排序状态：表头的排序方向跟随调用方给的 sorts，而不是
+ * 列定义里烘进去的那一份（成员页的列排序独立于主列表的服务端排序状态）。
+ */
+export function withAccountTableSortOrder(
+  columns: Array<Record<string, unknown>>,
+  sorts: AccountListSortParam[]
+): Array<Record<string, unknown>> {
+  return columns.map((column) => {
+    const field = typeof column.key === 'string' ? accountSortFieldFromColumn(column.key) : undefined
+    return field ? { ...column, sortOrder: accountColumnSortOrder(sorts, field) } : column
+  })
+}
+
 export function normalizeAccountTableSorts(sorts: ResponsiveDataListSort[]): AccountListSortParam[] {
   const mappedSorts = sorts
     .map((sort) => {

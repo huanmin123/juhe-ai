@@ -46,7 +46,8 @@ func (s *Store) resolveResource(ctx context.Context, q revisionQueryer, resource
 		var expiry sql.NullString
 		err := q.QueryRowContext(ctx, `SELECT id, system_account_id, account_expires_at
 			FROM juhe_business.accounts
-			WHERE id = $1 AND deleted_at IS NULL AND authorization_instance_authorization_id IS NULL`, resourceID).
+			WHERE id = $1 AND deleted_at IS NULL AND authorization_instance_authorization_id IS NULL
+				AND family_id IS NULL`, resourceID).
 			Scan(&info.ID, &info.OwnerID, &expiry)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil

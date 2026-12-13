@@ -163,7 +163,7 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 		`CREATE TABLE groups (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, enabled INTEGER NOT NULL, group_type TEXT, group_kind TEXT NOT NULL DEFAULT 'standard', scheduling_policy_json TEXT)`,
 		`CREATE TABLE super_group_members (id TEXT PRIMARY KEY, super_group_id TEXT NOT NULL, member_group_id TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		`CREATE TABLE accounts (
-			id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL,
+			id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, family_id TEXT,
 			connection_driver_code TEXT, health_check_connection_id TEXT,
 			name TEXT NOT NULL, status TEXT NOT NULL,
 			capability_domain TEXT NOT NULL DEFAULT 'chat', schedulable INTEGER NOT NULL DEFAULT 1,
@@ -198,6 +198,18 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			enabled INTEGER NOT NULL, account_authorization_id TEXT,
 			local_priority INTEGER, local_super_priority_enabled INTEGER NOT NULL DEFAULT 0,
 			local_fallback_enabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
+		// 父子账户候选窗口 LEFT JOIN 的族容器夹具（revision 47 同构去 FK）。
+		`CREATE TABLE account_families (
+			id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, name TEXT NOT NULL,
+			base_url TEXT NOT NULL DEFAULT '', group_id TEXT, account_expires_at TEXT,
+			provider_code TEXT NOT NULL DEFAULT 'gpt', protocol_family TEXT NOT NULL DEFAULT 'openai',
+			connection_preset_code TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat',
+			shared_config TEXT NOT NULL DEFAULT '{}', family_tier INTEGER NOT NULL DEFAULT 0,
+			super_priority_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+			fallback_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+			lock_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+			config_revision INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT, updated_at TEXT, deleted_at TEXT)`,
 		`CREATE TABLE route_strategies (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, name TEXT, mode TEXT NOT NULL, config_json TEXT, status TEXT NOT NULL)`,
 		`CREATE TABLE route_strategy_groups (
 			id TEXT PRIMARY KEY, route_strategy_id TEXT NOT NULL, system_account_id TEXT NOT NULL,
@@ -1541,7 +1553,8 @@ func seedChainSelectorDB(t *testing.T) *sql.DB {
 	statements := []string{
 		`CREATE TABLE groups (id TEXT PRIMARY KEY, system_account_id TEXT, enabled INTEGER, group_type TEXT, group_kind TEXT NOT NULL DEFAULT 'standard', scheduling_policy_json TEXT)`,
 		`CREATE TABLE super_group_members (id TEXT PRIMARY KEY, super_group_id TEXT NOT NULL, member_group_id TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, connection_driver_code TEXT, name TEXT, status TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', schedulable INTEGER, availability_schedule_gate INTEGER, concurrency_limit INTEGER, rpm_limit INTEGER, priority INTEGER, super_priority_enabled INTEGER, fallback_enabled INTEGER, config_revision INTEGER, dispatch_revision INTEGER, last_health_success_at TEXT, credentials_encrypted TEXT, proxy_profile_id TEXT, proxy_pool_id TEXT, cooldown_until TEXT, last_error_message TEXT, last_error_code TEXT, stream_failure_count INTEGER, stream_failure_window_started_at TEXT, account_expires_at TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT, health_check_connection_id TEXT, authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT, authorization_instance_owner_system_account_id TEXT, deleted_at TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, family_id TEXT, connection_driver_code TEXT, name TEXT, status TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', schedulable INTEGER, availability_schedule_gate INTEGER, concurrency_limit INTEGER, rpm_limit INTEGER, priority INTEGER, super_priority_enabled INTEGER, fallback_enabled INTEGER, config_revision INTEGER, dispatch_revision INTEGER, last_health_success_at TEXT, credentials_encrypted TEXT, proxy_profile_id TEXT, proxy_pool_id TEXT, cooldown_until TEXT, last_error_message TEXT, last_error_code TEXT, stream_failure_count INTEGER, stream_failure_window_started_at TEXT, account_expires_at TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT, health_check_connection_id TEXT, authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT, authorization_instance_owner_system_account_id TEXT, deleted_at TEXT)`,
+		`CREATE TABLE account_families (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, name TEXT NOT NULL, base_url TEXT NOT NULL DEFAULT '', group_id TEXT, account_expires_at TEXT, provider_code TEXT NOT NULL DEFAULT 'gpt', protocol_family TEXT NOT NULL DEFAULT 'openai', connection_preset_code TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', shared_config TEXT NOT NULL DEFAULT '{}', family_tier INTEGER NOT NULL DEFAULT 0, super_priority_enabled BOOLEAN NOT NULL DEFAULT FALSE, fallback_enabled BOOLEAN NOT NULL DEFAULT FALSE, lock_enabled BOOLEAN NOT NULL DEFAULT FALSE, config_revision INTEGER NOT NULL DEFAULT 1, created_at TEXT, updated_at TEXT, deleted_at TEXT)`,
 		`CREATE TABLE group_accounts (account_id TEXT, system_account_id TEXT, group_id TEXT, account_authorization_id TEXT, local_priority INTEGER, local_super_priority_enabled INTEGER, local_fallback_enabled INTEGER, enabled INTEGER, created_at TEXT)`,
 		// v27 单形状夹具（同 seedChainBusinessSchema，列保持宽松：毒行用例需
 		// 能插入 NULL upstream_model 以触发装载器扫描失败）：catalog_model_id /

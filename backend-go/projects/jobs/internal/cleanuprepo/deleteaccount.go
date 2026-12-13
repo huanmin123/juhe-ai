@@ -138,7 +138,60 @@ func (s *DeletedAccountStore) CleanupExpired(ctx context.Context) (*retention.Ex
 	summary.DeletedRows = summary.PhysicallyDeletedAccounts + summary.PhysicallyDeletedAuthorizations +
 		summary.PhysicallyDeletedGrants + summary.PhysicallyDeletedGroupBindings
 	summary.LastTargetError = s.LastTargetError
+	// 父子账户一期（设计 §8.2）：子账户物理清理完成后，删除已软删且不再有
+	// 任何 accounts 行引用的父容器；异常空族/活子账户只告警，不静默删除。
+	if err := s.cleanupDeletedAccountFamilies(ctx); err != nil {
+		return nil, err
+	}
 	return summary, nil
+}
+
+// cleanupDeletedAccountFamilies 处理 account_families 的保留期清理：父容器
+// 已软删且全部子账户（含其他关联实例行）已物理删除后，删除父容器行；父容器
+// 未软删却无子账户、或父已软删仍有未删除子账户时 fail-closed，仅告警。
+func (s *DeletedAccountStore) cleanupDeletedAccountFamilies(ctx context.Context) error {
+	if _, err := s.Business.ExecContext(ctx, s.Business.Bind(fmt.Sprintf(`
+		DELETE FROM %s families
+		WHERE families.deleted_at IS NOT NULL
+			AND NOT EXISTS (
+				SELECT 1 FROM %s accounts WHERE accounts.family_id = families.id
+			)`, s.table("account_families"), s.table("accounts")))); err != nil {
+		return err
+	}
+	orphanRows, err := queryRows(ctx, s.Business, s.Business.Bind(fmt.Sprintf(`
+		SELECT families.id
+		FROM %s families
+		WHERE families.deleted_at IS NULL
+			AND NOT EXISTS (
+				SELECT 1 FROM %s accounts WHERE accounts.family_id = families.id
+			)
+		ORDER BY families.id ASC
+		LIMIT ?`, s.table("account_families"), s.table("accounts"))), DeletedAccountPhysicalCleanupBatchSize)
+	if err != nil {
+		return err
+	}
+	for _, row := range orphanRows {
+		slog.Warn("父账户没有子账户且未软删，保留期清理 fail-closed 不删除",
+			"event", "account_family_empty_active", "familyId", textOf(row["id"]))
+	}
+	liveRows, err := queryRows(ctx, s.Business, s.Business.Bind(fmt.Sprintf(`
+		SELECT families.id
+		FROM %s families
+		WHERE families.deleted_at IS NOT NULL
+			AND EXISTS (
+				SELECT 1 FROM %s accounts
+				WHERE accounts.family_id = families.id AND accounts.deleted_at IS NULL
+			)
+		ORDER BY families.id ASC
+		LIMIT ?`, s.table("account_families"), s.table("accounts"))), DeletedAccountPhysicalCleanupBatchSize)
+	if err != nil {
+		return err
+	}
+	for _, row := range liveRows {
+		slog.Warn("父账户已软删但仍有活子账户，保留期清理 fail-closed 不删除",
+			"event", "account_family_deleted_with_live_members", "familyId", textOf(row["id"]))
+	}
+	return nil
 }
 
 type candidateRow struct {

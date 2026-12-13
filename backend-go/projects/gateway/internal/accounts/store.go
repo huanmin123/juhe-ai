@@ -53,7 +53,7 @@ const (
 	tagInUseMessage      = "标签已绑定账户，不能删除"
 	maxTagsPerAccount    = accountscore.MaxTagsPerAccount
 	maxTagNameLength     = accountscore.MaxTagNameLength
-	maxAccountNameLength = 128
+	maxAccountNameLength = accountscore.MaxAccountNameLength
 )
 
 // Store is the accounts persistence over PostgreSQL. secret

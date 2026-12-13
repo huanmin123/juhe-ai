@@ -3,7 +3,9 @@ package gatewaydispatch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/url"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
@@ -771,6 +773,27 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 		return errorKindRethrow, errorStop{kind: errorStopNone, rethrown: err}, nil
 	}
 	if !provenStartedTransportFailure {
+		// 诊断日志（T342，2026-12-12 生产巡检）：拨号阶段等「未证明上游请求已
+		// 启动」的传输失败此前只写审计、错误原文不落日志，生产 503 簇（调度
+		// 耗尽且 failureReason=upstream_transport_error）无法定性。只补 WARN：
+		// 不改变分类、不切候选、不写账户状态；错误原文先脱敏（url.Error 会带
+		// 完整 URL），URL 只记 host。
+		upstreamHost := ""
+		if parsed, parseErr := url.Parse(c.upstreamURL); parseErr == nil {
+			upstreamHost = parsed.Host
+		}
+		slog.Warn("未证明上游请求已启动的传输失败",
+			"event", "gateway_unproven_upstream_transport_failure",
+			"traceId", usageContext.TraceID,
+			"endpoint", usageContext.Endpoint,
+			"accountId", c.account.ID,
+			"upstreamHost", upstreamHost,
+			"attemptIndex", c.attemptIndex,
+			"elapsedMs", gatewayupstream.NowMs()-c.attemptStartedAt,
+			"dialPhase", dialPhaseTransportFailure,
+			"errorType", fmt.Sprintf("%T", err),
+			"errorMessage", gatewayusage.SanitizeDiagnosticString(err.Error()),
+		)
 		auditCapture.CompleteAttempt(c.auditAttemptID, CompleteAttemptInput{
 			Success: false, ErrorPhase: "gateway_local_dispatch",
 			ErrorCode: "unproven_upstream_transport_failure", ErrorMessage: err.Error(),

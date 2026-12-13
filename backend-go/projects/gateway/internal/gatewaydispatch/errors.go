@@ -87,6 +87,18 @@ type AccountLockHoldError struct {
 
 func (e *AccountLockHoldError) Error() string { return e.Message }
 
+// FamilyLockHoldError 表示族级锁死开启且族内已无可用候选：本次请求只允许在
+// 该族子账户之间切换，族内耗尽时失败闭合，不切出该族、也不进入后备分组
+// （父子账户设计 §16.3）。FamilyID 是锁定的族容器，AccountID 是最近一次
+// 尝试的族内账户。
+type FamilyLockHoldError struct {
+	FamilyID  string
+	AccountID string
+	Message   string
+}
+
+func (e *FamilyLockHoldError) Error() string { return e.Message }
+
 // 2026-11-07 codex-context 退役：原 GatewayClientRetryMessage（codex 桥摘要
 // compact 面的 503 client-retry 识别接口实现）随桥删除；AccountLockHoldError
 // 本体的锁死语义不变（设计 §3.4）。

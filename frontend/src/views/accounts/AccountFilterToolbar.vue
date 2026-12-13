@@ -86,14 +86,14 @@
     <template #actions>
       <slot name="actions" />
       <a-tooltip :title="exportTooltip">
-        <a-button :loading="exportLoading" @click="emit('export')">
+        <a-button :disabled="exportDisabled" :loading="exportLoading" @click="emit('export')">
           <template #icon>
             <UploadOutlined />
           </template>
           导出
         </a-button>
       </a-tooltip>
-      <a-button @click="emit('import')">
+      <a-button :disabled="importDisabled" @click="emit('import')">
         <template #icon>
           <DownloadOutlined />
         </template>
@@ -200,7 +200,9 @@ type SelectValue = string | string[] | undefined
 
 const props = defineProps<{
   activeFilterCount: number
+  exportDisabled?: boolean
   exportLoading?: boolean
+  importDisabled?: boolean
   filters: AccountFilters
   groupFilterDisabled?: boolean
   groupOptions: GroupOptionSummary[]
@@ -245,10 +247,10 @@ const emit = defineEmits<{
 }>()
 
 const exportTooltip = computed(() => props.allLoadedSelected
-  ? '已全选当前列表，将按当前筛选导出全部账户（最多 500 个）'
+  ? '已全选当前列表，将按当前筛选导出全部账户（纯独立账户最多 500 个；命中父行时整族导出最多 50 个账户）'
   : props.selectedCount
     ? `已选择 ${props.selectedCount} 个账户，将导出所选自有账户`
-    : '按当前筛选导出全部账户，最多 500 个，超过后请筛选或分批导出')
+    : '按当前筛选导出全部账户：纯独立账户最多 500 个，命中父行时整族导出最多 50 个账户，超过后请筛选或分批导出')
 const tagSelectOptions = computed(() => props.tagOptions.map((tag) => ({
   label: tag.name,
   value: tag.id

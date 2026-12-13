@@ -91,27 +91,28 @@ type (
 
 // 根包历史私有常量 → 子域常量（测试沿用旧名）.
 const (
-	importSourceNative           = accountstransfer.ImportSourceNative
-	importSourceSub2Api          = accountstransfer.ImportSourceSub2Api
-	importSourceNewAPI           = accountstransfer.ImportSourceNewAPI
-	importSourceCPA              = accountstransfer.ImportSourceCPA
-	importSourceOneAPI           = accountstransfer.ImportSourceOneAPI
-	defaultOpenAIBaseURL         = accountstransfer.DefaultOpenAIBaseURL
-	accountExportMaxAccounts     = accountstransfer.AccountExportMaxAccounts
-	accountExportListPageSize    = accountstransfer.AccountExportListPageSize
-	accountImportProtocolType    = accountstransfer.AccountImportProtocolType
-	accountImportProtocolVersion = accountstransfer.AccountImportProtocolVersion
-	importActionCreate           = accountstransfer.ImportActionCreate
-	importActionReuse            = accountstransfer.ImportActionReuse
-	importActionSkip             = accountstransfer.ImportActionSkip
-	importActionFailed           = accountstransfer.ImportActionFailed
-	maxImportedAccounts          = accountstransfer.MaxImportedAccounts
-	maxImportedProxies           = accountstransfer.MaxImportedProxies
-	batchAccessDefaultMessage    = accountstransfer.BatchAccessDefaultMessage
-	batchSameScopeMessage        = accountstransfer.BatchSameScopeMessage
-	batchRangeMessage            = accountstransfer.BatchRangeMessage
-	batchDuplicateMessage        = accountstransfer.BatchDuplicateMessage
-	batchFieldsPrompt            = accountstransfer.BatchFieldsPrompt
+	importSourceNative                 = accountstransfer.ImportSourceNative
+	importSourceSub2Api                = accountstransfer.ImportSourceSub2Api
+	importSourceNewAPI                 = accountstransfer.ImportSourceNewAPI
+	importSourceCPA                    = accountstransfer.ImportSourceCPA
+	importSourceOneAPI                 = accountstransfer.ImportSourceOneAPI
+	defaultOpenAIBaseURL               = accountstransfer.DefaultOpenAIBaseURL
+	accountExportMaxAccounts           = accountstransfer.AccountExportMaxAccounts
+	accountExportListPageSize          = accountstransfer.AccountExportListPageSize
+	accountImportProtocolType          = accountstransfer.AccountImportProtocolType
+	accountImportProtocolVersion       = accountstransfer.AccountImportProtocolVersion
+	accountImportProtocolVersionFamily = accountstransfer.AccountImportProtocolVersionFamily
+	importActionCreate                 = accountstransfer.ImportActionCreate
+	importActionReuse                  = accountstransfer.ImportActionReuse
+	importActionSkip                   = accountstransfer.ImportActionSkip
+	importActionFailed                 = accountstransfer.ImportActionFailed
+	maxImportedAccounts                = accountstransfer.MaxImportedAccounts
+	maxImportedProxies                 = accountstransfer.MaxImportedProxies
+	batchAccessDefaultMessage          = accountstransfer.BatchAccessDefaultMessage
+	batchSameScopeMessage              = accountstransfer.BatchSameScopeMessage
+	batchRangeMessage                  = accountstransfer.BatchRangeMessage
+	batchDuplicateMessage              = accountstransfer.BatchDuplicateMessage
+	batchFieldsPrompt                  = accountstransfer.BatchFieldsPrompt
 	// gptVendorCode mirrors accountscore.GptVendorCode (facade-wide shared
 	// constant formerly carried by import_source.go).
 	gptVendorCode = accountscore.GptVendorCode
@@ -129,6 +130,10 @@ func (a transferWriterAdapter) CreateAccount(ctx context.Context, input accounts
 		return "", "", err
 	}
 	return created.ID, created.Status, nil
+}
+
+func (a transferWriterAdapter) CreateFamily(ctx context.Context, input accountscore.FamilyCreateInput, access accountscore.AccessScope) (*accountscore.FamilyCreateResult, error) {
+	return a.s.CreateFamily(ctx, input, access)
 }
 
 func (a transferWriterAdapter) ReplaceAccountSupportedModels(ctx context.Context, q accountscore.Queryer, accountID, providerCode string, items []accountscore.SupportedModelInput, nowISO string) error {

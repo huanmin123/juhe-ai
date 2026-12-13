@@ -1,8 +1,10 @@
 package gatewaydispatch
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -269,12 +271,28 @@ func TestHandleUpstreamAttemptErrorAbortedAfterStartRecords(t *testing.T) {
 func TestHandleUpstreamAttemptErrorUnprovenTransportRethrow(t *testing.T) {
 	harness := newAttemptErrorHarness(t)
 	unproven := errors.New("dial tcp: connection refused")
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	_, kind, stop, err := harness.errorContext(testAccounts("a-1")[0], unproven, nil)
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if kind != errorKindRethrow || stop.rethrown != unproven {
 		t.Fatalf("kind=%v rethrown=%v", kind, stop.rethrown)
+	}
+	// T342：拨号阶段失败必须落一条诊断 WARN（含事件名与错误原文），否则生产
+	// 503 簇只留审计码、没有错误原文可定性。
+	text := logs.String()
+	if !strings.Contains(text, "gateway_unproven_upstream_transport_failure") {
+		t.Fatalf("拨号阶段失败必须落诊断 WARN，logs = %q", text)
+	}
+	if !strings.Contains(text, "dial tcp: connection refused") {
+		t.Fatalf("诊断 WARN 必须带错误原文，logs = %q", text)
+	}
+	if !strings.Contains(text, "accountId=a-1") {
+		t.Fatalf("诊断 WARN 必须带账号归属，logs = %q", text)
 	}
 }
 

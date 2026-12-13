@@ -147,7 +147,11 @@ assert.equal(
   '手动模式授权到期必须保留现有展示'
 )
 assert.equal(
-  accountStatusText(manualAccountFixture({ status: 'active', accountExpiresAt: '2020-01-01T00:00:00.000Z' })),
+  // 2026-12-09 时钟域分离：到期判定只信服务器现算的 effectiveAvailability，不再由前端比较 accountExpiresAt。
+  accountStatusText(manualAccountFixture({
+    status: 'active',
+    effectiveAvailability: { available: false, status: 'instance_expired', label: '账户到期', color: 'red' }
+  })),
   '账户到期',
   '手动模式账户到期必须保留现有展示'
 )
@@ -239,6 +243,15 @@ assert.match(payloadSource, /backgroundProbeEnabled: input\.form\.backgroundProb
 
 assert.match(statusTagSource, /accountManualModeTag/, '状态标签组件必须渲染手动标签')
 assert.match(statusTagSource, /v-if="account\.expeditedRecoveryEnabled && !manualModeTag"/, '手动模式必须隐藏特供徽章')
+// 2026-12-11 BUG-0387：Tooltip 只挂各自标签，禁止嵌套（外层包住整组会让多个标签提示同时弹出）。
+assert.match(statusTagSource, /<a-tooltip v-if="tooltipLines\.length" placement="topLeft">[\s\S]*?<StatusTag class="status-tag" :color="accountStatusColor\(account\)"/, '状态详情 tooltip 必须只挂在主状态标签上')
+let tooltipDepth = 0
+let maxTooltipDepth = 0
+for (const match of statusTagSource.matchAll(/<(\/?)a-tooltip\b/g)) {
+  tooltipDepth += match[1] === '/' ? -1 : 1
+  maxTooltipDepth = Math.max(maxTooltipDepth, tooltipDepth)
+}
+assert.equal(maxTooltipDepth, 1, '状态标签组件禁止嵌套 a-tooltip（嵌套会让相邻标签的提示同时弹出）')
 
 // ---- 健康监控页断言（总开关设计 §9）----
 

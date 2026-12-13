@@ -10,6 +10,9 @@ func TestGatewayAccountDispatchPriorityTier(t *testing.T) {
 	priority := 5.0
 	superTrue := true
 	fallbackTrue := true
+	familyTier := 9.0
+	childPriority := 2.0
+	childSuperTrue := true
 	tests := []struct {
 		name     string
 		view     DispatchPriorityAccountView
@@ -19,30 +22,47 @@ func TestGatewayAccountDispatchPriorityTier(t *testing.T) {
 		{
 			name:     "no options map keeps rank 0",
 			view:     DispatchPriorityAccountView{ID: "a", Priority: &priority},
-			expected: "0:0:1:5",
+			expected: "0:0:1:5:0:1:0",
 		},
 		{
 			name:     "unknown account in map falls back to rank 3",
 			view:     DispatchPriorityAccountView{ID: "a"},
 			ranks:    map[string]int{"other": 1},
-			expected: "3:0:1:0",
+			expected: "3:0:1:0:0:1:0",
 		},
 		{
 			name:     "negative rank clamps to 0",
 			view:     DispatchPriorityAccountView{ID: "a"},
 			ranks:    map[string]int{"a": -4},
-			expected: "0:0:1:0",
+			expected: "0:0:1:0:0:1:0",
 		},
 		{
 			name:     "super and fallback flip ranks",
 			view:     DispatchPriorityAccountView{ID: "a", SuperPriorityEnabled: &superTrue, FallbackEnabled: &fallbackTrue},
 			ranks:    map[string]int{"a": 2},
-			expected: "2:1:0:0",
+			expected: "2:1:0:0:0:1:0",
 		},
 		{
 			name:     "priority truncates toward zero",
 			view:     DispatchPriorityAccountView{ID: "a", Priority: float64Ptr(-2.9)},
-			expected: "0:0:1:-2",
+			expected: "0:0:1:-2:0:1:0",
+		},
+		{
+			name: "family keys take precedence over child keys",
+			view: DispatchPriorityAccountView{
+				ID:                         "child",
+				Priority:                   &childPriority,
+				SuperPriorityEnabled:       &childSuperTrue,
+				FallbackEnabled:            &fallbackTrue,
+				FamilyFallbackEnabled:      &fallbackTrue,
+				FamilySuperPriorityEnabled: &superTrue,
+				FamilyTier:                 &familyTier,
+				ChildFallbackEnabled:       &fallbackTrue,
+				ChildSuperPriorityEnabled:  &childSuperTrue,
+				ChildPriority:              &childPriority,
+			},
+			ranks:    map[string]int{"child": 1},
+			expected: "1:1:0:9:1:0:2",
 		},
 	}
 	for _, tt := range tests {
@@ -117,6 +137,30 @@ func TestPreserveGatewayAccountDispatchPriorityTiers(t *testing.T) {
 				t.Fatalf("unknown-tier order = %v, want %v", gotIDs, wantMerged)
 			}
 		}
+	}
+
+	// 族级键参与 tier：容量/质量重排不得把低族档位账户提到高族档位之前。
+	familyView := func(id string, familyTier float64, childPriority float64) DispatchPriorityAccountView {
+		fallback, super := false, false
+		return DispatchPriorityAccountView{
+			ID: id, FamilyFallbackEnabled: &fallback, FamilySuperPriorityEnabled: &super,
+			FamilyTier: &familyTier, ChildFallbackEnabled: &fallback,
+			ChildSuperPriorityEnabled: &super, ChildPriority: &childPriority,
+		}
+	}
+	baseFamily := []DispatchPriorityAccountView{
+		familyView("family-a-first", 0, 9),
+		familyView("family-b-first", 1, 0),
+	}
+	reorderedFamily := []DispatchPriorityAccountView{
+		familyView("family-b-first", 1, 0),
+		familyView("family-a-first", 0, 9),
+	}
+	preserved := PreserveGatewayAccountDispatchPriorityTiers(baseFamily, reorderedFamily, func(view *DispatchPriorityAccountView) DispatchPriorityAccountView {
+		return *view
+	}, DispatchPriorityOrderOptions{})
+	if preserved[0].ID != "family-a-first" || preserved[1].ID != "family-b-first" {
+		t.Fatalf("重排跨越族级 tier: %v", []string{preserved[0].ID, preserved[1].ID})
 	}
 }
 

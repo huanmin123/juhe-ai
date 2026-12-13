@@ -166,7 +166,7 @@ func (s *Store) MigrateTraffic(ctx context.Context, sourceAccountID string, inpu
 // findTrafficSummary resolves one summary row through the management
 // projection for the scope guard and the response payload.
 func (s *Store) findTrafficSummary(ctx context.Context, accountID string, access AccessScope) (*ListItem, error) {
-	result, err := s.ListPage(ctx, access, ListOptions{IDs: []string{accountID}, Page: 1, PageSize: 1})
+	result, err := s.ListPage(ctx, access, ListOptions{IDs: []string{accountID}, Page: 1, PageSize: 1, IncludeFamilyMembers: true})
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +208,9 @@ func (s *Store) migrateOwnerTraffic(ctx context.Context, sourceAccountID string,
 	}
 	if targetRow == nil {
 		return nil, nil
+	}
+	if strings.TrimSpace(targetRow.familyID.String) != "" {
+		return nil, &trafficMigrationFailure{message: "目标账户必须是独立账户，不能是父子账户的子账户"}
 	}
 	if sourceRow.systemAccountID != targetRow.systemAccountID {
 		return nil, &trafficMigrationFailure{message: "目标账户必须和当前账户归属同一个系统账户"}
@@ -262,69 +265,17 @@ func (s *Store) migrateOwnerTraffic(ctx context.Context, sourceAccountID string,
 	// pending_test / quality_isolated 或锁死账户必须先人工恢复，否则一次迁移
 	// 会把异常状态静默压成用户未预期的终态。unchanged 不改写源账户（只读预览），
 	// 在该门之前返回，不受约束。
-	if message, err := s.trafficSourceBlockedMessage(ctx, sourceRow.id, sourceRow.status, sourceRow.schedulable == 1); err != nil {
+	if message, err := s.trafficSourceBlockedMessage(ctx, s.db, sourceRow.id, sourceRow.status, sourceRow.schedulable == 1); err != nil {
 		return nil, err
 	} else if message != "" {
 		return nil, &trafficMigrationFailure{message: message}
-	}
-	nowMS := now.UnixMilli()
-	nowISO := isoMillis(now)
-	sourceCooldownUntil := ""
-	sourceObservationStartedAt := ""
-	sourceCooldownGeneration := ""
-	if sourceStatus == trafficSourceTemporaryUnavailable {
-		sourceCooldownUntil = isoMillis(time.UnixMilli(nowMS + temporaryUnavailableInitialBackoffSeconds*1000))
-		sourceObservationStartedAt = isoMillis(now)
-		sourceCooldownGeneration = newCooldownGeneration()
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	var exec sql.Result
-	if sourceStatus == trafficSourceDisabled {
-		exec, err = tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("accounts")+`
-			SET status = 'disabled',
-				schedulable = 0,
-				cooldown_until = NULL,
-				last_error_code = NULL,
-				last_error_message = ?,
-				last_error_trace_id = NULL,
-				cooldown_retest_failure_count = 0,
-				cooldown_retest_observation_started_at = NULL,
-				cooldown_retest_generation = NULL,
-				cooldown_retest_last_at = NULL,
-				cooldown_retest_last_status_code = NULL,
-				stream_failure_count = 0,
-				stream_failure_window_started_at = NULL,
-				config_revision = COALESCE(config_revision, 0) + 1,
-				updated_at = ?
-			WHERE id = ?
-				AND system_account_id = ?`),
-			manualTrafficMigrationReason, nowISO, sourceRow.id, sourceRow.systemAccountID)
-	} else {
-		exec, err = tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("accounts")+`
-			SET status = 'temporary_unavailable',
-				cooldown_until = ?,
-				last_error_code = NULL,
-				last_error_message = ?,
-				last_error_trace_id = NULL,
-				cooldown_retest_failure_count = 0,
-				cooldown_retest_observation_started_at = ?,
-				cooldown_retest_generation = ?,
-				cooldown_retest_last_at = NULL,
-				cooldown_retest_last_status_code = NULL,
-				stream_failure_count = 0,
-				stream_failure_window_started_at = NULL,
-				config_revision = COALESCE(config_revision, 0) + 1,
-				updated_at = ?
-			WHERE id = ?
-				AND system_account_id = ?`),
-			nullableStringPointer(sourceCooldownUntil), manualTrafficMigrationReason,
-			nullableStringPointer(sourceObservationStartedAt), nullableStringPointer(sourceCooldownGeneration),
-			nowISO, sourceRow.id, sourceRow.systemAccountID)
-	}
+	exec, sourceCooldownUntil, err := s.updateTrafficSourceStatus(ctx, tx, sourceRow, sourceStatus, now)
 	if err != nil {
 		return nil, err
 	}
@@ -383,6 +334,11 @@ func (s *Store) migrateAuthorizedBindingTraffic(ctx context.Context, sourceAccou
 	if targetSummary == nil {
 		return nil, nil
 	}
+	if familyID, err := s.accountFamilyID(ctx, input.TargetAccountID); err != nil {
+		return nil, err
+	} else if familyID != "" {
+		return nil, &trafficMigrationFailure{message: "目标账户必须是独立账户，不能是父子账户的子账户"}
+	}
 	if sourceSummary.BoundGroupID == nil || sourceSummary.AccountAuthorizationID == nil ||
 		targetSummary.BoundGroupID == nil || *sourceSummary.BoundGroupID != *targetSummary.BoundGroupID {
 		return nil, &trafficMigrationFailure{message: "目标账户必须和当前账户在你的同一个分组内"}
@@ -411,7 +367,7 @@ func (s *Store) migrateAuthorizedBindingTraffic(ctx context.Context, sourceAccou
 	}
 	// 源账户门（T91-1 / B1-1b）：授权实例与自有账户同一口径——实例行本身必须
 	// 正常可调度且无未结束锁死；unchanged 不改写实例行，保持只读预览语义。
-	if message, err := s.trafficSourceBlockedMessage(ctx, sourceSummary.ID, sourceSummary.Status, sourceSummary.Schedulable); err != nil {
+	if message, err := s.trafficSourceBlockedMessage(ctx, s.db, sourceSummary.ID, sourceSummary.Status, sourceSummary.Schedulable); err != nil {
 		return nil, err
 	} else if message != "" {
 		return nil, &trafficMigrationFailure{message: message}
@@ -520,14 +476,14 @@ const (
 // schedulable 必须打开、且 account_lock_states 无未结束锁死（ENGAGED /
 // DEAD_CONFIRMED，与 runtime-reset 的 lockBlocksPersistentReset 同一判据）。
 // 返回空串表示放行，非空串是 400 文案。
-func (s *Store) trafficSourceBlockedMessage(ctx context.Context, accountID, status string, schedulable bool) (string, error) {
+func (s *Store) trafficSourceBlockedMessage(ctx context.Context, q queryer, accountID, status string, schedulable bool) (string, error) {
 	if status != "active" {
 		return trafficSourceNotActiveMessage, nil
 	}
 	if !schedulable {
 		return trafficSourceUnschedulableMessage, nil
 	}
-	lock, err := s.findAccountLockState(ctx, s.db, accountID)
+	lock, err := s.findAccountLockState(ctx, q, accountID)
 	if err != nil {
 		return "", err
 	}
@@ -535,6 +491,65 @@ func (s *Store) trafficSourceBlockedMessage(ctx context.Context, accountID, stat
 		return trafficSourceLockedMessage, nil
 	}
 	return "", nil
+}
+
+// updateTrafficSourceStatus 把流量迁出的源账户改写成 disabled 或
+// temporary_unavailable（含冷却列族、配置修订号推进）。单账户与整族批量迁移
+// 共用同一 SQL，避免批量路径与单账户口径漂移。返回 temporary_unavailable 的
+// 实际冷却截止时刻；unchanged 由调用方在写入前分流，不会到这里。
+func (s *Store) updateTrafficSourceStatus(ctx context.Context, q queryer, row *trafficManagedRow, sourceStatus TrafficMigrationSourceStatus, now time.Time) (sql.Result, string, error) {
+	nowISO := isoMillis(now)
+	sourceCooldownUntil := ""
+	sourceObservationStartedAt := ""
+	sourceCooldownGeneration := ""
+	if sourceStatus == trafficSourceTemporaryUnavailable {
+		sourceCooldownUntil = isoMillis(time.UnixMilli(now.UnixMilli() + temporaryUnavailableInitialBackoffSeconds*1000))
+		sourceObservationStartedAt = isoMillis(now)
+		sourceCooldownGeneration = newCooldownGeneration()
+	}
+	if sourceStatus == trafficSourceDisabled {
+		exec, err := q.ExecContext(ctx, s.bind(`UPDATE `+s.table("accounts")+`
+			SET status = 'disabled',
+				schedulable = 0,
+				cooldown_until = NULL,
+				last_error_code = NULL,
+				last_error_message = ?,
+				last_error_trace_id = NULL,
+				cooldown_retest_failure_count = 0,
+				cooldown_retest_observation_started_at = NULL,
+				cooldown_retest_generation = NULL,
+				cooldown_retest_last_at = NULL,
+				cooldown_retest_last_status_code = NULL,
+				stream_failure_count = 0,
+				stream_failure_window_started_at = NULL,
+				config_revision = COALESCE(config_revision, 0) + 1,
+				updated_at = ?
+			WHERE id = ?
+				AND system_account_id = ?`),
+			manualTrafficMigrationReason, nowISO, row.id, row.systemAccountID)
+		return exec, "", err
+	}
+	exec, err := q.ExecContext(ctx, s.bind(`UPDATE `+s.table("accounts")+`
+		SET status = 'temporary_unavailable',
+			cooldown_until = ?,
+			last_error_code = NULL,
+			last_error_message = ?,
+			last_error_trace_id = NULL,
+			cooldown_retest_failure_count = 0,
+			cooldown_retest_observation_started_at = ?,
+			cooldown_retest_generation = ?,
+			cooldown_retest_last_at = NULL,
+			cooldown_retest_last_status_code = NULL,
+			stream_failure_count = 0,
+			stream_failure_window_started_at = NULL,
+			config_revision = COALESCE(config_revision, 0) + 1,
+			updated_at = ?
+		WHERE id = ?
+			AND system_account_id = ?`),
+		nullableStringPointer(sourceCooldownUntil), manualTrafficMigrationReason,
+		nullableStringPointer(sourceObservationStartedAt), nullableStringPointer(sourceCooldownGeneration),
+		nowISO, row.id, row.systemAccountID)
+	return exec, sourceCooldownUntil, err
 }
 
 // trafficManagedRow is the accountRowForManage projection for the owner
@@ -547,9 +562,14 @@ type trafficManagedRow struct {
 	schedulable      int
 	accountExpiresAt sql.NullString
 	cooldownUntil    sql.NullString
+	familyID         sql.NullString
 }
 
 func (s *Store) trafficManagedRow(ctx context.Context, accountID string, access AccessScope) (*trafficManagedRow, error) {
+	return s.trafficManagedRowQuery(ctx, s.db, accountID, access)
+}
+
+func (s *Store) trafficManagedRowQuery(ctx context.Context, q queryer, accountID string, access AccessScope) (*trafficManagedRow, error) {
 	authorized := s.authorizedReadableIDs(ctx, access)[accountID]
 	scopeClause := ""
 	args := []any{strings.TrimSpace(accountID)}
@@ -558,14 +578,14 @@ func (s *Store) trafficManagedRow(ctx context.Context, accountID string, access 
 		args = append(args, scoped)
 	}
 	var row trafficManagedRow
-	err := s.db.QueryRowContext(ctx, s.bind(`SELECT id, system_account_id, COALESCE(connection_driver_code, '') AS provider_code, status,
-			schedulable, account_expires_at, cooldown_until
+	err := q.QueryRowContext(ctx, s.bind(`SELECT id, system_account_id, COALESCE(connection_driver_code, '') AS provider_code, status,
+			schedulable, account_expires_at, cooldown_until, family_id
 		FROM `+s.table("accounts")+`
 		WHERE id = ?
 			AND deleted_at IS NULL`+scopeClause+`
 		LIMIT 1`), args...).Scan(
 		&row.id, &row.systemAccountID, &row.providerCode, &row.status,
-		&row.schedulable, &row.accountExpiresAt, &row.cooldownUntil)
+		&row.schedulable, &row.accountExpiresAt, &row.cooldownUntil, &row.familyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -576,6 +596,22 @@ func (s *Store) trafficManagedRow(ctx context.Context, accountID string, access 
 		return nil, nil
 	}
 	return &row, nil
+}
+
+// accountFamilyID 读取账户的族成员归属；空串表示独立账户。流量迁移目标必须
+// 是独立账户（父子账户设计 §13.5），授权实例分支没有 trafficManagedRow 投影，
+// 用本查询补齐同一守卫。
+func (s *Store) accountFamilyID(ctx context.Context, accountID string) (string, error) {
+	var familyID sql.NullString
+	err := s.db.QueryRowContext(ctx, s.bind(`SELECT family_id FROM `+s.table("accounts")+`
+		WHERE id = ? AND deleted_at IS NULL`), strings.TrimSpace(accountID)).Scan(&familyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(familyID.String), nil
 }
 
 // enabledGroupIDForAccount mirrors accountEnabledGroupIdForClientAsync.
