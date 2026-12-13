@@ -568,13 +568,17 @@ candidatePass:
 }
 
 // M-3（BUG-0174）busy 前台有界等待窗常量（归档 upstream-dispatch.ts:305-306
-// 本地常量的 Go 镜像）：生产默认与 v1.2 契约一致（窗 1_200ms / poll 25ms）。
-// 多 key 退役（2026-12-10）收口后等待窗只在 runUpstreamAttemptLoop 的 busy
-// 分支消费，注入点从 EngineConfig 字段收口为本包级变量（测试直接赋值缩短
-// 等待，与原 EngineConfig 字段注入形态等价；Deliberately not env-backed，
-// 运维无理由移动生产的 busy 等待节奏）。
+// 本地常量的 Go 镜像）：生产默认与 v1.2 契约一致（poll 25ms）；等待窗
+// 2026-12-13 经 T347 由 1_200ms 上调至 10_000ms——gateway 重启后客户端重放
+// 突发远大于前台槽位（KeyModelForegroundLimit=2），1.2s 窗追不上槽位周转，
+// 落选请求全部 503 形成持续到积压排空的自持风暴；10s 窗让等待者跨过槽位
+// 周转周期被准入，以排队消化突发（仍受请求墙钟预算扣最终响应预留收口，
+// 非无界队列）。多 key 退役（2026-12-10）收口后等待窗只在
+// runUpstreamAttemptLoop 的 busy 分支消费，注入点从 EngineConfig 字段收口
+// 为本包级变量（测试直接赋值缩短等待，与原 EngineConfig 字段注入形态等价；
+// Deliberately not env-backed，运维无理由移动生产的 busy 等待节奏）。
 var (
-	keyModelForegroundQueueWaitMs int64 = 1_200
+	keyModelForegroundQueueWaitMs int64 = 10_000
 	keyModelForegroundQueuePollMs int64 = 25
 )
 

@@ -171,7 +171,7 @@ CapabilityKey =
 | `requestIntentLimit` | `8` 个 CapabilityKey/请求 | 防止一次多账户重试扇出无限失败意图，超出只记录诊断 |
 | `j1ConfirmationDebounce` | `2 分钟/来源账户/revision` | 非主模型失败触发 J1 主探测确认的限频；不创建第二个 J1 owner |
 | `foregroundInFlightLimit` | `2` | 同一精确 CapabilityKey 尚未达到协议 `precommit` 的业务请求上限；不是账户并发上限 |
-| `foregroundQueueWait` | `最多 1,200 ms`，且不得超过当前 request 的剩余 wall budget | 当前候选均被前置闸门占用时，分段轮询等待并重查准入（2026-12-10 多 key 退役收口：候选为账户×模型维度，原「等待一次状态变化后重新枚举换 Key」语境随池退役收口为候选内原地重查）；不建立无界队列，也不读取账户并发重试环境变量 |
+| `foregroundQueueWait` | `最多 10,000 ms`（2026-12-13 T347 起，原 1,200 ms），且不得超过当前 request 的剩余 wall budget | 当前候选均被前置闸门占用时，分段轮询等待并重查准入（2026-12-10 多 key 退役收口：候选为账户×模型维度，原「等待一次状态变化后重新枚举换 Key」语境随池退役收口为候选内原地重查）；不建立无界队列，也不读取账户并发重试环境变量 |
 | `foregroundRedisOperationTimeout` | `100 ms/次`，使用同一 attemptId 在 `50 ms` 后最多重试 1 次 | 准入、失败封口和释放的热路径 Redis 上限；最坏等待不超过 `250 ms`，仍失败则精确 fail-closed 并记录原始错误；生产启用前必须验证 Redis p99 小于该上限 |
 | `foregroundPrecommitLease` | `90 秒` | 前置 permit 的可续租故障自愈租约；正常请求在首帧/终态提前释放，进程崩溃后最多遗留 90 秒 |
 | `foregroundLeaseRenewInterval` | `30 秒` | 尚未 `precommit` 时续租；续租失败立即取消该 upstream attempt 并按第 5 节结算，不能继续持有失去的 permit |
@@ -180,7 +180,7 @@ CapabilityKey =
 
 J1 自身的 probe timeout、owner lease、现有账户健康阈值和现有 Key cursor 保持不变；本表中的 30 秒/45 秒 recovery 参数只属于 `model_recovery_probe`，不能反写或覆盖 J1 配置。所有时间均为墙钟时间，连续成功计数还必须满足同一 `generation`、同一 `dispatchRevision`。排队期间不根据墙钟清零；只有下一次真实成功完成后才比较成功间隔，超过 2 分钟时当前成功作为新序列的第 1 次。
 
-参数选值依据固定如下：首次 OPEN 为 5 秒，配套 1 秒扫描后正常情况下约 5–6 秒进入恢复竞争；5 秒/15 秒/1 分钟/5 分钟让短抖动快速恢复，同时把永久故障探测封顶为每 5 分钟一次。最小恢复探测使用 30 秒 timeout、45 秒 lease 和 10 秒续租，不复制 J1 的账户探测参数。连续 3 次成功仍用于排除偶然成功，成功间隔改为 10 秒；`RECOVERING` 通过全局 8 个、同来源 1 个可借用保留槽和 45 秒启动 SLO 防止被大量新 OPEN 饿死。排队不是能力失败，不在等待过程中清零；只有新的成功证据与上次成功相隔超过 2 分钟时，才用当前成功重启计数。前置未提交预算固定为 2，保证同一时间最多两个请求进入同一 Key-模型的不可撤回窗口；前置等待硬封顶 1,200 ms 并受请求剩余墙钟预算限制。热路径 Redis 单次操作固定 100 ms、只允许一次幂等重试；foreground permit 使用 90 秒可续租租约、30 秒续租，避免长 TTL 在进程崩溃后卡住健康 Key。全局 32、同来源 2 是恢复专用并发上限；128 批量限制和 50,000 state 容量防止故障风暴产生无界任务。上述数值是 v1.2 固定契约，不能通过账户设置或隐藏环境变量覆盖。
+参数选值依据固定如下：首次 OPEN 为 5 秒，配套 1 秒扫描后正常情况下约 5–6 秒进入恢复竞争；5 秒/15 秒/1 分钟/5 分钟让短抖动快速恢复，同时把永久故障探测封顶为每 5 分钟一次。最小恢复探测使用 30 秒 timeout、45 秒 lease 和 10 秒续租，不复制 J1 的账户探测参数。连续 3 次成功仍用于排除偶然成功，成功间隔改为 10 秒；`RECOVERING` 通过全局 8 个、同来源 1 个可借用保留槽和 45 秒启动 SLO 防止被大量新 OPEN 饿死。排队不是能力失败，不在等待过程中清零；只有新的成功证据与上次成功相隔超过 2 分钟时，才用当前成功重启计数。前置未提交预算固定为 2，保证同一时间最多两个请求进入同一 Key-模型的不可撤回窗口；前置等待硬封顶 10,000 ms 并受请求剩余墙钟预算限制（2026-12-13 T347 起，原 1,200 ms：gateway 重启后客户端重放突发远大于前台槽位 2 的场景下，1.2s 窗追不上槽位周转，落选请求全部 503 形成持续到积压排空的自持风暴；10s 窗让等待者跨过槽位周转周期被准入，以排队消化突发，仍非无界队列）。热路径 Redis 单次操作固定 100 ms、只允许一次幂等重试；foreground permit 使用 90 秒可续租租约、30 秒续租，避免长 TTL 在进程崩溃后卡住健康 Key。全局 32、同来源 2 是恢复专用并发上限；128 批量限制和 50,000 state 容量防止故障风暴产生无界任务。上述数值是固定契约（其中前置等待窗为 v1.2 的 1,200 ms 经 T347 修订为 10,000 ms），不能通过账户设置或隐藏环境变量覆盖。
 
 ### 4.8 参数关系与容量前提
 
@@ -351,7 +351,7 @@ CapabilityKey + requestId + attemptId + dispatchRevision + observedAt + sourceFe
   -> 上游发送
 ```
 
-如果 `foreground admission` 返回 `busy`，Go 网关不得把它当健康失败处理（不写 `key_model OPEN`、不触发 J1）；busy 是容量而非健康，在 `foregroundQueueWait`（最多 1,200 ms，且受当前 request 剩余 wall budget 扣最终响应预留收口）内按 poll 步长分段等待，每段结束重读 state 并重查准入一次：获得许可继续前台路径，窗口耗尽仍 `busy` 时按候选预备期跳过并按原有账户/分组候选顺序继续。历史「把当前 Key 加入临时排除集、按 Key 游标尝试同账户其他 Key、等待后重新枚举」语境已随 2026-12-10 多 key 退役删除：候选收口为账户×模型维度，等待窗在候选内原地分段轮询消费，不再走「释放槽换 Key 轮换重取」臂；等待期间已取得的账户并发槽由本请求持有、随候选出口统一释放（单轮次形态）。等待前和唤醒后都必须重读 state，不能依赖通知不丢失；不创建独立的无界请求队列。
+如果 `foreground admission` 返回 `busy`，Go 网关不得把它当健康失败处理（不写 `key_model OPEN`、不触发 J1）；busy 是容量而非健康，在 `foregroundQueueWait`（最多 10,000 ms，2026-12-13 T347 起由 1,200 ms 上调，理由见 §8.4 参数依据；仍受当前 request 剩余 wall budget 扣最终响应预留收口）内按 poll 步长分段等待，每段结束重读 state 并重查准入一次：获得许可继续前台路径，窗口耗尽仍 `busy` 时按候选预备期跳过并按原有账户/分组候选顺序继续。历史「把当前 Key 加入临时排除集、按 Key 游标尝试同账户其他 Key、等待后重新枚举」语境已随 2026-12-10 多 key 退役删除：候选收口为账户×模型维度，等待窗在候选内原地分段轮询消费，不再走「释放槽换 Key 轮换重取」臂；等待期间已取得的账户并发槽由本请求持有、随候选出口统一释放（单轮次形态）。等待前和唤醒后都必须重读 state，不能依赖通知不丢失；不创建独立的无界请求队列。
 
 这条顺序同时解决两个竞态：被 `OPEN` 的 Key 不会先消耗账户槽再被丢弃；同一账户的其他模型和其他 Key 仍可使用自己的账户并发预算。foreground 闸门与已有账户硬并发是两层约束，实际发送必须同时持有两者。
 
@@ -384,7 +384,7 @@ CapabilityKey + requestId + attemptId + dispatchRevision + observedAt + sourceFe
 
 ```text
 前 2 个：admitted -> 上游
-其余 8 个：busy -> 释放账户槽 -> foregroundQueueWait 有界等待并重查准入，窗口耗尽改选其他候选（多 key 退役收口后无同账户其他 Key 臂）
+其余 8 个：busy -> 持有已取得的账户并发槽原地进入 foregroundQueueWait 有界等待并重查准入（槽随候选出口统一释放），窗口耗尽改选其他候选（多 key 退役收口后无同账户其他 Key 臂）
 首个真实失败：原子 OPEN -> 唤醒等待者 -> 该 Key 后续全部 blocked
 ```
 
@@ -445,7 +445,7 @@ Node 网关负责捕获最终 Key/模型/入口、记录统一观察、提交 ty
 3. 解析客户端模型、入口族、最终映射和上游 endpoint，并枚举账户 API Key；
 4. 过滤对应 CapabilityKey 的 `OPEN/HALF_OPEN/RECOVERING`；
 5. 执行现有配额、并发、会话亲和、质量和优先级排序；
-6. 对最终选定的 CapabilityKey 执行 `admitForeground`；`blocked` 立即换候选，`busy` 释放本次已取得的账户并发槽后进入 `foregroundQueueWait` 有界等待并重查准入（多 key 退役收口后无换 Key 臂），窗口耗尽仍 `busy` 换候选；
+6. 对最终选定的 CapabilityKey 执行 `admitForeground`；`blocked` 立即换候选，`busy` 持有本次已取得的账户并发槽原地进入 `foregroundQueueWait` 有界等待并重查准入（槽随候选出口统一释放；多 key 退役收口后无换 Key 臂），窗口耗尽仍 `busy` 换候选；
 7. 取得 foreground permit 后才派发上游；响应首个有效协议帧/终态或失败时幂等释放 permit。
 
 Key-模型的 phase 过滤必须在选择最终候选前完成，但 foreground permit 必须在最终账户×模型 capability 已确定后申请；不能提前把整个账户从候选窗口删除（2026-12-10 多 key 退役收口后 Key 过滤语境随 Key 维度退役，候选=账户×模型维度）。候选返回 `busy` 时，只表示该账户对本次模型暂时没有可派发容量；进入 `foregroundQueueWait` 有界等待并重查准入，窗口耗尽后继续走其他账户、后备分组，不写账户 `temporary_unavailable`。`busy` 不算业务失败、不能写 `key_model OPEN`，也不能触发 J1。

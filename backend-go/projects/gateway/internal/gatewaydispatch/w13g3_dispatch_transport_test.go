@@ -95,7 +95,7 @@ func w13g3PoolAccount(id string) AccountCandidate {
 }
 
 // setKeyModelForegroundQueue 注入 busy 前台有界等待窗的窗长与 poll 步长
-// （生产默认 1_200 / 25），测试结束恢复。多 key 退役收口后注入点为
+// （生产默认 10_000 / 25），测试结束恢复。多 key 退役收口后注入点为
 // dispatchsingle.go 包级变量（原 EngineConfig 字段随轮换面退役）。
 func setKeyModelForegroundQueue(t *testing.T, waitMs, pollMs int64) {
 	t.Helper()
@@ -117,7 +117,7 @@ func TestW13g3KeyModelBusySkipsAccount(t *testing.T) {
 	driver := &w13g3Driver{fakeDriver: h.driver}
 	h.engine.Driver = driver
 	h.engine.KeyModel = &w13g3Admission{status: gatewayaccounteffects.AttemptPreparationBusy}
-	// 注入短窗短 poll（生产 1_200 / 25）：busy → 分段等待窗耗尽 → 仍 busy。
+	// 注入短窗短 poll（生产 10_000 / 25）：busy → 分段等待窗耗尽 → 仍 busy。
 	setKeyModelForegroundQueue(t, 30, 10)
 	accounts := []AccountCandidate{w13g3PoolAccount("a-1")}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)

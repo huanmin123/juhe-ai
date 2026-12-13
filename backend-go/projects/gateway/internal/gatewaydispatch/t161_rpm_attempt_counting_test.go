@@ -194,7 +194,7 @@ func TestT161RPMBusyRefundDoesNotConsumeRPM(t *testing.T) {
 	engine.KeyModel = &fakeKeyModelAdmission{statuses: map[string][]gatewayaccounteffects.AttemptPreparationStatus{
 		"a-1": {gatewayaccounteffects.AttemptPreparationBusy},
 	}}
-	// busy 候选走 M-3 有界等待窗：注入短窗短 poll（生产 1_200 / 25）控制
+	// busy 候选走 M-3 有界等待窗：注入短窗短 poll（生产 10_000 / 25）控制
 	// 测试真实等待时长。
 	setKeyModelForegroundQueue(t, 20, 10)
 	store := &t161RPMCountingStore{}
