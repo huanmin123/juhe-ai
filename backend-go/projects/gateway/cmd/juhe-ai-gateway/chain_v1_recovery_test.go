@@ -400,6 +400,50 @@ func TestV1DispatchLoopRPMExhaustedRenders429(t *testing.T) {
 	if got := loop3.res.Header().Get("Retry-After"); got != "" {
 		t.Fatalf("并发耗尽不应携带 Retry-After, got %q", got)
 	}
+
+	// T342：本地门 marker 耗尽的 WARN 诊断契约——lastAttempt 的 marker 与
+	// Message 经 SanitizeDiagnosticString 脱敏后直读（断言同时钉住脱敏不改写
+	// marker/phase 文本），failureReason 用对应新分类；终态保持既有 503 upstream 不变。
+	sink.inputs = nil
+	loop4 := newV1TestLoop(t, sink)
+	capturedObs := &chainCapturedObservability{}
+	loop4.c.observability = capturedObs
+	loop4.renderDispatchExhausted(context.Background(), &gatewaydispatch.UpstreamAttemptError{
+		Message:     "所有上游账户均失败；最后一次尝试 账户一 account:key_model_unavailable 返回 精确 Key-model 候选暂不可选：busy",
+		LastAttempt: &gatewaydispatch.UpstreamAttempt{AccountID: "acc_1", UpstreamURL: "account:key_model_unavailable", Message: "精确 Key-model 候选暂不可选：busy"},
+	})
+	if len(sink.inputs) != 1 {
+		t.Fatalf("inputs=%d", len(sink.inputs))
+	}
+	if sink.inputs[0].StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("本地门 marker 耗尽终态 = %d, want 503", sink.inputs[0].StatusCode)
+	}
+	if len(capturedObs.warns) != 1 {
+		t.Fatalf("warns=%d want 1: %+v", len(capturedObs.warns), capturedObs.warns)
+	}
+	warn := capturedObs.warns[0]
+	if warn.event != "gateway_dispatch_exhausted" {
+		t.Fatalf("event = %q, want gateway_dispatch_exhausted", warn.event)
+	}
+	if warn.fields["failureReason"] != "account_key_model_unavailable" {
+		t.Fatalf("failureReason = %v, want account_key_model_unavailable", warn.fields["failureReason"])
+	}
+	if warn.fields["lastAttemptUpstreamURL"] != "account:key_model_unavailable" {
+		t.Fatalf("lastAttemptUpstreamURL = %v, want account:key_model_unavailable", warn.fields["lastAttemptUpstreamURL"])
+	}
+	if warn.fields["lastAttemptMessage"] != "精确 Key-model 候选暂不可选：busy" {
+		t.Fatalf("lastAttemptMessage = %v, want 精确 Key-model 候选暂不可选：busy", warn.fields["lastAttemptMessage"])
+	}
+	// T342 行为契约保持：本地门 marker 耗尽与既有池穷尽同终态（503 upstream），
+	// payload code、审计 outcome/errorCode、failureScope 均不变（本批只改分类与诊断）。
+	terminal := sink.inputs[0]
+	if terminal.ResponsePayload.Error.Code != gatewaypreauth.GatewayStreamClientRetryErrorCode ||
+		terminal.Audit.Outcome != gatewaypreauth.AuditOutcomeUpstreamFailed ||
+		terminal.Audit.ErrorCode != gatewaypreauth.GatewayStreamClientRetryErrorCode ||
+		terminal.FailureScope != "upstream" {
+		t.Fatalf("本地门 marker 耗尽行为契约被改变: payload=%+v audit=%+v scope=%q",
+			terminal.ResponsePayload, terminal.Audit, terminal.FailureScope)
+	}
 }
 
 // TestV1DispatchLoopRequestAttemptBudgetRenders503（C308-1，账户内 API Key 故障

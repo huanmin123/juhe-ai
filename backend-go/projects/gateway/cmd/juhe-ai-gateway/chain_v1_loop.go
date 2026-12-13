@@ -1796,8 +1796,12 @@ func (l *v1DispatchLoop) renderDispatchExhausted(ctx context.Context, attempt *g
 	if upstreamStatus != nil {
 		fields["upstreamStatus"] = upstreamStatus
 	}
+	// T342——0 尝试耗尽的真因观测入口：marker 与 phase/reason 文本直读（本地门拦截
+	// vs 真实传输失败）；同族 per-attempt 诊断一致走诊断脱敏，不新创暴露面。
 	if lastAttempt != nil {
 		fields["lastAttemptAccountId"] = lastAttempt.AccountID
+		fields["lastAttemptUpstreamURL"] = gatewayusage.SanitizeDiagnosticString(lastAttempt.UpstreamURL)
+		fields["lastAttemptMessage"] = gatewayusage.SanitizeDiagnosticString(lastAttempt.Message)
 	}
 	fields["failedAccountIds"] = attempt.FailedAccountIDs
 	l.c.observability.Logger().Warn("gateway_dispatch_exhausted", fields, "网关上游调度已耗尽")
@@ -3196,6 +3200,15 @@ func classifyGatewayDispatchExhaustion(lastAttempt *gatewaydispatch.UpstreamAtte
 	// gateway_request_attempt_limit_exhausted（与真实池穷尽、墙钟截断可区分）。
 	case "account:request_attempt_limit_exhausted":
 		return "request_attempt_limit_exhausted", nil
+	// 账户短电路 PrepareBlocked 本地拦截（候选循环逐候选跳过，未发生出站），T342。
+	case "account:circuit_blocked":
+		return "account_circuit_blocked", nil
+	// 键模前台准入 Busy（请求级等待窗耗尽）/Blocked/state_unavailable 候选跳过，T342。
+	case "account:key_model_unavailable":
+		return "account_key_model_unavailable", nil
+	// 请求内候选去重拒绝，T342。
+	case "account:request_deduplicated":
+		return "account_request_deduplicated", nil
 	}
 	if lastAttempt.HasStatus && lastAttempt.Status > 0 {
 		return "upstream_http_error", lastAttempt.Status

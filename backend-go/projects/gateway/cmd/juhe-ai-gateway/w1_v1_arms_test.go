@@ -906,6 +906,9 @@ func TestW1VClassifyGatewayDispatchExhaustion(t *testing.T) {
 		// C308-1：请求级真实上游 attempt 预算截断独立分类（与真实池穷尽、
 		// 墙钟截断可区分）。
 		{"request_attempt_limit", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "account:request_attempt_limit_exhausted"}, "request_attempt_limit_exhausted", nil},
+		{"circuit_blocked", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "account:circuit_blocked"}, "account_circuit_blocked", nil},
+		{"key_model_unavailable", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "account:key_model_unavailable"}, "account_key_model_unavailable", nil},
+		{"request_deduplicated", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "account:request_deduplicated"}, "account_request_deduplicated", nil},
 		{"http_error", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "https://upstream", HasStatus: true, Status: 502}, "upstream_http_error", 502},
 		{"transport", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "https://upstream"}, "upstream_transport_error", nil},
 		{"status_zero", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "https://upstream", HasStatus: true}, "upstream_transport_error", nil},

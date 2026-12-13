@@ -147,6 +147,9 @@ func TestW1DispatchExhaustionClassification(t *testing.T) {
 		{"account:locally_suppressed", "all_accounts_locally_suppressed"},
 		{"concurrency:limit", "account_concurrency_exhausted"},
 		{"rpm:limit", "account_rpm_exhausted"},
+		{"account:circuit_blocked", "account_circuit_blocked"},
+		{"account:key_model_unavailable", "account_key_model_unavailable"},
+		{"account:request_deduplicated", "account_request_deduplicated"},
 	}
 	for _, testCase := range cases {
 		kind, detail = classifyGatewayDispatchExhaustion(&gatewaydispatch.UpstreamAttempt{UpstreamURL: testCase.url})
