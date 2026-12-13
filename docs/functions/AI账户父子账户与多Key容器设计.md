@@ -718,4 +718,4 @@ P5 前端已接真实接口（2026-12-13）：开发态族行夹具 `accountFami
 - jobs 保留期清理文档：子账户物理清理后删除空父容器。
 - `docs/deploy/部署指南.md`、`docker/single-server/README.md`、`docs/deploy/linux/README.md`：revision 47 与 `contracts.BusinessSchemaVersion` v33。
 - `backend-go/shared/contracts/business_schema.go`：`account_families` 表（含 `family_tier`、族级特权、`lock_enabled`）、`accounts.family_id`、`BusinessSchemaVersion` v33。
-- `docs/待办与阻塞事项.md` T338：实施完成后删除。
+- `docs/待办与阻塞事项.md` T338：实施完成后删除（已随 2026-12-13 `v2026.12.13` 发布销账）。

@@ -744,4 +744,4 @@ fi
 tag_latest_image_aliases "${TARGETS[@]}"
 
 echo "== 发布完成：${TARGETS[*]}，公网健康 $CODE，发布后验证通过 =="
-echo "提示：发布后按运维手册跑一次 maintenance --ensure-schema（已恢复幂等加法；studio 退场清理已移出普通 ensure，走显式 --apply-studio-retirement；含删列等破坏性收敛的 ensure 步骤必须在写者停止后执行——先看 docker/single-server/README.md「更新发布」节维护窗口，勿在 gateway/jobs 运行时直接跑）。"
+echo "提示：存量库上的 maintenance --ensure-schema / seed 必须在停写窗口内、拉起前执行（deploy.sh upgrade 已按此顺序内置账本 upgrade）；发布后勿在写者运行时补跑，漂移核验用只读 maintenance upgrade --dry-run 或 /health schemaRevision。含删列等破坏性收敛的 ensure 步骤同样只在停写窗内执行——见 docker/single-server/README.md「更新发布」节维护窗口。"
