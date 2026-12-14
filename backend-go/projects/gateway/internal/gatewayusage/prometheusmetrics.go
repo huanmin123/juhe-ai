@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/datadir"
@@ -175,6 +176,25 @@ type prometheusMetrics struct {
 	}]
 	auditPersistOnce    sync.Once
 	auditPersistTracker atomic.Pointer[prommetrics.HistogramVec]
+
+	// T351 审计/操作日志写租约（F3/F4 keeper）与持久化失败指标面：四个计数
+	// 族启动即注册，流级子序列由观察者构造（cmd 装配）预创建——F4 关闭态
+	// 不构造，operation 流整体缺席。两个抓取时 gauge（lease_valid /
+	// renew_age_seconds）经 NewGaugeVecFunc 读 probe 访问器，未注入的流不出
+	// 序列；计数打点经 keeper/reviver/producer 观察者进入本包。
+	logWriterLeaseRenewFailures prommetrics.CounterVec
+	logWriterLeaseLost          prommetrics.CounterVec
+	logWriterLeaseRevives       prommetrics.CounterVec
+	logWriterPersistFailures    prommetrics.CounterVec
+	logWriterLeaseProbeSlot     atomic.Pointer[map[string]logWriterLeaseProbeAccessors]
+}
+
+// logWriterLeaseProbeAccessors 是一条流（stream="audit"|"operation"）的写
+// 租约抓取访问器：valid 读 keeper 持有态，renewedAt 读上次成功取得/续租
+// 时刻（抓取时调用，age = time.Since(renewedAt)）。
+type logWriterLeaseProbeAccessors struct {
+	valid     func() bool
+	renewedAt func() time.Time
 }
 
 func newPrometheusMetrics() *prometheusMetrics {
@@ -210,7 +230,50 @@ func newPrometheusMetrics() *prometheusMetrics {
 		sessionAffinitySlotEvictions:  prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_slot_evictions_total", "Session-slot LRU evictions performed when the candidate pool had no free slot.", prometheusServiceLabels, nil),
 		sessionAffinitySlotFailures:   prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_slot_failed_total", "Session-slot probe/read/touch/release/write failures (advisory; request continues).", prometheusServiceLabels, nil),
 		routeCounterFallback:          prommetrics.NewCounterVec(registry, "juhe_ai_gateway_route_counter_fallback_total", "Redis dynamic route counter runtime failures degraded to stateless selection grouped by mode.", prometheusServiceLabels, []string{"mode"}),
+
+		// T351 写租约与持久化失败面：计数族启动即注册（不依赖首条记录），
+		// 流级子序列按观察者注入出现；两个抓取时 gauge 的 fn 每次抓取重读
+		// probe 访问器（未注入的流返回空 map，不导出序列）。
+		logWriterLeaseRenewFailures: prommetrics.NewCounterVec(registry, "juhe_ai_log_writer_lease_renew_failures_total", "Audit/operation-log writer lease renewal transport failures that stayed inside the grace window (the lease may still be valid).", prometheusServiceLabels, []string{"stream"}),
+		logWriterLeaseLost:          prommetrics.NewCounterVec(registry, "juhe_ai_log_writer_lease_lost_total", "Audit/operation-log writer lease keeper ownership surrenders (grace window exceeded or 0-row rejection).", prometheusServiceLabels, []string{"stream"}),
+		logWriterLeaseRevives:       prommetrics.NewCounterVec(registry, "juhe_ai_log_writer_lease_revives_total", "Writer lease keeper Revive attempts by the resident reviver, grouped by bounded result.", prometheusServiceLabels, []string{"stream", "result"}),
+		logWriterPersistFailures:    prommetrics.NewCounterVec(registry, "juhe_ai_log_writer_persist_failures_total", "Audit/operation-log record persistence failures per record: renewal drop, store write error and panic isolation.", prometheusServiceLabels, []string{"stream", "result"}),
 	}
+	// F3 audit 流恒装配（producer 恒存在）：持久化失败子序列在此预创建，
+	// 告警不依赖懒注册的持久化耗时直方图。operation 流由 F4 装配时预创建。
+	metrics.logWriterPersistFailures.WithLabelValues("audit", "error")
+	metrics.logWriterPersistFailures.WithLabelValues("audit", "panic")
+	// 两个抓取时计算的 gauge 族（T351）：样本标签值顺序与 labelNames 一致。
+	prommetrics.NewGaugeVecFunc(registry, "juhe_ai_log_writer_lease_valid",
+		"Whether this process currently holds a valid audit/operation-log writer lease (1 = held, 0 = lost); a stream without a wired keeper exports no series.",
+		prometheusServiceLabels, []string{"stream"}, func() []prommetrics.GaugeVecSample {
+			probes := metrics.logWriterLeaseProbeSlot.Load()
+			if probes == nil {
+				return nil
+			}
+			samples := make([]prommetrics.GaugeVecSample, 0, len(*probes))
+			for stream, probe := range *probes {
+				value := 0.0
+				if probe.valid != nil && probe.valid() {
+					value = 1
+				}
+				samples = append(samples, prommetrics.GaugeVecSample{LabelValues: []string{stream}, Value: value})
+			}
+			return samples
+		})
+	prommetrics.NewGaugeVecFunc(registry, "juhe_ai_log_writer_lease_renew_age_seconds",
+		"Seconds since the last successful audit/operation-log writer lease acquire or renewal, computed at scrape time; a stream without a wired keeper exports no series.",
+		prometheusServiceLabels, []string{"stream"}, func() []prommetrics.GaugeVecSample {
+			probes := metrics.logWriterLeaseProbeSlot.Load()
+			if probes == nil {
+				return nil
+			}
+			samples := make([]prommetrics.GaugeVecSample, 0, len(*probes))
+			for stream, probe := range *probes {
+				samples = append(samples, prommetrics.GaugeVecSample{LabelValues: []string{stream}, Value: time.Since(probe.renewedAt()).Seconds()})
+			}
+			return samples
+		})
 	// build_info 是发布观测面：version/commit/schema_revision/instance_id 作为
 	// 标签，值恒 1；多副本按 instance_id 区分，滚动发布时可按 version 聚合。
 	prommetrics.NewGaugeVec(registry, "juhe_ai_build_info",
@@ -640,9 +703,103 @@ func (m *prometheusMetrics) recordAuditLogPersistDuration(result string, duratio
 		tracker := prommetrics.NewHistogramVec(m.registry, "juhe_ai_audit_log_persist_duration_seconds", "F3 audit per-record persistence latency (lease renewal + row write + hot-search append).", prometheusServiceLabels, []string{"result"}, prometheusAuditPersistBuckets)
 		m.auditPersistTracker.Store(&tracker)
 	})
+	// T351：持久化失败计数与耗时直方图同一失败点（result=error|panic）；
+	// 直方图本身保留，但告警只消费本计数（懒注册序列不再进告警表达式）。
+	if result == "error" || result == "panic" {
+		m.logWriterPersistFailures.WithLabelValues("audit", result).Inc()
+	}
 	if tracker := m.auditPersistTracker.Load(); tracker != nil {
 		(*tracker).WithLabelValues(result).Observe(durationSeconds)
 	}
+}
+
+// LogWriterLeaseMetrics 是写租约 keeper 指标观察者（T351）：cmd 装配层按流
+// 绑定后注入 auditlog/operationlog 的 LeaseKeeper（满足两包各自的
+// LeaseMetricsObserver 接口）；构造即预创建该流的续租失败/失租零值序列，
+// 不依赖首个事件。
+type LogWriterLeaseMetrics struct {
+	metrics *prometheusMetrics
+	stream  string
+}
+
+// NewLogWriterLeaseMetrics 返回绑定进程指标单例与 stream 的写租约观察者
+// （stream 取 audit/operation，见 Prometheus指标暴露设计 基数约束）。
+func NewLogWriterLeaseMetrics(stream string) LogWriterLeaseMetrics {
+	return newLogWriterLeaseMetricsOn(prometheusDefault, stream)
+}
+
+// newLogWriterLeaseMetricsOn 是测试隔离 seam（同包测试绑定独立实例）。
+func newLogWriterLeaseMetricsOn(metrics *prometheusMetrics, stream string) LogWriterLeaseMetrics {
+	metrics.logWriterLeaseRenewFailures.WithLabelValues(stream)
+	metrics.logWriterLeaseLost.WithLabelValues(stream)
+	return LogWriterLeaseMetrics{metrics: metrics, stream: stream}
+}
+
+// ObserveLeaseRenewFailure implements the keeper observer contract: one
+// transport-class renewal failure that stayed inside the grace window.
+func (m LogWriterLeaseMetrics) ObserveLeaseRenewFailure() {
+	m.metrics.logWriterLeaseRenewFailures.WithLabelValues(m.stream).Inc()
+}
+
+// ObserveLeaseLost implements the keeper observer contract: one ownership
+// surrender (grace window exceeded or 0-row rejection).
+func (m LogWriterLeaseMetrics) ObserveLeaseLost() {
+	m.metrics.logWriterLeaseLost.WithLabelValues(m.stream).Inc()
+}
+
+// LogWriterLeaseReviveMetrics 返回写租约复活回路的打点函数（T351）：result
+// 由复活 runner 收敛为 success/error 两值；构造即预创建该流 revives 零值
+// 序列。keeper 已 Close 或 ctx 取消导致的优雅退出不打点（runner 控制）。
+func LogWriterLeaseReviveMetrics(stream string) func(result string) {
+	return newLogWriterLeaseReviveMetricsOn(prometheusDefault, stream)
+}
+
+// newLogWriterLeaseReviveMetricsOn 是测试隔离 seam。
+func newLogWriterLeaseReviveMetricsOn(metrics *prometheusMetrics, stream string) func(result string) {
+	metrics.logWriterLeaseRevives.WithLabelValues(stream, "success")
+	metrics.logWriterLeaseRevives.WithLabelValues(stream, "error")
+	return func(result string) {
+		metrics.logWriterLeaseRevives.WithLabelValues(stream, result).Inc()
+	}
+}
+
+// OperationLogPersistFailureObserver 返回 F4 producer 的持久化失败打点观察
+// （T351）：result 由 producer 收敛为 error/panic 两值；构造即预创建
+// operation 流零值序列——F4 关闭态（keeper 为 nil）不构造，operation 流
+// 整体缺席。
+func OperationLogPersistFailureObserver() func(result string) {
+	return newOperationLogPersistFailureObserverOn(prometheusDefault)
+}
+
+// newOperationLogPersistFailureObserverOn 是测试隔离 seam。
+func newOperationLogPersistFailureObserverOn(metrics *prometheusMetrics) func(result string) {
+	metrics.logWriterPersistFailures.WithLabelValues("operation", "error")
+	metrics.logWriterPersistFailures.WithLabelValues("operation", "panic")
+	return func(result string) {
+		metrics.logWriterPersistFailures.WithLabelValues("operation", result).Inc()
+	}
+}
+
+// SetLogWriterLeaseProbe 注册一条流的写租约抓取访问器（T351）：valid 读
+// keeper 持有态（lease_valid），renewedAt 读上次成功取得/续租时刻
+// （renew_age_seconds 抓取时计算）。启动装配期调用，先于任何 scrape；未
+// 注入的流不出序列；后续注入只换访问器（族注册恒一次）。
+func SetLogWriterLeaseProbe(stream string, valid func() bool, renewedAt func() time.Time) {
+	prometheusDefault.setLogWriterLeaseProbe(stream, valid, renewedAt)
+}
+
+// setLogWriterLeaseProbe 是 per-instance seam（测试绑定独立实例）。
+func (m *prometheusMetrics) setLogWriterLeaseProbe(stream string, valid func() bool, renewedAt func() time.Time) {
+	// 写时复制：已发布的快照可能正被抓取协程遍历，注入新流一律在新表上
+	// 构造后整体替换。
+	accessors := map[string]logWriterLeaseProbeAccessors{}
+	if existing := m.logWriterLeaseProbeSlot.Load(); existing != nil {
+		for name, probe := range *existing {
+			accessors[name] = probe
+		}
+	}
+	accessors[stream] = logWriterLeaseProbeAccessors{valid: valid, renewedAt: renewedAt}
+	m.logWriterLeaseProbeSlot.Store(&accessors)
 }
 
 // setOperationLogDroppedTotal is the per-instance seam (mirror of the F3

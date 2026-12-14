@@ -223,7 +223,10 @@ func TestForegroundAdmissionDecision(t *testing.T) {
 	if decision, _ := DecideKeyModelForegroundAdmission(KeyModelPhaseClosed, 1); decision != ForegroundAdmitted {
 		t.Fatalf("decision = %s", decision)
 	}
-	if decision, _ := DecideKeyModelForegroundAdmission(KeyModelPhaseClosed, 2); decision != ForegroundBusy {
+	if decision, _ := DecideKeyModelForegroundAdmission(KeyModelPhaseClosed, KeyModelForegroundLimit-1); decision != ForegroundAdmitted {
+		t.Fatalf("last slot decision = %s", decision)
+	}
+	if decision, _ := DecideKeyModelForegroundAdmission(KeyModelPhaseClosed, KeyModelForegroundLimit); decision != ForegroundBusy {
 		t.Fatalf("decision = %s", decision)
 	}
 	if _, err := DecideKeyModelForegroundAdmission(KeyModelPhaseClosed, -1); err == nil || err.Error() != "foreground activeUncommitted 无效" {

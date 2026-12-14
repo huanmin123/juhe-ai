@@ -189,8 +189,8 @@ import type { GroupSelection } from '@/shared/groupLabelCache'
 import type { PrincipalSelection } from '@/shared/principalLabelCache'
 import type { AccountTagSummary, GroupOptionSummary, ProviderDefinition, SystemAccountPrincipalSummary } from '@/types/domain'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
-import type { AccountFilters, AccountStatusFilterValue } from './accountFormTypes'
-import { isAccountStatusFilterValue } from './accountListFilters'
+import type { AccountFilters, AccountStatusFilterValue, AccountTagSelection } from './accountFormTypes'
+import { accountTagFilterSelectOptions, isAccountStatusFilterValue, resolveAccountTagSelections } from './accountListFilters'
 
 type FilterOption<T extends string> = {
   label: string
@@ -244,6 +244,7 @@ const emit = defineEmits<{
   (event: 'update:systemAccountId', value: string): void
   (event: 'update:systemAccountSelection', value?: PrincipalSelection): void
   (event: 'update:tagIds', value: string[]): void
+  (event: 'update:tagSelections', value: AccountTagSelection[]): void
 }>()
 
 const exportTooltip = computed(() => props.allLoadedSelected
@@ -251,10 +252,7 @@ const exportTooltip = computed(() => props.allLoadedSelected
   : props.selectedCount
     ? `已选择 ${props.selectedCount} 个账户，将导出所选自有账户`
     : '按当前筛选导出全部账户：纯独立账户最多 500 个，命中父行时整族导出最多 50 个账户，超过后请筛选或分批导出')
-const tagSelectOptions = computed(() => props.tagOptions.map((tag) => ({
-  label: tag.name,
-  value: tag.id
-})))
+const tagSelectOptions = computed(() => accountTagFilterSelectOptions(props.tagOptions, props.filters))
 const tagFilterPlaceholder = computed(() => props.tagFilterDisabled ? '请先选择系统账户' : '全部标签')
 // 模型系列建议项（模型系列筛选设计 §3.4）：十家厂商 code 建议，value 与 label
 // 均为小写 code（2026-12-08 用户裁决：建议项显示小写前缀本身，不显示中文名
@@ -300,8 +298,10 @@ function handleStatusChange(value: SelectValue) {
   emit('search')
 }
 
-function handleTagChange(value: SelectValue) {
-  emit('update:tagIds', Array.isArray(value) ? value.filter((item) => typeof item === 'string' && item.trim()) : [])
+function handleTagChange(value: SelectValue): void {
+  const tagIds = Array.isArray(value) ? value.filter((item) => typeof item === 'string' && item.trim()) : []
+  emit('update:tagIds', tagIds)
+  emit('update:tagSelections', resolveAccountTagSelections(tagIds, props.tagOptions, props.filters.tagSelections))
   emit('search')
 }
 </script>

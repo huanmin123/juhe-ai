@@ -870,6 +870,11 @@ func firstOutputMetricMarkOf(markFirstOutput func(), startedAt int64, method str
 
 func nowMillis() int64 { return time.Now().UnixMilli() }
 
+// dbServiceRequestTimeoutPrefix 是 DB service 请求超时的消息前缀：
+// dbServiceUnavailableMessage 的 503 判定与 context 截止回落时的补前缀共用，
+// 两处必须同值。
+const dbServiceRequestTimeoutPrefix = "本地数据库服务请求超时"
+
 // handleOrchestratorError mirrors handleGatewayDbServiceUnavailable + the
 // express error fallback: a local db-service outage renders 503 with the
 // verbatim message; everything else renders the 500 contract.
@@ -884,6 +889,14 @@ func (c *gatewayChain) handleOrchestratorError(
 		return
 	}
 	message := err.Error()
+	// T352②（2026-12-14）：入口依赖读取在预算内未返回（运行时解析 / preflight
+	// 的 context 截止，裸值或被 %w 包裹）与 DB service 请求超时同类——依赖暂时
+	// 不可用而非进程缺陷，按下方「本地数据库服务请求超时」503 口径回落并
+	// 保留原始错误；此前落入 500 固定文案，客户端把存储停顿期间的依赖超时
+	// 当成不可重试的服务端缺陷（网关错误处理完整链路「入口编排依赖故障」）。
+	if errors.Is(err, context.DeadlineExceeded) {
+		message = dbServiceRequestTimeoutPrefix + "：" + message
+	}
 	if dbServiceUnavailableMessage(message) {
 		c.observability.Logger().Warn("gateway_db_service_unavailable", map[string]any{
 			"event": "gateway_db_service_unavailable", "endpoint": endpoint, "error": message,
@@ -922,7 +935,7 @@ func dbServiceUnavailableMessage(message string) bool {
 	prefixes := []string{
 		"本地数据库服务暂时不可用",
 		"本地数据库服务未就绪",
-		"本地数据库服务请求超时",
+		dbServiceRequestTimeoutPrefix,
 		"本地数据库服务已退出",
 	}
 	for _, prefix := range prefixes {

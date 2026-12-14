@@ -1067,6 +1067,59 @@ describe('useAccountEditForm.openEdit（代理标签回填）', () => {
   })
 })
 
+describe('useAccountEditForm.openClone（代理标签回填）', () => {
+  it('冷缓存打开克隆：用列表行的代理展示字段回填标签，不依赖下拉候选加载', async () => {
+    const cloneSource: AccountCloneContext = {
+      id: 'account-clone-proxy',
+      configRevision: 2,
+      driverCode: 'gpt',
+      providerProtocolProfileId: 'profile_gpt_openai_v1',
+      protocolCode: 'openai',
+      protocolVersion: 'v1',
+      protocolFamily: 'openai',
+      connectionPresetCode: 'gpt_openai_v1',
+      name: '克隆来源账户',
+      status: 'active',
+      // clone-context 只回传代理绑定 ID（名称 / 类型 / 启用态由列表行提供）。
+      proxyProfileId: 'proxy-cold-open-clone',
+      credentialOptions: { base_url: 'https://api.openai.com/v1' },
+      concurrencyLimit: 1,
+      rpmLimit: 0,
+      priority: 0,
+      superPriorityEnabled: false,
+      fallbackEnabled: false,
+      clientCompatibility: 'openai_standard',
+      supportedModels: [{ model: 'gpt-5.2', matchMode: 'exact' }],
+      tags: [],
+      healthCheckModel: 'gpt-5.2',
+      healthCheckEndpointMode: 'chat_json',
+      modelMappings: [],
+      temporaryUnavailableContinuousProbeEnabled: true,
+      backgroundProbeEnabled: true,
+      balanceQueryEnabled: false
+    }
+    const cloneSpy = vi.spyOn(api.myAccounts, 'cloneContext').mockResolvedValue(cloneSource)
+    const { ctx, unmount } = mountMediaEditForm(() => async (code) => testProviderDefinitions().find((provider) => provider.code === code))
+    try {
+      await ctx.openClone(accountListRow({
+        id: cloneSource.id,
+        proxyProfileId: 'proxy-cold-open-clone',
+        proxyProfileName: '出海代理',
+        proxyProfileType: 'socks5h',
+        proxyProfileEnabled: true
+      }))
+      await flushTicks()
+      expect(cloneSpy).toHaveBeenCalledWith(cloneSource.id)
+      expect(ctx.form.proxyProfileId).toBe('proxy-cold-open-clone')
+      // 代理候选尚未加载（未展开下拉）时，克隆框也必须拿到名称而不是裸 ID。
+      expect(proxyLabelForId('proxy-cold-open-clone')).toBe('出海代理（socks5h）')
+    } finally {
+      unmount()
+      cloneSpy.mockRestore()
+    }
+  })
+})
+
 // ---- T286：授权账户详情的协议字段透传自列表行 ----
 
 describe('useAccountEditForm.openEdit（授权账户协议回填）', () => {

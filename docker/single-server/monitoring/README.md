@@ -78,6 +78,6 @@ monitoring/
 
 ## 告警规则
 
-`stack/prometheus/rules/juhe-ai-alerts.yml` 是完整基线，含抓取失联、goroutine/GC/堆/线程、审计持久化失败、任务停摆、统计游标、账户异常、容器与主机、PG/Redis 与慢命令。阈值按本项目生产基线设定，复用方应先按自己的机器规格与流量校准再上线。
+`stack/prometheus/rules/juhe-ai-alerts.yml` 是完整基线，含抓取失联、goroutine/GC/堆/线程、审计/操作日志写租约失租与续租失败、日志持久化失败、任务停摆、统计游标、账户异常、容器与主机、PG/Redis 与慢命令。阈值按本项目生产基线设定，复用方应先按自己的机器规格与流量校准再上线。
 
 规则变更流程：`promtool check rules <file>` → 同步到监控机 `prometheus/rules/` → `curl -X POST http://127.0.0.1:19091/-/reload` → 在 Prometheus/Grafana Alerting 页确认加载且无 pending 误报。

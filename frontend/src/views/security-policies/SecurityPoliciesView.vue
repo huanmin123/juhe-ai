@@ -567,7 +567,7 @@ function sanitizePositiveInteger(value: unknown, fallback: number, max = Number.
 }
 
 function sanitizeSystemAccountSelection(value: unknown): PrincipalSelection | undefined {
-  if (!value || typeof value === 'object') return undefined
+  if (!value || typeof value !== 'object') return undefined
   const selection = value as Partial<PrincipalSelection>
   const id = typeof selection.id === 'string' ? selection.id.trim() : ''
   const name = typeof selection.name === 'string' ? selection.name.trim() : ''

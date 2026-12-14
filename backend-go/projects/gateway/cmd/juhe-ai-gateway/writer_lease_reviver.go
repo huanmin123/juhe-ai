@@ -38,8 +38,12 @@ type writerLeaseReviver interface {
 //   - Revive 成功记 Info；「keeper 已 Close」类错误属进程关闭态，直接
 //     返回 nil 优雅退出；ctx 取消返回 nil；keeper 为 nil（F4 关闭态）
 //     立即返回 nil；
-//   - retry<=0 取默认 5s。
-func runWriterLeaseReviver[T writerLeaseReviver](ctx context.Context, keeper T, retry time.Duration, logger *slog.Logger) error {
+//   - retry<=0 取默认 5s；
+//   - onRevive 是 T351 复活打点回调（result ∈ "success"|"error"，由
+//     gatewayusage.LogWriterLeaseReviveMetrics 提供）：每次继续重试的失败
+//     尝试打 "error"、复活成功打 "success"；「keeper 已 Close」与 ctx 取消
+//     导致的优雅退出不打点；nil（未装配指标面）静默跳过。
+func runWriterLeaseReviver[T writerLeaseReviver](ctx context.Context, keeper T, retry time.Duration, logger *slog.Logger, onRevive func(result string)) error {
 	var zero T
 	if keeper == zero {
 		return nil
@@ -58,6 +62,9 @@ func runWriterLeaseReviver[T writerLeaseReviver](ctx context.Context, keeper T, 
 		for {
 			reviveErr := keeper.Revive(ctx)
 			if reviveErr == nil {
+				if onRevive != nil {
+					onRevive("success")
+				}
 				if logger != nil {
 					logger.Info("writer lease keeper revived; producer gate resumes",
 						"component", "writer-lease-reviver", "keeper", keeperLabel,
@@ -75,6 +82,9 @@ func runWriterLeaseReviver[T writerLeaseReviver](ctx context.Context, keeper T, 
 						"error", reviveErr)
 				}
 				return nil
+			}
+			if onRevive != nil {
+				onRevive("error")
 			}
 			consecutiveFailures++
 			if logger != nil {

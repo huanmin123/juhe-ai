@@ -256,7 +256,8 @@ func TestWeMemoryRecordFailureReleasesForegroundPermit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 占满两个前台许可（limit=2）。
+	// 取得两个前台许可（无需占满：断言只看 attempt-1 被释放后的剩余数；
+	// 上限现为 KeyModelForegroundLimit，2026-12-14 T347 续由 2 上调为 4）。
 	first, err := store.AdmitForeground(ctx, capability, "attempt-1")
 	if err != nil || first.Status != ForegroundAdmitted {
 		t.Fatalf("admit-1 = %+v err = %v", first, err)

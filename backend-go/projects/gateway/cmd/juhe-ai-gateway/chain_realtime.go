@@ -1010,7 +1010,7 @@ func (c *gatewayChain) resolveRealtimeIdentity(ctx context.Context, req *gateway
 		// Bearer 路径：完整 preauth 管道（失败响应由管道内渲染）。
 		if err := c.preauth.PreResolveGatewayRuntime(ctx, res, req, func() {}); err != nil {
 			c.handleOrchestratorError(err, req, res, c.preauth.NowMs(), "GET /v1/realtime")
-			return nil, "", &realtimePrepareFailure{status: http.StatusInternalServerError}
+			return nil, "", &realtimePrepareFailure{status: res.StatusCode()}
 		}
 		if res.HeadersSent() || writableEndedOf(res) {
 			return nil, "", &realtimePrepareFailure{status: res.StatusCode()}
@@ -1064,7 +1064,7 @@ func (c *gatewayChain) resolveRealtimeIdentity(ctx context.Context, req *gateway
 			return nil, "", &realtimePrepareFailure{status: http.StatusUnauthorized}
 		}
 		c.handleOrchestratorError(err, req, res, c.preauth.NowMs(), "GET /v1/realtime")
-		return nil, "", &realtimePrepareFailure{status: http.StatusInternalServerError}
+		return nil, "", &realtimePrepareFailure{status: res.StatusCode()}
 	}
 	if runtime.APIKey == nil {
 		c.renderRealtimeError(res, http.StatusUnauthorized, "realtime token 绑定的 API Key 不可用", "invalid_request_error", "invalid_api_key")
@@ -1075,7 +1075,7 @@ func (c *gatewayChain) resolveRealtimeIdentity(ctx context.Context, req *gateway
 	req.Runtime = &runtime
 	if err := c.preauth.PreResolveGatewayRuntime(ctx, res, req, func() {}); err != nil {
 		c.handleOrchestratorError(err, req, res, c.preauth.NowMs(), "GET /v1/realtime")
-		return nil, "", &realtimePrepareFailure{status: http.StatusInternalServerError}
+		return nil, "", &realtimePrepareFailure{status: res.StatusCode()}
 	}
 	if res.HeadersSent() || writableEndedOf(res) {
 		return nil, "", &realtimePrepareFailure{status: res.StatusCode()}
@@ -1105,7 +1105,7 @@ func (c *gatewayChain) recordRealtimeTokenPreAuthFailure(ctx context.Context, re
 	})
 	if err != nil {
 		c.handleOrchestratorError(err, req, res, c.preauth.NowMs(), "GET /v1/realtime")
-		return false, &realtimePrepareFailure{status: http.StatusInternalServerError}
+		return false, &realtimePrepareFailure{status: res.StatusCode()}
 	}
 	if decision.Blocked {
 		if decision.RetryAfterSeconds != nil && !res.HeadersSent() {

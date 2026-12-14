@@ -1,6 +1,7 @@
-import type { AccountEffectiveAvailabilityStatus, AccountListItem, AccountStatus } from '@/types/domain'
+import { mergeSelectedSelectOptions, type SelectOption } from '@/shared/selectLabelCache'
+import type { AccountEffectiveAvailabilityStatus, AccountListItem, AccountStatus, AccountTagSummary } from '@/types/domain'
 import { matchesSystemAccountFilter } from '@/utils/systemAccountFilter'
-import type { AccountFilters, AccountStatusFilterValue } from './accountFormTypes'
+import type { AccountFilters, AccountStatusFilterValue, AccountTagSelection } from './accountFormTypes'
 import { normalizeKeyword } from './accountBasicFormatters'
 import { isAccountScheduleOutOfWindow } from './accountStatusPresentation'
 
@@ -117,4 +118,39 @@ export function countActiveAccountFilters(filters: AccountFilters, isManagementV
     filters.tagIds.length > 0,
     isManagementView && filters.systemAccountId !== allSystemAccountsValue
   ].filter(Boolean).length
+}
+
+const accountTagSelectCacheKey = 'account-tags'
+
+/**
+ * 标签筛选下拉选项（通用组件规范 §3.5，BUG-0388）：候选按需加载，刷新恢复时
+ * 已选标签只有 ID——用随页状态持久化的已选名称补齐选项，已选项始终以名称回显。
+ * 只补齐仍在 tagIds 内的已选项。
+ */
+export function accountTagFilterSelectOptions(
+  tagOptions: AccountTagSummary[],
+  filters: Pick<AccountFilters, 'tagIds' | 'tagSelections'>
+): SelectOption[] {
+  return mergeSelectedSelectOptions(
+    accountTagSelectCacheKey,
+    tagOptions.map((tag) => ({ label: tag.name, value: tag.id })),
+    filters.tagIds,
+    filters.tagSelections
+      .filter((tag) => filters.tagIds.includes(tag.id))
+      .map((tag) => ({ label: tag.name, value: tag.id }))
+  )
+}
+
+/** 标签筛选选择变化后重建已选项：按 tagIds 顺序，名称取已加载候选，其次取既有已选项。 */
+export function resolveAccountTagSelections(
+  tagIds: string[],
+  tagOptions: AccountTagSummary[],
+  currentSelections: AccountTagSelection[]
+): AccountTagSelection[] {
+  return tagIds.flatMap((id) => {
+    const option = tagOptions.find((tag) => tag.id === id)
+    if (option?.name?.trim()) return [{ id, name: option.name.trim() }]
+    const selection = currentSelections.find((tag) => tag.id === id)
+    return selection?.name?.trim() ? [{ id, name: selection.name.trim() }] : []
+  })
 }

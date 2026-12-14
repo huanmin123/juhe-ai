@@ -130,9 +130,10 @@ const (
 	ProbeLeaseDuration       = 45 * time.Second
 	// ForegroundLimit 是同一精确 CapabilityKey 尚未达到协议 precommit 的业务
 	// 请求上限（AI账户主探测与Key模型短屏蔽修复设计 §2：foregroundInFlightLimit
-	// 固定为 2，与主链 gatewayaccounteffects.KeyModelForegroundLimit 同值）。
-	// 第 3 个并发准入返回 busy；这是恢复风暴保护，不是账户并发上限。
-	ForegroundLimit = 2
+	// 固定为 4，与主链 gatewayaccounteffects.KeyModelForegroundLimit 同值；
+	// 2026-12-14 T347 续由 2 上调）。超出上限的并发准入返回 busy；这是恢复
+	// 风暴保护，不是账户并发上限。
+	ForegroundLimit = 4
 )
 
 var backoff = [...]time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute}

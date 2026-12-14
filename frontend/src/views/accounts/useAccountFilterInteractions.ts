@@ -87,6 +87,7 @@ export function useAccountFilterInteractions(options: UseAccountFilterInteractio
     filters.groupId = ''
     filters.group = undefined
     filters.tagIds = []
+    filters.tagSelections = []
     if (filters.systemAccountId === allSystemAccountsValue) {
       filters.systemAccount = undefined
     }

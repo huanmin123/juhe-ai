@@ -1213,6 +1213,10 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   }
 
   async function openClone(account: AccountListItem) {
+    // 与 openEdit 同理：代理候选懒加载，冷会话直接打开克隆弹窗时先用列表行回填
+    // 标签缓存（clone-context 的直接代理绑定只回传 ID，名称 / 类型 / 启用态只有
+    // 列表行有；代理池名 clone-context 自带，克隆装载里另有回填）。
+    rememberAccountProxyLabel(account)
     await ensureConnectorCatalogReady()
     if (!connectorCatalogReady()) {
       warnConnectorCatalogNotReady()

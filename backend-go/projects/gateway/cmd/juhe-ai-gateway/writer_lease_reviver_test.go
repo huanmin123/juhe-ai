@@ -96,7 +96,7 @@ func TestWriterLeaseReviverRevivesOnceThenStaysHealthy(t *testing.T) {
 	keeper.lose(errors.New("lease lost by fake fatal"))
 	done := make(chan error, 1)
 	go func() {
-		done <- runWriterLeaseReviver(ctx, keeper, 10*time.Millisecond, reviverTestLogger())
+		done <- runWriterLeaseReviver(ctx, keeper, 10*time.Millisecond, reviverTestLogger(), nil)
 	}()
 	waitForKeeperCalls(t, keeper, 1)
 	if keeper.calls() == 0 {
@@ -128,7 +128,7 @@ func TestWriterLeaseReviverRetriesUntilSuccess(t *testing.T) {
 	done := make(chan error, 1)
 	started := time.Now()
 	go func() {
-		done <- runWriterLeaseReviver(ctx, keeper, 10*time.Millisecond, reviverTestLogger())
+		done <- runWriterLeaseReviver(ctx, keeper, 10*time.Millisecond, reviverTestLogger(), nil)
 	}()
 	waitForKeeperCalls(t, keeper, 3)
 	if got := keeper.calls(); got != 3 {
@@ -158,7 +158,7 @@ func TestWriterLeaseReviverStopsOnClosedKeeper(t *testing.T) {
 	keeper.reviveErrs = []error{auditlog.ErrKeeperClosed, errors.New("never reached")}
 	done := make(chan error, 1)
 	go func() {
-		done <- runWriterLeaseReviver(ctx, keeper, 10*time.Millisecond, reviverTestLogger())
+		done <- runWriterLeaseReviver(ctx, keeper, 10*time.Millisecond, reviverTestLogger(), nil)
 	}()
 	select {
 	case err := <-done:
@@ -178,7 +178,7 @@ func TestWriterLeaseReviverReturnsNilOnContextCancel(t *testing.T) {
 	keeper := newFakeWriterLeaseKeeper() // 健康态：Lost() 永不关闭
 	done := make(chan error, 1)
 	go func() {
-		done <- runWriterLeaseReviver(ctx, keeper, 10*time.Millisecond, reviverTestLogger())
+		done <- runWriterLeaseReviver(ctx, keeper, 10*time.Millisecond, reviverTestLogger(), nil)
 	}()
 	cancel()
 	select {
@@ -195,7 +195,7 @@ func TestWriterLeaseReviverReturnsNilOnContextCancel(t *testing.T) {
 }
 
 func TestWriterLeaseReviverNilKeeperReturnsImmediately(t *testing.T) {
-	if err := runWriterLeaseReviver[*fakeWriterLeaseKeeper](context.Background(), nil, 10*time.Millisecond, reviverTestLogger()); err != nil {
+	if err := runWriterLeaseReviver[*fakeWriterLeaseKeeper](context.Background(), nil, 10*time.Millisecond, reviverTestLogger(), nil); err != nil {
 		t.Fatalf("nil keeper must return nil immediately, got: %v", err)
 	}
 }
@@ -225,4 +225,95 @@ func TestWriterLeaseReviverClosedClassClassification(t *testing.T) {
 			t.Fatalf("%s: writerLeaseKeeperClosed=%v, want %v (err=%v)", scenario.name, got, scenario.want, scenario.err)
 		}
 	}
+}
+
+// TestWriterLeaseReviverReviveMetrics 覆盖 T351 复活打点：每次 Revive 尝试
+// 的结果进入观察者（success / error）；「keeper 已 Close」与 ctx 取消导致的
+// 优雅退出不计。onRevive 为 nil（未装配指标面）时 runner 静默跳过。
+func TestWriterLeaseReviverReviveMetrics(t *testing.T) {
+	t.Run("ticks every attempt until success", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		keeper := newFakeWriterLeaseKeeper()
+		keeper.lose(errors.New("lease lost by fake fatal"))
+		keeper.reviveErrs = []error{errors.New("renew transport down"), errors.New("lease held elsewhere"), nil}
+		var mu sync.Mutex
+		var results []string
+		done := make(chan error, 1)
+		go func() {
+			done <- runWriterLeaseReviver(ctx, keeper, 5*time.Millisecond, reviverTestLogger(), func(result string) {
+				mu.Lock()
+				defer mu.Unlock()
+				results = append(results, result)
+			})
+		}()
+		waitForKeeperCalls(t, keeper, 3)
+		// 复活成功后 runner 回到外层 select；给打点一点收敛时间再断言。
+		time.Sleep(40 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		if len(results) != 3 || results[0] != "error" || results[1] != "error" || results[2] != "success" {
+			t.Fatalf("每次 Revive 尝试必须按结果打点: got %v, want [error error success]", results)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("runner returned error after revival: %v", err)
+			}
+		default:
+		}
+	})
+
+	t.Run("closed keeper exits without ticking", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		keeper := newFakeWriterLeaseKeeper()
+		keeper.lose(errors.New("lease lost by fake fatal"))
+		keeper.reviveErrs = []error{auditlog.ErrKeeperClosed}
+		var mu sync.Mutex
+		var results []string
+		done := make(chan error, 1)
+		go func() {
+			done <- runWriterLeaseReviver(ctx, keeper, 5*time.Millisecond, reviverTestLogger(), func(result string) {
+				mu.Lock()
+				defer mu.Unlock()
+				results = append(results, result)
+			})
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("closed keeper must exit gracefully, got: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("runner did not stop on closed-class Revive error")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(results) != 0 {
+			t.Fatalf("keeper 已 Close 的退出不得打点: got %v", results)
+		}
+	})
+
+	t.Run("nil observer keeps silent", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		keeper := newFakeWriterLeaseKeeper()
+		keeper.lose(errors.New("lease lost by fake fatal"))
+		done := make(chan error, 1)
+		go func() {
+			done <- runWriterLeaseReviver(ctx, keeper, 5*time.Millisecond, reviverTestLogger(), nil)
+		}()
+		waitForKeeperCalls(t, keeper, 1)
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("nil observer must not change runner behavior: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("runner did not stop after ctx cancel")
+		}
+	})
 }

@@ -157,6 +157,47 @@ func NewGaugeFunc(registry *Registry, name, help string, constLabels map[string]
 	registry.inner.MustRegister(prometheus.NewGaugeFunc(options, fn))
 }
 
+// GaugeVecSample is one labelled child series returned by a GaugeVecFunc
+// accessor: label values in the declared labelNames order plus the gauge
+// value for this scrape.
+type GaugeVecSample struct {
+	LabelValues []string
+	Value       float64
+}
+
+// NewGaugeVecFunc registers a labelled gauge family whose child values are
+// read through fn at scrape time (the labelled const-collector equivalent of
+// NewGaugeFunc). fn is invoked on every scrape and returns the child samples;
+// children absent from the returned slice are not exported that scrape, so
+// composition roots decide per-child presence (a nil slice exports no
+// series). Use for instantaneous values computed at scrape time; monotonic
+// accumulations must stay on NewCounterFunc so rate()/increase() semantics
+// hold.
+func NewGaugeVecFunc(registry *Registry, name, help string, constLabels map[string]string, labelNames []string, fn func() []GaugeVecSample) {
+	registry.inner.MustRegister(gaugeVecFuncCollector{
+		desc: prometheus.NewDesc(name, help, labelNames, prometheus.Labels(constLabels)),
+		fn:   fn,
+	})
+}
+
+// gaugeVecFuncCollector adapts a scrape-time accessor returning per-label-set
+// gauge samples into a prometheus collector (one Desc, children selected by
+// fn per scrape).
+type gaugeVecFuncCollector struct {
+	desc *prometheus.Desc
+	fn   func() []GaugeVecSample
+}
+
+func (c gaugeVecFuncCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- c.desc
+}
+
+func (c gaugeVecFuncCollector) Collect(ch chan<- prometheus.Metric) {
+	for _, sample := range c.fn() {
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, sample.Value, sample.LabelValues...)
+	}
+}
+
 type counterVec struct {
 	inner *prometheus.CounterVec
 }

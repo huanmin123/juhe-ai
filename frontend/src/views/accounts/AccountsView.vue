@@ -59,6 +59,7 @@
       @update:system-account-id="filters.systemAccountId = $event"
       @update:system-account-selection="filters.systemAccount = $event"
       @update:tag-ids="filters.tagIds = $event"
+      @update:tag-selections="filters.tagSelections = $event"
     >
       <template #actions>
         <TableColumnManager

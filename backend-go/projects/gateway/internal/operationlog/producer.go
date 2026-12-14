@@ -51,6 +51,11 @@ type Producer struct {
 	queue   chan Input
 	start   sync.Once
 	dropped atomic.Int64
+	// persistFailure 是启动装配注入的持久化失败打点（T351，result
+	// "error" | "panic"）：persistOne 的三个失败臂（续租失败丢弃、Persist
+	// 写失败、panic 隔离）各回调一次；nil 静默跳过。启动装配期注入，先于
+	// 首个 worker 启动。
+	persistFailure func(result string)
 }
 
 type slogLogger interface {
@@ -75,6 +80,26 @@ func NewProducer(store Store, lease LeaseSource, cfg Config, log slogLogger) *Pr
 		log:   log,
 		queue: make(chan Input, producerQueueCapacity),
 	}
+}
+
+// SetPersistFailureObserver registers the persistence-failure hook (T351):
+// called once per failed persistOne arm with result "error" | "panic".
+// Startup wiring only (before the first Record spawns the workers); nil (the
+// zero state) keeps the producer silent.
+func (p *Producer) SetPersistFailureObserver(observer func(result string)) {
+	if p == nil {
+		return
+	}
+	p.persistFailure = observer
+}
+
+// observePersistFailure reports one persistence failure through the optional
+// observer (result "error" | "panic").
+func (p *Producer) observePersistFailure(result string) {
+	if p == nil || p.persistFailure == nil {
+		return
+	}
+	p.persistFailure(result)
 }
 
 // fixedLeaseSource pins one lease value for callers without a keeper (tests,
@@ -131,11 +156,13 @@ func (p *Producer) workerLoop() {
 
 // persistOne keeps the original write sequence (renew → persist) with panic
 // isolation: one broken entry must not take down the worker pool or the
-// process.
+// process. Each failure arm (renewal drop, persist error, panic isolation)
+// reports once through the optional persistence-failure observer (T351).
 func (p *Producer) persistOne(entry Input) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			p.warn("F4 操作日志持久化 panic 已隔离", "panic", recovered, "traceID", entry.TraceID, "operationLogID", entry.ID)
+			p.observePersistFailure("panic")
 		}
 	}()
 	// BUG-0254：Persist/Renew 语句 PG 侧 lock_timeout=5s，ctx 窗口须大于
@@ -154,11 +181,13 @@ func (p *Producer) persistOne(entry Input) {
 		renewed, err := p.store.RenewOwnerLease(renewCtx, lease, p.cfg.OwnerLease)
 		if err != nil || !renewed {
 			p.warn("F4 owner lease renewal failed; dropping operation log", "error", err, "traceID", entry.TraceID, "operationLogID", entry.ID)
+			p.observePersistFailure("error")
 			return
 		}
 	}
 	if _, err := p.store.Persist(ctx, lease, entry); err != nil {
 		p.warn("F4 Go 操作日志提交失败", "error", err, "traceID", entry.TraceID, "operationLogID", entry.ID)
+		p.observePersistFailure("error")
 	}
 }
 

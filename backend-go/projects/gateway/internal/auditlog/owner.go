@@ -40,6 +40,22 @@ import (
 // 原文。
 var ErrKeeperClosed = errors.New("F3 audit lease keeper 已关闭，复活会重建无法释放的租约，拒绝执行")
 
+// LeaseMetricsObserver 是写租约 keeper 的指标打点观察者（T351）：keeper 在
+// 续租传输类失败（放宽窗内记 Warn 的重试分支）与放弃所有权（fatal）两个
+// 事件点回调；实现由 cmd 装配层注入（gatewayusage 指标面），keeper 与
+// prometheus 保持零依赖。nil 观察者是常态（retention keeper 与未装配指标
+// 面的组合），打点静默跳过。
+type LeaseMetricsObserver interface {
+	ObserveLeaseRenewFailure()
+	ObserveLeaseLost()
+}
+
+// metricsObserverSlot 包装观察者以便经 atomic.Pointer 安全发布（保留显式
+// nil 语义：未注入 = 未打点，而非空观察者）。
+type metricsObserverSlot struct {
+	observer LeaseMetricsObserver
+}
+
 type LeaseKeeper struct {
 	store Store
 	owner string
@@ -50,11 +66,20 @@ type LeaseKeeper struct {
 	lease   OwnerLease
 	lostErr error
 	lostCh  chan struct{}
+	// lastLeaseRenewSuccess 是最近一次成功取得或续租租约的时刻（T351 指标
+	// 面，抓取时读取）：启动获取、续租成功与复活重取都会刷新。Guarded by
+	// mu。
+	lastLeaseRenewSuccess time.Time
 	// loopDone is closed when the current renewal-loop generation exits; it
 	// lets reacquire wait for the old loop (and its unsynchronized fatal
 	// bookkeeping) to fully stop before rebuilding one-shot state. Guarded by
 	// mu.
 	loopDone chan struct{}
+
+	// metrics 是启动装配注入的指标打点观察者（T351）：atomic 指针保证启动
+	// 期 setter 与续租 goroutine 的打点读取无数据竞争；nil（未注入）静默
+	// 跳过。
+	metrics atomic.Pointer[metricsObserverSlot]
 
 	fatalOnce sync.Once
 	stopCh    chan struct{}
@@ -80,9 +105,44 @@ func StartLeaseKeeper(ctx context.Context, store Store, owner string, ttl time.D
 	if logger == nil {
 		logger = slog.Default()
 	}
-	keeper := &LeaseKeeper{store: store, owner: owner, ttl: ttl, log: logger, lease: lease, lostCh: make(chan struct{}), stopCh: make(chan struct{})}
+	keeper := &LeaseKeeper{store: store, owner: owner, ttl: ttl, log: logger, lease: lease, lastLeaseRenewSuccess: time.Now(), lostCh: make(chan struct{}), stopCh: make(chan struct{})}
 	keeper.startRenewLoop()
 	return keeper, true, nil
+}
+
+// SetMetricsObserver 注入指标打点观察者（T351）：cmd 装配层在 keeper 创建
+// 后立即调用一次；atomic 发布保证与续租 goroutine 的打点读取无数据竞争。
+// nil 观察者保持未打点状态。
+func (k *LeaseKeeper) SetMetricsObserver(observer LeaseMetricsObserver) {
+	if observer == nil {
+		return
+	}
+	k.metrics.Store(&metricsObserverSlot{observer: observer})
+}
+
+// leaseMetrics 返回当前注入的指标观察者（未注入返回 nil）。
+func (k *LeaseKeeper) leaseMetrics() LeaseMetricsObserver {
+	if slot := k.metrics.Load(); slot != nil {
+		return slot.observer
+	}
+	return nil
+}
+
+// LeaseHeld 报告本进程当前是否持有有效写租约（T351 指标面，抓取时读取）：
+// keeper 未进入 terminal（lostErr 为 nil）且租约非零。
+func (k *LeaseKeeper) LeaseHeld() bool {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	return k.lostErr == nil && k.lease != OwnerLease{}
+}
+
+// LastLeaseRenewSuccess 返回最近一次成功取得或续租 F3 owner lease 的时刻
+// （T351 指标面，抓取时读取）：启动获取、续租成功与复活重取都会刷新；
+// 失租后保留最后一次成功时刻，指标侧以 time.Since 计算租约老化秒数。
+func (k *LeaseKeeper) LastLeaseRenewSuccess() time.Time {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	return k.lastLeaseRenewSuccess
 }
 
 // Lease returns the currently held lease (owner + fence token). A terminal
@@ -177,6 +237,9 @@ func (k *LeaseKeeper) renewLoop(done chan struct{}) {
 					return
 				}
 				k.log.Warn("续租 F3 audit owner lease 失败；租约仍可能有效，按周期重试", "error", renewErr, "consecutiveFailures", consecutiveFailures, "graceWindow", grace.String())
+				if observer := k.leaseMetrics(); observer != nil {
+					observer.ObserveLeaseRenewFailure()
+				}
 				continue
 			}
 			recovered := consecutiveFailures
@@ -186,6 +249,10 @@ func (k *LeaseKeeper) renewLoop(done chan struct{}) {
 				k.fatal(ErrOwnerLeaseLost)
 				return
 			}
+			// 续租成功（含从连续失败中恢复）刷新指标面的上次成功时刻。
+			k.mu.Lock()
+			k.lastLeaseRenewSuccess = time.Now()
+			k.mu.Unlock()
 			if recovered > 0 {
 				k.log.Info("续租 F3 audit owner lease 已从连续失败中恢复",
 					"event", "audit_lease_renewal_recovered",
@@ -209,6 +276,9 @@ func (k *LeaseKeeper) fatal(err error) {
 		k.mu.Lock()
 		k.lostErr = err
 		k.mu.Unlock()
+		if observer := k.leaseMetrics(); observer != nil {
+			observer.ObserveLeaseLost()
+		}
 		close(k.lostCh)
 	})
 }
@@ -298,6 +368,7 @@ func (k *LeaseKeeper) reacquire(ctx context.Context) error {
 	k.mu.Lock()
 	k.lease = lease
 	k.lostErr = nil
+	k.lastLeaseRenewSuccess = time.Now()
 	k.lostCh = make(chan struct{})
 	k.stopCh = make(chan struct{})
 	k.stopOnce = sync.Once{}

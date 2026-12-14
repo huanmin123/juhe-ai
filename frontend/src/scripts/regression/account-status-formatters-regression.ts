@@ -867,6 +867,7 @@ function accountFilters(status: AccountStatusFilterValue[]): AccountFilters {
     modelPrefix: '',
     groupId: '',
     tagIds: [],
+    tagSelections: [],
     status,
     systemAccountId: 'all'
   }

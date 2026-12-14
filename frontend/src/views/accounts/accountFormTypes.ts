@@ -10,7 +10,8 @@ import type {
   AccountProtocolFamily,
   AccountStatus,
   AccountSupportedEndpointMode,
-  AccountSupportedModelInput
+  AccountSupportedModelInput,
+  AccountTagSummary
 } from '@/types/domain'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import type { GroupSelection } from '@/shared/groupLabelCache'
@@ -109,6 +110,9 @@ export interface AccountFormModel {
  */
 export type AccountStatusFilterValue = AccountStatus
 
+/** 标签筛选已选项（id + 名称成对，通用组件规范 §3.5）：tagIds 是唯一查询契约，名称只用于候选未加载时的回显。 */
+export type AccountTagSelection = Pick<AccountTagSummary, 'id' | 'name'>
+
 export interface AccountFilters {
   keyword: string
   /** 模型系列筛选（模型系列筛选设计 §3.4）：空串 = 不过滤；值为厂商 code 或自由前缀，经服务端 modelPrefix 前缀匹配执行。 */
@@ -116,6 +120,7 @@ export interface AccountFilters {
   groupId: string
   group?: GroupSelection
   tagIds: string[]
+  tagSelections: AccountTagSelection[]
   status: AccountStatusFilterValue[]
   systemAccountId: string
   systemAccount?: PrincipalSelection

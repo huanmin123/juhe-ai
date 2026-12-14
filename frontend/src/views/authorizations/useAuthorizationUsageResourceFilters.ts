@@ -6,7 +6,7 @@ import { useScopedMenuView } from '@/composables/useScopedMenuView'
 import { rememberAccountLabels, rememberAccountSelection } from '@/shared/accountLabelCache'
 import { mergeSelectedGroupOptions, rememberGroupLabels } from '@/shared/groupLabelCache'
 import type { AccountOptionSummary, GroupOptionSummary } from '@/types/domain'
-import { normalizeSearchKeyword, selectedAccountFromOptions, selectedGroupFromOptions } from './authorizationOptionHelpers'
+import { mergeOptionsById, normalizeSearchKeyword, selectedAccountFromOptions, selectedGroupFromOptions } from './authorizationOptionHelpers'
 import { createAuthorizationSearchScheduler } from './authorizationSearchScheduler'
 import { ensureSelectedAccountOption, ensureSelectedGroupOption } from './authorizationSelectedOptionLoaders'
 import type { AuthorizationUsageResourceFilters } from './authorizationUsageFilters'
@@ -19,6 +19,7 @@ export function useAuthorizationUsageResourceFilters(filters: AuthorizationUsage
   const resourceOptionLimit = 50
   const searchDelayMs = 250
   let requestId = 0
+  let selectedResourceId = 0
   let loadingKey: string | undefined
   let loadingPromise: Promise<void> | undefined
   const searchKeyword = ref('')
@@ -130,6 +131,20 @@ export function useAuthorizationUsageResourceFilters(filters: AuthorizationUsage
     currentRequestId: number
   ): void {
     if (currentRequestId !== requestId || filters.resourceType !== resourceType) return
+    // 候选已包含已选项（或当前没有已选项）时，此前挂起的深链接补拉已冗余，递增令牌作废；
+    // 候选加载内部的按 ID 补齐失败、结果不含已选项时保留令牌，让迟到的补拉并入。
+    const selectedId = filters.resourceId?.trim()
+    if (!selectedId || nextOptions.some((item) => item.id === selectedId)) {
+      selectedResourceId += 1
+    }
+    applyResourceTypeOptions(resourceType, nextOptions)
+  }
+
+  // 按类型落盘候选项并同步已选项名称，列表加载与深链接回显共用。
+  function applyResourceTypeOptions(
+    resourceType: 'account' | 'group',
+    nextOptions: AccountOptionSummary[] | GroupOptionSummary[]
+  ): void {
     if (resourceType === 'account') {
       const nextAccounts = nextOptions as AccountOptionSummary[]
       rememberAccountLabels(nextAccounts)
@@ -143,6 +158,26 @@ export function useAuthorizationUsageResourceFilters(filters: AuthorizationUsage
     syncResourceGroup(nextGroups)
     groups.value = nextGroups
     accounts.value = []
+  }
+
+  // 深链接回显：按已选资源 ID 只补拉已选项，不拉首页候选；
+  // loader 内部吞错，失败时保持占位，用户展开下拉时仍按既有流程加载；
+  // 落地时并入既有候选而不是整表替换，补拉晚于候选加载时不覆盖已加载列表。
+  async function loadSelectedResourceOption(): Promise<void> {
+    if (filters.resourceType === 'all' || resourceGroupDisabled.value) return
+    if (!filters.resourceId?.trim()) return
+    const resourceType: 'account' | 'group' = filters.resourceType === 'account' ? 'account' : 'group'
+    const ownerSystemAccountId = selectedResourceOwnerSystemAccountId.value
+    const currentRequestId = ++selectedResourceId
+    if (resourceType === 'account') {
+      const result = await ensureSelectedAccountOption([], filters.resourceId, ownerSystemAccountId, isManagementView.value)
+      if (currentRequestId !== selectedResourceId || filters.resourceType !== resourceType) return
+      applyResourceTypeOptions(resourceType, mergeOptionsById(result, accounts.value))
+      return
+    }
+    const result = await ensureSelectedGroupOption([], filters.resourceId, ownerSystemAccountId, isManagementView.value)
+    if (currentRequestId !== selectedResourceId || filters.resourceType !== resourceType) return
+    applyResourceTypeOptions(resourceType, mergeOptionsById(result, groups.value))
   }
 
   function resetResourceId() {
@@ -173,6 +208,7 @@ export function useAuthorizationUsageResourceFilters(filters: AuthorizationUsage
   function invalidate(): void {
     clearSearchTimer()
     requestId += 1
+    selectedResourceId += 1
     loadingKey = undefined
     loadingPromise = undefined
     resourceOptionsLoading.value = false
@@ -220,6 +256,7 @@ export function useAuthorizationUsageResourceFilters(filters: AuthorizationUsage
     handleResourceOptionsSearch,
     invalidate,
     loadAuthorizableResourceOptions,
+    loadSelectedResourceOption,
     resetResourceId,
     resetResourceOptionsSearch
   }

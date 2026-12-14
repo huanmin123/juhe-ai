@@ -29,6 +29,7 @@ export function useRemoteAuthorizationPrincipalOptions<T extends AuthorizationPr
   const limit = optionLimitValue(config.limit)
   const searchDelayMs = config.searchDelayMs ?? 250
   let requestId = 0
+  let selectedRequestId = 0
   let loadingKey: string | undefined
   let loadingPromise: Promise<void> | undefined
   let searchTimer: number | undefined
@@ -78,6 +79,26 @@ export function useRemoteAuthorizationPrincipalOptions<T extends AuthorizationPr
     return loadingPromise
   }
 
+  // 深链接回显：套用路由筛选后按已选 ID 补拉已选项，不拉首页候选；
+  // 失败不提示、不动 loading，用户展开下拉时仍按既有流程加载。
+  async function loadSelected(): Promise<void> {
+    if (config.enabled?.() === false) return
+    const selectedIds = normalizedSelectedIds()
+    if (!selectedIds.length) return
+    const currentRequestId = ++selectedRequestId
+    try {
+      const nextOptions = await fetchOptions<T>(config.kind, config.isManagementView(), {
+        ids: selectedIds,
+        limit: Math.min(50, Math.max(limit, selectedIds.length))
+      })
+      if (currentRequestId !== selectedRequestId) return
+      options.value = mergeOptionsById(nextOptions, options.value)
+    } catch (error) {
+      if (currentRequestId !== selectedRequestId) return
+      console.error(error)
+    }
+  }
+
   function handleDropdown(open: boolean): void {
     if (open) {
       void load()
@@ -101,6 +122,7 @@ export function useRemoteAuthorizationPrincipalOptions<T extends AuthorizationPr
   function invalidate(): void {
     clearSearchTimer()
     requestId += 1
+    selectedRequestId += 1
     loadingKey = undefined
     loadingPromise = undefined
     loading.value = false
@@ -169,6 +191,7 @@ export function useRemoteAuthorizationPrincipalOptions<T extends AuthorizationPr
     invalidate,
     keyword,
     load,
+    loadSelected,
     loading,
     options,
     resetSearch

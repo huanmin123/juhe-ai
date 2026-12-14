@@ -273,3 +273,73 @@ describe('搜索与失效', () => {
     expect(list.keyword.value).toBe('')
   })
 })
+
+describe('loadSelected（深链接按 ID 回显）', () => {
+  it('只按已选 ID 取数不调用列表接口，结果并入 options', async () => {
+    vi.mocked(api.systemAccounts.options).mockResolvedValue([account('a2')])
+    const list = setup({ kind: 'account', isManagementView: () => true, selectedIds: () => ['a2'] })
+    list.options.value = [account('a1')]
+    await list.loadSelected()
+    expect(api.systemAccounts.options).toHaveBeenCalledTimes(1)
+    expect(api.systemAccounts.options).toHaveBeenCalledWith({ ids: ['a2'], limit: 50 })
+    expect(list.options.value.map((option) => option.id)).toEqual(['a2', 'a1'])
+    expect(list.loading.value).toBe(false)
+  })
+
+  it('无已选 ID 或 enabled 为 false 时不发请求', async () => {
+    const list = setup({ kind: 'account', isManagementView: () => true })
+    await list.loadSelected()
+    const disabled = setup({ kind: 'account', isManagementView: () => true, enabled: () => false, selectedIds: () => ['a1'] })
+    await disabled.loadSelected()
+    expect(api.systemAccounts.options).not.toHaveBeenCalled()
+    expect(list.options.value).toEqual([])
+  })
+
+  it('取数失败不弹提示且 options 保持原值', async () => {
+    vi.mocked(api.systemAccounts.options).mockRejectedValue(new Error('boom'))
+    const list = setup({ kind: 'account', isManagementView: () => true, selectedIds: () => ['a1'] })
+    list.options.value = [account('a0')]
+    await list.loadSelected()
+    expect(message.error).not.toHaveBeenCalled()
+    expect(list.options.value.map((option) => option.id)).toEqual(['a0'])
+  })
+
+  it('invalidate 之后迟到的响应被丢弃', async () => {
+    let resolveOptions!: (value: SystemAccountPrincipalSummary[]) => void
+    vi.mocked(api.systemAccounts.options).mockImplementation(() => new Promise((resolve) => {
+      resolveOptions = resolve
+    }))
+    const list = setup({ kind: 'account', isManagementView: () => true, selectedIds: () => ['a1'] })
+    const pending = list.loadSelected()
+    list.invalidate()
+    resolveOptions([account('a1')])
+    await pending
+    expect(list.options.value).toEqual([])
+  })
+
+  it('团队类型按 ID 取详情并入 options，不调用列表接口', async () => {
+    vi.mocked(api.systemTeams.detail).mockResolvedValue({ ...team('t2'), memberCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' })
+    const list = setup({ kind: 'team', isManagementView: () => true, selectedIds: () => ['t2'] })
+    await list.loadSelected()
+    expect(api.systemTeams.detail).toHaveBeenCalledTimes(1)
+    expect(api.systemTeams.detail).toHaveBeenCalledWith('t2')
+    expect(api.systemTeams.list).not.toHaveBeenCalled()
+    expect(list.options.value.map((option) => option.id)).toEqual(['t2'])
+  })
+
+  it('个人视图由当前登录用户本地构造已选项，不发请求', async () => {
+    setCurrentUser('self-1')
+    const list = setup({ kind: 'account', isManagementView: () => false, selectedIds: () => ['self-1'] })
+    await list.loadSelected()
+    expect(api.systemAccounts.options).not.toHaveBeenCalled()
+    expect(list.options.value.map((option) => option.id)).toEqual(['self-1'])
+  })
+
+  it('团队详情 404 时保持空 options，不弹提示', async () => {
+    const list = setup({ kind: 'team', isManagementView: () => true, selectedIds: () => ['t404'] })
+    await list.loadSelected()
+    expect(list.options.value).toEqual([])
+    expect(message.error).not.toHaveBeenCalled()
+    expect(message.warning).not.toHaveBeenCalled()
+  })
+})

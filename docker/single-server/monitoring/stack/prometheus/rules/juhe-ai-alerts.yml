@@ -58,13 +58,42 @@ groups:
           summary: "应用 OS 线程数异常升高：{{ $labels.job }}"
           description: "超过 100 持续 15 分钟（参考基线 gateway 11-36 / jobs 11-13）。CGO=0 时线程由阻塞文件 I/O 推高，检查磁盘压力与审计 blob 写入。"
 
+      - alert: AppLogWriterLeaseLost
+        # T351：审计（F3）/操作日志（F4）写租约 keeper 失租且 3 分钟内未复活。
+        # 指标由 gateway 启动即暴露（不依赖首条记录），0 = 该实例写门禁停摆，
+        # 期间到达的记录逐条丢弃、不排队（BUG-0360 场景；复活回路每 5s 重试）。
+        expr: juhe_ai_log_writer_lease_valid{job="juhe-ai-gateway"} == 0
+        for: 3m
+        labels: {severity: critical, alert_family: app}
+        annotations:
+          summary: "审计/操作日志写租约失租未复活：{{ $labels.stream }}"
+          description: "{{ $labels.stream }} 链写租约已丢失且 3 分钟未复活，该实例审计/操作日志落盘停摆、期间记录逐条丢弃。排查入口：gateway 日志 writer lease keeper revive failed、PG *_owner_leases 行（audit_log_owner_leases / operation_log_owner_leases）、磁盘 I/O 与 PG 慢语句。"
+
+      - alert: AppLogWriterLeaseRenewFailing
+        # T351：续租失败（多为存储延迟停顿，可能尚未失租、或失租后在 3 分钟内
+        # 复活）的早期信号；lease_valid 仍为 1 时本条先响。for 必须短于表达式
+        # 为真的时长：续租失败计数在一次停顿内一次性跳变（单次停顿只产生个位
+        # 数次失败），60s 抓取下 increase()[15m] 对单次跳变为真约 14–15 分钟，
+        # for 取 15m 时只会 pending、不会 firing。
+        expr: sum by (stream) (increase(juhe_ai_log_writer_lease_renew_failures_total{job="juhe-ai-gateway"}[15m])) >= 3
+        for: 5m
+        labels: {severity: warning, alert_family: app}
+        annotations:
+          summary: "审计/操作日志写租约续租失败：{{ $labels.stream }}"
+          description: "近 15 分钟 {{ $labels.stream }} 链写租约续租失败 3 次以上并持续 5 分钟，多为存储延迟停顿的信号（租约可能尚未失租，或失租后已自行复活；失租超 3 分钟另由 AppLogWriterLeaseLost 告警）。查磁盘 I/O、PG 慢语句与 gateway 续租 Warn 日志。"
+
       - alert: AppAuditPersistErrorRate
-        expr: sum(rate(juhe_ai_audit_log_persist_duration_seconds_count{result=~"error|panic", job="juhe-ai-gateway"}[10m])) > 0.05
+        # T351：改读 juhe_ai_log_writer_persist_failures_total（审计 F3 与操
+        # 作日志 F4 两条链的持久化失败计数，启动即暴露零值序列）；不再依赖
+        # 懒注册的 juhe_ai_audit_log_persist_duration_seconds_count（生产关
+        # 闭审计采集时恒无序列、旧表达式恒为空）。阈值与原规则 0.05 次/s ×
+        # 600 秒等价。
+        expr: sum(increase(juhe_ai_log_writer_persist_failures_total{job="juhe-ai-gateway"}[10m])) > 30
         for: 15m
         labels: {severity: warning, alert_family: app}
         annotations:
-          summary: "审计持久化失败速率持续升高"
-          description: "近 10 分钟审计持久化 error/panic 超过 0.05 次/s（约 3 次/分钟）持续 15 分钟。查 gateway 审计持久化日志、队列 depth/bytes、磁盘 I/O 与 PG 慢语句。"
+          summary: "审计/操作日志持久化失败速率持续升高"
+          description: "近 10 分钟审计（F3）与操作日志（F4）持久化 error/panic 合计超过 30 次（约 0.05 次/s，约 3 次/分钟）持续 15 分钟。查 gateway 持久化失败日志、写租约续租与失租日志、队列 depth/bytes、磁盘 I/O 与 PG 慢语句。"
 
       # ---- 后台任务 ----
       - alert: AppJobStalled

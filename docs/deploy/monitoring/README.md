@@ -229,7 +229,7 @@ scrape_configs:
 | 组 | 规则 |
 | --- | --- |
 | 抓取链路 | `AppScrapeDown`（`up == 0` / 5m）、`AppScrapeTargetMissing`（`absent(up)` / 5m） |
-| 进程健康 | `AppGoroutinesHigh`、`AppGCPauseHigh`、`AppHeapFloorHigh`、`AppThreadsHigh`、`AppAuditPersistErrorRate` |
+| 进程健康 | `AppGoroutinesHigh`、`AppGCPauseHigh`、`AppHeapFloorHigh`、`AppThreadsHigh`、`AppLogWriterLeaseLost`（写租约失租 3 分钟未复活，critical）、`AppLogWriterLeaseRenewFailing`（15 分钟内续租失败 ≥3 次并持续 5 分钟，warning；`for` 必须短于 `increase()[15m]` 对单次跳变的为真时长约 14–15 分钟，否则只会 pending）、`AppAuditPersistErrorRate`（2026-12-14 起改读 `juhe_ai_log_writer_persist_failures_total`，不再依赖懒注册的持久化耗时直方图，warning） |
 | 后台任务 | `AppJobStalled`（120m，排除 24h 级任务与已退役任务）、`AppStatsCursorStalled`（180m）、`AppAccountUnavailableSurge`（环比 +20） |
 | 主机/容器 | `HostDown`、`HostDiskUsageHigh`、`HostMemoryHigh`、`AppContainerDown`、`AppContainerRestarted`、`AppContainerRestartLoop`、`AppContainerCpuHigh`、`AppContainerMemoryHigh`、`AppContainerOom` |
 | 数据库 | `PostgresDown`、`PostgresDeadlocks`、`PostgresRollbacksHigh`、`RedisDown`、`RedisMemoryPressure`、`RedisSlowCommandsSurge` |

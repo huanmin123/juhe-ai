@@ -11,12 +11,15 @@ package gatewaydispatch
 //
 // 断言核心是许可真实释放：分支返回后同一 capability 必须立即可重新
 // AdmitForeground（ForegroundAdmitted）；若回归为不结算，准入返回 busy，
-// 泄漏被本测试拦截。层级选择与 circuitaudit_returnresponse_unknown_test.go
-// 相同（单元级直驱 handleUpstreamAttemptResponse，引擎级 fixture 不装配
-// key-model 准入面）。
+// 泄漏被本测试拦截。前台上限大于 1 时（2026-12-14 T347 续由 2 上调为 4），
+// 测试先把同一 capability 的其余许可预占，使被测尝试只拿最后一位——否则
+// 泄漏 1 个许可后仍能再次准入，探针失去判别力。层级选择与
+// circuitaudit_returnresponse_unknown_test.go 相同（单元级直驱
+// handleUpstreamAttemptResponse，引擎级 fixture 不装配 key-model 准入面）。
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -39,6 +42,12 @@ func TestReturnResponseBranchSettlesKeyModelPermit(t *testing.T) {
 			UpstreamEndpointMode:      "chat_json",
 			DispatchRevision:          3,
 		},
+	}
+	for i := 1; i < gatewayaccounteffects.KeyModelForegroundLimit; i++ {
+		held, err := kstore.AdmitForeground(context.Background(), route.Capability, fmt.Sprintf("km-rr-held-%d", i))
+		if err != nil || held.Status != gatewayaccounteffects.ForegroundAdmitted {
+			t.Fatalf("预占第 %d 个许可 = %+v err = %v, want admitted", i, held, err)
+		}
 	}
 	preparation, err := gatewayaccounteffects.PrepareGatewayKeyModelAttempt(context.Background(), kstore,
 		gatewayaccounteffects.PrepareGatewayKeyModelAttemptInput{
@@ -113,12 +122,17 @@ func TestReturnResponseBranchSettlesKeyModelPermit(t *testing.T) {
 	}
 
 	// 断言 2：前台许可已真实释放——同一 capability 立即可再次准入；
-	// 不结算时 renewal 持续持锁，此处会拿到 busy。
+	// 不结算时 renewal 持续持锁，其余位已预占，此处会拿到 busy。
 	readmission, err := kstore.AdmitForeground(context.Background(), route.Capability, "km-rr-probe-2")
 	if err != nil {
 		t.Fatalf("AdmitForeground(回归探针): %v", err)
 	}
 	if readmission.Status != gatewayaccounteffects.ForegroundAdmitted {
 		t.Fatalf("回归准入 = %s, want admitted（许可未释放，透传路径泄漏前台准入位）", readmission.Status)
+	}
+	// 探针占掉释放出的最后一位：再准入必须 busy，证明上面的 admitted 来自许可
+	// 释放而非上限未满。
+	if extra, err := kstore.AdmitForeground(context.Background(), route.Capability, "km-rr-probe-3"); err != nil || extra.Status != gatewayaccounteffects.ForegroundBusy {
+		t.Fatalf("探针后再准入 = %+v err = %v, want busy", extra, err)
 	}
 }

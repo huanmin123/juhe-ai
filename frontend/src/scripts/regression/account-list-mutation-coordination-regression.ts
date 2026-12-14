@@ -92,6 +92,7 @@ const filters: AccountFilters = {
   groupId: '',
   group: undefined,
   tagIds: [],
+  tagSelections: [],
   status: [],
   systemAccountId: 'all',
   systemAccount: undefined

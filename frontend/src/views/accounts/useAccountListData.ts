@@ -63,7 +63,7 @@ interface AccountOptionsRequest {
 }
 
 const defaultAccountsPageState = (): AccountsPageState => ({
-  filters: { keyword: '', modelPrefix: '', groupId: '', group: undefined, tagIds: [], status: [], systemAccountId: allSystemAccountsValue, systemAccount: undefined },
+  filters: { keyword: '', modelPrefix: '', groupId: '', group: undefined, tagIds: [], tagSelections: [], status: [], systemAccountId: allSystemAccountsValue, systemAccount: undefined },
   pagination: { current: 1, pageSize: ACCOUNT_PAGE_SIZE },
   sorts: [{ field: 'priority', order: 'asc' }]
 })
@@ -81,7 +81,7 @@ export function useAccountListData(options: UseAccountListDataOptions) {
   // 页状态缓存 key 显式包含能力域：六域路由共用本视图，跨域的筛选/分页/排序互不串写。
   // 八条域路由按 path 强制重建组件实例，key 在每次挂载时随当前域固定。
   const capabilityDomain = options.capabilityDomain
-  const pageStateCache = usePageStateCache<AccountsPageState>(`accounts:${capabilityDomain.value}`, defaultAccountsPageState, { version: 9 })
+  const pageStateCache = usePageStateCache<AccountsPageState>(`accounts:${capabilityDomain.value}`, defaultAccountsPageState, { version: 10 })
   const initialPageState = pageStateCache.read()
   // 模型系列筛选恢复守卫（T338）：服务端契约下界 3 字（模型系列筛选设计 §3.1
   // 用户裁决），持久化状态可能残留历史短值——恢复时短值视同不过滤，避免首屏
@@ -266,6 +266,7 @@ export function useAccountListData(options: UseAccountListDataOptions) {
     filters.groupId = ''
     filters.group = undefined
     filters.tagIds = []
+    filters.tagSelections = []
     filters.status = []
     resetAccountPagination()
   }
@@ -362,7 +363,7 @@ export function useAccountListData(options: UseAccountListDataOptions) {
 
   function snapshotPageState(): AccountsPageState {
     return {
-      filters: { ...filters, tagIds: [...filters.tagIds], status: [...filters.status] },
+      filters: { ...filters, tagIds: [...filters.tagIds], tagSelections: filters.tagSelections.map((tag) => ({ id: tag.id, name: tag.name })), status: [...filters.status] },
       pagination: { current: accountPagination.current, pageSize: accountPagination.pageSize },
       sorts: accountSorts.value
     }

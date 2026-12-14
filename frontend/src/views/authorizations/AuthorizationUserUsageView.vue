@@ -314,6 +314,7 @@ import { useResponsivePagedList, type ResponsivePagedListLoadOptions } from '@/c
 import { isDateKey } from '@/shared/dateRange'
 import { sanitizePaginationState, type PagePaginationState } from '@/shared/pageStateSanitizers'
 import type { AuthorizationUserUsageRowsResult, AuthorizationUserUsageRow, AuthorizationUserUsageSummary, SystemAccountPrincipalSummary, SystemTeamPrincipalSummary } from '@/types/domain'
+import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
 import StatsSummaryCards from '@/views/stats/StatsSummaryCards.vue'
 import { extractApiErrorMessage, formatDateTime } from './authorizationFormatters'
 import {
@@ -381,6 +382,7 @@ const {
   handleResourceOptionsDropdown,
   handleResourceOptionsSearch,
   invalidate: invalidateResourceOptions,
+  loadSelectedResourceOption,
   resetResourceId,
   resetResourceOptionsSearch
 } = useAuthorizationUsageResourceFilters(filters)
@@ -388,6 +390,7 @@ const {
   handleDropdown: handleTeamOptionsDropdown,
   handleSearch: handleTeamOptionsSearch,
   invalidate: invalidateTeamOptions,
+  loadSelected: loadSelectedTeamOptions,
   loading: teamOptionsLoading,
   options: teams,
   resetSearch: resetTeamOptionsSearch
@@ -401,6 +404,7 @@ const {
   handleDropdown: handleGranteeUserOptionsDropdown,
   handleSearch: handleGranteeUserOptionsSearch,
   invalidate: invalidateGranteeUserOptions,
+  loadSelected: loadSelectedGranteeUserOptions,
   loading: granteeUserOptionsLoading,
   options: granteeUsers,
   resetSearch: resetGranteeUserOptionsSearch
@@ -414,6 +418,7 @@ const {
   handleDropdown: handleResourceOwnerUserOptionsDropdown,
   handleSearch: handleResourceOwnerUserOptionsSearch,
   invalidate: invalidateResourceOwnerUserOptions,
+  loadSelected: loadSelectedResourceOwnerUserOptions,
   loading: resourceOwnerUserOptionsLoading,
   options: resourceOwnerUsers,
   resetSearch: resetResourceOwnerUserOptionsSearch
@@ -693,6 +698,20 @@ function applyRouteFilters() {
   resetGranteeUserOptionsSearch()
   resetResourceOwnerUserOptionsSearch()
   resetResourceOptionsSearch()
+  resolveRouteFilterSelections()
+}
+
+// 深链接进入（query 只带 ID）后按已选 ID 补拉已选项用于回显，不预载首页候选；
+// 只在 applyRouteFilters 命中路由筛选时被调用，无 query 的常规进入不发请求。
+function resolveRouteFilterSelections(): void {
+  if (filters.teamId) void loadSelectedTeamOptions()
+  if (filters.granteeSystemAccountId) void loadSelectedGranteeUserOptions()
+  if (isManagementView.value && filters.resourceOwnerSystemAccountId !== allSystemAccountsValue) {
+    void loadSelectedResourceOwnerUserOptions()
+  }
+  if (filters.resourceType !== 'all' && filters.resourceId && !resourceGroupDisabled.value) {
+    void loadSelectedResourceOption()
+  }
 }
 
 onMounted(() => {

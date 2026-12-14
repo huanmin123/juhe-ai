@@ -40,7 +40,8 @@ func TestMemoryForegroundAdmissionIsAtomic(t *testing.T) {
 	store := NewMemoryStore()
 	capability := testCapability()
 	now := time.UnixMilli(1000).UTC()
-	const attempts = 3
+	// 上限之外再多发 3 个，验证超发全部 busy（attemptId 为单个字母，上限须 < 23）。
+	const attempts = ForegroundLimit + 3
 	decisions := make(chan ForegroundDecision, attempts)
 	for i := 0; i < attempts; i++ {
 		go func(index int) {
@@ -60,8 +61,8 @@ func TestMemoryForegroundAdmissionIsAtomic(t *testing.T) {
 			busy++
 		}
 	}
-	// T91-9：前台准入固定契约 = 同一 CapabilityKey 最多 ForegroundLimit(2) 个
-	// 未提交请求；3 个并发准入必须恰好 2 admitted + 1 busy，不能超发。
+	// T91-9：前台准入固定契约 = 同一 CapabilityKey 最多 ForegroundLimit 个
+	// 未提交请求；超出的并发准入必须全部 busy，不能超发。
 	if admitted != ForegroundLimit || busy != attempts-ForegroundLimit {
 		t.Fatalf("admitted=%d busy=%d, want %d/%d", admitted, busy, ForegroundLimit, attempts-ForegroundLimit)
 	}

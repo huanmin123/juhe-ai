@@ -137,6 +137,57 @@ func TestNewCounterFuncReadsThroughTheCallback(t *testing.T) {
 	}
 }
 
+// TestNewGaugeVecFuncReadsChildrenPerScrape 覆盖带标签的抓取时 gauge：每次
+// 抓取重新调用 fn，子序列按返回的样本逐个出现；fn 不再返回的子序列不导出
+// （调用方自行决定每个子序列是否存在），fn 返回空切片时整族无序列。
+func TestNewGaugeVecFuncReadsChildrenPerScrape(t *testing.T) {
+	registry := NewRegistry()
+	held := map[string]bool{"audit": true}
+	NewGaugeVecFunc(registry, "test_lease_valid", "Test lease valid.", map[string]string{"service": "juhe-ai"}, []string{"stream"},
+		func() []GaugeVecSample {
+			samples := make([]GaugeVecSample, 0, len(held))
+			for stream, valid := range held {
+				value := 0.0
+				if valid {
+					value = 1
+				}
+				samples = append(samples, GaugeVecSample{LabelValues: []string{stream}, Value: value})
+			}
+			return samples
+		})
+	text, err := registry.GatherText()
+	if err != nil {
+		t.Fatalf("GatherText: %v", err)
+	}
+	if !strings.Contains(text, `test_lease_valid{service="juhe-ai",stream="audit"} 1`) {
+		t.Fatalf("gauge child missing:\n%s", text)
+	}
+
+	// 第二次抓取：新增子序列出现，已有子序列值随 fn 变化。
+	held["audit"] = false
+	held["operation"] = true
+	if text, err = registry.GatherText(); err != nil {
+		t.Fatalf("GatherText: %v", err)
+	}
+	for _, want := range []string{
+		`test_lease_valid{service="juhe-ai",stream="audit"} 0`,
+		`test_lease_valid{service="juhe-ai",stream="operation"} 1`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("render missing %q:\n%s", want, text)
+		}
+	}
+
+	// fn 不再返回的子序列不导出。
+	delete(held, "audit")
+	if text, err = registry.GatherText(); err != nil {
+		t.Fatalf("GatherText: %v", err)
+	}
+	if strings.Contains(text, `stream="audit"`) || !strings.Contains(text, `test_lease_valid{service="juhe-ai",stream="operation"} 1`) {
+		t.Fatalf("absent child must not be exported:\n%s", text)
+	}
+}
+
 func TestHandlerServesExposition(t *testing.T) {
 	registry := NewRegistry()
 	NewCounterVec(registry, "test_handler_total", "Test handler.", nil, []string{"code"}).WithLabelValues("200").Inc()

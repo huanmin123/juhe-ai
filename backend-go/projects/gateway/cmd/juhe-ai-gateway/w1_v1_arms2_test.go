@@ -7,7 +7,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -15,8 +17,10 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayresponse"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -679,6 +683,16 @@ func TestW1VFinalizeRouteActionGuards(t *testing.T) {
 	}
 }
 
+// w1vNetTimeout 模拟连接级读写超时：是 net.Error 且 Timeout()，但错误链里
+// 没有 context 截止。
+type w1vNetTimeout struct{}
+
+var _ net.Error = w1vNetTimeout{}
+
+func (w1vNetTimeout) Error() string   { return "read tcp 10.0.0.1:5432: i/o timeout" }
+func (w1vNetTimeout) Timeout() bool   { return true }
+func (w1vNetTimeout) Temporary() bool { return true }
+
 // TestW1VHandleOrchestratorError：db 不可用 503 原文、其余 500 固定文案、
 // 头已发送时保持沉默。
 func TestW1VHandleOrchestratorError(t *testing.T) {
@@ -698,6 +712,57 @@ func TestW1VHandleOrchestratorError(t *testing.T) {
 	body := recorder.Body.String()
 	if !strings.Contains(body, "本地数据库服务暂时不可用：连接超时") || !strings.Contains(body, "service_unavailable") {
 		t.Fatalf("body = %q", body)
+	}
+
+	// 依赖读取超时（T352②）：裸的与被包裹的 context 截止，以及标准库拨号时
+	// 撞到 ctx 截止的形态（net.OpError 包 ctx.Err()），都按 DB 请求超时回落
+	// 503，消息保留原始错误；响应体只有 type、不带 code。
+	for _, depErr := range []error{
+		context.DeadlineExceeded,
+		fmt.Errorf("读取运行时: %w", context.DeadlineExceeded),
+		&net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded},
+	} {
+		recorder = httptest.NewRecorder()
+		res = gatewaypreauth.NewTrackingWriter(recorder)
+		chain.handleOrchestratorError(depErr, req, res, 1728000000000, "chat_completions")
+		if res.StatusCode() != http.StatusServiceUnavailable {
+			t.Fatalf("deadline status=%d want 503", res.StatusCode())
+		}
+		if body = recorder.Body.String(); !strings.Contains(body, "本地数据库服务请求超时：") || !strings.Contains(body, depErr.Error()) {
+			t.Fatalf("deadline body = %q", body)
+		}
+		var payload struct {
+			Error map[string]any `json:"error"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("deadline body 不是 JSON: %v", err)
+		}
+		if payload.Error["type"] != "service_unavailable" {
+			t.Fatalf("deadline error.type = %v, want service_unavailable", payload.Error["type"])
+		}
+		if _, hasCode := payload.Error["code"]; hasCode {
+			t.Fatalf("依赖不可用响应不得带 code: %q", recorder.Body.String())
+		}
+	}
+
+	// 反向边界：客户端取消（context.Canceled）与连接读写 deadline 超时
+	// （os.ErrDeadlineExceeded 的标准库形态，以及实现 net.Error 的替身；错误链
+	// 不含 context 截止）不是依赖读取截止，维持 500。
+	for _, otherErr := range []error{
+		context.Canceled,
+		fmt.Errorf("读取运行时: %w", context.Canceled),
+		&net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded},
+		w1vNetTimeout{},
+	} {
+		recorder = httptest.NewRecorder()
+		res = gatewaypreauth.NewTrackingWriter(recorder)
+		chain.handleOrchestratorError(otherErr, req, res, 1728000000000, "chat_completions")
+		if res.StatusCode() != http.StatusInternalServerError {
+			t.Fatalf("%v: status=%d want 500", otherErr, res.StatusCode())
+		}
+		if body = recorder.Body.String(); !strings.Contains(body, "服务器内部错误") {
+			t.Fatalf("%v: body = %q", otherErr, body)
+		}
 	}
 
 	// 其他错误：500 固定文案。

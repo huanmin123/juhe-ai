@@ -750,6 +750,14 @@ func main() {
 	// Queue-saturation drops become a Prometheus gauge seam (before Serve, so
 	// the write happens before any scrape goroutine reads it).
 	gatewayusage.SetAuditCapturedDroppedTotal(auditProducer.DroppedTotal)
+	// T351 写租约指标面（F3 audit 流）：keeper 计数观察者 + 抓取时 gauge 的
+	// keeper 状态访问器。F3 写 keeper 恒装配（producer 门禁），audit 流序列
+	// 恒存在；Server 启动前注入，先于任何 scrape。
+	auditLease.SetMetricsObserver(gatewayusage.NewLogWriterLeaseMetrics("audit"))
+	gatewayusage.SetLogWriterLeaseProbe("audit", auditLease.LeaseHeld, auditLease.LastLeaseRenewSuccess)
+	// 复活计数观察者在此构造（早于复活组件首次 Run）：revives 零值序列随
+	// 装配即出现，与本面「启动即暴露」的口径一致。
+	auditLeaseReviveMetrics := gatewayusage.LogWriterLeaseReviveMetrics("audit")
 	// W14 队列可观测面：深度/字节驻留 gauge + 单条持久化时延直方图（生产者经
 	// 观察者回调上报，result ∈ ok|error|panic）。
 	gatewayusage.SetAuditLogQueueGauges(auditProducer.QueueDepth, auditProducer.QueueBytes)
@@ -798,6 +806,7 @@ func main() {
 	// 去跨进程战役第四刀：loopback F4 input server 删除，producer 是本进程
 	// 唯一写入方。
 	var operationLease *operationlog.LeaseKeeper
+	var operationLeaseReviveMetrics func(result string)
 	if runtimeCfg.SystemAPIEnabled && operationConfig.Enabled {
 		keeper, ok, keeperErr := startLeaseKeeperWithWait(logger, "F4 operation log", ownerLeaseAcquireWait, func() (*operationlog.LeaseKeeper, bool, error) {
 			return operationlog.StartLeaseKeeper(context.Background(), operationStore, operationConfig.InstanceID, operationConfig.OwnerLease, logger)
@@ -809,6 +818,13 @@ func main() {
 			fail(errors.New("F4 operation log owner lease held by another owner process"))
 		}
 		operationLease = keeper
+		// T351 写租约指标面（F4 operation 流）：与 F3 同构，但仅在 keeper
+		// 装配（SystemAPIEnabled && operationConfig.Enabled）时注入；F4 关闭
+		// 态 operation 流序列整体缺席，不造零值假序列。
+		operationLease.SetMetricsObserver(gatewayusage.NewLogWriterLeaseMetrics("operation"))
+		gatewayusage.SetLogWriterLeaseProbe("operation", operationLease.LeaseHeld, operationLease.LastLeaseRenewSuccess)
+		// 与 F3 同构：复活计数观察者随 keeper 装配构造，早于复活组件首次 Run。
+		operationLeaseReviveMetrics = gatewayusage.LogWriterLeaseReviveMetrics("operation")
 		// DD-RC-A2：运行期失败出口 failRuntime 经 os.Exit 跳过下方 defer（含
 		// lease 释放），继任进程需等 lease TTL 才能接管；把 Close 注入为排空
 		// 后的尽力释放钩子。Close 幂等（closed 守卫 + closeOnce），与正常停机
@@ -871,7 +887,7 @@ func main() {
 			// 链，本组件无自有释放动作。
 			Name: "F3 audit-writer-lease-reviver",
 			Run: func(runCtx context.Context) error {
-				return runWriterLeaseReviver(runCtx, auditLease, 0, logger)
+				return runWriterLeaseReviver(runCtx, auditLease, 0, logger, auditLeaseReviveMetrics)
 			},
 		},
 	}
@@ -933,7 +949,7 @@ func main() {
 			components = append(components, supervisor.Component{
 				Name: "F4 operation-log-writer-lease-reviver",
 				Run: func(runCtx context.Context) error {
-					return runWriterLeaseReviver(runCtx, operationLease, 0, logger)
+					return runWriterLeaseReviver(runCtx, operationLease, 0, logger, operationLeaseReviveMetrics)
 				},
 			})
 		}
@@ -978,6 +994,12 @@ func main() {
 			fail(fmt.Errorf("compose gateway system api: %w", err))
 		}
 		defer composed.Shutdown()
+		// T351 F4 持久化失败计数：producer 三个失败臂（续租失败丢弃、Persist
+		// 写失败、panic 隔离）打点进 log_writer_persist_failures_total，观察
+		// 者构造即预创建 operation 流零值序列。先于下方任何 sink 注入完成
+		// （sink 是写入到达 producer、worker 启动的前提），persistFailure 字段
+		// 只在启动期单线程写入。
+		composed.producer.SetPersistFailureObserver(gatewayusage.OperationLogPersistFailureObserver())
 		// R7-A I-H4：题库写操作审计 sink 两阶段注入。handlers 在 J3b owner
 		// 块先于 F4 producer 构造（构造点 nil 降级 no-op），组合根就绪后把
 		// 进程内 producer sink 补注给管理面/自助面两实例；提交/更新/审核/

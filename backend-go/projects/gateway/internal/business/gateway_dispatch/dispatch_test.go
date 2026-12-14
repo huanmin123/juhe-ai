@@ -200,8 +200,8 @@ func TestDispatchDiagnosticTransportFailureSettlesUnknown(t *testing.T) {
 	if gate.unknown != 0 {
 		t.Fatalf("diagnostic request must not record key-model failure intent, unknown=%d", gate.unknown)
 	}
-	// 中性结算必须释放 permit：否则两次超时即填满 ForegroundLimit=2，
-	// 后续重试会被自己的许可挤成 busy（BUG-0380）。
+	// 中性结算必须释放 permit：否则超时的诊断请求持续占用前台许可位，后续
+	// 重试会被自己的许可挤成 busy（BUG-0380 发生时上限为 2，两次超时即占满）。
 	if gate.released != 1 {
 		t.Fatalf("diagnostic transport error must release the foreground permit, released=%d", gate.released)
 	}
@@ -289,9 +289,11 @@ func (g *capacityGate) RecordFailureIntent(context.Context, keymodelruntime.Fail
 	return keymodelruntime.StatusApplied, keymodelruntime.State{}, nil
 }
 
-// Two timed-out diagnostic attempts must not exhaust ForegroundLimit=2 and
-// block the third (successful) retry. Before the BUG-0380 fix the first two
-// errors left active=2 and this dispatch returned ErrAttemptBusy.
+// Two timed-out diagnostic attempts must not leak foreground permits and
+// block the third (successful) retry. The fake gate keeps the limit production
+// had when BUG-0380 was filed (2; raised to 4 by T347 on 2026-12-14): before
+// the fix the first two errors left active=2 and this dispatch returned
+// ErrAttemptBusy.
 func TestDispatchDiagnosticTimeoutsDoNotExhaustForegroundCapacity(t *testing.T) {
 	gate := &capacityGate{limit: 2}
 	d := Dispatcher{Client: fakeClient{err: errors.New("timeout")}, KeyModel: gate}

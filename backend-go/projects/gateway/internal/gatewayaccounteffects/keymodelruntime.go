@@ -41,7 +41,7 @@ const (
 	KeyModelProbeTimeoutMs                    = int64(30_000)
 	KeyModelProbeLeaseMs                      = int64(45_000)
 	KeyModelProbeLeaseRenewMs                 = int64(10_000)
-	KeyModelForegroundLimit                   = 2
+	KeyModelForegroundLimit                   = 4
 	KeyModelForegroundPrecommitLeaseMs        = int64(90_000)
 	KeyModelForegroundLeaseRenewMs            = int64(30_000)
 	KeyModelForegroundRedisOperationTimeoutMs = int64(100)
