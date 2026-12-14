@@ -274,6 +274,7 @@ import { useRemoteSystemAccountOptions } from '@/composables/useRemoteSystemAcco
 import { useResponsivePagedList, type ResponsivePagedListLoadOptions } from '@/composables/useResponsivePagedList'
 import { sanitizePaginationState, type PagePaginationState } from '@/shared/pageStateSanitizers'
 import type { AuthorizationTeamUsageRowsResult, AuthorizationTeamUsageRow, AuthorizationTeamUsageSummary, SystemTeamPrincipalSummary } from '@/types/domain'
+import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
 import StatsSummaryCards from '@/views/stats/StatsSummaryCards.vue'
 import { extractApiErrorMessage, formatDateTime } from './authorizationFormatters'
 import {
@@ -335,7 +336,9 @@ const {
   invalidate: invalidateResourceOptions,
   resetResourceId,
   resetResourceOptionsSearch
-} = useAuthorizationUsageResourceFilters(filters)
+} = useAuthorizationUsageResourceFilters(filters, {
+  onMissingSelectedResourceId: () => reloadFromFirstPage()
+})
 const {
   handleDropdown: handleResourceOwnerOptionsDropdown,
   handleSearch: handleResourceOwnerOptionsSearch,
@@ -346,6 +349,16 @@ const {
 } = useRemoteSystemAccountOptions({
   enabled: () => isManagementView.value,
   errorMessage: '加载资源归属用户失败',
+  onMissingSelectedIds: (ids) => {
+    const current = filters.resourceOwnerSystemAccountId
+    if (!current || current === allSystemAccountsValue || !ids.includes(current)) return
+    filters.resourceOwnerSystemAccountId = allSystemAccountsValue
+    filters.resourceOwnerSystemAccount = undefined
+    resetResourceId()
+    resetResourceOwnerOptionsSearch()
+    resetResourceOptionsSearch()
+    reloadFromFirstPage({ forceOptions: true })
+  },
   selectedIds: () => [filters.resourceOwnerSystemAccountId]
 })
 const {
@@ -359,6 +372,12 @@ const {
   errorMessage: '加载被授权团队失败',
   isManagementView: () => isManagementView.value,
   kind: 'team',
+  onMissingSelectedIds: (ids) => {
+    if (!filters.teamId || !ids.includes(filters.teamId)) return
+    filters.teamId = undefined
+    filters.team = undefined
+    reloadFromFirstPage()
+  },
   selectedIds: () => [filters.teamId]
 })
 const {

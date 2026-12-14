@@ -1,5 +1,5 @@
 import type { UsageRecordSummary } from '@/types/domain'
-import { formatCost, formatTokens, formatUnitPrice, pricingStatusText } from './usageRecordFormatters'
+import { formatCost, formatTokens, formatUnitPrice, pricingStatusReasonText, pricingStatusText } from './usageRecordFormatters'
 
 export type UsageRecordCostProviderFamily = 'openai' | 'anthropic' | 'gemini' | 'deepseek' | 'glm' | 'generic'
 
@@ -33,7 +33,7 @@ export function usageRecordCostMetadataRows(record: UsageRecordSummary): UsageRe
     rows.push({
       key: 'pricingStatusReason',
       label: '状态原因',
-      value: record.pricingStatusReason
+      value: pricingStatusReasonText(record.pricingStatusReason)
     })
   }
   return rows

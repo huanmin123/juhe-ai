@@ -43,7 +43,7 @@ describe('用量记录计价状态', () => {
     expect(rows).toContainEqual({ key: 'pricingStatus', label: '计价状态', value: 'future_status' })
   })
 
-  it('列表角标只提示非精确命中，并带原始原因', () => {
+  it('列表角标只提示非精确命中，原因以中文文案并入 tooltip', () => {
     expect(pricingStatusBadge('exact', 'x')).toBeUndefined()
     expect(pricingStatusBadge('free', 'x')).toBeUndefined()
     expect(pricingStatusBadge(undefined, 'x')).toBeUndefined()
@@ -51,29 +51,29 @@ describe('用量记录计价状态', () => {
     expect(pricingStatusBadge('brand', 'missing_release_date')).toEqual({
       text: '品牌参考',
       color: 'orange',
-      tooltip: '品牌参考：missing_release_date'
+      tooltip: '品牌参考：候选缺少发布日期'
     })
     expect(pricingStatusBadge('unpriced', 'ambiguous_numeric_suffix')).toEqual({
       text: '未定价',
       color: 'red',
-      tooltip: '未定价：ambiguous_numeric_suffix'
+      tooltip: '未定价：模型名末尾为数字或参数规模，不做品牌借价'
     })
     expect(pricingStatusBadge('future_status')).toEqual({ text: 'future_status', color: 'default', tooltip: 'future_status' })
     expect(pricingStatusBadge('Future_Status')).toEqual({ text: 'Future_Status', color: 'default', tooltip: 'Future_Status' })
     expect(pricingStatusBadge('UNPRICED', 'no_candidate')).toEqual({
       text: '未定价',
       color: 'red',
-      tooltip: '未定价：no_candidate'
+      tooltip: '未定价：无匹配价格'
     })
   })
 
-  it('费用明细追加计价状态与原始原因', () => {
+  it('费用明细追加计价状态与中文状态原因', () => {
     const rows = usageRecordCostMetadataRows(usageRecordFixture({
       pricingStatus: 'unpriced',
       pricingStatusReason: 'no_candidate'
     }))
     expect(rows).toContainEqual({ key: 'pricingStatus', label: '计价状态', value: '未定价' })
-    expect(rows).toContainEqual({ key: 'pricingStatusReason', label: '状态原因', value: 'no_candidate' })
+    expect(rows).toContainEqual({ key: 'pricingStatusReason', label: '状态原因', value: '无匹配价格' })
   })
 
   it('没有原因时不展示状态原因行', () => {

@@ -183,7 +183,7 @@
                   <a-tag v-if="item.currentEnforcementAction === 'quality_isolate'" color="red">质量隔离中</a-tag>
                 </div>
                 <div class="schedule-item-subtitle">
-                  <span v-if="item.providerCode">{{ item.providerCode }}</span>
+                  <span v-if="item.providerCode">{{ providerDisplayName(item.providerCode) }}</span>
                   <span class="schedule-item-model">{{ item.model }}</span>
                   <span>{{ item.profile === 'full' ? '深度检测' : '快速检测' }}</span>
                 </div>
@@ -233,6 +233,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import RowActions from '@/components/RowActions.vue'
 import type { RowActionItem } from '@/components/rowActions'
 import { formatDateTime } from '@/shared/formatters'
+import { providerDisplayName } from '@/shared/providerDisplay'
 import type {
   ModelQualityPenaltyAction,
   ModelQualitySchedule,

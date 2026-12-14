@@ -41,7 +41,7 @@
             <a-tag :color="mediaJobStatusColor(detail.status)">{{ formatMediaJobStatus(detail.status) }}</a-tag>
           </a-descriptions-item>
           <a-descriptions-item label="模型">{{ detail.model || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="供应商">{{ detail.providerCode || '-' }}</a-descriptions-item>
+          <a-descriptions-item label="供应商">{{ detail.providerCode ? providerDisplayName(detail.providerCode) : '-' }}</a-descriptions-item>
           <a-descriptions-item v-if="detail.providerJobId" label="上游任务号">
             <span class="mono-cell">{{ detail.providerJobId }}</span>
           </a-descriptions-item>
@@ -165,6 +165,7 @@ import { api } from '@/api/client'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { copyTextToClipboard } from '@/shared/clipboard'
 import { formatDateTime } from '@/shared/formatters'
+import { providerDisplayName } from '@/shared/providerDisplay'
 import type { MediaJobDetail } from '@/types/domain'
 import { safeArtifactContentUrl } from './mediaJobArtifact'
 import {

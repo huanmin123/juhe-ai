@@ -476,6 +476,7 @@ import {
   isFamilyAccount
 } from './accountRules'
 import { sortFamilyMemberRows } from './accountFamilyMemberSort'
+import { rememberAccountProxyLabel } from './accountProxyDisplay'
 import {
   ACCOUNT_FAMILY_FALLBACK_CONFIRMATION
 } from './accountFamilySharedConfig'
@@ -831,8 +832,22 @@ const editingFamilyMemberId = ref<string>()
 
 async function handleAccountEdit(account: AccountListItem): Promise<void> {
   if (isFamilyAccount(account)) {
+    // 代理候选是懒加载的（前端通用组件规范 §3.5）：冷会话直接打开父编辑时下拉
+    // 无候选，先用族行的代理名称投影回填标签缓存（T358：父行列表带
+    // proxyProfile*/proxyPool* 名称字段后此回填才有效），避免代理字段显示
+    // profile:/pool: 裸复合值。与 openEdit / openClone 同口径。
+    rememberAccountProxyLabel(account)
     const detail = await fetchFamilyDetail(account.id)
     if (!detail) return
+    // 详情回包同样带名称投影：列表行可能是旧快照（行内名称缺失或改名未刷新），
+    // 以详情为准再回填一次，保证冷会话打开弹窗时代理字段稳定显示名称。
+    rememberAccountProxyLabel({
+      ...account,
+      proxyProfileName: detail.shared.proxyProfileName ?? account.proxyProfileName,
+      proxyProfileType: detail.shared.proxyProfileType ?? account.proxyProfileType,
+      proxyProfileEnabled: detail.shared.proxyProfileEnabled ?? account.proxyProfileEnabled,
+      proxyPoolName: detail.shared.proxyPoolName ?? account.proxyPoolName
+    })
     familyEditId.value = account.id
     familyEditDetail.value = detail
     familyEditOpen.value = true
@@ -1237,6 +1252,14 @@ const {
 } = useAccountFilterTagOptions({
   accountScopeParams,
   isManagementView,
+  // 已选标签被删除后，候选加载确认缺失即同步移除并提示（通用组件规范 §3.5，待办 T356）。
+  selectedTagIds: () => filters.tagIds,
+  onMissingSelectedIds: (ids) => {
+    const missingIds = new Set(ids)
+    filters.tagIds = filters.tagIds.filter((id) => !missingIds.has(id))
+    filters.tagSelections = filters.tagSelections.filter((tag) => !missingIds.has(tag.id))
+    applyFilters()
+  }
 })
 
 function handleAccountListLoaded(selectableAccountIds: Set<string>) {

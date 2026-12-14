@@ -31,7 +31,7 @@
             {{ pricingStatusText(detail.pricingStatus) }}
           </a-descriptions-item>
           <a-descriptions-item v-if="detail.pricingStatusReason" label="状态原因">
-            {{ detail.pricingStatusReason }}
+            {{ pricingStatusReasonText(detail.pricingStatusReason) }}
           </a-descriptions-item>
           <a-descriptions-item label="结果状态">{{ statusText(detail.finalStatusCode, detail.success) }}</a-descriptions-item>
           <a-descriptions-item label="HTTP 状态">{{ transportStatusText(detail.finalStatusCode, detail.success) }}</a-descriptions-item>
@@ -45,7 +45,7 @@
           <a-descriptions-item label="审计完成">
             {{ formatDateTime(detail.endedAt) }} · {{ formatDuration(detail.durationMs) }}
           </a-descriptions-item>
-          <a-descriptions-item label="采样" :span="2">{{ detail.sampleReason }} / {{ detail.sampleBucket }}</a-descriptions-item>
+          <a-descriptions-item label="采样" :span="2">{{ sampleReasonText(detail.sampleReason) }} / {{ detail.sampleBucket }}</a-descriptions-item>
           <a-descriptions-item label="错误" :span="2">{{ detail.errorMessage ?? '-' }}</a-descriptions-item>
         </a-descriptions>
 
@@ -188,7 +188,7 @@ import type {
   AuditLogDetailPayloadSupplement,
   AuditPayloadPartType
 } from '@/types/domain'
-import { pricingStatusText } from '@/views/usage-records/usageRecordFormatters'
+import { pricingStatusReasonText, pricingStatusText } from '@/views/usage-records/usageRecordFormatters'
 import {
   captureStatusText,
   displayAuditAccountName,
@@ -201,6 +201,7 @@ import {
   outcomeText,
   payloadPartText,
   prettyJson,
+  sampleReasonText,
   sessionClientTypeText,
   statusText,
   transportStatusText,

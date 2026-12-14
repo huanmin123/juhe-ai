@@ -55,21 +55,24 @@ function createFilters(overrides: Partial<AuthorizationUsageResourceFilters> = {
   }
 }
 
-function setup(filters: AuthorizationUsageResourceFilters) {
+function setup(filters: AuthorizationUsageResourceFilters, config: Parameters<typeof useAuthorizationUsageResourceFilters>[1] = {}) {
   let result!: ReturnType<typeof useAuthorizationUsageResourceFilters>
   effectScope().run(() => {
-    result = useAuthorizationUsageResourceFilters(filters)
+    result = useAuthorizationUsageResourceFilters(filters, config)
   })
   return result
 }
 
 beforeEach(() => {
+  mockMenuState.isManagementView = true
   vi.clearAllMocks()
   localStorage.clear()
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.mocked(api.accounts.options).mockResolvedValue([])
+  vi.mocked(api.myAccounts.options).mockResolvedValue([])
   vi.mocked(api.groups.authorizationOptions).mockResolvedValue([])
+  vi.mocked(api.myGroups.authorizationOptions).mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -86,7 +89,9 @@ describe('useAuthorizationUsageResourceFilters.loadSelectedResourceOption', () =
     expect(api.accounts.options).toHaveBeenCalledWith({ systemAccountId: 'owner-1', ids: ['acc-1'], limit: 1 })
     expect(com.accounts.value.map((item) => item.id)).toEqual(['acc-1'])
     expect(com.groups.value).toEqual([])
+    expect(filters.resourceId).toBe('acc-1')
     expect(filters.resourceAccount).toEqual({ id: 'acc-1', name: '账户-acc-1' })
+    expect(message.warning).not.toHaveBeenCalled()
   })
 
   it('分组类型按已选 ID 只补拉已选项，并写入分组选项与已选名称', async () => {
@@ -132,7 +137,127 @@ describe('useAuthorizationUsageResourceFilters.loadSelectedResourceOption', () =
     await com.loadSelectedResourceOption()
     expect(message.error).not.toHaveBeenCalled()
     expect(com.accounts.value).toEqual([])
+    // 加载失败（网络等临时错误）不清空已选筛选值。
+    expect(filters.resourceId).toBe('acc-404')
     expect(filters.resourceAccount).toBeUndefined()
+    expect(message.warning).not.toHaveBeenCalled()
+  })
+
+  it('补拉确认查不到时清空已选资源、提示并通知重新查询', async () => {
+    vi.mocked(api.accounts.options).mockResolvedValue([])
+    const filters = createFilters({
+      resourceType: 'account',
+      resourceId: 'acc-deleted',
+      resourceAccount: { id: 'acc-deleted', name: '已删除账户' },
+      resourceOwnerSystemAccountId: 'owner-1'
+    })
+    const onMissingSelectedResourceId = vi.fn()
+    const com = setup(filters, { onMissingSelectedResourceId })
+    await com.loadSelectedResourceOption()
+    expect(filters.resourceId).toBeUndefined()
+    expect(filters.resourceAccount).toBeUndefined()
+    expect(message.warning).toHaveBeenCalledWith('已移除不存在或无权访问的授权对象，请重新选择')
+    expect(onMissingSelectedResourceId).toHaveBeenCalledTimes(1)
+  })
+
+  it('分组类型补拉确认查不到时同样清空并提示', async () => {
+    vi.mocked(api.groups.authorizationOptions).mockResolvedValue([])
+    const filters = createFilters({
+      resourceType: 'group',
+      resourceId: 'grp-deleted',
+      resourceGroup: { id: 'grp-deleted', name: '已删除分组' },
+      resourceOwnerSystemAccountId: 'owner-1'
+    })
+    const onMissingSelectedResourceId = vi.fn()
+    const com = setup(filters, { onMissingSelectedResourceId })
+    await com.loadSelectedResourceOption()
+    expect(filters.resourceId).toBeUndefined()
+    expect(filters.resourceGroup).toBeUndefined()
+    expect(message.warning).toHaveBeenCalledTimes(1)
+    expect(onMissingSelectedResourceId).toHaveBeenCalledTimes(1)
+  })
+
+  it('候选加载内确认缺失时同样清空并提示，不重复通知', async () => {
+    // 首页候选与按 ID 补拉都不含已选项：候选加载路径确认缺失。
+    vi.mocked(api.accounts.options).mockResolvedValue([accountOption('acc-page-1')])
+    const filters = createFilters({
+      resourceType: 'account',
+      resourceId: 'acc-deleted',
+      resourceAccount: { id: 'acc-deleted', name: '已删除账户' },
+      resourceOwnerSystemAccountId: 'owner-1'
+    })
+    const onMissingSelectedResourceId = vi.fn()
+    const com = setup(filters, { onMissingSelectedResourceId })
+    await com.loadAuthorizableResourceOptions()
+    expect(filters.resourceId).toBeUndefined()
+    expect(filters.resourceAccount).toBeUndefined()
+    expect(message.warning).toHaveBeenCalledTimes(1)
+    expect(onMissingSelectedResourceId).toHaveBeenCalledTimes(1)
+  })
+
+  it('无已选资源时不触发缺失处理', async () => {
+    vi.mocked(api.accounts.options).mockResolvedValue([accountOption('acc-1')])
+    const filters = createFilters({ resourceType: 'account', resourceId: undefined, resourceOwnerSystemAccountId: 'owner-1' })
+    const onMissingSelectedResourceId = vi.fn()
+    const com = setup(filters, { onMissingSelectedResourceId })
+    await com.loadAuthorizableResourceOptions()
+    expect(message.warning).not.toHaveBeenCalled()
+    expect(onMissingSelectedResourceId).not.toHaveBeenCalled()
+  })
+
+  it('个人面补拉查不到时不清空已选资源：个人面 by-ids 看不到别人授权给自己的资源', async () => {
+    mockMenuState.isManagementView = false
+    vi.mocked(api.myAccounts.options).mockResolvedValue([])
+    const filters = createFilters({
+      resourceType: 'account',
+      resourceId: 'acc-granted',
+      resourceAccount: { id: 'acc-granted', name: '别人授权的账户' },
+      resourceOwnerSystemAccountId: 'all'
+    })
+    const onMissingSelectedResourceId = vi.fn()
+    const com = setup(filters, { onMissingSelectedResourceId })
+    await com.loadSelectedResourceOption()
+    expect(api.myAccounts.options).toHaveBeenCalledWith({ ids: ['acc-granted'], limit: 1 })
+    expect(filters.resourceId).toBe('acc-granted')
+    expect(filters.resourceAccount).toEqual({ id: 'acc-granted', name: '别人授权的账户' })
+    expect(message.warning).not.toHaveBeenCalled()
+    expect(onMissingSelectedResourceId).not.toHaveBeenCalled()
+  })
+
+  it('个人面候选不含已选资源时同样不清空', async () => {
+    mockMenuState.isManagementView = false
+    vi.mocked(api.myAccounts.options).mockResolvedValue([accountOption('acc-own-1')])
+    const filters = createFilters({ resourceType: 'account', resourceId: 'acc-granted', resourceOwnerSystemAccountId: 'all' })
+    const onMissingSelectedResourceId = vi.fn()
+    const com = setup(filters, { onMissingSelectedResourceId })
+    await com.loadAuthorizableResourceOptions()
+    expect(filters.resourceId).toBe('acc-granted')
+    expect(message.warning).not.toHaveBeenCalled()
+    expect(onMissingSelectedResourceId).not.toHaveBeenCalled()
+  })
+
+  it('切换到另一资源后，旧资源的缺失确认不清空新选择', async () => {
+    let resolveFirst!: (value: AccountOptionSummary[]) => void
+    vi.mocked(api.accounts.options).mockImplementation((params) => (params?.ids?.[0] === 'acc-a'
+      ? new Promise<AccountOptionSummary[]>((resolve) => {
+        resolveFirst = resolve
+      })
+      : Promise.resolve([accountOption('acc-b')])))
+    const filters = createFilters({ resourceType: 'account', resourceId: 'acc-a', resourceOwnerSystemAccountId: 'owner-1' })
+    const onMissingSelectedResourceId = vi.fn()
+    const com = setup(filters, { onMissingSelectedResourceId })
+    const pending = com.loadSelectedResourceOption()
+    // acc-a 的补拉在途时深链接切到 acc-b：第二次补拉命中
+    filters.resourceId = 'acc-b'
+    await com.loadSelectedResourceOption()
+    expect(filters.resourceAccount?.id).toBe('acc-b')
+    // acc-a 的补拉这时才返回「查不到」
+    resolveFirst([])
+    await pending
+    expect(filters.resourceId).toBe('acc-b')
+    expect(filters.resourceAccount?.id).toBe('acc-b')
+    expect(message.warning).not.toHaveBeenCalled()
+    expect(onMissingSelectedResourceId).not.toHaveBeenCalled()
   })
 
   it('候选已含已选项时丢弃迟到的补拉，不重排已加载候选', async () => {

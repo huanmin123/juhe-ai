@@ -47,18 +47,18 @@
             </template>
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'resource'">
-                {{ record.resourceName || record.resourceId }}
+                {{ authorizationNameOrPlaceholder(record.resourceName, record.resourceId) }}
               </template>
               <template v-else-if="column.key === 'resourceType'">
                 <a-tag>{{ record.resourceType === 'group' ? '分组' : '账户' }}</a-tag>
                 <a-tag v-if="record.resourceType === 'account' && record.bound" color="green">绑定</a-tag>
               </template>
               <template v-else-if="column.key === 'owner'">
-                {{ record.resourceOwnerName || record.resourceOwnerSystemAccountId }}
+                {{ authorizationNameOrPlaceholder(record.resourceOwnerName, record.resourceOwnerSystemAccountId) }}
               </template>
               <template v-else-if="column.key === 'source'">
                 <a-tag :color="record.sourceType === 'team' ? 'purple' : 'default'">
-                  {{ record.sourceType === 'team' ? `团队：${record.teamName || record.teamId}` : '个人' }}
+                  {{ record.sourceType === 'team' ? `团队：${authorizationNameOrPlaceholder(record.teamName, record.teamId)}` : '个人' }}
                 </a-tag>
               </template>
               <template v-else-if="column.key === 'status'">
@@ -112,7 +112,7 @@
             <template #card="{ record }">
               <article class="mobile-list-card">
                 <div class="mobile-list-card-head">
-                  <div class="mobile-list-card-title">{{ record.resourceName || record.resourceId }}</div>
+                  <div class="mobile-list-card-title">{{ authorizationNameOrPlaceholder(record.resourceName, record.resourceId) }}</div>
                   <div class="mobile-list-card-tags">
                     <a-tag>{{ record.resourceType === 'group' ? '分组' : '账户' }}</a-tag>
                     <a-tag v-if="record.resourceType === 'account' && record.bound" color="green">绑定</a-tag>
@@ -126,11 +126,11 @@
                 <div class="mobile-list-meta-grid">
                   <div class="mobile-list-meta-item">
                     <span>授权方</span>
-                    <strong>{{ record.resourceOwnerName || record.resourceOwnerSystemAccountId }}</strong>
+                    <strong>{{ authorizationNameOrPlaceholder(record.resourceOwnerName, record.resourceOwnerSystemAccountId) }}</strong>
                   </div>
                   <div class="mobile-list-meta-item">
                     <span>来源</span>
-                    <strong>{{ record.sourceType === 'team' ? `团队：${record.teamName || record.teamId}` : '个人' }}</strong>
+                    <strong>{{ record.sourceType === 'team' ? `团队：${authorizationNameOrPlaceholder(record.teamName, record.teamId)}` : '个人' }}</strong>
                   </div>
                   <div class="mobile-list-meta-item">
                     <span>到期</span>
@@ -192,18 +192,18 @@
             </template>
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'resource'">
-                {{ record.resourceName || record.resourceId }}
+                {{ authorizationNameOrPlaceholder(record.resourceName, record.resourceId) }}
               </template>
               <template v-else-if="column.key === 'resourceType'">
                 <a-tag>{{ record.resourceType === 'group' ? '分组' : '账户' }}</a-tag>
               </template>
               <template v-else-if="column.key === 'grantee'">
                 <a-tag :color="record.granteeType === 'team' ? 'purple' : 'default'">
-                  {{ record.granteeType === 'team' ? `团队：${record.teamName || record.teamId}` : record.granteeName || record.granteeSystemAccountId }}
+                  {{ record.granteeType === 'team' ? `团队：${authorizationNameOrPlaceholder(record.teamName, record.teamId)}` : authorizationNameOrPlaceholder(record.granteeName, record.granteeSystemAccountId) }}
                 </a-tag>
               </template>
               <template v-else-if="column.key === 'createdBy'">
-                {{ record.createdByName || record.createdBy }}
+                {{ authorizationNameOrPlaceholder(record.createdByName, record.createdBy) }}
               </template>
               <template v-else-if="column.key === 'status'">
                 <a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
@@ -231,7 +231,7 @@
             <template #card="{ record }">
               <article class="mobile-list-card">
                 <div class="mobile-list-card-head">
-                  <div class="mobile-list-card-title">{{ record.resourceName || record.resourceId }}</div>
+                  <div class="mobile-list-card-title">{{ authorizationNameOrPlaceholder(record.resourceName, record.resourceId) }}</div>
                   <div class="mobile-list-card-tags">
                     <a-tag>{{ record.resourceType === 'group' ? '分组' : '账户' }}</a-tag>
                     <a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
@@ -241,11 +241,11 @@
                 <div class="mobile-list-meta-grid">
                   <div class="mobile-list-meta-item">
                     <span>接收方</span>
-                    <strong>{{ record.granteeType === 'team' ? `团队：${record.teamName || record.teamId}` : record.granteeName || record.granteeSystemAccountId }}</strong>
+                    <strong>{{ record.granteeType === 'team' ? `团队：${authorizationNameOrPlaceholder(record.teamName, record.teamId)}` : authorizationNameOrPlaceholder(record.granteeName, record.granteeSystemAccountId) }}</strong>
                   </div>
                   <div class="mobile-list-meta-item">
                     <span>发起人</span>
-                    <strong>{{ record.createdByName || record.createdBy }}</strong>
+                    <strong>{{ authorizationNameOrPlaceholder(record.createdByName, record.createdBy) }}</strong>
                   </div>
                   <div class="mobile-list-meta-item">
                     <span>到期</span>
@@ -388,6 +388,7 @@ import type {
   AuthorizationOfferSummary,
   AuthorizationSourceSummary
 } from '@/api/domains/authorizationGovernance'
+import { authorizationNameOrPlaceholder } from '@/views/authorizations/authorizationCenterDisplay'
 import { createAuthorizationSearchScheduler } from '@/views/authorizations/authorizationSearchScheduler'
 import { claimTargetGroupOptions, claimTargetGroupOptionsQuery, type ClaimTargetGroupOption } from '@/views/authorizations/authorizationClaimGroupOptions'
 import { authState } from '@/composables/useAuth'

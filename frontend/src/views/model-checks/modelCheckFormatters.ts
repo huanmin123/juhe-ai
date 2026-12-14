@@ -296,6 +296,15 @@ export function checkTitleByType(itemType: string, itemKey: string): string {
     identity_extraction: '指令完整性复读',
     identity_anchor: '推理锚点题',
     sampling_statistics: '采样统计分析',
+    // 可信对比家族（suite.go RunTrustedComparison）：distribution 是未挂可信
+    // 对比账户时的中性跳过项；trusted_comparison.comparison 是可信对比核心
+    // 探针；comparison_evidence 是证据不完整 / 负证据的核验提示项。
+    // comparison 是聚合行本身（appendComparisonUnavailable 与对比套件都写
+    // Kind="comparison"），row.ItemType 直接取 Kind，需要独立标题。
+    distribution: '分布对照',
+    comparison: '可信对比',
+    'trusted_comparison.comparison': '可信对比核心探针',
+    comparison_evidence: '可信对比证据核验',
     execution: '检测执行'
   }
   return labels[itemType] ?? itemKey
@@ -384,7 +393,10 @@ export function trustReasonCodeText(code: string): string {
     identity_population_outlier: '身份特征偏离 leave-one-upstream-out 群体基线',
     population_drift_protected: '群体发生共同漂移，已暂停强身份结论',
     cross_model_mismatch: '辅助模型对照不一致',
-    token_integrity_anomaly: 'Token 用量诊断异常'
+    token_integrity_anomaly: 'Token 用量诊断异常',
+    // 投影落库时按模型映射状态归一叠加（trust_store.go upsertTrustLatest）。
+    mapping_status_conflict: '模型映射状态观测互相冲突',
+    mapping_status_invalid: '模型映射状态取值异常'
   } as Record<string, string>)[code] ?? `未知原因码：${code}`
 }
 

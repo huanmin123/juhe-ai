@@ -881,6 +881,14 @@ export interface AccountFamilySharedConfig extends AccountFamilySharedConfigPatc
   connectionPresetCode?: string
   /** 能力域（只读）：父编辑按域渲染共享字段，不进 PATCH。 */
   capabilityDomain?: AccountCapabilityDomain
+  /**
+   * 代理绑定名称投影（只读，T358）：与账户行同名代理展示字段同形；
+   * canonical 本体只保留绑定 ID，绑定指向已删除池/档案时这些字段缺席。
+   */
+  proxyProfileName?: string
+  proxyProfileType?: 'http' | 'https' | 'socks5' | 'socks5h'
+  proxyProfileEnabled?: boolean
+  proxyPoolName?: string
 }
 
 /**

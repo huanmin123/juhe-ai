@@ -11,7 +11,15 @@ import { createAuthorizationSearchScheduler } from './authorizationSearchSchedul
 import { ensureSelectedAccountOption, ensureSelectedGroupOption } from './authorizationSelectedOptionLoaders'
 import type { AuthorizationUsageResourceFilters } from './authorizationUsageFilters'
 
-export function useAuthorizationUsageResourceFilters(filters: AuthorizationUsageResourceFilters) {
+export interface AuthorizationUsageResourceFiltersConfig {
+  /** 已选授权资源经远程确认不存在时由页面重新查询列表（筛选已在本组合式内清空）。 */
+  onMissingSelectedResourceId?: () => void
+}
+
+export function useAuthorizationUsageResourceFilters(
+  filters: AuthorizationUsageResourceFilters,
+  config: AuthorizationUsageResourceFiltersConfig = {}
+) {
   const { isManagementView, scopedSystemAccountId } = useScopedMenuView()
   const accounts = ref<AccountOptionSummary[]>([])
   const groups = ref<GroupOptionSummary[]>([])
@@ -92,7 +100,8 @@ export function useAuthorizationUsageResourceFilters(filters: AuthorizationUsage
             baseOptions,
             filters.resourceId,
             ownerSystemAccountId,
-            isManagementView.value
+            isManagementView.value,
+            missingResourceHandler()
           )
         }
 
@@ -105,7 +114,8 @@ export function useAuthorizationUsageResourceFilters(filters: AuthorizationUsage
             baseOptions,
             filters.resourceId,
             ownerSystemAccountId,
-            isManagementView.value
+            isManagementView.value,
+            missingResourceHandler()
           )
         }
       } catch (error) {
@@ -161,7 +171,8 @@ export function useAuthorizationUsageResourceFilters(filters: AuthorizationUsage
   }
 
   // 深链接回显：按已选资源 ID 只补拉已选项，不拉首页候选；
-  // loader 内部吞错，失败时保持占位，用户展开下拉时仍按既有流程加载；
+  // loader 内部吞错，加载失败时保持占位，用户展开下拉时仍按既有流程加载；
+  // 管理面确认查不到时走缺失处理（清空筛选并提示），个人面查不到时保持已选项；
   // 落地时并入既有候选而不是整表替换，补拉晚于候选加载时不覆盖已加载列表。
   async function loadSelectedResourceOption(): Promise<void> {
     if (filters.resourceType === 'all' || resourceGroupDisabled.value) return
@@ -170,14 +181,30 @@ export function useAuthorizationUsageResourceFilters(filters: AuthorizationUsage
     const ownerSystemAccountId = selectedResourceOwnerSystemAccountId.value
     const currentRequestId = ++selectedResourceId
     if (resourceType === 'account') {
-      const result = await ensureSelectedAccountOption([], filters.resourceId, ownerSystemAccountId, isManagementView.value)
+      const result = await ensureSelectedAccountOption([], filters.resourceId, ownerSystemAccountId, isManagementView.value, missingResourceHandler())
       if (currentRequestId !== selectedResourceId || filters.resourceType !== resourceType) return
       applyResourceTypeOptions(resourceType, mergeOptionsById(result, accounts.value))
       return
     }
-    const result = await ensureSelectedGroupOption([], filters.resourceId, ownerSystemAccountId, isManagementView.value)
+    const result = await ensureSelectedGroupOption([], filters.resourceId, ownerSystemAccountId, isManagementView.value, missingResourceHandler())
     if (currentRequestId !== selectedResourceId || filters.resourceType !== resourceType) return
     applyResourceTypeOptions(resourceType, mergeOptionsById(result, groups.value))
+  }
+
+  // 已选授权资源经远程确认不存在或无权访问：清空筛选 ID 与成对已选名称并提示，
+  // 由页面重新查询列表（通用组件规范 §3.5，待办 T361）；加载失败不动已选项。
+  // 只在管理面启用：个人面的 by-ids 查询只返回本人名下的账户 / 分组，看不到别人
+  // 授权给自己的资源，而个人面用量行引用的恰是这类资源，查不到不代表不存在。
+  function missingResourceHandler(): ((id: string) => void) | undefined {
+    return isManagementView.value ? handleMissingSelectedResource : undefined
+  }
+
+  function handleMissingSelectedResource(id: string): void {
+    // 确认的是发起补拉时的那个资源；期间已切到别的资源则忽略，避免清掉新选择。
+    if (filters.resourceId?.trim() !== id) return
+    resetResourceId()
+    message.warning('已移除不存在或无权访问的授权对象，请重新选择')
+    config.onMissingSelectedResourceId?.()
   }
 
   function resetResourceId() {

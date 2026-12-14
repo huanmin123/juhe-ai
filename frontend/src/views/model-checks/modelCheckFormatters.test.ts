@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ModelCheckCheckResult } from '../../types/domain'
 import {
   checkMessage,
+  checkTitleByType,
   customQuizPartialText,
   customQuizSkipText,
   itemAttemptCount,
@@ -600,5 +601,31 @@ describe('checkMessage 检测项消息三级回退', () => {
     expect(checkMessage(makeCheck({ evidenceSummary: {}, errorMessage: 'J3b probe canceled' }))).toBe('探针已取消')
     expect(checkMessage(makeCheck({ evidenceSummary: { message: '   ', error: '  ' }, errorMessage: '   ' }))).toBeUndefined()
     expect(checkMessage(makeCheck({ evidenceSummary: {} }))).toBeUndefined()
+  })
+})
+
+describe('检测项类型中文标题（可信对比家族与分布项）', () => {
+  it('覆盖后端真实写入的 itemType（suite.go Evaluation.Kind）', () => {
+    expect(checkTitleByType('distribution', 'distribution')).toBe('分布对照')
+    expect(checkTitleByType('comparison', 'comparison')).toBe('可信对比')
+    expect(checkTitleByType('trusted_comparison.comparison', 'trusted_comparison.comparison')).toBe('可信对比核心探针')
+    expect(checkTitleByType('comparison_evidence', 'comparison_evidence')).toBe('可信对比证据核验')
+  })
+
+  it('未登记类型仍回退 itemKey（技术键，不虚构标题）', () => {
+    expect(checkTitleByType('unknown_type', 'target.basic')).toBe('target.basic')
+  })
+})
+
+describe('可信度异常原因码映射', () => {
+  it('覆盖 trust_store.go upsertTrustLatest 叠加的映射状态码', () => {
+    expect(trustReasonCodeText('mapping_status_conflict')).toBe('模型映射状态观测互相冲突')
+    expect(trustReasonCodeText('mapping_status_invalid')).toBe('模型映射状态取值异常')
+  })
+
+  it('两个新码按异常组分组（不落入覆盖缺口组）', () => {
+    const { anomalies, coverage } = splitTrustReasonCodes(['mapping_status_conflict', 'mapping_status_invalid'])
+    expect(anomalies).toEqual(['mapping_status_conflict', 'mapping_status_invalid'])
+    expect(coverage).toEqual([])
   })
 })

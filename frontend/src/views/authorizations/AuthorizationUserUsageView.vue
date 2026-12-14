@@ -385,7 +385,9 @@ const {
   loadSelectedResourceOption,
   resetResourceId,
   resetResourceOptionsSearch
-} = useAuthorizationUsageResourceFilters(filters)
+} = useAuthorizationUsageResourceFilters(filters, {
+  onMissingSelectedResourceId: () => reloadFromFirstPage()
+})
 const {
   handleDropdown: handleTeamOptionsDropdown,
   handleSearch: handleTeamOptionsSearch,
@@ -398,6 +400,12 @@ const {
   errorMessage: '加载授权团队失败',
   isManagementView: () => isManagementView.value,
   kind: 'team',
+  onMissingSelectedIds: (ids) => {
+    if (!filters.teamId || !ids.includes(filters.teamId)) return
+    filters.teamId = undefined
+    filters.team = undefined
+    reloadFromFirstPage()
+  },
   selectedIds: () => [filters.teamId]
 })
 const {
@@ -412,6 +420,12 @@ const {
   errorMessage: '加载被授权用户列表失败',
   isManagementView: () => isManagementView.value,
   kind: 'account',
+  onMissingSelectedIds: (ids) => {
+    if (!filters.granteeSystemAccountId || !ids.includes(filters.granteeSystemAccountId)) return
+    filters.granteeSystemAccountId = undefined
+    filters.granteeSystemAccount = undefined
+    reloadFromFirstPage()
+  },
   selectedIds: () => [filters.granteeSystemAccountId]
 })
 const {
@@ -427,6 +441,16 @@ const {
   errorMessage: '加载资源归属用户列表失败',
   isManagementView: () => true,
   kind: 'account',
+  onMissingSelectedIds: (ids) => {
+    const current = filters.resourceOwnerSystemAccountId
+    if (!current || current === allSystemAccountsValue || !ids.includes(current)) return
+    filters.resourceOwnerSystemAccountId = allSystemAccountsValue
+    filters.resourceOwnerSystemAccount = undefined
+    resetResourceId()
+    resetResourceOwnerUserOptionsSearch()
+    resetResourceOptionsSearch()
+    reloadFromFirstPage({ forceOptions: true })
+  },
   selectedIds: () => [filters.resourceOwnerSystemAccountId]
 })
 const {

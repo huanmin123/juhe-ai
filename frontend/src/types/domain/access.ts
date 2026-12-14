@@ -80,6 +80,8 @@ export interface RouteStrategySpeedFirstLatencyRuntimeItem {
   preferenceId?: string
   /** 调度偏好名；仅 source=preference 且服务端解析成功时携带。 */
   preferenceName?: string
+  /** 策略分组名（T360①）；分组已删除或服务端解析不到时缺席，展示层回退中文占位。 */
+  groupName?: string
 }
 
 export interface RouteStrategySpeedFirstLatencyRuntime {

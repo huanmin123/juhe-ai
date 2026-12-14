@@ -219,6 +219,17 @@ describe('选中项补全与失效处理', () => {
     expect(list.options.value.map((option) => option.id)).toEqual(['a1'])
   })
 
+  it('团队已选项候选缺失且详情 404 时按缺失处理并提示', async () => {
+    vi.mocked(api.systemTeams.list).mockResolvedValue({ items: [teamListItem('t1')], total: 1, hasMore: false, page: 1, pageSize: 50 })
+    vi.mocked(api.systemTeams.detail).mockRejectedValue({ isAxiosError: true, response: { status: 404 } })
+    const onMissingSelectedIds = vi.fn()
+    const list = setup({ kind: 'team', isManagementView: () => true, selectedIds: () => ['t404'], onMissingSelectedIds })
+    await list.load()
+    expect(api.systemTeams.detail).toHaveBeenCalledWith('t404')
+    expect(onMissingSelectedIds).toHaveBeenCalledWith(['t404'])
+    expect(message.warning).toHaveBeenCalledWith('已移除不存在或无权访问的授权对象，请重新选择')
+  })
+
   it('选中项全部在窗口内时不补拉', async () => {
     vi.mocked(api.systemAccounts.options).mockResolvedValue([account('a1')])
     const list = setup({ kind: 'account', isManagementView: () => true, selectedIds: () => ['a1'] })
@@ -335,11 +346,51 @@ describe('loadSelected（深链接按 ID 回显）', () => {
     expect(list.options.value.map((option) => option.id)).toEqual(['self-1'])
   })
 
-  it('团队详情 404 时保持空 options，不弹提示', async () => {
-    const list = setup({ kind: 'team', isManagementView: () => true, selectedIds: () => ['t404'] })
+  it('团队详情 404 时按缺失处理：清空 options、回调并提示', async () => {
+    vi.mocked(api.systemTeams.detail).mockRejectedValue({ isAxiosError: true, response: { status: 404 } })
+    const onMissingSelectedIds = vi.fn()
+    const list = setup({ kind: 'team', isManagementView: () => true, selectedIds: () => ['t404'], onMissingSelectedIds })
     await list.loadSelected()
     expect(list.options.value).toEqual([])
+    expect(onMissingSelectedIds).toHaveBeenCalledWith(['t404'])
+    expect(message.warning).toHaveBeenCalledWith('已移除不存在或无权访问的授权对象，请重新选择')
     expect(message.error).not.toHaveBeenCalled()
+  })
+
+  it('团队详情非 404 失败时保持静默、不回调（加载失败不清空选择）', async () => {
+    vi.mocked(api.systemTeams.detail).mockRejectedValue({ isAxiosError: true, response: { status: 500 } })
+    const onMissingSelectedIds = vi.fn()
+    const list = setup({ kind: 'team', isManagementView: () => true, selectedIds: () => ['t1'], onMissingSelectedIds })
+    await list.loadSelected()
+    expect(onMissingSelectedIds).not.toHaveBeenCalled()
     expect(message.warning).not.toHaveBeenCalled()
+  })
+
+  it('loadSelected 结果不含已选 ID 时按缺失处理：回调并提示', async () => {
+    vi.mocked(api.systemAccounts.options).mockResolvedValue([])
+    const onMissingSelectedIds = vi.fn()
+    const list = setup({ kind: 'account', isManagementView: () => true, selectedIds: () => ['a404'], onMissingSelectedIds })
+    await list.loadSelected()
+    expect(onMissingSelectedIds).toHaveBeenCalledWith(['a404'])
+    expect(message.warning).toHaveBeenCalledTimes(1)
+  })
+
+  it('loadSelected 网络失败时不回调、不提示', async () => {
+    vi.mocked(api.systemAccounts.options).mockRejectedValue(new Error('boom'))
+    const onMissingSelectedIds = vi.fn()
+    const list = setup({ kind: 'account', isManagementView: () => true, selectedIds: () => ['a1'], onMissingSelectedIds })
+    await list.loadSelected()
+    expect(onMissingSelectedIds).not.toHaveBeenCalled()
+    expect(message.warning).not.toHaveBeenCalled()
+  })
+
+  it('对象仍存在时 loadSelected 不回调、不提示', async () => {
+    vi.mocked(api.systemAccounts.options).mockResolvedValue([account('a1')])
+    const onMissingSelectedIds = vi.fn()
+    const list = setup({ kind: 'account', isManagementView: () => true, selectedIds: () => ['a1'], onMissingSelectedIds })
+    await list.loadSelected()
+    expect(onMissingSelectedIds).not.toHaveBeenCalled()
+    expect(message.warning).not.toHaveBeenCalled()
+    expect(list.options.value.map((option) => option.id)).toEqual(['a1'])
   })
 })

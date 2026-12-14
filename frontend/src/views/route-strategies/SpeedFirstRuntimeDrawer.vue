@@ -75,7 +75,7 @@
               </div>
             </template>
             <template v-else-if="column.key === 'scope'">
-              <span class="mono-cell">{{ record.scope.groupId }}</span>
+              <span>{{ speedFirstGroupDisplay(record) }}</span>
             </template>
             <template v-else-if="column.key === 'source'">
               <a-tag v-if="record.source === 'preference'" color="geekblue">调度偏好{{ record.preferenceName ? `：${record.preferenceName}` : '' }}</a-tag>
@@ -120,6 +120,7 @@ import { ReloadOutlined } from '@ant-design/icons-vue'
 
 import { formatDateTime } from '@/shared/formatters'
 import type { RouteStrategySpeedFirstLatencyRuntime, RouteStrategySpeedFirstLatencyRuntimeItem } from '@/types/domain'
+import { speedFirstGroupDisplay } from './speedFirstRuntimeDisplay'
 
 defineProps<{
   open: boolean

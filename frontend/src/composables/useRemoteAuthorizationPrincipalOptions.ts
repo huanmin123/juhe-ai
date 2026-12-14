@@ -1,10 +1,11 @@
+import axios from 'axios'
 import { onBeforeUnmount, ref, shallowRef } from 'vue'
 
 import { api } from '@/api/client'
 import { authState } from '@/composables/useAuth'
 import { message } from '@/lib/antd'
 import { removeLocalSelectPreferenceValues } from '@/shared/selectLocalPreferenceCache'
-import type { SystemAccountPrincipalSummary, SystemTeamPrincipalSummary } from '@/types/domain'
+import type { SystemAccountPrincipalSummary, SystemTeamDetail, SystemTeamPrincipalSummary } from '@/types/domain'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
 
 type AuthorizationPrincipalKind = 'account' | 'team'
@@ -80,7 +81,8 @@ export function useRemoteAuthorizationPrincipalOptions<T extends AuthorizationPr
   }
 
   // 深链接回显：套用路由筛选后按已选 ID 补拉已选项，不拉首页候选；
-  // 失败不提示、不动 loading，用户展开下拉时仍按既有流程加载。
+  // 确认不存在（详情 404 / 空结果）的已选项走缺失处理（清筛选并提示，通用组件规范 §3.5），
+  // 加载失败不提示、不动 loading，用户展开下拉时仍按既有流程加载。
   async function loadSelected(): Promise<void> {
     if (config.enabled?.() === false) return
     const selectedIds = normalizedSelectedIds()
@@ -93,6 +95,8 @@ export function useRemoteAuthorizationPrincipalOptions<T extends AuthorizationPr
       })
       if (currentRequestId !== selectedRequestId) return
       options.value = mergeOptionsById(nextOptions, options.value)
+      const foundIds = new Set(nextOptions.map((option) => option.id))
+      handleMissingSelectedIds(selectedIds.filter((id) => !foundIds.has(id)))
     } catch (error) {
       if (currentRequestId !== selectedRequestId) return
       console.error(error)
@@ -207,10 +211,17 @@ async function fetchOptions<T extends AuthorizationPrincipalOption>(
 ): Promise<T[]> {
   if (kind === 'team') {
     if (params.ids?.length) {
-      const details = await Promise.all(params.ids.map(async (id) => (isManagementView
-        ? await api.systemTeams.detail(id)
-        : await api.myTeams.detail(id))))
-      return details as unknown as T[]
+      // 已删除 / 无权访问的团队按 ID 取详情返回 404：视为不存在（丢弃该项，返回空结果），
+      // 由调用方统一走缺失处理并提示；其余错误照常上抛（加载失败不清空选择）。
+      const details = await Promise.all(params.ids.map(async (id) => {
+        try {
+          return isManagementView ? await api.systemTeams.detail(id) : await api.myTeams.detail(id)
+        } catch (error) {
+          if (isNotFoundStatusError(error)) return undefined
+          throw error
+        }
+      }))
+      return details.filter((detail): detail is SystemTeamDetail => Boolean(detail)) as unknown as T[]
     }
     const result = isManagementView
       ? await api.systemTeams.list({ keyword: params.keyword, page: 1, pageSize: params.limit })
@@ -240,6 +251,10 @@ function principalMatchesKeyword(option: SystemAccountPrincipalSummary, keyword:
   if (!normalized) return true
   return option.username.toLowerCase().includes(normalized)
     || option.displayName.toLowerCase().includes(normalized)
+}
+
+function isNotFoundStatusError(error: unknown): boolean {
+  return axios.isAxiosError(error) && error.response?.status === 404
 }
 
 function mergeOptionsById<T extends { id: string }>(leading: T[], trailing: T[]): T[] {

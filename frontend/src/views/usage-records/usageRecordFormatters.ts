@@ -164,11 +164,33 @@ const pricingStatusLabels: Record<string, string | undefined> = {
   catalog_error: '目录错误'
 }
 
+// 计价状态原因码封闭取值（usagepricing/resolver.go，口径见《模型价格与用量
+// 统计口径》§2.12）。文案取该节诊断表的中性缩写。
+const pricingStatusReasonLabels: Record<string, string> = {
+  row_disabled: '价格行已停用',
+  row_draft: '价格行为草稿',
+  missing_release_date: '候选缺少发布日期',
+  // 不限于「同名」精确级：同品牌同日期行异价并列也记本码（§2.12）
+  duplicate_price: '同名价格候选存在异价冲突',
+  service_tier_unavailable: '请求服务档位无可用价格',
+  no_candidate: '无匹配价格',
+  invalid_pricing: '价格数据无效',
+  catalog_read_failed: '价格目录读取失败',
+  ambiguous_numeric_suffix: '模型名末尾为数字或参数规模，不做品牌借价'
+}
+
 /** 计价状态文案：历史记录无状态时显示未知；未知枚举原样透出，避免前端吞值。 */
 export function pricingStatusText(status?: string | null): string {
   const trimmed = typeof status === 'string' ? status.trim() : ''
   if (!trimmed) return '未知（历史记录）'
   return pricingStatusLabels[trimmed.toLowerCase()] ?? trimmed
+}
+
+/** 状态原因文案：无值显示占位符；未登记原因码带中文前缀透出，避免吞诊断信息。 */
+export function pricingStatusReasonText(reason?: string | null): string {
+  const trimmed = typeof reason === 'string' ? reason.trim() : ''
+  if (!trimmed) return '-'
+  return pricingStatusReasonLabels[trimmed.toLowerCase()] ?? `未知原因：${trimmed}`
 }
 
 export interface PricingStatusBadge {
@@ -192,7 +214,7 @@ export function pricingStatusBadge(status?: string | null, reason?: string | nul
         : normalized === 'catalog_error' ? 'volcano'
           : 'default'
   const rawReason = typeof reason === 'string' ? reason.trim() : ''
-  return { text, color, tooltip: rawReason ? `${text}：${rawReason}` : text }
+  return { text, color, tooltip: rawReason ? `${text}：${pricingStatusReasonText(rawReason)}` : text }
 }
 
 /**

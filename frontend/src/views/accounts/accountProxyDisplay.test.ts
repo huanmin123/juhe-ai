@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { proxyLabelForId } from '@/shared/proxyLabelCache'
+import { proxyLabelForId, proxyPoolLabelForId } from '@/shared/proxyLabelCache'
 import type { AccountListItem } from '@/types/domain'
-import { accountProxyDisplay, rememberAccountProxyLabel } from './accountProxyDisplay'
+import { accountProxyDisplay, accountProxyPresentation, rememberAccountProxyLabel } from './accountProxyDisplay'
 
 function accountRow(overrides: Partial<AccountListItem> = {}): AccountListItem {
   return {
@@ -68,5 +68,44 @@ describe('rememberAccountProxyLabel', () => {
     rememberAccountProxyLabel(accountRow({ proxyProfileName: '无 id 代理' }))
     rememberAccountProxyLabel(accountRow({ proxyProfileId: 'proxy-label-no-name', proxyProfileEnabled: false }))
     expect(proxyLabelForId('proxy-label-no-name')).toBeUndefined()
+  })
+
+  // T358：父行（rowType=family）的代理绑定存 shared_config，名称靠后端父行
+  // 投影的 proxyProfile*/proxyPool* 字段回填；名称缺失（绑定已删除）不写缓存。
+  it('族行绑定代理池时回填池名缓存，列表父行代理列显示池名', () => {
+    const familyRow = accountRow({
+      rowType: 'family',
+      proxyTargetType: 'pool',
+      proxyPoolId: 'pool-family-t358',
+      proxyPoolName: '族共享池',
+      proxyPoolEnabled: true
+    })
+    rememberAccountProxyLabel(familyRow)
+    expect(proxyPoolLabelForId('pool-family-t358')).toBe('族共享池')
+    expect(proxyLabelForId('pool-family-t358')).toBeUndefined()
+    const presentation = accountProxyPresentation(familyRow)
+    expect(presentation.kind).toBe('pool')
+    expect(presentation.text).toBe('族共享池')
+  })
+
+  it('族行绑定代理档案时回填代理缓存', () => {
+    rememberAccountProxyLabel(accountRow({
+      rowType: 'family',
+      proxyTargetType: 'profile',
+      proxyProfileId: 'proxy-family-t358',
+      proxyProfileName: '族共享代理',
+      proxyProfileType: 'socks5',
+      proxyProfileEnabled: true
+    }))
+    expect(proxyLabelForId('proxy-family-t358')).toBe('族共享代理（socks5）')
+  })
+
+  it('族行绑定指向已删除池（名称缺失）时不写入缓存', () => {
+    rememberAccountProxyLabel(accountRow({
+      rowType: 'family',
+      proxyTargetType: 'pool',
+      proxyPoolId: 'pool-family-gone'
+    }))
+    expect(proxyPoolLabelForId('pool-family-gone')).toBeUndefined()
   })
 })
