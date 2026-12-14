@@ -207,9 +207,66 @@ function unquoteString(literal: string): string {
 }
 
 // 模板字面量 → 规范化路径模板：${...} → {p}，截断查询串。
-function normalizeTemplateText(templateBody: string): string {
-  const pathPart = templateBody.split('?')[0]
-  return pathPart.replace(/\$\{[^}]*\}/g, '{p}')
+// 查询串截断只认插值之外的第一个 ?：/account-families/${id}/${enabled ?
+// 'lock' : 'unlock'} 里的三元 ? 不是查询起点（截在 ? 处会把插值切成
+// 未闭合的 ${enabled，模板退化成假路径）。插值替换按花括号配平，允许
+// 插值内出现对象字面量等嵌套花括号。
+//
+// 插值内容是两个纯字面量分支的三元（cond ? 'lock' : 'unlock'）时按分支展开：
+// 一个前端调用点对应多个 Go 端点（/lock 与 /unlock）是真实形态，必须逐个
+// 参与匹配；其余插值一律保持 {p}（匹配不到即失败，不产生假绿）。
+function normalizeTemplateTexts(templateBody: string): string[] {
+  const segments: Array<{ text: string; alternatives?: string[] }> = []
+  let text = ''
+  let depth = 0
+  let slotStart = -1
+  for (let i = 0; i < templateBody.length; i++) {
+    const ch = templateBody[i]
+    if (depth === 0 && ch === '?') break
+    if (depth === 0 && ch === '$' && templateBody[i + 1] === '{') {
+      if (text) {
+        segments.push({ text })
+        text = ''
+      }
+      depth = 1
+      slotStart = i + 2
+      i++
+      continue
+    }
+    if (depth > 0) {
+      if (ch === '{') depth++
+      else if (ch === '}') {
+        depth--
+        if (depth === 0) {
+          segments.push({ text: '{p}', alternatives: literalTernaryBranches(templateBody.slice(slotStart, i)) })
+        }
+      }
+      continue
+    }
+    text += ch
+  }
+  if (text) segments.push({ text })
+
+  let variants = ['']
+  for (const segment of segments) {
+    const alternatives = segment.alternatives ?? [segment.text]
+    const next: string[] = []
+    for (const prefix of variants) for (const alternative of alternatives) next.push(prefix + alternative)
+    if (next.length > 8) {
+      // 分支过多时退回占位：宁可匹配失败，不猜路径。
+      return [segments.map((segment) => segment.text).join('')]
+    }
+    variants = next
+  }
+  return variants
+}
+
+// literalTernaryBranches 识别 cond ? 'a' : 'b' 形态的插值（两个分支都是纯
+// 字面量），返回两个分支文本；其余形态返回 undefined（按 {p} 处理）。
+function literalTernaryBranches(content: string): string[] | undefined {
+  const match = /^\s*[^?:]+?\?\s*(['"])([^'"]*)\1\s*:\s*(['"])([^'"]*)\3\s*$/.exec(content)
+  if (!match) return undefined
+  return [match[2], match[4]]
 }
 
 interface HelperDef {
@@ -234,13 +291,13 @@ function collectHelperDefs(stripped: string): HelperDef[] {
   return helpers
 }
 
-function resolveUrlExpression(expr: string, helpers: HelperDef[], location: string): { template: string } {
+function resolveUrlExpression(expr: string, helpers: HelperDef[], location: string): { templates: string[] } {
   const trimmed = expr.trim()
   if (trimmed.startsWith('`')) {
-    return { template: normalizeTemplateText(trimmed.slice(1, -1)) }
+    return { templates: normalizeTemplateTexts(trimmed.slice(1, -1)) }
   }
   if ((trimmed.startsWith("'") || trimmed.startsWith('"')) && /^(['"])[\s\S]*\1$/.test(trimmed)) {
-    return { template: normalizeTemplateText(unquoteString(trimmed)) }
+    return { templates: normalizeTemplateTexts(unquoteString(trimmed)) }
   }
   const helperCall = /^(\w+)\s*\(([\s\S]*)\)$/.exec(trimmed)
   if (helperCall) {
@@ -259,10 +316,10 @@ function resolveUrlExpression(expr: string, helpers: HelperDef[], location: stri
           literal ? literal[2] : '\u0000PARAM'
         )
       }
-      return { template: normalizeTemplateText(template).replaceAll('\u0000PARAM', '{p}') }
+      return { templates: normalizeTemplateTexts(template).map((item) => item.replaceAll('\u0000PARAM', '{p}')) }
     }
     if (body.startsWith("'") || body.startsWith('"')) {
-      return { template: normalizeTemplateText(unquoteString(body)) }
+      return { templates: normalizeTemplateTexts(unquoteString(body)) }
     }
     throw new FrontendParseError(location, `辅助函数返回值不是字符串: ${helper.name}`)
   }
@@ -344,7 +401,7 @@ function collectFrontendEndpoints(): FrontendEndpoint[] {
         )
       }
       const resolved = resolveUrlExpression(argText, collectHelperDefs(source.stripped), location)
-      add(method, resolved.template, location)
+      for (const template of resolved.templates) add(method, template, location)
     }
   }
 
@@ -370,7 +427,7 @@ function collectFrontendEndpoints(): FrontendEndpoint[] {
         const args = splitTopLevel(stripped.slice(cursor + 1, close), ',', mask, cursor + 1)
         if (args.length === 0) throw new FrontendParseError(location, 'http 调用无参数')
         const resolved = resolveUrlExpression(args[0], helpers, location)
-        add(method, resolved.template, location)
+        for (const template of resolved.templates) add(method, template, location)
       } catch (error) {
         if (error instanceof FrontendParseError) errors.push(error)
         else throw error
@@ -391,11 +448,11 @@ function collectFrontendEndpoints(): FrontendEndpoint[] {
         if (apiUrlWrap) {
           const inner = apiUrlWrap[1].trim()
           if (inner.startsWith('`')) {
-            add(method, normalizeTemplateText(inner.slice(1, -1)), location)
+            for (const template of normalizeTemplateTexts(inner.slice(1, -1))) add(method, template, location)
           } else if (/^\w+$/.test(inner)) {
             const template = findConstTemplateBefore(stripped, inner, match.index)
             if (template) {
-              add(method, normalizeTemplateText(template.slice(1, -1)), location)
+              for (const variant of normalizeTemplateTexts(template.slice(1, -1))) add(method, variant, location)
             } else {
               const fn = findEnclosingFunction(stripped, match.index)
               const paramPosition = fn?.params.indexOf(inner) ?? -1
@@ -447,7 +504,7 @@ function collectFrontendEndpoints(): FrontendEndpoint[] {
       const args = splitTopLevel(stripped.slice(open + 1, close), ',', mask, open + 1)
       try {
         const resolved = resolveUrlExpression(args[0] ?? '', helpers, location)
-        add('GET', resolved.template, location)
+        for (const template of resolved.templates) add('GET', template, location)
       } catch (error) {
         if (error instanceof FrontendParseError) errors.push(error)
         else throw error
@@ -652,9 +709,9 @@ interface GoClosure {
   params: string[]
   bodyStart: number // 在文件 stripped 中的绝对偏移
   bodyEnd: number
-  // 每个调用点一组的实参绑定（仅收集可求值的标量参数；同一调用点内
-  // 的参数组合保持配对，不做跨调用点全组合）。
-  calls: Array<{ args: Map<string, string>; location: string }>
+  // 每个调用点一组的实参绑定（仅收集可求值参数；同一调用点内的参数组合
+  // 保持配对，不做跨调用点全组合。多值实参按值分支在拼接时展开）。
+  calls: Array<{ args: Map<string, string[]>; location: string }>
 }
 
 interface GoRangeLoop {
@@ -975,7 +1032,9 @@ interface EvalEnv {
   pkg: GoPackageIndex
   dir: string
   pinnedElements: Map<string, { exprs: Map<string, string> }>
-  pinnedValues: Map<string, string>
+  // 闭包实参 / range 参数的值分支：多值（如循环元素派生的 base 有 stats 与
+  // my-stats 两支）在拼接时按笛卡尔展开，与元素变量的配对规则一致。
+  pinnedValues: Map<string, string[]>
   depth: number
 }
 
@@ -1153,8 +1212,8 @@ function evalIdent(parts: string[], env: EvalEnv): string[] {
     throw new GoExtractError(rel(env.file.path), dotted, '无法解析的限定标识符')
   }
   const name = parts[0]
-  const pinnedValue = env.pinnedValues.get(name)
-  if (pinnedValue !== undefined) return [pinnedValue]
+  const pinnedValues = env.pinnedValues.get(name)
+  if (pinnedValues !== undefined) return pinnedValues
   if (env.pinnedElements.has(name)) {
     throw new GoExtractError(rel(env.file.path), name, 'range 元素变量需通过字段访问使用')
   }
@@ -1262,7 +1321,7 @@ function collectGoRoutes(): { routes: GoRoute[]; failures: GoExtractError[] } {
           if (close < 0) continue
           const callLocation = `${rel(info.path)}:${lineOfIndex(info.stripped, open)}`
           const args = splitTopLevel(info.stripped.slice(open + 1, close), ',', info.mask, open + 1)
-          const binding = new Map<string, string>()
+          const binding = new Map<string, string[]>()
           closure.params.forEach((param, position) => {
             const argText = args[position]?.trim()
             if (!argText) return
@@ -1270,7 +1329,7 @@ function collectGoRoutes(): { routes: GoRoute[]; failures: GoExtractError[] } {
               const node = parseGoExpression(argText)
               const literal = goNodeStaticLiteral(node)
               const values = literal !== undefined ? [literal] : evalNode(node, baseEnv)
-              if (values.length === 1) binding.set(param, values[0])
+              if (values.length > 0) binding.set(param, values)
             } catch {
               // handler 实参等不可求值参数忽略。
             }
