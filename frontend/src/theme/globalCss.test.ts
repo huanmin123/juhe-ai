@@ -25,8 +25,12 @@ describe('global.css dark AntD overrides', () => {
     expectDarkRule('.ant-tabs .ant-tabs-tab-active .ant-tabs-tab-btn', 'color: var(--juhe-accent) !important')
     expectDarkRule('.ant-tabs .ant-tabs-ink-bar', 'background: var(--juhe-accent) !important')
     expectDarkRule('.ant-pagination-item-active', 'border-color: var(--juhe-accent) !important')
-    expectDarkRule('.ant-dropdown-menu-item-selected', 'background: var(--juhe-accent-soft) !important')
+    expectDarkRule('.ant-dropdown-menu-item-selected', 'background: color-mix(in srgb, var(--juhe-fg) 9%, transparent) !important')
+    expectDarkRule('.ant-dropdown-menu-submenu-selected > .ant-dropdown-menu-submenu-title', 'background: color-mix(in srgb, var(--juhe-fg) 9%, transparent) !important')
+    expectDarkRule('.ant-select-item-option-selected', 'background: color-mix(in srgb, var(--juhe-fg) 9%, transparent) !important')
     expectDarkRule('.ant-table-column-sorter-up.active', 'color: var(--juhe-accent) !important')
+    expectDarkRule('.ant-table-tbody > tr:hover > td.ant-table-cell-fix-right', 'background: color-mix(in srgb, var(--juhe-fg) 6%, var(--juhe-surface)) !important')
+    expectDarkRule('.ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-left', 'background: color-mix(in srgb, var(--juhe-fg) 6%, var(--juhe-surface)) !important')
     expectDarkRule('.ant-menu .ant-menu-item-selected', 'color: var(--juhe-accent) !important')
   })
 

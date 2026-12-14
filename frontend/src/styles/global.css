@@ -168,6 +168,15 @@ body {
   background: var(--juhe-hover) !important;
 }
 
+/* 固定列必须有不透明底色：深色 hover/选中是 6% 透明叠层，固定列若沿用，
+   横向滚动或列宽不足时下层单元格文字会透出来（操作列悬浮“变透明”）。 */
+html[data-color-scheme='dark'] .page-card .ant-table-tbody > tr:hover > td.ant-table-cell-fix-left,
+html[data-color-scheme='dark'] .page-card .ant-table-tbody > tr:hover > td.ant-table-cell-fix-right,
+html[data-color-scheme='dark'] .page-card .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-left,
+html[data-color-scheme='dark'] .page-card .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-fix-right {
+  background: color-mix(in srgb, var(--juhe-fg) 6%, var(--juhe-surface)) !important;
+}
+
 .page-card .ant-btn-primary {
   box-shadow: var(--juhe-shadow-primary);
 }
@@ -514,13 +523,15 @@ html[data-color-scheme='dark'] .ant-dropdown-menu-submenu-selected .ant-dropdown
 }
 
 html[data-color-scheme='dark'] .ant-dropdown-menu-item-selected,
-html[data-color-scheme='dark'] .ant-dropdown-menu-submenu-selected > .ant-dropdown-menu-submenu-title {
-  background: var(--juhe-accent-soft) !important;
+html[data-color-scheme='dark'] .ant-dropdown-menu-submenu-selected > .ant-dropdown-menu-submenu-title,
+html[data-color-scheme='dark'] .ant-select-item-option-selected {
+  background: color-mix(in srgb, var(--juhe-fg) 9%, transparent) !important;
 }
 
 html[data-color-scheme='dark'] .ant-dropdown-menu-item-selected:hover,
-html[data-color-scheme='dark'] .ant-dropdown-menu-submenu-selected > .ant-dropdown-menu-submenu-title:hover {
-  background: var(--juhe-accent-soft-hover) !important;
+html[data-color-scheme='dark'] .ant-dropdown-menu-submenu-selected > .ant-dropdown-menu-submenu-title:hover,
+html[data-color-scheme='dark'] .ant-select-item-option-selected:hover {
+  background: color-mix(in srgb, var(--juhe-fg) 12%, transparent) !important;
 }
 
 html[data-color-scheme='dark'] .ant-table-column-sorter-up.active,
