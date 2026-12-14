@@ -190,7 +190,7 @@ const open = defineModel<boolean>('open', { required: true })
   line-height: 1.7;
   border: 1px solid var(--juhe-border);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.8);
+  background: color-mix(in srgb, var(--juhe-surface) 80%, transparent);
 }
 
 .created-key-actions {

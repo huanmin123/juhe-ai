@@ -28,7 +28,8 @@ export default defineConfig({
         'src/lib/**',
         'src/utils/**',
         'src/config/**',
-        'src/directives/**'
+        'src/directives/**',
+        'src/theme/**'
       ],
       exclude: ['src/**/*.test.ts', 'src/**/*.d.ts'],
       // 门槛取 2026-09 基线（stmts 98.81 / branch 95.31 / funcs 99.14）下方留缓冲，

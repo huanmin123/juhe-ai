@@ -174,13 +174,13 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', handleDocument
   border: 1px solid var(--juhe-border-strong);
   border-radius: 8px;
   background: var(--juhe-surface);
-  box-shadow: 0 0 0 2px rgba(83, 105, 107, .10);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--juhe-accent) 10%, transparent);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .account-priority-control:focus-within {
   border-color: var(--juhe-accent);
-  box-shadow: 0 0 0 2px rgba(83, 105, 107, .14);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--juhe-accent) 14%, transparent);
 }
 
 .account-priority-control.is-saving {
@@ -229,7 +229,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', handleDocument
 
 .account-priority-confirm:hover:not(:disabled),
 .account-priority-confirm:focus-visible {
-  background: var(--juhe-accent);
+  background: var(--juhe-primary);
   color: var(--juhe-fg-invert);
   outline: none;
 }

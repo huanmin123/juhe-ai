@@ -29,13 +29,15 @@
 <script setup lang="ts">
 import { CopyOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { json } from '@codemirror/lang-json'
-import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
-import { EditorState } from '@codemirror/state'
+import { bracketMatching } from '@codemirror/language'
+import { Compartment, EditorState } from '@codemirror/state'
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers } from '@codemirror/view'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 
+import { codeMirrorThemeExtensions } from '@/theme/codemirror'
 import { copyTextToClipboard } from '@/shared/clipboard'
+import { useTheme } from '@/theme'
 
 const jsonAutoFormatMaxChars = 256 * 1024
 
@@ -68,6 +70,12 @@ let formatTimer: number | undefined
 let componentDisposed = false
 let componentActive = true
 
+// 高亮与 darkTheme 扩展通过 Compartment 替换：reconfigure 只换扩展，
+// 保留 EditorState 的文档、滚动位置和选区（设计 §4.9）。
+const themeCompartment = new Compartment()
+const { activeTheme, themeRevision } = useTheme()
+const colorScheme = computed(() => activeTheme.value.colorScheme)
+
 const hasText = computed(() => Boolean(props.text))
 const sourceText = computed(() => props.text || props.emptyText)
 const isJson = computed(() => hasText.value
@@ -90,6 +98,13 @@ watch(
     void nextTick(updateEditor)
   }
 )
+
+watch(themeRevision, () => {
+  if (!editorView) return
+  editorView.dispatch({
+    effects: themeCompartment.reconfigure(codeMirrorThemeExtensions(colorScheme.value))
+  })
+})
 
 onMounted(() => {
   componentDisposed = false
@@ -183,7 +198,7 @@ function createEditorState(doc: string, shouldUseJson: boolean): EditorState {
       highlightSpecialChars(),
       highlightActiveLine(),
       bracketMatching(),
-      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+      themeCompartment.of(codeMirrorThemeExtensions(colorScheme.value)),
       search({ top: true }),
       highlightSelectionMatches(),
       EditorState.readOnly.of(true),
@@ -334,7 +349,7 @@ function formatBytes(value: number): string {
 .readonly-code-viewer-editor :deep(.cm-panel.cm-search input.cm-textfield:focus) {
   border-color: var(--juhe-accent);
   outline: none;
-  box-shadow: 0 0 0 2px rgba(83, 105, 107, .12);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--juhe-accent) 12%, transparent);
 }
 
 .readonly-code-viewer-editor :deep(.cm-panel.cm-search .cm-button) {

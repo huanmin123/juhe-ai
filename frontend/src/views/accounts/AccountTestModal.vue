@@ -295,7 +295,7 @@ function handleTestEndpointModeUpdate(value: string | number | undefined): void 
   height: 40px;
   color: var(--juhe-fg-invert);
   border-radius: 8px;
-  background: var(--juhe-accent);
+  background: var(--juhe-primary);
 }
 
 .test-account-name {

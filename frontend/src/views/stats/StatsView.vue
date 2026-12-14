@@ -219,6 +219,7 @@ import { didUsageStatsWindowLoadFail, useUsageStatsWindow } from '@/composables/
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { formatDateKey, formatDateLabel, isRecentWindowDateDisabled, normalizeDateRangeKeys, parseDateKey, parseDateRangeKeys, recentDateRange } from '@/shared/dateRange'
 import { rememberPrincipalSelection, type PrincipalSelection } from '@/shared/principalLabelCache'
+import { useTheme } from '@/theme'
 import type { UsageStatsOverview, UsageStatsOverviewDailyTrendResult } from '@/types/domain'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
 import { cacheReadRate } from '@/views/usage-stats/usageStatsHelpers'
@@ -334,6 +335,8 @@ const { pageActive, requestRender: renderCharts } = useEchartsPageLifecycle({
   onMounted: loadData,
   onDeactivate: handlePageDeactivate
 })
+// 图表 builder 的主题入参在 render 函数内读取 chartTheme.value，不在 setup 阶段解构成普通对象。
+const { chartTheme } = useTheme()
 
 const hasDailyTrend = computed(() => hasDailyConsumptionData(dailyTrend.value?.dailyTrend ?? []))
 const hasUsageTrend = computed(() => (usageOverview.value?.hourlyTrend.length ?? 0) > 0)
@@ -789,7 +792,7 @@ async function renderDailyTrendChart() {
   }
   const chart = await ensureChart(dailyTrendChartRef, dailyTrendChart, () => pageActive.value)
   if (!chart || !dailyTrend.value || !pageActive.value) return
-  chart.setOption(buildDailyConsumptionOption(dailyTrend.value.dailyTrend), { notMerge: true })
+  chart.setOption(buildDailyConsumptionOption(dailyTrend.value.dailyTrend, chartTheme.value), { notMerge: true })
 }
 
 async function renderUsageTrendChart() {
@@ -799,7 +802,7 @@ async function renderUsageTrendChart() {
   }
   const chart = await ensureChart(usageTrendChartRef, usageTrendChart, () => pageActive.value)
   if (!chart || !usageOverview.value || !pageActive.value) return
-  chart.setOption(buildUsageTrendOption(usageOverview.value.hourlyTrend), { notMerge: true })
+  chart.setOption(buildUsageTrendOption(usageOverview.value.hourlyTrend, chartTheme.value), { notMerge: true })
 }
 
 async function renderModelDistributionChart() {
@@ -809,7 +812,7 @@ async function renderModelDistributionChart() {
   }
   const chart = await ensureChart(modelDistributionChartRef, modelDistributionChart, () => pageActive.value)
   if (!chart || !usageOverview.value || !pageActive.value) return
-  chart.setOption(buildModelDistributionOption(usageOverview.value.modelDistribution), { notMerge: true })
+  chart.setOption(buildModelDistributionOption(usageOverview.value.modelDistribution, chartTheme.value), { notMerge: true })
 }
 
 async function renderErrorChart() {
@@ -819,7 +822,7 @@ async function renderErrorChart() {
   }
   const chart = await ensureChart(errorChartRef, errorChart, () => pageActive.value)
   if (!chart || !usageOverview.value || !pageActive.value) return
-  chart.setOption(buildErrorOption(usageOverview.value.errors), { notMerge: true })
+  chart.setOption(buildErrorOption(usageOverview.value.errors, chartTheme.value), { notMerge: true })
 }
 
 function resizeCharts() {

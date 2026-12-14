@@ -4,6 +4,32 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="/__aisys__/brand-icon.svg" type="image/svg+xml" />
+    <script>
+      (function () {
+        var THEME_KEY = 'juhe-ai:color-scheme'
+        // 必须与 src/theme/registry.ts 的 themeList 全量同步；bootTheme.test.ts 校验 ID/colorScheme/bg/fg。
+        var themes = {
+          light: { colorScheme: 'light', bg: '#f4f4f2', fg: '#22282b' },
+          dark: { colorScheme: 'dark', bg: '#171a1c', fg: '#e7eae8' }
+        }
+        var hasTheme = function (id) { return Object.prototype.hasOwnProperty.call(themes, id) }
+        var pref = 'auto'
+        try {
+          var stored = localStorage.getItem(THEME_KEY)
+          if (stored === 'auto' || hasTheme(stored)) pref = stored
+        } catch (error) {}
+        var systemDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        var fallbackId = systemDark ? 'dark' : 'light'
+        var themeId = pref !== 'auto' && hasTheme(pref) ? pref : fallbackId
+        var definition = themes[themeId]
+        var root = document.documentElement
+        root.dataset.theme = themeId
+        root.dataset.colorScheme = definition.colorScheme
+        root.style.colorScheme = definition.colorScheme
+        root.style.backgroundColor = definition.bg
+        root.style.color = definition.fg
+      })()
+    </script>
     <title>聚合 AI</title>
   </head>
   <body>

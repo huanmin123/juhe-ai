@@ -574,7 +574,7 @@ function downloadImage(job: PlaygroundImageJob): void {
 .image-quick-entry:hover,
 .image-quick-entry:focus-visible {
   border-color: var(--juhe-accent-mid);
-  box-shadow: 0 2px 10px rgb(83 105 107 / 12%);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--juhe-accent) 12%, transparent);
   outline: none;
 }
 
@@ -608,9 +608,9 @@ function downloadImage(job: PlaygroundImageJob): void {
   flex: 0 0 auto;
   width: 40px;
   height: 40px;
-  color: #fff;
+  color: var(--juhe-fg-invert);
   font-size: 15px;
-  background: var(--juhe-accent);
+  background: var(--juhe-primary);
   border-radius: 999px;
 }
 

@@ -14,12 +14,12 @@ export function announcementLevelColor(level: AnnouncementLevel): string {
   return 'blue'
 }
 
-// AntD a-tag :color 为 JS 消费，须为字面量，色值镜像主题令牌（danger/warn/faint/accent）
+// 仅用于 a-timeline-item :color（AntD 4.2.6 对非预设字符串直接作内联 CSS 颜色），消费主题令牌
 export function announcementTimelineColor(level: AnnouncementLevel): string {
-  if (level === 'critical') return '#9d5547'
-  if (level === 'warning') return '#a98548'
-  if (level === 'normal') return '#a9aeac'
-  return '#53696b'
+  if (level === 'critical') return 'var(--juhe-danger)'
+  if (level === 'warning') return 'var(--juhe-warn)'
+  if (level === 'normal') return 'var(--juhe-faint)'
+  return 'var(--juhe-accent)'
 }
 
 export function announcementStatusText(status: AnnouncementStatus): string {

@@ -470,7 +470,7 @@ function scrollToBottom(): void {
 
 .playground-composer-box:focus-within {
   border-color: var(--juhe-accent-mid);
-  box-shadow: 0 0 0 3px rgba(83, 105, 107, 0.08);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--juhe-accent) 8%, transparent);
 }
 
 .playground-composer-box .playground-composer-input {

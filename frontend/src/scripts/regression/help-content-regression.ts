@@ -152,8 +152,8 @@ for (const audience of ['user', 'admin'] as const) {
   }
 }
 
-// 样式契约：对齐主应用设计语言 + 文档站关键布局
-assertContains(helpCss, '--page: #f5f7fb', '帮助页必须以 #f5f7fb 为页面底色并对齐主应用')
+// 样式契约：帮助页是固定浅色例外（不跟随主应用深浅主题），但保留同一设计语言的文档站布局。
+assertContains(helpCss, '--page: #f5f7fb', '帮助页是固定浅色例外，必须以 #f5f7fb 为页面底色')
 assertContains(helpCss, '--bg: #ffffff', '帮助页卡片表面必须保持纯白 --bg')
 assertContains(helpCss, '.brand-badge', '帮助页必须为品牌图标加载失败提供视觉回退')
 assertContains(helpCss, '.brand-badge[hidden] { display: none; }', '品牌图加载成功后必须隐藏文字徽标')

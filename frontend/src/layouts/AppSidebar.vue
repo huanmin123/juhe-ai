@@ -86,7 +86,7 @@ function handleOpenChange(keys: Array<string | number>) {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-color: rgba(60, 68, 70, 0.3) transparent;
+  scrollbar-color: var(--juhe-scrollbar) transparent;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
@@ -101,14 +101,14 @@ function handleOpenChange(keys: Array<string | number>) {
 
 .sidebar :deep(.ant-menu::-webkit-scrollbar-thumb) {
   min-height: 44px;
-  background-color: rgba(60, 68, 70, 0.3);
+  background-color: var(--juhe-scrollbar);
   background-clip: content-box;
   border: 2px solid transparent;
   border-radius: 999px;
 }
 
 .sidebar :deep(.ant-menu::-webkit-scrollbar-thumb:hover) {
-  background-color: rgba(60, 68, 70, 0.5);
+  background-color: var(--juhe-scrollbar-hover);
 }
 
 .sidebar :deep(.ant-menu::-webkit-scrollbar-button) {
@@ -183,14 +183,14 @@ function handleOpenChange(keys: Array<string | number>) {
 }
 
 :global(.mobile-drawer .ant-drawer-content-wrapper) {
-  box-shadow: 18px 0 32px rgba(34, 40, 43, 0.2);
+  box-shadow: var(--juhe-shadow-drawer);
 }
 
 :global(.mobile-drawer .ant-drawer-content) {
   background: var(--juhe-rail);
 }
 
-:global(.mobile-drawer .ant-menu-light) {
+:global(.mobile-drawer .ant-menu) {
   background: transparent;
 }
 
@@ -207,7 +207,7 @@ function handleOpenChange(keys: Array<string | number>) {
   color: var(--juhe-accent);
 }
 
-:deep(.ant-menu-light) {
+:deep(.ant-menu) {
   background: transparent;
 }
 

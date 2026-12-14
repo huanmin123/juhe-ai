@@ -717,7 +717,7 @@ onMounted(loadData)
 .system-teams-page-card {
   border: 1px solid var(--juhe-border);
   border-radius: 16px;
-  box-shadow: 0 10px 28px rgba(34, 40, 43, 0.04);
+  box-shadow: var(--juhe-shadow-card);
 }
 
 .team-name-cell {

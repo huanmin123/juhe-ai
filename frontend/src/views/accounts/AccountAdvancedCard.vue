@@ -126,7 +126,7 @@ const badgeText = computed(() => (props.count > 0 ? `已配置 ${props.count} �
   font-weight: 700;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--juhe-soft);
+  background: var(--juhe-surface-soft);
   color: var(--juhe-faint);
 }
 

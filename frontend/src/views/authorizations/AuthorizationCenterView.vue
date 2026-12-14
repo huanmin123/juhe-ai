@@ -885,12 +885,12 @@ onMounted(refresh)
 
 <style scoped>
 .authorization-center__muted {
-  color: var(--text-color-secondary, #8a919f);
+  color: var(--juhe-muted);
   font-size: 12px;
   line-height: 1.5;
 }
 .authorization-center__danger {
-  color: #d4380d;
+  color: var(--juhe-danger);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -910,7 +910,7 @@ onMounted(refresh)
   border: none;
   background: none;
   padding: 6px 12px;
-  color: var(--text-color-secondary, #8a919f);
+  color: var(--juhe-muted);
   font-size: 14px;
   line-height: 22px;
   cursor: pointer;
@@ -918,12 +918,12 @@ onMounted(refresh)
   transition: color 0.2s;
 }
 .authorization-center__tab:hover {
-  color: var(--text-color, #22282b);
+  color: var(--juhe-fg);
 }
 .authorization-center__tab.is-active {
-  color: var(--juhe-primary, #1677ff);
+  color: var(--juhe-accent);
   font-weight: 500;
-  border-bottom-color: var(--juhe-primary, #1677ff);
+  border-bottom-color: var(--juhe-accent);
 }
 /* responsive-page-card 契约（固定高度 + overflow hidden）要求页面自管内部
    滚动：pane 自持高度链，ResponsiveDataList 按容器量测出表格 scroll.y，

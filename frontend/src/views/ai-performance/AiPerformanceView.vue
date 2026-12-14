@@ -80,6 +80,7 @@ import { formatDateKey, formatDateLabel, isRecentWindowDateDisabled, normalizeDa
 import { providerDisplayName } from '@/shared/providerDisplay'
 import { rememberPrincipalSelection, type PrincipalSelection } from '@/shared/principalLabelCache'
 import { stringOrFallback } from '@/shared/pageStateSanitizers'
+import { useTheme } from '@/theme'
 import type { AiPerformanceBaseResult, AiPerformanceSeriesResult } from '@/types/domain'
 import type { AccountCapabilityDomain } from '@/views/accounts/accountCapabilityDomains'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
@@ -202,6 +203,9 @@ const { pageActive, requestRender: renderCharts } = useEchartsPageLifecycle({
     deactivatePerformanceRequests()
   }
 })
+
+// 图表 builder 的主题入参在 render 函数内读取 chartTheme.value，不在 setup 阶段解构成普通对象。
+const { chartTheme } = useTheme()
 
 const accountSelection = useAiPerformanceAccountSelection({
   isManagementView,
@@ -652,7 +656,7 @@ async function renderPerformanceChart(metric: AiPerformanceMetric, chartRef: Sha
   }
   const chart = await ensureChart(metricElementRef(metric), chartRef, () => pageActive.value)
   if (!chart || !visibleOverview.value || !pageActive.value) return
-  chart.setOption(buildAiPerformanceOption(visibleOverview.value, metric, { colorByAccountId: seriesColorByAccountId.value }), { notMerge: true })
+  chart.setOption(buildAiPerformanceOption(visibleOverview.value, metric, chartTheme.value, { colorByAccountId: seriesColorByAccountId.value }), { notMerge: true })
 }
 
 function resizeCharts() {

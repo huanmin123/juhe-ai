@@ -17,7 +17,6 @@ import xml from 'highlight.js/lib/languages/xml'
 import hljs from 'highlight.js/lib/core'
 import { marked, type RendererObject } from 'marked'
 import { computed } from 'vue'
-import 'highlight.js/styles/github.css'
 
 hljs.registerLanguage('javascript', javascript)
 hljs.registerLanguage('js', javascript)

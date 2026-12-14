@@ -1,12 +1,10 @@
 import type { EChartsOption } from 'echarts'
 
+import type { AppChartTheme } from '@/theme'
 import { formatMillisecondsAsSeconds } from '@/shared/formatters'
 import { providerDisplayName } from '@/shared/providerDisplay'
-import { chartPalette } from '@/shared/chartPalette'
 import type { AiPerformanceOverview } from '@/types/domain'
 import { formatInteger } from '@/views/stats/statsFormatters'
-
-export const chartColors = chartPalette
 
 export type AiPerformanceMetric = 'averageFirstToken' | 'maxFirstToken' | 'averageDuration' | 'maxDuration'
 type AiPerformanceSeries = AiPerformanceOverview['hourlySeries'][number]
@@ -16,10 +14,11 @@ interface AiPerformanceOptionContext {
   colorByAccountId?: Map<string, string>
 }
 
-export function buildAiPerformanceOption(overview: AiPerformanceOverview, metric: AiPerformanceMetric, context: AiPerformanceOptionContext = {}): EChartsOption {
+export function buildAiPerformanceOption(overview: AiPerformanceOverview, metric: AiPerformanceMetric, chartTheme: AppChartTheme, context: AiPerformanceOptionContext = {}): EChartsOption {
   const hours = overview.hourlySeries[0]?.points.map((point) => point.statHour) ?? []
   const orderedSeries = orderedAiPerformanceSeries(overview)
-  const colors = orderedSeries.map((series, index) => context.colorByAccountId?.get(series.accountId) ?? chartColors[index % chartColors.length])
+  const palette = chartTheme.palette
+  const colors = orderedSeries.map((series, index) => context.colorByAccountId?.get(series.accountId) ?? palette[index % palette.length])
   const axisLabelPlan = aiPerformanceAxisLabelPlan(overview.range)
   const accountById = new Map(overview.accounts.map((account) => [account.id, account]))
   const nameCounts = overview.accounts.reduce((counts, account) => {
@@ -33,9 +32,13 @@ export function buildAiPerformanceOption(overview: AiPerformanceOverview, metric
       : accountName
   }
   return {
-    color: colors.length ? colors : chartColors,
+    color: colors.length ? colors : [...palette],
+    backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
+      backgroundColor: chartTheme.tooltip.backgroundColor,
+      borderColor: chartTheme.tooltip.borderColor,
+      textStyle: { color: chartTheme.tooltip.textColor },
       formatter: (params: unknown) => performanceTooltip(params, overview, metric)
     },
     legend: { show: false },
@@ -50,18 +53,19 @@ export function buildAiPerformanceOption(overview: AiPerformanceOverview, metric
       boundaryGap: false,
       data: hours,
       axisLabel: {
-        color: '#64748b',
+        color: chartTheme.neutral.axisLabel,
         hideOverlap: true,
         interval: axisLabelPlan.interval,
         formatter: axisLabelPlan.formatter
       },
-      axisLine: { lineStyle: { color: '#d9e2ef' } }
+      axisLine: { lineStyle: { color: chartTheme.neutral.axisLine } }
     },
     yAxis: {
       type: 'value',
       name: '耗时',
-      axisLabel: { formatter: durationAxisLabel, color: '#64748b' },
-      splitLine: { lineStyle: { color: '#edf2f7' } }
+      nameTextStyle: { color: chartTheme.neutral.axisLabel },
+      axisLabel: { formatter: durationAxisLabel, color: chartTheme.neutral.axisLabel },
+      splitLine: { lineStyle: { color: chartTheme.neutral.splitLine } }
     },
     series: orderedSeries.map((series, index) => {
       const seriesName = displayName(series.accountId, series.accountName)

@@ -1,8 +1,8 @@
 import type { EChartsOption } from 'echarts'
 
+import type { AppChartTheme } from '@/theme'
 import { providerDisplayName } from '@/shared/providerDisplay'
 import { formatDateLabel, formatDateShortLabel } from '@/shared/dateRange'
-import { chartNeutral, chartPalette, chartSemantic } from '@/shared/chartPalette'
 import type { UsageStatsOverview, UsageStatsOverviewDailyTrendResult } from '@/types/domain'
 import {
   axisNumberLabel,
@@ -16,16 +16,21 @@ import {
 const ERROR_TOOLTIP_MAX_WIDTH = 360
 const ERROR_TOOLTIP_EDGE_GAP = 12
 
-export function buildUsageTrendOption(trend: UsageStatsOverview['hourlyTrend']): EChartsOption {
+export function buildUsageTrendOption(trend: UsageStatsOverview['hourlyTrend'], chartTheme: AppChartTheme): EChartsOption {
   return {
-    color: ['#53696b', chartSemantic.danger, chartSemantic.warning],
+    color: [chartTheme.palette[0], chartTheme.semantic.danger, chartTheme.semantic.warning],
+    backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
+      backgroundColor: chartTheme.tooltip.backgroundColor,
+      borderColor: chartTheme.tooltip.borderColor,
+      textStyle: { color: chartTheme.tooltip.textColor },
       formatter: (params: unknown) => usageTrendTooltip(params)
     },
     legend: {
       bottom: 0,
-      data: ['请求数', '失败请求', '平均总耗时']
+      data: ['请求数', '失败请求', '平均总耗时'],
+      textStyle: { color: chartTheme.legendText }
     },
     grid: {
       left: 48,
@@ -37,22 +42,24 @@ export function buildUsageTrendOption(trend: UsageStatsOverview['hourlyTrend']):
       type: 'category',
       boundaryGap: true,
       data: trend.map((item) => formatHourLabel(item.statHour)),
-      axisLabel: { color: chartNeutral.axisLabel },
-      axisLine: { lineStyle: { color: chartNeutral.axisLine } }
+      axisLabel: { color: chartTheme.neutral.axisLabel },
+      axisLine: { lineStyle: { color: chartTheme.neutral.axisLine } }
     },
     yAxis: [
       {
         type: 'value',
         name: '次数',
         position: 'left',
-        axisLabel: { formatter: axisNumberLabel, color: chartNeutral.axisLabel },
-        splitLine: { lineStyle: { color: chartNeutral.splitLine } }
+        nameTextStyle: { color: chartTheme.neutral.axisLabel },
+        axisLabel: { formatter: axisNumberLabel, color: chartTheme.neutral.axisLabel },
+        splitLine: { lineStyle: { color: chartTheme.neutral.splitLine } }
       },
       {
         type: 'value',
         name: '响应',
         position: 'right',
-        axisLabel: { formatter: durationAxisLabel, color: chartNeutral.axisLabel },
+        nameTextStyle: { color: chartTheme.neutral.axisLabel },
+        axisLabel: { formatter: durationAxisLabel, color: chartTheme.neutral.axisLabel },
         splitLine: { show: false }
       }
     ],
@@ -93,13 +100,18 @@ export function hasDailyConsumptionData(
 }
 
 export function buildDailyConsumptionOption(
-  trend: UsageStatsOverviewDailyTrendResult['dailyTrend']
+  trend: UsageStatsOverviewDailyTrendResult['dailyTrend'],
+  chartTheme: AppChartTheme
 ): EChartsOption {
   const lastDate = trend[trend.length - 1]?.statDate
   return {
-    color: ['#53696b'],
+    color: [chartTheme.palette[0]],
+    backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
+      backgroundColor: chartTheme.tooltip.backgroundColor,
+      borderColor: chartTheme.tooltip.borderColor,
+      textStyle: { color: chartTheme.tooltip.textColor },
       formatter: (params: unknown) => dailyConsumptionTooltip(params, lastDate)
     },
     grid: {
@@ -112,23 +124,24 @@ export function buildDailyConsumptionOption(
       type: 'category',
       boundaryGap: true,
       data: trend.map((item) => formatDateShortLabel(item.statDate)),
-      axisLabel: { color: chartNeutral.axisLabel, hideOverlap: true },
-      axisLine: { lineStyle: { color: chartNeutral.axisLine } },
+      axisLabel: { color: chartTheme.neutral.axisLabel, hideOverlap: true },
+      axisLine: { lineStyle: { color: chartTheme.neutral.axisLine } },
       axisTick: { alignWithLabel: true }
     },
     yAxis: {
       type: 'value',
       name: 'Token',
       min: 0,
-      axisLabel: { formatter: axisNumberLabel, color: chartNeutral.axisLabel },
-      splitLine: { lineStyle: { color: chartNeutral.splitLine } }
+      nameTextStyle: { color: chartTheme.neutral.axisLabel },
+      axisLabel: { formatter: axisNumberLabel, color: chartTheme.neutral.axisLabel },
+      splitLine: { lineStyle: { color: chartTheme.neutral.splitLine } }
     },
     series: [{
       name: 'Token 消耗',
       type: 'bar',
       barMaxWidth: 24,
       itemStyle: { borderRadius: [4, 4, 0, 0] },
-      emphasis: { itemStyle: { color: chartSemantic.emphasis } },
+      emphasis: { itemStyle: { color: chartTheme.semantic.emphasis } },
       data: trend.map((item) => ({
         value: item.totalTokens,
         statDate: item.statDate,
@@ -139,18 +152,23 @@ export function buildDailyConsumptionOption(
   }
 }
 
-export function buildModelDistributionOption(distribution: UsageStatsOverview['modelDistribution']): EChartsOption {
+export function buildModelDistributionOption(distribution: UsageStatsOverview['modelDistribution'], chartTheme: AppChartTheme): EChartsOption {
   return {
-    color: chartPalette,
+    color: [...chartTheme.palette],
+    backgroundColor: 'transparent',
     tooltip: {
       trigger: 'item',
+      backgroundColor: chartTheme.tooltip.backgroundColor,
+      borderColor: chartTheme.tooltip.borderColor,
+      textStyle: { color: chartTheme.tooltip.textColor },
       formatter: (params: unknown) => modelTooltip(params)
     },
     legend: {
       type: 'scroll',
       bottom: 0,
       itemWidth: 10,
-      itemHeight: 10
+      itemHeight: 10,
+      textStyle: { color: chartTheme.legendText }
     },
     series: [
       {
@@ -162,9 +180,9 @@ export function buildModelDistributionOption(distribution: UsageStatsOverview['m
         minAngle: 8,
         label: {
           formatter: '{b}\n{d}%',
-          color: chartNeutral.labelStrong
+          color: chartTheme.neutral.labelStrong
         },
-        labelLine: { length: 12, length2: 8 },
+        labelLine: { length: 12, length2: 8, lineStyle: { color: chartTheme.neutral.labelStrong } },
         data: distribution.map((item) => ({
           name: item.model,
           value: item.requestCount,
@@ -178,9 +196,10 @@ export function buildModelDistributionOption(distribution: UsageStatsOverview['m
   }
 }
 
-export function buildErrorOption(errors: UsageStatsOverview['errors']): EChartsOption {
+export function buildErrorOption(errors: UsageStatsOverview['errors'], chartTheme: AppChartTheme): EChartsOption {
   return {
-    color: [chartSemantic.danger],
+    color: [chartTheme.semantic.danger],
+    backgroundColor: 'transparent',
     tooltip: {
       trigger: 'item',
       // echarts 6.1.0 的 TooltipOption.triggerOn 联合类型漏掉了运行时仍生效的 'mousemove|click'
@@ -192,6 +211,9 @@ export function buildErrorOption(errors: UsageStatsOverview['errors']): EChartsO
       hideDelay: 1200,
       transitionDuration: 0,
       className: 'stats-error-tooltip',
+      backgroundColor: chartTheme.tooltip.backgroundColor,
+      borderColor: chartTheme.tooltip.borderColor,
+      textStyle: { color: chartTheme.tooltip.textColor },
       position: errorTooltipPosition,
       extraCssText: `max-width:${ERROR_TOOLTIP_MAX_WIDTH}px;white-space:normal;overflow-wrap:anywhere;word-break:break-word;user-select:text;`,
       formatter: (params: unknown) => errorTooltip(params)
@@ -205,14 +227,15 @@ export function buildErrorOption(errors: UsageStatsOverview['errors']): EChartsO
     xAxis: {
       type: 'category',
       data: errors.map((item, index) => errorAxisLabel(item, index)),
-      axisLabel: { color: chartNeutral.axisLabel, interval: 0, rotate: 35 },
-      axisLine: { lineStyle: { color: chartNeutral.axisLine } }
+      axisLabel: { color: chartTheme.neutral.axisLabel, interval: 0, rotate: 35 },
+      axisLine: { lineStyle: { color: chartTheme.neutral.axisLine } }
     },
     yAxis: {
       type: 'value',
       name: '次数',
-      axisLabel: { formatter: axisNumberLabel, color: chartNeutral.axisLabel },
-      splitLine: { lineStyle: { color: chartNeutral.splitLine } }
+      nameTextStyle: { color: chartTheme.neutral.axisLabel },
+      axisLabel: { formatter: axisNumberLabel, color: chartTheme.neutral.axisLabel },
+      splitLine: { lineStyle: { color: chartTheme.neutral.splitLine } }
     },
     series: [
       {

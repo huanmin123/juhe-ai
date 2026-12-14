@@ -366,8 +366,8 @@ watch(() => [props.open, props.jobId] as const, ([open, jobId]) => {
 .transcript-text {
   margin: 0 0 8px;
   padding: 8px 12px;
-  background: var(--color-fill-quaternary, rgba(0, 0, 0, 0.04));
-  border-left: 3px solid var(--color-primary, #1677ff);
+  background: var(--juhe-surface-soft);
+  border-left: 3px solid var(--juhe-accent);
   border-radius: 4px;
   line-height: 1.7;
   white-space: pre-wrap;
@@ -389,7 +389,7 @@ watch(() => [props.open, props.jobId] as const, ([open, jobId]) => {
 
 .transcript-segment-time {
   flex-shrink: 0;
-  color: var(--color-text-tertiary, rgba(0, 0, 0, 0.45));
+  color: var(--juhe-muted);
 }
 
 .usage-raw {

@@ -1,28 +1,31 @@
 import type { EChartsOption } from 'echarts'
 
+import type { AppChartTheme } from '@/theme'
 import { formatDateShortLabel } from '@/shared/dateRange'
 import type { AccountUsageStatsListResult, AccountUsageStatsRow } from '@/types/domain'
 import { axisNumberLabel, formatCost, formatInteger } from '@/views/stats/statsFormatters'
-import { chartColors as aiPerformanceChartColors } from '@/views/ai-performance/aiPerformanceChartOptions'
 import { metricValue, type UsageTrendMetric } from './usageTrendMetrics'
 
 export type { UsageTrendMetric } from './usageTrendMetrics'
-export const chartColors = aiPerformanceChartColors
 
 export interface AccountUsageTrendOptionParams {
   labelFor?: (row: AccountUsageStatsRow) => string
 }
 
-export function buildAccountUsageTrendOption(overview: AccountUsageStatsListResult, metric: UsageTrendMetric, visibleRows?: AccountUsageStatsRow[], options?: AccountUsageTrendOptionParams): EChartsOption {
+export function buildAccountUsageTrendOption(overview: AccountUsageStatsListResult, metric: UsageTrendMetric, chartTheme: AppChartTheme, visibleRows?: AccountUsageStatsRow[], options?: AccountUsageTrendOptionParams): EChartsOption {
   const rows = visibleRows ?? orderedUsageRows(overview.rows)
   const labelFor = options?.labelFor
   const rowLabel = (row: AccountUsageStatsRow) => (labelFor ? labelFor(row) : row.name)
   const dates = rows[0]?.dailyUsage.map((point) => point.statDate) ?? overview.rows[0]?.dailyUsage.map((point) => point.statDate) ?? []
   const tooltipUsage = rows.map((row) => row.dailyUsage)
   return {
-    color: chartColors,
+    color: [...chartTheme.palette],
+    backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
+      backgroundColor: chartTheme.tooltip.backgroundColor,
+      borderColor: chartTheme.tooltip.borderColor,
+      textStyle: { color: chartTheme.tooltip.textColor },
       formatter: (params: unknown) => usageTrendTooltip(params, metric, tooltipUsage)
     },
     legend: { show: false },
@@ -36,14 +39,15 @@ export function buildAccountUsageTrendOption(overview: AccountUsageStatsListResu
       type: 'category',
       boundaryGap: false,
       data: dates.map(formatDateShortLabel),
-      axisLabel: { color: '#64748b' },
-      axisLine: { lineStyle: { color: '#d9e2ef' } }
+      axisLabel: { color: chartTheme.neutral.axisLabel },
+      axisLine: { lineStyle: { color: chartTheme.neutral.axisLine } }
     },
     yAxis: {
       type: 'value',
       name: metricAxisName(metric),
-      axisLabel: { formatter: (value: number) => metricAxisLabel(value, metric), color: '#64748b' },
-      splitLine: { lineStyle: { color: '#edf2f7' } }
+      nameTextStyle: { color: chartTheme.neutral.axisLabel },
+      axisLabel: { formatter: (value: number) => metricAxisLabel(value, metric), color: chartTheme.neutral.axisLabel },
+      splitLine: { lineStyle: { color: chartTheme.neutral.splitLine } }
     },
     series: rows.map((row) => ({
       name: rowLabel(row),

@@ -214,6 +214,7 @@ import { useUsageStatsWindow } from '@/composables/useUsageStatsWindow'
 import { formatDateKey, formatDateLabel } from '@/shared/dateRange'
 import { rememberPrincipalSelection } from '@/shared/principalLabelCache'
 import { providerDisplayName } from '@/shared/providerDisplay'
+import { useTheme } from '@/theme'
 import type { AccountUsageStatsListResult, AccountUsageStatsRow, AccountUsageStatsTrendOverview, AccountUsageSummary } from '@/types/domain'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
 import StatsChartCard from '@/views/stats/StatsChartCard.vue'
@@ -403,6 +404,8 @@ const { pageActive, requestRender: renderChart } = useEchartsPageLifecycle({
   onDeactivate: () => clearAccountOptionsSearchTimer(),
   onBeforeUnmount: () => clearAccountOptionsSearchTimer()
 })
+// 图表 builder 的主题入参在 render 函数内读取 chartTheme.value，不在 setup 阶段解构成普通对象。
+const { chartTheme } = useTheme()
 
 onActivated(() => {
   const next = statsWorkspace.incoming()
@@ -805,7 +808,7 @@ async function renderUsageTrendChart() {
   if (!chart || !overview.value || !pageActive.value) return
   const labelById = new Map(accountFilterItems.value.map((item) => [item.account.id, item.label]))
   chart.setOption(
-    buildAccountUsageTrendOption(overview.value, selectedMetric.value, visibleTrendRows.value, {
+    buildAccountUsageTrendOption(overview.value, selectedMetric.value, chartTheme.value, visibleTrendRows.value, {
       labelFor: (row) => labelById.get(row.id) ?? row.name
     }),
     { notMerge: true }

@@ -1,4 +1,5 @@
-import { nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, type Ref, type ShallowRef } from 'vue'
+import { nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type Ref, type ShallowRef } from 'vue'
+import { useTheme } from '@/theme'
 import type { ECharts } from '@/lib/echarts'
 
 export type EChartsInstanceRef = ShallowRef<ECharts | undefined>
@@ -140,6 +141,14 @@ export function useEchartsPageLifecycle(options: EchartsPageLifecycleOptions) {
     removeResizeListener()
     options.onBeforeUnmount?.()
     disposePageCharts()
+  })
+
+  // 主题切换时重绘图表：builder 必须在 renderCharts 内读取 chartTheme.value，
+  // 否则重绘仍用旧色。watch 随组件卸载自动停止；KeepAlive 非激活期间
+  // requestRender 只置待渲染标记，激活后由现有逻辑补渲染一次，不重复触发。
+  const { themeRevision } = useTheme()
+  watch(themeRevision, () => {
+    requestRender()
   })
 
   return {

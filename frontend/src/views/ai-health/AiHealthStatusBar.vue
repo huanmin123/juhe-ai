@@ -15,7 +15,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import { useTheme } from '@/theme'
 import type { AiHealthHourPoint } from '@/types/domain'
+
+const { activeTheme, themeRevision } = useTheme()
 
 const props = defineProps<{ accountName: string; hours: AiHealthHourPoint[] }>()
 const emit = defineEmits<{ select: [point: AiHealthHourPoint] }>()
@@ -84,11 +87,12 @@ function scrollToLatest(): void {
   })
 }
 
-// 画布取色须为字面量，色值镜像主题令牌（ok/danger/faint）
+// 画布取色从 activeTheme.tokens 读取，随主题切换重绘（ok/danger/faint）
 function statusColor(status: AiHealthHourPoint['status']): string {
-  if (status === 'success') return '#6f8f7a'
-  if (status === 'failure') return '#9d5547'
-  return '#a9aeac'
+  const tokens = activeTheme.value.tokens
+  if (status === 'success') return tokens.ok
+  if (status === 'failure') return tokens.danger
+  return tokens.faint
 }
 
 function statusLabel(status: AiHealthHourPoint['status']): string {
@@ -101,6 +105,9 @@ watch(() => props.hours, () => void nextTick(() => {
   draw()
   scrollToLatest()
 }), { deep: false })
+
+// 主题切换（themeRevision 递增）时用新令牌重绘画布
+watch(themeRevision, () => draw())
 
 onMounted(() => {
   const container = containerRef.value

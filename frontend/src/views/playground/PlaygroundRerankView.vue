@@ -303,20 +303,20 @@ async function run(): Promise<void> {
 }
 
 .playground-rank-badge.is-first {
-  border-color: rgba(169, 133, 72, .55);
+  border-color: color-mix(in srgb, var(--juhe-warn) 55%, transparent);
   background: var(--juhe-warn-soft);
   color: var(--juhe-warn);
 }
 
 .playground-rank-badge.is-second {
-  border-color: rgba(109, 115, 114, .45);
-  background: #f1f1ef;
+  border-color: color-mix(in srgb, var(--juhe-muted) 45%, transparent);
+  background: color-mix(in srgb, var(--juhe-muted) 12%, var(--juhe-surface));
   color: var(--juhe-muted);
 }
 
 .playground-rank-badge.is-third {
-  border-color: rgba(166, 117, 94, .5);
-  background: #f6ede8;
+  border-color: color-mix(in srgb, var(--juhe-coral) 50%, transparent);
+  background: color-mix(in srgb, var(--juhe-coral) 12%, var(--juhe-surface));
   color: var(--juhe-coral);
 }
 
@@ -349,7 +349,7 @@ async function run(): Promise<void> {
 .playground-rank-track {
   height: 8px;
   border-radius: 4px;
-  background: rgba(34, 40, 43, .08);
+  background: var(--juhe-border-soft);
   overflow: hidden;
 }
 

@@ -783,7 +783,7 @@ function securityPolicySystemAccountText(record: SecurityPolicyListItem): string
 .security-policies-page-card {
   border: 1px solid var(--juhe-border);
   border-radius: 16px;
-  box-shadow: 0 10px 28px rgba(34, 40, 43, 0.04);
+  box-shadow: var(--juhe-shadow-card);
 }
 
 .modal-alert {
@@ -1052,7 +1052,7 @@ function securityPolicySystemAccountText(record: SecurityPolicyListItem): string
   font-size: 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  background: var(--juhe-bg-soft, rgba(0, 0, 0, 0.03));
+  background: var(--juhe-surface-soft);
   border-radius: 6px;
 }
 </style>

@@ -658,18 +658,18 @@ function terminalFailureFallback(evidence: Record<string, unknown>): string {
 }
 
 .verdict-success {
-  border-color: #b7eb8f;
-  background: linear-gradient(180deg, #fbfff7 0%, #f6ffed 100%);
+  border-color: var(--juhe-ok-line);
+  background: var(--juhe-ok-soft);
 }
 
 .verdict-warning {
-  border-color: #ffe58f;
-  background: linear-gradient(180deg, #fffdf5 0%, #fffbe6 100%);
+  border-color: var(--juhe-warn-line);
+  background: var(--juhe-warn-soft);
 }
 
 .verdict-danger {
-  border-color: #ffa39e;
-  background: linear-gradient(180deg, #fffafa 0%, #fff1f0 100%);
+  border-color: var(--juhe-danger-line);
+  background: var(--juhe-danger-soft);
 }
 
 .verdict-icon {
@@ -677,21 +677,21 @@ function terminalFailureFallback(evidence: Record<string, unknown>): string {
   width: 26px;
   height: 26px;
   margin-top: 2px;
-  color: #fff;
+  color: var(--juhe-fg-invert);
   font-size: 14px;
   font-weight: 700;
   line-height: 26px;
   text-align: center;
-  background: #389e0d;
+  background: var(--juhe-ok-fill);
   border-radius: 50%;
 }
 
 .verdict-warning .verdict-icon {
-  background: #ad6800;
+  background: var(--juhe-warn-fill);
 }
 
 .verdict-danger .verdict-icon {
-  background: #cf1322;
+  background: var(--juhe-danger-fill);
 }
 
 .verdict-body {
@@ -746,7 +746,7 @@ function terminalFailureFallback(evidence: Record<string, unknown>): string {
   color: var(--juhe-muted);
   font-size: 12px;
   line-height: 1.6;
-  border-top: 1px dashed rgba(0, 0, 0, 0.08);
+  border-top: 1px dashed var(--juhe-border-soft);
 }
 
 .detail-section {

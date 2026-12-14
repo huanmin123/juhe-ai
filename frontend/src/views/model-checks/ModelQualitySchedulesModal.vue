@@ -814,7 +814,7 @@ function lastRunText(item: ModelQualitySchedule): string {
   padding: 0;
   border: 1px solid var(--juhe-border);
   border-radius: 8px;
-  box-shadow: 0 24px 64px rgba(34, 40, 43, .18);
+  box-shadow: var(--juhe-shadow-float);
 }
 
 :global(.model-quality-schedule-modal-wrap .ant-modal-header) {

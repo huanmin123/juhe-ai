@@ -432,7 +432,7 @@ syncRowsFromForm()
   padding: 0;
   border: 0;
   background: transparent;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--juhe-muted);
   cursor: pointer;
 }
 
@@ -446,7 +446,7 @@ syncRowsFromForm()
   width: min(420px, calc(100vw - 48px));
   display: grid;
   gap: 8px;
-  color: rgba(0, 0, 0, 0.65);
+  color: var(--juhe-fg-soft);
   font-size: 12px;
   line-height: 1.55;
 }
@@ -458,7 +458,7 @@ syncRowsFromForm()
 }
 
 .api-key-help-content strong {
-  color: rgba(0, 0, 0, 0.88);
+  color: var(--juhe-fg);
   font-weight: 600;
 }
 
@@ -489,7 +489,7 @@ syncRowsFromForm()
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--juhe-muted);
   cursor: pointer;
 }
 
@@ -510,7 +510,7 @@ syncRowsFromForm()
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--juhe-muted);
   font-size: 14px;
   cursor: pointer;
 }
@@ -530,7 +530,7 @@ syncRowsFromForm()
 
 .base-url-inline-hint {
   margin-inline-start: 8px;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--juhe-muted);
   font-size: 12px;
   font-weight: 400;
 }
@@ -539,7 +539,7 @@ syncRowsFromForm()
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--juhe-surface-soft);
-  color: rgba(0, 0, 0, 0.78);
+  color: var(--juhe-fg-soft);
   font-size: 11px;
 }
 
@@ -560,7 +560,7 @@ syncRowsFromForm()
   padding: 0;
   border: 0;
   background: transparent;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--juhe-muted);
   cursor: help;
 }
 
@@ -574,7 +574,7 @@ syncRowsFromForm()
   width: min(440px, calc(100vw - 48px));
   display: grid;
   gap: 8px;
-  color: rgba(0, 0, 0, 0.65);
+  color: var(--juhe-fg-soft);
   font-size: 12px;
   line-height: 1.55;
 }
@@ -586,7 +586,7 @@ syncRowsFromForm()
 }
 
 .base-url-help-content strong {
-  color: rgba(0, 0, 0, 0.88);
+  color: var(--juhe-fg);
   font-weight: 600;
 }
 
@@ -594,7 +594,7 @@ syncRowsFromForm()
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--juhe-surface-soft);
-  color: rgba(0, 0, 0, 0.78);
+  color: var(--juhe-fg-soft);
   font-size: 11px;
 }
 
@@ -637,7 +637,7 @@ syncRowsFromForm()
 
 .supported-models-empty-hint {
   margin-top: 6px;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--juhe-muted);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -646,7 +646,7 @@ syncRowsFromForm()
   width: 24px;
   height: 24px;
   padding: 0;
-  color: rgba(0, 0, 0, 0.55);
+  color: var(--juhe-muted);
   border-radius: 6px;
 }
 
@@ -655,7 +655,7 @@ syncRowsFromForm()
 }
 
 .supported-models-help {
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--juhe-muted);
   cursor: help;
 }
 

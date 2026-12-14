@@ -122,6 +122,7 @@ import { menuGroupIconFor, menuIconFor } from '@/layouts/menuIcons'
 import { menuRoutes, recoverRouteAssetLoadError } from '@/router'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { isAdminRole, systemAccountRoleLabel } from '@/shared/systemAccountRoles'
+import { isThemePreference, setThemePreference } from '@/theme'
 import type { PublishedAnnouncementListItem } from '@/types/domain'
 import { PROFILE_PATH, requiredPasswordProfileLocation } from '@/views/profile/profileNavigation'
 import AnnouncementModal from './AnnouncementModal.vue'
@@ -364,6 +365,12 @@ function prefetchRouteComponent(path: string): void {
 }
 
 async function handleUserMenuClick(event: Parameters<NonNullable<MenuProps['onClick']>>[0]) {
+  // 主题是设备级偏好，不依赖当前账号状态；强制改密期间也保留该分支（防御性）。
+  if (typeof event.key === 'string' && event.key.startsWith('theme:')) {
+    const preference = event.key.slice('theme:'.length)
+    if (isThemePreference(preference)) setThemePreference(preference)
+    return
+  }
   if (mustChangePassword.value && event.key !== 'profile' && event.key !== 'logout') {
     message.warning('请先修改初始密码')
     await openRequiredPasswordProfile(route.fullPath)
@@ -682,7 +689,7 @@ watch(
   position: relative;
   padding: 26px 24px 36px;
   background:
-    radial-gradient(46% 40% at 88% 0%, rgba(210, 220, 216, 0.35), transparent 55%),
+    var(--juhe-page-glow),
     var(--juhe-bg);
 }
 
@@ -700,8 +707,8 @@ watch(
   border: 1px solid var(--juhe-border);
   border-radius: 8px;
   color: var(--juhe-accent);
-  background: rgba(250, 249, 247, 0.96);
-  box-shadow: 0 8px 20px rgba(34, 40, 43, 0.08);
+  background: var(--juhe-overlay-soft);
+  box-shadow: var(--juhe-shadow-raised);
   font-size: 13px;
 }
 
@@ -726,7 +733,7 @@ watch(
 .route-switch-summary-card {
   border: 1px solid var(--juhe-border);
   border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(34, 40, 43, 0.04);
+  box-shadow: var(--juhe-shadow-card);
 }
 
 .route-switch-main-card {
@@ -751,7 +758,7 @@ watch(
   height: 14px;
   border-radius: 6px;
   background:
-    linear-gradient(90deg, rgba(34, 40, 43, 0.06) 25%, rgba(34, 40, 43, 0.1) 37%, rgba(34, 40, 43, 0.06) 63%);
+    linear-gradient(90deg, color-mix(in srgb, var(--juhe-fg) 6%, transparent) 25%, color-mix(in srgb, var(--juhe-fg) 10%, transparent) 37%, color-mix(in srgb, var(--juhe-fg) 6%, transparent) 63%);
   background-size: 400% 100%;
   animation: route-switch-skeleton-loading 1.2s ease-in-out infinite;
 }

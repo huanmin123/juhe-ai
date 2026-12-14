@@ -58,7 +58,7 @@ function handleChange(value: unknown): void {
 }
 
 .check-protocol-help {
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--juhe-muted);
   cursor: help;
 }
 

@@ -44,10 +44,17 @@
           <DownOutlined class="user-arrow" />
         </button>
         <template #overlay>
-          <a-menu @click="$emit('user-menu-click', $event)">
+          <a-menu :selected-keys="themeSelectedKeys" @click="$emit('user-menu-click', $event)">
             <a-menu-item key="profile">个人信息</a-menu-item>
             <a-menu-item v-if="showFeatureManagement" key="feature-management">功能管理</a-menu-item>
             <a-menu-divider />
+            <a-sub-menu key="theme">
+              <template #title>主题</template>
+              <a-menu-item key="theme:auto">跟随系统</a-menu-item>
+              <a-menu-item v-for="theme in themeList" :key="`theme:${theme.id}`">
+                {{ theme.label }}
+              </a-menu-item>
+            </a-sub-menu>
             <a-menu-item v-if="canSwitchMenuMode" key="switch-mode">
               {{ switchMenuModeLabel }}
             </a-menu-item>
@@ -63,7 +70,9 @@
 <script setup lang="ts">
 import { BellOutlined, DownOutlined, MenuOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { MenuProps } from 'ant-design-vue'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+
+import { themeList, useTheme } from '@/theme'
 
 defineProps<{
   announcementBellShaking: boolean
@@ -87,6 +96,8 @@ defineEmits<{
 }>()
 
 const userTrigger = ref<HTMLButtonElement>()
+const { preference: themePreference } = useTheme()
+const themeSelectedKeys = computed(() => [`theme:${themePreference.value}`])
 
 // 「功能管理」抽屉关闭后把焦点还给头像触发按钮（抽屉内焦点陷阱随之结束）。
 function focusUserTrigger(): void {
@@ -106,7 +117,7 @@ defineExpose({ focusUserTrigger })
   gap: 16px;
   padding: 0 20px;
   line-height: normal;
-  background: rgba(244, 244, 242, 0.88);
+  background: var(--juhe-header-bg);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--juhe-border);
   z-index: 2;
@@ -145,7 +156,7 @@ defineExpose({ focusUserTrigger })
 
 .help-trigger:focus-visible,
 .announcement-trigger:focus-visible {
-  outline: 2px solid rgba(83, 105, 107, 0.28);
+  outline: 2px solid color-mix(in srgb, var(--juhe-accent) 28%, transparent);
   outline-offset: 2px;
 }
 
@@ -188,7 +199,7 @@ defineExpose({ focusUserTrigger })
   background: var(--juhe-coral);
   border: 2px solid var(--juhe-bg);
   border-radius: 50%;
-  box-shadow: 0 0 0 2px rgba(166, 117, 94, 0.18);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--juhe-coral) 18%, transparent);
 }
 
 .user-trigger {
@@ -240,7 +251,7 @@ defineExpose({ focusUserTrigger })
 }
 
 .user-trigger:focus-visible {
-  outline: 2px solid rgba(83, 105, 107, 0.28);
+  outline: 2px solid color-mix(in srgb, var(--juhe-accent) 28%, transparent);
   outline-offset: 4px;
   border-radius: 10px;
 }

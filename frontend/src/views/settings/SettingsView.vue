@@ -621,9 +621,9 @@ onBeforeUnmount(() => {
 /* 分组折叠卡 */
 .settings-group {
   background: var(--juhe-surface);
-  border: 1px solid var(--juhe-border, rgba(34, 40, 43, 0.1));
+  border: 1px solid var(--juhe-border);
   border-radius: var(--juhe-radius, 12px);
-  box-shadow: 0 10px 30px rgba(34, 40, 43, 0.05);
+  box-shadow: var(--juhe-shadow-card);
   overflow: hidden;
 }
 
@@ -671,19 +671,19 @@ onBeforeUnmount(() => {
 
 .settings-group-status.default {
   color: var(--juhe-muted, var(--juhe-muted));
-  background: rgba(139, 145, 144, 0.1);
-  border: 1px solid rgba(139, 145, 144, 0.22);
+  background: color-mix(in srgb, var(--juhe-muted) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--juhe-muted) 22%, transparent);
 }
 
 .settings-group-status.custom,
 .settings-group-status.dirty {
   color: var(--juhe-warn, var(--juhe-warn));
-  background: rgba(169, 133, 72, 0.1);
-  border: 1px solid rgba(169, 133, 72, 0.3);
+  background: color-mix(in srgb, var(--juhe-warn) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--juhe-warn) 30%, transparent);
 }
 
 .settings-group-body {
-  border-top: 1px solid var(--juhe-border, rgba(34, 40, 43, 0.1));
+  border-top: 1px solid var(--juhe-border);
   padding: 6px 20px 16px;
 }
 
@@ -704,7 +704,7 @@ onBeforeUnmount(() => {
   align-items: baseline;
   gap: 12px;
   padding: 8px 0;
-  border-bottom: 1px dashed rgba(34, 40, 43, 0.06);
+  border-bottom: 1px dashed var(--juhe-border-soft);
 }
 
 .settings-view-row:last-child {
@@ -719,7 +719,7 @@ onBeforeUnmount(() => {
 
 .settings-view-dots {
   flex: 1;
-  border-bottom: 1px dotted rgba(34, 40, 43, 0.16);
+  border-bottom: 1px dotted color-mix(in srgb, var(--juhe-fg) 16%, transparent);
   transform: translateY(-4px);
   min-width: 24px;
 }
@@ -755,7 +755,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 12px;
   padding: 8px 0;
-  border-bottom: 1px dashed rgba(34, 40, 43, 0.06);
+  border-bottom: 1px dashed var(--juhe-border-soft);
 }
 
 .settings-edit-label {
@@ -798,7 +798,7 @@ onBeforeUnmount(() => {
   height: 26px;
   border-radius: 6px;
   object-fit: contain;
-  border: 1px solid var(--juhe-border, rgba(34, 40, 43, 0.1));
+  border: 1px solid var(--juhe-border);
 }
 
 .settings-group-actions {

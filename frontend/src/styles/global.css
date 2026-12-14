@@ -1,68 +1,30 @@
 :root {
-  --juhe-bg: #f4f4f2;
-  --juhe-surface: #ffffff;
-  --juhe-surface-soft: #faf9f7;
-  --juhe-rail: #fbfbfa;
-  --juhe-fg: #22282b;
-  --juhe-fg-soft: #3c4447;
-  --juhe-muted: #6d7372;
-  --juhe-faint: #a9aeac;
-  --juhe-border: rgba(34, 40, 43, .10);
-  --juhe-border-strong: rgba(34, 40, 43, .24);
-  --juhe-accent: #53696b;
-  --juhe-accent-mid: #758789;
-  --juhe-accent-soft: #edf1f0;
-  --juhe-coral: #a6755e;
-  --juhe-ok: #6f8f7a;
-  --juhe-warn: #a98548;
-  --juhe-danger: #9d5547;
-  --juhe-violet: #7a6d8f;
-  /* 图标重点色：与 ok/accent/violet 同色相的加饱和档，仅限小面积图标级强调 */
-  --juhe-ok-strong: #3f9163;
-  --juhe-accent-strong: #3f8fa0;
-  --juhe-violet-strong: #7e68c2;
-  /* 延迟健康度分档色（对照 sub2api 面板口径，2026-10-23 用户裁决引入）：
-     无后缀用于渐变色条（sub2api 500 系），-text 后缀用于档位数值文字（600 系，小字对比度） */
-  --juhe-latency-good: #10b981;
-  --juhe-latency-good-text: #059669;
-  --juhe-latency-warn: #fbbf24;
-  --juhe-latency-warn-text: #d97706;
-  --juhe-latency-slow: #f97316;
-  --juhe-latency-slow-text: #ea580c;
-  --juhe-latency-critical: #ef4444;
-  --juhe-latency-critical-text: #dc2626;
-  /* 压缩记录延迟色条：浅紫固定顶 + 档位紫底（时间越久越深），同属 sub2api 对照口径 */
-  --juhe-latency-compaction-light: #d8b4fe;
-  --juhe-latency-compaction-good: #c084fc;
-  --juhe-latency-compaction-warn: #a855f7;
-  --juhe-latency-compaction-slow: #9333ea;
-  --juhe-latency-compaction-critical: #7e22ce;
-  --juhe-ok-soft: #ebf0ec;
-  --juhe-warn-soft: #f5f0e3;
-  --juhe-danger-soft: #f6ecea;
-  --juhe-violet-soft: #eeeaf2;
-  --juhe-ok-line: rgba(111, 143, 122, .38);
-  --juhe-warn-line: rgba(169, 133, 72, .38);
-  --juhe-danger-line: rgba(157, 85, 71, .38);
-  --juhe-violet-line: rgba(122, 109, 143, .38);
-  --juhe-fg-invert: #ffffff;
-  --juhe-primary-grad: linear-gradient(135deg, #22282b, #53696b);
+  /* 颜色令牌由 src/theme/applyTheme.ts 从 ThemeDefinition 注入 <html>；
+     这里只保留主题无关的尺寸与字体，避免第二份颜色源。 */
   --juhe-radius: 12px;
   --juhe-radius-sm: 10px;
-  --juhe-shadow-card: 0 10px 30px rgba(34, 40, 43, .05);
   --juhe-font-display: "Segoe UI Variable Display", "Helvetica Neue", "Avenir Next", "PingFang SC", sans-serif;
   --juhe-font-body: "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --juhe-font-mono: "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
 }
 
 html {
-  background: var(--juhe-bg);
-  scrollbar-color: rgba(60, 68, 70, 0.42) transparent;
+  background: var(--juhe-bg, #f4f4f2);
+  color: var(--juhe-fg, #22282b);
+  scrollbar-color: var(--juhe-scrollbar, rgba(60, 68, 70, 0.36)) transparent;
   scrollbar-width: thin;
 }
 
 body {
   margin: 0;
+  min-width: 320px;
+  background: transparent;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
 /* 粗触控设备（手机/平板）+窄屏：主操作按钮触控目标 ≥44px；表格行内小按钮不变 */
 @media (pointer: coarse) and (max-width: 900px) {
   .page-toolbar .ant-btn,
@@ -74,17 +36,8 @@ body {
   }
 }
 
-  min-width: 320px;
-  color: var(--juhe-fg);
-  background: var(--juhe-bg);
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
 * {
-  scrollbar-color: rgba(60, 68, 70, 0.42) transparent;
+  scrollbar-color: var(--juhe-scrollbar, rgba(60, 68, 70, 0.36)) transparent;
   scrollbar-width: thin;
 }
 
@@ -99,14 +52,14 @@ body {
 
 ::-webkit-scrollbar-thumb {
   min-height: 36px;
-  background-color: rgba(60, 68, 70, 0.36);
+  background-color: var(--juhe-scrollbar);
   background-clip: content-box;
   border: 2px solid transparent;
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(60, 68, 70, 0.56);
+  background-color: var(--juhe-scrollbar-hover);
 }
 
 ::-webkit-scrollbar-corner {
@@ -137,7 +90,7 @@ body {
 .page-card .ant-card-head {
   min-height: 44px;
   padding: 0 20px;
-  background: #fff;
+  background: var(--juhe-surface);
   border-bottom: 1px solid var(--juhe-border);
 }
 
@@ -178,8 +131,8 @@ body {
   justify-content: center;
   min-height: 260px;
   padding: 24px;
-  background: linear-gradient(180deg, #faf9f7 0%, #f2f3f0 100%);
-  border: 1px dashed rgba(34, 40, 43, 0.18);
+  background: var(--juhe-empty-card-grad);
+  border: 1px dashed color-mix(in srgb, var(--juhe-fg) 18%, transparent);
   border-radius: 14px;
 }
 
@@ -197,26 +150,26 @@ body {
 }
 
 .page-card .ant-table-thead > tr > th {
-  color: #111827;
+  color: var(--juhe-fg);
   font-weight: 700;
   background: var(--juhe-surface-soft) !important;
   border-bottom-color: var(--juhe-border);
 }
 
 .page-card .ant-table-tbody > tr > td {
-  border-bottom-color: rgba(34, 40, 43, 0.07);
+  border-bottom-color: var(--juhe-border-soft);
 }
 
 .page-card .ant-table-tbody > tr:hover > td {
-  background: #f6f8f7 !important;
+  background: var(--juhe-hover) !important;
 }
 
 .page-card .ant-table-tbody > tr.ant-table-row-selected > td {
-  background: #f6f8f7 !important;
+  background: var(--juhe-hover) !important;
 }
 
 .page-card .ant-btn-primary {
-  box-shadow: 0 8px 18px rgba(34, 40, 43, 0.16);
+  box-shadow: var(--juhe-shadow-primary);
 }
 .toolbar-note {
   color: var(--juhe-muted);
@@ -237,27 +190,27 @@ body {
 }
 
 .ant-tag.type-tag-openai {
-  color: #2e6b66;
-  background: rgba(46, 107, 102, 0.12);
-  border-color: rgba(46, 107, 102, 0.26);
+  color: var(--juhe-tag-openai);
+  background: color-mix(in srgb, var(--juhe-tag-openai) 12%, transparent);
+  border-color: color-mix(in srgb, var(--juhe-tag-openai) 26%, transparent);
 }
 
 .ant-tag.type-tag-anthropic {
-  color: #a6755e;
-  background: rgba(166, 117, 94, 0.13);
-  border-color: rgba(166, 117, 94, 0.26);
+  color: var(--juhe-tag-anthropic);
+  background: color-mix(in srgb, var(--juhe-tag-anthropic) 13%, transparent);
+  border-color: color-mix(in srgb, var(--juhe-tag-anthropic) 26%, transparent);
 }
 
 .ant-tag.type-tag-gemini {
-  color: #9a7333;
-  background: rgba(169, 133, 72, 0.14);
-  border-color: rgba(169, 133, 72, 0.26);
+  color: var(--juhe-tag-gemini);
+  background: color-mix(in srgb, var(--juhe-tag-gemini) 14%, transparent);
+  border-color: color-mix(in srgb, var(--juhe-tag-gemini) 26%, transparent);
 }
 
 .ant-tag.type-tag-media {
-  color: #5c5fa0;
-  background: rgba(92, 95, 160, 0.12);
-  border-color: rgba(92, 95, 160, 0.26);
+  color: var(--juhe-tag-media);
+  background: color-mix(in srgb, var(--juhe-tag-media) 12%, transparent);
+  border-color: color-mix(in srgb, var(--juhe-tag-media) 26%, transparent);
 }
 
 /* 语义 tag 全站浅色化：App.vue 的纸墨 seed（低饱和）经 antd 色板派生出的
@@ -266,26 +219,26 @@ body {
    运行时注入的 :where(hash).ant-tag-success 单类规则 */
 .ant-tag.ant-tag-success {
   color: var(--juhe-ok);
-  background: rgba(111, 143, 122, 0.12);
-  border-color: rgba(111, 143, 122, 0.26);
+  background: color-mix(in srgb, var(--juhe-ok) 12%, transparent);
+  border-color: color-mix(in srgb, var(--juhe-ok) 26%, transparent);
 }
 
 .ant-tag.ant-tag-warning {
   color: var(--juhe-warn);
-  background: rgba(169, 133, 72, 0.12);
-  border-color: rgba(169, 133, 72, 0.26);
+  background: color-mix(in srgb, var(--juhe-warn) 12%, transparent);
+  border-color: color-mix(in srgb, var(--juhe-warn) 26%, transparent);
 }
 
 .ant-tag.ant-tag-error {
   color: var(--juhe-danger);
-  background: rgba(157, 85, 71, 0.12);
-  border-color: rgba(157, 85, 71, 0.26);
+  background: color-mix(in srgb, var(--juhe-danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--juhe-danger) 26%, transparent);
 }
 
 .ant-tag.ant-tag-processing {
   color: var(--juhe-accent);
-  background: rgba(83, 105, 107, 0.12);
-  border-color: rgba(83, 105, 107, 0.26);
+  background: color-mix(in srgb, var(--juhe-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--juhe-accent) 26%, transparent);
 }
 .responsive-page-card {
   height: calc(100dvh - 114px);
@@ -310,7 +263,7 @@ body {
   padding: 14px;
   border: 1px solid var(--juhe-border);
   border-radius: 14px;
-  background: #fff;
+  background: var(--juhe-surface);
 }
 
 .mobile-list-card-head {
@@ -421,7 +374,7 @@ body {
 .page-card .ant-input-number-focused,
 .page-card .ant-select-focused .ant-select-selector,
 .page-card .ant-picker-focused {
-  box-shadow: 0 0 0 3px rgba(83, 105, 107, 0.12);
+  box-shadow: 0 0 0 3px var(--juhe-focus-ring);
 }
 
 @media (max-width: 900px) {
@@ -520,4 +473,235 @@ body {
     min-width: 0;
     overflow-wrap: anywhere;
   }
+}
+
+/* ===== 深色专属 AntD 覆盖 =====
+   仅处理 4.2.6 中直接消费 colorPrimary/colorPrimaryHover/colorPrimaryActive
+   作为文字、图标、边框或小面积填充的路径；浅色保持 AntD 派生值不变。
+   选择器带完整类名 + !important，压过 AntD 运行时注入的 :where(hash) 规则。 */
+
+html[data-color-scheme='dark'] .ant-tabs .ant-tabs-tab:hover .ant-tabs-tab-btn,
+html[data-color-scheme='dark'] .ant-tabs .ant-tabs-tab:active .ant-tabs-tab-btn,
+html[data-color-scheme='dark'] .ant-tabs .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-tabs .ant-tabs-ink-bar {
+  background: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-pagination-item-active a,
+html[data-color-scheme='dark'] .ant-pagination-item-active:hover a {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-pagination-item-active,
+html[data-color-scheme='dark'] .ant-pagination-item:hover:not(.ant-pagination-item-active) {
+  border-color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-pagination-item:hover:not(.ant-pagination-item-active) a,
+html[data-color-scheme='dark'] .ant-pagination-prev:hover .ant-pagination-item-link,
+html[data-color-scheme='dark'] .ant-pagination-next:hover .ant-pagination-item-link,
+html[data-color-scheme='dark'] .ant-pagination-jump-prev .ant-pagination-item-link-icon,
+html[data-color-scheme='dark'] .ant-pagination-jump-next .ant-pagination-item-link-icon {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-dropdown-menu-item-selected,
+html[data-color-scheme='dark'] .ant-dropdown-menu-submenu-selected .ant-dropdown-menu-submenu-title {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-dropdown-menu-item-selected,
+html[data-color-scheme='dark'] .ant-dropdown-menu-submenu-selected > .ant-dropdown-menu-submenu-title {
+  background: var(--juhe-accent-soft) !important;
+}
+
+html[data-color-scheme='dark'] .ant-dropdown-menu-item-selected:hover,
+html[data-color-scheme='dark'] .ant-dropdown-menu-submenu-selected > .ant-dropdown-menu-submenu-title:hover {
+  background: var(--juhe-accent-soft-hover) !important;
+}
+
+html[data-color-scheme='dark'] .ant-table-column-sorter-up.active,
+html[data-color-scheme='dark'] .ant-table-column-sorter-down.active,
+html[data-color-scheme='dark'] .ant-table-filter-trigger.active,
+html[data-color-scheme='dark'] .ant-table-wrapper .ant-table-thead th.ant-table-column-has-sorters:focus-visible {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-picker-header-view button:hover {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-picker-cell-in-view.ant-picker-cell-today:not(.ant-picker-cell-selected) .ant-picker-cell-inner::before {
+  border-color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-picker-range.ant-picker-focused .ant-picker-active-bar {
+  background: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-radio-button-wrapper:not(.ant-radio-button-wrapper-disabled):hover {
+  color: var(--juhe-fg) !important;
+}
+
+html[data-color-scheme='dark'] .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+  color: var(--juhe-accent) !important;
+  border-color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-radio-group-solid .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+  color: var(--juhe-fg-invert) !important;
+  background: var(--juhe-primary) !important;
+  border-color: var(--juhe-primary) !important;
+}
+
+html[data-color-scheme='dark'] .ant-radio-wrapper:not(.ant-radio-wrapper-disabled) .ant-radio-checked .ant-radio-inner {
+  border-color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-radio-wrapper:not(.ant-radio-wrapper-disabled) .ant-radio-checked .ant-radio-inner::after {
+  background: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-radio-wrapper:not(.ant-radio-wrapper-disabled):hover .ant-radio-inner {
+  border-color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover .ant-checkbox-inner {
+  border-color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-switch:not(.ant-switch-checked):not(.ant-switch-disabled) {
+  background: var(--juhe-border-strong) !important;
+}
+
+html[data-color-scheme='dark'] .ant-switch.ant-switch-checked:not(.ant-switch-disabled) {
+  background: var(--juhe-primary) !important;
+}
+
+html[data-color-scheme='dark'] .ant-select-item-option-selected:not(.ant-select-item-option-disabled) .ant-select-item-option-state {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-spin .ant-spin-dot-item {
+  background: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-spin .ant-spin-text {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-btn-default:not(:disabled):not(.ant-btn-dangerous):hover,
+html[data-color-scheme='dark'] .ant-btn-default:not(:disabled):not(.ant-btn-dangerous):active,
+html[data-color-scheme='dark'] .ant-btn-dashed:not(:disabled):not(.ant-btn-dangerous):hover,
+html[data-color-scheme='dark'] .ant-btn-dashed:not(:disabled):not(.ant-btn-dangerous):active {
+  color: var(--juhe-accent) !important;
+  border-color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-input-search .ant-input-search-button:not(.ant-btn-primary):not(:disabled):hover,
+html[data-color-scheme='dark'] .ant-input-search .ant-input-search-button:not(.ant-btn-primary):not(:disabled):active {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-input:not(:disabled):not(.ant-input-status-error):not(.ant-input-status-warning):hover,
+html[data-color-scheme='dark'] .ant-input:not(:disabled):not(.ant-input-status-error):not(.ant-input-status-warning):focus,
+html[data-color-scheme='dark'] .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-disabled):not(.ant-input-affix-wrapper-status-error):not(.ant-input-affix-wrapper-status-warning):hover,
+html[data-color-scheme='dark'] .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-status-error):not(.ant-input-affix-wrapper-status-warning):focus,
+html[data-color-scheme='dark'] .ant-input-affix-wrapper-focused:not(.ant-input-affix-wrapper-status-error):not(.ant-input-affix-wrapper-status-warning),
+html[data-color-scheme='dark'] .ant-input-number:not(.ant-input-number-disabled):not(.ant-input-number-status-error):not(.ant-input-number-status-warning):hover,
+html[data-color-scheme='dark'] .ant-input-number:not(.ant-input-number-status-error):not(.ant-input-number-status-warning):focus,
+html[data-color-scheme='dark'] .ant-input-number-focused:not(.ant-input-number-status-error):not(.ant-input-number-status-warning),
+html[data-color-scheme='dark'] .ant-select:not(.ant-select-disabled):not(.ant-select-status-error):not(.ant-select-status-warning):hover .ant-select-selector,
+html[data-color-scheme='dark'] .ant-select-focused:not(.ant-select-status-error):not(.ant-select-status-warning) .ant-select-selector,
+html[data-color-scheme='dark'] .ant-picker:not(.ant-picker-disabled):not(.ant-picker-status-error):not(.ant-picker-status-warning):hover,
+html[data-color-scheme='dark'] .ant-picker:not(.ant-picker-status-error):not(.ant-picker-status-warning):focus,
+html[data-color-scheme='dark'] .ant-picker-focused:not(.ant-picker-status-error):not(.ant-picker-status-warning) {
+  border-color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-input-number-handler-up:hover .ant-input-number-handler-up-inner,
+html[data-color-scheme='dark'] .ant-input-number-handler-down:hover .ant-input-number-handler-down-inner {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-menu .ant-menu-item-selected,
+html[data-color-scheme='dark'] .ant-menu .ant-menu-submenu-selected > .ant-menu-submenu-title {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-badge-count {
+  color: var(--juhe-fg-invert) !important;
+  background: var(--juhe-danger-fill) !important;
+}
+
+html[data-color-scheme='dark'] .ant-form-item-explain-error,
+html[data-color-scheme='dark'] .ant-dropdown-menu-item-danger,
+html[data-color-scheme='dark'] .ant-menu-item-danger,
+html[data-color-scheme='dark'] .ant-input-number-out-of-range input,
+html[data-color-scheme='dark'] .ant-upload-list-item-error .ant-upload-list-item-name {
+  color: var(--juhe-danger) !important;
+}
+
+html[data-color-scheme='dark'] .ant-form-item-required:not(.ant-form-item-required-mark-optional)::before {
+  color: var(--juhe-danger) !important;
+}
+
+/* AntD 深色危险菜单 hover 直接用 colorError 实底（偏橘的浅红）配白字，
+   叠加本项目的深红文字后对比不足；统一改为深红实底 + 反白文字。 */
+html[data-color-scheme='dark'] .ant-dropdown-menu-item-danger:not(.ant-dropdown-menu-item-disabled):hover,
+html[data-color-scheme='dark'] .ant-dropdown-menu-item-danger:not(.ant-dropdown-menu-item-disabled):active,
+html[data-color-scheme='dark'] .ant-menu-item-danger:not(.ant-menu-item-disabled):active {
+  color: var(--juhe-fg-invert) !important;
+  background: var(--juhe-danger-fill) !important;
+}
+
+html[data-color-scheme='dark'] .ant-form-item-feedback-icon-validating {
+  color: var(--juhe-accent) !important;
+}
+
+html[data-color-scheme='dark'] .ant-btn-primary.ant-btn-dangerous:not(:disabled) {
+  color: var(--juhe-fg-invert) !important;
+  background: var(--juhe-danger-fill) !important;
+  border-color: var(--juhe-danger-fill) !important;
+}
+
+html[data-color-scheme='dark'] .ant-btn-primary.ant-btn-dangerous:not(:disabled):hover,
+html[data-color-scheme='dark'] .ant-btn-primary.ant-btn-dangerous:not(:disabled):active {
+  color: var(--juhe-fg-invert) !important;
+  background: var(--juhe-danger-fill-hover) !important;
+  border-color: var(--juhe-danger-fill-hover) !important;
+}
+
+html[data-color-scheme='dark'] .ant-btn-dangerous:not(.ant-btn-primary):not(:disabled),
+html[data-color-scheme='dark'] .ant-btn-dangerous:not(.ant-btn-primary):not(:disabled):hover,
+html[data-color-scheme='dark'] .ant-btn-dangerous:not(.ant-btn-primary):not(:disabled):active {
+  color: var(--juhe-danger) !important;
+  border-color: var(--juhe-danger) !important;
+}
+
+html[data-color-scheme='dark'] .ant-slider .ant-slider-handle:hover::after,
+html[data-color-scheme='dark'] .ant-slider .ant-slider-handle:active::after,
+html[data-color-scheme='dark'] .ant-slider .ant-slider-handle:focus::after,
+html[data-color-scheme='dark'] .ant-slider:hover .ant-slider-handle::after {
+  box-shadow: 0 0 0 4px var(--juhe-accent) !important;
+}
+
+/* AntD dark 色板下 purple/geekblue 预设标签仅约 3.4/4.2:1；其余预设色保留。 */
+html[data-color-scheme='dark'] .ant-tag-purple {
+  color: var(--juhe-violet) !important;
+}
+
+html[data-color-scheme='dark'] .ant-tag-geekblue {
+  color: var(--juhe-tag-media) !important;
+}
+
+input:-webkit-autofill,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-text-fill-color: var(--juhe-fg) !important;
+  box-shadow: 0 0 0 1000px var(--juhe-surface) inset !important;
+  caret-color: var(--juhe-fg);
 }

@@ -3,6 +3,7 @@ import { createApp, defineComponent, h, nextTick, ref, shallowRef, KeepAlive } f
 
 import { init } from '@/lib/echarts'
 import type { ECharts } from '@/lib/echarts'
+import { useTheme } from '@/theme'
 import { disposeChart, ensureChart, ensureChartFromElement, resizeEcharts, useEchartsPageLifecycle } from './useEcharts'
 
 vi.mock('@/lib/echarts', () => ({
@@ -234,6 +235,20 @@ describe('useEchartsPageLifecycle', () => {
     expect(mounted.lifecycle.pageActive.value).toBe(false)
     expect(removeListener).toHaveBeenCalledWith('resize', expect.any(Function))
   })
+
+  it('themeRevision 变化触发一次重绘，卸载后停止监听', async () => {
+    const renderCharts = vi.fn(async () => {})
+    const mounted = mountLifecycle({ renderCharts, resizeCharts: vi.fn(), disposeCharts: vi.fn() })
+    const { themeRevision } = useTheme()
+    themeRevision.value += 1
+    await flushRenderLoop()
+    expect(renderCharts).toHaveBeenCalledTimes(1)
+
+    mounted.unmount()
+    themeRevision.value += 1
+    await flushRenderLoop()
+    expect(renderCharts).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('useEchartsPageLifecycle 与 KeepAlive', () => {
@@ -316,6 +331,23 @@ describe('useEchartsPageLifecycle 与 KeepAlive', () => {
     await flushRenderLoop()
     expect(renderCharts).not.toHaveBeenCalled()
     expect(resizeCharts).toHaveBeenCalledTimes(1)
+    mounted.unmount()
+  })
+
+  it('非激活期间 themeRevision 变化只置待渲染，激活后补渲染一次', async () => {
+    const renderCharts = vi.fn(async () => {})
+    const mounted = mountKeepAlive({ renderCharts, resizeCharts: vi.fn(), disposeCharts: vi.fn() })
+    await mounted.switchAway()
+    const { themeRevision } = useTheme()
+    themeRevision.value += 1
+    themeRevision.value += 1
+    await flushRenderLoop()
+    expect(renderCharts).not.toHaveBeenCalled()
+    expect(mounted.lifecycle.renderPending.value).toBe(true)
+
+    await mounted.switchBack()
+    await flushRenderLoop()
+    expect(renderCharts).toHaveBeenCalledTimes(1)
     mounted.unmount()
   })
 })

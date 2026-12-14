@@ -1,5 +1,6 @@
 import 'ant-design-vue/dist/reset.css'
 import './styles/global.css'
+import './styles/highlight.css'
 
 import { createApp, watch } from 'vue'
 
@@ -8,6 +9,9 @@ import { submitLockDirective } from './directives/submitLock'
 import { router } from './router'
 import { authState } from './composables/useAuth'
 import { prewarmSelfUserReferenceData, syncUserReferenceDataAuthState } from './composables/useUserReferenceData'
+import { initTheme } from './theme'
+
+initTheme()
 
 const app = createApp(App)
 let lastPrewarmedAuthSessionKey: string | undefined

@@ -84,7 +84,7 @@ function actionTagColor(template: ResponseInspectionActionTemplate): string {
 .response-action-option.active {
   border-color: var(--juhe-accent);
   background: var(--juhe-accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(83, 105, 107, 0.18);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--juhe-accent) 18%, transparent);
 }
 
 .response-action-option:disabled {
@@ -117,7 +117,7 @@ function actionTagColor(template: ResponseInspectionActionTemplate): string {
 .response-action-option.active .response-action-option-dot {
   border-color: var(--juhe-accent);
   box-shadow: inset 0 0 0 2px var(--juhe-surface);
-  background: var(--juhe-accent);
+  background: var(--juhe-primary);
 }
 
 .response-action-option-description {

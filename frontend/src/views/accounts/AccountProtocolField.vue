@@ -138,7 +138,7 @@ function handleDomainProtocolChange(value: unknown): void {
 }
 
 .protocol-help {
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--juhe-muted);
   cursor: help;
 }
 

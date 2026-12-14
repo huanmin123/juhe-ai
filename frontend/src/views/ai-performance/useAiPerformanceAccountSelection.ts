@@ -11,9 +11,10 @@ import {
   type AccountSelection
 } from '@/shared/accountLabelCache'
 import { providerDisplayName } from '@/shared/providerDisplay'
+import { useTheme } from '@/theme'
 import type { AccountCapabilityDomain } from '@/views/accounts/accountCapabilityDomains'
 import type { AiPerformanceAccountOption, AiPerformanceBaseResult, AiPerformanceOverview, AiPerformanceSeriesResult } from '@/types/domain'
-import { chartColors, orderedAiPerformanceSeries } from './aiPerformanceChartOptions'
+import { orderedAiPerformanceSeries } from './aiPerformanceChartOptions'
 
 type AiPerformanceAccountRow = AiPerformanceOverview['accounts'][number]
 type AiPerformanceSeriesRow = AiPerformanceOverview['hourlySeries'][number]
@@ -32,6 +33,7 @@ interface UseAiPerformanceAccountSelectionOptions {
 }
 
 export function useAiPerformanceAccountSelection(options: UseAiPerformanceAccountSelectionOptions) {
+  const { chartTheme } = useTheme()
   const addedAccountIds = ref<string[]>([])
   const addedAccountSelections = ref<AccountSelection[]>([])
   const activeAccountIds = ref<string[]>([])
@@ -105,6 +107,7 @@ export function useAiPerformanceAccountSelection(options: UseAiPerformanceAccoun
       return counts
     }, new Map<string, number>())
     const accountById = new Map(currentOverview.accounts.map((account) => [account.id, account]))
+    const palette = chartTheme.value.palette
     return orderedAiPerformanceSeries(currentOverview).map((series, index) => {
       const account = accountById.get(series.accountId)
       const label = performanceAccountLabel(account, series, nameCounts)
@@ -115,7 +118,7 @@ export function useAiPerformanceAccountSelection(options: UseAiPerformanceAccoun
           providerCode: series.providerCode
         },
         label,
-        color: chartColors[index % chartColors.length],
+        color: palette[index % palette.length],
         // selected 字段语义是真实可见性：未隐藏任何账户（activeAccountIds 为空的规范形）时全部可见。
         selected: activeAccountIds.value.length ? activeAccountIdSet.value.has(series.accountId) : true,
         removable: addedAccountIdSet.value.has(series.accountId) && !defaultAccountIdSet.value.has(series.accountId),

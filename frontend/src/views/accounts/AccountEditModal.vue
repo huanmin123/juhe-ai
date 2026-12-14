@@ -1247,7 +1247,7 @@ const emit = defineEmits<{
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: var(--juhe-soft);
+  background: var(--juhe-surface-soft);
   border: 1px solid var(--juhe-border);
   color: var(--juhe-faint);
   font-size: 12px;
@@ -1492,7 +1492,7 @@ const emit = defineEmits<{
 
 .account-form-loading-text {
   padding-top: 12px;
-  color: var(--juhe-text-secondary, #999);
+  color: var(--juhe-muted);
 }
 
 .advanced-loading {
@@ -1538,7 +1538,7 @@ const emit = defineEmits<{
   padding: 8px 10px;
   border: 1px solid var(--juhe-border);
   border-radius: 6px;
-  background: var(--juhe-soft);
+  background: var(--juhe-surface-soft);
   color: var(--juhe-fg-soft);
   font-size: 12px;
 }
@@ -1556,7 +1556,7 @@ const emit = defineEmits<{
   padding: 8px 10px;
   border: 1px solid var(--juhe-border);
   border-radius: 6px;
-  background: var(--juhe-soft);
+  background: var(--juhe-surface-soft);
   color: var(--juhe-fg-soft);
   font-size: 12px;
 }

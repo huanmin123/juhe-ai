@@ -172,7 +172,7 @@ function handleTargetAccountIdUpdate(value: string | string[] | undefined) {
 }
 
 .inbound-scope {
-  color: rgba(0, 0, 0, 0.65);
+  color: var(--juhe-fg-soft);
   line-height: 1.6;
 }
 </style>

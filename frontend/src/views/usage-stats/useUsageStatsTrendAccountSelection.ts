@@ -1,9 +1,10 @@
 import { accountSelectionForId, accountSelectOptionLabel, rememberAccountSelection, rememberAccountSelections, type AccountSelection } from '@/shared/accountLabelCache'
+import { useTheme } from '@/theme'
 import type { AccountUsageStatsListResult, AccountUsageStatsOption, AccountUsageStatsRow } from '@/types/domain'
 import { computed, ref, watch, type Ref } from 'vue'
 
 import { dedupeRowsById, metricText, metricValue, placeholderTrendRow, usageTrendDateKeys } from './usageStatsHelpers'
-import { chartColors, orderedUsageRows } from './usageTrendChartOptions'
+import { orderedUsageRows } from './usageTrendChartOptions'
 import type { UsageTrendMetric } from './usageTrendMetrics'
 
 interface UseUsageStatsTrendAccountsOptions {
@@ -19,6 +20,7 @@ interface UseUsageStatsTrendAccountsOptions {
 }
 
 export function useUsageStatsTrendAccountSelection(options: UseUsageStatsTrendAccountsOptions) {
+  const { chartTheme } = useTheme()
   const selectedTrendAccountIds = ref<string[]>([])
   const addedTrendAccountSelections = ref<AccountSelection[]>([])
   const rowsById = computed(() => new Map(options.rows.value.map((row) => [row.id, row])))
@@ -60,10 +62,11 @@ export function useUsageStatsTrendAccountSelection(options: UseUsageStatsTrendAc
   const hasTrendData = computed(() => visibleTrendRows.value.some((row) => row.dailyUsage.some((point) => metricValue(point, options.selectedMetric.value) > 0)))
   const accountFilterItems = computed(() => {
     const selectedIds = new Set(selectedTrendAccountIds.value)
+    const palette = chartTheme.value.palette
     return trendAccountRows.value.map((account, index) => ({
       account,
       label: trendAccountLabel(account),
-      color: chartColors[index % chartColors.length],
+      color: palette[index % palette.length],
       selected: selectedTrendAccountIds.value.length ? selectedIds.has(account.id) : true,
       removable: addedTrendAccountIdSet.value.has(account.id) && !defaultTrendAccountIdSet.value.has(account.id),
       isDefault: defaultTrendAccountIdSet.value.has(account.id)

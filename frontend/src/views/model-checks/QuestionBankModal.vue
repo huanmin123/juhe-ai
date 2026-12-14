@@ -1372,7 +1372,7 @@ async function confirmReject() {
   padding: 0;
   border: 1px solid var(--juhe-border);
   border-radius: 8px;
-  box-shadow: 0 24px 64px rgba(34, 40, 43, .18);
+  box-shadow: var(--juhe-shadow-float);
 }
 
 :global(.question-bank-modal-wrap .ant-modal-header) {

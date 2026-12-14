@@ -9,7 +9,7 @@
       v-for="(p, index) in entry.paths"
       :key="index"
       :d="p.d"
-      :fill="p.fill ?? 'currentColor'"
+      :fill="resolvePathFill(p.fill)"
       :fill-rule="p.fillRule"
     />
   </svg>
@@ -20,7 +20,8 @@
 import { computed } from 'vue'
 
 import { providerIconFallbackChar, providerIconPaths } from '@/shared/providerIcons'
-import { normalizeProviderToken } from '@/shared/providerProtocol'
+import { GPT_VENDOR_CODE, normalizeProviderToken } from '@/shared/providerProtocol'
+import { useTheme } from '@/theme'
 
 // 供应商图标：命中 providerIconPaths 渲染品牌内联 SVG（高度 size，宽度按 viewBox 纵横比自适应）；
 // 未命中渲染字母圆标（--juhe-* 变量配色），字符取 name / providerCode 首字符。
@@ -32,10 +33,22 @@ const props = withDefaults(defineProps<{
   size: 16
 })
 
+const { activeTheme } = useTheme()
+
+const normalizedCode = computed(() => normalizeProviderToken(props.providerCode))
+
 const entry = computed(() => {
-  const code = normalizeProviderToken(props.providerCode)
+  const code = normalizedCode.value
   return code ? providerIconPaths[code] : undefined
 })
+
+// 仅 OpenAI 纯黑单色标在深色下改用 currentColor 反白，浅色保持品牌黑；其他彩色标原样保留
+function resolvePathFill(fill?: string): string {
+  if (normalizedCode.value === GPT_VENDOR_CODE && activeTheme.value.colorScheme === 'dark') {
+    return 'currentColor'
+  }
+  return fill ?? 'currentColor'
+}
 
 const sizePx = computed(() => props.size + 'px')
 

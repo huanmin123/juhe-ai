@@ -497,7 +497,7 @@ async function focusRequestedSection(): Promise<void> {
   background: var(--juhe-primary-grad);
   border: 4px solid var(--juhe-surface);
   border-radius: 50%;
-  box-shadow: 0 10px 24px rgba(13, 148, 136, 0.2);
+  box-shadow: var(--juhe-shadow-primary);
 }
 
 .profile-identity {

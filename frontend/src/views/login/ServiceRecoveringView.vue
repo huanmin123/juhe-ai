@@ -48,6 +48,6 @@ async function retry(): Promise<void> {
 
 .service-recovering-card {
   width: min(520px, 100%);
-  box-shadow: 0 16px 48px rgb(15 23 42 / 8%);
+  box-shadow: var(--juhe-shadow-raised);
 }
 </style>

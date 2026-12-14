@@ -1,0 +1,90 @@
+/* highlight.js 令牌化主题（设计 §4.9）：替代 PlaygroundMarkdown 移除的
+ * `highlight.js/styles/github.css` 静态浅色主题。保留 github.css 的布局规则
+ * （display / overflow-x / padding），背景/前景走 --juhe-surface / --juhe-fg，
+ * 浅色仍为白底、深色为深表面，不再出现白块。
+ *
+ * 语法类别颜色统一 `color-mix(in srgb, var(--juhe-<token>) 70%, var(--juhe-fg))`：
+ * 直接用低饱和令牌在白底上只有约 3.4–3.9:1，向 fg 混 30% 后浅色 ≥4.7:1、
+ * 深色 ≥5.4:1，两套主题共用同一表达式，随根变量即时生效。未列出的 hljs
+ * class 继承 .hljs 前景，不回落到任何静态主题。
+ */
+
+.hljs {
+  display: block;
+  overflow-x: auto;
+  padding: 1em;
+  background: var(--juhe-surface);
+  color: var(--juhe-fg);
+}
+
+/* 关键字 / 选择器标签 / 字面量 → violet */
+.hljs-keyword,
+.hljs-doctag,
+.hljs-selector-tag,
+.hljs-selector-id,
+.hljs-selector-class,
+.hljs-selector-attr,
+.hljs-selector-pseudo,
+.hljs-literal {
+  color: color-mix(in srgb, var(--juhe-violet) 70%, var(--juhe-fg));
+}
+
+/* 字符串 / 正则 / 新增 → ok */
+.hljs-string,
+.hljs-char.escape_,
+.hljs-regexp,
+.hljs-addition,
+.hljs-meta .hljs-string {
+  color: color-mix(in srgb, var(--juhe-ok) 70%, var(--juhe-fg));
+}
+
+/* 数字 / 符号 → warn */
+.hljs-number,
+.hljs-symbol {
+  color: color-mix(in srgb, var(--juhe-warn) 70%, var(--juhe-fg));
+}
+
+/* 注释 / 引用 / meta → muted */
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: color-mix(in srgb, var(--juhe-muted) 70%, var(--juhe-fg));
+}
+
+/* 标题 / 段落 / 名称 → accent-strong */
+.hljs-title,
+.hljs-title.function_,
+.hljs-title.class_,
+.hljs-section,
+.hljs-name {
+  color: color-mix(in srgb, var(--juhe-accent-strong) 70%, var(--juhe-fg));
+}
+
+/* 属性 / 变量 / 模板变量 / 链接 → accent */
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-link {
+  color: color-mix(in srgb, var(--juhe-accent) 70%, var(--juhe-fg));
+}
+
+/* 内建 / 类型 → coral */
+.hljs-built_in,
+.hljs-type {
+  color: color-mix(in srgb, var(--juhe-coral) 70%, var(--juhe-fg));
+}
+
+/* 删除 → danger */
+.hljs-deletion {
+  color: color-mix(in srgb, var(--juhe-danger) 70%, var(--juhe-fg));
+}
+
+/* github.css 保留的字重/斜体布局规则 */
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 600;
+}
