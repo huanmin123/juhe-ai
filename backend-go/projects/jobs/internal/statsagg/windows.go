@@ -318,7 +318,17 @@ func (s *rankSnapshotSourceState) sourceWatermarkOrEmpty() string {
 	return s.sourceWatermark
 }
 
-// sourceState mirrors usageRankSnapshotSourceState。
+// sourceState mirrors usageRankSnapshotSourceState。水位按表在 SQL 侧聚合
+// `max(updated_at)`（T353，2026-12 起）：六张源表均有 updated_at btree 索引，
+// max 走索引右端点，读取代价与表行数无关；原实现整列拉取全部非空行到 Go
+// 逐行求最大，代价随统计累积线性增长。max 与原逐行毫秒求最大同值的依据是
+// 写侧不变式：六张表的写入方（聚合 upsert 与清理扣减，后者经
+// RequiredRFC3339Instant 归一）都以 FormatRFC3339Millis 规范形写入，规范
+// 定宽字符串的字典序与毫秒序一致；新增写入方必须复用同一个格式器。不变式
+// 被破坏时水位只会偏小、不会偏大（候选都是表内真实值），合法但非规范的值
+// 会在候选不变时让轮次误判 source_watermark_unchanged、最多数小时不刷新快照。
+// 返回候选仍校验 RFC3339 并跨表按毫秒取最大；语义收窄处是非法值只有在成为
+// 该表 max 候选时才被检出（全量逐行校验本质是 O(行数)，与本目标互斥）。
 func (w *WindowRefresher) sourceState(ctx context.Context, stages []WindowStageName) (*rankSnapshotSourceState, error) {
 	sourceTablesSet := map[string]struct{}{}
 	for _, stage := range stages {
@@ -334,40 +344,26 @@ func (w *WindowRefresher) sourceState(ctx context.Context, stages []WindowStageN
 	watermark := EmptySourceWatermark
 	watermarkMilliseconds := int64(-1 << 62)
 	for _, table := range sourceTables {
-		query := w.Dialect.bind(`SELECT updated_at FROM ` + w.Dialect.StatsTable(table) + ` WHERE updated_at IS NOT NULL`)
-		rows, err := w.DB.QueryContext(ctx, query)
-		if err != nil {
+		query := w.Dialect.bind(`SELECT max(updated_at) FROM ` + w.Dialect.StatsTable(table) + ` WHERE updated_at IS NOT NULL`)
+		var updatedAt sql.NullString
+		if err := w.DB.QueryRowContext(ctx, query).Scan(&updatedAt); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var updatedAt sql.NullString
-			if err := rows.Scan(&updatedAt); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if !updatedAt.Valid {
-				continue
-			}
-			normalized, ok := CanonicalizeRFC3339Instant(updatedAt.String)
-			if !ok {
-				rows.Close()
-				return nil, fmt.Errorf("用量排行快照 %s.updated_at必须是带 Z 或数值 offset 的 RFC3339 时间", table)
-			}
-			milliseconds, ok := RFC3339Milliseconds(normalized)
-			if !ok {
-				rows.Close()
-				return nil, fmt.Errorf("用量排行快照 %s.updated_at必须是带 Z 或数值 offset 的 RFC3339 时间", table)
-			}
-			if milliseconds > watermarkMilliseconds {
-				watermark = normalized
-				watermarkMilliseconds = milliseconds
-			}
+		if !updatedAt.Valid {
+			continue
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
+		normalized, ok := CanonicalizeRFC3339Instant(updatedAt.String)
+		if !ok {
+			return nil, fmt.Errorf("用量排行快照 %s.updated_at必须是带 Z 或数值 offset 的 RFC3339 时间", table)
 		}
-		rows.Close()
+		milliseconds, ok := RFC3339Milliseconds(normalized)
+		if !ok {
+			return nil, fmt.Errorf("用量排行快照 %s.updated_at必须是带 Z 或数值 offset 的 RFC3339 时间", table)
+		}
+		if milliseconds > watermarkMilliseconds {
+			watermark = normalized
+			watermarkMilliseconds = milliseconds
+		}
 	}
 	return &rankSnapshotSourceState{sourceWatermark: watermark}, nil
 }
