@@ -313,6 +313,38 @@ func (s *Store) systemAccountNames(ctx context.Context, ids []string) (map[strin
 	return names, rows.Err()
 }
 
+// groupNames 按主键批量解析分组名（与 systemAccountNames 同形）：速度优先
+// 运行态条目的 scope.groupId 展示名投影（T360①）。条目数量有限（速度优先
+// 策略的分组绑定 ≤ maxRouteStrategyGroupBindings，按账号去重后仍不放大），
+// 单条 IN 查询无 N+1。已删除 / 查不到的组不在返回表里，条目 groupName 缺席。
+func (s *Store) groupNames(ctx context.Context, ids []string) (map[string]string, error) {
+	unique := uniqueStrings(ids)
+	names := map[string]string{}
+	if len(unique) == 0 {
+		return names, nil
+	}
+	placeholders := make([]string, len(unique))
+	args := make([]any, len(unique))
+	for i, id := range unique {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT id, name FROM `+s.table("groups")+`
+		WHERE id IN (`+strings.Join(placeholders, ",")+")"), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = name
+	}
+	return names, rows.Err()
+}
+
 // bindingSnapshot mirrors listRouteStrategyListSnapshotAsync (owner branch):
 // binding and api_key counts plus the top-3 group binding preview per
 // strategy id.

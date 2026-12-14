@@ -116,6 +116,14 @@ Go 不复刻 Node 的事件循环、worker thread 或低并发队列。goroutine
 - `gateway` 的健康检查覆盖 HTTP/API 和上游桥接依赖；`jobs` 的健康检查覆盖 scheduler、lease、任务滞后和关键 Store；`maintenance` 以退出码和报告文件验收，不伪造长驻 health。
 - 当前源码已将 F1/F2 放入 `jobs`、F3/F4 放入 `gateway`（原 F2 表监控组件已于 2026-10-14 随监控改造删除）；J3b 的目标 owner 由方案 A 改为 gateway。历史注记：原「由部署、健康、读回和回滚证据确认实际常驻 owner」的 Node→Go 切流门禁（business/J3b 切流语义 env 家族 + cutover evidence/readback 校验）已于 2026-09-30 随迁移完成整体退役，gateway 与 J3b 启动一律 auto-claim 业务库 owner，历史机制见 git 历史；除 J3b 外不把新定时功能放入 gateway。
 
+### gateway 进程关停契约
+
+- 三个 HTTP 监听按固定预算串行有界排空（`shutdownGatewayHTTPServers`）：主 system-api 端点 10s、J3b 管理别名 5s、回环 health 5s，随后回收各 Serve goroutine。HTTP 排空注册为最后一个 supervisor 组件（逆序 Close 最先执行），保证排空先于 F4 operationLease/operationStore 与 F3 auditStore 的租约释放与 store 关闭。
+- 预算用尽（主端点 `Shutdown` 返回 `context.DeadlineExceeded`）是「有界排空、超预算截断」的既定结果，不是运行失败（2026-12-15 T355 裁决）：记一条 WARN `gateway_shutdown_drain_budget_exceeded`（字段 `budget`、`elapsedMs`、`activeConnections`）后继续有序关闭（回收主端点 Serve 结果 → J3b 管理别名 → health），主端点预算用尽本身不再导致非零退出。`activeConnections` 由主端点 `ConnState` 钩子按连接去重统计：连接首次进入 `StateNew`/`StateActive` 时加一，回到 `StateIdle`、被 `StateHijacked` 或 `StateClosed` 时减一，读数是预算用尽时仍在 New/Active 的连接数（空闲与 Hijacked 连接不计）。超预算的在途请求（流式转发单次 attempt 可达 1800s，主端点无写超时）随进程退出截断；不加 `Close` 强断，不调预算值。
+- 运行失败（ERROR `gateway runtime failure` + exit 1，`failRuntime`）的判据：任一端点 Serve 异常返回（非 `http.ErrServerClosed`）、主端点 `Shutdown` 返回非预算用尽的错误（监听器关闭失败）、health 端点 `Shutdown` 的任何错误（含其 5s 预算用尽）。J3b 管理别名的 `Shutdown` 错误沿用既有行为忽略。走该路径时 supervisor 后续 Close（registry、F4/F3 租约释放与 store 关闭）被跳过；排空钩子只复用 composed 排空并尽力释放 F4 写租约，F3 写租约不在此路径释放，滞留到 TTL，由部署侧 acquire-wait 兜底。
+- Hijacked 连接（realtime WebSocket）进入 `StateHijacked` 时即被标准库移出 `Shutdown` 等待表，不被排空等待，属 Go 语义；停机截断无关闭帧另见待办 T362。
+- 部署宽限期必须大于三段预算之和（10s + 5s + 5s = 20s）：单机 compose `stop_grace_period: 30s` 满足；调整任一预算时必须同步核对宽限期。除 HTTP 排空外，supervisor 逆序 Close、`composed.Shutdown` 的组件钩子（各有界）与 main defer 链也占用同一宽限期，整体没有总预算；外部依赖异常时各钩子预算可累加，理论上存在被宽限期 SIGKILL 的残余风险（2026-12-15 T355 终审裁决 A：接受现状，不改代码，另见待办 T367）。
+
 ## 7. 验收门
 
 - 三个模块可分别 `go test ./...`、构建和查看版本；模块间无直接 import。

@@ -401,6 +401,7 @@ func (d *Deps) create(w http.ResponseWriter, r *http.Request) {
 				OperationKey:                  "authorizations.create",
 				ResourceType:                  "authorization",
 				ResourceID:                    result.GrantID,
+				ResourceName:                  d.Store.grantResourceName(r.Context(), result.GrantID),
 				Summary:                       "发起资源授权：" + input.ResourceID,
 				Changes: []authsys.OperationLogChange{
 					{Field: "resourceType", Label: "资源类型", After: input.ResourceType},
@@ -470,6 +471,7 @@ func (d *Deps) revokeScoped(w http.ResponseWriter, r *http.Request, selfOnly boo
 			OperationKey:                  "authorizations.revoke",
 			ResourceType:                  "authorization",
 			ResourceID:                    r.PathValue("id"),
+			ResourceName:                  d.Store.grantResourceName(r.Context(), r.PathValue("id")),
 			Summary:                       "回收资源授权",
 		}, r)
 	}
@@ -531,7 +533,8 @@ func (d *Deps) patchScoped(w http.ResponseWriter, r *http.Request, expireOnly, s
 			OperationScopeSystemAccountID: auth.SystemAccountID,
 			Mode:                          "self", Module: "authorizations", Action: "update",
 			OperationKey: "authorizations.update", ResourceType: "authorization",
-			ResourceID: r.PathValue("id"), Summary: "更新授权备注与到期时间",
+			ResourceID: r.PathValue("id"), ResourceName: d.Store.grantResourceName(r.Context(), r.PathValue("id")),
+			Summary: "更新授权备注与到期时间",
 		}, r)
 	}
 	d.writeData(w, map[string]any{"updated": true})

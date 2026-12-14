@@ -27,6 +27,8 @@ type DissolveResult struct {
 // DissolveOutcome mirrors the dissolve route outcomes.
 type DissolveOutcome struct {
 	Status string // not_found|forbidden|noop|dissolved
+	// Name 是事务内已掌握的团队名（T360③）：只供操作日志 ResourceName，不进 API wire。
+	Name   string
 	Result *DissolveResult
 }
 
@@ -41,11 +43,11 @@ func (s *Store) DissolveTeam(ctx context.Context, teamID, actorID string) (*Diss
 		return nil, err
 	}
 	defer tx.Rollback()
-	var createdBy, status, updatedAt string
+	var createdBy, name, status, updatedAt string
 	var deletedAt sql.NullString
-	err = tx.QueryRowContext(ctx, s.bind(`SELECT created_by, status, updated_at, deleted_at
+	err = tx.QueryRowContext(ctx, s.bind(`SELECT created_by, name, status, updated_at, deleted_at
 		FROM `+s.table("system_teams")+` WHERE id = ? FOR UPDATE`), teamID).
-		Scan(&createdBy, &status, &updatedAt, &deletedAt)
+		Scan(&createdBy, &name, &status, &updatedAt, &deletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &DissolveOutcome{Status: "not_found"}, nil
 	}
@@ -61,7 +63,7 @@ func (s *Store) DissolveTeam(ctx context.Context, teamID, actorID string) (*Diss
 	}
 	if status == TeamStatusDissolved {
 		// 已解散幂等 no-op：版本与状态原样返回。
-		return &DissolveOutcome{Status: "noop", Result: &DissolveResult{
+		return &DissolveOutcome{Status: "noop", Name: name, Result: &DissolveResult{
 			ID: teamID, Status: status, UpdatedAt: updatedAt,
 		}}, nil
 	}
@@ -86,7 +88,7 @@ func (s *Store) DissolveTeam(ctx context.Context, teamID, actorID string) (*Diss
 	if err := s.afterCommit(ctx, "team_authorization_changed"); err != nil {
 		return nil, err
 	}
-	return &DissolveOutcome{Status: "dissolved", Result: &DissolveResult{
+	return &DissolveOutcome{Status: "dissolved", Name: name, Result: &DissolveResult{
 		ID: teamID, Status: TeamStatusDissolved, UpdatedAt: now,
 	}}, nil
 }

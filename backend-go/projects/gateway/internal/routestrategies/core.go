@@ -122,6 +122,9 @@ type SpeedFirstRuntimeItem struct {
 	// 根按偏好表解析注入，解析不到时缺省。
 	PreferenceID   string `json:"preferenceId,omitempty"`
 	PreferenceName string `json:"preferenceName,omitempty"`
+	// GroupName 是 scope.groupId 的展示名（T360①，2026-12-15）：读端按分组表
+	// 主键批量解析；分组已删除或查不到时缺省（前端显示中文占位，不回退裸 ID）。
+	GroupName *string `json:"groupName,omitempty"`
 }
 
 type runtimeScope struct {

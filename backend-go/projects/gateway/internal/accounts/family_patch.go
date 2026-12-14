@@ -17,13 +17,20 @@ import (
 )
 
 // FamilyDetailShared 是父编辑回显的共享配置：canonical shared_config 加上
-// 只读连接身份（顶层列，不属于 shared_config 本体）。
+// 只读连接身份（顶层列，不属于 shared_config 本体）与代理绑定名称投影
+// （T358：与账户行 proxyProfile*/proxyPool* 同名同形；canonical 本体只保留
+// 绑定 ID，名称/类型/启用态是展示快照，不进 PATCH）。
 type FamilyDetailShared struct {
 	accountscore.FamilySharedConfig
 	ProviderCode         string  `json:"providerCode"`
 	ProtocolFamily       string  `json:"protocolFamily"`
 	ConnectionPresetCode *string `json:"connectionPresetCode,omitempty"`
 	CapabilityDomain     string  `json:"capabilityDomain"`
+
+	ProxyProfileName    *string `json:"proxyProfileName,omitempty"`
+	ProxyProfileType    *string `json:"proxyProfileType,omitempty"`
+	ProxyProfileEnabled *bool   `json:"proxyProfileEnabled,omitempty"`
+	ProxyPoolName       *string `json:"proxyPoolName,omitempty"`
 }
 
 // FamilyDetail 对应前端 AccountFamilyDetail（§7.1）。
@@ -92,6 +99,13 @@ type familyPatchParent struct {
 	fallback             bool
 	lockEnabled          bool
 	configRevision       int64
+	// 代理名称投影（T358）：绑定 ID 在 canonical shared_config JSON 里，名称/
+	// 类型/启用态由 loadFamilyDetailRow 的 proxy_pools / proxy_profiles JOIN
+	// 按 JSON 绑定 ID 取得（与子行同列）；绑定已删除时整组 NULL。
+	familyPoolName       sql.NullString
+	familyProfileName    sql.NullString
+	familyProfileType    sql.NullString
+	familyProfileEnabled sql.NullBool
 }
 
 type familyPatchMember struct {
@@ -126,15 +140,25 @@ func (s *Store) loadFamilyDetailRow(ctx context.Context, q accountscore.Queryer,
 			f.account_expires_at, f.provider_code, f.protocol_family, f.connection_preset_code,
 			f.capability_domain, f.shared_config, f.family_tier, f.super_priority_enabled,
 			f.fallback_enabled, f.lock_enabled, f.config_revision,
+			family_pools.name AS family_pool_name,
+			family_profiles.name AS family_profile_name, family_profiles.type AS family_profile_type,
+			family_profiles.enabled AS family_profile_enabled,
 			(SELECT COUNT(*) FROM `+s.table("accounts")+`
 				WHERE family_id = f.id AND deleted_at IS NULL)
 		FROM `+s.table("account_families")+` f
 		LEFT JOIN `+s.table("groups")+` groups ON groups.id = f.group_id
+		-- 代理名称投影（T358）：按 PK JOIN 恒至多一行；池/档案已删除时整组 NULL。
+		LEFT JOIN `+s.table("proxy_pools")+` family_pools
+			ON family_pools.id = (f.shared_config::jsonb->>'proxyPoolId')
+		LEFT JOIN `+s.table("proxy_profiles")+` family_profiles
+			ON family_profiles.id = (f.shared_config::jsonb->>'proxyProfileId')
 		WHERE f.id = ? AND f.deleted_at IS NULL`), familyID).
 		Scan(&row.id, &row.name, &row.baseURL, &row.groupID, &row.groupName,
 			&row.accountExpires, &row.providerCode, &row.protocolFamily, &row.connectionPresetCode,
 			&row.capabilityDomain, &row.sharedConfig, &row.familyTier, &row.superPriority,
-			&row.fallback, &row.lockEnabled, &row.configRevision, &memberCount)
+			&row.fallback, &row.lockEnabled, &row.configRevision,
+			&row.familyPoolName, &row.familyProfileName, &row.familyProfileType, &row.familyProfileEnabled,
+			&memberCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, &FamilyNotFoundError{}
 	}
@@ -164,6 +188,12 @@ func buildFamilyDetail(row *familyPatchParent, memberCount int) *FamilyDetail {
 			ProtocolFamily:       row.protocolFamily,
 			ConnectionPresetCode: sqlNullStringPtr(row.connectionPresetCode),
 			CapabilityDomain:     row.capabilityDomain,
+			// 代理名称投影（T358）：与账户行同名字段；绑定指向已删除池/档案时
+			// JOIN 落空整组缺席（ID 保留在 canonical 本体）。
+			ProxyProfileName:    sqlNullStringPtr(row.familyProfileName),
+			ProxyProfileType:    normalizedProxyType(row.familyProfileType),
+			ProxyProfileEnabled: sqlNullBoolPtr(row.familyProfileEnabled),
+			ProxyPoolName:       sqlNullStringPtr(row.familyPoolName),
 		},
 	}
 	return detail

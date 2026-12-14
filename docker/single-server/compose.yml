@@ -166,12 +166,12 @@ services:
       # 未指定地址，公网地址任何情况拒绝（见 gateway main.go validateHealthListenHost）。
       JUHE_AI_GATEWAY_HEALTH_ALLOW_NON_LOOPBACK: "true"
       # F3/F4 owner 租约启动获取等待（BUG-0228，2026-09-28 起）：compose recreate
-      # 先 stop 旧容器（SIGTERM 10s 宽限后 SIGKILL），旧 gateway 优雅关闭预算
-      # （10s+5s+5s 串行 HTTP shutdown + defer 链）超 10s 被强杀时 defer 租约
-      # 释放未执行，新进程须等 DB 租约 TTL（默认 30s）过期才能 acquire 成功；
-      # 默认空保持 fail-fast 契约（活 owner 并存快速失败），45s 为生产实例值
-      # （> 30s TTL，覆盖发布过渡窗口，F3/F4 两获取点共用）。jobs 无启动
-      # fail-fast 租约（运行期由 supervisor 重试覆盖），不配。
+      # 先 stop 旧容器（SIGTERM 后按上方 stop_grace_period: 30s 宽限，超时
+      # SIGKILL），旧 gateway 优雅关闭链（HTTP 20s + 组件钩子 + defer 链）超
+      # 30s 被强杀时 defer 租约释放未执行，新进程须等 DB 租约 TTL（默认 30s）
+      # 过期才能 acquire 成功；默认空保持 fail-fast 契约（活 owner 并存快速
+      # 失败），45s 为生产实例值（> 30s TTL，覆盖发布过渡窗口，F3/F4 两获取
+      # 点共用）。jobs 无启动 fail-fast 租约（运行期由 supervisor 重试覆盖），不配。
       JUHE_AI_OWNER_LEASE_ACQUIRE_WAIT: 45s
     extra_hosts:
       # 宿主网关映射供容器访问宿主回环服务。旧出海隧道域名（data/egress）

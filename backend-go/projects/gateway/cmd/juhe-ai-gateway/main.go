@@ -985,6 +985,9 @@ func main() {
 	var mainListener net.Listener
 	var mainServer *http.Server
 	var mainServeErr chan error
+	// 主端点在途连接计数（T355）：预算用尽的 WARN 事件据此报告仍在途的连接
+	// 数；未启用 system-api 时保持 nil。
+	var mainActiveConns *activeConnCounter
 	if runtimeCfg.SystemAPIEnabled {
 		// X04: the F3 audit config backs the audit-logs read face (dataset
 		// handle pool, hot-search and payload-blob roots); the in-process
@@ -1078,6 +1081,7 @@ func main() {
 		// 大请求体路由在监听最外层延长读 deadline（/v1/files 512MiB、
 		// 图片/音频 64MiB 车道），必须在全部 writer 包装之前执行。
 		mainHandler = withLargeUploadReadTimeout(mainHandler)
+		mainActiveConns = &activeConnCounter{}
 		mainServer = &http.Server{
 			Handler:           mainHandler,
 			ReadHeaderTimeout: 30 * time.Second,
@@ -1088,6 +1092,9 @@ func main() {
 			// 避免按带宽下限截断契约允许的大文件。SSE 响应不受 ReadTimeout
 			// 影响，realtime WS 在 hijack 后由桥接层覆盖为会话 idle deadline。
 			ReadTimeout: 10 * time.Minute,
+			// T355：标准库公开连接状态钩子，按连接去重统计在途连接数，仅供
+			// 停机排空预算用尽的 WARN 事件报告，不碰请求路径。
+			ConnState: mainActiveConns.setState,
 		}
 		mainServeErr = make(chan error, 1)
 		go func() { mainServeErr <- mainServer.Serve(mainListener) }()
@@ -1176,14 +1183,18 @@ func main() {
 		if err := shutdownGatewayHTTPServers(gatewayHTTPServers{
 			mainServer:            mainServer,
 			mainServeErr:          mainServeErr,
+			mainActiveConns:       mainActiveConns,
 			j3bManagementServer:   j3bManagementServer,
 			j3bManagementServeErr: j3bManagementServeErr,
 			healthServer:          healthServer,
 			healthServeErr:        serveErr,
 		}); err != nil {
-			// 运行期失败（HTTP Shutdown 超时 / Serve 异常退出）走 failRuntime：
-			// 先有界排空 composed（recorder/deliverer）、随后尽力
-			// 释放 F4 operation lease，再 exit(1)（DD-RC-A2）。
+			// 仅 Serve 异常退出 / 监听器关闭失败（非预算用尽错误）与 health
+			// 端点 Shutdown 任何错误（含其预算用尽）走 failRuntime：先有界
+			// 排空 composed（recorder/deliverer）、随后尽力释放 F4 operation
+			// lease，再 exit(1)（DD-RC-A2）。主端点与 J3b 端点的排空预算用尽
+			// 已在 shutdownGatewayHTTPServers 内降为 WARN 并继续有序关闭
+			// （T355），不进入本分支；health 端点的同口径降级另见待办 T363。
 			failRuntime(err)
 		}
 		return nil
@@ -1194,11 +1205,25 @@ func main() {
 	_ = supervisor.Run(ctx, components, logger)
 }
 
+// gateway 关停排空预算（契约见 docs/architecture/Go三项目架构基线.md §6
+// 「gateway 进程关停契约」）：主 system-api 端点 10s、J3b 管理别名 5s、回环
+// health 5s，三段之和必须小于部署宽限期（compose stop_grace_period: 30s）。
+// 包级变量仅供白盒测试注入短预算，生产路径不改值。
+var (
+	mainEndpointDrainBudget   = 10 * time.Second
+	j3bManagementDrainBudget  = 5 * time.Second
+	healthEndpointDrainBudget = 5 * time.Second
+)
+
 // gatewayHTTPServers 聚合 main 持有的三个 HTTP 监听与其 Serve 错误通道，
 // 供停机排空一次性接管。nil 的 server（未启用的装配面）在排空时跳过。
 type gatewayHTTPServers struct {
-	mainServer            *http.Server
-	mainServeErr          chan error
+	mainServer   *http.Server
+	mainServeErr chan error
+	// mainActiveConns 是主端点 ConnState 钩子维护的在途连接计数（按连接去重，
+	// 见 shutdown_active_conns.go），供预算用尽的 WARN 事件报告仍在途的连接
+	// 数；nil（测试装配未挂钩子）时 WARN 报 0（生产路径 mainServer 存在即非 nil）。
+	mainActiveConns       *activeConnCounter
 	j3bManagementServer   *http.Server
 	j3bManagementServeErr chan error
 	healthServer          *http.Server
@@ -1207,24 +1232,38 @@ type gatewayHTTPServers struct {
 
 // shutdownGatewayHTTPServers 按既定预算有界排空三个 HTTP 监听：主
 // system-api 端口 10s（等待在途请求完成；Hijacked 连接不被 Shutdown 等待
-// 属 Go 语义，realtime 场景已另行登记）、J3b 管理别名 5s（沿用既有行为，
+// 属 Go 语义，realtime 停机截断另见待办 T362）、J3b 管理别名 5s（沿用既有行为，
 // Shutdown 错误忽略）、回环 health 5s；随后回收各 Serve goroutine 的错误
-// 值。任何致命错误以可鉴别消息返回，由调用方决定终止路径（drain Close →
-// failRuntime）。
+// 值。主端点预算用尽（context.DeadlineExceeded）是「有界排空、超预算截断」
+// 的既定结果而非运行失败（T355）：记一条 WARN 后继续执行后续步骤并最终返
+// 回 nil，超预算的在途请求随进程退出截断；其余错误以可鉴别消息返回，由调
+// 用方决定终止路径（drain Close → failRuntime）。
 func shutdownGatewayHTTPServers(servers gatewayHTTPServers) error {
 	if servers.mainServer != nil {
-		mainShutdownCtx, mainShutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		mainDrainStarted := time.Now()
+		mainShutdownCtx, mainShutdownCancel := context.WithTimeout(context.Background(), mainEndpointDrainBudget)
 		mainShutdownErr := servers.mainServer.Shutdown(mainShutdownCtx)
 		mainShutdownCancel()
-		if mainShutdownErr != nil {
+		if mainShutdownErr != nil && !errors.Is(mainShutdownErr, context.DeadlineExceeded) {
 			return fmt.Errorf("shutdown gateway system api endpoint: %w", mainShutdownErr)
+		}
+		if mainShutdownErr != nil {
+			var activeConnections int64
+			if servers.mainActiveConns != nil {
+				activeConnections = servers.mainActiveConns.load()
+			}
+			slog.Default().Warn("gateway 主端点关停排空预算用尽，超预算的在途请求随进程退出截断",
+				"event", "gateway_shutdown_drain_budget_exceeded",
+				"budget", mainEndpointDrainBudget.String(),
+				"elapsedMs", time.Since(mainDrainStarted).Milliseconds(),
+				"activeConnections", activeConnections)
 		}
 		if mainServeResult := <-servers.mainServeErr; mainServeResult != nil && !errors.Is(mainServeResult, http.ErrServerClosed) {
 			return fmt.Errorf("gateway system api endpoint stopped: %w", mainServeResult)
 		}
 	}
 	if servers.j3bManagementServer != nil {
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), j3bManagementDrainBudget)
 		_ = servers.j3bManagementServer.Shutdown(shutdownCtx)
 		shutdownCancel()
 		if servers.j3bManagementServeErr != nil {
@@ -1234,7 +1273,7 @@ func shutdownGatewayHTTPServers(servers gatewayHTTPServers) error {
 			}
 		}
 	}
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), healthEndpointDrainBudget)
 	shutdownErr := servers.healthServer.Shutdown(shutdownCtx)
 	shutdownCancel()
 	serveResult := <-servers.healthServeErr
@@ -1531,9 +1570,11 @@ const runtimeDrainBudget = 10 * time.Second
 // failRuntime 是运行期（HTTP Serve 已启动后）的失败出口：与启动期 fail
 // 一样记录原始错误并保留退出码 1，但先执行一次有界进程内排空 + F4 租约
 // 释放——否则 os.Exit 会跳过 main 的全部 defer（含 composed.Shutdown 的
-// recorder/deliverer 排空与 F4 operationLease 释放），长流
-// 式请求使 HTTP Shutdown 超时即落到本路径。仅 main 尾部的停机排空组件
-// 调用本函数。
+// recorder/deliverer 排空与 F4 operationLease 释放）。触发源：任一端点
+// Serve 异常返回、主端点 Shutdown 非预算用尽失败（监听器关闭失败）、
+// health 端点 Shutdown 任何错误（含其 5s 预算用尽）；主端点排空预算用尽
+// 已降级为 WARN 并继续有序关闭（T355），不进入本路径。仅 main 尾部的停机
+// 排空组件调用本函数。
 func failRuntime(err error) {
 	slog.Default().Error("gateway runtime failure", "error", err.Error())
 	fmt.Fprintln(os.Stderr, err)

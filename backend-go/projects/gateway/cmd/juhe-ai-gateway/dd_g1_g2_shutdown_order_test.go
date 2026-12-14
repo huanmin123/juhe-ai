@@ -225,8 +225,9 @@ func TestDDG1_ShutdownGatewayHTTPServersPropagatesServeError(t *testing.T) {
 }
 
 // TestDDG2_DrainRuntimeBeforeExit 钉住 DD-G2 排空语义：nil 钩子快速跳过、
-// 正常钩子被执行、超预算钩子在预算内强制返回（对应 HTTP Shutdown 超时后
-// 仍执行排空再退出的失败路径）。
+// 正常钩子被执行、超预算钩子在预算内强制返回（对应运行失败出口 failRuntime
+// 在预算内排空后退出；HTTP Shutdown 预算用尽本身已按 T355 降级 WARN，
+// 不再走该路径）。
 func TestDDG2_DrainRuntimeBeforeExit(t *testing.T) {
 	t.Run("nil drain returns immediately", func(t *testing.T) {
 		done := make(chan struct{})

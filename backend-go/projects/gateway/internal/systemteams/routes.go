@@ -334,8 +334,8 @@ func (d *Deps) patch(w http.ResponseWriter, r *http.Request) {
 			ActorSystemAccountID: auth.SystemAccountID, ActorRole: auth.Role,
 			Mode: "admin", Module: "system_teams", Action: "update",
 			OperationKey: "system_teams.update", ResourceType: "system_team",
-			ResourceID: r.PathValue("id"),
-			Summary:    "更新系统团队",
+			ResourceID: r.PathValue("id"), ResourceName: outcome.Name,
+			Summary: "更新系统团队",
 		}, r)
 	}
 	// Node :333 res.json(ok(outcome.result)) — {id, changedFields, rowPatch,
@@ -396,7 +396,7 @@ func (d *Deps) addMembers(w http.ResponseWriter, r *http.Request) {
 			ActorSystemAccountID: auth.SystemAccountID, ActorRole: auth.Role,
 			Mode: "admin", Module: "system_teams", Action: "add_members",
 			OperationKey: "system_teams.add_members", ResourceType: "system_team",
-			ResourceID: r.PathValue("id"), ResourceName: "团队",
+			ResourceID: r.PathValue("id"), ResourceName: outcome.Name,
 			Summary: "添加团队成员", Changes: []authsys.OperationLogChange{
 				{Field: "members", Label: "新增成员", After: strings.Join(names, "、")},
 			},
@@ -443,8 +443,8 @@ func (d *Deps) removeMember(w http.ResponseWriter, r *http.Request) {
 			ActorSystemAccountID: auth.SystemAccountID, ActorRole: auth.Role,
 			Mode: "admin", Module: "system_teams", Action: "remove_member",
 			OperationKey: "system_teams.remove_member", ResourceType: "system_team",
-			ResourceID: r.PathValue("id"),
-			Summary:    "移除团队成员",
+			ResourceID: r.PathValue("id"), ResourceName: outcome.Name,
+			Summary: "移除团队成员",
 			Changes: []authsys.OperationLogChange{
 				{Field: "member", Label: "移除成员", Before: change.TargetName},
 			},
@@ -482,7 +482,7 @@ func (d *Deps) dissolve(w http.ResponseWriter, r *http.Request) {
 			ActorDisplayName: auth.DisplayName, ActorRole: auth.Role,
 			OperationScopeSystemAccountID: auth.SystemAccountID, Mode: "self",
 			Module: "system_teams", Action: "dissolve", OperationKey: "system_teams.dissolve",
-			ResourceType: "system_team", ResourceID: r.PathValue("id"),
+			ResourceType: "system_team", ResourceID: r.PathValue("id"), ResourceName: outcome.Name,
 			Summary: "解散系统团队（团队授权已强制回收）",
 			Changes: []authsys.OperationLogChange{
 				{Field: "status", Label: "团队状态", After: outcome.Result.Status},

@@ -25,7 +25,7 @@ package main
 //      EnsureSchema 首次连库时对不可达 URL 确定性失败。
 //   C. main.go 运行期臂：启动就绪后关停 state miniredis，让 circuit runtime
 //      组件在 CheckReady 处失败 → supervisor fail；部分请求头挂住 main
-//      server → Shutdown 超时。
+//      server → 关停排空预算用尽（T355：WARN + 优雅退出）。
 //   F. chain_runtime.go 进程内：Bus 非空组合驱动本地屏蔽存储的并发投影闭包
 //      （510-512）；redis 状态驱动组合后关闭共享 state client，驱动认证模型
 //      限流 warn 闭包（368-370）与用户请求限制协调器 warn 闭包（376-378）。
@@ -799,7 +799,7 @@ func TestW1WOwnerCircuitComponentErrorArm(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 场景 C2：部分请求头挂住 main server → Shutdown 超时错误臂（676-678）
+// 场景 C2：部分请求头挂住 main server → 关停排空预算用尽降级（T355）
 // ---------------------------------------------------------------------------
 
 func TestW1WOwnerMainServerShutdownTimeout(t *testing.T) {
@@ -812,8 +812,10 @@ func TestW1WOwnerMainServerShutdownTimeout(t *testing.T) {
 		return
 	}
 	// 完整请求头 + 声明 512 字节 body 但只发 10 字节：auth login handler
-	// 阻塞在 body 读取（main server 无 body 超时），请求保持 active；
-	// CTRL_BREAK 后 mainServer.Shutdown 等 10s 必然超时报错 → fail（676-678）。
+	// 阻塞在 body 读取（main server ReadTimeout 10 分钟，远长于 10s 关停
+	// 排空预算），请求保持 active；CTRL_BREAK 后 mainServer.Shutdown 等
+	// 10s 预算用尽 → 按 T355 关停契约记 WARN
+	// gateway_shutdown_drain_budget_exceeded 并继续有序关闭，优雅退出 exit 0。
 	conn, dialErr := net.DialTimeout("tcp", f.mainAddr, 3*time.Second)
 	if dialErr != nil {
 		_ = cmd.Process.Kill()
@@ -852,12 +854,23 @@ func TestW1WOwnerMainServerShutdownTimeout(t *testing.T) {
 				t.Fatalf("等待进程退出失败: %v", waitErr)
 			}
 		}
-		if exitCode != 1 {
-			t.Fatalf("期望 Shutdown 超时 fail（exit 1），实际 %d\nstdout=%s\nstderr=%s", exitCode, stdout.String(), stderr.String())
+		// T355：排空预算用尽不是运行失败——进程仍优雅退出 exit 0，并以
+		// WARN gateway_shutdown_drain_budget_exceeded 记录预算截断事实。
+		// 运行失败标记可能出现在 stdout（进程 logger）或 stderr（failRuntime
+		// 的 Fprintln），两侧都取反断言；旧错误消息一并取反。
+		if exitCode != 0 {
+			t.Fatalf("排空预算用尽降级 WARN 后期望优雅退出 exit 0，实际 %d\nstdout=%s\nstderr=%s", exitCode, stdout.String(), stderr.String())
 		}
-		w1bRequireContains(t, "main-shutdown-timeout", stderr.String(), "shutdown gateway system api endpoint")
+		w1bRequireContains(t, "main-shutdown-timeout", stdout.String(), "gateway_shutdown_drain_budget_exceeded")
+		for _, output := range []string{stdout.String(), stderr.String()} {
+			for _, forbidden := range []string{"gateway runtime failure", "shutdown gateway system api endpoint"} {
+				if strings.Contains(output, forbidden) {
+					t.Fatalf("预算用尽不应再以运行失败收尾（命中 %q）\nstdout=%s\nstderr=%s", forbidden, stdout.String(), stderr.String())
+				}
+			}
+		}
 		w1bAppendCoverageManifest(t, coverageDir)
-		t.Logf("场景 C2 完成: main server Shutdown 超时错误臂覆盖")
+		t.Logf("场景 C2 完成: main server Shutdown 预算用尽 → WARN + 优雅退出（T355）")
 	case <-time.After(45 * time.Second):
 		_ = cmd.Process.Kill()
 		<-done

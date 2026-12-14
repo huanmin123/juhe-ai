@@ -358,10 +358,54 @@ func (d *Deps) speedFirstRuntime(w http.ResponseWriter, r *http.Request, access 
 				counts[item.Scope.RouteStrategyID]++
 			}
 			payload["degradedCount"] = counts[detail.ID]
-			payload["items"] = deduped
+			// 分组名投影（T360①）：按 scope.groupId 主键批量解析（单条 IN，
+			// 条目数量有限）；解析失败与 preferenceName 口径一致——本次运行态
+			// 视图标为不可用（runtimeAvailable=false、条目为空），不把端点变成
+			// 500；原始错误记 WARN 供排障。查不到的组 groupName 缺席。
+			groupNames, groupErr := d.Store.groupNames(r.Context(), speedFirstGroupIDs(deduped))
+			if groupErr != nil {
+				slog.Warn("速度优先运行态分组名解析失败，本次按运行态不可用返回",
+					"event", "route_strategy_speed_first_group_names_failed",
+					"routeStrategyId", detail.ID, "error", groupErr)
+				payload["runtimeAvailable"] = false
+				payload["degradedCount"] = 0
+			} else {
+				payload["items"] = attachSpeedFirstGroupNames(deduped, groupNames)
+			}
 		}
 	}
 	kernel.WriteOK(w, payload, "")
+}
+
+// speedFirstGroupIDs 收集去重后条目的 scope.groupId（去重、跳过空值）。
+func speedFirstGroupIDs(items []SpeedFirstRuntimeItem) []string {
+	ids := make([]string, 0, len(items))
+	seen := map[string]bool{}
+	for _, item := range items {
+		id := item.Scope.GroupID
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// attachSpeedFirstGroupNames 按名称表回填条目的 groupName（不就地修改输入；
+// 查不到的组保持缺席，前端显示中文占位）。
+func attachSpeedFirstGroupNames(items []SpeedFirstRuntimeItem, names map[string]string) []SpeedFirstRuntimeItem {
+	if len(names) == 0 {
+		return items
+	}
+	out := make([]SpeedFirstRuntimeItem, len(items))
+	for index, item := range items {
+		if name, ok := names[item.Scope.GroupID]; ok {
+			item.GroupName = &name
+		}
+		out[index] = item
+	}
+	return out
 }
 
 // dedupeSpeedFirstItemsByAccount mirrors dedupeRuntimeItemsByAccount: keep the

@@ -269,6 +269,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 - 并发/用量：子账户求和；RPM 上限任一子账户为 `0`（不限制）时父行显示「不限」，否则显示有限值合计；`currentConcurrency`/`rpmCurrent` 是求和展示，不是父级准入；
 - `lastUsedAt`：子账户最大值；
 - 父行没有自己的 `status`/并发/RPM 运行态，没有余额字段。
+- 代理绑定投影（T358，2026-12-15）：父行按 canonical `shared_config` 的绑定回显 `proxyTargetType`（`"profile"` / `"pool"`）与 `proxyProfileId` / `proxyPoolId`；名称、类型与启用态由 `proxy_profiles` / `proxy_pools` 按绑定 ID JOIN 回显，字段名与账户行同名同形（`proxyProfileName` / `proxyProfileType` / `proxyProfileEnabled`、`proxyPoolName` / `proxyPoolEnabled`，`omitempty`，绑定指向已删除池/档案时整组缺席、ID 保留）。前端族行打开父编辑前用这些字段回填代理标签缓存，冷会话下父编辑代理字段直接显示名称、列表父行代理列显示池名。
 
 一期列表筛选/排序：
 
@@ -311,6 +312,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 - 父字段：`id`、`name`、`baseUrl`、`groupId`、`accountExpiresAt`、`providerCode`、`protocolFamily`、`connectionPresetCode`、`capabilityDomain`、`familyTier`、`superPriorityEnabled`、`fallbackEnabled`、`lockEnabled`、`configRevision`、`memberCount`；
 - 共享配置 `shared`：直接读取父表 canonical `shared_config`，字段名与账户保存载荷的同名字段一致，整包返回；不再从代表子账户读取。后端按 `omitempty` 序列化：空集合、空串、缺省 true 的探测开关可能缺席，读取方按缺省补齐（空集合/空串为空，探测开关缺省 true），不得把缺键当作待清空字段：
   - 连接身份（只读，用于前端解析协议候选与模型目录）：`providerCode`、`protocolFamily`、`connectionPresetCode`、`capabilityDomain`（父表顶层列，不属于 `shared_config`）；
+  - 代理绑定名称投影（只读，T358，2026-12-15）：`proxyProfileName`、`proxyProfileType`、`proxyProfileEnabled`、`proxyPoolName`（canonical 本体只保留绑定 ID；名称由 `proxy_profiles` / `proxy_pools` 按绑定 ID JOIN 取得，绑定已删除时缺席；不进 PATCH，保存载荷仍只提交绑定 ID）；
   - `protocols`、`testProtocol`、`supportedModels`、`healthCheckModel`、`proxyProfileId`、`proxyPoolId`、`tags`、`availabilitySchedule`、`temporaryUnavailableContinuousProbeEnabled`、`backgroundProbeEnabled`；其中 `protocols` / `testProtocol` 只属于对话域，五域由父表 `capabilityDomain` + `connection_preset_code` 唯一决定，canonical `shared_config` 中保持为空；
   - `modelMappings`（账号模型别名）与上游请求覆盖 `serviceTierOverride`、`reasoningEffortOverride`（账户里后两者序列化在 `credentials.service_tier_override` / `reasoning_effort_override`，父层用类型化字段承载）；2026-12-12 用户裁决：策略与模型由父账户统一维护，子账户编辑只读；
   - 错误与响应规则平铺为类型化字段 `errorPolicyRules`、`errorHandlingRuleOverrides`、`responseInspectionRules`（账户里这三项序列化在 `credentials` 内；父层不使用 `credentials` 容器，任何情况下不携带 `api_key`）；

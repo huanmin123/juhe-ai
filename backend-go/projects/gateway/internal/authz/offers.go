@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -541,6 +542,32 @@ func (s *Store) recomputeGrantRuntimes(ctx context.Context, tx *sql.Tx, grantID,
 		}
 	}
 	return nil
+}
+
+// grantResourceName 按授权 grant 的资源引用解析操作日志展示名（T360③）：
+// 与治理读面同款解析（resource_type=account → accounts.name；group →
+// groups.name；COALESCE 先 account）。grant 不存在、资源行已物理删除或类型
+// 未知时返回空串——写入点不硬造名称，前端按「已删除或未知」中文占位兜底。
+// 注意 JOIN 不过滤 deleted_at：软删账户仍返回名称。
+// 查询失败（非无行）同样返回空串，但打 WARN 保留原始错误：ResourceName 是
+// 日志的展示增强字段，调用点在业务写入提交之后，不能阻断已成功的响应。
+func (s *Store) grantResourceName(ctx context.Context, grantID string) string {
+	var name sql.NullString
+	err := s.db.QueryRowContext(ctx, s.bind(`SELECT COALESCE(a.name, g2.name, '')
+		FROM `+s.table("resource_authorization_grants")+` g
+		LEFT JOIN `+s.table("accounts")+` a ON g.resource_type = 'account' AND a.id = g.resource_id
+		LEFT JOIN `+s.table("groups")+` g2 ON g.resource_type = 'group' AND g2.id = g.resource_id
+		WHERE g.id = ?`), grantID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) || !name.Valid {
+		return ""
+	}
+	if err != nil {
+		slog.Warn("授权操作日志资源名解析失败，按空名继续",
+			"event", "authz_operation_log_resource_name_failed",
+			"grantId", grantID, "error", err)
+		return ""
+	}
+	return name.String
 }
 
 // RevokeOffer revokes all non-terminal sources and materializes runtime terminal

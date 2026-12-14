@@ -29,6 +29,8 @@ type MutationResult struct {
 // PatchOutcome mirrors SystemTeamPatchOutcome (:90-98).
 type PatchOutcome struct {
 	Status string // not_found|conflict|noop|updated
+	// Name 是事务内已掌握的团队名（T360③）：只供操作日志 ResourceName，不进 API wire。
+	Name   string
 	Result *MutationResult
 }
 
@@ -43,6 +45,8 @@ type AddMembersResult struct {
 // AddMembersOutcome mirrors SystemTeamAddMembersOutcome (:120-128).
 type AddMembersOutcome struct {
 	Status string // not_found|conflict|noop|updated
+	// Name 是事务内已掌握的团队名（T360③）：只供操作日志 ResourceName，不进 API wire。
+	Name   string
 	Result *AddMembersResult
 }
 
@@ -57,6 +61,8 @@ type RemoveMemberResult struct {
 // RemoveMemberOutcome mirrors SystemTeamRemoveMemberOutcome (:130-139).
 type RemoveMemberOutcome struct {
 	Status string // not_found|conflict|updated
+	// Name 是事务内已掌握的团队名（T360③）：只供操作日志 ResourceName，不进 API wire。
+	Name   string
 	Result *RemoveMemberResult
 }
 
@@ -272,7 +278,7 @@ func (s *Store) Patch(ctx context.Context, id string, input PatchInput, access A
 	if len(assignments) == 0 {
 		// systemTeamPatchSuccess('noop', …) (:1357-1374): the unchanged team
 		// version rides back as updatedAt.
-		return &PatchOutcome{Status: "noop", Result: &MutationResult{
+		return &PatchOutcome{Status: "noop", Name: row.name, Result: &MutationResult{
 			ID: id, ChangedFields: changedFields, RowPatch: rowPatch, UpdatedAt: expectedUpdatedAt,
 		}}, nil
 	}
@@ -325,7 +331,13 @@ func (s *Store) Patch(ctx context.Context, id string, input PatchInput, access A
 			return nil, err
 		}
 	}
-	return &PatchOutcome{Status: "updated", Result: &MutationResult{
+	// 操作日志 ResourceName（T360③）取提交后的团队名：改名场景 rowPatch 带
+	// 新名，其余字段沿用事务内旧名。
+	updatedName := row.name
+	if newName, ok := rowPatch["name"].(string); ok {
+		updatedName = newName
+	}
+	return &PatchOutcome{Status: "updated", Name: updatedName, Result: &MutationResult{
 		ID: id, ChangedFields: changedFields, RowPatch: rowPatch, UpdatedAt: newUpdatedAt,
 	}}, nil
 }
@@ -430,7 +442,7 @@ func (s *Store) AddMembers(ctx context.Context, teamID string, systemAccountIDs 
 	if len(next) == 0 {
 		// Everything requested is already active → noop success with the
 		// unchanged team version (:635-641).
-		return &AddMembersOutcome{Status: "noop", Result: &AddMembersResult{
+		return &AddMembersOutcome{Status: "noop", Name: teamName, Result: &AddMembersResult{
 			ID: teamID, MemberCount: len(existingActive), UpdatedAt: teamUpdatedAt, AddedMembers: []MemberDetail{},
 		}}, nil
 	}
@@ -507,7 +519,7 @@ func (s *Store) AddMembers(ctx context.Context, teamID string, systemAccountIDs 
 	if err := s.afterCommit(ctx, "team_members_changed"); err != nil {
 		return nil, err
 	}
-	return &AddMembersOutcome{Status: "updated", Result: &AddMembersResult{
+	return &AddMembersOutcome{Status: "updated", Name: teamName, Result: &AddMembersResult{
 		ID: teamID, MemberCount: len(existingActive) + len(added), UpdatedAt: newUpdatedAt, AddedMembers: added,
 	}}, nil
 }
@@ -629,7 +641,7 @@ func (s *Store) RemoveMember(ctx context.Context, teamID, memberID, expectedUpda
 	if displayName.Valid {
 		change.TargetName = displayName.String
 	}
-	return &RemoveMemberOutcome{Status: "updated", Result: &RemoveMemberResult{
+	return &RemoveMemberOutcome{Status: "updated", Name: teamName, Result: &RemoveMemberResult{
 		ID: teamID, MemberCount: memberCount, UpdatedAt: newUpdatedAt, RemovedMemberID: memberID,
 	}}, change, nil
 }
