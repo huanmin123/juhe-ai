@@ -1,14 +1,14 @@
 package gatewaydispatch
 
-// 2026-10-22 生产故障形态回放（调度慢失败直切与来源避让记账及墙钟收尾修复设
-// 计 §7「回放」行，PLAN-20261022T171949672Z）：同一 (apiKeyID, clientIP) scope
-// 下三个候选按派发优先序 a-0 → a-1 → a-2，a-0 上游慢失败（时间缩放：120ms
-// 耗时 ≥ 50ms 阈值）、a-1 健康。组合回放三刀：
-//  A 同账户重试快速失败门槛——慢失败不预留同账户重试（handleFailedCalls==1），
-//    直接轮换下一候选，审计带 same_account_retry_skipped_slow_failure；
-//  B 来源避让记账 + 成功确认——请求内失败进 PendingFailures，成功结算确认
-//    FailureCount+1，两次确认后下一请求读侧沉底；探针/诊断流量不记账不确认；
-//  C 墙钟——时间缩放下预算充足，全程不出现 GatewayRequestWallBudgetExhaustedError。
+// 2026-10-22 生产故障形态回放（调度慢失败直切与墙钟收尾修复设计 §7「回放」
+// 行，PLAN-20261022T171949672Z），按 2026-12-15 来源回避记账裁决更新：
+//   A 请求内慢失败直切不变——响应失败（完整 502）与真实传输失败（建连后断开）
+//     在耗时 ≥ 阈值时都不预留同账户重试，直接轮换下一候选并输出审计；
+//  B 跨请求来源回避只累计真实传输失败——完整 HTTP 响应失败（含慢 502、2xx
+//     协议失败）只在请求内驱动直切/换号，不进入 PendingFailures；
+//  C 成功交付按获胜账户清理既有避让并确认其余待确认失败（2026-12-15 裁决），
+//     获胜账户自身早先的失败被成功交付取信跳过；诊断流量不记账不确认；
+//  D 墙钟——时间缩放下预算充足，全程不出现 GatewayRequestWallBudgetExhaustedError。
 
 import (
 	"context"
@@ -66,7 +66,7 @@ type replayOutcome struct {
 }
 
 // dispatchOnce 派发一次请求：慢失败阈值按既有时间缩放手法取 50ms；诊断流量
-// 不注入记账回调（与 chain 层同构）；拒绝任何墙钟拒启（场景 5）。
+// 不注入记账回调（与 chain 层同构）；拒绝任何墙钟拒启（场景 D）。
 func (r *dispatchReplay) dispatchOnce(t *testing.T, trafficSource string, candidates []AccountCandidate) replayOutcome {
 	t.Helper()
 	args := fastDispatchArgs(t, newTestRequest(t, `{"model":"gpt-test","stream":false}`), candidates)
@@ -100,14 +100,14 @@ func (r *dispatchReplay) dispatchOnce(t *testing.T, trafficSource string, candid
 }
 
 // confirmAfterSuccess 镜像 chain 层成功结算确认：诊断流量直接跳过，其余流量
-// ConfirmAfterFinalFailureAsync 把 PendingFailures 确认为避让 entry。
-func (r *dispatchReplay) confirmAfterSuccess(t *testing.T, trafficSource string, tracker *gatewayclientip.AvoidanceTracker) {
+// ConfirmAfterSuccessAsync 清除获胜账户既有记录并确认其余待确认失败。
+func (r *dispatchReplay) confirmAfterSuccess(t *testing.T, trafficSource string, tracker *gatewayclientip.AvoidanceTracker, successAccountID string) {
 	t.Helper()
 	if gatewayusage.IsAccountDiagnosticTrafficSource(trafficSource) {
 		return
 	}
-	if _, err := r.avoidance.ConfirmAfterFinalFailureAsync(context.Background(), tracker, &r.settings); err != nil {
-		t.Fatalf("ConfirmAfterFinalFailureAsync: %v", err)
+	if _, err := r.avoidance.ConfirmAfterSuccessAsync(context.Background(), tracker, successAccountID, &r.settings); err != nil {
+		t.Fatalf("ConfirmAfterSuccessAsync: %v", err)
 	}
 }
 
@@ -142,27 +142,43 @@ func (r *dispatchReplay) candidatesByAvoidance(t *testing.T) ([]AccountCandidate
 	return candidates, ordered
 }
 
-// assertDirectSwitchToHealthy 断言一次「a-0 慢失败直切 a-1 成功」请求的共有
-// 形态：终态落在 a-1 且 2xx、无同账户重试预留、带慢失败直切审计。
-func assertDirectSwitchToHealthy(t *testing.T, outcome replayOutcome, label string) {
+// assertResponseDirectSwitchToHealthy 断言一次「a-0 完整响应慢失败直切 a-1
+// 成功」的共有形态：终态落在 a-1 且 2xx、无同账户重试预留、带慢失败直切审计。
+func assertResponseDirectSwitchToHealthy(t *testing.T, outcome replayOutcome, label string) {
 	t.Helper()
 	if outcome.result.Account.ID != "a-1" || !outcome.result.Response.OK() {
 		t.Fatalf("%s: 慢失败应直切 a-1 成功, account = %s ok = %v", label, outcome.result.Account.ID, outcome.result.Response.OK())
 	}
-	if outcome.failedCalls != 1 {
-		t.Fatalf("%s: 慢失败不得预留同账户重试, failed calls delta = %d", label, outcome.failedCalls)
+	if outcome.failedCalls != 1 || outcome.handleErrCalls != 0 {
+		t.Fatalf("%s: 慢响应失败应走失败响应派发一次, failed = %d handleErr = %d", label, outcome.failedCalls, outcome.handleErrCalls)
 	}
 	if skips := outcome.audit.entries["same_account_retry_skipped_slow_failure"]; len(skips) != 1 {
 		t.Fatalf("%s: 缺少慢失败直切审计, entries = %v", label, outcome.audit.entries)
 	}
 }
 
-// TestDispatchReplay20261022SlowFailureDirectSwitchAndSourceAvoidance：
-// 2026-10-22 生产故障形态回放——三账户 trace 中 a-0 连续慢失败，A 刀直切保
-// 交付，B 刀按请求把失败计入来源避让并在两次确认后沉底，C 刀预算内必达终态。
-func TestDispatchReplay20261022SlowFailureDirectSwitchAndSourceAvoidance(t *testing.T) {
+// assertTransportDirectSwitchToHealthy 断言一次「a-0 真实传输慢失败直切 a-1
+// 成功」的共有形态：终态落在 a-1 且 2xx、请求错误派发一次、审计原因为传输失败。
+func assertTransportDirectSwitchToHealthy(t *testing.T, outcome replayOutcome, label string) {
+	t.Helper()
+	if outcome.result.Account.ID != "a-1" || !outcome.result.Response.OK() {
+		t.Fatalf("%s: 慢传输失败应直切 a-1 成功, account = %s ok = %v", label, outcome.result.Account.ID, outcome.result.Response.OK())
+	}
+	if outcome.failedCalls != 0 || outcome.handleErrCalls != 1 {
+		t.Fatalf("%s: 慢传输失败应走请求错误派发一次, failed = %d handleErr = %d", label, outcome.failedCalls, outcome.handleErrCalls)
+	}
+	skips := outcome.audit.entries["same_account_retry_skipped_slow_failure"]
+	if len(skips) != 1 || skips[0]["retryReason"] != "upstream_transport_failure" {
+		t.Fatalf("%s: 缺少慢传输失败直切审计, entries = %v", label, outcome.audit.entries)
+	}
+}
+
+// TestDispatchReplayCompleteResponseFailureDoesNotCountSourceAvoidance：完整
+// HTTP 响应失败（慢 502）保留请求内直切，但连续两次请求都不进入跨请求来源
+// 回避（2026-12-15 裁决：完整响应不是传输证据）。
+func TestDispatchReplayCompleteResponseFailureDoesNotCountSourceAvoidance(t *testing.T) {
 	// 三个候选同层、按派发优先序 a-0 → a-1 → a-2（fakeDegradation 按入参透传，
-	// 照既有用例）。来源避让的沉底只在同一派发优先层内生效（gatewayclientip
+	// 照既有用例）。来源回避的沉底只在同一派发优先层内生效（gatewayclientip
 	// 排序保层），与生产 trace 的三账户同层形态一致。
 	accounts := testAccounts("a-0", "a-1", "a-2")
 	failServer := slowFailServer(t, 120, http.StatusBadGateway)
@@ -175,22 +191,51 @@ func TestDispatchReplay20261022SlowFailureDirectSwitchAndSourceAvoidance(t *test
 		"a-2": {spareServer.URL + "/v1/chat/completions"},
 	}
 
-	// 请求 1：a-0 attempt 1 慢失败（120ms ≥ 50ms 阈值）→ 无同账户重试，
-	// attempt 2 落 a-1 成功；成功结算确认后 a-0 FailureCount==1（< 阈值 2，
-	// 未沉底）。
+	for request := 1; request <= 2; request += 1 {
+		outcome := replay.dispatchOnce(t, gatewayusage.TrafficSourceGateway, accounts)
+		assertResponseDirectSwitchToHealthy(t, outcome, "完整响应失败请求")
+		if len(outcome.tracker.PendingFailures) != 0 {
+			t.Fatalf("完整响应失败不得进入来源回避记账: %+v", outcome.tracker.PendingFailures)
+		}
+		replay.confirmAfterSuccess(t, gatewayusage.TrafficSourceGateway, outcome.tracker, outcome.result.Account.ID)
+	}
+	if snapshot := replay.avoidance.SnapshotForTest(); len(snapshot) != 0 {
+		t.Fatalf("完整响应失败不得累计来源回避: %+v", snapshot)
+	}
+	if _, ordered := replay.candidatesByAvoidance(t); ordered.Applied {
+		t.Fatalf("完整响应失败不得改变下一请求首选: %+v", ordered)
+	}
+}
+
+// TestDispatchReplayTransportFailureAccumulatesSourceAvoidance：真实传输失败
+// 两次确认后下一请求同层沉底；诊断流量不记账；全程只有失败账户进记账。
+func TestDispatchReplayTransportFailureAccumulatesSourceAvoidance(t *testing.T) {
+	accounts := testAccounts("a-0", "a-1", "a-2")
+	dropServer := slowFailServer(t, 120, 0)
+	okServer := sequentialServer(t, 0, http.StatusBadGateway)
+	spareServer := sequentialServer(t, 0, http.StatusBadGateway)
+	replay := newDispatchReplay(t, accounts)
+	replay.driver.urlByAccount = map[string][]string{
+		"a-0": {dropServer.URL + "/v1/chat/completions"},
+		"a-1": {okServer.URL + "/v1/chat/completions"},
+		"a-2": {spareServer.URL + "/v1/chat/completions"},
+	}
+
+	// 请求 1：a-0 建连后断开（120ms ≥ 50ms 阈值）→ 无同账户重试，直切 a-1
+	// 成功；成功结算确认其余失败后 a-0 FailureCount==1（< 阈值 2，未沉底）。
 	first := replay.dispatchOnce(t, gatewayusage.TrafficSourceGateway, accounts)
-	assertDirectSwitchToHealthy(t, first, "请求 1")
+	assertTransportDirectSwitchToHealthy(t, first, "传输失败请求 1")
 	if len(first.tracker.PendingFailures) != 1 || first.tracker.PendingFailures[0].AccountID != "a-0" {
 		t.Fatalf("请求 1 结算点应记入 a-0 一条 pending: %+v", first.tracker.PendingFailures)
 	}
 	pending := first.tracker.PendingFailures[0]
-	if pending.ErrorPhase != "upstream_response" || pending.StatusCode == nil || *pending.StatusCode != http.StatusBadGateway {
-		t.Fatalf("请求 1 pending 现场不符: %+v", pending)
+	if pending.ErrorPhase != "upstream_request" || pending.StatusCode != nil {
+		t.Fatalf("传输失败 pending 现场不符: %+v", pending)
 	}
-	if pending.Endpoint != failServer.URL+"/v1/chat/completions" {
+	if pending.Endpoint != dropServer.URL+"/v1/chat/completions" {
 		t.Fatalf("请求 1 endpoint = %q", pending.Endpoint)
 	}
-	replay.confirmAfterSuccess(t, gatewayusage.TrafficSourceGateway, first.tracker)
+	replay.confirmAfterSuccess(t, gatewayusage.TrafficSourceGateway, first.tracker, first.result.Account.ID)
 	if len(first.tracker.PendingFailures) != 0 {
 		t.Fatalf("请求 1 确认后 pending 应清空: %+v", first.tracker.PendingFailures)
 	}
@@ -201,14 +246,14 @@ func TestDispatchReplay20261022SlowFailureDirectSwitchAndSourceAvoidance(t *test
 		t.Fatalf("FailureCount=1 低于阈值 2 不得沉底: %+v", ordered)
 	}
 
-	// 请求 2：a-0 再次慢失败 → 直切 a-1 成功 → FailureCount==2 达阈值，下一
+	// 请求 2：a-0 再次传输失败 → 直切 a-1 成功 → FailureCount==2 达阈值，下一
 	// 请求读侧沉底。
 	second := replay.dispatchOnce(t, gatewayusage.TrafficSourceGateway, accounts)
-	assertDirectSwitchToHealthy(t, second, "请求 2")
+	assertTransportDirectSwitchToHealthy(t, second, "传输失败请求 2")
 	if len(second.tracker.PendingFailures) != 1 || second.tracker.PendingFailures[0].AccountID != "a-0" {
 		t.Fatalf("请求 2 结算点应记入 a-0 一条 pending: %+v", second.tracker.PendingFailures)
 	}
-	replay.confirmAfterSuccess(t, gatewayusage.TrafficSourceGateway, second.tracker)
+	replay.confirmAfterSuccess(t, gatewayusage.TrafficSourceGateway, second.tracker, second.result.Account.ID)
 	if got := replay.avoidanceFailureCount(t, "a-0"); got != 2 {
 		t.Fatalf("请求 2 确认后 FailureCount = %d, want 2", got)
 	}
@@ -220,15 +265,17 @@ func TestDispatchReplay20261022SlowFailureDirectSwitchAndSourceAvoidance(t *test
 		t.Fatalf("沉底排序不符: %v", accountIDs(avoidedOrder))
 	}
 
-	// 穿插探针/诊断流量：带 a-0 失败尝试但不记账不确认——FailureCount 不变
-	//（探针/诊断流量不进记账，正常号与避让计数零扰动）。
+	// 穿插探针/诊断流量：带 a-0 真实传输失败但不记账不确认——FailureCount 不变
+	//（诊断流量不进记账，正常号与避让计数零扰动）。
 	beforeDiagnostic := replay.avoidanceFailureCount(t, "a-0")
 	diagnostic := replay.dispatchOnce(t, gatewayusage.TrafficSourceManualAccountTest, accounts)
-	assertDirectSwitchToHealthy(t, diagnostic, "诊断请求")
+	if diagnostic.result.Account.ID != "a-1" || diagnostic.handleErrCalls != 1 {
+		t.Fatalf("诊断请求应经 a-0 传输失败后直切 a-1: account=%s handleErr=%d", diagnostic.result.Account.ID, diagnostic.handleErrCalls)
+	}
 	if len(diagnostic.tracker.PendingFailures) != 0 {
 		t.Fatalf("诊断流量不得记账: %+v", diagnostic.tracker.PendingFailures)
 	}
-	replay.confirmAfterSuccess(t, gatewayusage.TrafficSourceManualAccountTest, diagnostic.tracker)
+	replay.confirmAfterSuccess(t, gatewayusage.TrafficSourceManualAccountTest, diagnostic.tracker, diagnostic.result.Account.ID)
 	if got := replay.avoidanceFailureCount(t, "a-0"); got != beforeDiagnostic {
 		t.Fatalf("诊断流量不得进记账: FailureCount = %d, want %d", got, beforeDiagnostic)
 	}
@@ -246,12 +293,39 @@ func TestDispatchReplay20261022SlowFailureDirectSwitchAndSourceAvoidance(t *test
 	if len(third.tracker.PendingFailures) != 0 {
 		t.Fatalf("请求 3 无失败尝试, pending 应为空: %+v", third.tracker.PendingFailures)
 	}
-	replay.confirmAfterSuccess(t, gatewayusage.TrafficSourceGateway, third.tracker)
+	replay.confirmAfterSuccess(t, gatewayusage.TrafficSourceGateway, third.tracker, third.result.Account.ID)
 
-	// 全程收尾：只有 a-0 进记账（两次前台失败，诊断不计数），a-1/a-2 正常号
-	// 零扰动；终态全部在墙钟预算内达成（dispatchOnce 内逐请求断言）。
+	// 全程收尾：只有 a-0 进记账（两次前台传输失败，诊断不计数），a-1/a-2 正常
+	// 号零扰动；终态全部在墙钟预算内达成（dispatchOnce 内逐请求断言）。
 	snapshot := replay.avoidance.SnapshotForTest()
 	if len(snapshot) != 1 || snapshot[0].AccountID != "a-0" || snapshot[0].FailureCount != 2 || !snapshot[0].Active {
 		t.Fatalf("终态 snapshot = %+v", snapshot)
+	}
+}
+
+// TestDispatchReplaySameAccountRetrySuccessDoesNotCountSourceAvoidance：快 502
+// 触发同账户重试并恢复成功——完整响应失败不进入跨请求来源回避，成功账户
+// 自身也不被计失败。
+func TestDispatchReplaySameAccountRetrySuccessDoesNotCountSourceAvoidance(t *testing.T) {
+	accounts := testAccounts("a-0")
+	retryServer := sequentialServer(t, 1, http.StatusBadGateway)
+	replay := newDispatchReplay(t, accounts)
+	replay.driver.urlByAccount = map[string][]string{
+		"a-0": {retryServer.URL + "/v1/chat/completions"},
+	}
+
+	outcome := replay.dispatchOnce(t, gatewayusage.TrafficSourceGateway, accounts)
+	if outcome.result.Account.ID != "a-0" || !outcome.result.Response.OK() {
+		t.Fatalf("同账户重试应恢复成功, account = %s ok = %v", outcome.result.Account.ID, outcome.result.Response.OK())
+	}
+	if outcome.failedCalls != 1 {
+		t.Fatalf("首字快失败应保留同账户重试, failed = %d", outcome.failedCalls)
+	}
+	if len(outcome.tracker.PendingFailures) != 0 {
+		t.Fatalf("完整响应失败不得进入来源回避记账: %+v", outcome.tracker.PendingFailures)
+	}
+	replay.confirmAfterSuccess(t, gatewayusage.TrafficSourceGateway, outcome.tracker, outcome.result.Account.ID)
+	if snapshot := replay.avoidance.SnapshotForTest(); len(snapshot) != 0 {
+		t.Fatalf("重试恢复不得累计来源回避: %+v", snapshot)
 	}
 }

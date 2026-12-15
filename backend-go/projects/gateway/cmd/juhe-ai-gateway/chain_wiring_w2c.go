@@ -371,12 +371,22 @@ func newChainBackgroundProbeDisabledLookup(db *sql.DB) func(context.Context, str
 // wires the per-attempt health-check dispatcher port (SetDispatcher；attempt
 // 是 per-request 对象，只能在本 Prepare 出口挂载，不存在进程级单例接线点)；
 // nil 保持 dispatcher 缺席（keymodelattempt.go dispatchHealthCheck 的 nil
-// 短路），生产装配见 chainKeyModelHealthDispatcher。
+// 短路），生产装配见 chainKeyModelHealthDispatcher。logger 是 T312 生产
+// 可观测接线：派发入口不传 Logger 时注入组合根 slog，许可续租/释放失败告警
+// 与结算指标不再落入 NopLogger 黑洞。
 type chainKeyModelAdmission struct {
 	healthDispatch gatewayaccounteffects.AccountHealthCheckDispatcher
+	logger         *slog.Logger
 }
 
 func (a chainKeyModelAdmission) Prepare(ctx context.Context, store gatewayaccounteffects.KeyModelRuntimeStore, input gatewayaccounteffects.PrepareGatewayKeyModelAttemptInput) (gatewayaccounteffects.GatewayKeyModelAttemptPreparation, error) {
+	if input.Logger == nil {
+		logger := a.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		input.Logger = gatewayaccounteffects.SlogLogger(logger)
+	}
 	preparation, err := gatewayaccounteffects.PrepareGatewayKeyModelAttempt(ctx, store, input)
 	if err != nil {
 		return preparation, err
@@ -644,6 +654,25 @@ func (p chainProxyHealthPort) OrderAsync(ctx context.Context, accounts []gateway
 
 func (p chainProxyHealthPort) RecordFailureAsync(ctx context.Context, account gatewaydispatch.AccountCandidate, message string) error {
 	_, err := p.service.RecordGatewayProxyFailureAsync(ctx, account, message, gatewayproxyhealth.FailureRecordOptions{})
+	return err
+}
+
+// RecordUpstreamFailureAsync 写入 upstream 桶作用域（baseUrl / provider）：
+// 已到达上游后的共同传输失败才进入本口（T363/F1）；代理建立失败保留请求级
+// 代理记忆，不写共享桶。
+func (p chainProxyHealthPort) RecordUpstreamFailureAsync(ctx context.Context, account gatewaydispatch.AccountCandidate, message string) error {
+	_, err := p.service.RecordGatewayUpstreamBucketFailureAsync(ctx, account, message, gatewayproxyhealth.FailureRecordOptions{
+		BucketScope: gatewayproxyhealth.BucketScopeUpstream,
+	})
+	return err
+}
+
+// RecordUpstreamSuccessAsync 清理同账号 upstream 桶运行态；服务侧保护用户
+// 显式策略期限，完整成功不会提前解除。
+func (p chainProxyHealthPort) RecordUpstreamSuccessAsync(ctx context.Context, account gatewaydispatch.AccountCandidate) error {
+	_, err := p.service.RecordGatewayUpstreamBucketSuccessAsync(ctx, account, gatewayproxyhealth.FailureRecordOptions{
+		BucketScope: gatewayproxyhealth.BucketScopeUpstream,
+	})
 	return err
 }
 

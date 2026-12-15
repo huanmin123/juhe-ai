@@ -81,15 +81,33 @@ type upstreamBucketFailureEntry struct {
 	LastFailedAtMs        int64                             `json:"lastFailedAtMs"`
 	LastFailureGeneration *upstreamBucketMutationGeneration `json:"lastFailureGeneration,omitempty"`
 	AvoidUntilMs          *int64                            `json:"avoidUntilMs,omitempty"`
-	HalfOpenStartedAtMs   *int64                            `json:"halfOpenStartedAtMs,omitempty"`
-	HalfOpenUntilMs       *int64                            `json:"halfOpenUntilMs,omitempty"`
-	HalfOpenAccountID     *string                           `json:"halfOpenAccountId,omitempty"`
+	// 无格式标记的共享记录可能来自不区分显式与自动期限的旧版本。
+	BucketFormatVersion int `json:"bucketFormatVersion,omitempty"`
+	// ExplicitUntilMs 标记用户显式策略写入的避让期限（0 值 nil = 自动观测）。
+	// 完整成功只能清理自动 transport 怀疑，不得提前解除显式期限（短窗口设计
+	// §7「用户显式 TTL 只能按配置到期/后台复测/人工操作恢复」）。
+	ExplicitUntilMs     *int64  `json:"explicitUntilMs,omitempty"`
+	HalfOpenStartedAtMs *int64  `json:"halfOpenStartedAtMs,omitempty"`
+	HalfOpenUntilMs     *int64  `json:"halfOpenUntilMs,omitempty"`
+	HalfOpenAccountID   *string `json:"halfOpenAccountId,omitempty"`
 }
 
 func (e *upstreamBucketFailureEntry) clone() upstreamBucketFailureEntry {
 	copy := *e
 	copy.AccountSamples = append([]AccountSample(nil), e.AccountSamples...)
 	return copy
+}
+
+// normalizeLegacyDeadline 在解码后、任何新写入之前保留旧版无法区分的期限。
+// 原始 JSON 仍单独保存，供 CAS 与 Redis 中的字节精确比较。
+func (e *upstreamBucketFailureEntry) normalizeLegacyDeadline() {
+	if e.BucketFormatVersion == 0 && e.AvoidUntilMs != nil {
+		until := *e.AvoidUntilMs
+		if e.ExplicitUntilMs == nil || *e.ExplicitUntilMs < until {
+			e.ExplicitUntilMs = int64Ptr(until)
+		}
+	}
+	e.BucketFormatVersion = 1
 }
 
 // loadedBucketEntry carries the raw bytes next to the decoded value so CAS
@@ -946,14 +964,42 @@ func (s *ProxyHealthService) loadRedisBucketEntriesForAccounts(
 		}
 	}
 	entries := newBucketEntryMap()
-	for _, key := range keys {
-		loaded, err := s.getRedisBucketFailureEntry(ctx, key)
-		if err != nil {
-			return nil, err
+	if len(keys) == 0 {
+		return entries, nil
+	}
+	// T368：同批唯一桶键一次批读（Redis 走严格 Lua GET 批量脚本，保留 GET 的
+	// WRONGTYPE 失败语义；其他驱动走 GetJSONMany），替代逐 key GET 往返；错误
+	// 整体传播、缺键/过期视为无条目、坏 JSON 沿用存储层清理，半开租约仍由下方
+	// CAS 循环逐桶竞争，写入语义不变。
+	var raws []json.RawMessage
+	var err error
+	stateKeys := make([]string, len(keys))
+	for index, key := range keys {
+		stateKeys[index] = redisBucketStateKey(key)
+	}
+	if strict, ok := s.stateStore.(interface {
+		GetJSONManyStrict(context.Context, []string) ([]json.RawMessage, error)
+	}); ok {
+		raws, err = strict.GetJSONManyStrict(ctx, stateKeys)
+	} else {
+		raws, err = s.stateStore.GetJSONMany(ctx, stateKeys)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(raws) != len(keys) {
+		return nil, fmt.Errorf("上游桶批量读取返回数量不一致: got %d want %d", len(raws), len(keys))
+	}
+	for index, raw := range raws {
+		if len(raw) == 0 {
+			continue
 		}
-		if loaded != nil {
-			entries.Store(key, loaded)
+		var entry upstreamBucketFailureEntry
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			continue
 		}
+		entry.normalizeLegacyDeadline()
+		entries.Store(keys[index], &loadedBucketEntry{raw: raw, entry: entry})
 	}
 	return entries, nil
 }
@@ -970,6 +1016,7 @@ func (s *ProxyHealthService) getRedisBucketFailureEntry(ctx context.Context, key
 	if err := json.Unmarshal(raw, &entry); err != nil {
 		return nil, nil
 	}
+	entry.normalizeLegacyDeadline()
 	return &loadedBucketEntry{raw: raw, entry: entry}, nil
 }
 
@@ -985,15 +1032,19 @@ func rawOrMarshal(raw json.RawMessage, value any) (json.RawMessage, error) {
 }
 
 // redisBucketFailureEntryTTLMs mirrors redisBucketFailureEntryTtlMs: the
-// entry survives at least until the avoid/half-open deadlines plus one window.
+// entry survives at least until the avoid/half-open/explicit deadlines plus one window.
 func (s *ProxyHealthService) redisBucketFailureEntryTTLMs(entry *upstreamBucketFailureEntry, now int64, minimumTtlMs int64) int64 {
 	avoidRetentionMs := int64(0)
 	if entry.AvoidUntilMs != nil {
 		avoidRetentionMs = maxInt64(0, *entry.AvoidUntilMs-now) + s.opts.FailureWindowMs
 	}
+	explicitRetentionMs := int64(0)
+	if entry.ExplicitUntilMs != nil {
+		explicitRetentionMs = maxInt64(0, *entry.ExplicitUntilMs-now) + s.opts.FailureWindowMs
+	}
 	halfOpenRetentionMs := int64(0)
 	if entry.HalfOpenUntilMs != nil {
 		halfOpenRetentionMs = maxInt64(0, *entry.HalfOpenUntilMs-now) + s.opts.FailureWindowMs
 	}
-	return maxInt64(maxInt64(1, minimumTtlMs), maxInt64(avoidRetentionMs, halfOpenRetentionMs))
+	return maxInt64(maxInt64(1, minimumTtlMs), maxInt64(maxInt64(avoidRetentionMs, explicitRetentionMs), halfOpenRetentionMs))
 }

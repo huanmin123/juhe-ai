@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
 
@@ -209,6 +210,7 @@ func (a *GatewayKeyModelAttempt) renew() {
 	a.mu.Unlock()
 	renewed, err := a.store.RenewForeground(context.Background(), permit)
 	if err != nil {
+		gatewayusage.RecordGatewayKeyModelPermitFailureMetric("renew_failed")
 		a.mu.Lock()
 		a.logger.Warn(a.failureLogFields("foreground_permit_renew_failed", err, ""), "Key-model state 操作失败")
 		a.mu.Unlock()
@@ -216,6 +218,10 @@ func (a *GatewayKeyModelAttempt) renew() {
 		return
 	}
 	if renewed == nil {
+		gatewayusage.RecordGatewayKeyModelPermitFailureMetric("renew_lost")
+		a.mu.Lock()
+		a.logger.Warn(a.failureLogFields("foreground_permit_renew_lost", nil, ""), "Key-model state 操作失败")
+		a.mu.Unlock()
 		a.losePermit()
 		return
 	}
@@ -260,6 +266,7 @@ func (a *GatewayKeyModelAttempt) MarkPrecommit() {
 	go func() {
 		defer safego.Recover("gatewayaccounteffects.keymodelattempt.precommit_release")
 		if err := a.release(); err != nil {
+			gatewayusage.RecordGatewayKeyModelPermitFailureMetric("precommit_release_failed")
 			a.mu.Lock()
 			a.logger.Warn(a.failureLogFields("foreground_precommit_release_failed", err, ""), "Key-model state 操作失败")
 			a.mu.Unlock()
@@ -295,6 +302,7 @@ func (a *GatewayKeyModelAttempt) settle(ctx context.Context, outcome KeyModelOut
 		}
 		a.mu.Unlock()
 		settleErr = a.settleOnce(ctx, effective)
+		gatewayusage.RecordGatewayKeyModelPermitSettlementMetric(string(effective))
 		close(a.terminal)
 	})
 	// Node memoizes the terminal promise: every reporter observes the same
@@ -320,6 +328,7 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 	if a.route.IsMainProbe {
 		if err := a.store.RecordMainProbeFailure(ctx, a.route.Capability, a.snapshotPermit()); err != nil {
 			a.releaseSafely(ctx, KeyModelOutcomeUnknown)
+			gatewayusage.RecordGatewayKeyModelPermitFailureMetric("main_probe_fence_write_failed")
 			a.mu.Lock()
 			a.logger.Warn(a.failureLogFields("main_probe_fence_write_failed", err, ""), "Key-model state 操作失败")
 			a.mu.Unlock()
@@ -350,6 +359,7 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 	})
 	if err != nil {
 		a.releaseSafely(ctx, KeyModelOutcomeUnknown)
+		gatewayusage.RecordGatewayKeyModelPermitFailureMetric("failure_intent_write_failed")
 		a.mu.Lock()
 		a.logger.Warn(a.failureLogFields("key_model_failure_intent_write_failed", err, ""), "Key-model state 操作失败")
 		a.mu.Unlock()
@@ -416,6 +426,7 @@ func (a *GatewayKeyModelAttempt) release() error {
 
 func (a *GatewayKeyModelAttempt) releaseSafely(ctx context.Context, outcome KeyModelOutcome) {
 	if err := a.release(); err != nil {
+		gatewayusage.RecordGatewayKeyModelPermitFailureMetric("release_failed")
 		a.mu.Lock()
 		a.logger.Warn(a.failureLogFields("foreground_permit_release_failed", err, outcome), "Key-model state 操作失败")
 		a.mu.Unlock()

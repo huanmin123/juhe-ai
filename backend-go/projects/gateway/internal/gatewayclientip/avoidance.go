@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -221,16 +222,50 @@ func (a *Avoidance) OrderAccountsByClientIPAccountAvoidanceAsync(
 	}
 	freshAccounts := make([]gatewayruntimecache.OpenAIAccountSecret, 0, len(accounts))
 	avoidedAccounts := make([]gatewayruntimecache.OpenAIAccountSecret, 0)
-	for i := range accounts {
-		entry, err := a.getRedisAvoidanceEntry(ctx, avoidanceEntryKey(scope, accounts[i].ID))
-		if err != nil {
-			return AvoidanceOrderResult{}, err
+	batchStore, canBatch := a.store.(runtimeStateBatchStore)
+	const batchSize = 64
+	for start := 0; start < len(accounts); {
+		end := start + batchSize
+		if end > len(accounts) {
+			end = len(accounts)
 		}
-		if entry != nil && entry.FailureCount >= clientIPAccountAvoidanceActivationFailureThreshold {
-			avoidedAccounts = append(avoidedAccounts, accounts[i])
+		if !canBatch {
+			end = start + 1
+		}
+		entries := make([]avoidanceEntry, end-start)
+		found := make([]bool, end-start)
+		if canBatch {
+			keys := make([]string, end-start)
+			destinations := make([]any, end-start)
+			for i := start; i < end; i++ {
+				keys[i-start] = redisAvoidanceStateKey(avoidanceEntryKey(scope, accounts[i].ID))
+				destinations[i-start] = &entries[i-start]
+			}
+			var err error
+			found, err = batchStore.GetJSONBatch(ctx, keys, destinations)
+			if err != nil {
+				return AvoidanceOrderResult{}, err
+			}
+			if len(found) != len(keys) {
+				return AvoidanceOrderResult{}, fmt.Errorf("client IP avoidance batch returned %d results for %d keys", len(found), len(keys))
+			}
 		} else {
-			freshAccounts = append(freshAccounts, accounts[i])
+			entry, err := a.getRedisAvoidanceEntry(ctx, avoidanceEntryKey(scope, accounts[start].ID))
+			if err != nil {
+				return AvoidanceOrderResult{}, err
+			}
+			if entry != nil {
+				entries[0], found[0] = *entry, true
+			}
 		}
+		for i := start; i < end; i++ {
+			if found[i-start] && entries[i-start].FailureCount >= clientIPAccountAvoidanceActivationFailureThreshold {
+				avoidedAccounts = append(avoidedAccounts, accounts[i])
+			} else {
+				freshAccounts = append(freshAccounts, accounts[i])
+			}
+		}
+		start = end
 	}
 	result := avoidanceOrderFromSplit(accounts, freshAccounts, avoidedAccounts, modelPriority)
 	return result, nil
@@ -308,9 +343,25 @@ func (a *Avoidance) RememberPendingFailure(
 	tracker.PendingFailures = append(tracker.PendingFailures, pendingFailure)
 }
 
+// SameScope reports whether two trackers belong to the same client-IP
+// avoidance source (system account + API Key + client IP; the group is not
+// part of the scope). 跨组回退只在同来源时交接待确认失败，避免把其他来源
+// 的失败混入目标请求。
+func SameScope(source *AvoidanceTracker, target *AvoidanceTracker) bool {
+	if source == nil || target == nil || source.Scope == nil || target.Scope == nil {
+		return false
+	}
+	return avoidanceScopeKey(source.Scope) == avoidanceScopeKey(target.Scope)
+}
+
 // TransferPendingFailures mirrors transferClientIpAccountPendingFailures.
+// 只交接同作用域（系统账户、API Key、来源 IP）的待确认失败：跨组回退不改
+// 来源，组不入作用域；来源不同的目标 tracker 必须保持原样。
 func (a *Avoidance) TransferPendingFailures(source *AvoidanceTracker, target *AvoidanceTracker) {
 	if source == nil || target == nil || source.Scope == nil || target.Scope == nil || len(source.PendingFailures) == 0 {
+		return
+	}
+	if !SameScope(source, target) {
 		return
 	}
 	for _, failure := range source.PendingFailures {
@@ -324,6 +375,18 @@ func (a *Avoidance) TransferPendingFailures(source *AvoidanceTracker, target *Av
 		})
 	}
 	clearTrackerPendingFailures(source)
+}
+
+// DiscardPendingFailures 显式丢弃请求内待确认失败并返回被丢弃记录：用于请求因
+// 客户端取消或下游已结束而提前收尾、不会再有成功/失败结算的场景（T372）。不写
+// 长期状态，也不推进回避计数。
+func (a *Avoidance) DiscardPendingFailures(tracker *AvoidanceTracker) []AccountFailure {
+	if tracker == nil || len(tracker.PendingFailures) == 0 {
+		return nil
+	}
+	discarded := append([]AccountFailure(nil), tracker.PendingFailures...)
+	clearTrackerPendingFailures(tracker)
+	return discarded
 }
 
 // ConfirmAfterSuccess mirrors confirmClientIpAccountAvoidanceAfterSuccess.
@@ -608,7 +671,7 @@ func (a *Avoidance) setMemoryAvoidanceEntry(key string, value avoidanceEntry, tt
 // ---------------------------------------------------------------------------
 
 func redisAvoidanceStateKey(key string) string {
-	return "entry:" + key
+	return "entry:transport-v2:" + key
 }
 
 func (a *Avoidance) getRedisAvoidanceEntry(ctx context.Context, key string) (*avoidanceEntry, error) {

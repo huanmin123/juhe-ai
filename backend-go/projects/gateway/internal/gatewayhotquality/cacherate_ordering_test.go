@@ -5,6 +5,8 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
 // Cache-rate-aware within-tier ordering tests (design doc
@@ -679,14 +681,15 @@ func TestDecideHotQualityCandidateP95Regression(t *testing.T) {
 		crAssertOrder(t, crDecide(t, HotQualityModeCostFirst, candidates, nil, nil), "bucket-two", "bucket-five")
 	})
 
-	t.Run("tie without both buckets falls to account id", func(t *testing.T) {
+	t.Run("tie with mixed bucket presence orders known bucket first", func(t *testing.T) {
 		candidates := []HotQualityCandidatePayload{
 			hqCandidate("a-no-bucket", normalTier(), crSpeed(1_000, true, nil)),
 			hqCandidate("b-bucket-two", normalTier(), crSpeed(1_000, true, floatPtr(2))),
 		}
-		// P95 compares only when both sides carry it; the bucket must not leak
-		// into a one-sided comparison.
-		crAssertOrder(t, crDecide(t, HotQualityModeCostFirst, candidates, nil, nil), "a-no-bucket", "b-bucket-two")
+		// Exact-EWMA ties with mixed P95 presence form a total order (T366):
+		// known bucket indexes ascending, candidates without a bucket last.
+		// A one-sided bucket is never converted to EWMA milliseconds.
+		crAssertOrder(t, crDecide(t, HotQualityModeCostFirst, candidates, nil, nil), "b-bucket-two", "a-no-bucket")
 	})
 
 	t.Run("p95-only candidates compare buckets among themselves", func(t *testing.T) {
@@ -799,7 +802,7 @@ func TestDecideHotQualityCandidateCacheRateExplanation(t *testing.T) {
 func TestApplyCacheRateWindow(t *testing.T) {
 	apply := func(window CacheRateWindow) *HotQualitySelectionSnapshot {
 		snapshot := &HotQualitySelectionSnapshot{}
-		applyCacheRateWindow(snapshot, window)
+		applyCacheRateWindow(snapshot, window, gatewayusage.CacheAccountingInputIncludesCache)
 		return snapshot
 	}
 	valid := apply(CacheRateWindow{CacheReadTokens: 850_000, InputTokens: 1_000_000})
@@ -820,7 +823,61 @@ func TestApplyCacheRateWindow(t *testing.T) {
 		t.Fatalf("negative = %+v", negative)
 	}
 	// nil snapshots are a no-op (no snapshot → nothing to inject).
-	applyCacheRateWindow(nil, CacheRateWindow{CacheReadTokens: 1, InputTokens: 1})
+	applyCacheRateWindow(nil, CacheRateWindow{CacheReadTokens: 1, InputTokens: 1}, gatewayusage.CacheAccountingInputIncludesCache)
+}
+
+// TestApplyCacheRateWindowAnthropicDenominator locks T364's protocol semantic:
+// Anthropic 原生 Messages 的 input 不含缓存读写，分母为 input + read + write
+// （read > input 合法）；OpenAI 系与 Gemini 保持 input 分母（read > input 仍
+// 视为异常）。样本门同样使用有效分母。
+func TestApplyCacheRateWindowAnthropicDenominator(t *testing.T) {
+	window := CacheRateWindow{CacheReadTokens: 180_000, InputTokens: 200_000, CacheWriteTokens: 620_000}
+	anthropic := &HotQualitySelectionSnapshot{}
+	applyCacheRateWindow(anthropic, window, gatewayusage.CacheAccountingInputExcludesCache)
+	if anthropic.CacheHitRate == nil || *anthropic.CacheHitRate != 0.18 || anthropic.CacheWindowInputTokens != 1_000_000 {
+		t.Fatalf("anthropic = %+v", anthropic)
+	}
+	openAI := &HotQualitySelectionSnapshot{}
+	applyCacheRateWindow(openAI, window, gatewayusage.CacheAccountingInputIncludesCache)
+	if openAI.CacheHitRate == nil || *openAI.CacheHitRate != 0.9 || openAI.CacheWindowInputTokens != 200_000 {
+		t.Fatalf("openai = %+v", openAI)
+	}
+	// Anthropic 有效分母达门而普通 input 未达门 → 仍出率（门槛跟有效分母）。
+	smallInput := CacheRateWindow{CacheReadTokens: 90_000, InputTokens: 10_000}
+	atGate := &HotQualitySelectionSnapshot{}
+	applyCacheRateWindow(atGate, smallInput, gatewayusage.CacheAccountingInputExcludesCache)
+	if atGate.CacheHitRate == nil || *atGate.CacheHitRate != 0.9 || atGate.CacheWindowInputTokens != 100_000 {
+		t.Fatalf("anthropic effective gate = %+v", atGate)
+	}
+}
+
+// TestDecideHotQualityCandidateAnthropicDenominatorFlipsWinner replays the
+// T364/K1 ordering case end to end: 同层同速的 A/B 两账户，旧口径（read ÷
+// input）得到 A 90% > B 60%；按 Anthropic 完整分母后 A = 900k/5M = 18%、
+// B = 600k/1.6M = 37.5%，两种偏好都应改选 B。协议族来自候选投影，不来自
+// 窗口 map。
+func TestDecideHotQualityCandidateAnthropicDenominatorFlipsWinner(t *testing.T) {
+	windows := map[string]CacheRateWindow{
+		"acc-a": {CacheReadTokens: 900_000, InputTokens: 1_000_000, CacheWriteTokens: 3_100_000},
+		"acc-b": {CacheReadTokens: 600_000, InputTokens: 1_000_000},
+	}
+	build := func(protocolCode string) []HotQualityCandidatePayload {
+		withProtocol := func(candidate *HotQualityCandidate) {
+			candidate.ProtocolCode = protocolCode
+			crSpeed(1_000, true, nil)(candidate)
+		}
+		return []HotQualityCandidatePayload{
+			hqCandidate("acc-a", normalTier(), withProtocol),
+			hqCandidate("acc-b", normalTier(), withProtocol),
+		}
+	}
+	for _, mode := range []HotQualityRoutingMode{HotQualityModeCostFirst, HotQualityModeSpeedFirst} {
+		// Anthropic 原生 Messages：完整分母 18% < 37.5%，B 档位更高。
+		crAssertOrder(t, crDecide(t, mode, build("anthropic"), windows, nil), "acc-b", "acc-a")
+		// 对照：同一窗口按 OpenAI 已含缓存口径（read ÷ input）为 90% vs 60%，
+		// A 档位更高——分母选择确实来自协议投影而非窗口本身。
+		crAssertOrder(t, crDecide(t, mode, build("openai"), windows, nil), "acc-a", "acc-b")
+	}
 }
 
 // TestOrderGatewayAccountsByHotQualityCacheRateInjection proves the runtime

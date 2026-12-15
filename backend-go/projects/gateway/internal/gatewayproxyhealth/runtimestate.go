@@ -253,6 +253,15 @@ end
 redis.call('PEXPIRE', KEYS[1], ARGV[2])
 return 1
 `
+	// redisGetJSONManyStrictScript 一次往返逐 key GET：与 MGET 不同，遇到非字符串
+	// 键（WRONGTYPE）会像单 key GetJSON 一样失败，保持上游桶读失败关闭（T368）。
+	redisGetJSONManyStrictScript = `
+local values = {}
+for i = 1, #KEYS do
+  values[i] = redis.call('GET', KEYS[i]) or ''
+end
+return values
+`
 )
 
 const redisStateOperationTimeout = 3 * time.Second
@@ -354,6 +363,53 @@ func (s *RedisRuntimeStateStore) GetJSONMany(ctx context.Context, keys []string)
 	values, err := s.client.MGet(ctx, redisKeys...).Result()
 	if err != nil {
 		return nil, err
+	}
+	output := make([]json.RawMessage, len(redisKeys))
+	var malformed []string
+	for i, value := range values {
+		raw, ok := value.(string)
+		if !ok || raw == "" {
+			continue
+		}
+		if !json.Valid([]byte(raw)) {
+			malformed = append(malformed, redisKeys[i])
+			continue
+		}
+		output[i] = json.RawMessage(raw)
+	}
+	if len(malformed) > 0 {
+		// 损坏文档批量清理吞错补 Debug（第二批日志补齐 5）：条目有 PX TTL 兜底自愈。
+		if delErr := s.client.Del(ctx, malformed...).Err(); delErr != nil {
+			slog.Debug("网关运行时状态损坏文档批量清理失败（TTL 兜底自愈）",
+				"event", "gateway_runtime_state_cleanup_failed",
+				"keyPrefix", s.prefix,
+				"keyCount", len(malformed),
+				"error", delErr)
+		}
+	}
+	return output, nil
+}
+
+// GetJSONManyStrict 在单次 Lua 往返中逐 key GET：保留单 key GetJSON 对 WRONGTYPE
+// 的失败语义（MGET 会把非字符串键当缺失），缺键/过期返回 nil，坏 JSON 批量清理
+// （与 GetJSONMany 一致）。供上游桶批量读在必须失败关闭时使用（T368）。
+func (s *RedisRuntimeStateStore) GetJSONManyStrict(ctx context.Context, keys []string) ([]json.RawMessage, error) {
+	if len(keys) == 0 {
+		return []json.RawMessage{}, nil
+	}
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	redisKeys := make([]string, len(keys))
+	for i, key := range keys {
+		redisKeys[i] = s.key(key)
+	}
+	rawResult, err := s.client.Eval(ctx, redisGetJSONManyStrictScript, redisKeys).Result()
+	if err != nil {
+		return nil, err
+	}
+	values, ok := rawResult.([]interface{})
+	if !ok || len(values) != len(redisKeys) {
+		return nil, errors.New("Redis 运行时状态批量读取返回值无效")
 	}
 	output := make([]json.RawMessage, len(redisKeys))
 	var malformed []string

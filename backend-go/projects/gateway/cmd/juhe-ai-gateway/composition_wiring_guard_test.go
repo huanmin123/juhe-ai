@@ -102,6 +102,12 @@ var compositionWiringGuardEntries = []compositionWiringGuardEntry{
 		MissingImpact: "健康检查派发装配链在组合根断裂，attempt 级 SetDispatcher 必然拿到 nil，效果等同上一条缺口",
 	},
 	{
+		Identifier:    "chainKeyModelAdmission{healthDispatch: deps.KeyModelHealthDispatch, logger: logger}",
+		Name:          "chainKeyModelAdmission 生产 logger 注入",
+		Purpose:       "组合根把进程 slog 注入 chainKeyModelAdmission，Prepare 在调用方未传 Logger 时注入真实 Logger（T312 许可续租/结算失败可观测）",
+		MissingImpact: "Key 模型前台许可续租/释放失败回落 NopLogger，生产中无失败日志可查（T312 可观测性缺口回归）",
+	},
+	{
 		Identifier:    "streamUsageFallbackHookOf(req)",
 		Name:          "流式 usage 估算兜底 hook",
 		Purpose:       "把网关协议的 ApplyStreamUsageFallback 装配进 FinalizationDeps.UsageFallback（chain_v1.go，请求体事实在构造时捕获）",

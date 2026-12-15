@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
 // Gateway hot quality runtime mirroring
@@ -320,12 +322,23 @@ func OrderGatewayAccountsByHotQuality[T any](
 			payloads = append(payloads, orderedCandidatePayload[T]{account: account})
 		}
 		snapshots := make([]*HotQualitySnapshot, len(candidateScopes))
-		for index, scope := range candidateScopes {
-			snapshot, err := runtime.HotQualityStore.Get(ctx, scope, &nowMs)
+		if batchStore, ok := runtime.HotQualityStore.(HotQualityBatchStore); ok {
+			batchSnapshots, err := batchStore.GetMany(ctx, candidateScopes, &nowMs)
 			if err != nil {
 				return nil, err
 			}
-			snapshots[index] = snapshot
+			if len(batchSnapshots) != len(candidateScopes) {
+				return nil, fmt.Errorf("热质量批量读取返回数量不一致: got %d want %d", len(batchSnapshots), len(candidateScopes))
+			}
+			snapshots = batchSnapshots
+		} else {
+			for index, scope := range candidateScopes {
+				snapshot, err := runtime.HotQualityStore.Get(ctx, scope, &nowMs)
+				if err != nil {
+					return nil, err
+				}
+				snapshots[index] = snapshot
+			}
 		}
 		candidates := make([]HotQualityCandidate, len(group.accounts))
 		for index, account := range group.accounts {
@@ -338,6 +351,7 @@ func OrderGatewayAccountsByHotQuality[T any](
 				AccountID:         view.ID,
 				AccountRuntimeKey: runtimeKey,
 				RouteScopeKey:     routeScopeKey,
+				ProtocolCode:      view.ProtocolCode,
 				ConfigurationTier: GatewayAccountConfigurationTier{
 					ModelMatchRank:             modelRank(view, input.ModelPriorityRankByAccountID),
 					FallbackEnabled:            view.FallbackEnabled,
@@ -360,7 +374,7 @@ func OrderGatewayAccountsByHotQuality[T any](
 			// the physical account ID never mutates shared store state.
 			if input.CacheRates != nil {
 				if window, ok := input.CacheRates[view.ID]; ok {
-					applyCacheRateWindow(candidates[index].HotQuality, window)
+					applyCacheRateWindow(candidates[index].HotQuality, window, gatewayusage.CacheAccountingForProtocolCode(view.ProtocolCode))
 				}
 			}
 			payloads[index].base = candidates[index]
@@ -627,18 +641,24 @@ func orderedPayloadsFromDecision[T any](
 	candidates []HotQualityCandidate,
 	ordered []HotQualityCandidate,
 ) ([]orderedCandidatePayload[T], error) {
+	// 候选规模与决策输出同阶：先建 runtime key→首个下标索引，避免对每个
+	// 有序候选重复全量扫描（T365）。重复 runtime key 保留首个下标，与旧
+	// 线性查找的命中语义一致。
+	indexByRuntimeKey := make(map[string]int, len(candidates))
+	for index, candidate := range candidates {
+		if _, exists := indexByRuntimeKey[candidate.AccountRuntimeKey]; exists {
+			continue
+		}
+		indexByRuntimeKey[candidate.AccountRuntimeKey] = index
+	}
 	result := make([]orderedCandidatePayload[T], 0, len(ordered))
 	for _, orderedCandidate := range ordered {
-		matchIndex := -1
-		for index, candidate := range candidates {
-			if candidate.AccountRuntimeKey == orderedCandidate.AccountRuntimeKey {
-				matchIndex = index
-				break
-			}
-		}
-		if matchIndex < 0 {
+		matchIndex, ok := indexByRuntimeKey[orderedCandidate.AccountRuntimeKey]
+		if !ok {
 			return nil, fmt.Errorf("热质量候选缺少账号 %s", orderedCandidate.AccountRuntimeKey)
 		}
+		// payloads 与 candidates 由调用方保证平行同长（旧线性查找同样按
+		// candidates 下标直接索引 payloads）。
 		result = append(result, payloads[matchIndex])
 	}
 	return result, nil

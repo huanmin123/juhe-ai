@@ -133,6 +133,7 @@ func (s *ProxyHealthService) recordGatewayUpstreamBucketFailureKey(
 	reason string,
 ) keyFailureOutcome {
 	now := s.nowMs()
+	observation := s.nextObservation(now)
 	current, currentOK := s.getMemoryEntry(key)
 	var currentPtr *upstreamBucketFailureEntry
 	if currentOK {
@@ -146,13 +147,17 @@ func (s *ProxyHealthService) recordGatewayUpstreamBucketFailureKey(
 	distinctAccountCount := distinctSampleCount(accountSamples)
 	halfOpenProbeFailed := isHalfOpenProbeForAccount(currentPtr, account.ID, now)
 	suspected := halfOpenProbeFailed || distinctAccountCount >= int64(s.opts.DistinctAccountThreshold)
+	latestFailure := latestGatewayUpstreamBucketFailureObservation(currentPtr, observation)
 	entry := upstreamBucketFailureEntry{
-		Key:             key,
-		Reason:          reason,
-		AccountSamples:  accountSamples,
-		FailureCount:    current.FailureCount + 1,
-		FirstFailedAtMs: firstFailedAtOrDefault(currentPtr, now),
-		LastFailedAtMs:  now,
+		Key:                   key,
+		Reason:                reason,
+		AccountSamples:        accountSamples,
+		FailureCount:          current.FailureCount + 1,
+		FirstFailedAtMs:       firstFailedAtOrDefault(currentPtr, now),
+		LastFailedAtMs:        latestFailure.observedAtMs,
+		LastFailureGeneration: latestFailure.generation,
+		BucketFormatVersion:   1,
+		ExplicitUntilMs:       explicitUntilOf(currentPtr),
 	}
 	if suspected {
 		entry.AvoidUntilMs = int64Ptr(maxInt64(avoidUntilOrDefault(currentPtr, 0), now+s.opts.AvoidTTLms))
@@ -211,6 +216,8 @@ func (s *ProxyHealthService) recordGatewayUpstreamBucketFailureKeyAsync(
 			FirstFailedAtMs:       firstFailedAtOrDefault(current, now),
 			LastFailedAtMs:        latestFailure.observedAtMs,
 			LastFailureGeneration: latestFailure.generation,
+			BucketFormatVersion:   1,
+			ExplicitUntilMs:       explicitUntilOf(current),
 		}
 		if suspected {
 			entry.AvoidUntilMs = int64Ptr(maxInt64(avoidUntilOrDefault(current, 0), now+s.opts.AvoidTTLms))
@@ -321,13 +328,15 @@ func (s *ProxyHealthService) SuppressGatewayUpstreamBucketLocallyForSeconds(
 				AccountSample{AccountID: gatewayFailureEvidenceAccountID(account), FailedAtMs: now}),
 			now, s.opts.FailureWindowMs, s.opts.MaxAccountSamples)
 		entry := upstreamBucketFailureEntry{
-			Key:             key,
-			Reason:          reason,
-			AccountSamples:  accountSamples,
-			FailureCount:    current.FailureCount + 1,
-			FirstFailedAtMs: firstFailedAtOrDefault(currentPtr, now),
-			LastFailedAtMs:  now,
-			AvoidUntilMs:    int64Ptr(maxInt64(avoidUntilOrDefault(currentPtr, 0), avoidUntilMs)),
+			Key:                 key,
+			Reason:              reason,
+			AccountSamples:      accountSamples,
+			FailureCount:        current.FailureCount + 1,
+			FirstFailedAtMs:     firstFailedAtOrDefault(currentPtr, now),
+			LastFailedAtMs:      now,
+			BucketFormatVersion: 1,
+			AvoidUntilMs:        int64Ptr(maxInt64(avoidUntilOrDefault(currentPtr, 0), avoidUntilMs)),
+			ExplicitUntilMs:     int64Ptr(maxInt64(explicitUntilOrDefault(currentPtr, 0), avoidUntilMs)),
 		}
 		effectiveAvoidUntilMs = maxInt64(effectiveAvoidUntilMs, *entry.AvoidUntilMs)
 		s.setMemoryEntry(key, entry, ttlMs+s.opts.FailureWindowMs)
@@ -390,7 +399,9 @@ func (s *ProxyHealthService) SuppressGatewayUpstreamBucketForSecondsAsync(
 				FirstFailedAtMs:       firstFailedAtOrDefault(current, now),
 				LastFailedAtMs:        latestFailure.observedAtMs,
 				LastFailureGeneration: latestFailure.generation,
+				BucketFormatVersion:   1,
 				AvoidUntilMs:          int64Ptr(maxInt64(avoidUntilOrDefault(current, 0), avoidUntilMs)),
+				ExplicitUntilMs:       int64Ptr(maxInt64(explicitUntilOrDefault(current, 0), avoidUntilMs)),
 			}
 			ttl := s.redisBucketFailureEntryTTLMs(&entry, now, ttlMs+s.opts.FailureWindowMs)
 			return entry, ttl, suppressMutation{}, nil
@@ -437,20 +448,43 @@ func findProxyKeyForLog(bucketKeys []string) *string {
 // Success cleanup.
 
 // RecordGatewayUpstreamBucketSuccess mirrors recordGatewayUpstreamBucketSuccess.
+// 完整成功只清理自动 transport 怀疑；用户显式策略写入的期限仍在有效期内时
+// 保留条目，自动成功不得提前解除（短窗口设计 §7）。内存路径与 Redis CAS 一致：
+// 判断与删除在单次持锁内完成，返回是否真实清理了条目（T371）。
 func (s *ProxyHealthService) RecordGatewayUpstreamBucketSuccess(
 	account gatewayruntimecache.OpenAIAccountSecret,
 	options FailureRecordOptions,
 ) bool {
-	existed := false
+	cleared := false
+	successObservation := s.nextObservation(s.nowMs())
 	for _, key := range GatewayUpstreamBucketKeys(account, options.BucketScope) {
-		if _, ok := s.getMemoryEntry(key); ok {
-			existed = true
+		if s.clearMemoryBucketAfterSuccessObservation(key, successObservation) {
+			cleared = true
 		}
-		s.mu.Lock()
-		s.deleteMemoryEntryLocked(key)
-		s.mu.Unlock()
 	}
-	return existed
+	return cleared
+}
+
+// clearMemoryBucketAfterSuccessObservation 在单次持锁内完成读取、显式期限/迟到
+// 失败比较与删除，避免并发失败在比较之后写入的新条目被迟到成功删除。
+func (s *ProxyHealthService) clearMemoryBucketAfterSuccessObservation(
+	key string,
+	successObservation upstreamBucketMutationObservation,
+) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.getMemoryEntryLocked(key)
+	if !ok {
+		return false
+	}
+	// 与 Redis CAS 路径同语义：显式策略期限保护 + 观察点之后的新失败
+	// 不被迟到成功抹掉（T363 复审 B-2）。
+	if explicitAvoidActive(current, successObservation.observedAtMs) ||
+		gatewayUpstreamBucketFailureOccurredAfterObservation(current, successObservation) {
+		return false
+	}
+	s.deleteMemoryEntryLocked(key)
+	return true
 }
 
 // RecordGatewayUpstreamBucketSuccessAsync mirrors the Redis variant.
@@ -496,6 +530,9 @@ func (s *ProxyHealthService) clearRedisBucketAfterSuccessObservation(
 	if current == nil || gatewayUpstreamBucketFailureOccurredAfterObservation(current.entry, successObservation) {
 		return false, nil
 	}
+	if explicitAvoidActive(current.entry, successObservation.observedAtMs) {
+		return false, nil
+	}
 	observedFailureEvidence := current.entry
 	for attempt := 0; attempt < s.opts.CASMaxAttempts; attempt++ {
 		applied, err := s.stateStore.CompareDeleteJSON(ctx, redisBucketStateKey(key), current.raw)
@@ -513,6 +550,7 @@ func (s *ProxyHealthService) clearRedisBucketAfterSuccessObservation(
 			return false, nil
 		}
 		if gatewayUpstreamBucketFailureOccurredAfterObservation(current.entry, successObservation) ||
+			explicitAvoidActive(current.entry, successObservation.observedAtMs) ||
 			!sameGatewayUpstreamBucketFailureEvidence(observedFailureEvidence, current.entry) {
 			return false, nil
 		}
@@ -549,6 +587,28 @@ func avoidUntilOrDefault(current *upstreamBucketFailureEntry, fallback int64) in
 		return *current.AvoidUntilMs
 	}
 	return fallback
+}
+
+// explicitUntilOf 返回条目保留的显式策略期限指针（nil = 无显式期限）。
+func explicitUntilOf(current *upstreamBucketFailureEntry) *int64 {
+	if current == nil || current.ExplicitUntilMs == nil {
+		return nil
+	}
+	value := *current.ExplicitUntilMs
+	return &value
+}
+
+func explicitUntilOrDefault(current *upstreamBucketFailureEntry, fallback int64) int64 {
+	if current != nil && current.ExplicitUntilMs != nil {
+		return *current.ExplicitUntilMs
+	}
+	return fallback
+}
+
+// explicitAvoidActive 报告显式策略期限是否仍有效；成功清理遇到该状态必须
+// 保留条目（自动 transport 成功不能提前解除用户显式 TTL）。
+func explicitAvoidActive(entry upstreamBucketFailureEntry, now int64) bool {
+	return entry.ExplicitUntilMs != nil && *entry.ExplicitUntilMs > now
 }
 
 func distinctSampleCount(samples []AccountSample) int64 {
@@ -622,6 +682,7 @@ func sameGatewayUpstreamBucketFailureEvidence(left, right upstreamBucketFailureE
 		left.FirstFailedAtMs == right.FirstFailedAtMs &&
 		left.LastFailedAtMs == right.LastFailedAtMs &&
 		avoidUntilEqual(left.AvoidUntilMs, right.AvoidUntilMs) &&
+		avoidUntilEqual(left.ExplicitUntilMs, right.ExplicitUntilMs) &&
 		sameGatewayUpstreamBucketMutationGeneration(left.LastFailureGeneration, right.LastFailureGeneration) &&
 		sameGatewayUpstreamBucketAccountSamples(left.AccountSamples, right.AccountSamples)
 }

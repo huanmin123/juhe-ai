@@ -120,6 +120,7 @@ export function placeholderTrendRow(id: string, options: {
     status: option.status,
     accessType: option.accessType ?? selection?.accessType,
     rangeUsage: zeroUsageSummary(),
+    cacheReadRate: 0,
     dailyUsage: options.dateKeys.map((statDate) => ({ ...zeroUsageSummary(), statDate })),
     authorizationUsageAvailable: false,
     authorizationCount: 0,

@@ -478,6 +478,13 @@ type ProxyHealthPort interface {
 	OrderAsync(ctx context.Context, accounts []AccountCandidate, modelPriority *ModelPriority) (ProxyHealthOrder, error)
 	// RecordFailureAsync mirrors recordGatewayProxyFailureAsync.
 	RecordFailureAsync(ctx context.Context, account AccountCandidate, message string) error
+	// RecordUpstreamFailureAsync 记录已到达上游后的共同传输失败（T363）：
+	// 只写 upstream 桶作用域（baseUrl / provider），供多账户短窗聚合后置；
+	// 代理建立失败与完整 HTTP 响应不进入本口。
+	RecordUpstreamFailureAsync(ctx context.Context, account AccountCandidate, message string) error
+	// RecordUpstreamSuccessAsync 完整成功交付后清理同账号 upstream 桶运行态；
+	// 用户显式策略期限由服务侧保护，不会被普通成功提前解除。
+	RecordUpstreamSuccessAsync(ctx context.Context, account AccountCandidate) error
 }
 
 // ---------------------------------------------------------------------------

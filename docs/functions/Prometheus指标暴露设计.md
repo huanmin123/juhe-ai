@@ -48,6 +48,8 @@
 | `juhe_ai_build_info` | gauge | `service`、`version`、`commit`、`schema_revision`、`instance_id` | 构建身份（值恒 1）；gateway 与 jobs 共用族，`service` 区分 `juhe-ai`/`jobs`，`instance_id` 为实例标识 |
 | `juhe_ai_gateway_upstream_failures_total` | counter | `failure_class`、`reason_class`、`status_class` | 网关上游失败分类计数，用于区分"尚无失败"与"实现未暴露"的恒定契约信号保留在该族暴露面内 |
 | `juhe_ai_gateway_first_output_duration_seconds` | histogram | `method` | 首输出（首 token / 首响应）耗时直方图 |
+| `juhe_ai_gateway_key_model_permit_settlements_total` | counter | `service`、`outcome` | Key 模型前台许可终态结算计数（T312）；`outcome` 仅 `complete_success` / `upstream_not_complete` / `unknown` 三值，许可丢失时有效结果归 `unknown`。进程启动预创建全部三值零序列 |
+| `juhe_ai_gateway_key_model_permit_failures_total` | counter | `service`、`stage` | Key 模型前台许可续租/结算失败计数（T312）；`stage` 仅 `renew_failed` / `renew_lost` / `precommit_release_failed` / `release_failed` / `main_probe_fence_write_failed` / `failure_intent_write_failed` / `other` 七值。进程启动预创建全部七值零序列 |
 | `juhe_ai_audit_log_captured_dropped_total` | counter | `service` | 审计日志捕获丢弃计数（活跃捕获超限等），只暴露丢弃事实，不承载正文 |
 | `juhe_ai_operation_log_dropped_total` | counter | `service` | 操作日志投递丢弃计数 |
 | `juhe_ai_audit_log_persist_duration_seconds` | histogram | `service`、`result` | F3 审计单条持久化耗时直方图（租约续期 + 行写入 + 热搜追加；`result` 取 `ok/error/panic`）。**懒注册族**：首条记录持久化时才注册，生产自 T264 关闭审计采集后序列恒不存在；2026-12-14 起告警不再依赖本族（改用 `juhe_ai_log_writer_persist_failures_total`），族本身保留不动 |
@@ -101,6 +103,7 @@
   - `juhe_ai_build_info`：每个进程 1 序列；gateway/jobs 各按实例数计。
   - `juhe_ai_jobs_task_runs_total`：注册任务数 × 状态数（3 终态）；`juhe_ai_jobs_task_last_success_timestamp_seconds`：注册任务数（仅出现过的 job_name/job_type 组合）。
 - `stream`（2026-12-14 登记，T351）：写租约与持久化失败族的链标签，仅有界两值 `audit`（F3 审计链）/ `operation`（F4 操作日志链）；`revives_total` 的 `result` 仅有界两值 `success/error`，`persist_failures_total` 的 `result` 仅有界两值 `error/panic`。`stream="operation"` 子序列在 F4 关闭态（系统 API 未启用、写租约 keeper 为 nil）整体缺席，不造零值假序列。
+- `juhe_ai_gateway_key_model_permit_*`（2026-12-15 登记，T312）：key-model permit 结算/失败族无请求身份、capability hash、模型或错误正文标签；`settlements_total` 的 `outcome` 三值、`failures_total` 的 `stage` 七值，单实例固定 10 序列（启动即预创建零值序列，告警不依赖首条许可事件）。未知标签值分别收敛到 `unknown` / `other`。
 - 写租约六族序列上界（单实例固定值，不随流量增长）：`lease_valid`、`renew_age_seconds`、`renew_failures_total`、`lease_lost_total` 各 ≤2（`stream` 两值，F4 关闭态为 1）；`revives_total`、`persist_failures_total` 各 ≤4（`stream` × `result` 笛卡尔积，F4 关闭态为 2）。
 - 指标不含任何请求内容、追踪号或凭据；错误正文只允许进入分类词表，不允许进入标签或指标名。
 - 队列深度类指标（2026-10-16 裁决）**暂缓**：队列对象、生命周期与既有原子计数 seam 未登记前不新增族；明确后按本节流程补登基数与语义再实现。

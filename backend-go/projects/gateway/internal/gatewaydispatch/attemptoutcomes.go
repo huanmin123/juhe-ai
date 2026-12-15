@@ -168,9 +168,12 @@ func sessionAffinitySameLayer(accounts []AccountCandidate, ownerID string, succe
 }
 
 // rememberUpstreamAttemptFailure 结算现场构造来源避让 AccountFailure（调度慢
-// 失败直切与墙钟收尾修复设计 §3 B1）：回调未注入（测试/内部派发）不记账；
-// 状态码取自结算后的 lastAttempt（传输失败无状态码保持 nil），消息优先取
-// lastAttempt.Message，缺失回落调用方给定的原始错误文案。
+// 失败直切与墙钟收尾修复设计 §3 B1；2026-12-15 裁决收紧为真实传输失败）：
+// 只有连接/首字节超时/读取中断/帧不完整等已证实的上游传输失败进入跨请求累计；
+// 完整 HTTP 响应、代理建立失败、客户端取消、诊断流量与内部派发均不记账。
+// 回调未注入（测试/内部派发）时 no-op；状态码取自结算后的 lastAttempt（传输
+// 失败无状态码保持 nil），消息优先取 lastAttempt.Message，缺失回落调用方给定
+// 的原始错误文案。
 func rememberUpstreamAttemptFailure(args *FetchFirstAvailableUpstreamArgs, account AccountCandidate, upstreamURL, errorPhase string, lastAttempt *UpstreamAttempt, fallbackMessage string) {
 	if args == nil || args.RememberUpstreamAttemptFailure == nil {
 		return
@@ -420,9 +423,10 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 		settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, false, "failed_response_handle_error")
 		return responseKindContinue, responseStopNone, handleErr
 	}
-	// B1 记账（调度慢失败直切与墙钟收尾修复设计 §3）：上游归因响应失败在
-	// 结算点记入来源避让 PendingFailures，透传与跳过两臂同为上游归因失败。
-	rememberUpstreamAttemptFailure(in.args, c.account, c.upstreamURL, "upstream_response", failedResponseResult.LastAttempt, "")
+	// 完整非 2xx 响应失败（透传）不是跨请求来源回避证据（IP级账号回避与自动
+	// 切号设计「不记录回避的场景」，2026-12-15 裁决）：请求内慢失败直切/换号
+	// 仍由 FailedResponseResult 驱动，但不写 PendingFailures；2xx 协议失败在
+	// 响应层终结，同样不写。
 	explicitPolicyFailure := failedResponseResult.Action != FailedResponseActionReturnResponse &&
 		failedResponseResult.FailureKind == FailureKindExplicitPolicy
 	if failedResponseResult.Action != FailedResponseActionReturnResponse {
@@ -849,14 +853,23 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 	if requestErrorResult.LastAttempt != nil {
 		*in.lastAttempt = requestErrorResult.LastAttempt
 	}
-	// B1 记账（调度慢失败直切与墙钟收尾修复设计 §3）：上游归因传输失败在
-	// 结算点记入来源避让 PendingFailures；downstream_closed 分支（上方中止臂）
-	// 无上游失败不记。代理链路失败（连接 / TLS 握手 / CONNECT 隧道拒绝）归因
-	// 代理链路而非 IP-账号传输关系（IP级账号回避与自动切号设计「不记录回避的
-	// 场景」），不得写入来源避让待提交列表；普通上游 started transport failure
-	// 仍按 B1 记账。
+	// B1 记账（调度慢失败直切与墙钟收尾修复设计 §3；2026-12-15 裁决：只有真实
+	// 传输失败进入跨请求累计）：上游归因传输失败在结算点记入来源避让
+	// PendingFailures；downstream_closed 分支（上方中止臂）无上游失败不记。
+	// 代理链路失败（连接 / TLS 握手 / CONNECT 隧道拒绝）归因代理链路而非
+	// IP-账号传输关系（IP级账号回避与自动切号设计「不记录回避的场景」），
+	// 不得写入来源避让待提交列表；普通上游 started transport failure 仍按 B1
+	// 记账。完整 HTTP 响应失败在响应臂结算，不在本函数累计。
 	if !proxyAttributed {
 		rememberUpstreamAttemptFailure(in.args, c.account, c.upstreamURL, "upstream_request", *in.lastAttempt, err.Error())
+	}
+	// T363/F1：已到达上游后的共同传输失败写入 upstream 桶作用域（baseUrl /
+	// provider），多账号短窗聚合后由排序同层后置；代理链路建立失败、拨号阶段
+	// （未到达上游）、客户端取消、本地/策略失败与诊断流量不写共享桶。写入是
+	// 运行态健康旁路，失败不影响本次请求的交付与结算。
+	if e.ProxyHealth != nil && !proxyAttributed && !dialPhaseTransportFailure && signal.Err() == nil &&
+		!gatewayusage.IsAccountDiagnosticTrafficSource(usageContext.TrafficSource) {
+		_ = e.ProxyHealth.RecordUpstreamFailureAsync(ctx, c.account, "upstream_transport_failure")
 	}
 	if requestErrorResult.Action == FailedResponseActionSkipAccount {
 		if *in.lastAttempt != nil {

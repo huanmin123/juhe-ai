@@ -30,6 +30,14 @@ func (errorProxyHealthPort) RecordFailureAsync(context.Context, AccountCandidate
 	return nil
 }
 
+func (errorProxyHealthPort) RecordUpstreamFailureAsync(context.Context, AccountCandidate, string) error {
+	return nil
+}
+
+func (errorProxyHealthPort) RecordUpstreamSuccessAsync(context.Context, AccountCandidate) error {
+	return nil
+}
+
 type errorClientIPAvoidancePort struct{}
 
 func (errorClientIPAvoidancePort) OrderAsync(context.Context, []AccountCandidate, ClientIPAvoidanceScope, *gatewayrouting.GatewayAccountModelPriority) (AvoidanceOrder, error) {

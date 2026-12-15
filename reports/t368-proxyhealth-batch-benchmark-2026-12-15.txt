@@ -1,0 +1,12 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproxyhealth
+cpu: Apple M4 Pro
+BenchmarkT368ProxyHealthBucketRead/n=130/batch-14   	       3	   1556472 ns/op	 3004613 B/op	   16227 allocs/op
+BenchmarkT368ProxyHealthBucketRead/n=130/sequential-14         	       3	   6953167 ns/op	 1671594 B/op	   14967 allocs/op
+BenchmarkT368ProxyHealthBucketRead/n=1000/batch-14             	       3	   8591833 ns/op	24144674 B/op	  119041 allocs/op
+BenchmarkT368ProxyHealthBucketRead/n=1000/sequential-14        	       3	  31374819 ns/op	15125480 B/op	  114229 allocs/op
+BenchmarkT368ProxyHealthBucketRead/n=3000/batch-14             	       3	  23583347 ns/op	74158314 B/op	  355241 allocs/op
+BenchmarkT368ProxyHealthBucketRead/n=3000/sequential-14        	       3	  87972375 ns/op	47261821 B/op	  342272 allocs/op
+PASS
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproxyhealth	1.199s

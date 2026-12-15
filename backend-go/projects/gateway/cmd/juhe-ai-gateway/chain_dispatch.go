@@ -76,6 +76,14 @@ func (d *degradedProxyHealth) RecordFailureAsync(context.Context, gatewaydispatc
 	return nil
 }
 
+func (d *degradedProxyHealth) RecordUpstreamFailureAsync(context.Context, gatewaydispatch.AccountCandidate, string) error {
+	return nil
+}
+
+func (d *degradedProxyHealth) RecordUpstreamSuccessAsync(context.Context, gatewaydispatch.AccountCandidate) error {
+	return nil
+}
+
 // degradedHotQuality implements gatewaydispatch.HotQualityPort with the
 // "hot quality runtime absent" semantics: no re-ranking, no exploration
 // reservation.

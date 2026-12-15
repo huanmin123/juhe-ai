@@ -91,6 +91,7 @@ type HotQualityCandidate struct {
 	AccountID          string
 	AccountRuntimeKey  string
 	RouteScopeKey      string
+	ProtocolCode       string
 	ConfigurationTier  GatewayAccountConfigurationTier
 	StableBindingOrder int
 	HotQuality         *HotQualitySelectionSnapshot

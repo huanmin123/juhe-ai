@@ -1011,14 +1011,15 @@ func TestW1ClientIPAccountAvoidanceRememberFunc(t *testing.T) {
 }
 
 // TestW1ConfirmClientIPAccountAvoidanceAfterSuccess 覆盖 B2 成功侧确认（调度
-// 慢失败直切与墙钟收尾修复设计 §3）：诊断流量与组件缺席跳过；两次请求各一次
-// 失败确认后按既有阈值生效沉底。
+// 慢失败直切与墙钟收尾修复设计 §3，2026-12-15 裁决）：诊断流量与组件缺席跳过；
+// 获胜账户清除既有避让记录并跳过自身待确认失败，其余账户失败照常累计，两次
+// 后仍按既有阈值沉底。
 func TestW1ConfirmClientIPAccountAvoidanceAfterSuccess(t *testing.T) {
 	loop, _ := w1LoopWithEngine(t, &w1FakeLocks{})
 	diagnostic := &gatewaypreauth.DispatchContext{}
 	diagnostic.UsageContext.TrafficSource = "manual_account_test"
-	loop.confirmClientIPAccountAvoidanceAfterSuccess(context.Background(), diagnostic)
-	loop.confirmClientIPAccountAvoidanceAfterSuccess(context.Background(), loop.current)
+	loop.confirmClientIPAccountAvoidanceAfterSuccess(context.Background(), diagnostic, "acc_1")
+	loop.confirmClientIPAccountAvoidanceAfterSuccess(context.Background(), loop.current, "acc_1")
 	avoidance, err := gatewayclientip.NewAvoidance(gatewayclientip.AvoidanceOptions{})
 	if err != nil {
 		t.Fatalf("NewAvoidance = %v", err)
@@ -1030,20 +1031,117 @@ func TestW1ConfirmClientIPAccountAvoidanceAfterSuccess(t *testing.T) {
 		{ID: "acc_1", Priority: 5},
 		{ID: "acc_2", Priority: 1},
 	}
-	// 请求 1：中途一次上游归因失败 → 成功确认（FailureCount=1 < 2 不生效）。
+	// 预置：acc_1 已两次失败确认达阈值，下一请求成功交付 acc_1 时必须清除。
+	for i := 0; i < 2; i++ {
+		tracker := avoidance.CreateAvoidanceTracker(scope)
+		avoidance.RememberPendingFailure(tracker, "acc_1", "Acc 1", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request"})
+		avoidance.ConfirmAfterFinalFailure(tracker, nil)
+	}
+	if ordered := avoidance.OrderAccountsByClientIPAccountAvoidance(accounts, scope, nil); !ordered.Applied {
+		t.Fatalf("预置 acc_1 避让未生效: %+v", ordered)
+	}
+
+	// 请求 1：acc_1 自身早先失败（成功后被取信跳过），acc_2 一次传输失败确认。
 	loop.current.ClientIPAccountAvoidance = avoidance.CreateAvoidanceTracker(scope)
 	loop.current.ActiveGatewaySettings = gatewayruntimecache.GatewaySettings{}
-	avoidance.RememberPendingFailure(loop.current.ClientIPAccountAvoidance.(*gatewayclientip.AvoidanceTracker), "acc_1", "Acc 1", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request"})
-	loop.confirmClientIPAccountAvoidanceAfterSuccess(context.Background(), loop.current)
-	if ordered := avoidance.OrderAccountsByClientIPAccountAvoidance(accounts, scope, nil); ordered.Applied {
-		t.Fatalf("一次确认低于阈值不得沉底: %+v", ordered)
-	}
-	// 请求 2：再一次失败确认 → FailureCount=2 生效沉底。
-	loop.current.ClientIPAccountAvoidance = avoidance.CreateAvoidanceTracker(scope)
-	avoidance.RememberPendingFailure(loop.current.ClientIPAccountAvoidance.(*gatewayclientip.AvoidanceTracker), "acc_1", "Acc 1", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request"})
-	loop.confirmClientIPAccountAvoidanceAfterSuccess(context.Background(), loop.current)
+	currentTracker := loop.current.ClientIPAccountAvoidance.(*gatewayclientip.AvoidanceTracker)
+	avoidance.RememberPendingFailure(currentTracker, "acc_1", "Acc 1", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request"})
+	avoidance.RememberPendingFailure(currentTracker, "acc_2", "Acc 2", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request"})
+	loop.confirmClientIPAccountAvoidanceAfterSuccess(context.Background(), loop.current, "acc_1")
 	ordered := avoidance.OrderAccountsByClientIPAccountAvoidance(accounts, scope, nil)
-	if !ordered.Applied || len(ordered.AvoidedAccountIDs) != 1 || ordered.AvoidedAccountIDs[0] != "acc_1" {
-		t.Fatalf("两次确认后应沉底: %+v", ordered)
+	if ordered.Applied {
+		t.Fatalf("成功账户清理后 acc_1 不应仍被避让: %+v", ordered)
 	}
+	failureCount := map[string]int{}
+	for _, row := range avoidance.SnapshotForTest() {
+		failureCount[row.AccountID] = row.FailureCount
+	}
+	if _, ok := failureCount["acc_1"]; ok {
+		t.Fatalf("acc_1 既有避让记录未清除: %+v", failureCount)
+	}
+	if failureCount["acc_2"] != 1 {
+		t.Fatalf("acc_2 待确认失败应计 1 次: %+v", failureCount)
+	}
+
+	// 请求 2：acc_2 再失败一次并在请求失败终态确认 → FailureCount=2 生效沉底。
+	tracker2 := avoidance.CreateAvoidanceTracker(scope)
+	avoidance.RememberPendingFailure(tracker2, "acc_2", "Acc 2", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request"})
+	if _, err := avoidance.ConfirmAfterFinalFailureAsync(context.Background(), tracker2, &loop.current.ActiveGatewaySettings); err != nil {
+		t.Fatalf("ConfirmAfterFinalFailureAsync: %v", err)
+	}
+	ordered = avoidance.OrderAccountsByClientIPAccountAvoidance(accounts, scope, nil)
+	if !ordered.Applied || len(ordered.AvoidedAccountIDs) != 1 || ordered.AvoidedAccountIDs[0] != "acc_2" {
+		t.Fatalf("两次确认后 acc_2 应沉底: %+v", ordered)
+	}
+}
+
+// TestW1TransferClientIPAccountAvoidancePending 覆盖跨组回退交接（I2/T362）：
+// 同来源（系统账户、API Key、来源 IP；组不入作用域）才交接并去重覆盖，异来源、
+// 诊断流量与组件缺席不交接。
+func TestW1TransferClientIPAccountAvoidancePending(t *testing.T) {
+	loop, _ := w1LoopWithEngine(t, &w1FakeLocks{})
+	avoidance, err := gatewayclientip.NewAvoidance(gatewayclientip.AvoidanceOptions{})
+	if err != nil {
+		t.Fatalf("NewAvoidance = %v", err)
+	}
+	defer avoidance.Close()
+	loop.c.preauth.AccountAvoidance = avoidance
+
+	source := &gatewaypreauth.DispatchContext{}
+	source.UsageContext.TrafficSource = "gateway"
+	sourceScope := gatewayclientip.AvoidanceScopeInput{SystemAccountID: "sys_1", GroupID: "grp_a", APIKeyID: "key_1", ClientIP: "203.0.113.5"}
+	sourceTracker := avoidance.CreateAvoidanceTracker(sourceScope)
+	source.ClientIPAccountAvoidance = sourceTracker
+	avoidance.RememberPendingFailure(sourceTracker, "acc_1", "Acc 1", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request"})
+
+	// 同来源、异分组：交接成功，源清空。
+	target := &gatewaypreauth.DispatchContext{}
+	targetTracker := avoidance.CreateAvoidanceTracker(gatewayclientip.AvoidanceScopeInput{
+		SystemAccountID: "sys_1", GroupID: "grp_b", APIKeyID: "key_1", ClientIP: "203.0.113.5",
+	})
+	target.ClientIPAccountAvoidance = targetTracker
+	loop.transferClientIPAccountAvoidancePending(source, target)
+	if len(sourceTracker.PendingFailures) != 0 || len(targetTracker.PendingFailures) != 1 || targetTracker.PendingFailures[0].AccountID != "acc_1" {
+		t.Fatalf("同来源跨组交接失败: source=%+v target=%+v", sourceTracker.PendingFailures, targetTracker.PendingFailures)
+	}
+
+	// 目标已有同账户记录：交接去重覆盖为较新失败，不重复追加。
+	avoidance.RememberPendingFailure(sourceTracker, "acc_1", "Acc 1", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request", ErrorMessage: "newer"})
+	avoidance.RememberPendingFailure(targetTracker, "acc_1", "Acc 1", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request", ErrorMessage: "older"})
+	loop.transferClientIPAccountAvoidancePending(source, target)
+	if len(targetTracker.PendingFailures) != 1 || targetTracker.PendingFailures[0].ErrorMessage != "newer" {
+		t.Fatalf("同账户交接应去重覆盖: %+v", targetTracker.PendingFailures)
+	}
+
+	// 异来源（来源 IP 不同）：不交接，源保持原样。
+	other := &gatewaypreauth.DispatchContext{}
+	otherTracker := avoidance.CreateAvoidanceTracker(gatewayclientip.AvoidanceScopeInput{
+		SystemAccountID: "sys_1", GroupID: "grp_b", APIKeyID: "key_1", ClientIP: "203.0.113.99",
+	})
+	other.ClientIPAccountAvoidance = otherTracker
+	avoidance.RememberPendingFailure(sourceTracker, "acc_2", "Acc 2", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request"})
+	loop.transferClientIPAccountAvoidancePending(source, other)
+	if len(sourceTracker.PendingFailures) != 1 || len(otherTracker.PendingFailures) != 0 {
+		t.Fatalf("异来源不得交接: source=%+v other=%+v", sourceTracker.PendingFailures, otherTracker.PendingFailures)
+	}
+
+	// 诊断流量：即使有 pending 也不交接。
+	diagnostic := &gatewaypreauth.DispatchContext{}
+	diagnostic.UsageContext.TrafficSource = "manual_account_test"
+	diagnosticTracker := avoidance.CreateAvoidanceTracker(gatewayclientip.AvoidanceScopeInput{
+		SystemAccountID: "sys_1", GroupID: "grp_c", APIKeyID: "key_1", ClientIP: "203.0.113.5",
+	})
+	diagnostic.ClientIPAccountAvoidance = diagnosticTracker
+	avoidance.RememberPendingFailure(diagnosticTracker, "acc_3", "Acc 3", gatewayclientip.AccountFailure{ErrorPhase: "upstream_request"})
+	loop.transferClientIPAccountAvoidancePending(diagnostic, target)
+	if len(diagnosticTracker.PendingFailures) != 1 {
+		t.Fatalf("诊断流量不得交接: %+v", diagnosticTracker.PendingFailures)
+	}
+
+	// 组件缺席：nil 上下文 / 缺席服务 / 缺席 tracker 均 no-op。
+	loop.transferClientIPAccountAvoidancePending(nil, target)
+	loop.transferClientIPAccountAvoidancePending(source, nil)
+	loop.transferClientIPAccountAvoidancePending(&gatewaypreauth.DispatchContext{}, target)
+	loop.c.preauth.AccountAvoidance = nil
+	loop.transferClientIPAccountAvoidancePending(source, target)
 }

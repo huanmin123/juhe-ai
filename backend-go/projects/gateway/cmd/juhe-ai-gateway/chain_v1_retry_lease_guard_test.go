@@ -202,18 +202,19 @@ func TestResponseRoundTerminalLockLeaseWiring(t *testing.T) {
 	if got := strings.Count(text, "releaseLeases()"); got != 1 {
 		t.Fatalf("releaseLeases() 调用 %d 次，要求恰 1（settleSuccessSideEffects 内释放回调）", got)
 	}
-	// 在 settleSuccessSideEffects 函数体内按出现顺序锁定全部六个调用：
-	// 租约确认 → 释放 → 热质量 → 速度优先 → 来源避让 → Key/亲和。
-	// 按函数体切片定位，避免全局 Index/LastIndex 被 RetryUpstream 分支的同名
-	// 调用干扰（P3-6 复审：释放之后不允许再有任何后置结算）。
+	// 在 settleSuccessSideEffects 函数体内按出现顺序锁定顶层命中调用：
+	// 租约确认 → 释放 → 热质量 → 速度优先 → 完整交付清理（内部再分来源避让 →
+	// 上游桶）→ Key/亲和。按函数体切片定位，避免全局 Index/LastIndex 被
+	// RetryUpstream 分支的同名调用干扰（P3-6 复审：释放之后不允许再有任何
+	// 后置结算）。
 	helperStart := strings.Index(text, "func (l *v1DispatchLoop) settleSuccessSideEffects(")
 	if helperStart < 0 {
 		t.Fatal("未找到 settleSuccessSideEffects 定义")
 	}
 	helperRest := text[helperStart:]
-	helperEnd := strings.Index(helperRest, "func (l *v1DispatchLoop) confirmLeaseBoundSuccessSideEffects(")
+	helperEnd := strings.Index(helperRest, "func (l *v1DispatchLoop) settleSuccessDeliverySideEffects(")
 	if helperEnd < 0 {
-		t.Fatal("未找到 confirmLeaseBoundSuccessSideEffects 定义（函数体边界）")
+		t.Fatal("未找到 settleSuccessDeliverySideEffects 定义（函数体边界）")
 	}
 	body := helperRest[:helperEnd]
 	orderedCalls := []string{
@@ -221,7 +222,7 @@ func TestResponseRoundTerminalLockLeaseWiring(t *testing.T) {
 		"releaseLeases()",
 		"l.settleHotQualityTerminal(ctx, dispatched, handling)",
 		"l.observeSpeedFirstResponseOutcome(ctx, current, dispatched, handling)",
-		"l.confirmClientIPAccountAvoidanceAfterSuccess(ctx, current)",
+		"l.settleSuccessDeliverySideEffects(ctx, current, dispatched, handling)",
 		"l.confirmProtocolSuccessSideEffects(ctx, dispatched, handling)",
 	}
 	prev := -1
@@ -231,5 +232,21 @@ func TestResponseRoundTerminalLockLeaseWiring(t *testing.T) {
 			t.Fatalf("settleSuccessSideEffects 顺序必须是 %v（%q 位置=%d prev=%d）", orderedCalls, call, idx, prev)
 		}
 		prev = idx
+	}
+	// 完整交付清理内部：先来源避让确认，再上游桶恢复。
+	deliveryStart := strings.Index(text, "func (l *v1DispatchLoop) settleSuccessDeliverySideEffects(")
+	if deliveryStart < 0 {
+		t.Fatal("未找到 settleSuccessDeliverySideEffects 定义")
+	}
+	deliveryRest := text[deliveryStart:]
+	deliveryEnd := strings.Index(deliveryRest, "func responseHandlingDeliveredComplete(")
+	if deliveryEnd < 0 {
+		t.Fatal("未找到 responseHandlingDeliveredComplete 定义（函数体边界）")
+	}
+	deliveryBody := deliveryRest[:deliveryEnd]
+	avoidanceIdx := strings.Index(deliveryBody, "l.confirmClientIPAccountAvoidanceAfterSuccess(successCtx")
+	healthIdx := strings.Index(deliveryBody, "l.recordProxyHealthUpstreamSuccess(successCtx")
+	if avoidanceIdx < 0 || healthIdx < 0 || healthIdx < avoidanceIdx {
+		t.Fatalf("完整交付清理顺序必须是来源避让 → 上游桶（avoidance=%d health=%d）", avoidanceIdx, healthIdx)
 	}
 }

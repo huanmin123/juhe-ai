@@ -22,6 +22,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
 // Usage scope types mirror AccountManagementListUsageScopeType: owner rows
@@ -39,6 +41,9 @@ type UsageScope struct {
 	SystemAccountID string
 	ScopeType       string
 	ScopeID         string
+	// ProtocolCode 只用于缓存率分母的用量语义（anthropic → input+read+write），
+	// 不参与 SQL 键匹配。
+	ProtocolCode string
 }
 
 // UsageSource is the stats-database read port behind the list usage
@@ -101,7 +106,9 @@ func (s *Store) hydrateListUsage(ctx context.Context, items []ListItem, records 
 	}
 	scopes := make([]UsageScope, 0, len(records))
 	for _, row := range records {
-		scopes = append(scopes, accountUsageScope(row.id, row.systemAccountID, row.authorizationID.String))
+		scope := accountUsageScope(row.id, row.systemAccountID, row.authorizationID.String)
+		scope.ProtocolCode = row.protocolCode
+		scopes = append(scopes, scope)
 	}
 	todayKey := s.usageStatsTodayKey(ctx)
 	todays, err := s.usage.AccountListUsageSummaries(ctx, scopes, todayKey)
@@ -187,8 +194,9 @@ func (s *StatsUsageSource) bind(query string) string {
 
 // AccountListUsageSummaries renders the requested rows through the
 // COALESCE'd projection: request_count, input+output tokens（totalTokens 语义
-// 保持 input+output 不变）、拆分输出的 input_tokens 与 cache_read_tokens 两列
-// （设计 9.1 今日行扩展）以及 total cost. Missing rows still join (LEFT JOIN)
+// 保持 input+output 不变）、拆分输出的 input_tokens / cache_read_tokens /
+// cache_write_tokens 三列（设计 9.1 今日行扩展；cache_write 只作分母输入）以及
+// total cost. Missing rows still join (LEFT JOIN)
 // so the caller's zero fallback equals Node's usageMap with zeroed COALESCE
 // values. 成本列读 success_cost_usd：展示面与配额执法口径（quota/hourly 窗口
 // 的成功交付成本）一致，失败尝试成本只留在 total_cost_usd 供账号成本观测。
@@ -199,6 +207,12 @@ func (s *StatsUsageSource) AccountListUsageSummaries(ctx context.Context, scopes
 	normalized := uniqueUsageScopes(scopes)
 	if len(normalized) == 0 {
 		return map[string]TodayUsageSummary{}, nil
+	}
+	accountingByRowKey := make(map[string]gatewayusage.CacheAccounting, len(normalized))
+	for _, scope := range normalized {
+		if _, ok := accountingByRowKey[scope.RowKey]; !ok {
+			accountingByRowKey[scope.RowKey] = gatewayusage.CacheAccountingForProtocolCode(scope.ProtocolCode)
+		}
 	}
 	tableName := s.table("usage_stats_totals")
 	if statDate != "" {
@@ -223,6 +237,7 @@ func (s *StatsUsageSource) AccountListUsageSummaries(ctx context.Context, scopes
       COALESCE(usage_rows.input_tokens, 0) + COALESCE(usage_rows.output_tokens, 0) AS total_tokens,
       COALESCE(usage_rows.input_tokens, 0) AS input_tokens,
       COALESCE(usage_rows.cache_read_tokens, 0) AS cache_read_tokens,
+      COALESCE(usage_rows.cache_write_tokens, 0) AS cache_write_tokens,
       COALESCE(usage_rows.success_cost_usd, 0) AS total_cost
     FROM requested
     LEFT JOIN ` + tableName + ` usage_rows
@@ -244,25 +259,28 @@ func (s *StatsUsageSource) AccountListUsageSummaries(ctx context.Context, scopes
 	summaries := make(map[string]TodayUsageSummary, len(normalized))
 	for rows.Next() {
 		var (
-			rowKey          string
-			requestCount    sql.NullInt64
-			totalTokens     sql.NullInt64
-			inputTokens     sql.NullInt64
-			cacheReadTokens sql.NullInt64
-			totalCost       sql.NullFloat64
+			rowKey           string
+			requestCount     sql.NullInt64
+			totalTokens      sql.NullInt64
+			inputTokens      sql.NullInt64
+			cacheReadTokens  sql.NullInt64
+			cacheWriteTokens sql.NullInt64
+			totalCost        sql.NullFloat64
 		)
-		if err := rows.Scan(&rowKey, &requestCount, &totalTokens, &inputTokens, &cacheReadTokens, &totalCost); err != nil {
+		if err := rows.Scan(&rowKey, &requestCount, &totalTokens, &inputTokens, &cacheReadTokens, &cacheWriteTokens, &totalCost); err != nil {
 			return nil, err
 		}
 		input := int(inputTokens.Int64)
 		cacheRead := int(cacheReadTokens.Int64)
+		cacheWrite := int(cacheWriteTokens.Int64)
 		summaries[rowKey] = TodayUsageSummary{
-			RequestCount:    int(requestCount.Int64),
-			TotalTokens:     int(totalTokens.Int64),
-			TotalCost:       totalCost.Float64,
-			InputTokens:     input,
-			CacheReadTokens: cacheRead,
-			CacheReadRate:   cacheReadRate(input, cacheRead),
+			RequestCount:     int(requestCount.Int64),
+			TotalTokens:      int(totalTokens.Int64),
+			TotalCost:        totalCost.Float64,
+			InputTokens:      input,
+			CacheReadTokens:  cacheRead,
+			CacheWriteTokens: cacheWrite,
+			CacheReadRate:    cacheReadRate(accountingByRowKey[rowKey], input, cacheRead, cacheWrite),
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -272,12 +290,21 @@ func (s *StatsUsageSource) AccountListUsageSummaries(ctx context.Context, scopes
 }
 
 // cacheReadRate computes the today cache-read ratio（设计 9.1 / 第 10 节）：
-// input_tokens 未达样本门（CacheMinSampleInputTokens）或 cache_read > input
-// 的异常行都视为无有效数据返回 nil；有效样本 rate = cache_read / input。
-func cacheReadRate(inputTokens, cacheReadTokens int) *float64 {
-	if inputTokens < CacheMinSampleInputTokens || cacheReadTokens > inputTokens {
+// 分母按协议用量语义归一——Anthropic 原生 Messages 的 input_tokens 不含缓存
+// 读写，分母为 input + cache_read + cache_write；OpenAI 系与 Gemini 的输入
+// 总量已含缓存，分母为 input。有效分母未达样本门（CacheMinSampleInputTokens）
+// 的窗口视为无有效数据返回 nil；已含缓存口径下 cache_read > input 仍是异常行。
+func cacheReadRate(accounting gatewayusage.CacheAccounting, inputTokens, cacheReadTokens, cacheWriteTokens int) *float64 {
+	if inputTokens < 0 || cacheReadTokens < 0 || cacheWriteTokens < 0 {
 		return nil
 	}
-	rate := float64(cacheReadTokens) / float64(inputTokens)
+	if accounting == gatewayusage.CacheAccountingInputIncludesCache && cacheReadTokens > inputTokens {
+		return nil
+	}
+	effectiveInput := accounting.EffectiveInputTokens(int64(inputTokens), int64(cacheReadTokens), int64(cacheWriteTokens))
+	if effectiveInput < CacheMinSampleInputTokens {
+		return nil
+	}
+	rate := float64(cacheReadTokens) / float64(effectiveInput)
 	return &rate
 }

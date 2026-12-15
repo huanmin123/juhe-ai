@@ -5,7 +5,9 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/statsprefix"
 )
 
@@ -226,6 +228,7 @@ func (d *Deps) accountUsageOverviewPage(r *http.Request, input accountUsagePageI
 				usage_window.input_tokens - anchor.input_tokens AS input_tokens,
 				usage_window.output_tokens - anchor.output_tokens AS output_tokens,
 				usage_window.cache_read_tokens - anchor.cache_read_tokens AS cache_read_tokens,
+				usage_window.cache_write_tokens - anchor.cache_write_tokens AS cache_write_tokens,
 				usage_window.cache_read_cost_usd - anchor.cache_read_cost_usd AS cache_read_cost_usd,
 				usage_window.input_audio_tokens - anchor.input_audio_tokens AS input_audio_tokens,
 				usage_window.output_audio_tokens - anchor.output_audio_tokens AS output_audio_tokens,
@@ -410,6 +413,7 @@ func (d *Deps) loadSelectedAccountUsageRows(r *http.Request, input accountUsageP
 				usage_window.input_tokens - anchor.input_tokens AS input_tokens,
 				usage_window.output_tokens - anchor.output_tokens AS output_tokens,
 				usage_window.cache_read_tokens - anchor.cache_read_tokens AS cache_read_tokens,
+				usage_window.cache_write_tokens - anchor.cache_write_tokens AS cache_write_tokens,
 				usage_window.cache_read_cost_usd - anchor.cache_read_cost_usd AS cache_read_cost_usd,
 				usage_window.input_audio_tokens - anchor.input_audio_tokens AS input_audio_tokens,
 				usage_window.output_audio_tokens - anchor.output_audio_tokens AS output_audio_tokens,
@@ -465,11 +469,13 @@ func buildAccountUsageOverviewRows(access AccessScope, sourceRows []Row, metadat
 		scopeID := row.text("scope_id")
 		metadata, ok := metadataByID[scopeID]
 		if !ok {
+			usage := mapUsageSummaryAggregate(row)
 			rows = append(rows, accountUsageStatsRow{
-				ID:         scopeID,
-				Name:       accountUsageDeletedAccountPlaceholderName,
-				RangeUsage: mapUsageSummaryAggregate(row),
-				DailyUsage: []accountUsageDailyPoint{},
+				ID:            scopeID,
+				Name:          accountUsageDeletedAccountPlaceholderName,
+				RangeUsage:    usage,
+				CacheReadRate: accountUsageCacheReadRate(usage, "", ""),
+				DailyUsage:    []accountUsageDailyPoint{},
 			})
 			continue
 		}
@@ -483,6 +489,7 @@ func buildAccountUsageOverviewRows(access AccessScope, sourceRows []Row, metadat
 			}
 		}
 		ownerID := metadata.text("system_account_id")
+		usage := mapUsageSummaryAggregate(row)
 		rows = append(rows, accountUsageStatsRow{
 			ID:                     metadata.text("id"),
 			SystemAccountID:        systemAccountID,
@@ -493,7 +500,8 @@ func buildAccountUsageOverviewRows(access AccessScope, sourceRows []Row, metadat
 			Name:                   metadata.text("name"),
 			Status:                 metadata.text("status"),
 			AccessType:             metadata.text("access_type"),
-			RangeUsage:             mapUsageSummaryAggregate(row),
+			RangeUsage:             usage,
+			CacheReadRate:          accountUsageCacheReadRate(usage, metadata.text("protocol_code"), metadata.text("provider_code")),
 			DailyUsage:             []accountUsageDailyPoint{},
 			// Node windows path renders the constant authorization fallback
 			// (account-usage.repository.ts:364-366/:454-456).
@@ -503,6 +511,33 @@ func buildAccountUsageOverviewRows(access AccessScope, sourceRows []Row, metadat
 		})
 	}
 	return rows
+}
+
+// accountUsageCacheReadRate 保持明细原有零值及异常输入启发式；协议明确时
+// 使用网关同源语义，缺连接/元数据时继续沿用原先的 provider 判断。
+func accountUsageCacheReadRate(usage accountUsageSummary, protocolCode, providerCode string) float64 {
+	input, read, write := usage.InputTokens, usage.CacheReadTokens, usage.CacheWriteTokens
+	if input < 0 {
+		input = 0
+	}
+	if read <= 0 {
+		return 0
+	}
+	if write < 0 {
+		write = 0
+	}
+	accounting := gatewayusage.CacheAccountingForProtocolCode(protocolCode)
+	if protocolCode == "" {
+		accounting = gatewayusage.CacheAccountingForProtocolCode(providerCode)
+	}
+	if input <= 0 || read > input {
+		accounting = gatewayusage.CacheAccountingInputExcludesCache
+	}
+	denominator := accounting.EffectiveInputTokens(input, read, write)
+	if denominator <= 0 {
+		return 0
+	}
+	return float64(read) / float64(denominator)
 }
 
 // accountUsageOptions mirrors listAccountUsageOptions: a business-database
@@ -1124,6 +1159,7 @@ func (d *Deps) loadAccountUsageMetadataRows(r *http.Request, scope AccessScope, 
 		headParams = []any{viewerID, viewerID, rfc3339Millis(d.Now())}
 	}
 	rows := []Row{}
+	effectiveAccountID := accountidentity.EffectiveAccountIDSQL("accounts")
 	for _, chunk := range chunkStrings(ids, 900) {
 		chunkRows, err := d.queryBusiness(r, `
 			SELECT
@@ -1131,6 +1167,7 @@ func (d *Deps) loadAccountUsageMetadataRows(r *http.Request, scope AccessScope, 
 				accounts.system_account_id,
 				COALESCE(system_accounts.display_name, system_accounts.username, accounts.system_account_id) AS system_account_name,
 				COALESCE(accounts.connection_driver_code, '') AS provider_code,
+				`+accountidentity.KnownProtocolCodeSQL(effectiveAccountID)+` AS protocol_code,
 				accounts.name,
 				accounts.status,
 				`+accessTypeExpr+` AS access_type,
@@ -1257,6 +1294,7 @@ type accountUsageStatsRow struct {
 	Status                 string                   `json:"status"`
 	AccessType             string                   `json:"accessType"`
 	RangeUsage             accountUsageSummary      `json:"rangeUsage"`
+	CacheReadRate          float64                  `json:"cacheReadRate"`
 	DailyUsage             []accountUsageDailyPoint `json:"dailyUsage"`
 	// Authorization aggregate projection (BUG-0175 D-31, Node
 	// AccountUsageStatsRow authorizationUsageAvailable/Count/TeamCount). The

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/sqldialect"
 	stdlib "github.com/jackc/pgx/v5/stdlib"
@@ -29,6 +30,7 @@ const cacherateFixtureDDL = `CREATE TABLE %s (
 		stat_hour text NOT NULL,
 		input_tokens bigint NOT NULL DEFAULT 0,
 		cache_read_tokens bigint NOT NULL DEFAULT 0,
+		cache_write_tokens bigint NOT NULL DEFAULT 0,
 		PRIMARY KEY (system_account_id, scope_type, scope_id, stat_hour)
 	)`
 
@@ -134,6 +136,40 @@ func (f *cacherateFixture) insertRow(t *testing.T, systemAccountID, scopeType, s
 		(system_account_id, scope_type, scope_id, stat_hour, input_tokens, cache_read_tokens)
 		VALUES (?, ?, ?, ?, ?, ?)`, systemAccountID, scopeType, scopeID, statHour, input, cacheRead); err != nil {
 		t.Fatalf("fixture insert: %v", err)
+	}
+}
+
+func (f *cacherateFixture) insertWithWrite(t *testing.T, scopeID, statHour string, cacheRead, input, cacheWrite int64) {
+	t.Helper()
+	if _, err := f.db.Exec(`INSERT INTO `+f.table+`
+		(system_account_id, scope_type, scope_id, stat_hour, input_tokens, cache_read_tokens, cache_write_tokens)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, "global", "account", scopeID, statHour, input, cacheRead, cacheWrite); err != nil {
+		t.Fatalf("fixture insert: %v", err)
+	}
+}
+
+// TestSnapshotSourceAggregatesCacheWriteTokens 锁定 T364：快照同时聚合缓存
+// 写入列，Anthropic 原生 Messages 的分母按 input + read + write 计算（K1 表 A
+// 行：180k / 200k / 620k → 18%），OpenAI 系仍为 read / input。
+func TestSnapshotSourceAggregatesCacheWriteTokens(t *testing.T) {
+	fixture := newCacherateFixture(t)
+	fixture.insertWithWrite(t, "acc-1", "2026-10-08T00", 180_000, 200_000, 620_000)
+	fixture.source.Warmup(context.Background())
+	rates, stale := fixture.source.Snapshot()
+	if stale {
+		t.Fatalf("首次成功加载后 stale 应为 false")
+	}
+	window, ok := rates["acc-1"]
+	if !ok || window.CacheReadTokens != 180_000 || window.InputTokens != 200_000 || window.CacheWriteTokens != 620_000 {
+		t.Fatalf("window = %+v ok=%v", window, ok)
+	}
+	anthropicRate, anthropicInput := window.CacheRate(gatewayusage.CacheAccountingInputExcludesCache)
+	if anthropicRate == nil || *anthropicRate != 0.18 || anthropicInput != 1_000_000 {
+		t.Fatalf("Anthropic 口径 rate=%v input=%d", anthropicRate, anthropicInput)
+	}
+	openAIRate, openAIInput := window.CacheRate(gatewayusage.CacheAccountingInputIncludesCache)
+	if openAIRate == nil || *openAIRate != 0.9 || openAIInput != 200_000 {
+		t.Fatalf("OpenAI 口径 rate=%v input=%d", openAIRate, openAIInput)
 	}
 }
 

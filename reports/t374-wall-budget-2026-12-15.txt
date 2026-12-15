@@ -1,0 +1,9 @@
+built <temporary-build-dir>/juhe-ai-gateway (2.8s)
+built <temporary-build-dir>/juhe-ai-maintenance (0.6s)
+=== RUN   TestChainSlowFailDirectSwitchAvoidanceSinkAndWallBudgetTerminal
+    chain_slowfail_avoidance_chain_test.go:156: wall_clock_slow_fail_direct_switch status=200 elapsed_ms=24653 bad_hits=1 good_hits=1
+    chain_slowfail_avoidance_chain_test.go:176: wall_clock_post_avoidance status=200 elapsed_ms=3769 bad_hits=1 good_hits=3
+    chain_slowfail_avoidance_chain_test.go:200: wall_clock_terminal status=503 elapsed_ms=249306 bad_hits=2 good_hits=4 body_bytes=120
+--- PASS: TestChainSlowFailDirectSwitchAvoidanceSinkAndWallBudgetTerminal (415.93s)
+PASS
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/cmd/juhe-ai-gateway/acceptance	419.741s

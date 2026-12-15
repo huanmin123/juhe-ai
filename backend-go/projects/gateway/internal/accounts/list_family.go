@@ -14,6 +14,7 @@ import (
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
 // familyListRow 是父容器列表投影 + 成员聚合。
@@ -783,7 +784,12 @@ func (s *Store) hydrateFamilyListAggregates(ctx context.Context, items []ListIte
 	memberFamily := map[string]string{}
 	memberItems := []ListItem{}
 	scopes := []UsageScope{}
+	accountingByFamily := map[string]gatewayusage.CacheAccounting{}
 	for _, row := range rows {
+		// 父容器与成员共享厂商/协议档案，缓存率分母按父行协议族归一
+		// （T364：anthropic → input+read+write）；成员源 scope 不单独查询
+		// 协议列，避免为聚合多打一轮成员读面。
+		accountingByFamily[row.id] = gatewayusage.CacheAccountingForProtocolCode(row.protocolFamily)
 		for _, memberID := range row.memberIDs {
 			memberFamily[memberID] = row.id
 			memberItems = append(memberItems, ListItem{ID: memberID})
@@ -821,6 +827,7 @@ func (s *Store) hydrateFamilyListAggregates(ctx context.Context, items []ListIte
 				aggregate.TotalCost += summary.TotalCost
 				aggregate.InputTokens += summary.InputTokens
 				aggregate.CacheReadTokens += summary.CacheReadTokens
+				aggregate.CacheWriteTokens += summary.CacheWriteTokens
 				todayByFamily[familyID] = aggregate
 			}
 			if summary, ok := totals[memberID]; ok {
@@ -835,7 +842,7 @@ func (s *Store) hydrateFamilyListAggregates(ctx context.Context, items []ListIte
 	for index := range items {
 		familyID := items[index].ID
 		today := todayByFamily[familyID]
-		today.CacheReadRate = cacheReadRate(today.InputTokens, today.CacheReadTokens)
+		today.CacheReadRate = cacheReadRate(accountingByFamily[familyID], today.InputTokens, today.CacheReadTokens, today.CacheWriteTokens)
 		items[index].TodayUsage = today
 		items[index].Usage = totalByFamily[familyID]
 		items[index].CurrentConcurrency = concurrencyByFamily[familyID]

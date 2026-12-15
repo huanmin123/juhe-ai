@@ -160,8 +160,10 @@ func (s *SnapshotSource) refresh(ctx context.Context) error {
 		return err
 	}
 	cutoff := usageStatsHourKey(s.now().In(location).Add(-cacheRateWindowHours))
-	// 契约 8.1 聚合 SQL 原文；唯一参数是 cutoff 小时键（$1 绑定）。
-	query := fmt.Sprintf(`SELECT scope_id, SUM(cache_read_tokens), SUM(input_tokens)
+	// 契约 8.1 聚合 SQL 原文；唯一参数是 cutoff 小时键（$1 绑定）。缓存写入
+	// 一并取回：Anthropic 原生 Messages 的分母为 input + read + write，消费方
+	// 按协议用量语义归一（CacheRateWindow.CacheRate）。
+	query := fmt.Sprintf(`SELECT scope_id, SUM(cache_read_tokens), SUM(input_tokens), SUM(cache_write_tokens)
 		FROM %s WHERE system_account_id = 'global' AND scope_type = 'account' AND stat_hour >= %s
 		GROUP BY scope_id`, s.table("usage_stats_hourly"), s.dialectPlaceholder())
 	rows, err := s.db.QueryContext(ctx, query, cutoff)
@@ -174,7 +176,7 @@ func (s *SnapshotSource) refresh(ctx context.Context) error {
 	for rows.Next() {
 		var scopeID string
 		var window gatewayhotquality.CacheRateWindow
-		if err := rows.Scan(&scopeID, &window.CacheReadTokens, &window.InputTokens); err != nil {
+		if err := rows.Scan(&scopeID, &window.CacheReadTokens, &window.InputTokens, &window.CacheWriteTokens); err != nil {
 			s.warnf("缓存率快照刷新失败：" + err.Error())
 			return err
 		}

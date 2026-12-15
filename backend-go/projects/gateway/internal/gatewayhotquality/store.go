@@ -298,6 +298,14 @@ type HotQualityStore interface {
 	Stats(ctx context.Context, nowMs *int64) (*HotQualityStoreStats, error)
 }
 
+// HotQualityBatchStore 是可选批量读取扩展（T368）：OrderGatewayAccountsByHotQuality
+// 在同协议组候选装配时优先调用 GetMany，未实现的 store 回退逐项 Get。
+// GetMany 返回与入参等长、按同序的快照切片（缺失/过期为 nil），错误按候选顺序
+// 首个错误返回；写入与 CAS 语义不变。
+type HotQualityBatchStore interface {
+	GetMany(ctx context.Context, scopes []HotQualityScope, nowMs *int64) ([]*HotQualitySnapshot, error)
+}
+
 // HotQualityModelFamilyCatalog mirrors HotQualityModelFamilyCatalog.
 type HotQualityModelFamilyCatalog struct {
 	knownFamilies []HotQualityModelFamily

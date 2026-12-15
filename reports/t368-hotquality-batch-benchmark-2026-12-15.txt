@@ -1,0 +1,12 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayhotquality
+cpu: Apple M4 Pro
+BenchmarkT368HotQualityOrder/n=130/batch-14   	       3	  10416139 ns/op	25748762 B/op	  113487 allocs/op
+BenchmarkT368HotQualityOrder/n=130/sequential-14         	       3	  15468139 ns/op	25802584 B/op	  115678 allocs/op
+BenchmarkT368HotQualityOrder/n=1000/batch-14             	       3	  62292306 ns/op	197677680 B/op	  871811 allocs/op
+BenchmarkT368HotQualityOrder/n=1000/sequential-14        	       3	  79750889 ns/op	198114101 B/op	  888716 allocs/op
+BenchmarkT368HotQualityOrder/n=3000/batch-14             	       3	 159599431 ns/op	593707032 B/op	 2614616 allocs/op
+BenchmarkT368HotQualityOrder/n=3000/sequential-14        	       3	 233588097 ns/op	594996986 B/op	 2665168 allocs/op
+PASS
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayhotquality	3.771s

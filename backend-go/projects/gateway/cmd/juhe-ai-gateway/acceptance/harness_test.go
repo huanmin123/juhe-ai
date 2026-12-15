@@ -338,6 +338,35 @@ func runMaintenanceUpgrade(t *testing.T, dsn, secret string) {
 // gateway 隔离环境
 // ---------------------------------------------------------------------------
 
+// prepareGatewayDatabase 使用已注册清理的空库。完整 schema 需要数百次往返，
+// 与 pgtestkit 的单次管理操作分开计时，不改变生产初始化或普通测试库的预算。
+func prepareGatewayDatabase(t *testing.T, db *sql.DB, secret string) {
+	t.Helper()
+	prepare := func(stage string, budget time.Duration, run func(context.Context) error) {
+		t.Helper()
+		start := time.Now()
+		if deadline, ok := t.Deadline(); ok {
+			remaining := deadline.Sub(start)
+			// 给 pgtestkit 留出删库时间。短测试下最多保留剩余时间的一半。
+			budget = min(budget, remaining-min(30*time.Second, remaining/2))
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), budget)
+		defer cancel()
+		if err := run(ctx); err != nil {
+			t.Fatalf("gateway fixture %s elapsed=%s budget=%s: %v", stage, time.Since(start), budget, err)
+		}
+		t.Logf("gateway fixture %s elapsed=%s", stage, time.Since(start))
+	}
+	prepare("schema", 90*time.Second, func(ctx context.Context) error {
+		_, err := bootstrap.EnsurePostgres(ctx, db)
+		return err
+	})
+	prepare("seed", 30*time.Second, func(ctx context.Context) error {
+		_, err := bootstrap.SeedPostgres(ctx, db, bootstrap.SeedOptions{Now: time.Now, Secret: secret})
+		return err
+	})
+}
+
 type gatewayEnvOptions struct {
 	// ChainEnabled 打开 /v1 网关链（含演练场家族挂载）。
 	ChainEnabled bool
@@ -390,17 +419,12 @@ func startGateway(t *testing.T, opts gatewayEnvOptions) *gatewayFixture {
 	// 隔离 PG 库：显式 DSN 优先，缺省时 pgtestkit 自建（fresh DDL + seed）。
 	dsn := opts.PGDSN
 	if dsn == "" {
-		testDB := pgtestkit.NewTestDatabase(t,
-			func(ctx context.Context, db *sql.DB) error {
-				_, err := bootstrap.EnsurePostgres(ctx, db)
-				return err
-			},
-			func(ctx context.Context, db *sql.DB) error {
-				_, err := bootstrap.SeedPostgres(ctx, db, bootstrap.SeedOptions{Now: time.Now, Secret: secret})
-				return err
-			})
+		testDB := pgtestkit.NewTestDatabase(t)
+		prepareGatewayDatabase(t, testDB.DB, secret)
 		dsn = testDB.DSN
+		started := time.Now()
 		runMaintenanceUpgrade(t, dsn, secret)
+		t.Logf("gateway fixture upgrade elapsed=%s", time.Since(started))
 	} else {
 		// 外部库同样走受控 ensure+seed（幂等）。
 		runMaintenanceEnsureSeed(t, dsn, secret)

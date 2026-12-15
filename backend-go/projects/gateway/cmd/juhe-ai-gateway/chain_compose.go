@@ -140,8 +140,9 @@ type chainRuntimeDeps struct {
 	Affinity      *gatewaygemini.InteractionAffinity
 
 	// Dispatch collaborator services (optional: the assembly degrades the
-	// avoidance / concurrency trackers to process-local implementations).
-	AvoidanceTracker   *gatewayclientip.Avoidance
+	// concurrency tracker to a process-local implementation). 来源回避读写共用
+	// deps.Avoidance 同一实例（T362/I1）：排序端口不再维护独立服务字段，避免
+	// 组合根只注入一侧时读取恒 no-op。
 	ConcurrencyTracker accountConcurrencyTracker
 
 	// G14/G18 session + codex collaborators (optional; the adapters degrade
@@ -594,7 +595,7 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	// 准入端口挂到每个 admitted attempt（SetDispatcher，attempt 为
 	// per-request 对象）。
 	if deps.KeyModelStore != nil {
-		engine.KeyModel = chainKeyModelAdmission{healthDispatch: deps.KeyModelHealthDispatch}
+		engine.KeyModel = chainKeyModelAdmission{healthDispatch: deps.KeyModelHealthDispatch, logger: logger}
 		engine.KeyModelStore = deps.KeyModelStore
 	}
 	// D-109（BUG-0175）接线：API Key 级 client-IP 并发槽（nil 时
@@ -621,7 +622,12 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	} else {
 		engine.ClientSourceAvoidance = &degradedClientSourceAvoidance{}
 	}
-	engine.ClientIPAvoidance = newChainClientIPAvoidance(deps.AvoidanceTracker)
+	// T362/I1：排序必须读取预检创建 tracker 的同一服务实例。deps.Avoidance
+	// 是 preauth 的工厂端口，生产装配为 *gatewayclientip.Avoidance；非该具体
+	// 类型（组合测试的假工厂）保持 nil 端口——排序整体不生效，与读写未同源
+	// 时一致，绝不另建一份服务。
+	avoidanceService, _ := deps.Avoidance.(*gatewayclientip.Avoidance)
+	engine.ClientIPAvoidance = newChainClientIPAvoidance(avoidanceService)
 	// T93-1（C3-H1）+ T93-4（C3-H8）：请求级在途额度预占（API Key scope）在
 	// 选定账户、拿到 vendor 与上游映射模型之后执行；nil = 未装配时只保留
 	// preflight 的已结算额度拒绝。

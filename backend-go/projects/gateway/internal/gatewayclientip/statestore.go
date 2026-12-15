@@ -34,6 +34,12 @@ type RuntimeStateStore interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// runtimeStateBatchStore 可选地按顺序批读，结果与逐项 GetJSON 一致。
+// 错误时返回首个按输入顺序出现的错误。
+type runtimeStateBatchStore interface {
+	GetJSONBatch(ctx context.Context, keys []string, destinations []any) ([]bool, error)
+}
+
 // runtimeStateLuaStore 是支持 Lua 原子计算的存储扩展（DD-A1：熔断计数路径
 // 的读改写必须原子，否则并发打点丢更新使熔断灵敏度退化）。可选接口：只由
 // Redis 驱动实现（高频同 key 计数下沉 Redis 单线程，与 ratelimit/
@@ -103,8 +109,8 @@ func (s *memoryRuntimeStateStore) Delete(_ context.Context, key string) error {
 // keys are "<namespace>:state:<name>:<key>" following the Node
 // redisNamespacedKey(`juhe-ai:state:<name>:`) layout.
 type redisRuntimeStateStore struct {
-	client     redis.UniversalClient
-	keyPrefix  string
+	client    redis.UniversalClient
+	keyPrefix string
 }
 
 // NewRedisRuntimeStateStore mirrors createRuntimeStateStore(name) with
@@ -192,6 +198,102 @@ func (s *redisRuntimeStateStore) GetJSON(ctx context.Context, key string, dst an
 	return true, nil
 }
 
+// GetJSONBatch pipelines independent GETs while preserving ordered error and
+// malformed-JSON cleanup semantics of GetJSON. The caller bounds batch size.
+func (s *redisRuntimeStateStore) GetJSONBatch(ctx context.Context, keys []string, destinations []any) ([]bool, error) {
+	commands := make([]*redis.StringCmd, len(keys))
+	err := s.run(ctx, func(runCtx context.Context) error {
+		_, execErr := s.client.Pipelined(runCtx, func(pipe redis.Pipeliner) error {
+			for i, key := range keys {
+				commands[i] = pipe.Get(runCtx, s.redisKey(key))
+			}
+			return nil
+		})
+		return execErr
+	})
+	// An incomplete pipeline can leave unread commands with an empty value and
+	// nil error. Never treat those values as malformed JSON. Cluster pipelines
+	// can also return an earlier redis.Nil while a later command has a transport
+	// error, so inspect every command before any cleanup.
+	incomplete := false
+	batchErrMatched := err == nil
+	var firstCommandErr error
+	if err != nil {
+		var redisErr redis.Error
+		if !errors.As(err, &redisErr) {
+			incomplete = true
+		}
+	}
+	for _, cmd := range commands {
+		if cmd == nil {
+			incomplete = true
+			continue
+		}
+		cmdErr := cmd.Err()
+		if cmdErr == nil {
+			continue
+		}
+		matchesBatchErr := err != nil && errors.Is(cmdErr, err)
+		if matchesBatchErr {
+			batchErrMatched = true
+		}
+		if errors.Is(cmdErr, redis.Nil) {
+			continue
+		}
+		var redisErr redis.Error
+		if !errors.As(cmdErr, &redisErr) {
+			incomplete = true
+			// go-redis can copy the batch failure to previously successful
+			// commands when retry backoff is interrupted. That error cannot
+			// be attributed to this GET. Keep it as the batch fallback.
+			if matchesBatchErr {
+				continue
+			}
+		}
+		if firstCommandErr == nil {
+			firstCommandErr = cmdErr
+		}
+	}
+	if !batchErrMatched {
+		incomplete = true
+	}
+	if incomplete {
+		if firstCommandErr != nil {
+			return nil, firstCommandErr
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("redis pipeline returned incomplete commands")
+	}
+	found := make([]bool, len(keys))
+	poisoned := make(map[string]bool)
+	for i, cmd := range commands {
+		raw, getErr := cmd.Result()
+		if errors.Is(getErr, redis.Nil) {
+			continue
+		}
+		if getErr != nil {
+			return nil, getErr
+		}
+		// A previous malformed read of the same key already deleted it.
+		if poisoned[keys[i]] {
+			continue
+		}
+		if jsonErr := json.Unmarshal([]byte(raw), destinations[i]); jsonErr != nil {
+			if s.Delete(ctx, keys[i]) == nil {
+				poisoned[keys[i]] = true
+			}
+			continue
+		}
+		found[i] = true
+	}
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	return found, nil
+}
+
 func (s *redisRuntimeStateStore) SetJSON(ctx context.Context, key string, value any, ttlMs int64) error {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -209,7 +311,7 @@ func (s *redisRuntimeStateStore) Delete(ctx context.Context, key string) error {
 }
 
 // EvalLua 实现 runtimeStateLuaStore：Redis 驱动的原子脚本执行
-//（stateOperationTimeout 预算内）。keys 传未加前缀的存储内 key，与
+// （stateOperationTimeout 预算内）。keys 传未加前缀的存储内 key，与
 // GetJSON/SetJSON/Delete 同规则统一拼接命名空间前缀（脚本内 KEYS[n] 看到
 // 的是完整 redis key）。
 func (s *redisRuntimeStateStore) EvalLua(ctx context.Context, script string, keys []string, args ...any) (any, error) {

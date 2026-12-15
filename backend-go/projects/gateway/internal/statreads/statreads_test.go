@@ -161,8 +161,10 @@ const pgTestSchema = `
 		capability_domain TEXT DEFAULT 'chat',
 		authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT,
 		authorization_instance_owner_system_account_id TEXT, last_used_at TEXT,
+		health_check_connection_id TEXT,
 		last_health_check_at TEXT, last_health_success_at TEXT, next_health_check_at TEXT,
 		background_probe_enabled INTEGER NOT NULL DEFAULT 1);
+	CREATE TABLE juhe_business.account_connections (id TEXT PRIMARY KEY, account_id TEXT, protocol_surface_code TEXT);
 	CREATE TABLE juhe_business.system_accounts (id TEXT PRIMARY KEY, username TEXT, display_name TEXT);
 	CREATE TABLE juhe_business.vendors (code TEXT PRIMARY KEY, name TEXT);
 	CREATE TABLE juhe_business.api_keys (id TEXT PRIMARY KEY, name TEXT, system_account_id TEXT);

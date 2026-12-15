@@ -227,6 +227,48 @@ func TestAvoidancePendingFailureLimit(t *testing.T) {
 	}
 }
 
+func TestAvoidanceTransferPendingFailuresRequiresSameScope(t *testing.T) {
+	avoidance, _ := newTestAvoidance(t, nil)
+	sourceScope := AvoidanceScopeInput{SystemAccountID: "sys", APIKeyID: "key", ClientIP: "10.0.0.1"}
+
+	// 组不入作用域：同系统账户/Key/IP 的跨组交接照常成立。
+	source := avoidance.CreateAvoidanceTracker(sourceScope)
+	crossGroup := avoidance.CreateAvoidanceTracker(AvoidanceScopeInput{
+		SystemAccountID: "sys", GroupID: "other-group", APIKeyID: "key", ClientIP: "10.0.0.1",
+	})
+	if !SameScope(source, crossGroup) {
+		t.Fatal("组不应参与来源作用域比较")
+	}
+	avoidance.RememberPendingFailure(source, "a1", "A1", AccountFailure{ErrorPhase: "upstream_request"})
+	avoidance.TransferPendingFailures(source, crossGroup)
+	if len(source.PendingFailures) != 0 || len(crossGroup.PendingFailures) != 1 {
+		t.Fatalf("同来源跨组交接失败: source=%+v target=%+v", source.PendingFailures, crossGroup.PendingFailures)
+	}
+
+	// 来源 IP / API Key / 系统账户任一不同：不交接，源保持原样。
+	for _, targetScope := range []AvoidanceScopeInput{
+		{SystemAccountID: "sys", APIKeyID: "key", ClientIP: "10.0.0.2"},
+		{SystemAccountID: "sys", APIKeyID: "other-key", ClientIP: "10.0.0.1"},
+		{SystemAccountID: "other-sys", APIKeyID: "key", ClientIP: "10.0.0.1"},
+	} {
+		source := avoidance.CreateAvoidanceTracker(sourceScope)
+		target := avoidance.CreateAvoidanceTracker(targetScope)
+		avoidance.RememberPendingFailure(source, "a2", "A2", AccountFailure{ErrorPhase: "upstream_request"})
+		if SameScope(source, target) {
+			t.Fatalf("异来源不得判定同作用域: %+v", targetScope)
+		}
+		avoidance.TransferPendingFailures(source, target)
+		if len(source.PendingFailures) != 1 || len(target.PendingFailures) != 0 {
+			t.Fatalf("异来源不得交接 %+v: source=%+v target=%+v", targetScope, source.PendingFailures, target.PendingFailures)
+		}
+	}
+
+	// nil / 无 scope 防护。
+	if SameScope(nil, crossGroup) || SameScope(crossGroup, nil) || SameScope(&AvoidanceTracker{}, crossGroup) {
+		t.Fatal("nil 或无 scope 不得判定同作用域")
+	}
+}
+
 func TestAvoidanceRedisModeMatchesMemoryContract(t *testing.T) {
 	server := miniredis.RunT(t)
 	redisAvoidance, err := NewAvoidance(AvoidanceOptions{
@@ -247,7 +289,7 @@ func TestAvoidanceRedisModeMatchesMemoryContract(t *testing.T) {
 	// Redis 中能看到 entry:key，且 scope key 与 memory 模式逐字节一致。
 	memoryAvoidance, _ := newTestAvoidance(t, nil)
 	wantScopeKey := avoidanceScopeKey(normalizeAvoidanceScope(scope))
-	if !server.Exists("juhe-ai:{dev}:state:gateway-client-ip-account-avoidance:entry:" + wantScopeKey + ":a1") {
+	if !server.Exists("juhe-ai:{dev}:state:gateway-client-ip-account-avoidance:entry:transport-v2:" + wantScopeKey + ":a1") {
 		t.Fatalf("redis key missing: %s", wantScopeKey+":a1")
 	}
 	accounts := []gatewayruntimecache.OpenAIAccountSecret{account("a1", 1, false, false), account("a2", 2, false, false)}

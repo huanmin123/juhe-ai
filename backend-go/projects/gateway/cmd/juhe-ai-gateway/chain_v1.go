@@ -34,6 +34,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycallertier"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayclientip"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaygemini"
@@ -803,12 +804,11 @@ func (c *gatewayChain) handleUpstreamResponse(
 		if parsedUpstreamURL, parseErr := url.Parse(dispatched.UpstreamURL); parseErr == nil {
 			upstreamURLHost = parsedUpstreamURL.Host
 		}
-		errorCode := "upstream_response_error"
-		var bodyTimeoutErr *gatewaydispatch.UpstreamRequestTimeoutError
-		if errors.As(err, &bodyTimeoutErr) {
-			errorCode = "upstream_body_timeout"
-		} else if gatewayresponse.IsStartedUpstreamBodyTransportError(err) {
-			errorCode = "upstream_body_read_failed"
+		errorCode, transportReason := nonStreamPipelineErrorAttribution(err)
+		clientAborted := gatewayresponse.IsUpstreamRequestAbortedError(err) || ctx.Err() != nil
+		if clientAborted {
+			errorCode = "downstream_connection_closed"
+			transportReason = ""
 		}
 		slog.Warn("上游响应管道处理失败，进入固定 503 兜底",
 			"event", "gateway_upstream_response_pipeline_failed",
@@ -822,12 +822,31 @@ func (c *gatewayChain) handleUpstreamResponse(
 				gatewaypreauth.GatewayErrorPayloadOf("上游暂时不可用，请重试", "service_unavailable", gatewaypreauth.GatewayStreamClientRetryErrorCode),
 				gatewaypreauth.SendGatewayErrorOptions{Protocol: clientErrorProtocol(req)})
 		}
+		// T370：真实的上游响应体读取中断/空闲超时在链面补记来源待确认失败与
+		// 共享上游桶（确认交给下方终态失败结算）；客户端取消、诊断流量、完整
+		// 非 2xx 与协议失败不记录。GatewayLocalFailure 仍保持原有 neutral 结算
+		// 口径（BUG-0267），不改变 circuit/keyModel 的既有分类。
+		if !clientAborted && transportReason != "" {
+			c.recordClientIPAccountTransportFailure(ctx, context, dispatched, gatewayclientip.AccountFailure{
+				AccountName:  dispatched.Account.Name,
+				ErrorPhase:   "upstream_response",
+				ErrorCode:    errorCode,
+				ErrorMessage: transportReason,
+				Endpoint:     dispatched.UpstreamURL,
+			})
+		}
 		// BUG-0267：管线错误兜底 503 已渲染即终态（AlreadyFinalized 语义），且
 		// 无上游传输归因（GatewayLocalFailure）——对齐 Node 响应处理 throw 路径
 		// 的 neutral 结算（routes.ts:1667-1673 reportUnknown/reportUnknown +
 		// recordTerminal unknown/request_lifecycle），否则 post-verdict 结算块把
 		// 零值 handling 误分类为"完整转发"（circuit framing-complete 治愈证据）。
-		return gatewayresponse.UpstreamResponseHandlingResult{AlreadyFinalized: true, GatewayLocalFailure: true}
+		// T372：客户端取消/下游断开携带可识别 ErrorCode，终态结算不得确认待提交
+		// 来源失败。
+		handlingResult := gatewayresponse.UpstreamResponseHandlingResult{AlreadyFinalized: true, GatewayLocalFailure: true}
+		if clientAborted {
+			handlingResult.ErrorCode = "downstream_connection_closed"
+		}
+		return handlingResult
 	}
 	// AlreadyFinalized 生产者（finalizeStreamFailure、非流式协议失败/检查兜底
 	// 等）在返回前已自写 usage 失败行并 finalize 审计：终态已写入下游
@@ -842,6 +861,24 @@ func (c *gatewayChain) handleUpstreamResponse(
 	}
 	gatewayresponse.FinalizeHandledUpstreamResponse(*input, handling)
 	return handling
+}
+
+// nonStreamPipelineErrorAttribution 按 T258/T370 归类非流式响应管道错误并给出
+// 可写入来源回避的传输失败原因（非传输失败返回空 reason）。口径与响应层
+// nonStreamPipeErrorAttribution 一致。
+func nonStreamPipelineErrorAttribution(err error) (errorCode, transportReason string) {
+	var timeoutErr *gatewaydispatch.UpstreamRequestTimeoutError
+	if errors.As(err, &timeoutErr) {
+		message := "上游响应体空闲超时"
+		if timeoutErr.Message != "" {
+			message += "：" + timeoutErr.Message
+		}
+		return "upstream_body_timeout", message
+	}
+	if gatewayresponse.IsStartedUpstreamBodyTransportError(err) {
+		return "upstream_body_read_failed", err.Error()
+	}
+	return "upstream_response_error", ""
 }
 
 // shouldHandleOpenAIUpstreamResponseAsStreamWithStatus mirrors routes.ts:1550:

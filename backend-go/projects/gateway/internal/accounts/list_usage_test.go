@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
 // fakeListUsageSource records the requested scopes/statDates and serves fixed
@@ -145,26 +147,39 @@ func TestListPageUsageHydrationLocksIn(t *testing.T) {
 }
 
 // TestTodayCacheReadRateGate locks the cacheReadRate sample gate（设计 9.1 /
-// 第 10 节）：input 未达 CacheMinSampleInputTokens 或 cache_read > input 一律
-// nil；达门样本 rate = cache_read / input（含 0% 与 100% 边界）。
+// 第 10 节）：分母按协议用量语义归一（T364）。OpenAI 系/Gemini 的 input 已含
+// 缓存：input 未达 CacheMinSampleInputTokens 或 cache_read > input 一律 nil，
+// rate = cache_read / input（含 0% 与 100% 边界）；Anthropic 原生 Messages 的
+// input 不含缓存：分母为 input + cache_read + cache_write，read 可大于 input。
 func TestTodayCacheReadRateGate(t *testing.T) {
 	cases := []struct {
-		name            string
-		inputTokens     int
-		cacheReadTokens int
-		wantNil         bool
-		want            float64
+		name             string
+		accounting       gatewayusage.CacheAccounting
+		inputTokens      int
+		cacheReadTokens  int
+		cacheWriteTokens int
+		wantNil          bool
+		want             float64
 	}{
-		{"valid sample", 200_000, 100_000, false, 0.5},
-		{"exactly at the gate", CacheMinSampleInputTokens, 60_000, false, 0.6},
-		{"zero read at the gate", CacheMinSampleInputTokens, 0, false, 0},
-		{"full read", CacheMinSampleInputTokens, CacheMinSampleInputTokens, false, 1},
-		{"below the gate", CacheMinSampleInputTokens - 1, 50_000, true, 0},
-		{"over-read invalid", 200_000, 250_000, true, 0},
-		{"zero input", 0, 0, true, 0},
+		{"valid sample", gatewayusage.CacheAccountingInputIncludesCache, 200_000, 100_000, 0, false, 0.5},
+		{"exactly at the gate", gatewayusage.CacheAccountingInputIncludesCache, CacheMinSampleInputTokens, 60_000, 0, false, 0.6},
+		{"zero read at the gate", gatewayusage.CacheAccountingInputIncludesCache, CacheMinSampleInputTokens, 0, 0, false, 0},
+		{"full read", gatewayusage.CacheAccountingInputIncludesCache, CacheMinSampleInputTokens, CacheMinSampleInputTokens, 0, false, 1},
+		{"below the gate", gatewayusage.CacheAccountingInputIncludesCache, CacheMinSampleInputTokens - 1, 50_000, 0, true, 0},
+		{"over-read invalid", gatewayusage.CacheAccountingInputIncludesCache, 200_000, 250_000, 0, true, 0},
+		{"zero input", gatewayusage.CacheAccountingInputIncludesCache, 0, 0, 0, true, 0},
+		// Anthropic 原生 Messages：input 200k / read 700k / write 100k →
+		// 有效输入 1,000,000，rate = 0.7（read > input 是正常口径）。
+		{"anthropic excludes cache", gatewayusage.CacheAccountingInputExcludesCache, 200_000, 700_000, 100_000, false, 0.7},
+		// 普通 input 低于样本门，但含缓存的有效分母达门 → 仍出率。
+		{"anthropic gate uses effective input", gatewayusage.CacheAccountingInputExcludesCache, 10_000, 90_000, 0, false, 0.9},
+		// 有效分母仍低于样本门 → nil。
+		{"anthropic below effective gate", gatewayusage.CacheAccountingInputExcludesCache, 10, 20, 30, true, 0},
+		// 负列（脏数据）一律无效。
+		{"anthropic negative write", gatewayusage.CacheAccountingInputExcludesCache, 200_000, 100_000, -1, true, 0},
 	}
 	for _, tc := range cases {
-		got := cacheReadRate(tc.inputTokens, tc.cacheReadTokens)
+		got := cacheReadRate(tc.accounting, tc.inputTokens, tc.cacheReadTokens, tc.cacheWriteTokens)
 		if tc.wantNil {
 			if got != nil {
 				t.Fatalf("%s: expected nil rate, got %v", tc.name, *got)

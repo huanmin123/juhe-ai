@@ -375,6 +375,87 @@ func decisionProxyKeyOf(decision GatewayProxyFailureDecision) *string {
 	return decision.ProxyKey
 }
 
+// TestProxyHealthSuccessCleanupPreservesExplicitPolicyTTL：完整成功只清理自动
+// transport 怀疑；用户显式策略期限仍在有效期内时条目保留，到期后恢复正常清理
+// （T363/F1，短窗口设计 §7「自动 transport 成功不能提前解除用户显式 TTL」）。
+func TestProxyHealthSuccessCleanupPreservesExplicitPolicyTTL(t *testing.T) {
+	clock := newFakeClock(1_000_000)
+	service, _ := newMemoryProxyHealth(clock)
+	a := accountFixture{id: "a", systemAccountID: "sys", vendorCode: "p", baseURL: "https://x.example.com"}.build()
+	const key = "baseUrl:https://x.example.com/v1:owner:sys"
+
+	service.SuppressGatewayUpstreamBucketLocallyForSeconds(a, 30, "维护避让", FailureRecordOptions{BucketScope: BucketScopeUpstream})
+	entry, ok := service.getMemoryEntry(key)
+	if !ok || entry.ExplicitUntilMs == nil || *entry.ExplicitUntilMs != clock.NowMs()+30_000 {
+		t.Fatalf("显式期限未标记: %+v ok=%v", entry, ok)
+	}
+	// 显式期限内完整成功不得提前解除，返回 cleared=false。
+	if service.RecordGatewayUpstreamBucketSuccess(a, FailureRecordOptions{BucketScope: BucketScopeUpstream}) {
+		t.Fatal("显式期限内成功不得报告已清理")
+	}
+	entry, ok = service.getMemoryEntry(key)
+	if !ok || entry.ExplicitUntilMs == nil || *entry.ExplicitUntilMs <= clock.NowMs() {
+		t.Fatalf("显式期限内成功不得清理: %+v ok=%v", entry, ok)
+	}
+	// 显式期限到期后，成功清理恢复正常。
+	clock.Advance(31_000)
+	if !service.RecordGatewayUpstreamBucketSuccess(a, FailureRecordOptions{BucketScope: BucketScopeUpstream}) {
+		t.Fatal("显式期限到期后成功应报告已清理")
+	}
+	if _, exists := service.getMemoryEntry(key); exists {
+		t.Fatal("显式期限到期后成功应清理条目")
+	}
+}
+
+// TestProxyHealthRedisSuccessCleanupPreservesExplicitPolicyTTL：Redis 驱动同一
+// 保护：显式期限内成功不删除，到期后可删除。
+func TestProxyHealthRedisSuccessCleanupPreservesExplicitPolicyTTL(t *testing.T) {
+	clock := newFakeClock(1_000_000)
+	store := NewMemoryRuntimeStateStore(clock.Now)
+	service := NewProxyHealthService(clock.Now, store, ProxyHealthOptions{CASMaxAttempts: 4}, nil)
+	a := accountFixture{id: "a", systemAccountID: "sys", vendorCode: "p", baseURL: "https://x.example.com"}.build()
+	const key = "baseUrl:https://x.example.com/v1:owner:sys"
+
+	if _, err := service.SuppressGatewayUpstreamBucketForSecondsAsync(contextBackground(), a, 30, "维护避让", FailureRecordOptions{BucketScope: BucketScopeUpstream}); err != nil {
+		t.Fatalf("suppress: %v", err)
+	}
+	cleared, err := service.RecordGatewayUpstreamBucketSuccessAsync(contextBackground(), a, FailureRecordOptions{BucketScope: BucketScopeUpstream})
+	if err != nil || cleared {
+		t.Fatalf("显式期限内成功不得清理: cleared=%v err=%v", cleared, err)
+	}
+	if _, exists := store.entries[redisBucketStateKey(key)]; !exists {
+		t.Fatal("显式期限内条目不得删除")
+	}
+	clock.Advance(31_000)
+	cleared, err = service.RecordGatewayUpstreamBucketSuccessAsync(contextBackground(), a, FailureRecordOptions{BucketScope: BucketScopeUpstream})
+	if err != nil || !cleared {
+		t.Fatalf("显式期限到期后应清理: cleared=%v err=%v", cleared, err)
+	}
+	if _, exists := store.entries[redisBucketStateKey(key)]; exists {
+		t.Fatal("显式期限到期后条目应删除")
+	}
+}
+
+// TestProxyHealthExplicitTTLSurvivesFailureRecord：显式期限内发生的普通失败
+// 记录不得丢失显式期限标记，避让至少延续到显式期限。
+func TestProxyHealthExplicitTTLSurvivesFailureRecord(t *testing.T) {
+	clock := newFakeClock(1_000_000)
+	service, _ := newMemoryProxyHealth(clock)
+	a := accountFixture{id: "a", systemAccountID: "sys", vendorCode: "p", baseURL: "https://x.example.com"}.build()
+	const key = "baseUrl:https://x.example.com/v1:owner:sys"
+
+	service.SuppressGatewayUpstreamBucketLocallyForSeconds(a, 30, "维护避让", FailureRecordOptions{BucketScope: BucketScopeUpstream})
+	clock.Advance(1_000)
+	service.RecordGatewayUpstreamBucketFailure(a, "err", FailureRecordOptions{BucketScope: BucketScopeUpstream})
+	entry, ok := service.getMemoryEntry(key)
+	if !ok || entry.ExplicitUntilMs == nil || *entry.ExplicitUntilMs != 1_030_000 {
+		t.Fatalf("失败记录覆盖了显式期限: %+v ok=%v", entry, ok)
+	}
+	if entry.AvoidUntilMs == nil || *entry.AvoidUntilMs < *entry.ExplicitUntilMs {
+		t.Fatalf("避让期限不得短于显式期限: avoid=%v explicit=%v", entry.AvoidUntilMs, entry.ExplicitUntilMs)
+	}
+}
+
 func TestProxyHealthRedisDriverPaths(t *testing.T) {
 	clock := newFakeClock(1_000_000)
 	store := NewMemoryRuntimeStateStore(clock.Now)

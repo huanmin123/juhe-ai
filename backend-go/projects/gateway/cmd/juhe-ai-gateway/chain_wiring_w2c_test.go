@@ -459,6 +459,81 @@ func TestChainProxyHealthPortRecordsFailureAndAvoidsBucket(t *testing.T) {
 	}
 }
 
+// TestChainProxyHealthPortRecordsUpstreamFailureAndSuccess 覆盖 T363/F1 的
+// upstream 作用域写口：多账户共同传输失败达到阈值后同层后置，完整成功清理
+// 桶状态；用户显式策略期限在有效期内不被普通成功提前解除。
+func TestChainProxyHealthPortRecordsUpstreamFailureAndSuccess(t *testing.T) {
+	nowMs := int64(1_000_000)
+	clock := func() time.Time { return time.UnixMilli(nowMs) }
+	store := gatewayproxyhealth.NewMemoryRuntimeStateStore(clock)
+	service := gatewayproxyhealth.NewProxyHealthService(clock, store, gatewayproxyhealth.ProxyHealthOptions{}, nil)
+	port := chainProxyHealthPort{service: service}
+	a1 := gatewaydispatch.AccountCandidate{ID: "a1", SystemAccountID: "sys", VendorCode: "openai", BaseURL: "https://api.example.com"}
+	a2 := gatewaydispatch.AccountCandidate{ID: "a2", SystemAccountID: "sys", VendorCode: "openai", BaseURL: "https://api.example.com"}
+	accounts := []gatewaydispatch.AccountCandidate{a1, a2}
+	ctx := context.Background()
+
+	for _, account := range accounts {
+		if err := port.RecordUpstreamFailureAsync(ctx, account, "upstream_transport_failure"); err != nil {
+			t.Fatalf("RecordUpstreamFailureAsync: %v", err)
+		}
+	}
+	order, err := port.OrderAsync(ctx, accounts, nil)
+	if err != nil {
+		t.Fatalf("OrderAsync: %v", err)
+	}
+	if len(order.AvoidedAccountIDs) != 2 {
+		t.Fatalf("两个账户共同传输失败应命中 upstream 桶: applied=%v avoided=%v", order.Applied, order.AvoidedAccountIDs)
+	}
+
+	// 完整成功清理桶状态。
+	if err := port.RecordUpstreamSuccessAsync(ctx, a1); err != nil {
+		t.Fatalf("RecordUpstreamSuccessAsync: %v", err)
+	}
+	order, err = port.OrderAsync(ctx, accounts, nil)
+	if err != nil {
+		t.Fatalf("OrderAsync after success: %v", err)
+	}
+	if order.Applied || len(order.AvoidedAccountIDs) != 0 {
+		t.Fatalf("完整成功应清理上游桶: applied=%v avoided=%v", order.Applied, order.AvoidedAccountIDs)
+	}
+
+	// 重新打开桶后，用户显式策略期限在有效期内不得被普通成功解除。
+	for _, account := range accounts {
+		if err := port.RecordUpstreamFailureAsync(ctx, account, "upstream_transport_failure"); err != nil {
+			t.Fatalf("RecordUpstreamFailureAsync reopen: %v", err)
+		}
+	}
+	if _, err := service.SuppressGatewayUpstreamBucketForSecondsAsync(ctx, a1, 30, "维护避让", gatewayproxyhealth.FailureRecordOptions{
+		BucketScope: gatewayproxyhealth.BucketScopeUpstream,
+	}); err != nil {
+		t.Fatalf("SuppressGatewayUpstreamBucketForSecondsAsync: %v", err)
+	}
+	if err := port.RecordUpstreamSuccessAsync(ctx, a1); err != nil {
+		t.Fatalf("RecordUpstreamSuccessAsync within explicit ttl: %v", err)
+	}
+	order, err = port.OrderAsync(ctx, accounts, nil)
+	if err != nil {
+		t.Fatalf("OrderAsync within explicit ttl: %v", err)
+	}
+	if len(order.AvoidedAccountIDs) != 2 {
+		t.Fatalf("显式策略期限内普通成功不得提前解除: applied=%v avoided=%v", order.Applied, order.AvoidedAccountIDs)
+	}
+
+	// 显式期限到期后，完整成功恢复正常清理。
+	nowMs += 31_000
+	if err := port.RecordUpstreamSuccessAsync(ctx, a1); err != nil {
+		t.Fatalf("RecordUpstreamSuccessAsync after explicit ttl: %v", err)
+	}
+	order, err = port.OrderAsync(ctx, accounts, nil)
+	if err != nil {
+		t.Fatalf("OrderAsync after explicit ttl: %v", err)
+	}
+	if len(order.AvoidedAccountIDs) != 0 {
+		t.Fatalf("显式期限到期后成功应清理上游桶: applied=%v avoided=%v", order.Applied, order.AvoidedAccountIDs)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // D-137: hot quality ordering + attempt lifecycle factory
 // ---------------------------------------------------------------------------

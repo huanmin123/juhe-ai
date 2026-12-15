@@ -67,7 +67,7 @@
           </div>
         </template>
         <template v-else-if="column.key === 'cacheRate'">
-          <span class="usage-number">{{ formatPercent(cacheReadRate(record.rangeUsage, record.providerCode)) }}</span>
+          <span class="usage-number">{{ formatPercent(record.cacheReadRate * 100) }}</span>
         </template>
         <template v-else-if="column.key === 'cacheCost'">
           <span class="usage-number">{{ formatCost(record.rangeUsage.cacheReadCost) }}</span>
@@ -105,7 +105,7 @@
             </div>
             <div class="usage-mobile-metric">
               <span>缓存读占比</span>
-              <strong>{{ formatPercent(cacheReadRate(record.rangeUsage, record.providerCode)) }}</strong>
+              <strong>{{ formatPercent(record.cacheReadRate * 100) }}</strong>
             </div>
             <div class="usage-mobile-metric">
               <span>缓存成本</span>
@@ -130,7 +130,7 @@
 import ProviderIcon from '@/components/ProviderIcon.vue'
 import ResponsiveDataList from '@/components/ResponsiveDataList.vue'
 import { formatDateTime } from '@/shared/formatters'
-import type { AccountUsageStatsRow, AccountUsageSummary } from '@/types/domain'
+import type { AccountUsageStatsRow } from '@/types/domain'
 import { statusColor, statusText } from '@/views/accounts/accountFormatters'
 import { formatCompactInteger, formatCost, formatInteger, formatPercent } from '@/views/stats/statsFormatters'
 import { usageRecordHasMediaMetering, usageRecordMediaParts } from '@/views/usage-records/usageRecordFormatters'
@@ -149,7 +149,6 @@ defineProps<{
   rows: AccountUsageStatsRow[]
   scrollX: number
   authorizationAccountTagText: (account: Pick<AccountUsageStatsRow, 'ownerSystemAccountName'>) => string
-  cacheReadRate: (summary?: AccountUsageSummary, providerCode?: string) => number
   providerName: (providerCode?: string) => string
 }>()
 

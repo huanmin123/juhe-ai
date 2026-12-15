@@ -26,7 +26,8 @@ const (
 	maxAccountOptionIDs        = 50
 	maxAccountListTagFilters   = 100
 	// CacheMinSampleInputTokens（缓存率感知调度与用量缓存率展示设计.md 第 10 节）：
-	// 今日 input_tokens 低于该值视为无有效缓存样本，cacheReadRate 恒 null。
+	// 今日有效分母（按协议族归一后的 input/read/write）低于该值视为无有效缓存
+	// 样本，cacheReadRate 恒 null。
 	CacheMinSampleInputTokens = 100_000
 )
 
@@ -203,15 +204,18 @@ func emptyUsageSummary() UsageSummary { return UsageSummary{} }
 // TodayUsageSummary mirrors the extended "用量(日)" projection（设计 9.1）：
 // 三字段基础形状 + inputTokens / cacheReadTokens / cacheReadRate。
 // CacheReadRate 刻意不带 omitempty：nil 序列化为 null 表示无有效缓存样本
-// （input_tokens 未达样本门 CacheMinSampleInputTokens，或 cache_read > input
-// 的异常行）。
+// （有效分母未达样本门 CacheMinSampleInputTokens；已含缓存口径下
+// cache_read > input 的异常行）。有效分母按协议族归一（T364）。
 type TodayUsageSummary struct {
-	RequestCount    int      `json:"requestCount"`
-	TotalTokens     int      `json:"totalTokens"`
-	TotalCost       float64  `json:"totalCost"`
-	InputTokens     int      `json:"inputTokens"`
-	CacheReadTokens int      `json:"cacheReadTokens"`
-	CacheReadRate   *float64 `json:"cacheReadRate"`
+	RequestCount    int     `json:"requestCount"`
+	TotalTokens     int     `json:"totalTokens"`
+	TotalCost       float64 `json:"totalCost"`
+	InputTokens     int     `json:"inputTokens"`
+	CacheReadTokens int     `json:"cacheReadTokens"`
+	// CacheWriteTokens 只服务分母计算（Anthropic 原生 Messages），不进入
+	// 列表 DTO：json:"-" 保持既有 API 形状不变。
+	CacheWriteTokens int      `json:"-"`
+	CacheReadRate    *float64 `json:"cacheReadRate"`
 }
 
 func emptyTodayUsageSummary() TodayUsageSummary { return TodayUsageSummary{} }

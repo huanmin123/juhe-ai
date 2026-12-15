@@ -172,7 +172,6 @@
     </div>
     <AccountUsageStatsTable
       :authorization-account-tag-text="authorizationAccountTagText"
-      :cache-read-rate="cacheReadRate"
       :columns="columns"
       :empty-description="accountUsageEmptyDescription"
       :has-selected-trend-accounts="hasSelectedTrendAccounts"
@@ -226,7 +225,6 @@ import {
   aggregateUsageSummaries,
   authorizationAccountTagText,
   buildAccountUsageSummaryCards,
-  cacheReadRate,
   dedupeRowsById
 } from './usageStatsHelpers'
 import {

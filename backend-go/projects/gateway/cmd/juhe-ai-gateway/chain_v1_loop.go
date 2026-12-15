@@ -880,6 +880,11 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 					return false
 				}
 				if !handling.RetryUpstream {
+					// 已终态响应的来源回避结算（T362/T363 复审 A-2、T372）：客户端
+					// 取消/下游断开携带 downstream_connection_closed，不确认待提交
+					// 失败而显式丢弃；真实传输失败补记并随最终失败确认；其余已终结
+					// 协议失败/502/本地失败确认待提交，但不清理成功侧状态（复审 B-2）。
+					l.settleTerminalResponseClientIPAvoidance(ctx, current, dispatched, handling)
 					// 成功分支结算序列见 settleSuccessSideEffects：BUG-0377 P3-6
 					// 收敛后租约相关确认与释放最先执行，其余结算不再持有租约
 					// （窗口终点是锁复位 UPDATE 本身，详见函数注释）。
@@ -890,6 +895,10 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 				// 终态（重试轮次是新 attempt 与新 lifecycle），对齐 Node 统一
 				// 结算点对所有响应轮生效的语义。
 				l.settleHotQualityTerminal(ctx, dispatched, handling)
+				// pre-commit 流式读取中断（RetryUpstream + TransportFailure）：
+				// 请求仍在继续，只写待确认来源失败与共享上游桶，不确认；后续
+				// 成功结算或最终失败结算按既有语义确认（复审 A-2 残余）。
+				l.recordStreamTransportFailure(ctx, current, dispatched, handling)
 				// D1: the response layer asked for a server-side account switch
 				// (Node routes.ts:1899 `if (handledResponse.retryUpstream)`); the
 				// loop continues on the remaining candidates or settles the
@@ -929,6 +938,9 @@ func (l *v1DispatchLoop) settleResponseStreamServerRetry(
 	// produces it while canRetryUpstream); a writable-ended downstream can no
 	// longer take a different account's response.
 	if writableEndedOf(l.res) {
+		// T372：RetryUpstream 臂已登记到请求级待确认列表的失败在早退后既无成功
+		// 也无最终失败结算，显式丢弃并留痕，不确认、不推进来源回避计数。
+		l.discardClientIPAccountAvoidancePending(l.current, "writable_ended")
 		return true
 	}
 	// 对话与非对话媒体调度分离设计 §5：媒体创建不进入流式服务端重试出口。
@@ -1273,6 +1285,7 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 	// Node top-level catch: known errors (downstream closed,
 	// validation / codex adapter, diagnostic timeout/cancel) render their own
 	// contracts before the exhaustion exits.
+	clientAborted := gatewayresponse.IsUpstreamRequestAbortedError(dispatchErr) || (ctx != nil && ctx.Err() != nil)
 	if l.c.preauth.HandleGatewayRequestKnownErrorResponse(gatewaypreauth.KnownErrorResponseInput{
 		Req:          l.req,
 		Res:          l.res,
@@ -1280,11 +1293,18 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 		Err:          dispatchErr,
 		Signal:       ctx,
 	}) {
+		if clientAborted {
+			// T372：客户端取消/下游断开没有最终失败交付，待确认来源失败显式
+			// 丢弃，与响应阶段取消同语义。
+			l.discardClientIPAccountAvoidancePending(l.current, "request_aborted")
+		}
 		return true
 	}
 	var aborted *gatewaydispatch.UpstreamRequestAbortedError
 	if errors.As(dispatchErr, &aborted) {
-		// Downstream closed / request aborted: no response contract.
+		// Downstream closed / request aborted: no response contract. 同样显式
+		// 丢弃待确认来源失败（T372）。
+		l.discardClientIPAccountAvoidancePending(l.current, "request_aborted")
 		return true
 	}
 	var wall *gatewaydispatch.GatewayRequestWallBudgetExhaustedError
@@ -1296,13 +1316,19 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 				"reason":          "route_coordination_budget_exhausted",
 				"wallRemainingMs": wall.WallRemainingMs,
 			})
-			return l.renderClientHandoff(streamServerRetryExhaustedInput{
+			handled := l.renderClientHandoff(streamServerRetryExhaustedInput{
 				message:        "网关请求协调预算已到，请客户端重试并重新选择可用账户",
 				retryReason:    "pre_commit_stream_failure",
 				errorCode:      gatewaypreauth.GatewayStreamClientRetryErrorCode,
 				usageContext:   l.current.UsageContext,
 				clientStrategy: &l.current.ClientStrategy,
 			})
+			if handled {
+				// 墙钟交接也是本请求的最终失败出口：已登记的待确认来源失败按
+				// 最终失败确认（T372 复审，客户端交接断连不得丢计数）。
+				l.confirmClientIPAccountAvoidanceAfterFinalFailure(context.WithoutCancel(ctx), l.current, "gateway_failure_response")
+			}
+			return handled
 		}
 		// The wall kind is also a non-terminal handoff: a new request may pick
 		// another account. 现有客户端只在断连时重试，因此与 coordination 同走
@@ -1313,7 +1339,7 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 			"wallRemainingMs": wall.WallRemainingMs,
 		})
 		message := "网关请求时间预算已用尽，请稍后重试"
-		return l.renderClientHandoffFailure(gatewaypreauth.FailureResponseInput{
+		handled := l.renderClientHandoffFailure(gatewaypreauth.FailureResponseInput{
 			Req:             l.req,
 			Res:             l.res,
 			AuditCapture:    l.auditCapture,
@@ -1329,6 +1355,12 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 			},
 			FailureScope: "upstream",
 		}, "pre_commit_stream_failure", "gateway_request_wall_budget_exhausted", "", nil)
+		if handled {
+			// 墙钟 503 已写出/交接断连均属于本请求的最终失败出口：确认既有
+			// 待提交来源失败，不得因请求上下文取消而漏确认（T372 复审）。
+			l.confirmClientIPAccountAvoidanceAfterFinalFailure(context.WithoutCancel(ctx), l.current, "gateway_failure_response")
+		}
+		return handled
 	}
 	// 锁死窗口（设计 §3.4）：账号处于 ENGAGED 且未到死亡窗口时，本次请求已在
 	// 锁死账号上真实失败，禁止切换到同组其他账号或后备分组。优先按客户端真实
@@ -2275,6 +2307,10 @@ func (l *v1DispatchLoop) switchToFallbackGroupWithClassification(ctx context.Con
 	// 换代点预算回收：切组 fallback preflight 产出的请求级实例（compaction 时
 	// 含 WithoutLimit 的 Unbounded wall budget）随之生效。
 	l.adoptDispatchContextBudgets(next)
+	// I2/T362：跨组回退只更换分组，来源作用域（系统账户、API Key、来源 IP）
+	// 不变；预检为 next 新建了 tracker，必须把旧组的待确认失败交接过去，否则
+	// 同来源的传输失败证据在切换点丢失。
+	l.transferClientIPAccountAvoidancePending(l.current, next)
 	l.current = next
 	l.seedPreflightTargetOutcomes()
 	// Node 652-657: a switched fallback resets the per-group stream server-
@@ -2483,7 +2519,8 @@ func transportFailureOutcomeClass(kind string) string {
 	}
 }
 
-// settleSuccessSideEffects 执行响应轮成功分支（!RetryUpstream）的结算序列。
+// settleSuccessSideEffects 执行响应轮终局（!RetryUpstream，成功或已终态失败）
+// 的结算序列；成功侧清理另由 settleSuccessDeliverySideEffects 按完整交付门控。
 // BUG-0377 P3-6 窗口收敛：租约相关确认（锁复位 + 半开确认）与随后的租约
 // 释放排在所有其他结算之前——锁复位 UPDATE 自身清空行上 lease_id，是并发
 // 同账户重试 AcquireRetryLease 的阻塞终点；热质量、速度优先、来源避让、
@@ -2509,12 +2546,71 @@ func (l *v1DispatchLoop) settleSuccessSideEffects(
 	// routes.ts:2393-2455: the speed-first response observation（slow/success
 	// sampling）runs once the response completed without a server-retry verdict。
 	l.observeSpeedFirstResponseOutcome(ctx, current, dispatched, handling)
-	// B2 成功侧来源避让确认（调度慢失败直切与墙钟收尾修复设计 §3）：途中上游
-	// 归因失败账号在此计入避让，不受协议验证成功门限制（2xx 透传亦算交付）。
-	l.confirmClientIPAccountAvoidanceAfterSuccess(ctx, current)
+	// 成功侧清理（来源避让确认/上游桶恢复）只对完整交付生效，终态失败不清理
+	// （T362/T363 复审 A-1）。
+	l.settleSuccessDeliverySideEffects(ctx, current, dispatched, handling)
 	// routes.ts:2478-2486: the final protocol oracle confirms the pending
 	// sibling Key failures + the winning Key success（D-111）。
 	l.confirmProtocolSuccessSideEffects(ctx, dispatched, handling)
+}
+
+// settleSuccessDeliverySideEffects 执行完整交付后的成功侧清理（T362/T363 复审
+// A-1）：终态失败（AlreadyFinalized，含已提交流读取中断 / 非流式 502 body
+// 失败）、传输中断与本地失败都不算成功，不能清除获胜账户的 IP 回避或上游桶；
+// 完整 2xx + 业务错误透传仍是完整 framing，进入本函数（上游桶是否清理由
+// recordProxyHealthUpstreamSuccess 按响应状态过滤）。成功 IO 使用 WithoutCancel：
+// 客户端交付后立即断开不应让 Redis 清理失败（复审 B-1）。
+func (l *v1DispatchLoop) settleSuccessDeliverySideEffects(
+	ctx context.Context,
+	current *gatewaypreauth.DispatchContext,
+	dispatched gatewaydispatch.UpstreamDispatchResult,
+	handling gatewayresponse.UpstreamResponseHandlingResult,
+) {
+	if !responseHandlingDeliveredComplete(handling, dispatched.Response != nil && dispatched.Response.OK()) {
+		return
+	}
+	successCtx := context.WithoutCancel(ctx)
+	// B2 成功侧来源避让确认（调度慢失败直切与墙钟收尾修复设计 §3，2026-12-15
+	// 裁决）：清除获胜账户已有的避让记录，并确认其余待确认失败；获胜账户自身
+	// 早先的失败被成功交付取信，不再计入来源回避。
+	l.confirmClientIPAccountAvoidanceAfterSuccess(successCtx, current, dispatched.Account.ID)
+	// T363/F1：完整成功交付清理同账号上游桶运行态（baseUrl / provider）；显式
+	// 策略期限由服务侧保护，诊断转发失败与诊断流量不清理。
+	l.recordProxyHealthUpstreamSuccess(successCtx, current, dispatched, handling)
+}
+
+// responseHandlingDeliveredComplete 判定响应轮是否完整交付到客户端（T362/T363
+// 复审 A-1）：AlreadyFinalized 终态失败（含已提交流读取中断、非流式 502 body
+// 失败）、重试裁决、传输中断、网关本地失败与完整非 2xx 终态都不算成功；完整
+// 2xx + 业务错误透传仍是完整 framing，算交付（上游桶是否清理另行按响应状态
+// 过滤）。ErrorPayload-only 的协议失败（如 204/205 空体）没有 AlreadyFinalized
+// 标记，但后续会渲染 502，同样不是成功交付（T373）。
+func responseHandlingDeliveredComplete(handling gatewayresponse.UpstreamResponseHandlingResult, upstreamOK bool) bool {
+	if !upstreamOK {
+		return false
+	}
+	if handling.RetryUpstream || handling.TransportFailure != nil || handling.GatewayLocalFailure {
+		return false
+	}
+	// AlreadyFinalized 只表示「终态已写入下游」，不是失败标志：媒体任务创建
+	// 成功同样以终端响应返回（ProtocolValidatedSuccess=true）。终态协议失败/
+	// 502/本地失败（ProtocolValidatedSuccess=false）不清理成功侧状态。
+	if handling.AlreadyFinalized {
+		return handling.ProtocolValidatedSuccess
+	}
+	// 2xx 业务错误透传（PassthroughUpstreamFailure）仍是完整 framing；非透传的
+	// upstream_protocol_failure 会由 finalize 渲染为 502，不算成功交付。
+	if responseHandlingErrorPayloadProtocolFailure(handling) {
+		return false
+	}
+	return true
+}
+
+// responseHandlingErrorPayloadProtocolFailure 判定 ErrorPayload-only 协议失败
+// （如 204/205 空体）：没有 AlreadyFinalized 标记，但后续会渲染 502，既不是
+// 成功交付，也属于请求的最终失败出口（T373/T372 复审）。
+func responseHandlingErrorPayloadProtocolFailure(handling gatewayresponse.UpstreamResponseHandlingResult) bool {
+	return !handling.PassthroughUpstreamFailure && handling.ErrorPayload.Code == "upstream_protocol_failure"
 }
 
 // confirmLeaseBoundSuccessSideEffects 执行必须「租约仍在行上」的成功确认：
@@ -2992,10 +3088,18 @@ func (l *v1DispatchLoop) confirmClientIPAccountAvoidanceAfterFinalFailure(ctx co
 // 缺席返回 nil（不记账，测试/内部派发同形）；闭包只写 PendingFailures，排序
 // 仍由下一次请求的读侧消费。
 func (l *v1DispatchLoop) clientIPAccountAvoidanceRememberFunc(current *gatewaypreauth.DispatchContext) func(accountID string, failure gatewayclientip.AccountFailure) {
-	if gatewayusage.IsAccountDiagnosticTrafficSource(current.UsageContext.TrafficSource) {
+	if l == nil || l.c == nil {
 		return nil
 	}
-	avoidance, _ := l.c.preauth.AccountAvoidance.(*gatewayclientip.Avoidance)
+	return l.c.clientIPAccountAvoidanceRememberFunc(current)
+}
+
+func (c *gatewayChain) clientIPAccountAvoidanceRememberFunc(current *gatewaypreauth.DispatchContext) func(accountID string, failure gatewayclientip.AccountFailure) {
+	if c == nil || c.preauth == nil || current == nil ||
+		gatewayusage.IsAccountDiagnosticTrafficSource(current.UsageContext.TrafficSource) {
+		return nil
+	}
+	avoidance, _ := c.preauth.AccountAvoidance.(*gatewayclientip.Avoidance)
 	tracker, _ := current.ClientIPAccountAvoidance.(*gatewayclientip.AvoidanceTracker)
 	if avoidance == nil || tracker == nil {
 		return nil
@@ -3005,12 +3109,217 @@ func (l *v1DispatchLoop) clientIPAccountAvoidanceRememberFunc(current *gatewaypr
 	}
 }
 
+// recordClientIPAccountTransportFailure 记录一次已证实的上游响应阶段传输失败
+// （T370）：写入请求级来源待确认列表与共享上游桶（不确认）；诊断流量不记账。
+func (c *gatewayChain) recordClientIPAccountTransportFailure(
+	ctx context.Context,
+	current *gatewaypreauth.DispatchContext,
+	dispatched gatewaydispatch.UpstreamDispatchResult,
+	failure gatewayclientip.AccountFailure,
+) {
+	if c == nil || current == nil {
+		return
+	}
+	if remember := c.clientIPAccountAvoidanceRememberFunc(current); remember != nil {
+		remember(dispatched.Account.ID, failure)
+	}
+	if !gatewayusage.IsAccountDiagnosticTrafficSource(current.UsageContext.TrafficSource) &&
+		c.engine != nil && c.engine.ProxyHealth != nil {
+		if err := c.engine.ProxyHealth.RecordUpstreamFailureAsync(ctx, dispatched.Account, "upstream_transport_failure"); err != nil {
+			if c.observability != nil {
+				c.observability.Logger().Warn("gateway_upstream_bucket_failure_record_failed", map[string]any{
+					"event":     "gateway_upstream_bucket_failure_record_failed",
+					"traceId":   current.UsageContext.TraceID,
+					"accountId": dispatched.Account.ID,
+					"error":     err.Error(),
+				}, "上游传输失败写入共享桶失败")
+			}
+		}
+	}
+}
+
+// settleTerminalResponseClientIPAvoidance 是已终态响应（!RetryUpstream）的
+// 来源回避结算唯一入口（T362/T363 复审 A-2、T372）：
+//   - downstream_connection_closed（客户端取消/下游断开）：不确认待提交失败，
+//     显式丢弃并留痕，与派发 abort 同语义；
+//   - 真实已终态流式传输失败：补记来源避让与共享上游桶并随最终失败确认；
+//   - 其余已终结协议失败/502/本地失败（含墙钟 503 已写出）：确认待提交失败，
+//     不清理成功侧状态。
+//
+// 客户端中止只通过可识别 ErrorCode 判定，不用裸 ctx.Err()，避免墙钟 503 已写出
+// 时因请求上下文取消而漏确认。
+func (l *v1DispatchLoop) settleTerminalResponseClientIPAvoidance(
+	ctx context.Context,
+	current *gatewaypreauth.DispatchContext,
+	dispatched gatewaydispatch.UpstreamDispatchResult,
+	handling gatewayresponse.UpstreamResponseHandlingResult,
+) {
+	upstreamOK := dispatched.Response != nil && dispatched.Response.OK()
+	if !handling.AlreadyFinalized {
+		// ErrorPayload-only 协议失败（如 204/205 空体）与完整非 2xx 终态没有
+		// AlreadyFinalized 标记，但都属于本请求的最终失败出口：确认既有待提交
+		// 来源失败，避免非 2xx 漏确认或落入成功侧清理（T372 复审）。
+		if responseHandlingErrorPayloadProtocolFailure(handling) || !upstreamOK {
+			l.confirmClientIPAccountAvoidanceAfterFinalFailure(context.WithoutCancel(ctx), current, "terminal_response_failure")
+		}
+		return
+	}
+	if handling.ErrorCode == "downstream_connection_closed" {
+		l.discardClientIPAccountAvoidancePending(current, "downstream_connection_closed")
+		return
+	}
+	if handling.TransportFailure != nil && !handling.GatewayLocalFailure {
+		l.settleTerminalStreamTransportFailure(ctx, current, dispatched, handling)
+		return
+	}
+	if handling.ProtocolValidatedSuccess && upstreamOK {
+		return
+	}
+	l.confirmClientIPAccountAvoidanceAfterFinalFailure(context.WithoutCancel(ctx), current, "terminal_response_failure")
+}
+
+// discardClientIPAccountAvoidancePending 显式丢弃请求级待确认来源失败（T372）：
+// 客户端取消/下游断开、dispatched abort 或 writableEnded 早退时请求不会再有成功
+// 或最终失败结算，待确认 transport failure 不确认、不推进来源回避计数；仅在有
+// 丢弃项时记录日志与审计元数据。
+func (l *v1DispatchLoop) discardClientIPAccountAvoidancePending(context *gatewaypreauth.DispatchContext, reason string) {
+	if l == nil || l.c == nil || l.c.preauth == nil || context == nil {
+		return
+	}
+	if gatewayusage.IsAccountDiagnosticTrafficSource(context.UsageContext.TrafficSource) {
+		return
+	}
+	avoidance, _ := l.c.preauth.AccountAvoidance.(*gatewayclientip.Avoidance)
+	tracker, _ := context.ClientIPAccountAvoidance.(*gatewayclientip.AvoidanceTracker)
+	if avoidance == nil || tracker == nil {
+		return
+	}
+	discarded := avoidance.DiscardPendingFailures(tracker)
+	if len(discarded) == 0 {
+		return
+	}
+	accountIDs := make([]string, 0, len(discarded))
+	for _, failure := range discarded {
+		accountIDs = append(accountIDs, failure.AccountID)
+	}
+	if l.c.observability != nil {
+		l.c.observability.Logger().Warn("gateway_client_ip_account_avoidance_pending_discarded", map[string]any{
+			"event":             "gateway_client_ip_account_avoidance_pending_discarded",
+			"reason":            reason,
+			"traceId":           context.UsageContext.TraceID,
+			"pendingAccountIds": accountIDs,
+			"pendingCount":      len(discarded),
+			"systemAccountId":   context.UsageContext.SystemAccountID,
+			"apiKeyId":          context.UsageContext.APIKeyID,
+			"groupId":           context.UsageContext.GroupID,
+			"clientIp":          context.UsageContext.ClientIP,
+		}, "请求提前终止，客户端 IP 级账号回避待确认失败已显式丢弃")
+	}
+	l.auditCapture.AddGatewayMetadata("client_ip_account_avoidance_pending_discarded", map[string]any{
+		"reason":              reason,
+		"discardedAccountIds": accountIDs,
+	})
+}
+
+// settleTerminalStreamTransportFailure 把「响应头已到、正文读取中断/超时」的
+// 已终态失败写回来源避让与共享上游桶（T362/T363 复审 A-2）：这类失败在响应
+// 层终结（AlreadyFinalized），不再回到引擎派发臂，只能在链面结算点补记。
+// TransportFailure 非 nil 已排除客户端取消与本地失败；代理建立失败发生在响应
+// 头之前，不会到这里。已终态失败即请求最终失败：记账后立即确认待提交列表，
+// 与既有最终失败确认路径同语义（重复调用在 pending 清空后为空操作）。
+func (l *v1DispatchLoop) settleTerminalStreamTransportFailure(
+	ctx context.Context,
+	current *gatewaypreauth.DispatchContext,
+	dispatched gatewaydispatch.UpstreamDispatchResult,
+	handling gatewayresponse.UpstreamResponseHandlingResult,
+) {
+	if l.c == nil || current == nil || handling.TransportFailure == nil {
+		return
+	}
+	if handling.ErrorCode == "downstream_connection_closed" {
+		l.discardClientIPAccountAvoidancePending(current, "stream_transport_failure_downstream_closed")
+		return
+	}
+	// 客户端已收到终态，后续记账/确认不应被其断开取消（与成功侧同语义）。
+	settleCtx := context.WithoutCancel(ctx)
+	l.recordStreamTransportFailure(settleCtx, current, dispatched, handling)
+	l.confirmClientIPAccountAvoidanceAfterFinalFailure(settleCtx, current, "stream_transport_failure")
+}
+
+// recordStreamTransportFailure 记录响应头已到后的流式传输中断/超时（不确认），
+// 覆盖首字前 pre-commit 与首字后读取中断两类臂。RetryUpstream 臂请求仍在继续，
+// 只写待确认列表与共享桶，确认交给后续成功结算（清除获胜账户 + 确认其余）或
+// 最终失败结算（确认全部）。
+func (l *v1DispatchLoop) recordStreamTransportFailure(
+	ctx context.Context,
+	current *gatewaypreauth.DispatchContext,
+	dispatched gatewaydispatch.UpstreamDispatchResult,
+	handling gatewayresponse.UpstreamResponseHandlingResult,
+) {
+	if l.c == nil || current == nil || handling.TransportFailure == nil {
+		return
+	}
+	failure := gatewayclientip.AccountFailure{
+		AccountName:  dispatched.Account.Name,
+		ErrorPhase:   "stream",
+		ErrorCode:    handling.ErrorCode,
+		ErrorMessage: handling.TransportFailure.Reason,
+		Endpoint:     dispatched.UpstreamURL,
+	}
+	l.c.recordClientIPAccountTransportFailure(ctx, current, dispatched, failure)
+}
+
+// recordProxyHealthUpstreamSuccess 是完整成功交付后的上游桶恢复（T363/F1）：
+// 只清理同账号的 baseUrl / provider 运行态；上游失败透传、非 2xx 与诊断流量
+// 不清理。用户显式策略期限由服务侧 ExplicitUntilMs 保护，普通成功不会提前
+// 解除。
+func (l *v1DispatchLoop) recordProxyHealthUpstreamSuccess(ctx context.Context, current *gatewaypreauth.DispatchContext, dispatched gatewaydispatch.UpstreamDispatchResult, handling gatewayresponse.UpstreamResponseHandlingResult) {
+	if l.c == nil || l.c.engine == nil || l.c.engine.ProxyHealth == nil {
+		return
+	}
+	if handling.PassthroughUpstreamFailure || !dispatched.Response.OK() {
+		return
+	}
+	if gatewayusage.IsAccountDiagnosticTrafficSource(current.UsageContext.TrafficSource) {
+		return
+	}
+	if err := l.c.engine.ProxyHealth.RecordUpstreamSuccessAsync(ctx, dispatched.Account); err != nil {
+		l.c.observability.Logger().Warn("gateway_upstream_bucket_success_cleanup_failed", map[string]any{
+			"event":     "gateway_upstream_bucket_success_cleanup_failed",
+			"traceId":   l.traceID,
+			"accountId": dispatched.Account.ID,
+			"error":     err.Error(),
+		}, "上游桶成功恢复清理失败")
+	}
+}
+
+// transferClientIPAccountAvoidancePending 在跨组回退切换点把旧上下文的请求级
+// 待确认失败交接给新上下文（I2/T362）：预检为重入分组新建 tracker，而来源
+// 作用域（系统账户、API Key、来源 IP）不随分组变化；只交接同作用域记录，
+// 目标已有同账户记录时由 RememberPendingFailure 去重覆盖。诊断流量不记账，
+// 无待交接项，直接跳过。
+func (l *v1DispatchLoop) transferClientIPAccountAvoidancePending(source, target *gatewaypreauth.DispatchContext) {
+	if source == nil || target == nil {
+		return
+	}
+	if gatewayusage.IsAccountDiagnosticTrafficSource(source.UsageContext.TrafficSource) {
+		return
+	}
+	avoidance, _ := l.c.preauth.AccountAvoidance.(*gatewayclientip.Avoidance)
+	sourceTracker, _ := source.ClientIPAccountAvoidance.(*gatewayclientip.AvoidanceTracker)
+	targetTracker, _ := target.ClientIPAccountAvoidance.(*gatewayclientip.AvoidanceTracker)
+	if avoidance == nil || sourceTracker == nil || targetTracker == nil {
+		return
+	}
+	avoidance.TransferPendingFailures(sourceTracker, targetTracker)
+}
+
 // confirmClientIPAccountAvoidanceAfterSuccess 是请求最终成功结算点的来源避让
-// 确认（调度慢失败直切与墙钟收尾修复设计 §3 B2）：请求中途有上游归因失败尝试
-// 时，成功交付同样确认 PendingFailures（不受协议验证成功门限制，2xx 透传亦算
-// 交付），与既有最终失败确认同构；无 pending 记录的确认是幂等空操作，正常号
-// 零扰动。
-func (l *v1DispatchLoop) confirmClientIPAccountAvoidanceAfterSuccess(ctx context.Context, context *gatewaypreauth.DispatchContext) {
+// 确认（调度慢失败直切与墙钟收尾修复设计 §3 B2，2026-12-15 裁决）：成功交付
+// 时清除获胜账户已有的避让记录，并确认其余待确认失败；获胜账户自身早先的
+// 失败被成功交付取信，跳过不确认（不受协议验证成功门限制，2xx 透传亦算交付）。
+// 无 pending 且无既有记录的确认是幂等空操作，正常号零扰动。
+func (l *v1DispatchLoop) confirmClientIPAccountAvoidanceAfterSuccess(ctx context.Context, context *gatewaypreauth.DispatchContext, successAccountID string) {
 	if gatewayusage.IsAccountDiagnosticTrafficSource(context.UsageContext.TrafficSource) {
 		return
 	}
@@ -3020,7 +3329,7 @@ func (l *v1DispatchLoop) confirmClientIPAccountAvoidanceAfterSuccess(ctx context
 		return
 	}
 	settings := context.ActiveGatewaySettings
-	result, err := avoidance.ConfirmAfterFinalFailureAsync(ctx, tracker, &settings)
+	result, err := avoidance.ConfirmAfterSuccessAsync(ctx, tracker, successAccountID, &settings)
 	if err != nil {
 		// 与失败确认同语义：确认失败不得吞掉已完成响应，保留终态并留痕。
 		l.c.observability.Logger().Warn("gateway_client_ip_account_avoidance_confirm_failed", map[string]any{
@@ -3030,20 +3339,24 @@ func (l *v1DispatchLoop) confirmClientIPAccountAvoidanceAfterSuccess(ctx context
 		}, "请求成功侧客户端 IP 级账号回避确认失败")
 		return
 	}
-	if len(result.ConfirmedAccountIDs) == 0 {
+	if len(result.ConfirmedAccountIDs) == 0 && !result.Cleared {
 		return
 	}
 	l.c.observability.Logger().Warn("gateway_client_ip_account_failure_confirmed_after_success", map[string]any{
 		"event":               "gateway_client_ip_account_failure_confirmed_after_success",
 		"confirmedAccountIds": result.ConfirmedAccountIDs,
+		"clearedAccountId":    result.ClearedAccountID,
+		"cleared":             result.Cleared,
 		"systemAccountId":     context.UsageContext.SystemAccountID,
 		"apiKeyId":            context.UsageContext.APIKeyID,
 		"groupId":             context.UsageContext.GroupID,
 		"clientIp":            context.UsageContext.ClientIP,
-	}, "请求成功交付，途中上游归因失败账号已计入来源避让")
+	}, "请求成功交付，来源避让记录已按获胜账户清理并确认其余失败")
 	l.auditCapture.AddGatewayMetadata("client_ip_account_avoidance_update", map[string]any{
 		"reason":              "request_success",
 		"confirmedAccountIds": result.ConfirmedAccountIDs,
+		"clearedAccountId":    result.ClearedAccountID,
+		"cleared":             result.Cleared,
 	})
 }
 

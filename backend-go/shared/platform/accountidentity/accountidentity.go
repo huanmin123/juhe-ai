@@ -47,6 +47,16 @@ func ProtocolCodeSQL(effectiveAccountIDExpr string) string {
 		" ELSE 'openai' END", effectiveAccountIDExpr, "openai")
 }
 
+// KnownProtocolCodeSQL 返回选中连接的已知协议族；连接缺失或 surface 未知时
+// 返回空串，让需要保留历史未知协议语义的读面决定如何处理。
+func KnownProtocolCodeSQL(effectiveAccountIDExpr string) string {
+	return surfaceFallback("CASE "+connAlias+".protocol_surface_code"+
+		" WHEN 'openai_v1' THEN 'openai'"+
+		" WHEN 'anthropic_v1' THEN 'anthropic'"+
+		" WHEN 'gemini_v1beta' THEN 'gemini'"+
+		" ELSE '' END", effectiveAccountIDExpr, "")
+}
+
 // ProtocolVersionSQL 返回派生 legacy accounts.protocol_version 值的 SQL 标量
 // 表达式（多行安全：无连接行时回落 'v1'）。
 func ProtocolVersionSQL(effectiveAccountIDExpr string) string {

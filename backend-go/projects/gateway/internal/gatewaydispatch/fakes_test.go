@@ -180,7 +180,9 @@ func (f *fakeLatency) OrderAsync(ctx context.Context, accounts []AccountCandidat
 }
 
 type fakeProxyHealth struct {
-	recordedFailures []string
+	recordedFailures          []string
+	recordedUpstreamFailures  []string
+	recordedUpstreamSuccesses []string
 }
 
 func (f *fakeProxyHealth) OrderAsync(ctx context.Context, accounts []AccountCandidate, modelPriority *gatewayrouting.GatewayAccountModelPriority) (ProxyHealthOrder, error) {
@@ -189,6 +191,16 @@ func (f *fakeProxyHealth) OrderAsync(ctx context.Context, accounts []AccountCand
 
 func (f *fakeProxyHealth) RecordFailureAsync(ctx context.Context, account AccountCandidate, message string) error {
 	f.recordedFailures = append(f.recordedFailures, account.ID+":"+message)
+	return nil
+}
+
+func (f *fakeProxyHealth) RecordUpstreamFailureAsync(ctx context.Context, account AccountCandidate, message string) error {
+	f.recordedUpstreamFailures = append(f.recordedUpstreamFailures, account.ID+":"+message)
+	return nil
+}
+
+func (f *fakeProxyHealth) RecordUpstreamSuccessAsync(ctx context.Context, account AccountCandidate) error {
+	f.recordedUpstreamSuccesses = append(f.recordedUpstreamSuccesses, account.ID)
 	return nil
 }
 

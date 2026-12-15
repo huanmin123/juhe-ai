@@ -144,6 +144,11 @@ type prometheusMetrics struct {
 	// 容量等待出口（T315）：reason 仅有界五值（wall_budget/reset_beyond_wall/
 	// budget_exhausted/single_round/handoff）。
 	capacityWaitExits prommetrics.CounterVec
+	// T312 Key 模型前台许可终态观测：settlement outcome 有界三值，failure stage
+	// 有界七值（含兜底 other）；两族启动即预创建全部有界零值序列，告警不依赖
+	// 首条记录。标签不携带 capabilityHash、账户 ID 或错误正文。
+	keyModelPermitSettlements prommetrics.CounterVec
+	keyModelPermitFailures    prommetrics.CounterVec
 	// 账户亲和同层单向粘性与会话名额设计 §8：重绑/跨账户切换/租约/owner
 	// 等待指标。reason 限定为 capacity/runtime/success/soft_threshold/slot_fallback 等有界值。
 	sessionAffinityRebind         prommetrics.CounterVec
@@ -216,6 +221,8 @@ func newPrometheusMetrics() *prometheusMetrics {
 		accountConcurrencyWaitMs:      prommetrics.NewHistogramVec(registry, "juhe_ai_gateway_account_concurrency_wait_ms", "Time spent in the bounded account concurrency short-wait retry loop, in milliseconds.", prometheusServiceLabels, nil, []float64{120, 240, 480, 600, 900, 1200}),
 		requestAttemptLimitExhausted:  prommetrics.NewCounterVec(registry, "juhe_ai_gateway_request_attempt_limit_exhausted_total", "Requests stopped by the request-level real-outbound attempt limit, grouped by bounded stage.", prometheusServiceLabels, []string{"stage"}),
 		capacityWaitExits:             prommetrics.NewCounterVec(registry, "juhe_ai_gateway_capacity_wait_exits_total", "Capacity-wait exits grouped by bounded reason.", prometheusServiceLabels, []string{"reason"}),
+		keyModelPermitSettlements:     prommetrics.NewCounterVec(registry, "juhe_ai_gateway_key_model_permit_settlements_total", "Key-model foreground permit terminal settlements grouped by bounded outcome (complete_success, upstream_not_complete, unknown).", prometheusServiceLabels, []string{"outcome"}),
+		keyModelPermitFailures:        prommetrics.NewCounterVec(registry, "juhe_ai_gateway_key_model_permit_failures_total", "Key-model foreground permit renewal or settlement failures grouped by bounded stage.", prometheusServiceLabels, []string{"stage"}),
 		sessionAffinityRebind:         prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_rebind_total", "Successful account-affinity owner rebinds grouped by bounded reason.", prometheusServiceLabels, []string{"reason"}),
 		sessionAffinityRebindFailed:   prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_rebind_failed_total", "Account-affinity rebind CAS misses or write failures grouped by bounded reason.", prometheusServiceLabels, []string{"reason"}),
 		sessionAffinityBackSwitch:     prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_back_switch_prevented_total", "Ordering passes where an active session binding kept its owner ahead of same-layer peers that were originally ahead.", prometheusServiceLabels, nil),
@@ -238,6 +245,17 @@ func newPrometheusMetrics() *prometheusMetrics {
 		logWriterLeaseLost:          prommetrics.NewCounterVec(registry, "juhe_ai_log_writer_lease_lost_total", "Audit/operation-log writer lease keeper ownership surrenders (grace window exceeded or 0-row rejection).", prometheusServiceLabels, []string{"stream"}),
 		logWriterLeaseRevives:       prommetrics.NewCounterVec(registry, "juhe_ai_log_writer_lease_revives_total", "Writer lease keeper Revive attempts by the resident reviver, grouped by bounded result.", prometheusServiceLabels, []string{"stream", "result"}),
 		logWriterPersistFailures:    prommetrics.NewCounterVec(registry, "juhe_ai_log_writer_persist_failures_total", "Audit/operation-log record persistence failures per record: renewal drop, store write error and panic isolation.", prometheusServiceLabels, []string{"stream", "result"}),
+	}
+	// T312：Key 模型前台许可两族在所有有界标签值上预创建零值序列，
+	// 告警与查看看板不依赖首个许可事件。
+	for _, outcome := range []string{"complete_success", "upstream_not_complete", "unknown"} {
+		metrics.keyModelPermitSettlements.WithLabelValues(outcome)
+	}
+	for _, stage := range []string{
+		"renew_failed", "renew_lost", "precommit_release_failed", "release_failed",
+		"main_probe_fence_write_failed", "failure_intent_write_failed", "other",
+	} {
+		metrics.keyModelPermitFailures.WithLabelValues(stage)
 	}
 	// F3 audit 流恒装配（producer 恒存在）：持久化失败子序列在此预创建，
 	// 告警不依赖懒注册的持久化耗时直方图。operation 流由 F4 装配时预创建。
@@ -551,6 +569,46 @@ func RecordGatewayRequestAttemptLimitExhaustedMetric(stage string) {
 // 必须由调用方收敛到有界出口分类。
 func RecordGatewayCapacityWaitExitMetric(reason string) {
 	prometheusDefault.recordCapacityWaitExit(reason)
+}
+
+// RecordGatewayKeyModelPermitSettlementMetric 计一次 Key 模型前台许可终态结算
+// （T312）；outcome 必须收敛为 complete_success / upstream_not_complete /
+// unknown 三值，未知值归 unknown。
+func RecordGatewayKeyModelPermitSettlementMetric(outcome string) {
+	prometheusDefault.recordKeyModelPermitSettlement(outcome)
+}
+
+// RecordGatewayKeyModelPermitFailureMetric 计一次 Key 模型前台许可续租/结算
+// 失败（T312）；stage 必须收敛为有界阶段值，未知值归 other。
+func RecordGatewayKeyModelPermitFailureMetric(stage string) {
+	prometheusDefault.recordKeyModelPermitFailure(stage)
+}
+
+func keyModelPermitSettlementOutcomeLabel(outcome string) string {
+	switch outcome {
+	case "complete_success", "upstream_not_complete", "unknown":
+		return outcome
+	default:
+		return "unknown"
+	}
+}
+
+func keyModelPermitFailureStageLabel(stage string) string {
+	switch stage {
+	case "renew_failed", "renew_lost", "precommit_release_failed", "release_failed",
+		"main_probe_fence_write_failed", "failure_intent_write_failed":
+		return stage
+	default:
+		return "other"
+	}
+}
+
+func (m *prometheusMetrics) recordKeyModelPermitSettlement(outcome string) {
+	m.keyModelPermitSettlements.WithLabelValues(keyModelPermitSettlementOutcomeLabel(outcome)).Inc()
+}
+
+func (m *prometheusMetrics) recordKeyModelPermitFailure(stage string) {
+	m.keyModelPermitFailures.WithLabelValues(keyModelPermitFailureStageLabel(stage)).Inc()
 }
 
 func (m *prometheusMetrics) recordRequestAttemptLimitExhausted(stage string) {

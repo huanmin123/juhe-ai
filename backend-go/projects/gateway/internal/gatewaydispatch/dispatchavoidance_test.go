@@ -1,7 +1,8 @@
 package gatewaydispatch
 
-// 调度慢失败直切与墙钟收尾修复设计 §7 的 B1 记账用例：上游归因失败在结算点
-// 记入来源避让 PendingFailures（同账户去重覆盖），纯 downstream_closed 不记。
+// 调度慢失败直切与墙钟收尾修复设计 §7 的 B1 记账用例（2026-12-15 裁决）：
+// 只有上游归因真实传输失败在结算点记入来源避让 PendingFailures（同账户去重
+// 覆盖）；完整 HTTP 响应失败、纯 downstream_closed 不记。
 
 import (
 	"context"
@@ -37,10 +38,10 @@ func (c *avoidanceRememberCapture) rememberFunc(accountID string, failure gatewa
 	c.avoidance.RememberPendingFailure(c.tracker, accountID, failure.AccountName, failure)
 }
 
-// TestDispatchRememberUpstreamResponseFailuresWithDedupe：B1 响应臂。a-1 两次
-// 瞬态 500（初始 + 同账户重试）在结算点各记一次账，tracker 同账户去重覆盖
-// 不追加；现场字段（phase / status / endpoint）来自失败结算。
-func TestDispatchRememberUpstreamResponseFailuresWithDedupe(t *testing.T) {
+// TestDispatchCompleteResponseFailureNotRemembered：B1 响应臂（2026-12-15
+// 裁决：只有真实传输失败进入跨请求来源回避）。a-1 两次瞬态 500（初始 + 同账户
+// 重试）只驱动请求内重试/换号，结算点不写 PendingFailures。
+func TestDispatchCompleteResponseFailureNotRemembered(t *testing.T) {
 	failServer := slowFailServer(t, 0, http.StatusInternalServerError)
 	okServer := sequentialServer(t, 0, http.StatusBadGateway)
 	engine, driver, _ := newTestEngine(t)
@@ -61,24 +62,15 @@ func TestDispatchRememberUpstreamResponseFailuresWithDedupe(t *testing.T) {
 	if result.Account.ID != "a-2" {
 		t.Fatalf("account = %s", result.Account.ID)
 	}
-	if len(capture.tracker.PendingFailures) != 1 {
-		t.Fatalf("同账户失败应去重覆盖, pending = %+v", capture.tracker.PendingFailures)
-	}
-	pending := capture.tracker.PendingFailures[0]
-	if pending.AccountID != "a-1" || pending.AccountName != "账号 a-1" {
-		t.Fatalf("pending 身份不符: %+v", pending)
-	}
-	if pending.ErrorPhase != "upstream_response" || pending.StatusCode == nil || *pending.StatusCode != 500 {
-		t.Fatalf("pending 现场不符: %+v", pending)
-	}
-	if pending.Endpoint != failServer.URL+"/v1/chat/completions" {
-		t.Fatalf("endpoint = %q", pending.Endpoint)
+	if len(capture.tracker.PendingFailures) != 0 {
+		t.Fatalf("完整 HTTP 响应失败不得进入来源回避记账: %+v", capture.tracker.PendingFailures)
 	}
 }
 
-// TestDispatchRememberUpstreamTransportFailure：B1 传输臂。快速断开的
-// started transport failure 记为 upstream_request、无状态码。
-func TestDispatchRememberUpstreamTransportFailure(t *testing.T) {
+// TestDispatchRememberUpstreamTransportFailuresWithDedupe：B1 传输臂。快速断开
+// 的 started transport failure 两次（初始 + 同账户重试）各记一次账，tracker
+// 同账户去重覆盖不追加；现场字段为 upstream_request、无状态码。
+func TestDispatchRememberUpstreamTransportFailuresWithDedupe(t *testing.T) {
 	dropServer := slowFailServer(t, 0, 0)
 	okServer := sequentialServer(t, 0, http.StatusBadGateway)
 	engine, driver, _ := newTestEngine(t)
@@ -100,9 +92,12 @@ func TestDispatchRememberUpstreamTransportFailure(t *testing.T) {
 		t.Fatalf("account = %s", result.Account.ID)
 	}
 	if len(capture.tracker.PendingFailures) != 1 {
-		t.Fatalf("同账户失败应去重覆盖, pending = %+v", capture.tracker.PendingFailures)
+		t.Fatalf("同账户传输失败应去重覆盖, pending = %+v", capture.tracker.PendingFailures)
 	}
 	pending := capture.tracker.PendingFailures[0]
+	if pending.AccountID != "a-1" || pending.AccountName != "账号 a-1" {
+		t.Fatalf("pending 身份不符: %+v", pending)
+	}
 	if pending.ErrorPhase != "upstream_request" {
 		t.Fatalf("phase = %q", pending.ErrorPhase)
 	}

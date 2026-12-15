@@ -506,17 +506,19 @@ func TestWhProxyHealthAsyncOrderSweep(t *testing.T) {
 		t.Fatal("半开 CAS 故障必须传播")
 	}
 	store.compareSetErr = nil
-	// 5. 桶条目读取故障传播。
-	store.getJSONFail = func(k string) error {
-		if strings.HasPrefix(k, "bucket:") {
-			return errWhInject
+	// 5. 桶批量读取故障传播。
+	store.getJSONManyFail = func(keys []string) error {
+		for _, key := range keys {
+			if strings.HasPrefix(key, "bucket:") {
+				return errWhInject
+			}
 		}
 		return nil
 	}
 	if _, err := service.OrderGatewayAccountsByUpstreamBucketHealthAsync(ctx, []gatewayruntimecache.OpenAIAccountSecret{a}, nil); err == nil {
 		t.Fatal("桶读取故障必须传播")
 	}
-	store.getJSONFail = nil
+	store.getJSONManyFail = nil
 	// 6. 空账户列表的同步排序。
 	if result := service.OrderGatewayAccountsByUpstreamBucketHealth(nil, nil); len(result.Accounts) != 0 {
 		t.Fatalf("空列表同步排序 = %+v", result)

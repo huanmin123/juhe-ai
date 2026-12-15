@@ -28,6 +28,7 @@ const accountUsageDailyFixtureDDL = `CREATE TABLE juhe_stats.usage_stats_daily (
 		input_tokens bigint NOT NULL DEFAULT 0,
 		output_tokens bigint NOT NULL DEFAULT 0,
 		cache_read_tokens bigint NOT NULL DEFAULT 0,
+		cache_write_tokens bigint NOT NULL DEFAULT 0,
 		success_cost_usd double precision NOT NULL DEFAULT 0,
 		PRIMARY KEY (system_account_id, scope_type, scope_id, stat_date)
 	)`
@@ -40,6 +41,7 @@ const accountUsageTotalsFixtureDDL = `CREATE TABLE juhe_stats.usage_stats_totals
 		input_tokens bigint NOT NULL DEFAULT 0,
 		output_tokens bigint NOT NULL DEFAULT 0,
 		cache_read_tokens bigint NOT NULL DEFAULT 0,
+		cache_write_tokens bigint NOT NULL DEFAULT 0,
 		success_cost_usd double precision NOT NULL DEFAULT 0,
 		PRIMARY KEY (system_account_id, scope_type, scope_id)
 	)`
@@ -87,6 +89,14 @@ func TestAccountListUsageSummariesPGDialectBranches(t *testing.T) {
 		(system_account_id, scope_type, scope_id, stat_date, request_count, input_tokens, output_tokens,
 		 cache_read_tokens, success_cost_usd)
 		VALUES ('owner-1', 'account', 'acc-gate', '2026-10-08', 2, 99999, 10, 50000, 0.1)`); err != nil {
+		t.Fatal(err)
+	}
+	// Anthropic 原生 Messages 口径（T364）：input 200k / read 100k / write 700k
+	// → 有效分母 1,000,000，rate = 0.1（read 之外还有缓存写入，input 不含二者）。
+	if _, err := db.Exec(`INSERT INTO juhe_stats.usage_stats_daily
+		(system_account_id, scope_type, scope_id, stat_date, request_count, input_tokens, output_tokens,
+		 cache_read_tokens, cache_write_tokens, success_cost_usd)
+		VALUES ('owner-1', 'account', 'acc-anthropic', '2026-10-08', 4, 200000, 40, 100000, 700000, 2.5)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO juhe_stats.usage_stats_totals
@@ -140,6 +150,34 @@ func TestAccountListUsageSummariesPGDialectBranches(t *testing.T) {
 	}
 	if row := gated["acc-gate"]; row.CacheReadRate != nil {
 		t.Fatalf("below-gate input must render null rate: %+v", row)
+	}
+
+	// Anthropic 口径：分母含缓存读写，read 可大于普通 input。
+	anthropic, err := source.AccountListUsageSummaries(ctx, []UsageScope{
+		{RowKey: "acc-anthropic", SystemAccountID: "owner-1", ScopeType: usageScopeTypeAccount, ScopeID: "acc-anthropic", ProtocolCode: "anthropic"},
+	}, "2026-10-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	anthropicRow, ok := anthropic["acc-anthropic"]
+	if !ok {
+		t.Fatalf("anthropic row missing: %+v", anthropic)
+	}
+	if anthropicRow.InputTokens != 200_000 || anthropicRow.CacheReadTokens != 100_000 || anthropicRow.CacheWriteTokens != 700_000 {
+		t.Fatalf("anthropic raw columns mismatch: %+v", anthropicRow)
+	}
+	if anthropicRow.CacheReadRate == nil || *anthropicRow.CacheReadRate != 0.1 {
+		t.Fatalf("anthropic effective denominator must be input+read+write: %+v", anthropicRow.CacheReadRate)
+	}
+	// 同数据按 OpenAI 口径（input 已含缓存）分母只有 200k，rate = 0.5。
+	openAI, err := source.AccountListUsageSummaries(ctx, []UsageScope{
+		{RowKey: "acc-anthropic", SystemAccountID: "owner-1", ScopeType: usageScopeTypeAccount, ScopeID: "acc-anthropic", ProtocolCode: "openai"},
+	}, "2026-10-08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rate := openAI["acc-anthropic"].CacheReadRate; rate == nil || *rate != 0.5 {
+		t.Fatalf("openai denominator must stay input-only: %v", rate)
 	}
 
 	// totals 分支：无时间过滤，读 usage_stats_totals（account_authorization scope），

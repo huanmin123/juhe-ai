@@ -25,6 +25,25 @@ func metricLine(render, line string) string {
 	return ""
 }
 
+// metricValue 按行前缀解析指标数值（不依赖文本渲染是否使用科学计数法）。
+func metricValue(render, prefix string) (float64, bool) {
+	for _, candidate := range strings.Split(render, "\n") {
+		if !strings.HasPrefix(candidate, prefix+" ") {
+			continue
+		}
+		fields := strings.Fields(candidate)
+		if len(fields) != 2 {
+			return 0, false
+		}
+		value, err := strconv.ParseFloat(fields[1], 64)
+		if err != nil {
+			return 0, false
+		}
+		return value, true
+	}
+	return 0, false
+}
+
 // TestLogWriterMetricFamiliesZeroValuedAfterWiring 覆盖零值暴露契约：
 // audit 流恒装配（F3 producer 恒存在），persist_failures 的 audit 子序列
 // 启动即存在；probe / 计数观察者注入后六族全量出现；operation 流子序列
@@ -87,9 +106,16 @@ func TestLogWriterMetricFamiliesZeroValuedAfterWiring(t *testing.T) {
 		}
 	}
 	// renew_age 注入时刻即上次成功续租时刻，抓取值应为 0 附近的小数。
-	if !strings.Contains(render, "juhe_ai_log_writer_lease_renew_age_seconds{service=\"juhe-ai\",stream=\"audit\"} 0") &&
-		!strings.Contains(render, "juhe_ai_log_writer_lease_renew_age_seconds{service=\"juhe-ai\",stream=\"audit\"} 0.") {
-		t.Fatalf("renew_age 注入后应接近 0:\n%s", render)
+	// 按数值判定而非十进制前缀，避免极小正数被渲染为科学计数法（T369）。
+	const renewAgePrefix = `juhe_ai_log_writer_lease_renew_age_seconds{service="juhe-ai",stream="audit"}`
+	age, ok := metricValue(render, renewAgePrefix)
+	if !ok || age < 0 || age >= 1 {
+		t.Fatalf("renew_age 注入后应接近 0（解析值 %v，存在 %v）:\n%s", age, ok, render)
+	}
+	renewedAt = time.Now().Add(-2 * time.Second)
+	oldAge, ok := metricValue(metrics.gatherText(), renewAgePrefix)
+	if !ok || oldAge < 1 {
+		t.Fatalf("renew_age 超过 1 秒必须被判定为超阈值（解析值 %v，存在 %v）:\n%s", oldAge, ok, metrics.gatherText())
 	}
 }
 

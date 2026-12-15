@@ -1,0 +1,7 @@
+=== RUN   TestT374SpeedWindowSamplesWithSoftBusy
+    t374_speed_window_samples_test.go:84: t374_speed_sample group=idle_pair order=[idle_high_cache_2400ms idle_low_cache_1500ms] base_ms=1500 window_ms=4500 cache_enabled=true
+    t374_speed_window_samples_test.go:107: t374_speed_sample group=idle_pair_plus_soft_busy order=[idle_low_cache_1500ms idle_high_cache_2400ms soft_busy_100ms] base_ms=100 window_ms=1000 cache_enabled=true
+    t374_speed_window_samples_test.go:124: t374_speed_sample group=fast_control order=[fast_100ms idle_low_cache_1500ms idle_high_cache_2400ms] base_ms=100 window_ms=1000 cache_enabled=true
+--- PASS: TestT374SpeedWindowSamplesWithSoftBusy (0.00s)
+PASS
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayhotquality	1.073s

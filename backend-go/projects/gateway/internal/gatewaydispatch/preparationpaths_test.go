@@ -50,6 +50,14 @@ func (f *flagProxyHealthPort) RecordFailureAsync(context.Context, AccountCandida
 	return nil
 }
 
+func (f *flagProxyHealthPort) RecordUpstreamFailureAsync(context.Context, AccountCandidate, string) error {
+	return nil
+}
+
+func (f *flagProxyHealthPort) RecordUpstreamSuccessAsync(context.Context, AccountCandidate) error {
+	return nil
+}
+
 type flagClientIPAvoidancePort struct {
 	applied bool
 }

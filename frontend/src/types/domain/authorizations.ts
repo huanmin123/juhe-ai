@@ -204,6 +204,8 @@ export interface AccountUsageStatsRow {
   status: AccountStatus
   accessType?: ResourceAccessType
   rangeUsage: AccountUsageSummary
+  /** 所选窗口缓存读占比，比例 0.1 表示 10%。 */
+  cacheReadRate: number
   dailyUsage: AccountUsageDailyPoint[]
   authorizationUsageAvailable: boolean
   authorizationCount: number

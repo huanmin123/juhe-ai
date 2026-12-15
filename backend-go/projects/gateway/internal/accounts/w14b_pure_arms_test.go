@@ -762,7 +762,7 @@ func TestW14BStatsUsageSourceHelpers(t *testing.T) {
 	// cache_read_tokens 为设计 9.1 拆列扩展的累计侧同名列）。原 sqlite 臂
 	// VALUES join 读段随 sqlite 夹具退役，读路径契约由真实 PG 承载
 	//（同契约另由 list_usage_pg_dialect_test.go 锁定）。
-	env.exec(t, `CREATE TABLE IF NOT EXISTS juhe_stats.usage_stats_totals (system_account_id text, scope_type text, scope_id text, request_count integer, input_tokens integer, output_tokens integer, cache_read_tokens integer, total_cost_usd double precision, success_cost_usd double precision)`)
+	env.exec(t, `CREATE TABLE IF NOT EXISTS juhe_stats.usage_stats_totals (system_account_id text, scope_type text, scope_id text, request_count integer, input_tokens integer, output_tokens integer, cache_read_tokens integer, cache_write_tokens integer, total_cost_usd double precision, success_cost_usd double precision)`)
 	env.exec(t, `INSERT INTO juhe_stats.usage_stats_totals (system_account_id, scope_type, scope_id, request_count, input_tokens, output_tokens, total_cost_usd, success_cost_usd)
 		VALUES ('owner-w14b', 'account', 'acc-w14b-usage', 2, 10, 20, 0.5, 0.4)`)
 	scope := UsageScope{RowKey: "acc-w14b-usage", SystemAccountID: "owner-w14b", ScopeType: usageScopeTypeAccount, ScopeID: "acc-w14b-usage"}

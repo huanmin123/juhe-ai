@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	redis "github.com/redis/go-redis/v9"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
+	redis "github.com/redis/go-redis/v9"
 )
 
 // Redis hot quality store mirroring
@@ -50,6 +50,30 @@ type ScriptRunner interface {
 	Eval(ctx context.Context, script string, keys []string, args ...string) (interface{}, error)
 }
 
+// BatchScriptCall/BatchScriptResult 描述批量读脚本调用与逐项结果（T368）。
+// 调用顺序必须与入参一致；每项独立携带错误，由 store 按候选顺序取首个错误。
+type BatchScriptCall struct {
+	Script string
+	Keys   []string
+	Args   []string
+}
+
+type BatchScriptResult struct {
+	Value interface{}
+	Err   error
+}
+
+// BatchScriptRunner 是 ScriptRunner 的可选批量扩展：Redis 生产适配器用
+// pipeline 把同批脚本合并为一次网络往返（脚本数与逐项执行一致）。未实现时
+// store 回退逐项 Get，保持测试替身与自定义 runner 行为不变。
+type BatchScriptRunner interface {
+	EvalBatch(ctx context.Context, calls []BatchScriptCall) []BatchScriptResult
+}
+
+// hotQualityReadBatchSize 与旧 redis_batch_read.go 批次上限一致（每 64 项
+// 一次 pipeline）；130/1000/3000 候选分别对应 3/16/47 次客户端往返。
+const hotQualityReadBatchSize = 64
+
 // RedisScriptRunner adapts go-redis to ScriptRunner.
 type RedisScriptRunner struct {
 	client redis.UniversalClient
@@ -68,6 +92,31 @@ func (runner *RedisScriptRunner) Eval(ctx context.Context, script string, keys [
 		redisArgs[index] = arg
 	}
 	return runner.client.Eval(ctx, script, keys, redisArgs...).Result()
+}
+
+// EvalBatch runs the calls in one go-redis pipeline. All queued scripts execute
+// before results are consumed (first-error behavior and later cleanup effects
+// are documented on RedisHotQualityStore.GetMany).
+func (runner *RedisScriptRunner) EvalBatch(ctx context.Context, calls []BatchScriptCall) []BatchScriptResult {
+	if len(calls) == 0 {
+		return []BatchScriptResult{}
+	}
+	pipe := runner.client.Pipeline()
+	commands := make([]*redis.Cmd, len(calls))
+	for index, call := range calls {
+		redisArgs := make([]interface{}, len(call.Args))
+		for argIndex, arg := range call.Args {
+			redisArgs[argIndex] = arg
+		}
+		commands[index] = pipe.Eval(ctx, call.Script, call.Keys, redisArgs...)
+	}
+	_, _ = pipe.Exec(ctx)
+	results := make([]BatchScriptResult, len(calls))
+	for index, command := range commands {
+		value, err := command.Result()
+		results[index] = BatchScriptResult{Value: value, Err: err}
+	}
+	return results
 }
 
 // RedisHotQualityStore mirrors RedisHotQualityStore.
@@ -274,6 +323,12 @@ func (store *RedisHotQualityStore) Get(ctx context.Context, scopeInput HotQualit
 	if !ok || encoded == "" {
 		return nil, nil
 	}
+	return hotQualitySnapshotFromEntryJSON(encoded, normalizedNow)
+}
+
+// hotQualitySnapshotFromEntryJSON 把读脚本返回的 entry JSON 转为快照（Get 与
+// GetMany 共用，避免批量路径偏离逐项语义）。
+func hotQualitySnapshotFromEntryJSON(encoded string, normalizedNow int64) (*HotQualitySnapshot, error) {
 	entry, err := parseRedisHotQualityEntry(encoded)
 	if err != nil {
 		return nil, err
@@ -301,6 +356,89 @@ func (store *RedisHotQualityStore) Get(ctx context.Context, scopeInput HotQualit
 		Buckets:     buckets,
 		ExpiresAtMs: entry.ExpiresAtMs,
 	}, normalizedNow), nil
+}
+
+// GetMany 批量读取同组候选热质量快照（T368）：按候选顺序返回快照（缺失/过期
+// 为 nil），结果与逐项 Get 一致。Redis runner 实现 BatchScriptRunner 时每 64 项
+// 一次 pipeline 降低网络往返，脚本数与逐项调用相同；未实现时回退逐项 Get
+// （保持测试替身与旧语义）。
+//
+// 首错与副作用契约：同一 pipeline 内已发送的脚本会全部在 Redis 执行后再按候选
+// 顺序消费结果；遇到首个错误立即返回该错误，其同批后续脚本的过期清理
+// （DEL/ZREM）可能已经发生，后续批次不再发送。调用方只应在读结果返回错误时
+// 放弃本次排序，不依赖同批后续清理的完成与否。写入/半开 CAS 语义不受影响。
+func (store *RedisHotQualityStore) GetMany(ctx context.Context, scopeInputs []HotQualityScope, nowMs *int64) ([]*HotQualitySnapshot, error) {
+	if len(scopeInputs) == 0 {
+		return []*HotQualitySnapshot{}, nil
+	}
+	normalizedNow, err := normalizedNowMs(derefOrDefault(nowMs, store.now))
+	if err != nil {
+		return nil, err
+	}
+	scopes := make([]HotQualityScope, len(scopeInputs))
+	entryKeys := make([]string, len(scopeInputs))
+	for index, input := range scopeInputs {
+		scope, err := NormalizeHotQualityScope(input)
+		if err != nil {
+			return nil, err
+		}
+		scopeKey, err := HotQualityScopeKey(scope)
+		if err != nil {
+			return nil, err
+		}
+		scopes[index] = scope
+		entryKeys[index] = redisHotQualityEntryKey(store.keys, scopeKey)
+	}
+	batchRunner, supportsBatch := store.runner.(BatchScriptRunner)
+	if !supportsBatch {
+		snapshots := make([]*HotQualitySnapshot, len(scopes))
+		for index, scope := range scopes {
+			snapshot, err := store.Get(ctx, scope, &normalizedNow)
+			if err != nil {
+				return nil, err
+			}
+			snapshots[index] = snapshot
+		}
+		return snapshots, nil
+	}
+	snapshots := make([]*HotQualitySnapshot, len(scopes))
+	for start := 0; start < len(scopes); start += hotQualityReadBatchSize {
+		end := start + hotQualityReadBatchSize
+		if end > len(scopes) {
+			end = len(scopes)
+		}
+		calls := make([]BatchScriptCall, end-start)
+		for index := start; index < end; index++ {
+			calls[index-start] = BatchScriptCall{
+				Script: redisHotQualityReadEntryScript,
+				Keys:   []string{entryKeys[index], store.keys.HotRegistry},
+				Args:   []string{strconvInt64(normalizedNow)},
+			}
+		}
+		results := batchRunner.EvalBatch(ctx, calls)
+		if len(results) != len(calls) {
+			return nil, fmt.Errorf("Redis 热质量批量读取返回数量不一致: got %d want %d", len(results), len(calls))
+		}
+		for index := start; index < end; index++ {
+			result := results[index-start]
+			if result.Err != nil {
+				if errors.Is(result.Err, redis.Nil) {
+					continue
+				}
+				return nil, result.Err
+			}
+			encoded, ok := redisStringResult(result.Value)
+			if !ok || encoded == "" {
+				continue
+			}
+			snapshot, err := hotQualitySnapshotFromEntryJSON(encoded, normalizedNow)
+			if err != nil {
+				return nil, err
+			}
+			snapshots[index] = snapshot
+		}
+	}
+	return snapshots, nil
 }
 
 // GetTerminal mirrors getTerminal.
