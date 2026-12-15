@@ -721,7 +721,7 @@ func TestW1VRenderDispatchExhaustedWithMessage(t *testing.T) {
 	loop := newV1TestLoop(t, sink)
 	loop.auditCapture = capture
 
-	loop.renderDispatchExhaustedWithMessage(context.Background(), "首字截止 800ms 已到：acc_slow", "acc_slow", "慢账户")
+	loop.renderDispatchExhaustedWithMessage(context.Background(), "首字截止 800ms 已到：acc_slow", "acc_slow", "慢账户", "first_byte_timeout")
 	if len(sink.inputs) != 1 {
 		t.Fatalf("inputs=%d", len(sink.inputs))
 	}

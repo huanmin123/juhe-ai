@@ -372,6 +372,8 @@ CapabilityKey + requestId + attemptId + dispatchRevision + observedAt + sourceFe
 - 非流式请求：在 `complete_success` 或 `upstream_not_complete/unknown` 终态释放 permit。
 - 流式请求：在收到首个满足当前协议的有效帧并向客户端提交 `precommit` 后释放 permit；此后长流继续持有原有账户并发槽，但不再占用“失败风暴前置预算”。
 - 首帧前超时、连接失败、响应无法形成有效协议帧均视为 `upstream_not_complete`（已真实到达上游）或 `unknown`（没有可信上游结论），按第 5 节结算；不能因为 permit 已释放而吞掉后续真实失败。
+- 前台许可续租失败时，区分尚未出站和已经出站。前者仍跳过候选，后者若在等待响应头或已收到 2xx、首个有效输出前因失去许可而中止，且客户端还在线，按 `unknown` 结算许可，并按[网关错误处理完整链路](网关错误处理完整链路.md)交还客户端重试。不得在服务端重放已发请求或将许可失效记作客户端断开。首个有效输出或终态结算停止续租后，先前发起的续租即使迟到，也不能再中止正文、启动下一次续租或改变结算结果。
+- 首字软观察决定继续时，仍等待真实结果再结算。后续已到达上游的请求中断按原有重试和最终失败规则处理，不能被观察动作提前结算成 `unknown`。可证实的建连前拨号失败、代理链路失败、网关策略中止和客户端取消按 `unknown` 释放许可，不写入 Key 模型失败意图。
 - permit 释放必须放在 `finally`，并带 owner token；重复释放是幂等操作。进程崩溃由 `foregroundPrecommitLease` 自然回收，不能依赖进程内 Map。
 - 同一业务请求的 Key 轮换、兼容性重试或备用 upstream URL 每产生一次新的真实上游 attempt，都必须先结算并释放上一个 attempt 的 permit，再为新的完整 `CapabilityKey` 重新申请；未获准入的 attempt 不得写入 request attempt tracker 的“已发送”集合。
 - 派发引擎在 `admitForeground` 取得许可后、交接给出站执行或响应处理之前到达的出口（账户锁行观察读取失败、请求级去重拒绝、RPM 槽内拒绝等未真实出站出口），由函数级 `defer` 兜底按 `unknown` 幂等结算该许可（释放 permit 并停止续租；结算实现 settle-once，重复或并发调用返回同一终态）（BUG-0379，2026-12-06 补）。墙钟门槛与请求中止上抛位于准入之前，不会留下未结算许可。许可交接给出站执行后由既有响应/错误路径按实际结局结算，兜底不再持有。

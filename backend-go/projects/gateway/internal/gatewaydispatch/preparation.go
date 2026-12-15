@@ -154,6 +154,7 @@ type DispatchDecisionSummary struct {
 	PreFilterSkippedCount int                    `json:"preFilterSkippedCount,omitempty"`
 	PreFilterSkipped      []DispatchDecisionSkip `json:"preFilterSkipped,omitempty"`
 	PreFilterSkippedTrunc bool                   `json:"preFilterSkippedTruncated,omitempty"`
+	SkippedCount          int                    `json:"skippedCount,omitempty"`
 	Skipped               []DispatchDecisionSkip `json:"skipped,omitempty"`
 	SkippedTruncated      bool                   `json:"skippedTruncated,omitempty"`
 	Busy                  []string               `json:"busy,omitempty"`
@@ -174,7 +175,7 @@ type DispatchDecisionSummary struct {
 	SpeedThresholdMs int64    `json:"speedThresholdMs,omitempty"`
 	CacheRateStale   bool     `json:"cacheRateStale,omitempty"`
 	CacheRateEnabled bool     `json:"cacheRateEnabled,omitempty"`
-	// CandidateOrder 是候选级排序明细（按最终排序序）。
+	// CandidateOrder 解释首个协议分组的热质量顺序，后续探索和亲和等步骤可改选。
 	CandidateOrder          []DispatchDecisionCandidateOrderDetail `json:"candidateOrder,omitempty"`
 	CandidateOrderTruncated bool                                   `json:"candidateOrderTruncated,omitempty"`
 }
@@ -233,6 +234,7 @@ func BuildDispatchDecisionSummary(input DispatchDecisionSummaryInput) DispatchDe
 	for _, accountID := range modelSkipped {
 		skipped = append(skipped, DispatchDecisionSkip{AccountID: accountID, Reason: DispatchSkipReasonModelUnsupported})
 	}
+	summary.SkippedCount = len(skipped)
 	summary.Skipped, summary.SkippedTruncated = cappedSlice(skipped)
 	summary.Busy, summary.BusyTruncated = cappedCopy(input.Busy)
 	summary.Suppressed, summary.SuppressedTruncated = cappedSortedUniqueIDs(input.Suppressed)

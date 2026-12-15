@@ -12,6 +12,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayclientip"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaysession"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
@@ -195,6 +196,16 @@ func rememberUpstreamAttemptFailure(args *FetchFirstAvailableUpstreamArgs, accou
 		}
 	}
 	args.RememberUpstreamAttemptFailure(account.ID, failure)
+}
+
+// 共享桶是旁路；只报告固定错误事件，避免底层错误泄露连接串等敏感信息。
+func (e *Engine) recordUpstreamBucketFailure(ctx context.Context, account AccountCandidate, traceID string) {
+	if e.ProxyHealth == nil {
+		return
+	}
+	if err := e.ProxyHealth.RecordUpstreamFailureAsync(ctx, account, "upstream_transport_failure"); err != nil {
+		slog.Warn("上游传输失败写入共享桶失败", "event", "gateway_upstream_bucket_failure_record_failed", "traceId", traceID, "accountId", account.ID)
+	}
 }
 
 // 代理记忆原因常量。整池可恢复等待后的重扫只撤销连接级记忆（代理主机可能
@@ -392,6 +403,7 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 	if c.firstByteDeadlineCoordinator != nil {
 		c.firstByteDeadlineCoordinator.Supersede()
 	}
+	var bodyTransportFailure bool
 	failedResponseResult, handleErr := e.FailureDispatcher.HandleFailedUpstreamResponse(ctx, FailedUpstreamResponseInput{
 		Req:                                  in.args.Req,
 		RequestLane:                          in.requestLane,
@@ -410,6 +422,7 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 		LastAttempt:                          *in.lastAttempt,
 		RequestClientCompatibility:           in.args.RequestClientCompatibility,
 		ClientIPAccountAvoidance:             in.args.ClientIPAccountAvoidanceTracker,
+		RecordBodyTransportFailure:           func(error) { bodyTransportFailure = true },
 		AccountStateMutationEnabled:          in.args.AccountStateMutationEnabled,
 		AutomaticAccountStateMutationEnabled: in.automaticAccountStateMutationAllowed,
 	})
@@ -568,7 +581,7 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 	in.failedAccountIDs[c.account.ID] = struct{}{}
 	delete(in.recoverableFailedAccountIDs, c.account.ID)
 
-	if in.requestLane == "text" && !c.firstByteDeadlineTriggeredRef.Load() &&
+	if in.requestLane == "text" &&
 		halfOpenLeaseUnclaimed(c.loop.halfOpenLease) &&
 		failedResponseResult.Action == FailedResponseActionSkipAccount &&
 		failedResponseResult.FailureKind != FailureKindExplicitPolicy &&
@@ -597,6 +610,16 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 			}
 		}
 	}
+	// 仅终态跳过账户时结算当前尝试；安全原地重试、取消与锁死不写共享状态。
+	settleBodyTransportFailure := func() {
+		if !bodyTransportFailure || ctx.Err() != nil || c.loop.signal.Err() != nil || gatewayusage.IsAccountDiagnosticTrafficSource(usageContext.TrafficSource) {
+			return
+		}
+		if gatewayproto.DispatchDomainOfLane(gatewayproto.RequestLane(in.requestLane)) != gatewayproto.DispatchDomainStatelessMedia {
+			rememberUpstreamAttemptFailure(in.args, c.account, c.upstreamURL, "upstream_response", *in.lastAttempt, "上游响应正文传输中断")
+		}
+		e.recordUpstreamBucketFailure(ctx, c.account, usageContext.TraceID)
+	}
 	// M2（复审）：显式策略失败已把账户置为不可调度，末尾不再走锁死门，直接
 	// 按原有跳过出口换号/结束。
 	if in.accountLockTrafficEnabled && e.Locks != nil && !explicitPolicyFailure {
@@ -613,12 +636,14 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 			if accountLockObservationPresent(in.activeAccountLockObservation) {
 				return responseKindContinue, responseStopAccountLocked, nil
 			}
+			settleBodyTransportFailure()
 			return responseKindContinue, responseStopSkipAccount, nil
 		}
 		if lockState != nil && accountLockBlocksCrossAccount(*lockState) {
 			return responseKindContinue, responseStopAccountLocked, nil
 		}
 	}
+	settleBodyTransportFailure()
 	return responseKindContinue, responseStopSkipAccount, nil
 }
 
@@ -639,12 +664,24 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 	err := c.attemptFailure
 
 	var wallErr *GatewayRequestWallBudgetExhaustedError
-	if errorsAs(err, &wallErr) {
+	if errorsAs(err, &wallErr) && !c.wallAfterDispatch {
 		// BUG-0379 收口：墙钟预算耗尽 rethrow 出口把错误直接上抛出引擎，本函数
 		// 生命周期中止家族（取消/首字截止）对已交接许可按 unknown 结算，同语义
 		// 就地结算后再 rethrow。
 		settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, false, "wall_budget_exhausted_rethrow")
 		return errorKindRethrow, errorStop{kind: errorStopNone, rethrown: err}, nil
+	}
+	// 软观察曾选择继续时，独立的预提交硬墙钟仍走既有中性首字墙钟
+	// 结算：完成审计、记录 gateway_policy、清除亲和并释放切号预留。
+	// 出站前的准备超时由派发循环直接返回，不进入此分支。
+	if c.wallAfterDispatch && (IsGatewayResponsePrecommitDeadlineError(err) || wallErr != nil) {
+		deadline := gatewayrouting.NormalRouteAttemptFirstByteDeadline{}
+		if c.normalRouteFirstByteDeadline != nil {
+			deadline = *c.normalRouteFirstByteDeadline
+		}
+		deadline.LimitingFactor = gatewayrouting.FirstByteLimitingFactorWallPrecommit
+		c.normalRouteFirstByteDeadline = &deadline
+		err = &GatewayFirstByteTimeoutError{Message: err.Error(), TimeoutMs: deadline.EffectiveDeadlineMs, Source: FirstByteTimeoutSourceConfiguredDeadline}
 	}
 	configuredFirstByteDeadline := IsGatewayFirstByteTimeoutError(err) &&
 		firstByteTimeoutSourceOf(err) == FirstByteTimeoutSourceConfiguredDeadline
@@ -675,7 +712,9 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 	proxyFailure := ProxyFailureOf(err)
 	proxyAttributed := proxyFailure.Attributed()
 	proxyRecoverable := proxyFailure.Recoverable()
-	if signal.Err() != nil || c.firstByteDeadlineTriggeredRef.Load() || localRequestFailure || !provenStartedTransportFailure {
+	// 观察计时器触发后可以选择继续等待；只有实际策略截止才是中性结局。
+	// PrimaryStarted 包装也可能包含拨号阶段错误，后者尚未到达上游。
+	if signal.Err() != nil || neutralFirstByteDeadline || dialPhaseTransportFailure || localRequestFailure || !provenStartedTransportFailure {
 		if c.keyModelAttempt != nil {
 			_ = c.keyModelAttempt.ReportUnknown(ctx)
 		}
@@ -735,6 +774,9 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 			if c.firstByteDeadlineCoordinator != nil {
 				c.firstByteDeadlineCoordinator.Supersede()
 			}
+			if wallErr != nil {
+				return errorKindRethrow, errorStop{kind: errorStopNone, rethrown: wallErr}, nil
+			}
 			return errorKindRethrow, errorStop{kind: errorStopNone, rethrown: &GatewayRequestWallBudgetExhaustedError{
 				WallRemainingMs: in.coordination.GatewayRequestWallBudget.RemainingMs(gatewayupstream.NowMs()),
 				BudgetKind:      WallBudgetKindWall,
@@ -773,6 +815,33 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 			ProxyFailure:                proxyFailure,
 		}); handleErr != nil {
 			return errorKindHandled, errorStop{}, handleErr
+		}
+		return errorKindRethrow, errorStop{kind: errorStopNone, rethrown: err}, nil
+	}
+	// 传输使用合并信号。只有续租明确失败且父请求仍有效，才将已出站
+	// 的取消交还客户端重试。出站前失效由候选准备分支处理。
+	if c.keyModelAttempt != nil && shouldRecordAbortedUpstreamAttempt(err) && signal.Err() == nil && ctx.Err() == nil {
+		select {
+		case <-c.keyModelAttempt.PermitLost():
+			auditCapture.CompleteAttempt(c.auditAttemptID, CompleteAttemptInput{
+				Success: false, ErrorPhase: "gateway_local_dispatch",
+				ErrorCode: KeyModelPermitLostCode, ErrorMessage: ErrKeyModelPermitLost.Error(),
+			})
+			if in.accountCircuitAttempt != nil {
+				_, _ = in.accountCircuitAttempt.ReportUnknown(ctx)
+			}
+			return errorKindRethrow, errorStop{kind: errorStopNone, rethrown: ErrKeyModelPermitLost}, nil
+		default:
+		}
+	}
+	var totalTimeErr *gatewayupstream.NormalRouteTotalTimeTimeoutError
+	if errorsAs(err, &totalTimeErr) {
+		auditCapture.CompleteAttempt(c.auditAttemptID, CompleteAttemptInput{
+			Success: false, ErrorPhase: "upstream_request",
+			ErrorCode: totalTimeErr.Code(), ErrorMessage: err.Error(),
+		})
+		if in.accountCircuitAttempt != nil {
+			_, _ = in.accountCircuitAttempt.ReportUnknown(ctx)
 		}
 		return errorKindRethrow, errorStop{kind: errorStopNone, rethrown: err}, nil
 	}
@@ -869,7 +938,7 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 	// 运行态健康旁路，失败不影响本次请求的交付与结算。
 	if e.ProxyHealth != nil && !proxyAttributed && !dialPhaseTransportFailure && signal.Err() == nil &&
 		!gatewayusage.IsAccountDiagnosticTrafficSource(usageContext.TrafficSource) {
-		_ = e.ProxyHealth.RecordUpstreamFailureAsync(ctx, c.account, "upstream_transport_failure")
+		e.recordUpstreamBucketFailure(ctx, c.account, usageContext.TraceID)
 	}
 	if requestErrorResult.Action == FailedResponseActionSkipAccount {
 		if *in.lastAttempt != nil {
@@ -886,8 +955,9 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 		}
 		// 代理链路失败不得进入同账户重试：代理链路未变化，重试只会
 		// 重复打同一个坏代理并延迟代理记忆。直接落到下方代理导出/跳过臂。
-		if !proxyAttributed && in.requestLane == "text" && provenStartedTransportFailure && !neutralFirstByteDeadline &&
-			!c.firstByteDeadlineTriggeredRef.Load() && halfOpenLeaseUnclaimed(c.loop.halfOpenLease) {
+		// 响应头到达后读取压缩头失败也属于正文中断，保留失败证据但不能原地重放。
+		if !proxyAttributed && in.requestLane == "text" && primaryStartedTransportFailure && !provenBodyTransportFailure && !neutralFirstByteDeadline &&
+			halfOpenLeaseUnclaimed(c.loop.halfOpenLease) {
 			// 慢失败直切（调度慢失败直切与墙钟收尾修复设计 §2）：与响应失败
 			// 预留点同门槛，慢传输失败直接轮换下一候选。
 			if elapsedMs := gatewayupstream.NowMs() - c.attemptStartedAt; elapsedMs >= in.settings.SameAccountRetryFastFailMaxMs {

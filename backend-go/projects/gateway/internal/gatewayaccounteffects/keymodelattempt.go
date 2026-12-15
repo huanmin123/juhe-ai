@@ -141,15 +141,16 @@ type GatewayKeyModelAttempt struct {
 	logger         Logger
 	clock          Clock
 
-	mu           sync.Mutex
-	permit       KeyModelForegroundPermit
-	renewalTimer SchedulerHandle
-	released     bool
-	permitLost   bool
-	lostSignal   chan struct{}
-	lostOnce     sync.Once
-	terminal     chan struct{}
-	terminalOnce sync.Once
+	mu             sync.Mutex
+	permit         KeyModelForegroundPermit
+	renewalTimer   SchedulerHandle
+	renewalStopped bool
+	released       bool
+	permitLost     bool
+	lostSignal     chan struct{}
+	lostOnce       sync.Once
+	terminal       chan struct{}
+	terminalOnce   sync.Once
 }
 
 func newGatewayKeyModelAttempt(store KeyModelRuntimeStore, route GatewayKeyModelCapability, capabilityHash string, admission KeyModelForegroundPermit, requestID string, attemptID string, failureBudget *GatewayKeyModelFailureBudget, recoveryTarget *KeyModelRecoveryTarget, clock Clock, scheduler Scheduler, logger Logger) *GatewayKeyModelAttempt {
@@ -202,33 +203,33 @@ func (a *GatewayKeyModelAttempt) scheduleRenewal() {
 
 func (a *GatewayKeyModelAttempt) renew() {
 	a.mu.Lock()
-	if a.released || a.terminalClosed() {
+	if a.renewalStopped || a.released || a.terminalClosed() {
 		a.mu.Unlock()
 		return
 	}
 	permit := a.permit
 	a.mu.Unlock()
 	renewed, err := a.store.RenewForeground(context.Background(), permit)
-	if err != nil {
-		gatewayusage.RecordGatewayKeyModelPermitFailureMetric("renew_failed")
-		a.mu.Lock()
-		a.logger.Warn(a.failureLogFields("foreground_permit_renew_failed", err, ""), "Key-model state 操作失败")
-		a.mu.Unlock()
-		a.losePermit()
-		return
-	}
-	if renewed == nil {
-		gatewayusage.RecordGatewayKeyModelPermitFailureMetric("renew_lost")
-		a.mu.Lock()
-		a.logger.Warn(a.failureLogFields("foreground_permit_renew_lost", nil, ""), "Key-model state 操作失败")
-		a.mu.Unlock()
-		a.losePermit()
-		return
-	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	// 停止与续租结果处理共享锁，忽略停止之前发出、之后才返回的结果。
+	if a.renewalStopped {
+		return
+	}
+	if err != nil || renewed == nil {
+		stage, event := "renew_lost", "foreground_permit_renew_lost"
+		if err != nil {
+			stage, event = "renew_failed", "foreground_permit_renew_failed"
+		}
+		gatewayusage.RecordGatewayKeyModelPermitFailureMetric(stage)
+		a.logger.Warn(a.failureLogFields(event, err, ""), "Key-model state 操作失败")
+		a.permitLost = true
+		a.stopRenewalLocked()
+		a.lostOnce.Do(func() { close(a.lostSignal) })
+		return
+	}
 	a.permit = *renewed
-	a.mu.Unlock()
-	a.scheduleRenewal()
+	a.renewalTimer = a.scheduler.After(KeyModelForegroundLeaseRenewMs, a.renew)
 }
 
 func (a *GatewayKeyModelAttempt) terminalClosed() bool {
@@ -240,23 +241,17 @@ func (a *GatewayKeyModelAttempt) terminalClosed() bool {
 	}
 }
 
-func (a *GatewayKeyModelAttempt) losePermit() {
-	a.mu.Lock()
-	a.permitLost = true
+func (a *GatewayKeyModelAttempt) stopRenewalLocked() {
+	a.renewalStopped = true
 	if a.renewalTimer != nil {
 		a.renewalTimer.Cancel()
 		a.renewalTimer = nil
 	}
-	a.mu.Unlock()
-	a.lostOnce.Do(func() { close(a.lostSignal) })
 }
 
 func (a *GatewayKeyModelAttempt) stopRenewal() {
 	a.mu.Lock()
-	if a.renewalTimer != nil {
-		a.renewalTimer.Cancel()
-		a.renewalTimer = nil
-	}
+	a.stopRenewalLocked()
 	a.mu.Unlock()
 }
 
@@ -296,6 +291,7 @@ func (a *GatewayKeyModelAttempt) settle(ctx context.Context, outcome KeyModelOut
 	var settleErr error
 	a.terminalOnce.Do(func() {
 		a.mu.Lock()
+		a.stopRenewalLocked()
 		effective := outcome
 		if a.permitLost {
 			effective = KeyModelOutcomeUnknown
@@ -320,7 +316,6 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 	// Background 不受影响；aborted 跳过失败记账的归因语义由调用面条件承担
 	//（signal.Err() 等），不依赖 ctx 取消。
 	ctx = context.WithoutCancel(ctx)
-	a.stopRenewal()
 	if outcome != KeyModelOutcomeUpstreamNotComplete {
 		a.releaseSafely(ctx, outcome)
 		return nil

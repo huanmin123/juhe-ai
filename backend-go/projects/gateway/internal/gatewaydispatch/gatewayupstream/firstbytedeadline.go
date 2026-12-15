@@ -28,13 +28,13 @@ type FirstByteDeadlineDecisionInput struct {
 	TimeoutMs int64
 	// Transport is 'stream' | 'non_stream'.
 	Transport string
+	// 仅等待响应头时提供。决策可登记一次预留结算，只有本次中止
+	// 最终由传输返回时 won 才为 true。正文阶段沿用自身的仲裁。
+	OnCutoverResult func(settle func(won bool))
 }
 
-// FirstByteDeadlineHandler mirrors FirstByteDeadlineHandler. Node allows an
-// async decision; in Go the hook is invoked synchronously inside the
-// deadline goroutine and the transport aborts on its return value. The
-// Node late-decision release path (decision.then(notify)) therefore has no
-// pending tail here: the decision is complete before the abort applies.
+// FirstByteDeadlineHandler runs in the timer goroutine. A decision can
+// finish after the caller has already received the response headers.
 type FirstByteDeadlineHandler func(input FirstByteDeadlineDecisionInput) FirstByteDeadlineAction
 
 // NowMs is the wall-clock source for deadline decisions; tests override it.

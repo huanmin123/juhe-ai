@@ -80,6 +80,24 @@ func TestNonHighConcurrencyExplanationFromOrderAsync(t *testing.T) {
 	}
 }
 
+// 亲和改选后，准备首选和质量队首必须可以按同一决策事件分别核对。
+func TestT385DecisionStagesAfterAffinity(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	engine.HotQuality = &cacherateReorderHotQuality{explanation: cacherateExplanation("a-1", "a-2")}
+	engine.Affinity = &claimSecondAffinity{}
+	received := w1bCaptureTerminalDecision(t)
+	input := dispatchPreparationInput(t, testAccounts("a-1", "a-2"))
+	input.SessionAffinityKey = "session-1"
+	result, err := pipeline.PrepareOpenAIGatewayDispatchAccounts(context.Background(), input)
+	if err != nil || result.Outcome != PreparationOutcomeReady || len(*received) != 1 {
+		t.Fatalf("prepare after affinity: err=%v events=%d", err, len(*received))
+	}
+	summary := (*received)[0].Summary
+	if len(summary.CandidateOrder) != 2 || summary.CandidateOrder[0].AccountID != "a-1" || summary.SelectedAccountID != "a-2" {
+		t.Fatalf("quality=%+v prepared=%q", summary.CandidateOrder, summary.SelectedAccountID)
+	}
+}
+
 // 摘要组装：解释 → 候选明细（截断保护 + JSON 键名契约）；nil 解释整体
 // 缺省，不用零值占位。
 func TestBuildDispatchDecisionSummaryCacheRateBlock(t *testing.T) {

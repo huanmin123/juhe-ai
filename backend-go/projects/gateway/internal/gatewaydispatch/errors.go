@@ -25,6 +25,12 @@ import (
 // wrapper error types (StartedTransportError / body transport marker) and
 // inspected with errors.As — the predicates keep the Node names.
 
+// ErrKeyModelPermitLost 表示已出站的尝试失去前台许可，客户端仍在线。
+// 服务端不得重放，也不能把这次内部中止当成下游断开。
+var ErrKeyModelPermitLost = errors.New("网关调度许可已失效，请重试")
+
+const KeyModelPermitLostCode = "gateway_key_model_permit_lost"
+
 // PrimaryStartedGatewayTransportError mirrors the secondary WeakSet in
 // dispatch/upstream-attempts.ts: a started transport failure that escaped
 // performUpstreamRequestAttempt.

@@ -19,6 +19,18 @@ import (
 // （与引擎侧摘要列表截断同量级；双层各自保护审计与日志两个出口）。
 const chainDispatchDecisionSkippedTopCap = 20
 
+// 摘要可能已经截断。日志既透传该事实，也对直接构造的事件独立限长。
+func dispatchDecisionLogTop[T any](fields map[string]any, flag string, items []T, truncated bool) []T {
+	if len(items) > chainDispatchDecisionSkippedTopCap {
+		items = items[:chainDispatchDecisionSkippedTopCap]
+		truncated = true
+	}
+	if truncated {
+		fields[flag] = true
+	}
+	return items
+}
+
 // chainDispatchDecisionObserver 把引擎决策事件投影到 slog。
 type chainDispatchDecisionObserver struct {
 	logger *slog.Logger
@@ -70,18 +82,12 @@ func (o *chainDispatchDecisionObserver) observe(event gatewaydispatch.DispatchDe
 	}
 	if summary.SelectedAccountID != "" {
 		fields["selectedAccountId"] = summary.SelectedAccountID
+		fields["selectedAccountStage"] = "prepared"
 	}
 	// preFilterSkipped：窗口之前能力/模型过滤的逐账户跳过明细（W1b 续）。
-	// 带计数；明细超过上限时截断并置位（引擎侧已按过滤执行顺序产出）。
-	// 注意：引擎侧 cappedSlice 已截断到同上限，此分支是日志出口的第二层
-	// 防御，正常数据流不触发（仅直接构造超限事件的调用方可达）。
 	if summary.PreFilterSkippedCount > 0 {
 		fields["preFilterSkippedCount"] = summary.PreFilterSkippedCount
-		preFilterTop := summary.PreFilterSkipped
-		if len(preFilterTop) > chainDispatchDecisionSkippedTopCap {
-			preFilterTop = preFilterTop[:chainDispatchDecisionSkippedTopCap]
-			fields["preFilterSkippedTruncated"] = true
-		}
+		preFilterTop := dispatchDecisionLogTop(fields, "preFilterSkippedTruncated", summary.PreFilterSkipped, summary.PreFilterSkippedTrunc)
 		top := make([]map[string]any, 0, len(preFilterTop))
 		for _, skip := range preFilterTop {
 			top = append(top, map[string]any{"id": skip.AccountID, "reason": skip.Reason})
@@ -90,51 +96,44 @@ func (o *chainDispatchDecisionObserver) observe(event gatewaydispatch.DispatchDe
 	}
 	// skippedTop：摘要 skipped 的截断投影（引擎侧已按 ID 稳定排序，截断
 	// 窗口确定可回放）。
-	skippedTop := summary.Skipped
-	if len(skippedTop) > chainDispatchDecisionSkippedTopCap {
-		skippedTop = skippedTop[:chainDispatchDecisionSkippedTopCap]
-		fields["skippedTopTruncated"] = true
-	}
+	skippedTop := dispatchDecisionLogTop(fields, "skippedTopTruncated", summary.Skipped, summary.SkippedTruncated)
 	if len(skippedTop) > 0 {
 		top := make([]map[string]any, 0, len(skippedTop))
 		for _, skip := range skippedTop {
 			top = append(top, map[string]any{"id": skip.AccountID, "reason": skip.Reason})
 		}
 		fields["skippedTop"] = top
-		fields["skippedCount"] = len(summary.Skipped)
+		fields["skippedCount"] = max(summary.SkippedCount, len(summary.Skipped))
 	}
 	if len(summary.Busy) > 0 {
-		fields["busyAccountIds"] = summary.Busy
+		fields["busyAccountIds"] = dispatchDecisionLogTop(fields, "busyTruncated", summary.Busy, summary.BusyTruncated)
 	}
 	if len(summary.Suppressed) > 0 {
-		fields["suppressedAccountIds"] = summary.Suppressed
+		fields["suppressedAccountIds"] = dispatchDecisionLogTop(fields, "suppressedTruncated", summary.Suppressed, summary.SuppressedTruncated)
 	}
 	if len(summary.Degraded) > 0 {
-		fields["degradedAccountIds"] = summary.Degraded
+		fields["degradedAccountIds"] = dispatchDecisionLogTop(fields, "degradedTruncated", summary.Degraded, summary.DegradedTruncated)
 	}
 	if len(summary.Avoided) > 0 {
-		fields["avoidedAccountIds"] = summary.Avoided
+		fields["avoidedAccountIds"] = dispatchDecisionLogTop(fields, "avoidedTruncated", summary.Avoided, summary.AvoidedTruncated)
 	}
-	// 期二（缓存率设计 5.6）：缓存率排序块——决策级速度基准/基准层生效速
-	// 度合格窗口 W（层内无已知 EWMA 时为 0，本块整体缺省）/快照失效与档
-	// 位键参与标记，候选级排序明细（按最终序，截断防爆炸）。全部字段来自
-	// 最终生效那次排序的解释；未执行质量排序时整体缺省（与引擎侧
-	// omitempty 同风格，直接构造事件的旧调用方不出现）。
-	if summary.SpeedThresholdMs > 0 {
-		if summary.SpeedBaseEwmaMs != nil {
-			fields["speedBaseEwmaMs"] = *summary.SpeedBaseEwmaMs
+	// 没有已知 EWMA 时也可能有热质量排序明细，不能据此推断准备首选或实际出站。
+	if summary.SpeedThresholdMs > 0 || len(summary.CandidateOrder) > 0 {
+		if summary.SpeedThresholdMs > 0 {
+			if summary.SpeedBaseEwmaMs != nil {
+				fields["speedBaseEwmaMs"] = *summary.SpeedBaseEwmaMs
+			}
+			fields["speedThresholdMs"] = summary.SpeedThresholdMs
 		}
-		fields["speedThresholdMs"] = summary.SpeedThresholdMs
 		if summary.CacheRateStale {
 			fields["cacheRateStale"] = true
 		}
 		if summary.CacheRateEnabled {
 			fields["cacheRateEnabled"] = true
 		}
-		candidateTop := summary.CandidateOrder
-		if len(candidateTop) > chainDispatchDecisionSkippedTopCap {
-			candidateTop = candidateTop[:chainDispatchDecisionSkippedTopCap]
-			fields["candidateOrderTruncated"] = true
+		candidateTop := dispatchDecisionLogTop(fields, "candidateOrderTruncated", summary.CandidateOrder, summary.CandidateOrderTruncated)
+		if len(candidateTop) > 0 {
+			fields["candidateOrderStage"] = "hot_quality"
 		}
 		top := make([]map[string]any, 0, len(candidateTop))
 		for _, candidate := range candidateTop {

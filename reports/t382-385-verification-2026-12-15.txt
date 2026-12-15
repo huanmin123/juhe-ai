@@ -1,0 +1,698 @@
+T382–T385 定向复验（2026-12-15）
+工作目录 backend-go/projects/gateway，命令独立串行执行。仅保留用例名、状态与耗时。
+
+本地隔离验证，按下列顶层测试名精确选择。
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -run '^(TestAuditCaptureAttemptsAndFailures|TestAuditCaptureMetadataOnlyMode|TestAuditCapturePayloadOverflow|TestAuditCaptureRecordFailedDispatchAttemptAndRetrySuccess|TestAuditCaptureSamplingGate|TestBuildDispatchDecisionSummaryCacheRateBlock|TestBuildGatewayStreamFailureEvent|TestChainConcurrencyStoreMemoryReleaseUnusedRefundsRPM|TestChainConcurrencyStoreRedisReleaseUnusedRefundsRPM|TestChainDispatchDecisionObserverCacheRateFields|TestChainSwitchToFallbackGroupAccountLockHoldDenied|TestDD5UpstreamAttemptBodyShaGate|TestDecodeUpstreamResponseBodyGzipError|TestDispatchAbortBeforeUpstreamStartSkipsRecording|TestDispatchCompleteResponseFailureDoesNotRecordUpstreamBucket|TestDispatchOnUpstreamAttemptStartedHookFires|TestDispatchResponsePrecommitDeadlinePopulated|TestDispatchUnsafeURLUnprovenFailureRethrows|TestFetchFirstAvailableUpstreamWallBudgetAssertion|TestGrokFallbackBodyInspectionTimeout|TestGrokFallbackIncompleteBodyDoesNotRetry|TestGrokFallbackKeepsOriginalWhenBodyIsNotAccessDenied|TestGrokFallbackKeepsOriginalWhenRetryErrors|TestGrokFallbackKeepsOriginalWhenRetryFails|TestGrokFallbackRejectsNonCandidate|TestGrokFallbackRetriesOfficialAPIOnAccessDenied|TestHandleUpstreamAttemptErrorNeutralWallPrecommitDeadline|TestHandleUpstreamAttemptErrorRecordsUpstreamBucketForProvenTransportFailure|TestHandleUpstreamAttemptErrorSkipsUpstreamBucketForDiagnosticAndCancellation|TestHandleUpstreamAttemptErrorSkipsUpstreamBucketForProxyAndDialFailures|TestHandleUpstreamAttemptErrorWallBudgetRethrowSettlesKeyModelPermit|TestKeyModelPermitReleasedOnUndispatchedExit|TestNewAuditCaptureCarriesSourceEndpointFamilyForModelAccounting|TestNewAuditCaptureResolvesPricingModelForAttemptAndMainRows|TestNonHighConcurrencyExplanationFromOrderAsync|TestNonStreamBodyReadFailureRecordsAvoidanceAndBucket|TestOrderGatewayAccountsByHotQualityExplorationReservation|TestPrepareDispatchAccountsSessionAffinityReorders|TestReleaseUnconsumedCutoverReservationKeepsTakenSlot|TestReleaseUnconsumedCutoverReservationReleasesUntakenReservation|TestRequestUpstreamAbortsBeforeStart|TestRequestUpstreamBodyIdleWatchDisabled|TestRequestUpstreamBodyIdleWatchFailsSilentUpstream|TestRequestUpstreamBodyIdleWatchZeroBodyTimesOut|TestRequestUpstreamBrotliDecode|TestRequestUpstreamClientPool|TestRequestUpstreamFirstByteDeadlineHandler|TestRequestUpstreamFirstByteDeadlineHandlerPanic|TestRequestUpstreamGzipDecode|TestRequestUpstreamGzipThenBrotliDecode|TestRequestUpstreamLargeBodyReadableAfterReturn|TestRequestUpstreamMarksDialPhaseStartedTransportError|TestRequestUpstreamMarksProxyConnectFailure|TestRequestUpstreamMarksProxyTunnelRejection|TestRequestUpstreamProducesUnsafeResolvedErrorThroughPolicy|TestRequestUpstreamSSEStreamReadableAfterReturn|TestRequestUpstreamSignalAbortAfterStart|TestRequestUpstreamSocketTimeout|TestRequestUpstreamSuccessAndBody|TestRequestUpstreamTotalTimeDeadlineAbortRecheckResponseReceived|TestRequestUpstreamTotalTimeDeadlineContinueKeepsRequestAlive|TestRequestUpstreamTotalTimeDeadlineHandlerPanic|TestRequestUpstreamTotalTimeDeadlineInstalledDespiteDisabledTimeouts|TestRequestUpstreamUnsupportedEncoding|TestResponsePrecommitDeadlineAfterFirstByte|TestStreamFirstByteDeadlineContinueDoesNotLoseChunk|TestStreamPipeReleasesBodyOnResponsePrecommitDeadline|TestSuperGroupRequestAuditKeepsRouteAndServedGroup|TestT161RPMBusyRefundDoesNotConsumeRPM|TestT161RPMConsumeRejectionReleasesSlotAndSkipsCandidate|TestT161RPMCountsSameAccountRetries|TestT161RPMRefundsUnstartedCandidate|TestT372DispatchAbortDiscardsPendingWithoutConfirming|TestT382AmbiguousRPMErrorPreserved|TestT382AuditPreparationBeforeFinalGate|TestT382AuditPreparationStopsAtDeadlineOrCancellation|TestT382AuditPrepareNoStateUntilCommit|TestT382AuditPreparedDiscardAndDisabled|TestT382AuditPricingPreparationContext|TestT382C1RecheckedAfterLocalQueue|TestT382ChainAuditPreparationRespectsContext|TestT382ExistingWallExemptionsRemain|TestT382GovernorC1RejectionSettlesRealPermit|TestT382GovernorWaitBoundedAndPermitLoss|TestT382GrokFailedFallbackQueueExcluded|TestT382GrokFallbackLocalQueueExcluded|TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed|TestT382HeaderWallTimerDoesNotAbortBody|TestT382KeyModelQueueDoesNotMoveWallDeadline|TestT382PermitLostBeforeDispatchSelectsNextAccount|TestT382QueueExcludedFromFirstByteSample|TestT382RetryRPMAdapters|TestT382RetryRPMRefundAfterBlockingConsume|TestT382RetryRPMReservationRoundTrip|TestT382RetryRefundSharesReleaseOnce|TestT382SameAccountFastFailureExcludesQueue|TestT382SoftContinueStillStopsAtWall|TestT382URLPreparationBoundedByC1|TestT382WallDeadlineDoesNotMoveWithQueue|TestT383CancelledFallbackReleasesUnclaimedSlot|TestT383FallbackCandidateCancellationDiscardsPending|TestT383FallbackRouteActionSettlement|TestT383LockAndFamilyHandoffDoNotConfirm|TestT383PreflightDirectExit|TestT383PreflightFailureAfterSSEHeartbeat|TestT383RouteActionAfterHeartbeat|TestT384AutoGzipDecoderEOFNotTransportFailure|TestT384BodyEvidenceSettlementGates|TestT384CompressedFailureCloseBeforeReadReleasesUpstream|TestT384CompressedFailureCompleteBodyStillDecoded|TestT384CompressedFailureShortHeaderIdleTimeout|TestT384FailedResponseBodyEvidence|TestT384IntermediateShort502ThenSameAccountSuccessDoesNotSettle|TestT384InvalidCompressedFailureHeaderKeepsHTTP|TestT384MalformedChunkedIsTransportEvidence|TestT384RealFailedResponseBodyIdleTimeout|TestT384Short502ThenSwitchAccount|TestT384SuccessfulResponseInvalidGzipKeepsExistingError|TestT385BucketWriteFailureWarnsWithoutChangingOutcome|TestT385DecisionStagesAfterAffinity|TestT385DecisionSummaryToLog|TestT385ResponseBucketWarning|TestTrackingWriterFlags|TestV1RouteActionClientHandoffExit|TestW11BFinalizeIncompleteOrFailedAfterCommitAlwaysInterrupted|TestW13DAddClientRequestPayloadBranches|TestW13DApplyPayloadRetentionOffload|TestW13DStartAttemptGuards|TestW1FinalizeRouteActionArms|TestW1GChainUsagePricingCatalogEstimateArms|TestW1GChainUsagePricingCatalogNilArms|TestW1TransferClientIPAccountAvoidancePending|TestW1VFinalizeRouteActionGuards|TestW1VFinalizeRouteActionRetryAfterFloor|TestW1VResolveRouteActionClientHandoffSkipsFallback|TestW1VResolveRouteActionFallbackErrorPropagates|TestW1VResolveRouteActionFinalizesFailureAction|TestW1VResolveRouteActionPassthroughDispatchContext|TestW1VResolveRouteActionVisitedGroupSkipsFallback|TestW1bBuildDispatchDecisionSummaryJSONAndTruncation|TestW1bChainDispatchDecisionObserverEmitsSingleInfoLine|TestW1bChainDispatchDecisionObserverNilLoggerFallback|TestW1bChainDispatchDecisionObserverOmitsEmptySkips|TestW1bChainDispatchDecisionOutcomeExitReasonFields|TestW1bChainDispatchDecisionPreFilterSkippedField|TestW1bDispatchDecisionObserverReceivesReadyEvent|TestW1bPreFilterSkippedInDecisionSummary|TestW1bPrepareDispatchAccountsEmitsGatewayDispatchCandidatesMetadata|TestW1bTerminalDispatchDecisionLocalSuppressedFallback|TestW1bTerminalDispatchDecisionNoCandidateCompleted|TestW1bTerminalExitEmissionSourceGuard|TestWhPreflightCoordinatorFailureProducesRouteAction|TestWhStreamFailureEventsAndTrackingWriter|TestWrapConcurrencySlotRPMRefundConcurrentRelease|TestWrapConcurrencySlotRPMRefundDispatchedRelease|TestWrapConcurrencySlotRPMRefundNilReleaseUnused|TestWrapConcurrencySlotRPMRefundUndispatchedRelease)$' ./cmd/juhe-ai-gateway ./internal/gatewaydispatch ./internal/gatewaydispatch/gatewayupstream ./internal/gatewayresponse ./internal/gatewayusage ./internal/gatewaypreauth ./internal/gatewayhotquality
+top_level_pass=157 including_subtests=266 packages=7 skip=0 fail=0
+--- PASS: TestChainSwitchToFallbackGroupAccountLockHoldDenied (0.00s)
+    --- PASS: TestChainSwitchToFallbackGroupAccountLockHoldDenied/blocked (0.00s)
+    --- PASS: TestChainSwitchToFallbackGroupAccountLockHoldDenied/read_error_fail_closed (0.00s)
+--- PASS: TestNewAuditCaptureResolvesPricingModelForAttemptAndMainRows (0.00s)
+--- PASS: TestChainDispatchDecisionObserverCacheRateFields (0.00s)
+--- PASS: TestChainConcurrencyStoreRedisReleaseUnusedRefundsRPM (0.00s)
+--- PASS: TestChainConcurrencyStoreMemoryReleaseUnusedRefundsRPM (0.00s)
+--- PASS: TestT385ResponseBucketWarning (0.00s)
+--- PASS: TestT385DecisionSummaryToLog (0.00s)
+    --- PASS: TestT385DecisionSummaryToLog/20 (0.00s)
+    --- PASS: TestT385DecisionSummaryToLog/21 (0.00s)
+    --- PASS: TestT385DecisionSummaryToLog/130 (0.00s)
+--- PASS: TestW1bChainDispatchDecisionObserverEmitsSingleInfoLine (0.00s)
+--- PASS: TestW1bChainDispatchDecisionObserverOmitsEmptySkips (0.00s)
+--- PASS: TestW1bChainDispatchDecisionObserverNilLoggerFallback (0.00s)
+--- PASS: TestW1bChainDispatchDecisionPreFilterSkippedField (0.00s)
+--- PASS: TestW1bChainDispatchDecisionOutcomeExitReasonFields (0.00s)
+--- PASS: TestNonStreamBodyReadFailureRecordsAvoidanceAndBucket (0.00s)
+--- PASS: TestT383FallbackRouteActionSettlement (0.00s)
+    --- PASS: TestT383FallbackRouteActionSettlement/capacity_429 (0.00s)
+    --- PASS: TestT383FallbackRouteActionSettlement/hard_exhausted (0.00s)
+    --- PASS: TestT383FallbackRouteActionSettlement/cancelled (0.00s)
+    --- PASS: TestT383FallbackRouteActionSettlement/downstream_ended (0.00s)
+    --- PASS: TestT383FallbackRouteActionSettlement/temporarily_blocked (0.00s)
+    --- PASS: TestT383FallbackRouteActionSettlement/client_handoff (0.00s)
+    --- PASS: TestT383FallbackRouteActionSettlement/retry_handoff (0.00s)
+--- PASS: TestT383PreflightDirectExit (0.00s)
+    --- PASS: TestT383PreflightDirectExit/written_429 (0.00s)
+    --- PASS: TestT383PreflightDirectExit/empty_without_response (0.00s)
+    --- PASS: TestT383PreflightDirectExit/cancelled_after_write (0.00s)
+    --- PASS: TestT383PreflightDirectExit/already_ended (0.00s)
+--- PASS: TestT383LockAndFamilyHandoffDoNotConfirm (0.00s)
+    --- PASS: TestT383LockAndFamilyHandoffDoNotConfirm/account (0.00s)
+    --- PASS: TestT383LockAndFamilyHandoffDoNotConfirm/family (0.00s)
+--- PASS: TestT383PreflightFailureAfterSSEHeartbeat (0.00s)
+    --- PASS: TestT383PreflightFailureAfterSSEHeartbeat/anthropic (0.00s)
+    --- PASS: TestT383PreflightFailureAfterSSEHeartbeat/gemini (0.00s)
+--- PASS: TestT383RouteActionAfterHeartbeat (0.00s)
+    --- PASS: TestT383RouteActionAfterHeartbeat//v1/messages (0.00s)
+    --- PASS: TestT383RouteActionAfterHeartbeat//v1/gemini (0.00s)
+    --- PASS: TestT383RouteActionAfterHeartbeat//v1/chat/completions (0.00s)
+--- PASS: TestT383FallbackCandidateCancellationDiscardsPending (0.00s)
+    --- PASS: TestT383FallbackCandidateCancellationDiscardsPending/error (0.00s)
+    --- PASS: TestT383FallbackCandidateCancellationDiscardsPending/no_candidate (0.00s)
+--- PASS: TestT383CancelledFallbackReleasesUnclaimedSlot (0.00s)
+--- PASS: TestNewAuditCaptureCarriesSourceEndpointFamilyForModelAccounting (0.00s)
+--- PASS: TestT372DispatchAbortDiscardsPendingWithoutConfirming (0.00s)
+    --- PASS: TestT372DispatchAbortDiscardsPendingWithoutConfirming/dispatch_abort_error (0.00s)
+    --- PASS: TestT372DispatchAbortDiscardsPendingWithoutConfirming/cancelled_context_known_error_path (0.00s)
+    --- PASS: TestT372DispatchAbortDiscardsPendingWithoutConfirming/cancelled_context_wall_error_discards_pending (0.00s)
+--- PASS: TestV1RouteActionClientHandoffExit (0.00s)
+--- PASS: TestReleaseUnconsumedCutoverReservationReleasesUntakenReservation (0.00s)
+--- PASS: TestReleaseUnconsumedCutoverReservationKeepsTakenSlot (0.00s)
+--- PASS: TestT382ChainAuditPreparationRespectsContext (0.10s)
+    --- PASS: TestT382ChainAuditPreparationRespectsContext/cancel (0.00s)
+    --- PASS: TestT382ChainAuditPreparationRespectsContext/deadline (0.10s)
+--- PASS: TestT382RetryRPMAdapters (0.01s)
+    --- PASS: TestT382RetryRPMAdapters/memory/same-new-window (0.00s)
+    --- PASS: TestT382RetryRPMAdapters/memory/cross-window (0.00s)
+    --- PASS: TestT382RetryRPMAdapters/memory/zero (0.00s)
+    --- PASS: TestT382RetryRPMAdapters/memory/normal-release (0.00s)
+    --- PASS: TestT382RetryRPMAdapters/redis/same-new-window (0.00s)
+    --- PASS: TestT382RetryRPMAdapters/redis/cross-window (0.00s)
+    --- PASS: TestT382RetryRPMAdapters/redis/zero (0.00s)
+    --- PASS: TestT382RetryRPMAdapters/redis/normal-release (0.00s)
+--- PASS: TestT382RetryRPMReservationRoundTrip (0.00s)
+    --- PASS: TestT382RetryRPMReservationRoundTrip/abort (0.00s)
+    --- PASS: TestT382RetryRPMReservationRoundTrip/take (0.00s)
+--- PASS: TestT384FailedResponseBodyEvidence (0.00s)
+    --- PASS: TestT384FailedResponseBodyEvidence/real-short-http (0.00s)
+    --- PASS: TestT384FailedResponseBodyEvidence/complete (0.00s)
+    --- PASS: TestT384FailedResponseBodyEvidence/capture-limit (0.00s)
+    --- PASS: TestT384FailedResponseBodyEvidence/local-decoder (0.00s)
+    --- PASS: TestT384FailedResponseBodyEvidence/local-error (0.00s)
+    --- PASS: TestT384FailedResponseBodyEvidence/timeout (0.00s)
+    --- PASS: TestT384FailedResponseBodyEvidence/diagnostic (0.00s)
+    --- PASS: TestT384FailedResponseBodyEvidence/canceled (0.00s)
+--- PASS: TestT384AutoGzipDecoderEOFNotTransportFailure (0.00s)
+--- PASS: TestT384RealFailedResponseBodyIdleTimeout (0.10s)
+--- PASS: TestT384InvalidCompressedFailureHeaderKeepsHTTP (0.00s)
+    --- PASS: TestT384InvalidCompressedFailureHeaderKeepsHTTP/gzip/6261642d686561646572 (0.00s)
+    --- PASS: TestT384InvalidCompressedFailureHeaderKeepsHTTP/gzip/1f (0.00s)
+    --- PASS: TestT384InvalidCompressedFailureHeaderKeepsHTTP/x-gzip/6261642d686561646572 (0.00s)
+    --- PASS: TestT384InvalidCompressedFailureHeaderKeepsHTTP/x-gzip/1f (0.00s)
+--- PASS: TestT384MalformedChunkedIsTransportEvidence (0.00s)
+--- PASS: TestT384SuccessfulResponseInvalidGzipKeepsExistingError (0.00s)
+--- PASS: TestT384CompressedFailureShortHeaderIdleTimeout (0.16s)
+    --- PASS: TestT384CompressedFailureShortHeaderIdleTimeout/gzip (0.08s)
+    --- PASS: TestT384CompressedFailureShortHeaderIdleTimeout/x-gzip (0.08s)
+--- PASS: TestT384CompressedFailureCloseBeforeReadReleasesUpstream (0.00s)
+--- PASS: TestT384CompressedFailureCompleteBodyStillDecoded (0.00s)
+    --- PASS: TestT384CompressedFailureCompleteBodyStillDecoded/gzip (0.00s)
+    --- PASS: TestT384CompressedFailureCompleteBodyStillDecoded/x-gzip (0.00s)
+--- PASS: TestW1VFinalizeRouteActionRetryAfterFloor (0.00s)
+--- PASS: TestW1GChainUsagePricingCatalogNilArms (0.00s)
+--- PASS: TestW1GChainUsagePricingCatalogEstimateArms (0.00s)
+    --- PASS: TestW1GChainUsagePricingCatalogEstimateArms/estimate_cost_standard_rates (0.00s)
+    --- PASS: TestW1GChainUsagePricingCatalogEstimateArms/explicit_zero_price_is_a_real_free_price (0.00s)
+    --- PASS: TestW1GChainUsagePricingCatalogEstimateArms/unpriced_row_yields_zero_amount (0.00s)
+    --- PASS: TestW1GChainUsagePricingCatalogEstimateArms/unknown_model_yields_zero_amount (0.00s)
+    --- PASS: TestW1GChainUsagePricingCatalogEstimateArms/cache_read_cost (0.00s)
+    --- PASS: TestW1GChainUsagePricingCatalogEstimateArms/cache_read_without_rate_yields_zero_for_unpriced_row (0.00s)
+    --- PASS: TestW1GChainUsagePricingCatalogEstimateArms/cache_write_combines_standard_and_1h (0.00s)
+    --- PASS: TestW1GChainUsagePricingCatalogEstimateArms/cache_write_zero_tokens_with_rate_yields_zero (0.00s)
+    --- PASS: TestW1GChainUsagePricingCatalogEstimateArms/cache_write_without_rate_yields_zero_for_unpriced_row (0.00s)
+--- PASS: TestW1VFinalizeRouteActionGuards (0.00s)
+--- PASS: TestW1VResolveRouteActionPassthroughDispatchContext (0.00s)
+--- PASS: TestW1VResolveRouteActionFinalizesFailureAction (0.00s)
+--- PASS: TestW1VResolveRouteActionVisitedGroupSkipsFallback (0.00s)
+--- PASS: TestW1VResolveRouteActionFallbackErrorPropagates (0.00s)
+--- PASS: TestW1VResolveRouteActionClientHandoffSkipsFallback (0.00s)
+--- PASS: TestW1FinalizeRouteActionArms (0.00s)
+    --- PASS: TestW1FinalizeRouteActionArms/失败动作携带RetryAfter (0.00s)
+    --- PASS: TestW1FinalizeRouteActionArms/失败动作无RetryAfter (0.00s)
+    --- PASS: TestW1FinalizeRouteActionArms/客户端交接 (0.00s)
+    --- PASS: TestW1FinalizeRouteActionArms/临时阻断与默认耗尽文案 (0.00s)
+--- PASS: TestW1TransferClientIPAccountAvoidancePending (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/cmd/juhe-ai-gateway	1.201s
+--- PASS: TestPrepareDispatchAccountsSessionAffinityReorders (0.00s)
+--- PASS: TestWrapConcurrencySlotRPMRefundUndispatchedRelease (0.00s)
+--- PASS: TestWrapConcurrencySlotRPMRefundDispatchedRelease (0.00s)
+--- PASS: TestWrapConcurrencySlotRPMRefundConcurrentRelease (0.00s)
+--- PASS: TestWrapConcurrencySlotRPMRefundNilReleaseUnused (0.00s)
+--- PASS: TestRequestUpstreamMarksDialPhaseStartedTransportError (0.00s)
+--- PASS: TestRequestUpstreamMarksProxyConnectFailure (0.00s)
+--- PASS: TestFetchFirstAvailableUpstreamWallBudgetAssertion (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorRecordsUpstreamBucketForProvenTransportFailure (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorSkipsUpstreamBucketForProxyAndDialFailures (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorSkipsUpstreamBucketForDiagnosticAndCancellation (0.00s)
+--- PASS: TestDispatchCompleteResponseFailureDoesNotRecordUpstreamBucket (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorNeutralWallPrecommitDeadline (0.00s)
+--- PASS: TestDispatchAbortBeforeUpstreamStartSkipsRecording (0.00s)
+--- PASS: TestDispatchUnsafeURLUnprovenFailureRethrows (0.00s)
+--- PASS: TestDispatchOnUpstreamAttemptStartedHookFires (0.00s)
+--- PASS: TestDispatchResponsePrecommitDeadlinePopulated (0.00s)
+--- PASS: TestGrokFallbackRejectsNonCandidate (0.00s)
+--- PASS: TestGrokFallbackRetriesOfficialAPIOnAccessDenied (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenBodyIsNotAccessDenied (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryFails (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryErrors (0.00s)
+--- PASS: TestGrokFallbackBodyInspectionTimeout (0.01s)
+--- PASS: TestGrokFallbackIncompleteBodyDoesNotRetry (0.00s)
+--- PASS: TestNonHighConcurrencyExplanationFromOrderAsync (0.00s)
+--- PASS: TestT385DecisionStagesAfterAffinity (0.00s)
+--- PASS: TestBuildDispatchDecisionSummaryCacheRateBlock (0.00s)
+--- PASS: TestDecodeUpstreamResponseBodyGzipError (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorWallBudgetRethrowSettlesKeyModelPermit (0.00s)
+    --- PASS: TestHandleUpstreamAttemptErrorWallBudgetRethrowSettlesKeyModelPermit/墙钟预算耗尽_rethrow_出口结算已交接许可 (0.00s)
+--- PASS: TestKeyModelPermitReleasedOnUndispatchedExit (0.00s)
+--- PASS: TestT161RPMConsumeRejectionReleasesSlotAndSkipsCandidate (0.00s)
+--- PASS: TestT161RPMCountsSameAccountRetries (0.00s)
+--- PASS: TestT161RPMBusyRefundDoesNotConsumeRPM (0.02s)
+--- PASS: TestT161RPMRefundsUnstartedCandidate (0.00s)
+--- PASS: TestT382C1RecheckedAfterLocalQueue (0.30s)
+    --- PASS: TestT382C1RecheckedAfterLocalQueue/key_model (0.20s)
+    --- PASS: TestT382C1RecheckedAfterLocalQueue/governor (0.10s)
+--- PASS: TestT382QueueExcludedFromFirstByteSample (0.40s)
+    --- PASS: TestT382QueueExcludedFromFirstByteSample/key_model (0.20s)
+    --- PASS: TestT382QueueExcludedFromFirstByteSample/governor (0.20s)
+--- PASS: TestT382WallDeadlineDoesNotMoveWithQueue (1.40s)
+    --- PASS: TestT382WallDeadlineDoesNotMoveWithQueue/cost_first (0.70s)
+    --- PASS: TestT382WallDeadlineDoesNotMoveWithQueue/speed_first (0.70s)
+--- PASS: TestT382RetryRPMRefundAfterBlockingConsume (0.50s)
+    --- PASS: TestT382RetryRPMRefundAfterBlockingConsume/wall (0.25s)
+    --- PASS: TestT382RetryRPMRefundAfterBlockingConsume/cancel (0.25s)
+--- PASS: TestT382GovernorC1RejectionSettlesRealPermit (0.10s)
+--- PASS: TestT382SameAccountFastFailureExcludesQueue (0.20s)
+--- PASS: TestT382KeyModelQueueDoesNotMoveWallDeadline (1.40s)
+    --- PASS: TestT382KeyModelQueueDoesNotMoveWallDeadline/cost_first (0.70s)
+    --- PASS: TestT382KeyModelQueueDoesNotMoveWallDeadline/speed_first (0.70s)
+--- PASS: TestT382ExistingWallExemptionsRemain (1.30s)
+    --- PASS: TestT382ExistingWallExemptionsRemain/image (0.65s)
+    --- PASS: TestT382ExistingWallExemptionsRemain/unbounded (0.65s)
+--- PASS: TestT382RetryRefundSharesReleaseOnce (0.00s)
+--- PASS: TestT382SoftContinueStillStopsAtWall (1.40s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/ordinary (0.70s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/grok_fallback (0.70s)
+--- PASS: TestT382GovernorWaitBoundedAndPermitLoss (0.43s)
+    --- PASS: TestT382GovernorWaitBoundedAndPermitLoss/wall (0.15s)
+    --- PASS: TestT382GovernorWaitBoundedAndPermitLoss/permit_lost (0.08s)
+    --- PASS: TestT382GovernorWaitBoundedAndPermitLoss/key_model_before_governor (0.20s)
+--- PASS: TestT382AuditPreparationBeforeFinalGate (0.60s)
+    --- PASS: TestT382AuditPreparationBeforeFinalGate/wall (0.20s)
+    --- PASS: TestT382AuditPreparationBeforeFinalGate/cancel (0.20s)
+    --- PASS: TestT382AuditPreparationBeforeFinalGate/allowed (0.20s)
+--- PASS: TestT382URLPreparationBoundedByC1 (0.15s)
+--- PASS: TestT382HeaderWallTimerDoesNotAbortBody (0.55s)
+--- PASS: TestT382AuditPreparationStopsAtDeadlineOrCancellation (0.15s)
+    --- PASS: TestT382AuditPreparationStopsAtDeadlineOrCancellation/wall (0.15s)
+    --- PASS: TestT382AuditPreparationStopsAtDeadlineOrCancellation/cancel (0.00s)
+--- PASS: TestT382PermitLostBeforeDispatchSelectsNextAccount (0.08s)
+--- PASS: TestT382AmbiguousRPMErrorPreserved (0.15s)
+--- PASS: TestT382GrokFallbackLocalQueueExcluded (0.30s)
+--- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed (0.78s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/prior_upstream_time (0.45s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/already_observed_once (0.32s)
+--- PASS: TestT382GrokFailedFallbackQueueExcluded (0.28s)
+--- PASS: TestT384BodyEvidenceSettlementGates (0.00s)
+    --- PASS: TestT384BodyEvidenceSettlementGates/text (0.00s)
+    --- PASS: TestT384BodyEvidenceSettlementGates/media (0.00s)
+    --- PASS: TestT384BodyEvidenceSettlementGates/diagnostic (0.00s)
+    --- PASS: TestT384BodyEvidenceSettlementGates/cancel (0.00s)
+--- PASS: TestT385BucketWriteFailureWarnsWithoutChangingOutcome (0.00s)
+--- PASS: TestT384Short502ThenSwitchAccount (0.00s)
+--- PASS: TestT384IntermediateShort502ThenSameAccountSuccessDoesNotSettle (0.00s)
+--- PASS: TestRequestUpstreamSuccessAndBody (0.00s)
+--- PASS: TestRequestUpstreamGzipDecode (0.00s)
+--- PASS: TestRequestUpstreamUnsupportedEncoding (0.00s)
+--- PASS: TestRequestUpstreamBrotliDecode (0.00s)
+--- PASS: TestRequestUpstreamGzipThenBrotliDecode (0.00s)
+--- PASS: TestRequestUpstreamAbortsBeforeStart (0.00s)
+--- PASS: TestRequestUpstreamSocketTimeout (0.30s)
+--- PASS: TestRequestUpstreamFirstByteDeadlineHandler (0.60s)
+    --- PASS: TestRequestUpstreamFirstByteDeadlineHandler/continue_keeps_the_request_alive (0.20s)
+    --- PASS: TestRequestUpstreamFirstByteDeadlineHandler/abort_fails_with_configured_deadline (0.40s)
+--- PASS: TestRequestUpstreamFirstByteDeadlineHandlerPanic (0.40s)
+--- PASS: TestRequestUpstreamSignalAbortAfterStart (0.40s)
+--- PASS: TestRequestUpstreamClientPool (0.00s)
+--- PASS: TestRequestUpstreamLargeBodyReadableAfterReturn (0.00s)
+--- PASS: TestRequestUpstreamSSEStreamReadableAfterReturn (0.00s)
+--- PASS: TestRequestUpstreamBodyIdleWatchFailsSilentUpstream (2.00s)
+--- PASS: TestRequestUpstreamBodyIdleWatchZeroBodyTimesOut (0.08s)
+--- PASS: TestRequestUpstreamBodyIdleWatchDisabled (0.40s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineInstalledDespiteDisabledTimeouts (0.40s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineAbortRecheckResponseReceived (0.50s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineContinueKeepsRequestAlive (0.20s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineHandlerPanic (0.40s)
+--- PASS: TestRequestUpstreamProducesUnsafeResolvedErrorThroughPolicy (0.00s)
+--- PASS: TestW1bBuildDispatchDecisionSummaryJSONAndTruncation (0.00s)
+--- PASS: TestW1bPrepareDispatchAccountsEmitsGatewayDispatchCandidatesMetadata (0.00s)
+--- PASS: TestW1bDispatchDecisionObserverReceivesReadyEvent (0.00s)
+--- PASS: TestW1bPreFilterSkippedInDecisionSummary (0.00s)
+--- PASS: TestW1bTerminalDispatchDecisionLocalSuppressedFallback (0.00s)
+--- PASS: TestW1bTerminalDispatchDecisionNoCandidateCompleted (0.00s)
+--- PASS: TestW1bTerminalExitEmissionSourceGuard (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	17.065s
+--- PASS: TestRequestUpstreamMarksProxyTunnelRejection (0.00s)
+    --- PASS: TestRequestUpstreamMarksProxyTunnelRejection/407 (0.00s)
+    --- PASS: TestRequestUpstreamMarksProxyTunnelRejection/502 (0.00s)
+    --- PASS: TestRequestUpstreamMarksProxyTunnelRejection/nonstandard_reason (0.00s)
+    --- PASS: TestRequestUpstreamMarksProxyTunnelRejection/empty_reason (0.00s)
+    --- PASS: TestRequestUpstreamMarksProxyTunnelRejection/no_reason (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream	0.490s
+--- PASS: TestStreamPipeReleasesBodyOnResponsePrecommitDeadline (0.00s)
+--- PASS: TestResponsePrecommitDeadlineAfterFirstByte (0.00s)
+--- PASS: TestStreamFirstByteDeadlineContinueDoesNotLoseChunk (0.02s)
+--- PASS: TestW11BFinalizeIncompleteOrFailedAfterCommitAlwaysInterrupted (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayresponse	0.494s
+--- PASS: TestAuditCaptureMetadataOnlyMode (0.00s)
+--- PASS: TestAuditCaptureSamplingGate (0.00s)
+    --- PASS: TestAuditCaptureSamplingGate/sampled_success (0.00s)
+    --- PASS: TestAuditCaptureSamplingGate/unsampled_success (0.00s)
+    --- PASS: TestAuditCaptureSamplingGate/hot_retention_success (0.00s)
+    --- PASS: TestAuditCaptureSamplingGate/failure_always_full (0.00s)
+--- PASS: TestAuditCaptureAttemptsAndFailures (0.00s)
+--- PASS: TestAuditCaptureRecordFailedDispatchAttemptAndRetrySuccess (0.00s)
+--- PASS: TestAuditCapturePayloadOverflow (0.00s)
+--- PASS: TestDD5UpstreamAttemptBodyShaGate (0.00s)
+--- PASS: TestSuperGroupRequestAuditKeepsRouteAndServedGroup (0.00s)
+--- PASS: TestT382AuditPrepareNoStateUntilCommit (0.00s)
+--- PASS: TestT382AuditPreparedDiscardAndDisabled (0.00s)
+--- PASS: TestT382AuditPricingPreparationContext (0.00s)
+--- PASS: TestW13DStartAttemptGuards (0.00s)
+--- PASS: TestW13DAddClientRequestPayloadBranches (0.00s)
+--- PASS: TestW13DApplyPayloadRetentionOffload (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage	0.451s
+--- PASS: TestBuildGatewayStreamFailureEvent (0.00s)
+--- PASS: TestTrackingWriterFlags (0.00s)
+--- PASS: TestWhStreamFailureEventsAndTrackingWriter (0.00s)
+--- PASS: TestWhPreflightCoordinatorFailureProducesRouteAction (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth	1.648s
+--- PASS: TestOrderGatewayAccountsByHotQualityExplorationReservation (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayhotquality	0.496s
+exit=0 elapsed=35.92s
+
+授权 dev 隔离 PostgreSQL 验证，模拟外部上游，无生产连接。
+JUHE_AI_TEST_EXTERNAL=1 go test -mod=readonly -p 1 -count=1 -v -timeout=240s -run '^TestT383FallbackTransportIntegration$' ./cmd/juhe-ai-gateway
+--- PASS: TestT383FallbackTransportIntegration (13.39s)
+--- PASS: TestT383FallbackTransportIntegration/fallback_capacity_429 (4.72s)
+--- PASS: TestT383FallbackTransportIntegration/fallback_success (4.68s)
+--- PASS: TestT383FallbackTransportIntegration/incomplete_502_fallback (3.99s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/cmd/juhe-ai-gateway	14.111s
+exit=0 elapsed=16.96s
+
+授权 dev 隔离 PostgreSQL 验证，模拟外部上游，无生产连接。
+JUHE_AI_TEST_EXTERNAL=1 go test -mod=readonly -p 1 -count=1 -v -timeout=240s -run '^TestW1UsagePricingCatalogEstimateCost$' ./cmd/juhe-ai-gateway
+--- PASS: TestW1UsagePricingCatalogEstimateCost (3.63s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/cmd/juhe-ai-gateway	4.406s
+exit=0 elapsed=7.27s
+
+回退与计时回调专项复验（与上方重复的用例不再累加）
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -run '^Test(T382(Grok.*|SoftContinueStillStopsAtWall)|RequestUpstream(TotalTimeDeadline.*|FirstByteDeadlineHandler.*)|GrokFallback.*|OnNormalRouteTotalTimeDeadlineClosure|SpeedFirstTotalTimeDeadlineDecision|SettleTotalTimeCutoverError|T301(StaleFirstByteCallbackDropped|StaleTotalTimeCallbackDropped|FirstByteCallbackConcurrentWithCycleAdvance|TotalTimeSlowSampleInFlightDedupeAndGenerationGate)|ResolveNormalRouteTotalTimeDeadline|FirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead)$' ./cmd/juhe-ai-gateway ./internal/gatewaydispatch
+top_level_pass=27 including_subtests=53 skip=0 fail=0
+--- PASS: TestT301StaleFirstByteCallbackDropped (0.00s)
+--- PASS: TestT301StaleTotalTimeCallbackDropped (0.00s)
+--- PASS: TestT301FirstByteCallbackConcurrentWithCycleAdvance (0.00s)
+--- PASS: TestT301TotalTimeSlowSampleInFlightDedupeAndGenerationGate (0.00s)
+--- PASS: TestSpeedFirstTotalTimeDeadlineDecision (0.00s)
+    --- PASS: TestSpeedFirstTotalTimeDeadlineDecision/未确认慢只记样本继续 (0.00s)
+    --- PASS: TestSpeedFirstTotalTimeDeadlineDecision/确认慢未写出切号 (0.00s)
+    --- PASS: TestSpeedFirstTotalTimeDeadlineDecision/已写出只记样本 (0.00s)
+    --- PASS: TestSpeedFirstTotalTimeDeadlineDecision/重试上限耗尽 (0.00s)
+    --- PASS: TestSpeedFirstTotalTimeDeadlineDecision/锁阻断 (0.00s)
+    --- PASS: TestSpeedFirstTotalTimeDeadlineDecision/慢采样错误透传 (0.00s)
+--- PASS: TestSettleTotalTimeCutoverError (0.00s)
+    --- PASS: TestSettleTotalTimeCutoverError/确认切号收窄重派 (0.00s)
+    --- PASS: TestSettleTotalTimeCutoverError/无载荷槽耗尽渲染 (0.00s)
+--- PASS: TestOnNormalRouteTotalTimeDeadlineClosure (0.00s)
+    --- PASS: TestOnNormalRouteTotalTimeDeadlineClosure/配置缺席继续 (0.00s)
+    --- PASS: TestOnNormalRouteTotalTimeDeadlineClosure/决策面缺席继续 (0.00s)
+    --- PASS: TestOnNormalRouteTotalTimeDeadlineClosure/决策错误兜底清理 (0.00s)
+    --- PASS: TestOnNormalRouteTotalTimeDeadlineClosure/正常委托透传abort (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/cmd/juhe-ai-gateway	0.817s
+--- PASS: TestResolveNormalRouteTotalTimeDeadline (0.00s)
+    --- PASS: TestResolveNormalRouteTotalTimeDeadline/配置缺席不装配 (0.00s)
+    --- PASS: TestResolveNormalRouteTotalTimeDeadline/extended档取压缩档阈值 (0.00s)
+    --- PASS: TestResolveNormalRouteTotalTimeDeadline/normal档取普通档阈值 (0.00s)
+    --- PASS: TestResolveNormalRouteTotalTimeDeadline/阈值缺省回落默认 (0.00s)
+    --- PASS: TestResolveNormalRouteTotalTimeDeadline/extended阈值缺省回落默认 (0.00s)
+    --- PASS: TestResolveNormalRouteTotalTimeDeadline/阈值非法回落默认 (0.00s)
+--- PASS: TestFirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead (0.00s)
+--- PASS: TestGrokFallbackRejectsNonCandidate (0.00s)
+--- PASS: TestGrokFallbackRetriesOfficialAPIOnAccessDenied (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenBodyIsNotAccessDenied (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryFails (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryErrors (0.00s)
+--- PASS: TestGrokFallbackBodyInspectionTimeout (0.01s)
+--- PASS: TestGrokFallbackIncompleteBodyDoesNotRetry (0.00s)
+--- PASS: TestT382SoftContinueStillStopsAtWall (1.40s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/ordinary (0.70s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/grok_fallback (0.70s)
+--- PASS: TestT382GrokFallbackLocalQueueExcluded (0.30s)
+--- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed (0.78s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/prior_upstream_time (0.45s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/already_observed_once (0.32s)
+--- PASS: TestT382GrokFailedFallbackQueueExcluded (0.28s)
+--- PASS: TestT382GrokFallbackObservationReportsLogicalTime (0.78s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_in_fallback (0.45s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_before_fallback (0.32s)
+--- PASS: TestRequestUpstreamFirstByteDeadlineHandler (0.60s)
+    --- PASS: TestRequestUpstreamFirstByteDeadlineHandler/continue_keeps_the_request_alive (0.20s)
+    --- PASS: TestRequestUpstreamFirstByteDeadlineHandler/abort_fails_with_configured_deadline (0.40s)
+--- PASS: TestRequestUpstreamFirstByteDeadlineHandlerPanic (0.40s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineInstalledDespiteDisabledTimeouts (0.40s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineAbortRecheckResponseReceived (0.50s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineContinueKeepsRequestAlive (0.20s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineHandlerPanic (0.40s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	6.576s
+exit=0 elapsed=15.90s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -race -run '^Test(T382Grok.*|FirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead|RequestUpstreamTotalTimeDeadlineAbortRecheckResponseReceived)$' ./internal/gatewaydispatch
+top_level_pass=6 including_subtests=10 skip=0 fail=0
+--- PASS: TestFirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead (0.01s)
+--- PASS: TestT382GrokFallbackLocalQueueExcluded (0.31s)
+--- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed (0.78s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/prior_upstream_time (0.46s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/already_observed_once (0.33s)
+--- PASS: TestT382GrokFailedFallbackQueueExcluded (0.28s)
+--- PASS: TestT382GrokFallbackObservationReportsLogicalTime (0.78s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_in_fallback (0.46s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_before_fallback (0.32s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineAbortRecheckResponseReceived (0.50s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	4.327s
+exit=0 elapsed=10.96s
+
+首字与总时间超时错误的逻辑阈值复验。
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^(TestT382FallbackDeadlineErrorReportsLogicalThreshold|TestT382GrokFallbackObservationReportsLogicalTime)$'
+top_level_pass=2 including_subtests=6 skip=0 fail=0
+--- PASS: TestT382GrokFallbackObservationReportsLogicalTime (0.78s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_in_fallback (0.46s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_before_fallback (0.32s)
+--- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold (0.16s)
+    --- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold/first_byte (0.08s)
+    --- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold/total_time (0.08s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	1.502s
+exit=0 elapsed=5.71s
+
+回退耗时回调与错误字段竞态检查。
+JUHE_AI_TEST_EXTERNAL=0 go test -race -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^(TestT382GrokFallbackObservationReportsLogicalTime|TestT382FallbackDeadlineErrorReportsLogicalThreshold)$'
+top_level_pass=2 including_subtests=6 skip=0 fail=0
+--- PASS: TestT382GrokFallbackObservationReportsLogicalTime (0.78s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_in_fallback (0.46s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_before_fallback (0.32s)
+--- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold (0.16s)
+    --- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold/first_byte (0.08s)
+    --- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold/total_time (0.08s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	2.677s
+exit=0 elapsed=10.33s
+
+兼容回退调度判定与墙钟终态复验
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -run '^Test(T382(.*Grok.*|.*Fallback.*|SoftContinueStillStopsAtWall)|GrokFallback.*|HandleUpstreamAttemptError(Neutral.*|RethrowsWallBudget|RequestScopedErrorsRethrow|AbortedAfterStartRecords|UnprovenTransportRethrow|ProvenStartedSameAccountRetry|ProvenTimeoutClassified|RecordsUpstreamBucketForProvenTransportFailure|SkipsUpstreamBucketForDiagnosticAndCancellation)|V1R5.*FirstByteDeadlineCutoverVerdict.*|SettleTotalTimeCutoverError|V1DispatchLoopWallBudgetKinds|RequestUpstreamTotalTimeDeadlineAbortRecheckResponseReceived)$' ./cmd/juhe-ai-gateway ./internal/gatewaydispatch
+top_level_pass=31 including_subtests=50 skip=0 fail=0
+--- PASS: TestV1R5FirstByteDeadlineCutoverVerdict (0.00s)
+--- PASS: TestV1R5SettleFirstByteDeadlineCutoverVerdictCarriesReservation (0.00s)
+--- PASS: TestV1R5SettleFirstByteDeadlineCutoverVerdictNilDeadlineGuard (0.00s)
+--- PASS: TestV1DispatchLoopWallBudgetKinds (0.00s)
+--- PASS: TestSettleTotalTimeCutoverError (0.00s)
+    --- PASS: TestSettleTotalTimeCutoverError/确认切号收窄重派 (0.00s)
+    --- PASS: TestSettleTotalTimeCutoverError/无载荷槽耗尽渲染 (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/cmd/juhe-ai-gateway	0.816s
+--- PASS: TestHandleUpstreamAttemptErrorRecordsUpstreamBucketForProvenTransportFailure (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorSkipsUpstreamBucketForDiagnosticAndCancellation (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorRethrowsWallBudget (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorRequestScopedErrorsRethrow (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorNeutralConfiguredDeadlineCutover (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorNeutralWallPrecommitDeadline (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorAbortedAfterStartRecords (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorUnprovenTransportRethrow (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorProvenStartedSameAccountRetry (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorProvenTimeoutClassified (0.00s)
+--- PASS: TestGrokFallbackRejectsNonCandidate (0.00s)
+--- PASS: TestGrokFallbackRetriesOfficialAPIOnAccessDenied (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenBodyIsNotAccessDenied (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryFails (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryErrors (0.00s)
+--- PASS: TestGrokFallbackBodyInspectionTimeout (0.01s)
+--- PASS: TestGrokFallbackIncompleteBodyDoesNotRetry (0.00s)
+--- PASS: TestT382GrokFallbackControlSignalsReachEngine (1.22s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/first_byte_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_time_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/soft_continue_wall (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_stream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_nonstream (0.35s)
+--- PASS: TestT382GrokFallbackControlSignalClosesOriginal (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/#00 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/#01 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/网关请求墙钟已到，响应尚未产生可提交的语义结果 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/网关请求墙钟预算已进入最终响应预留区 (0.00s)
+--- PASS: TestT382SoftContinueStillStopsAtWall (1.40s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/ordinary (0.70s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/grok_fallback (0.70s)
+--- PASS: TestT382GrokFallbackLocalQueueExcluded (0.30s)
+--- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed (0.78s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/prior_upstream_time (0.45s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/already_observed_once (0.32s)
+--- PASS: TestT382GrokFailedFallbackQueueExcluded (0.28s)
+--- PASS: TestT382GrokFallbackObservationReportsLogicalTime (0.78s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_in_fallback (0.45s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_before_fallback (0.32s)
+--- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold (0.16s)
+    --- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold/first_byte (0.08s)
+    --- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold/total_time (0.08s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineAbortRecheckResponseReceived (0.50s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	6.374s
+exit=0 elapsed=16.51s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -race -run '^Test(T382GrokFallbackControl.*|T382SoftContinueStillStopsAtWall|GrokFallbackKeepsOriginalWhenRetryErrors)$' ./internal/gatewaydispatch
+top_level_pass=4 including_subtests=15 skip=0 fail=0
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryErrors (0.00s)
+--- PASS: TestT382GrokFallbackControlSignalsReachEngine (1.22s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/first_byte_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_time_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/soft_continue_wall (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_stream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_nonstream (0.35s)
+--- PASS: TestT382GrokFallbackControlSignalClosesOriginal (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/#00 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/#01 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/网关请求墙钟已到，响应尚未产生可提交的语义结果 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/网关请求墙钟预算已进入最终响应预留区 (0.00s)
+--- PASS: TestT382SoftContinueStillStopsAtWall (1.40s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/ordinary (0.70s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/grok_fallback (0.70s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	4.536s
+exit=0 elapsed=11.11s
+
+兼容回退二次准入截止与普通超时对照
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^(TestT382GrokFallbackControl|TestT382GrokSecondPreparationC1Control|TestT382GrokFallbackHardTimeoutKeepsOriginal403|TestGrokFallback)'
+top_level_pass=11 including_subtests=22 skip=0 fail=0
+--- PASS: TestGrokFallbackRejectsNonCandidate (0.00s)
+--- PASS: TestGrokFallbackRetriesOfficialAPIOnAccessDenied (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenBodyIsNotAccessDenied (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryFails (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryErrors (0.00s)
+--- PASS: TestGrokFallbackBodyInspectionTimeout (0.01s)
+--- PASS: TestGrokFallbackIncompleteBodyDoesNotRetry (0.00s)
+--- PASS: TestT382GrokFallbackControlSignalsReachEngine (1.22s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/first_byte_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_time_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/soft_continue_wall (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_stream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_nonstream (0.35s)
+--- PASS: TestT382GrokFallbackControlSignalClosesOriginal (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/#00 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/#01 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/网关请求墙钟已到，响应尚未产生可提交的语义结果 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/网关请求墙钟预算已进入最终响应预留区 (0.00s)
+--- PASS: TestT382GrokSecondPreparationC1Control (0.00s)
+    --- PASS: TestT382GrokSecondPreparationC1Control/stream (0.00s)
+    --- PASS: TestT382GrokSecondPreparationC1Control/nonstream (0.00s)
+--- PASS: TestT382GrokFallbackHardTimeoutKeepsOriginal403 (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	1.987s
+exit=0 elapsed=6.56s
+
+兼容回退等响应头期间的总时间与墙钟复验
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -run '^Test(T382(.*Grok.*|.*Fallback.*|SoftContinueStillStopsAtWall|ExistingWallExemptionsRemain|HeaderWallTimerDoesNotAbortBody|WallDeadlineDoesNotMoveWithQueue)|GrokFallback.*|HandleUpstreamAttemptError(Neutral.*|RethrowsWallBudget)|DispatchWithNormalRouteFirstByteConfig|DispatchNonStreamExemptFromNormalRouteFirstByteDeadline|RequestUpstream(TotalTimeDeadline.*|BodyIdleWatchFailsSilentUpstream|SSEStreamReadableAfterReturn|LargeBodyReadableAfterReturn))$' ./internal/gatewaydispatch
+top_level_pass=32 including_subtests=57 skip=0 fail=0
+--- PASS: TestHandleUpstreamAttemptErrorRethrowsWallBudget (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorNeutralConfiguredDeadlineCutover (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorNeutralWallPrecommitDeadline (0.00s)
+--- PASS: TestDispatchWithNormalRouteFirstByteConfig (0.00s)
+--- PASS: TestDispatchNonStreamExemptFromNormalRouteFirstByteDeadline (0.00s)
+--- PASS: TestGrokFallbackRejectsNonCandidate (0.00s)
+--- PASS: TestGrokFallbackRetriesOfficialAPIOnAccessDenied (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenBodyIsNotAccessDenied (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryFails (0.00s)
+--- PASS: TestGrokFallbackKeepsOriginalWhenRetryErrors (0.00s)
+--- PASS: TestGrokFallbackBodyInspectionTimeout (0.01s)
+--- PASS: TestGrokFallbackIncompleteBodyDoesNotRetry (0.00s)
+--- PASS: TestT382GrokFallbackControlSignalsReachEngine (1.92s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/first_byte_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_time_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/soft_continue_wall (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_stream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_nonstream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_continue_no_firstbyte_stream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_continue_no_firstbyte_nonstream (0.35s)
+--- PASS: TestT382GrokFallbackControlSignalClosesOriginal (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/#00 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/#01 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/网关请求墙钟已到，响应尚未产生可提交的语义结果 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/网关请求墙钟预算已进入最终响应预留区 (0.00s)
+--- PASS: TestT382GrokSecondPreparationC1Control (0.00s)
+    --- PASS: TestT382GrokSecondPreparationC1Control/stream (0.00s)
+    --- PASS: TestT382GrokSecondPreparationC1Control/nonstream (0.00s)
+--- PASS: TestT382GrokFallbackHardTimeoutKeepsOriginal403 (0.00s)
+--- PASS: TestT382WallDeadlineDoesNotMoveWithQueue (1.40s)
+    --- PASS: TestT382WallDeadlineDoesNotMoveWithQueue/cost_first (0.70s)
+    --- PASS: TestT382WallDeadlineDoesNotMoveWithQueue/speed_first (0.70s)
+--- PASS: TestT382ExistingWallExemptionsRemain (1.31s)
+    --- PASS: TestT382ExistingWallExemptionsRemain/image (0.65s)
+    --- PASS: TestT382ExistingWallExemptionsRemain/unbounded (0.65s)
+--- PASS: TestT382SoftContinueStillStopsAtWall (1.40s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/ordinary (0.70s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/grok_fallback (0.70s)
+--- PASS: TestT382HeaderWallTimerDoesNotAbortBody (0.55s)
+--- PASS: TestT382GrokFallbackLocalQueueExcluded (0.31s)
+--- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed (0.79s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/prior_upstream_time (0.46s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/already_observed_once (0.33s)
+--- PASS: TestT382GrokFailedFallbackQueueExcluded (0.28s)
+--- PASS: TestT382GrokFallbackObservationReportsLogicalTime (0.79s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_in_fallback (0.46s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_before_fallback (0.33s)
+--- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold (0.16s)
+    --- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold/first_byte (0.08s)
+    --- PASS: TestT382FallbackDeadlineErrorReportsLogicalThreshold/total_time (0.08s)
+--- PASS: TestRequestUpstreamLargeBodyReadableAfterReturn (0.00s)
+--- PASS: TestRequestUpstreamSSEStreamReadableAfterReturn (0.00s)
+--- PASS: TestRequestUpstreamBodyIdleWatchFailsSilentUpstream (2.00s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineInstalledDespiteDisabledTimeouts (0.40s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineAbortRecheckResponseReceived (0.50s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineContinueKeepsRequestAlive (0.20s)
+--- PASS: TestRequestUpstreamTotalTimeDeadlineHandlerPanic (0.40s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	12.978s
+exit=0 elapsed=15.66s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -race -run '^Test(T382Grok.*|T382SoftContinueStillStopsAtWall|T382HeaderWallTimerDoesNotAbortBody)$' ./internal/gatewaydispatch
+top_level_pass=10 including_subtests=29 skip=0 fail=0
+--- PASS: TestT382GrokFallbackControlSignalsReachEngine (1.92s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/first_byte_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_time_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/soft_continue_wall (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_stream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_nonstream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_continue_no_firstbyte_stream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_continue_no_firstbyte_nonstream (0.35s)
+--- PASS: TestT382GrokFallbackControlSignalClosesOriginal (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/#00 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/#01 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/网关请求墙钟已到，响应尚未产生可提交的语义结果 (0.00s)
+    --- PASS: TestT382GrokFallbackControlSignalClosesOriginal/网关请求墙钟预算已进入最终响应预留区 (0.00s)
+--- PASS: TestT382GrokSecondPreparationC1Control (0.00s)
+    --- PASS: TestT382GrokSecondPreparationC1Control/stream (0.00s)
+    --- PASS: TestT382GrokSecondPreparationC1Control/nonstream (0.00s)
+--- PASS: TestT382GrokFallbackHardTimeoutKeepsOriginal403 (0.00s)
+--- PASS: TestT382SoftContinueStillStopsAtWall (1.41s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/ordinary (0.70s)
+    --- PASS: TestT382SoftContinueStillStopsAtWall/grok_fallback (0.70s)
+--- PASS: TestT382HeaderWallTimerDoesNotAbortBody (0.55s)
+--- PASS: TestT382GrokFallbackLocalQueueExcluded (0.31s)
+--- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed (0.78s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/prior_upstream_time (0.46s)
+    --- PASS: TestT382GrokFallbackSoftDeadlineKeepsUpstreamElapsed/already_observed_once (0.33s)
+--- PASS: TestT382GrokFailedFallbackQueueExcluded (0.29s)
+--- PASS: TestT382GrokFallbackObservationReportsLogicalTime (0.79s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_in_fallback (0.46s)
+    --- PASS: TestT382GrokFallbackObservationReportsLogicalTime/observation_before_fallback (0.33s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	7.792s
+exit=0 elapsed=14.41s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^(TestT382GrokEarlierNetworkTimeoutRetainsOriginal403|TestT382HeaderSocketSuppressionKeepsBodyWatchdog|TestT382GrokFallbackControlSignalsReachEngine)$'
+top_level_pass=3 including_subtests=12 skip=0 fail=0
+--- PASS: TestT382GrokFallbackControlSignalsReachEngine (1.93s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/first_byte_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_time_abort (0.08s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/soft_continue_wall (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_stream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/preparation_wall_nonstream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_continue_no_firstbyte_stream (0.35s)
+    --- PASS: TestT382GrokFallbackControlSignalsReachEngine/total_continue_no_firstbyte_nonstream (0.35s)
+--- PASS: TestT382GrokEarlierNetworkTimeoutRetainsOriginal403 (2.01s)
+    --- PASS: TestT382GrokEarlierNetworkTimeoutRetainsOriginal403/stream (1.00s)
+    --- PASS: TestT382GrokEarlierNetworkTimeoutRetainsOriginal403/nonstream (1.00s)
+--- PASS: TestT382HeaderSocketSuppressionKeepsBodyWatchdog (0.20s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	4.737s
+exit=0 elapsed=9.34s
+
+修复前与复审阶段重现记录（每条单独执行，以下退出码 1 为当时的反例，当前同名测试已在上文通过）。
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^TestT382C1RecheckedAfterLocalQueue$'
+top_level_pass=0 fail=1 skip=0
+failed=TestT382C1RecheckedAfterLocalQueue
+exit=1 elapsed=3.67s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^TestT382SoftContinueStillStopsAtWall$'
+top_level_pass=0 fail=1 skip=0
+failed=TestT382SoftContinueStillStopsAtWall
+exit=1 elapsed=5.95s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^TestT382GrokFallbackLocalQueueExcluded$'
+top_level_pass=0 fail=1 skip=0
+failed=TestT382GrokFallbackLocalQueueExcluded
+exit=1 elapsed=6.46s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^TestT382GrokFailedFallbackQueueExcluded$'
+top_level_pass=0 fail=1 skip=0
+failed=TestT382GrokFailedFallbackQueueExcluded
+exit=1 elapsed=5.91s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^TestT382GrokFallbackObservationReportsLogicalTime$'
+top_level_pass=0 fail=1 skip=0
+failed=TestT382GrokFallbackObservationReportsLogicalTime
+exit=1 elapsed=6.47s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./cmd/juhe-ai-gateway -run '^TestT383FallbackRouteActionSettlement$'
+top_level_pass=0 fail=1 skip=0
+failed=TestT383FallbackRouteActionSettlement
+exit=1 elapsed=8.78s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -run '^TestT383(RouteActionAfterHeartbeat|FallbackRouteActionSettlement)$' ./cmd/juhe-ai-gateway
+top_level_pass=1 fail=1 skip=0
+failed=TestT383RouteActionAfterHeartbeat
+exit=1 elapsed=7.86s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -run '^TestT383(PreflightFailureAfterSSEHeartbeat|FallbackCandidateCancellationDiscardsPending)$' ./cmd/juhe-ai-gateway
+top_level_pass=0 fail=2 skip=0
+failed=TestT383PreflightFailureAfterSSEHeartbeat
+failed=TestT383FallbackCandidateCancellationDiscardsPending
+exit=1 elapsed=7.23s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./cmd/juhe-ai-gateway -run '^TestT383FallbackCandidateCancellationDiscardsPending$'
+top_level_pass=0 fail=1 skip=0
+failed=TestT383FallbackCandidateCancellationDiscardsPending
+exit=1 elapsed=6.60s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./cmd/juhe-ai-gateway ./internal/gatewaydispatch -run '^(TestT384InvalidCompressedFailureHeaderKeepsHTTP|TestT384MalformedChunkedIsTransportEvidence|TestT384IntermediateShort502ThenSameAccountSuccessDoesNotSettle)$'
+top_level_pass=0 fail=3 skip=0
+failed=TestT384InvalidCompressedFailureHeaderKeepsHTTP
+failed=TestT384MalformedChunkedIsTransportEvidence
+failed=TestT384IntermediateShort502ThenSameAccountSuccessDoesNotSettle
+exit=1 elapsed=12.58s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./cmd/juhe-ai-gateway -run '^TestT384CompressedFailure(ShortHeaderIdleTimeout|CloseBeforeReadReleasesUpstream)$'
+top_level_pass=0 fail=2 skip=0
+failed=TestT384CompressedFailureShortHeaderIdleTimeout
+failed=TestT384CompressedFailureCloseBeforeReadReleasesUpstream
+exit=1 elapsed=8.10s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -run '^TestT385DecisionSummaryToLog$' ./cmd/juhe-ai-gateway
+top_level_pass=0 fail=1 skip=0
+failed=TestT385DecisionSummaryToLog
+exit=1 elapsed=7.65s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v -run '^TestT385ResponseBucketWarning$' ./cmd/juhe-ai-gateway
+top_level_pass=0 fail=1 skip=0
+failed=TestT385ResponseBucketWarning
+exit=1 elapsed=6.50s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^TestT382GrokFallbackControl'
+top_level_pass=0 fail=2 skip=0
+failed=TestT382GrokFallbackControlSignalsReachEngine
+failed=TestT382GrokFallbackControlSignalClosesOriginal
+exit=1 elapsed=7.62s
+
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=120s -v ./internal/gatewaydispatch -run '^TestT382GrokFallbackControlSignalsReachEngine/total_continue_no_firstbyte'
+top_level_pass=0 fail=1 skip=0
+failed=TestT382GrokFallbackControlSignalsReachEngine (total_continue_no_firstbyte_stream, total_continue_no_firstbyte_nonstream)
+exit=1 elapsed=6.25s

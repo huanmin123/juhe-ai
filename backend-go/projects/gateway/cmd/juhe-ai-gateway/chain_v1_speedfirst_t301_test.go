@@ -248,7 +248,7 @@ func TestT301TotalTimeInRoundKeepaliveDoesNotBlockCutover(t *testing.T) {
 	loop.waitCommitState.MarkTransportCommitted(5)
 	action, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 		gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
-		120_000, 120_500, loop.speedFirstDecisionsOf(),
+		120_000, gatewaydispatch.TotalTimeDeadlineDecisionInput{ElapsedMs: 120_500}, loop.speedFirstDecisionsOf(),
 		loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, generation)
 	if err != nil {
 		t.Fatalf("决策错误 = %v", err)

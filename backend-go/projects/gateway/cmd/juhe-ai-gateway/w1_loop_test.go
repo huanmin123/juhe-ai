@@ -63,7 +63,7 @@ func w1LoopWithEngine(t *testing.T, locks gatewaydispatch.AccountLocks) (*v1Disp
 func TestW1RenderDispatchExhaustedWithMessage(t *testing.T) {
 	loop, sink := w1LoopWithEngine(t, &w1FakeLocks{})
 	loop.current.UsageContext.Endpoint = "/v1/chat/completions"
-	loop.renderDispatchExhaustedWithMessage(context.Background(), "上游超时", "acc_slow", "慢账户")
+	loop.renderDispatchExhaustedWithMessage(context.Background(), "上游超时", "acc_slow", "慢账户", "first_byte_timeout")
 	if len(sink.inputs) != 1 {
 		t.Fatalf("inputs = %d", len(sink.inputs))
 	}

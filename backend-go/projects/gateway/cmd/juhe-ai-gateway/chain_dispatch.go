@@ -367,8 +367,7 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 			}
 		}()
 	}
-	// Release 与 ReleaseUnused 按槽互斥（引擎包装保证只调其一）；stopAutoRefresh
-	// 仍用共享 Once 关闭，避免误调用两者时二次 close panic。
+	// 三种释放按槽互斥，并停止自动续租。
 	var stopAutoRefreshOnce sync.Once
 	closeStopAutoRefresh := func() {
 		stopAutoRefreshOnce.Do(func() { close(stopAutoRefresh) })
@@ -401,21 +400,19 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 	// 预记的 1 次 RPM（T303②，AI 账户每分钟请求上限设计 §4.1/§4.3）：memory
 	// 驱动在同一把锁内完成释放与退还；Redis 驱动在单次 EVAL 内完成 ZREM + 窗口
 	// 校验 + 有界减 1（3s+1s 重试的二次 EVAL 因 ZREM removed=0 不重复退）。
-	// 是否调用由引擎决定：普通占槽槽位未出站释放走本闭包；已出站槽与
-	// speed-first 预留槽（§4.4）由引擎走 slot.Release，不会进入本闭包。
-	// rpmLimit 未配置时 RPMResetAtMsCopy == 0，驱动侧只释放不退还。
-	var releaseUnusedOnce sync.Once
-	slot.ReleaseUnused = func() {
-		releaseUnusedOnce.Do(func() {
+	// 首次未出站使用占槽窗口，后续消费未出站使用该次消费返回的窗口；
+	// 窗口为零或已滚动时驱动只释放不退还。
+	releaseUnusedRPM := func(resetAtMs int64) {
+		releaseOnce.Do(func() {
 			closeStopAutoRefresh()
 			switch tracker := s.tracker.(type) {
 			case *gatewayclientip.MemoryAccountConcurrency:
-				tracker.ReleaseUnusedRPM(accountIDCopy, laneCopy, rpmResetAtMsCopy)
+				tracker.ReleaseUnusedRPM(accountIDCopy, laneCopy, resetAtMs)
 			case *gatewayclientip.RedisAccountConcurrency:
 				releaseUnused := func(timeout time.Duration) error {
 					releaseCtx, cancel := context.WithTimeout(context.Background(), timeout)
 					defer cancel()
-					return tracker.ReleaseAccountConcurrencyUnusedRPM(releaseCtx, accountIDCopy, laneCopy, tokenCopy, rpmResetAtMsCopy)
+					return tracker.ReleaseAccountConcurrencyUnusedRPM(releaseCtx, accountIDCopy, laneCopy, tokenCopy, resetAtMs)
 				}
 				if err := releaseUnused(3 * time.Second); err != nil {
 					if retryErr := releaseUnused(time.Second); retryErr != nil {
@@ -426,6 +423,8 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 			}
 		})
 	}
+	slot.ReleaseUnused = func() { releaseUnusedRPM(rpmResetAtMsCopy) }
+	slot.ReleaseUnusedRetryRPM = releaseUnusedRPM
 	return slot, nil
 }
 

@@ -394,7 +394,8 @@ func raceFirstNonStreamChunkWithDeadline(
 	)
 	if decision.Type == gatewaydispatch.DeadlineDecisionRead {
 		// 决策期间原始读已 settle：按管线语义判定能否推翻截止。
-		if pendingReadSupersedesDeadline {
+		// 已确认的许可失效要归还切号预留，即使检查管线还没有完整语义响应。
+		if pendingReadSupersedesDeadline || errors.Is(decision.Error, gatewaydispatch.ErrKeyModelPermitLost) {
 			if input.OnFirstByteDeadlineSuperseded != nil {
 				input.OnFirstByteDeadlineSuperseded()
 			}
@@ -1045,6 +1046,10 @@ func (input *HandleUpstreamResponseInput) handleNonStreamPipeError(pipeErr error
 			ErrorPhase:      "downstream",
 			ErrorMessage:    DownstreamConnectionClosedMessage,
 		})
+		return UpstreamResponseHandlingResult{}, pipeErr
+	}
+	// 已出站失租交给网关记账，不能提前把本次尝试归为上游正文失败。
+	if errors.Is(pipeErr, gatewaydispatch.ErrKeyModelPermitLost) {
 		return UpstreamResponseHandlingResult{}, pipeErr
 	}
 	// 速度优先普通路由的 configured_deadline 首字截止由链面转 cutover verdict

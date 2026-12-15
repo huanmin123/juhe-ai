@@ -1,0 +1,39 @@
+go test -p 1 -mod=readonly -count=1 -timeout=120s -v -run ^TestT386WindowComparison$ ./internal/gatewayhotquality
+=== RUN   TestT386WindowComparison
+=== RUN   TestT386WindowComparison/soft_cost
+    t386_window_compare_test.go:150: mode=cost_first current=fast,rich,busy alternative=rich,fast,busy base=100/1500 window=1000/4500
+=== RUN   TestT386WindowComparison/soft_speed
+    t386_window_compare_test.go:150: mode=speed_first current=fast,rich,busy alternative=rich,fast,busy base=100/1500 window=1000/1500
+=== RUN   TestT386WindowComparison/all_busy
+    t386_window_compare_test.go:150: mode=cost_first current=rich,fast alternative=rich,fast base=1500/1500 window=4500/4500
+=== RUN   TestT386WindowComparison/degraded_speed
+    t386_window_compare_test.go:150: mode=speed_first current=fast,rich,bad alternative=rich,fast,bad base=100/1500 window=1000/1500
+=== RUN   TestT386WindowComparison/degraded_cost
+    t386_window_compare_test.go:150: mode=cost_first current=bad,fast,rich alternative=bad,fast,rich base=100/100 window=1000/1000
+=== RUN   TestT386WindowComparison/all_degraded
+    t386_window_compare_test.go:150: mode=speed_first current=rich,fast alternative=rich,fast base=1500/1500 window=1500/1500
+=== RUN   TestT386WindowComparison/avoided_cost
+    t386_window_compare_test.go:150: mode=cost_first current=fast,rich,avoid alternative=rich,fast,avoid base=100/1500 window=1000/4500
+=== RUN   TestT386WindowComparison/all_avoided
+    t386_window_compare_test.go:150: mode=cost_first current=rich,fast alternative=rich,fast base=1500/1500 window=4500/4500
+=== RUN   TestT386WindowComparison/missing_eligible
+    t386_window_compare_test.go:150: mode=cost_first current=unknown,busy alternative=unknown,busy base=100/100 window=1000/1000
+=== RUN   TestT386WindowComparison/no_samples
+    t386_window_compare_test.go:150: mode=cost_first current=b,a alternative=b,a base=0/0 window=0/0
+=== RUN   TestT386WindowComparison/tier_boundary
+    t386_window_compare_test.go:150: mode=cost_first current=slow21,fast19 alternative=slow21,fast19 base=1500/1500 window=4500/4500
+--- PASS: TestT386WindowComparison (0.00s)
+    --- PASS: TestT386WindowComparison/soft_cost (0.00s)
+    --- PASS: TestT386WindowComparison/soft_speed (0.00s)
+    --- PASS: TestT386WindowComparison/all_busy (0.00s)
+    --- PASS: TestT386WindowComparison/degraded_speed (0.00s)
+    --- PASS: TestT386WindowComparison/degraded_cost (0.00s)
+    --- PASS: TestT386WindowComparison/all_degraded (0.00s)
+    --- PASS: TestT386WindowComparison/avoided_cost (0.00s)
+    --- PASS: TestT386WindowComparison/all_avoided (0.00s)
+    --- PASS: TestT386WindowComparison/missing_eligible (0.00s)
+    --- PASS: TestT386WindowComparison/no_samples (0.00s)
+    --- PASS: TestT386WindowComparison/tier_boundary (0.00s)
+PASS
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayhotquality	0.440s
+exit=0 elapsed=2.07s

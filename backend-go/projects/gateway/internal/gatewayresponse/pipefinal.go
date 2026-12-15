@@ -2,6 +2,8 @@ package gatewayresponse
 
 import (
 	"errors"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
 )
@@ -922,6 +924,11 @@ func (p *streamPipe) handlePipeError(loopErr error) (StreamPipeResult, error) {
 	// 管道错误路径同样收口窗口（关闭条件④：读错误/失败信号），Timer 与时长
 	// 一并释放。
 	p.closeReplayWindow()
+	terminalSuccess := (p.terminalEventWritten || (inspection.TerminalReceived && p.downstreamCommit.SemanticCommitted)) && !p.interpretedProtocolFailure(inspection)
+	if !terminalSuccess && errors.Is(loopErr, gatewaydispatch.ErrKeyModelPermitLost) {
+		// 网关失去前台许可，不能记上游失败或进入服务端重放。
+		return StreamPipeResult{}, loopErr
+	}
 	p.logger.Warn("gateway_stream_pipe_error", map[string]any{
 		"elapsedMs":                 p.nowMs() - p.startedAt,
 		"chunkCount":                p.chunkIndex,
@@ -939,7 +946,7 @@ func (p *streamPipe) handlePipeError(loopErr error) (StreamPipeResult, error) {
 		"parseErrorEventCount":      inspection.ParseErrorEventCount,
 		"invalidProtocolEventCount": inspection.InvalidProtocolEventCount,
 	}, "网关流式转发捕获异常")
-	if (p.terminalEventWritten || (inspection.TerminalReceived && p.downstreamCommit.SemanticCommitted)) && !p.interpretedProtocolFailure(inspection) {
+	if terminalSuccess {
 		p.endResponse()
 		p.logger.Info("gateway_stream_error_ignored_after_terminal", map[string]any{
 			"elapsedMs": p.nowMs() - p.startedAt,

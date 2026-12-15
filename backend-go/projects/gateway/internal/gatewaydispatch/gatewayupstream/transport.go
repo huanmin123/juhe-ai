@@ -40,6 +40,8 @@ type GatewayUpstreamResponse struct {
 	status int
 	Header http.Header
 	Body   io.ReadCloser
+	// Uncompressed 表示 net/http 已自动解压并移除原始编码头。
+	Uncompressed bool
 }
 
 // Status mirrors response.status.
@@ -95,10 +97,14 @@ type UpstreamRequestOptions struct {
 	// socket idle timeout; the Go transport applies it to the header phase
 	// (the stream idle phase is enforced by ReadStreamChunkWithIdleTimeout).
 	TimeoutMs *int64
+	// DisableHeaderSocketTimeout leaves TimeoutMs intact for the body watchdog.
+	DisableHeaderSocketTimeout bool
 	// RequestTimeoutMs mirrors options.requestTimeoutMs.
 	RequestTimeoutMs *int64
 	// FirstByteDeadlineMs mirrors options.firstByteDeadlineMs.
 	FirstByteDeadlineMs *int64
+	// FirstByteDeadlineReport preserves logical-attempt attribution across fallback.
+	FirstByteDeadlineReport *DeadlineReport
 	// FirstByteDeadlineTransport mirrors options.firstByteDeadlineTransport
 	// ('stream' | 'non_stream').
 	FirstByteDeadlineTransport string
@@ -110,9 +116,19 @@ type UpstreamRequestOptions struct {
 	// startRequestPhaseTimer 的 responseReceived 守卫失效，body 阶段的到期
 	// 观察由 chain 层响应轮 timer 承接。
 	TotalTimeDeadlineMs *int64
+	// TotalTimeDeadlineReport preserves logical-attempt attribution across fallback.
+	TotalTimeDeadlineReport *DeadlineReport
 	// OnTotalTimeDeadline 是总时间截止到期决策回调（nil = 默认 Continue，
 	// 软观察语义下观测缺席不中止请求）。
 	OnTotalTimeDeadline TotalTimeDeadlineHandler
+	// PreparationDeadlineAtMs bounds governor, URL-policy and BeforeSend preparation only.
+	PreparationDeadlineAtMs *int64
+	// ResponsePrecommitDeadlineAtMs is the absolute hard wall during the header phase.
+	ResponsePrecommitDeadlineAtMs *int64
+	// BeforeSend runs after local transport admission and setup, immediately before timers and dispatch.
+	BeforeSend func(context.Context, *UpstreamRequestOptions, int64) error
+	// OnPreparationAborted reports a local preparation that never reached BeforeSend.
+	OnPreparationAborted func(int64)
 	// DisableTimeouts mirrors options.disableTimeouts.
 	DisableTimeouts bool
 	// Signal mirrors options.signal.
@@ -123,6 +139,13 @@ type UpstreamRequestOptions struct {
 	Transport string
 }
 
+// DeadlineReport separates the remaining timer delay from the logical
+// attempt elapsed time and threshold reported to observers and errors.
+type DeadlineReport struct {
+	ElapsedOffsetMs int64
+	TimeoutMs       int64
+}
+
 // TotalTimeDeadlineDecisionInput 是总时间截止决策回调的输入（设计 6.3），
 // 形状镜像 FirstByteDeadlineDecisionInput；Transport 取该请求的首字
 // transport 形态（'stream' | 'non_stream'）。
@@ -131,6 +154,8 @@ type TotalTimeDeadlineDecisionInput struct {
 	TimeoutMs int64
 	// Transport is 'stream' | 'non_stream'.
 	Transport string
+	// 结算范围仅限本次 HTTP 请求，迟到的预留不能覆盖后续尝试。
+	OnCutoverResult func(settle func(won bool))
 }
 
 // TotalTimeDeadlineHandler 是总时间截止到期决策回调；返回值复用首字截止的
@@ -158,8 +183,8 @@ func RunTotalTimeDeadlineHandler(handler TotalTimeDeadlineHandler, input TotalTi
 }
 
 // NormalRouteTotalTimeTimeoutError 是普通路由速度优先总时间兜底截止的中止
-// 错误（设计 6.6）：与首字的 GatewayFirstByteTimeoutError 分流，引擎错误
-// 路径不识别该类型（原样 rethrow），由 chain 层 settleDispatchError 消费。
+// 错误（设计 6.6）：与首字的 GatewayFirstByteTimeoutError 分流，引擎仅做
+// 策略诊断分类后原样抛给 chain 层 settleDispatchError 消费。
 type NormalRouteTotalTimeTimeoutError struct {
 	Message   string
 	TimeoutMs int64
@@ -237,28 +262,61 @@ type TransportDeps struct {
 
 // RequestUpstream mirrors requestUpstream.
 func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRequestOptions, deps TransportDeps) (*GatewayUpstreamResponse, error) {
+	preparationStartedAt := time.Now()
+	preparationFinished := false
+	defer func() {
+		if !preparationFinished && options.OnPreparationAborted != nil {
+			options.OnPreparationAborted(time.Since(preparationStartedAt).Milliseconds())
+		}
+	}()
+	// Local preparation has its own bounded context. It must not become the
+	// request/body context after transport admission succeeds.
+	signal := options.Signal
+	if signal == nil {
+		signal = ctx
+	}
+	prepCtx, prepCancel := context.WithCancel(ctx)
+	stopSignal := context.AfterFunc(signal, prepCancel)
+	defer stopSignal()
+	defer prepCancel()
+	if options.PreparationDeadlineAtMs != nil {
+		var cancelDeadline context.CancelFunc
+		prepCtx, cancelDeadline = context.WithDeadline(prepCtx, time.UnixMilli(*options.PreparationDeadlineAtMs))
+		defer cancelDeadline()
+	}
+	preparationError := func(err error) error {
+		if signal.Err() != nil || ctx.Err() != nil {
+			return &UpstreamRequestAbortedError{Message: "请求已取消"}
+		}
+		if options.PreparationDeadlineAtMs != nil && prepCtx.Err() != nil {
+			return &GatewayResponsePrecommitDeadlineError{DeadlineAtMs: *options.PreparationDeadlineAtMs}
+		}
+		return err
+	}
 	governor := deps.Governor
 	if governor == nil {
 		governor = NopConcurrencyGovernor{}
 	}
-	releaseSlot, err := governor.Acquire(ctx)
+	releaseSlot, err := governor.Acquire(prepCtx)
 	if err != nil {
-		return nil, err
+		return nil, preparationError(err)
+	}
+	if err := prepCtx.Err(); err != nil {
+		releaseSlot()
+		return nil, preparationError(err)
 	}
 	urlPolicy := deps.URLPolicy
 	if urlPolicy == nil {
 		urlPolicy = PassthroughUpstreamURLPolicy{}
 	}
-	safeURL, err := urlPolicy.PrepareSafeUpstreamRequestURL(ctx, upstreamURL)
+	safeURL, err := urlPolicy.PrepareSafeUpstreamRequestURL(prepCtx, upstreamURL)
 	if err != nil {
 		releaseSlot()
-		return nil, err
+		return nil, preparationError(err)
 	}
-
-	// Node: options.signal. Go defaults to the request ctx when absent.
-	signal := options.Signal
-	if signal == nil {
-		signal = ctx
+	if err := prepCtx.Err(); err != nil {
+		releaseSlot()
+		return nil, preparationError(err)
 	}
 	if signal.Err() != nil {
 		releaseSlot()
@@ -307,6 +365,23 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 		return nil, err
 	}
 
+	preparationFinished = true
+	if options.BeforeSend != nil {
+		if err := options.BeforeSend(prepCtx, &options, time.Since(preparationStartedAt).Milliseconds()); err != nil {
+			requestCancel()
+			releaseSlot()
+			return nil, err
+		}
+	}
+	stopSignal()
+	prepCancel()
+
+	if options.ResponsePrecommitDeadlineAtMs != nil {
+		deadline := *options.ResponsePrecommitDeadlineAtMs
+		startRequestPhaseTimer(requestCtx, requestCancel, state, deadline-NowMs(), true, func() error {
+			return &GatewayResponsePrecommitDeadlineError{DeadlineAtMs: deadline}
+		}, nil)
+	}
 	if !options.DisableTimeouts {
 		// requestTimeoutMs mirrors the Node timer cleared on response:
 		// `上游请求 ${seconds}s 后仍未返回首个响应`.
@@ -326,17 +401,23 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 		if options.FirstByteDeadlineMs != nil {
 			deadlineMs := *options.FirstByteDeadlineMs
 			deadlineStartedAtMs := NowMs()
+			reportedTimeoutMs, elapsedOffsetMs := deadlineMs, int64(0)
+			if options.FirstByteDeadlineReport != nil {
+				reportedTimeoutMs = options.FirstByteDeadlineReport.TimeoutMs
+				elapsedOffsetMs = options.FirstByteDeadlineReport.ElapsedOffsetMs
+			}
 			startRequestPhaseTimer(requestCtx, requestCancel, state, deadlineMs, true, func() error {
 				return &GatewayFirstByteTimeoutError{
-					Message:   "上游请求 " + strconv.FormatInt(Int64CeilDiv(deadlineMs, 1000), 10) + "s 后仍未返回首个响应",
-					TimeoutMs: deadlineMs,
+					Message:   "上游请求 " + strconv.FormatInt(Int64CeilDiv(reportedTimeoutMs, 1000), 10) + "s 后仍未返回首个响应",
+					TimeoutMs: reportedTimeoutMs,
 					Source:    FirstByteTimeoutSourceConfiguredDeadline,
 				}
 			}, func() error {
 				action, handlerErr := RunDeadlineHandler(options.OnFirstByteDeadline, FirstByteDeadlineDecisionInput{
-					ElapsedMs: NowMs() - deadlineStartedAtMs,
-					TimeoutMs: deadlineMs,
-					Transport: FirstNonEmpty(options.FirstByteDeadlineTransport, "non_stream"),
+					OnCutoverResult: func(fn func(bool)) { state.registerCutover(&state.firstByte, fn) },
+					ElapsedMs:       NowMs() - deadlineStartedAtMs + elapsedOffsetMs,
+					TimeoutMs:       reportedTimeoutMs,
+					Transport:       FirstNonEmpty(options.FirstByteDeadlineTransport, "non_stream"),
 				})
 				if handlerErr != nil {
 					return handlerErr
@@ -345,14 +426,14 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 					return nil // 'continue': the request keeps running
 				}
 				return &GatewayFirstByteTimeoutError{
-					Message:   "上游请求 " + strconv.FormatInt(Int64CeilDiv(deadlineMs, 1000), 10) + "s 后仍未返回首个响应",
-					TimeoutMs: deadlineMs,
+					Message:   "上游请求 " + strconv.FormatInt(Int64CeilDiv(reportedTimeoutMs, 1000), 10) + "s 后仍未返回首个响应",
+					TimeoutMs: reportedTimeoutMs,
 					Source:    FirstByteTimeoutSourceConfiguredDeadline,
 				}
 			})
 		}
 		// TimeoutMs applies to the header phase as well.
-		if options.TimeoutMs != nil {
+		if options.TimeoutMs != nil && !options.DisableHeaderSocketTimeout {
 			startRequestPhaseTimer(requestCtx, requestCancel, state, *options.TimeoutMs, false, func() error {
 				return &UpstreamRequestTimeoutError{Message: "上游请求超时"}
 			}, nil)
@@ -365,18 +446,24 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 	// 决），决策 abort 才销毁请求；abort 生效前二次复查响应头——决策闭包含
 	// 多次网络往返，期间上游响应可能已到达，此时改为软观察（慢样本已记），
 	// 不得截断可能已向下游转发的响应（设计 6.1 非目标）。响应头到达后由
-	// startRequestPhaseTimer 的 responseReceived 守卫失效，随 requestCtx
+	// finishHeaderPhase 与中止决策互斥，计时器随 requestCtx
 	// 销毁。
 	if options.TotalTimeDeadlineMs != nil {
 		deadlineMs := *options.TotalTimeDeadlineMs
 		deadlineStartedAtMs := NowMs()
+		reportedTimeoutMs, elapsedOffsetMs := deadlineMs, int64(0)
+		if options.TotalTimeDeadlineReport != nil {
+			reportedTimeoutMs = options.TotalTimeDeadlineReport.TimeoutMs
+			elapsedOffsetMs = options.TotalTimeDeadlineReport.ElapsedOffsetMs
+		}
 		startRequestPhaseTimer(requestCtx, requestCancel, state, deadlineMs, true, func() error {
-			return newNormalRouteTotalTimeTimeoutError(deadlineMs, NowMs()-deadlineStartedAtMs)
+			return newNormalRouteTotalTimeTimeoutError(reportedTimeoutMs, NowMs()-deadlineStartedAtMs+elapsedOffsetMs)
 		}, func() error {
 			action, handlerErr := RunTotalTimeDeadlineHandler(options.OnTotalTimeDeadline, TotalTimeDeadlineDecisionInput{
-				ElapsedMs: NowMs() - deadlineStartedAtMs,
-				TimeoutMs: deadlineMs,
-				Transport: FirstNonEmpty(options.FirstByteDeadlineTransport, "non_stream"),
+				OnCutoverResult: func(fn func(bool)) { state.registerCutover(&state.totalTime, fn) },
+				ElapsedMs:       NowMs() - deadlineStartedAtMs + elapsedOffsetMs,
+				TimeoutMs:       reportedTimeoutMs,
+				Transport:       FirstNonEmpty(options.FirstByteDeadlineTransport, "non_stream"),
 			})
 			if handlerErr != nil {
 				return handlerErr
@@ -384,10 +471,7 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 			if action != FirstByteDeadlineActionAbort {
 				return nil // 'continue': the request keeps running
 			}
-			if state.isResponseReceived() {
-				return nil // 响应头已到达：软观察，不中止（决策回调已记慢样本）
-			}
-			return newNormalRouteTotalTimeTimeoutError(deadlineMs, NowMs()-deadlineStartedAtMs)
+			return newNormalRouteTotalTimeTimeoutError(reportedTimeoutMs, NowMs()-deadlineStartedAtMs+elapsedOffsetMs)
 		})
 	}
 
@@ -395,21 +479,16 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 	// request.end(); every transport error afterwards is a "started" error.
 	upstreamStarted := true
 	response, err := client.Do(httpRequest)
+	aborted := signal.Err() != nil
+	timerErr := state.finishHeaderPhase(aborted)
 	if err != nil {
 		requestCancel()
 		releaseSlot()
-		if signal.Err() != nil {
+		if aborted {
 			return nil, &UpstreamRequestAbortedError{Message: "请求已取消", UpstreamRequestStarted: true}
 		}
-		if timerErr := state.timerError(); timerErr != nil {
-			if timerErr.locallyTerminated {
-				// Locally terminated: never marked started (Node
-				// markLocallyTerminatedUpstreamRequestError).
-				return nil, timerErr.err
-			}
-			// A request/socket timer destroyed an in-flight request: Node
-			// marks it started (upstreamRequestStarted = true before end()).
-			return nil, &StartedTransportError{Err: timerErr.err}
+		if timerErr != nil {
+			return nil, timerErr.requestError()
 		}
 		proxyFailure, proxyScope := classifyProxyFailure(err, options.ProxyURL, httpRequest.URL.Scheme, proxyConnectObservation.StatusCode())
 		normalized := NormalizeTransportError(err)
@@ -430,18 +509,53 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 		}
 		return nil, normalized
 	}
-	state.markResponseReceived()
+	if timerErr != nil {
+		// The timer won while client.Do was returning headers. Dispose of the
+		// response and preserve the winning timer's error and slot semantics.
+		if response.Body != nil {
+			_ = response.Body.Close()
+		}
+		requestCancel()
+		releaseSlot()
+		if aborted {
+			return nil, &UpstreamRequestAbortedError{Message: "请求已取消", UpstreamRequestStarted: true}
+		}
+		return nil, timerErr.requestError()
+	}
 
 	body := response.Body
 	if body == nil {
 		body = io.NopCloser(strings.NewReader(""))
 	}
-	decoded, decodeErr := DecodeUpstreamResponseBody(body, response.Header.Get("Content-Encoding"))
+	// net/http 自动解压时 Body 已包含解码层，不能把其读取错误当成原始网络证据。
+	if (response.StatusCode < 200 || response.StatusCode >= 300) && !response.Uncompressed {
+		body = &rawFailureResponseBody{ReadCloser: body}
+	}
+	var decoded io.ReadCloser
+	var decodeErr error
+	encoding := response.Header.Get("Content-Encoding")
+	if (response.StatusCode < 200 || response.StatusCode >= 300) && hasDeferredFailureGzipDecoder(encoding) {
+		// 初始化 gzip 需要读取头，必须放到 slotReleasingBody 的 watchdog 中。
+		decoded = &lazyFailureDecodeBody{body: body, encoding: encoding}
+	} else {
+		decoded, decodeErr = DecodeUpstreamResponseBody(body, encoding)
+	}
 	if decodeErr != nil {
-		_ = body.Close()
-		requestCancel()
-		releaseSlot()
-		return nil, decodeErr
+		var bodyDecodeErr *StartedBodyTransportError
+		if (response.StatusCode < 200 || response.StatusCode >= 300) && ctx.Err() == nil &&
+			!errors.Is(decodeErr, context.Canceled) && !errors.Is(decodeErr, context.DeadlineExceeded) && errors.As(decodeErr, &bodyDecodeErr) {
+			// 头已到达：解码失败交给失败体读取保留原状态；底层读取证据仍可识别。
+			decoded = &failedDecodeBody{ReadCloser: body, err: decodeErr}
+		} else {
+			_ = body.Close()
+			requestCancel()
+			releaseSlot()
+			// gzip 初始化已经开始读正文，取消时保留物理请求已发出的事实。
+			if signal.Err() != nil && errors.Is(decodeErr, context.Canceled) {
+				return nil, &UpstreamRequestAbortedError{Message: "请求已取消", UpstreamRequestStarted: true}
+			}
+			return nil, decodeErr
+		}
 	}
 	// Node keeps the request handle alive for the whole response stream and
 	// destroys it at response end: the cancel moves into the body closer. The
@@ -458,18 +572,111 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 	upstreamBody := newSlotReleasingBodyWithCancel(decoded, releaseSlot, requestCancel, bodyIdleWatch)
 	upstreamBody.armIdleWatch()
 	return &GatewayUpstreamResponse{
-		status: response.StatusCode,
-		Header: response.Header,
-		Body:   upstreamBody,
+		status:       response.StatusCode,
+		Header:       response.Header,
+		Body:         upstreamBody,
+		Uncompressed: response.Uncompressed,
 	}, nil
+}
+
+// RawResponseBodyReadError 只标记非 2xx 原始 HTTP body 的非 EOF 读取错误。
+// 解码层错误不经过此包装，因而不能冒充底层 framing 证据。
+type RawResponseBodyReadError struct{ Err error }
+
+func (e *RawResponseBodyReadError) Error() string { return e.Err.Error() }
+func (e *RawResponseBodyReadError) Unwrap() error { return e.Err }
+
+type rawFailureResponseBody struct{ io.ReadCloser }
+
+func (b *rawFailureResponseBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		return n, &RawResponseBodyReadError{Err: err}
+	}
+	return n, err
+}
+
+type failedDecodeBody struct {
+	io.ReadCloser
+	err error
+}
+
+func (b *failedDecodeBody) Read([]byte) (int, error) { return 0, b.err }
+
+// 非 2xx 的受支持编码链中包含 gzip 时，初始化会读上游字节；未知编码仍
+// 沿用原来的同步校验及错误出口。
+func hasDeferredFailureGzipDecoder(contentEncoding string) bool {
+	hasGzip := false
+	for _, encoding := range ParseContentEncodings(contentEncoding) {
+		switch encoding {
+		case "gzip", "x-gzip":
+			hasGzip = true
+		case "identity", "br", "deflate", "x-deflate":
+		default:
+			return false
+		}
+	}
+	return hasGzip
+}
+
+// lazyFailureDecodeBody 让解码初始化受外层正文空闲监控保护；即使尚未
+// Read，Close 也直接关闭原始响应体。锁不覆盖可能阻塞的初始化或网络关闭。
+type lazyFailureDecodeBody struct {
+	body        io.ReadCloser
+	encoding    string
+	mu          sync.Mutex
+	decoded     io.ReadCloser
+	decodeErr   error
+	initialized bool
+	closed      bool
+}
+
+func (b *lazyFailureDecodeBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	initialized := b.initialized
+	decoded, decodeErr := b.decoded, b.decodeErr
+	b.mu.Unlock()
+	if !initialized {
+		decoded, decodeErr = DecodeUpstreamResponseBody(b.body, b.encoding)
+		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			if decoded != nil {
+				_ = decoded.Close()
+			}
+			return 0, io.ErrClosedPipe
+		}
+		b.decoded, b.decodeErr, b.initialized = decoded, decodeErr, true
+		b.mu.Unlock()
+	}
+	if decodeErr != nil {
+		return 0, decodeErr
+	}
+	return decoded.Read(p)
+}
+
+func (b *lazyFailureDecodeBody) Close() error {
+	b.mu.Lock()
+	b.closed = true
+	decoded := b.decoded
+	b.mu.Unlock()
+	if decoded != nil {
+		_ = decoded.Close()
+	}
+	return b.body.Close()
 }
 
 // upstreamRequestState is the per-request mirror of the Node closure flags
 // (settled / responseReceived / firstByteDeadlineTimer).
 type upstreamRequestState struct {
-	mu               sync.Mutex
-	responseReceived bool
-	timerErr         *upstreamTimerError
+	mu                   sync.Mutex
+	headerDone           bool
+	timerErr             *upstreamTimerError
+	firstByte, totalTime func(won bool)
 }
 
 // upstreamTimerError carries the phase-timer failure and whether it is a
@@ -480,30 +687,61 @@ type upstreamTimerError struct {
 	locallyTerminated bool
 }
 
-func (s *upstreamRequestState) markResponseReceived() {
-	s.mu.Lock()
-	s.responseReceived = true
-	s.mu.Unlock()
+func (e *upstreamTimerError) requestError() error {
+	if e.locallyTerminated {
+		return e.err
+	}
+	return &StartedTransportError{Err: e.err}
 }
 
-func (s *upstreamRequestState) isResponseReceived() bool {
+// 每个 HTTP 请求的两个截止回调各自持有预留。响应头、传输错误或
+// 另一截止已经胜出时，迟到回调只中止自己的预留，不写后续尝试的状态。
+func (s *upstreamRequestState) registerCutover(slot *func(bool), settle func(bool)) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.responseReceived
-}
-
-func (s *upstreamRequestState) setTimerError(err error, locallyTerminated bool) {
-	s.mu.Lock()
-	if s.timerErr == nil {
-		s.timerErr = &upstreamTimerError{err: err, locallyTerminated: locallyTerminated}
+	if !s.headerDone && s.timerErr == nil {
+		*slot = settle
+		s.mu.Unlock()
+		return
 	}
 	s.mu.Unlock()
+	settle(false)
 }
 
-func (s *upstreamRequestState) timerError() *upstreamTimerError {
+// 先在锁内确定最终返回的中止，再在锁外释放或交接预留。无需等待
+// 还在查询候选的决策回调，也不让释放期间的存储操作持有状态锁。
+func (s *upstreamRequestState) finishHeaderPhase(aborted bool) *upstreamTimerError {
+	s.mu.Lock()
+	s.headerDone = true
+	timer := s.timerErr
+	firstByte, totalTime := s.firstByte, s.totalTime
+	s.firstByte, s.totalTime = nil, nil
+	s.mu.Unlock()
+	won := !aborted && timer != nil && timer.locallyTerminated
+	if firstByte != nil {
+		firstByte(won && IsGatewayFirstByteTimeoutError(timer.err))
+	}
+	if totalTime != nil {
+		totalTime(won && IsNormalRouteTotalTimeTimeoutError(timer.err))
+	}
+	return timer
+}
+
+func (s *upstreamRequestState) headerPending() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.timerErr
+	return !s.headerDone && s.timerErr == nil
+}
+
+// claimTimerAbort atomically chooses between a response and the first timer
+// abort, after any deadline decision callback has finished.
+func (s *upstreamRequestState) claimTimerAbort(err error, locallyTerminated bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.headerDone || s.timerErr != nil {
+		return false
+	}
+	s.timerErr = &upstreamTimerError{err: err, locallyTerminated: locallyTerminated}
+	return true
 }
 
 // startRequestPhaseTimer mirrors the Node setTimeout handlers that destroy
@@ -520,7 +758,7 @@ func startRequestPhaseTimer(
 	abortOverride func() error,
 ) {
 	timer := time.AfterFunc(time.Duration(MaxInt64(1, delayMs))*time.Millisecond, func() {
-		if state.isResponseReceived() {
+		if !state.headerPending() {
 			return
 		}
 		failure := createError()
@@ -531,8 +769,9 @@ func startRequestPhaseTimer(
 			}
 			failure = decided
 		}
-		state.setTimerError(failure, locallyTerminated)
-		requestCancel()
+		if state.claimTimerAbort(failure, locallyTerminated) {
+			requestCancel()
+		}
 	})
 	go func() {
 		<-requestCtx.Done()

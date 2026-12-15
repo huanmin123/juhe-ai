@@ -55,15 +55,14 @@ func TestCircuitAuditOkBranchCarriesAttemptHandlesToResult(t *testing.T) {
 		resultRef:              &result,
 	}
 	responseCtx := upstreamAttemptResponseContext{
-		loop:                          &loop,
-		account:                       account,
-		response:                      ok,
-		upstreamURL:                   "https://upstream.example/v1/chat/completions",
-		attemptIndex:                  &attemptIndex,
-		attemptStartedAt:              gatewayupstream.NowMs(),
-		auditAttemptID:                "circuit-audit-ok-1",
-		hotQualityAttempt:             &hotQualityAttemptHandle{},
-		firstByteDeadlineTriggeredRef: atomicBoolPtr(false),
+		loop:              &loop,
+		account:           account,
+		response:          ok,
+		upstreamURL:       "https://upstream.example/v1/chat/completions",
+		attemptIndex:      &attemptIndex,
+		attemptStartedAt:  gatewayupstream.NowMs(),
+		auditAttemptID:    "circuit-audit-ok-1",
+		hotQualityAttempt: &hotQualityAttemptHandle{},
 	}
 	kind, stop, err := h.engine.handleUpstreamAttemptResponse(context.Background(), responseCtx)
 	if err != nil {

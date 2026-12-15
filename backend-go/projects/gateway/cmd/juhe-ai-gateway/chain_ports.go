@@ -9,9 +9,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,6 +27,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaygemini"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -377,6 +380,9 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 		hasStatus = true
 	}
 	bodyText, truncated, readErr := readUpstreamFailureBody(ctx, input.Response, chainFailureErrorBodyCaptureBytes)
+	if !truncated && ctx.Err() == nil && input.RecordBodyTransportFailure != nil && isProvenFailedResponseBodyTransportError(input.Response, readErr) {
+		input.RecordBodyTransportFailure(readErr)
+	}
 	if input.Response != nil {
 		// The skip path discards the response; the body must not leak.
 		_ = input.Response.Body.Close()
@@ -1266,6 +1272,25 @@ func (d *chainFailureDispatcher) forgetSessionAffinity(ctx context.Context, sess
 	_ = d.affinity.ForgetAsync(ctx, sessionAffinityKey, accountID)
 }
 
+// 压缩正文的 unexpected EOF 也可能来自解码器自身，无法证明上游 framing
+// 中断；明确的 socket 错误与 watchdog 超时则保留其传输归因。
+func isProvenFailedResponseBodyTransportError(response *gatewaydispatch.GatewayUpstreamResponse, err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var rawRead *gatewayupstream.RawResponseBodyReadError
+	var timeout *gatewaydispatch.UpstreamRequestTimeoutError
+	var network *net.OpError
+	if errors.As(err, &rawRead) || errors.As(err, &timeout) || errors.As(err, &network) {
+		return true
+	}
+	if !errors.Is(err, io.ErrUnexpectedEOF) || response == nil || response.Uncompressed {
+		return false
+	}
+	encoding := strings.TrimSpace(strings.ToLower(response.Header.Get("Content-Encoding")))
+	return encoding == "" || encoding == "identity" || encoding == "none"
+}
+
 // readUpstreamFailureBody mirrors readUpstreamBodyForPolicyInspection's
 // bounded capture: at most maxBytes are kept for diagnostics, a further byte
 // marks the read truncated.
@@ -1278,7 +1303,7 @@ func readUpstreamFailureBody(ctx context.Context, response *gatewaydispatch.Gate
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
 	if err != nil {
-		return "", false, err
+		return "", int64(len(data)) > maxBytes, err
 	}
 	if int64(len(data)) > maxBytes {
 		return string(data[:maxBytes]), true, nil

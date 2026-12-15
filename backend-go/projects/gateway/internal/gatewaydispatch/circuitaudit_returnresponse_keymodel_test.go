@@ -92,16 +92,15 @@ func TestReturnResponseBranchSettlesKeyModelPermit(t *testing.T) {
 		resultRef:              &result,
 	}
 	responseCtx := upstreamAttemptResponseContext{
-		loop:                          &loop,
-		account:                       account,
-		response:                      failed,
-		upstreamURL:                   "https://upstream.example/v1/chat/completions",
-		attemptIndex:                  &attemptIndex,
-		attemptStartedAt:              gatewayupstream.NowMs(),
-		auditAttemptID:                "km-rr-1",
-		hotQualityAttempt:             &hotQualityAttemptHandle{},
-		keyModelAttempt:               preparation.Attempt,
-		firstByteDeadlineTriggeredRef: atomicBoolPtr(false),
+		loop:              &loop,
+		account:           account,
+		response:          failed,
+		upstreamURL:       "https://upstream.example/v1/chat/completions",
+		attemptIndex:      &attemptIndex,
+		attemptStartedAt:  gatewayupstream.NowMs(),
+		auditAttemptID:    "km-rr-1",
+		hotQualityAttempt: &hotQualityAttemptHandle{},
+		keyModelAttempt:   preparation.Attempt,
 	}
 	kind, stop, err := h.engine.handleUpstreamAttemptResponse(context.Background(), responseCtx)
 	if err != nil {

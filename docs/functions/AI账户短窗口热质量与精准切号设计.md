@@ -835,7 +835,9 @@ routeCoordinationBudget
 
 路由策略只在快速模式请求开始时解析一次 `normalRoutingConfig.firstByteDeadlineMs`，同请求后续文本账号 attempt 复用这个路由观察值；成本优先不创建该观察。默认 30 秒、允许 10–60 秒，且始终不超过文本 first-response timeout。只读取 `normalRoutingConfig.firstByteDeadlineMs`；旧别名已随 B03 数据迁移退役，不再读取。confirmation 与传输电路使用 lane hard timeout，不消费这个配置值作为失败证据；image 等合法长耗时 lane 不创建文本切换观察、慢样本或 `latency_degraded`，只受图片专用单次时限和图片整请求墙钟约束。
 
-统一首字协议固定为：真实上游派发时启动一次计时；非流式以首个 body 字节、流式以首个可见语义 chunk 为首字；响应头、SSE heartbeat、空事件和内部缓冲不算；每个 attempt 只产生一次 `observed / deadline_reached / cancelled / unknown` 结果。任何账户层、响应处理层或快速模式都不能再创建第二个首字 timer。
+等待响应头的计时器和响应头到达只能有一个先完成。网关已接收响应头后，即使先前启动的首字或总时间决策随后要求中止，也不能再由等头计时器取消正文。响应阶段仍按原有语义提交、预提交截止、正文空闲与客户端取消规则处理。计时器先决定中止时保留原有错误类型，不能再把该响应作为成功结果移交。
+
+统一首字协议固定为：真实上游派发时启动一次计时，Key-model 准入及传输 governor 的本地排队不计入上游首字或总时间样本，请求入口到响应的总耗时仍包含这些等待；Grok 兼容回退仍是一项逻辑尝试，保留首次上游耗时并扣除回退的本地传输准备等待，软观察沿用已消耗的上游时间，回调及超时错误报告整个逻辑尝试的耗时与原始阈值，同一维度至多观察一次，绝对墙钟不变；非流式以首个 body 字节、流式以首个可见语义 chunk 为首字；响应头、SSE heartbeat、空事件和内部缓冲不算；每个 attempt 只产生一次 `observed / deadline_reached / cancelled / unknown` 结果。任何账户层、响应处理层或快速模式都不能再创建第二个首字 timer。
 
 只有快速模式的可重放文本使用首字配置截止：`speed_first` 在截止事件上记录慢样本，是否切号仍由 `slowTriggerCount`、`latency_degraded`、下游提交状态和请求内切号上限裁决。该配置截止不能上报 `timeout_before_complete` transport failure、推进 `SUSPECT/OPEN`、写 Key 失败、降低共享可靠性或投递恢复副作用；只有独立 lane hard timeout 保留这些传输语义。`cost_first`、图片和其他副作用请求不创建该软截止事件。
 

@@ -104,9 +104,19 @@ func wrapConcurrencySlotRPMRefund(slot *ConcurrencySlot) {
 		return
 	}
 	releaseUnused := slot.ReleaseUnused
+	releaseUnusedRetryRPM := slot.ReleaseUnusedRetryRPM
 	originalRelease := slot.Release
 	var dispatched atomic.Bool
 	var releaseOnce sync.Once
+	slot.ReleaseUnusedRetryRPM = func(resetAtMs int64) {
+		releaseOnce.Do(func() {
+			if releaseUnusedRetryRPM != nil {
+				releaseUnusedRetryRPM(resetAtMs)
+			} else if originalRelease != nil {
+				originalRelease()
+			}
+		})
+	}
 	slot.MarkFirstDispatch = func() { dispatched.Store(true) }
 	slot.Release = func() {
 		releaseOnce.Do(func() {
@@ -682,92 +692,33 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 			}
 			attemptStartedAt := gatewayupstream.NowMs()
 
-			// Normal-route first-byte deadline. Non-stream requests are
-			// exempt: the upstream only answers after the full generation,
-			// so a first-byte deadline would cut legitimate long outputs.
 			var normalRouteFirstByteDeadline *gatewayrouting.NormalRouteAttemptFirstByteDeadline
 			var firstByteDeadlineCoordinator *NormalRouteFirstByteAttemptCoordinator
-			if !in.timeoutsDisabled &&
-				gatewayrouting.NormalRouteFirstByteDeadlineAppliesToLane(gatewayprotoLane(in.requestLane)) &&
-				in.coordination.NormalRouteFirstByteConfig != nil &&
-				IsEffectiveOpenAIStreamRequest(in.args.Req, headerAccountOf(c.account)) {
-				deadline, err := gatewayrouting.ResolveNormalRouteAttemptFirstByteDeadline(gatewayrouting.NormalRouteAttemptFirstByteDeadlineInput{
+			firstByteDeadlineTriggered := &atomic.Bool{}
+			totalTimeDeadlineTriggered := &atomic.Bool{}
+			var onFirstByteDeadline FirstByteDeadlineHandler
+			attemptTimeoutProfile := in.timeoutProfile
+			var normalRouteTotalTimeDeadlineMs *int64
+			var onTotalTimeDeadline gatewayupstream.TotalTimeDeadlineHandler
+
+			resolveFirstByteDeadline := func(startedAt int64) (gatewayrouting.NormalRouteAttemptFirstByteDeadline, error) {
+				return gatewayrouting.ResolveNormalRouteAttemptFirstByteDeadline(gatewayrouting.NormalRouteAttemptFirstByteDeadlineInput{
 					Config:                          *in.coordination.NormalRouteFirstByteConfig,
 					GatewayRequestWallBudget:        in.coordination.GatewayRequestWallBudget,
-					AttemptStartedAtMs:              attemptStartedAt,
+					AttemptStartedAtMs:              startedAt,
 					LaneFirstByteTimeoutMs:          in.timeoutProfile.FirstByteTimeoutMs,
 					UncommittedAttemptMaxLifetimeMs: in.timeoutProfile.UncommittedAttemptMaxLifetimeMs,
 				})
-				if err != nil {
-					return attemptLoopExhausted, attemptStopNone, err
-				}
-				normalRouteFirstByteDeadline = &deadline
-				firstByteDeadlineCoordinator = NewNormalRouteFirstByteAttemptCoordinator()
 			}
-			firstByteDeadlineTriggered := &atomic.Bool{}
-			var onFirstByteDeadline FirstByteDeadlineHandler
-			if normalRouteFirstByteDeadline != nil {
-				deadline := normalRouteFirstByteDeadline
-				onFirstByteDeadline = func(deadlineInput FirstByteDeadlineDecisionInput) FirstByteDeadlineAction {
-					firstByteDeadlineTriggered.Store(true)
-					if in.coordination.OnNormalRouteFirstByteDeadline != nil {
-						return in.coordination.OnNormalRouteFirstByteDeadline(deadlineInput, c.account, *deadline, firstByteDeadlineCoordinator)
-					}
-					return FirstByteDeadlineActionAbort
-				}
-			}
-
-			// C2 尝试截止裁剪（调度慢失败直切与墙钟收尾修复设计 §4）：成本优先
-			// 默认路径此前只受单尝试首字超时约束，晚启动尝试可越过墙钟预算；
-			// 未装配速度优先截止时按墙钟预提交线（deadline − 最终响应保留）裁剪
-			// 首字超时（limiting-factor 同型，参照 speed_first
-			// ResolveNormalRouteAttemptFirstByteDeadline），到点走既有超时失败
-			// 结算。Unbounded（压缩）与 image lane 豁免不变（lane 门同 speed_first）。
-			attemptTimeoutProfile := in.timeoutProfile
-			if normalRouteFirstByteDeadline == nil && !in.timeoutsDisabled &&
-				gatewayrouting.NormalRouteFirstByteDeadlineAppliesToLane(gatewayprotoLane(in.requestLane)) &&
-				!in.coordination.GatewayRequestWallBudget.Unbounded {
-				wallPrecommitRemainingMs, wallErr := in.coordination.GatewayRequestWallBudget.PrecommitRemainingMs(gatewayrouting.PrecommitBudgetInput{
-					NowMs:                  &attemptStartedAt,
-					FinalResponseReserveMs: ptrInt64(gatewayrouting.DefaultGatewayFinalResponseReserveMs),
-				})
-				if wallErr != nil {
-					return attemptLoopExhausted, attemptStopNone, wallErr
-				}
-				if wallPrecommitRemainingMs < attemptTimeoutProfile.FirstResponseTimeoutMs {
-					attemptTimeoutProfile.FirstResponseTimeoutMs = wallPrecommitRemainingMs
-				}
-				if wallPrecommitRemainingMs < attemptTimeoutProfile.NonStreamFirstResponseTimeoutMs {
-					attemptTimeoutProfile.NonStreamFirstResponseTimeoutMs = wallPrecommitRemainingMs
-				}
-			}
-
-			// Normal-route total-time deadline（设计 6.3）：与首字 timer 并存
-			// 互不替代的 attempt 级软观察 timer。档位是链面预算好的参数
-			// （TotalTimeLane：超时豁免或大输入判 extended，设计 5.2），压缩
-			// 请求在首字豁免门之外照常装配（total_time 维度生效）。适用门与
-			// 首字同 lane 判定（副作用 lane 不装）；阈值选档的纯函数与 chain
-			// 层完成观测共用（ResolveNormalRouteTotalTimeDeadline），保证同一
-			// attempt 样本只用一把尺。
-			var normalRouteTotalTimeDeadlineMs *int64
-			var onTotalTimeDeadline gatewayupstream.TotalTimeDeadlineHandler
-			if in.coordination.NormalRouteSpeedFirstConfig != nil &&
-				gatewayrouting.NormalRouteFirstByteDeadlineAppliesToLane(gatewayprotoLane(in.requestLane)) {
-				totalTimeDeadline, ok := ResolveNormalRouteTotalTimeDeadline(NormalRouteTotalTimeDeadlineInput{
-					Config:             in.coordination.NormalRouteSpeedFirstConfig,
-					Lane:               in.coordination.TotalTimeLane,
-					AttemptStartedAtMs: attemptStartedAt,
-				})
-				if ok {
-					thresholdMs := totalTimeDeadline.ThresholdMs
-					normalRouteTotalTimeDeadlineMs = &thresholdMs
-					onTotalTimeDeadline = func(deadlineInput gatewayupstream.TotalTimeDeadlineDecisionInput) FirstByteDeadlineAction {
-						if in.coordination.OnNormalRouteTotalTimeDeadline != nil {
-							return in.coordination.OnNormalRouteTotalTimeDeadline(deadlineInput, c.account, thresholdMs)
-						}
-						// 决策面缺席（观测未接线）= 软观察继续，不中止请求。
+			makeFirstByteHandler := func(deadline *gatewayrouting.NormalRouteAttemptFirstByteDeadline, coordinator *NormalRouteFirstByteAttemptCoordinator) FirstByteDeadlineHandler {
+				return func(input FirstByteDeadlineDecisionInput) FirstByteDeadlineAction {
+					if !firstByteDeadlineTriggered.CompareAndSwap(false, true) {
 						return FirstByteDeadlineActionContinue
 					}
+					if in.coordination.OnNormalRouteFirstByteDeadline != nil {
+						return in.coordination.OnNormalRouteFirstByteDeadline(input, c.account, *deadline, coordinator)
+					}
+					return FirstByteDeadlineActionAbort
 				}
 			}
 
@@ -892,6 +843,16 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				}
 			}
 
+			// 准入排队可能耗尽启动窗口，先于传输 governor 重查。
+			if err := e.assertGatewayRequestWallBudgetAvailableForAttempt(in.coordination.GatewayRequestWallBudget, in.coordination.RequestAttemptTracker, auditCapture, reserveMs, minimumMeaningfulAttemptMs); err != nil {
+				return attemptLoopExhausted, attemptStopNone, err
+			}
+			var preparationDeadlineAtMs *int64
+			if in.coordination.GatewayRequestWallBudget != nil && !in.coordination.GatewayRequestWallBudget.Unbounded {
+				deadline := in.coordination.GatewayRequestWallBudget.DeadlineAtMs - reserveMs - minimumMeaningfulAttemptMs
+				preparationDeadlineAtMs = &deadline
+			}
+
 			// D-133（BUG-0175）PermitLost 消费（key-model-attempt.ts
 			// transportSignal = AbortSignal.any([parent, renewalAbort])）：前台
 			// 租约续约失败时中止在途上游请求，而不是放任无租约传输继续。
@@ -968,68 +929,9 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				}
 			}
 
-			// T161：TryAcquire 已为当前并发槽的首次出站计 1 次 RPM；同一槽内
-			// 后续真实上游尝试（同账户重试、Key 轮换、OAuth 刷新、多 URL 轮询）
-			// 在出站前逐次消费。消费失败时释放并发槽并按本地容量失败跳候选。
-			if c.rpmAttemptCovered != nil && *c.rpmAttemptCovered {
-				*c.rpmAttemptCovered = false
-			} else if rpmLimit := c.concurrencySlot.RPMLimit; rpmLimit > 0 || c.account.RPMLimit > 0 {
-				if rpmLimit <= 0 {
-					rpmLimit = c.account.RPMLimit
-				}
-				allowed, current, resetAtMs, consumeErr := e.consumeAccountRPM(ctx, c.concurrencyAccountID, rpmLimit)
-				if consumeErr != nil {
-					if keyModelAttempt != nil {
-						_ = keyModelAttempt.ReportUnknown(ctx)
-					}
-					return attemptLoopExhausted, attemptStopNone, consumeErr
-				}
-				if !allowed {
-					if keyModelAttempt != nil {
-						_ = keyModelAttempt.ReportUnknown(ctx)
-					}
-					if c.concurrencySlot.Release != nil {
-						c.concurrencySlot.Release()
-					}
-					c.concurrencySlot.Release = func() {}
-					rpmSlot := ConcurrencySlot{
-						Lane:         string(gatewayprotoLane(in.requestLane)),
-						RPMCurrent:   current,
-						RPMLimit:     rpmLimit,
-						RPMResetAtMs: resetAtMs,
-					}
-					attempt, failure := accountCapacityLimitRejection(c.account, rpmSlot, 0)
-					*in.lastAttempt = attempt
-					*in.capacityLimitFailures = append(*in.capacityLimitFailures, failure)
-					return attemptLoopExhausted, attemptStopAccount, nil
-				}
-			}
-
-			// C308-1（账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」）：
-			// 请求级真实出站预算只在真实发送前 check-and-increment。本出口位于
-			// Key 模型准入、去重、锁行观察、RPM 消费之后，审计 attempt 与
-			// MarkFirstDispatch 之前：上述任一未出站出口（含 RPM 消费拒绝）都已在
-			// 更早处返回/跳过，额度只计真实出站。循环头的只读预检保证到达本处时
-			// 计数必然未达上限，因此此处拒绝分支是并发/逻辑异常的防御出口；达到
-			// 上限立即安全截断——这是请求级终态（attemptStopRequestAttemptLimit），
-			// 不再轮换候选/段/整池，不写任何 Key/账户/共享运行态。
-			if allowed, _ := in.coordination.RequestAttemptTracker.TryRecordRealOutboundAttempt(e.Config.RequestRealAttemptLimit); !allowed {
-				return requestAttemptBudgetExhausted(c.account)
-			}
-
-			*in.auditAttemptIndex++
-			auditAttemptID := auditCapture.StartAttempt(StartAttemptInput{
-				Account:                   c.account,
-				AttemptIndex:              *in.auditAttemptIndex,
-				UpstreamURL:               upstreamURL,
-				Method:                    in.args.Req.MethodUpper(),
-				Headers:                   headerToStringMap(c.headers),
-				Body:                      c.body,
-				RequestForModelAccounting: in.args.Req,
-			})
-
+			var auditAttemptID string
 			hotQualityAttempt := &hotQualityAttemptHandle{factory: e.HotQualityAttemptFactory, input: HotQualityLifecycleInput{
-				AttemptID:       "hotq:" + usageContext.TraceID + ":" + int64ToString(int64(attemptIndex)) + ":" + int64ToString(int64(*in.auditAttemptIndex)) + ":" + uuid4String(),
+				AttemptID:       "hotq:" + usageContext.TraceID + ":" + int64ToString(int64(attemptIndex)) + ":" + int64ToString(int64(*in.auditAttemptIndex+1)) + ":" + uuid4String(),
 				AccountID:       c.account.ID,
 				RequestLane:     in.requestLane,
 				Model:           requestModelOrEmpty(in.args.Req),
@@ -1042,10 +944,6 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				BoundGroupID:           derefStringPtr(c.account.BoundGroupID),
 				AccountAuthorizationID: derefStringPtr(c.account.AccountAuthorizationID),
 			}}
-
-			if in.coordination.OnUpstreamAttemptStarted != nil {
-				in.coordination.OnUpstreamAttemptStarted(c.account, upstreamURL)
-			}
 
 			markFirstOutput := func() {
 				if keyModelAttempt != nil {
@@ -1064,28 +962,270 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 			// 上游流（Node upstream-attempts.ts:180-198），成功结果经 loop
 			// 状态带回调用方（chain 响应面绑定响应快照）。
 			upstreamResponseModelSlot := &UpstreamResponseModelSlot{}
-			// T303②：本尝试已通过 RPM 判定并到达真实出站点，槽位预记的 RPM
-			// 视为已消费；此后释放走原 Release，不再退还。去重拒绝、注册错误、
-			// 锁行读失败等未出站出口都在本标记之前返回；ConsumeRPM 拒绝只会在
-			// 本槽已有首次真实出站后到达，届时预记早已消费，不存在可退项。
-			if c.concurrencySlot.MarkFirstDispatch != nil {
-				c.concurrencySlot.MarkFirstDispatch()
+			preflightBlocked := false
+			preflightLimit := false
+			preflightStop := attemptStopNone
+			var retryRPMResetAtMs *int64
+			dispatched := false
+			beforeSend := func(prepCtx context.Context, options *gatewayupstream.UpstreamRequestOptions, preparationElapsedMs int64) error {
+				if !in.timeoutsDisabled && gatewayrouting.NormalRouteFirstByteDeadlineAppliesToLane(gatewayprotoLane(in.requestLane)) && in.coordination.NormalRouteFirstByteConfig != nil && IsEffectiveOpenAIStreamRequest(in.args.Req, headerAccountOf(c.account)) && !in.coordination.GatewayRequestWallBudget.Unbounded {
+					deadline := in.coordination.GatewayRequestWallBudget.DeadlineAtMs - gatewayrouting.DefaultGatewayFinalResponseReserveMs
+					options.ResponsePrecommitDeadlineAtMs = &deadline
+				}
+				// Grok fallback remains one logical attempt; preserve its original
+				// accounting and absolute deadlines while reacquiring transport.
+				if dispatched {
+					// 兼容回退仍是一项逻辑尝试：仅扣除第二次本地准备，
+					// 保留前次真实上游耗时及请求自身的绝对墙钟。
+					attemptStartedAt += preparationElapsedMs
+					if err := e.assertGatewayRequestWallBudgetAvailableForAttempt(in.coordination.GatewayRequestWallBudget, in.coordination.RequestAttemptTracker, auditCapture, reserveMs, minimumMeaningfulAttemptMs); err != nil {
+						return err
+					}
+					profile := attemptTimeoutProfile
+					now := gatewayupstream.NowMs()
+					var wallHeaderRemainingMs *int64
+					if normalRouteFirstByteDeadline == nil && !in.timeoutsDisabled && gatewayrouting.NormalRouteFirstByteDeadlineAppliesToLane(gatewayprotoLane(in.requestLane)) && !in.coordination.GatewayRequestWallBudget.Unbounded {
+						remaining, err := in.coordination.GatewayRequestWallBudget.PrecommitRemainingMs(gatewayrouting.PrecommitBudgetInput{NowMs: &now, FinalResponseReserveMs: ptrInt64(gatewayrouting.DefaultGatewayFinalResponseReserveMs)})
+						if err != nil {
+							return err
+						}
+						originalTimeout := requestTimeoutMsOf(AttemptInput{Req: in.args.Req, Account: c.account, TimeoutProfile: in.timeoutProfile})
+						if originalTimeout != nil && remaining <= *originalTimeout {
+							deadline := in.coordination.GatewayRequestWallBudget.DeadlineAtMs - gatewayrouting.DefaultGatewayFinalResponseReserveMs
+							options.ResponsePrecommitDeadlineAtMs = &deadline
+							wallHeaderRemainingMs = &remaining
+						}
+						profile.FirstResponseTimeoutMs = minInt64(profile.FirstResponseTimeoutMs, remaining)
+						profile.NonStreamFirstResponseTimeoutMs = minInt64(profile.NonStreamFirstResponseTimeoutMs, remaining)
+					}
+					options.TimeoutMs = socketTimeoutMsOf(AttemptInput{Req: in.args.Req, Account: c.account, TimeoutProfile: profile})
+					options.RequestTimeoutMs = requestTimeoutMsOf(AttemptInput{Req: in.args.Req, Account: c.account, TimeoutProfile: profile})
+					if wallHeaderRemainingMs != nil {
+						// The absolute wall timer owns the header deadline. Keep TimeoutMs
+						// unchanged for the response body watchdog.
+						options.RequestTimeoutMs = nil
+						options.DisableHeaderSocketTimeout = options.TimeoutMs != nil && *options.TimeoutMs >= *wallHeaderRemainingMs
+					}
+					if normalRouteFirstByteDeadline != nil {
+						deadline, err := resolveFirstByteDeadline(attemptStartedAt)
+						if err != nil {
+							return err
+						}
+						normalRouteFirstByteDeadline = &deadline
+						onFirstByteDeadline = makeFirstByteHandler(normalRouteFirstByteDeadline, firstByteDeadlineCoordinator)
+						if !firstByteDeadlineTriggered.Load() {
+							remaining := maxInt64(1, deadline.DeadlineAtMs-now)
+							options.FirstByteDeadlineMs = &remaining
+							options.FirstByteDeadlineReport = &gatewayupstream.DeadlineReport{ElapsedOffsetMs: maxInt64(0, now-attemptStartedAt), TimeoutMs: deadline.EffectiveDeadlineMs}
+							options.OnFirstByteDeadline = onFirstByteDeadline
+						}
+					}
+					if normalRouteTotalTimeDeadlineMs != nil && !totalTimeDeadlineTriggered.Load() {
+						remaining := maxInt64(1, attemptStartedAt+*normalRouteTotalTimeDeadlineMs-now)
+						options.TotalTimeDeadlineMs = &remaining
+						options.TotalTimeDeadlineReport = &gatewayupstream.DeadlineReport{ElapsedOffsetMs: maxInt64(0, now-attemptStartedAt), TimeoutMs: *normalRouteTotalTimeDeadlineMs}
+						options.OnTotalTimeDeadline = onTotalTimeDeadline
+					}
+					return nil
+				}
+				if err := e.assertGatewayRequestWallBudgetAvailableForAttempt(in.coordination.GatewayRequestWallBudget, in.coordination.RequestAttemptTracker, auditCapture, reserveMs, minimumMeaningfulAttemptMs); err != nil {
+					preflightBlocked = true
+					return err
+				}
+				// T161：TryAcquire 已为当前并发槽的首次出站计 1 次 RPM；同一槽内
+				// 后续真实上游尝试（同账户重试、Key 轮换、OAuth 刷新、多 URL 轮询）
+				// 在出站前逐次消费。消费失败时释放并发槽并按本地容量失败跳候选。
+				if c.rpmAttemptCovered != nil && *c.rpmAttemptCovered {
+					*c.rpmAttemptCovered = false
+				} else if rpmLimit := c.concurrencySlot.RPMLimit; rpmLimit > 0 || c.account.RPMLimit > 0 {
+					if rpmLimit <= 0 {
+						rpmLimit = c.account.RPMLimit
+					}
+					allowed, current, resetAtMs, consumeErr := e.consumeAccountRPM(prepCtx, c.concurrencyAccountID, rpmLimit)
+					if consumeErr != nil {
+						preflightBlocked = true
+						return consumeErr
+					}
+					if !allowed {
+						if c.concurrencySlot.Release != nil {
+							c.concurrencySlot.Release()
+						}
+						c.concurrencySlot.Release = func() {}
+						rpmSlot := ConcurrencySlot{
+							Lane:         string(gatewayprotoLane(in.requestLane)),
+							RPMCurrent:   current,
+							RPMLimit:     rpmLimit,
+							RPMResetAtMs: resetAtMs,
+						}
+						attempt, failure := accountCapacityLimitRejection(c.account, rpmSlot, 0)
+						*in.lastAttempt = attempt
+						*in.capacityLimitFailures = append(*in.capacityLimitFailures, failure)
+						preflightBlocked = true
+						preflightStop = attemptStopAccount
+						return errors.New("account RPM capacity rejected")
+					}
+					retryRPMResetAtMs = &resetAtMs
+				}
+
+				// Pricing and payload preparation can block; do not create the audit
+				// attempt until the subsequent cancellation and wall checks pass.
+				commitAudit := prepareAttemptAudit(prepCtx, auditCapture, StartAttemptInput{
+					Account: c.account, AttemptIndex: *in.auditAttemptIndex + 1,
+					UpstreamURL: upstreamURL, Method: in.args.Req.MethodUpper(),
+					Headers: headerToStringMap(c.headers), Body: c.body,
+					RequestForModelAccounting: in.args.Req,
+				})
+				// RPM may itself wait on storage: recheck cancellation and C1 after it.
+				if err := throwIfRequestAborted(attemptSignal); err != nil {
+					preflightBlocked = true
+					return err
+				}
+				if err := e.assertGatewayRequestWallBudgetAvailableForAttempt(in.coordination.GatewayRequestWallBudget, in.coordination.RequestAttemptTracker, auditCapture, reserveMs, minimumMeaningfulAttemptMs); err != nil {
+					preflightBlocked = true
+					return err
+				}
+				if in.coordination.OnUpstreamAttemptStarted != nil {
+					in.coordination.OnUpstreamAttemptStarted(c.account, upstreamURL)
+				}
+				if err := throwIfRequestAborted(attemptSignal); err != nil {
+					preflightBlocked = true
+					return err
+				}
+				if err := e.assertGatewayRequestWallBudgetAvailableForAttempt(in.coordination.GatewayRequestWallBudget, in.coordination.RequestAttemptTracker, auditCapture, reserveMs, minimumMeaningfulAttemptMs); err != nil {
+					preflightBlocked = true
+					return err
+				}
+				attemptStartedAt = gatewayupstream.NowMs()
+				// Normal-route first-byte deadline. Non-stream requests are
+				// exempt: the upstream only answers after the full generation,
+				// so a first-byte deadline would cut legitimate long outputs.
+				normalRouteFirstByteDeadline = nil
+				firstByteDeadlineCoordinator = nil
+				if !in.timeoutsDisabled &&
+					gatewayrouting.NormalRouteFirstByteDeadlineAppliesToLane(gatewayprotoLane(in.requestLane)) &&
+					in.coordination.NormalRouteFirstByteConfig != nil &&
+					IsEffectiveOpenAIStreamRequest(in.args.Req, headerAccountOf(c.account)) {
+					deadline, err := resolveFirstByteDeadline(attemptStartedAt)
+					if err != nil {
+						preflightBlocked = true
+						return err
+					}
+					normalRouteFirstByteDeadline = &deadline
+					firstByteDeadlineCoordinator = NewNormalRouteFirstByteAttemptCoordinator()
+				}
+				onFirstByteDeadline = nil
+				if normalRouteFirstByteDeadline != nil {
+					onFirstByteDeadline = makeFirstByteHandler(normalRouteFirstByteDeadline, firstByteDeadlineCoordinator)
+				}
+
+				// C2 尝试截止裁剪（调度慢失败直切与墙钟收尾修复设计 §4）：成本优先
+				// 默认路径此前只受单尝试首字超时约束，晚启动尝试可越过墙钟预算；
+				// 未装配速度优先截止时按墙钟预提交线（deadline − 最终响应保留）裁剪
+				// 首字超时（limiting-factor 同型，参照 speed_first
+				// ResolveNormalRouteAttemptFirstByteDeadline），到点走既有超时失败
+				// 结算。Unbounded（压缩）与 image lane 豁免不变（lane 门同 speed_first）。
+				attemptTimeoutProfile = in.timeoutProfile
+				if normalRouteFirstByteDeadline == nil && !in.timeoutsDisabled &&
+					gatewayrouting.NormalRouteFirstByteDeadlineAppliesToLane(gatewayprotoLane(in.requestLane)) &&
+					!in.coordination.GatewayRequestWallBudget.Unbounded {
+					wallPrecommitRemainingMs, wallErr := in.coordination.GatewayRequestWallBudget.PrecommitRemainingMs(gatewayrouting.PrecommitBudgetInput{
+						NowMs:                  &attemptStartedAt,
+						FinalResponseReserveMs: ptrInt64(gatewayrouting.DefaultGatewayFinalResponseReserveMs),
+					})
+					if wallErr != nil {
+						preflightBlocked = true
+						return wallErr
+					}
+					if wallPrecommitRemainingMs < attemptTimeoutProfile.FirstResponseTimeoutMs {
+						attemptTimeoutProfile.FirstResponseTimeoutMs = wallPrecommitRemainingMs
+					}
+					if wallPrecommitRemainingMs < attemptTimeoutProfile.NonStreamFirstResponseTimeoutMs {
+						attemptTimeoutProfile.NonStreamFirstResponseTimeoutMs = wallPrecommitRemainingMs
+					}
+				}
+
+				// Normal-route total-time deadline（设计 6.3）：与首字 timer 并存
+				// 互不替代的 attempt 级软观察 timer。档位是链面预算好的参数
+				// （TotalTimeLane：超时豁免或大输入判 extended，设计 5.2），压缩
+				// 请求在首字豁免门之外照常装配（total_time 维度生效）。适用门与
+				// 首字同 lane 判定（副作用 lane 不装）；阈值选档的纯函数与 chain
+				// 层完成观测共用（ResolveNormalRouteTotalTimeDeadline），保证同一
+				// attempt 样本只用一把尺。
+				normalRouteTotalTimeDeadlineMs = nil
+				onTotalTimeDeadline = nil
+				if in.coordination.NormalRouteSpeedFirstConfig != nil &&
+					gatewayrouting.NormalRouteFirstByteDeadlineAppliesToLane(gatewayprotoLane(in.requestLane)) {
+					totalTimeDeadline, ok := ResolveNormalRouteTotalTimeDeadline(NormalRouteTotalTimeDeadlineInput{
+						Config:             in.coordination.NormalRouteSpeedFirstConfig,
+						Lane:               in.coordination.TotalTimeLane,
+						AttemptStartedAtMs: attemptStartedAt,
+					})
+					if ok {
+						thresholdMs := totalTimeDeadline.ThresholdMs
+						normalRouteTotalTimeDeadlineMs = &thresholdMs
+						onTotalTimeDeadline = func(deadlineInput gatewayupstream.TotalTimeDeadlineDecisionInput) FirstByteDeadlineAction {
+							if !totalTimeDeadlineTriggered.CompareAndSwap(false, true) {
+								return FirstByteDeadlineActionContinue
+							}
+							if in.coordination.OnNormalRouteTotalTimeDeadline != nil {
+								return in.coordination.OnNormalRouteTotalTimeDeadline(deadlineInput, c.account, thresholdMs)
+							}
+							// 决策面缺席（观测未接线）= 软观察继续，不中止请求。
+							return FirstByteDeadlineActionContinue
+						}
+					}
+				}
+
+				// C308-1（账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」）：
+				// 请求级真实出站预算只在真实发送前 check-and-increment。本出口位于
+				// Key 模型准入、去重、锁行观察、RPM 消费之后，审计 attempt 与
+				// MarkFirstDispatch 之前：上述任一未出站出口（含 RPM 消费拒绝）都已在
+				// 更早处返回/跳过，额度只计真实出站。循环头的只读预检保证到达本处时
+				// 计数必然未达上限，因此此处拒绝分支是并发/逻辑异常的防御出口；达到
+				// 上限立即安全截断——这是请求级终态（attemptStopRequestAttemptLimit），
+				// 不再轮换候选/段/整池，不写任何 Key/账户/共享运行态。
+				if allowed, _ := in.coordination.RequestAttemptTracker.TryRecordRealOutboundAttempt(e.Config.RequestRealAttemptLimit); !allowed {
+					preflightBlocked = true
+					preflightLimit = true
+					return errors.New("real outbound attempt limit reached")
+				}
+
+				*in.auditAttemptIndex++
+				auditAttemptID = commitAudit()
+
+				// T303②：本尝试已通过 RPM 判定并到达真实出站点，槽位预记的 RPM
+				// 视为已消费；此后释放走原 Release，不再退还。去重拒绝、注册错误、
+				// 锁行读失败等未出站出口都在本标记之前返回；ConsumeRPM 拒绝只会在
+				// 本槽已有首次真实出站后到达，届时预记早已消费，不存在可退项。
+				if c.concurrencySlot.MarkFirstDispatch != nil {
+					c.concurrencySlot.MarkFirstDispatch()
+				}
+				options.TimeoutMs = socketTimeoutMsOf(AttemptInput{Req: in.args.Req, Account: c.account, TimeoutProfile: attemptTimeoutProfile})
+				options.RequestTimeoutMs = requestTimeoutMsOf(AttemptInput{Req: in.args.Req, Account: c.account, TimeoutProfile: attemptTimeoutProfile})
+				options.FirstByteDeadlineMs = deadlineMsPtr(normalRouteFirstByteDeadline)
+				options.OnFirstByteDeadline = onFirstByteDeadline
+				options.TotalTimeDeadlineMs = normalRouteTotalTimeDeadlineMs
+				options.OnTotalTimeDeadline = onTotalTimeDeadline
+				dispatched = true
+				return nil
 			}
-			// BUG-0379：许可自此交接给出站执行与响应/错误处理链（markFirstOutput
-			// 的 MarkPrecommit 与失败/错误臂结算），兜底不再持有；此后许可随
-			// handleUpstreamAttemptResponse / handleUpstreamAttemptError 的既有
-			// 结算点或结果转出结算。
-			pendingKeyModelAttempt = nil
 			response, attemptErr := e.PerformUpstreamRequestAttempt(ctx, AttemptInput{
-				Req:                        in.args.Req,
-				Account:                    c.account,
-				UpstreamURL:                upstreamURL,
-				AttemptIndex:               attemptIndex,
-				AuditAttemptIndex:          *in.auditAttemptIndex,
-				Headers:                    c.headers,
-				Body:                       c.body,
-				TimeoutProfile:             attemptTimeoutProfile,
-				AttemptStartedAt:           attemptStartedAt,
+				Req:               in.args.Req,
+				Account:           c.account,
+				UpstreamURL:       upstreamURL,
+				AttemptIndex:      attemptIndex,
+				AuditAttemptIndex: *in.auditAttemptIndex,
+				Headers:           c.headers,
+				Body:              c.body,
+				TimeoutProfile:    attemptTimeoutProfile,
+				AttemptStartedAt:  attemptStartedAt,
+				BeforeSend:        beforeSend,
+				OnPreparationAborted: func(elapsedMs int64) {
+					if dispatched {
+						attemptStartedAt += elapsedMs
+					}
+				},
+				PreparationDeadlineAtMs:    preparationDeadlineAtMs,
 				FirstByteDeadlineMs:        deadlineMsPtr(normalRouteFirstByteDeadline),
 				OnFirstByteDeadline:        onFirstByteDeadline,
 				TotalTimeDeadlineMs:        normalRouteTotalTimeDeadlineMs,
@@ -1095,27 +1235,57 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				UpstreamResponseModelSlot:  upstreamResponseModelSlot,
 			})
 
+			if !dispatched && attemptSignal.Err() != nil {
+				preflightBlocked = true
+				// 只有前台许可丢失时跳过当前候选；父请求取消仍按原取消语义上抛。
+				if keyModelAttempt != nil && signal.Err() == nil && ctx.Err() == nil {
+					*in.lastAttempt = keyModelUnavailableAttempt(c.account, "state_unavailable")
+					preflightStop = attemptStopCandidateSkip
+				}
+			}
+			if !dispatched && IsGatewayResponsePrecommitDeadlineError(attemptErr) {
+				attemptErr = &GatewayRequestWallBudgetExhaustedError{WallRemainingMs: in.coordination.GatewayRequestWallBudget.RemainingMs(gatewayupstream.NowMs()), MinimumMeaningfulAttemptMs: minimumMeaningfulAttemptMs}
+				preflightBlocked = true
+			}
+
+			if preflightBlocked {
+				if signal.Err() != nil {
+					_ = e.Affinity.ForgetAsync(ctx, in.args.SessionAffinityKey, c.account.ID)
+				}
+				if retryRPMResetAtMs != nil && c.concurrencySlot.ReleaseUnusedRetryRPM != nil {
+					c.concurrencySlot.ReleaseUnusedRetryRPM(*retryRPMResetAtMs)
+				}
+				if preflightLimit {
+					return requestAttemptBudgetExhausted(c.account)
+				}
+				if preflightStop != attemptStopNone {
+					return attemptLoopExhausted, preflightStop, nil
+				}
+				return attemptLoopExhausted, attemptStopNone, attemptErr
+			}
+			// Error/response handlers own the permit after the transport call.
+			pendingKeyModelAttempt = nil
+
 			if attemptErr == nil {
 				kind, stop, err := e.handleUpstreamAttemptResponse(ctx, upstreamAttemptResponseContext{
 					// Pointer: the compatibility-recovery branch rewrites
 					// loop.body for the semantic retry attempt (Node
 					// `body = failedResponseResult.recovery.body; continue`).
-					loop:                          &c,
-					account:                       c.account,
-					response:                      response,
-					upstreamURL:                   upstreamURL,
-					attemptIndex:                  &attemptIndex,
-					attemptStartedAt:              attemptStartedAt,
-					auditAttemptID:                auditAttemptID,
-					hotQualityAttempt:             hotQualityAttempt,
-					keyModelAttempt:               keyModelAttempt,
-					normalRouteFirstByteDeadline:  normalRouteFirstByteDeadline,
-					firstByteDeadlineCoordinator:  firstByteDeadlineCoordinator,
-					firstByteDeadlineTriggeredRef: firstByteDeadlineTriggered,
-					onFirstByteDeadline:           onFirstByteDeadline,
-					markFirstOutput:               markFirstOutput,
-					dispatchAttemptIdentity:       dispatchAttemptIdentity,
-					upstreamResponseModelSlot:     upstreamResponseModelSlot,
+					loop:                         &c,
+					account:                      c.account,
+					response:                     response,
+					upstreamURL:                  upstreamURL,
+					attemptIndex:                 &attemptIndex,
+					attemptStartedAt:             attemptStartedAt,
+					auditAttemptID:               auditAttemptID,
+					hotQualityAttempt:            hotQualityAttempt,
+					keyModelAttempt:              keyModelAttempt,
+					normalRouteFirstByteDeadline: normalRouteFirstByteDeadline,
+					firstByteDeadlineCoordinator: firstByteDeadlineCoordinator,
+					onFirstByteDeadline:          onFirstByteDeadline,
+					markFirstOutput:              markFirstOutput,
+					dispatchAttemptIdentity:      dispatchAttemptIdentity,
+					upstreamResponseModelSlot:    upstreamResponseModelSlot,
 				})
 				if err != nil {
 					return attemptLoopExhausted, attemptStopNone, err
@@ -1136,6 +1306,8 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				continue
 			}
 
+			var dispatchedWallError *GatewayRequestWallBudgetExhaustedError
+			wallAfterDispatch := dispatched && (IsGatewayResponsePrecommitDeadlineError(attemptErr) || errors.As(attemptErr, &dispatchedWallError))
 			// Error path (Node catch in the attempt loop).
 			// 语义提交点：上游响应头已收到、正文读取失败（StartedBodyTransportError
 			// / Incomplete / NonStreamBodyPipeError）→ 标记不可安全重放，终态
@@ -1147,20 +1319,20 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				}
 			}
 			kind, stop, err := e.handleUpstreamAttemptError(ctx, upstreamAttemptErrorContext{
-				loop:                          c,
-				account:                       c.account,
-				attemptFailure:                attemptErr,
-				upstreamURL:                   upstreamURL,
-				attemptIndex:                  attemptIndex,
-				attemptStartedAt:              attemptStartedAt,
-				auditAttemptID:                auditAttemptID,
-				hotQualityAttempt:             hotQualityAttempt,
-				keyModelAttempt:               keyModelAttempt,
-				normalRouteFirstByteDeadline:  normalRouteFirstByteDeadline,
-				firstByteDeadlineCoordinator:  firstByteDeadlineCoordinator,
-				firstByteDeadlineTriggeredRef: firstByteDeadlineTriggered,
-				onFirstByteDeadline:           onFirstByteDeadline,
-				dispatchAttemptIdentity:       dispatchAttemptIdentity,
+				loop:                         c,
+				account:                      c.account,
+				attemptFailure:               attemptErr,
+				wallAfterDispatch:            wallAfterDispatch,
+				upstreamURL:                  upstreamURL,
+				attemptIndex:                 attemptIndex,
+				attemptStartedAt:             attemptStartedAt,
+				auditAttemptID:               auditAttemptID,
+				hotQualityAttempt:            hotQualityAttempt,
+				keyModelAttempt:              keyModelAttempt,
+				normalRouteFirstByteDeadline: normalRouteFirstByteDeadline,
+				firstByteDeadlineCoordinator: firstByteDeadlineCoordinator,
+				onFirstByteDeadline:          onFirstByteDeadline,
+				dispatchAttemptIdentity:      dispatchAttemptIdentity,
 			})
 			if err != nil {
 				return attemptLoopExhausted, attemptStopNone, err
@@ -1288,21 +1460,20 @@ type upstreamAttemptResponseContext struct {
 	// loop is a pointer: the compatibility-recovery branch rewrites
 	// loop.body in place for the retry attempt (Node mutates its local
 	// `body` before `continue`).
-	loop                          *upstreamAttemptLoopContext
-	account                       AccountCandidate
-	response                      *GatewayUpstreamResponse
-	upstreamURL                   string
-	attemptIndex                  *int
-	attemptStartedAt              int64
-	auditAttemptID                string
-	hotQualityAttempt             *hotQualityAttemptHandle
-	keyModelAttempt               *gatewayaccounteffects.GatewayKeyModelAttempt
-	normalRouteFirstByteDeadline  *gatewayrouting.NormalRouteAttemptFirstByteDeadline
-	firstByteDeadlineCoordinator  *NormalRouteFirstByteAttemptCoordinator
-	firstByteDeadlineTriggeredRef *atomic.Bool
-	onFirstByteDeadline           FirstByteDeadlineHandler
-	markFirstOutput               func()
-	dispatchAttemptIdentity       gatewayrouting.GatewayDispatchAttemptIdentity
+	loop                         *upstreamAttemptLoopContext
+	account                      AccountCandidate
+	response                     *GatewayUpstreamResponse
+	upstreamURL                  string
+	attemptIndex                 *int
+	attemptStartedAt             int64
+	auditAttemptID               string
+	hotQualityAttempt            *hotQualityAttemptHandle
+	keyModelAttempt              *gatewayaccounteffects.GatewayKeyModelAttempt
+	normalRouteFirstByteDeadline *gatewayrouting.NormalRouteAttemptFirstByteDeadline
+	firstByteDeadlineCoordinator *NormalRouteFirstByteAttemptCoordinator
+	onFirstByteDeadline          FirstByteDeadlineHandler
+	markFirstOutput              func()
+	dispatchAttemptIdentity      gatewayrouting.GatewayDispatchAttemptIdentity
 	// upstreamResponseModelSlot 携带本尝试的原始上游模型归因，写入成功结果
 	//（UpstreamDispatchResult.UpstreamResponseModelSlot）。
 	upstreamResponseModelSlot *UpstreamResponseModelSlot
@@ -1335,18 +1506,18 @@ type errorStop struct {
 
 // upstreamAttemptErrorContext carries the error handling inputs.
 type upstreamAttemptErrorContext struct {
-	loop                          upstreamAttemptLoopContext
-	account                       AccountCandidate
-	attemptFailure                error
-	upstreamURL                   string
-	attemptIndex                  int
-	attemptStartedAt              int64
-	auditAttemptID                string
-	hotQualityAttempt             *hotQualityAttemptHandle
-	keyModelAttempt               *gatewayaccounteffects.GatewayKeyModelAttempt
-	normalRouteFirstByteDeadline  *gatewayrouting.NormalRouteAttemptFirstByteDeadline
-	firstByteDeadlineCoordinator  *NormalRouteFirstByteAttemptCoordinator
-	firstByteDeadlineTriggeredRef *atomic.Bool
-	onFirstByteDeadline           FirstByteDeadlineHandler
-	dispatchAttemptIdentity       gatewayrouting.GatewayDispatchAttemptIdentity
+	loop                         upstreamAttemptLoopContext
+	account                      AccountCandidate
+	attemptFailure               error
+	wallAfterDispatch            bool
+	upstreamURL                  string
+	attemptIndex                 int
+	attemptStartedAt             int64
+	auditAttemptID               string
+	hotQualityAttempt            *hotQualityAttemptHandle
+	keyModelAttempt              *gatewayaccounteffects.GatewayKeyModelAttempt
+	normalRouteFirstByteDeadline *gatewayrouting.NormalRouteAttemptFirstByteDeadline
+	firstByteDeadlineCoordinator *NormalRouteFirstByteAttemptCoordinator
+	onFirstByteDeadline          FirstByteDeadlineHandler
+	dispatchAttemptIdentity      gatewayrouting.GatewayDispatchAttemptIdentity
 }

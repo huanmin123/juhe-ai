@@ -143,10 +143,14 @@ func newChainUsagePricingCatalog(cache *gatewayruntimecache.Service) *chainUsage
 
 // ResolvePricing 执行四级解析并返回已落库形状的金额/状态事实。
 func (c *chainUsagePricingCatalog) ResolvePricing(input gatewayusagePricingCostInput) gatewayusage.PricingFacts {
+	return c.ResolvePricingContext(context.Background(), input)
+}
+
+func (c *chainUsagePricingCatalog) ResolvePricingContext(ctx context.Context, input gatewayusagePricingCostInput) gatewayusage.PricingFacts {
 	if c == nil || c.resolver == nil || strings.TrimSpace(input.Model) == "" {
 		return emptyPricingFacts()
 	}
-	resolution, err := c.resolver.resolve(context.Background(), input)
+	resolution, err := c.resolver.resolve(ctx, input)
 	if err != nil {
 		return gatewayusage.PricingFacts{
 			PricingStatus:       usagepricing.PricingStatusCatalogError,

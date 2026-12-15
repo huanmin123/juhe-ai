@@ -193,6 +193,23 @@ func TestNonStreamFirstByteDeadlineInspectionPipeRequiresSemanticRead(t *testing
 	}
 }
 
+func TestT388InspectionPermitLossDuringDeadline(t *testing.T) {
+	body := newChanBody()
+	input, _, _ := deadlinePipeInput(t, body, 20, func(FirstByteDeadlineInput) (FirstByteDeadlineAction, error) {
+		body.fail(&StartedBodyTransportError{Err: gatewaydispatch.ErrKeyModelPermitLost})
+		// 与检查管线的普通字节对照，先让挂起的读在回调期间返回。
+		time.Sleep(20 * time.Millisecond)
+		return FirstByteDeadlineAbort, nil
+	})
+	input.InspectBytes = 1024
+	released := 0
+	input.OnFirstByteDeadlineSuperseded = func() { released++ }
+	_, err := PipeNonStreamUpstreamResponse(input)
+	if !errors.Is(err, gatewaydispatch.ErrKeyModelPermitLost) || released != 1 {
+		t.Fatalf("已确认的许可失效应释放预留一次，err=%v released=%d", err, released)
+	}
+}
+
 func TestNonStreamFirstByteDeadlineReadBeatsDeadline(t *testing.T) {
 	body := newChanBody()
 	handlerCalled := false

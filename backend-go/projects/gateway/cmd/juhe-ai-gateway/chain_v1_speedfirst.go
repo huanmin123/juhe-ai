@@ -248,7 +248,7 @@ func (l *v1DispatchLoop) settleFirstByteDeadlineCutoverVerdict(
 	if deadline == nil {
 		// 响应面仅在尝试级截止存在时产出 cutover verdict；此臂为恒不可达
 		// 守卫：保持耗尽契约渲染，避免空 200。
-		l.renderDispatchExhaustedWithMessage(ctx, handling.Message, dispatched.Account.ID, dispatched.Account.Name)
+		l.renderDispatchExhaustedWithMessage(ctx, handling.Message, dispatched.Account.ID, dispatched.Account.Name, "first_byte_timeout")
 		return true
 	}
 	return l.settleSpeedFirstCutoverError(ctx, &gatewaydispatch.NormalRouteFirstByteCutoverError{
@@ -368,7 +368,11 @@ func (l *v1DispatchLoop) settleSpeedFirstCutoverError(ctx context.Context, cutov
 			clientStrategy: &l.current.ClientStrategy,
 		})
 	}
-	l.renderDispatchExhaustedWithMessage(ctx, cutover.Message, cutover.AccountID, cutover.AccountName)
+	failureReason := "first_byte_timeout"
+	if dimension == gatewayproxyhealth.LatencyDimensionTotalTime {
+		failureReason = "total_time_timeout"
+	}
+	l.renderDispatchExhaustedWithMessage(ctx, cutover.Message, cutover.AccountID, cutover.AccountName, failureReason)
 	return true
 }
 
@@ -482,7 +486,7 @@ func (l *v1DispatchLoop) onNormalRouteFirstByteDeadline(
 ) func(gatewaydispatch.FirstByteDeadlineDecisionInput, gatewaydispatch.AccountCandidate, gatewayrouting.NormalRouteAttemptFirstByteDeadline, *gatewaydispatch.NormalRouteFirstByteAttemptCoordinator) speedFirstDeadlineAction {
 	// T301：闭包捕获构造时的派发轮次号；轮次切换后的迟到回调按不匹配丢弃。
 	generation := l.currentSpeedFirstGeneration()
-	return func(_ gatewaydispatch.FirstByteDeadlineDecisionInput, account gatewaydispatch.AccountCandidate, deadline gatewayrouting.NormalRouteAttemptFirstByteDeadline, coordinator *gatewaydispatch.NormalRouteFirstByteAttemptCoordinator) speedFirstDeadlineAction {
+	return func(input gatewaydispatch.FirstByteDeadlineDecisionInput, account gatewaydispatch.AccountCandidate, deadline gatewayrouting.NormalRouteAttemptFirstByteDeadline, coordinator *gatewaydispatch.NormalRouteFirstByteAttemptCoordinator) speedFirstDeadlineAction {
 		if !l.speedFirstAttemptCurrent(generation) {
 			return gatewaydispatch.FirstByteDeadlineActionContinue
 		}
@@ -501,6 +505,15 @@ func (l *v1DispatchLoop) onNormalRouteFirstByteDeadline(
 		scope := l.speedFirstLatencyScopeOf(current)
 		if decisions == nil || scope == nil {
 			return gatewaydispatch.FirstByteDeadlineActionContinue
+		}
+		// 仅在本跳的头部计时器实际取得决策权时登记。正文回调不带
+		// 该钩子，沿用原有的 Supersede / TransferForCutover 仲裁。
+		if input.OnCutoverResult != nil {
+			input.OnCutoverResult(func(won bool) {
+				if !won {
+					coordinator.Supersede()
+				}
+			})
 		}
 		action, decisionErr := l.speedFirstDeadlineDecision(ctx, current, account, deadline, coordinator, decisions, scope, config, generation)
 		if decisionErr != nil {
@@ -588,7 +601,7 @@ func (l *v1DispatchLoop) speedFirstDeadlineDecision(
 	var reservation *gatewayhotquality.SpeedFirstCutoverReservation
 	if preconditionsMet && l.speedFirstAttemptCurrent(cycleGeneration) {
 		// T301 复审 P2-2：慢采样/候选评估期间轮次可能已切换；预占会消耗
-		// 目标账户 RPM（释放不退），预占前再校验一次 generation，尽量缩小
+		// 目标账户 RPM（未消费且同窗口可退），预占前再校验 generation，尽量缩小
 		// stale 回调占槽窗口。预占后仍有 record 的 generation 校验兜底释放。
 		reservation, err = gatewayhotquality.ReserveSpeedFirstCutoverTarget(ctx, gatewayhotquality.SpeedFirstCutoverReservationInput{
 			SystemAccountID:       scope.SystemAccountID,
@@ -766,7 +779,7 @@ func chainCutoverTargetsOf(accounts []gatewaydispatch.AccountCandidate) []gatewa
 // speedFirstSlotAcquirer 把引擎的账户并发存储桥成切号预留的槽获取器
 // （Node tryAcquireAccountConcurrencyAsync 共享实现）。candidates 是本轮切号
 // 目标候选，按并发资源 ID 预解析 RPM 上限（AI 账户每分钟请求上限设计 §4.4：
-// 预留本身即消耗 1 次 RPM，预留槽释放只退并发不退 RPM）。
+// 预留本身即预记 1 次 RPM，未出站时释放退还预记）。
 func (l *v1DispatchLoop) speedFirstSlotAcquirer(current *gatewaypreauth.DispatchContext, candidates []gatewaydispatch.AccountCandidate) gatewayhotquality.SpeedFirstCutoverSlotAcquirer {
 	// 与主容量模型同款聚合（gatewaydispatch.GatewayAccountRPMLimitsByAccountID）：
 	// 同资源 ID 多候选取较小非零上限、0 不覆盖，避免缓存瞬时不一致窗口内
@@ -790,10 +803,11 @@ func (l *v1DispatchLoop) speedFirstSlotAcquirer(current *gatewaypreauth.Dispatch
 		}
 		release := slot.Release
 		return gatewayhotquality.AccountConcurrencySlot{
-			Key:           accountID + ":" + request.Lane,
-			Lane:          request.Lane,
-			Release:       release,
-			ReleaseUnused: slot.ReleaseUnused,
+			Key:                   accountID + ":" + request.Lane,
+			Lane:                  request.Lane,
+			Release:               release,
+			ReleaseUnused:         slot.ReleaseUnused,
+			ReleaseUnusedRetryRPM: slot.ReleaseUnusedRetryRPM,
 		}, true, nil
 	}
 }
@@ -829,7 +843,7 @@ func speedFirstReservationHandleOf(reservation *gatewayhotquality.SpeedFirstCuto
 			}
 			release := slot.Release
 			releaseUnused := slot.ReleaseUnused
-			return gatewaydispatch.ConcurrencySlot{Acquired: true, Release: release, ReleaseUnused: releaseUnused}, true
+			return gatewaydispatch.ConcurrencySlot{Acquired: true, Release: release, ReleaseUnused: releaseUnused, ReleaseUnusedRetryRPM: slot.ReleaseUnusedRetryRPM}, true
 		},
 	}
 }
@@ -935,11 +949,12 @@ func (l *v1DispatchLoop) onNormalRouteTotalTimeDeadline(
 		if decisions == nil || scope == nil {
 			return gatewaydispatch.FirstByteDeadlineActionContinue
 		}
-		action, decisionErr := l.speedFirstTotalTimeDeadlineDecision(ctx, current, account, thresholdMs, input.ElapsedMs, decisions, scope, config, generation)
+		action, decisionErr := l.speedFirstTotalTimeDeadlineDecision(ctx, current, account, thresholdMs, input, decisions, scope, config, generation)
 		if decisionErr != nil {
-			// 决策失败兜底（镜像首字 ReleaseReservation）：载荷槽与预留只在
-			// 确认切号后写入；迟到回调只清理自己轮次的残留，不触碰新轮状态。
-			l.rollbackSpeedFirstTotalTimeCutover(generation)
+			// 有头部仲裁时尚未发布预留，不得撤销同轮其他尝试的载荷。
+			if input.OnCutoverResult == nil {
+				l.rollbackSpeedFirstTotalTimeCutover(generation)
+			}
 			l.c.observability.Logger().Warn("normal_route_speed_first_local_decision_failed", map[string]any{
 				"event":           "normal_route_speed_first_local_decision_failed",
 				"stage":           "total_time_cutover",
@@ -961,20 +976,20 @@ func (l *v1DispatchLoop) onNormalRouteTotalTimeDeadline(
 // speedFirstTotalTimeDeadlineDecision 镜像 speedFirstDeadlineDecision 的总
 // 时间维度主体（设计 6.3/6.6）：锁阻断 → 降级查询 → 记慢样本 → 写出检查
 // （已写出不切号，软观察）→ 剩余候选 → 预占 → 审计 → Abort/Continue。
-// 总时间预留不经引擎 coordinator（请求头阶段无原始字节竞争，attach 竞争臂
-// 不存在）：预占成功即确认切号，视图经 settleTotalTimeCutoverError 接回
-// loop 携带槽收窄重派。
+// 总时间预留在本跳中止胜出时才发布到本轮，防止同一轮的迟到决策
+// 覆盖后续尝试的切号目标。
 func (l *v1DispatchLoop) speedFirstTotalTimeDeadlineDecision(
 	ctx context.Context,
 	current *gatewaypreauth.DispatchContext,
 	account gatewaydispatch.AccountCandidate,
 	thresholdMs int64,
-	elapsedMs int64,
+	input gatewaydispatch.TotalTimeDeadlineDecisionInput,
 	decisions chainSpeedFirstDecisions,
 	scope *gatewaydispatch.LatencyScopeInput,
 	config *gatewaypreauth.NormalRouteSpeedFirstRuntimeConfig,
 	cycleGeneration uint64,
 ) (speedFirstDeadlineAction, error) {
+	elapsedMs := input.ElapsedMs
 	excludedIDs, retryCount, downstreamCommitted, cycleTracker, ok := l.speedFirstCycleSnapshot(cycleGeneration)
 	if !ok {
 		return gatewaydispatch.FirstByteDeadlineActionContinue, nil
@@ -1039,7 +1054,7 @@ func (l *v1DispatchLoop) speedFirstTotalTimeDeadlineDecision(
 	var reservation *gatewayhotquality.SpeedFirstCutoverReservation
 	if preconditionsMet && l.speedFirstAttemptCurrent(cycleGeneration) {
 		// T301 复审 P2-2：慢采样/候选评估期间轮次可能已切换；预占会消耗
-		// 目标账户 RPM（释放不退），预占前再校验一次 generation，尽量缩小
+		// 目标账户 RPM（未消费且同窗口可退），预占前再校验 generation，尽量缩小
 		// stale 回调占槽窗口。预占后仍有 record 的 generation 校验兜底释放。
 		reservation, err = gatewayhotquality.ReserveSpeedFirstCutoverTarget(ctx, gatewayhotquality.SpeedFirstCutoverReservationInput{
 			SystemAccountID:       scope.SystemAccountID,
@@ -1057,17 +1072,20 @@ func (l *v1DispatchLoop) speedFirstTotalTimeDeadlineDecision(
 	}
 	cutoverAllowed := false
 	if reservation != nil {
-		// 预占成功即确认切号：载荷与预留写入本轮状态，供
-		// settleTotalTimeCutoverError 还原账户与 elapsedMs。决策回调跑在
-		// transport timer goroutine 上（T301）：写入校验 generation，迟到回调
-		// 不把预留带进下一轮。
 		signal := &speedFirstTotalTimeCutoverSignal{
 			accountID:   account.ID,
 			accountName: account.Name,
 			thresholdMs: thresholdMs,
 			elapsedMs:   elapsedMs,
 		}
-		if l.recordSpeedFirstTotalTimeCutover(cycleGeneration, signal, reservation) {
+		if input.OnCutoverResult != nil {
+			input.OnCutoverResult(func(won bool) {
+				if !won || !l.recordSpeedFirstTotalTimeCutover(cycleGeneration, signal, reservation) {
+					reservation.Abort()
+				}
+			})
+			cutoverAllowed = true
+		} else if l.recordSpeedFirstTotalTimeCutover(cycleGeneration, signal, reservation) {
 			cutoverAllowed = true
 		} else {
 			reservation.Abort()
@@ -1141,7 +1159,7 @@ func (l *v1DispatchLoop) settleTotalTimeCutoverError(ctx context.Context, totalT
 			"dimension":   gatewayproxyhealth.LatencyDimensionTotalTime,
 			"thresholdMs": totalTimeout.TimeoutMs,
 		})
-		l.renderDispatchExhaustedWithMessage(ctx, totalTimeout.Message, "", "")
+		l.renderDispatchExhaustedWithMessage(ctx, totalTimeout.Message, "", "", "total_time_timeout")
 		return true
 	}
 	cutover := &gatewaydispatch.NormalRouteFirstByteCutoverError{

@@ -170,7 +170,7 @@ func TestSpeedFirstTotalTimeDeadlineDecisionErrorPropagation(t *testing.T) {
 		loop := totalDeadlineLoop(t, fake)
 		_, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 			gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
-			60_000, 60_500, loop.speedFirstDecisionsOf(),
+			60_000, gatewaydispatch.TotalTimeDeadlineDecisionInput{ElapsedMs: 60_500}, loop.speedFirstDecisionsOf(),
 			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 		if err == nil {
 			t.Fatal("降级查询错误必须透传")
@@ -183,7 +183,7 @@ func TestSpeedFirstTotalTimeDeadlineDecisionErrorPropagation(t *testing.T) {
 		loop := totalDeadlineLoop(t, fake)
 		_, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 			gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
-			60_000, 60_500, loop.speedFirstDecisionsOf(),
+			60_000, gatewaydispatch.TotalTimeDeadlineDecisionInput{ElapsedMs: 60_500}, loop.speedFirstDecisionsOf(),
 			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 		if err == nil {
 			t.Fatal("剩余候选评估错误必须透传")
@@ -202,7 +202,7 @@ func TestSpeedFirstTotalTimeDeadlineDecision(t *testing.T) {
 		// 语义（含总时间写出状态）由调用参数内的 begin 冻结。
 		action, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 			gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
-			120_000, 120_500, loop.speedFirstDecisionsOf(),
+			120_000, gatewaydispatch.TotalTimeDeadlineDecisionInput{ElapsedMs: 120_500}, loop.speedFirstDecisionsOf(),
 			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 		if err != nil {
 			t.Fatalf("决策错误 = %v", err)
@@ -309,7 +309,7 @@ func TestSpeedFirstTotalTimeDeadlineDecision(t *testing.T) {
 		loop := totalDeadlineLoop(t, fake)
 		_, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 			gatewaydispatch.AccountCandidate{ID: "acc_1"},
-			120_000, 120_500, loop.speedFirstDecisionsOf(),
+			120_000, gatewaydispatch.TotalTimeDeadlineDecisionInput{ElapsedMs: 120_500}, loop.speedFirstDecisionsOf(),
 			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 		if err == nil {
 			t.Fatal("慢采样错误必须透传")
@@ -601,7 +601,7 @@ func TestSpeedFirstTotalTimeDeadlineDecisionCompactionLane(t *testing.T) {
 	loop.c.engine.Concurrency = store
 	action, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 		gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
-		300_000, 300_500, loop.speedFirstDecisionsOf(),
+		300_000, gatewaydispatch.TotalTimeDeadlineDecisionInput{ElapsedMs: 300_500}, loop.speedFirstDecisionsOf(),
 		loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 	if err != nil {
 		t.Fatalf("决策错误 = %v", err)

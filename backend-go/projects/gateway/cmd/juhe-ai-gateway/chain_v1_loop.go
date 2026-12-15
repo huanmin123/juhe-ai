@@ -783,7 +783,7 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 				keyModelHandle := postVerdictKeyModelHandle(dispatched.KeyModelAttempt)
 				// 总时间兜底截止的响应轮软观察 timer（设计 6.3 采样点 1 的
 				// body 阶段承接）：transport 总时间 timer 只覆盖响应头之前的
-				// 请求阶段（startRequestPhaseTimer 的 responseReceived 守卫），
+				// 请求阶段（startRequestPhaseTimer 的头部阶段守卫），
 				// 响应头到达后的到期观察由本 timer 承接——只记慢样本（软观察
 				// 采样点 1），不中断当前响应轮；完成时采样点 2/3 由
 				// observeSpeedFirstResponseOutcome 承接。attempt 生命周期销毁：
@@ -858,6 +858,10 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 					postVerdictLockRecorder = l.c.engine.Locks
 				}
 				l.settlePostVerdictUpstreamAttempts(ctx, dispatched, handling, circuitHandle, keyModelHandle, postVerdictLockRecorder)
+				if handling.GatewayLocalFailure && handling.ErrorCode == gatewaydispatch.KeyModelPermitLostCode {
+					l.settleHotQualityTerminal(ctx, dispatched, handling)
+					return l.settleDispatchError(ctx, gatewaydispatch.ErrKeyModelPermitLost)
+				}
 				if handling.FirstByteDeadlineCutover {
 					// BUG-0241 留档收口：首字截止切号的本 attempt 以 timeout 终态
 					// 结算（Node catch 响应段 timeout 族；速度优先排序正依赖该
@@ -1263,7 +1267,7 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 	}
 	// 总时间兜底截止切号（设计 6.6）：transport 总时间 timer 到点决策确认切
 	// 号后销毁请求，NormalRouteTotalTimeTimeoutError 沿引擎错误通路原样上抛
-	// （引擎错误分类不识别该类型，unproven rethrow 透传），此处凭决策闭包写
+	// （引擎以独立策略码完成尝试审计），此处凭决策闭包写
 	// 下的载荷槽构造 cutover 消费（收窄到保留目标重派或耗尽退出）。首字截止
 	// 的分支在下方既有 errors.As 臂；两维度共享切号链与上限。
 	var totalTimeout *gatewaydispatch.NormalRouteTotalTimeTimeoutError
@@ -1306,6 +1310,40 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 		// 丢弃待确认来源失败（T372）。
 		l.discardClientIPAccountAvoidancePending(l.current, "request_aborted")
 		return true
+	}
+	if errors.Is(dispatchErr, gatewaydispatch.ErrKeyModelPermitLost) {
+		// 上游已收到请求，不能在本次请求内自动重放。已断开的客户端
+		// 已由上方已知错误出口处理，仍在线时沿用网关重试交接。
+		const code = gatewaydispatch.KeyModelPermitLostCode
+		message := gatewaydispatch.ErrKeyModelPermitLost.Error()
+		failure := gatewaypreauth.FailureResponseInput{
+			Req:             l.req,
+			Res:             l.res,
+			AuditCapture:    l.auditCapture,
+			UsageContext:    l.usageContextWithLastAttemptAccount(),
+			StartedAt:       l.startedAt,
+			StatusCode:      http.StatusServiceUnavailable,
+			ResponsePayload: gatewaypreauth.GatewayErrorPayloadOf("网关暂时不可用，请重试", "service_unavailable", gatewaypreauth.GatewayStreamClientRetryErrorCode),
+			Audit: gatewaypreauth.FailureAudit{
+				Outcome: gatewaypreauth.AuditOutcomeGatewayFailed, ErrorPhase: "dispatch",
+				ErrorCode: code, ErrorMessage: message,
+			},
+			FailureAttribution: "gateway_capacity",
+			UsageErrorMessage:  message,
+		}
+		if l.waitCommitState != nil && l.waitCommitState.SemanticCommitted {
+			// 已产生语义输出，不能再给同一响应附加错误体或发起重试。
+			interrupt, _ := newDownstreamInterrupt(l.res)
+			interrupt()
+			l.recordGatewayFailureWithoutResponse(failure)
+			l.confirmClientIPAccountAvoidanceAfterFinalFailure(context.WithoutCancel(ctx), l.current, "gateway_failure_response")
+			return true
+		}
+		handled := l.renderClientHandoffFailure(failure, code, gatewaypreauth.GatewayStreamClientRetryErrorCode, "", nil)
+		if handled {
+			l.confirmClientIPAccountAvoidanceAfterFinalFailure(context.WithoutCancel(ctx), l.current, "gateway_failure_response")
+		}
+		return handled
 	}
 	var wall *gatewaydispatch.GatewayRequestWallBudgetExhaustedError
 	if errors.As(dispatchErr, &wall) {
@@ -2089,6 +2127,7 @@ func (l *v1DispatchLoop) resolveRouteAction(ctx context.Context, initial gateway
 			if action.GroupFallbackAPIKeyRecord != nil {
 				actionAPIKeyRecord = action.GroupFallbackAPIKeyRecord
 			}
+			wasEnded := writableEndedOf(l.res)
 			fallback, err := l.c.preauth.PrepareAPIKeyGroupFallbackDispatchContext(ctx, gatewaypreauth.APIKeyGroupFallbackDispatchInput{
 				Req:                        l.req,
 				Res:                        l.res,
@@ -2111,6 +2150,9 @@ func (l *v1DispatchLoop) resolveRouteAction(ctx context.Context, initial gateway
 				RequestClientCompatibility: action.ClientStrategy.RequestClientCompatibility,
 				RoutePlanSnapshot:          action.RoutePlanSnapshot,
 			})
+			if l.stopCancelledFallback(ctx, fallback.Context.DispatchContext) {
+				return nil, nil
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -2119,15 +2161,55 @@ func (l *v1DispatchLoop) resolveRouteAction(ctx context.Context, initial gateway
 					result = fallback.Context
 					continue
 				}
-				// attempted && undefined: the fallback preflight completed or
-				// rejected the request (Node 481).
+				// 预检直接结束时，只有实际写出的失败响应才结算旧组 pending。
+				l.settleFallbackPreflightExit(ctx, wasEnded)
 				return nil, nil
 			}
 		}
-		l.finalizeRouteAction(action)
+		if l.stopCancelledFallback(ctx, nil) {
+			return nil, nil
+		}
+		wasEnded := writableEndedOf(l.res)
+		terminal := l.finalizeRouteAction(action)
+		if terminal || wasEnded || ctx.Err() != nil {
+			l.settleFallbackPreflightExit(ctx, wasEnded)
+		}
 		return nil, nil
 	}
 	return result.DispatchContext, nil
+}
+
+// stopCancelledFallback 处理旧组尚未交接时的请求取消。候选读取可以正常
+// 返回空结果，不能用 err 判断取消。此时新组的并发释放尚未注册到请求尾声。
+func (l *v1DispatchLoop) stopCancelledFallback(ctx context.Context, next *gatewaypreauth.DispatchContext) bool {
+	if l.current == nil || ctx.Err() == nil {
+		return false
+	}
+	if next != nil && next.ReleaseClientIPConcurrency != nil {
+		next.ReleaseClientIPConcurrency()
+	}
+	l.discardClientIPAccountAvoidancePending(l.current, "fallback_client_aborted")
+	if !writableEndedOf(l.res) {
+		l.c.preauth.HandleGatewayRequestKnownErrorResponse(gatewaypreauth.KnownErrorResponseInput{
+			Req: l.req, Res: l.res, AuditCapture: l.auditCapture, Err: ctx.Err(), Signal: ctx,
+		})
+	}
+	return true
+}
+
+// settleFallbackPreflightExit 统一处理路由动作和预检直接返回的失败响应。
+// 空结果也可能代表中止或没有响应，不能仅凭 Completed 确认。
+func (l *v1DispatchLoop) settleFallbackPreflightExit(ctx context.Context, wasEnded bool) {
+	if l.current == nil {
+		return
+	}
+	if ctx.Err() != nil || wasEnded {
+		l.discardClientIPAccountAvoidancePending(l.current, "fallback_client_aborted")
+		return
+	}
+	if l.res.StreamFailureWritten() || (l.res.HeadersSent() && l.res.StatusCode() >= http.StatusBadRequest) {
+		l.confirmClientIPAccountAvoidanceAfterFinalFailure(ctx, l.current, "fallback_preflight_failure")
+	}
 }
 
 // actionFallbackOptions mirrors the option bag Node passes from the route
@@ -2184,6 +2266,9 @@ func (l *v1DispatchLoop) switchToFallbackGroup(ctx context.Context, reason strin
 // 的代理分类压住，使 super proxy_exhausted 不可达（T331）。
 func (l *v1DispatchLoop) switchToFallbackGroupWithClassification(ctx context.Context, reason, classification string) (v1FallbackSwitch, error) {
 	current := l.current
+	if l.stopCancelledFallback(ctx, nil) {
+		return v1FallbackCompleted, nil
+	}
 	// 锁死窗口后备分组门（设计 §3.4 第 3 条）：请求级耗尽集里任一账号仍处于
 	// 锁死窗口（ENGAGED 且未到死亡窗口）时，禁止切组。读取失败按 fail-closed
 	// 处理（不得切组）；engine / Locks 未装配时保持既有行为。返回
@@ -2191,6 +2276,9 @@ func (l *v1DispatchLoop) switchToFallbackGroupWithClassification(ctx context.Con
 	if l.c != nil && l.c.engine != nil && l.c.engine.Locks != nil && len(l.exhaustedAccounts) > 0 {
 		exhaustedAccountIDs := stringSetKeys(l.exhaustedAccounts)
 		states, stateErr := l.c.engine.Locks.ListStatesAsync(ctx, exhaustedAccountIDs)
+		if l.stopCancelledFallback(ctx, nil) {
+			return v1FallbackCompleted, nil
+		}
 		if stateErr != nil {
 			l.auditCapture.AddGatewayMetadata("account_lock_fallback_denied", map[string]any{
 				"reason":              reason,
@@ -2248,6 +2336,7 @@ func (l *v1DispatchLoop) switchToFallbackGroupWithClassification(ctx context.Con
 		})
 		return v1FallbackNone, nil
 	}
+	wasEnded := writableEndedOf(l.res)
 	fallback, err := l.c.preauth.PrepareAPIKeyGroupFallbackDispatchContext(ctx, gatewaypreauth.APIKeyGroupFallbackDispatchInput{
 		Req:                        l.req,
 		Res:                        l.res,
@@ -2273,6 +2362,9 @@ func (l *v1DispatchLoop) switchToFallbackGroupWithClassification(ctx context.Con
 		ExcludedAccountIDs: l.exhaustedAccounts,
 		RoutePlanSnapshot:  current.RoutePlanSnapshot,
 	})
+	if l.stopCancelledFallback(ctx, fallback.Context.DispatchContext) {
+		return v1FallbackCompleted, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -2282,13 +2374,14 @@ func (l *v1DispatchLoop) switchToFallbackGroupWithClassification(ctx context.Con
 	// An empty fallback context means the fallback preflight completed the
 	// request (Node 630-633).
 	if isEmptyPreflightResult(fallback.Context) {
+		l.settleFallbackPreflightExit(ctx, wasEnded)
 		return v1FallbackCompleted, nil
 	}
 	next, err := l.resolveRouteAction(ctx, fallback.Context)
 	if err != nil {
 		return "", err
 	}
-	if next == nil {
+	if next == nil || l.stopCancelledFallback(ctx, next) {
 		return v1FallbackCompleted, nil
 	}
 	l.fallbackSwitches++
@@ -2373,11 +2466,11 @@ func (l *v1DispatchLoop) exhaustDispatchFailedAccountID(accountID string) {
 
 // renderDispatchExhaustedWithMessage 渲染速度优先耗尽的固定 503 契约
 // （Node UpstreamAttemptError transportFailureKind=timeout 的顶层 catch）。
-func (l *v1DispatchLoop) renderDispatchExhaustedWithMessage(ctx context.Context, message, accountID, accountName string) {
+func (l *v1DispatchLoop) renderDispatchExhaustedWithMessage(ctx context.Context, message, accountID, accountName, failureReason string) {
 	l.c.observability.Logger().Warn("gateway_dispatch_exhausted", map[string]any{
 		"event":                  "gateway_dispatch_exhausted",
 		"traceId":                l.traceID,
-		"failureReason":          "first_byte_timeout",
+		"failureReason":          failureReason,
 		"lastAttemptAccountId":   accountID,
 		"lastAttemptAccountName": accountName,
 		"endpoint":               l.current.UsageContext.Endpoint,
@@ -2470,7 +2563,7 @@ func (l *v1DispatchLoop) settleHotQualityTerminal(
 			FailureScope: "protocol_model",
 			Source:       "gateway_transport",
 		}
-	case handling.AlreadyFinalized:
+	case handling.AlreadyFinalized || handling.GatewayLocalFailure:
 		// 本地渲染族（网关本地失败 / 下游冲突 / neutral 终止）。
 		terminal = gatewaydispatch.HotQualityTerminal{
 			OutcomeClass: gatewaydispatch.HotQualityOutcomeUnknown,
@@ -3128,10 +3221,8 @@ func (c *gatewayChain) recordClientIPAccountTransportFailure(
 		if err := c.engine.ProxyHealth.RecordUpstreamFailureAsync(ctx, dispatched.Account, "upstream_transport_failure"); err != nil {
 			if c.observability != nil {
 				c.observability.Logger().Warn("gateway_upstream_bucket_failure_record_failed", map[string]any{
-					"event":     "gateway_upstream_bucket_failure_record_failed",
 					"traceId":   current.UsageContext.TraceID,
 					"accountId": dispatched.Account.ID,
-					"error":     err.Error(),
 				}, "上游传输失败写入共享桶失败")
 			}
 		}
@@ -3362,10 +3453,11 @@ func (l *v1DispatchLoop) confirmClientIPAccountAvoidanceAfterSuccess(ctx context
 
 // finalizeRouteAction mirrors the Node finalizeRouteAction: the route-action
 // failure / client-handoff / blocked / exhausted exits (routes.ts:373-432).
-func (l *v1DispatchLoop) finalizeRouteAction(action *gatewaypreauth.RouteAction) {
+// 仅普通失败响应返回 true。交接（包括无法断开时的 503 兜底）不确认来源失败。
+func (l *v1DispatchLoop) finalizeRouteAction(action *gatewaypreauth.RouteAction) bool {
 	res := l.res
 	if writableEndedOf(res) {
-		return
+		return false
 	}
 	if action.Failure != nil {
 		failure := action.Failure
@@ -3406,7 +3498,7 @@ func (l *v1DispatchLoop) finalizeRouteAction(action *gatewaypreauth.RouteAction)
 				},
 				FailureAttribution: failure.FailureAttribution,
 			}, "pre_commit_stream_failure", failure.ErrorCode, "route_action_temporarily_blocked_handoff", metadata)
-			return
+			return false
 		}
 		l.c.preauth.Responses.SendGatewayFailureResponse(gatewaypreauth.FailureResponseInput{
 			Req:             l.req,
@@ -3424,7 +3516,7 @@ func (l *v1DispatchLoop) finalizeRouteAction(action *gatewaypreauth.RouteAction)
 			},
 			FailureAttribution: failure.FailureAttribution,
 		})
-		return
+		return true
 	}
 	if action.Coordination.Outcome == gatewaypreauth.RouteOutcomeClientHandoff {
 		// Node 398-411: the client-handoff outcome renders the stream server
@@ -3437,7 +3529,7 @@ func (l *v1DispatchLoop) finalizeRouteAction(action *gatewaypreauth.RouteAction)
 			usageContext:   action.UsageContext,
 			clientStrategy: &action.ClientStrategy,
 		})
-		return
+		return false
 	}
 	temporarilyBlocked := action.Coordination.Outcome == "temporarily_blocked"
 	if temporarilyBlocked {
@@ -3461,7 +3553,7 @@ func (l *v1DispatchLoop) finalizeRouteAction(action *gatewaypreauth.RouteAction)
 			},
 			FailureScope: "upstream",
 		}, "pre_commit_stream_failure", gatewaypreauth.GatewayStreamClientRetryErrorCode, "", nil)
-		return
+		return false
 	}
 	// 终态：当前路由没有可用的上游账户，可以返回错误。
 	l.c.preauth.Responses.SendGatewayFailureResponse(gatewaypreauth.FailureResponseInput{
@@ -3480,6 +3572,7 @@ func (l *v1DispatchLoop) finalizeRouteAction(action *gatewaypreauth.RouteAction)
 		},
 		FailureScope: "upstream",
 	})
+	return true
 }
 
 // classifyGatewayDispatchExhaustion mirrors

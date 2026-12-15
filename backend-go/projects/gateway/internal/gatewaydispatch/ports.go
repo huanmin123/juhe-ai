@@ -137,6 +137,13 @@ type AttemptAuditSink interface {
 	RecordFailedDispatchAttempt(input FailedDispatchAttemptInput)
 }
 
+// PreparedAttemptAuditSink 在最终出站前完成可能阻塞的准备。
+// 返回的提交函数仅在允许出站时调用一次，未出站时直接丢弃。
+type PreparedAttemptAuditSink interface {
+	AttemptAuditSink
+	PrepareStartAttempt(context.Context, StartAttemptInput) func() string
+}
+
 // AuditCapture bundles the frozen G05 capture context with the dispatch
 // attempt-level surface. Methods delegate to the frozen context first; when
 // the frozen context itself implements AttemptAuditSink the sink override is
@@ -257,23 +264,25 @@ type FailureDispatcher interface {
 
 // FailedUpstreamResponseInput mirrors the handleFailedUpstreamResponse input.
 type FailedUpstreamResponseInput struct {
-	Req                                  *gatewaypreauth.GatewayRequest
-	RequestLane                          string
-	UsageContext                         gatewaypreauth.GatewayFailureUsageContext
-	AuditCapture                         AuditCapture
-	AuditAttemptID                       string
-	Account                              AccountCandidate
-	UpstreamURL                          string
-	Response                             *GatewayUpstreamResponse
-	RequestBody                          []byte
-	Settings                             gatewayruntimecache.GatewaySettings
-	AttemptStartedAt                     int64
-	AttemptIndex                         int
-	AuditAttemptIndex                    int
-	SessionAffinityKey                   string
-	LastAttempt                          *UpstreamAttempt
-	RequestClientCompatibility           string
-	ClientIPAccountAvoidance             gatewaypreauth.ClientIPAccountAvoidanceTracker
+	Req                        *gatewaypreauth.GatewayRequest
+	RequestLane                string
+	UsageContext               gatewaypreauth.GatewayFailureUsageContext
+	AuditCapture               AuditCapture
+	AuditAttemptID             string
+	Account                    AccountCandidate
+	UpstreamURL                string
+	Response                   *GatewayUpstreamResponse
+	RequestBody                []byte
+	Settings                   gatewayruntimecache.GatewaySettings
+	AttemptStartedAt           int64
+	AttemptIndex               int
+	AuditAttemptIndex          int
+	SessionAffinityKey         string
+	LastAttempt                *UpstreamAttempt
+	RequestClientCompatibility string
+	ClientIPAccountAvoidance   gatewaypreauth.ClientIPAccountAvoidanceTracker
+	// RecordBodyTransportFailure 接收有界失败体读取中已证实的传输中断；不影响 HTTP 决策。
+	RecordBodyTransportFailure           func(error)
 	AccountStateMutationEnabled          bool
 	AutomaticAccountStateMutationEnabled bool
 }
@@ -724,9 +733,12 @@ type ConcurrencySlot struct {
 	// 装配）；引擎对 nil 槽保持原 Release 行为。是否调用由引擎的未出站释放
 	// 路径决定，适配器不自行判断；speed-first 预留槽同样携带本闭包（T301
 	// 起不再例外）。
-	// 与 Release 按槽互斥：同一槽只允许调用其中一个（引擎包装用 sync.Once
-	// 收敛），适配器不承诺两者可先后调用。
+	// 与 Release、ReleaseUnusedRetryRPM 按槽互斥，同一槽至多释放一次。
 	ReleaseUnused func()
+	// ReleaseUnusedRetryRPM 释放槽并退还同槽后续已消费但未出站的一次 RPM；
+	// resetAtMs 必须来自该次 ConsumeRPM，窗口失效或为零时不退还。
+	// 与 Release 和 ReleaseUnused 按槽互斥，nil 表示不支持退还。
+	ReleaseUnusedRetryRPM func(resetAtMs int64)
 	// Refresh 续租已占位的槽租约（Redis 驱动；realtime 长连接 ping 周期调用）。
 	// nil 表示该驱动无租约（内存驱动），调用方无需处理。
 	Refresh func()

@@ -1,0 +1,163 @@
+t387_delivery_test.go:243: tier=default budget=1 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=464.132 model=gpt-5.6-sol known_cost_usd=0.010800000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=1 case=fallback_rescue status=503 A=1 B=0 delivered=false elapsed_ms=1.919 model=gpt-5.6-sol known_cost_usd=0.004400000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:assumed_failure_usage input:600 output:100}]
+t387_delivery_test.go:243: tier=default budget=1 case=both_transport_fail status=503 A=1 B=0 delivered=false elapsed_ms=0.984 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=default budget=1 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=1.153 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=default budget=1 unique_deliveries=1 outbound=4 known_failed=1 missing_usage=2 known_total_usd=0.015200000 known_cost_per_delivery_usd=0.015200000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=default budget=2 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.716 model=gpt-5.6-sol known_cost_usd=0.010800000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=2 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=156.522 model=gpt-5.6-sol known_cost_usd=0.015200000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=2 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=2.107 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=default budget=2 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=1.084 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=default budget=2 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.026000000 known_cost_per_delivery_usd=0.013000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=default budget=3 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.708 model=gpt-5.6-sol known_cost_usd=0.010800000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=3 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=0.981 model=gpt-5.6-sol known_cost_usd=0.015200000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=3 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=1.933 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=default budget=3 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.581 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=default budget=3 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.026000000 known_cost_per_delivery_usd=0.013000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=default budget=4 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.849 model=gpt-5.6-sol known_cost_usd=0.010800000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=4 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=1.178 model=gpt-5.6-sol known_cost_usd=0.015200000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=4 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=0.804 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=default budget=4 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.482 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=default budget=4 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.026000000 known_cost_per_delivery_usd=0.013000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=default budget=8 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.946 model=gpt-5.6-sol known_cost_usd=0.010800000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=8 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=0.978 model=gpt-5.6-sol known_cost_usd=0.015200000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=8 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=0.875 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=default budget=8 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.534 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=default budget=8 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.026000000 known_cost_per_delivery_usd=0.013000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=default budget=16 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=1.035 model=gpt-5.6-sol known_cost_usd=0.010800000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=16 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=0.828 model=gpt-5.6-sol known_cost_usd=0.015200000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=16 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=0.754 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=default budget=16 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=1.100 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=default budget=16 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.026000000 known_cost_per_delivery_usd=0.013000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=default budget=32 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.525 model=gpt-5.6-sol known_cost_usd=0.010800000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=32 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=0.816 model=gpt-5.6-sol known_cost_usd=0.015200000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=32 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=0.873 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=default budget=32 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=1.256 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=default budget=32 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.026000000 known_cost_per_delivery_usd=0.013000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=default budget=64 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.627 model=gpt-5.6-sol known_cost_usd=0.010800000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=64 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=0.951 model=gpt-5.6-sol known_cost_usd=0.015200000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:default kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=default budget=64 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=1.247 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=default budget=64 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.834 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:default kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=default budget=64 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.026000000 known_cost_per_delivery_usd=0.013000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=priority budget=1 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.509 model=gpt-5.6-sol known_cost_usd=0.021600000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=1 case=fallback_rescue status=503 A=1 B=0 delivered=false elapsed_ms=0.928 model=gpt-5.6-sol known_cost_usd=0.008800000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:assumed_failure_usage input:600 output:100}]
+t387_delivery_test.go:243: tier=priority budget=1 case=both_transport_fail status=503 A=1 B=0 delivered=false elapsed_ms=0.546 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=priority budget=1 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.610 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=priority budget=1 unique_deliveries=1 outbound=4 known_failed=1 missing_usage=2 known_total_usd=0.030400000 known_cost_per_delivery_usd=0.030400000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=priority budget=2 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=1.098 model=gpt-5.6-sol known_cost_usd=0.021600000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=2 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=1.072 model=gpt-5.6-sol known_cost_usd=0.030400000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=2 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=0.875 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=priority budget=2 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.502 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=priority budget=2 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.052000000 known_cost_per_delivery_usd=0.026000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=priority budget=3 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.970 model=gpt-5.6-sol known_cost_usd=0.021600000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=3 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=0.863 model=gpt-5.6-sol known_cost_usd=0.030400000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=3 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=0.894 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=priority budget=3 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.491 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=priority budget=3 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.052000000 known_cost_per_delivery_usd=0.026000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=priority budget=4 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=1.037 model=gpt-5.6-sol known_cost_usd=0.021600000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=4 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=0.909 model=gpt-5.6-sol known_cost_usd=0.030400000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=4 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=0.822 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=priority budget=4 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.951 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=priority budget=4 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.052000000 known_cost_per_delivery_usd=0.026000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=priority budget=8 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.527 model=gpt-5.6-sol known_cost_usd=0.021600000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=8 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=0.766 model=gpt-5.6-sol known_cost_usd=0.030400000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=8 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=1.224 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=priority budget=8 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.596 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=priority budget=8 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.052000000 known_cost_per_delivery_usd=0.026000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=priority budget=16 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.484 model=gpt-5.6-sol known_cost_usd=0.021600000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=16 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=1.071 model=gpt-5.6-sol known_cost_usd=0.030400000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=16 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=0.862 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=priority budget=16 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.569 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=priority budget=16 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.052000000 known_cost_per_delivery_usd=0.026000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=priority budget=32 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=1.064 model=gpt-5.6-sol known_cost_usd=0.021600000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=32 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=0.879 model=gpt-5.6-sol known_cost_usd=0.030400000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=32 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=0.846 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=priority budget=32 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.505 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=priority budget=32 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.052000000 known_cost_per_delivery_usd=0.026000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+t387_delivery_test.go:243: tier=priority budget=64 case=healthy_first status=200 A=1 B=0 delivered=true elapsed_ms=0.902 model=gpt-5.6-sol known_cost_usd=0.021600000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=64 case=fallback_rescue status=200 A=1 B=1 delivered=true elapsed_ms=0.771 model=gpt-5.6-sol known_cost_usd=0.030400000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:assumed_failure_usage input:600 output:100} {model:gpt-5.6-sol tier:priority kind:response_usage input:1200 output:300}]
+t387_delivery_test.go:243: tier=priority budget=64 case=both_transport_fail status=503 A=1 B=1 delivered=false elapsed_ms=0.816 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0} {model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:243: tier=priority budget=64 case=upstream_200_incomplete status=503 A=1 B=0 delivered=false elapsed_ms=0.816 model=gpt-5.6-sol known_cost_usd=0.000000000 usage_evidence=[{model:gpt-5.6-sol tier:priority kind:missing_usage input:0 output:0}]
+t387_delivery_test.go:259: tier=priority budget=64 unique_deliveries=2 outbound=6 known_failed=1 missing_usage=3 known_total_usd=0.052000000 known_cost_per_delivery_usd=0.026000000 pricing=static_openai model=gpt-5.6-sol failed_usage=mock_side_channel_assumption
+--- PASS: TestT387ClientDeliveryBudgetComparison (5.42s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_1 (0.47s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_1/healthy_first (0.47s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_1/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_1/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_1/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_2 (0.17s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_2/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_2/fallback_rescue (0.16s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_2/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_2/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_3 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_3/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_3/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_3/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_3/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_4 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_4/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_4/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_4/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_4/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_8 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_8/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_8/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_8/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_8/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_16 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_16/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_16/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_16/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_16/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_32 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_32/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_32/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_32/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_32/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_64 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_64/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_64/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_64/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/default/budget_64/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_1 (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_1/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_1/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_1/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_1/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_2 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_2/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_2/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_2/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_2/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_3 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_3/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_3/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_3/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_3/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_4 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_4/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_4/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_4/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_4/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_8 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_8/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_8/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_8/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_8/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_16 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_16/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_16/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_16/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_16/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_32 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_32/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_32/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_32/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_32/upstream_200_incomplete (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_64 (0.01s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_64/healthy_first (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_64/fallback_rescue (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_64/both_transport_fail (0.00s)
+--- PASS: TestT387ClientDeliveryBudgetComparison/priority/budget_64/upstream_200_incomplete (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/cmd/juhe-ai-gateway	6.163s
+exit=0 elapsed=9.42s

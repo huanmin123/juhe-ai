@@ -1,0 +1,215 @@
+go test -p 1 -mod=readonly -count=1 -timeout=240s -v -run ^TestT387(RetryGradient|CostFirstPairedDispatch|ConcurrentHealthP95|LayeredCostPair)$ ./internal/gatewaydispatch
+=== RUN   TestT387CostFirstPairedDispatch
+    t387_cost_test.go:138: PAIRED load=short fail_high=false rates=false first=low winner=low calls=1 success=true known_cost_usd=0.0008000000
+    t387_cost_test.go:138: PAIRED load=short fail_high=false rates=true first=high winner=high calls=1 success=true known_cost_usd=0.0005120000
+    t387_cost_test.go:138: PAIRED load=short fail_high=true rates=false first=low winner=low calls=1 success=true known_cost_usd=0.0008000000
+    t387_cost_test.go:138: PAIRED load=short fail_high=true rates=true first=high winner=low calls=2 success=true known_cost_usd=0.0008400000
+    t387_cost_test.go:138: PAIRED load=long fail_high=false rates=false first=low winner=low calls=1 success=true known_cost_usd=0.0044000000
+    t387_cost_test.go:138: PAIRED load=long fail_high=false rates=true first=high winner=high calls=1 success=true known_cost_usd=0.0015200000
+    t387_cost_test.go:138: PAIRED load=long fail_high=true rates=false first=low winner=low calls=1 success=true known_cost_usd=0.0044000000
+    t387_cost_test.go:138: PAIRED load=long fail_high=true rates=true first=high winner=low calls=2 success=true known_cost_usd=0.0044400000
+--- PASS: TestT387CostFirstPairedDispatch (0.00s)
+=== RUN   TestT387RetryGradient
+    t387_gradient_test.go:220: scenario budget=1 name=healthy success=true outbound=1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-00 limit=1 attempts=1 stage=same_account_retry
+    t387_gradient_test.go:220: scenario budget=1 name=same success=false outbound=1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId="" limit=1 attempts=1 stage=suppression_wait
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId="" limit=1 attempts=1 stage=engine_entry
+    t387_gradient_test.go:220: scenario budget=1 name=cross success=false outbound=1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-01 limit=1 attempts=1 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=1 name=second success=false outbound=1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-01 limit=1 attempts=1 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=1 name=third success=false outbound=1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-01 limit=1 attempts=1 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=1 name=fourth success=false outbound=1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-01 limit=1 attempts=1 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=1 name=eighth success=false outbound=1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-01 limit=1 attempts=1 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=1 name=sixteenth success=false outbound=1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-01 limit=1 attempts=1 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=1 name=thirtysecond success=false outbound=1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-01 limit=1 attempts=1 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=1 name=sixtyfourth success=false outbound=1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-01 limit=1 attempts=1 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=1 name=all_failed success=false outbound=1
+    t387_gradient_test.go:220: scenario budget=1 name=unavailable success=false outbound=0
+    t387_gradient_test.go:231: HEALTH_SAMPLES mode=gradient budget=1 sorted=[183.583µs 184.958µs 188.667µs 189.458µs 196.167µs 200.167µs 202.625µs 204.291µs 205.292µs 211.541µs 212.459µs 216.667µs 221.084µs 227.667µs 232.25µs 235.042µs 370.625µs 380µs 524.333µs 531.708µs]
+    t387_gradient_test.go:232: RESULT budget=1 successes=1 rescued=1 outbound=11 extra=11 known_failures=10 unknown=0 cost_usd=0.0012000000 cost_per_success=0.0012000000 healthy_p95_ms=0.524
+    t387_gradient_test.go:220: scenario budget=2 name=healthy success=true outbound=1
+    t387_gradient_test.go:220: scenario budget=2 name=same success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=2 name=cross success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=2 name=second success=true outbound=2
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-02 limit=2 attempts=2 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=2 name=third success=false outbound=2
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-02 limit=2 attempts=2 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=2 name=fourth success=false outbound=2
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-02 limit=2 attempts=2 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=2 name=eighth success=false outbound=2
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-02 limit=2 attempts=2 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=2 name=sixteenth success=false outbound=2
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-02 limit=2 attempts=2 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=2 name=thirtysecond success=false outbound=2
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-02 limit=2 attempts=2 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=2 name=sixtyfourth success=false outbound=2
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-02 limit=2 attempts=2 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=2 name=all_failed success=false outbound=2
+    t387_gradient_test.go:220: scenario budget=2 name=unavailable success=false outbound=0
+    t387_gradient_test.go:231: HEALTH_SAMPLES mode=gradient budget=2 sorted=[175.833µs 176.458µs 177.542µs 185.166µs 186.25µs 187.542µs 190.166µs 191.042µs 192.625µs 193.542µs 194.042µs 197.625µs 204.791µs 247.208µs 248.375µs 262.792µs 324.041µs 336.416µs 394.042µs 479.417µs]
+    t387_gradient_test.go:232: RESULT budget=2 successes=4 rescued=3 outbound=21 extra=10 known_failures=17 unknown=0 cost_usd=0.0038800000 cost_per_success=0.0009700000 healthy_p95_ms=0.394
+    t387_gradient_test.go:220: scenario budget=3 name=healthy success=true outbound=1
+    t387_gradient_test.go:220: scenario budget=3 name=same success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=3 name=cross success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=3 name=second success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=3 name=third success=true outbound=3
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-03 limit=3 attempts=3 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=3 name=fourth success=false outbound=3
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-03 limit=3 attempts=3 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=3 name=eighth success=false outbound=3
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-03 limit=3 attempts=3 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=3 name=sixteenth success=false outbound=3
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-03 limit=3 attempts=3 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=3 name=thirtysecond success=false outbound=3
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-03 limit=3 attempts=3 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=3 name=sixtyfourth success=false outbound=3
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-03 limit=3 attempts=3 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=3 name=all_failed success=false outbound=3
+    t387_gradient_test.go:220: scenario budget=3 name=unavailable success=false outbound=0
+    t387_gradient_test.go:231: HEALTH_SAMPLES mode=gradient budget=3 sorted=[171µs 174.084µs 177.5µs 178.25µs 182.042µs 184.042µs 186.458µs 188.208µs 189.792µs 191.208µs 193.209µs 193.459µs 195.291µs 198.958µs 198.958µs 242.666µs 374.458µs 409.5µs 423µs 433.083µs]
+    t387_gradient_test.go:232: RESULT budget=3 successes=5 rescued=1 outbound=28 extra=7 known_failures=23 unknown=0 cost_usd=0.0049200000 cost_per_success=0.0009840000 healthy_p95_ms=0.423
+    t387_gradient_test.go:220: scenario budget=4 name=healthy success=true outbound=1
+    t387_gradient_test.go:220: scenario budget=4 name=same success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=4 name=cross success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=4 name=second success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=4 name=third success=true outbound=3
+    t387_gradient_test.go:220: scenario budget=4 name=fourth success=true outbound=4
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-04 limit=4 attempts=4 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=4 name=eighth success=false outbound=4
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-04 limit=4 attempts=4 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=4 name=sixteenth success=false outbound=4
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-04 limit=4 attempts=4 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=4 name=thirtysecond success=false outbound=4
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-04 limit=4 attempts=4 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=4 name=sixtyfourth success=false outbound=4
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-04 limit=4 attempts=4 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=4 name=all_failed success=false outbound=4
+    t387_gradient_test.go:220: scenario budget=4 name=unavailable success=false outbound=0
+    t387_gradient_test.go:231: HEALTH_SAMPLES mode=gradient budget=4 sorted=[178.292µs 179.917µs 182.666µs 183.833µs 185.667µs 186.75µs 189.834µs 190.709µs 191µs 192.458µs 205.708µs 218.25µs 219.167µs 226.25µs 235.959µs 347.208µs 371.667µs 385.416µs 415.542µs 417.333µs]
+    t387_gradient_test.go:232: RESULT budget=4 successes=6 rescued=1 outbound=34 extra=6 known_failures=28 unknown=0 cost_usd=0.0059200000 cost_per_success=0.0009866667 healthy_p95_ms=0.415
+    t387_gradient_test.go:220: scenario budget=8 name=healthy success=true outbound=1
+    t387_gradient_test.go:220: scenario budget=8 name=same success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=8 name=cross success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=8 name=second success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=8 name=third success=true outbound=3
+    t387_gradient_test.go:220: scenario budget=8 name=fourth success=true outbound=4
+    t387_gradient_test.go:220: scenario budget=8 name=eighth success=true outbound=8
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-08 limit=8 attempts=8 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=8 name=sixteenth success=false outbound=8
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-08 limit=8 attempts=8 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=8 name=thirtysecond success=false outbound=8
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-08 limit=8 attempts=8 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=8 name=sixtyfourth success=false outbound=8
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-08 limit=8 attempts=8 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=8 name=all_failed success=false outbound=8
+    t387_gradient_test.go:220: scenario budget=8 name=unavailable success=false outbound=0
+    t387_gradient_test.go:231: HEALTH_SAMPLES mode=gradient budget=8 sorted=[183.459µs 185.208µs 187.5µs 188.375µs 189.5µs 189.833µs 193.417µs 203.5µs 204.583µs 207µs 214.875µs 215.458µs 222.208µs 248.083µs 286.292µs 287.5µs 390.666µs 426.458µs 490.083µs 512.209µs]
+    t387_gradient_test.go:232: RESULT budget=8 successes=7 rescued=1 outbound=54 extra=20 known_failures=42 unknown=5 cost_usd=0.0072800000 cost_per_success=0.0010400000 healthy_p95_ms=0.490
+    t387_gradient_test.go:220: scenario budget=16 name=healthy success=true outbound=1
+    t387_gradient_test.go:220: scenario budget=16 name=same success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=16 name=cross success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=16 name=second success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=16 name=third success=true outbound=3
+    t387_gradient_test.go:220: scenario budget=16 name=fourth success=true outbound=4
+    t387_gradient_test.go:220: scenario budget=16 name=eighth success=true outbound=8
+    t387_gradient_test.go:220: scenario budget=16 name=sixteenth success=true outbound=16
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-16 limit=16 attempts=16 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=16 name=thirtysecond success=false outbound=16
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-16 limit=16 attempts=16 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=16 name=sixtyfourth success=false outbound=16
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-16 limit=16 attempts=16 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=16 name=all_failed success=false outbound=16
+    t387_gradient_test.go:220: scenario budget=16 name=unavailable success=false outbound=0
+    t387_gradient_test.go:231: HEALTH_SAMPLES mode=gradient budget=16 sorted=[124.417µs 126.417µs 126.542µs 126.75µs 129.917µs 136.167µs 138.375µs 138.541µs 138.667µs 139.041µs 142.625µs 152.625µs 155.875µs 171.5µs 175.542µs 199.709µs 264.916µs 299.625µs 378.083µs 406.166µs]
+    t387_gradient_test.go:232: RESULT budget=16 successes=8 rescued=1 outbound=86 extra=32 known_failures=65 unknown=13 cost_usd=0.0090000000 cost_per_success=0.0011250000 healthy_p95_ms=0.378
+    t387_gradient_test.go:220: scenario budget=32 name=healthy success=true outbound=1
+    t387_gradient_test.go:220: scenario budget=32 name=same success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=32 name=cross success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=32 name=second success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=32 name=third success=true outbound=3
+    t387_gradient_test.go:220: scenario budget=32 name=fourth success=true outbound=4
+    t387_gradient_test.go:220: scenario budget=32 name=eighth success=true outbound=8
+    t387_gradient_test.go:220: scenario budget=32 name=sixteenth success=true outbound=16
+    t387_gradient_test.go:220: scenario budget=32 name=thirtysecond success=true outbound=32
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-32 limit=32 attempts=32 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=32 name=sixtyfourth success=false outbound=32
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-32 limit=32 attempts=32 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=32 name=all_failed success=false outbound=32
+    t387_gradient_test.go:220: scenario budget=32 name=unavailable success=false outbound=0
+    t387_gradient_test.go:231: HEALTH_SAMPLES mode=gradient budget=32 sorted=[138.917µs 139.708µs 141.667µs 141.959µs 146.208µs 149.958µs 149.958µs 152.209µs 164.291µs 171.167µs 173.917µs 175.375µs 178.791µs 181.25µs 191.167µs 191.417µs 193.417µs 393.667µs 431.125µs 539.375µs]
+    t387_gradient_test.go:232: RESULT budget=32 successes=9 rescued=1 outbound=134 extra=48 known_failures=103 unknown=22 cost_usd=0.0113200000 cost_per_success=0.0012577778 healthy_p95_ms=0.431
+    t387_gradient_test.go:220: scenario budget=64 name=healthy success=true outbound=1
+    t387_gradient_test.go:220: scenario budget=64 name=same success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=64 name=cross success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=64 name=second success=true outbound=2
+    t387_gradient_test.go:220: scenario budget=64 name=third success=true outbound=3
+    t387_gradient_test.go:220: scenario budget=64 name=fourth success=true outbound=4
+    t387_gradient_test.go:220: scenario budget=64 name=eighth success=true outbound=8
+    t387_gradient_test.go:220: scenario budget=64 name=sixteenth success=true outbound=16
+    t387_gradient_test.go:220: scenario budget=64 name=thirtysecond success=true outbound=32
+    t387_gradient_test.go:220: scenario budget=64 name=sixtyfourth success=true outbound=64
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=a-64 limit=64 attempts=64 stage=candidate_entry
+    t387_gradient_test.go:220: scenario budget=64 name=all_failed success=false outbound=64
+    t387_gradient_test.go:220: scenario budget=64 name=unavailable success=false outbound=0
+    t387_gradient_test.go:231: HEALTH_SAMPLES mode=gradient budget=64 sorted=[126.041µs 129.25µs 132.625µs 134.292µs 134.375µs 139µs 143.75µs 144.375µs 144.458µs 145.5µs 148.083µs 156µs 168.333µs 170.625µs 177.584µs 200.875µs 263.875µs 353.834µs 361.625µs 363.375µs]
+    t387_gradient_test.go:232: RESULT budget=64 successes=10 rescued=1 outbound=198 extra=64 known_failures=154 unknown=34 cost_usd=0.0141600000 cost_per_success=0.0014160000 healthy_p95_ms=0.361
+--- PASS: TestT387RetryGradient (0.11s)
+=== RUN   TestT387LayeredCostPair
+    t387_layers_test.go:195: LAYER model=gpt-5.5 protocol=responses tier=priority stage=follow fail_high=false rates=false first=low winner=low prior_calls=1 follow_calls=1 prior_cost_usd=0.00275000 follow_cost_usd=0.00275000 session_known_cost_usd=0.00550000
+    t387_layers_test.go:195: LAYER model=gpt-5.5 protocol=responses tier=priority stage=follow fail_high=false rates=true first=high winner=high prior_calls=1 follow_calls=1 prior_cost_usd=0.00275000 follow_cost_usd=0.00185000 session_known_cost_usd=0.00460000
+    t387_layers_test.go:195: LAYER model=gpt-5.5 protocol=responses tier=priority stage=follow fail_high=true rates=false first=low winner=low prior_calls=1 follow_calls=1 prior_cost_usd=0.00275000 follow_cost_usd=0.00275000 session_known_cost_usd=0.00550000
+    t387_layers_test.go:195: LAYER model=gpt-5.5 protocol=responses tier=priority stage=follow fail_high=true rates=true first=high winner=low prior_calls=1 follow_calls=2 prior_cost_usd=0.00275000 follow_cost_usd=0.00287500 session_known_cost_usd=0.00562500
+--- PASS: TestT387LayeredCostPair (0.00s)
+=== RUN   TestT387ConcurrentHealthP95
+=== RUN   TestT387ConcurrentHealthP95/budget_1
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=fail-01 limit=1 attempts=1 stage=candidate_entry
+    t387_overlap_test.go:148: HEALTH_SAMPLES mode=overlap budget=1 sorted=[52µs 52.792µs 55.5µs 56.25µs 57.125µs 57.458µs 57.459µs 58.541µs 59.25µs 60.375µs 69.083µs 71.667µs 78.709µs 78.916µs 81.167µs 89.666µs 99.417µs 103.791µs 141.292µs 253.292µs]
+    t387_overlap_test.go:149: OVERLAP budget=1 fail_outbound=1 healthy=20 overlapping=20 retry_attempts_sampled=0 healthy_p95_ms=0.141
+=== RUN   TestT387ConcurrentHealthP95/budget_2
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=fail-02 limit=2 attempts=2 stage=candidate_entry
+    t387_overlap_test.go:148: HEALTH_SAMPLES mode=overlap budget=2 sorted=[48.542µs 51.958µs 53.541µs 54.75µs 55.541µs 56.459µs 57.125µs 57.291µs 57.541µs 59µs 59.083µs 62.542µs 67.25µs 69.125µs 81.791µs 92.5µs 101.958µs 152.5µs 176.625µs 185.708µs]
+    t387_overlap_test.go:149: OVERLAP budget=2 fail_outbound=2 healthy=20 overlapping=20 retry_attempts_sampled=1 healthy_p95_ms=0.176
+=== RUN   TestT387ConcurrentHealthP95/budget_3
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=fail-03 limit=3 attempts=3 stage=candidate_entry
+    t387_overlap_test.go:148: HEALTH_SAMPLES mode=overlap budget=3 sorted=[48.958µs 51.375µs 53.792µs 54.625µs 55µs 55.417µs 56.916µs 58.291µs 58.334µs 58.5µs 58.541µs 60.292µs 60.458µs 60.708µs 66µs 68.458µs 69.041µs 82.75µs 101.125µs 132.958µs]
+    t387_overlap_test.go:149: OVERLAP budget=3 fail_outbound=3 healthy=20 overlapping=20 retry_attempts_sampled=2 healthy_p95_ms=0.101
+=== RUN   TestT387ConcurrentHealthP95/budget_4
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=fail-04 limit=4 attempts=4 stage=candidate_entry
+    t387_overlap_test.go:148: HEALTH_SAMPLES mode=overlap budget=4 sorted=[49.958µs 50.459µs 51.875µs 53.041µs 54.25µs 54.542µs 54.667µs 55.25µs 55.292µs 55.375µs 56.375µs 56.5µs 57.208µs 57.834µs 58.208µs 58.334µs 59.5µs 60.25µs 60.583µs 130.042µs]
+    t387_overlap_test.go:149: OVERLAP budget=4 fail_outbound=4 healthy=20 overlapping=20 retry_attempts_sampled=3 healthy_p95_ms=0.060
+=== RUN   TestT387ConcurrentHealthP95/budget_8
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=fail-08 limit=8 attempts=8 stage=candidate_entry
+    t387_overlap_test.go:148: HEALTH_SAMPLES mode=overlap budget=8 sorted=[49.875µs 53.666µs 54µs 54.75µs 55.042µs 58.292µs 62µs 64.333µs 68.208µs 68.625µs 75µs 77.375µs 84.5µs 86.5µs 87.791µs 100.792µs 122.208µs 136.167µs 204.375µs 210.833µs]
+    t387_overlap_test.go:149: OVERLAP budget=8 fail_outbound=8 healthy=20 overlapping=20 retry_attempts_sampled=7 healthy_p95_ms=0.204
+=== RUN   TestT387ConcurrentHealthP95/budget_16
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=fail-16 limit=16 attempts=16 stage=candidate_entry
+    t387_overlap_test.go:148: HEALTH_SAMPLES mode=overlap budget=16 sorted=[51.041µs 54.375µs 55.5µs 55.833µs 58.25µs 58.625µs 58.75µs 59.625µs 59.875µs 60µs 61.125µs 61.166µs 62.583µs 64.708µs 67.291µs 68.042µs 72µs 75.208µs 147.125µs 375.125µs]
+    t387_overlap_test.go:149: OVERLAP budget=16 fail_outbound=16 healthy=20 overlapping=20 retry_attempts_sampled=15 healthy_p95_ms=0.147
+=== RUN   TestT387ConcurrentHealthP95/budget_32
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=fail-32 limit=32 attempts=32 stage=candidate_entry
+    t387_overlap_test.go:148: HEALTH_SAMPLES mode=overlap budget=32 sorted=[47.875µs 51µs 51.833µs 51.834µs 52.084µs 52.167µs 52.917µs 53.291µs 54.458µs 56.834µs 60.292µs 60.416µs 62.583µs 68.042µs 81.333µs 91µs 93.25µs 93.542µs 121.083µs 154.209µs]
+    t387_overlap_test.go:149: OVERLAP budget=32 fail_outbound=32 healthy=20 overlapping=20 retry_attempts_sampled=20 healthy_p95_ms=0.121
+=== RUN   TestT387ConcurrentHealthP95/budget_64
+2026/12/15 14:46:36 WARN 请求内真实上游尝试次数已达安全上限，停止后续尝试 event=gateway_request_real_attempt_limit_exhausted accountId=fail-64 limit=64 attempts=64 stage=candidate_entry
+    t387_overlap_test.go:148: HEALTH_SAMPLES mode=overlap budget=64 sorted=[44.75µs 50.708µs 50.958µs 51.792µs 52.208µs 52.667µs 53.042µs 53.208µs 55.292µs 56.291µs 57.208µs 58.459µs 58.625µs 59µs 59.25µs 60.291µs 70.5µs 75.084µs 80.292µs 154.042µs]
+    t387_overlap_test.go:149: OVERLAP budget=64 fail_outbound=64 healthy=20 overlapping=20 retry_attempts_sampled=20 healthy_p95_ms=0.080
+--- PASS: TestT387ConcurrentHealthP95 (0.02s)
+    --- PASS: TestT387ConcurrentHealthP95/budget_1 (0.00s)
+    --- PASS: TestT387ConcurrentHealthP95/budget_2 (0.00s)
+    --- PASS: TestT387ConcurrentHealthP95/budget_3 (0.00s)
+    --- PASS: TestT387ConcurrentHealthP95/budget_4 (0.00s)
+    --- PASS: TestT387ConcurrentHealthP95/budget_8 (0.00s)
+    --- PASS: TestT387ConcurrentHealthP95/budget_16 (0.00s)
+    --- PASS: TestT387ConcurrentHealthP95/budget_32 (0.00s)
+    --- PASS: TestT387ConcurrentHealthP95/budget_64 (0.01s)
+PASS
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	0.635s
+exit=0 elapsed=2.02s

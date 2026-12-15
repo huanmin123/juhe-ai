@@ -42,6 +42,8 @@ type AccountConcurrencySlot struct {
 	// 占槽时预记的 1 次 RPM（T303②/T301，AI 账户每分钟请求上限设计
 	// §4.1/§4.4）。nil 表示驱动未接退还语义（测试装配），退回只释放并发。
 	ReleaseUnused func()
+	// ReleaseUnusedRetryRPM 释放槽并按本次续次消费的窗口退还 RPM。
+	ReleaseUnusedRetryRPM func(resetAtMs int64)
 }
 
 // AccountConcurrencyAcquireRequest carries the lane request (Node passes the
@@ -130,13 +132,14 @@ const (
 	cutoverReservationRelease cutoverReservationReleaseMode = iota
 	cutoverReservationAbort
 	cutoverReservationUnused
+	cutoverReservationUnusedRetryRPM
 )
 
 // Release mirrors release (idempotent): it releases the underlying acquired
 // slot exactly once, no matter whether the caller uses the reservation or the
 // transferred slot handle. 已派发/已转移的槽按设计只退并发，RPM 视为消耗。
 func (reservation *SpeedFirstCutoverReservation) Release() {
-	reservation.finish(cutoverReservationRelease)
+	reservation.finish(cutoverReservationRelease, 0)
 }
 
 // Abort 中止一个尚未被引擎 TakeForAccount 的预留（T301）：释放槽位并在同一
@@ -144,16 +147,21 @@ func (reservation *SpeedFirstCutoverReservation) Release() {
 // 已消费（TakeForAccount 成功）时槽所有权属于引擎，本方法不动槽也不退还，
 // 由引擎按真实出站与否选择 Release/ReleaseUnused。幂等。
 func (reservation *SpeedFirstCutoverReservation) Abort() {
-	reservation.finish(cutoverReservationAbort)
+	reservation.finish(cutoverReservationAbort, 0)
 }
 
 // ReleaseUnused 释放一个已被引擎 take、但尚未发生真实出站的槽（T301/T303②）：
 // 释放槽位并退还占槽预记的 1 次 RPM。由引擎的未出站释放包装调用；幂等。
 func (reservation *SpeedFirstCutoverReservation) ReleaseUnused() {
-	reservation.finish(cutoverReservationUnused)
+	reservation.finish(cutoverReservationUnused, 0)
 }
 
-func (reservation *SpeedFirstCutoverReservation) finish(mode cutoverReservationReleaseMode) {
+// ReleaseUnusedRetryRPM 释放已 take 的槽并退还未出站的续次消费。
+func (reservation *SpeedFirstCutoverReservation) ReleaseUnusedRetryRPM(resetAtMs int64) {
+	reservation.finish(cutoverReservationUnusedRetryRPM, resetAtMs)
+}
+
+func (reservation *SpeedFirstCutoverReservation) finish(mode cutoverReservationReleaseMode, resetAtMs int64) {
 	reservation.mu.Lock()
 	if reservation.released {
 		reservation.mu.Unlock()
@@ -165,10 +173,13 @@ func (reservation *SpeedFirstCutoverReservation) finish(mode cutoverReservationR
 		return
 	}
 	reservation.released = true
-	refund := mode != cutoverReservationRelease
 	slot := reservation.underlyingSlot
 	reservation.mu.Unlock()
-	if refund && slot.ReleaseUnused != nil {
+	if mode == cutoverReservationUnusedRetryRPM && slot.ReleaseUnusedRetryRPM != nil {
+		slot.ReleaseUnusedRetryRPM(resetAtMs)
+		return
+	}
+	if (mode == cutoverReservationAbort || mode == cutoverReservationUnused) && slot.ReleaseUnused != nil {
 		slot.ReleaseUnused()
 		return
 	}
@@ -236,10 +247,11 @@ func createCutoverReservation(
 	reservation := &SpeedFirstCutoverReservation{targetAccountID: target.ID}
 	reservation.underlyingSlot = slot
 	reservation.reservedSlot = AccountConcurrencySlot{
-		Key:           slot.Key,
-		Lane:          slot.Lane,
-		Release:       reservation.Release,
-		ReleaseUnused: reservation.ReleaseUnused,
+		Key:                   slot.Key,
+		Lane:                  slot.Lane,
+		Release:               reservation.Release,
+		ReleaseUnused:         reservation.ReleaseUnused,
+		ReleaseUnusedRetryRPM: reservation.ReleaseUnusedRetryRPM,
 	}
 	return reservation
 }

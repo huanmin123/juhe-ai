@@ -573,3 +573,19 @@ func deadlineMsPtr(deadline *gatewayrouting.NormalRouteAttemptFirstByteDeadline)
 }
 
 func boolPtr(value bool) *bool { return &value }
+
+// prepareAttemptAudit splits blocking audit preparation from its in-memory
+// commit where the sink supports it. Legacy sinks retain their original call.
+func prepareAttemptAudit(ctx context.Context, c AuditCapture, input StartAttemptInput) func() string {
+	sink, _ := c.Context.(AttemptAuditSink)
+	if sink == nil {
+		sink = c.Sink
+	}
+	if sink == nil {
+		return func() string { return "" }
+	}
+	if prepared, ok := sink.(PreparedAttemptAuditSink); ok {
+		return prepared.PrepareStartAttempt(ctx, input)
+	}
+	return func() string { return sink.StartAttempt(input) }
+}

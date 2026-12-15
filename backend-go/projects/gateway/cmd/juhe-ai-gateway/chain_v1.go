@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -530,6 +531,26 @@ func applyDispatchedEffectiveUsageFacts(context *gatewaypreauth.DispatchContext,
 	context.UsageContext.EffectiveReasoningEffort = dispatched.EffectiveReasoningEffort
 }
 
+// HTTP 正文仍受前台许可约束。只将已确认的失租取消转成网关错误，
+// 真实 EOF、超时、连接重置和下游取消均沿用原有归因。
+type permitAwareResponseBody struct {
+	io.ReadCloser
+	client context.Context
+	lost   <-chan struct{}
+}
+
+func (b *permitAwareResponseBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, context.Canceled) && b.client.Err() == nil {
+		select {
+		case <-b.lost:
+			return n, gatewaydispatch.ErrKeyModelPermitLost
+		default:
+		}
+	}
+	return n, err
+}
+
 // handleUpstreamResponse mirrors handleStreamUpstreamResponse /
 // handleNonStreamUpstreamResponse + finalizeHandledUpstreamResponse. It
 // returns the handling result so the dispatch loop can consume a
@@ -601,7 +622,11 @@ func (c *gatewayChain) handleUpstreamResponse(
 	dispatched.UpstreamResponseModelSlot.Bind(func(model string) {
 		responseSnapshot.UpstreamResponseModel = model
 	})
-	responseSnapshot.Body = gatewayresponse.NewReaderUpstreamBody(ctx, upstream.Body)
+	body := upstream.Body
+	if dispatched.KeyModelAttempt != nil && upstream.OK() && body != nil {
+		body = &permitAwareResponseBody{ReadCloser: body, client: ctx, lost: dispatched.KeyModelAttempt.PermitLost()}
+	}
+	responseSnapshot.Body = gatewayresponse.NewReaderUpstreamBody(ctx, body)
 	// 响应层超时锚点对齐 Node routes.ts:1574/:1604 的 attemptStartedAt
 	// （从 dispatch 结果解构）：首字/语义结果/生命周期预算按每个 attempt 的
 	// 开始时刻独立计量，不共享请求级起点——否则第一个账户耗掉的时间直接从
@@ -752,6 +777,16 @@ func (c *gatewayChain) handleUpstreamResponse(
 		handling, err = gatewayresponse.HandleNonStreamUpstreamResponse(*input)
 	}
 	if err != nil {
+		if errors.Is(err, gatewaydispatch.ErrKeyModelPermitLost) && ctx.Err() == nil {
+			input.AuditCapture.CompleteAttempt(input.AuditAttemptID, gatewayresponse.AttemptAuditInput{
+				StatusCode: responseSnapshot.Status, ResponseHeaders: responseSnapshot.Header,
+				ErrorPhase: "gateway_local_dispatch", ErrorCode: gatewaydispatch.KeyModelPermitLostCode,
+				ErrorMessage: gatewaydispatch.ErrKeyModelPermitLost.Error(),
+			})
+			return gatewayresponse.UpstreamResponseHandlingResult{
+				GatewayLocalFailure: true, ErrorCode: gatewaydispatch.KeyModelPermitLostCode,
+			}
+		}
 		// 速度优先非流式首字截止竞速的 configured_deadline abort（Node
 		// routes.ts catch 响应段的 deadline 分支）：凭尝试协调器转移的切换
 		// 预留转 cutover verdict，由 dispatch loop 的

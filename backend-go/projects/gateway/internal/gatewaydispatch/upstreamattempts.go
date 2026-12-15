@@ -24,6 +24,9 @@ type AttemptInput struct {
 	Body                       []byte
 	TimeoutProfile             gatewayrouting.GatewayTimeoutProfile
 	AttemptStartedAt           int64
+	BeforeSend                 func(context.Context, *gatewayupstream.UpstreamRequestOptions, int64) error
+	OnPreparationAborted       func(int64)
+	PreparationDeadlineAtMs    *int64
 	Signal                     context.Context
 	RequestClientCompatibility string
 	FirstByteDeadlineMs        *int64
@@ -60,11 +63,12 @@ func (e *Engine) PerformUpstreamRequestAttempt(ctx context.Context, input Attemp
 		inspectionSignal = ctx
 	}
 	fallback, fallbackErr := applyGrokAccessDeniedFallback(grokAccessDeniedFallbackInput{
-		UpstreamURL: input.UpstreamURL,
-		Headers:     headers,
-		Body:        upstreamBody,
-		Response:    response,
-		Signal:      inspectionSignal,
+		UpstreamURL:    input.UpstreamURL,
+		Headers:        headers,
+		Body:           upstreamBody,
+		Response:       response,
+		Signal:         inspectionSignal,
+		RequestContext: ctx,
 		RequestFallback: func(fallbackURL string, fallbackHeaders http.Header) (*GatewayUpstreamResponse, error) {
 			return e.requestUpstreamForAttempt(ctx, input, fallbackHeaders, upstreamBody, fallbackURL)
 		},
@@ -113,6 +117,9 @@ func (e *Engine) requestUpstreamForAttempt(
 	}
 	return RequestUpstream(ctx, upstreamURL, UpstreamRequestOptions{
 		Method:                     input.Req.MethodUpper(),
+		BeforeSend:                 input.BeforeSend,
+		OnPreparationAborted:       input.OnPreparationAborted,
+		PreparationDeadlineAtMs:    input.PreparationDeadlineAtMs,
 		Header:                     headers,
 		Body:                       upstreamBody,
 		ProxyURL:                   derefStringPtr(input.Account.ProxyURL),

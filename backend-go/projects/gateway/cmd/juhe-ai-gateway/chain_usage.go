@@ -258,10 +258,18 @@ type chainAttemptAuditSink struct {
 }
 
 func (s chainAttemptAuditSink) StartAttempt(input gatewaydispatch.StartAttemptInput) string {
+	return s.prepareStartAttempt(nil, input)()
+}
+
+func (s chainAttemptAuditSink) PrepareStartAttempt(ctx context.Context, input gatewaydispatch.StartAttemptInput) func() string {
+	return s.prepareStartAttempt(ctx, input)
+}
+
+func (s chainAttemptAuditSink) prepareStartAttempt(ctx context.Context, input gatewaydispatch.StartAttemptInput) func() string {
 	if s.capture == nil {
-		return ""
+		return func() string { return "" }
 	}
-	return s.capture.StartAttempt(gatewayusage.StartAttemptInput{
+	converted := gatewayusage.StartAttemptInput{
 		Account:      usageModelAccountOf(input.Account),
 		AttemptIndex: input.AttemptIndex,
 		UpstreamURL:  input.UpstreamURL,
@@ -273,7 +281,11 @@ func (s chainAttemptAuditSink) StartAttempt(input gatewaydispatch.StartAttemptIn
 		// 3.5：尝试级审计行 group_id 按所服务账号 BoundGroupID 显式覆盖
 		// （超级分组按成员账号记账），空回落请求级窗口组快照。
 		GroupIDOverride: usageAccountGroupIDOverride(input.Account),
-	})
+	}
+	if ctx == nil {
+		return func() string { return s.capture.StartAttempt(converted) }
+	}
+	return s.capture.PrepareStartAttempt(ctx, converted)
 }
 
 func (s chainAttemptAuditSink) CompleteAttempt(attemptID string, input gatewaydispatch.CompleteAttemptInput) {

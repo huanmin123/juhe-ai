@@ -222,11 +222,16 @@ type GatewayResponseWriter interface {
 // writer.
 type TrackingWriter struct {
 	http.ResponseWriter
-	status      int
-	wroteHeader bool
-	ended       bool
-	destroyed   bool
+	status               int
+	wroteHeader          bool
+	ended                bool
+	destroyed            bool
+	streamFailureWritten bool
 }
+
+// StreamFailureWritten 记录已经提交响应头后实际写出的协议失败帧。
+// 流式心跳可能先提交 HTTP 200，单看状态码无法判断预检是否以失败结束。
+func (w *TrackingWriter) StreamFailureWritten() bool { return w.streamFailureWritten }
 
 // NewTrackingWriter wraps a response writer.
 func NewTrackingWriter(w http.ResponseWriter) *TrackingWriter {
@@ -387,7 +392,10 @@ func SendGatewayErrorResponse(w GatewayResponseWriter, statusCode int, payload G
 	if IsOpenAIStreamContentType(contentType) {
 		failureEvent := WriteGatewayStreamFailureEvent(responsePayload.Error.Message, responsePayload.Error.Code, options.Protocol, options.DownstreamProtocol)
 		if failureEvent != nil {
-			_, _ = w.Write(failureEvent)
+			n, err := w.Write(failureEvent)
+			if tracking, ok := w.(*TrackingWriter); ok && err == nil && n == len(failureEvent) {
+				tracking.streamFailureWritten = true
+			}
 		}
 	}
 	if tracking, ok := w.(*TrackingWriter); ok {

@@ -117,15 +117,14 @@ func (h *attemptErrorHarness) errorContext(account AccountCandidate, failure err
 		resultRef:              &result,
 	}
 	errorCtx := upstreamAttemptErrorContext{
-		loop:                          loop,
-		account:                       account,
-		attemptFailure:                failure,
-		upstreamURL:                   "https://upstream.example/v1/chat/completions",
-		attemptStartedAt:              gatewayupstream.NowMs(),
-		auditAttemptID:                "audit-1",
-		hotQualityAttempt:             &hotQualityAttemptHandle{},
-		firstByteDeadlineTriggeredRef: atomicBoolPtr(false),
-		dispatchAttemptIdentity:       gatewayDispatchIdentityForTest(),
+		loop:                    loop,
+		account:                 account,
+		attemptFailure:          failure,
+		upstreamURL:             "https://upstream.example/v1/chat/completions",
+		attemptStartedAt:        gatewayupstream.NowMs(),
+		auditAttemptID:          "audit-1",
+		hotQualityAttempt:       &hotQualityAttemptHandle{},
+		dispatchAttemptIdentity: gatewayDispatchIdentityForTest(),
 	}
 	if mutate != nil {
 		mutate(&errorCtx)
@@ -135,12 +134,6 @@ func (h *attemptErrorHarness) errorContext(account AccountCandidate, failure err
 }
 
 func ptrBool(value bool) *bool { return &value }
-
-func atomicBoolPtr(value bool) *atomic.Bool {
-	result := &atomic.Bool{}
-	result.Store(value)
-	return result
-}
 
 func TestHandleUpstreamAttemptErrorRethrowsWallBudget(t *testing.T) {
 	harness := newAttemptErrorHarness(t)
@@ -854,30 +847,10 @@ func TestDispatchResponsePrecommitDeadlinePopulated(t *testing.T) {
 	}
 }
 
-// TestFirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead（T301 复审
-// R-1）：首字截止处理器跑在 transport timer goroutine 上写标志，主 goroutine
-// 的错误结算同时读；字段必须是原子类型，否则该交错构成数据竞争。用例只锁
-// 语义可并发执行，-race 下无报告。
+// T301 并发回归。计时器已开始决策且尚未返回时，真实传输失败先到。
+// 观察标志只用于决策去重，失败结算不应等待或读取它来决定是否重试。
 func TestFirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead(t *testing.T) {
-	harness := newAttemptErrorHarness(t)
-	triggered := atomicBoolPtr(false)
-	var writer sync.WaitGroup
-	writer.Add(1)
-	go func() {
-		defer writer.Done()
-		for index := 0; index < 2000; index++ {
-			triggered.Store(index%2 == 0)
-		}
-	}()
-	for index := 0; index < 50; index++ {
-		_, _, _, err := harness.errorContext(testAccounts("a-1")[0], errors.New("upstream transport failed"), func(c *upstreamAttemptErrorContext) {
-			c.firstByteDeadlineTriggeredRef = triggered
-		})
-		if err != nil {
-			t.Fatalf("error context: %v", err)
-		}
-	}
-	writer.Wait()
+	testSoftFailureRetry(t, "eof", true)
 }
 
 // partsErrorDriver 覆盖请求部件构建以注入准备错误（可按账户限定）。

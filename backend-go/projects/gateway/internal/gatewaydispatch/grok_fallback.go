@@ -10,6 +10,7 @@ package gatewaydispatch
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -40,6 +41,7 @@ type grokAccessDeniedFallbackInput struct {
 	Body                  []byte
 	Response              *GatewayUpstreamResponse
 	Signal                context.Context
+	RequestContext        context.Context
 	BodyInspectionTimeout time.Duration
 	RequestFallback       func(url string, headers http.Header) (*GatewayUpstreamResponse, error)
 }
@@ -81,6 +83,25 @@ func applyGrokAccessDeniedFallback(input grokAccessDeniedFallbackInput) (grokAcc
 	}
 	fallbackResponse, err := input.RequestFallback(fallbackURL, fallbackHeaders)
 	if err != nil {
+		var aborted *UpstreamRequestAbortedError
+		if errors.As(err, &aborted) && (grokContextCancelled(input.Signal) || grokContextCancelled(input.RequestContext)) {
+			if original.Body != nil {
+				_ = original.Body.Close()
+			}
+			if fallbackResponse != nil && fallbackResponse.Body != nil {
+				_ = fallbackResponse.Body.Close()
+			}
+			return grokAccessDeniedFallbackResult{}, &UpstreamRequestAbortedError{Message: aborted.Message, UpstreamRequestStarted: true}
+		}
+		if isGrokFallbackDispatchControl(err) {
+			if original.Body != nil {
+				_ = original.Body.Close()
+			}
+			if fallbackResponse != nil && fallbackResponse.Body != nil {
+				_ = fallbackResponse.Body.Close()
+			}
+			return grokAccessDeniedFallbackResult{}, err
+		}
 		return grokAccessDeniedFallbackResult{Response: original}, nil
 	}
 	if fallbackResponse == nil || !fallbackResponse.OK() {
@@ -93,6 +114,18 @@ func applyGrokAccessDeniedFallback(input grokAccessDeniedFallbackInput) (grokAcc
 		_ = original.Body.Close()
 	}
 	return grokAccessDeniedFallbackResult{Response: fallbackResponse, UsedFallback: true}, nil
+}
+
+func grokContextCancelled(ctx context.Context) bool {
+	return ctx != nil && ctx.Err() != nil
+}
+
+// 调度中止和墙钟是本次逻辑尝试的控制信号，不能降级成初始 403。
+func isGrokFallbackDispatchControl(err error) bool {
+	var firstByte *GatewayFirstByteTimeoutError
+	var wall *GatewayRequestWallBudgetExhaustedError
+	return (errors.As(err, &firstByte) && firstByte.Source == FirstByteTimeoutSourceConfiguredDeadline) ||
+		IsNormalRouteTotalTimeTimeoutError(err) || IsGatewayResponsePrecommitDeadlineError(err) || errors.As(err, &wall)
 }
 
 func isGrokAccessDeniedFallbackCandidate(input grokAccessDeniedFallbackInput) bool {

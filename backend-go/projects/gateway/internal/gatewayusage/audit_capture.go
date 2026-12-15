@@ -681,94 +681,132 @@ type RecordFailedDispatchAttemptInput struct {
 // StartAttempt mirrors startAttempt: account context binding and
 // upstream_request payload capture.
 func (c *AuditCaptureContext) StartAttempt(input StartAttemptInput) string {
+	return c.prepareStartAttempt(nil, input)()
+}
+
+// PrepareStartAttempt 计算可能阻塞的定价和 payload 投影，不修改捕获状态。
+// 返回闭包只在确认实际出站后调用，届时绑定上下文并记录尝试。
+func (c *AuditCaptureContext) PrepareStartAttempt(ctx context.Context, input StartAttemptInput) func() string {
+	return c.prepareStartAttempt(ctx, input)
+}
+
+func (c *AuditCaptureContext) prepareStartAttempt(ctx context.Context, input StartAttemptInput) func() string {
 	if !c.IsEnabled() {
-		return ""
+		return func() string { return "" }
 	}
 	requestedModel := firstNonEmpty(input.Model, c.input.Model)
 	sourceFamily := firstNonEmpty(input.SourceEndpointFamily, c.inputSourceEndpointFamilyHint())
-	accounting := c.auditModelAccounting(input.Account, requestedModel, sourceFamily)
-	c.BindContext(AuditGatewayContext{ProviderCode: input.Account.ProviderCode})
-	c.BindContext(AuditGatewayContext{
-		UpstreamModel:          accounting.upstreamModel,
-		PricingModel:           accounting.pricingModel,
-		PricingStatus:          accounting.pricingStatus,
-		PricingStatusReason:    accounting.pricingStatusReason,
-		ModelMappingApplied:    accounting.modelMappingApplied,
-		ModelMappingSource:     accounting.modelMappingSource,
-		ModelMatchMode:         accounting.modelMatchMode,
-		SourceEndpointFamily:   accounting.sourceEndpointFamily,
-		UpstreamEndpointFamily: accounting.upstreamEndpointFamily,
-	})
-	c.BindContext(AuditGatewayContext{AccountID: input.Account.ID})
-	nowMs := c.clockMs()
-	tempID := "attempt_" + itoa(input.AttemptIndex) + "_" + itoa64(nowMs) + "_" + randomHex6()
-	attempt := AuditLogAttemptInput{
-		ID:                          "audatt_" + itoa64(nowMs) + "_" + newUUID(),
-		TempID:                      tempID,
-		AttemptIndex:                input.AttemptIndex,
-		AccountID:                   input.Account.ID,
-		AccountOwnerSystemAccountID: input.Account.UsageAccess.AccountOwnerSystemAccountID,
-		// 3.5：尝试级 group_id 优先取显式账号组覆盖（merge 按账号记账），
-		// 空回落请求级窗口组快照。
-		GroupID:                firstNonEmpty(input.GroupIDOverride, c.gatewayContextSnapshot().GroupID),
-		MemberGroupID:          firstNonEmpty(input.GroupIDOverride, c.gatewayContextSnapshot().GroupID),
-		ProxyURL:               SanitizeURLCredentialsForLog(input.Account.ProxyURL),
-		ProviderCode:           input.Account.ProviderCode,
-		Model:                  requestedModel,
-		UpstreamModel:          accounting.upstreamModel,
-		PricingModel:           accounting.pricingModel,
-		PricingStatus:          accounting.pricingStatus,
-		PricingStatusReason:    accounting.pricingStatusReason,
-		ModelMappingApplied:    accounting.modelMappingApplied,
-		ModelMappingSource:     accounting.modelMappingSource,
-		ModelMatchMode:         accounting.modelMatchMode,
-		SourceEndpointFamily:   accounting.sourceEndpointFamily,
-		UpstreamEndpointFamily: accounting.upstreamEndpointFamily,
-		UpstreamMethod:         input.Method,
-		UpstreamURL:            orUnknown(SanitizeURLCredentialsForLog(input.UpstreamURL)),
-		StartedAt:              msToIso(nowMs),
+	accounting := c.auditModelAccountingContext(ctx, input.Account, requestedModel, sourceFamily)
+	if ctx != nil && ctx.Err() != nil {
+		return func() string { return "" }
 	}
-	c.mu.Lock()
-	c.attempts = append(c.attempts, attempt)
-	requestPayload := &AuditLogPayloadInput{
-		AttemptTempID:   tempID,
-		PartType:        AuditPartUpstreamRequest,
-		Headers:         input.Headers,
-		HasBody:         input.HasBody,
-		Body:            input.Body,
-		ContentType:     headerMapValue(input.Headers, "content-type"),
+	requestPayload := AuditLogPayloadInput{
+		PartType: AuditPartUpstreamRequest, Headers: input.Headers, HasBody: input.HasBody,
+		Body: input.Body, ContentType: headerMapValue(input.Headers, "content-type"),
 		ContentEncoding: headerMapValue(input.Headers, "content-encoding"),
 	}
 	if input.HasBody && len(input.Body) > 0 {
-		// DD-D5（2026-10-31）：内联 SHA-256 按 auditInlineSha256MaxBytes（1MB）
-		// 设门（Node sha256BufferIfSmall，capture.service.ts:820-821）——超限
-		// body 不在请求路径内联计算摘要，BodySha256 留空：保留到落库的 body
-		// 由 blob 持久化侧补算同一摘要，被省略的 body 与 OmitPayloadBodies 的
-		// 同款 1MB 门对齐。≤1MB 照旧内联，L2 负面缓存的 bodySha256 取值点
-		// （ClientRequestBodySha256 / 请求级提前耗尽设计 §5）不受影响。
 		if len(input.Body) <= AuditInlineSha256MaxBytes {
 			requestPayload.BodySha256 = sha256Hex(input.Body)
 		}
 		size := len(input.Body)
 		requestPayload.RawBodySizeBytes = &size
 	}
-	state := &AuditAttemptState{
-		TempID:         tempID,
-		Attempt:        attempt,
-		RequestPayload: requestPayload,
-		StartedAtMs:    nowMs,
+	var preparedRequest preparedAuditPayload
+	var preparedClient preparedAuditPayload
+	if c.capturePayloadBodies {
+		preparedRequest = c.prepareAuditPayload(requestPayload)
 	}
-	c.activeAttempts[tempID] = state
-	shouldCapture := c.shouldCaptureSuccessPayloadsLocked()
-	if shouldCapture {
-		state.RequestPayloadCaptured = true
-	}
+	c.mu.Lock()
+	clientRequestPayloadCaptured := c.clientRequestPayloadCaptured
 	c.mu.Unlock()
-	if shouldCapture {
-		c.addClientRequestPayload()
-		c.addPayload(*requestPayload)
+	if c.capturePayloadBodies && !clientRequestPayloadCaptured && len(c.input.RawBody) <= c.activeCaptureMaxBytes {
+		client := AuditLogPayloadInput{
+			PartType: AuditPartClientRequest, Headers: c.input.RequestHeaders,
+			HasBody: c.input.RawBody != nil, Body: c.input.RawBody,
+			ContentType:     headerMapValue(c.input.RequestHeaders, "content-type"),
+			ContentEncoding: headerMapValue(c.input.RequestHeaders, "content-encoding"),
+		}
+		if len(client.Body) > 0 {
+			if len(client.Body) <= AuditInlineSha256MaxBytes {
+				client.BodySha256 = sha256Hex(client.Body)
+			}
+			size := len(client.Body)
+			client.RawBodySizeBytes = &size
+		}
+		preparedClient = c.prepareAuditPayload(client)
 	}
-	return tempID
+	return func() string {
+		c.BindContext(AuditGatewayContext{ProviderCode: input.Account.ProviderCode})
+		c.BindContext(AuditGatewayContext{
+			UpstreamModel:          accounting.upstreamModel,
+			PricingModel:           accounting.pricingModel,
+			PricingStatus:          accounting.pricingStatus,
+			PricingStatusReason:    accounting.pricingStatusReason,
+			ModelMappingApplied:    accounting.modelMappingApplied,
+			ModelMappingSource:     accounting.modelMappingSource,
+			ModelMatchMode:         accounting.modelMatchMode,
+			SourceEndpointFamily:   accounting.sourceEndpointFamily,
+			UpstreamEndpointFamily: accounting.upstreamEndpointFamily,
+		})
+		c.BindContext(AuditGatewayContext{AccountID: input.Account.ID})
+		nowMs := c.clockMs()
+		tempID := "attempt_" + itoa(input.AttemptIndex) + "_" + itoa64(nowMs) + "_" + randomHex6()
+		attempt := AuditLogAttemptInput{
+			ID:                          "audatt_" + itoa64(nowMs) + "_" + newUUID(),
+			TempID:                      tempID,
+			AttemptIndex:                input.AttemptIndex,
+			AccountID:                   input.Account.ID,
+			AccountOwnerSystemAccountID: input.Account.UsageAccess.AccountOwnerSystemAccountID,
+			// 3.5：尝试级 group_id 优先取显式账号组覆盖（merge 按账号记账），
+			// 空回落请求级窗口组快照。
+			GroupID:                firstNonEmpty(input.GroupIDOverride, c.gatewayContextSnapshot().GroupID),
+			MemberGroupID:          firstNonEmpty(input.GroupIDOverride, c.gatewayContextSnapshot().GroupID),
+			ProxyURL:               SanitizeURLCredentialsForLog(input.Account.ProxyURL),
+			ProviderCode:           input.Account.ProviderCode,
+			Model:                  requestedModel,
+			UpstreamModel:          accounting.upstreamModel,
+			PricingModel:           accounting.pricingModel,
+			PricingStatus:          accounting.pricingStatus,
+			PricingStatusReason:    accounting.pricingStatusReason,
+			ModelMappingApplied:    accounting.modelMappingApplied,
+			ModelMappingSource:     accounting.modelMappingSource,
+			ModelMatchMode:         accounting.modelMatchMode,
+			SourceEndpointFamily:   accounting.sourceEndpointFamily,
+			UpstreamEndpointFamily: accounting.upstreamEndpointFamily,
+			UpstreamMethod:         input.Method,
+			UpstreamURL:            orUnknown(SanitizeURLCredentialsForLog(input.UpstreamURL)),
+			StartedAt:              msToIso(nowMs),
+		}
+		c.mu.Lock()
+		c.attempts = append(c.attempts, attempt)
+		requestPayload.AttemptTempID = tempID
+		preparedRequest.payload.AttemptTempID = tempID
+		state := &AuditAttemptState{
+			TempID:         tempID,
+			Attempt:        attempt,
+			RequestPayload: &requestPayload,
+			StartedAtMs:    nowMs,
+		}
+		c.activeAttempts[tempID] = state
+		shouldCapture := c.shouldCaptureSuccessPayloadsLocked()
+		if shouldCapture {
+			state.RequestPayloadCaptured = true
+		}
+		if shouldCapture {
+			if c.enabled && c.capturePayloadBodies && !c.clientRequestPayloadCaptured {
+				c.clientRequestPayloadCaptured = true
+				if len(c.input.RawBody) > c.activeCaptureMaxBytes {
+					c.markResidentPayloadOverflowLocked(len(c.input.RawBody))
+				} else {
+					c.addPreparedAuditPayloadLocked(preparedClient)
+				}
+			}
+			c.addPreparedAuditPayloadLocked(preparedRequest)
+		}
+		c.mu.Unlock()
+		return tempID
+	}
 }
 
 // CompleteAttempt mirrors completeAttempt. Node mutates the attempt object
@@ -1320,15 +1358,33 @@ func (c *AuditCaptureContext) addPayloadLocked(payload AuditLogPayloadInput) {
 	if c.overflowed {
 		return
 	}
+	c.addPreparedAuditPayloadLocked(c.prepareAuditPayload(payload))
+}
+
+type preparedAuditPayload struct {
+	payload       AuditLogPayloadInput
+	residentBytes int
+	retainedBytes int
+}
+
+func (c *AuditCaptureContext) prepareAuditPayload(payload AuditLogPayloadInput) preparedAuditPayload {
 	if !c.input.OffloadPayloadRetention {
 		SummarizeAuditPayloadForLimit(&payload, c.problemFullBodyLimitBytes, SummarizeAuditPayloadOptions{})
 	}
-	nextResidentPayloadBytes := c.residentPayloadBytes + estimatePayloadBytes(&payload)
+	return preparedAuditPayload{payload: payload, residentBytes: estimatePayloadBytes(&payload), retainedBytes: estimateRetainedPayloadBytes(&payload, c.problemFullBodyLimitBytes, c.input.OffloadPayloadRetention)}
+}
+
+func (c *AuditCaptureContext) addPreparedAuditPayloadLocked(prepared preparedAuditPayload) {
+	if !c.enabled || c.overflowed {
+		return
+	}
+	payload := prepared.payload
+	nextResidentPayloadBytes := c.residentPayloadBytes + prepared.residentBytes
 	if nextResidentPayloadBytes > c.activeCaptureMaxBytes {
 		c.markResidentPayloadOverflowLocked(nextResidentPayloadBytes)
 		return
 	}
-	nextApproximateBytes := c.approximateBytes + estimateRetainedPayloadBytes(&payload, c.problemFullBodyLimitBytes, c.input.OffloadPayloadRetention)
+	nextApproximateBytes := c.approximateBytes + prepared.retainedBytes
 	if nextApproximateBytes > c.activeCaptureMaxBytes {
 		c.markResidentPayloadOverflowLocked(nextResidentPayloadBytes)
 		return
@@ -1425,6 +1481,10 @@ type auditModelAccountingResult struct {
 }
 
 func (c *AuditCaptureContext) auditModelAccounting(account UsageModelAccount, requestedModel string, sourceEndpointFamily string) auditModelAccountingResult {
+	return c.auditModelAccountingContext(nil, account, requestedModel, sourceEndpointFamily)
+}
+
+func (c *AuditCaptureContext) auditModelAccountingContext(ctx context.Context, account UsageModelAccount, requestedModel string, sourceEndpointFamily string) auditModelAccountingResult {
 	resolved := UsageModelResolution{UpstreamModel: requestedModel}
 	if c.input.Models != nil {
 		resolved = c.input.Models.ResolveUsageModel(account, requestedModel, sourceEndpointFamily)
@@ -1435,11 +1495,19 @@ func (c *AuditCaptureContext) auditModelAccounting(account UsageModelAccount, re
 	pricingStatus := ""
 	pricingStatusReason := ""
 	if upstreamModel != "" && c.input.SyncPricingAllowed && c.input.Pricing != nil {
-		facts := c.input.Pricing.ResolvePricing(PricingCostInput{
+		pricingInput := PricingCostInput{
 			ProviderCode:    account.ProviderCode,
 			SystemAccountID: catalogSystemAccountID,
 			Model:           upstreamModel,
-		})
+		}
+		var facts PricingFacts
+		if contextual, ok := c.input.Pricing.(interface {
+			ResolvePricingContext(context.Context, PricingCostInput) PricingFacts
+		}); ctx != nil && ok {
+			facts = contextual.ResolvePricingContext(ctx, pricingInput)
+		} else {
+			facts = c.input.Pricing.ResolvePricing(pricingInput)
+		}
 		pricingModel = facts.PricingModel
 		pricingStatus = facts.PricingStatus
 		pricingStatusReason = facts.PricingStatusReason
