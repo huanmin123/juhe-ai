@@ -53,7 +53,7 @@
 | `juhe_ai_audit_log_captured_dropped_total` | counter | `service` | 审计日志捕获丢弃计数（活跃捕获超限等），只暴露丢弃事实，不承载正文 |
 | `juhe_ai_operation_log_dropped_total` | counter | `service` | 操作日志投递丢弃计数 |
 | `juhe_ai_audit_log_persist_duration_seconds` | histogram | `service`、`result` | F3 审计单条持久化耗时直方图（租约续期 + 行写入 + 热搜追加；`result` 取 `ok/error/panic`）。**懒注册族**：首条记录持久化时才注册，生产自 T264 关闭审计采集后序列恒不存在；2026-12-14 起告警不再依赖本族（改用 `juhe_ai_log_writer_persist_failures_total`），族本身保留不动 |
-| `juhe_ai_log_writer_lease_valid` | gauge | `service`、`stream` | 本进程当前是否持有有效的审计/操作日志写租约（1=持有，0=失租未复活）。抓取时读取 keeper 状态，进程启动即暴露（T351，不依赖首条记录）；F4 关闭态（系统 API 未启用、keeper 为 nil）不出 `stream="operation"` 序列 |
+| `juhe_ai_log_writer_lease_valid` | gauge | `service`、`stream` | 本进程当前是否持有有效的审计/操作日志写租约（1=持有，0=失租未复活）。抓取时读取 keeper 状态，进程启动即暴露（2026-12-15 写租约指标面交付，不依赖首条记录）；F4 关闭态（系统 API 未启用、keeper 为 nil）不出 `stream="operation"` 序列 |
 | `juhe_ai_log_writer_lease_renew_age_seconds` | gauge | `service`、`stream` | 距上次成功取得/续租写租约的秒数（抓取时计算，不靠后台协程刷新）。失租后以最后一次成功时刻为基准持续增长，是租约老化的直接读数 |
 | `juhe_ai_log_writer_lease_renew_failures_total` | counter | `service`、`stream` | 写租约续租传输类失败计数（放宽窗内、租约仍可能有效的重试分支；超窗或 0 行放弃走 `lease_lost_total`） |
 | `juhe_ai_log_writer_lease_lost_total` | counter | `service`、`stream` | 写租约 keeper 放弃所有权计数（放宽窗超限或续租 0 行命中，即日志「owner lease 丢失，放弃所有权」） |
@@ -66,7 +66,7 @@
 | `juhe_ai_gateway_db_pool_wait_count_total` | counter | 无 | 等待空闲连接的累计次数（`WaitCount`；单调累计，必须按 counter 查询 `rate()/increase()`） |
 | `juhe_ai_gateway_db_pool_wait_duration_seconds_total` | counter | 无 | 等待空闲连接的累计时长秒数（`WaitDuration`；单调累计，必须按 counter 查询） |
 
-写租约与持久化失败面（2026-12-14 起，T351）：`juhe_ai_log_writer_*` 五个新族与 `persist_failures` 全部在进程启动时注册，不依赖首条记录——修复原先「`AppAuditPersistErrorRate` 引用懒注册的 `juhe_ai_audit_log_persist_duration_seconds_count`，生产关闭审计采集时序列恒不存在、规则恒不触发」的告警缺口；持久化耗时直方图本身保留，只是告警不再消费它。抓取时计算的 `lease_valid` / `renew_age_seconds` 经 prommetrics 的标签化 `GaugeVecFunc`（每次抓取调用注入的访问器读 keeper 状态）实现，不用后台协程定期刷新；计数族由 cmd 装配层把观察者注入 `auditlog`/`operationlog` 的 `LeaseKeeper` 与 producer（keeper 包不依赖 prometheus）。消费这三面指标的告警规则（`AppLogWriterLeaseLost` / `AppLogWriterLeaseRenewFailing` / `AppAuditPersistErrorRate`）见[部署监控手册](../deploy/monitoring/README.md) §7；其中续租失败规则按 `increase()[15m] >= 3` 判定，续租失败计数在一次停顿内一次性跳变，60 秒抓取下表达式对单次跳变为真约 14–15 分钟，`for` 必须短于该时长才会 firing（2026-12-15 独立复审查出原 `for: 15m` 只会 pending，已改 5 分钟）。
+写租约与持久化失败面（2026-12-14 登记，2026-12-15 交付）：`juhe_ai_log_writer_*` 五个新族与 `persist_failures` 全部在进程启动时注册，不依赖首条记录——修复原先「`AppAuditPersistErrorRate` 引用懒注册的 `juhe_ai_audit_log_persist_duration_seconds_count`，生产关闭审计采集时序列恒不存在、规则恒不触发」的告警缺口；持久化耗时直方图本身保留，只是告警不再消费它。抓取时计算的 `lease_valid` / `renew_age_seconds` 经 prommetrics 的标签化 `GaugeVecFunc`（每次抓取调用注入的访问器读 keeper 状态）实现，不用后台协程定期刷新；计数族由 cmd 装配层把观察者注入 `auditlog`/`operationlog` 的 `LeaseKeeper` 与 producer（keeper 包不依赖 prometheus）。消费这三面指标的告警规则（`AppLogWriterLeaseLost` / `AppLogWriterLeaseRenewFailing` / `AppAuditPersistErrorRate`）见[部署监控手册](../deploy/monitoring/README.md) §7；其中续租失败规则按 `increase()[15m] >= 3` 判定，续租失败计数在一次停顿内一次性跳变，60 秒抓取下表达式对单次跳变为真约 14–15 分钟，`for` 必须短于该时长才会 firing（2026-12-15 独立复审查出原 `for: 15m` 只会 pending，已改 5 分钟）。
 
 连接池族的暴露范围（2026-10-16 登记）：只暴露**主业务池**——组合根 role `gateway-system-api`（URL 来源 `JUHE_AI_BUSINESS_POSTGRES_URL`，唯一；codex context store 是同 role 同 URL 的引用共享，同属该池）。池去重键是 `{URL, role}`，因此 `gateway-chat`（同 URL、role `gateway-chat`）是**独立池实例**，其连接不体现在本族序列中；`gateway-store` role（F3 审计 / F4 操作日志池）在配置独立 URL 时同样会出现多个池实例。这些池不纳入暴露，避免同 role 多 URL 或同 URL 多 role 产生无法区分的重复序列；纳入新池前必须先在本文登记 role 与实例区分规则。抓取时读 `database/sql.DBStats`，无 provider 注入时整族缺席（与审计 / 操作日志丢弃计数同模式）。
 
@@ -102,8 +102,8 @@
   - `juhe_ai_gateway_db_pool_*`：主业务池固定 **6** 序列（无标签）。
   - `juhe_ai_build_info`：每个进程 1 序列；gateway/jobs 各按实例数计。
   - `juhe_ai_jobs_task_runs_total`：注册任务数 × 状态数（3 终态）；`juhe_ai_jobs_task_last_success_timestamp_seconds`：注册任务数（仅出现过的 job_name/job_type 组合）。
-- `stream`（2026-12-14 登记，T351）：写租约与持久化失败族的链标签，仅有界两值 `audit`（F3 审计链）/ `operation`（F4 操作日志链）；`revives_total` 的 `result` 仅有界两值 `success/error`，`persist_failures_total` 的 `result` 仅有界两值 `error/panic`。`stream="operation"` 子序列在 F4 关闭态（系统 API 未启用、写租约 keeper 为 nil）整体缺席，不造零值假序列。
-- `juhe_ai_gateway_key_model_permit_*`（2026-12-15 登记，T312）：key-model permit 结算/失败族无请求身份、capability hash、模型或错误正文标签；`settlements_total` 的 `outcome` 三值、`failures_total` 的 `stage` 七值，单实例固定 10 序列（启动即预创建零值序列，告警不依赖首条许可事件）。未知标签值分别收敛到 `unknown` / `other`。
+- `stream`（2026-12-14 登记，2026-12-15 写租约指标面交付）：写租约与持久化失败族的链标签，仅有界两值 `audit`（F3 审计链）/ `operation`（F4 操作日志链）；`revives_total` 的 `result` 仅有界两值 `success/error`，`persist_failures_total` 的 `result` 仅有界两值 `error/panic`。`stream="operation"` 子序列在 F4 关闭态（系统 API 未启用、写租约 keeper 为 nil）整体缺席，不造零值假序列。
+- `juhe_ai_gateway_key_model_permit_*`（2026-12-15 登记）：key-model permit 结算/失败族无请求身份、capability hash、模型或错误正文标签；`settlements_total` 的 `outcome` 三值、`failures_total` 的 `stage` 七值，单实例固定 10 序列（启动即预创建零值序列，告警不依赖首条许可事件）。未知标签值分别收敛到 `unknown` / `other`。
 - 写租约六族序列上界（单实例固定值，不随流量增长）：`lease_valid`、`renew_age_seconds`、`renew_failures_total`、`lease_lost_total` 各 ≤2（`stream` 两值，F4 关闭态为 1）；`revives_total`、`persist_failures_total` 各 ≤4（`stream` × `result` 笛卡尔积，F4 关闭态为 2）。
 - 指标不含任何请求内容、追踪号或凭据；错误正文只允许进入分类词表，不允许进入标签或指标名。
 - 队列深度类指标（2026-10-16 裁决）**暂缓**：队列对象、生命周期与既有原子计数 seam 未登记前不新增族；明确后按本节流程补登基数与语义再实现。
