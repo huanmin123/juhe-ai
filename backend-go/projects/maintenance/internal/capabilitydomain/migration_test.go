@@ -39,14 +39,32 @@ const testSecret = "capability-domain-test-secret"
 // 每测试独立 database），并预置 fixtures 依赖的 system_accounts 父行。
 func openMigrationDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db := pgtestkit.New(t, func(ctx context.Context, db *sql.DB) error {
-		if _, err := schema.EnsurePostgres(ctx, db); err != nil {
-			return err
+	// 先注册隔离库回收。完整 schema 的数百次往返与种子分开计时，
+	// 避免整库建表被单次 pgtestkit 管理操作的 30 秒期限中断。
+	db := pgtestkit.New(t)
+	prepare := func(stage string, budget time.Duration, run func(context.Context) error) {
+		t.Helper()
+		start := time.Now()
+		if deadline, ok := t.Deadline(); ok {
+			remaining := deadline.Sub(start)
+			budget = min(budget, remaining-min(30*time.Second, remaining/2))
 		}
+		ctx, cancel := context.WithTimeout(t.Context(), budget)
+		defer cancel()
+		if err := run(ctx); err != nil {
+			t.Fatalf("migration fixture %s elapsed=%s budget=%s: %v", stage, time.Since(start), budget, err)
+		}
+		t.Logf("migration fixture %s elapsed=%s", stage, time.Since(start))
+	}
+	prepare("schema", 90*time.Second, func(ctx context.Context) error {
+		_, err := schema.EnsurePostgres(ctx, db)
+		return err
+	})
+	prepare("seed", 30*time.Second, func(ctx context.Context) error {
 		// 本包夹具直接插入账户行、不建支持项；检查模型 NULL 关系触发器属于
 		// 账户写路径契约（建户事务负责先插支持项再回填），与能力域迁移无关。
 		// 仅在夹具库停用（同 authzgovernance 包夹具先例）。
-		if _, err := db.Exec(`ALTER TABLE "juhe_business"."accounts" DISABLE TRIGGER accounts_health_check_supported_model_guard`); err != nil {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE "juhe_business"."accounts" DISABLE TRIGGER accounts_health_check_supported_model_guard`); err != nil {
 			return err
 		}
 		for _, seed := range []string{
@@ -62,7 +80,7 @@ func openMigrationDB(t *testing.T) *sql.DB {
 				VALUES ('vendor-gpt', 'gpt', 'gpt', 1, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')
 				ON CONFLICT (code) DO NOTHING`,
 		} {
-			if _, err := db.Exec(seed); err != nil {
+			if _, err := db.ExecContext(ctx, seed); err != nil {
 				return err
 			}
 		}
@@ -156,6 +174,12 @@ func seedFixtures(t *testing.T, db *sql.DB, fixtures []accountFixture) {
 		_, _ = db.Exec(`ALTER TABLE "juhe_business"."accounts" ADD CONSTRAINT ` + selfFK +
 			` FOREIGN KEY (authorization_instance_source_account_id) REFERENCES "juhe_business"."accounts"(id) NOT VALID`)
 	})
+	// 现行 fresh 库要求 protocol_face。旧形状仍由下方的协议双列分支构造。
+	hasFace := accountsColumnPresent(t, db, "protocol_face")
+	domains := make(map[string]string, len(fixtures))
+	for _, f := range fixtures {
+		domains[f.id] = f.domain
+	}
 	for _, f := range fixtures {
 		deletedAt := "NULL"
 		if f.deleted {
@@ -185,6 +209,17 @@ func seedFixtures(t *testing.T, db *sql.DB, fixtures []accountFixture) {
 			identityColumns = ", protocol_code, protocol_version"
 			identityValues = ", 'openai', 'v1'"
 			typeColumn = "type"
+		}
+		if hasFace {
+			face := f.domain
+			if f.sourceID != "" {
+				face = domains[f.sourceID]
+			}
+			if face == "" || face == "chat" {
+				face = "chat_completions"
+			}
+			identityColumns += ", protocol_face"
+			identityValues += ", '" + face + "'"
 		}
 		// revision 45：vendor_code 列已随 fresh 终态删除（连接身份唯一载体为
 		// connection_driver_code，历史 CHECK 强制两者恒等），种子按表形状投影；

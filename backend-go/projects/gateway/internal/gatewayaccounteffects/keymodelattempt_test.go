@@ -43,7 +43,8 @@ func (m *mockKeyModelStore) RecordFailure(_ context.Context, intent KeyModelFail
 	return KeyModelFailureResult{Status: KeyModelMutationApplied, State: &state, Applied: true}, nil
 }
 
-func (m *mockKeyModelStore) AdmitForeground(_ context.Context, capability CapabilityKey, attemptID string) (KeyModelAdmissionResult, error) {
+func (m *mockKeyModelStore) AdmitForeground(_ context.Context, route GatewayKeyModelCapability, attemptID string) (KeyModelAdmissionResult, error) {
+	capability := route.Capability
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	hash := mustCapabilityHash(capability)

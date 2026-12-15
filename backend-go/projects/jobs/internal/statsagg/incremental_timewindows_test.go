@@ -1,6 +1,6 @@
 package statsagg
 
-// incremental_windows_test.go 覆盖 overview / ai-performance 两个窗口 stage
+// 本文件覆盖 overview / ai-performance 两个窗口 stage
 // 的「天滚动全量 + 同日脏范围增量重建」契约（BUG-0327，契约见
 // 《统计指标与分层聚合设计》「概览与 AI 性能窗口的脏范围增量重建」）：
 //  1. 全量→增量对拍：增量轮窗口行集与同源数据直接全量重建完全一致；

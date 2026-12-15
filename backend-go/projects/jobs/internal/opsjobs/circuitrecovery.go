@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
@@ -252,24 +253,40 @@ func (s *CircuitRecoveryService) recover(ctx context.Context, dueState CircuitSt
 	}
 	leased = true
 
-	resolveCtx, cancelResolve := context.WithCancel(ctx)
-	target, found, resolveErr := s.resolveTarget(resolveCtx, dueState)
+	remainingMS := lease.LeaseUntilMS - s.nowMS()
+	leaseCtx, cancelLease := context.WithTimeout(ctx, time.Duration(remainingMS)*time.Millisecond)
+	defer cancelLease()
+	var target CircuitRecoveryProbeTarget
+	var found bool
+	var resolveErr error
+	if remainingMS > 0 && ctx.Err() == nil {
+		target, found, resolveErr = s.resolveTarget(leaseCtx, dueState)
+	}
+	if ctx.Err() != nil {
+		resolveErr = ctx.Err()
+	} else if leaseCtx.Err() != nil || s.nowMS() >= lease.LeaseUntilMS {
+		cancelLease()
+		if releaseErr := s.releaseUnknown(ctx, acquired.State, leaseID); releaseErr != nil {
+			return "", leased, releaseErr
+		}
+		return circuitRecoveryUnknown, leased, nil
+	}
 	if resolveErr != nil {
-		cancelResolve()
+		cancelLease()
 		if releaseErr := s.releaseUnknown(ctx, acquired.State, leaseID); releaseErr != nil {
 			return "", leased, errors.Join(resolveErr, releaseErr)
 		}
 		return "", leased, resolveErr
 	}
 	if !found {
-		cancelResolve()
+		cancelLease()
 		if releaseErr := s.releaseUnknown(ctx, acquired.State, leaseID); releaseErr != nil {
 			return "", leased, releaseErr
 		}
 		return circuitRecoveryUnknown, leased, nil
 	}
 	if target.DispatchRevision != dueState.DispatchRevision {
-		cancelResolve()
+		cancelLease()
 		replaced, err := s.store.ReplaceDispatchRevision(ctx, dueState.Scope, target.DispatchRevision, s.createID(), s.nowMS())
 		if err != nil {
 			return "", leased, err
@@ -282,11 +299,12 @@ func (s *CircuitRecoveryService) recover(ctx context.Context, dueState CircuitSt
 		}
 		return circuitRecoverySkipped, leased, nil
 	}
-	probeCtx, cancelProbe := context.WithCancel(ctx)
-	outcome, probeErr := runProbeWithinLease(probeCtx, target, s.leaseDurationMS)
-	cancelResolve()
+	remainingMS = lease.LeaseUntilMS - s.nowMS()
+	probeCtx, cancelProbe := context.WithTimeout(leaseCtx, time.Duration(remainingMS)*time.Millisecond)
+	outcome, probeErr := runProbeWithinLease(ctx, probeCtx, target)
+	cancelProbe()
+	cancelLease()
 	if probeErr != nil {
-		cancelProbe()
 		if releaseErr := s.releaseUnknown(ctx, acquired.State, leaseID); releaseErr != nil {
 			return "", leased, errors.Join(probeErr, releaseErr)
 		}
@@ -317,14 +335,12 @@ func (s *CircuitRecoveryService) recover(ctx context.Context, dueState CircuitSt
 		completed, err = s.store.CompleteCanary(ctx, completeIdentity, leaseID, completion)
 	}
 	if err != nil {
-		cancelProbe()
 		return "", leased, err
 	}
 	completeOperation := CircuitRecoveryCompleteCanary
 	if isConfirmation {
 		completeOperation = CircuitRecoveryCompleteConfirmation
 	}
-	cancelProbe()
 	if observeErr := s.observeMutation(completeOperation, completed, acquired.State.Phase); observeErr != nil {
 		return "", leased, observeErr
 	}
@@ -404,22 +420,36 @@ func (s *CircuitRecoveryService) observeMutation(operation CircuitRecoveryOperat
 
 // runProbeWithinLease 在租约 deadline 内执行探针；超时视为 unknown/task_failure。
 // 租约属于本任务，不能证明上游超时，因此不进入账户失败证据。
-func runProbeWithinLease(ctx context.Context, target CircuitRecoveryProbeTarget, leaseDurationMS int64) (TransportProbeOutcome, error) {
+func runProbeWithinLease(parentCtx, ctx context.Context, target CircuitRecoveryProbeTarget) (TransportProbeOutcome, error) {
+	if err := parentCtx.Err(); err != nil {
+		return TransportProbeOutcome{}, err
+	}
+	if ctx.Err() != nil {
+		return TransportProbeOutcome{Kind: ProbeOutcomeUnknown, FailureKind: ProbeFailureTaskFailure}, nil
+	}
 	probeDone := make(chan probeResult, 1)
 	go func() {
 		defer safego.Recover("opsjobs.circuitrecovery.probe")
+		if ctx.Err() != nil {
+			return
+		}
 		outcome, err := target.Probe(ctx)
 		probeDone <- probeResult{outcome: outcome, err: err}
 	}()
-	timer := newTimer(leaseDurationMS)
-	defer stopTimer(timer)
 	select {
 	case result := <-probeDone:
+		if err := parentCtx.Err(); err != nil {
+			return TransportProbeOutcome{}, err
+		}
+		if ctx.Err() != nil {
+			return TransportProbeOutcome{Kind: ProbeOutcomeUnknown, FailureKind: ProbeFailureTaskFailure}, nil
+		}
 		return result.outcome, result.err
-	case <-timer.C:
-		return TransportProbeOutcome{Kind: ProbeOutcomeUnknown, FailureKind: ProbeFailureTaskFailure}, nil
 	case <-ctx.Done():
-		return TransportProbeOutcome{}, ctx.Err()
+		if err := parentCtx.Err(); err != nil {
+			return TransportProbeOutcome{}, err
+		}
+		return TransportProbeOutcome{Kind: ProbeOutcomeUnknown, FailureKind: ProbeFailureTaskFailure}, nil
 	}
 }
 

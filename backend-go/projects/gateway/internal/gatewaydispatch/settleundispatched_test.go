@@ -500,8 +500,8 @@ func (s *recordingKeyModelStore) RecordFailure(ctx context.Context, intent gatew
 	return s.inner.RecordFailure(ctx, intent)
 }
 
-func (s *recordingKeyModelStore) AdmitForeground(ctx context.Context, capability gatewayaccounteffects.CapabilityKey, attemptID string) (gatewayaccounteffects.KeyModelAdmissionResult, error) {
-	return s.inner.AdmitForeground(ctx, capability, attemptID)
+func (s *recordingKeyModelStore) AdmitForeground(ctx context.Context, route gatewayaccounteffects.GatewayKeyModelCapability, attemptID string) (gatewayaccounteffects.KeyModelAdmissionResult, error) {
+	return s.inner.AdmitForeground(ctx, route, attemptID)
 }
 
 func (s *recordingKeyModelStore) ReleaseForeground(ctx context.Context, permit gatewayaccounteffects.KeyModelForegroundPermit) (bool, error) {

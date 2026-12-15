@@ -224,7 +224,8 @@ func (s *RedisKeyModelRuntimeStore) RecordFailure(ctx context.Context, intent Ke
 }
 
 // AdmitForeground implements KeyModelRuntimeStore.
-func (s *RedisKeyModelRuntimeStore) AdmitForeground(ctx context.Context, capability CapabilityKey, attemptID string) (KeyModelAdmissionResult, error) {
+func (s *RedisKeyModelRuntimeStore) AdmitForeground(ctx context.Context, route GatewayKeyModelCapability, attemptID string) (KeyModelAdmissionResult, error) {
+	capability := route.Capability
 	hash, err := CapabilityHash(capability)
 	if err != nil {
 		return KeyModelAdmissionResult{}, err
@@ -244,6 +245,7 @@ func (s *RedisKeyModelRuntimeStore) AdmitForeground(ctx context.Context, capabil
 		strconv.FormatInt(KeyModelForegroundPrecommitLeaseMs, 10),
 		strconv.Itoa(KeyModelForegroundLimit),
 		strconv.FormatInt(capability.DispatchRevision, 10),
+		strconv.FormatBool(route.BackgroundProbeDisabled),
 	})
 	if err != nil {
 		return KeyModelAdmissionResult{}, err
@@ -614,14 +616,16 @@ local redisTime = redis.call('TIME')
 local now = tonumber(redisTime[1]) * 1000 + math.floor(tonumber(redisTime[2]) / 1000)
 local existing = redis.call('GET', KEYS[3])
 if existing then return {'idempotent', redis.call('GET', KEYS[4]) or '0', existing} end
-local stateRaw = redis.call('GET', KEYS[1])
-if stateRaw then
-  local state = cjson.decode(stateRaw)
-  if tonumber(state.dispatchRevision) == tonumber(ARGV[4]) and state.phase ~= 'CLOSED' then
-    return {'blocked', redis.call('GET', KEYS[4]) or '0', '0'}
+if ARGV[5] ~= 'true' then
+  local stateRaw = redis.call('GET', KEYS[1])
+  if stateRaw then
+    local state = cjson.decode(stateRaw)
+    if tonumber(state.dispatchRevision) == tonumber(ARGV[4]) and state.phase ~= 'CLOSED' then
+      return {'blocked', redis.call('GET', KEYS[4]) or '0', '0'}
+    end
   end
+  if redis.call('EXISTS', KEYS[5]) == 1 then return {'blocked', redis.call('GET', KEYS[4]) or '0', '0'} end
 end
-if redis.call('EXISTS', KEYS[5]) == 1 then return {'blocked', redis.call('GET', KEYS[4]) or '0', '0'} end
 redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
 local count = tonumber(redis.call('ZCARD', KEYS[2]) or '0')
 if count >= tonumber(ARGV[3]) then return {'busy', redis.call('GET', KEYS[4]) or '0', '0'} end

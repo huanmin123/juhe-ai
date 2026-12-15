@@ -42,16 +42,16 @@ func (j *RecordCleanupRetryJob) RunAPIKey(ctx context.Context) error {
 	return nil
 }
 
-// RunAccount mirrors runAccountRecordCleanupRetry.
+// RunAccount 兼容旧任务，只退役旧目标，不再按账户清理历史数据。
 func (j *RecordCleanupRetryJob) RunAccount(ctx context.Context) error {
 	summary, err := j.account().CleanupPendingTargets(ctx, RecordCleanupRetryTargetLimit)
 	if err != nil {
-		j.logger().Error("已删除 AI 账户关联数据清理重试失败",
+		j.logger().Error("移除旧 AI 账户清理任务标记失败",
 			"event", "background_account_record_cleanup_retry_failed", "error", err)
 		return err
 	}
 	if summary.Attempted > 0 {
-		j.logger().Info("已删除 AI 账户关联数据清理重试完成",
+		j.logger().Info("移除旧 AI 账户清理任务标记完成",
 			append([]any{"event", "background_account_record_cleanup_retry_completed"}, pendingSummaryValues(summary)...)...)
 	}
 	return nil

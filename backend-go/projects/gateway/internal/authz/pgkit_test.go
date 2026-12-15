@@ -218,6 +218,8 @@ const authzPGFixtureSchema = `
       authorization_instance_authorization_id text,
       authorization_instance_owner_system_account_id text,
       deleted_at text,
+      family_id text,
+      deleted_data_cleared_at text,
       deleted_by text,
       created_at text DEFAULT '',
       updated_at text DEFAULT ''

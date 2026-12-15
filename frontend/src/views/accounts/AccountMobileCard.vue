@@ -122,6 +122,7 @@ import {
   accountDisplayExpiresAt,
   isAccountDisplayExpired
 } from './accountBasicFormatters'
+import { accountRemovalNotice } from './accountRemovalMessages'
 import { formatDateTime, isAuthorizedAccount } from './accountFormatters'
 import { accountScheduleSummary, accountScheduleTagColor } from './accountAvailabilitySchedule'
 import { accountMenuItemsWithClone, authorizedAccountOwnerBadgeText, authorizedAccountSourceToneClass, authorizedAccountTooltip, isFamilyAccount } from './accountRules'
@@ -195,7 +196,7 @@ const actions = computed<RowActionItem[]>(() => {
       label: '删除',
       icon: 'delete',
       tone: 'danger',
-      confirmTitle: `确认删除账户 ${accountDisplayName(props.account)}？`,
+      confirmTitle: `确认删除账户 ${accountDisplayName(props.account)}？${accountRemovalNotice}`,
       confirmOkText: '删除'
     })
   }

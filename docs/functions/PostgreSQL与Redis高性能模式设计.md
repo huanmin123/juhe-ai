@@ -102,7 +102,8 @@ schema 权威是 maintenance 的 Go DDL（`backend-go/projects/maintenance/inter
 - 热查询索引白名单以用户维度开头：`system_account_id + created_at + id`、`system_account_id + api_key_id + created_at + id`、`system_account_id + account_id + created_at + id`、`system_account_id + trace_id COLLATE "C" + created_at + id`。
 - 管理员使用记录页未限定用户时只能读取配置的 `usageStatsTimezone`（显式 IANA）当天、`created_at DESC, id DESC` 的全用户列表，由当天分区和父表复合主键 `(created_at, id)` 承接；账户名称、结果、状态码、IP、分组、模型、trace ID、请求来源、手工日期或非默认排序必须先选择系统账户。其他管理员大表页面仍按各自功能边界先限定用户和日期窗口；独立 `trace_id`、独立 `request_id`、全局 `model/path/status/client_ip` 不能作为大表默认索引。
 - PostgreSQL 前缀筛选必须显式使用稳定 collation。`trace_id`、`client_ip`、API Key 名称和 AI 性能账号选项名称等文本前缀查询使用 `COLLATE "C"`、二进制上界和对应 C collation 表达式索引；不能依赖 `prefix + '\uffff'`，也不能假设数据库默认 collation 的排序行为。
-- 清理策略：常规过期清理按统计安全游标追平后处理整日分区；已删除账号 / API Key 的关联明细小批次清理必须使用 `(created_at, id)` 命中分区，不能只按裸 `id` 删除。
+- 清理策略：常规过期清理按统计安全游标追平后处理整日分区；已删除 API Key 的关联明细小批次清理必须使用 `(created_at, id)` 命中分区，不能只按裸 `id` 删除。
+- AI 账户删除不触发用量查询、扣减或删除。jobs 通过 `idx_accounts_deleted_redaction_pending` 按删除时间、更新时间和 ID 取最多 20 条到期未清敏账户，逐条锁定复核后在业务库清理。旧账户清理队列只移除对应任务标记，不访问明细分区。
 - 安全策略观测列（2026-11-07 schema revision 19 加法）：`security_policy_applied`（integer 0/1，默认 0）= 该请求实际执行了出站脱敏（绑定非默认安全策略且规则集非空，与是否命中无关）；`pii_hits_json`（text 可空）= 仅命中数 > 0 时写入，按规则 label 计数、不含任何原文。两列随分区 DDL 与幂等 ALTER 交付（`pg_schema_usage.go`），jobs `usagewriter` 落列、gateway `statreads` 读面透出，语义见 [API Key 安全策略与出站内容脱敏设计](APIKey安全策略与出站内容脱敏设计.md) §8。
 - 统计游标：`stats.stats_job_state` 继续记录按分区 / 窗口推进的游标，统计写入和游标推进在同一 PostgreSQL 事务提交。
 - 统计聚合批：行数由系统设置 `statsAggregationBatchSize` 控制（默认 2000，100..10000），单批事务硬上限 15 秒（2026-12-10 T336 从 60s 收紧：原 60s 恒被统计聚合 job 的 20s Timeout 截断成纯摆设，15s 让批级护栏真实生效且严格低于 job 预算）；超时回滚整批、消费水位不推进，下一轮幂等重试同一批。授权日摘要先在批内按输出行键（账户 + 日期 + 摘要键）预聚合，批末每键只写一条 UPSERT，再按排序键落库（2026-11-09）；不能改回逐记录展开，否则单批语句数会从百级回到万级。浮点成本列在批内先求和，末位可能与逐条 DB 累加不同（非精确对账数据，可忽略）。

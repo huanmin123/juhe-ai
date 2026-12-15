@@ -98,8 +98,8 @@ func newHandoffProbeKeyModelStore() *handoffProbeKeyModelStore {
 	}
 }
 
-func (s *handoffProbeKeyModelStore) AdmitForeground(ctx context.Context, capability gatewayaccounteffects.CapabilityKey, attemptID string) (gatewayaccounteffects.KeyModelAdmissionResult, error) {
-	result, err := s.inner.AdmitForeground(ctx, capability, attemptID)
+func (s *handoffProbeKeyModelStore) AdmitForeground(ctx context.Context, route gatewayaccounteffects.GatewayKeyModelCapability, attemptID string) (gatewayaccounteffects.KeyModelAdmissionResult, error) {
+	result, err := s.inner.AdmitForeground(ctx, route, attemptID)
 	if err == nil && result.Permit != nil {
 		permit := *result.Permit
 		s.mu.Lock()

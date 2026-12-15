@@ -159,18 +159,6 @@ func UsageRecordsCleanupJob(cutoffAt string, batchSize, maxBatches int, now time
 	}, now)
 }
 
-// AccountRelatedCleanupJob builds a normalized account_related_cleanup job.
-func AccountRelatedCleanupJob(target ExpiredDeletedAccountTarget, now time.Time) (RecordMaintenanceJob, error) {
-	return NormalizeRecordMaintenanceJob(RecordMaintenanceJob{
-		Type:              JobTypeAccountRelatedCleanup,
-		AccountID:         target.AccountID,
-		SystemAccountID:   target.SystemAccountID,
-		RelatedAccountIDs: target.RelatedAccountIDs,
-		AuthorizationIDs:  target.AuthorizationIDs,
-		TeamScopeIDs:      target.TeamScopeIDs,
-	}, now)
-}
-
 // APIKeyRelatedCleanupJob builds a normalized api_key_related_cleanup job.
 func APIKeyRelatedCleanupJob(apiKeyID, systemAccountID string, now time.Time) (RecordMaintenanceJob, error) {
 	return NormalizeRecordMaintenanceJob(RecordMaintenanceJob{
@@ -219,10 +207,10 @@ func (r *RecordMaintenanceRunner) RunOnce(ctx context.Context, input RecordMaint
 		}
 		deferred := result.HasMore || result.BlockedReason != ""
 		logger := r.logger()
-		message := "AI 账户关联数据清理完成"
+		message := "旧 AI 账户清理任务标记已移除"
 		event := "record_maintenance_account_cleanup_completed"
 		if deferred {
-			message = "AI 账户关联数据清理等待统计游标追平"
+			message = "旧 AI 账户清理任务标记待重试"
 			event = "record_maintenance_account_cleanup_deferred"
 		}
 		logger.Info(message, append([]any{"event", event, "jobId", job.ID}, relatedCleanupResultValues(job, result)...)...)

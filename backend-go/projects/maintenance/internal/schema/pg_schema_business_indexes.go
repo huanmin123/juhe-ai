@@ -117,6 +117,14 @@ var postgresSchemaBusinessIndexes = []PGStatement{
 		SQL:        `CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_owner_name_unique_lower ON accounts(system_account_id, lower(name)) WHERE deleted_at IS NULL`,
 	},
 	{
+		// 到期待清敏账户按删除时间顺序批处理（revision 48）。
+		SchemaName: "juhe_business",
+		Source:     "account-redaction-pg-index",
+		SQL: `CREATE INDEX IF NOT EXISTS idx_accounts_deleted_redaction_pending
+      ON accounts(deleted_at ASC, updated_at ASC, id ASC)
+      WHERE deleted_at IS NOT NULL AND deleted_data_cleared_at IS NULL`,
+	},
+	{
 		// 子账户按父容器反查（成员列表/父行聚合，revision 47）。部分索引只覆盖
 		// family_id 非空的子账户行，独立账户不占索引项。
 		SchemaName: "juhe_business",
@@ -573,6 +581,12 @@ $do$`,
 		SchemaName: "juhe_business",
 		Source:     "business",
 		SQL:        `CREATE INDEX IF NOT EXISTS idx_account_test_tasks_status_queued ON account_test_tasks(status, queued_at ASC, id ASC)`,
+	},
+	{
+		// 按账户清理手动测试残留的凭据草稿（revision 48）。
+		SchemaName: "juhe_business",
+		Source:     "account-redaction-test-task-pg-index",
+		SQL:        `CREATE INDEX IF NOT EXISTS idx_account_test_tasks_account_id ON account_test_tasks(account_id)`,
 	},
 	{
 		SchemaName: "juhe_business",

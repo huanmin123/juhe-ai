@@ -664,7 +664,7 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 	// the stronger call (its probe must not compete with the explicit error
 	// state). The request-level throttle keeps retry_next candidate replays
 	// and the transport branch from double firing.
-	if !mediaDispatchRequest && (decision == nil || decision.RuleSource != chainErrorPolicyRuleSourceSystem) {
+	if !input.Account.BackgroundProbeDisabled && !mediaDispatchRequest && (decision == nil || decision.RuleSource != chainErrorPolicyRuleSourceSystem) {
 		d.dispatchRequestFailureHealthCheck(ctx, input.Req, input.UsageContext.TrafficSource, input.Account.ID)
 	}
 	result := gatewaydispatch.FailedUpstreamResponseResult{
@@ -976,7 +976,10 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 		// failure-dispatch.ts:571: the transport failure is independent evidence
 		// for the fixed-model availability confirmation (before the source
 		// avoidance record; the downstream-closed branch does not dispatch).
-		d.dispatchRequestFailureHealthCheck(ctx, input.Req, input.UsageContext.TrafficSource, input.Account.ID)
+		// 手动候选不消耗请求级确认机会，传输失败的来源避让仍照常记录。
+		if !input.Account.BackgroundProbeDisabled {
+			d.dispatchRequestFailureHealthCheck(ctx, input.Req, input.UsageContext.TrafficSource, input.Account.ID)
+		}
 		// failure-dispatch.ts:572-579: the transport-failure branch schedules the
 		// client-source avoidance record after the affinity forget (the Node
 		// downstream-closed branch does not record; neither does the failed-
@@ -1063,7 +1066,7 @@ func (d *chainFailureDispatcher) scheduleStreamClientSourceAvoidance(ctx context
 			"accountId", input.Account.ID, "error", err.Error())
 		return
 	}
-	if record == nil || record.Activation == nil {
+	if record == nil || record.Activation == nil || input.Account.BackgroundProbeDisabled {
 		return
 	}
 	if d.avoidanceProbe == nil {

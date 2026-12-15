@@ -70,8 +70,8 @@ type admitCountingKeyModelStore struct {
 	permits    []gatewayaccounteffects.KeyModelForegroundPermit
 }
 
-func (s *admitCountingKeyModelStore) AdmitForeground(ctx context.Context, capability gatewayaccounteffects.CapabilityKey, attemptID string) (gatewayaccounteffects.KeyModelAdmissionResult, error) {
-	result, err := s.inner.AdmitForeground(ctx, capability, attemptID)
+func (s *admitCountingKeyModelStore) AdmitForeground(ctx context.Context, route gatewayaccounteffects.GatewayKeyModelCapability, attemptID string) (gatewayaccounteffects.KeyModelAdmissionResult, error) {
+	result, err := s.inner.AdmitForeground(ctx, route, attemptID)
 	if err == nil && result.Permit != nil {
 		s.admitCalls.Add(1)
 		s.mu.Lock()

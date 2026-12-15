@@ -242,7 +242,8 @@ import (
 // （account_families 建表、accounts.family_id 幂等 ADD COLUMN、
 // account-families-account-fk 守卫 DO 块、父容器名唯一索引与子账户
 // family_id 部分索引；纯加法、无数据步骤）。
-const goldenPostgresSchemaStatementCount = 685
+// 685→688：revision 48 清敏标记补列、待处理部分索引与手动测试账户索引。
+const goldenPostgresSchemaStatementCount = 688
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -342,7 +343,8 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// 语句原位改写为五臂形状不另计语句）。
 	// 397→402：2026-12-13 父子账户容器批（revision 47）+5（account_families
 	// 建表、accounts.family_id 列、外键 DO 块、两枚索引）。
-	"juhe_business": 402,
+	// revision 48 清敏标记补列、待处理索引与手动测试账户索引 +3。
+	"juhe_business": 405,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -525,8 +527,9 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 侧加列），ALTER TABLE ADD COLUMN 回落 125。
 	// 125→126：revision 47 父子账户容器批 +1（accounts.family_id 幂等 ALTER；
 	// account_families 建表内联列不另计）。
-	if alterColumns != 126 {
-		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 126", alterColumns)
+	// revision 48 清敏标记列 +1。
+	if alterColumns != 127 {
+		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 127", alterColumns)
 	}
 	// B08（2026-10-30）撤除 12 条幂等收列语句后为 0；保留计数断言以防新增
 	// DROP COLUMN 绕过 golden 评审。

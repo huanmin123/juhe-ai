@@ -1,5 +1,7 @@
 # 计划目录
 
+- [已删除 AI 账户清敏与历史统计验收（2026-12-15）](deep-dive-review-调度实施验收-20261215.md#deleted-account-retention) 记录 T344 清敏、旧任务、查询权限、升级和发布验证边界。
+- [调度后台统计、探针和恢复补验（2026-12-15）](deep-dive-review-调度实施验收-20261215.md#background-recovery) 记录缓存刷新、手动模式、租约、队列轮转、隔离验证和发布顺序。
 - [调度中止、重试和结算复验（2026-12-15）](deep-dive-review-调度实施验收-20261215.md#dispatch-attribution) 记录 T388 的告警分类、切号预留、取消归因与并发验证。
 - [调度计时、回避与成本对照验收（2026-12-15）](deep-dive-review-调度实施验收-20261215.md#dispatch-boundaries) 记录 T382–T387 的三阶段改动、隔离验证和实验边界。
 

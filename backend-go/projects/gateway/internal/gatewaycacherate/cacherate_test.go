@@ -313,6 +313,11 @@ func TestSnapshotSourceNeverLoadedIsStale(t *testing.T) {
 func TestSnapshotSourceWarnRateLimited(t *testing.T) {
 	fixture := newCacherateFixture(t)
 	fixture.failTimezone()
+	calls := 0
+	fixture.source.tz = func(ctx context.Context) (string, error) {
+		calls++
+		return fixture.timezone(ctx)
+	}
 	for i := 0; i < 5; i++ {
 		fixture.source.Warmup(context.Background())
 		fixture.advance(time.Second)
@@ -320,9 +325,15 @@ func TestSnapshotSourceWarnRateLimited(t *testing.T) {
 	if got := fixture.warnCount(); got != 1 {
 		t.Fatalf("限频 warn 应每分钟至多一条, got %d", got)
 	}
+	if calls != 1 {
+		t.Fatalf("TTL 内重复预热不应重新查询时区，calls=%d", calls)
+	}
 	fixture.advance(cacheRateWarnInterval)
 	fixture.source.Warmup(context.Background())
 	if got := fixture.warnCount(); got != 2 {
 		t.Fatalf("限频窗口后应放行下一条 warn, got %d", got)
+	}
+	if calls != 2 {
+		t.Fatalf("TTL 后应重新尝试，calls=%d", calls)
 	}
 }

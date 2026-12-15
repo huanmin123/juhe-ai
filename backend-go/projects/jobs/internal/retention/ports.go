@@ -86,7 +86,7 @@ type UsageStatsRetentionInput struct {
 
 // StatsWriter mirrors the background stats-writer operations used by the
 // retention family. account_usage_snapshot_upsert 通道已随 OAuth 退场删除
-//（PLAN-20261130T030430596Z），stat 侧快照写入只剩 relay_balance 投影任务。
+// （PLAN-20261130T030430596Z），stat 侧快照写入只剩 relay_balance 投影任务。
 type StatsWriter interface {
 	CleanupUsageStatsRetention(ctx context.Context, input UsageStatsRetentionInput) (UsageStatsRetentionCounts, error)
 	CleanupNonBusinessStatsData(ctx context.Context, cutoffAt string, limit int) (NonBusinessDataCleanupCounts, error)
@@ -108,21 +108,17 @@ type ExpiredDeletedAccountTarget struct {
 	TeamScopeIDs      []string
 }
 
-// ExpiredDeletedAccountSummary mirrors ExpiredDeletedAccountCleanupResult
-// (the fields the jobs side consumes for logging and enqueue decisions).
+// ExpiredDeletedAccountSummary 汇总业务库的清敏与孤儿授权处理，不携带用量清理任务。
 type ExpiredDeletedAccountSummary struct {
-	CutoffDeletedAt                 string
-	OrphanedAuthorizationInstances  int64
-	Attempted                       int64
-	Completed                       int64
-	Deferred                        int64
-	Failed                          int64
-	DeletedRows                     int64
-	PhysicallyDeletedAccounts       int64
-	PhysicallyDeletedAuthorizations int64
-	PhysicallyDeletedGrants         int64
-	PhysicallyDeletedGroupBindings  int64
-	RecordCleanupTargets            []ExpiredDeletedAccountTarget
+	CutoffDeletedAt                string
+	OrphanedAuthorizationInstances int64
+	Attempted                      int64
+	Completed                      int64
+	Deferred                       int64
+	Failed                         int64
+	DeletedRows                    int64
+	RedactedAccounts               int64
+	PhysicallyDeletedGroupBindings int64
 	// LastTargetError 是最近一个失败目标的诊断信息（仅 Failed > 0 时有意义）。
 	LastTargetError string
 }

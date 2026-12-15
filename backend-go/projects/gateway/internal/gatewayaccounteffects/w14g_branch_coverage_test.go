@@ -79,10 +79,10 @@ func TestW14GMemoryStoreBranches(t *testing.T) {
 		t.Fatalf("CLOSED 状态上的新失败 = %+v err=%v", result, err)
 	}
 	// AdmitForeground 非法 capability / 空 attemptId。
-	if _, err := store.AdmitForeground(ctx, bad, "w14g-a"); err == nil {
+	if _, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: bad}, "w14g-a"); err == nil {
 		t.Fatalf("非法 capability AdmitForeground 必须失败")
 	}
-	if _, err := store.AdmitForeground(ctx, testCapability(), "   "); err == nil {
+	if _, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: testCapability()}, "   "); err == nil {
 		t.Fatalf("空 attemptId 必须失败")
 	}
 	// 过期 MainProbe fence 清理。
@@ -91,16 +91,16 @@ func TestW14GMemoryStoreBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Advance(30 * time.Minute)
-	if _, err := store.AdmitForeground(ctx, testCapability(), "w14g-fence-next"); err != nil {
+	if _, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: testCapability()}, "w14g-fence-next"); err != nil {
 		t.Fatal(err)
 	}
 	// 过期前台租约清理。
 	clock.Set(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	if _, err := store.AdmitForeground(ctx, testCapability(), "w14g-lease-1"); err != nil {
+	if _, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: testCapability()}, "w14g-lease-1"); err != nil {
 		t.Fatal(err)
 	}
 	clock.Advance(2 * time.Hour)
-	if _, err := store.AdmitForeground(ctx, testCapability(), "w14g-lease-2"); err != nil {
+	if _, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: testCapability()}, "w14g-lease-2"); err != nil {
 		t.Fatal(err)
 	}
 	// ReleaseForeground：无活跃表 / 未知 attempt。
@@ -110,7 +110,7 @@ func TestW14GMemoryStoreBranches(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("空活跃表释放 = %v err=%v", ok, err)
 	}
-	if _, err := fresh.AdmitForeground(ctx, testCapability(), "w14g-held"); err != nil {
+	if _, err := fresh.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: testCapability()}, "w14g-held"); err != nil {
 		t.Fatal(err)
 	}
 	ok, err = fresh.ReleaseForeground(ctx, KeyModelForegroundPermit{CapabilityHash: validHash, AttemptID: "w14g-other"})
@@ -121,7 +121,7 @@ func TestW14GMemoryStoreBranches(t *testing.T) {
 	if renewed, err := fresh.RenewForeground(ctx, KeyModelForegroundPermit{CapabilityHash: validHash, AttemptID: "w14g-none"}); renewed != nil || err != nil {
 		t.Fatalf("空活跃表续租 = %+v err=%v", renewed, err)
 	}
-	if _, err := fresh.AdmitForeground(ctx, testCapability(), "w14g-held2"); err != nil {
+	if _, err := fresh.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: testCapability()}, "w14g-held2"); err != nil {
 		t.Fatal(err)
 	}
 	if renewed, err := fresh.RenewForeground(ctx, KeyModelForegroundPermit{CapabilityHash: validHash, AttemptID: "w14g-missing"}); renewed != nil || err != nil {

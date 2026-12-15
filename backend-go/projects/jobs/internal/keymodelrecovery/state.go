@@ -69,6 +69,7 @@ type CapabilityKey struct {
 }
 
 type State struct {
+	rawSnapshot string // 精确比较读取时的 Redis 原值，防止覆盖并发更新。
 	CapabilityKey
 	CapabilityHash        string    `json:"capabilityHash"`
 	Generation            int64     `json:"generation"`
@@ -363,8 +364,12 @@ func PrioritizeDue(items []Due, now time.Time) []Due {
 // SelectDue applies the fixed 32/2 limits and their 8/1 continuation reserve.
 // An OPEN probe may borrow only while no due continuation is waiting.
 func SelectDue(items []Due, running []Running, now time.Time) []Due {
+	return selectDueWithReserve(items, running, now, false)
+}
+
+func selectDueWithReserve(items []Due, running []Running, now time.Time, reserveAll bool) []Due {
 	ordered := PrioritizeDue(items, now)
-	continuationWaiting := false
+	continuationWaiting := reserveAll
 	continuationSources := map[string]bool{}
 	for _, item := range ordered {
 		if item.State.Phase == Recovering {
@@ -385,7 +390,7 @@ func SelectDue(items []Due, running []Running, now time.Time) []Due {
 		if item.State.Phase == Open && continuationWaiting {
 			// Reserve capacity is unavailable to new OPEN work whenever a due
 			// continuation exists. Already-running OPEN probes are never killed.
-			if globalRunning >= RecoveryGlobalLimit-ContinuationGlobalReserve || (continuationSources[item.SourceID] && bySource[item.SourceID] >= RecoverySourceLimit-ContinuationSourceReserve) {
+			if globalRunning >= RecoveryGlobalLimit-ContinuationGlobalReserve || ((reserveAll || continuationSources[item.SourceID]) && bySource[item.SourceID] >= RecoverySourceLimit-ContinuationSourceReserve) {
 				continue
 			}
 		}

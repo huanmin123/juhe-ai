@@ -33,7 +33,7 @@
 | J1 周期健康检查 / 首次激活 / 配置变更复检 / 冷却复测 | `accounthealth/direct_input_reader.go` | `scheduler.go` `checkInputFreshness` 扩展为同时校验开关 |
 | 请求失败二次确认 | — | gateway `chain_request_failure_health.go` 不投递；`worker_health_probe_outbox` 消费跳过并 ack |
 
-请求失败派发的热路径（2026-11-09）：gateway 请求协程只做一次账户开关 SELECT（关闭账户不消耗请求标记的语义不变），outbox INSERT 交给单 worker 有界队列（容量 1024，满则本次不标记、后续失败候选重试；停机排空上限 2s）。`sourceFence` 形态（codex turn 源代际交接）仍走同步 INSERT，必须确认 queued 后才返回，不使用异步队列。
+请求失败派发的热路径（2026-11-09）：候选快照为手动模式时保留来源避让记录，跳过直接确认和避让激活后的异步探活，不消耗请求标记。自动候选进入派发时仍复查账户开关（关闭账户不消耗请求标记），outbox INSERT 交给单 worker 有界队列（容量 1024，满则本次不标记、后续失败候选重试；停机排空上限 2s）。`sourceFence` 形态（codex turn 源代际交接）仍走同步 INSERT，必须确认 queued 后才返回，不使用异步队列。
 | 运行态（`recovery_wait` / `precheck_pending` / `runtime_degraded`） | — | gateway 状态机建立前检查开关 |
 | account circuit 恢复 | `account-circuit-recovery` | 关闭时关闭该账户 incident |
 | Key 冷却复测 / key-model memory 恢复 | `account-api-key-cooldown-retest` / `key-model-memory-recovery` | 候选过滤 + 派发前守卫；关闭时清理派生 Key 状态 |
@@ -74,6 +74,8 @@
 ## 5. 真实请求边界（零变化）
 
 上游失败仍按现有候选规则排除当前账户并切换后续候选；`retry_next`、同账户兄弟 Key 重放、多分组后备、`ServerRetryBudget`、请求墙钟、attempt 上限、本地 IP / transport 局部回避、请求级审计与错误语义全部保持现状。真实请求失败不写账户级冷却、限流、质量隔离。
+
+账户候选在原查询中投影生效开关，授权实例读取来源值，不因关闭而从候选中删去。手动模式保留真实请求的模型并发准入与释放，忽略历史探针屏蔽和主探测栅栏，失败不再创建这两种状态或触发后台确认。已在途的请求沿用取得的候选快照。后台按来源批查开关，版本和租约核对通过后清理已禁用来源的历史屏蔽，详见[主探测与 Key 模型短屏蔽修复设计 §4.9](AI账户主探测与Key模型短屏蔽修复设计.md)。
 
 `latency_degraded` 属请求级速度排序：仍可由真实流量建立，按 TTL 或真实流量恢复；仅其后台恢复探针不运行，且不再写 `nextProbeAt` / probe-index，不作为账户健康状态展示。
 

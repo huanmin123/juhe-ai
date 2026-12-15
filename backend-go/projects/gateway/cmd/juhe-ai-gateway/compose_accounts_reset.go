@@ -113,12 +113,16 @@ func (b *accountsRuntimeResetBridge) ClearNormalRouteLatencyDegradation(ctx cont
 // Fire-and-forget: a rejected dispatch (inert writer, insert failure) logs a
 // warning and the reset continues.
 func (b *accountsRuntimeResetBridge) DispatchAccountHealthCheck(accountID, reason string) {
+	b.dispatchAccountHealthCheck(accountID, reason, nil)
+}
+
+func (b *accountsRuntimeResetBridge) dispatchAccountHealthCheck(accountID, reason string, fence *gatewayaccounteffects.KeyModelFenceReference) {
 	// Node dispatchAccountHealthCheck starts publication asynchronously and
 	// returns to the account write/reset path immediately. Keep that boundary:
 	// the outbox insert must not add latency to a committed request.
 	go func() {
 		defer safego.Recover("juheai.compose_accounts_reset.health_dispatch")
-		outcome := b.health.EnqueueProbeRequest(context.Background(), accountID, reason, "", nil)
+		outcome := b.health.enqueueKeyModelProbeRequest(context.Background(), accountID, reason, fence)
 		if outcome.Outcome == gatewaycodex.HealthDispatchRejected {
 			slog.Warn("runtime-reset 健康检查派发未受理",
 				"event", "account_health_check_dispatch_rejected",
@@ -131,22 +135,14 @@ func (b *accountsRuntimeResetBridge) DispatchAccountHealthCheck(accountID, reaso
 	}()
 }
 
-// chainKeyModelHealthDispatcher adapts the runtime-reset bridge onto the
-// gatewayaccounteffects attempt dispatcher port (GatewayKeyModelAttempt.
-// SetDispatcher 的生产接线，chain_wiring_w2c.go chainKeyModelAdmission 在每个
-// admitted attempt 出口挂载)。The attempt 的 fence 引用是 key-model 前台状态
-// store 的栅栏句柄；Node dispatchAccountHealthCheck(accountId, reason) 无
-// fence 参数，outbox 派发也不消费它，因此在本边界丢弃（fire-and-forget 语义
-// 由上方 DispatchAccountHealthCheck 保持）。bridge.health（probe-request
-// outbox writer）在 compose.go chain 启用块内先于本适配器构造，nil-db writer
-// 是 inert（dispatch 显式 input_unavailable），无空指针路径。bridge 字段持有
-// RuntimeResetEffects 接口（newAccountsRuntimeResetBridge 的返回形态）。
+// chainKeyModelHealthDispatcher carries the precise foreground fence into
+// the asynchronous J1 outbox without adding work to the request path.
 type chainKeyModelHealthDispatcher struct {
-	bridge accounts.RuntimeResetEffects
+	bridge *accountsRuntimeResetBridge
 }
 
-func (d chainKeyModelHealthDispatcher) DispatchAccountHealthCheck(accountID string, reason string, _ *gatewayaccounteffects.KeyModelFenceReference) {
-	d.bridge.DispatchAccountHealthCheck(accountID, reason)
+func (d chainKeyModelHealthDispatcher) DispatchAccountHealthCheck(accountID string, reason string, fence *gatewayaccounteffects.KeyModelFenceReference) {
+	d.bridge.dispatchAccountHealthCheck(accountID, reason, fence)
 }
 
 var _ gatewayaccounteffects.AccountHealthCheckDispatcher = chainKeyModelHealthDispatcher{}

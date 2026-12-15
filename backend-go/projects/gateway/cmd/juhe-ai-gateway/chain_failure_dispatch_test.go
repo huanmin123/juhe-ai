@@ -29,8 +29,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -655,6 +657,73 @@ func TestChainFailureDispatcherClientSourceAvoidanceRecordsTransportFailure(t *t
 	}
 	if deduped.FailureCount != 2 {
 		t.Fatalf("duplicate observation must not count: failure count = %d", deduped.FailureCount)
+	}
+}
+
+// avoidanceDispatchCoordinator 只实现探活投递成功所需的协调步骤。
+type avoidanceDispatchCoordinator struct {
+	gatewaycodex.AvailabilityProbeCoordinator
+}
+
+func (avoidanceDispatchCoordinator) Acquire(context.Context, gatewaycircuit.ProbeAcquireInput) (gatewaycircuit.ProbeAcquireResult, error) {
+	return gatewaycircuit.ProbeAcquireResult{Disposition: gatewaycircuit.ProbeDispositionOwner, RuntimeKey: "runtime", Generation: 1, OwnerToken: "owner"}, nil
+}
+
+func (avoidanceDispatchCoordinator) ReleaseForExecution(context.Context, gatewaycircuit.ReleaseProbeInput) (bool, error) {
+	return true, nil
+}
+
+func TestChainFailureDispatcherSourceAvoidanceProbeHonorsManualSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		manual         bool
+		wantDispatches int
+	}{
+		{name: "manual", manual: true, wantDispatches: 0},
+		{name: "automatic", wantDispatches: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dispatcher, turnRetry, adapter := newAvoidanceDispatcherForTest()
+				dispatches := 0
+				dispatcher.avoidanceProbe = &gatewaycodex.TurnAvoidanceProbeService{
+					Coordinator:       avoidanceDispatchCoordinator{},
+					TurnRetry:         turnRetry,
+					AccountRuntimeKey: func(gatewayruntimecache.OpenAIAccountSecret) (string, error) { return "runtime", nil },
+					DefaultDispatch: func(accountID, reason, traceID string, fence *gatewaycodex.SourceProbeFence) gatewaycodex.HealthCheckDispatchOutcome {
+						dispatches++
+						if accountID != "acc_1" || reason != "request_failure" || fence == nil {
+							t.Errorf("unexpected probe dispatch: account=%q reason=%q fence=%+v", accountID, reason, fence)
+						}
+						return gatewaycodex.HealthCheckDispatchOutcome{Outcome: gatewaycodex.HealthDispatchQueued}
+					},
+				}
+				input := avoidanceRecordRequestInput(t, &failureDispatchAuditSink{}, "gateway")
+				input.Account.BackgroundProbeDisabled = tc.manual
+				for _, id := range []string{"attempt_1", "attempt_2"} {
+					input.AuditAttemptID = id
+					if _, err := dispatcher.HandleUpstreamRequestError(context.Background(), input); err != nil {
+						t.Fatalf("transport failure %s: %v", id, err)
+					}
+				}
+				synctest.Wait()
+				strategy := dispatcher.clientStrategy.ResolveOpenAIGatewayClientStrategy(input.Req, gatewaycodex.ClientStrategyIdentity{
+					SystemAccountID: "sys_1", APIKeyID: "key_1", GroupID: "grp_1",
+					Endpoint: "/v1/chat/completions", ClientIP: "203.0.113.9",
+					ProtocolCode: "openai", ProtocolVersion: "v1",
+				})
+				order, err := adapter.OrderAsync(context.Background(), []gatewaydispatch.AccountCandidate{{ID: "acc_1"}, {ID: "acc_2"}}, gatewaypreauth.ClientStrategyContext{Opaque: strategy}, nil)
+				if err != nil {
+					t.Fatalf("avoidance order: %v", err)
+				}
+				if !order.Applied || !order.ThresholdReached || order.FailureCount != 2 || len(order.AvoidedAccountIDs) != 1 || order.AvoidedAccountIDs[0] != "acc_1" {
+					t.Fatalf("two failures must activate avoidance: %+v", order)
+				}
+				if dispatches != tc.wantDispatches {
+					t.Fatalf("probe dispatches = %d, want %d", dispatches, tc.wantDispatches)
+				}
+			})
+		})
 	}
 }
 

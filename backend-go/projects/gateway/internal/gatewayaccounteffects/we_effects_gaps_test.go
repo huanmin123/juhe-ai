@@ -242,7 +242,7 @@ func TestWeMemoryRecordMainProbeFailureBranches(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	// 围栏活跃期间准入被阻断。
-	blocked, err := store.AdmitForeground(ctx, capability, "attempt-1")
+	blocked, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-1")
 	if err != nil || blocked.Status != ForegroundBlocked {
 		t.Fatalf("围栏期间应阻断: %+v", blocked)
 	}
@@ -374,7 +374,7 @@ type weAdmitErrorStore struct {
 	*mockKeyModelStore
 }
 
-func (s *weAdmitErrorStore) AdmitForeground(context.Context, CapabilityKey, string) (KeyModelAdmissionResult, error) {
+func (s *weAdmitErrorStore) AdmitForeground(context.Context, GatewayKeyModelCapability, string) (KeyModelAdmissionResult, error) {
 	return KeyModelAdmissionResult{}, errors.New("准入存储失败")
 }
 

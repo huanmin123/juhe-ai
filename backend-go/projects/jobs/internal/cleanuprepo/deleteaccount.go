@@ -11,30 +11,18 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/retention"
 )
 
-// account-delete-cleanup.repository.ts 的过期逻辑删除物理清理移植
-// （cleanupExpiredLogicallyDeletedAccounts / Async）。
-//
-// 边界（显式登记，不静默）：孤儿授权实例扫尾（orphan sweep）为 bulk 终态
-// 语义；Node SQLite 同步臂的 per-grant 链（returnResourceAuthorizationGrant →
-// syncUserGrantRuntime → refreshResourceAuthorizationEffectiveSource，含
-// effective_source 落列与进程内缓存失效）不随迁——扫尾场景（资源账户已删/
-// 已逻辑删）下终态等价（都到 revoked，对照 gateway internal/accounts/delete.go
-// 注释），effective_source 等运行态列随 revoke 一并置空。物理清理主链逐函数移植。
+// 已删除账户在等待期后只清理业务库中的敏感内容和运行配置；账户、
+// 授权归属及历史记录保留。孤儿授权实例仍按原规则先逻辑删除。
 
-// DeletedAccountPhysicalCleanupRetentionMonths 照 Node 常量（1 个月）。
-const DeletedAccountPhysicalCleanupRetentionMonths = 1
-
-// DeletedAccountPhysicalCleanupBatchSize 照 Node 常量。
-const DeletedAccountPhysicalCleanupBatchSize = 20
+// DeletedAccountCleanupBatchSize 是单批及单轮成功清敏的上限。
+const DeletedAccountCleanupBatchSize = 20
 
 // internalAccountReadAccessSystemAccountID 照 internalAccountReadAccess。
 const internalAccountReadAccessSystemAccountID = "sys_admin"
 
-// DeletedAccountStore 承载 business 库物理清理访问。
+// DeletedAccountStore 承载 business 库已删除账户清敏访问。
 type DeletedAccountStore struct {
 	Business *DB
-	Dataset  *DB
-	Stats    *DB
 	// StateVersion 是账户运行态版本栅栏写入端口：孤儿账户逻辑删除提交后递增
 	// 共享序号，gateway runtime 缓存下一次读重载，不必等 60s。nil 保持既有窗口。
 	StateVersion AccountStateVersionBumper
@@ -76,70 +64,91 @@ func (s *DeletedAccountStore) table(name string) string {
 	return s.Business.Table("juhe_business", name)
 }
 
-// CleanupExpired 照 cleanupExpiredLogicallyDeletedAccounts / Async。
+// deletedAccountCutoff 将一天对应到上个月；上个月没有该日期时取月末，
+// 避免 time.AddDate 把 3 月 31 日减一个月归一化到 3 月初而提前清理。
+func deletedAccountCutoff(now time.Time) time.Time {
+	now = now.UTC()
+	lastOfPreviousMonth := time.Date(now.Year(), now.Month(), 0, now.Hour(), now.Minute(), now.Second(), now.Nanosecond(), time.UTC)
+	day := now.Day()
+	if day > lastOfPreviousMonth.Day() {
+		day = lastOfPreviousMonth.Day()
+	}
+	return time.Date(lastOfPreviousMonth.Year(), lastOfPreviousMonth.Month(), day,
+		now.Hour(), now.Minute(), now.Second(), now.Nanosecond(), time.UTC)
+}
+
+// CleanupExpired 逐账户清理到期的软删数据，不修改历史明细或统计。
 func (s *DeletedAccountStore) CleanupExpired(ctx context.Context) (*retention.ExpiredDeletedAccountSummary, error) {
 	// 清空上一轮失败诊断，摘要只反映本轮。
 	s.LastTargetError = ""
 	now := s.now()
-	cutoff := now.UTC().AddDate(0, -DeletedAccountPhysicalCleanupRetentionMonths, 0)
+	cutoff := deletedAccountCutoff(now)
 	cutoffDeletedAt := ISOOf(cutoff)
-	limit := DeletedAccountPhysicalCleanupBatchSize
+	limit := DeletedAccountCleanupBatchSize
 	summary := &retention.ExpiredDeletedAccountSummary{CutoffDeletedAt: cutoffDeletedAt}
 
-	// 孤儿授权实例扫尾：统一入口按方言分派（hasRelatedRecordData 同款分派
-	// 模式），双模交付即生效。
+	// 孤儿实例先逻辑删除，再按自身删除时间进入等待期。
 	orphaned, err := s.orphanSweep(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
 	summary.OrphanedAuthorizationInstances = int64(len(orphaned))
 
-	candidates, err := s.listCandidates(ctx, cutoffDeletedAt, limit)
-	if err != nil {
-		return nil, err
+	// 失败或并发跳过不能让同一批次永远占满候选。只在页已取满且有缺口时
+	// 向后续页；复合游标与本轮去重共同防止失败账户被重复尝试。
+	seen := make(map[string]struct{})
+	var cursor *candidateRow
+	for summary.Completed < int64(limit) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pageLimit := limit - int(summary.Completed)
+		candidates, err := s.listCandidatesAfter(ctx, cutoffDeletedAt, pageLimit, cursor)
+		if err != nil {
+			return nil, err
+		}
+		if len(candidates) == 0 {
+			break
+		}
+		shortfall := false
+		for _, candidate := range candidates {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if _, tried := seen[candidate.ID]; tried {
+				shortfall = true
+				continue
+			}
+			seen[candidate.ID] = struct{}{}
+			summary.Attempted++
+			redacted, groupBindings, err := s.redactExpiredAccount(ctx, candidate.ID, cutoffDeletedAt, ISOOf(now))
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				summary.Failed++
+				s.LastTargetError = fmt.Sprintf("redactExpiredAccount %s: %v", candidate.ID, err)
+				shortfall = true
+				continue
+			}
+			if !redacted {
+				// 候选扫描后可能已被合法复活、改期或被其他执行者清理。
+				shortfall = true
+				continue
+			}
+			summary.RedactedAccounts++
+			summary.PhysicallyDeletedGroupBindings += groupBindings
+			summary.Completed++
+		}
+		if !shortfall || len(candidates) < pageLimit || summary.Completed >= int64(limit) {
+			break
+		}
+		last := candidates[len(candidates)-1]
+		cursor = &last
 	}
-	for _, candidate := range candidates {
-		summary.Attempted++
-		target, err := s.buildTarget(ctx, candidate)
-		if err != nil {
-			summary.Failed++
-			s.LastTargetError = fmt.Sprintf("buildTarget %s: %v", candidate.ID, err)
-			continue
-		}
-		related, err := s.hasRelatedRecordData(ctx, target)
-		if err != nil {
-			summary.Failed++
-			s.LastTargetError = fmt.Sprintf("hasRelatedRecordData %s: %v", candidate.ID, err)
-			continue
-		}
-		if related {
-			summary.Deferred++
-			summary.RecordCleanupTargets = append(summary.RecordCleanupTargets, retention.ExpiredDeletedAccountTarget{
-				AccountID:         candidate.ID,
-				SystemAccountID:   candidate.SystemAccountID,
-				RelatedAccountIDs: target.RelatedAccountIDs,
-				AuthorizationIDs:  target.AuthorizationIDs,
-				TeamScopeIDs:      target.TeamScopeIDs,
-			})
-			continue
-		}
-		deleted, err := s.physicallyDelete(ctx, candidate.ID, target)
-		if err != nil {
-			summary.Failed++
-			s.LastTargetError = fmt.Sprintf("physicallyDelete %s: %v", candidate.ID, err)
-			continue
-		}
-		summary.PhysicallyDeletedAccounts += deleted.Accounts
-		summary.PhysicallyDeletedAuthorizations += deleted.Authorizations
-		summary.PhysicallyDeletedGrants += deleted.Grants
-		summary.PhysicallyDeletedGroupBindings += deleted.GroupBindings
-		summary.Completed++
-	}
-	summary.DeletedRows = summary.PhysicallyDeletedAccounts + summary.PhysicallyDeletedAuthorizations +
-		summary.PhysicallyDeletedGrants + summary.PhysicallyDeletedGroupBindings
+	summary.DeletedRows = summary.PhysicallyDeletedGroupBindings
 	summary.LastTargetError = s.LastTargetError
-	// 父子账户一期（设计 §8.2）：子账户物理清理完成后，删除已软删且不再有
-	// 任何 accounts 行引用的父容器；异常空族/活子账户只告警，不静默删除。
+	// 已清敏子账户解除族绑定；仅删除已软删且不再被任何账户引用的父容器。
 	if err := s.cleanupDeletedAccountFamilies(ctx); err != nil {
 		return nil, err
 	}
@@ -147,7 +156,7 @@ func (s *DeletedAccountStore) CleanupExpired(ctx context.Context) (*retention.Ex
 }
 
 // cleanupDeletedAccountFamilies 处理 account_families 的保留期清理：父容器
-// 已软删且全部子账户（含其他关联实例行）已物理删除后，删除父容器行；父容器
+// 已软删且没有子账户（含关联实例）引用时，删除父容器行；父容器
 // 未软删却无子账户、或父已软删仍有未删除子账户时 fail-closed，仅告警。
 func (s *DeletedAccountStore) cleanupDeletedAccountFamilies(ctx context.Context) error {
 	if _, err := s.Business.ExecContext(ctx, s.Business.Bind(fmt.Sprintf(`
@@ -166,7 +175,7 @@ func (s *DeletedAccountStore) cleanupDeletedAccountFamilies(ctx context.Context)
 				SELECT 1 FROM %s accounts WHERE accounts.family_id = families.id
 			)
 		ORDER BY families.id ASC
-		LIMIT ?`, s.table("account_families"), s.table("accounts"))), DeletedAccountPhysicalCleanupBatchSize)
+		LIMIT ?`, s.table("account_families"), s.table("accounts"))), DeletedAccountCleanupBatchSize)
 	if err != nil {
 		return err
 	}
@@ -183,7 +192,7 @@ func (s *DeletedAccountStore) cleanupDeletedAccountFamilies(ctx context.Context)
 				WHERE accounts.family_id = families.id AND accounts.deleted_at IS NULL
 			)
 		ORDER BY families.id ASC
-		LIMIT ?`, s.table("account_families"), s.table("accounts"))), DeletedAccountPhysicalCleanupBatchSize)
+		LIMIT ?`, s.table("account_families"), s.table("accounts"))), DeletedAccountCleanupBatchSize)
 	if err != nil {
 		return err
 	}
@@ -195,435 +204,133 @@ func (s *DeletedAccountStore) cleanupDeletedAccountFamilies(ctx context.Context)
 }
 
 type candidateRow struct {
-	ID                                   string
-	SystemAccountID                      string
-	AuthorizationInstanceAuthorizationID string
-	AuthorizationInstanceSourceAccountID string
-	DeletedAt                            string
-	UpdatedAt                            string
+	ID        string
+	DeletedAt string
+	UpdatedAt string
 }
 
-func (s *DeletedAccountStore) listCandidates(ctx context.Context, cutoffDeletedAt string, limit int) ([]candidateRow, error) {
-	rootQuery := s.Business.Bind(fmt.Sprintf(`
-      SELECT id, system_account_id, authorization_instance_authorization_id,
-        authorization_instance_source_account_id, deleted_at, updated_at
+func (s *DeletedAccountStore) listCandidatesAfter(ctx context.Context, cutoffDeletedAt string, limit int, cursor *candidateRow) ([]candidateRow, error) {
+	query := fmt.Sprintf(`
+      SELECT id, deleted_at, updated_at
       FROM %s
       WHERE deleted_at IS NOT NULL
         AND deleted_at <= ?
-        AND authorization_instance_authorization_id IS NULL
+        AND deleted_data_cleared_at IS NULL`, s.table("accounts"))
+	args := []any{cutoffDeletedAt}
+	if cursor != nil {
+		query += ` AND (deleted_at, updated_at, id) > (?, ?, ?)`
+		args = append(args, cursor.DeletedAt, cursor.UpdatedAt, cursor.ID)
+	}
+	query += `
       ORDER BY deleted_at ASC, updated_at ASC, id ASC
-      LIMIT ?
-	`, s.table("accounts")))
-	rootRows, err := queryRows(ctx, s.Business, rootQuery, cutoffDeletedAt, limit)
+      LIMIT ?`
+	args = append(args, limit)
+	rows, err := queryRows(ctx, s.Business, s.Business.Bind(query), args...)
 	if err != nil {
 		return nil, err
 	}
-	var output []candidateRow
-	for _, row := range rootRows {
-		output = append(output, candidateFromRow(row))
-	}
-	remaining := limit - len(output)
-	if remaining <= 0 {
-		return output, nil
-	}
-	instanceQuery := s.Business.Bind(fmt.Sprintf(`
-      SELECT child.id, child.system_account_id, child.authorization_instance_authorization_id,
-        child.authorization_instance_source_account_id, child.deleted_at, child.updated_at
-      FROM %s child
-      LEFT JOIN %s source_accounts ON source_accounts.id = child.authorization_instance_source_account_id
-      WHERE child.deleted_at IS NOT NULL
-        AND child.deleted_at <= ?
-        AND child.authorization_instance_authorization_id IS NOT NULL
-        AND (
-          child.authorization_instance_source_account_id IS NULL
-          OR source_accounts.id IS NULL
-          OR source_accounts.deleted_at IS NULL
-          OR source_accounts.deleted_at > ?
-        )
-      ORDER BY child.deleted_at ASC, child.updated_at ASC, child.id ASC
-      LIMIT ?
-	`, s.table("accounts"), s.table("accounts")))
-	instanceRows, err := queryRows(ctx, s.Business, instanceQuery, cutoffDeletedAt, cutoffDeletedAt, remaining)
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range instanceRows {
-		output = append(output, candidateFromRow(row))
+	output := make([]candidateRow, 0, len(rows))
+	for _, row := range rows {
+		output = append(output, candidateRow{
+			ID: textOf(row["id"]), DeletedAt: textOf(row["deleted_at"]), UpdatedAt: textOf(row["updated_at"]),
+		})
 	}
 	return output, nil
 }
 
-func candidateFromRow(row row) candidateRow {
-	return candidateRow{
-		ID:                                   textOf(row["id"]),
-		SystemAccountID:                      textOf(row["system_account_id"]),
-		AuthorizationInstanceAuthorizationID: textOf(row["authorization_instance_authorization_id"]),
-		AuthorizationInstanceSourceAccountID: textOf(row["authorization_instance_source_account_id"]),
-		DeletedAt:                            textOf(row["deleted_at"]),
-		UpdatedAt:                            textOf(row["updated_at"]),
-	}
-}
-
-type cleanupTarget struct {
-	AccountID         string
-	SystemAccountID   string
-	RelatedAccountIDs []string
-	AccountIDs        []string
-	AuthorizationIDs  []string
-	TeamScopeIDs      []string
-	GrantIDs          []string
-}
-
-// buildTarget 照 buildExpiredDeletedAccountBusinessCleanupTarget / Async。
-func (s *DeletedAccountStore) buildTarget(ctx context.Context, candidate candidateRow) (*cleanupTarget, error) {
-	isAuthorizationInstance := candidate.AuthorizationInstanceAuthorizationID != ""
-	var relatedRows []row
-	var err error
-	if !isAuthorizationInstance {
-		relatedRows, err = queryRows(ctx, s.Business, s.Business.Bind(fmt.Sprintf(`
-        SELECT id, authorization_instance_authorization_id
-        FROM %s
-        WHERE authorization_instance_source_account_id = ?
-        ORDER BY created_at ASC, id ASC
-		`, s.table("accounts"))), candidate.ID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	relatedAccountIDs := make([]string, 0, len(relatedRows))
-	for _, relatedRow := range relatedRows {
-		relatedAccountIDs = append(relatedAccountIDs, textOf(relatedRow["id"]))
-	}
-	relatedAccountIDs = uniqueNonEmpty(relatedAccountIDs)
-	accountIDs := uniqueNonEmpty(append([]string{candidate.ID}, relatedAccountIDs...))
-	authorizationInstanceIDsByAuthorizationID := map[string]string{}
-	if candidate.AuthorizationInstanceAuthorizationID != "" {
-		authorizationInstanceIDsByAuthorizationID[candidate.AuthorizationInstanceAuthorizationID] = candidate.ID
-	}
-	for _, relatedRow := range relatedRows {
-		authorizationID := strings.TrimSpace(textOf(relatedRow["authorization_instance_authorization_id"]))
-		accountID := strings.TrimSpace(textOf(relatedRow["id"]))
-		if authorizationID != "" && accountID != "" {
-			authorizationInstanceIDsByAuthorizationID[authorizationID] = accountID
-		}
-	}
-	authorizationRows, err := s.loadAuthorizationRows(ctx, accountIDs, mapValues(authorizationInstanceIDsByAuthorizationID))
-	if err != nil {
-		return nil, err
-	}
-	loadedAuthorizationIDs := make([]string, 0, len(authorizationRows))
-	authorizationResourceIDByID := map[string]string{}
-	for _, authorizationRow := range authorizationRows {
-		loadedAuthorizationIDs = append(loadedAuthorizationIDs, authorizationRow.ID)
-		if authorizationRow.ResourceID != "" {
-			authorizationResourceIDByID[authorizationRow.ID] = authorizationRow.ResourceID
-		}
-	}
-	loadedAuthorizationIDs = uniqueNonEmpty(loadedAuthorizationIDs)
-	activeAuthorizationIDs := map[string]bool{}
-	if isAuthorizationInstance {
-		activeAuthorizationIDs, err = s.loadActiveAuthorizationInstanceIDs(ctx, loadedAuthorizationIDs)
-		if err != nil {
-			return nil, err
-		}
-	}
-	authorizationIDs := make([]string, 0, len(loadedAuthorizationIDs))
-	for _, authorizationID := range loadedAuthorizationIDs {
-		if !activeAuthorizationIDs[authorizationID] {
-			authorizationIDs = append(authorizationIDs, authorizationID)
-		}
-	}
-	teamScopeIDs, err := s.loadTeamScopeIDs(ctx, authorizationIDs, authorizationInstanceIDsByAuthorizationID, authorizationResourceIDByID, candidate.ID)
-	if err != nil {
-		return nil, err
-	}
-	var grantIDs []string
-	if isAuthorizationInstance {
-		grantIDs, err = s.loadAuthorizationInstanceGrantIDs(ctx, authorizationIDs)
-	} else {
-		grantIDs, err = s.loadSourceAccountGrantIDs(ctx, accountIDs)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &cleanupTarget{
-		AccountID:         candidate.ID,
-		SystemAccountID:   candidate.SystemAccountID,
-		RelatedAccountIDs: relatedAccountIDs,
-		AccountIDs:        accountIDs,
-		AuthorizationIDs:  authorizationIDs,
-		TeamScopeIDs:      teamScopeIDs,
-		GrantIDs:          grantIDs,
-	}, nil
-}
-
-type authorizationRow struct {
-	ID         string
-	ResourceID string
-	GranteeID  string
-}
-
-func (s *DeletedAccountStore) loadAuthorizationRows(ctx context.Context, accountIDs, authorizationInstanceAuthorizationIDs []string) ([]authorizationRow, error) {
-	rowsByID := map[string]authorizationRow{}
-	for _, chunk := range chunkValues(uniqueNonEmpty(accountIDs), 900) {
-		// chunkValues 不产出空块，空块守卫已按 w13e 收尾授权删除。
-		rows, err := queryRows(ctx, s.Business, s.Business.Bind(fmt.Sprintf(`
-      SELECT id, resource_id, grantee_system_account_id
-      FROM %s
-      WHERE resource_type = 'account'
-        AND resource_id IN (%s)
-		`, s.table("resource_authorizations"), s.Business.BindIn(len(chunk)))), stringSliceToAny(chunk)...)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if id := textOf(row["id"]); id != "" {
-				rowsByID[id] = authorizationRow{ID: id, ResourceID: textOf(row["resource_id"]), GranteeID: textOf(row["grantee_system_account_id"])}
-			}
-		}
-	}
-	for _, chunk := range chunkValues(uniqueNonEmpty(authorizationInstanceAuthorizationIDs), 900) {
-		// chunkValues 不产出空块，空块守卫已按 w13e 收尾授权删除。
-		rows, err := queryRows(ctx, s.Business, s.Business.Bind(fmt.Sprintf(`
-      SELECT id, resource_id, grantee_system_account_id
-      FROM %s
-      WHERE id IN (%s)
-		`, s.table("resource_authorizations"), s.Business.BindIn(len(chunk)))), stringSliceToAny(chunk)...)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if id := textOf(row["id"]); id != "" {
-				rowsByID[id] = authorizationRow{ID: id, ResourceID: textOf(row["resource_id"]), GranteeID: textOf(row["grantee_system_account_id"])}
-			}
-		}
-	}
-	output := make([]authorizationRow, 0, len(rowsByID))
-	for _, value := range rowsByID {
-		output = append(output, value)
-	}
-	return output, nil
-}
-
-func mapValues(source map[string]string) []string {
-	output := make([]string, 0, len(source))
-	for key := range source {
-		output = append(output, key)
-	}
-	return output
-}
-
-func (s *DeletedAccountStore) loadActiveAuthorizationInstanceIDs(ctx context.Context, authorizationIDs []string) (map[string]bool, error) {
-	output := map[string]bool{}
-	for _, chunk := range chunkValues(uniqueNonEmpty(authorizationIDs), 900) {
-		// chunkValues 不产出空块，空块守卫已按 w13e 收尾授权删除。
-		rows, err := queryRows(ctx, s.Business, s.Business.Bind(fmt.Sprintf(`
-      SELECT DISTINCT authorization_instance_authorization_id
-      FROM %s
-      WHERE authorization_instance_authorization_id IN (%s)
-        AND deleted_at IS NULL
-		`, s.table("accounts"), s.Business.BindIn(len(chunk)))), stringSliceToAny(chunk)...)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if id := strings.TrimSpace(textOf(row["authorization_instance_authorization_id"])); id != "" {
-				output[id] = true
-			}
-		}
-	}
-	return output, nil
-}
-
-func (s *DeletedAccountStore) loadTeamScopeIDs(ctx context.Context, authorizationIDs []string, authorizationInstanceIDsByAuthorizationID map[string]string, authorizationResourceIDByID map[string]string, fallbackAccountID string) ([]string, error) {
-	var teamScopeIDs []string
-	for _, chunk := range chunkValues(uniqueNonEmpty(authorizationIDs), 900) {
-		// chunkValues 不产出空块，空块守卫已按 w13e 收尾授权删除。
-		rows, err := queryRows(ctx, s.Business, s.Business.Bind(fmt.Sprintf(`
-      SELECT authorization_id, source_team_id
-      FROM %s
-      WHERE authorization_id IN (%s)
-        AND source_team_id IS NOT NULL
-		`, s.table("resource_authorization_sources"), s.Business.BindIn(len(chunk)))), stringSliceToAny(chunk)...)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			authorizationID := strings.TrimSpace(textOf(row["authorization_id"]))
-			teamID := strings.TrimSpace(textOf(row["source_team_id"]))
-			if authorizationID == "" || teamID == "" {
-				continue
-			}
-			accountID, ok := authorizationInstanceIDsByAuthorizationID[authorizationID]
-			if !ok {
-				accountID = authorizationResourceIDByID[authorizationID]
-			}
-			if accountID == "" {
-				accountID = fallbackAccountID
-			}
-			teamScopeIDs = append(teamScopeIDs, accountID+":"+teamID)
-		}
-	}
-	return uniqueNonEmpty(teamScopeIDs), nil
-}
-
-func (s *DeletedAccountStore) loadSourceAccountGrantIDs(ctx context.Context, accountIDs []string) ([]string, error) {
-	var grantIDs []string
-	for _, chunk := range chunkValues(uniqueNonEmpty(accountIDs), 900) {
-		// chunkValues 不产出空块，空块守卫已按 w13e 收尾授权删除。
-		rows, err := queryRows(ctx, s.Business, s.Business.Bind(fmt.Sprintf(`
-      SELECT id
-      FROM %s
-      WHERE resource_type = 'account'
-        AND resource_id IN (%s)
-		`, s.table("resource_authorization_grants"), s.Business.BindIn(len(chunk)))), stringSliceToAny(chunk)...)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			grantIDs = append(grantIDs, textOf(row["id"]))
-		}
-	}
-	return uniqueNonEmpty(grantIDs), nil
-}
-
-func (s *DeletedAccountStore) loadAuthorizationInstanceGrantIDs(ctx context.Context, authorizationIDs []string) ([]string, error) {
-	var grantIDs []string
-	for _, chunk := range chunkValues(uniqueNonEmpty(authorizationIDs), 900) {
-		// chunkValues 不产出空块，空块守卫已按 w13e 收尾授权删除。
-		rows, err := queryRows(ctx, s.Business, s.Business.Bind(fmt.Sprintf(`
-      SELECT DISTINCT grants.id
-      FROM %s grants
-      INNER JOIN %s authorizations
-        ON authorizations.resource_type = grants.resource_type
-        AND authorizations.resource_id = grants.resource_id
-        AND authorizations.resource_owner_system_account_id = grants.resource_owner_system_account_id
-        AND grants.grantee_type = 'system_account'
-        AND grants.grantee_system_account_id = authorizations.grantee_system_account_id
-      INNER JOIN %s sources
-        ON sources.authorization_id = authorizations.id
-        AND sources.source_type = 'manual'
-      WHERE authorizations.id IN (%s)
-		`, s.table("resource_authorization_grants"), s.table("resource_authorizations"),
-			s.table("resource_authorization_sources"), s.Business.BindIn(len(chunk)))),
-			stringSliceToAny(chunk)...)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			grantIDs = append(grantIDs, textOf(row["id"]))
-		}
-	}
-	return uniqueNonEmpty(grantIDs), nil
-}
-
-// physicallyDelete 照 physicallyDeleteExpiredDeletedAccountBusinessRows / Async。
-func (s *DeletedAccountStore) physicallyDelete(ctx context.Context, rootAccountID string, target *cleanupTarget) (struct {
-	Accounts       int64
-	Authorizations int64
-	Grants         int64
-	GroupBindings  int64
-}, error) {
-	result := struct {
-		Accounts       int64
-		Authorizations int64
-		Grants         int64
-		GroupBindings  int64
-	}{}
-	accountIDs := uniqueNonEmpty(target.AccountIDs)
-	var relatedAccountIDs []string
-	for _, accountID := range accountIDs {
-		if accountID != rootAccountID {
-			relatedAccountIDs = append(relatedAccountIDs, accountID)
-		}
-	}
-	authorizationIDs := uniqueNonEmpty(target.AuthorizationIDs)
-	grantIDs := uniqueNonEmpty(target.GrantIDs)
-
+// redactExpiredAccount 只处理已锁定的单个账户；锁后的谓词同时阻止对
+// 已复活、未到期和已经完成清敏的行写入。标记与子表变更同事务提交。
+func (s *DeletedAccountStore) redactExpiredAccount(ctx context.Context, accountID, cutoffDeletedAt, clearedAt string) (bool, int64, error) {
 	tx, err := s.Business.BeginTx(ctx, nil)
 	if err != nil {
-		return result, err
+		return false, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	exec := func(query string, args ...any) (int64, error) {
-		return execChangedQ(ctx, tx, s.Business.Bind(query), args...)
+	var lockedID string
+	err = tx.QueryRowContext(ctx, s.Business.Bind(fmt.Sprintf(`
+      SELECT id FROM %s
+      WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at <= ?
+        AND deleted_data_cleared_at IS NULL
+      FOR UPDATE`, s.table("accounts"))), accountID, cutoffDeletedAt).Scan(&lockedID)
+	if err == sql.ErrNoRows {
+		return false, 0, nil
 	}
-	for _, chunk := range chunkValues(accountIDs, 900) {
-		args := stringSliceToAny(chunk)
-		affected, err := exec(fmt.Sprintf(`DELETE FROM %s WHERE account_id IN (%s)`, s.table("group_accounts"), s.Business.BindIn(len(chunk))), args...)
-		if err != nil {
-			return result, err
-		}
-		result.GroupBindings += affected
-		// 检查模型引用没有级联外键，必须先解除引用再删子表。
-		if _, err = exec(fmt.Sprintf(`UPDATE %s SET health_check_supported_model_id = NULL WHERE id IN (%s)`, s.table("accounts"), s.Business.BindIn(len(chunk))), args...); err != nil {
-			return result, err
-		}
-		// 入口映射先于支持模型（target_supported_model_id 无级联外键）；
-		// 旧的模型映射表已退役，由入口映射表取代。
-		for _, table := range []string{"account_entry_mappings", "account_supported_models", "account_tag_bindings"} {
-			if _, err = exec(fmt.Sprintf(`DELETE FROM %s WHERE account_id IN (%s)`, s.table(table), s.Business.BindIn(len(chunk))), args...); err != nil {
-				return result, err
-			}
-		}
-		// API Key 运行态表（account_api_key_runtime_states）清理段已随账户
-		// 多 key 退役删除（2026-12-10）：该表由 schema rev46 DROP，账户删除
-		// 链不再显式清理。
-	}
-	for _, chunk := range chunkValues(authorizationIDs, 900) {
-		args := stringSliceToAny(chunk)
-		affected, err := exec(fmt.Sprintf(`DELETE FROM %s WHERE account_authorization_id IN (%s)`, s.table("group_accounts"), s.Business.BindIn(len(chunk))), args...)
-		if err != nil {
-			return result, err
-		}
-		result.GroupBindings += affected
-		if _, err = exec(fmt.Sprintf(`DELETE FROM %s WHERE authorization_id IN (%s)`, s.table("resource_authorization_sources"), s.Business.BindIn(len(chunk))), args...); err != nil {
-			return result, err
-		}
-		if _, err = exec(fmt.Sprintf(
-			`DELETE FROM %s WHERE scope_type IN ('account_authorization', 'group_authorization') AND scope_id IN (%s)`,
-			s.table("request_quota_hourly_window_scope_bindings"), s.Business.BindIn(len(chunk))), args...); err != nil {
-			return result, err
-		}
-	}
-	for _, chunk := range chunkValues(grantIDs, 900) {
-		args := stringSliceToAny(chunk)
-		if _, err = exec(fmt.Sprintf(
-			`DELETE FROM %s WHERE source_type = 'resource_authorization_grant' AND source_id IN (%s)`,
-			s.table("request_quota_hourly_window_scope_bindings"), s.Business.BindIn(len(chunk))), args...); err != nil {
-			return result, err
-		}
-		affected, err := exec(fmt.Sprintf(`DELETE FROM %s WHERE id IN (%s)`, s.table("resource_authorization_grants"), s.Business.BindIn(len(chunk))), args...)
-		if err != nil {
-			return result, err
-		}
-		result.Grants += affected
-	}
-	for _, chunk := range chunkValues(relatedAccountIDs, 900) {
-		affected, err := exec(fmt.Sprintf(`DELETE FROM %s WHERE id IN (%s)`, s.table("accounts"), s.Business.BindIn(len(chunk))), stringSliceToAny(chunk)...)
-		if err != nil {
-			return result, err
-		}
-		result.Accounts += affected
-	}
-	affected, err := exec(fmt.Sprintf(`DELETE FROM %s WHERE id = ?`, s.table("accounts")), rootAccountID)
 	if err != nil {
-		return result, err
+		return false, 0, err
 	}
-	result.Accounts += affected
-	for _, chunk := range chunkValues(authorizationIDs, 900) {
-		affected, err := exec(fmt.Sprintf(`DELETE FROM %s WHERE id IN (%s)`, s.table("resource_authorizations"), s.Business.BindIn(len(chunk))), stringSliceToAny(chunk)...)
-		if err != nil {
-			return result, err
+
+	// 非级联外键先解除；其余敏感字段和可调度配置同时复位。
+	if _, err = tx.ExecContext(ctx, s.Business.Bind(fmt.Sprintf(`
+      UPDATE %s SET
+        name = '账户已删除', credentials_encrypted = '', credential_mask = '',
+        credential_fingerprint = NULL, proxy_profile_id = NULL, proxy_pool_id = NULL,
+        status = 'disabled', schedulable = 0, concurrency_limit = 5000, rpm_limit = 0,
+        priority = 0, super_priority_enabled = 0, fallback_enabled = 0,
+        availability_schedule_json = NULL, availability_schedule_next_check_at = NULL,
+        availability_schedule_gate = NULL, notes = NULL, account_expires_at = NULL,
+        last_used_at = NULL, cooldown_until = NULL, last_error_code = NULL,
+        last_error_message = NULL, last_error_trace_id = NULL,
+        cooldown_retest_failure_count = 0, cooldown_retest_observation_started_at = NULL,
+        cooldown_retest_generation = NULL, cooldown_retest_last_at = NULL,
+        cooldown_retest_last_status_code = NULL, background_probe_enabled = 0,
+        temporary_unavailable_continuous_probe_enabled = 0, expedited_recovery_enabled = 0,
+        family_id = NULL, health_check_connection_id = NULL,
+        health_check_supported_model_id = NULL, health_check_endpoint_mode = NULL,
+        last_health_check_at = NULL, next_health_check_at = NULL, last_health_success_at = NULL,
+        health_check_failure_count = 0, health_check_failure_started_at = NULL,
+        last_health_check_status_code = NULL, last_health_check_error_code = NULL,
+        last_health_check_error_message = NULL, last_health_check_trace_id = NULL,
+        stream_failure_count = 0, stream_failure_window_started_at = NULL,
+        balance_query_enabled = 0, balance_query_config_json = '{}',
+        balance_query_next_refresh_at = NULL, deleted_data_cleared_at = ?, updated_at = ?
+      WHERE id = ?`, s.table("accounts"))), clearedAt, clearedAt, lockedID); err != nil {
+		return false, 0, err
+	}
+
+	// 手动测试的草稿可能另存账户凭据。只处理该账户的任务，保留终态；
+	// 未结束任务取消后，执行者不会再提交使用旧草稿的结果。
+	if _, err = tx.ExecContext(ctx, s.Business.Bind(fmt.Sprintf(`
+      UPDATE %s SET account_name = '账户已删除', draft_account_encrypted = NULL,
+        status_message = NULL, result_json = NULL, error_message = NULL,
+        status = CASE WHEN status IN ('queued', 'running') THEN 'canceled' ELSE status END,
+        cancel_requested = CASE WHEN status IN ('queued', 'running') THEN TRUE ELSE cancel_requested END,
+        finished_at = CASE WHEN status IN ('queued', 'running') THEN COALESCE(finished_at, ?::timestamptz) ELSE finished_at END,
+        updated_at = ?::timestamptz
+      WHERE account_id = ?`, s.table("account_test_tasks"))), clearedAt, clearedAt, lockedID); err != nil {
+		return false, 0, err
+	}
+
+	groupBindings, err := execChangedQ(ctx, tx, s.Business.Bind(fmt.Sprintf(
+		`DELETE FROM %s WHERE account_id = ?`, s.table("group_accounts"))), lockedID)
+	if err != nil {
+		return false, 0, err
+	}
+	// 入口映射先于支持模型和连接删除，连接端点由连接的级联外键清理。
+	for _, table := range []string{
+		"account_entry_mappings", "account_supported_models", "account_connections",
+		"account_tag_bindings", "account_proxy_leases", "account_lock_states",
+		"account_quality_enforcements", "model_quality_schedules", "account_circuit_outbox",
+		"account_circuit_incidents", "account_list_availability_projections",
+		"account_list_availability_runtime_overlays",
+	} {
+		if _, err = tx.ExecContext(ctx, s.Business.Bind(fmt.Sprintf(
+			`DELETE FROM %s WHERE account_id = ?`, s.table(table))), lockedID); err != nil {
+			return false, 0, err
 		}
-		result.Authorizations += affected
 	}
-	err = tx.Commit()
-	return result, err
+	// 保留健康输入的版本与投递屏障，避免复活时重用版本或丢失待投递的墓碑。
+	if _, err = tx.ExecContext(ctx, s.Business.Bind(fmt.Sprintf(
+		`UPDATE %s SET last_error = NULL WHERE account_id = ?`, s.table("account_health_jobs_input_outbox"))), lockedID); err != nil {
+		return false, 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, 0, err
+	}
+	return true, groupBindings, nil
 }
 
-// orphanSweep 双方言统一入口（hasRelatedRecordData 同款分派模式）。
+// orphanSweep 扫描并逻辑删除来源失效的授权实例。
 func (s *DeletedAccountStore) orphanSweep(ctx context.Context, limit int) ([]string, error) {
 	return s.orphanSweepPostgres(ctx, limit)
 }
@@ -910,7 +617,7 @@ func enqueueTombstoneOutboxTx(ctx context.Context, tx *sql.Tx, db *DB, accountID
 	}
 	var currentVersion sql.NullInt64
 	err := tx.QueryRowContext(ctx, db.Bind(
-		`SELECT current_version FROM account_health_jobs_input_versions WHERE account_id = ?`), normalizedAccountID).Scan(&currentVersion)
+		fmt.Sprintf(`SELECT current_version FROM %s WHERE account_id = ?`, db.Table("juhe_business", "account_health_jobs_input_versions"))), normalizedAccountID).Scan(&currentVersion)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
@@ -920,33 +627,29 @@ func enqueueTombstoneOutboxTx(ctx context.Context, tx *sql.Tx, db *DB, accountID
 	}
 	if err == nil && currentVersion.Valid {
 		if _, err := tx.ExecContext(ctx, db.Bind(
-			`UPDATE account_health_jobs_input_versions SET current_version = ?, reserved_at = ? WHERE account_id = ?`),
+			fmt.Sprintf(`UPDATE %s SET current_version = ?, reserved_at = ? WHERE account_id = ?`, db.Table("juhe_business", "account_health_jobs_input_versions"))),
 			nextVersion, now, normalizedAccountID); err != nil {
 			return err
 		}
 	} else {
 		if _, err := tx.ExecContext(ctx, db.Bind(
-			`INSERT INTO account_health_jobs_input_versions (account_id, current_version, reserved_at) VALUES (?, ?, ?)`),
+			fmt.Sprintf(`INSERT INTO %s (account_id, current_version, reserved_at) VALUES (?, ?, ?)`, db.Table("juhe_business", "account_health_jobs_input_versions"))),
 			normalizedAccountID, nextVersion, now); err != nil {
 			return err
 		}
 	}
 	_, err = tx.ExecContext(ctx, db.Bind(fmt.Sprintf(`
-    INSERT INTO account_health_jobs_input_outbox (
+    INSERT INTO %s (
       event_id, account_id, input_version, event_kind, reason,
       config_revision, dispatch_revision, status, available_at,
       created_at, updated_at
     ) VALUES (?, ?, ?, 'tombstone', 'account_deleted', ?, ?, 'pending', ?, ?, ?)
-	`)), newEventID(), normalizedAccountID, nextVersion, configRevision, dispatchRevision, now, now, now)
+	`, db.Table("juhe_business", "account_health_jobs_input_outbox"))), newEventID(), normalizedAccountID, nextVersion, configRevision, dispatchRevision, now, now, now)
 	return err
 }
 
 func newEventID() string {
 	return fmt.Sprintf("%s-%s", randomHex32()[:8], randomHex32())
-}
-
-func (s *DeletedAccountStore) hasRelatedRecordData(ctx context.Context, target *cleanupTarget) (bool, error) {
-	return s.hasRelatedRecordDataPostgres(ctx, target)
 }
 
 // ISOOf 是 cleanuprepo 共享的 UTC 毫秒精度时间戳格式化（原定义在已退役的

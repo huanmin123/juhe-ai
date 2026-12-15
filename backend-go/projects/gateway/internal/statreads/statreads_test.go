@@ -158,7 +158,7 @@ const pgTestSchema = `
 		id TEXT PRIMARY KEY, name TEXT, system_account_id TEXT, connection_driver_code TEXT,
 		-- revision 38：旧 type 列更名 account_type（协议列已退役）。
 		account_type TEXT, status TEXT, deleted_at TEXT, proxy_profile_id TEXT,
-		capability_domain TEXT DEFAULT 'chat',
+		capability_domain TEXT DEFAULT 'chat', protocol_face TEXT NOT NULL DEFAULT 'chat_completions',
 		authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT,
 		authorization_instance_owner_system_account_id TEXT, last_used_at TEXT,
 		health_check_connection_id TEXT,

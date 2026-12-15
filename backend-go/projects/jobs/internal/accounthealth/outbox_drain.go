@@ -3,6 +3,7 @@ package accounthealth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"strings"
 	"sync"
@@ -32,11 +33,12 @@ import (
 
 // ProbeOutboxRow 是 outbox probe_request 行的窄投影。
 type ProbeOutboxRow struct {
-	RequestID   string
-	AccountID   string
-	Reason      string
-	SourceFence *SourceFence // nil = 无 fence（mutate_account）
-	Deadline    time.Time
+	RequestID     string
+	AccountID     string
+	Reason        string
+	SourceFence   *SourceFence // nil = 无来源 fence（mutate_account）
+	KeyModelFence *KeyModelFence
+	Deadline      time.Time
 }
 
 // ProbeRequestOutboxStore 是 outbox 表的读侧窄口（业务库实现在组合根，
@@ -77,9 +79,10 @@ type ProbeSourceFenceSettler func(ctx context.Context, fence SourceFence, state 
 // ProbeRequestDrain 聚合 outbox 消费依赖；nil Store/Boundary 表示通道未装配
 // （J1 未启用或 worker 业务库缺失），drain 静默跳过。
 type ProbeRequestDrain struct {
-	Store       ProbeRequestOutboxStore
-	Boundary    ProbeRequestBoundary
-	SettleFence ProbeSourceFenceSettler
+	Store               ProbeRequestOutboxStore
+	Boundary            ProbeRequestBoundary
+	SettleFence         ProbeSourceFenceSettler
+	SettleKeyModelFence func(context.Context, KeyModelFence, bool) error
 	// Limit 是单周期 claim 上限（<=0 时取 defaultProbeOutboxDrainLimit）。
 	// 组合根注入常量 256（原 env JUHE_AI_ACCOUNT_HEALTH_PROBE_OUTBOX_DRAIN_LIMIT
 	// 五源零引用，2026-09-30 C4 收编）。
@@ -124,10 +127,17 @@ func (r *Runner) SetProbeRequestDrain(drain *ProbeRequestDrain) {
 	r.probeDrain = drain
 }
 
-// drainProbeRequestOutbox 消费 pending probe_request 行；返回首个错误（其余
-// 行仍处理完）。行消费经有界并发 worker 池（Concurrency<=1 时保持逐行串行
-// 的既有语义）；行级 deadline 校验与失败隔离不变：单行失败保持 pending 并
-// 记入 firstErr，不阻塞其余行。
+// probeOutboxRowError 标记独立行的可重试错误；保留原错误供周期返回与诊断。
+type probeOutboxRowError struct{ err error }
+
+func (e *probeOutboxRowError) Error() string { return e.err.Error() }
+func (e *probeOutboxRowError) Unwrap() error { return e.err }
+
+func probeOutboxFatal(err error) bool {
+	return errors.Is(err, ErrOwnerLeaseLost) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// drainProbeRequestOutbox 领取失败直接返回；独立行失败记录并在定时巡检后返回。
 func (r *Runner) drainProbeRequestOutbox(ctx context.Context, lease OwnerLease) error {
 	if r.probeDrain == nil || r.probeDrain.Store == nil || r.probeDrain.Boundary == nil {
 		return nil
@@ -141,49 +151,44 @@ func (r *Runner) drainProbeRequestOutbox(ctx context.Context, lease OwnerLease) 
 	if err != nil {
 		return err
 	}
-	// 堆积可见性（D 任务③）：每个 claim 成功的周期（含 0 行——pending 行
-	// 可能因 available_at 未到期而不被 claim，但堆积真实存在）在 drain 完成
-	// 后廉价 COUNT pending 行，达到阈值时结构化告警（带频控）。
 	defer r.warnProbeOutboxBacklog(ctx)
+	if err := ctx.Err(); err != nil {
+		return context.Cause(ctx)
+	}
 	if len(rows) == 0 {
 		return nil
 	}
 	return r.consumeProbeOutboxRows(ctx, lease, rows, now)
 }
 
-// consumeProbeOutboxRows 以有界并发消费已 claim 的行。行间无顺序依赖：
-// 每行是独立 ProbeRequest（幂等键 RequestID；HasRequest 防重复 outcome），
-// 同账户并发探针的状态收敛由 outcome 投影面的 epoch/fence 校验兜底（既有
-// 机制，与调度批量路径的并发语义一致）。ctx 取消时停止派发新行并等待在途
-// worker 返回。
+// consumeProbeOutboxRows 保留首个普通行错误，但取消或失租优先并停止派发。
 func (r *Runner) consumeProbeOutboxRows(ctx context.Context, lease OwnerLease, rows []ProbeOutboxRow, now time.Time) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	concurrency := r.probeDrain.Concurrency
 	if concurrency > maxProbeOutboxDrainConcurrency {
 		concurrency = maxProbeOutboxDrainConcurrency
 	}
-	if concurrency <= 1 || len(rows) == 1 {
-		var firstErr error
-		for _, row := range rows {
-			if err := r.consumeOneProbeOutboxRow(ctx, lease, row, now); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-		return firstErr
+	if concurrency < 1 {
+		concurrency = 1
 	}
-	var (
-		wg       sync.WaitGroup
-		errMu    sync.Mutex
-		firstErr error
-	)
+	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var firstErr, fatalErr error
 	recordError := func(err error) {
 		if err == nil {
 			return
 		}
 		errMu.Lock()
-		if firstErr == nil {
+		defer errMu.Unlock()
+		if probeOutboxFatal(err) {
+			if fatalErr == nil {
+				fatalErr = err
+				cancel(err)
+			}
+		} else if firstErr == nil {
 			firstErr = err
 		}
-		errMu.Unlock()
 	}
 	rowsCh := make(chan ProbeOutboxRow)
 	for range concurrency {
@@ -192,24 +197,33 @@ func (r *Runner) consumeProbeOutboxRows(ctx context.Context, lease OwnerLease, r
 			defer safego.Recover("accounthealth.outboxDrain.worker")
 			defer wg.Done()
 			for row := range rowsCh {
+				if ctx.Err() != nil {
+					return
+				}
 				recordError(r.consumeOneProbeOutboxRow(ctx, lease, row, now))
 			}
 		}()
 	}
+dispatch:
 	for _, row := range rows {
 		select {
 		case <-ctx.Done():
-			close(rowsCh)
-			wg.Wait()
-			return context.Cause(ctx)
+			break dispatch
 		case rowsCh <- row:
 		}
 	}
 	close(rowsCh)
 	wg.Wait()
-	errMu.Lock()
-	defer errMu.Unlock()
-	return firstErr
+	if fatalErr != nil {
+		return fatalErr
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if firstErr != nil {
+		return &probeOutboxRowError{err: firstErr}
+	}
+	return nil
 }
 
 // consumeOneProbeOutboxRow 消费单行：处理成功后幂等出队；处理失败记 warn 并
@@ -221,7 +235,18 @@ func (r *Runner) consumeOneProbeOutboxRow(ctx context.Context, lease OwnerLease,
 			"requestId", row.RequestID, "accountId", row.AccountID, "error", err.Error())
 		return err
 	}
+	if row.KeyModelFence != nil {
+		if err := r.settleProbeKeyModelFence(ctx, lease, row); err != nil {
+			r.logger.Warn("主探测 fence 结算失败；outbox 行保持 pending 等待下周期",
+				"event", "account_health_probe_outbox_row_failed",
+				"requestId", row.RequestID, "accountId", row.AccountID, "error", err.Error())
+			return err
+		}
+	}
 	if _, err := r.probeDrain.Store.CompleteProbeRequest(ctx, row.RequestID, r.cfg.Now().UTC()); err != nil {
+		r.logger.Warn("账户健康探针 outbox 行出队失败；等待下周期重试",
+			"event", "account_health_probe_outbox_row_failed",
+			"requestId", row.RequestID, "accountId", row.AccountID, "error", err.Error())
 		return err
 	}
 	return nil
@@ -294,6 +319,15 @@ func (r *Runner) consumeProbeOutboxRow(ctx context.Context, lease OwnerLease, ro
 		}
 		return nil
 	}
+	if row.KeyModelFence != nil && row.KeyModelFence.DispatchRevision != dispatchRevision {
+		// 该确认属于旧的调度版本，不能借当前版本的输入发起探针或写回
+		// 账户状态；外层仍按原 owner 将 fence 结算为 unknown。
+		r.logger.Warn("probe_request 主探测 fence 与账户 dispatch revision 不一致，跳过探针",
+			"event", "account_health_probe_outbox_row_stale_key_model_fence",
+			"requestId", row.RequestID, "accountId", row.AccountID,
+			"fenceDispatchRevision", row.KeyModelFence.DispatchRevision, "dispatchRevision", dispatchRevision)
+		return nil
+	}
 	if row.SourceFence != nil && row.SourceFence.ConfigRevision != configRevision {
 		// 被删桥的 buildProbeRequestPayload 同款断言：fence 与当前账户
 		// revision 不一致时派发失败（原 HTTP 500；gateway 协调器已按
@@ -344,6 +378,7 @@ func (r *Runner) consumeProbeOutboxRow(ctx context.Context, lease OwnerLease, ro
 				Deadline:         row.Deadline,
 				MutateAccount:    row.SourceFence == nil,
 				SourceFence:      row.SourceFence,
+				KeyModelFence:    row.KeyModelFence,
 			}
 			return r.persistExplicitTerminal(ctx, lease, request, OutcomeStale, now, probeSkippedDisabledCode, "账户后台自动探测已关闭，跳过上游探针并按终态消费请求")
 		}
@@ -391,6 +426,7 @@ func (r *Runner) consumeProbeOutboxRow(ctx context.Context, lease OwnerLease, ro
 		Deadline:         row.Deadline,
 		MutateAccount:    row.SourceFence == nil,
 		SourceFence:      row.SourceFence,
+		KeyModelFence:    row.KeyModelFence,
 	}
 	return r.runExplicitRequest(ctx, lease, input, request, now)
 }

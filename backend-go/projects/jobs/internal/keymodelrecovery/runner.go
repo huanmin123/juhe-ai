@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -46,11 +45,16 @@ type Runner struct {
 	probe  ProbeExecutor
 	logger *slog.Logger
 
-	// backgroundProbeDisabled 是扫描层的手动模式开关位（后台自动探测总开关
-	// 设计 §3）：返回 true 的账户候选本轮不选择、不领租约、不发探针。查询失败
-	// 失败关闭（2026-10-30 复审 Minor：读失败按手动模式跳过候选，下轮扫描重
-	// 入）；nil 表示未装配（不设门，测试形态）。
-	backgroundProbeDisabled func(ctx context.Context, credentialSourceAccountID string) (bool, error)
+	// 手动模式在扫描时按来源去重并批量查询开关。
+	// 查询失败跳过候选，确认禁用后按快照及租约保护清理历史屏蔽。
+	backgroundProbeDisabledBatch func(context.Context, []string) (map[string]bool, error)
+	cycleMu                      sync.Mutex
+	dueAfter                     dueCursor
+	// 下一轮最多重读 32 项，先核对未选中的恢复项，再核对已选但尚未确认领租的恢复项。
+	waitingRecovery []string
+	// 重核队列溢出时，只有从头到尾重新扫完一遍且未再溢出才允许借用保留槽。
+	reserveRecovery bool
+	overflowInPass  bool
 
 	// scanDelay 计算扫描循环每轮等待时长，默认 schedulejitter.Delay（1s 扫描按
 	// <1min 档位窗口 = ±interval/2 = ±0.5s 抖动，不扩窗）；抽成字段供单测注入
@@ -102,34 +106,41 @@ func NewRunner(store Store, loader InputLoader, logger *slog.Logger) *Runner {
 	return runner
 }
 
-// SetBackgroundProbeDisabled 注入手动模式开关位（扫描层过滤）。
-func (r *Runner) SetBackgroundProbeDisabled(switchFn func(ctx context.Context, credentialSourceAccountID string) (bool, error)) {
-	r.backgroundProbeDisabled = switchFn
+// BackgroundProbeSQLBatchSwitch 在单次查询中读取本窗口内不同来源的开关。
+func BackgroundProbeSQLBatchSwitch(db *sql.DB) func(context.Context, []string) (map[string]bool, error) {
+	return func(ctx context.Context, ids []string) (map[string]bool, error) {
+		result := make(map[string]bool, len(ids))
+		if db == nil || len(ids) == 0 {
+			return result, nil
+		}
+		args := make([]any, len(ids))
+		placeholders := make([]string, len(ids))
+		for i, id := range ids {
+			args[i] = id
+			placeholders[i] = fmt.Sprintf("$%d", i+1)
+		}
+		rows, err := db.QueryContext(ctx, `SELECT id, background_probe_enabled FROM juhe_business.accounts WHERE deleted_at IS NULL AND id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var enabled sql.NullInt64
+			if err := rows.Scan(&id, &enabled); err != nil {
+				return nil, err
+			}
+			result[id] = enabled.Int64 == 0
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
 }
 
-// BackgroundProbeSQLSwitch 构造 accounts.background_probe_enabled 主键单列
-// SELECT 开关（对齐 W1 freshness 门成本论证：每候选一次主键点查，仅在选择
-// 阶段触发）。行缺失视为开启（fail-open：软删/已消失账户交回既有调度语义，
-// 不是账户存在性判定）；查询错误上抛，由扫描层按失败关闭跳过本轮候选（二轮
-// 复审 Minor-1 同步：列 NOT NULL DEFAULT 1，NULL 不可能出现，`== 0` 判定对
-// 任何非 1 值天然按关闭处理）。
-func BackgroundProbeSQLSwitch(db *sql.DB) func(ctx context.Context, credentialSourceAccountID string) (bool, error) {
-	return func(ctx context.Context, credentialSourceAccountID string) (bool, error) {
-		if db == nil || strings.TrimSpace(credentialSourceAccountID) == "" {
-			return false, nil
-		}
-		var enabled sql.NullInt64
-		err := db.QueryRowContext(ctx,
-			`SELECT background_probe_enabled FROM juhe_business.accounts WHERE id = $1 AND deleted_at IS NULL`,
-			credentialSourceAccountID).Scan(&enabled)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return false, nil
-			}
-			return false, err
-		}
-		return enabled.Int64 == 0, nil
-	}
+func (r *Runner) SetBackgroundProbeDisabledBatch(fn func(context.Context, []string) (map[string]bool, error)) {
+	r.backgroundProbeDisabledBatch = fn
 }
 
 func (r *Runner) Run(ctx context.Context) error {
@@ -164,6 +175,8 @@ func (r *Runner) RunCycle(ctx context.Context) error {
 	if r.dialGuardErr != nil {
 		return fmt.Errorf("加载 model-recovery 探针 URL 安全配置失败: %w", r.dialGuardErr)
 	}
+	r.cycleMu.Lock()
+	defer r.cycleMu.Unlock()
 	started := time.Now()
 	now, err := r.store.ServerNow(ctx)
 	if err != nil {
@@ -184,26 +197,98 @@ func (r *Runner) RunCycle(ctx context.Context) error {
 			}
 		}
 	}
-	due, err := r.store.ListDue(ctx, now, recoveryBatchLimit)
-	if err != nil {
-		return fmt.Errorf("读取 model-recovery due state: %w", err)
+	var due []State
+	var rechecked []State
+	scanLimit := recoveryBatchLimit
+	if checker, ok := r.store.(interface {
+		recheckRecovery(context.Context, []string, time.Time) ([]State, error)
+	}); ok && len(r.waitingRecovery) > 0 {
+		scanLimit -= int64(len(r.waitingRecovery))
+		rechecked, err = checker.recheckRecovery(ctx, r.waitingRecovery, now)
+		if err != nil {
+			r.logger.Warn("model-recovery continuation recheck failed", "error", err)
+			rechecked = nil
+			r.overflowInPass = true
+		}
 	}
-	// 手动模式扫描层过滤（总开关设计 §3）：开关关闭的账户候选不进入选择，
-	// 不领租约、不发探针；开关读取失败失败关闭（2026-10-30 复审 Minor：读
-	// 失败按手动模式跳过候选）——扫描按周期重跑，跳过的候选下轮自然重入；
-	// fail-open 会让手动模式账户在读取失败窗口里收到真实上游探测请求。
-	if r.backgroundProbeDisabled != nil {
-		enabled := make([]State, 0, len(due))
+	if paged, ok := r.store.(interface {
+		listDuePage(context.Context, time.Time, int64, dueCursor) ([]State, dueCursor, error)
+	}); ok {
+		after := r.dueAfter
+		due, r.dueAfter, err = paged.listDuePage(ctx, now, scanLimit, after)
+		if err == nil && after.hash != "" && r.dueAfter == after && len(due) == 0 {
+			// 上一页恰好读满，但游标之后已无到期项，直接回到队首。
+			r.finishRecoveryPass()
+			due, r.dueAfter, err = paged.listDuePage(ctx, now, scanLimit, dueCursor{})
+		}
+		if err != nil {
+			r.overflowInPass = true
+			return fmt.Errorf("读取 model-recovery due state: %w", err)
+		}
+	} else {
+		due, err = r.store.ListDue(ctx, now, recoveryBatchLimit)
+		if err != nil {
+			return fmt.Errorf("读取 model-recovery due state: %w", err)
+		}
+	}
+	// 同一候选可能同时出现在重核队列和本页，只允许参与选择一次。
+	if len(rechecked) > 0 {
+		merged := make([]State, 0, len(rechecked)+len(due))
+		seen := make(map[string]bool, len(rechecked)+len(due))
+		for _, state := range append(rechecked, due...) {
+			if !seen[state.CapabilityHash] {
+				merged = append(merged, state)
+				seen[state.CapabilityHash] = true
+			}
+		}
+		due = merged
+	}
+	if r.backgroundProbeDisabledBatch != nil {
+		sources := make([]string, 0, len(due))
+		seen := make(map[string]bool)
 		for _, state := range due {
-			disabled, err := r.backgroundProbeDisabled(ctx, state.CredentialSourceAccountID)
-			if err != nil || disabled {
+			if !seen[state.CredentialSourceAccountID] {
+				seen[state.CredentialSourceAccountID] = true
+				sources = append(sources, state.CredentialSourceAccountID)
+			}
+		}
+		disabled := make(map[string]bool, len(sources))
+		failed := make(map[string]bool)
+		values, switchErr := r.backgroundProbeDisabledBatch(ctx, sources)
+		if switchErr != nil {
+			r.logger.Warn("model-recovery background probe switch read failed", "error", switchErr)
+			r.overflowInPass = true
+			for _, source := range sources {
+				failed[source] = true
+			}
+		} else {
+			disabled = values
+		}
+
+		enabled := make([]State, 0, len(due))
+		toClean := make([]State, 0)
+		for _, state := range due {
+			source := state.CredentialSourceAccountID
+			if failed[source] {
+				continue
+			}
+			if disabled[source] {
+				toClean = append(toClean, state)
 				continue
 			}
 			enabled = append(enabled, state)
 		}
+		if cleaner, ok := r.store.(interface {
+			cleanDisabled(context.Context, []State) (int64, error)
+		}); ok {
+			if _, cleanErr := cleaner.cleanDisabled(ctx, toClean); cleanErr != nil {
+				r.logger.Warn("model-recovery disabled state cleanup failed", "error", cleanErr)
+			}
+		}
 		due = enabled
 	}
-	continuationWaiting := false
+	reserveAll := r.reserveRecovery || r.overflowInPass
+	continuationWaiting := reserveAll
 	continuationSources := map[string]bool{}
 	for _, item := range due {
 		if item.Phase == Recovering {
@@ -212,11 +297,21 @@ func (r *Runner) RunCycle(ctx context.Context) error {
 		}
 	}
 	r.mu.Lock()
-	selected := SelectDue(asDue(due), runningSlice(r.running), now)
+	selected := selectDueWithReserve(asDue(due), runningSlice(r.running), now, reserveAll)
+	// 下一轮核对仍在等待的恢复项，避免把本地选中当作共享租约已领取。
+	r.waitingRecovery = r.waitingRecovery[:0]
+	if _, ok := r.store.(interface {
+		recheckRecovery(context.Context, []string, time.Time) ([]State, error)
+	}); ok {
+		r.rememberWaitingRecovery(due, selected, now)
+	}
+	if r.dueAfter.hash == "" {
+		r.finishRecoveryPass()
+	}
 	for _, candidate := range selected {
 		leaseID := newLeaseID()
 		r.running[leaseID] = Running{SourceID: candidate.State.CredentialSourceAccountID, Continuation: candidate.State.Phase == Recovering}
-		go r.runCandidate(ctx, candidate.State, leaseID, continuationWaiting, continuationSources[candidate.State.CredentialSourceAccountID])
+		go r.runCandidate(ctx, candidate.State, leaseID, continuationWaiting, reserveAll || continuationSources[candidate.State.CredentialSourceAccountID])
 	}
 	r.mu.Unlock()
 	applied := r.settledApplied.Swap(0)
@@ -235,6 +330,48 @@ func (r *Runner) RunCycle(ctx context.Context) error {
 	}
 	r.logger.Debug("model-recovery cycle idle", fields...)
 	return nil
+}
+
+func (r *Runner) finishRecoveryPass() {
+	r.reserveRecovery = r.overflowInPass
+	r.overflowInPass = false
+}
+
+// 每个来源先取一个恢复项，再用同来源的其余项按顺序补足重核额度。
+// 溢出时只保留标志，不让进程内队列随 Redis 积压增长。
+func (r *Runner) rememberWaitingRecovery(due []State, selected []Due, now time.Time) {
+	chosen := make(map[string]bool, len(selected))
+	for _, item := range selected {
+		chosen[item.State.CapabilityHash] = true
+	}
+	sources := make(map[string]bool)
+	var rest []string
+	for _, state := range due {
+		if state.Phase != Recovering || !recoveryDue(state, now) || chosen[state.CapabilityHash] {
+			continue
+		}
+		if len(r.waitingRecovery) == RecoveryGlobalLimit {
+			r.overflowInPass = true
+			return
+		}
+		if sources[state.CredentialSourceAccountID] {
+			rest = append(rest, state.CapabilityHash)
+			continue
+		}
+		sources[state.CredentialSourceAccountID] = true
+		r.waitingRecovery = append(r.waitingRecovery, state.CapabilityHash)
+	}
+	// 领取是异步的。未拿到共享槽的候选仍需参加下一轮；已成功的由重读过滤。
+	for _, item := range selected {
+		if item.State.Phase == Recovering {
+			rest = append(rest, item.State.CapabilityHash)
+		}
+	}
+	if remaining := RecoveryGlobalLimit - len(r.waitingRecovery); len(rest) > remaining {
+		r.overflowInPass = true
+		rest = rest[:remaining]
+	}
+	r.waitingRecovery = append(r.waitingRecovery, rest...)
 }
 
 func (r *Runner) runCandidate(parent context.Context, candidate State, leaseID string, continuationWaiting bool, sourceContinuationWaiting bool) {

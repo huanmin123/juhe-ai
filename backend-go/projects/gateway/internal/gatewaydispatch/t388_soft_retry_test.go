@@ -22,7 +22,20 @@ func TestT388SoftObservationRetry(t *testing.T) {
 	}
 }
 
+func TestManualAccountAfterSoftObservation(t *testing.T) {
+	for _, failure := range []string{"slow_eof", "truncated_gzip", "http_503"} {
+		t.Run(failure, func(t *testing.T) {
+			testSoftFailureRetryWithMode(t, failure, false, true)
+		})
+	}
+}
+
 func testSoftFailureRetry(t *testing.T, failure string, blockDecision bool) {
+	t.Helper()
+	testSoftFailureRetryWithMode(t, failure, blockDecision, false)
+}
+
+func testSoftFailureRetryWithMode(t *testing.T, failure string, blockDecision, manual bool) {
 	t.Helper()
 	observed, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var calls, decisions atomic.Int64
@@ -60,7 +73,9 @@ func testSoftFailureRetry(t *testing.T, failure string, blockDecision bool) {
 	engine.KeyModelStore = store
 	engine.KeyModel = handoffAdmissionWithScheduler{scheduler}
 	driver.urlByAccount = map[string][]string{"a-1": {server.URL + "/v1/chat/completions"}}
-	args := fastDispatchArgs(t, newTestRequest(t, `{"model":"gpt-test","stream":true}`), []AccountCandidate{revisedSingleKeyTestAccount("a-1")})
+	account := revisedSingleKeyTestAccount("a-1")
+	account.BackgroundProbeDisabled = manual
+	args := fastDispatchArgs(t, newTestRequest(t, `{"model":"gpt-test","stream":true}`), []AccountCandidate{account})
 	args.Settings.SameAccountRetryFastFailMaxMs = 60_000
 	if failure == "slow_503" || failure == "slow_eof" {
 		args.Settings.SameAccountRetryFastFailMaxMs = 1
@@ -94,7 +109,7 @@ func testSoftFailureRetry(t *testing.T, failure string, blockDecision bool) {
 		_ = result.KeyModelAttempt.ReportCompleteSuccess(ctx)
 	}
 	wantFailures := int64(0)
-	if failure == "slow_eof" || failure == "truncated_gzip" {
+	if !manual && (failure == "slow_eof" || failure == "truncated_gzip") {
 		wantFailures = 1
 	}
 	if got := store.recordFailureCalls.Load(); int64(got) != wantFailures || !scheduler.allCancelled() {

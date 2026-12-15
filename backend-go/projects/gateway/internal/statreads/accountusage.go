@@ -207,12 +207,7 @@ func (d *Deps) accountUsageOverviewPage(r *http.Request, input accountUsagePageI
 		page = maxPage
 	}
 	usageScope := accountUsageListScope(input.Access)
-	// M3 域筛选：域内账户集合解析一次，主查询过滤与显式选中账户交集共用。
-	domainFilterIDs, err := d.capabilityDomainFilterIDs(r, input, usageScope.scopeType)
-	if err != nil {
-		return nil, err
-	}
-	filterSQL, filterParams, err := d.accountUsageFilter(r, input, usageScope.scopeType, domainFilterIDs)
+	filterSQL, filterParams, err := d.accountUsageFilter(r, input, usageScope.scopeType)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +264,7 @@ func (d *Deps) accountUsageOverviewPage(r *http.Request, input accountUsagePageI
 	for _, row := range pageRows {
 		excluded = append(excluded, row.text("scope_id"))
 	}
-	selectedRows, err := d.loadSelectedAccountUsageRows(r, input, usageScope, excluded, domainFilterIDs)
+	selectedRows, err := d.loadSelectedAccountUsageRows(r, input, usageScope, excluded)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +371,7 @@ func (d *Deps) defaultTrendAccountIds(r *http.Request, scope AccessScope, rows [
 
 // loadSelectedAccountUsageRows mirrors loadSelectedAccountUsageRows: explicit
 // accountIds not already on the page.
-func (d *Deps) loadSelectedAccountUsageRows(r *http.Request, input accountUsagePageInput, usageScope accountUsageScopeState, excludeAccountIds []string, domainFilterIDs []string) ([]Row, error) {
+func (d *Deps) loadSelectedAccountUsageRows(r *http.Request, input accountUsagePageInput, usageScope accountUsageScopeState, excludeAccountIds []string) ([]Row, error) {
 	excluded := map[string]bool{}
 	for _, id := range excludeAccountIds {
 		excluded[id] = true
@@ -390,9 +385,47 @@ func (d *Deps) loadSelectedAccountUsageRows(r *http.Request, input accountUsageP
 		selectedSet[id] = true
 		accountIds = append(accountIds, id)
 	}
-	// M3 域筛选：显式选中账户同样按域收敛（AND 语义），再截断上限。
-	if domainFilterIDs != nil {
-		accountIds = intersectStringsPreserveOrder(accountIds, domainFilterIDs)
+	// 按请求顺序分块检查选中项，先按域过滤再截断，单次参数有界。
+	if input.Domain != "" {
+		anchorDate, err := statsprefix.PreviousDate(input.Range.StartDate)
+		if err != nil {
+			return nil, err
+		}
+		var filtered []string
+		for _, chunk := range chunkStrings(accountIds, 400) {
+			clause, params := d.accountUsageDomainAccountClause(r, input.Access, input.Domain, usageScope.scopeType)
+			// 删除候选必须先在当前作用域及区间的两端前缀中存在，
+			// 才能参与选中项上限；活动账户沿用原先可见性判定。
+			params = append(params, anchorDate, usageScope.systemAccountID, usageScope.scopeType, input.Range.EndDate)
+			rows, err := d.queryBusiness(r, `SELECT accounts.id FROM `+d.businessTable("accounts")+` accounts
+				WHERE accounts.id IN (`+placeholders(len(chunk))+`) AND `+clause+`
+				AND (accounts.deleted_at IS NULL OR EXISTS (
+					SELECT 1 FROM `+d.statsTable("usage_scope_daily_prefix")+` usage_window
+					INNER JOIN `+d.statsTable("usage_scope_daily_prefix")+` anchor
+						ON anchor.system_account_id = usage_window.system_account_id
+						AND anchor.scope_type = usage_window.scope_type
+						AND anchor.scope_id = usage_window.scope_id
+						AND anchor.stat_date = ?
+					WHERE usage_window.system_account_id = ? AND usage_window.scope_type = ?
+						AND usage_window.scope_id = accounts.id AND usage_window.stat_date = ?
+				))`, append(idsToAny(chunk), params...)...)
+			if err != nil {
+				return nil, err
+			}
+			matched := make(map[string]bool, len(rows))
+			for _, row := range rows {
+				matched[row.text("id")] = true
+			}
+			for _, id := range chunk {
+				if matched[id] {
+					filtered = append(filtered, id)
+				}
+			}
+			if len(filtered) >= accountUsageSelectedAccountLimit {
+				break
+			}
+		}
+		accountIds = filtered
 	}
 	if len(accountIds) > accountUsageSelectedAccountLimit {
 		accountIds = accountIds[:accountUsageSelectedAccountLimit]
@@ -455,9 +488,7 @@ func mergeAccountUsageSourceRows(pageRows, selectedRows []Row) []Row {
 	return merged
 }
 
-// accountUsageDeletedAccountPlaceholderName 是统计行仍在、业务账户已被物理
-// 删除（metadata 缺失）时的稳定占位名。占位行 ID 继续使用 usage_stats 的
-// scope_id，因此同一账户在任意页都得到相同标识。
+// accountUsageDeletedAccountPlaceholderName 用于已删除账户的历史统计展示。
 const accountUsageDeletedAccountPlaceholderName = "账户已删除"
 
 // buildAccountUsageOverviewRows 把合并后的用量行映射为列表行。业务账户
@@ -713,7 +744,7 @@ func (d *Deps) accountUsageTrend(r *http.Request, scope AccessScope, rng Range, 
 	}
 	input := accountUsagePageInput{Access: scope, Range: rng, Accounts: ids}
 	usageScope := accountUsageListScope(scope)
-	sourceRows, err := d.loadSelectedAccountUsageRows(r, input, usageScope, nil, nil)
+	sourceRows, err := d.loadSelectedAccountUsageRows(r, input, usageScope, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -910,78 +941,57 @@ func accountUsageOverviewSummaryScope(scope AccessScope) (string, string) {
 	return id, id
 }
 
-// accountUsageFilter mirrors accountUsageFilterPredicate (type is never
-// provided by the account-usage route; only the keyword path filters).
-// M3 域筛选（计划 §M3 配套适配）：domainFilterIDs 是调用方解析好的域内账户
-// 集合（nil = 无域筛选，行为与现状逐项一致）；与关键词解析集合取交集——两个
-// 筛选同时携带时按 AND 语义收敛，空交集恒假过滤。
-func (d *Deps) accountUsageFilter(r *http.Request, input accountUsagePageInput, scopeType string, domainFilterIDs []string) (string, []any, error) {
-	keyword := strings.TrimSpace(input.Keyword)
-	if scopeType == "account" && keyword == "" && domainFilterIDs == nil {
-		return "", nil, nil
-	}
+// accountUsageFilter 在统计作用域内筛选历史账户。业务与统计共享 PG 数据库，
+// 跨 schema 子查询避免将软删或域内全部账户 ID 展开为 SQL 参数。
+func (d *Deps) accountUsageFilter(r *http.Request, input accountUsagePageInput, scopeType string) (string, []any, error) {
+	clauses := []string{}
+	params := []any{}
+	keyword := nfkcTrim(input.Keyword)
 	if keyword != "" {
-		accountIds, err := d.loadAccountUsageKeywordAccountIds(r, input.Access, keyword, scopeType)
+		accountIDs, err := d.loadAccountUsageKeywordAccountIds(r, input.Access, keyword, scopeType)
 		if err != nil {
 			return "", nil, err
 		}
-		if domainFilterIDs != nil {
-			accountIds = intersectStringsPreserveOrder(accountIds, domainFilterIDs)
+		matches := []string{}
+		if len(accountIDs) > 0 {
+			filterSQL, filterParams := scopeIDFilter(accountIDs)
+			matches = append(matches, filterSQL)
+			params = append(params, filterParams...)
 		}
-		if len(accountIds) == 0 {
+		if strings.Contains(accountUsageDeletedAccountPlaceholderName, keyword) {
+			matches = append(matches, "EXISTS (SELECT 1 FROM "+d.businessTable("accounts")+" deleted_account WHERE deleted_account.id = usage_window.scope_id AND deleted_account.deleted_at IS NOT NULL)")
+		}
+		if len(matches) == 0 {
 			return "AND 0 = 1", nil, nil
 		}
-		filterSQL, filterParams := scopeIDFilter(accountIds)
-		return "AND " + filterSQL, filterParams, nil
+		clauses = append(clauses, "("+strings.Join(matches, " OR ")+")")
 	}
-	if domainFilterIDs != nil {
-		filterSQL, filterParams := scopeIDFilter(domainFilterIDs)
-		return "AND " + filterSQL, filterParams, nil
+	if input.Domain != "" {
+		clause, domainParams := d.accountUsageDomainAccountClause(r, input.Access, input.Domain, scopeType)
+		clauses = append(clauses, "EXISTS (SELECT 1 FROM "+d.businessTable("accounts")+" accounts WHERE accounts.id = usage_window.scope_id AND "+clause+")")
+		params = append(params, domainParams...)
 	}
-	return "", nil, nil
+	if len(clauses) == 0 {
+		return "", nil, nil
+	}
+	return "AND " + strings.Join(clauses, " AND "), params, nil
 }
 
-// capabilityDomainFilterIDs 解析 M3 域筛选的域内账户集合；未携带域筛选返回
-// nil（调用方据此区分「无筛选」与「空集合恒假」）。
-func (d *Deps) capabilityDomainFilterIDs(r *http.Request, input accountUsagePageInput, scopeType string) ([]string, error) {
-	if input.Domain == "" {
-		return nil, nil
-	}
-	return d.loadCapabilityDomainAccountIDs(r, input.Access, input.Domain, scopeType)
-}
-
-// loadCapabilityDomainAccountIDs 解析域内账户集合（M3 域筛选）：未删除行按
-// capability_domain 精确匹配；caller_account 视角叠加与关键词解析相同的
-// 可见性子句。集合供 usage_stats_daily 的 scope_id 过滤消费（scopeIDFilter
-// 内部按 400 分块防占位符上限），不设 LIMIT。
-func (d *Deps) loadCapabilityDomainAccountIDs(r *http.Request, scope AccessScope, domain string, scopeType string) ([]string, error) {
-	clauses := []string{"accounts.deleted_at IS NULL", capabilityDomainClause("accounts")}
+// accountUsageDomainAccountClause 保留活动账户原有的归属与授权限制；删除
+// 账户的历史权限由外层 caller_account 统计作用域限定。
+func (d *Deps) accountUsageDomainAccountClause(r *http.Request, scope AccessScope, domain, scopeType string) (string, []any) {
+	clause := capabilityDomainClause("accounts")
 	params := []any{domain}
 	if scopeType == "caller_account" {
 		viewerID := scope.scopedID()
 		if viewerID == "" {
 			viewerID = scope.currentID()
 		}
-		clauses = append(clauses, d.accountUsageCallerVisibilityClause())
 		now := rfc3339Millis(d.Now())
+		clause += " AND (accounts.deleted_at IS NOT NULL OR " + d.accountUsageCallerVisibilityClause() + ")"
 		params = append(params, viewerID, viewerID, now, viewerID, now)
 	}
-	rows, err := d.queryBusiness(r, `
-		SELECT accounts.id
-		FROM `+d.businessTable("accounts")+` accounts
-		WHERE `+strings.Join(clauses, " AND ")+`
-		ORDER BY accounts.name ASC, accounts.id ASC
-	`, params...)
-	if err != nil {
-		return nil, err
-	}
-	ids := []string{}
-	for _, row := range rows {
-		if id := row.text("id"); id != "" {
-			ids = append(ids, id)
-		}
-	}
-	return ids, nil
+	return clause, params
 }
 
 // accountUsageCallerVisibilityClause 是 caller_account 视角的账户可见性子句
@@ -1058,7 +1068,7 @@ func (d *Deps) loadAccountUsageKeywordAccountIds(r *http.Request, scope AccessSc
 		)
 	)`
 	baseParams := []any{keyword, keyword, viewerID, keyword}
-	clauses := []string{base}
+	clauses := []string{base, "accounts.deleted_at IS NULL"}
 	params := append([]any{}, baseParams...)
 	if scopeType == "caller_account" {
 		clauses = append(clauses, d.accountUsageCallerVisibilityClause())
@@ -1078,7 +1088,7 @@ func (d *Deps) loadAccountUsageKeywordAccountIds(r *http.Request, scope AccessSc
 	appendIDs(rows)
 	// Authorized instance accounts whose source account name matches.
 	instanceParams := []any{keyword}
-	instanceClauses := []string{"(instr(source_accounts.name, ?) > 0)"}
+	instanceClauses := []string{"source_accounts.deleted_at IS NULL", "instance_accounts.deleted_at IS NULL", "(instr(source_accounts.name, ?) > 0)"}
 	if scopeType == "caller_account" {
 		instanceClauses = append(instanceClauses, "instance_accounts.system_account_id = ?")
 		instanceParams = append(instanceParams, viewerID)
@@ -1110,7 +1120,7 @@ func (d *Deps) loadAccountUsageKeywordAccountIds(r *http.Request, scope AccessSc
 				AND group_authorization.grantee_system_account_id = ?
 				AND group_authorization.status = 'active'
 				AND (group_authorization.expires_at IS NULL OR group_authorization.expires_at > ?)
-			WHERE (instr(accounts.name, ?) > 0)
+			WHERE accounts.deleted_at IS NULL AND (instr(accounts.name, ?) > 0)
 			ORDER BY accounts.name ASC, accounts.id ASC
 			LIMIT ?
 		`, viewerID, now, keyword, accountUsageSelectedAccountLimit)
@@ -1167,8 +1177,10 @@ func (d *Deps) loadAccountUsageMetadataRows(r *http.Request, scope AccessScope, 
 				accounts.system_account_id,
 				COALESCE(system_accounts.display_name, system_accounts.username, accounts.system_account_id) AS system_account_name,
 				COALESCE(accounts.connection_driver_code, '') AS provider_code,
-				`+accountidentity.KnownProtocolCodeSQL(effectiveAccountID)+` AS protocol_code,
-				accounts.name,
+				CASE WHEN accounts.deleted_at IS NOT NULL THEN
+					CASE accounts.protocol_face WHEN 'messages' THEN 'anthropic' WHEN 'generate_content' THEN 'gemini' ELSE 'openai' END
+				ELSE `+accountidentity.KnownProtocolCodeSQL(effectiveAccountID)+` END AS protocol_code,
+				CASE WHEN accounts.deleted_at IS NOT NULL THEN '账户已删除' ELSE accounts.name END AS name,
 				accounts.status,
 				`+accessTypeExpr+` AS access_type,
 				`+authorizationIDExpr+` AS authorization_id

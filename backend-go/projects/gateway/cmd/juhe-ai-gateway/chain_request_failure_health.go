@@ -58,6 +58,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 )
@@ -306,6 +307,40 @@ type chainHealthDispatchSourceFence struct {
 	ConfigRevision   int64  `json:"config_revision"`
 }
 
+type chainKeyModelFenceEnvelope struct {
+	Fence chainKeyModelFence `json:"key_model_fence"`
+}
+
+type chainKeyModelFence struct {
+	CapabilityHash   string `json:"capability_hash"`
+	DispatchRevision int64  `json:"dispatch_revision"`
+	OwnerID          string `json:"owner_id"`
+}
+
+// enqueueKeyModelProbeRequest preserves the ordinary empty/source-fence wire
+// format and uses the existing text field only for a main-probe reference.
+func (w *chainProbeRequestOutboxWriter) enqueueKeyModelProbeRequest(ctx context.Context, accountID, reason string, fence *gatewayaccounteffects.KeyModelFenceReference) gatewaycodex.HealthCheckDispatchOutcome {
+	if fence == nil {
+		return w.EnqueueProbeRequest(ctx, accountID, reason, "", nil)
+	}
+	normalizedID := strings.TrimSpace(accountID)
+	if normalizedID == "" || w == nil || w.db == nil || w.deadlineMS <= 0 {
+		return gatewaycodex.HealthCheckDispatchOutcome{Outcome: gatewaycodex.HealthDispatchRejected, DecisionCode: "input_unavailable"}
+	}
+	disabled, err := w.backgroundProbeDisabled(ctx, nil, normalizedID)
+	if err != nil {
+		slog.Warn("健康检查派发读取后台探测开关失败，保持既有派发行为", "event", "account_health_check_dispatch_flag_read_failed", "accountId", normalizedID, "error", err)
+	} else if disabled {
+		return gatewaycodex.HealthCheckDispatchOutcome{Outcome: gatewaycodex.HealthDispatchRejected, DecisionCode: probeSkippedDisabledDecision}
+	}
+	envelope := chainKeyModelFenceEnvelope{Fence: chainKeyModelFence{CapabilityHash: fence.CapabilityHash, DispatchRevision: fence.DispatchRevision, OwnerID: fence.OwnerID}}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return gatewaycodex.HealthCheckDispatchOutcome{Outcome: gatewaycodex.HealthDispatchRejected, DecisionCode: "dispatch_rejected"}
+	}
+	return w.insertProbeRequestRowJSON(ctx, normalizedID, reason, "", string(encoded))
+}
+
 // EnqueueProbeRequest mirrors the old bridge dispatch(): normalize + validate
 // the account, project the fence and insert the row in-process. The insert is
 // the entire fire-and-forget publish (no network, no HTTP timeout): the jobs
@@ -362,6 +397,10 @@ func (w *chainProbeRequestOutboxWriter) insertProbeRequestRow(ctx context.Contex
 		}
 		fenceJSON = string(encoded)
 	}
+	return w.insertProbeRequestRowJSON(ctx, normalizedID, reason, traceID, fenceJSON)
+}
+
+func (w *chainProbeRequestOutboxWriter) insertProbeRequestRowJSON(ctx context.Context, normalizedID, reason, traceID, fenceJSON string) gatewaycodex.HealthCheckDispatchOutcome {
 	requestID := "j1-" + gatewaycodex.RandomUUID()
 	now := w.now().UTC()
 	deadline := now.Add(time.Duration(w.deadlineMS) * time.Millisecond)

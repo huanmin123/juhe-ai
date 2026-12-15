@@ -179,7 +179,7 @@ func TestWeRedisAdmitForegroundBranches(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			scripted := &weScriptedEval{results: tt.results}
 			store := weNewEvalStore(t, scripted.run)
-			result, err := store.AdmitForeground(ctx, capability, "attempt-1")
+			result, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-1")
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want 含 %q", err, tt.wantErr)
@@ -201,12 +201,12 @@ func TestWeRedisAdmitForegroundBranches(t *testing.T) {
 	// attemptId 缺失与非法 capability 在 EVAL 之前拒绝。
 	scripted := &weScriptedEval{}
 	store := weNewEvalStore(t, scripted.run)
-	if _, err := store.AdmitForeground(ctx, capability, "  "); err == nil {
+	if _, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "  "); err == nil {
 		t.Fatal("空 attemptId 应报错")
 	}
 	bad := capability
 	bad.ClientModel = ""
-	if _, err := store.AdmitForeground(ctx, bad, "a"); err == nil {
+	if _, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: bad}, "a"); err == nil {
 		t.Fatal("非法 capability 应报错")
 	}
 	if scripted.calls != 0 {

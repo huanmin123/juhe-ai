@@ -89,7 +89,7 @@ func TestMemoryStoreForegroundAdmissionAndPermits(t *testing.T) {
 	}
 
 	// 非 CLOSED：blocked。
-	blocked, err := store.AdmitForeground(ctx, capability, "attempt-1")
+	blocked, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-1")
 	if err != nil || blocked.Status != ForegroundBlocked {
 		t.Fatalf("blocked = %+v err = %v", blocked, err)
 	}
@@ -108,24 +108,24 @@ func TestMemoryStoreForegroundAdmissionAndPermits(t *testing.T) {
 	store.closedUntil[state.CapabilityHash] = NowMs(clock) + keyModelClosedRetentionMs
 	store.mu.Unlock()
 
-	first, err := store.AdmitForeground(ctx, capability, "attempt-1")
+	first, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-1")
 	if err != nil || first.Status != ForegroundAdmitted || first.Permit == nil {
 		t.Fatalf("first admit = %+v err = %v", first, err)
 	}
 	// 同 attemptId 幂等。
-	replay, err := store.AdmitForeground(ctx, capability, "attempt-1")
+	replay, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-1")
 	if err != nil || replay.Status != ForegroundAdmitted || replay.Permit.LeaseUntilMs != first.Permit.LeaseUntilMs {
 		t.Fatalf("replay admit = %+v err = %v", replay, err)
 	}
 	// 占满上限：第 2..KeyModelForegroundLimit 个 permit 均 admitted。
 	for i := 2; i <= KeyModelForegroundLimit; i++ {
-		extra, err := store.AdmitForeground(ctx, capability, "attempt-"+strconv.Itoa(i))
+		extra, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-"+strconv.Itoa(i))
 		if err != nil || extra.Status != ForegroundAdmitted {
 			t.Fatalf("attempt-%d admit = %+v err = %v", i, extra, err)
 		}
 	}
 	// 超出上限：busy。
-	busy, err := store.AdmitForeground(ctx, capability, "attempt-overflow")
+	busy, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-overflow")
 	if err != nil || busy.Status != ForegroundBusy {
 		t.Fatalf("busy = %+v err = %v", busy, err)
 	}
@@ -133,12 +133,12 @@ func TestMemoryStoreForegroundAdmissionAndPermits(t *testing.T) {
 	if released, err := store.ReleaseForeground(ctx, *first.Permit); err != nil || !released {
 		t.Fatalf("release = %v err = %v", released, err)
 	}
-	after, err := store.AdmitForeground(ctx, capability, "attempt-overflow")
+	after, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-overflow")
 	if err != nil || after.Status != ForegroundAdmitted {
 		t.Fatalf("after release admit = %+v err = %v", after, err)
 	}
 	// 许可再次占满后：busy 返回唤醒序号（release 已递增）。
-	third, err := store.AdmitForeground(ctx, capability, "attempt-next")
+	third, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-next")
 	if err != nil || third.Status != ForegroundBusy || third.WakeSequence < 1 {
 		t.Fatalf("busy wake = %+v err = %v", third, err)
 	}
@@ -171,7 +171,7 @@ func TestMemoryStoreMainProbeFenceAndJ1(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 主探针 fence 挡住 admission。
-	blocked, err := store.AdmitForeground(ctx, capability, "attempt-9")
+	blocked, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-9")
 	if err != nil || blocked.Status != ForegroundBlocked {
 		t.Fatalf("fence blocked = %+v err = %v", blocked, err)
 	}
@@ -295,7 +295,7 @@ func TestMemoryStoreConcurrentRecordAndAdmit(t *testing.T) {
 			if _, err := store.RecordFailure(ctx, intent); err != nil {
 				t.Error(err)
 			}
-			store.AdmitForeground(ctx, capability, "attempt")
+			store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt")
 			store.ListDue(NowMs(clock)+10_000, 128)
 		}(index)
 	}

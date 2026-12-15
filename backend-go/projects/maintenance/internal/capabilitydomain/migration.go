@@ -154,17 +154,21 @@ type scannedAccount struct {
 	trimTo      []string
 }
 
-// accountRowQuery 返回扫描投影 SQL（含软删除账户，按 id keyset 分批）；
+// accountRowQuery 按 id keyset 分批扫描账户，排除已清敏行及其待清敏的软删实例；
 // $1 复用两次（after 同时充当空游标哨兵与下界）。includeDomain 控制
 // capability_domain 投影：Run 在加列后扫描恒携带；Verify 仅列存在时携带
-//（preflight 面对加列前旧库不投影，五域退役终态判定自然不生效）。
-func accountRowQuery(batchSize int, includeDomain bool) string {
+// （preflight 面对加列前旧库不投影，五域退役终态判定自然不生效）。
+func accountRowQuery(batchSize int, includeDomain, clearedPresent bool) string {
 	columns := `id, credentials_encrypted, authorization_instance_source_account_id`
 	if includeDomain {
 		columns = `id, capability_domain, credentials_encrypted, authorization_instance_source_account_id`
 	}
+	filter := ""
+	if clearedPresent {
+		filter = redactionScanFilter
+	}
 	return `SELECT ` + columns + ` FROM "juhe_business"."accounts"
-		WHERE ($1 = '' OR id > $1)
+		WHERE ($1 = '' OR id > $1)` + filter + `
 		ORDER BY id
 		LIMIT $2`
 }
@@ -184,7 +188,7 @@ func isEmptyCredentialsEnvelope(raw string) bool {
 	return false
 }
 
-// scanAccounts 分批只读扫描全部账户（含软删除），解密凭据、解析声明并推导
+// scanAccounts 分批只读扫描可解析的账户（含软删除），解密凭据、解析声明并推导
 // 源账户域，实例行另解密自身凭据以支撑声明裁剪。includeDomain 见
 // accountRowQuery。每批先完整读取（rows.Err + Close）再处理下一批，全程不开
 // 写事务。
@@ -193,9 +197,13 @@ func scanAccounts(ctx context.Context, db *sql.DB, secret string, batchSize int,
 		all      []scannedAccount
 		failures []capdomain.Failure
 	)
+	clearedPresent, err := redactionMarkerPresent(ctx, db)
+	if err != nil {
+		return nil, nil, err
+	}
 	after := ""
 	for {
-		rows, err := db.QueryContext(ctx, accountRowQuery(batchSize, includeDomain), scanArgs(after, batchSize)...)
+		rows, err := db.QueryContext(ctx, accountRowQuery(batchSize, includeDomain, clearedPresent), scanArgs(after, batchSize)...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("扫描 accounts 失败: %w", err)
 		}
@@ -947,6 +955,26 @@ func countPendingMigration(ctx context.Context, db *sql.DB, accounts []scannedAc
 		after = batch[len(batch)-1].id
 	}
 	return pending, matching, nil
+}
+
+// 清敏来源的已删除实例仍保留来源 ID，但不再有可推导的连接和凭据。
+// 活跃实例、真正缺失来源和未清敏来源仍按原规则严格校验。
+const redactionScanFilter = ` AND (deleted_at IS NULL OR deleted_data_cleared_at IS NULL)
+ AND NOT (deleted_at IS NOT NULL AND EXISTS (
+   SELECT 1 FROM juhe_business.accounts redacted_source
+   WHERE redacted_source.id = accounts.authorization_instance_source_account_id
+     AND redacted_source.deleted_at IS NOT NULL
+     AND redacted_source.deleted_data_cleared_at IS NOT NULL))`
+
+// redactionMarkerPresent 兼容 revision 48 之前无清敏标记的库。
+func redactionMarkerPresent(ctx context.Context, db *sql.DB) (bool, error) {
+	var count int
+	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = 'juhe_business' AND table_name = 'accounts' AND column_name = 'deleted_data_cleared_at'`).Scan(&count)
+	if err != nil {
+		return false, fmt.Errorf("探测账户清敏标记列失败: %w", err)
+	}
+	return count > 0, nil
 }
 
 // capabilityDomainColumnPresent 判断域列是否已存在。

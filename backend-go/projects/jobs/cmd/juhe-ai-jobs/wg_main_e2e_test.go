@@ -9,16 +9,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
 
 // wgChildEnvMode / wgChildEnvScenario / wgChildEnvHealthAddr 是 main() 子进程
 // 模式的协议 env：子进程（重执行的测试二进制）在 TestMain 里检测到模式标记后
-// 直接驱动生产 main()，由父测试通过 CTRL_BREAK 触发优雅停机。main() 内部
+// 直接驱动生产 main()，由父测试通过平台中断信号触发优雅停机。main() 内部
 // fail() 会 os.Exit，因此只能在子进程运行，父进程内只测 flag 早退路径。
 const (
 	wgChildEnvMode       = "WG_JOBS_MAIN_CHILD_MODE"
@@ -92,8 +89,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// wgSpawnMainChild 以新进程组拉起测试二进制（子进程模式），返回 cmd 供
-// 断言后投递 CTRL_BREAK。
+// wgSpawnMainChild 拉起测试二进制（子进程模式），返回 cmd 供
+// 断言后投递中断信号。
 func wgSpawnMainChild(t *testing.T, env map[string]string, scenario string, healthPort int) *exec.Cmd {
 	t.Helper()
 	executable, err := os.Executable()
@@ -119,9 +116,7 @@ func wgSpawnMainChild(t *testing.T, env map[string]string, scenario string, heal
 		wgChildEnvMode+"=1",
 		wgChildEnvScenario+"="+scenario,
 		wgChildEnvHealthAddr+"=127.0.0.1:"+fmt.Sprint(healthPort))
-	// 独立进程组：CTRL_BREAK 只投递给该子进程（Go runtime 将其映射为
-	// os.Interrupt，命中 main() 的 signal.NotifyContext 干净停机路径）。
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
+	configureWGChildProcess(cmd)
 	var output strings.Builder
 	cmd.Stdout = &output
 	cmd.Stderr = &output
@@ -169,12 +164,12 @@ func wgPollHealthPayload(t *testing.T, port int, timeout time.Duration, accept f
 	return nil
 }
 
-// wgInterruptAndWait 向子进程投递 CTRL_BREAK 并等待干净退出。
+// wgInterruptAndWait 向子进程投递中断信号并等待干净退出。
 func wgInterruptAndWait(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
-	if err := windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(cmd.Process.Pid)); err != nil {
+	if err := interruptWGChildProcess(cmd); err != nil {
 		_ = cmd.Process.Kill()
-		t.Fatalf("投递 CTRL_BREAK 失败: %v", err)
+		t.Fatalf("投递中断信号失败: %v", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()

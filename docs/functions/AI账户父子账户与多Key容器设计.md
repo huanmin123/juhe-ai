@@ -159,7 +159,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 1. `family_id` 为空 = 普通独立账户，行为完全不变。
 2. 子账户必须 `family_id` 非空；不允许嵌套（子账户不能再成为父容器）。
 3. 父子必须属于同一 `system_account_id`；创建/编辑事务内校验。
-4. 父删除是软删；物理删除仅由 jobs 保留期清理执行，先删子账户、再删父容器。
+4. 父删除同时软删父容器与子账户。jobs 到期清除子账户敏感数据并解除族关联，最后仅删除没有引用的已软删父容器。
 5. 不新增 `family_order`、`parent_account_id`、`family_sort_key`；成员展示顺序按 `created_at`、`name` 稳定排序，子账户优先级用现有 `accounts.priority`，族级顺序用 `account_families.family_tier`。
 
 ### 4.3 共享配置与子账户副本
@@ -395,14 +395,14 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 4. 父删除后主列表不再显示；子账户不再出现在任何候选/列表/选项；
 5. 失败整体回滚，不允许“父已删、子仍活”。
 
-### 8.2 保留期物理清理
+### 8.2 到期清理敏感数据与空父容器
 
-子账户仍是普通 `accounts` 行，现有 jobs 保留期清理会按账户删除。父容器需要补充清理：
+子账户与普通 AI 账户执行相同的逻辑删除和一个月等待期，详见[核心功能设计](核心功能设计.md)中的 T344。
 
-- 父容器软删且其全部子账户已被物理删除后，删除 `account_families` 行；
-- 清理顺序：先物理删除子账户，再删除父容器；
+- 子账户到期后清除敏感字段并将 `family_id` 置空，保留 ID 与独立历史统计。
+- 仅当父容器已软删且没有任何账户引用时，才删除 `account_families` 行。
 - 发现父容器未软删但已无子账户、或父已删仍有活子账户时 fail-closed，记录并告警，不静默删除；
-- 父容器 `family_id` 外键 `ON DELETE RESTRICT`，禁止在子账户仍存在时物理删除父行。
+- 父容器 `family_id` 外键 `ON DELETE RESTRICT`，禁止在仍有引用时物理删除父行。
 
 一期只做上述最小清理，不新增族级保留策略。
 
@@ -535,8 +535,8 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 
 - revision 47：新增 `account_families` 表、`accounts.family_id` 列、外键和索引；加法式，无存量数据迁移。
 - fresh 库与升级库同一终态；golden 语句数、schema 钉值测试同步。
-- `contracts.BusinessSchemaVersion` 已升至 `business-postgres-gateway-v33`；`BusinessSchema` 登记 `account_families` 表和 `accounts.family_id` 列/外键。
-- `SchemaRevision` 已升至 47（`backend-go/shared/contracts/project.go`），`MinRequiredRevision` 同步为 47；gateway 启动门禁要求 rev47，发布顺序为 `deploy.sh upgrade` 后换二进制。
+- revision 47 引入 `business-postgres-gateway-v33`，`BusinessSchema` 登记 `account_families` 表和 `accounts.family_id` 列/外键。
+- revision 48 增加已删除账户清敏与手动测试索引。当前版本要求和升级顺序以[部署指南](../deploy/部署指南.md)为准，先升级数据库再启动新二进制。
 - 同步部署文档：`docs/deploy/部署指南.md`、`docker/single-server/README.md`、`docs/deploy/linux/README.md` 的 revision 47 初始化/升级序列；不新增 env/compose/运行时目录。
 
 ### 11.2 存量数据
@@ -547,11 +547,13 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 
 ### 11.3 回滚
 
+以下为父子账户引入时的 47 → 46 回滚边界。涉及 revision 48 时先按当前部署指南停写并恢复备份，禁止旧 jobs 接管新版清理任务。
+
 - 旧二进制代码不认识 `account_families` 和 `accounts.family_id`，会忽略；子账户仍是普通 `accounts` 行并有 `group_accounts` 绑定。但启动门禁按 `schema_state` 判定，回滚能力取决于升级相：用 `upgrade --phase=expand` 完成 rev47 时 `min_readable_binary_revision` 保持 46，旧二进制可启动并继续调度子账户；用默认 `--phase=all` 时 `min_readable_binary_revision` 抬到 47，旧二进制会被 `binary < minReadable` fail-fast，回退只能恢复升级前备份（或经明确授权把 `schema_state` 的 revision/min_readable 调低，不推荐，且不得让旧代码写族账户）。
 - 可回滚（expand 相）时父行/子账户管理子页面消失，子账户按普通账户显示；这是可接受的一期回滚形态。
 - 不恢复升级前备份的回滚不删除 `account_families`/`family_id`；再次升级后族关系仍在。恢复备份的回滚则回到 rev46 形状，族数据随备份窗口丢失。
 - 回滚窗口内不要用旧前端编辑族子账户；旧二进制没有 `family_id` 写保护，可能改子账户共享字段造成漂移。需要写操作时先升级回支持族的版本。
-- 父容器与子账户的物理清理顺序必须由新 jobs 负责；旧 jobs 只清理子账户，可能留下空父容器，重新升级后由清理逻辑删除或人工核对。
+- 升级前停止旧 jobs 并等在途任务退出，避免旧逻辑删除子账户与历史用量。
 
 ## 12. API 契约摘要
 
@@ -679,7 +681,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 9. **枚举面与批量**：子账户不出现在主列表/options/授权/批量/流量迁移民用候选；父行可勾选参与批量导出、批量编辑、批量启停和批量删除；父子混选按字段分别作用，父不支持字段只作用普通账户并汇总跳过；分组统计按子账户计；父子关系按 §10.4 v5 嵌套导出/导入，v5 先于族创建上线；子账户不提供克隆。
 10. **schema**：fresh/升级库 rev47 成功；`account_families`（含 canonical `shared_config`、连接身份/到期顶层列、`family_tier`、族级特权、`lock_enabled`）、`accounts.family_id`、外键、索引齐全；`contracts.BusinessSchemaVersion` v33 同步；golden 一致；无数据迁移。
 11. **回滚**：以 `--phase=expand` 升级时旧二进制可启动，子账户仍可按普通账户调度；默认 `--phase=all` 会把 `min_readable_binary_revision` 抬到 47，旧二进制需恢复升级前备份后回退；可回滚形态下父行消失；未恢复备份时再次升级族关系仍在。
-12. **清理**：父软删 + 子账户物理清理后父容器被删除，无孤儿；活子账户 fail-closed。
+12. **清理**：软删父容器在最后一条引用解除后清理。活子账户阻止清理，已清敏子账户的 ID 和统计仍可追溯。
 13. **测试**：按 `test-strategy` 只跑本次影响面；Go 三项目 build + 定向测试；前端 lint/typecheck/build；不主动全量测试。
 14. **文档**：§16 清单同批同步；独立复审无 blocker。
 15. **父行操作**：父级“更多”菜单提供整族超级优先/整族降级备用、迁移整族流量、族级锁死、停用/启用整族；族级特权/锁死只写父表，批量动作覆盖全部子账户并按成功/跳过汇总；子账户同类操作（含特供、清理运行状态、人工隔离）只写该子账户，父行聚合刷新。
@@ -717,7 +719,7 @@ P5 前端已接真实接口（2026-12-13）：开发态族行夹具 `accountFami
 - `docs/architecture/frontend/README.md` 与账户页面文档：关系选择、父行族档位、子账户管理子页面、父编辑族档位与族级特权、删除确认。
 - `docs/develop/测试与验证说明.md`：族创建/列表/编辑/删除/枚举面/回滚的定向验证。
 - 账户导入导出、授权、批量编辑、流量迁移、分组统计文档：子账户排除、导出警告、分组统计按 Key 计。
-- jobs 保留期清理文档：子账户物理清理后删除空父容器。
+- jobs 保留期清理文档：子账户清敏并解除关联后删除已软删的空父容器。
 - `docs/deploy/部署指南.md`、`docker/single-server/README.md`、`docs/deploy/linux/README.md`：revision 47 与 `contracts.BusinessSchemaVersion` v33。
 - `backend-go/shared/contracts/business_schema.go`：`account_families` 表（含 `family_tier`、族级特权、`lock_enabled`）、`accounts.family_id`、`BusinessSchemaVersion` v33。
 - `docs/待办与阻塞事项.md` T338：实施完成后删除（已随 2026-12-13 `v2026.12.13` 发布销账）。

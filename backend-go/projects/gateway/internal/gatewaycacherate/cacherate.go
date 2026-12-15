@@ -41,6 +41,8 @@ const (
 	cacheRateWindowHours = 24 * time.Hour
 	// cacheRateWarnInterval rate-limits refresh-failure warnings.
 	cacheRateWarnInterval = time.Minute
+	// cacheRateRefreshTimeout bounds the timezone lookup and aggregate together.
+	cacheRateRefreshTimeout = 10 * time.Second
 )
 
 // usageStatsHourKey mirrors jobs statsagg hourKey（usage_stats_hourly.
@@ -58,10 +60,11 @@ type SnapshotSource struct {
 	now  func() time.Time
 	warn func(string)
 
-	// refreshScheduled is the singleflight gate: at most one background
-	// refresh is queued at any time; lastAttemptAt throttles re-scheduling
+	// refreshScheduled is shared by warmup and background refresh;
+	// lastAttemptAt throttles re-scheduling
 	// (a failing refresh retries at most once per TTL instead of per request).
 	refreshScheduled atomic.Bool
+	warningActive    atomic.Bool
 
 	mu            sync.RWMutex
 	rates         map[string]gatewayhotquality.CacheRateWindow
@@ -89,18 +92,25 @@ func NewSnapshotSource(db *sql.DB, tz statreads.TimezoneSource, now func() time.
 	return &SnapshotSource{db: db, tz: tz, now: now, warn: warn}, nil
 }
 
-// Warmup performs the first synchronous refresh (composition-root startup).
+// Warmup performs an initial synchronous refresh if no recent attempt exists.
 // A failure is reported through the rate-limited warn hook and leaves the
 // loader unloaded — Snapshot then reports stale until a later refresh lands.
 // The attempt timestamp is claimed like a scheduled refresh so the first
 // Snapshot after warmup does not queue a redundant cycle.
 func (s *SnapshotSource) Warmup(ctx context.Context) {
-	s.mu.Lock()
-	s.lastAttemptAt = s.now()
-	s.mu.Unlock()
-	if err := s.refresh(ctx); err != nil {
-		s.warnf(err.Error())
+	if !s.refreshScheduled.CompareAndSwap(false, true) {
+		return
 	}
+	s.mu.Lock()
+	now := s.now()
+	if !s.lastAttemptAt.IsZero() && now.Sub(s.lastAttemptAt) < CacheRateSnapshotTTL {
+		s.mu.Unlock()
+		s.refreshScheduled.Store(false)
+		return
+	}
+	s.lastAttemptAt = now
+	s.mu.Unlock()
+	s.runRefresh(ctx)
 }
 
 // Snapshot returns the in-memory window map (nil before the first successful
@@ -132,12 +142,27 @@ func (s *SnapshotSource) scheduleRefresh() {
 		return
 	}
 	s.mu.Lock()
-	s.lastAttemptAt = s.now()
+	now := s.now()
+	if !s.lastAttemptAt.IsZero() && now.Sub(s.lastAttemptAt) < CacheRateSnapshotTTL {
+		s.mu.Unlock()
+		s.refreshScheduled.Store(false)
+		return
+	}
+	s.lastAttemptAt = now
 	s.mu.Unlock()
 	go func() {
-		defer s.refreshScheduled.Store(false)
-		s.refresh(context.Background())
+		s.runRefresh(context.Background())
 	}()
+}
+
+// runRefresh releases the gate after all query resources are closed, before
+// invoking the potentially slow warning hook.
+func (s *SnapshotSource) runRefresh(ctx context.Context) {
+	err := s.refresh(ctx)
+	s.refreshScheduled.Store(false)
+	if err != nil {
+		s.warnf(err.Error())
+	}
 }
 
 // refresh runs one aggregate SQL cycle (section 8.1): resolve the effective
@@ -148,16 +173,15 @@ func (s *SnapshotSource) refresh(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, cancel := context.WithTimeout(ctx, cacheRateRefreshTimeout)
+	defer cancel()
 	name, err := s.tz(ctx)
 	if err != nil {
-		s.warnf("缓存率快照刷新失败（解析统计时区）：" + err.Error())
-		return err
+		return fmt.Errorf("缓存率快照刷新失败（解析统计时区）：%w", err)
 	}
 	location, err := time.LoadLocation(name)
 	if err != nil {
-		err = fmt.Errorf("统计时区不存在：%s", name)
-		s.warnf("缓存率快照刷新失败：" + err.Error())
-		return err
+		return fmt.Errorf("缓存率快照刷新失败：统计时区不存在：%s", name)
 	}
 	cutoff := usageStatsHourKey(s.now().In(location).Add(-cacheRateWindowHours))
 	// 契约 8.1 聚合 SQL 原文；唯一参数是 cutoff 小时键（$1 绑定）。缓存写入
@@ -168,8 +192,7 @@ func (s *SnapshotSource) refresh(ctx context.Context) error {
 		GROUP BY scope_id`, s.table("usage_stats_hourly"), s.dialectPlaceholder())
 	rows, err := s.db.QueryContext(ctx, query, cutoff)
 	if err != nil {
-		s.warnf("缓存率快照刷新失败：" + err.Error())
-		return err
+		return fmt.Errorf("缓存率快照刷新失败：%w", err)
 	}
 	defer rows.Close()
 	rates := map[string]gatewayhotquality.CacheRateWindow{}
@@ -177,14 +200,12 @@ func (s *SnapshotSource) refresh(ctx context.Context) error {
 		var scopeID string
 		var window gatewayhotquality.CacheRateWindow
 		if err := rows.Scan(&scopeID, &window.CacheReadTokens, &window.InputTokens, &window.CacheWriteTokens); err != nil {
-			s.warnf("缓存率快照刷新失败：" + err.Error())
-			return err
+			return fmt.Errorf("缓存率快照刷新失败：%w", err)
 		}
 		rates[scopeID] = window
 	}
 	if err := rows.Err(); err != nil {
-		s.warnf("缓存率快照刷新失败：" + err.Error())
-		return err
+		return fmt.Errorf("缓存率快照刷新失败：%w", err)
 	}
 	s.mu.Lock()
 	s.rates = rates
@@ -196,13 +217,18 @@ func (s *SnapshotSource) refresh(ctx context.Context) error {
 // warnf emits a refresh-failure warning at most once per minute (section 8.1
 // 限频 WARN); Warmup 的首次失败同样经此节流，保持“失败仅告警”的出口唯一。
 func (s *SnapshotSource) warnf(message string) {
+	if !s.warningActive.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.warningActive.Store(false)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.now()
 	if !s.lastWarnAt.IsZero() && now.Sub(s.lastWarnAt) < cacheRateWarnInterval {
+		s.mu.Unlock()
 		return
 	}
 	s.lastWarnAt = now
+	s.mu.Unlock()
 	s.warn(message)
 }
 

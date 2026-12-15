@@ -11,7 +11,8 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
 )
 
-// api-key-record-cleanup.ts / account-record-cleanup.ts PostgreSQL 高性能模式
+// API Key 关联记录清理与旧账户任务退役。
+// PostgreSQL 高性能模式
 // 主流程移植（Node 权威：final-archive/backend/src/storage 两文件的 *Async PG
 // 分支）。覆盖：
 //
@@ -23,9 +24,7 @@ import (
 //   - juhe_stats.usage_record_cleanup_deductions 台账（source_shard_key 固定
 //     'postgres'，INSERT ... ON CONFLICT 以 EXCLUDED 覆盖归属并保留
 //     stats_subtracted_at 单次扣减语义）
-//   - scope stats 清理（deletePostgresApiKeyScopeStatsRows /
-//     deletePostgresAccountScopeStatsRows）与残余检查
-//     （hasPostgresDeletedApiKeyStatsRows / hasPostgresDeletedAccountStatsRows）
+//   - API Key scope stats 清理与残余检查
 //
 // 语句文本与参数顺序逐字段对照 Node PG 路径（juhe_stats/juhe_usage/juhe_dataset
 // schema 限定、$n 占位、ANY(?::text[]) 数组参数）。
@@ -101,59 +100,6 @@ func (s *RecordCleanupStore) listPostgresAPIKeyCleanupTargets(ctx context.Contex
 	return targets, nil
 }
 
-func (s *RecordCleanupStore) upsertPostgresAccountCleanupTarget(ctx context.Context, target retention.ExpiredDeletedAccountTarget, updatedAt string) error {
-	_, err := execChangedQ(ctx, s.Dataset, s.Dataset.Bind(`
-    INSERT INTO juhe_dataset.account_record_cleanup_targets (
-      account_id, system_account_id, related_account_ids_json, authorization_ids_json, team_scope_ids_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(account_id) DO UPDATE SET
-      system_account_id = excluded.system_account_id,
-      related_account_ids_json = CASE
-        WHEN excluded.related_account_ids_json <> '[]' THEN excluded.related_account_ids_json
-        ELSE account_record_cleanup_targets.related_account_ids_json
-      END,
-      authorization_ids_json = CASE
-        WHEN excluded.authorization_ids_json <> '[]' THEN excluded.authorization_ids_json
-        ELSE account_record_cleanup_targets.authorization_ids_json
-      END,
-      team_scope_ids_json = CASE
-        WHEN excluded.team_scope_ids_json <> '[]' THEN excluded.team_scope_ids_json
-        ELSE account_record_cleanup_targets.team_scope_ids_json
-      END,
-      updated_at = excluded.updated_at
-  `),
-		target.AccountID, target.SystemAccountID,
-		stringArrayJSON(target.RelatedAccountIDs), stringArrayJSON(target.AuthorizationIDs), stringArrayJSON(target.TeamScopeIDs),
-		updatedAt, updatedAt)
-	return err
-}
-
-func (s *RecordCleanupStore) markPostgresAccountCleanupTargetDeferred(ctx context.Context, target retention.ExpiredDeletedAccountTarget, blockedReason, updatedAt string) error {
-	_, err := execChangedQ(ctx, s.Dataset, s.Dataset.Bind(`
-    UPDATE juhe_dataset.account_record_cleanup_targets
-    SET attempt_count = attempt_count + 1,
-        last_attempt_at = ?,
-        last_blocked_reason = ?,
-        last_error_message = NULL,
-        updated_at = ?
-    WHERE account_id = ? AND system_account_id = ?
-  `), updatedAt, blockedReason, updatedAt, target.AccountID, target.SystemAccountID)
-	return err
-}
-
-func (s *RecordCleanupStore) markPostgresAccountCleanupTargetError(ctx context.Context, target retention.ExpiredDeletedAccountTarget, message, updatedAt string) error {
-	_, err := execChangedQ(ctx, s.Dataset, s.Dataset.Bind(`
-    UPDATE juhe_dataset.account_record_cleanup_targets
-    SET attempt_count = attempt_count + 1,
-        last_attempt_at = ?,
-        last_blocked_reason = NULL,
-        last_error_message = ?,
-        updated_at = ?
-    WHERE account_id = ? AND system_account_id = ?
-  `), updatedAt, message, updatedAt, target.AccountID, target.SystemAccountID)
-	return err
-}
-
 func (s *RecordCleanupStore) clearPostgresAccountCleanupTarget(ctx context.Context, target retention.ExpiredDeletedAccountTarget) error {
 	_, err := execChangedQ(ctx, s.Dataset, s.Dataset.Bind(
 		`DELETE FROM juhe_dataset.account_record_cleanup_targets WHERE account_id = ? AND system_account_id = ?`),
@@ -163,27 +109,14 @@ func (s *RecordCleanupStore) clearPostgresAccountCleanupTarget(ctx context.Conte
 
 func (s *RecordCleanupStore) listPostgresAccountCleanupTargets(ctx context.Context, limit int) ([]retention.ExpiredDeletedAccountTarget, error) {
 	rows, err := queryRows(ctx, s.Dataset, s.Dataset.Bind(`
-    SELECT account_id, system_account_id,
-      related_account_ids_json, authorization_ids_json, team_scope_ids_json
-    FROM juhe_dataset.account_record_cleanup_targets
-    ORDER BY COALESCE(last_attempt_at, created_at) ASC, created_at ASC, account_id ASC
-    LIMIT ?
-  `), batchLimit(limit))
+ SELECT account_id, system_account_id FROM juhe_dataset.account_record_cleanup_targets
+ ORDER BY COALESCE(last_attempt_at, created_at), created_at, account_id LIMIT ?`), batchLimit(limit))
 	if err != nil {
 		return nil, err
 	}
-	var targets []retention.ExpiredDeletedAccountTarget
+	targets := make([]retention.ExpiredDeletedAccountTarget, 0, len(rows))
 	for _, row := range rows {
-		target := retention.ExpiredDeletedAccountTarget{
-			AccountID:         textOf(row["account_id"]),
-			SystemAccountID:   textOf(row["system_account_id"]),
-			RelatedAccountIDs: parseStringArrayJSON(textOf(row["related_account_ids_json"])),
-			AuthorizationIDs:  parseStringArrayJSON(textOf(row["authorization_ids_json"])),
-			TeamScopeIDs:      parseStringArrayJSON(textOf(row["team_scope_ids_json"])),
-		}
-		if target.AccountID != "" && target.SystemAccountID != "" {
-			targets = append(targets, target)
-		}
+		targets = append(targets, retention.ExpiredDeletedAccountTarget{AccountID: textOf(row["account_id"]), SystemAccountID: textOf(row["system_account_id"])})
 	}
 	return targets, nil
 }
@@ -255,26 +188,6 @@ func (s *RecordCleanupStore) selectPostgresAPIKeyUsageRows(ctx context.Context, 
 		cursor.CreatedAt, cursor.CreatedAt, cursor.ID, batchLimit(limit))
 }
 
-// selectPostgresAccountUsageRows 照 deletePostgresAccountUsageDataBatch 的批次
-// 查询（account_id / account_authorization_id 双 ANY 过滤）。
-func (s *RecordCleanupStore) selectPostgresAccountUsageRows(ctx context.Context, queryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, target retention.ExpiredDeletedAccountTarget, cursor cleanupCursor, limit int) ([]statsagg.UsageStatsRecordRow, error) {
-	accountIDs := uniqueNonEmpty(append([]string{target.AccountID}, target.RelatedAccountIDs...))
-	authorizationIDs := uniqueNonEmpty(target.AuthorizationIDs)
-	return queryUsageStatsRows(ctx, queryer, s.Stats.Bind(fmt.Sprintf(`
-    SELECT %s
-    FROM juhe_usage.usage_records
-    WHERE (account_id = ANY(?::text[]) OR account_authorization_id = ANY(?::text[]))
-      AND usage_stats_aggregated_at IS NOT NULL
-      AND client_ip_stats_aggregated_at IS NOT NULL
-      AND (created_at < ? OR (created_at = ? AND id <= ?))
-    ORDER BY created_at ASC, id ASC
-    LIMIT ?
-  `, usageStatsRecordSelectColumns)), accountIDs, authorizationIDs,
-		cursor.CreatedAt, cursor.CreatedAt, cursor.ID, batchLimit(limit))
-}
-
 // ---- 扣减台账（juhe_stats.usage_record_cleanup_deductions）----
 
 // postgresRecordJSONOf 照 Node JSON.stringify(row)：使用行的 IPC JSON 形状
@@ -309,64 +222,6 @@ func (s *RecordCleanupStore) subtractPostgresAPIKeyUsageRowsOnce(ctx context.Con
         record_json = EXCLUDED.record_json,
         updated_at = EXCLUDED.updated_at
     `), row.ID, apiKeyID, optionalTextPtr(row.AccountID), systemAccountID,
-			postgresUsageRecordCleanupDeductionShardKey, recordJSON, updatedAt, updatedAt); err != nil {
-			return err
-		}
-		subtracted, err := s.postgresDeductionStatsSubtractedAt(ctx, tx, row.ID)
-		if err != nil {
-			return err
-		}
-		if !subtracted {
-			rowsToSubtract = append(rowsToSubtract, row)
-		}
-	}
-	if len(rowsToSubtract) == 0 {
-		return nil
-	}
-	if err := s.subtractPostgresUsageStatsRows(ctx, tx, rowsToSubtract, updatedAt, nil); err != nil {
-		return err
-	}
-	usageIDs := make([]string, 0, len(rowsToSubtract))
-	for _, row := range rowsToSubtract {
-		usageIDs = append(usageIDs, row.ID)
-	}
-	return s.markPostgresUsageCleanupRowsSubtracted(ctx, tx, usageIDs, updatedAt)
-}
-
-// subtractPostgresAccountUsageRowsOnce 照 subtractPostgresAccountUsageRowsOnce
-// （account 变体：api_key_id COALESCE 保留、account_id/system_account_id 以
-// EXCLUDED 覆盖，行缺省回落目标归属）。
-func (s *RecordCleanupStore) subtractPostgresAccountUsageRowsOnce(ctx context.Context, tx *sql.Tx, rows []statsagg.UsageStatsRecordRow, target retention.ExpiredDeletedAccountTarget, updatedAt string) error {
-	var rowsToSubtract []statsagg.UsageStatsRecordRow
-	for _, row := range rows {
-		recordJSON, err := postgresRecordJSONOf(row)
-		if err != nil {
-			return err
-		}
-		apiKeyID := ""
-		if row.APIKeyID != nil {
-			apiKeyID = *row.APIKeyID
-		}
-		accountID := target.AccountID
-		if row.AccountID != nil {
-			accountID = *row.AccountID
-		}
-		systemAccountID := target.SystemAccountID
-		if row.SystemAccountID != "" {
-			systemAccountID = row.SystemAccountID
-		}
-		if _, err := tx.ExecContext(ctx, s.Stats.Bind(`
-      INSERT INTO juhe_stats.usage_record_cleanup_deductions (
-        usage_id, api_key_id, account_id, system_account_id, source_shard_key, record_json,
-        stats_subtracted_at, shard_deleted_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
-      ON CONFLICT(usage_id, source_shard_key) DO UPDATE SET
-        api_key_id = COALESCE(usage_record_cleanup_deductions.api_key_id, EXCLUDED.api_key_id),
-        account_id = EXCLUDED.account_id,
-        system_account_id = EXCLUDED.system_account_id,
-        record_json = EXCLUDED.record_json,
-        updated_at = EXCLUDED.updated_at
-    `), row.ID, apiKeyID, accountID, systemAccountID,
 			postgresUsageRecordCleanupDeductionShardKey, recordJSON, updatedAt, updatedAt); err != nil {
 			return err
 		}
@@ -481,50 +336,6 @@ func (s *RecordCleanupStore) deletePostgresAPIKeyUsageDataBatch(ctx context.Cont
 	return deletedRows, nil
 }
 
-// deletePostgresAccountUsageDataBatch 照 deletePostgresAccountUsageDataBatch。
-func (s *RecordCleanupStore) deletePostgresAccountUsageDataBatch(ctx context.Context, tx *sql.Tx, target retention.ExpiredDeletedAccountTarget, limit int, updatedAt string) (int64, error) {
-	cursor, err := s.postgresUsageRecordCleanupFloorCursor(ctx, tx)
-	if err != nil {
-		return 0, err
-	}
-	if cursor == nil {
-		return 0, nil
-	}
-	accountIDs := uniqueNonEmpty(append([]string{target.AccountID}, target.RelatedAccountIDs...))
-	authorizationIDs := uniqueNonEmpty(target.AuthorizationIDs)
-	if len(accountIDs) == 0 && len(authorizationIDs) == 0 {
-		return 0, nil
-	}
-	rows, err := s.selectPostgresAccountUsageRows(ctx, tx, target, *cursor, limit)
-	if err != nil {
-		return 0, err
-	}
-	usageIDs := make([]string, 0, len(rows))
-	seen := map[string]bool{}
-	for _, row := range rows {
-		normalized := strings.TrimSpace(row.ID)
-		if normalized == "" || seen[normalized] {
-			continue
-		}
-		seen[normalized] = true
-		usageIDs = append(usageIDs, normalized)
-	}
-	if len(usageIDs) == 0 {
-		return 0, nil
-	}
-	if err := s.subtractPostgresAccountUsageRowsOnce(ctx, tx, rows, target, updatedAt); err != nil {
-		return 0, err
-	}
-	deletedRows, err := s.deletePostgresUsageRecordsByPartitionKeys(ctx, tx, rows)
-	if err != nil {
-		return 0, err
-	}
-	if err := s.markPostgresUsageCleanupRowsDeleted(ctx, tx, usageIDs, updatedAt); err != nil {
-		return 0, err
-	}
-	return deletedRows, nil
-}
-
 // queryUsageStatsRows 按列序扫描 usage_records 全列行。
 func queryUsageStatsRows(ctx context.Context, queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -583,25 +394,6 @@ func (s *RecordCleanupStore) hasPostgresAPIKeyUsageRecords(ctx context.Context, 
 	return len(rows) > 0, nil
 }
 
-func (s *RecordCleanupStore) hasPostgresAccountUsageRecords(ctx context.Context, target retention.ExpiredDeletedAccountTarget) (bool, error) {
-	accountIDs := uniqueNonEmpty(append([]string{target.AccountID}, target.RelatedAccountIDs...))
-	authorizationIDs := uniqueNonEmpty(target.AuthorizationIDs)
-	if len(accountIDs) == 0 && len(authorizationIDs) == 0 {
-		return false, nil
-	}
-	rows, err := queryRows(ctx, s.Stats, s.Stats.Bind(`
-    SELECT 1 AS found
-    FROM juhe_usage.usage_records
-    WHERE account_id = ANY(?::text[])
-      OR account_authorization_id = ANY(?::text[])
-    LIMIT 1
-  `), accountIDs, authorizationIDs)
-	if err != nil {
-		return false, err
-	}
-	return len(rows) > 0, nil
-}
-
 func postgresRowsExist(ctx context.Context, queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, query string, args ...any) (bool, error) {
@@ -633,59 +425,6 @@ func (s *RecordCleanupStore) hasPostgresAPIKeyStatsRows(ctx context.Context, api
       AND system_account_id = ?
     LIMIT 1
   `), apiKeyID, systemAccountID)
-}
-
-func (s *RecordCleanupStore) hasPostgresAccountStatsRows(ctx context.Context, target retention.ExpiredDeletedAccountTarget) (bool, error) {
-	accountIDs := uniqueNonEmpty(append([]string{target.AccountID}, target.RelatedAccountIDs...))
-	authorizationIDs := uniqueNonEmpty(target.AuthorizationIDs)
-	teamScopeIDs := uniqueNonEmpty(target.TeamScopeIDs)
-	for _, tableName := range accountScopeStatsTables {
-		if len(accountIDs) > 0 {
-			exists, err := postgresRowsExist(ctx, s.Stats, s.Stats.Bind(fmt.Sprintf(`
-      SELECT 1
-      FROM juhe_stats.%s
-      WHERE scope_type IN ('account', 'caller_account')
-        AND scope_id = ANY(?::text[])
-      LIMIT 1
-    `, tableName)), accountIDs)
-			if err != nil || exists {
-				return exists, err
-			}
-		}
-		if len(authorizationIDs) > 0 {
-			exists, err := postgresRowsExist(ctx, s.Stats, s.Stats.Bind(fmt.Sprintf(`
-      SELECT 1
-      FROM juhe_stats.%s
-      WHERE scope_type = 'account_authorization'
-        AND scope_id = ANY(?::text[])
-      LIMIT 1
-    `, tableName)), authorizationIDs)
-			if err != nil || exists {
-				return exists, err
-			}
-		}
-		if len(teamScopeIDs) > 0 {
-			exists, err := postgresRowsExist(ctx, s.Stats, s.Stats.Bind(fmt.Sprintf(`
-      SELECT 1
-      FROM juhe_stats.%s
-      WHERE scope_type = 'account_authorization_team'
-        AND scope_id = ANY(?::text[])
-      LIMIT 1
-    `, tableName)), teamScopeIDs)
-			if err != nil || exists {
-				return exists, err
-			}
-		}
-	}
-	if len(accountIDs) > 0 {
-		return postgresRowsExist(ctx, s.Stats, s.Stats.Bind(`
-    SELECT 1
-    FROM juhe_stats.usage_record_cleanup_deductions
-    WHERE account_id = ANY(?::text[])
-    LIMIT 1
-  `), accountIDs)
-	}
-	return false, nil
 }
 
 // cleanupPostgresAPIKeyFinalStats 照 cleanupDeletedApiKeyFinalStatsAsync。
@@ -722,126 +461,6 @@ func (s *RecordCleanupStore) deletePostgresAPIKeyUsageCleanupDeductions(ctx cont
 	_, err := tx.ExecContext(ctx, s.Stats.Bind(
 		`DELETE FROM juhe_stats.usage_record_cleanup_deductions WHERE api_key_id = ? AND system_account_id = ?`),
 		apiKeyID, systemAccountID)
-	return err
-}
-
-// cleanupPostgresAccountFinalStats 照 cleanupDeletedAccountFinalStatsAsync。
-func (s *RecordCleanupStore) cleanupPostgresAccountFinalStats(ctx context.Context, target retention.ExpiredDeletedAccountTarget) error {
-	tx, err := s.Stats.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := s.deletePostgresAccountScopeStatsRows(ctx, tx, target, target.AuthorizationIDs, target.TeamScopeIDs); err != nil {
-		return err
-	}
-	if err := s.deletePostgresAccountUsageCleanupDeductions(ctx, tx, target); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// deletePostgresAccountScopeStatsRows 照 deletePostgresAccountScopeStatsRows。
-func (s *RecordCleanupStore) deletePostgresAccountScopeStatsRows(ctx context.Context, tx *sql.Tx, target retention.ExpiredDeletedAccountTarget, authorizationIDs, teamScopeIDs []string) error {
-	accountIDs := uniqueNonEmpty(append([]string{target.AccountID}, target.RelatedAccountIDs...))
-	normalizedAuthorizationIDs := uniqueNonEmpty(authorizationIDs)
-	normalizedTeamScopeIDs := uniqueNonEmpty(teamScopeIDs)
-	for _, tableName := range accountScopeStatsTables {
-		if len(accountIDs) > 0 {
-			if _, err := tx.ExecContext(ctx, s.Stats.Bind(fmt.Sprintf(
-				`DELETE FROM juhe_stats.%s WHERE scope_type IN ('account', 'caller_account') AND scope_id = ANY(?::text[])`, tableName)),
-				accountIDs); err != nil {
-				return err
-			}
-			for _, accountID := range accountIDs {
-				if _, err := tx.ExecContext(ctx, s.Stats.Bind(fmt.Sprintf(
-					`DELETE FROM juhe_stats.%s WHERE scope_type = 'account_authorization_team' AND scope_id LIKE ? ESCAPE '\'`, tableName)),
-					escapeLikePrefix(accountID)+":%"); err != nil {
-					return err
-				}
-			}
-		}
-		for _, chunk := range chunkValues(normalizedAuthorizationIDs, 900) {
-			if _, err := tx.ExecContext(ctx, s.Stats.Bind(fmt.Sprintf(
-				`DELETE FROM juhe_stats.%s WHERE scope_type = 'account_authorization' AND scope_id = ANY(?::text[])`, tableName)),
-				chunk); err != nil {
-				return err
-			}
-		}
-		for _, chunk := range chunkValues(normalizedTeamScopeIDs, 900) {
-			if _, err := tx.ExecContext(ctx, s.Stats.Bind(fmt.Sprintf(
-				`DELETE FROM juhe_stats.%s WHERE scope_type = 'account_authorization_team' AND scope_id = ANY(?::text[])`, tableName)),
-				chunk); err != nil {
-				return err
-			}
-		}
-	}
-	if len(accountIDs) > 0 {
-		if _, err := tx.ExecContext(ctx, s.Stats.Bind(
-			`DELETE FROM juhe_stats.stats_job_state WHERE scope_type IN ('account', 'caller_account') AND scope_id = ANY(?::text[])`),
-			accountIDs); err != nil {
-			return err
-		}
-		for _, accountID := range accountIDs {
-			if _, err := tx.ExecContext(ctx, s.Stats.Bind(
-				`DELETE FROM juhe_stats.stats_job_state WHERE scope_type = 'account_authorization_team' AND scope_id LIKE ? ESCAPE '\'`),
-				escapeLikePrefix(accountID)+":%"); err != nil {
-				return err
-			}
-		}
-		for _, statement := range []struct {
-			table string
-		}{
-			{"account_quality_scores"},
-			{"account_quality_dirty_accounts"},
-			{"account_quality_minute_stats"},
-			{"account_health_hourly"},
-			{"account_usage_snapshots"},
-		} {
-			if _, err := tx.ExecContext(ctx, s.Stats.Bind(
-				`DELETE FROM juhe_stats.`+statement.table+` WHERE account_id = ANY(?::text[])`), accountIDs); err != nil {
-				return err
-			}
-		}
-		if err := s.deletePostgresAccountAuthorizationReportRows(ctx, tx, accountIDs); err != nil {
-			return err
-		}
-	}
-	for _, chunk := range chunkValues(normalizedAuthorizationIDs, 900) {
-		if _, err := tx.ExecContext(ctx, s.Stats.Bind(
-			`DELETE FROM juhe_stats.stats_job_state WHERE scope_type = 'account_authorization' AND scope_id = ANY(?::text[])`), chunk); err != nil {
-			return err
-		}
-	}
-	for _, chunk := range chunkValues(normalizedTeamScopeIDs, 900) {
-		if _, err := tx.ExecContext(ctx, s.Stats.Bind(
-			`DELETE FROM juhe_stats.stats_job_state WHERE scope_type = 'account_authorization_team' AND scope_id = ANY(?::text[])`), chunk); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// deletePostgresAccountAuthorizationReportRows 照
-// deletePostgresAccountAuthorizationReportRows（四张授权日报表）。
-func (s *RecordCleanupStore) deletePostgresAccountAuthorizationReportRows(ctx context.Context, tx *sql.Tx, accountIDs []string) error {
-	for _, tableName := range accountAuthorizationReportTables {
-		if _, err := tx.ExecContext(ctx, s.Stats.Bind(fmt.Sprintf(
-			`DELETE FROM juhe_stats.%s WHERE resource_filter_type = 'account' AND resource_filter_id = ANY(?::text[])`, tableName)),
-			accountIDs); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *RecordCleanupStore) deletePostgresAccountUsageCleanupDeductions(ctx context.Context, tx *sql.Tx, target retention.ExpiredDeletedAccountTarget) error {
-	accountIDs := uniqueNonEmpty(append([]string{target.AccountID}, target.RelatedAccountIDs...))
-	if len(accountIDs) == 0 {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, s.Stats.Bind(
-		`DELETE FROM juhe_stats.usage_record_cleanup_deductions WHERE account_id = ANY(?::text[])`), accountIDs)
 	return err
 }
 
@@ -955,93 +574,26 @@ func (s *RecordCleanupStore) CleanupPendingAPIKeyTargetsPostgres(ctx context.Con
 	return summary, nil
 }
 
-// CleanupAccountRelatedPostgres 照 cleanupDeletedAccountRelatedRecordDataCorePostgresAsync。
+// CleanupAccountRelatedPostgres 幂等退役旧账户清理目标。
 func (s *RecordCleanupStore) CleanupAccountRelatedPostgres(ctx context.Context, target retention.ExpiredDeletedAccountTarget) (retention.RelatedCleanupResult, error) {
-	updatedAt := s.nowIso()
-	if err := s.upsertPostgresAccountCleanupTarget(ctx, target, updatedAt); err != nil {
-		return retention.RelatedCleanupResult{}, err
-	}
-	deletedRows, err := s.runPostgresBatchInTx(ctx, func(tx *sql.Tx) (int64, error) {
-		return s.deletePostgresAccountUsageDataBatch(ctx, tx, target, recordCleanupBatchLimit, updatedAt)
-	})
-	if err != nil {
-		if markErr := s.markPostgresAccountCleanupTargetError(ctx, target, err.Error(), s.nowIso()); markErr != nil {
-			s.logger().Warn("已删除账户关联数据清理目标标记失败，失败状态未落库",
-				"event", "record_cleanup_mark_target_failed",
-				"targetKind", "account", "accountId", target.AccountID, "error", markErr)
-		}
-		return retention.RelatedCleanupResult{}, err
-	}
-	hasUsageMore, err := s.hasPostgresAccountUsageRecords(ctx, target)
-	if err != nil {
-		if markErr := s.markPostgresAccountCleanupTargetError(ctx, target, err.Error(), s.nowIso()); markErr != nil {
-			s.logger().Warn("已删除账户关联数据清理目标标记失败，失败状态未落库",
-				"event", "record_cleanup_mark_target_failed",
-				"targetKind", "account", "accountId", target.AccountID, "error", markErr)
-		}
-		return retention.RelatedCleanupResult{}, err
-	}
-	hasMore := hasUsageMore
-	if !hasMore {
-		if err := s.cleanupPostgresAccountFinalStats(ctx, target); err != nil {
-			if markErr := s.markPostgresAccountCleanupTargetError(ctx, target, err.Error(), s.nowIso()); markErr != nil {
-				s.logger().Warn("已删除账户关联数据清理目标标记失败，失败状态未落库",
-					"event", "record_cleanup_mark_target_failed",
-					"targetKind", "account", "accountId", target.AccountID, "error", markErr)
-			}
-			return retention.RelatedCleanupResult{}, err
-		}
-	}
-	statsRows, err := s.hasPostgresAccountStatsRows(ctx, target)
-	if err != nil {
-		if markErr := s.markPostgresAccountCleanupTargetError(ctx, target, err.Error(), s.nowIso()); markErr != nil {
-			s.logger().Warn("已删除账户关联数据清理目标标记失败，失败状态未落库",
-				"event", "record_cleanup_mark_target_failed",
-				"targetKind", "account", "accountId", target.AccountID, "error", markErr)
-		}
-		return retention.RelatedCleanupResult{}, err
-	}
-	hasMore = hasMore || statsRows
-	result := retention.RelatedCleanupResult{DeletedRows: deletedRows, HasMore: hasMore}
-	if hasMore {
-		result.BlockedReason = cleanupPendingReason(hasUsageMore, false)
-	}
-	if result.HasMore || result.BlockedReason != "" {
-		// cleanupPendingReason 的三个分支均返回非空常量，hasMore=true 时
-		// BlockedReason 必非空，无需兜底 reason。
-		if err := s.markPostgresAccountCleanupTargetDeferred(ctx, target, result.BlockedReason, updatedAt); err != nil {
-			return result, err
-		}
-	} else if err := s.clearPostgresAccountCleanupTarget(ctx, target); err != nil {
-		return result, err
-	}
-	return result, nil
+	// 旧消息幂等退役：仅删除目标标记，历史记录不参与此流程。
+	return retention.RelatedCleanupResult{}, s.clearPostgresAccountCleanupTarget(ctx, target)
 }
 
-// CleanupPendingAccountTargetsPostgres 照 cleanupPendingDeletedAccountRecordTargetsAsync
-// 的 PG 分支。
+// CleanupPendingAccountTargetsPostgres 分批退役旧账户清理目标。
 func (s *RecordCleanupStore) CleanupPendingAccountTargetsPostgres(ctx context.Context, limit int) (retention.PendingCleanupSummary, error) {
-	targets, err := s.listPostgresAccountCleanupTargets(ctx, batchLimit(limit))
+	targets, err := s.listPostgresAccountCleanupTargets(ctx, limit)
 	if err != nil {
 		return retention.PendingCleanupSummary{}, err
 	}
 	summary := retention.PendingCleanupSummary{}
 	for _, target := range targets {
 		summary.Attempted++
-		result, err := s.CleanupAccountRelatedPostgres(ctx, target)
-		if err != nil {
+		if err := s.clearPostgresAccountCleanupTarget(ctx, target); err != nil {
 			summary.Failed++
-			if markErr := s.markPostgresAccountCleanupTargetError(ctx, target, err.Error(), s.nowIso()); markErr != nil {
-				return summary, markErr
-			}
-			continue
+			return summary, err
 		}
-		summary.DeletedRows += result.DeletedRows
-		if result.HasMore || result.BlockedReason != "" {
-			summary.Deferred++
-		} else {
-			summary.Completed++
-		}
+		summary.Completed++
 	}
 	return summary, nil
 }

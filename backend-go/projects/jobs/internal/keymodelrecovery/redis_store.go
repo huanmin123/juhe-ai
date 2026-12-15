@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -121,43 +122,110 @@ func (s *RedisStore) ServerNow(ctx context.Context) (time.Time, error) {
 }
 
 func (s *RedisStore) ListDue(ctx context.Context, now time.Time, limit int64) ([]State, error) {
+	states, _, err := s.listDuePage(ctx, now, limit, dueCursor{})
+	return states, err
+}
+
+type dueCursor struct {
+	score int64
+	hash  string
+}
+
+// 页首按到期分值和成员排序定位。上一页可能已被结算或清理，不能复用旧排名。
+// 仅在同毫秒的成员内二分，定位和读取在同一次 Redis 调用中完成。
+const nextDuePageScript = `
+local low = redis.call('ZCOUNT', KEYS[1], '-inf', '(' .. ARGV[1])
+local high = redis.call('ZCOUNT', KEYS[1], '-inf', ARGV[1])
+while low < high do
+  local mid = math.floor((low + high) / 2)
+  local member = redis.call('ZRANGE', KEYS[1], mid, mid)[1]
+  if member <= ARGV[2] then low = mid + 1 else high = mid end
+end
+local count = redis.call('ZCOUNT', KEYS[1], '-inf', ARGV[3])
+if low >= count then return {} end
+local page = redis.call('ZRANGE', KEYS[1], low, math.min(count, low + tonumber(ARGV[4])) - 1, 'WITHSCORES')
+local result = {page[#page]}
+for i = 1, #page, 2 do result[#result+1] = page[i] end
+return result
+`
+
+func (s *RedisStore) dueHashes(ctx context.Context, now time.Time, limit int64, after dueCursor) ([]string, dueCursor, error) {
 	if limit < 1 {
-		return nil, errors.New("model-recovery due limit 必须为正数")
+		return nil, after, errors.New("model-recovery due limit 必须为正数")
 	}
-	hashes, err := s.client.ZRangeByScore(ctx, s.keys.Due(), &redis.ZRangeBy{Min: "-inf", Max: fmt.Sprintf("%d", now.UnixMilli()), Offset: 0, Count: limit}).Result()
-	if err != nil {
-		return nil, err
+	var hashes []string
+	var last int64
+	if after.hash == "" {
+		page, err := s.client.ZRangeByScoreWithScores(ctx, s.keys.Due(), &redis.ZRangeBy{Min: "-inf", Max: fmt.Sprintf("%d", now.UnixMilli()), Count: limit}).Result()
+		if err != nil {
+			return nil, after, err
+		}
+		hashes = make([]string, len(page))
+		for i, item := range page {
+			hashes[i] = item.Member.(string)
+			last = int64(item.Score)
+		}
+	} else {
+		page, err := s.client.Eval(ctx, nextDuePageScript, []string{s.keys.Due()}, after.score, after.hash, now.UnixMilli(), limit).StringSlice()
+		if err != nil || len(page) == 0 {
+			return nil, after, err
+		}
+		last, err = strconv.ParseInt(page[0], 10, 64)
+		if err != nil {
+			return nil, after, fmt.Errorf("读取 model-recovery 到期分值: %w", err)
+		}
+		hashes = page[1:]
+	}
+	if int64(len(hashes)) < limit {
+		return hashes, dueCursor{}, nil
+	}
+	return hashes, dueCursor{score: last, hash: hashes[len(hashes)-1]}, nil
+}
+
+func (s *RedisStore) listDuePage(ctx context.Context, now time.Time, limit int64, after dueCursor) ([]State, dueCursor, error) {
+	hashes, next, err := s.dueHashes(ctx, now, limit, after)
+	if err != nil || len(hashes) == 0 {
+		return nil, next, err
+	}
+	pipe := s.client.Pipeline()
+	reads := make([]*redis.StringCmd, len(hashes))
+	for i, hash := range hashes {
+		reads[i] = pipe.Get(ctx, s.keys.State(hash))
+	}
+	_, err = pipe.Exec(ctx)
+	if err != nil && err != redis.Nil {
+		return nil, next, err
+	}
+	for _, read := range reads {
+		if readErr := read.Err(); readErr != nil && readErr != redis.Nil {
+			return nil, next, readErr
+		}
 	}
 	states := make([]State, 0, len(hashes))
-	for _, hash := range hashes {
-		raw, readErr := s.client.Get(ctx, s.keys.State(hash)).Bytes()
-		if readErr == redis.Nil {
-			// 缺失 state 的 due 成员永远无法处理，若保留会在每轮扫描中占用
-			// 有界窗口；与坏 state 同口径从 due 集合移除后继续。
-			if err := s.client.ZRem(ctx, s.keys.Due(), hash).Err(); err != nil {
-				return nil, fmt.Errorf("清理 model-recovery 缺失 state 的 due 成员: %w", err)
-			}
-			s.warnRejectedDueState(hash, "missing_state")
-			continue
-		}
-		if readErr != nil {
-			return nil, readErr
+	for i, hash := range hashes {
+		raw, readErr := reads[i].Result()
+		if readErr != nil && readErr != redis.Nil {
+			return nil, next, readErr
 		}
 		var state State
-		if err := json.Unmarshal(raw, &state); err != nil || state.CapabilityHash != hash {
-			reason := "invalid_state"
-			if err == nil {
-				reason = "capability_hash_mismatch"
-			}
-			// 单条脏 state 不得阻塞整轮恢复扫描：移除该 due 成员并告警后继续。
-			if zerr := s.client.ZRem(ctx, s.keys.Due(), hash).Err(); zerr != nil {
-				return nil, fmt.Errorf("清理 model-recovery 损坏 due 成员: %w", zerr)
+		decodeErr := json.Unmarshal([]byte(raw), &state)
+		reason := ""
+		if readErr == redis.Nil {
+			reason = "missing_state"
+		} else if decodeErr != nil {
+			reason = "invalid_state"
+		} else if state.CapabilityHash != hash {
+			reason = "capability_hash_mismatch"
+		}
+		if reason != "" {
+			_, err := s.client.Eval(ctx, rejectDueScript, []string{s.keys.State(hash), s.keys.Due()}, raw, boolArg(readErr == redis.Nil), hash).Int64()
+			if err != nil {
+				return nil, next, fmt.Errorf("清理 model-recovery 损坏 due 成员: %w", err)
 			}
 			s.warnRejectedDueState(hash, reason)
 			continue
 		}
-		// HALF_OPEN 仅在探测租约过期（或缺失）时重新进入 due；租约仍有效的
-		// state 留给现有 owner，避免扫描层与 Redis acquire 产生无意义竞争。
+		state.rawSnapshot = raw
 		if state.Phase == HalfOpen && !recoveryDue(state, now) {
 			continue
 		}
@@ -169,8 +237,84 @@ func (s *RedisStore) ListDue(ctx context.Context, now time.Time, limit int64) ([
 		}
 		return states[i].RetryAt.Before(states[j].RetryAt)
 	})
+	return states, next, nil
+}
+
+// recheckRecovery 重新读取上一窗口中的恢复候选，过时状态不会参与调度。
+func (s *RedisStore) recheckRecovery(ctx context.Context, hashes []string, now time.Time) ([]State, error) {
+	if len(hashes) == 0 {
+		return nil, nil
+	}
+	pipe := s.client.Pipeline()
+	reads := make([]*redis.StringCmd, len(hashes))
+	for i, hash := range hashes {
+		reads[i] = pipe.Get(ctx, s.keys.State(hash))
+	}
+	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
+		return nil, err
+	}
+	states := make([]State, 0, len(hashes))
+	for i, read := range reads {
+		raw, err := read.Result()
+		if err == redis.Nil {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var state State
+		if err := json.Unmarshal([]byte(raw), &state); err != nil || state.CapabilityHash != hashes[i] || state.Phase != Recovering || !recoveryDue(state, now) {
+			continue
+		}
+		state.rawSnapshot = raw
+		states = append(states, state)
+	}
 	return states, nil
 }
+
+const rejectDueScript = `
+local raw = redis.call('GET', KEYS[1])
+if (ARGV[2] == 'true' and not raw) or (ARGV[2] == 'false' and raw == ARGV[1]) then
+ return redis.call('ZREM', KEYS[2], ARGV[3])
+end
+return 0
+`
+
+// cleanDisabled 以精确原值和独立 lease 键双重保护并发更新和活跃 owner。
+func (s *RedisStore) cleanDisabled(ctx context.Context, states []State) (int64, error) {
+	if len(states) == 0 {
+		return 0, nil
+	}
+	pipe := s.client.Pipeline()
+	commands := make([]*redis.Cmd, 0, len(states))
+	for _, state := range states {
+		commands = append(commands, pipe.Eval(ctx, cleanDisabledScript, []string{s.keys.State(state.CapabilityHash), s.keys.Lease(state.CapabilityHash), s.keys.Due(), s.keys.Closed(), s.keys.Prefix + ":capacity"}, state.rawSnapshot, state.CapabilityHash))
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, err
+	}
+	var removed int64
+	for _, cmd := range commands {
+		value, err := cmd.Int64()
+		if err != nil {
+			return 0, err
+		}
+		removed += value
+	}
+	return removed, nil
+}
+
+const cleanDisabledScript = `
+local raw = redis.call('GET', KEYS[1])
+if not raw or raw ~= ARGV[1] or redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+local count = tonumber(redis.call('GET', KEYS[5]) or '0')
+if not count or count < 0 or count ~= math.floor(count) then return redis.error_reply('invalid model-recovery capacity') end
+redis.call('DEL', KEYS[1])
+local removed = redis.call('ZREM', KEYS[3], ARGV[2])
+redis.call('ZREM', KEYS[4], ARGV[2])
+if count > 0 then redis.call('DECR', KEYS[5]) end
+return removed
+`
 
 const capabilityHashLogPrefixLength = 12
 
@@ -260,7 +404,10 @@ redis.call('ZREMRANGEBYSCORE', KEYS[4], '-inf', now)
 redis.call('ZREMRANGEBYSCORE', KEYS[5], '-inf', now)
 local globalLimit = 32
 local sourceLimit = 2
-if ARGV[5] == 'true' and ARGV[6] == 'true' and ARGV[7] == 'OPEN' then globalLimit = 24; sourceLimit = 1 end
+if ARGV[5] == 'true' and ARGV[7] == 'OPEN' then
+  globalLimit = 24
+  if ARGV[6] == 'true' then sourceLimit = 1 end
+end
 if tonumber(redis.call('ZCARD', KEYS[4])) >= globalLimit or tonumber(redis.call('ZCARD', KEYS[5])) >= sourceLimit then
   redis.call('DEL', KEYS[2])
   return {'not_due', raw}

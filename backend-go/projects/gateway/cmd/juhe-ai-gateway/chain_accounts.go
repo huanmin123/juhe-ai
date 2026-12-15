@@ -188,6 +188,7 @@ type chainCandidateRow struct {
 	Name                                     string
 	Status                                   string
 	Schedulable                              int
+	BackgroundProbeDisabled                  bool
 	ConcurrencyLimit                         int
 	RPMLimit                                 int
 	Priority                                 int
@@ -293,6 +294,7 @@ var chainCandidateColumns = `group_accounts.account_id,
 				WHERE check_model.account_id = COALESCE(source_accounts.id, accounts.id)
 					AND check_model.id = COALESCE(source_accounts.health_check_supported_model_id, accounts.health_check_supported_model_id)), '') AS health_check_model,
 			accounts.health_check_endpoint_mode,
+			(CASE WHEN accounts.authorization_instance_authorization_id IS NULL THEN accounts.background_probe_enabled ELSE COALESCE(CASE WHEN source_accounts.deleted_at IS NULL THEN source_accounts.background_probe_enabled END, 1) END = 0) AS background_probe_disabled,
 			accounts.authorization_instance_source_account_id, accounts.authorization_instance_authorization_id,
 			accounts.authorization_instance_owner_system_account_id,
 			source_accounts.id AS resource_account_id,
@@ -783,7 +785,7 @@ func candidateScanDest(row *chainCandidateRow) []any {
 		&row.ConfigRevision, &row.DispatchRevision, &row.CredentialsEncrypted,
 		&row.ProxyProfileID, &row.ProxyPoolID, &row.CooldownUntil, &row.LastErrorMessage,
 		&row.StreamFailureCount, &row.StreamFailureWindowStartedAt,
-		&row.AccountExpiresAt, &row.HealthCheckModel, &row.HealthCheckEndpointMode,
+		&row.AccountExpiresAt, &row.HealthCheckModel, &row.HealthCheckEndpointMode, &row.BackgroundProbeDisabled,
 		&row.AuthorizationInstanceSourceAccountID, &row.AuthorizationInstanceAuthorizationID,
 		&row.AuthorizationInstanceOwnerSystemAccountI,
 		&row.ResourceAccountID,

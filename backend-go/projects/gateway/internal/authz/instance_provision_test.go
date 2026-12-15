@@ -90,6 +90,7 @@ type provisionInstanceRow struct {
 	authorizationID             string
 	ownerSystemAccountID        string
 	deletedAt                   *string
+	deletedDataClearedAt        *string
 	dispatchRevision            int
 }
 
@@ -106,7 +107,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 		temporary_unavailable_continuous_probe_enabled, COALESCE(health_check_supported_model_id, ''), health_check_endpoint_mode,
 		capability_domain, protocol_face,
 		authorization_instance_source_account_id, authorization_instance_authorization_id,
-		authorization_instance_owner_system_account_id, deleted_at, dispatch_revision
+		authorization_instance_owner_system_account_id, deleted_at, deleted_data_cleared_at, dispatch_revision
 		FROM accounts WHERE authorization_instance_authorization_id = ?`), runtimeID).
 		Scan(&row.id, &row.systemAccountID, &row.name, &row.status, &row.schedulable,
 			&row.credentialsEncrypted, &row.credentialFingerprint, &row.providerCode, &row.providerProtocolProfile,
@@ -114,7 +115,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 			&row.continuousProbeEnabled, &row.healthCheckSupportedModelID, &row.healthCheckEndpointMode,
 			&row.capabilityDomain, &row.protocolFace,
 			&row.sourceAccountID, &row.authorizationID, &row.ownerSystemAccountID,
-			&row.deletedAt, &row.dispatchRevision)
+			&row.deletedAt, &row.deletedDataClearedAt, &row.dispatchRevision)
 	if err != nil {
 		t.Fatalf("instance row for runtime %s: %v", runtimeID, err)
 	}
@@ -342,7 +343,8 @@ func TestProvisionRestoresSoftDeletedInstance(t *testing.T) {
 	// source-account delete cascade in internal/accounts/delete.go): the
 	// terminal grant revives through a re-send + re-claim while the instance row
 	// stays soft-deleted with degraded runtime fields.
-	if _, err := f.db.Exec(fixtureBind(`UPDATE accounts SET deleted_at = '2026-02-01T00:00:00Z', deleted_by = 'owner',
+	if _, err := f.db.Exec(fixtureBind(`UPDATE accounts SET deleted_at = '2026-02-01T00:00:00Z', deleted_data_cleared_at = '2026-03-01T00:00:00Z', deleted_by = 'owner',
+		credentials_encrypted = '', credential_mask = '',
 		status = 'disabled', schedulable = 0, cooldown_until = '2026-02-01T01:00:00Z',
 		last_error_code = 'upstream_401', stream_failure_count = 3,
 		temporary_unavailable_continuous_probe_enabled = 0,
@@ -367,6 +369,12 @@ func TestProvisionRestoresSoftDeletedInstance(t *testing.T) {
 	}
 	if restored.deletedAt != nil {
 		t.Fatalf("restored row still deleted: %v", restored.deletedAt)
+	}
+	if restored.deletedDataClearedAt != nil {
+		t.Fatalf("restored row retains clearance marker: %v", restored.deletedDataClearedAt)
+	}
+	if restored.credentialsEncrypted != "" {
+		t.Fatalf("restored row received credentials: %q", restored.credentialsEncrypted)
 	}
 	if restored.status != "active" || restored.schedulable != 1 {
 		t.Fatalf("restored runtime state: %q %d", restored.status, restored.schedulable)

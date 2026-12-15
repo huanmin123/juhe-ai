@@ -11,7 +11,7 @@
     @update:open="emit('update:open', $event)"
   >
     <div class="batch-delete-confirm">
-      <p class="batch-delete-summary">将删除以下 {{ accounts.length }} 个账户：</p>
+      <p class="batch-delete-summary">将删除以下 {{ accounts.length }} 个账户。{{ accountRemovalNotice }}</p>
       <p v-if="familyCount" class="batch-delete-family-hint">
         其中 {{ familyCount }} 个父账户会连同其全部子账户一并删除（共 {{ familyMemberTotal }} 个子账户），且不可恢复。
       </p>
@@ -34,6 +34,7 @@ import { computed } from 'vue'
 
 import type { AccountListItem } from '@/types/domain'
 import { accountDisplayName } from './accountBasicFormatters'
+import { accountRemovalNotice } from './accountRemovalMessages'
 
 const props = defineProps<{
   accounts: AccountListItem[]

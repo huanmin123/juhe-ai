@@ -495,6 +495,7 @@ import { mergeAuthorizedDispatchMutation, replaceAccountBalanceSnapshot } from '
 import type { AuthorizedAccountDispatchPayload } from '@/api/domains/accounts'
 import type { AccountListSortParam } from '@/api/client'
 import { buildAccountBalancePayload, formatAccountBalance } from './accountBalanceQuery'
+import { accountHistoryNotice, accountRemovalNotice } from './accountRemovalMessages'
 import { useAccountRemovalActions } from './useAccountRemovalActions'
 import { useAccountSelectionActions } from './useAccountSelectionActions'
 import { useAccountTestModal } from './useAccountTestModal'
@@ -871,7 +872,7 @@ async function handleAccountDelete(accountId: string): Promise<void> {
   // 父删除是整族删除（设计 §5.3/§13.5）：先确认，再软删父容器 + 全部子账户。
   Modal.confirm({
     title: '删除父账户及全部子账户？',
-    content: `父账户「${account.name}」及其 ${account.memberCount ?? 0} 个子账户将一并删除，且不可恢复。`,
+    content: `父账户「${account.name}」及其 ${account.memberCount ?? 0} 个子账户将一并删除，且不可恢复。${accountRemovalNotice}`,
     okText: '删除父账户及子账户',
     okType: 'danger',
     cancelText: '取消',
@@ -881,7 +882,7 @@ async function handleAccountDelete(accountId: string): Promise<void> {
         if (familyManageId.value === account.id) closeFamilyManage()
         if (familyEditId.value === account.id) familyEditOpen.value = false
         await loadData({ quiet: true })
-        message.success(`已删除父账户「${account.name}」及其子账户`)
+        message.success(`已删除父账户「${account.name}」及其子账户，${accountHistoryNotice}`)
       } catch (error) {
         message.error(extractApiErrorMessage(error, '删除父账户失败'))
         throw error
@@ -942,7 +943,7 @@ async function handleFamilyMemberDelete(accountId: string): Promise<void> {
     // 也会一并删除（2026-12-12 用户裁决）。
     Modal.confirm({
       title: '删除最后一个子账户？',
-      content: `「${member?.apiKeyPreview || '该子账户'}」是最后一个子账户。删除后父账户「${family.name}」也会一并删除，且不可恢复。`,
+      content: `「${member?.apiKeyPreview || '该子账户'}」是最后一个子账户。删除后父账户「${family.name}」也会一并删除，且不可恢复。${accountRemovalNotice}`,
       okText: '删除父账户及子账户',
       okType: 'danger',
       cancelText: '取消',
@@ -956,7 +957,7 @@ async function handleFamilyMemberDelete(accountId: string): Promise<void> {
         closeFamilyManage()
         if (familyEditId.value === family.id) familyEditOpen.value = false
         await loadData({ quiet: true })
-        message.success(`已删除父账户「${family.name}」及其最后一个子账户`)
+        message.success(`已删除父账户「${family.name}」及其最后一个子账户，${accountHistoryNotice}`)
       }
     })
     return
@@ -964,9 +965,9 @@ async function handleFamilyMemberDelete(accountId: string): Promise<void> {
   const familyDeleted = await deleteFamilyMember(accountId)
   if (familyDeleted) {
     closeFamilyManage()
-    message.success(`父账户「${family.name}」已无子账户，已随最后一个子账户一并删除`)
+    message.success(`已删除最后一个子账户和父账户「${family.name}」，${accountHistoryNotice}`)
   } else {
-    message.success('子账户已删除')
+    message.success(`子账户已删除，${accountHistoryNotice}`)
     await refreshFamilyManage(familyManageId.value)
   }
   void loadData({ quiet: true })

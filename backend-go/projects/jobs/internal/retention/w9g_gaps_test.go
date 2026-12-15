@@ -169,14 +169,6 @@ func TestW9GMissingRunnerAndRetryerStubs(t *testing.T) {
 	if _, err := retry.account().CleanupPendingTargets(ctx, 1); err == nil {
 		t.Fatal("missingAccountRetryer 必须 fail-closed")
 	}
-
-	expired := &ExpiredDeletedAccountJob{}
-	if result := expired.enqueuer().Enqueue(ctx, RecordMaintenanceJob{}); result.Queued {
-		t.Fatal("missingEnqueuer.Enqueue 不得声称已入队")
-	}
-	if err := expired.enqueuer().EnqueueAsync(ctx, RecordMaintenanceJob{}); err == nil {
-		t.Fatal("missingEnqueuer.EnqueueAsync 必须 fail-closed")
-	}
 }
 
 // ---------- 入口守卫 ----------
@@ -451,20 +443,12 @@ func TestW9GExpiredAccountGuards(t *testing.T) {
 		t.Fatalf("cancelled err = %v", err)
 	}
 
-	// nil Enqueuer → missingEnqueuer 落投递失败告警；nil Clock 走默认时钟。
-	db := &fakeDbService{expiredSummary: &ExpiredDeletedAccountSummary{
-		Attempted: 1,
-		RecordCleanupTargets: []ExpiredDeletedAccountTarget{{
-			AccountID: "acc-1", SystemAccountID: "sys-1",
-			RelatedAccountIDs: []string{"rel-1"},
-		}},
-	}}
-	job := &ExpiredDeletedAccountJob{DB: db, Logger: logger}
-	if err := job.Run(ctx); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	// 旧任务生产者已移除，清敏任务只依赖业务库。
+	db := &fakeDbService{expiredSummary: &ExpiredDeletedAccountSummary{Attempted: 1, RedactedAccounts: 1}}
+	if err := (&ExpiredDeletedAccountJob{DB: db, Logger: logger}).Run(ctx); err != nil {
+		t.Fatal(err)
 	}
-	assertLogContains(t, buffer, "background_expired_deleted_account_record_cleanup_enqueue_failed",
-		"worker_dispatch_failed", "background_expired_deleted_account_cleanup_completed")
+	assertLogContains(t, buffer, "background_expired_deleted_account_cleanup_completed", `"redactedAccounts":1`)
 
 	// nil Logger 的完成日志路径。
 	db2 := &fakeDbService{expiredSummary: &ExpiredDeletedAccountSummary{Attempted: 1}}

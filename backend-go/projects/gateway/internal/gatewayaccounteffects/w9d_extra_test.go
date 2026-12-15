@@ -153,17 +153,17 @@ func TestW9DAdmissionArms(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			q := &w9dQueue{values: tc.values, errs: tc.errs}
 			store := w9dEvalStore(t, q.run)
-			result, err := store.AdmitForeground(ctx, capability, attempt)
+			result, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, attempt)
 			tc.check(t, result, err)
 		})
 	}
 	// 参数臂：空能力 / 空 attempt。
 	q := &w9dQueue{}
 	store := w9dEvalStore(t, q.run)
-	if _, err := store.AdmitForeground(ctx, CapabilityKey{}, attempt); err == nil {
+	if _, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: CapabilityKey{}}, attempt); err == nil {
 		t.Fatal("empty capability admit must fail")
 	}
-	if _, err := store.AdmitForeground(ctx, capability, "  "); err == nil {
+	if _, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "  "); err == nil {
 		t.Fatal("blank attempt admit must fail")
 	}
 	// Release / Renew：hash 与 attempt 校验臂。

@@ -73,7 +73,7 @@ type v2ScanAccount struct {
 	decryptFailed bool
 }
 
-// scanV2Accounts 分批只读扫描全部账户（含软删除），读现落库域、解密凭据、
+// scanV2Accounts 分批只读扫描可解析的账户（含软删除），读现落库域、解密凭据、
 // 解析声明并按 v2 推导域；实例行不推导（域由 resolveV2Instances 落源域）。
 // 五域退役终态（落库五域 + 凭据无键，revision 30 清洗后）不判
 // modes_missing、不进重写计划，见 retiredDeclarationTerminal（上游接口能力
@@ -83,12 +83,20 @@ func scanV2Accounts(ctx context.Context, db *sql.DB, secret string, batchSize in
 		all      []v2ScanAccount
 		failures []capdomain.Failure
 	)
+	clearedPresent, err := redactionMarkerPresent(ctx, db)
+	if err != nil {
+		return nil, nil, err
+	}
+	filter := ""
+	if clearedPresent {
+		filter = redactionScanFilter
+	}
 	after := ""
 	for {
 		// $1 复用（空串同时充当哨兵与下界，与 accountRowQuery 同款写法）。
 		rows, err := db.QueryContext(ctx, `SELECT id, capability_domain, credentials_encrypted, authorization_instance_source_account_id
 			FROM "juhe_business"."accounts"
-			WHERE ($1 = '' OR id > $1)
+			WHERE ($1 = '' OR id > $1)`+filter+`
 			ORDER BY id
 			LIMIT $2`, after, batchSize)
 		if err != nil {
@@ -112,7 +120,9 @@ func scanV2Accounts(ctx context.Context, db *sql.DB, secret string, batchSize in
 				item.sourceID = strings.TrimSpace(source.String)
 			}
 			var credentialsMap map[string]any
-			if err := accountcrypto.DecryptJSON(secret, credentials, &credentialsMap); err != nil {
+			if item.isInstance && isEmptyCredentialsEnvelope(credentials) {
+				// 授权实例不持有凭据：沿用 revision 4 的空信封语义。
+			} else if err := accountcrypto.DecryptJSON(secret, credentials, &credentialsMap); err != nil {
 				item.decryptFailed = true
 			} else {
 				item.reading = capdomain.ParseEndpointModes(credentialsMap)
@@ -253,7 +263,7 @@ func vectorRerankDeclared(modes []string) bool {
 }
 
 // writeV2Reassignments 分批短事务写入重写计划。每条 UPDATE 携带现域条件
-//（capability_domain = 旧值），停写窗口内被并发漂移的行以 affected=0 暴露为
+// （capability_domain = 旧值），停写窗口内被并发漂移的行以 affected=0 暴露为
 // 失败，不静默覆盖。不触碰 config_revision/dispatch_revision/updated_at。
 func writeV2Reassignments(ctx context.Context, db *sql.DB, plan []v2ScanAccount, batchSize int) (int64, []capdomain.Failure, error) {
 	updateSQL := `UPDATE "juhe_business"."accounts" SET capability_domain = $1 WHERE id = $2 AND capability_domain = $3`
@@ -359,7 +369,7 @@ func scanV2StoredDomains(ctx context.Context, db *sql.DB, batchSize int) ([]v2St
 }
 
 // reconcileV2Stored 对落库现值做对账：域值合法、直接涉及行现域 == 计划域
-//（统计 pending）、实例与源落库一致。返回 pending 行数与失败清单。
+// （统计 pending）、实例与源落库一致。返回 pending 行数与失败清单。
 func reconcileV2Stored(stored []v2StoredRow, plan []v2ScanAccount, accounts []v2ScanAccount) (int, []capdomain.Failure) {
 	targets := make(map[string]string, len(plan))
 	for _, item := range plan {

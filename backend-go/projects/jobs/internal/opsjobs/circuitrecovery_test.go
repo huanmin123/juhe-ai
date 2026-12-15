@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // ---- 测试辅助 ----
@@ -396,6 +397,166 @@ func TestCircuitRecoverySkipsNonEligiblePhase(t *testing.T) {
 }
 
 // 探针超过租约 deadline：unknown/task_failure，不进入失败证据。
+type recoverySlowAcquireStore struct {
+	CircuitStore
+	afterAcquire func()
+}
+
+func (s *recoverySlowAcquireStore) AcquireConfirmationLease(ctx context.Context, id CircuitTransitionIdentity, lease CircuitLeaseSpec) (CircuitMutationResult, error) {
+	result, err := s.CircuitStore.AcquireConfirmationLease(ctx, id, lease)
+	s.afterAcquire()
+	return result, err
+}
+
+func TestCircuitRecoveryAcquireConsumesLease(t *testing.T) {
+	nowMS, advance := testClock(t)
+	base, err := NewMemoryCircuitStore(10, nowMS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := suspectState(t, accountScope("acc-slow-acquire"), 1, "5", nowMS())
+	if _, err := base.Restore(context.Background(), seed, nowMS()); err != nil {
+		t.Fatal(err)
+	}
+	store := &recoverySlowAcquireStore{CircuitStore: base, afterAcquire: func() { advance(nowMS() + 20) }}
+	resolved := false
+	service, err := NewCircuitRecoveryService(store, func(context.Context, CircuitState) (CircuitRecoveryProbeTarget, bool, error) {
+		resolved = true
+		return CircuitRecoveryProbeTarget{}, false, nil
+	}, CircuitRecoveryServiceOptions{LeaseDurationMS: 20, NowMS: nowMS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Sweep(context.Background())
+	if err != nil || result.UnknownCount != 1 || resolved {
+		t.Fatalf("领取已耗尽租期时不得解析: result=%+v err=%v resolved=%v", result, err, resolved)
+	}
+}
+
+func TestCircuitRecoveryResolveLeaseDeadlineCancelsResolver(t *testing.T) {
+	nowMS, _ := testClock(t)
+	store, err := NewMemoryCircuitStore(10, nowMS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := suspectState(t, accountScope("acc-resolver-deadline"), 1, "5", nowMS())
+	if _, err := store.Restore(context.Background(), seed, nowMS()); err != nil {
+		t.Fatal(err)
+	}
+	resolver := func(ctx context.Context, _ CircuitState) (CircuitRecoveryProbeTarget, bool, error) {
+		select {
+		case <-ctx.Done():
+			return CircuitRecoveryProbeTarget{}, false, ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+			return CircuitRecoveryProbeTarget{}, false, errors.New("resolver 未收到租约截止")
+		}
+	}
+	service, err := NewCircuitRecoveryService(store, resolver, CircuitRecoveryServiceOptions{LeaseDurationMS: 20, NowMS: nowMS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Sweep(context.Background())
+	if err != nil || result.UnknownCount != 1 {
+		t.Fatalf("解析超时应中性结算: result=%+v err=%v", result, err)
+	}
+}
+
+type recoveryCancellationCheckStore struct {
+	CircuitStore
+	probeCtx               chan context.Context
+	completedWithoutCancel bool
+}
+
+func (s *recoveryCancellationCheckStore) CompleteConfirmation(ctx context.Context, id CircuitTransitionIdentity, leaseID string, completion CircuitCompletion) (CircuitMutationResult, error) {
+	probeCtx := <-s.probeCtx
+	if probeCtx.Err() == nil {
+		s.completedWithoutCancel = true
+	}
+	return s.CircuitStore.CompleteConfirmation(ctx, id, leaseID, completion)
+}
+
+func TestCircuitRecoveryProbeDeadlineCancelsBeforeCompletion(t *testing.T) {
+	nowMS, _ := testClock(t)
+	base, err := NewMemoryCircuitStore(10, nowMS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := suspectState(t, accountScope("acc-probe-deadline"), 1, "5", nowMS())
+	if _, err := base.Restore(context.Background(), seed, nowMS()); err != nil {
+		t.Fatal(err)
+	}
+	store := &recoveryCancellationCheckStore{CircuitStore: base, probeCtx: make(chan context.Context, 1)}
+	service, err := NewCircuitRecoveryService(store, staticResolver(CircuitRecoveryProbeTarget{DispatchRevision: "5", Probe: func(ctx context.Context) (TransportProbeOutcome, error) {
+		store.probeCtx <- ctx
+		<-ctx.Done()
+		return TransportProbeOutcome{}, ctx.Err()
+	}}, true), CircuitRecoveryServiceOptions{LeaseDurationMS: 20, NowMS: nowMS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Sweep(context.Background())
+	if err != nil || result.UnknownCount != 1 || store.completedWithoutCancel {
+		t.Fatalf("探针应先取消再中性结算: result=%+v err=%v uncanceled=%v", result, err, store.completedWithoutCancel)
+	}
+}
+
+func TestCircuitRecoveryResolveConsumesLease(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		elapsed   int64
+		wantProbe bool
+	}{
+		{"expired", 200, false},
+		{"remaining", 190, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nowMS, advance := testClock(t)
+			store, err := NewMemoryCircuitStore(10, nowMS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed := suspectState(t, accountScope("acc-resolve-lease"), 1, "5", nowMS())
+			if _, err := store.Restore(context.Background(), seed, nowMS()); err != nil {
+				t.Fatal(err)
+			}
+			started := make(chan struct{}, 1)
+			resolver := func(context.Context, CircuitState) (CircuitRecoveryProbeTarget, bool, error) {
+				advance(nowMS() + tc.elapsed)
+				return CircuitRecoveryProbeTarget{DispatchRevision: "5", Probe: func(ctx context.Context) (TransportProbeOutcome, error) {
+					started <- struct{}{}
+					<-ctx.Done()
+					return TransportProbeOutcome{}, ctx.Err()
+				}}, true, nil
+			}
+			service, err := NewCircuitRecoveryService(store, resolver, CircuitRecoveryServiceOptions{LeaseDurationMS: 200, NowMS: nowMS})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			result, err := service.Sweep(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.UnknownCount+result.FencedCount != 1 {
+				t.Fatalf("应中性结算或由过期租约围栏拒绝: %+v", result)
+			}
+			if time.Since(start) > 150*time.Millisecond {
+				t.Fatal("探针重新使用了完整租期")
+			}
+			select {
+			case <-started:
+				if !tc.wantProbe {
+					t.Fatal("租约到期后不应出站")
+				}
+			default:
+				if tc.wantProbe {
+					t.Fatal("租约有剩余时应执行探针")
+				}
+			}
+		})
+	}
+}
+
 func TestCircuitRecoveryProbeLeaseDeadlineYieldsUnknown(t *testing.T) {
 	nowMS, _ := testClock(t)
 	store, err := NewMemoryCircuitStore(10, nowMS)

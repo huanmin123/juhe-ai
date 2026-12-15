@@ -196,6 +196,13 @@ J1 自身的 probe timeout、owner lease、现有账户健康阈值和现有 Key
 
 以上容量是安全边界，不是吞吐承诺。上线后必须同时观察 `recovery_due_age`、`recovery_continuation_start_delay`、保留槽占用率、probe timeout 和 source 队列长度；任一 continuation 启动延迟连续 5 分钟超过 45 秒，禁止扩大灰度。
 
+### 4.9 手动模式与到期扫描（2026-12-15）
+
+- [后台自动探测总开关](AI账户后台自动探测总开关设计.md)取物理凭据来源的生效值。手动模式仍需前台并发许可，沿用相同能力标识、持有上限、续租和释放规则。历史 `OPEN` 和主探测临时栅栏不阻止此时的真实请求。最终失败保留请求级失败事实和切换策略，只释放许可，不创建共享屏蔽、不建立主探测栅栏、不投递确认请求。开关生效依赖现有配置版本和投影刷新。
+- jobs 每轮最多读取 128 个到期成员，窗口按到期时间和能力标识向后轮转并回到队首。前页任务完成、移除或改期时，不能因为候选排名前移而漏读后面的到期项。按批读取 Redis 状态，按来源去重读取开关，保留批内恢复优先和既有租约、并发上限。固定队列前 128 项即使都被禁用或无法确认开关，第 129 项也须有机会进入下一轮选择。
+- 128 项中最多用 32 项重读上一轮等待的恢复候选。先为每个等待来源取一项，再按原顺序补齐。本地已选中但尚未确认 Redis 领取成功的恢复项也纳入重核，排在未选中的恢复项之后。重读时跳过已过期、已结算或不再到期的状态，与新窗口按能力去重。等待项超过重读上限或本轮读取失败时，后续窗口的普通探测暂不借用全局和同来源保留槽，直到从队首到队尾完整扫描一遍且不再溢出。这样既能继续轮转，也能避免遗忘未入选来源。
+- 开关读取失败时跳过受影响候选，不发探针、不清理状态，后续轮次重试。确认禁用后，仅在状态仍匹配且没有有效探测租约时，原子清理该能力的失效屏蔽、到期索引和相应容量占用。不能误删新版本、新一代或其他 owner 的状态。前台历史许可仍按自身生命周期释放。
+
 ## 5. 不判断状态码和错误类型
 
 ### 5.1 统一观察
@@ -400,6 +407,8 @@ CapabilityKey + requestId + attemptId + dispatchRevision + observedAt + sourceFe
 - J1 失败：由现有 J1 账户状态和冷却契约决定，前置 fence 不越权写账户；
 - J1 `unknown`、失租或 CAS 冲突：fence 延后 `unknownRetry` 后重新观察，不写 `accounts.status`。
 
+主探测确认经现有 `account_health_probe_request_outbox.source_fence` 文本传递独立的 `key_model_fence` 对象，包含 `capability_hash`、`dispatch_revision` 和 `owner_id`。普通行的空值和已有来源栅栏格式保持原样，二者不混用。仅对带 `key_model_fence` 的定向请求，jobs 在加载探测输入前先核对账户派发版本。版本不符时不加载输入、不出站、不写探测结果或账户状态，仍按 `unknown` 结算该 owner 的栅栏。普通请求继续沿用现有的配置刷新规则。正常探测时，jobs 先在同一事务持久化结果和该次状态写入是否成功，再按已落库的结果结算 Redis 栅栏，最后确认出队。结算失败保留待重试行，已有结果不再向上游发起探测。只有版本一致、成功且状态已写入才能清理对应 owner 的栅栏。缺少状态写入证据或版本冲突按未知处理，延期不应无限延长。旧 owner 不得改变新 owner 栅栏。升级须先让 jobs 识别新格式，再由 gateway 发送。回滚先停止新格式投递并排空对应行。
+
 该 fence 只是同一失败能力并发波次的入口协调，不是第二套账户健康状态机；账户状态仍只由 J1 决定，非主模型的 `key_model` 恢复也不能清理它。J1 的结果事实保留并参与 fence CAS（原「winner Key 指纹」事实随多 key 退役收口为账户维度）。
 
 ### 8.5 重启与多实例
@@ -422,16 +431,17 @@ model-recovery 首版固定运行参数：扫描周期 1 秒、每次最多取 1
 
 共享底层能力可以包括配置读取、凭据解封、Key 选择、映射解析、代理、TLS、HTTP/SSE、超时、取消、lease、CAS 和脱敏日志；model-recovery probe 不取得 foreground permit，避免恢复任务与业务请求互相挤占；不能共享会互相覆盖的 outcome、cursor、恢复计数或状态投影。
 
-Node 网关负责捕获最终 Key/模型/入口、记录统一观察、提交 typed intent 和过滤候选。Go jobs 负责恢复 lease、精确探测、phase/generation/retryAt 和模型运行态投影。J1 继续由现有 Go owner 负责账户状态。`model_recovery_probe` 不得写 `accounts.status`、J1 cursor、J1 failure count 或账户 cooldown。
+Go 网关负责捕获最终 Key/模型/入口、记录统一观察、提交 typed intent 和过滤候选。Go jobs 负责恢复 lease、精确探测、phase/generation/retryAt 和模型运行态投影。J1 继续由现有 Go owner 负责账户状态。`model_recovery_probe` 不得写 `accounts.status`、J1 cursor、J1 failure count 或账户 cooldown。
 
 ### 9.1 权威写入矩阵
 
-| 对象 | Node gateway | Go J1 | Go model-recovery | 业务 DB projector |
+| 对象 | Go gateway | Go J1 | Go model-recovery | 业务 DB projector |
 | --- | --- | --- | --- | --- |
 | `accounts.status`、账户 cooldown、J1 failure count | 只读 | 唯一写入者 | 禁止 | 只投影 |
 | `key_model` `OPEN` intent | 唯一提交者 | 禁止 | 禁止直接凭空创建 | 只投影 |
 | `key_model` `phase/retryAt/generation` | 只读/过滤 | 禁止 | 唯一写入者 | 只投影 |
-| foreground permit / `mainProbeFence` | 唯一申请、释放和观察者 | J1 只可绕过 MainProbe fence | 不占用业务 permit；不得修改 | 不投影为账户状态 |
+| foreground permit | 唯一申请、续租和释放者 | 不占用 | 不占用 | 不投影为账户状态 |
+| `mainProbeFence` | 建立并观察精确能力栅栏 | 探测时绕过，仅按 §8.4.5 对匹配 owner 的栅栏执行 CAS 清理或缩短剩余 TTL | 禁止修改 | 不投影为账户状态 |
 | J1 cursor `health_check` | 禁止 | 唯一写入者 | 禁止 | 禁止 |
 | recovery cursor `model_recovery:<capabilityHash>` | 禁止 | 禁止 | 唯一写入者 | 禁止 |
 | 管理 API `runtimeSuppression` | 只读查询 | 禁止 | 禁止 | 由共享 state 查询生成 |

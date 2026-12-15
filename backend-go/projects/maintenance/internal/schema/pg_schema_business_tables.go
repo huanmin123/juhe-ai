@@ -717,6 +717,7 @@ $$`,
       authorization_instance_authorization_id text,
       authorization_instance_owner_system_account_id text,
       deleted_at text,
+      deleted_data_cleared_at text,
       deleted_by text,
       created_at text NOT NULL,
       updated_at text NOT NULL,
@@ -1452,6 +1453,12 @@ $$`,
 		SchemaName: "juhe_business",
 		Source:     "account-family-pg-column",
 		SQL:        `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS family_id text`,
+	},
+	{
+		// revision 48：存量库幂等补列；NULL 表示尚未完成到期清敏。
+		SchemaName: "juhe_business",
+		Source:     "account-redaction-pg-column",
+		SQL:        `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS deleted_data_cleared_at text`,
 	},
 	{
 		// accounts.family_id 外键必须在 account_families 建表之后补挂：

@@ -314,85 +314,55 @@ func TestW13ePGDataRetentionArms(t *testing.T) {
 func TestW13ePGDeletedAccountArms(t *testing.T) {
 	ctx := ctx0()
 	newStore := func(t *testing.T, rec *pgRecorder, failOn ...string) *DeletedAccountStore {
-		// 所有句柄共享同一注入配置（failOn 作用于装饰句柄）。
 		decorated := w13eOpenDecoratedPG(t, rec, w13ePGOptions{failOn: failOn})
 		return &DeletedAccountStore{
 			Business: decorated,
-			Dataset:  decorated,
 			Now:      kitNow,
 		}
 	}
-	pgAccountSeed := func(rec *pgRecorder) {
-		// match 只命中 listCandidates 根查询（孤儿扫尾查询无此子串）。
-		rec.script("authorization_instance_authorization_id IS NULL", []string{
-			"id", "system_account_id", "authorization_instance_authorization_id",
-			"authorization_instance_source_account_id", "deleted_at", "updated_at",
-		}, [][]driver.Value{{"acc-1", "sys-1", nil, nil, "2026-06-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z"}})
-		// buildTarget 的授权行与团队来源行：驱动 AuthorizationIDs /
-		// TeamScopeIDs 非空，否则 hasRelated 的授权/团队维度查询被跳过。
-		rec.script("WHERE resource_type = 'account'", []string{"id", "resource_id", "grantee_system_account_id"},
-			[][]driver.Value{{"authz-1", "acc-1", "grantee-1"}})
-		rec.script("AND source_team_id IS NOT NULL", []string{"authorization_id", "source_team_id"},
-			[][]driver.Value{{"authz-1", "team-1"}})
+	seed := func(rec *pgRecorder) {
+		rec.script("deleted_data_cleared_at IS NULL", []string{"id"}, [][]driver.Value{{"acc-1"}})
+		rec.script("FOR UPDATE", []string{"id"}, [][]driver.Value{{"acc-1"}})
+		rec.script("FROM juhe_business.account_families", []string{"id"}, nil)
+		rec.script("FROM juhe_business.account_families", []string{"id"}, nil)
 	}
 	stages := []pgStage{
 		{"orphan sweep", "LEFT JOIN"},
-		// account_api_key_runtime_states 清理 stage 已随账户多 key 退役删除
-		// （2026-12-10）：schema rev46 DROP 后删除链不再显式清理该表。
-		{"related targets", "FROM juhe_dataset.account_record_cleanup_targets"},
-		{"related usage", "FROM juhe_usage.usage_records WHERE account_id = ANY"},
-		{"related usage auth", "FROM juhe_usage.usage_records WHERE account_authorization_id = ANY"},
-		{"related usage team", "FROM juhe_usage.usage_records WHERE group_authorization_id = ANY"},
-		{"related audit", "FROM juhe_dataset.audit_logs"},
-		{"related quality", "FROM juhe_stats.account_quality_scores"},
-		{"related snapshots", "FROM juhe_stats.account_usage_snapshots"},
+		{"pending accounts", "deleted_data_cleared_at IS NULL"},
+		{"check eligibility under lock", "FOR UPDATE"},
+		{"clear credentials", "credentials_encrypted = ''"},
+		{"release group", "DELETE FROM juhe_business.group_accounts"},
+		{"release tags", "DELETE FROM juhe_business.account_tag_bindings"},
+		{"clear connections", "DELETE FROM juhe_business.account_connections"},
+		{"release proxy", "DELETE FROM juhe_business.account_proxy_leases"},
+		{"clear outbox error", "UPDATE juhe_business.account_health_jobs_input_outbox"},
 	}
 	runPGStages(t, stages, func(t *testing.T, stage pgStage) error {
 		rec := newPGRecorder()
-		pgAccountSeed(rec)
-		// P4 父容器清理：两个 fail-closed 诊断查询按空结果返回。
-		rec.script("FROM juhe_business.account_families", []string{"id"}, nil)
-		rec.script("FROM juhe_business.account_families", []string{"id"}, nil)
+		seed(rec)
 		store := newStore(t, rec, stage.failOn)
 		summary, err := store.CleanupExpired(ctx)
 		if err != nil {
 			return err
 		}
-		// 候选级错误（buildTarget/hasRelated/physicallyDelete）不透传，
-		// 记入 summary.Failed 与 LastTargetError；据此判定注入生效。
-		if summary != nil && summary.Failed > 0 && store.LastTargetError != "" {
+		// 目标内失败回滚且不影响下一条，保留原始诊断。
+		if summary != nil && summary.Failed == 1 && summary.RedactedAccounts == 0 && rec.rollbacks > 0 && store.LastTargetError != "" {
 			return fmt.Errorf("target error: %s", store.LastTargetError)
 		}
 		return nil
 	})
-	// hasRelatedRecordDataPostgres：record cleanup 目标未清 → true。
-	{
-		rec := newPGRecorder()
-		rec.script("FROM juhe_dataset.account_record_cleanup_targets", []string{"found"}, [][]driver.Value{{int64(1)}})
-		store := newStore(t, rec)
-		ok, err := store.hasRelatedRecordData(ctx, &cleanupTarget{AccountID: "acc-1", SystemAccountID: "sys-1"})
-		if err != nil || !ok {
-			t.Fatalf("目标未清应返回 true: %v %v", ok, err)
-		}
+	// 没有历史表也能完成，按账户清理不发出跨分区探测或物理删除。
+	rec := newPGRecorder()
+	seed(rec)
+	summary, err := newStore(t, rec).CleanupExpired(ctx)
+	if err != nil || summary.RedactedAccounts != 1 || summary.Failed != 0 {
+		t.Fatalf("清敏结果 = %+v err=%v", summary, err)
 	}
-	// logicallyDeleteAccountsTx 的 PG 专有表分支（直接经 physicallyDelete）。
-	// 注入点改用 account_tag_bindings（原 account_api_key_runtime_states 注入
-	// 点已随账户多 key 退役删除，2026-12-10）。
-	{
-		rec := newPGRecorder()
-		pgAccountSeed(rec)
-		rec.script("FROM juhe_business.account_families", []string{"id"}, nil)
-		rec.script("FROM juhe_business.account_families", []string{"id"}, nil)
-		store := newStore(t, rec, "account_tag_bindings")
-		summary, err := store.CleanupExpired(ctx)
-		if err != nil && !strings.Contains(err.Error(), "account_tag_bindings") {
-			t.Fatalf("PG 专有表删除失败应透传: %v", err)
-		}
-		if summary != nil && summary.Failed == 1 {
-			return
-		}
-		if summary != nil && summary.Failed == 0 && err == nil {
-			t.Fatalf("PG 专有表删除应失败")
+	for _, stmt := range rec.all() {
+		for _, forbidden := range []string{"juhe_usage.", "juhe_stats.", "juhe_dataset.", "DELETE FROM juhe_business.accounts "} {
+			if strings.Contains(stmt.query, forbidden) {
+				t.Fatalf("清敏任务不得访问历史记录或删除账户: %s", stmt.query)
+			}
 		}
 	}
 }

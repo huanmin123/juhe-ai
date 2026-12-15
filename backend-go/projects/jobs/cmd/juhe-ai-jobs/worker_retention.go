@@ -114,12 +114,9 @@ func (a *workerAssembly) wireRetentionFamily(ctx context.Context) error {
 	}
 	family.recordCleanup = recordCleanup
 
-	// 孤儿授权实例扫尾内聚于 DeletedAccountStore（orphanSweep 按
-	// Business.Postgres 分派，PG bulk 终态语义），组合根不持模式开关。
+	// 到期账户清敏与孤儿实例扫尾仅使用业务库。
 	deletedAccounts := &cleanuprepo.DeletedAccountStore{
 		Business: business,
-		Dataset:  dataset,
-		Stats:    stats,
 		Now:      family.now,
 	}
 	// B4 续：孤儿账户逻辑删除后 bump 共享状态序号；未配置 Redis 时保持既有
@@ -228,10 +225,8 @@ func (a *workerAssembly) wireRetentionFamily(ctx context.Context) error {
 	})
 
 	expiredJob := &retention.ExpiredDeletedAccountJob{
-		DB:       dbService,
-		Enqueuer: &queueEnqueuer{queue: queue},
-		Clock:    func() time.Time { return family.now() },
-		Logger:   a.logger,
+		DB:     dbService,
+		Logger: a.logger,
 	}
 	a.scheduleWiredJob("expired-deleted-account-cleanup", func(taskCtx context.Context, _ jobsched.TaskContext) (jobsched.TaskResult, error) {
 		if err := expiredJob.Run(taskCtx); err != nil {

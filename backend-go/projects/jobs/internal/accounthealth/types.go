@@ -77,6 +77,7 @@ type Outcome struct {
 	ErrorMessage     string                       `json:"error_message,omitempty"`
 	SourceFence      *SourceFence                 `json:"source_fence,omitempty"`
 	KeyModelFence    *KeyModelFence               `json:"key_model_fence,omitempty"`
+	StateApplied     *bool                        `json:"state_applied,omitempty"`
 	Projection       *Projection                  `json:"projection,omitempty"`
 	NextDueAt        *time.Time                   `json:"next_due_at,omitempty"`
 	FailureCount     int                          `json:"failure_count,omitempty"`

@@ -296,6 +296,47 @@ func TestChainRequestFailureHealthDispatcherThrottle(t *testing.T) {
 	}
 }
 
+func TestManualCandidateSkipsFailureConfirmation(t *testing.T) {
+	// 候选选中时为手动模式，派发时数据库已重新开启。失败仍允许正常切换，
+	// 且两种失败均不能消耗请求标记，后续自动模式账户仍可派发一次。
+	ctx := context.Background()
+	fixture := newHealthOutboxFixture(t, 65_000)
+	// 无派发时不会触发 writer 的首次建表，显式准备空表后验证零行。
+	if err := fixture.writer.ensureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	fixture.writer.readBackgroundProbeSwitch = func(context.Context, string) (bool, error) {
+		reads++
+		return false, nil
+	}
+	d := &chainFailureDispatcher{healthDispatch: fixture.dispatcher()}
+	failed := gatewayFailedResponseInput(
+		failureDispatchUpstreamResponse(t, http.StatusInternalServerError, "application/json", `{"error":{"message":"boom"}}`),
+		&failureDispatchAuditSink{}, "gateway")
+	failed.Req = gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "http://gateway.local/v1/chat/completions", nil))
+	failed.Account.BackgroundProbeDisabled = true
+	if _, err := d.HandleFailedUpstreamResponse(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	transport := avoidanceRecordRequestInput(t, &failureDispatchAuditSink{}, "gateway")
+	transport.Account.BackgroundProbeDisabled = true
+	if _, err := d.HandleUpstreamRequestError(ctx, transport); err != nil {
+		t.Fatal(err)
+	}
+	if rows := fixture.count(t); rows != 0 || reads != 0 || failed.Req.RequestFailureHealthCheckDispatched() || transport.Req.RequestFailureHealthCheckDispatched() {
+		t.Fatalf("手动账户不应查库或投递，reads=%d rows=%d", reads, rows)
+	}
+	transport.Account.BackgroundProbeDisabled = false
+	transport.Account.ID = "next-auto"
+	if _, err := d.HandleUpstreamRequestError(ctx, transport); err != nil {
+		t.Fatal(err)
+	}
+	if rows := fixture.count(t); rows != 1 || reads != 1 || !transport.Req.RequestFailureHealthCheckDispatched() {
+		t.Fatalf("后续自动账户应保留确认机会，reads=%d rows=%d", reads, rows)
+	}
+}
+
 // TestChainFailureDispatcherDispatchesRequestFailureHealthCheck：failure-dispatch.ts
 // 两个触发点——传输失败分支（:571）与 failed-response 分支（:404，system
 // quota 决策除外）都经请求级节流派发一次。

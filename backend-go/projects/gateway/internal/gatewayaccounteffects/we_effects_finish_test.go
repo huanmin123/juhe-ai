@@ -93,7 +93,7 @@ func TestWeMemoryMainProbeRemovesActivePermit(t *testing.T) {
 	ctx := context.Background()
 	capability := testCapability()
 	hash := mustCapabilityHash(capability)
-	admission, err := store.AdmitForeground(ctx, capability, "attempt-1")
+	admission, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-1")
 	if err != nil || admission.Permit == nil {
 		t.Fatalf("admit = %+v err = %v", admission, err)
 	}

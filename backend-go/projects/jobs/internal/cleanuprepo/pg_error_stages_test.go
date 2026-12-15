@@ -115,36 +115,10 @@ func TestPGAPIKeyFlowErrorStages(t *testing.T) {
 	}
 }
 
-// TestPGAccountFlowErrorStages：CleanupAccountRelatedPostgres 全链逐阶段失败。
+// 账户清理任务只移除旧标记；失败必须透传，不能退回旧扣减路径。
 func TestPGAccountFlowErrorStages(t *testing.T) {
-	stages := []pgStage{
-		{"target upsert", "INSERT INTO juhe_dataset.account_record_cleanup_targets"},
-		{"floor cursor", "juhe_stats.stats_job_state"},
-		{"batch select", "FROM juhe_usage.usage_records"},
-		{"deduction insert", "INSERT INTO juhe_stats.usage_record_cleanup_deductions"},
-		{"deduction select", "FOR UPDATE"},
-		{"stats subtract", "GREATEST(0, request_count"},
-		{"mark subtracted", "UPDATE juhe_stats.usage_record_cleanup_deductions"},
-		{"partition delete", "DELETE FROM juhe_usage.usage_records"},
-		{"mark deleted", "SET shard_deleted_at = COALESCE"},
-		{"usage exists", "SELECT 1 AS found"},
-		{"final stats", "scope_type IN ('account', 'caller_account')"},
-		{"stats exists", "FROM juhe_stats.usage_rank_snapshots"},
-	}
-	runPGStages(t, stages, func(t *testing.T, stage pgStage) error {
-		rec := newPGRecorder()
-		seedKitPGAPIKeyFlow(t, rec, false)
-		row := pgTestRow()
-		accountID := "acc-1"
-		row.AccountID = &accountID
-		rec.script("FROM juhe_usage.usage_records", usageRecordColumns(), [][]driver.Value{usageRecordDriverRow(row)})
-		store := &RecordCleanupStore{
-			Stats:    openKitFailingRecorderPG(rec, stage.failOn),
-			Dataset:  openKitFailingRecorderPG(rec, stage.failOn),
-			Business: openRecorderPG(rec),
-			Now:      kitNow,
-			Timezone: func(context.Context) (*time.Location, error) { return kitZone(), nil },
-		}
+	runPGStages(t, []pgStage{{"retire target", "DELETE FROM juhe_dataset.account_record_cleanup_targets"}}, func(t *testing.T, stage pgStage) error {
+		store := &RecordCleanupStore{Dataset: openKitFailingRecorderPG(newPGRecorder(), stage.failOn)}
 		_, err := store.CleanupAccountRelatedPostgres(context.Background(), retentionTarget())
 		return err
 	})
@@ -234,8 +208,8 @@ func TestDeleteAccountPGErrorStages(t *testing.T) {
 		{"deleted ids", "SELECT id FROM juhe_business.accounts WHERE deleted_at"},
 		{"tombstone select", "connection_driver_code IN"},
 		{"version select", "SELECT current_version"},
-		{"version upsert", "INSERT INTO account_health_jobs_input_versions"},
-		{"outbox insert", "INSERT INTO account_health_jobs_input_outbox"},
+		{"version upsert", "INSERT INTO juhe_business.account_health_jobs_input_versions"},
+		{"outbox insert", "INSERT INTO juhe_business.account_health_jobs_input_outbox"},
 		{"tags delete", "DELETE FROM juhe_business.account_tag_bindings"},
 	}
 	runPGStages(t, stages, func(t *testing.T, stage pgStage) error {

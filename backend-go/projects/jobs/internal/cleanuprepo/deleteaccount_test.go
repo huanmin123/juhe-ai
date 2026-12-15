@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
-// deleteaccount.go（过期逻辑删除物理清理）的语义测试：PG 录制驱动覆盖
-// 孤儿授权实例扫尾、授权回收、tombstone outbox 与关联数据派发。
+// 已删除账户清敏的语义测试：PG 录制驱动覆盖孤儿授权实例扫尾、
+// 授权回收、tombstone outbox 与清敏事务边界。
 
 func TestOrphanSweepPostgres(t *testing.T) {
 	rec := newPGRecorder()
@@ -53,7 +54,7 @@ func TestOrphanSweepPostgres(t *testing.T) {
 		case strings.Contains(statement.query, "UPDATE juhe_business.resource_authorizations") &&
 			strings.Contains(statement.query, "revoked_reason"):
 			authorizationsUpdate = &statements[index]
-		case strings.Contains(statement.query, "INSERT INTO account_health_jobs_input_outbox"):
+		case strings.Contains(statement.query, "INSERT INTO juhe_business.account_health_jobs_input_outbox"):
 			outboxInsert = &statements[index]
 		}
 	}
@@ -171,9 +172,9 @@ func TestEnqueueTombstoneOutboxTx(t *testing.T) {
 	for index := range rec.statements {
 		statement := rec.statements[index]
 		switch {
-		case strings.Contains(statement.query, "UPDATE account_health_jobs_input_versions"):
+		case strings.Contains(statement.query, "UPDATE juhe_business.account_health_jobs_input_versions"):
 			versionUpdate = &rec.statements[index]
-		case strings.Contains(statement.query, "INSERT INTO account_health_jobs_input_outbox"):
+		case strings.Contains(statement.query, "INSERT INTO juhe_business.account_health_jobs_input_outbox"):
 			outboxInsert = &rec.statements[index]
 		}
 	}
@@ -189,29 +190,53 @@ func TestEnqueueTombstoneOutboxTx(t *testing.T) {
 	}
 }
 
-// TestPhysicallyDeleteStatementOrderPostgres：T289 回归（录制驱动）——
-// 物理清理必须先解除账户的检查模型引用，再按入口映射 → 支持模型 → 标签绑定
-// 的顺序删除子表，且不得再引用已退役的 account_model_mappings。
-func TestPhysicallyDeleteStatementOrderPostgres(t *testing.T) {
+func TestDeletedAccountOneMonthCutoff(t *testing.T) {
+	for _, tc := range []struct{ now, want string }{
+		{"2027-03-31T12:34:56.789Z", "2027-02-28T12:34:56.789Z"},
+		{"2028-03-31T12:34:56.789Z", "2028-02-29T12:34:56.789Z"},
+		{"2027-05-31T12:34:56.789Z", "2027-04-30T12:34:56.789Z"},
+		{"2027-01-31T12:34:56.789Z", "2026-12-31T12:34:56.789Z"},
+		{"2027-03-15T12:34:56.789Z", "2027-02-15T12:34:56.789Z"},
+	} {
+		t.Run(tc.now, func(t *testing.T) {
+			now, err := time.Parse(time.RFC3339Nano, tc.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ISOOf(deletedAccountCutoff(now)); got != tc.want {
+				t.Fatalf("上月截止 = %s, 想要 %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRedactExpiredAccountStatementOrderPostgres(t *testing.T) {
 	rec := newPGRecorder()
 	store := &DeletedAccountStore{Business: openRecorderPG(rec)}
-	result, err := store.physicallyDelete(context.Background(), "acc-root", &cleanupTarget{AccountIDs: []string{"acc-root"}})
-	if err != nil {
-		t.Fatalf("physicallyDelete: %v", err)
-	}
-	if result.Accounts != 1 {
-		t.Fatalf("Accounts = %d, 期望 1", result.Accounts)
+	rec.script("FOR UPDATE", []string{"id"}, [][]driver.Value{{"acc-root"}})
+	redacted, bindings, err := store.redactExpiredAccount(context.Background(), "acc-root", "2026-05-01", kitUpdatedAt)
+	if err != nil || !redacted || bindings != 1 {
+		t.Fatalf("清敏结果 redacted=%v bindings=%d err=%v", redacted, bindings, err)
 	}
 	statements := rec.all()
 	wantSequence := []string{
+		"FOR UPDATE",
+		"UPDATE juhe_business.accounts SET",
+		"UPDATE juhe_business.account_test_tasks SET",
 		"DELETE FROM juhe_business.group_accounts",
-		"UPDATE juhe_business.accounts SET health_check_supported_model_id = NULL",
 		"DELETE FROM juhe_business.account_entry_mappings",
 		"DELETE FROM juhe_business.account_supported_models",
+		"DELETE FROM juhe_business.account_connections",
 		"DELETE FROM juhe_business.account_tag_bindings",
-		// account_api_key_runtime_states 清理段已随账户多 key 退役删除
-		// （2026-12-10）：该表由 schema rev46 DROP，删除链不再显式清理。
-		"DELETE FROM juhe_business.accounts WHERE id",
+		"DELETE FROM juhe_business.account_proxy_leases",
+		"DELETE FROM juhe_business.account_lock_states",
+		"DELETE FROM juhe_business.account_quality_enforcements",
+		"DELETE FROM juhe_business.model_quality_schedules",
+		"DELETE FROM juhe_business.account_circuit_outbox",
+		"DELETE FROM juhe_business.account_circuit_incidents",
+		"DELETE FROM juhe_business.account_list_availability_projections",
+		"DELETE FROM juhe_business.account_list_availability_runtime_overlays",
+		"UPDATE juhe_business.account_health_jobs_input_outbox SET last_error = NULL",
 	}
 	cursor := 0
 	for _, want := range wantSequence {
@@ -223,56 +248,61 @@ func TestPhysicallyDeleteStatementOrderPostgres(t *testing.T) {
 			}
 		}
 		if found < 0 {
-			queries := make([]string, 0, len(statements))
-			for _, statement := range statements {
-				queries = append(queries, statement.query)
-			}
-			t.Fatalf("语句顺序缺失（自 %d 起）：%q\n%s", cursor, want, strings.Join(queries, "\n"))
+			t.Fatalf("语句顺序缺失（自 %d 起）：%q；实际：%+v", cursor, want, statements)
+		}
+		if statements[found].tx != 1 {
+			t.Fatalf("语句不在同一事务内：%s", statements[found].query)
 		}
 		cursor = found + 1
 	}
+	if rec.begins != 1 || rec.commits != 1 || rec.rollbacks != 0 {
+		t.Fatalf("事务数 begins=%d commits=%d rollbacks=%d", rec.begins, rec.commits, rec.rollbacks)
+	}
 	for _, statement := range statements {
-		if strings.Contains(statement.query, "account_model_mappings") {
-			t.Fatalf("已退役表 account_model_mappings 不应再出现：%s", statement.query)
+		for _, forbidden := range []string{"DELETE FROM juhe_business.accounts", "juhe_usage.", "juhe_stats.", "juhe_dataset."} {
+			if strings.Contains(statement.query, forbidden) {
+				t.Fatalf("清敏不应执行 %q: %s", forbidden, statement.query)
+			}
 		}
 	}
 }
 
-// TestHasRelatedRecordDataDispatch：PG 模式分派 PG 检查；两个账户 ID 全空时
-// 的批量检查链（录制驱动无 SQL 校验，覆盖语句家族）。
-func TestHasRelatedRecordDataDispatch(t *testing.T) {
+func TestRedactExpiredAccountRechecksAndRollsBack(t *testing.T) {
+	t.Run("候选已失效", func(t *testing.T) {
+		rec := newPGRecorder()
+		store := &DeletedAccountStore{Business: openRecorderPG(rec)}
+		redacted, bindings, err := store.redactExpiredAccount(context.Background(), "revived", "2026-05-01", kitUpdatedAt)
+		if err != nil || redacted || bindings != 0 || rec.rollbacks != 1 || rec.commits != 0 {
+			t.Fatalf("候选失效结果 redacted=%v bindings=%d err=%v commits=%d rollbacks=%d", redacted, bindings, err, rec.commits, rec.rollbacks)
+		}
+		if len(rec.all()) != 1 {
+			t.Fatalf("候选失效后仍写入：%+v", rec.all())
+		}
+	})
+	t.Run("子表删除失败", func(t *testing.T) {
+		rec := newPGRecorder()
+		rec.script("FOR UPDATE", []string{"id"}, [][]driver.Value{{"acc-root"}})
+		store := &DeletedAccountStore{Business: openKitFailingRecorderPG(rec, "DELETE FROM juhe_business.account_supported_models")}
+		redacted, bindings, err := store.redactExpiredAccount(context.Background(), "acc-root", "2026-05-01", kitUpdatedAt)
+		if err == nil || !strings.Contains(err.Error(), "注入失败") || redacted || bindings != 0 || rec.rollbacks != 1 || rec.commits != 0 {
+			t.Fatalf("失败结果 redacted=%v bindings=%d err=%v commits=%d rollbacks=%d", redacted, bindings, err, rec.commits, rec.rollbacks)
+		}
+	})
+}
+
+func TestCleanupExpiredRedactsWithoutHistoryStores(t *testing.T) {
 	rec := newPGRecorder()
-	store := &DeletedAccountStore{Business: openRecorderPG(rec), Dataset: openRecorderPG(rec)}
-	target := &cleanupTarget{
-		AccountID: "acc-1", SystemAccountID: "sys-1", AccountIDs: []string{"acc-1"},
-		AuthorizationIDs: []string{"auth-1"}, TeamScopeIDs: []string{"acc-1:team-9"},
+	rec.script("ORDER BY deleted_at ASC, updated_at ASC, id ASC", []string{"id"}, [][]driver.Value{{"acc-1"}})
+	rec.script("FOR UPDATE", []string{"id"}, [][]driver.Value{{"acc-1"}})
+	store := &DeletedAccountStore{Business: openRecorderPG(rec), Now: kitNow}
+	summary, err := store.CleanupExpired(context.Background())
+	if err != nil || summary.Attempted != 1 || summary.Completed != 1 || summary.RedactedAccounts != 1 ||
+		summary.Failed != 0 || summary.Deferred != 0 || summary.DeletedRows != 1 || summary.PhysicallyDeletedGroupBindings != 1 {
+		t.Fatalf("清敏摘要 = %+v, err=%v", summary, err)
 	}
-	hit, err := store.hasRelatedRecordData(context.Background(), target)
-	if err != nil || hit {
-		t.Fatalf("空录制库应返回 false：%v, %v", hit, err)
-	}
-	statements := rec.all()
-	if len(statements) == 0 {
-		t.Fatalf("PG 检查应产生查询")
-	}
-	joined := make([]string, 0, len(statements))
-	for _, statement := range statements {
-		joined = append(joined, statement.query)
-	}
-	allText := strings.Join(joined, "\n")
-	for _, needle := range []string{
-		"juhe_dataset.account_record_cleanup_targets",
-		"juhe_usage.usage_records WHERE account_id = ANY",
-		"juhe_usage.usage_records WHERE account_authorization_id = ANY",
-		"group_authorization_id = ANY",
-		"juhe_dataset.audit_logs",
-		"juhe_stats.account_quality_scores",
-		"juhe_stats.account_usage_snapshots",
-		"juhe_stats.usage_stats_totals",
-		"juhe_stats.usage_rank_snapshots",
-	} {
-		if !strings.Contains(allText, needle) {
-			t.Fatalf("缺少 PG 检查查询：%s", needle)
+	for _, statement := range rec.all() {
+		if strings.Contains(statement.query, "juhe_usage.") || strings.Contains(statement.query, "juhe_dataset.") || strings.Contains(statement.query, "juhe_stats.") {
+			t.Fatalf("清敏不应访问历史库：%s", statement.query)
 		}
 	}
 }

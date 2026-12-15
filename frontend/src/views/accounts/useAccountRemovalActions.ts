@@ -5,6 +5,7 @@ import { message } from '@/lib/antd'
 import type { AccountListItem } from '@/types/domain'
 import { accountOperationScopeParams, type AccountScopeParams } from './accountOperationScope'
 import { accountBatchConcurrency, runWithConcurrency } from './accountBatchExecution'
+import { accountHistoryNotice } from './accountRemovalMessages'
 import { canBatchDeleteAccount, isFamilyAccount } from './accountRules'
 
 interface UseAccountRemovalActionsOptions {
@@ -42,7 +43,7 @@ export function useAccountRemovalActions(options: UseAccountRemovalActionsOption
       }
       await removeLoadedRemovedAccount(id)
       await options.onAccountRemoved?.(id)
-      message.success('账户已删除，关联记录将在一个月后由后台物理清理')
+      message.success(`账户已删除，${accountHistoryNotice}`)
     } catch (error) {
       console.error(error)
       message.error(options.extractApiErrorMessage(error, '删除账户失败'))
@@ -71,7 +72,7 @@ export function useAccountRemovalActions(options: UseAccountRemovalActionsOption
       })
       const failedCount = results.filter((result) => result.status === 'rejected').length
       if (failedCount === 0) {
-        message.success('账户已批量删除，关联记录将在一个月后由后台物理清理')
+        message.success(`账户已批量删除，${accountHistoryNotice}`)
         options.clearSelection()
       } else {
         message.warning(`账户批量删除已执行，成功 ${selected.length - failedCount} 个，失败 ${failedCount} 个`)

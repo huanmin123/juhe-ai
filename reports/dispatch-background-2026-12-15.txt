@@ -1,0 +1,341 @@
+调度后台统计、探测与恢复定向复验（2026-12-15）
+以 master 的 8c88eb944 为改动基线。Go 命令在注明的项目目录内串行运行，以下摘录顶层用例、包耗时和退出状态。重复运行结果单列。
+
+一、分步修复前的复现摘要
+预热并发时查了两次，慢告警阻塞了快照读取。快照失效后仍需保留旧值。
+定时探测尚在等待同上游名额，已返回 request_deadline_elapsed。单行失败曾阻断巡检。定时段确认失租后仍等到测试截止时间。
+旧版主探测确认读取新配置一次，出站一次。手动候选连续两次真实传输失败后仍投递一次避让探活。
+队首 128 条被跳过时，尾项未获机会。134 项场景的 B 来源两个普通项挤掉一项恢复。跨来源的普通探测可占用第 25 个共享槽。
+130 项场景的恢复候选未领到共享槽，次轮派出两个普通项。240 项场景在第六轮因前页结算后的排名前移而借满同源槽位。
+电路恢复探测在解析目标后重新使用完整租期，解析目标本身也没有遵守租期截止。以上场景已有对应定向测试。
+
+二、无需外部依赖的定向验证
+竞态检测中两条 PostgreSQL 用例按授权门跳过，在第三节另行通过。
+
+backend-go/projects/gateway
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -timeout=135s -ldflags='-s -w' -race -count=1 -v -run '^Test(ChainFailureDispatcher.*SourceAvoidance.*|ChainClientSourceAvoidanceAdapterPassthrough|ManualAccount.*|T388SoftObservationRetry|FirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead|Attempt(MainProbe|CompleteSuccess|UpstreamNotComplete|BudgetExhausted).*|WePrepareAttemptRejections|KeyModelCapability.*|W17a.*KeyModel.*|MemoryStoreForegroundAdmissionAndPermits|MemoryStoreMainProbe.*|RedisStore(RecordFailure.*|Admit.*|MainProbe.*)|WeRedisAdmitForegroundBranches|T388Renewal.*|CircuitAuditReturnResponseBranchSettlesConfirmationAsUnknown|ReturnResponseBranchSettlesKeyModelPermit|CircuitAuditOkBranchCarriesAttemptHandlesToResult|T312.*|KeyModelInflightPermitLoss|KeyModelTransportEvidence|T382PermitLostBeforeDispatchSelectsNextAccount|SnapshotIsolated.*|T382(Audit|ClientProjection).*|AuditCapture(SamplingGate|AttemptsAndFailures|RecordFailedDispatchAttemptAndRetrySuccess|PayloadOverflow|Disabled|MetadataOnlyMode)|DD5.*|HandleUpstreamAttempt.*SettlesKeyModelPermit|KeyModelPermitReleasedOnUndispatchedExit|ChainCandidateBackgroundProbeSecret|ChainKeyModelAdmissionWiresAttemptDispatcher|ChainFailureDispatcherRequestErrorTransportKinds|ChainFailureDispatcherRequestErrorDownstreamClosed|T388PermitBody.*|T388LateReservation.*|T388TotalTimeAbortAudit|T388InspectionPermitLossDuringDeadline|ChainRequestFailureHealthCheckMarkPerRequest|WeRedisMainProbeFenceAndJ1|WeRedisRecordFailureStatusBranches|W14gMemory.*|T382GrokFallbackControlSignalsReachEngine)$' ./internal/gatewayaccounteffects ./internal/gatewaydispatch ./internal/gatewayusage ./internal/gatewayresponse ./internal/gatewaycacherate ./cmd/juhe-ai-gateway
+top_level_pass=78 top_level_skip=0
+--- PASS: TestManualAccountForeground (0.04s)
+--- PASS: TestT388RenewalLateResultAfterStop (0.05s)
+--- PASS: TestT388RenewalBeforeStop (0.00s)
+--- PASS: TestAttemptCompleteSuccessReleasesPermit (0.00s)
+--- PASS: TestAttemptUpstreamNotCompleteRecordsIntentAndDispatchesJ1 (0.00s)
+--- PASS: TestAttemptBudgetExhaustedFallsBackToUnknown (0.00s)
+--- PASS: TestAttemptMainProbeWritesFence (0.00s)
+--- PASS: TestMemoryStoreForegroundAdmissionAndPermits (0.00s)
+--- PASS: TestMemoryStoreMainProbeFenceAndJ1 (0.00s)
+--- PASS: TestRedisStoreRecordFailureAppliedIdempotentAndDue (0.00s)
+--- PASS: TestRedisStoreAdmitReleaseRenewForeground (0.00s)
+--- PASS: TestRedisStoreAdmitBusyAndReleaseWake (0.01s)
+--- PASS: TestRedisStoreMainProbeFenceAndJ1 (0.00s)
+--- PASS: TestT312SettlementAndReleaseFailureObservable (0.00s)
+--- PASS: TestT312RenewFailureObservable (0.00s)
+--- PASS: TestT312FenceAndIntentWriteFailuresObservable (0.00s)
+--- PASS: TestT312PrecommitReleaseFailureObservable (0.01s)
+--- PASS: TestWePrepareAttemptRejections (0.00s)
+--- PASS: TestWeRedisRecordFailureStatusBranches (0.10s)
+--- PASS: TestWeRedisAdmitForegroundBranches (0.00s)
+--- PASS: TestWeRedisMainProbeFenceAndJ1 (0.00s)
+--- PASS: TestCircuitAuditOkBranchCarriesAttemptHandlesToResult (0.00s)
+--- PASS: TestReturnResponseBranchSettlesKeyModelPermit (0.00s)
+--- PASS: TestCircuitAuditReturnResponseBranchSettlesConfirmationAsUnknown (0.00s)
+--- PASS: TestKeyModelCapabilityMergePermitLostSignal (0.00s)
+--- PASS: TestFirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead (0.05s)
+--- PASS: TestKeyModelInflightPermitLoss (0.06s)
+--- PASS: TestKeyModelTransportEvidence (0.00s)
+--- PASS: TestHandleUpstreamAttemptResponseHandleErrorSettlesKeyModelPermit (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorWallBudgetRethrowSettlesKeyModelPermit (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorHandleErrorSettlesKeyModelPermit (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorSameAccountRetryReserveErrorSettlesKeyModelPermit (0.00s)
+--- PASS: TestHandleUpstreamAttemptErrorTailSkipSettlesKeyModelPermit (0.00s)
+--- PASS: TestKeyModelPermitReleasedOnUndispatchedExit (0.00s)
+--- PASS: TestT382GrokFallbackControlSignalsReachEngine (1.92s)
+--- PASS: TestT382AuditPreparationBeforeFinalGate (0.61s)
+--- PASS: TestT382AuditPreparationStopsAtDeadlineOrCancellation (0.15s)
+--- PASS: TestT382PermitLostBeforeDispatchSelectsNextAccount (0.08s)
+--- PASS: TestT388SoftObservationRetry (0.31s)
+--- PASS: TestManualAccountAfterSoftObservation (0.16s)
+--- PASS: TestT388TotalTimeAbortAudit (0.16s)
+--- PASS: TestW17aKeyModelCapabilityUsesRevisionAndCredentialSource (0.00s)
+--- PASS: TestAuditCaptureDisabled (0.00s)
+--- PASS: TestAuditCaptureMetadataOnlyMode (0.00s)
+--- PASS: TestAuditCaptureSamplingGate (0.00s)
+--- PASS: TestAuditCaptureAttemptsAndFailures (0.00s)
+--- PASS: TestAuditCaptureRecordFailedDispatchAttemptAndRetrySuccess (0.00s)
+--- PASS: TestAuditCapturePayloadOverflow (0.00s)
+--- PASS: TestDD5ClientRequestBodySha256Gate (0.00s)
+--- PASS: TestDD5UpstreamAttemptBodyShaGate (0.00s)
+--- PASS: TestT312KeyModelPermitMetricsExposedWithBoundedLabels (0.00s)
+--- PASS: TestT382AuditPrepareNoStateUntilCommit (0.00s)
+--- PASS: TestT382AuditPreparedDiscardAndDisabled (0.00s)
+--- PASS: TestT382AuditPricingPreparationContext (0.00s)
+--- PASS: TestT382ClientProjectionAfterFailure (0.00s)
+--- PASS: TestT382ClientProjectionConcurrentFailureCommit (0.01s)
+--- PASS: TestT382ClientProjectionFailureOverflow (0.00s)
+--- PASS: TestT388InspectionPermitLossDuringDeadline (0.04s)
+--- PASS: TestSnapshotIsolatedWarmupSingleflight (0.13s)
+--- PASS: TestSnapshotIsolatedRefreshDeadlineAndCancellation (0.00s)
+--- PASS: TestSnapshotIsolatedSlowWarningDoesNotBlockReads (0.00s)
+--- PASS: TestSnapshotIsolatedTimeoutKeepsPreviousSnapshot (0.02s)
+--- PASS: TestSnapshotIsolatedLateWarmupSkipsRecentAttempt (0.00s)
+--- PASS: TestSnapshotIsolatedSlowWarningAllowsNextRefresh (0.00s)
+--- PASS: TestSnapshotIsolatedWarningRateLimit (0.00s)
+--- PASS: TestChainCandidateBackgroundProbeSecret (0.00s)
+--- PASS: TestChainFailureDispatcherRequestErrorDownstreamClosed (0.00s)
+--- PASS: TestChainFailureDispatcherRequestErrorTransportKinds (0.00s)
+--- PASS: TestChainFailureDispatcherClientSourceAvoidanceRecordsTransportFailure (0.00s)
+--- PASS: TestChainFailureDispatcherSourceAvoidanceProbeHonorsManualSnapshot (0.00s)
+--- PASS: TestChainFailureDispatcherProxyFailureSkipsSourceAvoidance (0.00s)
+--- PASS: TestChainFailureDispatcherClientSourceAvoidanceGuards (0.00s)
+--- PASS: TestChainClientSourceAvoidanceAdapterPassthrough (0.00s)
+--- PASS: TestChainKeyModelAdmissionWiresAttemptDispatcher (0.00s)
+--- PASS: TestT388LateReservationHeaderRace (0.05s)
+--- PASS: TestT388LateReservationOlderTotalTimeDecisionCannotReplaceNewer (0.01s)
+--- PASS: TestT388PermitBodyLoss (0.00s)
+--- PASS: TestT388PermitBodyRealDisconnect (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects	1.798s
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	5.171s
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage	1.516s
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayresponse	1.578s
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycacherate	1.641s
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/cmd/juhe-ai-gateway	2.094s
+exit=0 elapsed=37.89s
+
+backend-go/projects/jobs
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -timeout=135s -race -count=1 -v -run '^Test(T353SourceWatermark.*|MarkUsageRecordsConsumed(UsesCompositeEqualitySQL|DedupsByIDKeepingFirstKey|RejectsEmptyKeyFields|EmptyKeysReturnsNil|RejectsUnknownColumn|ZeroRowsAffectedErrors|PartialRowsAffectedErrors)|W12fShouldAggregateRejects|WindowPlansGolden|AccumulatorFromRecordAndMergeGolden|W12fStatsLatencyBucketBounds|B3H23.*|B3H27ListDueIsolatesCorruptStates|StateLifecycleAndRecoveryGap|FailureUnknownAndContinuationPriority|ScanLoopIntervalSourceIsJitteredPerRound|RunnerKeepsRecoveryWritesOutOfAccountHealth|W12bRunCycleInfrastructureErrors|W12bRunCycleRecoveringContinuationFlags|W12bRunCandidateFailureArms|W12bRenewLeaseLostLeaseSkipsSettlement|RunnerRenewLeaseExitsOnDoneAndContext|ProbeTimeoutLadder|ExecuteInputProbeUsesInjectedClockForOutcome|T226AcquireUpstreamSlotReleaseAndCancelSemantics|T226SchedulerIOWorkerReleasesSlotAfterPrepareReturns|ExpeditedRecoveryDiscoveryLatencyComposite|NextDueUsesFreshReconciliationEpochWhenCurrentStateFenceChanged|W2BackgroundProbeDisabledWarnRateLimit|CooldownHTTPFailureLongTermLaneAfterMaxRecovery|W12dNextDueArms|W16fNextDueCooldownArms|W9GListSpoolFilesFilterAndLimit|W9GDrainOnceConcurrentDeleteSkipped|W9GDrainShutdownEmptyBatchTerminates|Queue(Fairness.*|Cleanup.*|BatchSwitch.*|RedisState.*|SQLBatch.*|RedisRead.*|CrossPage.*|Rechecked.*|RecheckDiscards.*)|RedisStoreListDueAndValidation|RedisStoreAcquireRenewCommitLifecycle|W12bRedisStoreErrorArms|W12bRedisListDue.*|CircuitRecovery.*|Bug0304DrainKeepsSourceOnOverflowPersistFailureThenReplays|OldestPendingCreatedAt.*|W0227RunLogsWarnOnDrainRoundFailure|DrainOnceQuarantinesCorruptFiles|DrainOnceKeepsFileWhenEnqueueFails|RunStopsOnContextCancel|UsageStatsEntriesGolden|ShouldAggregateUsageStatsRecordGolden|KeyModelFenceSettlerUsesGatewayNamespaceAndSharedClient|ProbeOutboxFencesCompatibility|MainProbeFenceOwnerAndUnknownRetry|MainProbeFenceOutcomeDecisions|ParseProbeOutboxSourceFence|J1(ScheduledLease|ScheduledBudget|CyclePreserves|Outbox|ExplicitDeadline).*)$' ./internal/statsagg ./internal/keymodelrecovery ./internal/accounthealth ./internal/usagespooldrain ./internal/opsjobs ./cmd/juhe-ai-jobs
+top_level_pass=99 top_level_skip=2
+--- PASS: TestMarkUsageRecordsConsumedUsesCompositeEqualitySQL (0.00s)
+--- PASS: TestMarkUsageRecordsConsumedDedupsByIDKeepingFirstKey (0.00s)
+--- PASS: TestMarkUsageRecordsConsumedRejectsEmptyKeyFields (0.00s)
+--- PASS: TestMarkUsageRecordsConsumedEmptyKeysReturnsNil (0.00s)
+--- PASS: TestMarkUsageRecordsConsumedRejectsUnknownColumn (0.00s)
+--- PASS: TestMarkUsageRecordsConsumedZeroRowsAffectedErrors (0.00s)
+--- PASS: TestMarkUsageRecordsConsumedPartialRowsAffectedErrors (0.00s)
+--- PASS: TestWindowPlansGolden (0.00s)
+--- PASS: TestUsageStatsEntriesGolden (0.00s)
+--- PASS: TestShouldAggregateUsageStatsRecordGolden (0.00s)
+--- PASS: TestAccumulatorFromRecordAndMergeGolden (0.00s)
+--- PASS: TestT353SourceWatermarkQueriesAggregateMax (0.00s)
+--- PASS: TestT353SourceWatermarkMillisecondMaxAcrossTables (0.00s)
+--- PASS: TestT353SourceWatermarkEmptyAndNullFallsBack (0.00s)
+--- PASS: TestT353SourceWatermarkRejectsInvalidCandidate (0.00s)
+--- PASS: TestW12fStatsLatencyBucketBounds (0.00s)
+--- PASS: TestW12fShouldAggregateRejects (0.00s)
+--- PASS: TestB3H23HalfOpenExpiredLeaseTakeover (0.01s)
+--- PASS: TestB3H23SelectDueAndPureAcquireTakeover (0.00s)
+--- PASS: TestB3H27ListDueIsolatesCorruptStates (0.00s)
+--- PASS: TestQueueFairnessSkippedHead (0.11s)
+--- PASS: TestQueueCleanupCompareAndLease (0.00s)
+--- PASS: TestQueueBatchSwitchDeduplicates (0.07s)
+--- PASS: TestQueueRedisStateReadsUsePipeline (0.03s)
+--- PASS: TestQueueSQLBatchSwitch (0.00s)
+--- PASS: TestQueueRedisReadErrorDoesNotClean (0.00s)
+--- PASS: TestQueueCrossPageContinuationAndFairness (0.04s)
+--- PASS: TestQueueCrossPageRecoveryOverflow (0.07s)
+--- PASS: TestQueueCrossPageSettlementsDoNotSkipWaitingRecovery (0.10s)
+--- PASS: TestQueueCrossPageSameScoreAfterRemoval (0.00s)
+--- PASS: TestQueueCrossPageAcquireRejected (0.04s)
+--- PASS: TestQueueRedisStateGlobalReserveAcrossSources (0.00s)
+--- PASS: TestQueueRecheckedCandidateDeduplicated (0.00s)
+--- PASS: TestQueueRecheckDiscardsStaleRecovery (0.00s)
+--- PASS: TestRunnerKeepsRecoveryWritesOutOfAccountHealth (0.00s)
+--- PASS: TestScanLoopIntervalSourceIsJitteredPerRound (0.01s)
+--- PASS: TestStateLifecycleAndRecoveryGap (0.00s)
+--- PASS: TestFailureUnknownAndContinuationPriority (0.00s)
+--- PASS: TestW12bRedisStoreErrorArms (0.00s)
+--- PASS: TestW12bRedisListDueSortsSamePhaseByRetryAt (0.00s)
+--- PASS: TestW12bRunCycleInfrastructureErrors (0.00s)
+--- PASS: TestW12bRunCycleRecoveringContinuationFlags (0.00s)
+--- PASS: TestW12bRunCandidateFailureArms (0.15s)
+--- PASS: TestW12bRenewLeaseLostLeaseSkipsSettlement (10.50s)
+--- PASS: TestRedisStoreListDueAndValidation (0.00s)
+--- PASS: TestRedisStoreAcquireRenewCommitLifecycle (0.01s)
+--- PASS: TestRunnerRenewLeaseExitsOnDoneAndContext (0.00s)
+--- PASS: TestW2BackgroundProbeDisabledWarnRateLimit (0.00s)
+--- PASS: TestCooldownHTTPFailureLongTermLaneAfterMaxRecovery (0.00s)
+--- PASS: TestProbeTimeoutLadder (0.00s)
+--- PASS: TestExecuteInputProbeUsesInjectedClockForOutcome (0.00s)
+--- PASS: TestExpeditedRecoveryDiscoveryLatencyComposite (0.00s)
+--- PASS: TestJ1ScheduledBudgetStartsAfterQueueAndKeepsDueKey (0.00s)
+--- PASS: TestJ1CyclePreservesReaderPriority (0.00s)
+--- PASS: TestJ1OutboxRowFailureDoesNotBlockScheduledAndPreservesError (0.00s)
+--- PASS: TestJ1OutboxFatalOverridesEarlierRowFailure (0.00s)
+--- PASS: TestJ1OutboxClaimCancellationAndCompletion (0.00s)
+--- PASS: TestJ1ExplicitDeadlineAndInputExpirationUnchanged (0.00s)
+--- PASS: TestJ1ScheduledLeaseLossCancelsAndOverridesEarlierError (0.00s)
+--- PASS: TestJ1ScheduledLeaseLossPreventsTerminalProjection (0.00s)
+--- PASS: TestMainProbeFenceOwnerAndUnknownRetry (0.01s)
+--- PASS: TestProbeOutboxFencesCompatibility (0.00s)
+--- PASS: TestMainProbeFenceOutcomeDecisions (0.00s)
+--- PASS: TestParseProbeOutboxSourceFence (0.00s)
+--- PASS: TestNextDueUsesFreshReconciliationEpochWhenCurrentStateFenceChanged (0.00s)
+--- PASS: TestT226AcquireUpstreamSlotReleaseAndCancelSemantics (0.26s)
+--- PASS: TestT226SchedulerIOWorkerReleasesSlotAfterPrepareReturns (0.20s)
+--- PASS: TestW12dNextDueArms (0.00s)
+--- PASS: TestW16fNextDueCooldownArms (0.00s)
+--- PASS: TestBug0304DrainKeepsSourceOnOverflowPersistFailureThenReplays (0.00s)
+--- PASS: TestDrainOnceQuarantinesCorruptFiles (0.00s)
+--- PASS: TestDrainOnceKeepsFileWhenEnqueueFails (0.00s)
+--- PASS: TestRunStopsOnContextCancel (0.02s)
+--- PASS: TestW0227RunLogsWarnOnDrainRoundFailure (0.02s)
+--- PASS: TestW9GListSpoolFilesFilterAndLimit (0.00s)
+--- PASS: TestW9GDrainOnceConcurrentDeleteSkipped (0.00s)
+--- PASS: TestW9GDrainShutdownEmptyBatchTerminates (0.00s)
+--- PASS: TestOldestPendingCreatedAtEmptyWithoutBacklog (0.00s)
+--- PASS: TestOldestPendingCreatedAtTracksHeadOnEnqueueFailure (0.00s)
+--- PASS: TestOldestPendingCreatedAtClearsAfterDrain (0.00s)
+--- PASS: TestOldestPendingCreatedAtCrossInstanceMinimum (0.00s)
+--- PASS: TestOldestPendingCreatedAtQuarantinesCorruptHead (0.00s)
+--- PASS: TestOldestPendingCreatedAtShutdownDrainAlsoRefreshes (0.00s)
+--- PASS: TestCircuitRecoverySweepFramingCompleteClosesSuspect (0.00s)
+--- PASS: TestCircuitRecoveryTransportIncompleteRecordsEvidence (0.00s)
+--- PASS: TestCircuitRecoveryCredentialRejectedReopensCanary (0.00s)
+--- PASS: TestCircuitRecoveryCredentialRejectedCountsConfirmationFailure (0.00s)
+--- PASS: TestCircuitRecoveryDispatchRevisionDriftFences (0.00s)
+--- PASS: TestCircuitRecoveryMissingTargetReleasesLease (0.00s)
+--- PASS: TestCircuitRecoverySkipsNonEligiblePhase (0.00s)
+--- PASS: TestCircuitRecoveryAcquireConsumesLease (0.00s)
+--- PASS: TestCircuitRecoveryResolveLeaseDeadlineCancelsResolver (0.02s)
+--- PASS: TestCircuitRecoveryProbeDeadlineCancelsBeforeCompletion (0.02s)
+--- PASS: TestCircuitRecoveryResolveConsumesLease (0.01s)
+--- PASS: TestCircuitRecoveryProbeLeaseDeadlineYieldsUnknown (0.02s)
+--- PASS: TestCircuitRecoveryResumesAfterKillRestart (0.00s)
+--- PASS: TestCircuitRecoveryConcurrentSweepRace (0.00s)
+--- PASS: TestCircuitRecoveryResolveErrorReleasesLease (0.00s)
+--- PASS: TestKeyModelFenceSettlerUsesGatewayNamespaceAndSharedClient (0.01s)
+--- SKIP: TestCircuitRecoveryResolverBranches (0.00s)
+--- SKIP: TestCircuitRecoveryTransportProbeTaskFailure (0.00s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg	1.503s
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/keymodelrecovery	12.661s
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accounthealth	2.833s
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/usagespooldrain	1.465s
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/opsjobs	1.892s
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/cmd/juhe-ai-jobs	1.668s
+exit=0 elapsed=70.85s
+
+backend-go/projects/jobs
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -timeout=135s -race -count=5 -v -run '^Test(QueueCrossPage.*|QueueRedisStateGlobalReserveAcrossSources|J1ScheduledLeaseLoss.*)$' ./internal/keymodelrecovery ./internal/accounthealth
+top_level_pass=40 top_level_skip=0
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/keymodelrecovery	2.762s
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accounthealth	1.427s
+exit=0 elapsed=6.23s
+
+backend-go/projects/jobs
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -count=1 -timeout=95s -v -run '^TestMainPassiveModeServesStandbyHealth$' ./cmd/juhe-ai-jobs
+top_level_pass=1 top_level_skip=0
+--- PASS: TestMainPassiveModeServesStandbyHealth (0.11s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/cmd/juhe-ai-jobs	0.646s
+exit=0 elapsed=5.88s
+
+三、dev 隔离 PostgreSQL
+以下是按最终通过的顶层用例名重建的等价复验命令，统一给出 300 秒包时限。只允许在已授权的项目 dev 隔离环境使用。
+pgtestkit 为各用例创建独立库并自动回收。复核时没有与本轮用例名相符的临时库。其余同前缀库未作操作。
+
+backend-go/projects/jobs
+JUHE_AI_TEST_EXTERNAL=1 go test -mod=readonly -p 1 -count=1 -v -timeout=300s -run '^(TestAggregateUsageStatsBatchHonorsTimeBudget|TestQuotaHourlyWindowFromScheduleActivationBinding|TestQuotaHourlyWindowActivationBindingSkipsNonHourly|TestIncrementalWindowsFullVsIncrementalParity|TestIncrementalWindowsNoopZeroWrite|TestIncrementalWindowsDayRolloverFullRebuild|TestIncrementalWindowsOrphanCleanupKeepsGlobal|TestQuotaHourlyWindowsIncrementalConsumesDirtyScopes|TestQuotaHourlyWindowsIncrementalEmptyDirty|TestQuotaHourlyWindowsIncrementalPagination|TestQuotaHourlyWindowsExpiryCursorAndSkipSameHour|TestQuotaHourlyWindowsExpiryCursorInvalidTimestamp|TestQuotaHourlyWindowsFailureWritesJobState)$' ./internal/statsagg
+--- PASS: TestAggregateUsageStatsBatchHonorsTimeBudget (21.81s)
+--- PASS: TestQuotaHourlyWindowFromScheduleActivationBinding (12.15s)
+--- PASS: TestQuotaHourlyWindowActivationBindingSkipsNonHourly (7.14s)
+--- PASS: TestIncrementalWindowsFullVsIncrementalParity (18.90s)
+--- PASS: TestIncrementalWindowsNoopZeroWrite (28.00s)
+--- PASS: TestIncrementalWindowsDayRolloverFullRebuild (20.79s)
+--- PASS: TestIncrementalWindowsOrphanCleanupKeepsGlobal (17.21s)
+--- PASS: TestQuotaHourlyWindowsIncrementalConsumesDirtyScopes (6.44s)
+--- PASS: TestQuotaHourlyWindowsIncrementalEmptyDirty (9.73s)
+--- PASS: TestQuotaHourlyWindowsIncrementalPagination (7.73s)
+--- PASS: TestQuotaHourlyWindowsExpiryCursorAndSkipSameHour (6.69s)
+--- PASS: TestQuotaHourlyWindowsExpiryCursorInvalidTimestamp (6.68s)
+--- PASS: TestQuotaHourlyWindowsFailureWritesJobState (9.37s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg	173.095s
+exit=0 elapsed=174.01s
+
+backend-go/projects/gateway
+JUHE_AI_TEST_EXTERNAL=1 go test -mod=readonly -p 1 -count=1 -v -timeout=300s -run '^(TestSnapshotSourceAggregatesCacheWriteTokens|TestSnapshotSourceLoadsGlobalAccountWindow|TestSnapshotSourceCutoffFollowsInjectedTimezone|TestSnapshotSourceNoRequeryWithinTTLAndZeroIO|TestSnapshotSourceFailureKeepsOldSnapshotAndStales|TestSnapshotSourceNeverLoadedIsStale|TestSnapshotSourceWarnRateLimited)$' ./internal/gatewaycacherate
+--- PASS: TestSnapshotSourceAggregatesCacheWriteTokens (1.66s)
+--- PASS: TestSnapshotSourceLoadsGlobalAccountWindow (1.42s)
+--- PASS: TestSnapshotSourceCutoffFollowsInjectedTimezone (1.76s)
+--- PASS: TestSnapshotSourceNoRequeryWithinTTLAndZeroIO (1.68s)
+--- PASS: TestSnapshotSourceFailureKeepsOldSnapshotAndStales (1.41s)
+--- PASS: TestSnapshotSourceNeverLoadedIsStale (4.79s)
+--- PASS: TestSnapshotSourceWarnRateLimited (2.24s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycacherate	15.436s
+exit=0 elapsed=18.30s
+
+backend-go/projects/gateway
+JUHE_AI_TEST_EXTERNAL=1 go test -mod=readonly -p 1 -count=1 -v -timeout=300s -run '^(TestChainAccountsSelectorHydratesFullSecret|TestChainCandidateBackgroundProbeProjection|TestChainRequestFailureHealthDispatcherDoesNotBlockOnOutboxInsert|TestChainKeyModelHealthDispatcherForwardsToResetBridge|TestChainCandidateScheduleGateDirectAccount|TestChainCandidateScheduleGateAuthorizedSource|TestChainAccountsSelectorConsumesDispatchCandidateLimit)$' ./cmd/juhe-ai-gateway
+--- PASS: TestChainAccountsSelectorHydratesFullSecret (6.08s)
+--- PASS: TestChainCandidateBackgroundProbeProjection (5.25s)
+--- PASS: TestChainRequestFailureHealthDispatcherDoesNotBlockOnOutboxInsert (1.47s)
+--- PASS: TestChainKeyModelHealthDispatcherForwardsToResetBridge (3.49s)
+--- PASS: TestChainCandidateScheduleGateDirectAccount (14.17s)
+--- PASS: TestChainCandidateScheduleGateAuthorizedSource (15.38s)
+--- PASS: TestChainAccountsSelectorConsumesDispatchCandidateLimit (3.48s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/cmd/juhe-ai-gateway	50.044s
+exit=0 elapsed=54.22s
+
+backend-go/projects/gateway
+JUHE_AI_TEST_EXTERNAL=1 go test -mod=readonly -p 1 -count=1 -v -timeout=300s -run '^(TestChainRequestFailureHealthDispatcherThrottle|TestManualCandidateSkipsFailureConfirmation|TestChainFailureDispatcherDispatchesRequestFailureHealthCheck|TestChainRequestFailureProbeSwitchMemoPerRequest|TestChainProbeRequestOutboxMemoErrorNotCached)$' ./cmd/juhe-ai-gateway
+--- PASS: TestChainRequestFailureHealthDispatcherThrottle (2.43s)
+--- PASS: TestManualCandidateSkipsFailureConfirmation (2.28s)
+--- PASS: TestChainFailureDispatcherDispatchesRequestFailureHealthCheck (14.69s)
+--- PASS: TestChainRequestFailureProbeSwitchMemoPerRequest (1.42s)
+--- PASS: TestChainProbeRequestOutboxMemoErrorNotCached (1.80s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/cmd/juhe-ai-gateway	23.421s
+exit=0 elapsed=33.95s
+
+backend-go/projects/jobs
+JUHE_AI_TEST_EXTERNAL=1 go test -mod=readonly -p 1 -count=1 -v -timeout=300s -run '^(TestQueueBackgroundProbeBatchPG)$' ./internal/keymodelrecovery
+--- PASS: TestQueueBackgroundProbeBatchPG (3.91s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/keymodelrecovery	4.369s
+exit=0 elapsed=5.44s
+
+backend-go/projects/jobs
+JUHE_AI_TEST_EXTERNAL=1 go test -mod=readonly -p 1 -count=1 -v -timeout=300s -run '^(TestW2BackgroundProbeCandidateFilterPG|TestW2BackgroundProbeDispatchGuardPG|TestW2BackgroundProbeOutboxDrainGuardPG|TestMainProbeFenceOutcomeCASAndReplayPG|TestMainProbeFenceOutboxVersionBoundaryPG)$' ./internal/accounthealth
+--- PASS: TestW2BackgroundProbeCandidateFilterPG (25.39s)
+--- PASS: TestW2BackgroundProbeDispatchGuardPG (23.87s)
+--- PASS: TestW2BackgroundProbeOutboxDrainGuardPG (7.26s)
+--- PASS: TestMainProbeFenceOutcomeCASAndReplayPG (10.89s)
+--- PASS: TestMainProbeFenceOutboxVersionBoundaryPG (8.08s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accounthealth	75.948s
+exit=0 elapsed=78.39s
+
+backend-go/projects/jobs
+JUHE_AI_TEST_EXTERNAL=1 go test -mod=readonly -p 1 -count=1 -v -timeout=300s -run '^(TestJ1ReplacedOwnerCannotReprojectPG)$' ./internal/accounthealth
+--- PASS: TestJ1ReplacedOwnerCannotReprojectPG (8.26s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accounthealth	8.730s
+exit=0 elapsed=15.43s
+
+backend-go/projects/jobs
+JUHE_AI_TEST_EXTERNAL=1 go test -mod=readonly -p 1 -count=1 -v -timeout=300s -run '^(TestCircuitRecoveryResolverBranches|TestCircuitRecoveryTransportProbeTaskFailure)$' ./cmd/juhe-ai-jobs
+--- PASS: TestCircuitRecoveryResolverBranches (4.63s)
+--- PASS: TestCircuitRecoveryTransportProbeTaskFailure (2.80s)
+ok  	github.com/huanminabc/juhe-ai/backend-go-jobs/cmd/juhe-ai-jobs	8.002s
+exit=0 elapsed=13.90s
+
+四、本地并发对照
+使用本地模拟上游。为每个预算重复五轮，每轮 20 个健康首发样本，分别与故障处理重叠。每列 P95 均为单轮计算，单位毫秒。
+
+backend-go/projects/gateway
+JUHE_AI_TEST_EXTERNAL=0 go test -p 1 -mod=readonly -timeout=135s -count=5 -v -run '^TestT387ConcurrentHealthP95$' ./internal/gatewaydispatch
+top_level_pass=5 top_level_skip=0
+ok  	github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch	0.723s
+exit=0 elapsed=4.56s
+budget=1 healthy=100 overlapping=100 p95_ms=0.311,0.332,0.198,0.234,0.153 median_p95_ms=0.234
+budget=2 healthy=100 overlapping=100 p95_ms=0.160,0.205,0.153,0.149,0.148 median_p95_ms=0.153
+budget=3 healthy=100 overlapping=100 p95_ms=0.182,0.572,0.155,0.083,0.078 median_p95_ms=0.155
+budget=4 healthy=100 overlapping=100 p95_ms=0.131,0.353,0.142,0.141,0.082 median_p95_ms=0.141
+budget=8 healthy=100 overlapping=100 p95_ms=0.218,0.179,0.413,0.088,0.114 median_p95_ms=0.179
+budget=16 healthy=100 overlapping=100 p95_ms=0.178,0.195,0.197,0.178,0.232 median_p95_ms=0.195
+budget=32 healthy=100 overlapping=100 p95_ms=0.205,0.136,0.123,0.141,0.182 median_p95_ms=0.141
+budget=64 healthy=100 overlapping=100 p95_ms=0.110,0.237,0.155,0.081,0.109 median_p95_ms=0.110
+
+五、构建和测试进程隔离
+backend-go/projects/jobs
+go build -mod=readonly -p 6 -o /dev/null ./cmd/juhe-ai-jobs
+exit=0 elapsed=15.55s
+backend-go/projects/gateway
+go build -mod=readonly -p 6 -o /dev/null ./cmd/juhe-ai-gateway
+exit=0 elapsed=11.18s
+仓库根目录
+node scripts/test-process-isolation-regression.mjs
+test-process-isolation: OK — scanned 2390 *_test.go files under backend-go; 13 legacy exception file(s) within baseline (35 hit line(s))

@@ -27,8 +27,8 @@
 // 本执行器与 revision 30 五域声明退役执行器（internal/capabilitydomain）同构：
 // 凭据解密-改写-加密、Satisfied/Preflight/Apply/Verify 四段式、失败清单
 // fail-closed（不猜、不静默跳过），报告只含账户 ID、分类与脱敏原因。边界：
-//   - 扫描与清洗覆盖全部账户行（含软删除行）：协议面是账户身份事实，软删除行
-//     同样必须收敛到 NOT NULL 终态。
+//   - 未清敏账户（含软删除行）需收敛到 NOT NULL 协议面；已清敏行及其
+//     尚待清敏的软删除实例缺少连接和凭据，不再参与推导。
 //   - 授权实例行（authorization_instance_source_account_id 非空）的 NULL face
 //     继承来源账户的协议面；实例没有本地连接行（开通链只写 accounts 行，运行时
 //     投影到来源连接），协议能力集按实例自身测试协议在来源当前连接 preset 上
@@ -251,7 +251,8 @@ func protocolFaceColumns(ctx context.Context, q queryer, tablePresent bool) (fac
 	return facePresent, faceNotNull, domainPresent, nil
 }
 
-// loadSnapshot 只读扫描全部账户（含软删除行）与连接行。列缺席时以常量投影
+// loadSnapshot 只读扫描账户与连接行；清敏完成的软删除行不再携带连接。
+// 旧库未有清敏标记时仍扫描全部账户（含软删除行）。列缺席时以常量投影
 // （protocol_face NULL / capability_domain 'chat'）；表缺席返回空快照。
 func loadSnapshot(ctx context.Context, q queryer) (*planSnapshot, error) {
 	snapshot := &planSnapshot{byID: map[string]*accountState{}}
@@ -275,10 +276,25 @@ func loadSnapshot(ctx context.Context, q queryer) (*planSnapshot, error) {
 	if !domainPresent {
 		domainExpr = "'chat'::text"
 	}
+	clearedPresent, _, err := tableColumnPresent(ctx, q, accountsTbl, "deleted_data_cleared_at")
+	if err != nil {
+		return nil, err
+	}
+	filter := ""
+	if clearedPresent {
+		// 来源已清敏的已删实例只有历史身份，不再有可推导的连接。
+		// 活跃实例和真正缺失来源仍参与原有的严格核验。
+		filter = ` WHERE (deleted_at IS NULL OR deleted_data_cleared_at IS NULL)
+ AND NOT (deleted_at IS NOT NULL AND EXISTS (
+   SELECT 1 FROM juhe_business.accounts redacted_source
+   WHERE redacted_source.id = accounts.authorization_instance_source_account_id
+     AND redacted_source.deleted_at IS NOT NULL
+     AND redacted_source.deleted_data_cleared_at IS NOT NULL))`
+	}
 	rows, err := q.QueryContext(ctx,
 		`SELECT id, `+domainExpr+`, `+faceExpr+`, authorization_instance_source_account_id,
 		        credentials_encrypted, health_check_connection_id, health_check_endpoint_mode
-		   FROM juhe_business.accounts
+		   FROM juhe_business.accounts`+filter+`
 		  ORDER BY id`)
 	if err != nil {
 		if isUndefinedRelationOrSchema(err) {
@@ -839,7 +855,7 @@ func Satisfied(ctx context.Context, db *sql.DB, options Options) (bool, error) {
 	return len(problems) == 0 && len(failures) == 0, nil
 }
 
-// Preflight 只读硬校验（零写入，fail-closed）：全部账户（含软删除行）必须能
+// Preflight 只读硬校验（零写入，fail-closed）：未完成清敏的账户必须能
 // 推导出合法协议面，chat 行凭据信封可解密且面能力集非空。任一失败返回错误，
 // 管线在 MarkRunning 之前中止。
 func Preflight(ctx context.Context, db *sql.DB, options Options) error {

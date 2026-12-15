@@ -3,6 +3,8 @@ package gatewayusage
 import (
 	"bytes"
 	"context"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -153,5 +155,112 @@ func TestT382AuditPricingPreparationContext(t *testing.T) {
 	capture.mu.Unlock()
 	if state == nil || state.Attempt.PricingModel != "legacy" || pricing.contextual.Load() != 1 || pricing.legacy.Load() != 1 {
 		t.Fatalf("non-dispatch pricing changed: state=%+v contextual=%d legacy=%d", state, pricing.contextual.Load(), pricing.legacy.Load())
+	}
+}
+
+func TestT382ClientProjectionAfterFailure(t *testing.T) {
+	for _, entry := range []string{"complete", "dispatch"} {
+		for _, commit := range []bool{false, true} {
+			t.Run(entry+"/commit="+strconv.FormatBool(commit), func(t *testing.T) {
+				body := bytes.Repeat([]byte("x"), 4096)
+				dispatcher := &recordingAuditDispatcher{}
+				capture := captureInput(dispatcher, func(input *AuditCaptureInput) { input.RawBody = body })
+				t.Cleanup(capture.Cancel)
+				first := capture.StartAttempt(StartAttemptInput{Account: testAccount(), AttemptIndex: 1})
+				pending := capture.PrepareStartAttempt(context.Background(), StartAttemptInput{Account: testAccount(), AttemptIndex: 2, HasBody: true, Body: []byte("upstream")})
+				if capture.preparedClientRequest != nil || len(capture.payloads) != 0 {
+					t.Fatal("unsampled preparation retained client projection or payload")
+				}
+				if entry == "complete" {
+					capture.CompleteAttempt(first, CompleteAttemptInput{Success: false})
+				} else {
+					capture.RecordFailedDispatchAttempt(RecordFailedDispatchAttemptInput{Account: testAccount()})
+				}
+				if capture.preparedClientRequest == nil || capture.clientRequestPayloadCaptured {
+					t.Fatal("failure must prepare but not append client payload")
+				}
+				if commit {
+					pending()
+				}
+				capture.Finalize(FinalizeAuditInput{Outcome: AuditOutcomeUpstreamFailed})
+				logs := dispatcher.all()
+				if len(logs) != 1 {
+					t.Fatalf("logs = %d", len(logs))
+				}
+				clientIndex := 0
+				if entry == "complete" {
+					clientIndex = 1
+				}
+				if len(logs[0].Payloads) <= clientIndex || logs[0].Payloads[clientIndex].PartType != AuditPartClientRequest {
+					t.Fatalf("payload order = %+v", logs[0].Payloads)
+				}
+				var clientCount int
+				for _, payload := range logs[0].Payloads {
+					if payload.PartType == AuditPartClientRequest {
+						clientCount++
+						if payload.BodySha256 != sha256Hex(body) || payload.CaptureStatus != AuditCaptureSummaryOnly {
+							t.Fatalf("client payload = %+v", payload)
+						}
+					}
+				}
+				if clientCount != 1 {
+					t.Fatalf("client payload count = %d", clientCount)
+				}
+			})
+		}
+	}
+}
+
+func TestT382ClientProjectionConcurrentFailureCommit(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		body := bytes.Repeat([]byte("x"), 4096)
+		dispatcher := &recordingAuditDispatcher{}
+		capture := captureInput(dispatcher, func(input *AuditCaptureInput) { input.RawBody = body })
+		first := capture.StartAttempt(StartAttemptInput{Account: testAccount(), AttemptIndex: 1})
+		commit := capture.PrepareStartAttempt(context.Background(), StartAttemptInput{Account: testAccount(), AttemptIndex: 2})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); capture.CompleteAttempt(first, CompleteAttemptInput{Success: false}) }()
+		go func() { defer wg.Done(); commit() }()
+		wg.Wait()
+		capture.Finalize(FinalizeAuditInput{Outcome: AuditOutcomeUpstreamFailed})
+		logs := dispatcher.all()
+		if len(logs) != 1 {
+			t.Fatalf("logs = %d", len(logs))
+		}
+		count := 0
+		for _, payload := range logs[0].Payloads {
+			if payload.PartType == AuditPartClientRequest {
+				count++
+				if payload.BodySha256 != sha256Hex(body) {
+					t.Fatal("client hash changed")
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatalf("client count = %d", count)
+		}
+	}
+}
+
+func TestT382ClientProjectionFailureOverflow(t *testing.T) {
+	dispatcher := &recordingAuditDispatcher{}
+	capture := captureInput(dispatcher, func(input *AuditCaptureInput) {
+		input.RawBody = bytes.Repeat([]byte("x"), 4096)
+		settings := auditSettings(true, 0)
+		settings.ActiveCaptureMaxBytes = 1024
+		input.Settings = FixedAuditLogSettingsSource{Settings: settings}
+	})
+	t.Cleanup(capture.Cancel)
+	commit := capture.PrepareStartAttempt(context.Background(), StartAttemptInput{Account: testAccount()})
+	capture.RecordFailedDispatchAttempt(RecordFailedDispatchAttemptInput{Account: testAccount()})
+	if capture.preparedClientRequest != nil || capture.overflowed {
+		t.Fatal("failure must not prepare or append an oversized client payload")
+	}
+	commit()
+	capture.Finalize(FinalizeAuditInput{Outcome: AuditOutcomeUpstreamFailed})
+	logs := dispatcher.all()
+	if len(logs) != 1 || logs[0].CaptureStatus != string(AuditCaptureOverflow) || len(logs[0].Payloads) != 1 || logs[0].Payloads[0].CaptureStatus != AuditCaptureOverflow {
+		t.Fatalf("overflow log = %+v", logs)
 	}
 }

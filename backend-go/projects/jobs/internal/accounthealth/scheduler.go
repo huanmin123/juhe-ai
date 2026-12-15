@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -310,7 +309,8 @@ func (r *Runner) runCycle(ctx context.Context, lease OwnerLease) error {
 	// loopback dispatch bridge's replacement) must not wait behind this
 	// cycle's scheduled batch — the drain keeps the old bridge's latency
 	// shape (one scan interval between publish and probe).
-	if err := r.drainProbeRequestOutbox(ctx, lease); err != nil {
+	var rowErr *probeOutboxRowError
+	if err := r.drainProbeRequestOutbox(ctx, lease); err != nil && !errors.As(err, &rowErr) {
 		return err
 	}
 	var err error
@@ -339,7 +339,9 @@ func (r *Runner) runCycle(ctx context.Context, lease OwnerLease) error {
 	// the durable input fence or broaden any candidate.
 	now = r.cfg.Now().UTC()
 	r.setScan(now)
-	sort.Slice(inputs, func(left, right int) bool { return inputs[left].AccountID < inputs[right].AccountID })
+	// Keep the reader's priority order when dispatching candidates.
+	ctx, cancelCycle := context.WithCancelCause(ctx)
+	defer cancelCycle(nil)
 	ioJobs := make(chan exactkeyprobe.Input)
 	dbQueueSize := r.cfg.DBQueueSize
 	if dbQueueSize <= 0 {
@@ -355,7 +357,10 @@ func (r *Runner) runCycle(ctx context.Context, lease OwnerLease) error {
 			return
 		}
 		errMu.Lock()
-		if firstErr == nil {
+		if errors.Is(err, ErrOwnerLeaseLost) {
+			firstErr = err
+			cancelCycle(ErrOwnerLeaseLost)
+		} else if firstErr == nil {
 			firstErr = err
 		}
 		errMu.Unlock()
@@ -370,6 +375,9 @@ func (r *Runner) runCycle(ctx context.Context, lease OwnerLease) error {
 			defer safego.Recover("accounthealth.scheduler.dbWorker")
 			defer dbWorkers.Done()
 			for task := range dbQueue {
+				if ctx.Err() != nil {
+					return
+				}
 				if !task.ready {
 					continue
 				}
@@ -395,6 +403,9 @@ func (r *Runner) runCycle(ctx context.Context, lease OwnerLease) error {
 			defer safego.Recover("accounthealth.scheduler.ioWorker")
 			defer ioWorkers.Done()
 			for input := range ioJobs {
+				if ctx.Err() != nil {
+					return
+				}
 				release, ok := acquireUpstreamSlot(ctx, r.cfg.UpstreamLimiter, input.BaseURL)
 				if !ok {
 					// 停机：本输入未消费，保持无 current_state，下轮重新调度。
@@ -429,13 +440,12 @@ func (r *Runner) runCycle(ctx context.Context, lease OwnerLease) error {
 		}()
 	}
 	for _, input := range inputs {
+		if ctx.Err() != nil {
+			break
+		}
 		select {
 		case <-ctx.Done():
-			close(ioJobs)
-			ioWorkers.Wait()
-			close(dbQueue)
-			dbWorkers.Wait()
-			return context.Cause(ctx)
+			break
 		case ioJobs <- input:
 		}
 	}
@@ -443,11 +453,17 @@ func (r *Runner) runCycle(ctx context.Context, lease OwnerLease) error {
 	ioWorkers.Wait()
 	close(dbQueue)
 	dbWorkers.Wait()
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
 	errMu.Lock()
 	err = firstErr
 	errMu.Unlock()
 	if err != nil {
 		return err
+	}
+	if rowErr != nil {
+		return rowErr
 	}
 	r.setSuccess(len(inputs), int(executed.Load()))
 	return nil
@@ -845,7 +861,6 @@ func (r *Runner) prepareScheduledInput(ctx context.Context, lease OwnerLease, in
 		InputVersion:     input.InputVersion,
 		ConfigRevision:   input.ConfigRevision,
 		DispatchRevision: input.DispatchRevision,
-		Deadline:         now.Add(r.cfg.ProbeTimeout),
 	}
 	already, err := r.store.HasRequest(ctx, request.RequestID)
 	if err != nil {
@@ -854,7 +869,12 @@ func (r *Runner) prepareScheduledInput(ctx context.Context, lease OwnerLease, in
 	if already {
 		return task, nil
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, r.cfg.ProbeTimeout)
+	// Queueing and due/idempotency checks precede the per-account budget.
+	// cfg.Now may be a test clock; context uses the corresponding wall interval.
+	wallStart := time.Now()
+	probeStart := r.cfg.Now().UTC()
+	request.Deadline = probeStart.Add(r.cfg.ProbeTimeout)
+	probeCtx, cancel := context.WithDeadline(ctx, wallStart.Add(r.cfg.ProbeTimeout))
 	outcome, err := ExecuteInputProbe(probeCtx, r.store, lease, input, request, exactkeyprobe.ProbeOptions{
 		Secret:           r.cfg.CredentialSecret,
 		Timeout:          r.cfg.ProbeTimeout,
@@ -951,6 +971,17 @@ func cooldownTerminalReprojectOutcome(input exactkeyprobe.Input, state CurrentSt
 func (r *Runner) applyCooldownTerminalReproject(ctx context.Context, lease OwnerLease, outcome Outcome, expeditedRecovery bool) error {
 	if r.terminalProjector == nil {
 		return fmt.Errorf("补落地 J1 冷却终态投影失败（account=%s）：outcome 投影器未装配", outcome.AccountID)
+	}
+	tx, err := r.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := r.store.verifyLease(ctx, tx, lease); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Rollback(); err != nil {
+		return err
 	}
 	result, err := r.terminalProjector.ProjectOutcomeNow(ctx, outcome)
 	if err != nil {

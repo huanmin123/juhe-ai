@@ -44,7 +44,7 @@ func TestReturnResponseBranchSettlesKeyModelPermit(t *testing.T) {
 		},
 	}
 	for i := 1; i < gatewayaccounteffects.KeyModelForegroundLimit; i++ {
-		held, err := kstore.AdmitForeground(context.Background(), route.Capability, fmt.Sprintf("km-rr-held-%d", i))
+		held, err := kstore.AdmitForeground(context.Background(), route, fmt.Sprintf("km-rr-held-%d", i))
 		if err != nil || held.Status != gatewayaccounteffects.ForegroundAdmitted {
 			t.Fatalf("预占第 %d 个许可 = %+v err = %v, want admitted", i, held, err)
 		}
@@ -122,7 +122,7 @@ func TestReturnResponseBranchSettlesKeyModelPermit(t *testing.T) {
 
 	// 断言 2：前台许可已真实释放——同一 capability 立即可再次准入；
 	// 不结算时 renewal 持续持锁，其余位已预占，此处会拿到 busy。
-	readmission, err := kstore.AdmitForeground(context.Background(), route.Capability, "km-rr-probe-2")
+	readmission, err := kstore.AdmitForeground(context.Background(), route, "km-rr-probe-2")
 	if err != nil {
 		t.Fatalf("AdmitForeground(回归探针): %v", err)
 	}
@@ -131,7 +131,7 @@ func TestReturnResponseBranchSettlesKeyModelPermit(t *testing.T) {
 	}
 	// 探针占掉释放出的最后一位：再准入必须 busy，证明上面的 admitted 来自许可
 	// 释放而非上限未满。
-	if extra, err := kstore.AdmitForeground(context.Background(), route.Capability, "km-rr-probe-3"); err != nil || extra.Status != gatewayaccounteffects.ForegroundBusy {
+	if extra, err := kstore.AdmitForeground(context.Background(), route, "km-rr-probe-3"); err != nil || extra.Status != gatewayaccounteffects.ForegroundBusy {
 		t.Fatalf("探针后再准入 = %+v err = %v, want busy", extra, err)
 	}
 }

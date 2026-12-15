@@ -297,6 +297,8 @@ func (m AccountModelMapping) Clone() AccountModelMapping {
 // decrypted upstream credentials and therefore never leaves the process:
 // exactly like the Node service, it is only cached process-locally.
 type OpenAIAccountSecret struct {
+	// BackgroundProbeDisabled 是候选账户的生效后台探测开关，供内部调度使用。
+	BackgroundProbeDisabled          bool    `json:"-"`
 	ID                               string  `json:"id"`
 	ConfigRevision                   *int64  `json:"configRevision,omitempty"`
 	DispatchRevision                 *int64  `json:"dispatchRevision,omitempty"`

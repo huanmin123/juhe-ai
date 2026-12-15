@@ -4,12 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"errors"
 	"math"
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/retention"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
 )
 
@@ -162,20 +160,6 @@ func TestW13ePGRecordCleanupPostgresArms(t *testing.T) {
 			t.Fatalf("残余行应 HasMore: %+v %v", result, err)
 		}
 	}
-	// account 批次：空 account/auth 目标直通（直调）。
-	{
-		rec := newPGRecorder()
-		store := newPGTestStore(rec)
-		tx, err := store.Stats.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatalf("begin: %v", err)
-		}
-		deleted, err := store.deletePostgresAccountUsageDataBatch(ctx, tx, retention.ExpiredDeletedAccountTarget{}, 5, kitUpdatedAt)
-		if err != nil || deleted != 0 {
-			t.Fatalf("空目标应零删除: %d %v", deleted, err)
-		}
-		_ = tx.Rollback()
-	}
 	// 分区键删除：空键 / 空 created_at 行直通（直调）。
 	{
 		rec := newPGRecorder()
@@ -192,74 +176,8 @@ func TestW13ePGRecordCleanupPostgresArms(t *testing.T) {
 		}
 		_ = tx.Rollback()
 	}
-	// 账户统计存在性：auth/team chunk 失败与全空直通。
-	{
-		target := retention.ExpiredDeletedAccountTarget{
-			AccountID: "acc-1", SystemAccountID: "sys-1",
-			AuthorizationIDs: []string{"auth-1"}, TeamScopeIDs: []string{"acc-1:team-9"},
-		}
-		runPGStages(t, []pgStage{
-			{"auth stats exists", "scope_type = 'account_authorization'\n        AND scope_id = ANY("},
-			{"team stats exists", "scope_type = 'account_authorization_team'\n        AND scope_id = ANY("},
-		}, func(t *testing.T, stage pgStage) error {
-			rec := newPGRecorder()
-			store := &RecordCleanupStore{
-				Stats:    w13eOpenDecoratedPG(t, rec, w13ePGOptions{failOn: []string{stage.failOn}}),
-				Dataset:  openRecorderPG(rec),
-				Business: openRecorderPG(rec),
-				Now:      kitNow,
-			}
-			ok, err := store.hasPostgresAccountStatsRows(ctx, target)
-			if err == nil && ok {
-				return errors.New("不应存在")
-			}
-			return err
-		})
-		// 全空 → false, nil。
-		{
-			rec := newPGRecorder()
-			store := &RecordCleanupStore{
-				Stats:    openRecorderPG(rec),
-				Dataset:  openRecorderPG(rec),
-				Business: openRecorderPG(rec),
-				Now:      kitNow,
-			}
-			ok, err := store.hasPostgresAccountStatsRows(ctx, retention.ExpiredDeletedAccountTarget{AccountID: "acc-1"})
-			if err != nil || ok {
-				t.Fatalf("无数据应 false: %v %v", ok, err)
-			}
-		}
-	}
 	// final stats：BeginTx 失败、scope 删除失败、清理扣减失败、Commit 失败。
 	{
-		accountTarget := retention.ExpiredDeletedAccountTarget{
-			AccountID: "acc-1", SystemAccountID: "sys-1",
-			AuthorizationIDs: []string{"auth-1"}, TeamScopeIDs: []string{"acc-1:team-9"},
-		}
-		stages := []pgStage{
-			{"scope stats account", "scope_type IN ('account', 'caller_account')"},
-			{"scope stats auth", "scope_type = 'account_authorization' AND scope_id = ANY"},
-			{"scope stats team", "scope_type = 'account_authorization_team' AND scope_id = ANY"},
-			{"job state account", "DELETE FROM juhe_stats.stats_job_state WHERE scope_type IN ('account', 'caller_account')"},
-			{"job state team like", "scope_type = 'account_authorization_team' AND scope_id LIKE"},
-			{"quality scores", "DELETE FROM juhe_stats.account_quality_scores"},
-			{"quality minute", "DELETE FROM juhe_stats.account_quality_minute_stats"},
-			{"auth report", "DELETE FROM juhe_stats.authorization_team_usage_summary_daily WHERE resource_filter_type"},
-			{"job state auth", "DELETE FROM juhe_stats.stats_job_state WHERE scope_type = 'account_authorization' AND scope_id = ANY"},
-			{"job state team", "DELETE FROM juhe_stats.stats_job_state WHERE scope_type = 'account_authorization_team' AND scope_id = ANY"},
-			{"deductions", "DELETE FROM juhe_stats.usage_record_cleanup_deductions"},
-			{"snapshots", "DELETE FROM juhe_stats.account_usage_snapshots"},
-		}
-		runPGStages(t, stages, func(t *testing.T, stage pgStage) error {
-			rec := newPGRecorder()
-			store := &RecordCleanupStore{
-				Stats:    w13eOpenDecoratedPG(t, rec, w13ePGOptions{failOn: []string{stage.failOn}}),
-				Dataset:  openRecorderPG(rec),
-				Business: openRecorderPG(rec),
-				Now:      kitNow,
-			}
-			return store.cleanupPostgresAccountFinalStats(ctx, accountTarget)
-		})
 		// BeginTx / Commit 失败。
 		{
 			rec := newPGRecorder()
@@ -271,9 +189,6 @@ func TestW13ePGRecordCleanupPostgresArms(t *testing.T) {
 			}
 			if err := store.cleanupPostgresAPIKeyFinalStats(ctx, "key-1", "sys-1"); err == nil {
 				t.Fatalf("api key final stats BeginTx 失败应透传")
-			}
-			if err := store.cleanupPostgresAccountFinalStats(ctx, accountTarget); err == nil {
-				t.Fatalf("account final stats BeginTx 失败应透传")
 			}
 		}
 		{
@@ -287,22 +202,6 @@ func TestW13ePGRecordCleanupPostgresArms(t *testing.T) {
 			if err := store.cleanupPostgresAPIKeyFinalStats(ctx, "key-1", "sys-1"); err == nil {
 				t.Fatalf("api key final stats Commit 失败应透传")
 			}
-			if err := store.cleanupPostgresAccountFinalStats(ctx, accountTarget); err == nil {
-				t.Fatalf("account final stats Commit 失败应透传")
-			}
-		}
-		// 授权报表删除空 ids 直通。
-		{
-			rec := newPGRecorder()
-			store := &RecordCleanupStore{Stats: openRecorderPG(rec), Now: kitNow}
-			tx, err := store.Stats.BeginTx(ctx, nil)
-			if err != nil {
-				t.Fatalf("begin: %v", err)
-			}
-			if err := store.deletePostgresAccountAuthorizationReportRows(ctx, tx, nil); err != nil {
-				t.Fatalf("空 ids 不应报错: %v", err)
-			}
-			_ = tx.Rollback()
 		}
 		// runPostgresBatchInTx Begin/Commit 失败。
 		{

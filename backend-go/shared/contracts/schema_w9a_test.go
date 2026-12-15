@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,7 +75,7 @@ func TestW9ABusinessSchemaContract(t *testing.T) {
 // TestW9ABusinessSchemaFrozenEntries freezes the contract version and a
 // set of load-bearing table entries that Gateway owners depend on.
 func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
-	if BusinessSchemaVersion != "business-postgres-gateway-v33" {
+	if BusinessSchemaVersion != "business-postgres-gateway-v34" {
 		t.Fatalf("schema version drifted: %q", BusinessSchemaVersion)
 	}
 	for _, table := range []string{
@@ -483,4 +484,20 @@ func TestW9AJ3BModelCheckSchemaContract(t *testing.T) {
 			t.Fatalf("J3B table %s missing constraints", table)
 		}
 	}
+}
+
+func TestAccountRedactionSchemaContract(t *testing.T) {
+	accounts := BusinessSchema["accounts"]
+	if !slices.Contains(accounts.Columns, "deleted_data_cleared_at") {
+		t.Fatal("accounts redaction marker missing")
+	}
+	for _, def := range accounts.IndexDefinitions {
+		if def.Name == "idx_accounts_deleted_redaction_pending" && !def.Unique &&
+			strings.Join(def.Columns, ",") == "deleted_at,updated_at,id" &&
+			def.Predicate == "deleted_at IS NOT NULL AND deleted_data_cleared_at IS NULL" &&
+			slices.Contains(accounts.Indexes, def.Name) {
+			return
+		}
+	}
+	t.Fatalf("accounts redaction index drifted: %+v", accounts.IndexDefinitions)
 }

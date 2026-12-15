@@ -177,6 +177,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 				authorization_instance_source_account_id = ?,
 				authorization_instance_owner_system_account_id = ?,
 				deleted_at = NULL,
+				deleted_data_cleared_at = NULL,
 				deleted_by = NULL,
 				updated_at = ?
 			WHERE id = ?`),

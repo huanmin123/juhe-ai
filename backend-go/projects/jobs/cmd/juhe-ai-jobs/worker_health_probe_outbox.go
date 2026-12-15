@@ -41,6 +41,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accounthealth"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/circuitstore"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/keymodelrecovery"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/speedfirstrepo"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
@@ -130,13 +131,14 @@ func (s healthProbeOutboxStore) ClaimPendingProbeRequests(ctx context.Context, l
 			return nil, err
 		}
 		row := accounthealth.ProbeOutboxRow{RequestID: requestID, AccountID: accountID, Reason: reason}
-		fence, fenceErr := accounthealth.ParseProbeOutboxSourceFence(sourceFence.String)
+		fence, keyModelFence, fenceErr := accounthealth.ParseProbeOutboxFences(sourceFence.String)
 		if fenceErr != nil {
 			corruptRequestIDs = append(corruptRequestIDs, requestID)
 			s.warnCorruptRow(requestID, accountID, "source_fence", fenceErr)
 			continue
 		}
 		row.SourceFence = fence
+		row.KeyModelFence = keyModelFence
 		if deadlineAt != "" {
 			parsed, parseErr := time.Parse(time.RFC3339Nano, deadlineAt)
 			if parseErr != nil {
@@ -309,6 +311,10 @@ func (a *workerAssembly) wireHealthProbeOutboxFace(getenv func(string) string) (
 	if settlerCloser != nil {
 		a.addCloser(settlerCloser)
 	}
+	keyModelSettler, err := a.wireKeyModelProbeFenceSettler()
+	if err != nil {
+		return nil, err
+	}
 	// D 任务②③：drain 上限/并发已收编为常量（原 env ..._DRAIN_LIMIT /
 	// ..._DRAIN_CONCURRENCY 五源零引用，2026-09-30 C4），堆积告警阈值仍经
 	// env 配置（非法回退默认并 warn）。
@@ -319,6 +325,7 @@ func (a *workerAssembly) wireHealthProbeOutboxFace(getenv func(string) string) (
 		Store:                healthProbeOutboxStore{business: business, logger: a.logger},
 		Boundary:             healthProbeBoundary{business: business},
 		SettleFence:          settler,
+		SettleKeyModelFence:  keyModelSettler,
 		Limit:                defaultProbeOutboxDrainLimit,
 		Concurrency:          defaultProbeOutboxDrainConcurrency,
 		BacklogWarnThreshold: parseProbeOutboxBoundedInt(getenv, probeOutboxBacklogWarnEnvVar, defaultProbeOutboxBacklogWarnThreshold, minProbeOutboxBacklogWarnThreshold, maxProbeOutboxBacklogWarnThreshold, warnInvalidEnv),
@@ -488,4 +495,19 @@ func (a *workerAssembly) wireHealthProbeFenceSettler() (accounthealth.ProbeSourc
 		return err
 	}
 	return settler, store.Close, nil
+}
+
+func (a *workerAssembly) wireKeyModelProbeFenceSettler() (func(context.Context, accounthealth.KeyModelFence, bool) error, error) {
+	if strings.TrimSpace(a.config.RedisURL) == "" {
+		return nil, nil
+	}
+	_, client, err := a.crossProcessState()
+	if err != nil {
+		return nil, err
+	}
+	keys, err := keymodelrecovery.NewRedisKeys(rediscfg.DomainNamespace(rediscfg.CanonicalRedisNamespace(a.config.RedisNamespace), rediscfg.DomainKeyModel))
+	if err != nil {
+		return nil, err
+	}
+	return accounthealth.NewKeyModelFenceSettler(client, keys.Prefix), nil
 }

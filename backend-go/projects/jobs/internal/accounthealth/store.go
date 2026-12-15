@@ -303,7 +303,13 @@ ON CONFLICT (request_id) DO NOTHING RETURNING outcome_id`, outcome.OutcomeID, ou
 	if err == nil && outcome.ErrorCode == "direct_input_invalid" && outcome.NextDueAt != nil {
 		err = s.writeDirectInputSuppressionTx(ctx, tx, outcome)
 	}
-	if err == nil && stateApplied && outcome.Projection != nil {
+	if err == nil && outcome.KeyModelFence != nil {
+		storedOutcome.StateApplied = &stateApplied
+		if stateApplied && outcome.Projection != nil {
+			storedOutcome.Projection = outcome.Projection
+		}
+		err = s.writeOutcomePayloadTx(ctx, tx, storedOutcome)
+	} else if err == nil && stateApplied && outcome.Projection != nil {
 		err = s.writeOutcomePayloadTx(ctx, tx, outcome)
 	}
 	if err != nil {

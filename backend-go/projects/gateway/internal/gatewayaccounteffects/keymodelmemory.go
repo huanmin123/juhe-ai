@@ -65,7 +65,7 @@ type KeyModelForegroundPermit struct {
 type KeyModelRuntimeStore interface {
 	Get(ctx context.Context, capability CapabilityKey) (*KeyModelState, error)
 	RecordFailure(ctx context.Context, intent KeyModelFailureIntent) (KeyModelFailureResult, error)
-	AdmitForeground(ctx context.Context, capability CapabilityKey, attemptID string) (KeyModelAdmissionResult, error)
+	AdmitForeground(ctx context.Context, route GatewayKeyModelCapability, attemptID string) (KeyModelAdmissionResult, error)
 	ReleaseForeground(ctx context.Context, permit KeyModelForegroundPermit) (bool, error)
 	RenewForeground(ctx context.Context, permit KeyModelForegroundPermit) (*KeyModelForegroundPermit, error)
 	RecordMainProbeFailure(ctx context.Context, capability CapabilityKey, permit KeyModelForegroundPermit) error
@@ -389,7 +389,8 @@ func (s *InMemoryKeyModelRuntimeStore) RecordFailure(ctx context.Context, intent
 }
 
 // AdmitForeground implements KeyModelRuntimeStore.
-func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, capability CapabilityKey, attemptID string) (KeyModelAdmissionResult, error) {
+func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, route GatewayKeyModelCapability, attemptID string) (KeyModelAdmissionResult, error) {
+	capability := route.Capability
 	hash, err := CapabilityHash(capability)
 	if err != nil {
 		return KeyModelAdmissionResult{}, err
@@ -413,7 +414,8 @@ func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, capa
 		delete(s.mainFences, hash)
 	}
 	_, fenceActive := s.mainFences[hash]
-	if (hasState && state.DispatchRevision == capability.DispatchRevision && state.Phase != KeyModelPhaseClosed) || fenceActive {
+	blocked := hasState && state.DispatchRevision == capability.DispatchRevision && state.Phase != KeyModelPhaseClosed
+	if !route.BackgroundProbeDisabled && (blocked || fenceActive) {
 		return KeyModelAdmissionResult{Status: ForegroundBlocked, WakeSequence: s.wakes[hash]}, nil
 	}
 	active := s.permits[hash]

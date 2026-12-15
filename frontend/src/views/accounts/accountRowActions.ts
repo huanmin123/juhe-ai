@@ -2,6 +2,7 @@ import type { RowActionItem } from '@/components/rowActions'
 import type { AccountListItem } from '@/types/domain'
 import type { AccountMenuItem } from './accountActionTypes'
 import { accountDisplayName } from './accountBasicFormatters'
+import { accountRemovalNotice } from './accountRemovalMessages'
 import { isAuthorizationInstanceAccount, isAuthorizedAccount } from './accountFormatters'
 import { accountMenuItemsWithClone } from './accountRules'
 
@@ -47,7 +48,7 @@ export function buildAccountRowActions(options: AccountRowActionOptions): RowAct
       label: '删除',
       icon: 'delete',
       tone: 'danger',
-      confirmTitle: `确认删除账户 ${accountDisplayName(account)}？`,
+      confirmTitle: `确认删除账户 ${accountDisplayName(account)}？${accountRemovalNotice}`,
       confirmOkText: '删除'
     })
   }

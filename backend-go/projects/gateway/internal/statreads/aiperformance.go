@@ -228,16 +228,15 @@ func (d *Deps) aiPerformanceSeries(r *http.Request, scope perfScopeState, rng Ra
 	if len(selected) > aiPerformanceSelectedAccountLimit {
 		selected = selected[:aiPerformanceSelectedAccountLimit]
 	}
-	accounts, err := d.explicitAiPerformanceAccounts(r, scope, selected)
+	// 直接复用该作用域和日期范围的小时事实：前缀异步生成，可能尚不存在。
+	hourlyRows, err := d.aiPerformanceHourlyRows(r, scope, selected, firstHour(rng, hourBuckets), lastHour(rng, hourBuckets))
 	if err != nil {
 		return nil, err
 	}
-	var hourlyRows []Row
-	if len(accounts) > 0 {
-		hourlyRows, err = d.aiPerformanceHourlyRows(r, scope, accountIdsOf(accounts), firstHour(rng, hourBuckets), lastHour(rng, hourBuckets))
-		if err != nil {
-			return nil, err
-		}
+	historicalIDs := uniqueNonEmpty(collectColumn(hourlyRows, "scope_id"))
+	accounts, err := d.explicitAiPerformanceHistoricalAccounts(r, scope, selected, historicalIDs)
+	if err != nil {
+		return nil, err
 	}
 	return aiPerformanceSeriesPayload{
 		Range:        rng,
@@ -337,7 +336,25 @@ func (d *Deps) defaultAiPerformanceAccounts(r *http.Request, scope perfScopeStat
 	if err != nil {
 		return nil, err
 	}
-	return d.mergeAiPerformanceStatsWithAccounts(r, scope, candidates)
+	return d.mergeAiPerformanceAccounts(r, scope, candidates, true, candidateIds(candidates))
+}
+
+// explicitAiPerformanceHistoricalAccounts 保留已删除账户的历史趋势；候选接口仍只返回活动账户。
+func (d *Deps) explicitAiPerformanceHistoricalAccounts(r *http.Request, scope perfScopeState, accountIds, historicalIDs []string) ([]aiPerfAccountRow, error) {
+	candidates := make([]aiPerfCandidate, 0, len(accountIds))
+	for _, id := range accountIds {
+		candidates = append(candidates, aiPerfCandidate{ID: id})
+	}
+	merged, err := d.mergeAiPerformanceAccounts(r, scope, candidates, true, historicalIDs)
+	if err != nil {
+		return nil, err
+	}
+	order := make(map[string]int, len(accountIds))
+	for index, id := range accountIds {
+		order[id] = index
+	}
+	sort.SliceStable(merged, func(left, right int) bool { return order[merged[left].ID] < order[merged[right].ID] })
+	return merged, nil
 }
 
 // explicitAiPerformanceAccounts mirrors loadExplicitAiPerformanceAccounts*
@@ -366,11 +383,20 @@ func (d *Deps) explicitAiPerformanceAccounts(r *http.Request, scope perfScopeSta
 // mergeAiPerformanceStatsWithAccounts mirrors the business-database hydration
 // and the zh-CN name ordering of mergeAiPerformanceStatsWithAccountsAsync.
 func (d *Deps) mergeAiPerformanceStatsWithAccounts(r *http.Request, scope perfScopeState, candidates []aiPerfCandidate) ([]aiPerfAccountRow, error) {
+	return d.mergeAiPerformanceAccounts(r, scope, candidates, false, nil)
+}
+
+func (d *Deps) mergeAiPerformanceAccounts(r *http.Request, scope perfScopeState, candidates []aiPerfCandidate, includeDeleted bool, historicalIDs []string) ([]aiPerfAccountRow, error) {
 	ids := uniqueNonEmpty(candidateIds(candidates))
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	visibleFilter, visibleParams := d.aiPerformanceVisibleAccountFilter(scope, rfc3339Millis(d.Now()))
+	// 历史 ID 只能来自当前作用域的排行或所请求时段的小时桶。
+	if includeDeleted && scope.SystemAccountID != globalStatsSystemAccountID && len(historicalIDs) > 0 {
+		visibleFilter = " AND ((accounts.deleted_at IS NOT NULL AND accounts.id IN (" + placeholders(len(historicalIDs)) + ")) OR (" + strings.TrimPrefix(visibleFilter, " AND ") + "))"
+		visibleParams = append(idsToAny(historicalIDs), visibleParams...)
+	}
 	includeAuthorizationLabel := scope.ScopeType == "caller_account" && scope.SystemAccountID != globalStatsSystemAccountID
 	systemAccountNameExpr := "NULL"
 	systemAccountJoin := ""
@@ -408,10 +434,14 @@ func (d *Deps) mergeAiPerformanceStatsWithAccounts(r *http.Request, scope perfSc
 		queryParams = append(queryParams, scope.Domain)
 	}
 	queryParams = append(queryParams, visibleParams...)
+	deletedClause := " AND accounts.deleted_at IS NULL"
+	if includeDeleted {
+		deletedClause = ""
+	}
 	rows, err := d.queryBusiness(r, `
 		SELECT
 			accounts.id,
-			accounts.name,
+			CASE WHEN accounts.deleted_at IS NOT NULL THEN '账户已删除' ELSE accounts.name END AS name,
 			COALESCE(accounts.connection_driver_code, '') AS provider_code,
 			`+systemAccountNameExpr+` AS system_account_name,
 			`+ownerSystemAccountNameExpr+` AS owner_system_account_name,
@@ -420,7 +450,7 @@ func (d *Deps) mergeAiPerformanceStatsWithAccounts(r *http.Request, scope perfSc
 		`+systemAccountJoin+`
 		`+ownerJoin+`
 		WHERE accounts.id IN (`+idPlaceholders+`)
-			AND accounts.deleted_at IS NULL`+domainClause+`
+			`+deletedClause+domainClause+`
 			`+visibleFilter+`
 	`, queryParams...)
 	if err != nil {

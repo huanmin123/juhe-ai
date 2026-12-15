@@ -50,6 +50,8 @@ type GatewayKeyModelCapability struct {
 	AccountID   string
 	Capability  CapabilityKey
 	IsMainProbe bool
+	// BackgroundProbeDisabled 只影响探针派生的屏蔽和恢复，不参与能力标识。
+	BackgroundProbeDisabled bool
 }
 
 // AttemptPreparationStatus mirrors the preparation union tags.
@@ -96,7 +98,7 @@ func PrepareGatewayKeyModelAttempt(ctx context.Context, store KeyModelRuntimeSto
 	if err != nil {
 		return GatewayKeyModelAttemptPreparation{}, err
 	}
-	admission, err := store.AdmitForeground(ctx, input.Route.Capability, input.AttemptID)
+	admission, err := store.AdmitForeground(ctx, input.Route, input.AttemptID)
 	if err != nil {
 		return GatewayKeyModelAttemptPreparation{}, err
 	}
@@ -316,7 +318,8 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 	// Background 不受影响；aborted 跳过失败记账的归因语义由调用面条件承担
 	//（signal.Err() 等），不依赖 ctx 取消。
 	ctx = context.WithoutCancel(ctx)
-	if outcome != KeyModelOutcomeUpstreamNotComplete {
+	// 手动模式保留前台容量约束，但没有可接手共享屏蔽或栅栏的恢复探针。
+	if outcome != KeyModelOutcomeUpstreamNotComplete || a.route.BackgroundProbeDisabled {
 		a.releaseSafely(ctx, outcome)
 		return nil
 	}

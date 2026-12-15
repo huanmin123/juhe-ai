@@ -186,9 +186,9 @@ func ScheduledEntries() []Entry {
 		{
 			JobName: "account-record-cleanup-retry", Category: CategoryScheduled, Kind: "maintenance", DefaultRole: "ingest-worker",
 			SingleOwner: true, LeaseRequired: true,
-			Writes:   []string{"dataset:account_record_cleanup_targets", "stats:usage_record_cleanup_deductions", "usage-catalog:usage_records"},
+			Writes:   []string{"dataset:account_record_cleanup_targets"},
 			GoStatus: GoWired, GoPackage: "cleanuprepo + retention",
-			GoBinding: "RecordCleanupRetryJob.RunAccount + cleanuprepo.RecordCleanupStore（SQLite 全链：targets/分片游标/统计扣减结算；PostgreSQL 全链：CleanupAccountRelatedPostgres/CleanupPendingAccountTargetsPostgres，subtractPostgresUsageStatsRows 扣减家族 + usage_record_cleanup_deductions 台账 + scope stats 清理）",
+			GoBinding: "RecordCleanupRetryJob.RunAccount 分批移除历史账户清理任务标记，不修改历史明细或统计",
 		},
 		{
 			JobName: "api-key-availability-schedule-status-sync", Category: CategoryScheduled, Kind: "maintenance", DefaultRole: "ops-worker",
@@ -331,7 +331,7 @@ func ScheduledEntries() []Entry {
 			SingleOwner: true, LeaseRequired: true,
 			Writes:   []string{"business:accounts", "business:resource_authorizations"},
 			GoStatus: GoWired, GoPackage: "cleanuprepo + retention",
-			GoBinding: "ExpiredDeletedAccountJob + cleanuprepo.DeletedAccountStore（候选/相关记录守卫/物理删除 + 孤儿授权实例扫尾 PG bulk 臂，Node per-grant 同步链不随迁、终态等价）+ 本地 record maintenance 队列投递",
+			GoBinding: "ExpiredDeletedAccountJob + cleanuprepo.DeletedAccountStore（业务库过期清敏及孤儿授权实例扫尾）",
 		},
 		{
 			// Go 新增条目：media_jobs TTL 保留清理（媒体设计 §8.2 清理任务，
@@ -436,8 +436,8 @@ func QueueEntries() []Entry {
 			LeaseRequired: true, Writes: []string{"dataset:api_key_record_cleanup_targets", "stats:usage_record_cleanup_deductions", "usage-catalog:usage_records"},
 			GoStatus: GoWired, GoPackage: "cleanuprepo + retention", GoBinding: "recordmaintenance runner + cleanuprepo 相关清理执行器（PG 扣减链）"},
 		{JobName: "record-maintenance:account_related_cleanup", Category: CategoryMaintenanceTask, Kind: "maintenance", DefaultRole: "ops-worker",
-			LeaseRequired: true, Writes: []string{"dataset:account_record_cleanup_targets", "stats:usage_record_cleanup_deductions", "usage-catalog:usage_records"},
-			GoStatus: GoWired, GoPackage: "cleanuprepo + retention", GoBinding: "recordmaintenance runner + cleanuprepo 相关清理执行器（PG 扣减链）"},
+			LeaseRequired: true, Writes: []string{"dataset:account_record_cleanup_targets"},
+			GoStatus: GoWired, GoPackage: "cleanuprepo + retention", GoBinding: "兼容旧任务，仅移除账户清理任务标记"},
 		{JobName: "record-maintenance:usage_records_cleanup", Category: CategoryMaintenanceTask, Kind: "maintenance", DefaultRole: "ingest-worker",
 			LeaseRequired: true, Writes: []string{"usage-catalog:usage_records"},
 			GoStatus: GoWired, GoPackage: "cleanuprepo + retention", GoBinding: "cleanuprepo.UsageRecordsStore（PG 分区裁剪+行删除；SQLite 分片清理面随 sqlite 形态退役，实现本体属 B6 删臂对象）"},

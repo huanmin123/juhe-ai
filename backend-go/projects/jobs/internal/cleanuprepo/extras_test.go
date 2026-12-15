@@ -49,24 +49,6 @@ func TestCleanupAPIKeyRelatedPostgresBatchError(t *testing.T) {
 	}
 }
 
-// TestCleanupAccountRelatedPostgresBatchError：account 变体同语义。
-func TestCleanupAccountRelatedPostgresBatchError(t *testing.T) {
-	rec := newPGRecorder()
-	store := &RecordCleanupStore{
-		Stats:    openKitFailingRecorderPG(rec, "usage_records"),
-		Dataset:  openRecorderPG(rec),
-		Business: openRecorderPG(rec),
-		Now:      kitNow,
-	}
-	if _, err := store.CleanupAccountRelatedPostgres(context.Background(), retentionTarget()); err == nil {
-		t.Fatalf("批次失败应报错")
-	}
-	last := rec.all()[len(rec.all())-1]
-	if !strings.Contains(last.query, "UPDATE juhe_dataset.account_record_cleanup_targets") {
-		t.Fatalf("末条应为目标错误标记：%s", last.query)
-	}
-}
-
 // TestCleanupPendingAPIKeyTargetsPostgresFailure：失败目标计入 Failed 并标记。
 func TestCleanupPendingAPIKeyTargetsPostgresFailure(t *testing.T) {
 	rec := newPGRecorder()
@@ -87,7 +69,7 @@ func TestCleanupPendingAPIKeyTargetsPostgresFailure(t *testing.T) {
 	}
 }
 
-// TestPostgresExistenceHelpers：hasPostgresAPIKey/Account 行命中与空集合。
+// TestPostgresExistenceHelpers：hasPostgresAPIKey 行命中与空集合。
 func TestPostgresExistenceHelpers(t *testing.T) {
 	rec := newPGRecorder()
 	store := newKitPGRecordStore(rec)
@@ -100,18 +82,6 @@ func TestPostgresExistenceHelpers(t *testing.T) {
 	hit, err = store.hasPostgresAPIKeyUsageRecords(context.Background(), "key-1", "sys-1")
 	if err != nil || hit {
 		t.Fatalf("空录制库 usage = %v, %v", hit, err)
-	}
-	target := retention.ExpiredDeletedAccountTarget{AccountID: "acc-1", SystemAccountID: "sys-1"}
-	hit, err = store.hasPostgresAccountUsageRecords(context.Background(), target)
-	if err != nil || hit {
-		t.Fatalf("空录制库 account usage = %v, %v", hit, err)
-	}
-	// 空目标 → false 且不发查询。
-	empty := &pgRecorder{}
-	emptyStore := newKitPGRecordStore(empty)
-	hit, err = emptyStore.hasPostgresAccountUsageRecords(context.Background(), retention.ExpiredDeletedAccountTarget{})
-	if err != nil || hit || len(empty.all()) != 0 {
-		t.Fatalf("空目标 = %v, %v, %d", hit, err, len(empty.all()))
 	}
 	// 空事务标记 no-op。
 	tx, err := store.Stats.BeginTx(context.Background(), nil)

@@ -680,6 +680,8 @@ confirmation、half-open 和 recovery canary 的初始租约必须一次覆盖�
 - J3b 独立键空间 GC 契约（BUG-0306，2026-10-11）：`account-circuit` 运行态索引的 `closed`/`due` 是 `states`/`escalation` 的派生投影。**过期 CLOSED 墓碑的 GC 不得以索引一致性校验为删除前置**——索引映射缺失的过期墓碑按不可投影垃圾直接回收（mutation/escalation 两脚本的 `cleanup_closed` 与容量驱逐臂），索引映射存在但内容不一致仍响亮失败；索引重建（`begin`）必须以 `states` 为准清扫 `closed`/`due` 中无来源成员，否则重建留下的孤儿会让 GC 永久失败、所有 mutation 被拒（2026-10-10 生产模型检测全量秒拒事故的根因，档案 docs/bug/问题-0306）。
 - Outbox 投影隔离（DR-33，2026-11-05）：主运行态（gateway/jobs，`projection_key=account_circuit_runtime_v1`）与 J3b 运行态（gateway J3b projector，`projection_key=account_circuit_runtime_j3b_v1`）使用不同 Redis namespace，同一个事件必须按两个 projection_key 各写一行；两侧消费者只认领自己的键，禁止共享同一行 Claim/Ack。所有写侧（gateway control-plane store、实例开通、批量转移、重置栅栏，jobs J1 投影与 incident CAS）成对写两行；主消费者（jobs control-plane）与 J3b 消费者各自 ack。J3b projector 首次运行只把主投影中尚未 dispatched 的行幂等复制为 J3b 行；已 dispatched 的事件由 J3b 启动基线覆盖，不重放历史（2026-11-06 生产验证：复制已 dispatched 的旧 incident 事件会因 ledger 已清理而无限 release/retry）。清理任务删除 dispatched 行的语义不变。
 
+jobs 的 `account-circuit-recovery` 以领取请求时确定的 `leaseUntilMs` 为同一次恢复的截止时间；领取和目标解析消耗的时间均计入租期，解析及探针共用剩余租期的截止信号。目标解析结束时租约已到期则不发起上游探测；解析或探针超时均先取消探测工作，再用原任务上下文按 `unknown` 中性结算，租约和结果仍受既有 CAS 围栏约束。任务自身取消继续作为取消错误处理。
+
 ### 7.6 本地单机形态恢复驱动（gateway 进程内，2026-10-08）
 
 §7.4 的生命周期闭环依赖一个后台恢复驱动按期推进到期状态（确认/金丝雀/退避）。在 Redis 共享运行态形态下该职责归 jobs 的 `account-circuit-recovery` 任务族；**历史截面（SQLite 模式，已于 2026-10-25 退役）**：本地单机形态（SQLite + 无 Redis，memory 运行态）下该任务族 fail-closed disabled，而熔断运行态是 gateway 进程内事实——若 gateway 内无替补驱动，账户熔断后永久冻结直到进程重启（PLAN-20261008T113056000Z（已清理，git 历史可溯） 修复的缺口）。现行 Redis 为必填，后台恢复驱动由 jobs 任务族承载；gateway 不装配后台恢复组件，但请求热路径在 `OPEN` 到期时按 §7.1 取得 canary 租约兜底（C308-5），任务被 disabled 时由 `/health` 的 `degraded` 暴露降级。

@@ -293,11 +293,20 @@ func (d *Deps) usageRecordFilters(r *http.Request, scope AccessScope, options us
 		if err != nil {
 			return filters, err
 		}
+		matches := []string{}
 		if len(accountIds) > 0 {
-			clauses = append(clauses, "ur.account_id IN ("+placeholders(len(accountIds))+")")
+			matches = append(matches, "ur.account_id IN ("+placeholders(len(accountIds))+")")
 			params = append(params, idsToAny(accountIds)...)
-		} else {
+		}
+		// 历史记录自身的租户与日期条件约束访问和分区；软删账户按 ID
+		// 在同库业务表判断，既不枚举全库 ID，也不匹配原账户名。
+		if strings.HasPrefix(accountUsageDeletedAccountPlaceholderName, strings.TrimSpace(options.AccountKeyword)) {
+			matches = append(matches, "EXISTS (SELECT 1 FROM "+d.businessTable("accounts")+" deleted_account WHERE deleted_account.id = ur.account_id AND deleted_account.deleted_at IS NOT NULL)")
+		}
+		if len(matches) == 0 {
 			clauses = append(clauses, "1 = 0")
+		} else {
+			clauses = append(clauses, "("+strings.Join(matches, " OR ")+")")
 		}
 	}
 	switch options.Result {
@@ -536,9 +545,13 @@ func (d *Deps) loadBusinessNameMap(r *http.Request, table string, ids []string) 
 	if len(ids) == 0 {
 		return names, nil
 	}
+	nameExpr := "name"
+	if table == "accounts" {
+		nameExpr = "CASE WHEN deleted_at IS NOT NULL THEN '账户已删除' ELSE name END"
+	}
 	for _, chunk := range chunkStrings(ids, 900) {
 		rows, err := d.queryBusiness(r, `
-			SELECT id, name
+			SELECT id, `+nameExpr+` AS name
 			FROM `+d.businessTable(table)+`
 			WHERE id IN (`+placeholders(len(chunk))+`)
 		`, idsToAny(chunk)...)

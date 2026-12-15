@@ -125,6 +125,7 @@ type AuditCaptureContext struct {
 	residentPayloadBytes         int
 	sequenceIndex                int
 	clientRequestPayloadCaptured bool
+	preparedClientRequest        *preparedAuditPayload
 	httpCompletedAtMs            *int64
 	pendingFinalizeInput         *FinalizeAuditInput
 	cancelHTTPListener           func()
@@ -713,28 +714,8 @@ func (c *AuditCaptureContext) prepareStartAttempt(ctx context.Context, input Sta
 		requestPayload.RawBodySizeBytes = &size
 	}
 	var preparedRequest preparedAuditPayload
-	var preparedClient preparedAuditPayload
 	if c.capturePayloadBodies {
 		preparedRequest = c.prepareAuditPayload(requestPayload)
-	}
-	c.mu.Lock()
-	clientRequestPayloadCaptured := c.clientRequestPayloadCaptured
-	c.mu.Unlock()
-	if c.capturePayloadBodies && !clientRequestPayloadCaptured && len(c.input.RawBody) <= c.activeCaptureMaxBytes {
-		client := AuditLogPayloadInput{
-			PartType: AuditPartClientRequest, Headers: c.input.RequestHeaders,
-			HasBody: c.input.RawBody != nil, Body: c.input.RawBody,
-			ContentType:     headerMapValue(c.input.RequestHeaders, "content-type"),
-			ContentEncoding: headerMapValue(c.input.RequestHeaders, "content-encoding"),
-		}
-		if len(client.Body) > 0 {
-			if len(client.Body) <= AuditInlineSha256MaxBytes {
-				client.BodySha256 = sha256Hex(client.Body)
-			}
-			size := len(client.Body)
-			client.RawBodySizeBytes = &size
-		}
-		preparedClient = c.prepareAuditPayload(client)
 	}
 	return func() string {
 		c.BindContext(AuditGatewayContext{ProviderCode: input.Account.ProviderCode})
@@ -794,14 +775,7 @@ func (c *AuditCaptureContext) prepareStartAttempt(ctx context.Context, input Sta
 			state.RequestPayloadCaptured = true
 		}
 		if shouldCapture {
-			if c.enabled && c.capturePayloadBodies && !c.clientRequestPayloadCaptured {
-				c.clientRequestPayloadCaptured = true
-				if len(c.input.RawBody) > c.activeCaptureMaxBytes {
-					c.markResidentPayloadOverflowLocked(len(c.input.RawBody))
-				} else {
-					c.addPreparedAuditPayloadLocked(preparedClient)
-				}
-			}
+			c.addClientRequestPayloadLocked()
 			c.addPreparedAuditPayloadLocked(preparedRequest)
 		}
 		c.mu.Unlock()
@@ -836,7 +810,7 @@ func (c *AuditCaptureContext) CompleteAttempt(tempID string, input CompleteAttem
 		}
 	}
 	if !input.Success {
-		c.hadFailedAttempt = true
+		c.markFailedAttemptLocked()
 	}
 	if c.capturePayloadBodies && !input.Success && state.RequestPayload != nil && !state.RequestPayloadCaptured {
 		pendingRequestPayload = true
@@ -934,7 +908,7 @@ func (c *AuditCaptureContext) RecordFailedDispatchAttempt(input RecordFailedDisp
 	}
 	c.mu.Lock()
 	c.attempts = append(c.attempts, attempt)
-	c.hadFailedAttempt = true
+	c.markFailedAttemptLocked()
 	c.mu.Unlock()
 	return tempID
 }
@@ -1320,28 +1294,42 @@ func (c *AuditCaptureContext) addClientRequestPayloadLocked() {
 		c.markResidentPayloadOverflowLocked(len(rawBody))
 		return
 	}
-	contentType := headerMapValue(c.input.RequestHeaders, "content-type")
-	contentEncoding := headerMapValue(c.input.RequestHeaders, "content-encoding")
 	c.clientRequestPayloadCaptured = true
+	if c.preparedClientRequest != nil {
+		c.addPreparedAuditPayloadLocked(*c.preparedClientRequest)
+		c.preparedClientRequest = nil
+		return
+	}
+	c.addPreparedAuditPayloadLocked(c.prepareClientRequestPayload())
+}
+
+// markFailedAttemptLocked prepares the client projection before publishing the
+// first failure, so a concurrently prepared attempt can commit without doing
+// body work on the outbound boundary. It does not append a payload.
+func (c *AuditCaptureContext) markFailedAttemptLocked() {
+	if !c.hadFailedAttempt && c.capturePayloadBodies && !c.clientRequestPayloadCaptured && len(c.input.RawBody) <= c.activeCaptureMaxBytes {
+		prepared := c.prepareClientRequestPayload()
+		c.preparedClientRequest = &prepared
+	}
+	c.hadFailedAttempt = true
+}
+
+func (c *AuditCaptureContext) prepareClientRequestPayload() preparedAuditPayload {
+	rawBody := c.input.RawBody
 	payload := AuditLogPayloadInput{
-		PartType:        AuditPartClientRequest,
-		Headers:         c.input.RequestHeaders,
-		HasBody:         rawBody != nil,
-		Body:            rawBody,
-		ContentType:     contentType,
-		ContentEncoding: contentEncoding,
+		PartType: AuditPartClientRequest, Headers: c.input.RequestHeaders,
+		HasBody: rawBody != nil, Body: rawBody,
+		ContentType:     headerMapValue(c.input.RequestHeaders, "content-type"),
+		ContentEncoding: headerMapValue(c.input.RequestHeaders, "content-encoding"),
 	}
 	if len(rawBody) > 0 {
-		// DD-D5（2026-10-31）：同 StartAttempt——内联 SHA-256 按 1MB 门跳过
-		// 超限 body（Node sha256BufferIfSmall 语义）；ClientRequestBodySha256
-		// 注释的「体超上限返回空串」由此成立。
 		if len(rawBody) <= AuditInlineSha256MaxBytes {
 			payload.BodySha256 = sha256Hex(rawBody)
 		}
 		size := len(rawBody)
 		payload.RawBodySizeBytes = &size
 	}
-	c.addPayloadLocked(payload)
+	return c.prepareAuditPayload(payload)
 }
 
 // addPayload mirrors addPayload with the retention/overflow bookkeeping.

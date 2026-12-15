@@ -340,7 +340,7 @@ func newChainAccountCircuitServiceOptions(store gatewaycircuit.Store, persist ch
 // accountID，授权键为 "id:authorized:..."）。行缺失视为开启（fail-open：
 // 软删/已消失账户交回既有调度语义，不是账户存在性判定）；列 NOT NULL
 // DEFAULT 1，NULL 不可达，`== 0` 判定天然失败关闭（对齐 keymodelrecovery
-// BackgroundProbeSQLSwitch 注释口径）。
+// BackgroundProbeSQLBatchSwitch 的缺行语义）。
 func newChainBackgroundProbeDisabledLookup(db *sql.DB) func(context.Context, string) (bool, error) {
 	return func(ctx context.Context, accountRuntimeKey string) (bool, error) {
 		accountID := strings.SplitN(accountRuntimeKey, ":", 2)[0]

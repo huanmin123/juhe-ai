@@ -7,19 +7,21 @@ package main
 //（chainKeyModelHealthDispatcher{bridge: resetBridge}）
 // → chain_compose.go engine.KeyModel = chainKeyModelAdmission{healthDispatch}
 // → chain_wiring_w2c.go Prepare 在 admitted attempt 出口 SetDispatcher
-// → attempt main-probe 失败臂 dispatchHealthCheck → adapter（丢弃 fence）
+// → attempt main-probe 失败臂 dispatchHealthCheck → adapter（传递 fence）
 // → accountsRuntimeResetBridge.DispatchAccountHealthCheck → probe-request
 // outbox 行（消费端 jobs J1 Runner，行契约由
 // compose_accounts_reset_dispatch_test.go 覆盖）。
 //
 // 本文件断言两段接缝：
-//   1. adapter 调用穿透到 runtime-reset bridge 的 outbox（fence 丢弃）；
+//   1. adapter 调用穿透到 runtime-reset bridge 的 outbox（精确 fence 编码）；
 //   2. admission 在 admitted attempt 上挂载 dispatcher 且派发真实到达
 //      （真实 memory key-model store + main-probe 臂的确定性派发路径，
 //      ManualScheduler 注入消除 renewal 定时器竞态）。
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -47,15 +49,23 @@ func (d *w2xRecordingDispatcher) DispatchAccountHealthCheck(accountID string, re
 func TestChainKeyModelHealthDispatcherForwardsToResetBridge(t *testing.T) {
 	composed := newResetDispatchComposition(t)
 	bridge, writer := newResetDispatchBridge(t, composed)
-	adapter := chainKeyModelHealthDispatcher{bridge: bridge}
+	adapter := chainKeyModelHealthDispatcher{bridge: bridge.(*accountsRuntimeResetBridge)}
 	adapter.DispatchAccountHealthCheck(resetDispatchTestAccountID, "request_failure",
-		&gatewayaccounteffects.KeyModelFenceReference{OwnerID: "att-w2x"})
+		&gatewayaccounteffects.KeyModelFenceReference{CapabilityHash: strings.Repeat("a", 64), DispatchRevision: 3, OwnerID: "att-w2x"})
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		rows := resetDispatchRows(t, writer)
 		if len(rows) == 1 {
 			if rows[0][0] != resetDispatchTestAccountID || rows[0][1] != "request_failure" {
 				t.Fatalf("unexpected dispatched row: %+v", rows[0])
+			}
+			var raw string
+			if err := writer.db.QueryRow(`SELECT source_fence FROM juhe_business.account_health_probe_request_outbox`).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var envelope chainKeyModelFenceEnvelope
+			if err := json.Unmarshal([]byte(raw), &envelope); err != nil || envelope.Fence.CapabilityHash != strings.Repeat("a", 64) || envelope.Fence.DispatchRevision != 3 || envelope.Fence.OwnerID != "att-w2x" {
+				t.Fatalf("fence envelope = %s, error = %v", raw, err)
 			}
 			break
 		}

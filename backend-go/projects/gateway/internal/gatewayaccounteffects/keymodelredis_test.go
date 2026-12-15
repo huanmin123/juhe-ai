@@ -91,12 +91,12 @@ func TestRedisStoreAdmitReleaseRenewForeground(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 非 CLOSED → blocked。
-	blocked, err := store.AdmitForeground(ctx, capability, "attempt-1")
+	blocked, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-1")
 	if err != nil || blocked.Status != ForegroundBlocked {
 		t.Fatalf("blocked = %+v err = %v", blocked, err)
 	}
 	// foreground admission 幂等（同 attemptId）。
-	first, err := store.AdmitForeground(ctx, capability, "attempt-1")
+	first, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-1")
 	if err != nil || first.Status != ForegroundBlocked {
 		t.Fatalf("second blocked = %+v err = %v", first, err)
 	}
@@ -121,22 +121,22 @@ func TestRedisStoreAdmitBusyAndReleaseWake(t *testing.T) {
 	if !server.Del("juhe-ai:{test-space}:gateway-account-circuit-key-model:state:" + result.State.CapabilityHash) {
 		t.Fatal("state key must exist before deletion")
 	}
-	first, err := store.AdmitForeground(ctx, capabilityZero, "attempt-1")
+	first, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capabilityZero}, "attempt-1")
 	if err != nil || first.Status != ForegroundAdmitted {
 		t.Fatalf("first admit = %+v err = %v", first, err)
 	}
-	second, err := store.AdmitForeground(ctx, capabilityZero, "attempt-2")
+	second, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capabilityZero}, "attempt-2")
 	if err != nil || second.Status != ForegroundAdmitted {
 		t.Fatalf("second admit = %+v err = %v", second, err)
 	}
 	// 占满上限：第 3..KeyModelForegroundLimit 个 permit 均 admitted。
 	for i := 3; i <= KeyModelForegroundLimit; i++ {
-		extra, err := store.AdmitForeground(ctx, capabilityZero, "attempt-"+strconv.Itoa(i))
+		extra, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capabilityZero}, "attempt-"+strconv.Itoa(i))
 		if err != nil || extra.Status != ForegroundAdmitted {
 			t.Fatalf("attempt-%d admit = %+v err = %v", i, extra, err)
 		}
 	}
-	busy, err := store.AdmitForeground(ctx, capabilityZero, "attempt-overflow")
+	busy, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capabilityZero}, "attempt-overflow")
 	if err != nil || busy.Status != ForegroundBusy || busy.WakeSequence != 0 {
 		t.Fatalf("busy = %+v err = %v", busy, err)
 	}
@@ -144,7 +144,7 @@ func TestRedisStoreAdmitBusyAndReleaseWake(t *testing.T) {
 	if released, err := store.ReleaseForeground(ctx, *first.Permit); err != nil || !released {
 		t.Fatalf("release = %v err = %v", released, err)
 	}
-	after, err := store.AdmitForeground(ctx, capabilityZero, "attempt-overflow")
+	after, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capabilityZero}, "attempt-overflow")
 	if err != nil || after.Status != ForegroundAdmitted {
 		t.Fatalf("after release = %+v err = %v", after, err)
 	}
@@ -169,7 +169,7 @@ func TestRedisStoreMainProbeFenceAndJ1(t *testing.T) {
 		t.Fatal(err)
 	}
 	// fence 挡 admission。
-	blocked, err := store.AdmitForeground(ctx, capability, "attempt-2")
+	blocked, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-2")
 	if err != nil || blocked.Status != ForegroundBlocked {
 		t.Fatalf("fence blocked = %+v err = %v", blocked, err)
 	}

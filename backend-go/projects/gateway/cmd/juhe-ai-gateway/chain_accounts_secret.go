@@ -226,6 +226,7 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	}
 
 	secret := &gatewayruntimecache.OpenAIAccountSecret{
+		BackgroundProbeDisabled:          row.BackgroundProbeDisabled,
 		ID:                               row.ID,
 		ConfigRevision:                   chainConfigRevisionOf(row.ConfigRevision),
 		DispatchRevision:                 nullInt64Ptr(row.DispatchRevision),
