@@ -119,7 +119,7 @@ func TestWBRunGetRunFailsClosedOnMalformedCheckEvidence(t *testing.T) {
 	if _, err := store.db.Exec(`INSERT INTO model_check_items (id,run_id,item_key,item_type,status,score,max_score,evidence_summary_json,created_at,updated_at) VALUES ('item-1','run-bad-check','stability','stability','passed',1,100,'[1]','2026-09-07T09:00:00Z','2026-09-07T09:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	runtime := &Runtime{Store: store}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store}
 	if _, _, err := runtime.GetRun(ctx, run.ID); err == nil || !strings.Contains(err.Error(), "must be a JSON object") {
 		t.Fatalf("损坏证据必须失败关闭: err=%v", err)
 	}
@@ -205,7 +205,7 @@ func TestWBRunFullProfilePersistsObservations(t *testing.T) {
 	}))
 	defer server.Close()
 	now := time.Date(2026, 9, 7, 11, 0, 0, 0, time.UTC)
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store: store, OwnerID: "wb-obs-conflict", Now: func() time.Time { return now },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
 			return Target{Endpoint: server.URL, Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 1}, nil

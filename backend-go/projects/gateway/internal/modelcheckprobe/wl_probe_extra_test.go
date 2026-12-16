@@ -803,12 +803,9 @@ func TestWlDistributionPassedKeys(t *testing.T) {
 	}
 }
 
-func TestWlRetryPolicyOptions(t *testing.T) {
-	if options := DefaultRetryOptions(); len(options.AttemptTimeouts) != 3 {
-		t.Fatalf("默认重试档位=%v", options.AttemptTimeouts)
-	}
-	if options := RetryOptionsForProfile("quick"); len(options.AttemptTimeouts) != 3 || options.AttemptTimeouts[0] != 20*time.Second {
-		t.Fatalf("quick 与 full 共享同一重试档位: %v", options.AttemptTimeouts)
+func TestWlDefaultRetryAttempts(t *testing.T) {
+	if DefaultRetryAttempts != 3 {
+		t.Fatalf("DefaultRetryAttempts=%d, want 3", DefaultRetryAttempts)
 	}
 }
 
@@ -820,22 +817,24 @@ func TestWlExecuteWithRetryBranches(t *testing.T) {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
 	})
-	t.Run("零值超时使用默认单次", func(t *testing.T) {
+	t.Run("策略模式默认三次尝试", func(t *testing.T) {
 		transport := &wlStubTransport{status: http.StatusOK, body: `{"model":"gpt-test","choices":[{"message":{"content":"OK-MODEL-CHECK"}}]}`}
-		result, err := ExecuteWithRetry(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: transport}, Timeout: time.Second}, RetryOptions{Now: func() time.Time { return time.Unix(0, 0) }})
-		if err != nil || !result.Success || result.RetryMaxAttempts != 1 {
+		result, err := ExecuteWithRetry(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: transport}, Timeout: time.Second}, RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }})
+		if err != nil || !result.Success || result.RetryAttemptCount != 0 || result.RetryMaxAttempts != DefaultRetryAttempts {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
 	})
-	t.Run("负超时立即失败", func(t *testing.T) {
-		if _, err := ExecuteWithRetry(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example"}, RetryOptions{AttemptTimeouts: []time.Duration{-1}}); err == nil || !strings.Contains(err.Error(), "must be positive") {
+	t.Run("非法阶段预算立即失败", func(t *testing.T) {
+		policy := testTimeoutPolicy()
+		policy.FirstResponse = -1
+		if _, err := ExecuteWithRetry(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example"}, RetryOptions{Policy: policy, MaxAttempts: 2}); err == nil || !strings.Contains(err.Error(), "timeout policy is invalid") {
 			t.Fatalf("err=%v", err)
 		}
 	})
 	t.Run("重试后成功记录状态码", func(t *testing.T) {
 		attempts := 0
 		transport := &wlRetryOnceTransport{attempts: &attempts}
-		result, err := ExecuteWithRetry(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: transport}, Timeout: time.Second}, RetryOptions{AttemptTimeouts: []time.Duration{time.Second, time.Second}, Delay: func(context.Context) error { return nil }, Now: func() time.Time { return time.Unix(0, 0) }})
+		result, err := ExecuteWithRetry(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: transport}, Timeout: time.Second}, RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }})
 		if err != nil || !result.Success {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
@@ -848,23 +847,23 @@ func TestWlExecuteWithRetryBranches(t *testing.T) {
 	})
 	t.Run("延迟失败保留已尝试证据", func(t *testing.T) {
 		transport := &wlStubTransport{status: 500, body: `{"error":"down"}`}
-		result, err := ExecuteWithRetry(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: transport}, Timeout: time.Second}, RetryOptions{AttemptTimeouts: []time.Duration{time.Second, time.Second}, Delay: func(context.Context) error { return errors.New("delay stop") }})
+		result, err := ExecuteWithRetry(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: transport}, Timeout: time.Second}, RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return errors.New("delay stop") }})
 		if err == nil || result.RetryAttemptCount != 0 || len(result.AttemptStatusCodes) != 1 {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
 	})
-	t.Run("默认延迟响应取消", func(t *testing.T) {
+	t.Run("已取消的上下文立即中断", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		transport := &wlStubTransport{status: 500, body: `{}`}
-		_, err := ExecuteWithRetry(ctx, mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: transport}, Timeout: time.Second}, RetryOptions{AttemptTimeouts: []time.Duration{time.Second, time.Second}})
+		_, err := ExecuteWithRetry(ctx, mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: transport}, Timeout: time.Second}, RetryOptions{Policy: testTimeoutPolicy()})
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("已取消的上下文必须中断默认延迟: err=%v", err)
+			t.Fatalf("已取消的上下文必须中断执行: err=%v", err)
 		}
 	})
 	t.Run("200 失败信封不再重试", func(t *testing.T) {
 		transport := &wlStubTransport{status: 200, body: `{"error":{"code":"model_not_found"}}`}
-		result, err := ExecuteWithRetry(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: transport}, Timeout: time.Second}, RetryOptions{AttemptTimeouts: []time.Duration{time.Second, time.Second, time.Second}, Delay: func(context.Context) error { return nil }})
+		result, err := ExecuteWithRetry(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: transport}, Timeout: time.Second}, RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }})
 		if err != nil || result.RetryAttemptCount != 0 {
 			t.Fatalf("HTTP 200 是确定性结果: result=%+v err=%v", result, err)
 		}

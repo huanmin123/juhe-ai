@@ -51,7 +51,7 @@ func TestWBRunStreamDeliversProgressAndPersistsOutcome(t *testing.T) {
 	defer server.Close()
 	now := time.Date(2026, 9, 1, 8, 0, 0, 0, time.UTC)
 	var callbackEvents, sinkEvents []string
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
 		OwnerID: "wb-stream",
 		Now:     func() time.Time { return now },
@@ -220,7 +220,7 @@ func wbRunQualityFailingProbe(t *testing.T, store *Store, projector *QualityProj
 	if sink == nil {
 		sink = func(ProgressEvent) {}
 	}
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:     store,
 		OwnerID:   "wb-health",
 		Projector: projector,
@@ -263,7 +263,7 @@ func TestWBRunStreamEmitsPerProbeAndItemEvents(t *testing.T) {
 	defer server.Close()
 	now := time.Date(2026, 10, 3, 8, 0, 0, 0, time.UTC)
 	var events []ProgressEvent
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
 		OwnerID: "wb-probe-hooks",
 		Now:     func() time.Time { return now },

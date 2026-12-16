@@ -22,7 +22,7 @@ import (
 const questionTestsTable = "model_check_question_tests"
 
 // 测试判定取值，与 schema CHECK 约束一致。request_failed 是"上游请求失败"
-// 的正常结果（重试阶梯耗尽/超时），不是执行器 error。
+// 的正常结果（尝试次数或阶段预算耗尽），不是执行器 error。
 const (
 	TestVerdictPass          = "pass"
 	TestVerdictFail          = "fail"

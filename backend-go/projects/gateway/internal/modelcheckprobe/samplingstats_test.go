@@ -653,7 +653,7 @@ func TestRunSuiteCoreFailureSkipsIdentityAndSampling(t *testing.T) {
 		Protocol:    modelcheckprofile.ProtocolOpenAIResponses,
 		Tokenizer:   deterministicTokenizer{},
 		ModelLimits: deterministicLimits{},
-		Retry:       RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}, Delay: func(context.Context) error { return nil }},
+		Retry:       RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)

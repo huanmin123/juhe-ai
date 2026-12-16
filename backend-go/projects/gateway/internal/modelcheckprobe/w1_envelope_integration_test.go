@@ -411,7 +411,7 @@ func TestW1RunIdentityFamilyRetryDelayErrorStopsEachStage(t *testing.T) {
 		t.Run(test.stage, func(t *testing.T) {
 			transport := &w1IdentityStageTransport{mode: "stage-503:" + test.stage}
 			suite := w1IdentitySuite(transport)
-			suite.Retry = RetryOptions{AttemptTimeouts: []time.Duration{time.Second, time.Second}, Delay: func(context.Context) error { return delayErr }}
+			suite.Retry = RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return delayErr }}
 			_, _, _, err := RunIdentityFamily(context.Background(), suite, time.Second)
 			if !errors.Is(err, delayErr) || transport.requests != test.wantCalls {
 				t.Fatalf("err=%v requests=%d want err=%v requests=%d", err, transport.requests, delayErr, test.wantCalls)
@@ -447,7 +447,7 @@ func TestW1RunQuizFamilyRetryDelayAndEndpointBoundaries(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			suite := quizTestSuite("quick", test.transport)
 			suite.QuizQuestions = quizTestQuestions()
-			suite.Retry = RetryOptions{AttemptTimeouts: []time.Duration{time.Second, time.Second}, Delay: func(context.Context) error { return delayErr }}
+			suite.Retry = RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return delayErr }}
 			_, err := RunQuizFamily(context.Background(), suite, time.Second)
 			if !errors.Is(err, delayErr) || len(test.transport.bodies) != test.wantCalls {
 				t.Fatalf("err=%v requests=%d want err=%v requests=%d", err, len(test.transport.bodies), delayErr, test.wantCalls)

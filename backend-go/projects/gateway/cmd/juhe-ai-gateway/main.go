@@ -261,6 +261,10 @@ func main() {
 	// /model-checks/ 与 /__aisys__/api/{,my-}model-checks/ 四族路由装到任意
 	// mux（3307 兼容别名与主端口根 mux 各装一份）；nil 表示 J3b owner 未装配。
 	var j3bManagementMount func(*http.ServeMux)
+	// 模型检测统一超时策略由 system API 组合根里的唯一 settings store 投影；
+	// holder 在 J3b owner 构造前创建，组合根就绪后绑定共享 store，未绑定或
+	// 读取失败时探针构造与题库测试 fail-closed（见 docs/functions/模型检测设计.md §1.2）。
+	modelCheckTimeouts := &timeoutPolicyHolder{}
 	// R7-A I-H4：题库 handlers 声明提升到 J3b 块外，供 system API 组合根
 	// 就绪后两阶段注入审计 sink（SetAuditSink）；构造仍在 J3b 块内。
 	var questionBankAdmin, questionBankSelf *modelcheckquestionbank.HTTPHandlers
@@ -442,7 +446,7 @@ func main() {
 			fail(fmt.Errorf("create J3b Gateway probe transport: %w", probeTransportErr))
 		}
 		probeHTTPClient := &http.Client{Transport: probeTransport}
-		questionTestRunner := modelcheckowner.NewQuestionTestRunner(businessSource.Resolver(), &gatewaydispatch.ProbeAdapter{Dispatcher: &gatewaydispatch.Dispatcher{Client: probeHTTPClient, KeyModel: keyModelGate, Circuit: probeCircuit, DialGuard: probeURLGuard}})
+		questionTestRunner := modelcheckowner.NewQuestionTestRunner(businessSource.Resolver(), &gatewaydispatch.ProbeAdapter{Dispatcher: &gatewaydispatch.Dispatcher{Client: probeHTTPClient, KeyModel: keyModelGate, Circuit: probeCircuit, DialGuard: probeURLGuard}}, modelCheckTimeouts.Load)
 		questionBankAdmin = modelcheckquestionbank.NewHTTPHandlers(questionBankStore, nil, time.Now, true, questionTestRunner)
 		questionBankSelf = modelcheckquestionbank.NewHTTPHandlers(questionBankStore, nil, time.Now, false, questionTestRunner)
 		quality.SetQuestionBankVerifier(questionBankStore)
@@ -497,6 +501,7 @@ func main() {
 			Build:             businessSource.BuildRequest,
 			BuildScoped:       businessSource.BuildScopedRequest,
 			Dispatcher:        &gatewaydispatch.ProbeAdapter{Dispatcher: &gatewaydispatch.Dispatcher{Client: probeHTTPClient, KeyModel: keyModelGate, Circuit: probeCircuit, DialGuard: probeURLGuard}},
+			TimeoutPolicy:     modelCheckTimeouts.Load,
 			Enforcement:       enforcement,
 			Quality:           quality,
 			Tokenizer:         tokenizer,
@@ -525,13 +530,11 @@ func main() {
 					}
 					return modelcheckowner.RunRequest{TargetType: payload.TargetType, TargetID: payload.TargetID, Model: payload.Model, Profile: payload.Profile, SystemAccountID: payload.SystemAccountID, ActorSystemAccountID: payload.ActorSystemAccountID, ProviderCode: target.ProviderCode, Threshold: payload.Threshold, PenaltyAction: payload.PenaltyAction, ConfigRevision: payload.ConfigRevision, SourceConfigRevision: payload.SourceConfigRevision, SourceDispatchRevision: payload.SourceDispatchRevision, PolicyRevision: payload.PolicyRevision, ProbeSetVersion: payload.ProbeSetVersion, IdentityKey: payload.IdentityKey, DispatchRevision: payload.DispatchRevision}, nil
 				}
-				// RunBudget 是装配期回退预算（payload 未冻结租约 LeaseSeconds=0
-				// 的旧 payload 才用到）：把每次租约内运行封顶在 lease-30s。
-				// claim 逐行冻结 LeaseSeconds 后，执行预算按
-				// ScheduleRunBudget(LeaseSeconds) 逐任务推导，题库感知租约的
-				// 行获得放大预算；LeaseRelease 是属主围栏释放端口，结算未落库
-				// （回写错误/panic）时尽力清租约，避免锁窗拖到自然到期。
-				executor := &modelcheckowner.SchedulerExecutorMux{Runs: &modelcheckowner.SchedulerRunExecutor{Runtime: runtime, Build: build, Recovery: recovery.Complete, Scheduled: source.CompleteScheduled, FailedRuns: store, RunBudget: modelcheckowner.ScheduleRunBudget(source.EffectiveLease()), LeaseRelease: source}, Health: &modelcheckowner.HealthSyncRetryExecutor{Projector: projector}}
+				// 调度租约不再推导 run 总预算：执行期按 lease/3 续租，续租失败
+				// 取消 run（scheduled/recovery 同语义）；LeaseRelease 是属主围栏
+				// 释放端口，结算未落库（回写错误/panic）时尽力清租约，避免锁窗
+				// 拖到自然到期。
+				executor := &modelcheckowner.SchedulerExecutorMux{Runs: &modelcheckowner.SchedulerRunExecutor{Runtime: runtime, Build: build, Recovery: recovery.Complete, Scheduled: source.CompleteScheduled, FailedRuns: store, LeaseRelease: source, LeaseRenew: source}, Health: &modelcheckowner.HealthSyncRetryExecutor{Projector: projector}}
 				return source, executor
 			},
 			// 计划立即执行（D3/D4）：受理快照 -> businessSource.Resolve（恢复类
@@ -997,6 +1000,20 @@ func main() {
 			fail(fmt.Errorf("compose gateway system api: %w", err))
 		}
 		defer composed.Shutdown()
+		// 模型检测统一超时策略：settings store 只由组合根持有，此处先读取一次
+		// 验证启动配置，再把 store 绑定给 holder；之后每个 run 的 Load 都重新
+		// 投影 settings（复用 store 既有缓存），管理面 PATCH 对下一次 run 生效。
+		// 读取失败保留原始错误并终止启动；scheduler supervisor 在本块之后启动，
+		// 因此晚于本注入点，运行期不会看到未绑定策略。
+		timeoutCtx, cancelTimeout := context.WithTimeout(context.Background(), 5*time.Second)
+		if _, timeoutErr := readModelCheckTimeoutPolicy(timeoutCtx, composed.settingsStore); timeoutErr != nil {
+			cancelTimeout()
+			fail(fmt.Errorf("read J3b model check timeout policy: %w", timeoutErr))
+		}
+		cancelTimeout()
+		if attachErr := modelCheckTimeouts.Attach(composed.settingsStore); attachErr != nil {
+			fail(fmt.Errorf("initialize J3b model check timeout policy: %w", attachErr))
+		}
 		// T351 F4 持久化失败计数：producer 三个失败臂（续租失败丢弃、Persist
 		// 写失败、panic 隔离）打点进 log_writer_persist_failures_total，观察
 		// 者构造即预创建 operation 流零值序列。先于下方任何 sink 注入完成

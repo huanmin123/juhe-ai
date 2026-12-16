@@ -201,7 +201,7 @@ func TestRunSuiteQuickIncludesOneTokenIntegrityRound(t *testing.T) {
 		Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
 		EndpointMode:              modelcheckprofile.EndpointModeResponsesJSON,
 		Tokenizer:                 deterministicTokenizer{},
-		Retry:                     RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}, Delay: func(context.Context) error { return nil }},
+		Retry:                     RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +295,7 @@ func TestRunSuiteOnlyRunsTokenForResponsesProfile(t *testing.T) {
 		EndpointMode: modelcheckprofile.EndpointModeMessagesJSON,
 		Tokenizer:    deterministicTokenizer{},
 		ModelLimits:  deterministicLimits{},
-		Retry:        RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond}, Delay: func(context.Context) error { return nil }},
+		Retry:        RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -329,7 +329,7 @@ func TestRunSuiteCoreFailureStopsBeforeExtensionsAndKeepsEvidence(t *testing.T) 
 		Protocol:     modelcheckprofile.ProtocolOpenAIResponses,
 		EndpointMode: modelcheckprofile.EndpointModeResponsesJSON,
 		Tokenizer:    deterministicTokenizer{},
-		Retry:        RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}, Delay: func(context.Context) error { return nil }},
+		Retry:        RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +363,7 @@ func TestRunSuiteFullOrdersBehaviorLongContextBeforeStability(t *testing.T) {
 		EndpointMode: modelcheckprofile.EndpointModeResponsesJSON,
 		Tokenizer:    deterministicTokenizer{},
 		ModelLimits:  deterministicLimits{},
-		Retry:        RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}, Delay: func(context.Context) error { return nil }},
+		Retry:        RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +394,7 @@ func TestRunSuiteStabilityFailureStopsTokenAndPreservesGateEvidence(t *testing.T
 		EndpointMode: modelcheckprofile.EndpointModeResponsesJSON,
 		Tokenizer:    deterministicTokenizer{},
 		ModelLimits:  deterministicLimits{},
-		Retry:        RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}, Delay: func(context.Context) error { return nil }},
+		Retry:        RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)

@@ -57,7 +57,7 @@ func TestR7ARunErrorPathsReachTerminalState(t *testing.T) {
 			server := w14mNewProbeServer(t, func(string) (int, string) { return http.StatusOK, w14mOKResponse("gpt-5.6-sol", "OK-MODEL-CHECK") })
 			store, fp := w14mRuntimeDB(t)
 			fp.disarm()
-			runtime := &Runtime{Store: store, OwnerID: "r7a-terminal", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
+			runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "r7a-terminal", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
 			request := w14mQuickRequest()
 			var runID string
 			request.OnStarted = func(id string) { runID = id }
@@ -218,7 +218,7 @@ func TestR7AProjectTrustFailureEntersHealthRetryChain(t *testing.T) {
 	store, fp := w14mRuntimeDB(t)
 	fp.disarm()
 	store.HealthStatHour = mustHealthStatHourFunc(t, "UTC")
-	runtime := &Runtime{Store: store, OwnerID: "r7a-trust", Tokenizer: runtimeTestTokenizer{}, ModelLimits: runtimeTestModelLimits{}, Now: w14mFrozenNow, Resolve: func(context.Context, RunRequest) (Target, error) {
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "r7a-trust", Tokenizer: runtimeTestTokenizer{}, ModelLimits: runtimeTestModelLimits{}, Now: w14mFrozenNow, Resolve: func(context.Context, RunRequest) (Target, error) {
 		// Target 形态与 TestRuntimeFullRunFormsUniversalEvidenceBothWays 一致：
 		// 携带 provider/profile 使目标落在目录内，full 运行执行完整探针族
 		// （catalog 外目标只跑 protocol_consistency 子集，证据不形成）。

@@ -16,13 +16,11 @@ import (
 )
 
 // qbFakeTestRunner 是提交门禁测试执行器替身：固定返回 pass 结论与账户名，
-// 供挂载层端到端验证 POST /question-bank/test 双前缀可达。
+// 供挂载层端到端验证 POST /question-bank/test 双前缀可达。HTTP 层不再套
+// run 总超时（阶段预算由探针策略负责），因此替身不得要求 ctx 带 deadline。
 type qbFakeTestRunner struct{}
 
-func (qbFakeTestRunner) TestQuestion(ctx context.Context, input modelcheckquestionbank.TestQuestionInput) (modelcheckquestionbank.TestQuestionResult, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		panic("TestQuestion 必须在带截止时间的 ctx 下调用")
-	}
+func (qbFakeTestRunner) TestQuestion(_ context.Context, input modelcheckquestionbank.TestQuestionInput) (modelcheckquestionbank.TestQuestionResult, error) {
 	return modelcheckquestionbank.TestQuestionResult{Verdict: "pass", Alignment: "aligned", AccountName: "测试账户甲", LatencyMs: 42}, nil
 }
 

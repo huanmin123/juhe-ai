@@ -55,25 +55,60 @@ type SchedulerLeaseReleaser interface {
 	ReleaseLease(ctx context.Context, task ScheduleTask, expectedLeaseUntil time.Time) error
 }
 
+// ErrLeaseLost marks a renewal whose row is no longer owned by this worker
+// (taken over, expired, or otherwise fenced out). Database failures wrap their
+// original error instead of this sentinel.
+var ErrLeaseLost = errors.New("J3b scheduler lease lost")
+
+// LeaseRenewalError keeps the original database error while marking the run's
+// failure as a renewal-system failure (status failed, not canceled).
+type LeaseRenewalError struct{ Err error }
+
+func (e *LeaseRenewalError) Error() string {
+	if e == nil || e.Err == nil {
+		return "J3b model check lease renewal failed"
+	}
+	return "J3b model check lease renewal failed: " + e.Err.Error()
+}
+
+func (e *LeaseRenewalError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// SchedulerLeaseRenewer is the optional execution-time renewal port. The
+// executor starts the renewal loop before Build and stops+waits before any
+// terminal write; RenewLease must bound itself so stop cannot hang.
+type SchedulerLeaseRenewer interface {
+	RenewLease(ctx context.Context, task ScheduleTask, lease time.Duration, now time.Time) (time.Time, error)
+	ForgetLease(task ScheduleTask)
+}
+
 // schedulerLeaseReleaseTimeout 是结算未落库后尽力释放租约的独立后台超时
 // 窗口：不随任务 ctx 取消（任务 ctx 恰是常见的失败原因），失败只记日志。
 const schedulerLeaseReleaseTimeout = 15 * time.Second
 
 // releaseLeaseBestEffort 用独立后台超时上下文尽力释放本属主租约。到期上界
-// =执行开始时刻+payload 冻结租约秒数；payload 未冻结租约（LeaseSeconds<=0，
-// 旧 payload 或健康重试任务）时跳过，等待租约自然到期。失败只记日志不上
-// 抛——释放是缓解措施，失败路径的语义仍是租约到期后自然重试。
+// 优先取 payload 冻结租约（执行开始+LeaseSeconds）；旧 payload 未冻结租约时
+// 传零值，由 source 的内存 lease token（claim/renew 最新到期值）提供上界。
+// 健康重试任务不持有 Business 租约，直接跳过。失败只记日志不上抛——释放是
+// 缓解措施，失败路径的语义仍是租约到期后自然重试。
 func releaseLeaseBestEffort(releaser SchedulerLeaseReleaser, task ScheduleTask, executionStartedAt time.Time) {
-	if releaser == nil {
+	if releaser == nil || task.Kind == SchedulerHealthRetry {
 		return
 	}
 	var payload ScheduledPayload
-	if err := json.Unmarshal(task.Payload, &payload); err != nil || payload.LeaseSeconds <= 0 {
+	if err := json.Unmarshal(task.Payload, &payload); err != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), schedulerLeaseReleaseTimeout)
 	defer cancel()
-	expectedLeaseUntil := executionStartedAt.Add(time.Duration(payload.LeaseSeconds) * time.Second)
+	expectedLeaseUntil := time.Time{}
+	if payload.LeaseSeconds > 0 {
+		expectedLeaseUntil = executionStartedAt.Add(time.Duration(payload.LeaseSeconds) * time.Second)
+	}
 	if err := releaser.ReleaseLease(ctx, task, expectedLeaseUntil); err != nil {
 		slog.Error("J3b 属主围栏租约释放失败（等待租约自然到期）", "kind", task.Kind, "task_id", task.ID, "err", err.Error())
 	}
@@ -310,8 +345,9 @@ func (s *Scheduler) Run(ctx context.Context) error {
 // terminal state: batch callers rely on that for cancellation draining, not
 // for capacity accounting. Each task owns its own completion/failure fence;
 // one slow or failed probe does not serialize unrelated work until the cap is
-// reached (scheduled/recovery runs are additionally bounded by their per-task
-// payload-derived RunBudget, health retries are pure durable projections).
+// reached (scheduled/recovery runs are bounded by the shared probe phase
+// budgets, while the lease renewal loop keeps their Business lease alive;
+// health retries are pure durable projections).
 // Execution errors are persisted through lifecycle.Fail for retry. When a
 // task panics, the fence also best-effort releases the owner-fenced lease
 // (SchedulerLeaseReleaser) because the settlement never landed. Every error

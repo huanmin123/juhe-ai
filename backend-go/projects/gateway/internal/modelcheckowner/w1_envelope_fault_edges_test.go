@@ -276,7 +276,11 @@ func w1OwnerSeedSchedule(t *testing.T, db *sql.DB, leaseOwner, leaseUntil string
 	if _, err := db.Exec(`INSERT INTO accounts (id,system_account_id,connection_driver_code,config_revision,dispatch_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,availability_schedule_json,schedulable,fallback_enabled,super_priority_enabled) VALUES ('acct','sys','gpt',4,7,NULL,NULL,'active',NULL,'', 1,0, 0)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,profile,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,updated_at) VALUES ('sch',1,'sys','acct','gpt-6-luna',30,'quick',70,'fallback',10,'[]', 1,?,?,?,NULL,NULL,NULL,'')`, now.Add(-time.Minute).Format(time.RFC3339Nano), leaseOwner, leaseUntil); err != nil {
+	// 空租约必须写 NULL：lease_until 在生产是 timestamptz，空串会在
+	// ::timestamptz 比较处报 invalid input syntax。
+	ownerArg := sql.NullString{String: leaseOwner, Valid: leaseOwner != ""}
+	untilArg := sql.NullString{String: leaseUntil, Valid: leaseUntil != ""}
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,profile,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,updated_at) VALUES ('sch',1,'sys','acct','gpt-6-luna',30,'quick',70,'fallback',10,'[]', 1,?,?,?,NULL,NULL,NULL,'')`, now.Add(-time.Minute).Format(time.RFC3339Nano), ownerArg, untilArg); err != nil {
 		t.Fatal(err)
 	}
 }

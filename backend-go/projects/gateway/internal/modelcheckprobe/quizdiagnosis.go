@@ -39,7 +39,7 @@ type QuizKeyPointResult struct {
 
 // QuizDiagnosis 是提交门禁单题诊断的聚合结果。Verdict 取值
 // pass|fail|invalid|request_failed（invalid = 200 但 JSON 非法或结论不可
-// 判；request_failed = 重试阶梯耗尽/超时的家族终态）。
+// 判；request_failed = 尝试次数或阶段预算耗尽的家族终态）。
 type QuizDiagnosis struct {
 	Verdict         string
 	Alignment       string
@@ -73,7 +73,7 @@ func RunQuizDiagnosis(ctx context.Context, input Suite, timeout time.Duration) (
 	if upstreamMode == "" {
 		upstreamMode = modelcheckprofile.EndpointModeForProtocol(upstreamProtocol, stream)
 	}
-	run, familyTerminal := input.quizFamilyRunner(timeout)
+	run, familyTerminal := input.familyRunner(timeout)
 	var latencyMs int64
 	answerRequest, answerErr := input.tunedBasic(input.Model, question.Question, upstreamMode, stream, quizMaxOutputTokens, 0)
 	if answerErr != nil {
@@ -183,7 +183,7 @@ func parseQuizKeyPointResults(value any) []QuizKeyPointResult {
 	return results
 }
 
-// quizDiagnosisRequestFailed 把家族终态（重试阶梯耗尽/超时）转成正常结果：
+// quizDiagnosisRequestFailed 把家族终态（尝试次数或阶段预算耗尽）转成正常结果：
 // verdict=request_failed，alignment 归 unknown（响应契约枚举无空串，与
 // parseQuizDiagnosis 的缺失归一口径一致），HTTPStatus/ErrorMessage（截断）
 // 留证，不返回 error。

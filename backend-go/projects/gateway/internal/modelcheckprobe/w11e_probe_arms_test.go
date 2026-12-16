@@ -154,14 +154,27 @@ func TestW11ERetryAndEvidenceArms(t *testing.T) {
 	if withRetries.Evidence["retryAttemptCount"] != 2 || withRetries.Evidence["retryMaxAttempts"] != 3 {
 		t.Fatalf("重试证据=%+v", withRetries.Evidence)
 	}
+	// A single phase-budget timeout must still expose the attempt detail even
+	// though no retry happened; an ordinary single-attempt quality result keeps
+	// the historical no-attempts shape so the UI keeps rendering its score.
+	withTimeout := withRetryEvidence(Evaluation{Kind: "behavior_probe", Status: "skipped", Evidence: map[string]any{}}, Result{
+		HTTPStatus: 200, Incomplete: true, TimeoutPhase: string(TimeoutPhaseFirstSemantic),
+		SemanticResultSeen: false, AttemptDetails: []AttemptDetail{{HTTPStatus: 200, TimeoutPhase: string(TimeoutPhaseFirstSemantic)}},
+	})
+	if attempts, ok := withTimeout.Evidence["attempts"].([]map[string]any); !ok || len(attempts) != 1 {
+		t.Fatalf("单次阶段预算超时必须保留 attempts: %v", withTimeout.Evidence["attempts"])
+	}
+	if _, exists := withTimeout.Evidence["retryAttemptCount"]; !exists {
+		t.Fatal("单次阶段预算超时必须保留 retryAttemptCount=0 字段")
+	}
 	waits, ok := withRetries.Evidence["retryWaitMilliseconds"].([]int64)
 	if !ok || len(waits) != 2 || waits[0] != 1000 {
 		t.Fatalf("等待毫秒=%v", withRetries.Evidence["retryWaitMilliseconds"])
 	}
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := defaultRetryDelay(canceled, 1); err == nil {
-		t.Fatal("canceled 重试延迟必须返回错误")
+	for i := 0; i < 32; i++ {
+		if wait := randomRetryWait(); wait < retryWaitMin || wait > retryWaitMax {
+			t.Fatalf("retry wait %v outside [%v,%v]", wait, retryWaitMin, retryWaitMax)
+		}
 	}
 	skip := protocolScopedSkip("token_integrity")
 	if skip.Kind != "token_integrity" || skip.Status != "skipped" {

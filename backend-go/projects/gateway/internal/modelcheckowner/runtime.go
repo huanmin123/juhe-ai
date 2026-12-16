@@ -63,6 +63,11 @@ type Target struct {
 
 type Resolver func(context.Context, RunRequest) (Target, error)
 
+// TimeoutPolicySource reads the shared gateway timeout projection once per
+// run after claim. A nil source or a read error is fail-closed; the owner must
+// never fall back to a local timeout ladder.
+type TimeoutPolicySource func(context.Context) (modelcheckprobe.TimeoutPolicy, error)
+
 // Runtime is the Gateway-owned basic probe execution path. It deliberately
 // requires an injected resolver so credential/source reads remain inside the
 // Gateway owner and never become an HTTP or Node dependency.
@@ -78,6 +83,7 @@ type Runtime struct {
 	Lease             time.Duration
 	OnEvent           func(ProgressEvent)
 	Dispatcher        modelcheckprobe.DispatcherPort
+	TimeoutPolicy     TimeoutPolicySource
 	// QuestionBank 解析题库题目（approved 过滤）。nil 且请求配置了
 	// customQuestionIds 时，题库家族仍按 QuizRequested=true 执行并产出
 	// quiz_questions_unavailable 的 skipped 项（不进分母、不扣分）。
@@ -86,6 +92,35 @@ type Runtime struct {
 	// finalizeWriteTimeout。终态兜底写（MarkRunFailedTerminal/MarkHealthSync）
 	// 不使用该预算，见 recoveryWriteContext。
 	finalizeTimeout time.Duration
+}
+
+// timeoutPolicyReadTimeout bounds the one settings read per run. It is
+// independent from the probe phase budgets and never extends them.
+const timeoutPolicyReadTimeout = 5 * time.Second
+
+func (s *Runtime) loadTimeoutPolicy(ctx context.Context) (modelcheckprobe.TimeoutPolicy, error) {
+	if s == nil || s.TimeoutPolicy == nil {
+		return modelcheckprobe.TimeoutPolicy{}, errors.New("J3b timeout policy source is not configured")
+	}
+	readCtx, cancel := context.WithTimeout(ctx, timeoutPolicyReadTimeout)
+	defer cancel()
+	policy, err := s.TimeoutPolicy(readCtx)
+	if err != nil {
+		return modelcheckprobe.TimeoutPolicy{}, fmt.Errorf("read J3b timeout policy: %w", err)
+	}
+	if err := policy.Validate(); err != nil {
+		return modelcheckprobe.TimeoutPolicy{}, err
+	}
+	return policy, nil
+}
+
+func timeoutPolicyEvidence(policy modelcheckprobe.TimeoutPolicy) map[string]any {
+	return map[string]any{
+		"firstResponseSeconds": int64(policy.FirstResponse / time.Second),
+		"streamIdleSeconds":    int64(policy.StreamIdle / time.Second),
+		"firstSemanticSeconds": int64(policy.FirstSemantic / time.Second),
+		"nonStreamSeconds":     int64(policy.NonStream / time.Second),
+	}
 }
 
 func (s *Runtime) Run(ctx context.Context, request RunRequest) (RunResult, error) {
@@ -383,13 +418,15 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		return s.finishFailure(ctx, runID, input, claim, now, fmt.Errorf("resolve J3b custom quiz questions: %w", quizErr))
 	}
 	probeModel := upstreamModel
-	// 题库阶梯四条触发链全装配（2026-12-07 第二次裁决）：manual /
-	// schedule_now / scheduled（计划）/ quality_recovery（恢复）统一装配
-	// 90/180/300 题库阶梯，另有题库测试链。计划/恢复链的租约与执行预算
-	// 同源推导：租约=LeaseForQuestions(题量)（claim 逐行写入并冻结进
-	// payload 的 LeaseSeconds），预算=ScheduleRunBudget(租约)（scheduler_
-	// executor 逐任务推导），题库最坏时长装得下，不再回落探针阶梯。
-	probeSuite := modelcheckprobe.Suite{Endpoint: target.Endpoint, ProviderCode: target.ProviderCode, ProviderProtocolProfileID: target.ProviderProtocolProfileID, Headers: target.Headers, Model: probeModel, RequestModel: request.Model, ModelMappingApplied: probeModel != request.Model, Profile: request.Profile, Protocol: target.Protocol, UpstreamProtocol: target.UpstreamProtocol, EndpointMode: target.EndpointMode, UpstreamEndpointMode: target.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), target.SupportedEndpointModes...), SupportedModels: append([]string(nil), target.SupportedModels...), Tokenizer: s.Tokenizer, ModelLimits: s.ModelLimits, Retry: modelcheckprobe.RetryOptionsForProfile(request.Profile), QuizRetry: modelcheckprobe.QuizRetryOptions(), QuizRequested: quizRequested, QuizQuestions: quizQuestions, TimeoutPenalty: request.TimeoutPenaltyEnabled}
+	// One settings projection per run, read after claim and before any probe.
+	// A read failure is fail-closed and never falls back to a local timeout.
+	timeoutPolicy, policyErr := s.loadTimeoutPolicy(heartbeatCtx)
+	if policyErr != nil {
+		heartbeatCancel()
+		<-heartbeatDone
+		return s.finishFailure(ctx, runID, input, claim, now, policyErr)
+	}
+	probeSuite := modelcheckprobe.Suite{Endpoint: target.Endpoint, ProviderCode: target.ProviderCode, ProviderProtocolProfileID: target.ProviderProtocolProfileID, Headers: target.Headers, Model: probeModel, RequestModel: request.Model, ModelMappingApplied: probeModel != request.Model, Profile: request.Profile, Protocol: target.Protocol, UpstreamProtocol: target.UpstreamProtocol, EndpointMode: target.EndpointMode, UpstreamEndpointMode: target.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), target.SupportedEndpointModes...), SupportedModels: append([]string(nil), target.SupportedModels...), Tokenizer: s.Tokenizer, ModelLimits: s.ModelLimits, Retry: modelcheckprobe.RetryOptions{Policy: timeoutPolicy, MaxAttempts: modelcheckprobe.DefaultRetryAttempts}, QuizRequested: quizRequested, QuizQuestions: quizQuestions, TimeoutPenalty: request.TimeoutPenaltyEnabled}
 	probeSuite.Dispatcher = s.Dispatcher
 	probeSuite.Client = target.Client
 	// 逐探针进度事件：只转发 modelcheckprobe 的真实 hook（每个带标签探针
@@ -412,7 +449,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	}
 	probeSuite.Capability = keymodelruntime.Capability{CredentialSourceAccountID: credentialSourceID, KeyFingerprint: credentialSourceID, ClientModel: request.Model, ClientEndpointFamily: clientEndpointFamily, FinalUpstreamModel: probeModel, UpstreamEndpointMode: upstreamEndpointMode, DispatchRevision: target.DispatchRevision}
 	if request.TrustedComparison {
-		comparisonSuite := &modelcheckprobe.Suite{Endpoint: comparisonTarget.Endpoint, ProviderCode: comparisonTarget.ProviderCode, ProviderProtocolProfileID: comparisonTarget.ProviderProtocolProfileID, Headers: comparisonTarget.Headers, Model: comparisonTarget.UpstreamModel, RequestModel: request.Model, ModelMappingApplied: comparisonTarget.UpstreamModel != request.Model, Profile: request.Profile, Protocol: comparisonTarget.Protocol, UpstreamProtocol: comparisonTarget.UpstreamProtocol, EndpointMode: comparisonTarget.EndpointMode, UpstreamEndpointMode: comparisonTarget.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), comparisonTarget.SupportedEndpointModes...), SupportedModels: append([]string(nil), comparisonTarget.SupportedModels...), Dispatcher: s.Dispatcher, Tokenizer: s.Tokenizer, ModelLimits: s.ModelLimits, Retry: modelcheckprobe.RetryOptionsForProfile(request.Profile)}
+		comparisonSuite := &modelcheckprobe.Suite{Endpoint: comparisonTarget.Endpoint, ProviderCode: comparisonTarget.ProviderCode, ProviderProtocolProfileID: comparisonTarget.ProviderProtocolProfileID, Headers: comparisonTarget.Headers, Model: comparisonTarget.UpstreamModel, RequestModel: request.Model, ModelMappingApplied: comparisonTarget.UpstreamModel != request.Model, Profile: request.Profile, Protocol: comparisonTarget.Protocol, UpstreamProtocol: comparisonTarget.UpstreamProtocol, EndpointMode: comparisonTarget.EndpointMode, UpstreamEndpointMode: comparisonTarget.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), comparisonTarget.SupportedEndpointModes...), SupportedModels: append([]string(nil), comparisonTarget.SupportedModels...), Dispatcher: s.Dispatcher, Tokenizer: s.Tokenizer, ModelLimits: s.ModelLimits, Retry: modelcheckprobe.RetryOptions{Policy: timeoutPolicy, MaxAttempts: modelcheckprobe.DefaultRetryAttempts}}
 		comparisonSuite.Client = comparisonTarget.Client
 		comparisonSourceID := comparisonTarget.CredentialSourceAccountID
 		if comparisonSourceID == "" {
@@ -433,7 +470,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		}
 		probeSuite.Comparison = comparisonSuite
 	}
-	items, probeErr := modelcheckprobe.RunSuite(heartbeatCtx, probeSuite, lease)
+	items, probeErr := modelcheckprobe.RunSuite(heartbeatCtx, probeSuite, 0)
 	heartbeatCancel()
 	<-heartbeatDone
 	var heartbeatErr error
@@ -543,7 +580,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	} else if mappingStatus == "undeclared_mismatch" {
 		trustReport.ReasonCodes = appendReason(trustReport.ReasonCodes, "undeclared_response_model_mismatch")
 	}
-	resultSummary := map[string]any{"evaluations": items, "score": score, "maxScore": 100, "level": level, "trustReport": trustReport, "modelCheckUnverified": modelCheckUnverified}
+	resultSummary := map[string]any{"evaluations": items, "score": score, "maxScore": 100, "level": level, "trustReport": trustReport, "modelCheckUnverified": modelCheckUnverified, "timeoutPolicy": timeoutPolicyEvidence(timeoutPolicy)}
 	if detectionScope != "" {
 		resultSummary["detectionScope"] = detectionScope
 	}
@@ -701,8 +738,9 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		"modelCheckUnverified": modelCheckUnverified,
 		// 恢复门槛输入：quick 与 full 的证据要求不同，hardFailure 独立于
 		// 分数阻止恢复（hardFailure 缺键按无硬失败处理）。
-		"profile":     request.Profile,
-		"hardFailure": hardQualityFailure,
+		"profile":       request.Profile,
+		"hardFailure":   hardQualityFailure,
+		"timeoutPolicy": timeoutPolicyEvidence(timeoutPolicy),
 		"qualityDecisionSuppressedReason": func() string {
 			if modelCheckUnverified {
 				return "未形成质量判定证据"
@@ -1043,8 +1081,19 @@ func (s *Runtime) finishFailure(ctx context.Context, runID string, input InputRe
 	message := cause.Error()
 	status := RunFailed
 	if errors.Is(ctx.Err(), context.Canceled) {
-		status = RunCanceled
-		message = "J3b model check canceled without quality evidence"
+		causeErr := context.Cause(ctx)
+		var renewalErr *LeaseRenewalError
+		switch {
+		case errors.Is(causeErr, ErrLeaseLost):
+			status = RunFailed
+			message = "J3b model check lease lost"
+		case errors.As(causeErr, &renewalErr):
+			status = RunFailed
+			message = renewalErr.Error()
+		default:
+			status = RunCanceled
+			message = "J3b model check canceled without quality evidence"
+		}
 	}
 	payload, _ := json.Marshal(map[string]any{"success": false, "error": message})
 	item := ItemRecord{ID: runID + "-item-0001", RunID: runID, ItemKey: "target.execution", ItemType: "execution", Status: ItemFailed, Score: 0, MaxScore: 100, EvidenceSummary: fmt.Sprintf(`{"message":%q}`, message), ErrorMessage: message}

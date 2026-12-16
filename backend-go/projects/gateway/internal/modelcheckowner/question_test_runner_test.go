@@ -77,7 +77,7 @@ func (t *qbTestRoundTripper) RoundTrip(request *http.Request) (*http.Response, e
 // Resolve 的分支守卫跳过比对）。
 func TestQuestionTestRunnerResolveContract(t *testing.T) {
 	resolver := &fakeQuestionTestResolver{target: questionTestTarget()}
-	runner := NewQuestionTestRunner(resolver.Resolve, nil)
+	runner := NewQuestionTestRunner(resolver.Resolve, nil, testTimeoutPolicySource)
 	input := modelcheckquestionbank.TestQuestionInput{
 		SystemAccountID: "sys-actor", AccountID: "acct-9", Model: "public-model",
 		QuestionText: "题面。", ReferenceAnswer: "答案。",
@@ -98,7 +98,7 @@ func TestQuestionTestRunnerResolveContract(t *testing.T) {
 
 	// Resolve error 原样返回（"无法执行"语义，由题库 HTTP 层映射 400）。
 	failing := &fakeQuestionTestResolver{err: context.DeadlineExceeded}
-	_, err := NewQuestionTestRunner(failing.Resolve, nil).TestQuestion(context.Background(), input)
+	_, err := NewQuestionTestRunner(failing.Resolve, nil, testTimeoutPolicySource).TestQuestion(context.Background(), input)
 	if err == nil {
 		t.Fatal("resolve error 必须原样上抛")
 	}
@@ -113,7 +113,7 @@ func TestQuestionTestRunnerSuiteAssembly(t *testing.T) {
 		SystemAccountID: "sys-actor", AccountID: "acct-9", Model: "public-model",
 		QuestionText: "题面。", ReferenceAnswer: "答案。", KeyPoints: []string{"要点"},
 	}
-	suite := runner.suiteFor(questionTestTarget(), input)
+	suite := runner.suiteFor(questionTestTarget(), input, testTimeoutPolicy())
 	if suite.Model != "upstream-mapped-model" || suite.RequestModel != "public-model" || !suite.ModelMappingApplied {
 		t.Fatalf("model mapping = %q/%q/%v", suite.Model, suite.RequestModel, suite.ModelMappingApplied)
 	}
@@ -124,19 +124,8 @@ func TestQuestionTestRunnerSuiteAssembly(t *testing.T) {
 	if question.Question != "题面。" || question.ReferenceAnswer != "答案。" || len(question.KeyPoints) != 1 || question.KeyPoints[0] != "要点" {
 		t.Fatalf("quiz question = %+v", question)
 	}
-	if len(suite.Retry.AttemptTimeouts) != len(modelcheckprobe.RetryOptionsForProfile("quick").AttemptTimeouts) {
-		t.Fatalf("retry 必须取 quick 档: %+v", suite.Retry)
-	}
-	// QuizRetry 必须装配题库阶梯钉值（本链路两跳全走 executeQuiz，
-	// quizRetryPolicy 命中 QuizRetry；Retry 仅作零值回退兜底）。
-	wantQuizRetry := modelcheckprobe.QuizRetryOptions()
-	if len(suite.QuizRetry.AttemptTimeouts) != len(wantQuizRetry.AttemptTimeouts) {
-		t.Fatalf("quizRetry 必须取题库阶梯: %+v", suite.QuizRetry)
-	}
-	for index, timeout := range wantQuizRetry.AttemptTimeouts {
-		if suite.QuizRetry.AttemptTimeouts[index] != timeout {
-			t.Fatalf("quizRetry[%d]=%v, want %v", index, suite.QuizRetry.AttemptTimeouts[index], timeout)
-		}
+	if suite.Retry.Policy != testTimeoutPolicy() || suite.Retry.MaxAttempts != modelcheckprobe.DefaultRetryAttempts {
+		t.Fatalf("retry 必须复用目标 run 的统一策略: %+v", suite.Retry)
 	}
 	if suite.Dispatcher != nil {
 		t.Fatal("nil dispatcher 必须原样传递（probe 回退直连）")
@@ -160,7 +149,7 @@ func TestQuestionTestRunnerSuiteAssembly(t *testing.T) {
 	explicit.SourceEndpointFamily = "openai_responses"
 	explicit.UpstreamEndpointMode = ""
 	explicit.UpstreamProtocol = "openai_responses"
-	explicitCapability := runner.suiteFor(explicit, input).Capability
+	explicitCapability := runner.suiteFor(explicit, input, testTimeoutPolicy()).Capability
 	if explicitCapability.CredentialSourceAccountID != "acct-source" || explicitCapability.KeyFingerprint != "acct-source" {
 		t.Fatalf("显式 credential source 必须优先: %+v", explicitCapability)
 	}
@@ -173,7 +162,7 @@ func TestQuestionTestRunnerSuiteAssembly(t *testing.T) {
 	// 相同模型（无映射）时 ModelMappingApplied 必须为 false。
 	same := questionTestTarget()
 	same.UpstreamModel = "public-model"
-	unmapped := runner.suiteFor(same, input)
+	unmapped := runner.suiteFor(same, input, testTimeoutPolicy())
 	if unmapped.ModelMappingApplied {
 		t.Fatal("无映射时 ModelMappingApplied 必须为 false")
 	}
@@ -185,7 +174,7 @@ func TestQuestionTestRunnerEndToEnd(t *testing.T) {
 	transport := &qbTestRoundTripper{}
 	resolver := &fakeQuestionTestResolver{target: questionTestTarget()}
 	resolver.target.Client = &http.Client{Transport: transport}
-	runner := NewQuestionTestRunner(resolver.Resolve, nil)
+	runner := NewQuestionTestRunner(resolver.Resolve, nil, testTimeoutPolicySource)
 	result, err := runner.TestQuestion(context.Background(), modelcheckquestionbank.TestQuestionInput{
 		SystemAccountID: "sys-actor", AccountID: "acct-9", Model: "public-model",
 		QuestionText: "题面。", ReferenceAnswer: "答案。", KeyPoints: []string{"要点"},
@@ -220,7 +209,7 @@ func TestQuestionTestRunnerEndToEnd(t *testing.T) {
 	anonymous := questionTestTarget()
 	anonymous.TargetName = ""
 	anonymous.Client = &http.Client{Transport: transport}
-	fallback := NewQuestionTestRunner((&fakeQuestionTestResolver{target: anonymous}).Resolve, nil)
+	fallback := NewQuestionTestRunner((&fakeQuestionTestResolver{target: anonymous}).Resolve, nil, testTimeoutPolicySource)
 	result, err = fallback.TestQuestion(context.Background(), modelcheckquestionbank.TestQuestionInput{SystemAccountID: "sys", AccountID: "acct-fallback", Model: "public-model", QuestionText: "回退题面。", ReferenceAnswer: "回退答案。"})
 	if err != nil {
 		t.Fatalf("fallback test: %v", err)
@@ -262,7 +251,7 @@ func TestQuestionTestRunnerDispatchCapabilityContract(t *testing.T) {
 	target.CredentialSourceAccountID = "acct-9"
 	target.Client = &http.Client{Transport: transport}
 	dispatcher := &capabilityCapturingDispatcher{transport: transport}
-	runner := NewQuestionTestRunner((&fakeQuestionTestResolver{target: target}).Resolve, dispatcher)
+	runner := NewQuestionTestRunner((&fakeQuestionTestResolver{target: target}).Resolve, dispatcher, testTimeoutPolicySource)
 	result, err := runner.TestQuestion(context.Background(), modelcheckquestionbank.TestQuestionInput{
 		SystemAccountID: "sys-actor", AccountID: "acct-9", Model: "public-model",
 		QuestionText: "题面。", ReferenceAnswer: "答案。",

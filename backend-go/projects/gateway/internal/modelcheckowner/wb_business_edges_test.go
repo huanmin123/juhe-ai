@@ -156,7 +156,7 @@ func TestWBRunGetRunTrustMergeEarlyReturns(t *testing.T) {
 	seed("run-unverified", `{"modelCheckUnverified":true,"trustReport":{}}`, "unavailable")
 	seed("run-unavailable", `{"trustReport":{"observedModel":""}}`, "unavailable")
 	seed("run-reason", `{"trustReport":{"reasonCodes":["model_response_evidence_unavailable"]}}`, "likely")
-	runtime := &Runtime{Store: store}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store}
 	for _, id := range []string{"run-unverified", "run-unavailable", "run-reason"} {
 		detail, found, err := runtime.GetRun(ctx, id)
 		if err != nil || !found {

@@ -32,7 +32,7 @@ func TestW1QuestionRunnerPreservesEnvelopeSource(t *testing.T) {
 				UpstreamModel:             "upstream-model",
 				Protocol:                  modelcheckprofile.ProtocolOpenAIChat,
 			}
-			suite := (&questionTestRunner{}).suiteFor(target, input)
+			suite := (&questionTestRunner{}).suiteFor(target, input, testTimeoutPolicy())
 			if suite.ProviderProtocolProfileID != test.profile {
 				t.Fatalf("suite envelope source profile=%q; want %q", suite.ProviderProtocolProfileID, test.profile)
 			}
@@ -90,7 +90,7 @@ func (transport *w1OwnerEnvelopeTransport) captured() []w1OwnerEnvelopeRequest {
 func TestW1QuestionRunnerReturnsSuiteModeError(t *testing.T) {
 	target := Target{Endpoint: "https://target.invalid", UpstreamModel: "model", Protocol: modelcheckprofile.ProtocolOpenAIChat, EndpointMode: "responses_json"}
 	resolver := &fakeQuestionTestResolver{target: target}
-	_, err := NewQuestionTestRunner(resolver.Resolve, nil).TestQuestion(context.Background(), modelcheckquestionbank.TestQuestionInput{
+	_, err := NewQuestionTestRunner(resolver.Resolve, nil, testTimeoutPolicySource).TestQuestion(context.Background(), modelcheckquestionbank.TestQuestionInput{
 		SystemAccountID: "sys", AccountID: "acct", Model: "model", QuestionText: "question", ReferenceAnswer: "answer",
 	})
 	if err == nil || !strings.Contains(err.Error(), "does not match protocol") {
@@ -129,7 +129,7 @@ func TestW1RuntimeResolvedEnvelopeReachesTargetAndComparison(t *testing.T) {
 			comparison.Client = &http.Client{Transport: comparisonTransport}
 
 			store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, j3bRuntimeFixtureDDLs())}
-			runtime := &Runtime{
+			runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 				Store:             store,
 				OwnerID:           "w1-envelope-source",
 				Now:               func() time.Time { return time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC) },
@@ -200,16 +200,16 @@ func w1RuntimeEnvelopeTarget(test struct {
 func TestW1RuntimeRejectsIncompleteRequestContracts(t *testing.T) {
 	validTarget := Target{Endpoint: "https://target.invalid", Prompt: "hello", DispatchRevision: 1}
 	resolve := func(context.Context, RunRequest) (Target, error) { return validTarget, nil }
-	runtime := &Runtime{Store: &Store{}, Resolve: resolve}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: &Store{}, Resolve: resolve}
 	valid := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "model", Profile: "quick"}
 
 	if _, err := (*Runtime)(nil).Run(context.Background(), valid); err == nil || err.Error() != "J3b Gateway runtime is not initialized" {
 		t.Fatalf("nil runtime error=%v", err)
 	}
-	if _, err := (&Runtime{Resolve: resolve}).Run(context.Background(), valid); err == nil || err.Error() != "J3b Gateway runtime is not initialized" {
+	if _, err := (&Runtime{TimeoutPolicy: testTimeoutPolicySource, Resolve: resolve}).Run(context.Background(), valid); err == nil || err.Error() != "J3b Gateway runtime is not initialized" {
 		t.Fatalf("missing store error=%v", err)
 	}
-	if _, err := (&Runtime{Store: &Store{}}).Run(context.Background(), valid); err == nil || err.Error() != "J3b Gateway runtime is not initialized" {
+	if _, err := (&Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: &Store{}}).Run(context.Background(), valid); err == nil || err.Error() != "J3b Gateway runtime is not initialized" {
 		t.Fatalf("missing resolver error=%v", err)
 	}
 	for _, test := range []struct {
@@ -247,7 +247,7 @@ func TestW1RuntimeRejectsIncompleteRequestContracts(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			current := test.target
-			caseRuntime := &Runtime{Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) { return current, nil }}
+			caseRuntime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) { return current, nil }}
 			request := valid
 			if test.edit != nil {
 				test.edit(&request)
@@ -299,7 +299,7 @@ func TestW1RuntimeRejectsIncompleteRequestContracts(t *testing.T) {
 				comparison := validComparison
 				request := validRequest
 				test.mutate(&comparison, &request)
-				caseRuntime := &Runtime{
+				caseRuntime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 					Store:             &Store{},
 					Resolve:           func(context.Context, RunRequest) (Target, error) { return target, nil },
 					ResolveComparison: func(context.Context, RunRequest) (Target, error) { return comparison, nil },
@@ -348,7 +348,7 @@ func TestW1RuntimeQuestionBankFailureFinalizesRunState(t *testing.T) {
 				reader.cancel = cancel
 			}
 			store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, j3bRuntimeFixtureDDLs())}
-			runtime := &Runtime{
+			runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 				Store: store, OwnerID: "w1-envelope-failure",
 				Now: func() time.Time { return time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC) },
 				Resolve: func(context.Context, RunRequest) (Target, error) {
@@ -395,7 +395,7 @@ func TestW1RuntimeCancellationBeforeOutcomeFinalization(t *testing.T) {
 	transport := &w1OwnerEnvelopeTransport{model: "gpt-5.6-sol"}
 	store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, j3bRuntimeFixtureDDLs())}
 	itemCompleted := false
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
 		OwnerID: "w1-envelope-cancel",
 		Now:     func() time.Time { return time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC) },
@@ -452,7 +452,7 @@ func TestW1RuntimeFailureFinalizationStorageErrors(t *testing.T) {
 					return err
 				},
 			}
-			runtime := &Runtime{
+			runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 				Store: store, OwnerID: "w1-envelope-finalize-failure",
 				Now: func() time.Time { return time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC) },
 				Resolve: func(context.Context, RunRequest) (Target, error) {
@@ -498,7 +498,7 @@ func TestW1RuntimeHealthProjectionFailureRemainsRetryable(t *testing.T) {
 	transport := &w1OwnerEnvelopeTransport{model: "gpt-5.6-sol", responseText: "WRONG-CONTENT"}
 	var events []ProgressEvent
 	store.HealthStatHour = mustHealthStatHourFunc(t, "UTC")
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store: store, OwnerID: "w1-envelope-health-projection",
 		Projector: &QualityProjector{Store: store},
 		Now:       func() time.Time { return time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC) },

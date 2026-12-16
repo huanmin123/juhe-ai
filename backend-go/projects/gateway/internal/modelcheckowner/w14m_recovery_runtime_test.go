@@ -264,7 +264,7 @@ func TestW14MRuntimeStoreErrorArms(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := w14mNewProbeServer(t, func(string) (int, string) { return http.StatusOK, w14mOKResponse("gpt-5.6-sol", "OK-MODEL-CHECK") })
 			store, fp := w14mRuntimeDB(t)
-			runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
+			runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
 			fp.arm(tc.pattern)
 			defer fp.disarm()
 			if _, err := runtime.Run(context.Background(), w14mQuickRequest()); err == nil || !strings.Contains(err.Error(), tc.need) {
@@ -289,7 +289,7 @@ func TestW14MRuntimeHeartbeatRenewalFailure(t *testing.T) {
 	})
 	store, fp := w14mRuntimeDB(t)
 	fp.disarm()
-	runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL), Lease: 2 * time.Second}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL), Lease: 2 * time.Second}
 	result, err := runtime.Run(context.Background(), w14mQuickRequest())
 	close(release)
 	// 续租基于真实时钟，冻结的租约必然过期 → 心跳取消探针 → 运行失败。
@@ -312,7 +312,7 @@ func TestW14MRuntimeComparisonRecheckError(t *testing.T) {
 		}
 		return Target{Endpoint: server.URL, TargetName: "Cmp", Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "cmp", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", UpstreamModel: "gpt-5.6-cmp", DispatchRevision: 5, ConfigRevision: "cfg-cmp-1", SourceConfigRevision: "src-cfg-cmp", SourceDispatchRevision: 6}, nil
 	}
-	runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: func(context.Context, RunRequest) (Target, error) {
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: func(context.Context, RunRequest) (Target, error) {
 		target, err := w14mResolveOK(server.URL)(context.Background(), RunRequest{})
 		target.ProviderCode = "openai"
 		target.ProviderProtocolProfileID = "profile_openai_openai_v1"
@@ -338,7 +338,7 @@ func TestW14MRuntimeNegativeDurationClamp(t *testing.T) {
 	// 第二次及以后的 Now 返回早于起始时刻的时间 → durationMS 为负并被钳制。
 	now := w14mFrozenNow()
 	var calls atomic.Int32
-	runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: func() time.Time {
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: func() time.Time {
 		if calls.Add(1) > 1 {
 			return now.Add(-2 * time.Second)
 		}
@@ -373,7 +373,7 @@ func TestW14MRuntimeFullProfileModelCheckUnverified(t *testing.T) {
 		target.UpstreamModel = "gpt-5.6-mapped"
 		return target, err
 	}
-	runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: resolve}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: resolve}
 	result, err := runtime.Run(context.Background(), w14mFullRequest())
 	if err != nil || result.Status != string(RunCompleted) {
 		t.Fatalf("result=%+v err=%v", result, err)
@@ -403,7 +403,7 @@ func TestW14MRuntimeFullProfileUndeclaredMismatch(t *testing.T) {
 	})
 	store, fp := w14mRuntimeDB(t)
 	fp.disarm()
-	runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
 	result, err := runtime.Run(context.Background(), w14mFullRequest())
 	if err != nil || result.Status != string(RunCompleted) {
 		t.Fatalf("result=%+v err=%v", result, err)
@@ -428,7 +428,7 @@ func TestW14MRuntimeFullProfileStoreArms(t *testing.T) {
 
 	t.Run("projectTrustError", func(t *testing.T) {
 		server, store, fp := down(t)
-		runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
+		runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
 		fp.arm("INSERT INTO model_trust_observation_receipts")
 		defer fp.disarm()
 		if _, err := runtime.Run(context.Background(), w14mFullRequest()); err == nil || !strings.Contains(err.Error(), "project J3b trust") {
@@ -438,7 +438,7 @@ func TestW14MRuntimeFullProfileStoreArms(t *testing.T) {
 
 	t.Run("appendObservationError", func(t *testing.T) {
 		server, store, fp := down(t)
-		runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
+		runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
 		fp.arm("INSERT INTO model_check_observations")
 		defer fp.disarm()
 		if _, err := runtime.Run(context.Background(), w14mFullRequest()); err == nil || !strings.Contains(err.Error(), "append J3b") {
@@ -448,7 +448,7 @@ func TestW14MRuntimeFullProfileStoreArms(t *testing.T) {
 
 	t.Run("observationMatchesReadError", func(t *testing.T) {
 		server, store, fp := down(t)
-		runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
+		runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL)}
 		fp.arm("evidence_coverage,created_at")
 		defer fp.disarm()
 		if _, err := runtime.Run(context.Background(), w14mFullRequest()); err == nil || !strings.Contains(err.Error(), "read J3b observation idempotency key") {
@@ -465,7 +465,7 @@ func TestW14MRuntimeQuickQualityFailureHealthArms(t *testing.T) {
 	request := w14mQuickRequest()
 	request.Threshold = 80
 	request.ProviderCode = "openai"
-	runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL), Projector: &QualityProjector{Store: store}}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL), Projector: &QualityProjector{Store: store}}
 	// 健康同步标记注入失败 → 命中 markErr 分支。
 	fp.arm("SET quality_health_sync_status=")
 	defer fp.disarm()

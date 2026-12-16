@@ -309,14 +309,14 @@ func TestW14fRetryArms(t *testing.T) {
 		t.Fatalf("控制器错误地址不应成功: %+v", result)
 	}
 	// 首次 Execute 失败 → attachRetry 空 attempts（83/120）。
-	_, err = ExecuteWithRetry(context.Background(), Request{Path: "/v1/responses"}, Options{Endpoint: "w14f-controller-error"}, RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond, time.Millisecond}})
+	_, err = ExecuteWithRetry(context.Background(), Request{Path: "/v1/responses"}, Options{Endpoint: "w14f-controller-error"}, RetryOptions{Policy: testTimeoutPolicy()})
 	if err == nil {
 		t.Fatalf("传输失败应报错")
 	}
 	// 取消上下文 + 默认退避 → ctx.Err（151）。
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := ExecuteWithRetry(ctx, Request{Path: "/v1/responses"}, Options{Endpoint: "w14f-controller-error"}, RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}}); err == nil {
+	if _, err := ExecuteWithRetry(ctx, Request{Path: "/v1/responses"}, Options{Endpoint: "w14f-controller-error"}, RetryOptions{Policy: testTimeoutPolicy()}); err == nil {
 		t.Fatalf("取消上下文应报错")
 	}
 }
@@ -508,9 +508,9 @@ func w14fRunSuite(t *testing.T, suite Suite) ([]Evaluation, error) {
 	return RunSuite(context.Background(), suite, 30*time.Second)
 }
 
-// TestW14fSuiteStageFailures 用「标记请求 500 + 重试配置尾部 0 超时」在指定
-// 探针族的重试边界制造 execute 错误：首个尝试 500（非终局、非末次）→ 第二次
-// 尝试 timeout<=0 → ExecuteWithRetry 报错，RunSuite 在对应阶段返回错误。
+// TestW14fSuiteStageFailures 用「标记请求 500 + 重试等待返回错误」在指定
+// 探针族的重试边界制造 execute 错误：首个尝试 500（可重试）→ 重试等待返回
+// 错误，RunSuite 在对应阶段返回错误。
 func TestW14fSuiteStageFailures(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -519,15 +519,15 @@ func TestW14fSuiteStageFailures(t *testing.T) {
 		statusFn func(string) bool
 		wantErr  string
 	}{
-		{"basic execute error", "quick", nil, func(string) bool { return true }, "retry timeout must be positive"},
-		{"stream stage error", "quick", func(s *Suite) { s.EndpointMode = modelcheckprofile.EndpointModeResponsesSSE }, func(text string) bool { return strings.Contains(text, "STREAM-OK") }, "retry timeout must be positive"},
-		{"structured error", "quick", nil, func(text string) bool { return strings.Contains(text, "json_schema") }, "retry timeout must be positive"},
-		{"tool error", "quick", nil, func(text string) bool { return strings.Contains(text, "record_model_check") }, "retry timeout must be positive"},
-		{"quick token error", "quick", nil, func(text string) bool { return strings.Contains(text, "token-integrity-v1") }, "retry timeout must be positive"},
-		{"full behavior error", "full", nil, func(text string) bool { return strings.Contains(text, "OMEGA") }, "retry timeout must be positive"},
-		{"full long error", "full", nil, func(text string) bool { return strings.Contains(text, "NEEDLE") }, "retry timeout must be positive"},
-		{"full stability error", "full", nil, func(text string) bool { return strings.Contains(text, "VECTOR") }, "retry timeout must be positive"},
-		{"full token error", "full", nil, func(text string) bool { return strings.Contains(text, "token-integrity-v1") }, "retry timeout must be positive"},
+		{"basic execute error", "quick", nil, func(string) bool { return true }, "w14f retry delay failure"},
+		{"stream stage error", "quick", func(s *Suite) { s.EndpointMode = modelcheckprofile.EndpointModeResponsesSSE }, func(text string) bool { return strings.Contains(text, "STREAM-OK") }, "w14f retry delay failure"},
+		{"structured error", "quick", nil, func(text string) bool { return strings.Contains(text, "json_schema") }, "w14f retry delay failure"},
+		{"tool error", "quick", nil, func(text string) bool { return strings.Contains(text, "record_model_check") }, "w14f retry delay failure"},
+		{"quick token error", "quick", nil, func(text string) bool { return strings.Contains(text, "token-integrity-v1") }, "w14f retry delay failure"},
+		{"full behavior error", "full", nil, func(text string) bool { return strings.Contains(text, "OMEGA") }, "w14f retry delay failure"},
+		{"full long error", "full", nil, func(text string) bool { return strings.Contains(text, "NEEDLE") }, "w14f retry delay failure"},
+		{"full stability error", "full", nil, func(text string) bool { return strings.Contains(text, "VECTOR") }, "w14f retry delay failure"},
+		{"full token error", "full", nil, func(text string) bool { return strings.Contains(text, "token-integrity-v1") }, "w14f retry delay failure"},
 		{"basic url error", "quick", func(s *Suite) { s.Endpoint = "://w14f-bad" }, nil, "endpoint URL is invalid"},
 	}
 	for _, item := range cases {
@@ -535,7 +535,7 @@ func TestW14fSuiteStageFailures(t *testing.T) {
 		t.Run(item.name, func(t *testing.T) {
 			transport := &w14fStageTransport{statusMRkr: item.statusFn}
 			suite := w14fStageSuite(t, transport, item.profile, func(s *Suite) {
-				s.Retry = RetryOptions{AttemptTimeouts: []time.Duration{time.Second, 0}}
+				s.Retry = RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return errors.New("w14f retry delay failure") }}
 				if item.mutate != nil {
 					item.mutate(s)
 				}
@@ -673,7 +673,7 @@ func TestW14fRunTrustedComparisonArms(t *testing.T) {
 	// 从第 1 次起 500 + 重试边界报错。
 	comparisonCrossFail := newSuite(&w14fStageTransport{crossFailFrom: 1}, "w14f-terra")
 	comparisonCrossFail.Profile = "full"
-	comparisonCrossFail.Retry = RetryOptions{AttemptTimeouts: []time.Duration{time.Second, 0}}
+	comparisonCrossFail.Retry = RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return errors.New("w14f retry delay failure") }}
 	if _, err := RunTrustedComparison(ctx, targetBase, comparisonCrossFail, 30*time.Second); err == nil {
 		t.Fatalf("comparison cross 失败应报错")
 	}

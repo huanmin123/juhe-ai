@@ -60,7 +60,7 @@ func TestR7A2FinalizeTimeoutStillTerminatesRun(t *testing.T) {
 		})
 		store, fp := w14mRuntimeDB(t)
 		fp.disarm()
-		runtime := &Runtime{Store: store, OwnerID: "r7a2-finalize", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL), finalizeTimeout: time.Nanosecond}
+		runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "r7a2-finalize", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL), finalizeTimeout: time.Nanosecond}
 		request := w14mQuickRequest()
 		var runID string
 		request.OnStarted = func(id string) { runID = id }
@@ -102,7 +102,7 @@ func TestR7A2FinalizeTimeoutStillTerminatesRun(t *testing.T) {
 		request := w14mQuickRequest()
 		request.Threshold = 80
 		request.ProviderCode = "openai"
-		runtime := &Runtime{Store: store, OwnerID: "r7a2-health", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL), Projector: &QualityProjector{Store: store}, finalizeTimeout: time.Second}
+		runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "r7a2-health", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL), Projector: &QualityProjector{Store: store}, finalizeTimeout: time.Second}
 		result, err := runtime.Run(context.Background(), request)
 		if err != nil {
 			t.Fatalf("健康同步失败不得改写 run 错误臂: %v", err)
@@ -196,7 +196,7 @@ func TestR7A2HeartbeatTouchesRunRowWhileProbing(t *testing.T) {
 	})
 	store, fp := w14mRuntimeDB(t)
 	fp.disarm()
-	runtime := &Runtime{Store: store, OwnerID: "r7a2-heartbeat", Now: func() time.Time { return time.Now().UTC() }, Resolve: w14mResolveOK(server.URL), Lease: 3 * time.Second}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "r7a2-heartbeat", Now: func() time.Time { return time.Now().UTC() }, Resolve: w14mResolveOK(server.URL), Lease: 3 * time.Second}
 	request := w14mQuickRequest()
 	runIDCh := make(chan string, 1)
 	request.OnStarted = func(id string) { runIDCh <- id }
@@ -339,7 +339,7 @@ func TestR7A2TerminalWriteFailureStaysInternalServerError(t *testing.T) {
 				}
 				return w14mResolveOK(server.URL)(ctx, request)
 			}
-			runtime := &Runtime{Store: store, OwnerID: "r7a2-http", Now: w14mFrozenNow, Resolve: resolve}
+			runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "r7a2-http", Now: w14mFrozenNow, Resolve: resolve}
 			request := w14mQuickRequest()
 			var runID string
 			request.OnStarted = func(id string) { runID = id }

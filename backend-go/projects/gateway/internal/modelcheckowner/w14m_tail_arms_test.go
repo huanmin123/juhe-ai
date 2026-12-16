@@ -205,7 +205,7 @@ func TestW14MQueryRuntimeArms(t *testing.T) {
 	ctx := context.Background()
 	db, fp := w14mFailDB(t, j3bRuntimeFixtureDDLs())
 	store := &Store{db: db, schema: j3bTestSchema}
-	runtime := &Runtime{Store: store}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store}
 	run := w14fOwnerBaseRun(t, store)
 	if err := store.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)

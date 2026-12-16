@@ -75,7 +75,7 @@ func RunQuizFamily(ctx context.Context, input Suite, timeout time.Duration) ([]E
 	if upstreamMode == "" {
 		upstreamMode = modelcheckprofile.EndpointModeForProtocol(upstreamProtocol, stream)
 	}
-	run, familyTerminal := input.quizFamilyRunner(timeout)
+	run, familyTerminal := input.familyRunner(timeout)
 	weights := quizWeights(len(input.QuizQuestions))
 	items := make([]Evaluation, 0, len(input.QuizQuestions))
 	for index, question := range input.QuizQuestions {

@@ -119,6 +119,9 @@ func TestBug0292ExecuteBudgetDeadlineMidBodyTimesOut(t *testing.T) {
 	if !strings.Contains(result.Output, "bug0292 partial") {
 		t.Fatalf("已读部分文本必须保留为排障证据: %q", result.Output)
 	}
+	if result.Duration < 20*time.Millisecond {
+		t.Fatalf("响应体读取到预算截止时，尝试耗时不得只记到响应头: %v", result.Duration)
+	}
 }
 
 // 已读体已含流式终态事件但连接报错：尾部传输错误不得覆盖语义成功。
@@ -157,44 +160,42 @@ func TestBug0292ExecuteCompleteJSONSurvivesReadError(t *testing.T) {
 	}
 }
 
-// 重试层：Incomplete 200 首轮截断、次轮完整成功——阶梯晋级治愈慢流。
-func TestBug0292RetryEscalatesTruncatedOKToNextBudget(t *testing.T) {
+// 重试层：阶段预算到点截断属于超时终态，不再用更大的下一次预算重试。
+// 已读部分与 timeoutPhase 仍保留为排障证据。
+func TestBug0292RetryBudgetTimeoutIsTerminalWithoutRetry(t *testing.T) {
 	attempts := 0
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		attempts++
-		if attempts == 1 {
-			return &http.Response{StatusCode: http.StatusOK, Body: &bug0292DeadlineBody{ctx: request.Context(), head: `{"choices":[{"delta":{"content":"partial"`}, Request: request}, nil
-		}
-		return bug0292ChatResponse(request, "OK-MODEL-CHECK")
+		return &http.Response{StatusCode: http.StatusOK, Body: &bug0292DeadlineBody{ctx: request.Context(), head: `{"choices":[{"delta":{"content":"partial"`}, Request: request}, nil
 	})
-	result, err := ExecuteWithRetry(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}}, RetryOptions{AttemptTimeouts: []time.Duration{15 * time.Millisecond, time.Second, time.Second}, Delay: func(context.Context) error { return nil }})
+	result, err := ExecuteWithRetry(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}}, RetryOptions{Policy: TimeoutPolicy{FirstResponse: time.Second, StreamIdle: 100 * time.Millisecond, FirstSemantic: time.Second, NonStream: 15 * time.Millisecond}, Delay: func(context.Context) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if attempts != 2 {
-		t.Fatalf("首轮截断必须晋级重试: attempts=%d", attempts)
+	if attempts != 1 {
+		t.Fatalf("阶段预算到点必须直接终态、不得重试: attempts=%d", attempts)
 	}
-	if !result.Success || result.Incomplete || result.Output != "OK-MODEL-CHECK" {
-		t.Fatalf("次轮完整响应必须成功: %+v", result)
+	if result.Success || !result.Incomplete || !result.Terminal || result.TimeoutPhase != string(TimeoutPhaseNonStream) {
+		t.Fatalf("截断结果必须带超时终态证据: %+v", result)
 	}
-	if len(result.AttemptStatusCodes) != 2 || result.RetryAttemptCount != 1 || result.RetryMaxAttempts != 3 {
-		t.Fatalf("retry evidence=%+v", result)
+	if result.ErrorMessage != "J3b probe timed out" {
+		t.Fatalf("预算到点必须按探针超时归类: %q", result.ErrorMessage)
 	}
 }
 
-// 重试层：三轮全截断——阶梯耗尽后末轮返回，截断 200 判家族终态。
-func TestBug0292RetryExhaustionOfTruncatedOKIsFamilyTerminal(t *testing.T) {
+// 重试层：三轮真实读中断（非超时）——预算允许时重试，末轮判家族终态。
+func TestBug0292RetryExhaustionOfReadErrorIsFamilyTerminal(t *testing.T) {
 	attempts := 0
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		attempts++
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.MultiReader(strings.NewReader(`{"choices":[{"delta":{"content":"partial"`), bug0292FailReader{})), Request: request}, nil
 	})
-	result, err := ExecuteWithRetry(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}}, RetryOptions{AttemptTimeouts: []time.Duration{time.Second, time.Second, time.Second}, Delay: func(context.Context) error { return nil }})
+	result, err := ExecuteWithRetry(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}}, RetryOptions{Policy: TimeoutPolicy{FirstResponse: time.Second, StreamIdle: 100 * time.Millisecond, FirstSemantic: time.Second, NonStream: 5 * time.Second}, Delay: func(context.Context) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if attempts != 3 {
-		t.Fatalf("三轮全截断必须耗尽阶梯: attempts=%d", attempts)
+		t.Fatalf("三轮读中断必须耗尽尝试: attempts=%d", attempts)
 	}
 	if result.Success || !result.Incomplete || result.HTTPStatus != http.StatusOK || result.ErrorMessage != "J3b upstream response read failed" {
 		t.Fatalf("末轮必须按截断结果返回: %+v", result)
@@ -219,9 +220,12 @@ func TestBug0292RetryExhaustionOfTruncatedOKIsFamilyTerminal(t *testing.T) {
 type bug0292QuizTransport struct {
 	answerTruncations int
 	gradeTruncations  int
-	answerRequests    int
-	gradeRequests     int
-	gradeOutput       string
+	// answerReadErrors makes the first N answer hops emit a truncated head and
+	// then a real read error (retryable) instead of a phase-budget timeout.
+	answerReadErrors int
+	answerRequests   int
+	gradeRequests    int
+	gradeOutput      string
 }
 
 func (t *bug0292QuizTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -240,6 +244,9 @@ func (t *bug0292QuizTransport) RoundTrip(request *http.Request) (*http.Response,
 	}
 	if strings.Contains(text, quizTestQuestionText) {
 		t.answerRequests++
+		if t.answerRequests <= t.answerReadErrors {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(io.MultiReader(strings.NewReader(truncatedHead), bug0292FailReader{})), Request: request}, nil
+		}
 		if t.answerRequests <= t.answerTruncations {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: &bug0292DeadlineBody{ctx: request.Context(), head: truncatedHead}, Request: request}, nil
 		}
@@ -249,6 +256,7 @@ func (t *bug0292QuizTransport) RoundTrip(request *http.Request) (*http.Response,
 }
 
 // bug0292QuizSuite 镜像 quizTestSuite 的隔离套件夹具，接受任意 RoundTripper。
+// 非流式总预算取 50ms：预算截断夹具在到点后立即结束，测试不真等秒级窗口。
 func bug0292QuizSuite(transport http.RoundTripper) Suite {
 	suite := Suite{
 		Endpoint: "https://quiz.example",
@@ -256,15 +264,22 @@ func bug0292QuizSuite(transport http.RoundTripper) Suite {
 		Model:    "bug0292-model",
 		Profile:  "quick",
 		Protocol: modelcheckprofile.ProtocolOpenAIChat,
-		Retry:    RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}, Delay: func(context.Context) error { return nil }},
+		Retry: RetryOptions{
+			Policy: TimeoutPolicy{
+				FirstResponse: 50 * time.Millisecond,
+				StreamIdle:    50 * time.Millisecond,
+				FirstSemantic: time.Second,
+				NonStream:     50 * time.Millisecond,
+			},
+			Delay: func(context.Context) error { return nil },
+		},
 	}
 	return suite
 }
 
-// 题库层：作答跳三轮截断 → 家族 terminal → skipped + excludedFromScoring，
-// 部分作答文本只作证据留存，绝不进入裁判，也不扣分（与既有扣 31 用例形成
-// 红绿对照）。超时处罚契约后该项携带题目权重（MaxScore=31）供开关开启时
-// 全额扣减；requestFailure/excludedFromScoring 使关闭口径扣分豁免不变。
+// 题库层：作答跳阶段预算到点截断 → 家族 terminal → skipped +
+// excludedFromScoring，部分作答文本只作证据留存，绝不进入裁判，也不扣分
+// （与既有扣 31 用例形成红绿对照）。阶段预算到点是超时终态，不再重试。
 func TestBug0292QuizAnswerHopTruncationIsTerminalWithoutDeduction(t *testing.T) {
 	transport := &bug0292QuizTransport{answerTruncations: 99}
 	suite := bug0292QuizSuite(transport)
@@ -293,8 +308,8 @@ func TestBug0292QuizAnswerHopTruncationIsTerminalWithoutDeduction(t *testing.T) 
 	if transport.gradeRequests != 0 {
 		t.Fatalf("截断的部分作答不得进入裁判: grade=%d", transport.gradeRequests)
 	}
-	if transport.answerRequests != 3 {
-		t.Fatalf("作答跳必须耗尽阶梯: attempts=%d", transport.answerRequests)
+	if transport.answerRequests != 1 {
+		t.Fatalf("阶段预算到点必须直接终态: attempts=%d", transport.answerRequests)
 	}
 	summary := SummarizeChecks(append(quizBaseChecks(), item), false, "full")
 	if summary.Score != 100 {
@@ -302,9 +317,9 @@ func TestBug0292QuizAnswerHopTruncationIsTerminalWithoutDeduction(t *testing.T) 
 	}
 }
 
-// 题库层：作答跳首轮截断、次轮完整——正常进入裁判并判分。
+// 题库层：作答跳首轮真实读中断（非超时）、次轮完整——预算允许时重试并判分。
 func TestBug0292QuizAnswerHopRecoversOnSecondAttempt(t *testing.T) {
-	transport := &bug0292QuizTransport{answerTruncations: 1, gradeOutput: `{"verdict":"pass","reason":"结论一致"}`}
+	transport := &bug0292QuizTransport{answerReadErrors: 1, gradeOutput: `{"verdict":"pass","reason":"结论一致"}`}
 	suite := bug0292QuizSuite(transport)
 	suite.QuizQuestions = quizTestQuestions()[:1]
 	items, err := RunQuizFamily(context.Background(), suite, time.Second)
@@ -338,8 +353,8 @@ func TestBug0292QuizGradeHopTruncationIsTerminalWithoutDeduction(t *testing.T) {
 	if item.Evidence["terminalFailure"] != true || item.Evidence["excludedFromScoring"] != true || item.Evidence["error"] != "J3b probe timed out" {
 		t.Fatalf("grade hop truncation evidence=%+v", item.Evidence)
 	}
-	if transport.answerRequests != 1 || transport.gradeRequests != 3 {
-		t.Fatalf("answer=%d grade=%d", transport.answerRequests, transport.gradeRequests)
+	if transport.answerRequests != 1 || transport.gradeRequests != 1 {
+		t.Fatalf("阶段预算到点必须直接终态: answer=%d grade=%d", transport.answerRequests, transport.gradeRequests)
 	}
 	summary := SummarizeChecks(append(quizBaseChecks(), item), false, "full")
 	if summary.Score != 100 {

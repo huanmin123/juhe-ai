@@ -441,14 +441,6 @@ func (h *HTTPHandlers) ServeByIds(w http.ResponseWriter, r *http.Request) {
 	kernel.WriteOK(w, OptionsList{Items: views}, "")
 }
 
-// questionTestTimeout 是单次提交前测试的同步等待上限（两跳诊断：作答 +
-// 裁判，各走题库阶梯 90/180/300 秒）。1200 秒覆盖题库两跳新阶梯最坏
-// （574s/跳 × 2 ≈ 1148s）+ DB/解析余量；2026-12-07 已核实三层不会更早掐断
-// （gateway HTTP server 无 WriteTimeout、ReadTimeout 只约束请求体读取，
-// Caddyfile 未配 timeouts，前端 axios 不设超时；浏览器网络栈与用户侧代理
-// 不在已核实范围内）。ctx 截止为准。
-const questionTestTimeout = 1200 * time.Second
-
 // ServeTest 同步执行一次提交前测试（POST …/question-bank/test，双前缀
 // 共用）：以 actor 身份对指定账户/模型发起单题两跳诊断，结果落
 // model_check_question_tests 留档并返回 {data: Outcome}。上游请求失败是
@@ -456,6 +448,11 @@ const questionTestTimeout = 1200 * time.Second
 // 仅表示"无法执行"（账户解析失败等），按 400 透传原始错误文案。
 // runner 未接线返回 503。testId 凭据仅在 Create/Update 提交时消费
 // （FindUsableTest），测试端点本身不限频次。
+//
+// 不设额外 HTTP 层总超时：每跳按模型检测 §1.2 阶段预算执行，流式语义输出
+// 后不设总时限，因此单题可能合法超过 1200 秒。gateway HTTP server 无
+// WriteTimeout、ReadTimeout 只约束请求体读取，Caddyfile 未配 timeouts，
+// 前端 axios 不设超时。
 func (h *HTTPHandlers) ServeTest(w http.ResponseWriter, r *http.Request) {
 	actor, auth, ok := h.requireActor(w, r)
 	if !ok {
@@ -487,9 +484,7 @@ func (h *HTTPHandlers) ServeTest(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteBadRequest(w, "测试模型不能为空")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), questionTestTimeout)
-	defer cancel()
-	result, err := h.runner.TestQuestion(ctx, TestQuestionInput{
+	result, err := h.runner.TestQuestion(r.Context(), TestQuestionInput{
 		SystemAccountID: actor.SystemAccountID, AccountID: accountID, Model: model,
 		QuestionText: questionText, ReferenceAnswer: referenceAnswer, KeyPoints: keyPoints,
 	})

@@ -37,7 +37,12 @@ func TestLiveModelCheck(t *testing.T) {
 		SupportedModels: supportedModels,
 		Tokenizer:       liveTokenizer(t),
 		Client:          &http.Client{},
-		Retry:           RetryOptionsForProfile(profile),
+		Retry: RetryOptions{Policy: TimeoutPolicy{
+			FirstResponse: 120 * time.Second,
+			StreamIdle:    30 * time.Second,
+			FirstSemantic: 600 * time.Second,
+			NonStream:     600 * time.Second,
+		}},
 	}, 30*time.Second)
 	if err != nil {
 		t.Fatal(err)

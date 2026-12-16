@@ -19,7 +19,7 @@ func (s *schedulerRunnerStub) Run(_ context.Context, request RunRequest) (RunRes
 }
 
 func TestSchedulerRunExecutorRejectsIncompleteDurablePolicy(t *testing.T) {
-	executor := &SchedulerRunExecutor{Runtime: &Runtime{}, Build: func(context.Context, ScheduledPayload) (RunRequest, error) { return RunRequest{}, nil }}
+	executor := &SchedulerRunExecutor{Runtime: &Runtime{TimeoutPolicy: testTimeoutPolicySource}, Build: func(context.Context, ScheduledPayload) (RunRequest, error) { return RunRequest{}, nil }}
 	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6"})
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerScheduled, Payload: payload}); err == nil {
 		t.Fatal("missing policy revision/threshold must fail closed")
@@ -29,7 +29,7 @@ func TestSchedulerRunExecutorRejectsIncompleteDurablePolicy(t *testing.T) {
 func TestSchedulerRunExecutorRejectsLegacyPayloadWithoutSourceRevisions(t *testing.T) {
 	buildCalled := false
 	executor := &SchedulerRunExecutor{
-		Runtime: &Runtime{},
+		Runtime: &Runtime{TimeoutPolicy: testTimeoutPolicySource},
 		Build: func(context.Context, ScheduledPayload) (RunRequest, error) {
 			buildCalled = true
 			return RunRequest{}, nil
@@ -48,7 +48,7 @@ func TestSchedulerRunExecutorRejectsLegacyPayloadWithoutSourceRevisions(t *testi
 func TestSchedulerRunExecutorRejectsPayloadWithoutDispatchRevision(t *testing.T) {
 	buildCalled := false
 	executor := &SchedulerRunExecutor{
-		Runtime: &Runtime{},
+		Runtime: &Runtime{TimeoutPolicy: testTimeoutPolicySource},
 		Build: func(context.Context, ScheduledPayload) (RunRequest, error) {
 			buildCalled = true
 			return RunRequest{}, nil
@@ -94,7 +94,7 @@ func TestSchedulerRunExecutorMapsDurablePayload(t *testing.T) {
 func TestSchedulerRunExecutorFailsClosedForStaleDispatchPayload(t *testing.T) {
 	var resolved RunRequest
 	var completion RunResult
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store: &Store{},
 		Resolve: func(_ context.Context, request RunRequest) (Target, error) {
 			resolved = request

@@ -148,7 +148,7 @@ func TestW13g2McQueryGuards(t *testing.T) {
 		t.Fatalf("nil runtime 应报错")
 	}
 	// 空库 GetRun 走 miss 分支。
-	rt := &Runtime{Store: s}
+	rt := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: s}
 	if _, ok, err := rt.GetRun(ctx, "missing"); err != nil || ok {
 		t.Fatalf("空库 GetRun 应 miss: %v", err)
 	}

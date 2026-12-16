@@ -426,7 +426,7 @@ func TestWBRunListRunFiltersAndScopes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runtime := &Runtime{Store: store}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store}
 	listed, err := runtime.ListRuns(ctx, RunListQuery{SystemAccountID: "sys", Page: 1, PageSize: 1})
 	if err != nil {
 		t.Fatalf("分页读取失败: %v", err)
@@ -474,7 +474,7 @@ func TestWBRunGetRunMergesLatestTrustReport(t *testing.T) {
 	if _, err := store.db.Exec(`INSERT INTO model_account_trust_results (system_account_id,account_id,requested_model,identity_status,mapping_status,usage_integrity_status,protocol_status,evidence_status,evidence_coverage,observation_count,reason_codes_json,last_observed_id,last_observed_at,updated_at) VALUES ('sys','acct','gpt-5.6-sol','verified','direct','intact','supported','formed',80,3,'[]','obs-1','2026-09-05T14:05:00Z','2026-09-05T14:05:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	runtime := &Runtime{Store: store}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store}
 	detail, found, err := runtime.GetRun(ctx, run.ID)
 	if err != nil || !found {
 		t.Fatalf("详情 found=%v err=%v", found, err)

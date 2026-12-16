@@ -95,7 +95,7 @@ func quizTestSuite(profile string, transport *quizTransport) Suite {
 		Model:    "quiz-test-model",
 		Profile:  profile,
 		Protocol: modelcheckprofile.ProtocolOpenAIChat,
-		Retry:    RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}, Delay: func(context.Context) error { return nil }},
+		Retry:    RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}
 	if profile == "full" {
 		suite.Tokenizer = deterministicTokenizer{}
@@ -621,9 +621,9 @@ func TestRunQuizFamilyJudgeResponseLimitIsRequestFailure(t *testing.T) {
 		return bug0292ChatResponse(request, quizTestAnswerText)
 	})
 	suite := bug0292QuizSuite(transport)
-	// 2MB 响应读取在默认 1ms 测试阶梯内可能先触发本级预算超时；放宽单次
-	// 超时，让本用例只验证“完整读取的 200 超限”分支。
-	suite.Retry = RetryOptions{AttemptTimeouts: []time.Duration{time.Second}, Delay: func(context.Context) error { return nil }}
+	// 2MB 响应读取必须落在非流式总预算内；本用例只验证“完整读取的 200
+	// 超限”分支，因此放宽总预算。
+	suite.Retry = RetryOptions{Policy: TimeoutPolicy{FirstResponse: time.Second, StreamIdle: 100 * time.Millisecond, FirstSemantic: time.Second, NonStream: 5 * time.Second}, Delay: func(context.Context) error { return nil }}
 	suite.QuizQuestions = quizTestQuestions()[:1]
 	items, err := RunQuizFamily(context.Background(), suite, time.Second)
 	if err != nil {

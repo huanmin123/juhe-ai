@@ -307,7 +307,7 @@ func qbQuizRuntimeFixtureWithHandler(t *testing.T, questions []modelcheckprobe.Q
 	for _, question := range questions {
 		approved[question.ID] = modelcheckquestionbank.Question{ID: question.ID, Title: question.Title, QuestionText: question.Question, ReferenceAnswer: question.ReferenceAnswer, Status: modelcheckquestionbank.StatusApproved}
 	}
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store: store, OwnerID: "gateway-quiz",
 		Now: func() time.Time { return time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC) },
 		Resolve: func(context.Context, RunRequest) (Target, error) {

@@ -34,6 +34,7 @@ type HostDependencies struct {
 	ExecutorFactory   func(*Runtime, *QualityProjector) SchedulerExecutor
 	SchedulerFactory  func(*Store, *Runtime, *QualityProjector) (SchedulerSource, SchedulerExecutor)
 	Dispatcher        modelcheckprobe.DispatcherPort
+	TimeoutPolicy     TimeoutPolicySource
 	HealthStatHour    HealthStatHourFunc
 	// RunNowFactory 组装计划立即执行服务（D3/D4）。在 handler 与共享
 	// modelcheckactive Registry 创建之后调用，返回的服务挂进 HTTPHandler；
@@ -94,7 +95,7 @@ func OpenHost(ctx context.Context, cfg Config, deps HostDependencies) (*Host, er
 	}
 	store.HealthStatHour = deps.HealthStatHour
 	projector := &QualityProjector{Store: store, Enforcement: deps.Enforcement}
-	runtime := &Runtime{Store: store, Resolve: deps.Resolve, ResolveComparison: deps.ResolveComparison, Tokenizer: deps.Tokenizer, ModelLimits: deps.ModelLimits, Projector: projector, OwnerID: cfg.InstanceID, Dispatcher: deps.Dispatcher, QuestionBank: deps.QuestionBank}
+	runtime := &Runtime{Store: store, Resolve: deps.Resolve, ResolveComparison: deps.ResolveComparison, Tokenizer: deps.Tokenizer, ModelLimits: deps.ModelLimits, Projector: projector, OwnerID: cfg.InstanceID, Dispatcher: deps.Dispatcher, TimeoutPolicy: deps.TimeoutPolicy, QuestionBank: deps.QuestionBank}
 	handler := &HTTPHandler{Service: runtime, Quality: deps.Quality, AccountOptions: deps.AccountOptions, Baseline: store, Active: modelcheckactive.NewRegistry(), Authorize: deps.Authorize, Build: deps.Build, BuildScoped: deps.BuildScoped, QuestionBankAdmin: deps.QuestionBankAdmin, QuestionBankSelf: deps.QuestionBankSelf}
 	// run-now 服务与 HTTP 面、手动检测共用同一 Store/Runtime/Registry，
 	// 保证 target 槽互斥跨入口成立（D3）。

@@ -247,10 +247,10 @@ func requestFailureEvaluation(kind string, result Result, expectedModel string, 
 		evidence["modelUnavailable"] = true
 		evidence["reason"] = "model_unavailable"
 	}
-	if isTerminalProbeFailure(result) {
+	if result.Terminal || isTerminalProbeFailure(result) {
 		evidence["terminalFailure"] = true
 	}
-	if result.RetryAttemptCount > 0 {
+	if shouldExposeAttemptDetails(result) {
 		evidence["retryAttemptCount"] = result.RetryAttemptCount
 		evidence["retryMaxAttempts"] = result.RetryMaxAttempts
 		evidence["attemptStatusCodes"] = append([]int(nil), result.AttemptStatusCodes...)
@@ -278,7 +278,7 @@ func isResponseLimitFailure(result Result) bool {
 }
 
 func withRetryEvidence(item Evaluation, result Result) Evaluation {
-	if result.RetryAttemptCount > 0 {
+	if shouldExposeAttemptDetails(result) {
 		item.Evidence["retryAttemptCount"] = result.RetryAttemptCount
 		item.Evidence["retryMaxAttempts"] = result.RetryMaxAttempts
 		item.Evidence["attemptStatusCodes"] = append([]int(nil), result.AttemptStatusCodes...)
@@ -286,6 +286,16 @@ func withRetryEvidence(item Evaluation, result Result) Evaluation {
 		item.Evidence["attempts"] = safeAttemptDetails(result.AttemptDetails)
 	}
 	return item
+}
+
+// shouldExposeAttemptDetails preserves the historical evidence shape for an
+// ordinary single-attempt quality result: attempts[] is the retry timeline, and
+// emitting it for every policy-mode attempt would replace the item's score
+// rendering in the UI. A single phase-budget timeout or an incomplete read is
+// still worth exposing because timeoutPhase/semanticResultSeen are the new
+// diagnostic evidence for the failure.
+func shouldExposeAttemptDetails(result Result) bool {
+	return result.RetryAttemptCount > 0 || result.TimeoutPhase != "" || result.Incomplete
 }
 
 func retryWaitMilliseconds(waits []time.Duration) []int64 {
@@ -299,7 +309,11 @@ func retryWaitMilliseconds(waits []time.Duration) []int64 {
 func safeAttemptDetails(details []AttemptDetail) []map[string]any {
 	result := make([]map[string]any, 0, len(details))
 	for _, detail := range details {
-		result = append(result, map[string]any{"startedAt": detail.StartedAt.UTC().Format(time.RFC3339Nano), "durationMilliseconds": detail.Duration.Milliseconds(), "httpStatus": detail.HTTPStatus, "error": detail.Error})
+		item := map[string]any{"startedAt": detail.StartedAt.UTC().Format(time.RFC3339Nano), "durationMilliseconds": detail.Duration.Milliseconds(), "httpStatus": detail.HTTPStatus, "error": detail.Error, "semanticResultSeen": detail.SemanticResultSeen}
+		if detail.TimeoutPhase != "" {
+			item["timeoutPhase"] = detail.TimeoutPhase
+		}
+		result = append(result, item)
 	}
 	return result
 }

@@ -4,12 +4,25 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
 )
+
+// testTimeoutPolicy returns a phase policy whose budgets are short enough for
+// httptest round-trips but long enough not to race the test scheduler. Tests
+// that need to force a phase timeout pass a tighter custom policy instead.
+func testTimeoutPolicy() TimeoutPolicy {
+	return TimeoutPolicy{
+		FirstResponse: 5 * time.Second,
+		StreamIdle:    500 * time.Millisecond,
+		FirstSemantic: 5 * time.Second,
+		NonStream:     5 * time.Second,
+	}
+}
 
 func TestExecuteWithRetryRetriesNonOKThenStopsAtOK(t *testing.T) {
 	var calls atomic.Int32
@@ -27,8 +40,8 @@ func TestExecuteWithRetryRetriesNonOKThenStopsAtOK(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := ExecuteWithRetry(context.Background(), request, Options{Endpoint: server.URL}, RetryOptions{
-		AttemptTimeouts: []time.Duration{time.Second, time.Second, time.Second},
-		Delay:           func(context.Context) error { return nil },
+		Policy: testTimeoutPolicy(),
+		Delay:  func(context.Context) error { return nil },
 	})
 	if err != nil || !result.Success || calls.Load() != 3 {
 		t.Fatalf("result=%+v calls=%d err=%v", result, calls.Load(), err)
@@ -38,50 +51,35 @@ func TestExecuteWithRetryRetriesNonOKThenStopsAtOK(t *testing.T) {
 	}
 }
 
-func TestRetryOptionsForProfileUsesNodeThreeAttemptBudget(t *testing.T) {
-	for _, profile := range []string{"quick", "full", "unknown"} {
-		options := RetryOptionsForProfile(profile)
-		if len(options.AttemptTimeouts) != 3 || options.AttemptTimeouts[0] != 20*time.Second || options.AttemptTimeouts[1] != 30*time.Second || options.AttemptTimeouts[2] != 40*time.Second {
-			t.Fatalf("profile=%q attempts=%d want=3", profile, len(options.AttemptTimeouts))
-		}
+func TestExecuteWithRetryRejectsPartialOptionsWithoutPolicy(t *testing.T) {
+	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ExecuteWithRetry(context.Background(), request, Options{Endpoint: "https://retry.example"}, RetryOptions{MaxAttempts: 2})
+	if err == nil || !strings.Contains(err.Error(), "timeout policy is invalid") {
+		t.Fatalf("err=%v, want invalid policy rejection", err)
 	}
 }
 
-// TestQuizRetryOptionsLadder 钉死题库两跳专用阶梯（2026-12-07 裁决）：三次
-// 尝试、90/180/300 秒总时间口径，独立于通用探针阶梯 20/30/40。
-func TestQuizRetryOptionsLadder(t *testing.T) {
-	options := QuizRetryOptions()
-	if len(options.AttemptTimeouts) != 3 {
-		t.Fatalf("quiz ladder attempts=%d, want 3", len(options.AttemptTimeouts))
+func TestExecuteWithRetryRejectsMoreThanThreeAttempts(t *testing.T) {
+	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	want := []time.Duration{90 * time.Second, 180 * time.Second, 300 * time.Second}
-	for index, timeout := range want {
-		if options.AttemptTimeouts[index] != timeout {
-			t.Fatalf("quiz ladder[%d]=%v, want %v", index, options.AttemptTimeouts[index], timeout)
-		}
-	}
-}
-
-// TestQuizWorstCaseDuration 钉死题库最坏总时间推导：每题两跳，每跳最坏 =
-// 阶梯和(570s)+重试等待(2×2s)=574s；n=1→1148s、n=3→3444s、n<=0→0。
-func TestQuizWorstCaseDuration(t *testing.T) {
-	cases := map[int]time.Duration{
-		0:  0,
-		-1: 0,
-		1:  1148 * time.Second,
-		3:  3444 * time.Second,
-	}
-	for questions, want := range cases {
-		if got := QuizWorstCaseDuration(questions); got != want {
-			t.Fatalf("QuizWorstCaseDuration(%d)=%v, want %v", questions, got, want)
-		}
+	_, err = ExecuteWithRetry(context.Background(), request, Options{Endpoint: "https://retry.example"}, RetryOptions{
+		Policy:      testTimeoutPolicy(),
+		MaxAttempts: DefaultRetryAttempts + 1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "must not exceed") {
+		t.Fatalf("err=%v, want attempt cap rejection", err)
 	}
 }
 
 func TestExecuteWithRetryDoesNotTrustAuthenticationStatusAsTerminal(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) < 5 {
+		if calls.Add(1) < DefaultRetryAttempts {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -94,13 +92,13 @@ func TestExecuteWithRetryDoesNotTrustAuthenticationStatusAsTerminal(t *testing.T
 		t.Fatal(err)
 	}
 	result, err := ExecuteWithRetry(context.Background(), request, Options{Endpoint: server.URL}, RetryOptions{
-		AttemptTimeouts: []time.Duration{time.Second, time.Second, time.Second, time.Second, time.Second},
-		Delay:           func(context.Context) error { return nil },
+		Policy: testTimeoutPolicy(),
+		Delay:  func(context.Context) error { return nil },
 	})
-	if err != nil || !result.Success || calls.Load() != 5 || result.RetryAttemptCount != 4 || result.RetryMaxAttempts != 5 {
+	if err != nil || !result.Success || calls.Load() != 3 || result.RetryAttemptCount != 2 || result.RetryMaxAttempts != 3 {
 		t.Fatalf("result=%+v calls=%d err=%v", result, calls.Load(), err)
 	}
-	if len(result.AttemptDetails) != 5 || len(result.RetryWaitDurations) != 4 {
+	if len(result.AttemptDetails) != 3 || len(result.RetryWaitDurations) != 2 {
 		t.Fatalf("attempt evidence result=%+v", result)
 	}
 }
@@ -118,11 +116,34 @@ func TestExecuteWithRetryDoesNotRetryHTTP200ProviderErrorEnvelope(t *testing.T) 
 		t.Fatal(err)
 	}
 	result, err := ExecuteWithRetry(context.Background(), request, Options{Endpoint: server.URL}, RetryOptions{
-		AttemptTimeouts: []time.Duration{time.Second, time.Second, time.Second},
-		Delay:           func(context.Context) error { return nil },
+		Policy: testTimeoutPolicy(),
+		Delay:  func(context.Context) error { return nil },
 	})
 	if err != nil || result.Success || result.HTTPStatus != http.StatusOK || calls.Load() != 1 || isTerminalProbeFailure(result) {
 		t.Fatalf("result=%+v calls=%d err=%v", result, calls.Load(), err)
+	}
+}
+
+func TestExecuteWithRetryThirdFailureIsTerminal(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer server.Close()
+	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := ExecuteWithRetry(context.Background(), request, Options{Endpoint: server.URL}, RetryOptions{
+		Policy: testTimeoutPolicy(),
+		Delay:  func(context.Context) error { return nil },
+	})
+	if err != nil || calls.Load() != 3 || !result.Terminal || !isTerminalProbeFailure(result) {
+		t.Fatalf("result=%+v calls=%d err=%v", result, calls.Load(), err)
+	}
+	if result.RetryAttemptCount != 2 || len(result.AttemptDetails) != 3 {
+		t.Fatalf("retry evidence result=%+v", result)
 	}
 }
 

@@ -32,7 +32,7 @@ func TestW11ERuntimeValidationArms(t *testing.T) {
 	store := newRuntimeTestStore(t)
 	defer store.Close()
 	target := w11eValidTarget()
-	runtime := &Runtime{Store: store, Resolve: func(context.Context, RunRequest) (Target, error) { return target, nil }}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: func(context.Context, RunRequest) (Target, error) { return target, nil }}
 	for name, request := range map[string]RunRequest{
 		"scope":   {TargetType: "account", TargetID: "acct", Model: "m", Profile: "quick"},
 		"request": {SystemAccountID: "sys", ActorSystemAccountID: "actor", Model: "m", Profile: "quick"},
@@ -43,7 +43,7 @@ func TestW11ERuntimeValidationArms(t *testing.T) {
 		}
 	}
 	// 解析失败传播。
-	failed := &Runtime{Store: store, Resolve: func(context.Context, RunRequest) (Target, error) { return Target{}, errors.New("w11e-resolve-failed") }}
+	failed := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: func(context.Context, RunRequest) (Target, error) { return Target{}, errors.New("w11e-resolve-failed") }}
 	if _, err := failed.Run(context.Background(), w11eValidRequest()); err == nil || !strings.Contains(err.Error(), "resolve J3b target") {
 		t.Fatalf("解析失败必须传播: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestW11ERuntimeValidationArms(t *testing.T) {
 	} {
 		broken := w11eValidTarget()
 		mutate(&broken)
-		brokenRuntime := &Runtime{Store: store, Resolve: func(context.Context, RunRequest) (Target, error) { return broken, nil }}
+		brokenRuntime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: func(context.Context, RunRequest) (Target, error) { return broken, nil }}
 		if _, err := brokenRuntime.Run(context.Background(), w11eValidRequest()); err == nil {
 			t.Fatalf("目标 %s 不完整必须拒绝", name)
 		}
@@ -104,7 +104,7 @@ func TestW11ERuntimeComparisonAndPolicyArms(t *testing.T) {
 	comparison.ConfigRevision = "7"
 	comparison.SourceConfigRevision = "5"
 	comparison.SourceDispatchRevision = 2
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store: store, Resolve: func(context.Context, RunRequest) (Target, error) { return target, nil },
 		ResolveComparison: func(context.Context, RunRequest) (Target, error) { return comparison, nil },
 	}
@@ -123,7 +123,7 @@ func TestW11ERuntimeComparisonAndPolicyArms(t *testing.T) {
 		t.Fatalf("比对修订不完整必须拒绝: %v", err)
 	}
 	// 比对目标契约不完整。
-	emptyComparison := &Runtime{
+	emptyComparison := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store: store, Resolve: runtime.Resolve,
 		ResolveComparison: func(context.Context, RunRequest) (Target, error) {
 			return Target{Endpoint: "https://w11e.invalid", Prompt: "p", DispatchRevision: 1}, nil
@@ -148,12 +148,12 @@ func TestW11ERuntimeComparisonAndPolicyArms(t *testing.T) {
 	// 比对 profile 不兼容。
 	divergent := comparison
 	divergent.ProviderProtocolProfileID = "profile_w11e_other"
-	divergentRuntime := &Runtime{Store: store, Resolve: runtime.Resolve, ResolveComparison: func(context.Context, RunRequest) (Target, error) { return divergent, nil }}
+	divergentRuntime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: runtime.Resolve, ResolveComparison: func(context.Context, RunRequest) (Target, error) { return divergent, nil }}
 	if _, err := divergentRuntime.Run(context.Background(), request); err == nil || !strings.Contains(err.Error(), "provider protocol profile is incompatible") {
 		t.Fatalf("比对 profile 失配必须拒绝: %v", err)
 	}
 	// 缺比对解析器。
-	noResolver := &Runtime{Store: store, Resolve: runtime.Resolve}
+	noResolver := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: runtime.Resolve}
 	if _, err := noResolver.Run(context.Background(), request); err == nil || !strings.Contains(err.Error(), "comparison contract is incomplete") {
 		t.Fatalf("缺比对解析器必须拒绝: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestW11ERuntimeStorageFailureArms(t *testing.T) {
 	defer store.Close()
 	target := w11eValidTarget()
 	// CreateRun 失败：在解析器内删除 runs 表。
-	droppedRuns := &Runtime{Store: store, Resolve: func(context.Context, RunRequest) (Target, error) {
+	droppedRuns := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: func(context.Context, RunRequest) (Target, error) {
 		if _, err := store.db.Exec(`DROP TABLE IF EXISTS juhe_j3b.model_check_runs`); err != nil {
 			t.Fatal(err)
 		}
@@ -197,7 +197,7 @@ func TestW11ERuntimeStorageFailureArms(t *testing.T) {
 	// ClaimInput 失败：删除 claims 表。
 	store2 := newRuntimeTestStore(t)
 	defer store2.Close()
-	droppedClaims := &Runtime{Store: store2, Resolve: func(context.Context, RunRequest) (Target, error) {
+	droppedClaims := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store2, Resolve: func(context.Context, RunRequest) (Target, error) {
 		if _, err := store2.db.Exec(`DROP TABLE IF EXISTS juhe_j3b.model_check_execution_claims`); err != nil {
 			t.Fatal(err)
 		}
@@ -215,7 +215,7 @@ func TestW11ERuntimeStorageFailureArms(t *testing.T) {
 	defer server.Close()
 	failing := w11eValidTarget()
 	failing.Endpoint = server.URL
-	failingRuntime := &Runtime{Store: store3, Resolve: func(context.Context, RunRequest) (Target, error) { return failing, nil }}
+	failingRuntime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store3, Resolve: func(context.Context, RunRequest) (Target, error) { return failing, nil }}
 	_, err := failingRuntime.RunStream(context.Background(), w11eValidRequest(), func(event ProgressEvent) {
 		if event.Kind == "run_started" {
 			if _, dropErr := store3.db.Exec(`DROP TABLE IF EXISTS juhe_j3b.model_check_outcomes`); dropErr != nil {
@@ -240,7 +240,7 @@ func TestW11ERuntimeFullProfileObservationArms(t *testing.T) {
 	request := w11eValidRequest()
 	request.Profile = "full"
 	// 观察表缺失 → full profile 观察写入失败。
-	dropped := &Runtime{Store: store, Resolve: func(context.Context, RunRequest) (Target, error) {
+	dropped := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: func(context.Context, RunRequest) (Target, error) {
 		if _, err := store.db.Exec(`DROP TABLE IF EXISTS juhe_j3b.model_check_observations`); err != nil {
 			t.Fatal(err)
 		}

@@ -71,15 +71,24 @@ type Result struct {
 	AttemptStatusCodes  []int
 	RetryWaitDurations  []time.Duration
 	AttemptDetails      []AttemptDetail
+	// TimeoutPhase records the shared phase budget that ended this attempt.
+	// SemanticResultSeen and FirstByteSeen are the evidence used to decide
+	// retry eligibility; Terminal marks a failure that must not be retried.
+	TimeoutPhase       string
+	SemanticResultSeen bool
+	FirstByteSeen      bool
+	Terminal           bool
 }
 
 // AttemptDetail is bounded retry metadata safe to retain in diagnostic
 // evidence. It never contains request headers, credentials, or response body.
 type AttemptDetail struct {
-	StartedAt  time.Time
-	Duration   time.Duration
-	HTTPStatus int
-	Error      string
+	StartedAt          time.Time
+	Duration           time.Duration
+	HTTPStatus         int
+	Error              string
+	TimeoutPhase       string
+	SemanticResultSeen bool
 }
 
 type Options struct {
@@ -90,6 +99,14 @@ type Options struct {
 	MaxResponseBytes int64
 	Dispatcher       DispatcherPort
 	Capability       keymodelruntime.Capability
+	// Stream selects the stream phase machine when Budget is set. It is
+	// derived from the suite endpoint mode; non-stream requests use only the
+	// non-stream total budget.
+	Stream bool
+	// Budget is the absolute phase budget shared by every attempt of one
+	// logical probe. When set, Timeout is ignored and no whole-request
+	// WithTimeout is created.
+	Budget *TimeoutBudget
 	// ProtocolProfileID is the immutable upstream protocol profile selected by
 	// the owner. It must reach upstreamenvelope.Spec unchanged so profile
 	// specific URL rules (GLM/gemini-openai) are applied by the shared builder.
@@ -400,11 +417,23 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 	if headers == nil {
 		headers = make(http.Header)
 	}
-	timeout := options.Timeout
-	if timeout <= 0 {
-		timeout = DefaultTimeout
+	var requestCtx context.Context
+	var cancel context.CancelFunc
+	var observer *attemptObserver
+	if options.Budget != nil {
+		// Policy mode: the shared absolute budget owns the request lifetime.
+		// No whole-request WithTimeout is created; timers cancel the same
+		// context when a phase exhausts its window.
+		requestCtx, cancel = context.WithCancel(ctx)
+		observer = newAttemptObserver(options.Budget, options.Stream, request.Protocol, cancel)
+		defer observer.stop()
+	} else {
+		timeout := options.Timeout
+		if timeout <= 0 {
+			timeout = DefaultTimeout
+		}
+		requestCtx, cancel = context.WithTimeout(ctx, timeout)
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// 最终请求构造统一走共享信封（信封统一设计 §4.1/§9，W2 F3 接线）：
 	// method、URL、标准/认证/身份头、预算字段、body 编码与 Codex 归一化全部
@@ -455,6 +484,26 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 		if settle != nil {
 			settle(false)
 		}
+		if observer != nil {
+			result.TimeoutPhase = string(observer.timeoutPhase())
+			result.SemanticResultSeen = observer.semanticResultSeen()
+			result.FirstByteSeen = observer.firstResponseSeen()
+			switch {
+			case result.TimeoutPhase != "":
+				result.Incomplete = true
+				result.ErrorMessage = "J3b probe timed out"
+				result.Terminal = true
+			case errors.Is(ctx.Err(), context.Canceled):
+				result.ErrorMessage = "J3b probe canceled"
+				result.Terminal = true
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				result.ErrorMessage = "J3b probe timed out"
+				result.Terminal = true
+			default:
+				result.ErrorMessage = "J3b upstream request failed: " + err.Error()
+			}
+			return result, nil
+		}
 		// BUG-0262：错误分类保留底层错误（含派发层 ErrAccountCircuitBlocked
 		// 等），否则 attempt 证据只剩固定文案无法排障；外层 ctx 先于本次
 		// attempt 预算到期（DeadlineExceeded）按超时归类，不误报 upstream
@@ -488,9 +537,23 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 	result.HTTPStatus = response.StatusCode
 	// BUG-0292：分块读取并保留已读 buffer。响应体读取中断（连接断开，或
 	// 本级预算到点截断仍在活跃输出的流）不是质量定论：已读部分先按语义完
-	// 整性裁决，不完整时保留部分证据并交由重试阶梯晋级（与 accountprobe
+	// 整性裁决，不完整时保留部分证据并在阶段预算剩余内重试（与 accountprobe
 	// BUG-0287 readUpstreamWithClient 同源形态）。
-	body, readErr := readResponseBody(response.Body, maxBytes, requestCtx)
+	body, readErr := readResponseBodyWithChunk(response.Body, maxBytes, requestCtx, func(accumulated []byte) bool {
+		if observer == nil {
+			return false
+		}
+		return observer.onChunk(accumulated, response.StatusCode)
+	})
+	// 尝试耗时按完整响应读取结束时间记录，而不是只记录到响应头：慢上游在
+	// 已返回 200 响应头后仍可能长时间输出，若沿用 client.Do 返回时刻会把
+	// 本级预算的读取超时误记为几秒，导致 attempts[] 证据与真实预算不符。
+	result.Duration = time.Since(started)
+	if observer != nil {
+		result.TimeoutPhase = string(observer.timeoutPhase())
+		result.SemanticResultSeen = observer.semanticResultSeen()
+		result.FirstByteSeen = observer.firstResponseSeen()
+	}
 	if int64(len(body)) > maxBytes {
 		result.ErrorMessage = "J3b upstream response exceeded limit"
 		return result, nil
@@ -500,6 +563,16 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 	var parseErrorMessage string
 	semanticComplete := true
 	observedModel, output, usage, parsed, parseErrorMessage = parseResponseDetailed(request.Protocol, body)
+	if observer != nil && result.TimeoutPhase != "" {
+		// Phase-budget timeouts are terminal for first_response, first_semantic
+		// and non_stream. A pre-semantic stream_idle is retryable; after the
+		// first semantic result it is terminal as well.
+		result.Incomplete = true
+		result.ObservedModel, result.Output, result.Usage, result.JSON = observedModel, output, usage, parsed
+		result.ErrorMessage = "J3b probe timed out"
+		result.Terminal = TimeoutPhase(result.TimeoutPhase) != TimeoutPhaseStreamIdle || result.SemanticResultSeen
+		return result, nil
+	}
 	if readErr != nil && semanticComplete && responseBodyIsSemanticallyComplete(request.Protocol, body, parseErrorMessage) {
 		// 已读内容已携带完整语义（完整 JSON 或流式终态事件）且无流内失败
 		// 信封：尾部传输错误不得覆盖语义成功，按完整响应正常判定。
@@ -509,8 +582,25 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 		result.Incomplete = true
 		// 已读部分文本只作排障证据保留，绝不冒充模型答案进入评分或裁判。
 		result.Output = output
+		if observer != nil {
+			result.ObservedModel, result.Usage, result.JSON = observedModel, usage, parsed
+			switch {
+			case errors.Is(ctx.Err(), context.Canceled):
+				result.ErrorMessage = "J3b probe canceled"
+				result.Terminal = true
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				result.ErrorMessage = "J3b probe timed out"
+				result.Terminal = true
+			case result.SemanticResultSeen:
+				result.ErrorMessage = "J3b upstream response read failed"
+				result.Terminal = true
+			default:
+				result.ErrorMessage = "J3b upstream response read failed"
+			}
+			return result, nil
+		}
 		// 错误分类对齐 Do 阶段（上方 Do 分支同序）：本级预算到点按探针
-		// 超时归类以保留阶梯晋级证据；外层取消不得伪造成上游读取失败。
+		// 超时归类以保留阶段预算耗尽证据；外层取消不得伪造成上游读取失败。
 		switch {
 		case errors.Is(requestCtx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
 			result.ErrorMessage = "J3b probe canceled"
@@ -524,12 +614,18 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 	// 模型检测设计 §1.2 读取完整性：干净 EOF 收尾的 SSE 流若从未出现协议终态
 	// 事件（chat [DONE] / anthropic message_stop / gemini finishReason 终帧），
 	// 截断流与完整流不可区分，半截输出不得冒充完整答案进入评分；未见终态与
-	// 上方传输错误臂同口径置 Incomplete，交由重试阶梯晋级。流内已带失败信封
+	// 上方传输错误臂同口径置 Incomplete，并在阶段预算剩余内重试。流内已带失败信封
 	// 时错误文案自身已是失败定论，不叠加传输不完整标记。
 	if parseErrorMessage == "" && !sseStreamTerminalEventSeen(request.Protocol, body) {
 		result.Incomplete = true
 		result.ObservedModel, result.Output, result.Usage, result.JSON = observedModel, output, usage, parsed
 		result.ErrorMessage = "J3b probe upstream stream ended without terminal event"
+		if observer != nil {
+			// A clean EOF after the first semantic result is still a terminal
+			// transport failure; before it, the retry layer may try again with
+			// the remaining first-semantic budget.
+			result.Terminal = result.SemanticResultSeen
+		}
 		return result, nil
 	}
 	result.ObservedModel, result.Output, result.Usage, result.JSON, result.ErrorMessage = observedModel, output, usage, parsed, parseErrorMessage
@@ -549,6 +645,13 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 // expires mid-body. A buffer larger than maxBytes signals the limit branch at
 // the call site; a nil error means the body was read to completion.
 func readResponseBody(body io.Reader, maxBytes int64, requestCtx context.Context) ([]byte, error) {
+	return readResponseBodyWithChunk(body, maxBytes, requestCtx, nil)
+}
+
+// readResponseBodyWithChunk is the policy-mode reader. The callback receives
+// the full accumulated body after every non-empty chunk and returns true when
+// a protocol terminal event means reading can stop without waiting for EOF.
+func readResponseBodyWithChunk(body io.Reader, maxBytes int64, requestCtx context.Context, onChunk func([]byte) bool) ([]byte, error) {
 	buffer := make([]byte, 0, 8192)
 	chunk := make([]byte, 8192)
 	for {
@@ -558,6 +661,9 @@ func readResponseBody(body io.Reader, maxBytes int64, requestCtx context.Context
 		n, readErr := body.Read(chunk)
 		if n > 0 {
 			buffer = append(buffer, chunk[:n]...)
+			if onChunk != nil && onChunk(buffer) {
+				return buffer, nil
+			}
 		}
 		if int64(len(buffer)) > maxBytes {
 			return buffer, nil

@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
 )
 
 // TestStaleRunSweepSQLConstruction 钉死 PG 方言收尾语句的构造：schema 限定表
@@ -84,26 +82,18 @@ func TestSweepStaleRunsInputGuards(t *testing.T) {
 	}
 }
 
-// TestStaleRunSweepThresholdCoversBoundedBudgets 钉死阈值依据（BUG-0265，
-// 2026-12-07 题库预算批次改写）：30 分钟阈值覆盖**非题库** run 的代码内
-// 预算——run-now 基础预算 10 分钟、计划/恢复执行 ScheduleRunBudget(6 分钟
-// lease)=5.5 分钟——并对无预算的手动 SSE run 留出余量。题库感知的 run-now
-// 预算（基础 10 分钟 + 3 题两跳阶梯最坏 ≈ 67.4 分钟）超过本阈值是有意为之：
-// 存活 run 靠运行期心跳（RenewClaim 成功后 TouchRun）推进 updated_at 保活，
-// 心跳失活才由本 sweep 收口，误收兜底是终态 CAS 显式失败。
-func TestStaleRunSweepThresholdCoversBoundedBudgets(t *testing.T) {
-	schedulerBudget := ScheduleRunBudget(6 * time.Minute)
-	if schedulerBudget <= 0 || schedulerBudget >= scheduleRunNowBaseBudget {
-		t.Fatalf("budget fixtures changed: scheduler=%v run-now=%v", schedulerBudget, scheduleRunNowBaseBudget)
+// TestStaleRunSweepThresholdDetectsLostHeartbeat 钉死阈值依据：run 已无总
+// 预算，阈值只用于判定心跳失活；它必须远大于默认 claim 心跳周期（默认租约
+// 1 分钟 → 20 秒续租），否则存活 run 会在正常运行中被误收。
+func TestStaleRunSweepThresholdDetectsLostHeartbeat(t *testing.T) {
+	if staleRunSweepThreshold <= 0 {
+		t.Fatalf("stale threshold=%v must be positive", staleRunSweepThreshold)
 	}
-	if staleRunSweepThreshold <= scheduleRunNowBaseBudget {
-		t.Fatalf("sweep threshold=%v must exceed the largest non-quiz in-code run budget=%v", staleRunSweepThreshold, scheduleRunNowBaseBudget)
+	heartbeatInterval := time.Minute / 3
+	if staleRunSweepThreshold <= 2*heartbeatInterval {
+		t.Fatalf("stale threshold=%v must keep ample headroom over heartbeat interval=%v", staleRunSweepThreshold, heartbeatInterval)
 	}
-	if staleRunSweepThreshold < 2*scheduleRunNowBaseBudget {
-		t.Fatalf("sweep threshold=%v must keep >=2x headroom over the non-quiz run-now budget=%v", staleRunSweepThreshold, scheduleRunNowBaseBudget)
-	}
-	quizAwareBudget := scheduleRunNowBaseBudget + modelcheckprobe.QuizWorstCaseDuration(3)
-	if quizAwareBudget <= staleRunSweepThreshold {
-		t.Fatalf("quiz-aware run-now budget=%v must exceed the threshold and rely on the run heartbeat", quizAwareBudget)
+	if staleRunSweepThreshold < 10*time.Minute {
+		t.Fatalf("stale threshold=%v is too small for long-running probe families", staleRunSweepThreshold)
 	}
 }

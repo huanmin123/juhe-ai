@@ -628,7 +628,7 @@ func TestWBRunRejectsDriftAfterClaim(t *testing.T) {
 	}
 	t.Run("target resolve fails after claim", func(t *testing.T) {
 		var calls atomic.Int64
-		runtime := &Runtime{Store: store, OwnerID: "wb-drift", Resolve: func(context.Context, RunRequest) (Target, error) {
+		runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "wb-drift", Resolve: func(context.Context, RunRequest) (Target, error) {
 			if calls.Add(1) > 1 {
 				return Target{}, errors.New("账户已下线")
 			}
@@ -646,7 +646,7 @@ func TestWBRunRejectsDriftAfterClaim(t *testing.T) {
 		comparison.DispatchRevision = 2
 		comparison.SourceConfigRevision = "src-2"
 		comparison.SourceDispatchRevision = 3
-		runtime := &Runtime{
+		runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 			Store: store, OwnerID: "wb-drift",
 			Resolve: func(context.Context, RunRequest) (Target, error) { return target("https://stable.example"), nil },
 			ResolveComparison: func(context.Context, RunRequest) (Target, error) {

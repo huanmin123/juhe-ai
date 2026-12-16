@@ -48,7 +48,7 @@ func TestRuntimeRunsCatalogExternalAccountSupportedModel(t *testing.T) {
 	defer server.Close()
 	now := time.Date(2026, 9, 20, 8, 0, 0, 0, time.UTC)
 	newRuntime := func() *Runtime {
-		return &Runtime{Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(_ context.Context, request RunRequest) (Target, error) {
+		return &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(_ context.Context, request RunRequest) (Target, error) {
 			return Target{
 				Endpoint: server.URL + "/v1", TargetName: "OpenAI Compatible", TargetOwnerSystemAccountID: request.SystemAccountID, GroupID: "group-1",
 				// 892cd3de6 退役 openai 目录身份后，夹具须使用在册 gpt 目录身份：
@@ -225,7 +225,7 @@ func TestBusinessResolveRunsChatShapeAccountCatalogExternalModel(t *testing.T) {
 		}
 	}
 	now := time.Date(2026, 9, 20, 10, 0, 0, 0, time.UTC)
-	runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: source.Resolver()}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: source.Resolver()}
 	request, err := source.BuildRequest(ctx, "sys-1", RunCommand{TargetType: "account", TargetID: "acct-chat", Model: "deepseek-v4.1-flash", Profile: "quick"})
 	if err != nil {
 		t.Fatalf("freeze chat-shape request: %v", err)
@@ -300,7 +300,7 @@ func TestRuntimeFullProfileSkipsTokenIntegrityForCatalogExternalModel(t *testing
 	}))
 	defer server.Close()
 	now := time.Date(2026, 9, 20, 9, 0, 0, 0, time.UTC)
-	runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(_ context.Context, request RunRequest) (Target, error) {
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(_ context.Context, request RunRequest) (Target, error) {
 		return Target{
 			Endpoint: server.URL + "/v1", TargetName: "OpenAI Compatible", TargetOwnerSystemAccountID: request.SystemAccountID, GroupID: "group-1",
 			ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1",

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
 
 // ScheduledPayload is the immutable, credential-free scheduler input. The
@@ -44,11 +47,11 @@ type ScheduledPayload struct {
 	// 开启后检测环节超时按该环节失败计分/处罚；默认关闭（omitempty）维持
 	// 现状。恢复 payload（quality_recovery）不携带本开关。
 	TimeoutPenaltyEnabled bool `json:"timeoutPenaltyEnabled,omitempty"`
-	// LeaseSeconds 是 claim 时冻结的本行业务租约秒数（逐行题库感知租约，
-	// 2026-12-07 第二次裁决；无题库行也写默认租约秒数，payload 契约统一）。
-	// 执行器按 ScheduleRunBudget(LeaseSeconds) 逐任务推导执行预算；属主围栏
-	// 释放（SchedulerLeaseReleaser）按 执行开始时刻+LeaseSeconds 计算预期
-	// 到期上界。0 = 旧 payload 未冻结租约，回退装配期 RunBudget。
+	// LeaseSeconds 是 claim 时冻结的本行业务租约秒数（统一租约口径，所有行
+	// 同值；题库配置不再放大租约）。执行器按 lease/3 周期续租，每次续租使用
+	// 初始租约长度推进 lease_until；属主围栏释放（SchedulerLeaseReleaser）
+	// 取执行期记录的最大到期值作为上界。0 = 旧 payload 未冻结租约，回退
+	// businessLeaseDefault。
 	LeaseSeconds int64 `json:"leaseSeconds,omitempty"`
 }
 
@@ -112,55 +115,86 @@ type SchedulerRunExecutor struct {
 	// before any probe executes, so CompleteScheduled can point last_run_id at
 	// a queryable detail (D6). nil keeps the legacy behavior (no run row).
 	FailedRuns FailedRunRecorder
-	// RunBudget bounds one leased run's probe execution. The Business
-	// scheduler claims schedule/recovery rows with a finite lease
-	// (BusinessSchedulerSource.EffectiveLease, default six minutes) and never
-	// renews it during execution; without a budget a slow full-profile run
-	// could outlive the lease, letting another owner re-claim the same
-	// schedule while the first run is still probing and permanently rejecting
-	// its completion (stale lease). Since the 2026-12-07 second ruling the
-	// claim freezes each row's quiz-aware lease into the payload
-	// (ScheduledPayload.LeaseSeconds); the executor derives the per-task
-	// budget from it via ScheduleRunBudget, so quiz rows get the enlarged
-	// window (LeaseForQuestions) while this field stays as the fallback for
-	// payloads that carry no frozen lease (LeaseSeconds=0). A run whose
-	// settlement is lost (completion write-back error or task panic) is
-	// mitigated by the owner-fenced lease release (LeaseRelease below).
-	// When positive, Runtime.Run executes under this deadline and a timeout
-	// ends through the same durable failure path as any probe error, so the
-	// completion write lands inside the remaining lease window. Zero disables
-	// the budget: manual HTTP runs run without a Business lease and executors
-	// assembled without one must not inherit a deadline they cannot justify.
-	RunBudget time.Duration
 	// LeaseRelease 是可选的属主围栏释放端口（nil 保持旧行为）：本任务结算
 	// 未落库——Scheduled/Recovery 完成回写返回错误（含 ctx 取消、stale、
 	// DB 错误）或任务 panic（panic 臂在 scheduler.go 的批次围栏）——时尽力
 	// 清掉本属主租约，避免锁窗拖到自然到期。释放失败只记日志不上抛。
 	LeaseRelease SchedulerLeaseReleaser
+	// LeaseRenew is the execution-time renewal port. When set, the executor
+	// starts a lease/3 renewal loop before Build and stops+waits before every
+	// terminal write. A lost lease cancels Runtime.Run with ErrLeaseLost; a
+	// database renewal failure cancels it with LeaseRenewalError.
+	LeaseRenew SchedulerLeaseRenewer
 }
 
-// BusinessLeaseExecutionMargin is the safety margin kept between a leased
-// run's execution budget and its Business lease expiry. The margin covers the
-// durable terminal writes (CompleteScheduled / recovery CAS) that must land
-// while lease_until is still in the future.
-const BusinessLeaseExecutionMargin = 30 * time.Second
+type schedulerLeaseRenewal struct {
+	stop context.CancelFunc
+	done chan struct{}
+	once sync.Once
+}
 
-// ScheduleRunBudget derives the bounded execution budget for one leased
-// schedule/recovery run from the Business lease. A run must always end inside
-// its lease window: exceeding the lease lets another owner re-claim the same
-// schedule/recovery row and makes the first run's terminal write permanently
-// stale. A lease that does not exceed the completion margin keeps half of
-// itself as the budget so small leases remain usable in tests. Zero or
-// negative leases produce a zero budget (disabled), matching the field
-// contract above.
-func ScheduleRunBudget(lease time.Duration) time.Duration {
-	if lease <= 0 {
-		return 0
+func startSchedulerLeaseRenewal(ctx context.Context, cancelCause context.CancelCauseFunc, renewer SchedulerLeaseRenewer, task ScheduleTask, lease time.Duration) *schedulerLeaseRenewal {
+	if renewer == nil || lease <= 0 {
+		return &schedulerLeaseRenewal{}
 	}
-	if lease <= BusinessLeaseExecutionMargin {
-		return lease / 2
+	renewCtx, stop := context.WithCancel(ctx)
+	renewal := &schedulerLeaseRenewal{stop: stop, done: make(chan struct{})}
+	go func() {
+		defer close(renewal.done)
+		defer safego.Recover("modelcheckowner.scheduler.lease-renew")
+		interval := lease / 3
+		if interval <= 0 {
+			interval = lease
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-renewCtx.Done():
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				callTimeout := lease / 6
+				if callTimeout > 5*time.Second {
+					callTimeout = 5 * time.Second
+				}
+				if callTimeout <= 0 || callTimeout >= interval {
+					callTimeout = interval / 2
+				}
+				if callTimeout <= 0 {
+					callTimeout = time.Millisecond
+				}
+				callCtx, callCancel := context.WithTimeout(renewCtx, callTimeout)
+				_, err := renewer.RenewLease(callCtx, task, lease, time.Now().UTC())
+				callCancel()
+				if err == nil {
+					continue
+				}
+				if errors.Is(err, ErrLeaseLost) {
+					cancelCause(ErrLeaseLost)
+				} else {
+					cancelCause(&LeaseRenewalError{Err: err})
+				}
+				return
+			}
+		}
+	}()
+	return renewal
+}
+
+func (r *schedulerLeaseRenewal) stopAndWait() {
+	if r == nil {
+		return
 	}
-	return lease - BusinessLeaseExecutionMargin
+	r.once.Do(func() {
+		if r.stop != nil {
+			r.stop()
+		}
+		if r.done != nil {
+			<-r.done
+		}
+	})
 }
 
 func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) error {
@@ -186,8 +220,21 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	// 执行开始时刻是属主围栏释放的到期上界锚点：领取先于执行，故
 	// 执行开始+冻结租约必然不早于行上真实 lease_until。
 	executeStartedAt := time.Now().UTC()
-	request, err := e.Build(ctx, payload)
+	lease := time.Duration(payload.LeaseSeconds) * time.Second
+	if lease <= 0 {
+		lease = businessLeaseDefault
+	}
+	runCtx, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
+	renewal := startSchedulerLeaseRenewal(runCtx, cancelRun, e.LeaseRenew, task, lease)
+	// Panic unwinding must stop the renewal loop before the scheduler's panic
+	// fence releases the lease; otherwise a still-running renewal can extend
+	// the row after release and keep it unclaimable. stopAndWait is idempotent
+	// with the explicit calls before each terminal write.
+	defer renewal.stopAndWait()
+	request, err := e.Build(runCtx, payload)
 	if err != nil {
+		renewal.stopAndWait()
 		// D6：Build 失败先落一条可查的 failed run 记录，再走计划/恢复回写，
 		// 让 last_run_id 指向失败详情而不是 NULL。恢复类保持既有语义：
 		// 记录 run 后返回错误，恢复租约自然到期后重试。
@@ -196,6 +243,9 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 			failureAt := time.Now().UTC()
 			record := buildFailureRunRecord(newID("run"), task.Kind, payload, err, failureAt)
 			if createErr := e.FailedRuns.CreateFailedRun(ctx, record, "model_check_build_failed", err.Error(), failureAt); createErr != nil {
+				if e.LeaseRenew != nil {
+					e.LeaseRenew.ForgetLease(task)
+				}
 				return errors.Join(fmt.Errorf("build J3b scheduled request: %w", err), fmt.Errorf("record J3b build-failure run: %w", createErr))
 			}
 			failedRunID = record.ID
@@ -207,8 +257,14 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 			}
 			if completeErr := e.Scheduled(ctx, payload, completion); completeErr != nil {
 				releaseLeaseBestEffort(e.LeaseRelease, task, executeStartedAt)
+				if e.LeaseRenew != nil {
+					e.LeaseRenew.ForgetLease(task)
+				}
 				return errors.Join(fmt.Errorf("build J3b scheduled request: %w", err), fmt.Errorf("complete J3b scheduled task: %w", completeErr))
 			}
+		}
+		if e.LeaseRenew != nil {
+			e.LeaseRenew.ForgetLease(task)
 		}
 		return fmt.Errorf("build J3b scheduled request: %w", err)
 	}
@@ -236,24 +292,12 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	// 超时处罚开关只由 scheduled payload 携带；恢复 payload 不携带（零值
 	// false），与"恢复运行不改写处罚语义"的既有契约一致。
 	request.TimeoutPenaltyEnabled = payload.TimeoutPenaltyEnabled
-	// The budget deliberately wraps only the probe run. The terminal CAS
-	// writes below must keep the scheduler's undeadlined context: an expired
-	// budget context would otherwise prevent the very completion/failure
-	// fence that records the timeout inside the remaining lease window.
-	// 逐任务预算（2026-12-07 第二次裁决）：payload 冻结的本行租约优先按
-	// ScheduleRunBudget 纯函数推导（题库感知租约的行获得放大预算）；缺字段
-	// （LeaseSeconds=0，旧 payload）回退装配期 RunBudget。
-	budget := e.RunBudget
-	if payload.LeaseSeconds > 0 {
-		budget = ScheduleRunBudget(time.Duration(payload.LeaseSeconds) * time.Second)
-	}
-	runCtx := ctx
-	if budget > 0 {
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, budget)
-		defer cancel()
-	}
+	// Runtime.Run has no whole-run deadline: the shared model-check phase
+	// budgets own its lifetime, while the renewal loop keeps the Business lease
+	// alive. Terminal writes below use the original scheduler ctx so a canceled
+	// run context cannot block the completion/failure fence.
 	result, runErr := e.Runtime.Run(runCtx, request)
+	renewal.stopAndWait()
 	if task.Kind == SchedulerScheduled {
 		completion := result
 		if runErr != nil {
@@ -263,7 +307,13 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 		}
 		if completeErr := e.Scheduled(ctx, payload, completion); completeErr != nil {
 			releaseLeaseBestEffort(e.LeaseRelease, task, executeStartedAt)
+			if e.LeaseRenew != nil {
+				e.LeaseRenew.ForgetLease(task)
+			}
 			return fmt.Errorf("complete J3b scheduled task: %w", completeErr)
+		}
+		if e.LeaseRenew != nil {
+			e.LeaseRenew.ForgetLease(task)
 		}
 		// The durable schedule completion records failed probe results and
 		// advances the next due time. Do not stop the owner cycle merely because
@@ -271,6 +321,9 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 		return nil
 	}
 	if task.Kind == SchedulerQualityRecovery {
+		if e.LeaseRenew != nil {
+			defer e.LeaseRenew.ForgetLease(task)
+		}
 		var generation, policyRevision, interval int
 		if _, err := fmt.Sscanf(payload.PolicyRevision, "%d", &policyRevision); err != nil || policyRevision < 0 {
 			return errors.New("J3b quality recovery policy revision is invalid")

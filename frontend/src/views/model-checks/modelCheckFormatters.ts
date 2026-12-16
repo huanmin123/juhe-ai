@@ -501,6 +501,11 @@ export interface ModelCheckItemAttempt {
   durationMs?: number
   httpStatus?: number
   error?: string
+  // timeoutPhase 标记该次尝试耗尽哪个阶段预算（first_response /
+  // stream_idle / first_semantic / non_stream）；旧记录缺省。
+  timeoutPhase?: string
+  // semanticResultSeen 标记该次尝试是否已收到首个语义结果；旧记录缺省。
+  semanticResultSeen?: boolean
 }
 
 // 检测项的重试时间线：新证据带结构化 attempts[]，旧记录只有
@@ -516,7 +521,9 @@ export function itemAttempts(evidence: Record<string, unknown>): ModelCheckItemA
       index: index + 1,
       durationMs: numberValue(item.durationMilliseconds) ?? numberValue(item.durationMs),
       httpStatus: httpStatus !== undefined && httpStatus > 0 ? httpStatus : undefined,
-      error: nonEmptyText(item.error)
+      error: nonEmptyText(item.error),
+      timeoutPhase: nonEmptyText(item.timeoutPhase),
+      semanticResultSeen: typeof item.semanticResultSeen === 'boolean' ? item.semanticResultSeen : undefined
     }]
   })
   if (attempts.length) return attempts

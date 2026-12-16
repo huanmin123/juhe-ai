@@ -643,7 +643,7 @@ func TestWlRunSuiteTerminalBasicKeepsUsageEvidence(t *testing.T) {
 		Model:        "m",
 		Protocol:     modelcheckprofile.ProtocolOpenAIChat,
 		EndpointMode: modelcheckprofile.EndpointModeChatJSON,
-		Retry:        RetryOptions{AttemptTimeouts: []time.Duration{time.Millisecond}},
+		Retry:        RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}, time.Second)
 	if err != nil || len(items) != 2 {
 		t.Fatalf("items=%+v err=%v", items, err)

@@ -59,10 +59,10 @@ func readScheduleLeaseText(t *testing.T, db *sql.DB, id string) (owner, leaseUnt
 	return owner, leaseUntil, nextRun
 }
 
-// TestBusinessSchedulerClaimsQuizAwareLeasePerRow 钉死计划链逐行租约（T2）：
-// 同批混合题库行（3 题）与无题库行，lease_until 偏移分别为
-// LeaseForQuestions(3)=4074s 与默认 360s，payload LeaseSeconds 一致冻结。
-func TestBusinessSchedulerClaimsQuizAwareLeasePerRow(t *testing.T) {
+// TestBusinessSchedulerClaimsUnifiedLeasePerRow 钉死计划链统一租约（T2）：
+// 同批混合题库行（3 题）与无题库行都冻结 EffectiveLease()=360s，题库配置
+// 不再放大租约；执行期由续租维持，而不是把 run 预算塞进 payload。
+func TestBusinessSchedulerClaimsUnifiedLeasePerRow(t *testing.T) {
 	db := newJ3BPGDatabase(t, append(businessSchedulerAccountsDDL(), businessSchedulerSchedulesDDL())...)
 	defer db.Close()
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -101,15 +101,15 @@ func TestBusinessSchedulerClaimsQuizAwareLeasePerRow(t *testing.T) {
 			t.Fatalf("owner=%q payload=%q", owner, payload.OwnerID)
 		}
 		if payload.ScheduleID == "sch-quiz" {
-			want := now.Add(source.LeaseForQuestions(3))
+			want := now.Add(360 * time.Second)
 			if len(payload.CustomQuestionIds) != 3 {
 				t.Fatalf("quiz payload ids=%v, want 3", payload.CustomQuestionIds)
 			}
-			if payload.LeaseSeconds != 4074 {
-				t.Fatalf("quiz row LeaseSeconds=%d, want 4074", payload.LeaseSeconds)
+			if payload.LeaseSeconds != 360 {
+				t.Fatalf("quiz row LeaseSeconds=%d, want unified 360", payload.LeaseSeconds)
 			}
 			if !parsed.Equal(want) {
-				t.Fatalf("quiz row lease_until=%s, want %s (LeaseForQuestions(3))", leaseUntil, want.Format(time.RFC3339Nano))
+				t.Fatalf("quiz row lease_until=%s, want %s (unified 6m)", leaseUntil, want.Format(time.RFC3339Nano))
 			}
 			continue
 		}
@@ -132,10 +132,10 @@ func TestBusinessSchedulerClaimsQuizAwareLeasePerRow(t *testing.T) {
 	}
 }
 
-// TestBusinessSchedulerClaimsQuizAwareRecoveryLeasePerRow 钉死恢复链逐行
-// 租约（T2 恢复同款）：配置题库的恢复行按 LeaseForQuestions(3) 放大，无
-// 题库行维持默认 360s，payload LeaseSeconds 同步冻结。
-func TestBusinessSchedulerClaimsQuizAwareRecoveryLeasePerRow(t *testing.T) {
+// TestBusinessSchedulerClaimsUnifiedRecoveryLeasePerRow 钉死恢复链统一租约
+// （T2 恢复同款）：配置题库的恢复行与无题库行都冻结 360s，题库配置不再
+// 放大恢复租约。
+func TestBusinessSchedulerClaimsUnifiedRecoveryLeasePerRow(t *testing.T) {
 	db := newJ3BPGDatabase(t, append(businessSchedulerAccountsDDL(), businessSchedulerSchedulesDDL(),
 		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
 		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
@@ -180,10 +180,10 @@ func TestBusinessSchedulerClaimsQuizAwareRecoveryLeasePerRow(t *testing.T) {
 			t.Fatal(err)
 		}
 		if payload.EnforcementID == "enf-rq" {
-			if len(payload.CustomQuestionIds) != 3 || payload.LeaseSeconds != 4074 {
-				t.Fatalf("quiz recovery ids=%v leaseSeconds=%d, want 3 ids and 4074", payload.CustomQuestionIds, payload.LeaseSeconds)
+			if len(payload.CustomQuestionIds) != 3 || payload.LeaseSeconds != 360 {
+				t.Fatalf("quiz recovery ids=%v leaseSeconds=%d, want 3 ids and unified 360", payload.CustomQuestionIds, payload.LeaseSeconds)
 			}
-			if want := now.Add(source.LeaseForQuestions(3)); !parsed.Equal(want) {
+			if want := now.Add(360 * time.Second); !parsed.Equal(want) {
 				t.Fatalf("quiz recovery lease_until=%s, want %s", leaseUntil, want.Format(time.RFC3339Nano))
 			}
 			continue

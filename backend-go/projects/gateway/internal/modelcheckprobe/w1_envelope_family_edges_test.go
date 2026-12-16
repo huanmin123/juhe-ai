@@ -17,10 +17,14 @@ import (
 // These transports keep the family tests local and deterministic. The normal
 // response path deliberately reuses the existing all-family echo fixture.
 type w1FamilyTransport struct {
-	inner  *wlEchoTransport
-	failAt int
-	mu     sync.Mutex
-	calls  int
+	inner *wlEchoTransport
+	// failAt fails exactly the numbered call; failFrom fails every call at or
+	// after the numbered call, so the shared three-attempt policy reaches its
+	// terminal boundary instead of succeeding on a one-shot transient 503.
+	failAt   int
+	failFrom int
+	mu       sync.Mutex
+	calls    int
 }
 
 func (t *w1FamilyTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -28,7 +32,7 @@ func (t *w1FamilyTransport) RoundTrip(request *http.Request) (*http.Response, er
 	t.calls++
 	call := t.calls
 	t.mu.Unlock()
-	if t.failAt > 0 && call == t.failAt {
+	if (t.failAt > 0 && call == t.failAt) || (t.failFrom > 0 && call >= t.failFrom) {
 		return w1W1HTTPFailure(request, http.StatusServiceUnavailable), nil
 	}
 	return t.inner.RoundTrip(request)
@@ -154,7 +158,7 @@ func w1SamplingSuite(endpoint string, transport http.RoundTripper, model string)
 		EndpointMode:              modelcheckprofile.EndpointModeResponsesJSON,
 		UpstreamProtocol:          modelcheckprofile.ProtocolOpenAIResponses,
 		UpstreamEndpointMode:      modelcheckprofile.EndpointModeResponsesJSON,
-		Retry:                     RetryOptions{AttemptTimeouts: []time.Duration{time.Second}},
+		Retry:                     RetryOptions{Policy: testTimeoutPolicy()},
 		probeCapture:              newProbeCapture(),
 	}
 }
@@ -203,18 +207,23 @@ func TestW1RunSamplingStatisticsTerminalPositions(t *testing.T) {
 		wantTarget  int
 		wantCompare int
 	}{
-		{name: "target distribution first", targetFail: 1, wantTarget: 1},
-		{name: "comparison distribution first", compareFail: 1, wantTarget: 1, wantCompare: 1},
-		{name: "target consistency first", targetFail: 25, wantTarget: 25, wantCompare: 24},
-		{name: "comparison consistency first", compareFail: 25, wantTarget: 25, wantCompare: 25},
+		{name: "target distribution first", targetFail: 1, wantTarget: 3},
+		{name: "comparison distribution first", compareFail: 1, wantTarget: 1, wantCompare: 3},
+		{name: "target consistency first", targetFail: 25, wantTarget: 27, wantCompare: 24},
+		{name: "comparison consistency first", compareFail: 25, wantTarget: 25, wantCompare: 27},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			targetTransport := &w1FamilyTransport{inner: &wlEchoTransport{}, failAt: test.targetFail}
-			comparisonTransport := &w1FamilyTransport{inner: &wlEchoTransport{}, failAt: test.compareFail}
+			targetTransport := &w1FamilyTransport{inner: &wlEchoTransport{}, failFrom: test.targetFail}
+			comparisonTransport := &w1FamilyTransport{inner: &wlEchoTransport{}, failFrom: test.compareFail}
 			target := w1SamplingSuite("https://w1-terminal-target.example", targetTransport, "gpt-6-luna")
 			comparison := w1SamplingSuite("https://w1-terminal-comparison.example", comparisonTransport, "gpt-6-luna")
 			target.Comparison = &comparison
+			// 三次尝试必须全部落在同一被测账户；Delay 归零避免测试真等
+			// 1–5 秒随机间隔，但仍保留重试计数与终态语义。
+			retry := RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }}
+			target.Retry = retry
+			comparison.Retry = retry
 			item, terminal, err := RunSamplingStatistics(context.Background(), target, time.Second, w1Anchor(t))
 			if err != nil || !terminal {
 				t.Fatalf("终局 503 必须返回 skipped terminal: err=%v terminal=%v item=%+v", err, terminal, item)
@@ -253,7 +262,7 @@ func TestW1RunSamplingStatisticsRetryDelayReturnsOriginalError(t *testing.T) {
 			target := w1SamplingSuite("https://w1-delay-target.example", targetTransport, "gpt-6-luna")
 			comparison := w1SamplingSuite("https://w1-delay-comparison.example", comparisonTransport, "gpt-6-luna")
 			target.Comparison = &comparison
-			retry := RetryOptions{AttemptTimeouts: []time.Duration{time.Second, time.Second, time.Second}, Delay: func(context.Context) error { return delayErr }}
+			retry := RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return delayErr }}
 			target.Retry = retry
 			comparison.Retry = retry
 			item, terminal, err := RunSamplingStatistics(context.Background(), target, time.Second, w1Anchor(t))
@@ -330,7 +339,7 @@ func TestW1RunTrustedComparisonDistributionDelayReturnsOriginalError(t *testing.
 			comparisonTransport := &w1DistributionTransport{inner: &wlEchoTransport{}, fail: !failTarget}
 			target := w1TrustedSuite("https://w1-delay-trusted-target.example", "gpt-6-luna", targetTransport)
 			comparison := w1TrustedSuite("https://w1-delay-trusted-comparison.example", "gpt-6-luna", comparisonTransport)
-			retry := RetryOptions{AttemptTimeouts: []time.Duration{time.Second, time.Second, time.Second}, Delay: func(context.Context) error { return delayErr }}
+			retry := RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return delayErr }}
 			target.Retry = retry
 			comparison.Retry = retry
 			_, err := RunTrustedComparison(context.Background(), target, comparison, time.Second)

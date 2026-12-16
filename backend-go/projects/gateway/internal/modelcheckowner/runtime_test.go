@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -198,7 +199,7 @@ func TestRuntimeSuppressesQualityDecisionOnCoreProbeTerminalFailure(t *testing.T
 	fp.disarm()
 	store.HealthStatHour = mustHealthStatHourFunc(t, "UTC")
 	enforcement := &countingEnforcement{}
-	runtime := &Runtime{Store: store, OwnerID: "gateway-b0259", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL), Projector: &QualityProjector{Store: store, Enforcement: enforcement}}
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-b0259", Now: w14mFrozenNow, Resolve: w14mResolveOK(server.URL), Projector: &QualityProjector{Store: store, Enforcement: enforcement}}
 	request := w14mQuickRequest()
 	request.Threshold = 70
 	request.ProviderCode = "openai"
@@ -264,7 +265,7 @@ func TestRuntimeExecutesAndPersistsBasicProbe(t *testing.T) {
 	}))
 	defer server.Close()
 	now := time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC)
-	runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(context.Context, RunRequest) (Target, error) {
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: server.URL + "/v1", TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 3}, nil
 	}}
 	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", ManualEnforcementEnabled: true, OwnPhysicalAccount: true})
@@ -327,7 +328,7 @@ func TestRuntimeKeepsHTTP200QualityFailureCompleted(t *testing.T) {
 		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"WRONG-CONTENT","usage":{"total_tokens":2}}`))
 	}))
 	defer server.Close()
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
 		OwnerID: "gateway-quality",
 		Now:     func() time.Time { return time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC) },
@@ -366,7 +367,7 @@ func TestRuntimeWritesQualityDecisionV2Fields(t *testing.T) {
 	}))
 	defer server.Close()
 	enforcement := &countingEnforcement{}
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
 		OwnerID: "gateway-decision",
 		Now:     func() time.Time { return time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC) },
@@ -432,7 +433,7 @@ func TestRuntimeWritesTimeoutPenaltyDecisionKeys(t *testing.T) {
 	}))
 	defer server.Close()
 	enforcement := &countingEnforcement{}
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
 		OwnerID: "gateway-timeout-penalty",
 		Now:     func() time.Time { return time.Date(2026, 10, 12, 8, 0, 0, 0, time.UTC) },
@@ -488,7 +489,7 @@ func TestRuntimeWritesTimeoutPenaltyDecisionKeys(t *testing.T) {
 
 func TestRuntimeRejectsIncompleteTargetContract(t *testing.T) {
 	store := &Store{}
-	runtime := &Runtime{Store: store, Resolve: func(context.Context, RunRequest) (Target, error) {
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: "https://example.invalid", Prompt: "OK", DispatchRevision: 3}, nil
 	}}
 	base := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "quick"}
@@ -507,7 +508,7 @@ func TestRuntimeRejectsIncompleteTargetContract(t *testing.T) {
 }
 
 func TestRuntimeRejectsStaleDispatchRevision(t *testing.T) {
-	runtime := &Runtime{Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) {
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: "https://example.invalid", Prompt: "OK", DispatchRevision: 7}, nil
 	}}
 	request := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "quick", DispatchRevision: 6}
@@ -517,7 +518,7 @@ func TestRuntimeRejectsStaleDispatchRevision(t *testing.T) {
 }
 
 func TestRuntimeRejectsStaleSourceRevision(t *testing.T) {
-	runtime := &Runtime{Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) {
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: "https://example.invalid", Prompt: "OK", DispatchRevision: 7, SourceConfigRevision: "source-7", SourceDispatchRevision: 9}, nil
 	}}
 	base := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "quick"}
@@ -538,7 +539,7 @@ func TestRuntimeRejectsStaleSourceRevision(t *testing.T) {
 }
 
 func TestRuntimeRejectsStaleTrustedComparisonRevision(t *testing.T) {
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store: &Store{},
 		Resolve: func(context.Context, RunRequest) (Target, error) {
 			return Target{Endpoint: "https://target.example", Prompt: "OK", UpstreamModel: "gpt-5.6", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", Protocol: modelcheckprofile.ProtocolOpenAIResponses, DispatchRevision: 3, ConfigRevision: "cfg-1", SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
@@ -577,7 +578,7 @@ func TestRuntimeRejectsIncompatibleTrustedComparisonProfile(t *testing.T) {
 		"missing profile": {Endpoint: "https://comparison.example", Prompt: "OK", UpstreamModel: "gpt-5.6", ProviderCode: "openai", Protocol: modelcheckprofile.ProtocolOpenAIResponses, DispatchRevision: 8, ConfigRevision: "cfg-2", SourceConfigRevision: "src-2", SourceDispatchRevision: 9},
 	} {
 		t.Run(name, func(t *testing.T) {
-			runtime := &Runtime{Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) { return baseTarget, nil }, ResolveComparison: func(context.Context, RunRequest) (Target, error) { return comparison, nil }}
+			runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) { return baseTarget, nil }, ResolveComparison: func(context.Context, RunRequest) (Target, error) { return comparison, nil }}
 			if _, err := runtime.Run(context.Background(), baseRequest); err == nil || !strings.Contains(err.Error(), "trusted comparison") {
 				t.Fatalf("incompatible trusted comparison must be rejected, err=%v", err)
 			}
@@ -642,7 +643,7 @@ func TestRuntimeUsesAndFreezesResolvedUpstreamModel(t *testing.T) {
 	}))
 	defer server.Close()
 	now := time.Date(2026, 8, 28, 10, 0, 0, 0, time.UTC)
-	runtime := &Runtime{Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(context.Context, RunRequest) (Target, error) {
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: server.URL, Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-terra", DispatchRevision: 3}, nil
 	}}
 	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
@@ -703,7 +704,12 @@ func TestRuntimeExecutesAndFreezesTrustedComparison(t *testing.T) {
 		t.Fatal("trusted comparison test servers must be distinct")
 	}
 	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	runtime := &Runtime{
+	var policyReads atomic.Int32
+	policySource := func(context.Context) (modelcheckprobe.TimeoutPolicy, error) {
+		policyReads.Add(1)
+		return testTimeoutPolicy(), nil
+	}
+	runtime := &Runtime{TimeoutPolicy: policySource,
 		Store:       store,
 		OwnerID:     "gateway-1",
 		Tokenizer:   runtimeTestTokenizer{},
@@ -719,6 +725,11 @@ func TestRuntimeExecutesAndFreezesTrustedComparison(t *testing.T) {
 	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "full", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TrustedComparison: true, TrustedComparisonAccountID: "comparison-acct", TrustedComparisonSystemAccountID: "comparison-sys", TrustedComparisonConfigRevision: "cfg-2", TrustedComparisonDispatchRevision: 4, TrustedComparisonSourceConfigRevision: "src-2", TrustedComparisonSourceDispatchRevision: 5})
 	if err != nil || result.RunID == "" {
 		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	// The target suite and the nested trusted-comparison suite must reuse one
+	// policy value read once per run, never a second projection.
+	if got := policyReads.Load(); got != 1 {
+		t.Fatalf("timeout policy reads=%d, want exactly one per run", got)
 	}
 	mu.Lock()
 	targetRequests, comparisonRequests := requests["gpt-5.6-sol"], requests["gpt-5.6-terra"]
@@ -828,7 +839,7 @@ func TestRuntimeFullRunFormsUniversalEvidenceBothWays(t *testing.T) {
 	defer server.Close()
 	now := time.Date(2026, 9, 30, 8, 0, 0, 0, time.UTC)
 	enforcement := &countingEnforcement{}
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:       store,
 		OwnerID:     "gateway-universal",
 		Tokenizer:   runtimeTestTokenizer{},
@@ -902,7 +913,7 @@ func TestRuntimeAllowsQuickTrustedComparison(t *testing.T) {
 	defer targetServer.Close()
 	comparisonServer := httptest.NewServer(&runtimeModelServer{t: t, expectedModel: "gpt-5.6-terra", mu: &mu, requests: requests})
 	defer comparisonServer.Close()
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
 		OwnerID: "gateway-quick-trusted",
 		Now:     func() time.Time { return time.Date(2026, 8, 28, 13, 0, 0, 0, time.UTC) },
@@ -933,7 +944,7 @@ func TestRuntimeRejectsTargetChangeAfterClaim(t *testing.T) {
 	store := newRuntimeTestStore(t)
 	defer store.Close()
 	var resolveCalls int
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
 		OwnerID: "gateway-toctou",
 		Resolve: func(context.Context, RunRequest) (Target, error) {
@@ -1047,7 +1058,7 @@ func TestRuntimeFailureCommitsOutcomeBeforeProjection(t *testing.T) {
 	store := newRuntimeTestStore(t)
 	defer store.Close()
 	now := time.Date(2026, 8, 29, 10, 0, 0, 0, time.UTC)
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
 		OwnerID: "gateway-failure",
 		Now:     func() time.Time { return now },
@@ -1068,7 +1079,7 @@ func TestRuntimeCancelCommitsCanceledOutcomeWithIndependentFinalizeContext(t *te
 	started := make(chan struct{})
 	var once sync.Once
 	now := time.Date(2026, 8, 29, 11, 0, 0, 0, time.UTC)
-	runtime := &Runtime{
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
 		OwnerID: "gateway-cancel",
 		Now:     func() time.Time { return now },

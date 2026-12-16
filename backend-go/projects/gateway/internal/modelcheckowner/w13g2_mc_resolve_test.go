@@ -107,7 +107,7 @@ func TestW13g2McRuntimeStreamArms(t *testing.T) {
 		t.Fatalf("nil runtime 应报错")
 	}
 	// RunStream 携带事件回调但 store 查询失败（IssueInput armed）。
-	rt := &Runtime{Store: s}
+	rt := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: s}
 	fp.arm("FROM model_check_inputs WHERE input_id=?")
 	events := 0
 	if _, err := rt.RunStream(ctx, RunRequest{
