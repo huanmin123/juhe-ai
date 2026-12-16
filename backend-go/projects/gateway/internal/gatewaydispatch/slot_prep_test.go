@@ -18,6 +18,7 @@ type slotPlanAffinity struct {
 	established    bool
 	gotBudget      int64
 	gotEstablished bool
+	planCalls      int
 	candidates     []SessionSlotCandidate
 }
 
@@ -26,6 +27,7 @@ func (f *slotPlanAffinity) ClaimWithStateAsync(ctx context.Context, sessionAffin
 }
 
 func (f *slotPlanAffinity) PlanSessionSlot(ctx context.Context, sessionAffinityKey, ownerAccountID string, ownerEstablished bool, candidates []SessionSlotCandidate, waitBudgetMs int64) (SessionAffinitySlotPlan, error) {
+	f.planCalls++
 	f.gotBudget = waitBudgetMs
 	f.gotEstablished = ownerEstablished
 	f.candidates = append([]SessionSlotCandidate(nil), candidates...)
@@ -114,6 +116,83 @@ func TestPrepareDispatchAccountsDoesNotPromoteBusyOwnerViaSlotPlan(t *testing.T)
 	}
 	if affinity.gotEstablished {
 		t.Fatal("owner 硬忙时名额规划必须免等待（claim-established 传 false）")
+	}
+}
+
+// TestPrepareDispatchAccountsDoesNotPromoteLowerTierSessionOwner（T389）：
+// 低层 owner 的存量会话在更高层可选时，不得被名额首选提到更高层之前。
+// 亲和 OrderAsync fake 原样返回，不自行跨层提升。
+func TestPrepareDispatchAccountsDoesNotPromoteLowerTierSessionOwner(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	accounts := testAccounts("higher", "lower-owner", "lower-peer")
+	accounts[0].Priority = 1
+	accounts[1].Priority = 2
+	accounts[2].Priority = 2
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "lower-owner"},
+		established:        true,
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "lower-owner"},
+	}
+	engine.Affinity = affinity
+	audit := &frozenAudit{sink: &fakeAuditSink{}}
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-t389-lower-owner"
+	input.AuditCapture = audit
+
+	result, err := pipeline.PrepareDispatchAccounts(context.Background(), input)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if len(result.Accounts) != 3 || result.Accounts[0].ID != "higher" {
+		t.Fatalf("accounts = %v, want higher first", accountIDs(result.Accounts))
+	}
+	if result.SessionAffinityOwnerAccountID != "lower-owner" {
+		t.Fatalf("owner = %q, want lower-owner", result.SessionAffinityOwnerAccountID)
+	}
+	if result.SessionAffinityWaitPlanned || result.SessionAffinitySlotFallback {
+		t.Fatalf("slot flags = waitPlanned:%v fallback:%v, want both false", result.SessionAffinityWaitPlanned, result.SessionAffinitySlotFallback)
+	}
+	if affinity.planCalls != 0 {
+		t.Fatalf("planCalls = %d, want 0", affinity.planCalls)
+	}
+	for _, label := range audit.metadata {
+		if label == "session_affinity_slot" {
+			t.Fatalf("audit metadata = %v, want no session_affinity_slot", audit.metadata)
+		}
+	}
+}
+
+// TestPrepareDispatchAccountsKeepsHigherTierForNewSession（T389）：新会话首
+// 候选即更高层 owner 时，名额规划照常执行且不前移，仍按层序落更高层。
+func TestPrepareDispatchAccountsKeepsHigherTierForNewSession(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	accounts := testAccounts("higher", "lower")
+	accounts[0].Priority = 1
+	accounts[1].Priority = 2
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "higher"},
+		established:        false,
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "higher"},
+	}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-t389-new-session"
+
+	result, err := pipeline.PrepareDispatchAccounts(context.Background(), input)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if len(result.Accounts) != 2 || result.Accounts[0].ID != "higher" {
+		t.Fatalf("accounts = %v, want higher first", accountIDs(result.Accounts))
+	}
+	if !result.SessionAffinityWaitPlanned {
+		t.Fatal("slot plan must run for new session whose owner tier has no selectable tier ahead")
+	}
+	if result.SessionAffinitySlotFallback {
+		t.Fatal("new session at higher tier must not fallback")
+	}
+	if affinity.planCalls != 1 {
+		t.Fatalf("planCalls = %d, want 1", affinity.planCalls)
 	}
 }
 
@@ -544,15 +623,18 @@ type slotCapacityPlanAffinity struct {
 }
 
 func (f *slotCapacityPlanAffinity) PlanSessionSlot(ctx context.Context, sessionAffinityKey, ownerAccountID string, ownerEstablished bool, candidates []SessionSlotCandidate, waitBudgetMs int64) (SessionAffinitySlotPlan, error) {
+	f.planCalls++
 	f.gotBudget = waitBudgetMs
 	f.gotEstablished = ownerEstablished
 	f.candidates = append([]SessionSlotCandidate(nil), candidates...)
+	preferred := ownerAccountID
 	for _, candidate := range candidates {
 		if f.free[candidate.AccountID] {
-			return SessionAffinitySlotPlan{PreferredAccountID: candidate.AccountID}, nil
+			preferred = candidate.AccountID
+			break
 		}
 	}
-	return SessionAffinitySlotPlan{PreferredAccountID: ownerAccountID}, nil
+	return SessionAffinitySlotPlan{PreferredAccountID: preferred, Fallback: preferred != ownerAccountID}, nil
 }
 
 // TestPlanSessionAffinitySlotDoesNotCrossTierWhenSameTierFull（T319）：同层
@@ -589,10 +671,10 @@ func TestPlanSessionAffinitySlotDoesNotCrossTierWhenSameTierFull(t *testing.T) {
 	}
 }
 
-// TestPlanSessionAffinitySlotPrefersOwnerTierOverHigherTier（T319）：owner 层
-// 存在可选账户时，即使更高优先级层有空闲名额也不得跨层提拔；候选只含
-// owner 同层。
-func TestPlanSessionAffinitySlotPrefersOwnerTierOverHigherTier(t *testing.T) {
+// TestPlanSessionAffinitySlotDoesNotPlanWhenHigherTierSelectable（T389）：owner
+// 层自身可选时，若其前存在可选层，本轮不规划名额，端口不被调用、不前移。
+// 这修正了 T319 旧用例“同层优先、不得跨层提拔”与 §5.1 规则 1 相反的断言。
+func TestPlanSessionAffinitySlotDoesNotPlanWhenHigherTierSelectable(t *testing.T) {
 	pipeline, engine, _, _ := newPipeline(t)
 	higherTier := testAccounts("higher-free")[0]
 	higherTier.Priority = 1
@@ -607,19 +689,237 @@ func TestPlanSessionAffinitySlotPrefersOwnerTierOverHigherTier(t *testing.T) {
 	}
 	engine.Affinity = affinity
 	input := dispatchPreparationInput(t, accounts)
-	input.SessionAffinityKey = "aff-slot-owner-tier-first"
-	plan, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", true,
+	input.SessionAffinityKey = "aff-slot-higher-tier-selectable"
+	plan, preferredIndex, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", true,
+		map[string]struct{}{}, nil, accounts)
+	if ok {
+		t.Fatalf("slot plan must be skipped when a higher tier is selectable, plan=%+v", plan)
+	}
+	if preferredIndex != -1 {
+		t.Fatalf("preferredIndex = %d, want -1", preferredIndex)
+	}
+	if affinity.planCalls != 0 {
+		t.Fatalf("planCalls = %d, want 0（更高层可选时端口不得被调用）", affinity.planCalls)
+	}
+	if affinity.candidates != nil {
+		t.Fatalf("candidates = %v, want nil", candidateIDs(affinity.candidates))
+	}
+	if affinity.gotBudget != 0 {
+		t.Fatalf("gotBudget = %d, want 0", affinity.gotBudget)
+	}
+}
+
+// TestPlanSessionAffinitySlotPlansOwnerTierWhenTiersAheadUnselectable（T389）：
+// owner 层可选、其前更高层全部不可选（硬忙/降级/回避）时，仍按 owner 同层
+// 规划名额（前移由准备链既有用例覆盖）。
+func TestPlanSessionAffinitySlotPlansOwnerTierWhenTiersAheadUnselectable(t *testing.T) {
+	tests := []struct {
+		name     string
+		setup    func(higher *AccountCandidate)
+		degraded map[string]struct{}
+		avoided  map[string]struct{}
+	}{
+		{
+			name: "hard_busy",
+			setup: func(higher *AccountCandidate) {
+				higher.ConcurrencyLimit = 4
+				current := 4
+				higher.CurrentConcurrency = &current
+			},
+		},
+		{
+			name:     "degraded",
+			setup:    func(higher *AccountCandidate) {},
+			degraded: map[string]struct{}{"higher": {}},
+		},
+		{
+			name:    "avoided",
+			setup:   func(higher *AccountCandidate) {},
+			avoided: map[string]struct{}{"higher": {}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pipeline, engine, _, _ := newPipeline(t)
+			higher := testAccounts("higher")[0]
+			higher.Priority = 1
+			tt.setup(&higher)
+			owner := testAccounts("owner")[0]
+			owner.Priority = 2
+			samePeer := testAccounts("same-peer")[0]
+			samePeer.Priority = 2
+			accounts := []AccountCandidate{higher, owner, samePeer}
+			affinity := &slotCapacityPlanAffinity{
+				slotPlanAffinity: &slotPlanAffinity{
+					claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"},
+					plan:               SessionAffinitySlotPlan{PreferredAccountID: "owner"},
+				},
+				free: map[string]bool{"owner": true},
+			}
+			engine.Affinity = affinity
+			input := dispatchPreparationInput(t, accounts)
+			input.SessionAffinityKey = "aff-slot-tiers-ahead-unselectable"
+			plan, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", true,
+				tt.degraded, tt.avoided, accounts)
+			if !ok {
+				t.Fatal("slot plan must be applied when tiers ahead are unselectable")
+			}
+			if plan.PreferredAccountID != "owner" {
+				t.Fatalf("preferred = %q, want owner", plan.PreferredAccountID)
+			}
+			if affinity.planCalls != 1 {
+				t.Fatalf("planCalls = %d, want 1", affinity.planCalls)
+			}
+			got := candidateIDs(affinity.candidates)
+			want := []string{"owner", "same-peer"}
+			if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+				t.Fatalf("candidates = %v, want %v（更高层不可选时只含 owner 同层）", got, want)
+			}
+			if affinity.gotBudget <= 0 {
+				t.Fatalf("gotBudget = %d, want >0", affinity.gotBudget)
+			}
+		})
+	}
+}
+
+// TestPlanSessionAffinitySlotDoesNotPlanWhenLowerTierCandidateLeads（T389）：
+// 流量迁移等显式覆盖把更低层账户提到 owner 之前时，tierOrder 首层是更低层，
+// 门禁同样跳过名额规划，保留显式覆盖。
+func TestPlanSessionAffinitySlotDoesNotPlanWhenLowerTierCandidateLeads(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	target := testAccounts("target")[0]
+	target.Priority = 2
+	owner := testAccounts("owner")[0]
+	owner.Priority = 1
+	ownerPeer := testAccounts("owner-peer")[0]
+	ownerPeer.Priority = 1
+	accounts := []AccountCandidate{target, owner, ownerPeer}
+	affinity := &slotCapacityPlanAffinity{
+		slotPlanAffinity: &slotPlanAffinity{claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"}},
+		free:             map[string]bool{"target": true},
+	}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-migration-first"
+	_, preferredIndex, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", true,
+		map[string]struct{}{}, nil, accounts)
+	if ok {
+		t.Fatal("slot plan must be skipped when a lower-tier migration target leads")
+	}
+	if preferredIndex != -1 {
+		t.Fatalf("preferredIndex = %d, want -1", preferredIndex)
+	}
+	if affinity.planCalls != 0 {
+		t.Fatalf("planCalls = %d, want 0", affinity.planCalls)
+	}
+}
+
+// TestPlanSessionAffinitySlotKeepsSlotFallbackWhenOwnerHardBusy（T389 复审
+// R1）：owner 硬忙且低层健康账户排在前时，owner 层不可选，门禁不触发；
+// 仍按 T319 选择可选层并允许 slot_fallback。
+func TestPlanSessionAffinitySlotKeepsSlotFallbackWhenOwnerHardBusy(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	owner := testAccounts("owner")[0]
+	owner.Priority = 1
+	owner.ConcurrencyLimit = 4
+	current := 4
+	owner.CurrentConcurrency = &current
+	normal := testAccounts("normal")[0]
+	normal.Priority = 2
+	accounts := []AccountCandidate{normal, owner}
+	affinity := &slotCapacityPlanAffinity{
+		slotPlanAffinity: &slotPlanAffinity{claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"}},
+		free:             map[string]bool{"normal": true},
+	}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-owner-hard-busy"
+	plan, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", false,
 		map[string]struct{}{}, nil, accounts)
 	if !ok {
-		t.Fatal("slot plan must be applied")
+		t.Fatal("slot plan must be applied when owner tier is unselectable")
 	}
-	if plan.PreferredAccountID != "owner" {
-		t.Fatalf("preferred = %q, want owner（同层优先，不得跨层提拔更高层空闲名额）", plan.PreferredAccountID)
+	if plan.PreferredAccountID != "normal" || !plan.Fallback {
+		t.Fatalf("plan = %+v, want fallback to normal", plan)
+	}
+	if affinity.planCalls != 1 {
+		t.Fatalf("planCalls = %d, want 1", affinity.planCalls)
 	}
 	got := candidateIDs(affinity.candidates)
-	want := []string{"owner", "same-peer"}
+	want := []string{"owner", "normal"}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("candidates = %v, want %v（只含 owner 同层）", got, want)
+		t.Fatalf("candidates = %v, want %v", got, want)
+	}
+}
+
+// TestPlanSessionAffinitySlotKeepsSlotFallbackWhenOwnerDegraded（T389 复审
+// R2）：owner 降级且高层健康账户在前时，owner 层不可选，门禁不触发；
+// 仍按 T319 选择可选层并允许 slot_fallback。
+func TestPlanSessionAffinitySlotKeepsSlotFallbackWhenOwnerDegraded(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	higher := testAccounts("higher")[0]
+	higher.Priority = 1
+	owner := testAccounts("owner")[0]
+	owner.Priority = 2
+	accounts := []AccountCandidate{higher, owner}
+	affinity := &slotCapacityPlanAffinity{
+		slotPlanAffinity: &slotPlanAffinity{claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"}},
+		free:             map[string]bool{"higher": true},
+	}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-owner-degraded"
+	plan, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", false,
+		map[string]struct{}{"owner": {}}, nil, accounts)
+	if !ok {
+		t.Fatal("slot plan must be applied when owner tier is unselectable")
+	}
+	if plan.PreferredAccountID != "higher" || !plan.Fallback {
+		t.Fatalf("plan = %+v, want fallback to higher", plan)
+	}
+	if affinity.planCalls != 1 {
+		t.Fatalf("planCalls = %d, want 1", affinity.planCalls)
+	}
+	got := candidateIDs(affinity.candidates)
+	want := []string{"owner", "higher"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("candidates = %v, want %v", got, want)
+	}
+}
+
+// TestPlanSessionAffinitySlotDoesNotPlanWhenAllTiersHardBusy（T389）：全员硬忙
+// 时没有账户被排除，owner 层之前的高层仍视为可选；门禁不规划名额，保持
+// 层序优先（硬忙账户由派发阶段容量等待处理）。
+func TestPlanSessionAffinitySlotDoesNotPlanWhenAllTiersHardBusy(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	higher := testAccounts("higher")[0]
+	higher.Priority = 1
+	higher.ConcurrencyLimit = 4
+	higherCurrent := 4
+	higher.CurrentConcurrency = &higherCurrent
+	owner := testAccounts("owner")[0]
+	owner.Priority = 2
+	owner.ConcurrencyLimit = 4
+	ownerCurrent := 4
+	owner.CurrentConcurrency = &ownerCurrent
+	accounts := []AccountCandidate{higher, owner}
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"},
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "owner"},
+	}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-all-tiers-hard-busy"
+	_, preferredIndex, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", false,
+		map[string]struct{}{}, nil, accounts)
+	if ok {
+		t.Fatal("slot plan must be skipped when all tiers are hard busy")
+	}
+	if preferredIndex != -1 {
+		t.Fatalf("preferredIndex = %d, want -1", preferredIndex)
+	}
+	if affinity.planCalls != 0 {
+		t.Fatalf("planCalls = %d, want 0", affinity.planCalls)
 	}
 }
 

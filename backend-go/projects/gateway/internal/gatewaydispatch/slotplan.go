@@ -9,6 +9,9 @@ import (
 // planSessionAffinitySlot 在准备期选择会话名额账户：
 //   - 存在未降级/未回避候选时，候选只含 owner 与正常账户（降级/回避账户
 //     不得因有空名额被选中并前移）；全员降级/全员回避时保留对应候选；
+//   - owner 层自身可选且其前存在可选层时不规划名额（T389）：名额端口会选中
+//     owner/同层候选并由调用方提到全局首位，越过更高层或迁移等显式覆盖；
+//     owner 层不可选时保持 T319 的跨层回退与 slot_fallback 语义；
 //   - 候选层级只取 owner 同层；同层没有可选账户时才按层序选择下一层，
 //     不跨层提拔其他层空闲账户；
 //   - 名额等待与 owner 并发等待共享同一预算，准备期消耗后把剩余额度带给
@@ -123,6 +126,9 @@ func (p *CandidatePipeline) planSessionAffinitySlot(ctx context.Context, input g
 	// 账户提到首位。层内仍保持正常账户优先于降级/回避账户；owner 始终保留
 	// 供端口定位等待对象，其自身降级/回避/硬忙由调用方前移守卫与
 	// ownerEstablished 免等待处理。
+	// T389：owner 层自身可选时，若其前已存在可选层则本轮不规划名额，避免
+	// 名额首选前移越过更高层或迁移等显式覆盖；owner 层不可选时不拦截，
+	// 保持 T319 的跨层回退与 slot_fallback。
 	selectableCandidate := func(account AccountCandidate) bool {
 		if skipDegradedCandidates {
 			if _, degraded := degradedAccountIDs[account.ID]; degraded {
@@ -159,6 +165,22 @@ func (p *CandidatePipeline) planSessionAffinitySlot(ctx context.Context, input g
 			}
 		}
 		return false
+	}
+	// T389：owner 层自身可选时，名额首选前移不得越过它前面的可选层。
+	// tierOrder 以当前候选顺序首次出现为准；owner 层之前存在可选层（含
+	// 流量迁移等显式覆盖把更低层候选提前的情况）时，本轮不规划名额：端口会
+	// 选中 owner/同层候选并由调用方 moveAccountToFront 提到全局首位，从而
+	// 覆盖更高层或显式覆盖。owner 层自身不可选时保持 T319 的跨层回退与
+	// slot_fallback 语义不变。
+	if tierSelectable(ownerTier) {
+		for _, tier := range tierOrder {
+			if tier == ownerTier {
+				break
+			}
+			if tierSelectable(tier) {
+				return SessionAffinitySlotPlan{}, -1, 0, false
+			}
+		}
 	}
 	selectedTier := ownerTier
 	tierSelected := tierSelectable(ownerTier)

@@ -817,6 +817,8 @@ func (p *CandidatePipeline) PrepareOpenAIGatewayDispatchAccounts(ctx context.Con
 		}
 		// 会话名额（P1）：owner 名额满时先等待，再回退到同层/其他层空闲名额。
 		// preferred 提到候选首位：活跃会话优先原账户，新会话按名额分布。
+		// T389：planSessionAffinitySlot 在 owner 层自身可选且其前存在可选层时
+		// 返回未规划，避免此处的首选前移越过更高层或迁移等显式覆盖。
 		slotPlan, preferredIndex, waitRemainingMs, slotPlanned := p.planSessionAffinitySlot(ctx, input, claimedAccountID, ownerEstablished && !claimedBusy && !latencyDegradedOwner && !avoidedOwner, latencyDegradedAccountIDs, avoidedAccountIDs, readyAccounts)
 		// 名额首选前移的独立守卫：claim 重排走 OrderAsync（其比较器已对
 		// softBusy 降位），而 moveAccountToFront 是无条件提首，所以这里必须
