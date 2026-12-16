@@ -6,8 +6,10 @@ package main
 // runtimeConfig 仍保留 legacy juhe-ai.log 测试/兼容口径）；目录为空（2026-09-28
 // 起 LogDir 由组合根派生，仅 JUHE_AI_LOG_DIR=disabled 显式关闭才会为空）或文件
 // sink 打开失败时降级 stdout-only，进程不因文件路故障拒绝启动。2026-11-09 起
-// 运行日志不再入库 PG，写侧在轮转后按 JUHE_AI_LOG_MAX_FILES / RETENTION_DAYS
-// 自清理 rotated 文件（原 jobs F1 清理职责）。
+// 运行日志不再入库 PG；写侧在进程启动与每次轮转后按 JUHE_AI_LOG_RETENTION_DAYS
+// 清理日志目录内全部过期 .log（按 mtime、跨实例、本实例 current 除外），
+// JUHE_AI_LOG_MAX_FILES 仅约束本实例 rotated 保留个数（原 jobs F1 清理职责
+// 收归写侧）。
 
 import (
 	"io"

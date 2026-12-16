@@ -32,8 +32,10 @@ type FileSinkOptions struct {
 	// MaxFileBytes 是大小轮转阈值；<=0 时取 DefaultMaxFileBytes。
 	MaxFileBytes int64
 	// MaxFiles / Retention 是本地轮转文件保留上限（2026-11-09 运行日志不再
-	// 由 jobs F1 清理，改由写侧在轮转后自清理）；<=0 时分别取 DefaultMaxFiles
-	// 与 DefaultRetention。
+	// 由 jobs F1 清理，改由写侧自清理）；Retention 清理作用于日志目录内全部
+	// 过期 .log（按 mtime、跨实例、含历次实例遗留文件，本实例 current 文件
+	// 除外），MaxFiles 仅约束本实例 rotated 保留个数；<=0 时分别取
+	// DefaultMaxFiles 与 DefaultRetention。
 	MaxFiles  int
 	Retention time.Duration
 	// RetryInterval 是写失败/句柄失效后重开文件的节流间隔；<=0 时取
@@ -58,8 +60,10 @@ const (
 
 // FileSink 是按大小滚动的 append-only JSONL 文件写侧。轮转判定与 Node
 // RotatingLogStream._write 相同：currentSize > 0 且追加后超出阈值才轮转，
-// 因此单条超阈记录仍完整写入而非拒写。写侧在每次轮转后按 MaxFiles/Retention
-// 清理本实例的 rotated 文件（2026-11-09 起 jobs F1 索引与清理下架）。Write 保证
+// 因此单条超阈记录仍完整写入而非拒写。写侧在进程启动与每次轮转后清理：
+// Retention 层删除目录内过期 .log（按 mtime、跨实例、本实例 current 文件
+// 除外），MaxFiles 层删除本实例超出保留个数的最旧 rotated 文件（2026-11-09
+// 起 jobs F1 索引与清理下架）。Write 保证
 // 每条记录一次 write 落盘 (O_APPEND 单写原子性)，进程内不会出现交叉写撕裂行。
 //
 // 失败恢复：写入错误（EIO/ESTALE/句柄失效）或轮转重开失败后关闭并置空
@@ -271,16 +275,19 @@ func (s *FileSink) rotateLocked() error {
 
 // rotatedLogFileName 产出与 Node rotatedLogFileName (archived
 // shared/logger.ts:552-560) 同款的轮转名：<base>.<YYYYMMDDTHHMMSSZ>.<token>.log。
-// 时间戳取 UTC；jobs 消费面正则 ^(.*)\.(\d{8}T\d{6}Z)\.([0-9a-f-]+)\.log$
-// 据此识别轮转文件，任何一侧偏离都会让该文件永远留在目录里不被索引/清理。
+// 时间戳取 UTC；该命名形状（^(.*)\.(\d{8}T\d{6}Z)\.([0-9a-f-]+)\.log$）原被
+// jobs F1 消费面识别，该消费面已于 2026-11-09 下架；现由写侧按 mtime 统一
+// 清理，命名形状偏离不再产生永久残留。
 func rotatedLogFileName(fileName string, timestamp time.Time, token string) string {
 	base := strings.TrimSuffix(fileName, ".log")
 	return base + "." + timestamp.UTC().Format("20060102T150405Z") + "." + token + ".log"
 }
 
-// pruneLocked 清理本实例的 rotated 文件：超过 MaxFiles 的最旧文件删除，超过
-// Retention 的文件删除。只匹配 `<base>.<YYYYMMDDTHHMMSSZ>.<token>.log`，不会
-// 误删 current 文件或同目录其它实例的日志。调用方须持有 mu。
+// pruneLocked 两层清理：Retention 层删除日志目录内 mtime 早于 now−Retention
+// 的全部 .log（跨实例、含历次实例 rotated 与遗留 current 命名文件；显式跳过
+// 本实例 current——O_CREATE|O_APPEND 打开不刷新 mtime，实例停机超 Retention
+// 后回归时防止误删持句柄文件）；MaxFiles 层仅对本实例 rotated 按新到旧保留
+// maxFiles 个。调用方须持有 mu。
 func (s *FileSink) pruneLocked() {
 	base := strings.TrimSuffix(s.fileName, ".log")
 	pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(base) + `\.\d{8}T\d{6}Z\.[0-9a-f-]+\.log$`)
@@ -295,19 +302,23 @@ func (s *FileSink) pruneLocked() {
 	cutoff := s.now().Add(-s.retention)
 	candidates := make([]candidate, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() || !pattern.MatchString(entry.Name()) {
+		if entry.IsDir() {
 			continue
 		}
+		name := entry.Name()
 		info, infoErr := entry.Info()
 		if infoErr != nil {
 			continue
 		}
-		path := filepath.Join(s.dir, entry.Name())
-		if info.ModTime().Before(cutoff) {
+		path := filepath.Join(s.dir, name)
+		// Retention 层：目录内全部过期 .log，跨实例，本实例 current 除外。
+		if name != s.fileName && strings.HasSuffix(name, ".log") && info.ModTime().Before(cutoff) {
 			_ = os.Remove(path)
 			continue
 		}
-		candidates = append(candidates, candidate{path: path, modTime: info.ModTime()})
+		if pattern.MatchString(name) {
+			candidates = append(candidates, candidate{path: path, modTime: info.ModTime()})
+		}
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if !candidates[i].modTime.Equal(candidates[j].modTime) {
@@ -320,8 +331,8 @@ func (s *FileSink) pruneLocked() {
 	}
 }
 
-// newRandomToken 生成 8-4-4-4-12 小写 hex token（UUID 形状，满足消费面
-// [0-9a-f-]+ 正则），不引入第三方 uuid 依赖。crypto/rand.Read 自 Go 1.24
+// newRandomToken 生成 8-4-4-4-12 小写 hex token（UUID 形状，满足轮转命名形状
+// 正则），不引入第三方 uuid 依赖。crypto/rand.Read 自 Go 1.24
 // 起契约保证填满整个切片且不返回错误，无需失败分支。
 func newRandomToken() string {
 	var buffer [16]byte
