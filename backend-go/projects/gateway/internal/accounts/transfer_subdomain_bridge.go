@@ -2,6 +2,8 @@ package accounts
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountstransfer"
@@ -177,27 +179,156 @@ func (s *Store) transferService() *accountstransfer.Service {
 		ReplaceAccountHealthCheckModel: func(ctx context.Context, q accountscore.Queryer, accountID, modelName, nowISO string) error {
 			return s.replaceAccountHealthCheckModel(ctx, q, accountID, modelName, nowISO)
 		},
-		NormalizeCredentialsForWrite:     NormalizeAccountCredentialsForWrite,
-		NormalizeErrorHandlingRules:      normalizeAccountErrorHandlingRules,
-		NormalizeResponseInspectionRules: normalizeAccountResponseInspectionRules,
-		NormalizeTagNames:                normalizeAccountTagNamesInput,
-		NormalizeSupportedModels:         normalizeSupportedModelItemsInput,
-		AssertSupportedModelsRequired:    assertSupportedModelsRequired,
-		AssertSafeUpstreamBaseURL:        assertSafeUpstreamBaseURL,
-		StatusQueryValue:                 statusQueryValue,
-		SchedulableQueryValue:            schedulableQueryValue,
-		NewResourceID:                    newID,
-		NormalizeSchedule:                NormalizeSchedule,
-		ParseScheduleJSON:                ParseScheduleJSON,
-		ScheduleJSON:                     ScheduleJSON,
-		ScheduleStatus:                   ScheduleStatus,
-		NextScheduleCheckAt:              NextScheduleCheckAt,
-		LockProxyPoolForWrite:            s.lockProxyPoolForWrite,
-		SelectProxyPoolMemberForWrite:    s.selectProxyPoolMemberForWrite,
-		AssignAccountProxyPoolLease:      s.assignAccountProxyPoolLease,
-		ClearAccountProxyPoolLease:       s.clearAccountProxyPoolLease,
-		CacheInvalidator:                 s.invalidator,
+		NormalizeCredentialsForWrite:        NormalizeAccountCredentialsForWrite,
+		NormalizeErrorHandlingRules:         normalizeAccountErrorHandlingRules,
+		NormalizeErrorHandlingRuleOverrides: normalizeAccountErrorPolicyOverridesForWrite,
+		NormalizeResponseInspectionRules:    normalizeAccountResponseInspectionRules,
+		NormalizeTagNames:                   normalizeAccountTagNamesInput,
+		NormalizeSupportedModels:            normalizeSupportedModelItemsInput,
+		AssertSupportedModelsRequired:       assertSupportedModelsRequired,
+		AssertSafeUpstreamBaseURL:           assertSafeUpstreamBaseURL,
+		StatusQueryValue:                    statusQueryValue,
+		SchedulableQueryValue:               schedulableQueryValue,
+		NewResourceID:                       newID,
+		NormalizeSchedule:                   NormalizeSchedule,
+		ParseScheduleJSON:                   ParseScheduleJSON,
+		ScheduleJSON:                        ScheduleJSON,
+		ScheduleStatus:                      ScheduleStatus,
+		NextScheduleCheckAt:                 NextScheduleCheckAt,
+		LockProxyPoolForWrite:               s.lockProxyPoolForWrite,
+		SelectProxyPoolMemberForWrite:       s.selectProxyPoolMemberForWrite,
+		AssignAccountProxyPoolLease:         s.assignAccountProxyPoolLease,
+		ClearAccountProxyPoolLease:          s.clearAccountProxyPoolLease,
+		ApplyExtendedAccountUpdate:          s.applyExtendedAccountUpdate,
+		FinishExtendedAccountUpdate:         s.finishExtendedAccountUpdate,
+		CacheInvalidator:                    s.invalidator,
 	})
+}
+
+// ---- 批量编辑扩展字段桥接（AI账户批量编辑设计 §4.1/§4.2/§7） ----
+
+// applyExtendedAccountUpdate implements the accountstransfer
+// ApplyExtendedAccountUpdate port: 批量扩展字段按单账户 PATCH 同一写链在调用
+// 方事务内执行——协议/探测开关/余额查询走 patchBody（commitAndFinish=false，
+// allowFamilyBaseline=false 使子账户父基线字段按单账户同文案拒绝），锁死配置
+// 两键在 patch 后版本上走事务内 LockConfig 配置臂（applyLockConfigInTx）。
+// expectedConfigRevision 是批量 CAS（或扩展链前序写）之后的当前版本；返回的
+// ChangedFields 过滤凭据影子重封的内部 `credentials` 键，只承载本次提交字段
+// 与写链副作用字段（status/schedulable）。
+func (s *Store) applyExtendedAccountUpdate(ctx context.Context, tx *sql.Tx, accountID string, expectedConfigRevision int64, input accountstransfer.ExtendedAccountUpdate, access accountscore.AccessScope) (*accountstransfer.ExtendedAccountUpdateResult, error) {
+	patchInput := PatchInput{ExpectedConfigRevision: expectedConfigRevision}
+	if input.ProtocolsPresent {
+		patchInput.Protocols = input.Protocols
+		patchInput.ProtocolsPresent = true
+	}
+	patchInput.TestProtocol = input.TestProtocol
+	patchInput.BackgroundProbeEnabled = input.BackgroundProbeEnabled
+	patchInput.TemporaryUnavailableContinuousProbeEnabled = input.TemporaryUnavailableContinuousProbeEnabled
+	patchInput.BalanceQueryEnabled = input.BalanceQueryEnabled
+	if input.BalanceQueryConfigPresent {
+		// 余额配置与单账户 PATCH body 解析同一规范化入口（routes.go 同款）：
+		// 归一 + canonical JSON，canonical 化失败按批量参数无效拒绝。
+		config, err := NormalizeAccountBalanceConfig(input.BalanceQueryConfig)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := canonicalBalanceConfigJSON(config)
+		if err != nil {
+			return nil, &ValidationError{Message: batchFieldsPrompt}
+		}
+		patchInput.BalanceQueryConfigCanonical = &raw
+		patchInput.BalanceQueryConfigPresent = true
+	}
+	result, err := s.patchBody(ctx, tx, accountID, patchInput, access, false, false)
+	if err != nil {
+		return nil, convertPatchErrorForBatch(err, accountID)
+	}
+	if result == nil {
+		// 账户行在批量加载后被软删的极端竞态：按批量访问错误（400）返回，避免空引用。
+		return nil, &accountstransfer.BatchAccessError{Message: accountstransfer.BatchAccessDefaultMessage}
+	}
+	finalRevision := result.ConfigRevision
+	changed := []string{}
+	for _, field := range result.ChangedFields {
+		if field == "credentials" {
+			// 协议替换的凭据影子重封（supported_endpoint_modes）是写链内部连带
+			// 变化，批量 changedFields 只承载本次提交的字段键。
+			continue
+		}
+		changed = append(changed, field)
+	}
+	if input.LockDeathTimeoutSeconds != nil || input.LockRetryIntervalSeconds != nil {
+		revision, lockChanged, err := s.applyLockConfigInTx(ctx, tx, accountID, access,
+			input.LockDeathTimeoutSeconds, input.LockRetryIntervalSeconds, finalRevision)
+		if err != nil {
+			return nil, convertPatchErrorForBatch(err, accountID)
+		}
+		finalRevision = revision
+		changed = append(changed, lockChanged...)
+	}
+	return &accountstransfer.ExtendedAccountUpdateResult{
+		ConfigRevision: finalRevision,
+		ChangedFields:  changed,
+		Token:          result,
+	}, nil
+}
+
+// finishExtendedAccountUpdate implements the accountstransfer
+// FinishExtendedAccountUpdate port: 在批量事务提交后消费 PatchResult 的提交后
+// 动作标记（余额快照旧代次清理、探测开关翻转的运行态清理与缓存失效），并
+// 把运行态清理结果追加后的探活翻转明细整理为专用审计事件（总开关设计 §10）。
+// finishPatchPostCommit 内部全部 best-effort（失败 slog.Warn 留痕，不改变已
+// 提交结果）；Token 非 PatchResult（理论不可达）时静默跳过。
+func (s *Store) finishExtendedAccountUpdate(ctx context.Context, result *accountstransfer.ExtendedAccountUpdateResult) {
+	if result == nil {
+		return
+	}
+	patchResult, ok := result.Token.(*PatchResult)
+	if !ok || patchResult == nil {
+		return
+	}
+	s.finishPatchPostCommit(ctx, patchResult)
+	result.ProbeAudit = backgroundProbeAuditFromPatchResult(patchResult)
+}
+
+// backgroundProbeAuditFromPatchResult 把单账户探活翻转事件与清理明细转换为
+// 批量侧的中性审计载荷；无翻转时返回 nil。
+func backgroundProbeAuditFromPatchResult(result *PatchResult) *accountstransfer.BackgroundProbeAudit {
+	if result == nil || result.BackgroundProbeEvent == "" {
+		return nil
+	}
+	details := make([]accountstransfer.BackgroundProbeAuditDetail, 0, len(result.BackgroundProbeDetails))
+	for _, detail := range result.BackgroundProbeDetails {
+		details = append(details, accountstransfer.BackgroundProbeAuditDetail{
+			Field: detail.Field, Before: detail.Before, After: detail.After,
+		})
+	}
+	return &accountstransfer.BackgroundProbeAudit{
+		AccountID:            result.ID,
+		AccountName:          result.Name,
+		OwnerSystemAccountID: result.OwnerSystemAccountID,
+		Event:                result.BackgroundProbeEvent,
+		Details:              details,
+	}
+}
+
+// convertPatchErrorForBatch 把 patch/lock 写链错误折算为批量错误族：
+// RevisionConflict → BatchVersionConflictError（409 整批冲突）、
+// ValidationError → accountscore.ValidationError（400）；其余错误原样透传，
+// 由路由层既有映射决定（如 ConflictError → 409，未知错误 → 500）。
+func convertPatchErrorForBatch(err error, accountID string) error {
+	if err == nil {
+		return nil
+	}
+	var revisionConflict *RevisionConflictError
+	if errors.As(err, &revisionConflict) {
+		return &accountstransfer.BatchVersionConflictError{AccountID: accountID}
+	}
+	var validation *ValidationError
+	if errors.As(err, &validation) {
+		return &accountscore.ValidationError{Message: validation.Message, Code: validation.Code}
+	}
+	return err
 }
 
 // ---- Store 方法转发（导入导出 + 批量编辑子域） ----
