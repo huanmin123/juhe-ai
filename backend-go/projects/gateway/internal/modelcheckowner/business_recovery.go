@@ -27,6 +27,9 @@ func NewBusinessRecoveryApplier(db *sql.DB) (*BusinessRecoveryApplier, error) {
 	return &BusinessRecoveryApplier{db: db}, nil
 }
 
+// Complete 按 claim 级属主 token（RecoveryPayload.OwnerID，<实例
+// OwnerID>#claim-<随机段>）与 generation 围栏结算恢复探测：同属主旧任务
+// 的 token 与当前租约不匹配时按 no-op 返回，不会改动新任务租约或恢复周期。
 func (a *BusinessRecoveryApplier) Complete(ctx context.Context, input RecoveryPayload, passed bool) error {
 	if a == nil || a.db == nil || strings.TrimSpace(input.OwnerID) == "" || strings.TrimSpace(input.AccountID) == "" || strings.TrimSpace(input.EnforcementID) == "" || strings.TrimSpace(input.RunID) == "" || input.Generation < 1 || input.PolicyRevision < 0 || input.RecoveryIntervalMinutes < 10 {
 		return errors.New("J3b Business recovery input is invalid")

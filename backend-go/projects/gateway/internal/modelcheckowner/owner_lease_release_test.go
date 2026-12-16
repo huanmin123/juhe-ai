@@ -97,7 +97,7 @@ func TestBusinessSchedulerClaimsUnifiedLeasePerRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if payload.OwnerID != "gateway-1" || owner != "gateway-1" {
+		if payload.OwnerID != owner || !strings.HasPrefix(payload.OwnerID, "gateway-1#claim-") {
 			t.Fatalf("owner=%q payload=%q", owner, payload.OwnerID)
 		}
 		if payload.ScheduleID == "sch-quiz" {
@@ -205,8 +205,8 @@ func TestBusinessSchedulerClaimsUnifiedRecoveryLeasePerRow(t *testing.T) {
 }
 
 // TestOwnerFencedReleaseScheduleLease 钉死计划链属主围栏释放（T11）：revision
-// 漂移结算失败后清租约且 next_run_at 不变；ctx 取消后清；同属主更晚租约
-// 不清（R4）；异属主不清；结算成功不触发释放。
+// 漂移结算失败后清租约且 next_run_at 不变；ctx 取消后清；同 token 上界更晚
+// 租约不清（上界防御）；异属主不清；结算成功不触发释放。
 func TestOwnerFencedReleaseScheduleLease(t *testing.T) {
 	db := newJ3BPGDatabase(t, append(businessSchedulerAccountsDDL(), businessSchedulerSchedulesDDL())...)
 	defer db.Close()
@@ -289,22 +289,22 @@ func TestOwnerFencedReleaseScheduleLease(t *testing.T) {
 		assertReleased(t)
 	})
 
-	t.Run("同属主更晚租约不清", func(t *testing.T) {
+	t.Run("同token上界更晚租约不清", func(t *testing.T) {
 		task := claimTask(t)
-		// 模拟同属主后续重新领取：新租约到期必然晚于本任务预期到期（R4）。
-		later := time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339Nano)
-		if _, err := db.Exec(j3bQ(`UPDATE model_quality_schedules SET lease_owner='gateway-1',lease_until=? WHERE id='sch'`), later); err != nil {
-			t.Fatal(err)
-		}
 		var payload ScheduledPayload
 		if err := json.Unmarshal(task.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		// 上界防御：同一 claim token 下租约到期晚于本任务预期到期时不清。
+		later := time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339Nano)
+		if _, err := db.Exec(j3bQ(`UPDATE model_quality_schedules SET lease_owner=?,lease_until=? WHERE id='sch'`), payload.OwnerID, later); err != nil {
 			t.Fatal(err)
 		}
 		bound := time.Now().UTC().Add(time.Duration(payload.LeaseSeconds) * time.Second)
 		if err := source.ReleaseLease(context.Background(), task, bound); err != nil {
 			t.Fatalf("release: %v", err)
 		}
-		assertLeaseHeld(t, "gateway-1")
+		assertLeaseHeld(t, payload.OwnerID)
 	})
 
 	t.Run("异属主不清", func(t *testing.T) {
@@ -417,7 +417,7 @@ func TestOwnerFencedReleaseRecoveryLeaseFences(t *testing.T) {
 		}
 		return owner, leaseUntil
 	}
-	t.Run("同属主更晚租约不清", func(t *testing.T) {
+	t.Run("同token上界更晚租约不清", func(t *testing.T) {
 		later := time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339Nano)
 		if _, err := db.Exec(j3bQ(`UPDATE account_quality_enforcements SET recovery_lease_until=? WHERE account_id='rq-acct'`), later); err != nil {
 			t.Fatal(err)
@@ -426,8 +426,8 @@ func TestOwnerFencedReleaseRecoveryLeaseFences(t *testing.T) {
 			t.Fatalf("release: %v", err)
 		}
 		owner, leaseUntil := readLease()
-		if owner != "gateway-1" || leaseUntil != later {
-			t.Fatalf("later same-owner lease was cleared: owner=%q lease_until=%q", owner, leaseUntil)
+		if owner != payload.OwnerID || leaseUntil != later {
+			t.Fatalf("later same-token lease was cleared: owner=%q lease_until=%q", owner, leaseUntil)
 		}
 	})
 	t.Run("generation漂移不清", func(t *testing.T) {
@@ -442,7 +442,7 @@ func TestOwnerFencedReleaseRecoveryLeaseFences(t *testing.T) {
 			t.Fatalf("release: %v", err)
 		}
 		owner, leaseUntil := readLease()
-		if owner != "gateway-1" || leaseUntil != expired {
+		if owner != payload.OwnerID || leaseUntil != expired {
 			t.Fatalf("drifted-generation lease was cleared: owner=%q lease_until=%q", owner, leaseUntil)
 		}
 	})

@@ -138,12 +138,12 @@ func recoveryRenewFixture(t *testing.T, claimAt time.Time) (*sql.DB, *BusinessSc
 	t.Helper()
 	db := newJ3BPGDatabase(t, append(businessSchedulerAccountsDDL(), businessSchedulerSchedulesDDL(),
 		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
-		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
+		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT,last_recovery_run_id TEXT,cleared_at TEXT)`)...)
 	t.Cleanup(func() { _ = db.Close() })
 	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',8,NULL,NULL,'quality_isolated',NULL)`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements VALUES ('acct','sys','enf',2,'active','quality_isolate','gpt-5.6-sol',8,7,'','full',71,15,?,NULL,NULL,'','policy')`), claimAt.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements (account_id,system_account_id,enforcement_id,generation,state,action,recovery_model,account_config_revision,policy_revision,config_source_id,profile,penalty_threshold,recovery_interval_minutes,recovery_due_at,recovery_lease_owner,recovery_lease_until,updated_at,config_source) VALUES ('acct','sys','enf',2,'active','quality_isolate','gpt-5.6-sol',8,7,'','full',71,15,?,NULL,NULL,'','policy')`), claimAt.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
 	source := &BusinessSchedulerSource{Business: db, Store: &Store{}, OwnerID: "gateway-1", Lease: 6 * time.Minute}
@@ -157,6 +157,13 @@ func recoveryRenewFixture(t *testing.T, claimAt time.Time) (*sql.DB, *BusinessSc
 func TestBusinessSchedulerRenewRecoveryLeaseAndFences(t *testing.T) {
 	claimAt := time.Date(2030, 2, 1, 0, 0, 0, 125000000, time.UTC)
 	db, source, task := recoveryRenewFixture(t, claimAt)
+	var payload ScheduledPayload
+	if err := json.Unmarshal(task.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(payload.OwnerID, "gateway-1#claim-") {
+		t.Fatalf("recovery claim token=%q", payload.OwnerID)
+	}
 	if _, err := source.RenewLease(context.Background(), task, 6*time.Minute, claimAt.Add(time.Minute)); err != nil {
 		t.Fatalf("renew recovery: %v", err)
 	}
@@ -178,8 +185,9 @@ func TestBusinessSchedulerRenewRecoveryLeaseAndFences(t *testing.T) {
 	if _, err := source.RenewLease(context.Background(), task, 6*time.Minute, claimAt.Add(2*time.Minute)); !errors.Is(err, ErrLeaseLost) {
 		t.Fatalf("err=%v, want ErrLeaseLost after recovery owner takeover", err)
 	}
-	// generation 漂移：新代次已重领，旧代次续租必须失败。
-	if _, err := db.Exec(j3bQ(`UPDATE account_quality_enforcements SET recovery_lease_owner='gateway-1',generation=generation+1 WHERE account_id='acct'`)); err != nil {
+	// generation 漂移：新代次已重领，旧代次续租必须失败（恢复 claim token
+	// 使属主匹配，隔离出 generation 谓词的独立拦截）。
+	if _, err := db.Exec(j3bQ(`UPDATE account_quality_enforcements SET recovery_lease_owner=?,generation=generation+1 WHERE account_id='acct'`), payload.OwnerID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.RenewLease(context.Background(), task, 6*time.Minute, claimAt.Add(2*time.Minute)); !errors.Is(err, ErrLeaseLost) {

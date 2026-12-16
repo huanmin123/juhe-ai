@@ -236,7 +236,7 @@ func TestBusinessSchedulerClaimsOnlyConcurrencyCapacity(t *testing.T) {
 		t.Fatalf("claimed=%d tasks, want capacity 4", len(tasks))
 	}
 	var leased int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM model_quality_schedules WHERE lease_owner='gateway-1'`).Scan(&leased); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM model_quality_schedules WHERE lease_owner LIKE 'gateway-1#claim-%'`).Scan(&leased); err != nil {
 		t.Fatal(err)
 	}
 	if leased != 4 {

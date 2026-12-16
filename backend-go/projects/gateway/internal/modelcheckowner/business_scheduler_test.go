@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -61,7 +62,14 @@ func TestBusinessSchedulerClaimsScheduleAndCompletesWithLease(t *testing.T) {
 	if err := json.Unmarshal(tasks[0].Payload, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.ScheduleID != "sch" || payload.ScheduleRevision != 3 || payload.OwnerID != "gateway-1" || payload.ConfigRevision != "4" || payload.DispatchRevision != 1 || payload.SourceConfigRevision != "4" || payload.SourceDispatchRevision != 1 {
+	if tasks[0].OwnerID != "gateway-1" || !strings.HasPrefix(payload.OwnerID, "gateway-1#claim-") || payload.OwnerID == "gateway-1" {
+		t.Fatalf("task.OwnerID=%q payload.OwnerID=%q", tasks[0].OwnerID, payload.OwnerID)
+	}
+	leaseOwner, _, _ := readScheduleLeaseText(t, db, "sch")
+	if leaseOwner != payload.OwnerID {
+		t.Fatalf("lease_owner=%q, want claim token %q", leaseOwner, payload.OwnerID)
+	}
+	if payload.ScheduleID != "sch" || payload.ScheduleRevision != 3 || payload.ConfigRevision != "4" || payload.DispatchRevision != 1 || payload.SourceConfigRevision != "4" || payload.SourceDispatchRevision != 1 {
 		t.Fatalf("payload=%+v", payload)
 	}
 	if len(payload.CustomQuestionIds) != 1 || payload.CustomQuestionIds[0] != "mcq-q1" {
@@ -80,7 +88,7 @@ func TestBusinessSchedulerClaimsScheduleAndCompletesWithLease(t *testing.T) {
 	if err := source.CompleteScheduled(context.Background(), payload, RunResult{RunID: "run-stale", Status: string(RunCompleted)}); err == nil {
 		t.Fatal("stale schedule lease must be rejected")
 	}
-	if _, err := db.Exec(j3bQ(`UPDATE model_quality_schedules SET lease_owner='gateway-1',lease_until='2000-01-01T00:00:00Z' WHERE id='sch'`)); err != nil {
+	if _, err := db.Exec(j3bQ(`UPDATE model_quality_schedules SET lease_owner=?,lease_until='2000-01-01T00:00:00Z' WHERE id='sch'`), payload.OwnerID); err != nil {
 		t.Fatal(err)
 	}
 	if err := source.CompleteScheduled(context.Background(), payload, RunResult{RunID: "run-expired", Status: string(RunCompleted)}); err == nil {

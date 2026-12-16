@@ -20,7 +20,10 @@ import (
 // BusinessSchedulerSource is the owner of J3b schedule and recovery leases.
 // These leases are business facts, so they cannot be mirrored through the J3b
 // store or a generic task queue. Health retry remains in the dedicated J3b
-// store because its retry fact is a run/outcome projection.
+// store because its retry fact is a run/outcome projection. Each Business
+// claim writes a per-claim owner token (<instanceID>#claim-<random>) into the
+// lease row and payload so a same-instance re-claim cannot be renewed,
+// completed or released by the previous claim.
 type BusinessSchedulerSource struct {
 	Business *sql.DB
 	Store    *Store
@@ -113,6 +116,13 @@ func (s *BusinessSchedulerSource) EffectiveLease() time.Duration {
 	return s.Lease
 }
 
+// newClaimOwner issues a per-claim lease owner token. The DB lease column and
+// payload.OwnerID carry this token; renewal, completion and release all fence
+// on it, so two claims by the same instance never share ownership.
+func (s *BusinessSchedulerSource) newClaimOwner() string {
+	return s.OwnerID + "#" + newID("claim")
+}
+
 func (s *BusinessSchedulerSource) Complete(ctx context.Context, task ScheduleTask) error {
 	if task.Kind != SchedulerHealthRetry {
 		return nil
@@ -128,7 +138,7 @@ func (s *BusinessSchedulerSource) Fail(ctx context.Context, task ScheduleTask, c
 
 func (s *BusinessSchedulerSource) claimSchedules(ctx context.Context, tx *sql.Tx, now time.Time, limit int, lease time.Duration) ([]ScheduleTask, error) {
 	q := s.bind
-	rows, err := tx.QueryContext(ctx, q(`SELECT mqs.id,mqs.revision,mqs.system_account_id,mqs.account_id,mqs.model,mqs.interval_minutes,mqs.profile,mqs.penalty_threshold,mqs.penalty_action,mqs.recovery_interval_minutes,mqs.timeout_penalty_enabled,mqs.custom_question_ids,a.config_revision,a.dispatch_revision,COALESCE(a.connection_driver_code,'') FROM `+s.table("model_quality_schedules")+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id WHERE mqs.enabled=1 AND mqs.next_run_at<=? AND (mqs.lease_until IS NULL OR mqs.lease_until::timestamptz<=?::timestamptz) AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL AND a.status='active' AND a.background_probe_enabled=1 ORDER BY mqs.next_run_at,mqs.id LIMIT ? FOR UPDATE OF mqs SKIP LOCKED`), now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), limit)
+	rows, err := tx.QueryContext(ctx, q(`SELECT mqs.id,mqs.revision,mqs.system_account_id,mqs.account_id,mqs.model,mqs.interval_minutes,mqs.profile,mqs.penalty_threshold,mqs.penalty_action,mqs.recovery_interval_minutes,mqs.timeout_penalty_enabled,mqs.custom_question_ids,a.config_revision,a.dispatch_revision,COALESCE(a.connection_driver_code,'') FROM `+s.table("model_quality_schedules")+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id WHERE mqs.enabled=1 AND mqs.next_run_at::timestamptz<=?::timestamptz AND (mqs.lease_until IS NULL OR mqs.lease_until::timestamptz<=?::timestamptz) AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL AND a.status='active' AND a.background_probe_enabled=1 ORDER BY mqs.next_run_at::timestamptz,mqs.id LIMIT ? FOR UPDATE OF mqs SKIP LOCKED`), now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, fmt.Errorf("claim J3b schedules: %w", err)
 	}
@@ -157,7 +167,8 @@ func (s *BusinessSchedulerSource) claimSchedules(ctx context.Context, tx *sql.Tx
 	rows.Close()
 	var tasks []ScheduleTask
 	for _, row := range scanned {
-		res, err := tx.ExecContext(ctx, q(`UPDATE `+s.table("model_quality_schedules")+` SET lease_owner=?,lease_until=?,updated_at=? WHERE id=? AND revision=? AND enabled=1 AND (lease_until IS NULL OR lease_until::timestamptz<=?::timestamptz)`), s.OwnerID, now.Add(lease).UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), row.id, row.revision, now.UTC().Format(time.RFC3339Nano))
+		claimOwner := s.newClaimOwner()
+		res, err := tx.ExecContext(ctx, q(`UPDATE `+s.table("model_quality_schedules")+` SET lease_owner=?,lease_until=?,updated_at=? WHERE id=? AND revision=? AND enabled=1 AND (lease_until IS NULL OR lease_until::timestamptz<=?::timestamptz)`), claimOwner, now.Add(lease).UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), row.id, row.revision, now.UTC().Format(time.RFC3339Nano))
 		if err != nil {
 			return nil, err
 		}
@@ -166,12 +177,12 @@ func (s *BusinessSchedulerSource) claimSchedules(ctx context.Context, tx *sql.Tx
 		}
 		// claim 时冻结：题库 id、超时处罚开关与本行租约秒数取自 schedule 行
 		// 并写入不可变 payload，运行中的配置变更不影响本次执行。
-		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, Profile: row.profile, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: row.action, ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.configRevision), SourceDispatchRevision: int64(row.dispatchRevision), PolicyRevision: strconv.Itoa(row.revision), ProbeSetVersion: probeSetForProfile(row.profile), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.id, OwnerID: s.OwnerID, ScheduleRevision: row.revision, IntervalMinutes: row.interval, RecoveryIntervalMinutes: row.recoveryInterval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), TimeoutPenaltyEnabled: row.timeoutPenalty, LeaseSeconds: int64(lease / time.Second)})
+		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, Profile: row.profile, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: row.action, ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.configRevision), SourceDispatchRevision: int64(row.dispatchRevision), PolicyRevision: strconv.Itoa(row.revision), ProbeSetVersion: probeSetForProfile(row.profile), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.id, OwnerID: claimOwner, ScheduleRevision: row.revision, IntervalMinutes: row.interval, RecoveryIntervalMinutes: row.recoveryInterval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), TimeoutPenaltyEnabled: row.timeoutPenalty, LeaseSeconds: int64(lease / time.Second)})
 		if err != nil {
 			return nil, err
 		}
 		task := ScheduleTask{ID: "schedule:" + row.id + ":" + strconv.Itoa(row.revision), Kind: SchedulerScheduled, OwnerID: s.OwnerID, Payload: payload}
-		s.recordLeaseToken(task, s.OwnerID, now.Add(lease), now)
+		s.recordLeaseToken(task, claimOwner, now.Add(lease), now)
 		tasks = append(tasks, task)
 	}
 	return tasks, nil
@@ -182,7 +193,7 @@ func (s *BusinessSchedulerSource) claimRecoveries(ctx context.Context, tx *sql.T
 	// v27 契约：无冻结 recovery_model 时回落账户健康检查支持项的
 	// upstream_model 具体名（health_check_supported_model_id 复合外键 + exact
 	// 模式；prefix 声明不是可探测目标），两者皆缺按空串处理（扫描侧跳过）。
-	rows, err := tx.QueryContext(ctx, q(`SELECT aqe.account_id,aqe.system_account_id,aqe.enforcement_id,aqe.generation,COALESCE(NULLIF(aqe.recovery_model,''),hcsm.upstream_model,''),a.config_revision,a.dispatch_revision,COALESCE(sa.config_revision,a.config_revision),COALESCE(sa.dispatch_revision,a.dispatch_revision),aqe.policy_revision,COALESCE(aqe.config_source_id,''),aqe.profile,aqe.penalty_threshold,aqe.recovery_interval_minutes,COALESCE(a.connection_driver_code,''),COALESCE(CASE WHEN aqe.config_source='schedule' THEN mqs.custom_question_ids END,mqp.custom_question_ids) FROM `+s.table("account_quality_enforcements")+` aqe JOIN `+s.table("accounts")+` a ON a.id=aqe.account_id LEFT JOIN `+s.table("account_supported_models")+` hcsm ON hcsm.account_id=a.id AND hcsm.id=a.health_check_supported_model_id AND hcsm.match_mode='exact' LEFT JOIN `+s.table("accounts")+` sa ON sa.id=a.authorization_instance_source_account_id LEFT JOIN `+s.table("model_quality_schedules")+` mqs ON aqe.config_source='schedule' AND mqs.id=aqe.config_source_id LEFT JOIN `+s.table("model_quality_policies")+` mqp ON mqp.system_account_id=aqe.system_account_id WHERE aqe.state='active' AND aqe.action='quality_isolate' AND aqe.recovery_due_at IS NOT NULL AND aqe.recovery_due_at<=? AND (aqe.recovery_lease_until IS NULL OR aqe.recovery_lease_until::timestamptz<=?::timestamptz) AND a.deleted_at IS NULL AND a.status='quality_isolated' AND a.background_probe_enabled=1 AND COALESCE(sa.background_probe_enabled,1)=1 ORDER BY aqe.recovery_due_at,aqe.account_id LIMIT ? FOR UPDATE OF aqe SKIP LOCKED`), now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), limit)
+	rows, err := tx.QueryContext(ctx, q(`SELECT aqe.account_id,aqe.system_account_id,aqe.enforcement_id,aqe.generation,COALESCE(NULLIF(aqe.recovery_model,''),hcsm.upstream_model,''),a.config_revision,a.dispatch_revision,COALESCE(sa.config_revision,a.config_revision),COALESCE(sa.dispatch_revision,a.dispatch_revision),aqe.policy_revision,COALESCE(aqe.config_source_id,''),aqe.profile,aqe.penalty_threshold,aqe.recovery_interval_minutes,COALESCE(a.connection_driver_code,''),COALESCE(CASE WHEN aqe.config_source='schedule' THEN mqs.custom_question_ids END,mqp.custom_question_ids) FROM `+s.table("account_quality_enforcements")+` aqe JOIN `+s.table("accounts")+` a ON a.id=aqe.account_id LEFT JOIN `+s.table("account_supported_models")+` hcsm ON hcsm.account_id=a.id AND hcsm.id=a.health_check_supported_model_id AND hcsm.match_mode='exact' LEFT JOIN `+s.table("accounts")+` sa ON sa.id=a.authorization_instance_source_account_id LEFT JOIN `+s.table("model_quality_schedules")+` mqs ON aqe.config_source='schedule' AND mqs.id=aqe.config_source_id LEFT JOIN `+s.table("model_quality_policies")+` mqp ON mqp.system_account_id=aqe.system_account_id WHERE aqe.state='active' AND aqe.action='quality_isolate' AND aqe.recovery_due_at IS NOT NULL AND aqe.recovery_due_at::timestamptz<=?::timestamptz AND (aqe.recovery_lease_until IS NULL OR aqe.recovery_lease_until::timestamptz<=?::timestamptz) AND a.deleted_at IS NULL AND a.status='quality_isolated' AND a.background_probe_enabled=1 AND COALESCE(sa.background_probe_enabled,1)=1 ORDER BY aqe.recovery_due_at::timestamptz,aqe.account_id LIMIT ? FOR UPDATE OF aqe SKIP LOCKED`), now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, fmt.Errorf("claim J3b recoveries: %w", err)
 	}
@@ -211,7 +222,8 @@ func (s *BusinessSchedulerSource) claimRecoveries(ctx context.Context, tx *sql.T
 	rows.Close()
 	var tasks []ScheduleTask
 	for _, row := range scanned {
-		res, err := tx.ExecContext(ctx, q(`UPDATE `+s.table("account_quality_enforcements")+` SET recovery_lease_owner=?,recovery_lease_until=?,account_config_revision=?,updated_at=? WHERE account_id=? AND enforcement_id=? AND generation=? AND state='active' AND action='quality_isolate' AND (recovery_lease_until IS NULL OR recovery_lease_until::timestamptz<=?::timestamptz)`), s.OwnerID, now.Add(lease).UTC().Format(time.RFC3339Nano), row.configRevision, now.UTC().Format(time.RFC3339Nano), row.accountID, row.enforcementID, row.generation, now.UTC().Format(time.RFC3339Nano))
+		claimOwner := s.newClaimOwner()
+		res, err := tx.ExecContext(ctx, q(`UPDATE `+s.table("account_quality_enforcements")+` SET recovery_lease_owner=?,recovery_lease_until=?,account_config_revision=?,updated_at=? WHERE account_id=? AND enforcement_id=? AND generation=? AND state='active' AND action='quality_isolate' AND (recovery_lease_until IS NULL OR recovery_lease_until::timestamptz<=?::timestamptz)`), claimOwner, now.Add(lease).UTC().Format(time.RFC3339Nano), row.configRevision, now.UTC().Format(time.RFC3339Nano), row.accountID, row.enforcementID, row.generation, now.UTC().Format(time.RFC3339Nano))
 		if err != nil {
 			return nil, err
 		}
@@ -221,15 +233,19 @@ func (s *BusinessSchedulerSource) claimRecoveries(ctx context.Context, tx *sql.T
 		// 恢复路径的题库配置与 scheduled 同语义：触发源是 schedule 时冻结该
 		// schedule 行的配置，否则回落系统账户的 policy 行配置；NULL 一律归一
 		// 为空（不执行题库家族）。租约秒数同步冻结进 payload（契约统一）。
-		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, Profile: row.profile, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: "quality_isolate", ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.sourceConfigRevision), SourceDispatchRevision: int64(row.sourceDispatchRevision), PolicyRevision: strconv.Itoa(row.policyRevision), ProbeSetVersion: probeSetForProfile(row.profile), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.scheduleID, OwnerID: s.OwnerID, EnforcementID: row.enforcementID, Generation: row.generation, RecoveryIntervalMinutes: row.interval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), LeaseSeconds: int64(lease / time.Second)})
+		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, Profile: row.profile, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: "quality_isolate", ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.sourceConfigRevision), SourceDispatchRevision: int64(row.sourceDispatchRevision), PolicyRevision: strconv.Itoa(row.policyRevision), ProbeSetVersion: probeSetForProfile(row.profile), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.scheduleID, OwnerID: claimOwner, EnforcementID: row.enforcementID, Generation: row.generation, RecoveryIntervalMinutes: row.interval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), LeaseSeconds: int64(lease / time.Second)})
 		if err != nil {
 			return nil, err
 		}
 		task := ScheduleTask{ID: "recovery:" + row.accountID + ":" + row.enforcementID + ":" + strconv.Itoa(row.generation), Kind: SchedulerQualityRecovery, OwnerID: s.OwnerID, Payload: payload}
-		s.recordLeaseToken(task, s.OwnerID, now.Add(lease), now)
+		s.recordLeaseToken(task, claimOwner, now.Add(lease), now)
 		tasks = append(tasks, task)
 	}
 	return tasks, nil
+}
+
+func scheduleLeaseKey(scheduleID, owner string) string {
+	return "schedule:" + scheduleID + ":" + owner
 }
 
 func scheduleTaskLeaseKey(task ScheduleTask) string {
@@ -238,12 +254,12 @@ func scheduleTaskLeaseKey(task ScheduleTask) string {
 		return task.ID
 	}
 	if payload.EnforcementID != "" {
-		return "recovery:" + payload.TargetID + ":" + payload.EnforcementID + ":" + strconv.Itoa(payload.Generation)
+		return "recovery:" + payload.TargetID + ":" + payload.EnforcementID + ":" + strconv.Itoa(payload.Generation) + ":" + payload.OwnerID
 	}
 	if payload.ScheduleID != "" {
-		return "schedule:" + payload.ScheduleID
+		return scheduleLeaseKey(payload.ScheduleID, payload.OwnerID)
 	}
-	return task.ID
+	return task.ID + ":" + payload.OwnerID
 }
 
 func (s *BusinessSchedulerSource) recordLeaseToken(task ScheduleTask, owner string, expiresAt, now time.Time) {
@@ -339,13 +355,15 @@ func (s *BusinessSchedulerSource) RenewLease(ctx context.Context, task ScheduleT
 
 // ReleaseLease 实现 SchedulerLeaseReleaser（属主围栏释放，2026-12-07 第二次
 // 裁决）：仅在本任务结算未落库（完成回写返回错误或任务 panic）后调用，
-// 尽力清掉本属主的本行业务租约，避免崩溃场景外的锁窗拖到自然到期。谓词带
-// 属主与预期到期上界（lease_until/recovery_lease_until<=expectedLeaseUntil，
-// 即 claim 时刻的本行租约到期时刻），恢复行另带 generation 谓词——新代次
-// 已重领的行不会被本代次任务误清；scheduled 行不带 revision 漂移谓词——
-// revision 漂移正是要释放的场景；上界保证同属主后续重新领取的更晚新租约
-// （R4）不会被误清，异属主租约由属主谓词拦截。不改 next_run_at / recovery_due_at：
-// 结算未落库意味着本轮结果作废，行按既有周期由后续轮次重跑。
+// 尽力清掉本次领取的本行业务租约，避免崩溃场景外的锁窗拖到自然到期。谓词
+// 按 payload 中的 claim 级属主 token 围栏（<实例 OwnerID>#claim-<随机段>），
+// 并带预期到期上界（lease_until/recovery_lease_until<=expectedLeaseUntil，
+// 即 claim 时刻的本行租约到期时刻）作为附加防御；恢复行另带 generation
+// 谓词——新代次已重领的行不会被本代次任务误清；scheduled 行不带 revision
+// 漂移谓词——revision 漂移正是要释放的场景。同属主后续重新领取的新任务
+// 持有不同 claim token，旧任务释放不会误清；异属主租约同样由 token 拦截。
+// 不改 next_run_at / recovery_due_at：结算未落库意味着本轮结果作废，行按
+// 既有周期由后续轮次重跑。
 func (s *BusinessSchedulerSource) ReleaseLease(ctx context.Context, task ScheduleTask, expectedLeaseUntil time.Time) error {
 	if s == nil || s.Business == nil {
 		return errors.New("J3b Business scheduler lease release source is not initialized")
@@ -395,7 +413,8 @@ func (s *BusinessSchedulerSource) CompleteScheduled(ctx context.Context, payload
 
 // completeScheduledAt 是 CompleteScheduled 的时钟注入入口：生产固定传
 // time.Now().UTC()，PG 测试用固定时刻钉住整秒租约与带小数秒的完成时钟，
-// 证明完成围栏按时间而非文本比较。
+// 证明完成围栏按时间而非文本比较。完成谓词按 payload 的 claim 级属主 token
+// 围栏：同属主旧任务完成不会覆盖新领取租约（返回 stale）。
 func (s *BusinessSchedulerSource) completeScheduledAt(ctx context.Context, payload ScheduledPayload, result RunResult, now time.Time) error {
 	if s == nil || s.Business == nil || strings.TrimSpace(payload.OwnerID) == "" || strings.TrimSpace(payload.ScheduleID) == "" || payload.ScheduleRevision < 1 || payload.IntervalMinutes < 1 {
 		return errors.New("J3b schedule completion input is invalid")
@@ -413,7 +432,7 @@ func (s *BusinessSchedulerSource) completeScheduledAt(ctx context.Context, paylo
 	if n, _ := res.RowsAffected(); n != 1 {
 		return errors.New("J3b schedule completion lease is stale")
 	}
-	s.ForgetLeaseKey("schedule:" + payload.ScheduleID)
+	s.ForgetLeaseKey(scheduleLeaseKey(payload.ScheduleID, payload.OwnerID))
 	return nil
 }
 

@@ -223,6 +223,7 @@ func TestW15BClaimScheduledDueRowsUnderPgx(t *testing.T) {
 		t.Fatalf("领取到期计划失败(修复前此处为 driver: bad connection,即 BUG-0308): %v", err)
 	}
 	claimed := map[string]bool{}
+	owners := map[string]string{}
 	for _, task := range tasks {
 		if task.Kind != SchedulerScheduled {
 			t.Fatalf("任务 kind 错误: %s", task.Kind)
@@ -232,9 +233,10 @@ func TestW15BClaimScheduledDueRowsUnderPgx(t *testing.T) {
 		if err := json.Unmarshal(task.Payload, &payload); err != nil {
 			t.Fatalf("解析 payload 失败: %v", err)
 		}
-		if payload.ScheduleID == "" || payload.OwnerID != w15bOwnerID {
-			t.Fatalf("payload 缺少 ScheduleID/OwnerID: %+v", payload)
+		if payload.ScheduleID == "" || !strings.HasPrefix(payload.OwnerID, w15bOwnerID+"#claim-") {
+			t.Fatalf("payload 缺少 ScheduleID/claim 级 OwnerID token: %+v", payload)
 		}
+		owners[payload.ScheduleID] = payload.OwnerID
 	}
 	if !claimed["schedule:s-due-1:1"] || !claimed["schedule:s-due-2:1"] {
 		t.Fatalf("到期计划未被全部领取: %v", claimed)
@@ -248,7 +250,7 @@ func TestW15BClaimScheduledDueRowsUnderPgx(t *testing.T) {
 		if err := db.QueryRow(`SELECT lease_owner, lease_until FROM juhe_business.model_quality_schedules WHERE id=$1`, id).Scan(&leaseOwner, &leaseUntil); err != nil {
 			t.Fatalf("读取租约失败: %v", err)
 		}
-		if leaseOwner != w15bOwnerID || !leaseUntil.Valid {
+		if leaseOwner != owners[id] || !leaseUntil.Valid {
 			t.Fatalf("计划 %s 租约未落库: owner=%q until=%v", id, leaseOwner, leaseUntil)
 		}
 	}
@@ -326,11 +328,14 @@ func TestW15BClaimQualityRecoveryDueRowsUnderPgx(t *testing.T) {
 	if payload.Model != "gpt-w15b-health" || payload.EnforcementID != "enf-due" || payload.Generation != 2 {
 		t.Fatalf("恢复 payload 字段错误: %+v", payload)
 	}
+	if !strings.HasPrefix(payload.OwnerID, w15bOwnerID+"#claim-") {
+		t.Fatalf("恢复 payload 缺少 claim 级 OwnerID token: %+v", payload)
+	}
 	var leaseOwner sql.NullString
 	if err := db.QueryRow(`SELECT recovery_lease_owner FROM juhe_business.account_quality_enforcements WHERE enforcement_id=$1`, "enf-due").Scan(&leaseOwner); err != nil {
 		t.Fatalf("读取恢复租约失败: %v", err)
 	}
-	if !leaseOwner.Valid || leaseOwner.String != w15bOwnerID {
+	if !leaseOwner.Valid || leaseOwner.String != payload.OwnerID {
 		t.Fatalf("恢复租约未落库: %v", leaseOwner)
 	}
 }

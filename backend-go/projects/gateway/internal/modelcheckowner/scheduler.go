@@ -46,11 +46,12 @@ type SchedulerLifecycle interface {
 
 // SchedulerLeaseReleaser 是属主围栏的租约释放端口（可选能力，未实现保持
 // 旧行为）：仅在本任务结算未落库（完成回写返回错误或任务 panic）时调用，
-// 尽力清掉本属主的租约，避免崩溃场景之外的锁窗拖到自然到期（2026-12-07
-// 第二次裁决）。实现必须以属主 + 预期到期上界围栏：expectedLeaseUntil=
-// 执行开始时刻+payload 冻结租约（ScheduledPayload.LeaseSeconds），即 claim
-// 时刻的预期到期时刻；同属主后续重新领取的更晚租约（R4）与异属主租约都
-// 不会被误清。
+// 尽力清掉本任务的租约，避免崩溃场景之外的锁窗拖到自然到期（2026-12-07
+// 第二次裁决）。实现必须以 claim 级属主 token + 预期到期上界围栏：
+// expectedLeaseUntil=执行开始时刻+payload 冻结租约
+// （ScheduledPayload.LeaseSeconds），即 claim 时刻的预期到期时刻；同属主
+// 后续重新领取的新任务持有不同 claim token，旧任务释放不会误清，异属主
+// 租约也不会被误清；上界是防御性附加约束。
 type SchedulerLeaseReleaser interface {
 	ReleaseLease(ctx context.Context, task ScheduleTask, expectedLeaseUntil time.Time) error
 }
@@ -90,9 +91,10 @@ type SchedulerLeaseRenewer interface {
 // 窗口：不随任务 ctx 取消（任务 ctx 恰是常见的失败原因），失败只记日志。
 const schedulerLeaseReleaseTimeout = 15 * time.Second
 
-// releaseLeaseBestEffort 用独立后台超时上下文尽力释放本属主租约。到期上界
-// 优先取 payload 冻结租约（执行开始+LeaseSeconds）；旧 payload 未冻结租约时
-// 传零值，由 source 的内存 lease token（claim/renew 最新到期值）提供上界。
+// releaseLeaseBestEffort 用独立后台超时上下文尽力释放本次领取的租约（按
+// payload 中的 claim 级属主 token 围栏）。到期上界优先取 payload 冻结租约
+// （执行开始+LeaseSeconds）；旧 payload 未冻结租约时传零值，由 source 的
+// 内存 lease token（claim/renew 最新到期值）提供上界。
 // 健康重试任务不持有 Business 租约，直接跳过。失败只记日志不上抛——释放是
 // 缓解措施，失败路径的语义仍是租约到期后自然重试。
 func releaseLeaseBestEffort(releaser SchedulerLeaseReleaser, task ScheduleTask, executionStartedAt time.Time) {

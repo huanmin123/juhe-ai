@@ -14,7 +14,8 @@ import (
 
 // ScheduledPayload is the immutable, credential-free scheduler input. The
 // source that creates a task must persist all scope and policy references;
-// the executor never reloads a mutable global policy by itself.
+// the executor never reloads a mutable global policy by itself. OwnerID is a
+// per-claim lease token (<instanceID>#claim-<random>), not a bare instance ID.
 type ScheduledPayload struct {
 	SystemAccountID         string `json:"systemAccountId"`
 	ActorSystemAccountID    string `json:"actorSystemAccountId"`
@@ -92,6 +93,8 @@ func buildFailureRunRecord(runID string, kind SchedulerKind, payload ScheduledPa
 	return RunRecord{ID: runID, SystemAccountID: payload.SystemAccountID, ActorSystemAccountID: payload.ActorSystemAccountID, ProviderCode: payload.ProviderCode, TargetType: payload.TargetType, TargetID: payload.TargetID, AccountID: accountID, Model: payload.Model, Profile: payload.Profile, TriggerKind: string(kind), ScheduleID: payload.ScheduleID, ProbeSetVersion: payload.ProbeSetVersion, RequestSummary: request, PolicySnapshot: policySnapshot, StartedAt: now}
 }
 
+// RecoveryPayload 的 OwnerID 是 claim 级属主 token（<实例 OwnerID>#claim-
+// <随机段>），Complete 按它与 generation 围栏结算。
 type RecoveryPayload struct {
 	OwnerID, AccountID, EnforcementID, RunID string
 	Generation, PolicyRevision               int
