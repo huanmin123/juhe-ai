@@ -11,7 +11,8 @@ package usagepricing
 // 四级：
 //  1. exact：以 models.upstream_model 原始大小写精确匹配（含一跳登记别名），
 //     媒体静态层只对同名 active 且 media_pricing_json 为空的 legacy 行补齐；
-//  2. series：目录名自动派生的最长有效前缀 + 封闭后缀白名单；
+//  2. series：目录名自动派生的最长有效前缀 + 封闭后缀白名单（日期、`v` 版本、
+//     快照词、纯数字/点分数字标记；参数规模与档位词拒绝）；
 //  3. brand：按出站名推断品牌，同品牌、同请求类别/计量单位取发布日期最新价
 //     （允许跨分辨率档借价）；出站名末尾是裸数字/小数/参数规模时不做品牌
 //     借价，直接未定价（ambiguous_numeric_suffix）；
@@ -50,9 +51,11 @@ const (
 	PricingStatusReasonNoCandidate            = "no_candidate"
 	PricingStatusReasonInvalidPricing         = "invalid_pricing"
 	PricingStatusReasonCatalogReadFailed      = "catalog_read_failed"
-	// PricingStatusReasonAmbiguousNumericSuffix 用于出站名末尾是裸数字/小数/
-	// 参数规模（27、1.5、27b、1.5B）的品牌级请求：这类 token 无法区分版本、
-	// 参数规模与型号变体，品牌借价会产生错误价格，统一按未定价处理。
+	// PricingStatusReasonAmbiguousNumericSuffix 用于精确/系列均未给出可用价、
+	// 出站名末尾是裸数字/小数/参数规模（27、1.5、27b、1.5B）的品牌级请求：
+	// 这类 token 无法区分版本、参数规模与型号变体，品牌借价会产生错误价格，
+	// 统一按未定价处理。纯数字/小数后缀已在系列级按快照标记命中（2026-12-16
+	// 放宽），本原因现主要覆盖无系列前缀行与参数规模名。
 	PricingStatusReasonAmbiguousNumericSuffix = "ambiguous_numeric_suffix"
 )
 
@@ -263,8 +266,9 @@ func resolveBrandLevel(rows []CatalogPriceRow, query PriceQuery) levelResult {
 	if len(candidates) == 0 {
 		return levelResult{reason: PricingStatusReasonNoCandidate}
 	}
-	// 精确与系列均未命中时，末尾裸数字/小数/参数规模不参与品牌借价：
-	// gpt-5.4-27 / gpt-5.4-1.5 / gpt-5.4-27b 的语义无法从名字判定。
+	// 精确与系列均未命中时，末尾裸数字/小数/参数规模不参与品牌借价（纯数字/
+	// 小数后缀通常已在系列级命中）：这类名字的语义无法从名字判定，如
+	// gpt-5.4-27b。
 	if hasAmbiguousNumericSuffix(model) {
 		return levelResult{reason: PricingStatusReasonAmbiguousNumericSuffix}
 	}
@@ -851,6 +855,11 @@ func seriesSuffix(model, prefix string) (string, bool) {
 var (
 	seriesDatePattern    = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$|^\d{8}$`)
 	seriesVersionPattern = regexp.MustCompile(`^v\d+(?:\.\d+)*$`)
+	// seriesNumericTokenPattern 接受纯数字/点分数字 token（1017、27、1.5、
+	// 4.1.1、2026）：快照日期、月日与其他数字型版本标记按快照处理
+	//（2026-12-16 放宽，形态范围见待办 C3）；参数规模写法（27b、1.5B）不在内，
+	// 仍由 ambiguousNumericSuffixPattern 在品牌级拦截。
+	seriesNumericTokenPattern = regexp.MustCompile(`^\d+(?:\.\d+)*$`)
 	// ambiguousNumericSuffixPattern 识别出站名最后一个 '-' 分隔 token 里的
 	// 裸数字、小数与参数规模写法（27、1.5、27b、1.5B）。
 	ambiguousNumericSuffixPattern = regexp.MustCompile(`^\d+(?:\.\d+)?[bB]?$`)
@@ -885,12 +894,16 @@ func validSeriesSuffix(suffix string) bool {
 		if token == "" {
 			return false
 		}
-		// 裸数字/小数（27、1.5、2026-08）不再进入系列：这些 token 与版本号、
-		// 参数规模无法区分，只接受带 v 前缀的版本号。
 		if _, ok := seriesSnapshotTokens[token]; ok {
 			continue
 		}
 		if seriesVersionPattern.MatchString(token) {
+			continue
+		}
+		// 纯数字/点分数字（1017、27、1.5 与 2026-08 的分词）按快照标记进入
+		// 系列（2026-12-16 放宽）；参数规模写法（27b、1.5B）与档位/变体词仍
+		// 拒绝。
+		if seriesNumericTokenPattern.MatchString(token) {
 			continue
 		}
 		return false

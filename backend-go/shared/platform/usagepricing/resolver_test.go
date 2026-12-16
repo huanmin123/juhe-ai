@@ -169,34 +169,60 @@ func TestResolvePriceSeriesWhitelist(t *testing.T) {
 	}
 }
 
+// 2026-12-16 系列数字后缀放宽改判：纯数字/点分数字 token 按快照标记进入
+// 系列（月日、版本数字），参数规模写法（27b/1.5B）与档位词仍不进系列；
+// 品牌级数字守卫不变，只拦截精确/系列均未给出可用价的名字。
 func TestResolvePriceAmbiguousNumericSuffix(t *testing.T) {
 	base := resolverTextRow("gpt-5.4", "gpt", "builtin", "active", "2026-01-01", 1, 1)
 	rows := []CatalogPriceRow{base}
 
-	// 末尾裸数字/小数/参数规模：不进入 series（version 必须带 v 前缀），
-	// 也不做品牌级借价，统一未定价并记录 ambiguous_numeric_suffix。
-	for _, model := range []string{"gpt-5.4-27", "gpt-5.4-1.5", "gpt-5.4-27b", "gpt-5.4-1.5B"} {
+	// 末尾纯数字/小数/点分数字（含数字 token 居中、快照词收尾）按系列参考
+	// 命中前缀行。
+	for _, model := range []string{"gpt-5.4-27", "gpt-5.4-1.5", "gpt-5.4-4.1.1", "gpt-5.4-2026-08", "gpt-5.4-1017-preview"} {
+		resolution := ResolvePrice(rows, textQuery(model))
+		if resolution.Status != PricingStatusSeries || resolution.PricingModel != "gpt-5.4" {
+			t.Fatalf("%s = %+v, want series gpt-5.4", model, resolution)
+		}
+	}
+
+	// 参数规模写法不进系列，也不做品牌借价，统一未定价并记录
+	// ambiguous_numeric_suffix。
+	for _, model := range []string{"gpt-5.4-27b", "gpt-5.4-1.5B"} {
 		resolution := ResolvePrice(rows, textQuery(model))
 		if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonAmbiguousNumericSuffix {
 			t.Fatalf("%s = %+v, want unpriced/%s", model, resolution, PricingStatusReasonAmbiguousNumericSuffix)
 		}
 	}
 
-	// 不完整日期同样不进入 series。
-	resolution := ResolvePrice(rows, textQuery("gpt-5.4-2026-08"))
-	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonAmbiguousNumericSuffix {
-		t.Fatalf("partial date = %+v, want unpriced/%s", resolution, PricingStatusReasonAmbiguousNumericSuffix)
+	// 生产复刻（2026-12-16 tokenrhythm 案例）：目录前缀行 active 时，月日
+	// 快照名按系列参考命中前缀行。
+	deepseekBase := resolverTextRow("deepseek-v4.1-flash", "deepseek", "builtin", "active", "2026-09-23", 1, 2)
+	resolution := ResolvePrice([]CatalogPriceRow{deepseekBase}, textQuery("deepseek-v4.1-flash-1017"))
+	if resolution.Status != PricingStatusSeries || resolution.PricingModel != "deepseek-v4.1-flash" {
+		t.Fatalf("deepseek -1017 = %+v, want series deepseek-v4.1-flash", resolution)
 	}
 
-	// T244 复跑样本：qwen 家族裸数字/参数规模变体同样不借系列也不借品牌，
-	// 统一 unpriced/ambiguous_numeric_suffix。
+	// 最长前缀与数字组合：数字 token 只作后缀标记，前缀竞争取最长。
+	flash := resolverTextRow("gpt-5.4-flash", "gpt", "builtin", "active", "2026-01-01", 1, 1)
+	flashPro := resolverTextRow("gpt-5.4-flash-pro", "gpt", "builtin", "active", "2026-02-01", 2, 3)
+	resolution = ResolvePrice([]CatalogPriceRow{flash, flashPro}, textQuery("gpt-5.4-flash-pro-1017"))
+	if resolution.Status != PricingStatusSeries || resolution.PricingModel != "gpt-5.4-flash-pro" {
+		t.Fatalf("longest prefix = %+v, want series gpt-5.4-flash-pro", resolution)
+	}
+
+	// T244 复跑样本改判：qwen 家族纯数字/小数变体按系列参考计价。
 	qwenBase := resolverTextRow("qwen3.8-flash", "qwen", "builtin", "active", "2026-09-01", 1, 4)
 	qwenRows := []CatalogPriceRow{qwenBase}
-	for _, model := range []string{"qwen3.8-flash-27", "qwen3.8-flash-27b", "qwen3.8-flash-1.5"} {
+	for _, model := range []string{"qwen3.8-flash-27", "qwen3.8-flash-1.5"} {
 		resolution := ResolvePrice(qwenRows, textQuery(model))
-		if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonAmbiguousNumericSuffix {
-			t.Fatalf("%s = %+v, want unpriced/%s", model, resolution, PricingStatusReasonAmbiguousNumericSuffix)
+		if resolution.Status != PricingStatusSeries || resolution.PricingModel != "qwen3.8-flash" {
+			t.Fatalf("%s = %+v, want series qwen3.8-flash", model, resolution)
 		}
+	}
+	// 对照：参数规模仍 unpriced/ambiguous_numeric_suffix。
+	resolution = ResolvePrice(qwenRows, textQuery("qwen3.8-flash-27b"))
+	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonAmbiguousNumericSuffix {
+		t.Fatalf("qwen -27b = %+v, want unpriced/%s", resolution, PricingStatusReasonAmbiguousNumericSuffix)
 	}
 	// 对照：档位词不进入系列（白名单拒绝），但品牌级允许跨档借价。
 	resolution = ResolvePrice(qwenRows, textQuery("qwen3.8-flash-pro"))
@@ -225,19 +251,24 @@ func TestResolvePriceAmbiguousNumericSuffix(t *testing.T) {
 		t.Fatalf("lite = %+v, want brand gpt-5.4", resolution)
 	}
 
-	// 同名精确行存在但不可用时，精确级诊断优先于品牌级裸数字守卫。
+	// 放宽后同名数字精确行不可用不再阻断系列借价（与档位词后缀的品牌借价
+	// 既定口径一致）：按可用前缀行落系列参考。
 	disabledNumeric := resolverTextRow("gpt-5.4-27", "gpt", "builtin", "disabled", "2026-02-01", 2, 2)
 	resolution = ResolvePrice(append(rows, disabledNumeric), textQuery("gpt-5.4-27"))
-	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonRowDisabled {
-		t.Fatalf("disabled numeric = %+v, want unpriced/%s", resolution, PricingStatusReasonRowDisabled)
+	if resolution.Status != PricingStatusSeries || resolution.PricingModel != "gpt-5.4" {
+		t.Fatalf("disabled numeric = %+v, want series gpt-5.4", resolution)
 	}
+
+	// 参数规模名无系列路径：同名行不可用时品牌借价被守卫拦截
+	//（ambiguous），精确级具体原因优先表达。
 	draftNumeric := resolverTextRow("gpt-5.4-27b", "gpt", "builtin", "draft", "2026-02-01", 2, 2)
 	resolution = ResolvePrice(append(rows, draftNumeric), textQuery("gpt-5.4-27b"))
 	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonRowDraft {
 		t.Fatalf("draft numeric = %+v, want unpriced/%s", resolution, PricingStatusReasonRowDraft)
 	}
 
-	// active 精确行缺请求档位、或同名精确异价时，精确级具体原因同样优先。
+	// 同名数字精确行缺请求档位、前缀行也不提供时：系列无候选、品牌被守卫
+	// 拦截，精确级 service_tier_unavailable 优先表达。
 	tierNumeric := resolverTextRow("gpt-5.4-27", "gpt", "builtin", "active", "2026-02-01", 2, 2)
 	tierQuery := textQuery("gpt-5.4-27")
 	tierQuery.ServiceTier = "priority"
@@ -245,11 +276,40 @@ func TestResolvePriceAmbiguousNumericSuffix(t *testing.T) {
 	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonServiceTierUnavailable {
 		t.Fatalf("tier numeric = %+v, want unpriced/%s", resolution, PricingStatusReasonServiceTierUnavailable)
 	}
+
+	// 互补：前缀行提供请求档位时按系列参考命中（同名行缺档位不阻断）。
+	tieredBase := resolverTextRow("gpt-5.4", "gpt", "builtin", "active", "2026-01-01", 1, 1)
+	tieredBase.Pricing.SupportedServiceTiers = []string{"priority"}
+	tieredBase.Pricing.ServiceTierPrices = billing.ServiceTierPrices{
+		"priority": {InputUsdPer1M: ptrFloat(2), OutputUsdPer1M: ptrFloat(3)},
+	}
+	resolution = ResolvePrice([]CatalogPriceRow{tieredBase, tierNumeric}, tierQuery)
+	if resolution.Status != PricingStatusSeries || resolution.PricingModel != "gpt-5.4" {
+		t.Fatalf("tiered series = %+v, want series gpt-5.4", resolution)
+	}
+
+	// 同名数字精确行异价并列时不再阻断系列借价：按可用前缀行落系列参考。
 	duplicateA := resolverTextRow("gpt-5.4-27", "gpt", "builtin", "active", "2026-02-01", 2, 2)
 	duplicateB := resolverTextRow("gpt-5.4-27", "gpt", "builtin", "active", "2026-02-01", 3, 3)
 	resolution = ResolvePrice(append(rows, duplicateA, duplicateB), textQuery("gpt-5.4-27"))
+	if resolution.Status != PricingStatusSeries || resolution.PricingModel != "gpt-5.4" {
+		t.Fatalf("duplicate numeric = %+v, want series gpt-5.4", resolution)
+	}
+
+	// 参数规模名同名异价并列：无系列路径，精确级 duplicate_price 优先表达。
+	duplicateParamA := resolverTextRow("gpt-5.4-27b", "gpt", "builtin", "active", "2026-02-01", 2, 2)
+	duplicateParamB := resolverTextRow("gpt-5.4-27b", "gpt", "builtin", "active", "2026-02-01", 3, 3)
+	resolution = ResolvePrice(append(rows, duplicateParamA, duplicateParamB), textQuery("gpt-5.4-27b"))
 	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonDuplicatePrice {
-		t.Fatalf("duplicate numeric = %+v, want unpriced/%s", resolution, PricingStatusReasonDuplicatePrice)
+		t.Fatalf("duplicate param = %+v, want unpriced/%s", resolution, PricingStatusReasonDuplicatePrice)
+	}
+
+	// 无系列路径（目录无任何可用前缀行）：品牌推断成立但候选只有 disabled
+	// 行，末尾数字守卫拦下品牌借价（ambiguous），精确级 row_disabled 原因
+	// 优先表达。
+	resolution = ResolvePrice([]CatalogPriceRow{disabledNumeric}, textQuery("gpt-5.4-27"))
+	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonRowDisabled {
+		t.Fatalf("no series path = %+v, want unpriced/%s", resolution, PricingStatusReasonRowDisabled)
 	}
 }
 
