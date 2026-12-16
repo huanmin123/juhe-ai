@@ -165,6 +165,83 @@
                 </template>
               </AccountBatchEditField>
 
+              <!-- 扩展批量字段（AI 账户批量编辑设计 §4.1）：探活开关 / 锁死配置 / 余额查询，
+                   置于时间计划之后、说明之前，沿用同一勾选行交互。 -->
+              <div class="batch-edit-two-columns">
+                <AccountBatchEditField
+                  v-model:checked="form.enabled.backgroundProbeEnabled"
+                  :disabled="hasFamilyBaselineLocked"
+                  label="后台自动探测"
+                  :description="backgroundProbeDescription"
+                >
+                  <template #default="{ disabled }">
+                    <a-switch v-model:checked="form.backgroundProbeEnabled" :disabled="disabled" />
+                  </template>
+                </AccountBatchEditField>
+                <AccountBatchEditField
+                  v-if="!capabilityDomainIsMedia(props.capabilityDomain)"
+                  v-model:checked="form.enabled.temporaryUnavailableContinuousProbeEnabled"
+                  :disabled="hasFamilyBaselineLocked || manualProbeMode"
+                  label="持续恢复探活"
+                  :description="continuousProbeDescription"
+                >
+                  <template #default="{ disabled }">
+                    <a-switch
+                      v-model:checked="form.temporaryUnavailableContinuousProbeEnabled"
+                      :disabled="disabled || manualProbeMode"
+                    />
+                  </template>
+                </AccountBatchEditField>
+              </div>
+
+              <AccountBatchEditField
+                v-if="!capabilityDomainIsMedia(props.capabilityDomain)"
+                v-model:checked="form.enabled.lockConfig"
+                :disabled="manualProbeMode"
+                label="账户锁死配置"
+                :description="lockConfigDescription"
+              >
+                <template #default="{ disabled }">
+                  <div class="batch-edit-lock-fields">
+                    <span class="batch-edit-lock-field">
+                      <span class="batch-edit-lock-field-name">死期（秒）</span>
+                      <a-input-number
+                        v-model:value="form.lockDeathTimeoutSeconds"
+                        :disabled="disabled || manualProbeMode"
+                        :min="30"
+                        :max="3600"
+                        :precision="0"
+                      />
+                    </span>
+                    <span class="batch-edit-lock-field">
+                      <span class="batch-edit-lock-field-name">重试间隔（秒）</span>
+                      <a-input-number
+                        v-model:value="form.lockRetryIntervalSeconds"
+                        :disabled="disabled || manualProbeMode"
+                        :min="5"
+                        :max="30"
+                        :precision="0"
+                      />
+                    </span>
+                  </div>
+                </template>
+              </AccountBatchEditField>
+
+              <AccountBatchEditField
+                v-model:checked="form.enabled.balanceQuery"
+                label="余额查询"
+                description="整组覆盖上游余额查询；关闭表示全部账户停用余额查询。"
+              >
+                <template #default="{ disabled }">
+                  <AccountBalanceQuerySection
+                    :form="balanceQueryForm"
+                    :readonly="disabled"
+                    :embedded="true"
+                    :show-test-query="false"
+                  />
+                </template>
+              </AccountBatchEditField>
+
               <AccountBatchEditField
                 v-model:checked="form.enabled.notes"
                 label="说明"
@@ -186,13 +263,16 @@
             <div class="batch-edit-section">
               <AccountBatchEditField
                 v-model:checked="form.enabled.errorHandlingRules"
+                :disabled="hasFamilyBaselineLocked"
                 label="错误处理策略"
-                description="直接覆盖账户专属错误规则；不添加到原规则。"
+                :description="errorPolicyDescription"
               >
                 <template #default="{ disabled }">
                   <AccountErrorPolicyCard
                     v-model:rules="form.errorHandlingRules"
+                    v-model:error-handling-rule-overrides="form.errorHandlingRuleOverrides"
                     :provider-code="homogeneousAccount?.driverCode"
+                    :inherited-error-policy-rules="inheritedErrorPolicyRules"
                     :readonly="disabled"
                   />
                 </template>
@@ -201,8 +281,9 @@
               <AccountBatchEditField
                 v-if="!connectionTestDomain"
                 v-model:checked="form.enabled.responseInspectionRules"
+                :disabled="hasFamilyBaselineLocked"
                 label="响应检查策略"
-                description="直接覆盖账户专属响应检查规则；留空表示清空。"
+                :description="responsePolicyDescription"
               >
                 <template #default="{ disabled }">
                   <AccountResponseInspectionPolicyCard
@@ -224,6 +305,43 @@
             />
 
             <div class="batch-edit-section">
+              <!-- 扩展批量字段（AI 账户批量编辑设计 §4.2）：支持协议 / 检查协议，
+                   仅 chat 域开放，与既有模型字段共用同一 homogeneousModelConfiguration 禁用门。 -->
+              <AccountBatchEditField
+                v-if="isChatDomain"
+                v-model:checked="form.enabled.protocols"
+                :disabled="!homogeneousModelConfiguration || hasFamilyBaselineLocked"
+                label="支持协议"
+                :description="protocolsDescription"
+              >
+                <template #default="{ disabled }">
+                  <a-select
+                    v-model:value="form.protocols"
+                    mode="multiple"
+                    :disabled="disabled"
+                    :options="protocolFaceOptions"
+                    placeholder="选择支持协议（至少一项）"
+                  />
+                </template>
+              </AccountBatchEditField>
+
+              <AccountBatchEditField
+                v-if="isChatDomain"
+                v-model:checked="form.enabled.testProtocol"
+                :disabled="!homogeneousModelConfiguration || hasFamilyBaselineLocked"
+                label="检查协议"
+                :description="testProtocolDescription"
+              >
+                <template #default="{ disabled }">
+                  <a-select
+                    v-model:value="form.testProtocol"
+                    :disabled="disabled"
+                    :options="testProtocolOptions"
+                    placeholder="选择检查协议"
+                  />
+                </template>
+              </AccountBatchEditField>
+
               <AccountBatchEditField
                 v-model:checked="form.enabled.supportedModels"
                 :disabled="!homogeneousModelConfiguration"
@@ -342,8 +460,9 @@
                   <AccountBatchEditField
                     v-if="serviceTierOverrideFieldVisible"
                     v-model:checked="form.enabled.serviceTierOverride"
+                    :disabled="hasFamilyBaselineLocked"
                     label="服务等级"
-                    description="不覆盖客户端设置表示清除账户覆盖。"
+                    :description="serviceTierOverrideDescription"
                   >
                     <template #default="{ disabled }">
                       <a-select
@@ -356,8 +475,9 @@
                   <AccountBatchEditField
                     v-if="reasoningEffortOverrideFieldVisible"
                     v-model:checked="form.enabled.reasoningEffortOverride"
+                    :disabled="hasFamilyBaselineLocked"
                     label="思考级别"
-                    description="不覆盖客户端设置表示清除账户覆盖。"
+                    :description="reasoningEffortOverrideDescription"
                   >
                     <template #default="{ disabled }">
                       <a-select
@@ -418,6 +538,7 @@ import type {
   ProxyPoolOptionSummary
 } from '@/types/domain'
 import TimeScheduleSection from '@/views/shared/TimeScheduleSection.vue'
+import AccountBalanceQuerySection from './AccountBalanceQuerySection.vue'
 import AccountBatchEditField from './AccountBatchEditField.vue'
 import AccountErrorPolicyCard from './AccountErrorPolicyCard.vue'
 import AccountResponseInspectionPolicyCard from './AccountResponseInspectionPolicyCard.vue'
@@ -431,6 +552,15 @@ import {
   type AccountBatchEditForm
 } from './accountBatchEditForm'
 import { DOMAIN_MODEL_MODES, capabilityDomainIsMedia, type AccountCapabilityDomain } from './accountCapabilityDomains'
+import {
+  accountChatProtocolFaceOptions,
+  normalizeAccountProtocolFaces
+} from './accountProtocolFaces'
+import {
+  systemInheritedErrorPolicyRulesPreview,
+  type AccountErrorPolicyInheritedRule
+} from './accountErrorPolicyTypes'
+import type { AccountBalanceQueryFormModel } from './accountBalanceQuery'
 import { providerModelsForProtocolProfile, type AccountModelSelectOption } from './accountEditFormPayload'
 import {
   accountModelMappingSourceModelOptions
@@ -629,6 +759,113 @@ const requestOverridesSupported = computed(() => Boolean(
 const serviceTierOptions = computed(() => availableAccountGptServiceTierOptions(gptCapabilities.value))
 const reasoningEffortOptions = computed(() => availableAccountGptReasoningEffortOptions(gptCapabilities.value))
 const scheduleForm = computed(() => ({ availabilitySchedule: form.availabilitySchedule }))
+// ---- 扩展批量字段（AI 账户批量编辑设计 §4.1/§4.2/§5）----
+// 协议覆盖仅 chat 域；媒体域隐藏持续恢复探活与锁死配置（单账户同款 v-if 口径）。
+const isChatDomain = computed(() => (props.capabilityDomain ?? 'chat') === 'chat')
+// 子账户父基线（父子账户家族）：任一目标为 family 成员行时，协议 / 检查协议 /
+// 两个探活 / 错误处理策略（含覆盖）整项禁用；锁死配置与余额查询保持可编辑。
+const hasFamilyBaselineLocked = computed(() => props.accounts.some((account) => account.familyId))
+// 手动模式：本批覆盖后台自动探测为关闭，或未覆盖时任一目标现状为手动（列表行
+// 自带开关）；持续恢复探活与锁死配置随之禁用，与单账户口径一致。
+const manualProbeMode = computed(() => (
+  form.enabled.backgroundProbeEnabled
+    ? !form.backgroundProbeEnabled
+    : props.accounts.some((account) => account.backgroundProbeEnabled === false)
+))
+const familyBaselineNote = '所选账户包含子账户：该字段由父账户维护，不能批量覆盖'
+const manualProbeNote = '手动模式不适用'
+function joinBatchFieldNotes(notes: string[]): string {
+  return notes.filter(Boolean).join('；')
+}
+const backgroundProbeDescription = computed(() => joinBatchFieldNotes([
+  '关闭后账户进入手动模式（不再自动探测），系统会归一化待检查/冷却/限流状态并解除锁死与质量隔离；开启后恢复后台自动探测。',
+  ...(hasFamilyBaselineLocked.value ? [familyBaselineNote] : [])
+]))
+const continuousProbeDescription = computed(() => joinBatchFieldNotes([
+  '对临时不可用账户按恢复观察窗口持续探测。',
+  ...(manualProbeMode.value ? [manualProbeNote] : []),
+  ...(hasFamilyBaselineLocked.value ? [familyBaselineNote] : [])
+]))
+const lockConfigDescription = computed(() => joinBatchFieldNotes([
+  '直接覆盖锁死死期与重试间隔。',
+  ...(manualProbeMode.value ? [manualProbeNote] : [])
+]))
+const errorPolicyDescription = computed(() => joinBatchFieldNotes([
+  '直接覆盖账户专属错误规则；不添加到原规则。未编辑系统规则将清空账户既有覆盖。',
+  ...(hasFamilyBaselineLocked.value ? [familyBaselineNote] : [])
+]))
+const responsePolicyDescription = computed(() => joinBatchFieldNotes([
+  '直接覆盖账户专属响应检查规则；留空表示清空。',
+  ...(hasFamilyBaselineLocked.value ? [familyBaselineNote] : [])
+]))
+const serviceTierOverrideDescription = computed(() => joinBatchFieldNotes([
+  '不覆盖客户端设置表示清除账户覆盖。',
+  ...(hasFamilyBaselineLocked.value ? [familyBaselineNote] : [])
+]))
+const reasoningEffortOverrideDescription = computed(() => joinBatchFieldNotes([
+  '不覆盖客户端设置表示清除账户覆盖。',
+  ...(hasFamilyBaselineLocked.value ? [familyBaselineNote] : [])
+]))
+const protocolsDescription = computed(() => joinBatchFieldNotes([
+  '直接覆盖全部目标账户的支持协议；留空不允许（至少一项）。',
+  ...(hasFamilyBaselineLocked.value ? [familyBaselineNote] : [])
+]))
+const testProtocolDescription = computed(() => joinBatchFieldNotes([
+  '必须是支持协议之一；不勾选保持各账户原检查协议。',
+  ...(hasFamilyBaselineLocked.value ? [familyBaselineNote] : [])
+]))
+// 支持协议候选（chat 域）：复用单账户同款 accountChatProtocolFaceOptions——
+// generic 账户取全部启用档案声明面并集，厂商账户限当前档案声明面。
+const protocolFaceOptions = computed(() => {
+  if (!isChatDomain.value) return []
+  const provider = selectedProvider.value
+  if (!provider) return []
+  return accountChatProtocolFaceOptions({
+    profiles: provider.protocolProfiles,
+    currentProfileId: homogeneousAccount.value?.driverCode === 'generic'
+      ? undefined
+      : (selectedProtocolProfile.value?.id ?? homogeneousAccount.value?.providerProtocolProfileId)
+  })
+})
+// 检查协议候选：勾选支持协议时取本次支持协议，否则取所选账户现有支持协议交集
+// （列表行自带 protocols）。
+const accountProtocolsIntersection = computed(() => {
+  const lists = props.accounts
+    .map((account) => normalizeAccountProtocolFaces(account.protocols))
+    .filter((list) => list.length)
+  if (!lists.length) return []
+  return lists[0].filter((face) => lists.every((list) => list.includes(face)))
+})
+const testProtocolOptions = computed(() => {
+  const allowed = new Set(
+    form.enabled.protocols ? normalizeAccountProtocolFaces(form.protocols) : accountProtocolsIntersection.value
+  )
+  return protocolFaceOptions.value.filter((option) => allowed.has(option.value))
+})
+// 系统错误规则覆盖编辑预览（新建/批量无高级详情时的只读继承预览；保存后以后端
+// effectiveErrorHandlingRules 为准）。
+const inheritedErrorPolicyRules = systemInheritedErrorPolicyRulesPreview() satisfies AccountErrorPolicyInheritedRule[]
+// 余额查询嵌入表单桥（批量编辑不携带真实凭据）：apiKey 固定 'batch' 仅为满足
+// 组件可见性门，字段读写全部代理到批量表单。
+const balanceQueryForm: AccountBalanceQueryFormModel = {
+  apiKey: 'batch',
+  get balanceQueryEnabled() { return form.balanceQueryEnabled },
+  set balanceQueryEnabled(value: boolean) { form.balanceQueryEnabled = value },
+  get balanceQueryAdapter() { return form.balanceQueryAdapter },
+  set balanceQueryAdapter(value: 'builtin' | 'custom') { form.balanceQueryAdapter = value },
+  get balanceQueryIntervalMinutes() { return form.balanceQueryIntervalMinutes },
+  set balanceQueryIntervalMinutes(value: number) { form.balanceQueryIntervalMinutes = value },
+  get balanceQueryCustomPath() { return form.balanceQueryCustomPath },
+  set balanceQueryCustomPath(value: string) { form.balanceQueryCustomPath = value },
+  get balanceQueryRemainingPointer() { return form.balanceQueryRemainingPointer },
+  set balanceQueryRemainingPointer(value: string) { form.balanceQueryRemainingPointer = value },
+  get balanceQueryTotalPointer() { return form.balanceQueryTotalPointer },
+  set balanceQueryTotalPointer(value: string) { form.balanceQueryTotalPointer = value },
+  get balanceQueryUsedPointer() { return form.balanceQueryUsedPointer },
+  set balanceQueryUsedPointer(value: string) { form.balanceQueryUsedPointer = value },
+  get balanceQueryDivisor() { return form.balanceQueryDivisor },
+  set balanceQueryDivisor(value: string) { form.balanceQueryDivisor = value }
+}
 const enabledLabels = computed(() => enabledAccountBatchEditFieldLabels(form))
 const saveDisabled = computed(() => (
   saving.value
@@ -881,6 +1118,25 @@ watch(
   }
 )
 
+// 支持协议联动：勾选并修改支持协议后，已勾选的检查协议不在新集合内则清空
+// （保存校验兜底报错；提示由 buildAccountBatchEditRequest 给出）。
+watch(
+  () => [form.enabled.protocols, form.protocols.join('\n')] as const,
+  ([protocolsEnabled]) => {
+    if (!protocolsEnabled) return
+    const normalized = normalizeAccountProtocolFaces(form.protocols)
+    if (form.testProtocol && !normalized.includes(form.testProtocol)) form.testProtocol = ''
+  }
+)
+
+// 手动模式不适用锁死配置与持续恢复探活：勾选态自动取消并禁用整项，避免把禁用
+// 控件中的默认值当作显式覆盖提交（设计 §5）。
+watch(manualProbeMode, (manual) => {
+  if (!manual) return
+  form.enabled.lockConfig = false
+  form.enabled.temporaryUnavailableContinuousProbeEnabled = false
+})
+
 async function save(): Promise<void> {
   if (saveDisabled.value) return
   const token = loadToken
@@ -888,7 +1144,9 @@ async function save(): Promise<void> {
   if (token !== loadToken || !open.value || contextErrorMessage.value) return
   const result = buildAccountBatchEditRequest(accountDetails.value, form, {
     providerProfile: selectedProtocolProfile.value ?? selectedProvider.value,
-    capabilityDomain: props.capabilityDomain
+    capabilityDomain: props.capabilityDomain,
+    // 协议覆盖保存校验候选：与支持协议下拉同一份 accountChatProtocolFaceOptions 计算。
+    protocolFaceCandidates: protocolFaceOptions.value.map((option) => option.value)
   })
   if (!result.payload) {
     message.warning(result.message ?? '批量编辑配置无效')
@@ -955,7 +1213,8 @@ function mappingSourceModelOptionsFor(mapping: AccountModelMapping): AccountMode
 function mappingContext() {
   return {
     providerProfile: selectedProtocolProfile.value ?? homogeneousAccount.value,
-    // 端点形态只读上下文：由账户现有配置派生，批量编辑不覆盖。
+    // 端点形态只读上下文：批量原生映射写入先于扩展协议写链，协议字段同批时
+    // 仍按账户现有连接能力校验；协议整替换后由后端按最终形态复核（设计 §4.2）。
     supportedEndpointModes: intersectAccountSupportedEndpointModes(accountDetails.value),
     // 五域映射不做声明集目标族能力门（结构门保留，设计 §6.2）。
     capabilityDomain: props.capabilityDomain
@@ -981,7 +1240,11 @@ function accountBatchEditContextFromListItem(account: AccountListItem): AccountB
     protocolCode: account.protocolCode ?? '',
     protocolVersion: account.protocolVersion ?? '',
     protocolFamily: account.protocolFamily,
-    protocolFace: account.protocolFace
+    protocolFace: account.protocolFace,
+    // 列表行自带支持协议集合：检查协议未随支持协议覆盖时按各账户现有集合校验。
+    protocols: account.protocols,
+    // 手动模式判定：未覆盖后台自动探测时看目标现状。
+    backgroundProbeEnabled: account.backgroundProbeEnabled
   }
 }
 
@@ -1101,6 +1364,24 @@ function clearAccountModelContext(account: AccountBatchEditContextItem): Account
   font-size: 12px;
 }
 
+/* 账户锁死配置（批量）：死期 / 重试间隔 inline 两列，与 .batch-edit-two-columns 同思路。 */
+.batch-edit-lock-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 24px;
+}
+
+.batch-edit-lock-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.batch-edit-lock-field-name {
+  color: var(--juhe-muted);
+  font-size: 12px;
+}
+
 
 .mapping-arrow {
   color: var(--juhe-muted);
@@ -1119,6 +1400,10 @@ function clearAccountModelContext(account: AccountBatchEditContextItem): Account
 
 @media (max-width: 900px) {
   .batch-edit-two-columns {
+    grid-template-columns: 1fr;
+  }
+
+  .batch-edit-lock-fields {
     grid-template-columns: 1fr;
   }
 

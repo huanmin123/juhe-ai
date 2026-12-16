@@ -222,6 +222,20 @@ func (m *SQLReadModels) ReadGatewaySettings(ctx context.Context) (GatewaySetting
 	return projectGatewaySettings(raw)
 }
 
+// ReadGatewaySettingsFromStore projects the shared process settings store
+// without creating a second cache. The model-check timeout policy source uses
+// it so a management PATCH is visible on the next run.
+func ReadGatewaySettingsFromStore(ctx context.Context, store *settings.Store) (GatewaySettings, error) {
+	if store == nil {
+		return GatewaySettings{}, errors.New("gateway settings store is not configured")
+	}
+	raw, err := store.Load(ctx)
+	if err != nil {
+		return GatewaySettings{}, err
+	}
+	return projectGatewaySettings(raw)
+}
+
 // numberSetting mirrors numberSetting: integer required, range enforced.
 func numberSetting(raw map[string]any, key string, min, max int64) (int64, error) {
 	value, ok := raw[key].(float64)

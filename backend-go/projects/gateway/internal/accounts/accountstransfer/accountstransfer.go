@@ -18,6 +18,7 @@ package accountstransfer
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"time"
 
@@ -65,6 +66,21 @@ type Deps struct {
 	// NormalizeResponseInspectionRules mirrors
 	// normalizeAccountResponseInspectionRules (response_inspection.go).
 	NormalizeResponseInspectionRules func(value any) ([]any, error)
+	// NormalizeErrorHandlingRuleOverrides mirrors
+	// normalizeAccountErrorPolicyOverridesForWrite (error_policy.go DD2-D4)：
+	// 错误处理规则覆盖的形状归一与 rule_index 上界判定（上界 = 同批提交的专属
+	// 规则数，AI账户批量编辑设计 §4.1/§7）。
+	NormalizeErrorHandlingRuleOverrides func(value any, ruleCount int) ([]any, error)
+	// ApplyExtendedAccountUpdate 在调用方事务内按单账户 PATCH 同一写链执行
+	// 批量扩展字段（协议/探测/余额走 patchBody commitAndFinish=false 臂，锁死
+	// 走事务内 LockConfig 配置臂），expectedConfigRevision 是批量 CAS（或扩展
+	// 链前序写）之后的当前版本（AI账户批量编辑设计 §7）。nil 端口在未使用
+	// 扩展字段时不影响既有路径；使用扩展字段时端口缺席按错误返回（500）。
+	ApplyExtendedAccountUpdate func(ctx context.Context, tx *sql.Tx, accountID string, expectedConfigRevision int64, input ExtendedAccountUpdate, access accountscore.AccessScope) (*ExtendedAccountUpdateResult, error)
+	// FinishExtendedAccountUpdate 消费 ApplyExtendedAccountResult.Token 的
+	// 提交后动作（余额快照清理、运行态清理与缓存失效）；必须在批量事务提交后
+	// 调用，内部 best-effort（失败只留痕，不改变已提交结果）。
+	FinishExtendedAccountUpdate func(ctx context.Context, result *ExtendedAccountUpdateResult)
 	// NormalizeTagNames mirrors normalizeAccountTagNamesInput (write.go).
 	NormalizeTagNames func(value any) ([]string, error)
 	// NormalizeSupportedModels 解析批量提交的支持项数组（v2 对象数组

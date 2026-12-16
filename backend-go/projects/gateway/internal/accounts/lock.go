@@ -101,16 +101,35 @@ type SetLockInput struct {
 // access scope.
 func (s *Store) SetLock(ctx context.Context, input SetLockInput, access AccessScope) (*AccountLockState, error) {
 	ctx = ensureCtx(ctx)
-	id := strings.TrimSpace(input.AccountID)
-	if id == "" {
-		return nil, &ValidationError{Message: lockNotFoundMessage}
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	state, err := s.setLockTx(ctx, tx, input, access)
+	if err != nil {
+		return nil, err
+	}
+	if state == nil {
+		return nil, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
 
+// setLockTx 是 SetLock 的事务体（锁死配置臂的事务内复用入口，AI账户批量编辑
+// 设计 §7）：scope-checked 账户行、config revision CAS、generation fence、
+// 锁死行 upsert（配置变化释放重试租约、ENGAGED 事件保留、deadline 重算）与
+// config_revision 推进。不 Begin/Commit；返回 (nil, nil) 表示账户缺失或越权
+// （与 SetLock 原行为一致）。
+func (s *Store) setLockTx(ctx context.Context, tx *sql.Tx, input SetLockInput, access AccessScope) (*AccountLockState, error) {
+	ctx = ensureCtx(ctx)
+	id := strings.TrimSpace(input.AccountID)
+	if id == "" {
+		return nil, &ValidationError{Message: lockNotFoundMessage}
+	}
 	scoped := access.ManageableID()
 	scopeClause := ""
 	args := []any{id}
@@ -121,7 +140,7 @@ func (s *Store) SetLock(ctx context.Context, input SetLockInput, access AccessSc
 	var rowID, systemAccountID string
 	var configRevision int64
 	var backgroundProbeEnabled int
-	err = tx.QueryRowContext(ctx, s.bind(`SELECT id, system_account_id, config_revision, background_probe_enabled
+	err := tx.QueryRowContext(ctx, s.bind(`SELECT id, system_account_id, config_revision, background_probe_enabled
 		FROM `+s.table("accounts")+`
 		WHERE id = ? AND deleted_at IS NULL`+scopeClause), args...).
 		Scan(&rowID, &systemAccountID, &configRevision, &backgroundProbeEnabled)
@@ -263,9 +282,6 @@ func (s *Store) SetLock(ctx context.Context, input SetLockInput, access AccessSc
 	if affected, _ := configBump.RowsAffected(); affected != 1 {
 		return nil, &RevisionConflictError{Message: lockConfigConflictMessage}
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
 	return &AccountLockState{
 		AccountID:                id,
 		Enabled:                  input.Enabled,
@@ -275,6 +291,97 @@ func (s *Store) SetLock(ctx context.Context, input SetLockInput, access AccessSc
 		Generation:               generation,
 		UpdatedAt:                now,
 	}, nil
+}
+
+// lockConfigUnchanged 报告本次提交的锁死配置键是否全部等于账户当前生效值
+// （nil 键不参与比较）：两键都无实际变化时批量不写 account_lock_states、不推进
+// generation 与 config_revision（复审 P2-2；同单账户 patchBody 无变更语义）。
+func lockConfigUnchanged(previous *accountLockRow, timeoutSeconds, retryIntervalSeconds *int64) bool {
+	previousTimeout := defaultLockDeathTimeoutSeconds
+	previousInterval := defaultLockRetryIntervalSeconds
+	if previous != nil {
+		// 与 setLockTx 的旧值回退口径一致：越界存量值按默认值生效。
+		if previous.deathTimeout >= 30 && previous.deathTimeout <= 3600 {
+			previousTimeout = previous.deathTimeout
+		}
+		if previous.retryInterval >= 5 && previous.retryInterval <= 30 {
+			previousInterval = previous.retryInterval
+		}
+	}
+	if timeoutSeconds != nil && int(*timeoutSeconds) != previousTimeout {
+		return false
+	}
+	if retryIntervalSeconds != nil && int(*retryIntervalSeconds) != previousInterval {
+		return false
+	}
+	return true
+}
+
+// applyLockConfigInTx 是批量编辑的锁死配置臂（AI账户批量编辑设计 §4.1/§7，
+// 等价 LockConfig 配置臂的事务内形态）：保持现 enabled、generation fence、
+// 至少提交一项配置；在调用方事务内 upsert account_lock_states（generation
+// 递进、配置变化释放重试租约）并推进 config_revision。changedFields 只报与
+// 旧值不同的提交键（lockDeathTimeoutSeconds / lockRetryIntervalSeconds）；
+// 返回 revision = expectedConfigRevision + 1（setLockTx 的 CAS 推进确定值）。
+// 两键提交值都等于当前生效值时整步跳过：不写锁死行、不推进 generation 与
+// config_revision，返回原 revision 与空变更（复审 P2-2）。
+func (s *Store) applyLockConfigInTx(ctx context.Context, tx *sql.Tx, accountID string, access AccessScope, timeoutSeconds, retryIntervalSeconds *int64, expectedConfigRevision int64) (int64, []string, error) {
+	if timeoutSeconds == nil && retryIntervalSeconds == nil {
+		return 0, nil, &ValidationError{Message: "请至少提交一项锁死配置"}
+	}
+	id := strings.TrimSpace(accountID)
+	previous, err := s.findAccountLockState(ctx, tx, id)
+	if err != nil {
+		return 0, nil, err
+	}
+	if lockConfigUnchanged(previous, timeoutSeconds, retryIntervalSeconds) {
+		return expectedConfigRevision, []string{}, nil
+	}
+	enabled := false
+	var generation int64
+	previousTimeout := defaultLockDeathTimeoutSeconds
+	previousInterval := defaultLockRetryIntervalSeconds
+	if previous != nil {
+		enabled = previous.enabled == 1
+		generation = previous.generation
+		if previous.deathTimeout >= 30 && previous.deathTimeout <= 3600 {
+			previousTimeout = previous.deathTimeout
+		}
+		if previous.retryInterval >= 5 && previous.retryInterval <= 30 {
+			previousInterval = previous.retryInterval
+		}
+	}
+	input := SetLockInput{
+		AccountID:                id,
+		Enabled:                  enabled,
+		ExpectedConfigRevision:   expectedConfigRevision,
+		ExpectedLockGeneration:   &generation,
+		LockDeathTimeoutSeconds:  nil,
+		LockRetryIntervalSeconds: nil,
+	}
+	if timeoutSeconds != nil {
+		timeout := int(*timeoutSeconds)
+		input.LockDeathTimeoutSeconds = &timeout
+	}
+	if retryIntervalSeconds != nil {
+		interval := int(*retryIntervalSeconds)
+		input.LockRetryIntervalSeconds = &interval
+	}
+	state, err := s.setLockTx(ctx, tx, input, access)
+	if err != nil {
+		return 0, nil, err
+	}
+	if state == nil {
+		return 0, nil, &ValidationError{Message: lockNotFoundMessage}
+	}
+	changed := []string{}
+	if input.LockDeathTimeoutSeconds != nil && state.LockDeathTimeoutSeconds != previousTimeout {
+		changed = append(changed, "lockDeathTimeoutSeconds")
+	}
+	if input.LockRetryIntervalSeconds != nil && state.LockRetryIntervalSeconds != previousInterval {
+		changed = append(changed, "lockRetryIntervalSeconds")
+	}
+	return expectedConfigRevision + 1, changed, nil
 }
 
 // lockStateTableRef renders the schema-qualified target-table reference the

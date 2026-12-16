@@ -796,6 +796,10 @@ export interface AccountBatchEditContextItem {
   protocolFamily?: AccountProtocolFamily
   /** 账户唯一协议（来自列表行 protocolFace；模型与协议批量覆盖只对同协议账户开放）。 */
   protocolFace?: string
+  /** 支持协议集合（来自列表行；检查协议未随支持协议覆盖时按各账户现有集合校验）。 */
+  protocols?: string[]
+  /** 后台自动探测开关现状（来自列表行；未覆盖探测开关时判定目标是否已处于手动模式）。 */
+  backgroundProbeEnabled?: boolean
   supportedModels?: AccountSupportedModelInput[]
   modelMappings?: AccountModelMapping[]
   supportedEndpointModes?: AccountSupportedEndpointMode[]
@@ -826,6 +830,25 @@ export interface AccountBatchEditUpdates {
   modelMappings?: AccountBatchEditField<AccountModelMapping[]>
   serviceTierOverride?: AccountBatchEditField<AccountGptServiceTierOverride | null>
   reasoningEffortOverride?: AccountBatchEditField<AccountGptReasoningEffortOverride | null>
+  // ---- 扩展批量字段（AI 账户批量编辑设计 §6 白名单，2026-12 批）----
+  /** 支持协议集合（chat 域整组覆盖；非空）。 */
+  protocols?: AccountBatchEditField<string[]>
+  /** 检查协议（chat 域；必须属于本次支持协议或各账户现有支持协议）。 */
+  testProtocol?: AccountBatchEditField<string>
+  /** 后台自动探测总开关（关闭臂按单账户语义做手动模式状态归一化与运行态清理）。 */
+  backgroundProbeEnabled?: AccountBatchEditField<boolean>
+  /** 持续恢复探活开关（temporary_unavailable 账户关闭时重置冷却重试观察窗口）。 */
+  temporaryUnavailableContinuousProbeEnabled?: AccountBatchEditField<boolean>
+  /** 账户锁死死期（30..3600 秒整数；与 lockRetryIntervalSeconds 同勾选一起提交）。 */
+  lockDeathTimeoutSeconds?: AccountBatchEditField<number>
+  /** 账户锁死重试间隔（5..30 秒整数）。 */
+  lockRetryIntervalSeconds?: AccountBatchEditField<number>
+  /** 系统错误规则覆盖（replace/delete）；必须与 errorHandlingRules 同批启用。 */
+  errorHandlingRuleOverrides?: AccountBatchEditField<AccountErrorPolicyRuleOverridePayload[]>
+  /** 上游余额查询开关（关闭时后端清空刷新时间）。 */
+  balanceQueryEnabled?: AccountBatchEditField<boolean>
+  /** 上游余额查询配置（形状同单账户 PATCH；只在 balanceQueryEnabled=true 时提交）。 */
+  balanceQueryConfig?: AccountBatchEditField<Record<string, unknown>>
 }
 
 export interface AccountBatchEditRequest {

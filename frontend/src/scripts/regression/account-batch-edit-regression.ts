@@ -95,6 +95,252 @@ assert.equal(
   '支持模型与检查模型必须按最终快照校验'
 )
 
+// ---- 扩展批量字段（AI 账户批量编辑设计 §4.1/§4.2/§6）：协议 / 探活 / 锁死 / 余额 / 覆盖 ----
+
+const protocolCandidates = ['chat_completions', 'responses', 'messages', 'generate_content']
+const protocolAccounts = [
+  accountFixture('account_batch_protocol_a', 21, ['chat_json', 'chat_sse'], { protocolFace: 'chat_completions', protocols: ['chat_completions'] }),
+  accountFixture('account_batch_protocol_b', 23, ['chat_json', 'chat_sse'], { protocolFace: 'chat_completions', protocols: ['chat_completions'] })
+]
+
+// 支持协议 + 检查协议：归一去重后整组覆盖；检查协议必须属于本次支持协议。
+const protocolForm = createAccountBatchEditForm()
+protocolForm.enabled.protocols = true
+protocolForm.protocols = ['Chat_Completions', 'responses', 'responses']
+protocolForm.enabled.testProtocol = true
+protocolForm.testProtocol = 'Responses'
+const protocolResult = buildAccountBatchEditRequest(protocolAccounts, protocolForm, {
+  capabilityDomain: 'chat',
+  protocolFaceCandidates: protocolCandidates
+})
+assert.ok(protocolResult.payload, protocolResult.message)
+assert.deepEqual(
+  protocolResult.payload?.updates.protocols,
+  { enabled: true, value: ['chat_completions', 'responses'] },
+  '支持协议必须归一去重后整组覆盖'
+)
+assert.deepEqual(
+  protocolResult.payload?.updates.testProtocol,
+  { enabled: true, value: 'responses' },
+  '检查协议必须归一后提交'
+)
+
+// 支持协议非空，且每值必须来自当前供应商声明面候选。
+const emptyProtocolsForm = createAccountBatchEditForm()
+emptyProtocolsForm.enabled.protocols = true
+assert.equal(
+  buildAccountBatchEditRequest(protocolAccounts, emptyProtocolsForm, { capabilityDomain: 'chat', protocolFaceCandidates: protocolCandidates }).message,
+  '请选择至少一个支持协议',
+  '支持协议留空不允许保存'
+)
+const outOfCandidateForm = createAccountBatchEditForm()
+outOfCandidateForm.enabled.protocols = true
+outOfCandidateForm.protocols = ['chat_completions', 'nonexistent_face']
+assert.match(
+  buildAccountBatchEditRequest(protocolAccounts, outOfCandidateForm, { capabilityDomain: 'chat', protocolFaceCandidates: protocolCandidates }).message ?? '',
+  /支持协议必须来自当前供应商声明面/,
+  '协议值越出声明面候选时必须拒绝'
+)
+const testProtocolOutsideForm = createAccountBatchEditForm()
+testProtocolOutsideForm.enabled.protocols = true
+testProtocolOutsideForm.protocols = ['chat_completions']
+testProtocolOutsideForm.enabled.testProtocol = true
+testProtocolOutsideForm.testProtocol = 'responses'
+assert.equal(
+  buildAccountBatchEditRequest(protocolAccounts, testProtocolOutsideForm, { capabilityDomain: 'chat', protocolFaceCandidates: protocolCandidates }).message,
+  '检查协议必须属于支持协议',
+  '检查协议必须属于本次支持协议'
+)
+
+// 只改支持协议不改检查协议：任一账户现有协议面不在新集合内则整批拒绝；补勾检查协议后放行。
+const staleFaceAccounts = [
+  accountFixture('account_batch_stale_a', 31, ['messages_json', 'messages_sse'], { protocolFace: 'messages', protocols: ['messages'] }),
+  accountFixture('account_batch_stale_b', 33, ['messages_json', 'messages_sse'], { protocolFace: 'messages', protocols: ['messages'] })
+]
+const staleFaceForm = createAccountBatchEditForm()
+staleFaceForm.enabled.protocols = true
+staleFaceForm.protocols = ['chat_completions']
+assert.equal(
+  buildAccountBatchEditRequest(staleFaceAccounts, staleFaceForm, { capabilityDomain: 'chat', protocolFaceCandidates: protocolCandidates }).message,
+  '现有检查协议不属于新的支持协议：请同时勾选检查协议',
+  '只覆盖支持协议时必须校验各账户现有检查协议'
+)
+staleFaceForm.enabled.testProtocol = true
+staleFaceForm.testProtocol = 'chat_completions'
+assert.ok(
+  buildAccountBatchEditRequest(staleFaceAccounts, staleFaceForm, { capabilityDomain: 'chat', protocolFaceCandidates: protocolCandidates }).payload,
+  '同时覆盖检查协议后放行协议整组覆盖'
+)
+
+// 只改检查协议不改支持协议：必须落在每个目标账户现有支持协议集合内，且支持协议键不出现。
+const testProtocolOnlyAccounts = [
+  accountFixture('account_batch_tp_a', 41, ['chat_json', 'chat_sse'], { protocolFace: 'chat_completions', protocols: ['chat_completions', 'responses'] }),
+  accountFixture('account_batch_tp_b', 43, ['chat_json', 'chat_sse'], { protocolFace: 'chat_completions', protocols: ['chat_completions', 'responses'] })
+]
+const testProtocolOnlyForm = createAccountBatchEditForm()
+testProtocolOnlyForm.enabled.testProtocol = true
+testProtocolOnlyForm.testProtocol = 'responses'
+const testProtocolOnlyResult = buildAccountBatchEditRequest(testProtocolOnlyAccounts, testProtocolOnlyForm, { capabilityDomain: 'chat', protocolFaceCandidates: protocolCandidates })
+assert.ok(testProtocolOnlyResult.payload, testProtocolOnlyResult.message)
+assert.equal(testProtocolOnlyResult.payload?.updates.protocols, undefined, '未勾选支持协议时不得提交 protocols')
+assert.deepEqual(
+  testProtocolOnlyResult.payload?.updates.testProtocol,
+  { enabled: true, value: 'responses' },
+  '只改检查协议时按归一值提交'
+)
+testProtocolOnlyForm.testProtocol = 'messages'
+assert.equal(
+  buildAccountBatchEditRequest(testProtocolOnlyAccounts, testProtocolOnlyForm, { capabilityDomain: 'chat', protocolFaceCandidates: protocolCandidates }).message,
+  '检查协议必须属于支持协议',
+  '只改检查协议时必须落在各账户现有支持协议集合内'
+)
+
+// 非 chat 域一律拦截协议字段（后端同文案 400）。
+assert.equal(
+  buildAccountBatchEditRequest(protocolAccounts, { ...protocolForm }, { capabilityDomain: 'embedding', protocolFaceCandidates: protocolCandidates }).message,
+  '非对话域不支持协议编辑',
+  '协议字段只在 chat 域允许'
+)
+
+// 探活开关 + 手动模式冲突。
+const probeForm = createAccountBatchEditForm()
+probeForm.enabled.backgroundProbeEnabled = true
+probeForm.backgroundProbeEnabled = false
+probeForm.enabled.temporaryUnavailableContinuousProbeEnabled = true
+probeForm.temporaryUnavailableContinuousProbeEnabled = true
+assert.equal(
+  buildAccountBatchEditRequest(accounts, probeForm).message,
+  '手动模式不适用持续恢复探活',
+  '手动模式下开启持续恢复探活必须拒绝'
+)
+probeForm.temporaryUnavailableContinuousProbeEnabled = false
+const probeResult = buildAccountBatchEditRequest(accounts, probeForm)
+assert.ok(probeResult.payload, probeResult.message)
+assert.deepEqual(probeResult.payload?.updates.backgroundProbeEnabled, { enabled: true, value: false }, '后台自动探测按布尔覆盖提交')
+assert.deepEqual(
+  probeResult.payload?.updates.temporaryUnavailableContinuousProbeEnabled,
+  { enabled: true, value: false },
+  '持续恢复探活按布尔覆盖提交'
+)
+const untouchedForm = createAccountBatchEditForm()
+untouchedForm.enabled.notes = true
+untouchedForm.notes = 'x'
+const untouchedResult = buildAccountBatchEditRequest(accounts, untouchedForm)
+assert.equal(untouchedResult.payload?.updates.backgroundProbeEnabled, undefined, '未勾选后台自动探测不得进入请求')
+assert.equal(untouchedResult.payload?.updates.temporaryUnavailableContinuousProbeEnabled, undefined, '未勾选持续恢复探活不得进入请求')
+
+// 锁死配置：同一勾选下两键同时提交 + 整数范围校验。
+const lockForm = createAccountBatchEditForm()
+lockForm.enabled.lockConfig = true
+lockForm.lockDeathTimeoutSeconds = 600
+lockForm.lockRetryIntervalSeconds = 10
+const lockResult = buildAccountBatchEditRequest(accounts, lockForm)
+assert.ok(lockResult.payload, lockResult.message)
+assert.deepEqual(lockResult.payload?.updates.lockDeathTimeoutSeconds, { enabled: true, value: 600 }, '锁死死期随锁死勾选提交')
+assert.deepEqual(lockResult.payload?.updates.lockRetryIntervalSeconds, { enabled: true, value: 10 }, '锁死重试间隔随锁死勾选提交')
+const invalidLockForm = createAccountBatchEditForm()
+invalidLockForm.enabled.lockConfig = true
+invalidLockForm.lockDeathTimeoutSeconds = 10
+assert.equal(
+  buildAccountBatchEditRequest(accounts, invalidLockForm).message,
+  '锁死死期必须是 30..3600 秒的整数',
+  '锁死死期必须校验 30..3600 整数范围'
+)
+invalidLockForm.lockDeathTimeoutSeconds = 300
+invalidLockForm.lockRetryIntervalSeconds = 1
+assert.equal(
+  buildAccountBatchEditRequest(accounts, invalidLockForm).message,
+  '锁死重试间隔必须是 5..30 秒的整数',
+  '锁死重试间隔必须校验 5..30 整数范围'
+)
+
+// 上游余额查询：enabled 与 config（config 仅启用时提交）。
+const balanceForm = createAccountBatchEditForm()
+balanceForm.enabled.balanceQuery = true
+balanceForm.balanceQueryEnabled = true
+balanceForm.balanceQueryAdapter = 'builtin'
+balanceForm.balanceQueryIntervalMinutes = 5
+const balanceResult = buildAccountBatchEditRequest(accounts, balanceForm)
+assert.ok(balanceResult.payload, balanceResult.message)
+assert.deepEqual(balanceResult.payload?.updates.balanceQueryEnabled, { enabled: true, value: true }, '启用余额查询按布尔覆盖提交')
+assert.deepEqual(
+  balanceResult.payload?.updates.balanceQueryConfig,
+  { enabled: true, value: { adapter: 'builtin', intervalMinutes: 5 } },
+  '余额配置必须复用单账户 buildAccountBalancePayload 形状'
+)
+const balanceOffForm = createAccountBatchEditForm()
+balanceOffForm.enabled.balanceQuery = true
+balanceOffForm.balanceQueryEnabled = false
+const balanceOffResult = buildAccountBatchEditRequest(accounts, balanceOffForm)
+assert.ok(balanceOffResult.payload, balanceOffResult.message)
+assert.deepEqual(balanceOffResult.payload?.updates.balanceQueryEnabled, { enabled: true, value: false }, '关闭余额查询按布尔覆盖提交')
+assert.equal(balanceOffResult.payload?.updates.balanceQueryConfig, undefined, '停用余额查询时不得提交配置')
+const invalidBalanceForm = createAccountBatchEditForm()
+invalidBalanceForm.enabled.balanceQuery = true
+invalidBalanceForm.balanceQueryEnabled = true
+invalidBalanceForm.balanceQueryIntervalMinutes = 0
+assert.equal(
+  buildAccountBatchEditRequest(accounts, invalidBalanceForm).message,
+  '余额刷新周期必须是 1 到 10 分钟的整数',
+  '余额刷新周期必须校验 1..10 整数范围'
+)
+
+// 错误处理规则覆盖随 errorHandlingRules 同批提交；未勾选不出现。
+const overrideForm = createAccountBatchEditForm()
+overrideForm.enabled.errorHandlingRules = true
+overrideForm.errorHandlingRules = []
+overrideForm.errorHandlingRuleOverrides = [{ system_rule_id: 'system.upstream_insufficient_quota', action: 'delete' }]
+const overrideResult = buildAccountBatchEditRequest(accounts, overrideForm)
+assert.ok(overrideResult.payload, overrideResult.message)
+assert.deepEqual(
+  overrideResult.payload?.updates.errorHandlingRuleOverrides,
+  { enabled: true, value: [{ system_rule_id: 'system.upstream_insufficient_quota', action: 'delete' }] },
+  '错误处理策略勾选时系统规则覆盖必须原样随同提交'
+)
+const overridesWithoutRulesForm = createAccountBatchEditForm()
+overridesWithoutRulesForm.enabled.notes = true
+overridesWithoutRulesForm.notes = 'x'
+overridesWithoutRulesForm.errorHandlingRuleOverrides = [{ system_rule_id: 'system.upstream_insufficient_quota', action: 'delete' }]
+assert.equal(
+  buildAccountBatchEditRequest(accounts, overridesWithoutRulesForm).payload?.updates.errorHandlingRuleOverrides,
+  undefined,
+  '未勾选错误处理策略时覆盖不得进入请求'
+)
+
+// 同批覆盖支持协议时，映射校验仍按账户现有连接能力执行（新增协议的映射需下一批提交）。
+const protocolMappingForm = createAccountBatchEditForm()
+protocolMappingForm.enabled.protocols = true
+protocolMappingForm.protocols = ['messages']
+protocolMappingForm.enabled.modelMappings = true
+protocolMappingForm.modelMappings = [{
+  sourceModel: 'gpt-source',
+  sourceMatchMode: 'exact',
+  sourceEndpointFamily: 'messages',
+  targetSupportedModel: 'gpt-5.5',
+  targetEndpointFamily: 'messages',
+  enabled: true
+}]
+assert.ok(
+  buildAccountBatchEditRequest(accounts, protocolMappingForm, {
+    providerProfile: { protocolCode: 'openai', protocolVersion: 'v1' },
+    capabilityDomain: 'chat'
+  }).message,
+  '同批覆盖支持协议时，映射校验仍按账户现有连接能力执行（新增协议的映射需下一批提交）'
+)
+protocolMappingForm.protocols = ['chat_completions']
+protocolMappingForm.modelMappings[0] = {
+  ...protocolMappingForm.modelMappings[0]!,
+  sourceEndpointFamily: 'chat_completions',
+  targetEndpointFamily: 'chat_completions'
+}
+assert.ok(
+  buildAccountBatchEditRequest(accounts, protocolMappingForm, {
+    providerProfile: { protocolCode: 'openai', protocolVersion: 'v1' },
+    capabilityDomain: 'chat'
+  }).payload,
+  '映射协议落在账户现有连接能力内时放行'
+)
+
 const differingEndpointModeAccounts = [
   accountFixture('account_batch_frontend_chat', 11, ['chat_sse']),
   accountFixture('account_batch_frontend_responses', 13, ['responses_json'])
@@ -233,6 +479,47 @@ assert.equal(accountBatchEditFieldLabels.supportedEndpointModes, undefined, '批
 assert.equal(accountBatchEditFieldLabels.healthCheckEndpointMode, undefined, '批量字段摘要不得再包含检查请求形态')
 assert.match(modalSource, /v-model:checked="form\.enabled\.rpmLimit"[\s\S]*label="每分钟请求上限"/, '批量弹窗必须提供 RPM 开关 + 标签')
 assert.match(modalSource, /v-model:value="form\.rpmLimit"[\s\S]*:min="0"[\s\S]*:precision="0"/, '批量 RPM 数值输入必须 min=0 且整数')
+assert.match(modalSource, /v-model:checked="form\.enabled\.protocols"[\s\S]*label="支持协议"/, '批量弹窗必须提供支持协议覆盖开关')
+assert.match(modalSource, /v-model:checked="form\.enabled\.testProtocol"[\s\S]*label="检查协议"/, '批量弹窗必须提供检查协议覆盖开关')
+assert.match(modalSource, /v-model:checked="form\.enabled\.backgroundProbeEnabled"[\s\S]*label="后台自动探测"/, '批量弹窗必须提供后台自动探测覆盖开关')
+assert.match(modalSource, /v-model:checked="form\.enabled\.temporaryUnavailableContinuousProbeEnabled"[\s\S]*label="持续恢复探活"/, '批量弹窗必须提供持续恢复探活覆盖开关')
+assert.match(modalSource, /v-model:checked="form\.enabled\.lockConfig"[\s\S]*label="账户锁死配置"/, '批量弹窗必须提供账户锁死配置覆盖开关')
+assert.match(modalSource, /v-model:checked="form\.enabled\.balanceQuery"[\s\S]*label="余额查询"/, '批量弹窗必须提供余额查询覆盖开关')
+assert.match(modalSource, /:show-test-query="false"/, '批量余额查询不得提供测试查询按钮')
+assert.match(modalSource, /v-model:error-handling-rule-overrides="form\.errorHandlingRuleOverrides"/, '批量错误处理策略卡必须接入系统规则覆盖编辑')
+assert.match(modalSource, /:inherited-error-policy-rules="inheritedErrorPolicyRules"/, '批量错误处理策略卡必须展示系统继承规则预览')
+assert.match(modalSource, /hasFamilyBaselineLocked/, '批量弹窗必须按子账户父基线禁用协议/探活/错误策略字段')
+assert.match(
+  modalSource,
+  /v-model:checked="form\.enabled\.responseInspectionRules"[\s\S]*:disabled="hasFamilyBaselineLocked"/,
+  '批量弹窗必须按子账户父基线禁用响应检查策略字段'
+)
+assert.match(modalSource, /manualProbeMode/, '批量弹窗必须按手动模式禁用持续恢复探活与锁死配置')
+assert.match(
+  modalSource,
+  /v-model:checked="form\.enabled\.temporaryUnavailableContinuousProbeEnabled"[\s\S]*:disabled="hasFamilyBaselineLocked \|\| manualProbeMode"/,
+  '手动模式下持续恢复探活整项必须禁用'
+)
+assert.match(
+  modalSource,
+  /v-model:checked="form\.enabled\.lockConfig"[\s\S]*:disabled="manualProbeMode"[\s\S]*label="账户锁死配置"/,
+  '手动模式下账户锁死配置整项必须禁用，避免默认值被当作显式覆盖提交'
+)
+assert.match(
+  modalSource,
+  /if \(!manual\) return[\s\S]*form\.enabled\.lockConfig = false[\s\S]*form\.enabled\.temporaryUnavailableContinuousProbeEnabled = false/,
+  '进入手动模式时必须取消锁死配置与持续恢复探活勾选'
+)
+assert.match(
+  modalSource,
+  /v-model:checked="form\.enabled\.serviceTierOverride"[\s\S]*:disabled="hasFamilyBaselineLocked"/,
+  '子账户父基线必须禁用服务等级字段'
+)
+assert.match(
+  modalSource,
+  /v-model:checked="form\.enabled\.reasoningEffortOverride"[\s\S]*:disabled="hasFamilyBaselineLocked"/,
+  '子账户父基线必须禁用思考级别字段'
+)
 assert.match(
   modelsTabSource,
   /form\.enabled\.healthCheckModel[\s\S]*检查请求形态由服务端按协议派生/,
@@ -367,7 +654,7 @@ assert.doesNotMatch(accountsViewSource, /batchTestSelected|openBatchTestModal/, 
 
 await verifySupportedModelSearchBeyondFirstPage()
 
-console.log('账户批量编辑前端回归通过：显式覆盖、清空语义、版本校验和按需详情加载符合契约')
+console.log('账户批量编辑前端回归通过：显式覆盖、清空语义、版本校验、按需详情加载与协议/探活/锁死/余额/覆盖扩展字段符合契约')
 
 async function verifySupportedModelSearchBeyondFirstPage(): Promise<void> {
   const originalModelOptions = api.providers.modelOptions
@@ -454,7 +741,8 @@ function verifyModelContextFieldPlanning(): void {
 function accountFixture(
   id: string,
   configRevision: number,
-  supportedEndpointModes: AccountSupportedEndpointMode[] = ['chat_sse']
+  supportedEndpointModes: AccountSupportedEndpointMode[] = ['chat_sse'],
+  extra: Partial<AccountBatchEditContextItem> = {}
 ): AccountBatchEditContextItem {
   return {
     id,
@@ -470,6 +758,7 @@ function accountFixture(
       { model: 'gpt-5.*', matchMode: 'prefix' }
     ],
     modelMappings: [],
-    supportedEndpointModes
+    supportedEndpointModes,
+    ...extra
   }
 }

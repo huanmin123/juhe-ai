@@ -21,7 +21,7 @@ import {
   buildAccountErrorPolicyPayload,
   validateAccountErrorPolicyRules
 } from './accountErrorPolicyPayload'
-import type { AccountErrorPolicyRuleForm } from './accountErrorPolicyTypes'
+import type { AccountErrorPolicyRuleForm, AccountErrorPolicyRuleOverrideForm } from './accountErrorPolicyTypes'
 import {
   buildAccountResponseInspectionPayload,
   validateAccountResponseInspectionRules
@@ -38,7 +38,9 @@ import {
   validateSupportedModelInputs
 } from './accountSupportedModels'
 import { normalizeAccountModelMappings, validateAccountModelMappingRow } from './accountModelMappingInput'
-import { validateAccountModelMappings } from './accountSavePayload'
+import { validateAccountLockConfigForm, validateAccountModelMappings } from './accountSavePayload'
+import { normalizeAccountProtocolFaces } from './accountProtocolFaces'
+import { buildAccountBalancePayload, validateAccountBalanceForm } from './accountBalanceQuery'
 
 export type AccountBatchEditFieldKey =
   | 'tags'
@@ -59,6 +61,13 @@ export type AccountBatchEditFieldKey =
   | 'modelMappings'
   | 'serviceTierOverride'
   | 'reasoningEffortOverride'
+  // 扩展批量字段（AI 账户批量编辑设计 §4.1/§4.2/§6）：协议、探活、锁死、余额查询。
+  | 'protocols'
+  | 'testProtocol'
+  | 'backgroundProbeEnabled'
+  | 'temporaryUnavailableContinuousProbeEnabled'
+  | 'lockConfig'
+  | 'balanceQuery'
 
 export interface AccountBatchEditForm {
   enabled: Record<AccountBatchEditFieldKey, boolean>
@@ -82,6 +91,29 @@ export interface AccountBatchEditForm {
   modelMappings: AccountModelMapping[]
   serviceTierOverride: AccountGptServiceTierOverride
   reasoningEffortOverride: AccountGptReasoningEffortOverride
+  /** 支持协议集合（chat 域整组覆盖；保存时归一去重，非空）。 */
+  protocols: string[]
+  /** 检查协议（必须 ∈ 本次支持协议，或未覆盖支持协议时 ∈ 各账户现有支持协议）。 */
+  testProtocol: string
+  /** 后台自动探测总开关（缺省 true，与账户缺省口径一致）。 */
+  backgroundProbeEnabled: boolean
+  /** 持续恢复探活开关（缺省 true）。 */
+  temporaryUnavailableContinuousProbeEnabled: boolean
+  /** 账户锁死死期（秒，30..3600；与创建/单编辑同缺省 300）。 */
+  lockDeathTimeoutSeconds: number
+  /** 账户锁死重试间隔（秒，5..30；与创建/单编辑同缺省 5）。 */
+  lockRetryIntervalSeconds: number
+  /** 上游余额查询开关（缺省 false；关闭表示全部账户停用余额查询）。 */
+  balanceQueryEnabled: boolean
+  balanceQueryAdapter: 'builtin' | 'custom'
+  balanceQueryIntervalMinutes: number
+  balanceQueryCustomPath: string
+  balanceQueryRemainingPointer: string
+  balanceQueryTotalPointer: string
+  balanceQueryUsedPointer: string
+  balanceQueryDivisor: string
+  /** 系统错误规则覆盖（replace/delete）：与 errorHandlingRules 同一勾选项随同提交。 */
+  errorHandlingRuleOverrides: AccountErrorPolicyRuleOverrideForm[]
 }
 
 export interface AccountBatchEditBuildResult {
@@ -93,6 +125,8 @@ export interface AccountBatchEditModelMappingOptions {
   providerProfile?: AccountModelMappingProviderProfile
   /** 账户能力域：五域映射不做声明集目标族能力校验（结构校验保留）。 */
   capabilityDomain?: AccountCapabilityDomain
+  /** 支持协议候选（chat 域协议覆盖保存校验）：与弹窗下拉同一 accountChatProtocolFaceOptions 计算。 */
+  protocolFaceCandidates?: readonly string[]
 }
 
 export const accountBatchEditFieldLabels: Record<AccountBatchEditFieldKey, string> = {
@@ -113,7 +147,13 @@ export const accountBatchEditFieldLabels: Record<AccountBatchEditFieldKey, strin
   healthCheckModel: '检查模型',
   modelMappings: '账号模型别名',
   serviceTierOverride: '服务等级',
-  reasoningEffortOverride: '思考级别'
+  reasoningEffortOverride: '思考级别',
+  protocols: '支持协议',
+  testProtocol: '检查协议',
+  backgroundProbeEnabled: '后台自动探测',
+  temporaryUnavailableContinuousProbeEnabled: '持续恢复探活',
+  lockConfig: '账户锁死配置',
+  balanceQuery: '余额查询'
 }
 
 export function createAccountBatchEditForm(): AccountBatchEditForm {
@@ -139,7 +179,23 @@ export function createAccountBatchEditForm(): AccountBatchEditForm {
     healthCheckModel: '',
     modelMappings: [],
     serviceTierOverride: '',
-    reasoningEffortOverride: ''
+    reasoningEffortOverride: '',
+    protocols: [],
+    testProtocol: '',
+    // 探活开关缺省 true、锁死 300s/5s（与创建与单账户编辑同一缺省口径）。
+    backgroundProbeEnabled: true,
+    temporaryUnavailableContinuousProbeEnabled: true,
+    lockDeathTimeoutSeconds: 300,
+    lockRetryIntervalSeconds: 5,
+    balanceQueryEnabled: false,
+    balanceQueryAdapter: 'builtin',
+    balanceQueryIntervalMinutes: 5,
+    balanceQueryCustomPath: '',
+    balanceQueryRemainingPointer: '',
+    balanceQueryTotalPointer: '',
+    balanceQueryUsedPointer: '',
+    balanceQueryDivisor: '',
+    errorHandlingRuleOverrides: []
   }
 }
 
@@ -232,6 +288,92 @@ export function buildAccountBatchEditRequest(
     const validation = validateAccountResponseInspectionRules(form.responseInspectionRules)
     if (!validation.valid) return { message: validation.message ?? '响应检查策略无效' }
   }
+  // ---- 扩展批量字段校验（AI 账户批量编辑设计 §4.1/§4.2/§6）----
+  // 协议字段只在 chat 域允许：非 chat 域隐藏且不提交，前端先拦截（后端同文案 400）。
+  const isChatDomain = (modelMappingOptions.capabilityDomain ?? 'chat') === 'chat'
+  const protocols = normalizeAccountProtocolFaces(form.protocols)
+  const testProtocol = form.testProtocol.trim().toLowerCase()
+  if ((form.enabled.protocols || form.enabled.testProtocol) && !isChatDomain) {
+    return { message: '非对话域不支持协议编辑' }
+  }
+  if (form.enabled.protocols) {
+    if (!protocols.length) {
+      return { message: '请选择至少一个支持协议' }
+    }
+    if (modelMappingOptions.protocolFaceCandidates) {
+      const candidates = new Set(
+        modelMappingOptions.protocolFaceCandidates.map((item) => item.trim().toLowerCase())
+      )
+      const invalidProtocol = protocols.find((item) => !candidates.has(item))
+      if (invalidProtocol) {
+        return { message: `支持协议必须来自当前供应商声明面：${invalidProtocol}` }
+      }
+    }
+    if (!form.enabled.testProtocol) {
+      // 只覆盖支持协议时保留各账户现有检查协议：任一账户现有协议面不在新集合内则整批拒绝（§4.2）。
+      const staleFaceAccount = accounts.find((account) => {
+        const face = account.protocolFace?.trim().toLowerCase() ?? ''
+        return Boolean(face) && !protocols.includes(face)
+      })
+      if (staleFaceAccount) {
+        return { message: '现有检查协议不属于新的支持协议：请同时勾选检查协议' }
+      }
+    }
+  }
+  if (form.enabled.testProtocol) {
+    if (!testProtocol) {
+      return { message: '请选择检查协议' }
+    }
+    if (form.enabled.protocols) {
+      if (!protocols.includes(testProtocol)) {
+        return { message: '检查协议必须属于支持协议' }
+      }
+    } else {
+      // 未覆盖支持协议时：检查协议必须落在每个目标账户现有支持协议集合内。
+      const outsideAccount = accounts.find((account) => {
+        const ownProtocols = normalizeAccountProtocolFaces(account.protocols)
+        return Boolean(ownProtocols.length) && !ownProtocols.includes(testProtocol)
+      })
+      if (outsideAccount) {
+        return { message: '检查协议必须属于支持协议' }
+      }
+    }
+  }
+  // 手动模式：本批覆盖后台自动探测为关闭，或未覆盖时任一目标现状为手动。
+  const effectiveManualProbeMode = form.enabled.backgroundProbeEnabled
+    ? !form.backgroundProbeEnabled
+    : accounts.some((account) => account.backgroundProbeEnabled === false)
+  if (effectiveManualProbeMode) {
+    if (form.enabled.temporaryUnavailableContinuousProbeEnabled && form.temporaryUnavailableContinuousProbeEnabled) {
+      return { message: '手动模式不适用持续恢复探活' }
+    }
+    if (form.enabled.lockConfig) {
+      return { message: '手动模式不适用账户锁死配置' }
+    }
+  }
+  if (form.enabled.lockConfig) {
+    const lockMessage = validateAccountLockConfigForm(form)
+    if (lockMessage) return { message: lockMessage }
+  }
+  // 余额查询载荷与配置校验复用单账户同款函数；apiKey 固定 'batch' 仅为满足
+  // 组件/校验的可见性门（批量编辑不携带真实凭据），不进入任何提交载荷。
+  let balancePayload: ReturnType<typeof buildAccountBalancePayload> | undefined
+  if (form.enabled.balanceQuery) {
+    const balanceForm = {
+      apiKey: 'batch',
+      balanceQueryEnabled: form.balanceQueryEnabled,
+      balanceQueryAdapter: form.balanceQueryAdapter,
+      balanceQueryIntervalMinutes: form.balanceQueryIntervalMinutes,
+      balanceQueryCustomPath: form.balanceQueryCustomPath,
+      balanceQueryRemainingPointer: form.balanceQueryRemainingPointer,
+      balanceQueryTotalPointer: form.balanceQueryTotalPointer,
+      balanceQueryUsedPointer: form.balanceQueryUsedPointer,
+      balanceQueryDivisor: form.balanceQueryDivisor
+    }
+    const balanceMessage = validateAccountBalanceForm(balanceForm)
+    if (balanceMessage) return { message: balanceMessage }
+    balancePayload = buildAccountBalancePayload(balanceForm)
+  }
   const supportedModels = normalizeSupportedModelInputs(form.supportedModels)
   const supportedModelValidation = form.enabled.supportedModels
     ? validateSupportedModelInputs(supportedModels)
@@ -286,6 +428,11 @@ export function buildAccountBatchEditRequest(
     form.enabled.errorHandlingRules,
     buildAccountErrorPolicyPayload(form.errorHandlingRules)
   )
+  // 系统错误规则覆盖与 errorHandlingRules 同一勾选项随同提交（值原样，覆盖语义）；
+  // 不支持单独提交覆盖而不提交专属规则（设计 §4.1）。
+  if (form.enabled.errorHandlingRules) {
+    updates.errorHandlingRuleOverrides = { enabled: true, value: form.errorHandlingRuleOverrides }
+  }
   addUpdate(
     updates,
     'responseInspectionRules',
@@ -302,6 +449,34 @@ export function buildAccountBatchEditRequest(
   )
   addUpdate(updates, 'serviceTierOverride', form.enabled.serviceTierOverride, form.serviceTierOverride)
   addUpdate(updates, 'reasoningEffortOverride', form.enabled.reasoningEffortOverride, form.reasoningEffortOverride)
+  addUpdate(updates, 'protocols', form.enabled.protocols, protocols)
+  addUpdate(updates, 'testProtocol', form.enabled.testProtocol, testProtocol)
+  addUpdate(
+    updates,
+    'backgroundProbeEnabled',
+    form.enabled.backgroundProbeEnabled,
+    form.backgroundProbeEnabled
+  )
+  addUpdate(
+    updates,
+    'temporaryUnavailableContinuousProbeEnabled',
+    form.enabled.temporaryUnavailableContinuousProbeEnabled,
+    form.temporaryUnavailableContinuousProbeEnabled
+  )
+  // 锁死两项属于同一「账户锁死配置」勾选项：同一勾选状态下两键同时进入 updates。
+  addUpdate(updates, 'lockDeathTimeoutSeconds', form.enabled.lockConfig, form.lockDeathTimeoutSeconds)
+  addUpdate(updates, 'lockRetryIntervalSeconds', form.enabled.lockConfig, form.lockRetryIntervalSeconds)
+  addUpdate(
+    updates,
+    'balanceQueryEnabled',
+    form.enabled.balanceQuery,
+    balancePayload?.balanceQueryEnabled ?? form.balanceQueryEnabled
+  )
+  // balanceQueryConfig 只在启用余额查询时提交（设计 §6）；形状由单账户同款
+  // buildAccountBalancePayload 生成（{adapter, intervalMinutes, custom?}）。
+  if (form.enabled.balanceQuery && balancePayload?.balanceQueryConfig) {
+    updates.balanceQueryConfig = { enabled: true, value: balancePayload.balanceQueryConfig }
+  }
 
   return { payload: { targets, updates } }
 }
@@ -320,6 +495,9 @@ function validateBatchAccountModelMappings(
   modelMappingOptions: AccountBatchEditModelMappingOptions
 ): string | undefined {
   if (!form.enabled.modelMappings) return undefined
+  // 批量原生映射写入先于扩展协议写链执行，后端按账户现有连接能力校验
+  //（协议整替换后由 patchBody 再按最终协议连接形态复核）；前端按现有能力
+  // 交集校验保持一致：新增协议对应的映射需下一批提交（设计 §4.2）。
   for (const account of accounts) {
     const mappings = form.modelMappings
     const supportedEndpointModes = accountSupportedEndpointModes(account)
@@ -340,11 +518,10 @@ function validateBatchAccountModelMappings(
   const supportedModels = form.enabled.supportedModels
     ? normalizeSupportedModelInputs(form.supportedModels)
     : intersectAccountSupportedModels(accounts)
-  const supportedEndpointModes = intersectAccountSupportedEndpointModes(accounts)
   return validateAccountModelMappings(
     form.modelMappings,
     supportedModels,
-    supportedEndpointModes,
+    intersectAccountSupportedEndpointModes(accounts),
     modelMappingOptions.providerProfile ?? accounts[0],
     { capabilityDomain: modelMappingOptions.capabilityDomain }
   )

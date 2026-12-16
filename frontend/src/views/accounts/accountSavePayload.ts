@@ -42,7 +42,9 @@ import { isVolcengineProviderCode } from '@/shared/providerProtocol'
 import { buildAccountBalancePayload, validateAccountBalanceForm } from './accountBalanceQuery'
 import { normalizeAccountProtocolFaces } from './accountProtocolFaces'
 
-export function validateAccountLockConfigForm(form: AccountFormModel): string | undefined {
+export function validateAccountLockConfigForm(
+  form: Pick<AccountFormModel, 'lockDeathTimeoutSeconds' | 'lockRetryIntervalSeconds'>
+): string | undefined {
   const timeout = Math.trunc(Number(form.lockDeathTimeoutSeconds))
   if (!Number.isInteger(timeout) || timeout < 30 || timeout > 3600) {
     return '锁死死期必须是 30..3600 秒的整数'

@@ -366,6 +366,9 @@ type BatchUpdateResult struct {
 	Items         []BatchUpdateItem `json:"items"`
 
 	OwnerSystemAccountID string `json:"-"`
+	// BackgroundProbeAudits 是提交后收集的探活翻转审计事件（总开关设计 §10），
+	// 不进响应体，由路由层逐账户落 account_background_probe_disabled/enabled。
+	BackgroundProbeAudits []BackgroundProbeAudit `json:"-"`
 }
 
 // batchLockedAccount mirrors AccountBatchUpdateLockedAccount.
@@ -412,6 +415,11 @@ type batchLockedAccount struct {
 	supportedModelItems []accountscore.SupportedModelInput
 	modelMappings       []accountscore.ModelMapping
 	tags                []string
+	// familyID 非空表示子账户（父子账户设计）：父基线扩展字段（协议、探测开关）
+	// 按单账户同文案拒绝，凭据策略字段在 prepareBatchAccount 凭据块入口拒绝；
+	// 锁死配置与余额查询配置按单账户 §6.2 属子账户可编辑字段放行，子账户能否
+	// 作为批量目标的完整边界见待办 T382（AI账户批量编辑设计 §4.1）。
+	familyID sql.NullString
 }
 
 // batchPreparedAccount mirrors AccountBatchUpdatePreparedAccount.
@@ -446,9 +454,12 @@ type batchPreparedAccount struct {
 }
 
 // batchCredentialFieldMap mirrors the Node credentialFieldMap: batch update
-// key → credentials record key for the five credential-config overrides.
+// key → credentials record key for the credential-config overrides. 错误处理
+// 规则覆盖（AI账户批量编辑设计 §4.1/§7）随 errorHandlingRules 同批写入同一
+// 凭据记录（rule_index 上界 = 本次提交的专属规则数，见 prepareBatchAccount）。
 var batchCredentialFieldMap = [][2]string{
 	{"errorHandlingRules", "error_handling_rules"},
+	{"errorHandlingRuleOverrides", "error_handling_rule_overrides"},
 	{"responseInspectionRules", "response_inspection_rules"},
 	{"serviceTierOverride", "service_tier_override"},
 	{"reasoningEffortOverride", "reasoning_effort_override"},
@@ -503,7 +514,10 @@ func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, acces
 	if err := assertBatchAccountsSameCapabilityDomain(accounts); err != nil {
 		return nil, err
 	}
-	prepared, err := s.prepareBatchUpdates(ctx, tx, accounts, input.Updates)
+	// 扩展字段输入（AI账户批量编辑设计 §7）：同值应用于全部目标账户，一次性
+	// 构建；nil = 本批不含扩展键，既有纯原生路径零影响。
+	extended := buildBatchExtendedUpdate(input.Updates)
+	prepared, err := s.prepareBatchUpdates(ctx, tx, accounts, input.Updates, extended)
 	if err != nil {
 		return nil, err
 	}
@@ -526,6 +540,9 @@ func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, acces
 	changedAccountIDs := []string{}
 	statsAccountIDs := []string{}
 	gatewayAccountIDs := []string{}
+	// extendedTokens 收集扩展写链的提交后动作标记（PatchResult），事务提交后
+	// 统一经 FinishExtendedAccountUpdate 消费（best-effort，失败只留痕）。
+	extendedTokens := []*ExtendedAccountUpdateResult{}
 	owner := ""
 	if len(accounts) > 0 {
 		owner = accounts[0].systemAccountID
@@ -543,104 +560,139 @@ func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, acces
 		if !ok || expected != account.expectedConfigRevision {
 			return nil, &BatchVersionConflictError{AccountID: account.accountID}
 		}
-		if len(account.changedFields) == 0 {
-			items = append(items, BatchUpdateItem{ID: account.accountID, ConfigRevision: current.configRevision, ChangedFields: []string{}})
-			continue
-		}
-		if err := s.executeBatchCasUpdate(ctx, tx, &account, current.systemAccountID, nowISO); err != nil {
-			return nil, err
-		}
-		// 代理池粘性租约（代理池设计 §6.1/§8.4「批量编辑绑池」）：账户 CAS
-		// UPDATE 与租约写入同一批事务；每账户独立选成员与租约（round_robin/
-		// weighted 按当前租约数逐账户分配）。assign = 绑定/改绑池（reason=
-		// pool_reassigned，generation 取共享序列；成员为空 = 健康全 dead，
-		// 允许绑定但无租约）；clear = 解绑/改走直接代理（删除旧租约）。池行
-		// 锁已在 prepareBatchUpdates 获取（锁序 池→账户→租约）。
-		switch account.leaseAction {
-		case "assign":
-			memberID, err := s.deps.SelectProxyPoolMemberForWrite(ctx, tx, account.leasePoolID)
-			if err != nil {
+		// finalRevision 追踪本账户在批量事务内的最终版本：原生 CAS +1，扩展写链
+		// （patch/lock）在其后按各自写链继续推进（AI账户批量编辑设计 §7：每账户
+		// 可能推进多次）。mergedChanged 汇总原生与扩展写链的变更字段，受众分类
+		// （组统计/网关运行时）共用 batchGroupStatsFields / batchGatewayFields。
+		finalRevision := current.configRevision
+		mergedChanged := append([]string{}, account.changedFields...)
+		statsAffected := account.groupStatsAffected
+		gatewayAffected := account.gatewayRuntimeAffected
+		if len(account.changedFields) > 0 {
+			if err := s.executeBatchCasUpdate(ctx, tx, &account, current.systemAccountID, nowISO); err != nil {
 				return nil, err
 			}
-			if memberID != "" {
-				if err := s.deps.AssignAccountProxyPoolLease(ctx, tx, account.accountID,
-					account.leasePoolID, memberID, proxyresolve.AssignmentPoolReassigned); err != nil {
+			finalRevision = current.configRevision + 1
+			// 代理池粘性租约（代理池设计 §6.1/§8.4「批量编辑绑池」）：账户 CAS
+			// UPDATE 与租约写入同一批事务；每账户独立选成员与租约（round_robin/
+			// weighted 按当前租约数逐账户分配）。assign = 绑定/改绑池（reason=
+			// pool_reassigned，generation 取共享序列；成员为空 = 健康全 dead，
+			// 允许绑定但无租约）；clear = 解绑/改走直接代理（删除旧租约）。池行
+			// 锁已在 prepareBatchUpdates 获取（锁序 池→账户→租约）。
+			switch account.leaseAction {
+			case "assign":
+				memberID, err := s.deps.SelectProxyPoolMemberForWrite(ctx, tx, account.leasePoolID)
+				if err != nil {
+					return nil, err
+				}
+				if memberID != "" {
+					if err := s.deps.AssignAccountProxyPoolLease(ctx, tx, account.accountID,
+						account.leasePoolID, memberID, proxyresolve.AssignmentPoolReassigned); err != nil {
+						return nil, err
+					}
+				}
+			case "clear":
+				if err := s.deps.ClearAccountProxyPoolLease(ctx, tx, account.accountID); err != nil {
 					return nil, err
 				}
 			}
-		case "clear":
-			if err := s.deps.ClearAccountProxyPoolLease(ctx, tx, account.accountID); err != nil {
-				return nil, err
+			if account.supportedModelItems != nil && account.healthCheckModelSync != "" {
+				// §5.4 事务序：引用解除先于支持项删除（BUG-0375 批量面）。prepare 已保证
+				// 到达此处且支持项集合变化的组合，检查模型必然换名（重派生或显式提交），
+				// 旧引用项可能正被本次收缩删除；先置 NULL（守护触发器 DEFERRABLE
+				// INITIALLY DEFERRED 允许中间态），ReplaceAccountHealthCheckModel 在支持项
+				// 同步后按最终集合回填。否则 DELETE 立即触发不可延迟外键
+				// accounts_health_check_supported_model_fk（SQLSTATE 23503，整批 500）。
+				if _, err := tx.ExecContext(ctx, s.store.Bind(`UPDATE `+s.store.Table("accounts")+`
+					SET health_check_supported_model_id = NULL WHERE id = ?`), account.accountID); err != nil {
+					return nil, err
+				}
+			}
+			if account.supportedModelItems != nil {
+				if err := s.deps.Writer.ReplaceAccountSupportedModels(ctx, tx, account.accountID, current.providerCode, account.supportedModelItems, nowISO); err != nil {
+					return nil, err
+				}
+			}
+			if account.healthCheckModelSync != "" {
+				// v27 检查模型回填（设计 §5.4 事务序）：支持项同步之后按名字解析
+				// exact 支持项 ID，写 health_check_supported_model_id；名字不在最终
+				// 集合（并发漂移）按 400 回滚整批。
+				if err := s.deps.ReplaceAccountHealthCheckModel(ctx, tx, account.accountID, account.healthCheckModelSync, nowISO); err != nil {
+					return nil, err
+				}
+			}
+			if account.hasModelMappings {
+				if err := s.deps.Writer.ReplaceAccountModelMappings(ctx, tx, account.accountID, current.providerCode, account.modelMappings, nowISO); err != nil {
+					return nil, err
+				}
+			}
+			if account.hasTags {
+				if err := s.deps.Writer.ReplaceTags(ctx, tx, account.accountID, current.systemAccountID, account.tags, nowISO); err != nil {
+					return nil, err
+				}
+			}
+			if account.dispatchRevisionChanged {
+				// In-transaction dispatch family advance (Node
+				// account-batch-update.repository.ts:167-174): any error aborts
+				// the whole batch with the transaction.
+				if err := s.AdvanceBatchDispatchRevisionFamily(ctx, tx, BatchDispatchRevision{
+					AccountID:    account.accountID,
+					TransitionID: batchID + ":" + account.accountID,
+					NowMS:        now.UnixMilli(),
+				}); err != nil {
+					return nil, err
+				}
+			}
+			if account.dispatchBinding != nil {
+				if _, err := tx.ExecContext(ctx, s.store.Bind(`UPDATE `+s.store.Table("group_accounts")+`
+					SET local_priority = ?, local_super_priority_enabled = ?, local_fallback_enabled = ?, updated_at = ?
+					WHERE account_id = ? AND system_account_id = ? AND enabled = 1`),
+					account.dispatchBinding.priority, accountscore.BoolInt(account.dispatchBinding.superPriorityEnabled),
+					accountscore.BoolInt(account.dispatchBinding.fallbackEnabled), nowISO,
+					account.accountID, current.systemAccountID); err != nil {
+					return nil, err
+				}
 			}
 		}
-		if account.supportedModelItems != nil && account.healthCheckModelSync != "" {
-			// §5.4 事务序：引用解除先于支持项删除（BUG-0375 批量面）。prepare 已保证
-			// 到达此处且支持项集合变化的组合，检查模型必然换名（重派生或显式提交），
-			// 旧引用项可能正被本次收缩删除；先置 NULL（守护触发器 DEFERRABLE
-			// INITIALLY DEFERRED 允许中间态），ReplaceAccountHealthCheckModel 在支持项
-			// 同步后按最终集合回填。否则 DELETE 立即触发不可延迟外键
-			// accounts_health_check_supported_model_fk（SQLSTATE 23503，整批 500）。
-			if _, err := tx.ExecContext(ctx, s.store.Bind(`UPDATE `+s.store.Table("accounts")+`
-				SET health_check_supported_model_id = NULL WHERE id = ?`), account.accountID); err != nil {
+		// 扩展字段写链（AI账户批量编辑设计 §7）：协议/探测/余额按单账户 PATCH
+		// 写链、锁死按事务内 LockConfig 配置臂，在批量 CAS 之后同事务逐账户执行；
+		// 任一账户失败整批回滚。提交后动作标记收集到 extendedTokens，事务提交后
+		// 统一 Finish。
+		if extended != nil {
+			if s.deps.ApplyExtendedAccountUpdate == nil {
+				return nil, fmt.Errorf("批量编辑扩展字段写端口未装配")
+			}
+			extendedResult, err := s.deps.ApplyExtendedAccountUpdate(ctx, tx, account.accountID, finalRevision, *extended, access)
+			if err != nil {
 				return nil, err
 			}
-		}
-		if account.supportedModelItems != nil {
-			if err := s.deps.Writer.ReplaceAccountSupportedModels(ctx, tx, account.accountID, current.providerCode, account.supportedModelItems, nowISO); err != nil {
-				return nil, err
+			finalRevision = extendedResult.ConfigRevision
+			for _, field := range extendedResult.ChangedFields {
+				mergedChanged = append(mergedChanged, field)
+				if batchGroupStatsFields[field] {
+					statsAffected = true
+				}
+				if batchGatewayFields[field] {
+					gatewayAffected = true
+				}
 			}
+			extendedTokens = append(extendedTokens, extendedResult)
 		}
-		if account.healthCheckModelSync != "" {
-			// v27 检查模型回填（设计 §5.4 事务序）：支持项同步之后按名字解析
-			// exact 支持项 ID，写 health_check_supported_model_id；名字不在最终
-			// 集合（并发漂移）按 400 回滚整批。
-			if err := s.deps.ReplaceAccountHealthCheckModel(ctx, tx, account.accountID, account.healthCheckModelSync, nowISO); err != nil {
-				return nil, err
-			}
+		if len(mergedChanged) == 0 {
+			items = append(items, BatchUpdateItem{ID: account.accountID, ConfigRevision: finalRevision, ChangedFields: []string{}})
+			continue
 		}
-		if account.hasModelMappings {
-			if err := s.deps.Writer.ReplaceAccountModelMappings(ctx, tx, account.accountID, current.providerCode, account.modelMappings, nowISO); err != nil {
-				return nil, err
-			}
-		}
-		if account.hasTags {
-			if err := s.deps.Writer.ReplaceTags(ctx, tx, account.accountID, current.systemAccountID, account.tags, nowISO); err != nil {
-				return nil, err
-			}
-		}
-		if account.dispatchRevisionChanged {
-			// In-transaction dispatch family advance (Node
-			// account-batch-update.repository.ts:167-174): any error aborts
-			// the whole batch with the transaction.
-			if err := s.AdvanceBatchDispatchRevisionFamily(ctx, tx, BatchDispatchRevision{
-				AccountID:    account.accountID,
-				TransitionID: batchID + ":" + account.accountID,
-				NowMS:        now.UnixMilli(),
-			}); err != nil {
-				return nil, err
-			}
-		}
-		if account.dispatchBinding != nil {
-			if _, err := tx.ExecContext(ctx, s.store.Bind(`UPDATE `+s.store.Table("group_accounts")+`
-				SET local_priority = ?, local_super_priority_enabled = ?, local_fallback_enabled = ?, updated_at = ?
-				WHERE account_id = ? AND system_account_id = ? AND enabled = 1`),
-				account.dispatchBinding.priority, accountscore.BoolInt(account.dispatchBinding.superPriorityEnabled),
-				accountscore.BoolInt(account.dispatchBinding.fallbackEnabled), nowISO,
-				account.accountID, current.systemAccountID); err != nil {
-				return nil, err
-			}
-		}
-		item := BatchUpdateItem{ID: account.accountID, ConfigRevision: account.expectedConfigRevision + 1, ChangedFields: []string{}}
-		for _, field := range account.changedFields {
-			item.ChangedFields = append(item.ChangedFields, field)
+		accountscore.SortStrings(mergedChanged)
+		item := BatchUpdateItem{ID: account.accountID, ConfigRevision: finalRevision, ChangedFields: mergedChanged}
+		for _, field := range mergedChanged {
 			changedFields[field] = true
 		}
 		items = append(items, item)
 		changedAccountIDs = append(changedAccountIDs, account.accountID)
-		if account.groupStatsAffected {
+		if statsAffected {
 			statsAccountIDs = append(statsAccountIDs, account.accountID)
 		}
-		if account.gatewayRuntimeAffected {
+		if gatewayAffected {
 			gatewayAccountIDs = append(gatewayAccountIDs, account.accountID)
 		}
 	}
@@ -662,6 +714,18 @@ func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, acces
 	// accounts (account-batch-edit.service.ts:97,398-412); the Go side has no
 	// balance snapshot mechanism, so that step stays unported.
 	s.FinishBatchUpdateSideEffects(ctx, batchID, changedAccountIDs, statsAccountIDs, gatewayAccountIDs)
+	// 扩展写链的提交后动作（AI账户批量编辑设计 §7）：余额快照旧代次清理、
+	// 探测开关翻转的运行态清理与缓存失效，全部 best-effort——失败只留痕，
+	// 接口仍返回批次已提交成功，不向前端伪装成整批未写入。探活翻转审计明细
+	// 需包含提交后运行态清理结果，因此审计事件在 Finish 之后收集（总开关设计 §10）。
+	if s.deps.FinishExtendedAccountUpdate != nil {
+		for _, token := range extendedTokens {
+			s.deps.FinishExtendedAccountUpdate(ctx, token)
+			if token != nil && token.ProbeAudit != nil {
+				result.BackgroundProbeAudits = append(result.BackgroundProbeAudits, *token.ProbeAudit)
+			}
+		}
+	}
 	return result, nil
 }
 
@@ -761,7 +825,8 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 			COALESCE((SELECT batch_lock_profile_connection.connection_preset_code
 				FROM `+s.store.Table("account_connections")+` batch_lock_profile_connection
 				WHERE batch_lock_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset,
-			COALESCE(accounts.protocol_face, '') AS protocol_face
+			COALESCE(accounts.protocol_face, '') AS protocol_face,
+			accounts.family_id
 		FROM `+s.store.Table("accounts")+` accounts
 		WHERE accounts.id IN (`+accountscore.Placeholders(len(ids))+`)
 			AND accounts.deleted_at IS NULL
@@ -788,7 +853,8 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 			&account.lastErrorMessage, &account.cooldownRetestFailureCount,
 			&account.cooldownRetestObservationStartedAt, &account.cooldownRetestLastAt,
 			&account.cooldownRetestLastStatusCode, &account.healthCheckModel,
-			&account.capabilityDomain, &account.currentHealthCheckPreset, &account.protocolFace); err != nil {
+			&account.capabilityDomain, &account.currentHealthCheckPreset, &account.protocolFace,
+			&account.familyID); err != nil {
 			return nil, err
 		}
 		if profileID, ok := contracts.PresetProfileID(account.currentHealthCheckPreset); ok {
@@ -907,11 +973,23 @@ var batchModelConfigurationFields = map[string]bool{
 // credential-normalization slice); the provider-catalog validations Node runs
 // for model mappings and the gpt request overrides ride the
 // model-catalog-validation slice (model_catalog_validation.go, narrow
-// AccountModelCatalogReader port).
-func (s *Service) prepareBatchUpdates(ctx context.Context, q accountscore.Queryer, accounts []batchLockedAccount, updates map[string]BatchUpdateField) ([]batchPreparedAccount, error) {
+// AccountModelCatalogReader port). extended 是批量扩展字段输入（同值应用于
+// 全部目标账户；nil = 本批不含扩展键）。
+func (s *Service) prepareBatchUpdates(ctx context.Context, q accountscore.Queryer, accounts []batchLockedAccount, updates map[string]BatchUpdateField, extended *ExtendedAccountUpdate) ([]batchPreparedAccount, error) {
+	// 子账户父基线（AI账户批量编辑设计 §4.1/§10）：批量对子账户提交父基线扩展
+	// 字段（协议、探测开关）与单账户 PATCH 同文案整批拒绝；锁死配置与余额查询
+	// 配置属于子账户可编辑字段。错误处理规则覆盖的基线拒绝在
+	// prepareBatchAccount 凭据块内执行。
+	if extended != nil {
+		for index := range accounts {
+			if message := batchFamilyBaselineRejection(accounts[index].familyID, extended); message != "" {
+				return nil, &accountscore.ValidationError{Message: message}
+			}
+		}
+	}
 	homogeneous := false
 	for field := range updates {
-		if updates[field].Enabled && batchModelConfigurationFields[field] {
+		if updates[field].Enabled && (batchModelConfigurationFields[field] || batchProtocolConfigurationFields[field]) {
 			homogeneous = true
 			break
 		}
@@ -1066,16 +1144,40 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		}
 	}
 	if hasCredentialConfigUpdate {
+		// 子账户父基线（AI账户批量编辑设计 §4.1）：服务等级/思考级别与错误/响应
+		// 规则（含错误规则覆盖）均由父账户统一维护，任一凭据策略字段命中即按
+		// 单账户同文案整批拒绝。
+		if account.familyID.Valid && strings.TrimSpace(account.familyID.String) != "" {
+			return result, &accountscore.ValidationError{Message: "子账户服务等级、思考级别与错误/响应规则由父账户统一维护，请编辑父账户"}
+		}
 		merged := accountscore.Credentials{}
 		for key, value := range account.credentials {
 			merged[key] = value
 		}
+		normalizedErrorRules := []any(nil)
 		if hasOwn("errorHandlingRules") {
 			rules, err := s.deps.NormalizeErrorHandlingRules(fieldValue("errorHandlingRules"))
 			if err != nil {
 				return result, err
 			}
 			merged["error_handling_rules"] = rules
+			normalizedErrorRules = rules
+		}
+		if hasOwn("errorHandlingRuleOverrides") {
+			// 错误处理规则覆盖（AI账户批量编辑设计 §4.1/§7）：与专属规则同批启用
+			//（BatchUpdateBody 配对约束的事务内兜底），replace 的 rule_index 上界
+			// = 本次提交的专属规则数（DD2-D4 同源归一）。
+			if !hasOwn("errorHandlingRules") {
+				return result, &accountscore.ValidationError{Message: batchOverridesRequireRulesMessage}
+			}
+			if s.deps.NormalizeErrorHandlingRuleOverrides == nil {
+				return result, fmt.Errorf("错误处理规则覆盖归一化端口未装配")
+			}
+			overrides, err := s.deps.NormalizeErrorHandlingRuleOverrides(fieldValue("errorHandlingRuleOverrides"), len(normalizedErrorRules))
+			if err != nil {
+				return result, err
+			}
+			merged["error_handling_rule_overrides"] = overrides
 		}
 		if hasOwn("responseInspectionRules") {
 			rules, err := s.deps.NormalizeResponseInspectionRules(fieldValue("responseInspectionRules"))
@@ -1515,26 +1617,43 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	}
 
 	accountscore.SortStrings(result.changedFields)
-	// 组统计无 rpm_limit 列：rpmLimit 刻意不进 groupStatsFields（设计 §6.4）。
-	groupStatsFields := map[string]bool{"status": true, "schedulable": true, "concurrencyLimit": true}
-	gatewayFields := map[string]bool{
-		"status": true, "schedulable": true, "concurrencyLimit": true, "rpmLimit": true, "priority": true,
-		"superPriorityEnabled": true, "fallbackEnabled": true, "proxyProfileId": true, "proxyPoolId": true,
-		"supportedModels": true, "modelMappings": true, "healthCheckModel": true,
-		"availabilitySchedule": true, "accountExpiresAt": true,
-		"errorHandlingRules": true, "responseInspectionRules": true,
-		"serviceTierOverride": true, "reasoningEffortOverride": true,
-	}
 	for _, field := range result.changedFields {
-		if groupStatsFields[field] {
+		if batchGroupStatsFields[field] {
 			result.groupStatsAffected = true
 		}
-		if gatewayFields[field] {
+		if batchGatewayFields[field] {
 			result.gatewayRuntimeAffected = true
 		}
 	}
 	return result, nil
 }
+
+// batchGroupStatsFields / batchGatewayFields 是字段 → 提交后受众分类（组统计
+// 脏标记 / 网关运行时缓存失效）。组统计无 rpm_limit 列：rpmLimit 刻意不进
+// batchGroupStatsFields（设计 §6.4）。批量主流程的合并 changedFields（含扩展
+// 写链 patchBody 副作用产生的 status/schedulable）共用同一判定。
+// 扩展字段（AI账户批量编辑设计 §7）：协议/探活开关/余额查询/错误规则覆盖改变
+// 网关运行面或凭据策略，进 batchGatewayFields；锁死两键只影响调度恢复节奏，
+// 不进网关/组统计受众。
+var batchGroupStatsFields = map[string]bool{"status": true, "schedulable": true, "concurrencyLimit": true}
+
+var batchGatewayFields = map[string]bool{
+	"status": true, "schedulable": true, "concurrencyLimit": true, "rpmLimit": true, "priority": true,
+	"superPriorityEnabled": true, "fallbackEnabled": true, "proxyProfileId": true, "proxyPoolId": true,
+	"supportedModels": true, "modelMappings": true, "healthCheckModel": true,
+	"availabilitySchedule": true, "accountExpiresAt": true,
+	"errorHandlingRules": true, "responseInspectionRules": true,
+	"serviceTierOverride": true, "reasoningEffortOverride": true,
+	"protocols": true, "testProtocol": true,
+	"backgroundProbeEnabled": true, "temporaryUnavailableContinuousProbeEnabled": true,
+	"balanceQueryEnabled": true, "balanceQueryConfig": true,
+	"errorHandlingRuleOverrides": true,
+}
+
+// batchProtocolConfigurationFields 是协议覆盖两键（AI账户批量编辑设计 §4.2）：
+// 与模型配置同页签，启用任一键触发同构门（同 driverCode + connectionPresetCode
+// + protocolFace），但不触发模型配置的非空支持项前置断言。
+var batchProtocolConfigurationFields = map[string]bool{"protocols": true, "testProtocol": true}
 
 func BatchStatusForcesSchedulableOff(status string) bool {
 	return status == "pending_test" || status == "error" || status == "rate_limited" || status == "temporary_unavailable"
@@ -1854,6 +1973,18 @@ func BatchUpdateBody(body map[string]any) (BatchUpdateInput, string) {
 	if !anyEnabled {
 		return BatchUpdateInput{}, "请至少选择一项需要覆盖的配置"
 	}
+	// 扩展字段跨字段配对约束（AI账户批量编辑设计 §6）。
+	if update, ok := input.Updates["errorHandlingRuleOverrides"]; ok && update.Enabled {
+		if rules, ok := input.Updates["errorHandlingRules"]; !ok || !rules.Enabled {
+			return BatchUpdateInput{}, batchOverridesRequireRulesMessage
+		}
+	}
+	if config, ok := input.Updates["balanceQueryConfig"]; ok && config.Enabled {
+		enabled, ok := input.Updates["balanceQueryEnabled"]
+		if !ok || !enabled.Enabled || enabled.Value != true {
+			return BatchUpdateInput{}, batchBalanceConfigRequiresEnabledMessage
+		}
+	}
 	return input, ""
 }
 
@@ -1864,7 +1995,25 @@ var BatchUpdateFields = map[string]bool{
 	"responseInspectionRules": true, "supportedModels": true, "healthCheckModel": true,
 	"modelMappings":       true,
 	"serviceTierOverride": true, "reasoningEffortOverride": true,
+	// 扩展字段（AI账户批量编辑设计 §4.1/§4.2/§6）：协议两键（仅 chat 域，走
+	// 单账户 PATCH 协议写链）、探活开关两键（走 patch 写链）、余额查询开关与
+	// 配置（走 patch 写链）、锁死配置两键（走事务内 LockConfig 配置臂）、错误
+	// 处理规则覆盖（凭据原生写链，必须与 errorHandlingRules 同批启用）。
+	"protocols": true, "testProtocol": true,
+	"backgroundProbeEnabled": true, "temporaryUnavailableContinuousProbeEnabled": true,
+	"balanceQueryEnabled": true, "balanceQueryConfig": true,
+	"lockDeathTimeoutSeconds": true, "lockRetryIntervalSeconds": true,
+	"errorHandlingRuleOverrides": true,
 }
+
+// 批量扩展字段的跨字段配对文案（AI账户批量编辑设计 §6）：错误处理规则覆盖
+// 必须与专属规则同批启用；余额查询配置只在开关启用且值=true 时提交。锁死两键
+// 的「至少提交一项」由 {enabled,value} 判别联合天然承载（启用任一键即满足），
+// 无额外配对可校验。
+const (
+	batchOverridesRequireRulesMessage        = "错误处理规则覆盖必须与错误处理规则同批启用"
+	batchBalanceConfigRequiresEnabledMessage = "余额查询配置必须与余额查询开关同批启用"
+)
 
 // batchHealthCheckEndpointModes 已退役：健康检查形态白名单统一复用
 // accountscore.AccountHealthCheckEndpointModes，避免批量编辑出现「UI 可选、
@@ -1964,6 +2113,44 @@ func ValidateBatchUpdateValue(field string, value any) string {
 		}
 	case "modelMappings":
 		if _, ok := value.([]any); !ok {
+			return BatchFieldsPrompt
+		}
+	// 扩展字段形状门（AI账户批量编辑设计 §6 白名单）：协议两键的协议合法性、
+	// 余额配置形状与锁死约束在写链内按单账户同一入口判定，这里只做 wire 形状。
+	case "protocols":
+		list, ok := value.([]any)
+		if !ok || len(list) == 0 {
+			return BatchFieldsPrompt
+		}
+		for _, item := range list {
+			if _, ok := item.(string); !ok {
+				return BatchFieldsPrompt
+			}
+		}
+	case "testProtocol":
+		if _, ok := value.(string); !ok {
+			return BatchFieldsPrompt
+		}
+	case "backgroundProbeEnabled", "temporaryUnavailableContinuousProbeEnabled", "balanceQueryEnabled":
+		if _, ok := value.(bool); !ok {
+			return BatchFieldsPrompt
+		}
+	case "lockDeathTimeoutSeconds":
+		number, ok := value.(float64)
+		if !ok || number != float64(int64(number)) || number < 30 || number > 3600 {
+			return BatchFieldsPrompt
+		}
+	case "lockRetryIntervalSeconds":
+		number, ok := value.(float64)
+		if !ok || number != float64(int64(number)) || number < 5 || number > 30 {
+			return BatchFieldsPrompt
+		}
+	case "errorHandlingRuleOverrides":
+		if _, ok := value.([]any); !ok {
+			return BatchFieldsPrompt
+		}
+	case "balanceQueryConfig":
+		if _, ok := value.(map[string]any); !ok {
 			return BatchFieldsPrompt
 		}
 	}

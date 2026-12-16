@@ -1,7 +1,8 @@
 <template>
   <section v-if="visible" class="account-config-section">
     <div class="balance-query-header">
-      <div class="account-config-section-title">
+      <span v-if="embedded" class="balance-query-embedded-title">启用上游余额查询</span>
+      <div v-else class="account-config-section-title">
         <span>上游余额查询</span>
         <a-tooltip title="保存后由后台按刷新周期更新；仅验证当前配置，不会保存。">
           <QuestionCircleOutlined class="balance-query-help" />
@@ -18,6 +19,7 @@
           <div class="balance-query-refresh-control">
             <a-input-number class="balance-query-interval-input" v-model:value="form.balanceQueryIntervalMinutes" :disabled="readonly" :min="1" :max="10" :precision="0" addon-after="分钟" />
             <a-button
+              v-if="showTestQuery"
               class="balance-query-query-button"
               html-type="button"
               :disabled="readonly || !canQuery"
@@ -57,14 +59,21 @@
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { computed } from 'vue'
 
-import type { AccountFormModel } from './accountFormTypes'
+import type { AccountBalanceQueryFormModel } from './accountBalanceQuery'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   canQuery?: boolean
-  form: AccountFormModel
+  /** 余额查询表单切面：单账户传完整表单，批量编辑传同键名桥对象。 */
+  form: AccountBalanceQueryFormModel
   queryLoading?: boolean
   readonly?: boolean
-}>()
+  /** 嵌入形态（批量编辑）：隐藏卡片标题「上游余额查询」，保留启用开关行。 */
+  embedded?: boolean
+  /** 是否显示「测试查询」按钮：批量编辑没有单账户运行态，恒传 false。 */
+  showTestQuery?: boolean
+}>(), {
+  showTestQuery: true
+})
 const emit = defineEmits<{ (event: 'query'): void }>()
 
 const visible = computed(() => Boolean(props.form.apiKey.trim()))
@@ -93,6 +102,11 @@ const adapterOptions = [
   justify-content: space-between;
   min-height: 32px;
   margin-bottom: 12px;
+}
+
+.balance-query-embedded-title {
+  color: var(--juhe-muted);
+  font-size: 13px;
 }
 
 .balance-query-help {

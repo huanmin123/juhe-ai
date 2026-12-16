@@ -133,6 +133,12 @@ func (d *Deps) runBatchUpdate(w http.ResponseWriter, r *http.Request, access Acc
 			},
 		}, r)
 	}
+	// 批量翻转后台自动探测的专用审计事件（总开关设计 §10）：单账户 PATCH 在
+	// routes.go 落 account_background_probe_disabled/enabled，批量扩展写链在
+	// 提交并执行运行态清理后逐账户透出同一事件与明细，这里按账户落日志。
+	if d.Sink != nil && len(result.BackgroundProbeAudits) > 0 {
+		d.recordBatchBackgroundProbeAudits(auth, access, result, r)
+	}
 	setNoStoreHeaders(w)
 	kernel.WriteOK(w, result, "")
 }
@@ -343,4 +349,44 @@ func batchUpdateTargets(items []BatchUpdateItem, owner string) []authsys.Operati
 		})
 	}
 	return targets
+}
+
+// recordBatchBackgroundProbeAudits 逐账户落批量探活翻转的专用审计事件
+// （总开关设计 §10）：事件名、摘要、明细与单账户 routes.go 同源；批量在
+// 提交并执行提交后运行态清理后产出明细，因此能记录归一化与清理结果。
+func (d *Deps) recordBatchBackgroundProbeAudits(auth *authsys.AuthContext, access AccessScope, result *BatchUpdateResult, r *http.Request) {
+	for _, audit := range result.BackgroundProbeAudits {
+		if audit.Event == "" {
+			continue
+		}
+		changes := make([]authsys.OperationLogChange, 0, len(audit.Details))
+		for _, detail := range audit.Details {
+			changes = append(changes, safeChange(detail.Field, accountPatchChangeLabel(detail.Field), detail.Before, detail.After))
+		}
+		action := "account_background_probe_disabled"
+		summary := "关闭 AI 账户后台自动探测：" + audit.AccountName
+		if audit.Event == "enabled" {
+			action = "account_background_probe_enabled"
+			summary = "开启 AI 账户后台自动探测：" + audit.AccountName
+		}
+		d.Sink.Record(authsys.OperationLogEntry{
+			ActorSystemAccountID:          auth.SystemAccountID,
+			ActorUsername:                 auth.Username,
+			ActorDisplayName:              auth.DisplayName,
+			ActorRole:                     auth.Role,
+			OperationScopeSystemAccountID: audit.OwnerSystemAccountID,
+			Mode:                          operationMode(access),
+			Module:                        "accounts",
+			Action:                        action,
+			OperationKey:                  "accounts." + action,
+			ResourceType:                  "account",
+			ResourceID:                    audit.AccountID,
+			ResourceName:                  audit.AccountName,
+			Summary:                       summary,
+			Changes:                       changes,
+			Viewers: []authsys.OperationLogViewer{
+				{SystemAccountID: audit.OwnerSystemAccountID, Reason: "resource_owner"},
+			},
+		}, r)
+	}
 }

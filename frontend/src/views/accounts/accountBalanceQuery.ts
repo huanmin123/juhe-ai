@@ -107,12 +107,19 @@ function transientFailureTooltip(snapshot: AccountBalanceSnapshot, preservesResu
   return `刷新暂时失败（${count}/3）：${message}${preservesResult ? '；当前显示上次成功余额' : ''}`
 }
 
-export function buildAccountBalancePayload(form: Pick<AccountFormModel,
+/**
+ * 余额查询表单切面：单账户编辑传完整 `AccountFormModel`，批量编辑传同键名的
+ * getter/setter 桥对象（apiKey 固定占位值仅用于组件可见性门）。组件 prop、
+ * payload 构建与校验共用本类型，避免各处复制字段清单。
+ */
+export type AccountBalanceQueryFormModel = Pick<AccountFormModel,
   | 'apiKey' | 'balanceQueryEnabled' | 'balanceQueryAdapter' | 'balanceQueryIntervalMinutes'
   | 'balanceQueryPreferredBuiltinAdapter'
   | 'balanceQueryCustomPath' | 'balanceQueryRemainingPointer' | 'balanceQueryTotalPointer'
   | 'balanceQueryUsedPointer' | 'balanceQueryDivisor'
->): { balanceQueryEnabled: boolean; balanceQueryConfig?: Record<string, unknown> } | undefined {
+>
+
+export function buildAccountBalancePayload(form: AccountBalanceQueryFormModel): { balanceQueryEnabled: boolean; balanceQueryConfig?: Record<string, unknown> } | undefined {
   if (!form.apiKey.trim()) return undefined
   if (!form.balanceQueryEnabled) return { balanceQueryEnabled: false }
   return { balanceQueryEnabled: true, balanceQueryConfig: buildBalanceQueryConfig(form) }
@@ -142,12 +149,7 @@ function buildBalanceQueryConfig(form: Pick<AccountFormModel,
   return config
 }
 
-export function validateAccountBalanceForm(form: Pick<AccountFormModel,
-  | 'apiKey' | 'balanceQueryEnabled' | 'balanceQueryAdapter' | 'balanceQueryIntervalMinutes'
-  | 'balanceQueryPreferredBuiltinAdapter'
-  | 'balanceQueryCustomPath' | 'balanceQueryRemainingPointer' | 'balanceQueryTotalPointer'
-  | 'balanceQueryUsedPointer' | 'balanceQueryDivisor'
->): string | undefined {
+export function validateAccountBalanceForm(form: AccountBalanceQueryFormModel): string | undefined {
   if (!form.balanceQueryEnabled) return undefined
   if (!form.apiKey.trim()) return '上游余额查询需要有效的 API Key'
   return validateBalanceQueryConfigForm(form)
