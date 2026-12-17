@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 func w11eOpenBusinessDB(t *testing.T) *sql.DB {
@@ -162,7 +162,7 @@ func TestW11ESourceResolveDataDrivenFailures(t *testing.T) {
 	}
 	// 供应商 profile 不存在（驱动 + preset 组合不在目录内）。
 	w11eExec(t, db, `UPDATE accounts SET connection_driver_code='w11e-unknown' WHERE id='acct-1'`)
-	assertResolveFailure(t, "provider profile does not support model")
+	assertResolveFailure(t, "当前账户健康检查请求形态不支持模型检测")
 	reset(t)
 	// 凭据信封损坏。
 	w11eExec(t, db, `UPDATE accounts SET credentials_encrypted='v1:not:base64:!' WHERE id='acct-1'`)
@@ -183,7 +183,7 @@ func TestW11ESourceResolveDataDrivenFailures(t *testing.T) {
 	// 配置了账户支持模型但未开放请求模型（v27：支持项自持 upstream_model，
 	// 重建表后换成 terra 锚点，sol 未声明 → restriction fail closed）。
 	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-gpt-5-6-terra','gpt-5.6-terra','exact')`)
-	assertResolveFailure(t, "model restriction does not allow model")
+	assertResolveFailure(t, "模型检测目标模型不可用")
 	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='acct-1'`)
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	if _, err := source.Resolve(context.Background(), request); err != nil {
@@ -282,7 +282,7 @@ func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 	reset(t)
 	// 来源供应商 profile 缺失（驱动 + preset 组合不在目录内）。
 	w11eExec(t, db, `UPDATE accounts SET connection_driver_code='w11e-unknown' WHERE id='source-1'`)
-	assertFailure(t, "provider profile does not support model")
+	assertFailure(t, "当前账户健康检查请求形态不支持模型检测")
 	reset(t)
 	// 来源 dispatch revision 无效。
 	w11eExec(t, db, `UPDATE accounts SET dispatch_revision=0 WHERE id='source-1'`)
@@ -641,8 +641,8 @@ func TestW11ESourceSmallHelpers(t *testing.T) {
 	if accountUnavailableAt("", "", "", now, false) {
 		t.Fatal("空值必须视为可用")
 	}
-	// modelcheckprofile.NormalizeToken 已由上游覆盖；此处确认 protocol 序列化可用。
-	if string(modelcheckprofile.ProtocolOpenAIResponses) == "" {
+	// modelcheckprotocol.NormalizeToken 已由上游覆盖；此处确认 protocol 序列化可用。
+	if string(modelcheckprotocol.ProtocolOpenAIResponses) == "" {
 		t.Fatal("协议常量不能为空")
 	}
 }

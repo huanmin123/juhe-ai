@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // w2f3Capture 捕获 Execute 实际发出的请求与 body，并应答 200 JSON。
@@ -58,7 +58,7 @@ func (c *w2f3Capture) transport() roundTripFunc {
 func TestW2F3BaselineAPIKeyOutboundShape(t *testing.T) {
 	cases := []struct {
 		name       string
-		protocol   modelcheckprofile.Protocol
+		protocol   modelcheckprotocol.Protocol
 		model      string
 		stream     bool
 		endpoint   string
@@ -67,7 +67,7 @@ func TestW2F3BaselineAPIKeyOutboundShape(t *testing.T) {
 		wantAccept string
 	}{
 		{
-			name: "responses_json", protocol: modelcheckprofile.ProtocolOpenAIResponses, model: "gpt-5.2",
+			name: "responses_json", protocol: modelcheckprotocol.ProtocolOpenAIResponses, model: "gpt-5.2",
 			endpoint: "https://w2f3-up.example", headers: func() http.Header {
 				headers := http.Header{}
 				headers.Set("Authorization", "Bearer w2f3-key")
@@ -76,7 +76,7 @@ func TestW2F3BaselineAPIKeyOutboundShape(t *testing.T) {
 			wantURL: "https://w2f3-up.example/responses", wantAccept: "application/json",
 		},
 		{
-			name: "responses_sse", protocol: modelcheckprofile.ProtocolOpenAIResponses, model: "gpt-5.2", stream: true,
+			name: "responses_sse", protocol: modelcheckprotocol.ProtocolOpenAIResponses, model: "gpt-5.2", stream: true,
 			endpoint: "https://w2f3-up.example", headers: func() http.Header {
 				headers := http.Header{}
 				headers.Set("Authorization", "Bearer w2f3-key")
@@ -85,7 +85,7 @@ func TestW2F3BaselineAPIKeyOutboundShape(t *testing.T) {
 			wantURL: "https://w2f3-up.example/responses", wantAccept: "application/json, text/event-stream",
 		},
 		{
-			name: "chat_json", protocol: modelcheckprofile.ProtocolOpenAIChat, model: "chat-model",
+			name: "chat_json", protocol: modelcheckprotocol.ProtocolOpenAIChat, model: "chat-model",
 			endpoint: "https://w2f3-up.example", headers: func() http.Header {
 				headers := http.Header{}
 				headers.Set("Authorization", "Bearer w2f3-key")
@@ -94,7 +94,7 @@ func TestW2F3BaselineAPIKeyOutboundShape(t *testing.T) {
 			wantURL: "https://w2f3-up.example/chat/completions", wantAccept: "application/json",
 		},
 		{
-			name: "messages_json", protocol: modelcheckprofile.ProtocolAnthropic, model: "claude-model",
+			name: "messages_json", protocol: modelcheckprotocol.ProtocolAnthropic, model: "claude-model",
 			endpoint: "https://w2f3-up.example", headers: func() http.Header {
 				headers := http.Header{}
 				headers.Set("x-api-key", "w2f3-anthropic-key")
@@ -104,7 +104,7 @@ func TestW2F3BaselineAPIKeyOutboundShape(t *testing.T) {
 			wantURL: "https://w2f3-up.example/messages", wantAccept: "application/json",
 		},
 		{
-			name: "generate_content_sse", protocol: modelcheckprofile.ProtocolGeminiNative, model: "gem-model", stream: true,
+			name: "generate_content_sse", protocol: modelcheckprotocol.ProtocolGeminiNative, model: "gem-model", stream: true,
 			endpoint: "https://w2f3-up.example", headers: func() http.Header {
 				headers := http.Header{}
 				headers.Set("x-goog-api-key", "w2f3-gemini-key")
@@ -164,7 +164,7 @@ func TestW2F3BaselineAPIKeyOutboundShape(t *testing.T) {
 		})
 	}
 	t.Run("调用方 Accept 覆盖保留", func(t *testing.T) {
-		request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.2", "hello", false)
+		request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.2", "hello", false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +183,7 @@ func TestW2F3BaselineAPIKeyOutboundShape(t *testing.T) {
 		// 信封 Build 无条件写 catalog 条目固定头（messages 的
 		// anthropic-version；Interactions 的 api-revision 同规）：调用方未
 		// 携带时由信封缺省填充，携带时逐字保留（上一用例已断言）。
-		request, err := BuildBasic(modelcheckprofile.ProtocolAnthropic, "claude-model", "hello", false)
+		request, err := BuildBasic(modelcheckprotocol.ProtocolAnthropic, "claude-model", "hello", false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +200,7 @@ func TestW2F3BaselineAPIKeyOutboundShape(t *testing.T) {
 	t.Run("无凭据头显式无认证（AuthNone）", func(t *testing.T) {
 		// C 形态现行语义：调用方未携带任何凭据头时请求照发且不写认证头
 		//（Execute 显式选择信封 AuthNone，不是静默兜底）。
-		request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIChat, "chat-model", "hello", false)
+		request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIChat, "chat-model", "hello", false)
 		if err != nil {
 			t.Fatal(err)
 		}

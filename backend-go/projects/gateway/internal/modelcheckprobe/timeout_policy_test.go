@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 const (
@@ -90,7 +90,7 @@ func policyStreamResponse(request *http.Request, status int, body io.ReadCloser)
 
 func policyChatRequest(t *testing.T, stream bool) Request {
 	t.Helper()
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIChat, "gpt-test", "Reply with exactly: OK-MODEL-CHECK", stream)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIChat, "gpt-test", "Reply with exactly: OK-MODEL-CHECK", stream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func policyChatRequest(t *testing.T, stream bool) Request {
 
 func policyAnthropicRequest(t *testing.T) Request {
 	t.Helper()
-	request, err := BuildBasic(modelcheckprofile.ProtocolAnthropic, "claude-test", "Reply with exactly: OK-MODEL-CHECK", true)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolAnthropic, "claude-test", "Reply with exactly: OK-MODEL-CHECK", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,10 +368,10 @@ func TestPolicySemanticAfterCleanEOFVersusReadError(t *testing.T) {
 func TestPolicySemanticScanIgnoresUnclosedTail(t *testing.T) {
 	var scan semanticScan
 	unclosed := []byte(strings.TrimSuffix(policySemanticEvent, "\n\n"))
-	if semantic, _ := scan.scan(modelcheckprofile.ProtocolOpenAIChat, unclosed); semantic {
+	if semantic, _ := scan.scan(modelcheckprotocol.ProtocolOpenAIChat, unclosed); semantic {
 		t.Fatal("unclosed SSE tail must not count as a semantic result")
 	}
-	if semantic, _ := scan.scan(modelcheckprofile.ProtocolOpenAIChat, append(unclosed, '\n', '\n')); !semantic {
+	if semantic, _ := scan.scan(modelcheckprotocol.ProtocolOpenAIChat, append(unclosed, '\n', '\n')); !semantic {
 		t.Fatal("closed SSE event must count as a semantic result")
 	}
 }
@@ -379,41 +379,41 @@ func TestPolicySemanticScanIgnoresUnclosedTail(t *testing.T) {
 func TestPolicySemanticClassifierProtocols(t *testing.T) {
 	tests := []struct {
 		name     string
-		protocol modelcheckprofile.Protocol
+		protocol modelcheckprotocol.Protocol
 		body     string
 		semantic bool
 		terminal bool
 	}{
-		{name: "chat keepalive", protocol: modelcheckprofile.ProtocolOpenAIChat, body: ": keepalive\n\n", semantic: false, terminal: false},
-		{name: "chat done", protocol: modelcheckprofile.ProtocolOpenAIChat, body: "data: [DONE]\n\n", semantic: true, terminal: true},
-		{name: "chat role only", protocol: modelcheckprofile.ProtocolOpenAIChat, body: "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n", semantic: false, terminal: false},
-		{name: "chat reasoning", protocol: modelcheckprofile.ProtocolOpenAIChat, body: "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"r\"}}]}\n\n", semantic: true, terminal: false},
-		{name: "chat refusal", protocol: modelcheckprofile.ProtocolOpenAIChat, body: "data: {\"choices\":[{\"delta\":{\"refusal\":\"no\"}}]}\n\n", semantic: true, terminal: false},
-		{name: "chat tool arguments", protocol: modelcheckprofile.ProtocolOpenAIChat, body: "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{}\"}}]}}]}\n\n", semantic: true, terminal: false},
-		{name: "chat finish reason", protocol: modelcheckprofile.ProtocolOpenAIChat, body: "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n", semantic: true, terminal: true},
-		{name: "responses created", protocol: modelcheckprofile.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.created\"}\n\n", semantic: false, terminal: false},
-		{name: "responses text", protocol: modelcheckprofile.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n", semantic: true, terminal: false},
-		{name: "responses reasoning summary", protocol: modelcheckprofile.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"r\"}\n\n", semantic: true, terminal: false},
-		{name: "responses reasoning text", protocol: modelcheckprofile.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"r\"}\n\n", semantic: true, terminal: false},
-		{name: "responses function arguments", protocol: modelcheckprofile.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{}\"}\n\n", semantic: true, terminal: false},
-		{name: "responses function item", protocol: modelcheckprofile.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\"}}\n\n", semantic: true, terminal: false},
-		{name: "responses message item", protocol: modelcheckprofile.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\"}}\n\n", semantic: false, terminal: false},
-		{name: "responses done", protocol: modelcheckprofile.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.done\"}\n\n", semantic: true, terminal: true},
-		{name: "responses nested completed", protocol: modelcheckprofile.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.in_progress\",\"response\":{\"status\":\"completed\"}}\n\n", semantic: true, terminal: true},
-		{name: "responses completed", protocol: modelcheckprofile.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n", semantic: true, terminal: true},
-		{name: "anthropic text", protocol: modelcheckprofile.ProtocolAnthropic, body: "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n", semantic: true, terminal: false},
-		{name: "anthropic empty text", protocol: modelcheckprofile.ProtocolAnthropic, body: "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"\"}}\n\n", semantic: false, terminal: false},
-		{name: "anthropic thinking", protocol: modelcheckprofile.ProtocolAnthropic, body: "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"t\"}}\n\n", semantic: true, terminal: false},
-		{name: "anthropic input json", protocol: modelcheckprofile.ProtocolAnthropic, body: "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\"}}\n\n", semantic: true, terminal: false},
-		{name: "anthropic tool block", protocol: modelcheckprofile.ProtocolAnthropic, body: "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\"}}\n\n", semantic: true, terminal: false},
-		{name: "anthropic text block", protocol: modelcheckprofile.ProtocolAnthropic, body: "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\"}}\n\n", semantic: false, terminal: false},
-		{name: "anthropic stop reason", protocol: modelcheckprofile.ProtocolAnthropic, body: "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n", semantic: true, terminal: false},
-		{name: "anthropic stop", protocol: modelcheckprofile.ProtocolAnthropic, body: "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", semantic: true, terminal: true},
-		{name: "gemini text", protocol: modelcheckprofile.ProtocolGeminiNative, body: "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}]}\n\n", semantic: true, terminal: false},
-		{name: "gemini empty text", protocol: modelcheckprofile.ProtocolGeminiNative, body: "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]}}]}\n\n", semantic: false, terminal: false},
-		{name: "gemini function call", protocol: modelcheckprofile.ProtocolGeminiNative, body: "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"f\"}}]}}]}\n\n", semantic: true, terminal: false},
-		{name: "gemini thought", protocol: modelcheckprofile.ProtocolGeminiNative, body: "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"t\",\"thought\":true}]}}]}\n\n", semantic: true, terminal: false},
-		{name: "gemini finish", protocol: modelcheckprofile.ProtocolGeminiNative, body: "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n", semantic: true, terminal: true},
+		{name: "chat keepalive", protocol: modelcheckprotocol.ProtocolOpenAIChat, body: ": keepalive\n\n", semantic: false, terminal: false},
+		{name: "chat done", protocol: modelcheckprotocol.ProtocolOpenAIChat, body: "data: [DONE]\n\n", semantic: true, terminal: true},
+		{name: "chat role only", protocol: modelcheckprotocol.ProtocolOpenAIChat, body: "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n", semantic: false, terminal: false},
+		{name: "chat reasoning", protocol: modelcheckprotocol.ProtocolOpenAIChat, body: "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"r\"}}]}\n\n", semantic: true, terminal: false},
+		{name: "chat refusal", protocol: modelcheckprotocol.ProtocolOpenAIChat, body: "data: {\"choices\":[{\"delta\":{\"refusal\":\"no\"}}]}\n\n", semantic: true, terminal: false},
+		{name: "chat tool arguments", protocol: modelcheckprotocol.ProtocolOpenAIChat, body: "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{}\"}}]}}]}\n\n", semantic: true, terminal: false},
+		{name: "chat finish reason", protocol: modelcheckprotocol.ProtocolOpenAIChat, body: "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n", semantic: true, terminal: true},
+		{name: "responses created", protocol: modelcheckprotocol.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.created\"}\n\n", semantic: false, terminal: false},
+		{name: "responses text", protocol: modelcheckprotocol.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n", semantic: true, terminal: false},
+		{name: "responses reasoning summary", protocol: modelcheckprotocol.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"r\"}\n\n", semantic: true, terminal: false},
+		{name: "responses reasoning text", protocol: modelcheckprotocol.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"r\"}\n\n", semantic: true, terminal: false},
+		{name: "responses function arguments", protocol: modelcheckprotocol.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{}\"}\n\n", semantic: true, terminal: false},
+		{name: "responses function item", protocol: modelcheckprotocol.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\"}}\n\n", semantic: true, terminal: false},
+		{name: "responses message item", protocol: modelcheckprotocol.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\"}}\n\n", semantic: false, terminal: false},
+		{name: "responses done", protocol: modelcheckprotocol.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.done\"}\n\n", semantic: true, terminal: true},
+		{name: "responses nested completed", protocol: modelcheckprotocol.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.in_progress\",\"response\":{\"status\":\"completed\"}}\n\n", semantic: true, terminal: true},
+		{name: "responses completed", protocol: modelcheckprotocol.ProtocolOpenAIResponses, body: "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n", semantic: true, terminal: true},
+		{name: "anthropic text", protocol: modelcheckprotocol.ProtocolAnthropic, body: "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n", semantic: true, terminal: false},
+		{name: "anthropic empty text", protocol: modelcheckprotocol.ProtocolAnthropic, body: "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"\"}}\n\n", semantic: false, terminal: false},
+		{name: "anthropic thinking", protocol: modelcheckprotocol.ProtocolAnthropic, body: "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"t\"}}\n\n", semantic: true, terminal: false},
+		{name: "anthropic input json", protocol: modelcheckprotocol.ProtocolAnthropic, body: "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\"}}\n\n", semantic: true, terminal: false},
+		{name: "anthropic tool block", protocol: modelcheckprotocol.ProtocolAnthropic, body: "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\"}}\n\n", semantic: true, terminal: false},
+		{name: "anthropic text block", protocol: modelcheckprotocol.ProtocolAnthropic, body: "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\"}}\n\n", semantic: false, terminal: false},
+		{name: "anthropic stop reason", protocol: modelcheckprotocol.ProtocolAnthropic, body: "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n", semantic: true, terminal: false},
+		{name: "anthropic stop", protocol: modelcheckprotocol.ProtocolAnthropic, body: "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", semantic: true, terminal: true},
+		{name: "gemini text", protocol: modelcheckprotocol.ProtocolGeminiNative, body: "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}]}\n\n", semantic: true, terminal: false},
+		{name: "gemini empty text", protocol: modelcheckprotocol.ProtocolGeminiNative, body: "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]}}]}\n\n", semantic: false, terminal: false},
+		{name: "gemini function call", protocol: modelcheckprotocol.ProtocolGeminiNative, body: "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"f\"}}]}}]}\n\n", semantic: true, terminal: false},
+		{name: "gemini thought", protocol: modelcheckprotocol.ProtocolGeminiNative, body: "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"t\",\"thought\":true}]}}]}\n\n", semantic: true, terminal: false},
+		{name: "gemini finish", protocol: modelcheckprotocol.ProtocolGeminiNative, body: "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n", semantic: true, terminal: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

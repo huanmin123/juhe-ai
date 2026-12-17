@@ -19,16 +19,18 @@ type HealthFact struct {
 	Level, ErrorCode, ErrorMessage, PenaltyAction                                         string
 	// HardQualityFailure carries an explicit quality gate that is independent
 	// of the aggregate score (currently an undeclared response-model mismatch).
-	// It is only supplied by the owning runtime; incomplete evidence without an
-	// explicit hard failure remains fail-closed below.
+	// It is only supplied by the owning runtime; incomplete auxiliary evidence
+	// no longer blocks health publication.
 	HardQualityFailure bool
-	// TimeoutPenaltyTriggered 表示本次运行开启了超时处罚且存在超时证据
-	// （runtime 传入：开关开启 && 存在超时证据）。该标记为真时 unavailable
-	// 也按配置处罚方式执行处罚（超时处罚契约：不以分数低于阈值为前提——
-	// 核心超时截断后剩余探针全对时 score 仍可达标）；其余 unavailable 保持
-	// 既有语义（永不授权处罚）。
-	TimeoutPenaltyTriggered bool
-	EnforcementAllowed      bool
+	// ScoreAvailable distinguishes a real 0..100 custom-quiz score from the
+	// 0/0 placeholder written for no-score runs. Threshold failure requires it.
+	ScoreAvailable bool
+	// TimeoutCoreUnavailableException is the sole timeout-unavailable penalty
+	// qualification input: timeoutPenaltyEnabled && level=unavailable && target
+	// core protocol timeout terminal evidence. Audit-only
+	// timeoutPenaltyTriggered must never drive health/enforcement/retry.
+	TimeoutCoreUnavailableException bool
+	EnforcementAllowed              bool
 }
 
 // HealthReader is the narrow read-only contract that a future J3c consumer
@@ -40,11 +42,10 @@ type HealthReader interface {
 
 var _ HealthReader = (*Store)(nil)
 
-// QualityProjector is the only path that may publish a J3b health fact. It
-// requires a fully formed, trusted aggregate for full diagnostics. Quick
-// diagnostics intentionally use a smaller evidence set, so a completed quick
-// quality failure is also eligible for the Node-compatible health path; failed
-// publication remains retryable on the same run.
+// QualityProjector is the only path that may publish a J3b health fact. The
+// auxiliary evidence/trust formation gate was removed with the question-bank
+// contract: quick and full both publish on the same quality-failure formula.
+// Failed publication remains retryable on the same run.
 type QualityProjector struct {
 	Store       *Store
 	Enforcement EnforcementApplier
@@ -80,12 +81,13 @@ type QualityEnforcement struct {
 	// HardQualityFailure 表示独立于分数的显式质量硬失败（例如
 	// undeclared_mismatch）。分数达标但硬失败为真时仍是合法处罚输入。
 	HardQualityFailure bool
-	// TimeoutPenalty 表示超时处罚触发标记贯通（runtime 的
-	// timeoutPenaltyTriggered：开关开启且存在超时证据）。unavailable 主场景
-	// 下核心超时截断后剩余探针全对，分数可达标且无硬失败，Apply 输入校验
-	// 必须豁免该组合，否则超时处罚永不生效；低分常规处罚路径不携带该标记，
-	// 校验行为不变。
-	TimeoutPenalty bool
+	// ScoreAvailable 表示本次输入携带真实题库质量分；false 时不得把占位
+	// score=0 当作低分阈值失败。
+	ScoreAvailable bool
+	// TimeoutCoreUnavailableException 表示核心协议超时导致的 unavailable
+	// 处罚例外（runtime 的 timeoutCoreUnavailableException，仅目标侧核心
+	// 协议超时终态证据，且开关开启）。其余 unavailable 永不授权处罚。
+	TimeoutCoreUnavailableException bool
 }
 
 type HealthSyncRetryExecutor struct {
@@ -134,7 +136,7 @@ func (e *HealthSyncRetryExecutor) Execute(ctx context.Context, task ScheduleTask
 		if err := e.ensureTrustProjection(ctx, retry); err != nil {
 			return err
 		}
-		return e.Projector.Project(ctx, retry.RunID, EvidenceAggregate{Formed: retry.EvidenceFormed, TrustFormed: retry.TrustFormed}, HealthFact{AccountID: retry.AccountID, SystemAccountID: retry.SystemAccountID, StatHour: retry.StatHour, RunID: retry.RunID, ProviderCode: retry.ProviderCode, Model: retry.Model, Profile: retry.Profile, ScheduleID: retry.ScheduleID, PolicyRevision: retry.PolicyRevision, AccountConfigRevision: retry.AccountConfigRevision, PenaltyAction: retry.PenaltyAction, RecoveryIntervalMinutes: retry.RecoveryIntervalMinutes, EnforcementAllowed: retry.EnforcementAllowed, ObservedAt: retry.ObservedAt, Score: retry.Score, Threshold: retry.Threshold, Level: retry.Level, HardQualityFailure: retry.HardQualityFailure, TimeoutPenaltyTriggered: retry.TimeoutPenaltyTriggered})
+		return e.Projector.Project(ctx, retry.RunID, EvidenceAggregate{Formed: retry.EvidenceFormed, TrustFormed: retry.TrustFormed}, HealthFact{AccountID: retry.AccountID, SystemAccountID: retry.SystemAccountID, StatHour: retry.StatHour, RunID: retry.RunID, ProviderCode: retry.ProviderCode, Model: retry.Model, Profile: retry.Profile, ScheduleID: retry.ScheduleID, PolicyRevision: retry.PolicyRevision, AccountConfigRevision: retry.AccountConfigRevision, PenaltyAction: retry.PenaltyAction, RecoveryIntervalMinutes: retry.RecoveryIntervalMinutes, EnforcementAllowed: retry.EnforcementAllowed, ObservedAt: retry.ObservedAt, Score: retry.Score, ScoreAvailable: retry.ScoreAvailable, Threshold: retry.Threshold, Level: retry.Level, HardQualityFailure: retry.HardQualityFailure, TimeoutCoreUnavailableException: retry.TimeoutCoreUnavailableException})
 	}
 	return fmt.Errorf("J3b health retry run %s not found", payload.RunID)
 }
@@ -169,6 +171,16 @@ func (e *HealthSyncRetryExecutor) ensureTrustProjection(ctx context.Context, ret
 	return nil
 }
 
+// qualityFailureGate 是运行时收口、健康投影与健康重试共用的唯一质量失败
+// 公式（设计 §6）：level=unavailable 只在核心超时例外窄标志成立时算失败；
+// 其他等级只在硬失败或题库有分且低于阈值时算失败。无分不得当低分。
+func qualityFailureGate(level string, hardQualityFailure, scoreAvailable bool, score, threshold int, timeoutCoreUnavailableException bool) bool {
+	if level == "unavailable" {
+		return timeoutCoreUnavailableException
+	}
+	return hardQualityFailure || (scoreAvailable && score < threshold)
+}
+
 func (p *QualityProjector) Project(ctx context.Context, runID string, aggregate EvidenceAggregate, fact HealthFact) error {
 	if p == nil || p.Store == nil {
 		return errors.New("J3b quality projector is not initialized")
@@ -181,38 +193,24 @@ func (p *QualityProjector) Project(ctx context.Context, runID string, aggregate 
 		// unrelated durable run and make retries replay the wrong fact.
 		return errors.New("J3b health projection run identity mismatch")
 	}
-	// Unavailable means the upstream could not yield quality evidence. It is
-	// still a valid health fact for retry/recovery purposes, but it must never
-	// authorize enforcement. Quick diagnostics intentionally have a smaller
-	// family set than full diagnostics and follow Node's completed quality
-	// decision path without the full formed+trusted gate.
-	qualityFailure := fact.Score < fact.Threshold || fact.Level == "suspicious" || fact.HardQualityFailure
-	quickQualityFailure := fact.Profile == "quick" && fact.Level != "unavailable" && qualityFailure
-	if fact.Level != "unavailable" && !quickQualityFailure && (!aggregate.Formed || !aggregate.TrustFormed) {
-		p.markHealthSyncFailure(ctx, runID)
-		return errors.New("J3b evidence is not formed; health projection is denied")
-	}
+	// Health/enforcement/recovery no longer require auxiliary evidence
+	// formation (full 档证据门已移除): a configured question bank with a
+	// formed judgment follows the quality-failure formula directly.
+	timeoutPenaltyEligible := fact.Level == "unavailable" && fact.TimeoutCoreUnavailableException
+	qualityFailure := qualityFailureGate(fact.Level, fact.HardQualityFailure, fact.ScoreAvailable, fact.Score, fact.Threshold, fact.TimeoutCoreUnavailableException)
 	if strings.TrimSpace(fact.AccountID) == "" || strings.TrimSpace(fact.SystemAccountID) == "" || strings.TrimSpace(fact.ProviderCode) == "" || strings.TrimSpace(fact.Model) == "" || strings.TrimSpace(fact.Profile) == "" || !validHealthStatHour(fact.StatHour) || fact.ObservedAt.IsZero() || fact.Threshold < 40 || fact.Threshold > 100 || fact.Score < 0 || fact.Score > 100 {
 		p.markHealthSyncFailure(ctx, runID)
 		return errors.New("J3b health projection scope is incomplete")
 	}
-	if fact.Score >= fact.Threshold && fact.Level != "unavailable" && fact.Level != "suspicious" && !fact.HardQualityFailure {
+	if fact.Level != "unavailable" && !qualityFailure {
 		return errors.New("J3b health projection requires a quality failure or unavailable result")
 	}
-	// 超时处罚例外：unavailable 且开关开启且存在超时证据时按配置处罚方式
-	// 执行处罚，不以分数低于阈值为前提（核心超时截断后剩余探针全对时
-	// qualityFailure 可为 false，不得漏罚）；其余 unavailable 保持“永不授权
-	// 处罚”（标记不豁免 EnforcementAllowed 置零，不扩大 unavailable 的处罚面）。
-	timeoutPenaltyEligible := fact.Level == "unavailable" && fact.TimeoutPenaltyTriggered
 	if fact.Level == "unavailable" && !timeoutPenaltyEligible {
 		fact.EnforcementAllowed = false
 	}
-	// 处罚与健康事实解耦（J3B 修复）：处罚结果只记入 quality_decision_json
-	// 的结果字段，不再阻断 ApplyHealthFact，也不再注册无限重试；stale 类
-	// 配置漂移明确不重试。unavailable 只是可用性事实，不构成质量不达标
-	// 判定，保持 finalize 写入的 not_triggered 不被改写；超时处罚例外见上
-	// （eligible 时无视分数执行，非 unavailable 的 qualityFailure 口径不变）。
-	triggered := (qualityFailure || timeoutPenaltyEligible) && (fact.Level != "unavailable" || timeoutPenaltyEligible)
+	// 处罚与健康事实解耦：unavailable 非例外的 health fact 仍写入不可用
+	// 事实但永不授权处罚；核心超时例外（唯一窄信号）按配置执行处罚。
+	triggered := qualityFailure
 	enforcementResult, enforcementMessage := "", ""
 	var outcome EnforcementOutcome
 	if triggered && fact.EnforcementAllowed {
@@ -227,7 +225,7 @@ func (p *QualityProjector) Project(ctx context.Context, runID string, aggregate 
 				p.markHealthSyncFailure(ctx, runID)
 				return errors.New("J3b quality enforcement action is invalid")
 			}
-			applied, applyErr := p.Enforcement.Apply(ctx, QualityEnforcement{AccountID: fact.AccountID, SystemAccountID: fact.SystemAccountID, RunID: fact.RunID, ProviderCode: fact.ProviderCode, Model: fact.Model, Profile: fact.Profile, PolicyRevision: fact.PolicyRevision, AccountConfigRevision: fact.AccountConfigRevision, ScheduleID: fact.ScheduleID, Score: fact.Score, Threshold: fact.Threshold, RecoveryIntervalMinutes: fact.RecoveryIntervalMinutes, Action: action, OccurredAt: fact.ObservedAt, Message: fact.ErrorMessage, HardQualityFailure: fact.HardQualityFailure, TimeoutPenalty: timeoutPenaltyEligible})
+			applied, applyErr := p.Enforcement.Apply(ctx, QualityEnforcement{AccountID: fact.AccountID, SystemAccountID: fact.SystemAccountID, RunID: fact.RunID, ProviderCode: fact.ProviderCode, Model: fact.Model, Profile: fact.Profile, PolicyRevision: fact.PolicyRevision, AccountConfigRevision: fact.AccountConfigRevision, ScheduleID: fact.ScheduleID, Score: fact.Score, ScoreAvailable: fact.ScoreAvailable, Threshold: fact.Threshold, RecoveryIntervalMinutes: fact.RecoveryIntervalMinutes, Action: action, OccurredAt: fact.ObservedAt, Message: fact.ErrorMessage, HardQualityFailure: fact.HardQualityFailure, TimeoutCoreUnavailableException: timeoutPenaltyEligible})
 			switch {
 			case applyErr == nil && applied.AlreadyEffective:
 				enforcementResult, outcome = "already_effective", applied

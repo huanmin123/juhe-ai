@@ -786,7 +786,7 @@ func TestScheduleRunNowRestoreOnEligibleCompletion(t *testing.T) {
 	newCase := func(t *testing.T, score int, wantRestored bool) {
 		db := wbRunNowBusinessFixture(t)
 		store := wbRunNowJ3bFixture(t)
-		runner := &fakeRunNowRunner{runID: "run-r", onStarted: true, resultData: map[string]any{"score": score, "level": "success", "hardFailure": false, "evidenceFormed": true, "trustFormed": true}}
+		runner := &fakeRunNowRunner{runID: "run-r", onStarted: true, resultData: map[string]any{"score": score, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "success", "hardFailure": false, "evidenceFormed": true, "trustFormed": true}}
 		service, _ := wbNewRunNowService(t, db, store, runner)
 		applier, err := NewBusinessRecoveryApplier(db)
 		if err != nil {
@@ -870,7 +870,7 @@ func TestScheduleRunNowRestoresRealApplyPenalty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := enforcer.Apply(context.Background(), QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-penalty", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "1", AccountConfigRevision: "4", ScheduleID: "sch", Action: "quality_isolate", Score: 20, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", OccurredAt: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
+	if _, err := enforcer.Apply(context.Background(), QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-penalty", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "1", AccountConfigRevision: "4", ScheduleID: "sch", Action: "quality_isolate", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", OccurredAt: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
 		t.Fatalf("real Apply must create the penalty: %v", err)
 	}
 	var status string
@@ -885,7 +885,7 @@ func TestScheduleRunNowRestoresRealApplyPenalty(t *testing.T) {
 	}
 	// schedule_now 达标 run（quick 70 分 success）触发 D4 恢复。
 	store := wbRunNowJ3bFixture(t)
-	runner := &fakeRunNowRunner{runID: "run-r2", onStarted: true, resultData: map[string]any{"score": 70, "level": "success", "hardFailure": false}}
+	runner := &fakeRunNowRunner{runID: "run-r2", onStarted: true, resultData: map[string]any{"score": 70, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "success", "hardFailure": false}}
 	service, _ := wbNewRunNowService(t, db, store, runner)
 	recovery, err := NewBusinessRecoveryApplier(db)
 	if err != nil {
@@ -946,7 +946,7 @@ func TestRestoreSchedulePenaltiesSkipsOnConcurrentAccountChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := enforcer.Apply(context.Background(), QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-penalty", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "1", AccountConfigRevision: "4", ScheduleID: "sch", Action: "quality_isolate", Score: 20, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", OccurredAt: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
+	if _, err := enforcer.Apply(context.Background(), QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-penalty", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "1", AccountConfigRevision: "4", ScheduleID: "sch", Action: "quality_isolate", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", OccurredAt: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
 		t.Fatalf("real Apply must create the penalty: %v", err)
 	}
 	// 执行窗口内并发修改：人工把 quality_isolated 账户改回 active 并推进
@@ -1007,15 +1007,15 @@ func TestScheduleExecutionStatePriority(t *testing.T) {
 }
 
 type fakeRunScoreReader struct {
-	scores map[string]int
+	scores map[string]*int
 	err    error
 }
 
-func (f fakeRunScoreReader) RunScoresByIDs(_ context.Context, ids []string) (map[string]int, error) {
+func (f fakeRunScoreReader) RunScoresByIDs(_ context.Context, ids []string) (map[string]*int, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
-	out := map[string]int{}
+	out := map[string]*int{}
 	for _, id := range ids {
 		if score, ok := f.scores[id]; ok {
 			out[id] = score
@@ -1048,7 +1048,7 @@ func TestBusinessQualityManagerListExecutionStateAndScore(t *testing.T) {
 	if _, err := db.Exec(`UPDATE model_quality_schedules SET last_run_id='run-scored' WHERE id='sch-enabled'`); err != nil {
 		t.Fatal(err)
 	}
-	manager.SetRunScoreReader(fakeRunScoreReader{scores: map[string]int{"run-scored": 0}})
+	manager.SetRunScoreReader(fakeRunScoreReader{scores: map[string]*int{"run-scored": ptrInt(0)}})
 	list, err := manager.ListSchedules(context.Background(), "sys", 1, 50)
 	if err != nil {
 		t.Fatal(err)
@@ -1069,7 +1069,7 @@ func TestBusinessQualityManagerListExecutionStateAndScore(t *testing.T) {
 		t.Fatalf("blocked account status snapshot=%+v", states["sch-blocked"].AccountStatus)
 	}
 	if states["sch-enabled"].LastRunScore == nil || *states["sch-enabled"].LastRunScore != 0 {
-		t.Fatalf("score 0 must survive pointer+omitempty encoding: %+v", states["sch-enabled"].LastRunScore)
+		t.Fatalf("score 0 must survive pointer encoding: %+v", states["sch-enabled"].LastRunScore)
 	}
 	if states["sch-paused"].LastRunScore != nil {
 		t.Fatalf("missing run must yield nil score: %+v", states["sch-paused"].LastRunScore)
@@ -1104,7 +1104,7 @@ func TestStoreRunScoresByIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(scores) != 2 || scores["run-a"] != 90 || scores["run-b"] != 0 {
+	if len(scores) != 2 || scores["run-a"] == nil || *scores["run-a"] != 90 || scores["run-b"] == nil || *scores["run-b"] != 0 {
 		t.Fatalf("scores=%+v", scores)
 	}
 	if scores, err = store.RunScoresByIDs(context.Background(), nil); err != nil || len(scores) != 0 {

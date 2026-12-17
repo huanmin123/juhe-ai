@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckactive"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
 
@@ -565,9 +565,9 @@ func (s *BusinessSchedulerSource) bind(text string) string {
 }
 func probeSetForProfile(profile string) string {
 	if profile == "full" {
-		return modelcheckprofile.ProbeSetVersion
+		return modelcheckprotocol.ProbeSetVersion
 	}
-	return modelcheckprofile.QuickProbeSetVersion
+	return modelcheckprotocol.QuickProbeSetVersion
 }
 
 var _ SchedulerSource = (*BusinessSchedulerSource)(nil)
@@ -980,7 +980,7 @@ func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID c
 	finishedAt := s.now()
 	// D4：仅 schedule_now 且完成的 run 走立即复测恢复；quick/full 的达标
 	// 门槛复用调度恢复的同一判定。
-	if runErr == nil && result.Status == string(RunCompleted) && s.Restore != nil && runResultRecoveryEligible(result, snapshot.Threshold, snapshot.Profile) {
+	if runErr == nil && result.Status == string(RunCompleted) && s.Restore != nil && runResultRecoveryEligible(result, snapshot.Threshold) {
 		restoreCtx, restoreCancel := context.WithTimeout(runCtx, 30*time.Second)
 		restore, restoreErr := s.Restore.RestoreSchedulePenalties(restoreCtx, SchedulePenaltyRestoreInput{AccountID: snapshot.AccountID, SystemAccountID: snapshot.SystemAccountID, ScheduleID: snapshot.ScheduleID, RunID: result.RunID, OccurredAt: finishedAt})
 		restoreCancel()

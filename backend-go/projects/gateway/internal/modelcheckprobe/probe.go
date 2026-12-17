@@ -6,8 +6,6 @@ package modelcheckprobe
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +18,7 @@ import (
 	"time"
 
 	keymodelruntime "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/key_model_runtime"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 )
 
@@ -37,7 +35,7 @@ type Request struct {
 	// not an undeclared substitution.
 	RequestModel        string
 	ModelMappingApplied bool
-	Protocol            modelcheckprofile.Protocol
+	Protocol            modelcheckprotocol.Protocol
 	// EndpointMode is the immutable Business health-check request shape. It
 	// remains explicit so callers do not infer a path from protocol alone.
 	EndpointMode string
@@ -127,23 +125,23 @@ type ClientDispatcherPort interface {
 	DispatchWithClient(context.Context, *http.Request, keymodelruntime.Capability, string, *http.Client) (response *http.Response, settle func(success bool), err error)
 }
 
-func BuildBasic(protocol modelcheckprofile.Protocol, model, prompt string, stream bool) (Request, error) {
+func BuildBasic(protocol modelcheckprotocol.Protocol, model, prompt string, stream bool) (Request, error) {
 	if strings.TrimSpace(model) == "" || strings.TrimSpace(prompt) == "" {
 		return Request{}, errors.New("J3b probe model and prompt are required")
 	}
 	var path string
 	var payload any
 	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIResponses:
+	case modelcheckprotocol.ProtocolOpenAIResponses:
 		path = "/v1/responses"
 		payload = map[string]any{"model": model, "input": prompt, "instructions": "You are a model capability checker. Follow the requested output exactly.", "max_output_tokens": upstreamenvelope.DefaultProbeOutputTokens, "stream": stream, "store": false}
-	case modelcheckprofile.ProtocolOpenAIChat:
+	case modelcheckprotocol.ProtocolOpenAIChat:
 		path = "/v1/chat/completions"
 		payload = map[string]any{"model": model, "messages": []any{map[string]any{"role": "user", "content": prompt}}, "max_tokens": upstreamenvelope.DefaultProbeOutputTokens, "stream": stream}
-	case modelcheckprofile.ProtocolAnthropic:
+	case modelcheckprotocol.ProtocolAnthropic:
 		path = "/v1/messages"
 		payload = map[string]any{"model": model, "messages": []any{map[string]any{"role": "user", "content": prompt}}, "max_tokens": upstreamenvelope.DefaultProbeOutputTokens, "stream": stream}
-	case modelcheckprofile.ProtocolGeminiNative:
+	case modelcheckprotocol.ProtocolGeminiNative:
 		action := "generateContent"
 		if stream {
 			action = "streamGenerateContent"
@@ -160,21 +158,21 @@ func BuildBasic(protocol modelcheckprofile.Protocol, model, prompt string, strea
 	if err != nil {
 		return Request{}, err
 	}
-	return Request{Path: path, ExpectedModel: model, Protocol: protocol, EndpointMode: modelcheckprofile.EndpointModeForProtocol(protocol, stream), Body: body}, nil
+	return Request{Path: path, ExpectedModel: model, Protocol: protocol, EndpointMode: modelcheckprotocol.EndpointModeForProtocol(protocol, stream), Body: body}, nil
 }
 
 // BuildBasicForEndpointMode builds the same bounded probe using the explicit
 // account health-check mode. Unsupported modes fail closed instead of being
 // rewritten to a different protocol or path.
-func BuildBasicForEndpointMode(protocol modelcheckprofile.Protocol, model, prompt, endpointMode string) (Request, error) {
+func BuildBasicForEndpointMode(protocol modelcheckprotocol.Protocol, model, prompt, endpointMode string) (Request, error) {
 	mode := strings.TrimSpace(endpointMode)
 	if mode == "" {
 		return BuildBasic(protocol, model, prompt, false)
 	}
-	if !modelcheckprofile.EndpointModeMatchesProtocol(protocol, mode) {
+	if !modelcheckprotocol.EndpointModeMatchesProtocol(protocol, mode) {
 		return Request{}, fmt.Errorf("J3b probe endpoint mode %q does not match protocol %q", mode, protocol)
 	}
-	request, err := BuildBasic(protocol, model, prompt, modelcheckprofile.EndpointModeIsStreaming(mode))
+	request, err := BuildBasic(protocol, model, prompt, modelcheckprotocol.EndpointModeIsStreaming(mode))
 	if err != nil {
 		return Request{}, err
 	}
@@ -182,7 +180,7 @@ func BuildBasicForEndpointMode(protocol modelcheckprofile.Protocol, model, promp
 	return request, nil
 }
 
-func buildBasicWithEndpointMode(protocol modelcheckprofile.Protocol, model, prompt string, stream bool, endpointMode string) (Request, error) {
+func buildBasicWithEndpointMode(protocol modelcheckprotocol.Protocol, model, prompt string, stream bool, endpointMode string) (Request, error) {
 	if strings.TrimSpace(endpointMode) != "" {
 		return BuildBasicForEndpointMode(protocol, model, prompt, endpointMode)
 	}
@@ -192,10 +190,10 @@ func buildBasicWithEndpointMode(protocol modelcheckprofile.Protocol, model, prom
 // buildBasicWithTunings 构造各探针族的请求并统一应用输出预算下限
 // （upstreamenvelope.DefaultProbeOutputTokens = 1024，信封统一设计 §4.3、
 // BUG-0308 扩展裁决 2026-10-11）：生产实证 min-100 类中转会拒绝一切更小的
-// 预算（protocol_basic 16、structured_output 64 先后 400），且思考模型会
+// 预算（protocol_basic 与短答辅助探针的小预算先后 400），且思考模型会
 // 把小预算耗尽在推理上输出为空。探针族调用方的语义预算只会被抬升到该
 // 下限，不会被压低；预算是上限不是计费值。
-func buildBasicWithTunings(protocol modelcheckprofile.Protocol, model, prompt, endpointMode string, stream bool, maxOutputTokens int, temperature float64) (Request, error) {
+func buildBasicWithTunings(protocol modelcheckprotocol.Protocol, model, prompt, endpointMode string, stream bool, maxOutputTokens int, temperature float64) (Request, error) {
 	if maxOutputTokens < upstreamenvelope.DefaultProbeOutputTokens {
 		maxOutputTokens = upstreamenvelope.DefaultProbeOutputTokens
 	}
@@ -208,15 +206,15 @@ func buildBasicWithTunings(protocol modelcheckprofile.Protocol, model, prompt, e
 		return Request{}, err
 	}
 	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIResponses:
+	case modelcheckprotocol.ProtocolOpenAIResponses:
 		payload["max_output_tokens"] = maxOutputTokens
 		payload["temperature"] = temperature
-	case modelcheckprofile.ProtocolOpenAIChat:
+	case modelcheckprotocol.ProtocolOpenAIChat:
 		payload["max_tokens"] = maxOutputTokens
 		payload["temperature"] = temperature
-	case modelcheckprofile.ProtocolAnthropic:
+	case modelcheckprotocol.ProtocolAnthropic:
 		payload["max_tokens"] = maxOutputTokens
-	case modelcheckprofile.ProtocolGeminiNative:
+	case modelcheckprotocol.ProtocolGeminiNative:
 		generation, _ := payload["generationConfig"].(map[string]any)
 		if generation == nil {
 			generation = map[string]any{}
@@ -224,183 +222,6 @@ func buildBasicWithTunings(protocol modelcheckprofile.Protocol, model, prompt, e
 		generation["maxOutputTokens"] = maxOutputTokens
 		generation["temperature"] = temperature
 		payload["generationConfig"] = generation
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return Request{}, err
-	}
-	request.Body = body
-	return request, nil
-}
-
-// BuildStructured creates the protocol-native JSON-schema probe. The schema
-// is deliberately small and stable so the result can be evaluated without
-// persisting provider response bytes.
-// applyStructuredToolTunings pins the Node sampling defaults on the generic
-// structured/tool bodies: temperature 0 for responses/chat/gemini (Anthropic
-// is sent verbatim) and the Node 64/128-token budgets.
-func applyStructuredToolTunings(payload map[string]any, protocol modelcheckprofile.Protocol) {
-	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIResponses, modelcheckprofile.ProtocolOpenAIChat:
-		payload["temperature"] = 0
-	case modelcheckprofile.ProtocolGeminiNative:
-		generation, _ := payload["generationConfig"].(map[string]any)
-		if generation == nil {
-			generation = map[string]any{}
-		}
-		generation["temperature"] = 0
-		generation["maxOutputTokens"] = upstreamenvelope.DefaultProbeOutputTokens
-		payload["generationConfig"] = generation
-	}
-}
-
-func BuildStructured(protocol modelcheckprofile.Protocol, model string, stream bool) (Request, error) {
-	request, err := BuildBasic(protocol, model, `Return {"status":"ok","value":7} as JSON.`, stream)
-	if err != nil {
-		return Request{}, err
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(request.Body, &payload); err != nil {
-		return Request{}, err
-	}
-	applyStructuredToolTunings(payload, protocol)
-	schema := map[string]any{
-		"type": "object", "additionalProperties": false,
-		"properties": map[string]any{
-			"status": map[string]any{"type": "string", "enum": []string{"ok"}},
-			"value":  map[string]any{"type": "integer"},
-		},
-		"required": []string{"status", "value"},
-	}
-	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIResponses:
-		payload["text"] = map[string]any{"format": map[string]any{"type": "json_schema", "name": "model_check_structured_output", "strict": true, "schema": schema}}
-	case modelcheckprofile.ProtocolOpenAIChat:
-		payload["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "model_check_structured_output", "strict": true, "schema": schema}}
-	case modelcheckprofile.ProtocolGeminiNative:
-		payload["generationConfig"] = map[string]any{"maxOutputTokens": upstreamenvelope.DefaultProbeOutputTokens, "temperature": 0, "responseMimeType": "application/json", "responseSchema": map[string]any{
-			"type": "OBJECT", "properties": map[string]any{
-				"status": map[string]any{"type": "STRING", "enum": []string{"ok"}},
-				"value":  map[string]any{"type": "INTEGER"},
-			}, "required": []string{"status", "value"},
-		}}
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return Request{}, err
-	}
-	request.Body = body
-	return request, nil
-}
-
-func BuildStructuredForEndpointMode(protocol modelcheckprofile.Protocol, model, endpointMode string) (Request, error) {
-	request, err := BuildBasicForEndpointMode(protocol, model, `Return {"status":"ok","value":7} as JSON.`, endpointMode)
-	if err != nil {
-		return Request{}, err
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(request.Body, &payload); err != nil {
-		return Request{}, err
-	}
-	applyStructuredToolTunings(payload, protocol)
-	schema := map[string]any{
-		"type": "object", "additionalProperties": false,
-		"properties": map[string]any{
-			"status": map[string]any{"type": "string", "enum": []string{"ok"}},
-			"value":  map[string]any{"type": "integer"},
-		},
-		"required": []string{"status", "value"},
-	}
-	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIResponses:
-		payload["text"] = map[string]any{"format": map[string]any{"type": "json_schema", "name": "model_check_structured_output", "strict": true, "schema": schema}}
-	case modelcheckprofile.ProtocolOpenAIChat:
-		payload["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "model_check_structured_output", "strict": true, "schema": schema}}
-	case modelcheckprofile.ProtocolGeminiNative:
-		payload["generationConfig"] = map[string]any{"maxOutputTokens": upstreamenvelope.DefaultProbeOutputTokens, "temperature": 0, "responseMimeType": "application/json", "responseSchema": map[string]any{
-			"type": "OBJECT", "properties": map[string]any{
-				"status": map[string]any{"type": "STRING", "enum": []string{"ok"}},
-				"value":  map[string]any{"type": "INTEGER"},
-			}, "required": []string{"status", "value"},
-		}}
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return Request{}, err
-	}
-	request.Body = body
-	return request, nil
-}
-
-// BuildTool creates a forced function/tool call probe using each provider's
-// native request shape.
-func BuildTool(protocol modelcheckprofile.Protocol, model string, stream bool) (Request, error) {
-	request, err := BuildBasic(protocol, model, `Call the provided function with code "ok" and count 1.`, stream)
-	if err != nil {
-		return Request{}, err
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(request.Body, &payload); err != nil {
-		return Request{}, err
-	}
-	applyStructuredToolTunings(payload, protocol)
-	parameters := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
-		"code": map[string]any{"type": "string"}, "count": map[string]any{"type": "integer"},
-	}, "required": []string{"code", "count"}}
-	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIResponses:
-		payload["tools"] = []any{map[string]any{"type": "function", "name": "record_model_check", "description": "Record a model check marker.", "parameters": parameters}}
-		payload["tool_choice"] = map[string]any{"type": "function", "name": "record_model_check"}
-	case modelcheckprofile.ProtocolOpenAIChat:
-		payload["tools"] = []any{map[string]any{"type": "function", "function": map[string]any{"name": "record_model_check", "description": "Record a model check marker.", "parameters": parameters}}}
-		payload["tool_choice"] = map[string]any{"type": "function", "function": map[string]any{"name": "record_model_check"}}
-	case modelcheckprofile.ProtocolAnthropic:
-		payload["tools"] = []any{map[string]any{"name": "record_model_check", "description": "Record a model check marker.", "input_schema": parameters}}
-		payload["tool_choice"] = map[string]any{"type": "tool", "name": "record_model_check"}
-	case modelcheckprofile.ProtocolGeminiNative:
-		payload["tools"] = []any{map[string]any{"functionDeclarations": []any{map[string]any{
-			"name": "record_model_check", "description": "Record a model check marker.",
-			"parameters": map[string]any{"type": "OBJECT", "properties": map[string]any{"code": map[string]any{"type": "STRING"}, "count": map[string]any{"type": "INTEGER"}}, "required": []string{"code", "count"}},
-		}}}}
-		payload["toolConfig"] = map[string]any{"functionCallingConfig": map[string]any{"mode": "ANY", "allowedFunctionNames": []string{"record_model_check"}}}
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return Request{}, err
-	}
-	request.Body = body
-	return request, nil
-}
-
-func BuildToolForEndpointMode(protocol modelcheckprofile.Protocol, model, endpointMode string) (Request, error) {
-	request, err := BuildBasicForEndpointMode(protocol, model, `Call the provided function with code "ok" and count 1.`, endpointMode)
-	if err != nil {
-		return Request{}, err
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(request.Body, &payload); err != nil {
-		return Request{}, err
-	}
-	applyStructuredToolTunings(payload, protocol)
-	parameters := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
-		"code": map[string]any{"type": "string"}, "count": map[string]any{"type": "integer"},
-	}, "required": []string{"code", "count"}}
-	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIResponses:
-		payload["tools"] = []any{map[string]any{"type": "function", "name": "record_model_check", "description": "Record a model check marker.", "parameters": parameters}}
-		payload["tool_choice"] = map[string]any{"type": "function", "name": "record_model_check"}
-	case modelcheckprofile.ProtocolOpenAIChat:
-		payload["tools"] = []any{map[string]any{"type": "function", "function": map[string]any{"name": "record_model_check", "description": "Record a model check marker.", "parameters": parameters}}}
-		payload["tool_choice"] = map[string]any{"type": "function", "function": map[string]any{"name": "record_model_check"}}
-	case modelcheckprofile.ProtocolAnthropic:
-		payload["tools"] = []any{map[string]any{"name": "record_model_check", "description": "Record a model check marker.", "input_schema": parameters}}
-		payload["tool_choice"] = map[string]any{"type": "tool", "name": "record_model_check"}
-	case modelcheckprofile.ProtocolGeminiNative:
-		payload["tools"] = []any{map[string]any{"functionDeclarations": []any{map[string]any{
-			"name": "record_model_check", "description": "Record a model check marker.",
-			"parameters": map[string]any{"type": "OBJECT", "properties": map[string]any{"code": map[string]any{"type": "STRING"}, "count": map[string]any{"type": "INTEGER"}}, "required": []string{"code", "count"}},
-		}}}}
-		payload["toolConfig"] = map[string]any{"functionCallingConfig": map[string]any{"mode": "ANY", "allowedFunctionNames": []string{"record_model_check"}}}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -691,7 +512,7 @@ func readResponseBodyWithChunk(body io.Reader, maxBytes int64, requestCtx contex
 // 终态证据按协议统一判定（chat [DONE]/finish_reason、anthropic
 // message_stop、gemini finishReason、responses completed），避免
 // [DONE]/message_stop 后的尾部读错误被误判为截断。
-func responseBodyIsSemanticallyComplete(protocol modelcheckprofile.Protocol, body []byte, parseErrorMessage string) bool {
+func responseBodyIsSemanticallyComplete(protocol modelcheckprotocol.Protocol, body []byte, parseErrorMessage string) bool {
 	if parseErrorMessage != "" {
 		return false
 	}
@@ -756,10 +577,10 @@ func buildAPIKeyRequest(ctx context.Context, request Request, options Options, h
 // 只需协议族，openai 系共用同一分支；同协议 JSON/SSE 端点共享 catalog 路径
 // 模板，唯一路径分叉 gemini 的 alt=sse 就在请求路径里）。
 func resolveAPIKeyEndpointMode(request Request) upstreamenvelope.EndpointMode {
-	if mode := strings.TrimSpace(request.EndpointMode); mode != "" && modelcheckprofile.EndpointModeMatchesProtocol(request.Protocol, mode) {
+	if mode := strings.TrimSpace(request.EndpointMode); mode != "" && modelcheckprotocol.EndpointModeMatchesProtocol(request.Protocol, mode) {
 		return upstreamenvelope.EndpointMode(mode)
 	}
-	if mode := modelcheckprofile.EndpointModeForProtocol(request.Protocol, strings.Contains(request.Path, "alt=sse")); mode != "" {
+	if mode := modelcheckprotocol.EndpointModeForProtocol(request.Protocol, strings.Contains(request.Path, "alt=sse")); mode != "" {
 		return upstreamenvelope.EndpointMode(mode)
 	}
 	return upstreamenvelope.ModeChatJSON
@@ -833,7 +654,7 @@ func callerExtraHeaders(headers http.Header) map[string]string {
 	return extra
 }
 
-func parseResponse(protocol modelcheckprofile.Protocol, body []byte) (string, string, map[string]any, map[string]any) {
+func parseResponse(protocol modelcheckprotocol.Protocol, body []byte) (string, string, map[string]any, map[string]any) {
 	model, output, usage, value, _ := parseResponseDetailed(protocol, body)
 	return model, output, usage, value
 }
@@ -842,7 +663,7 @@ func parseResponse(protocol modelcheckprofile.Protocol, body []byte) (string, st
 // particular, an early valid SSE event must not hide a later failure envelope.
 // The final string is a protocol-level error message, distinct from transport
 // errors handled by Execute.
-func parseResponseDetailed(protocol modelcheckprofile.Protocol, body []byte) (string, string, map[string]any, map[string]any, string) {
+func parseResponseDetailed(protocol modelcheckprotocol.Protocol, body []byte) (string, string, map[string]any, map[string]any, string) {
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(body, []byte{0xef, 0xbb, 0xbf}))
 	var directValue map[string]any
 	if json.Unmarshal(trimmed, &directValue) == nil && directValue != nil {
@@ -851,7 +672,7 @@ func parseResponseDetailed(protocol modelcheckprofile.Protocol, body []byte) (st
 		// Responses 非流式体同样用顶层 status 表达协议完成态：显式非
 		// completed（incomplete/failed）是失败定论，不能因 HTTP 200 与
 		// 文本非空冒充成功。
-		if errorMessage == "" && protocol == modelcheckprofile.ProtocolOpenAIResponses {
+		if errorMessage == "" && protocol == modelcheckprotocol.ProtocolOpenAIResponses {
 			if status := asString(parsed["status"]); status != "" && status != "completed" {
 				errorMessage = "response.status " + status
 			}
@@ -1009,9 +830,9 @@ func parseSSEResponseEvents(body []byte) []sseResponseEvent {
 // 四条 SSE 臂（chat_sse / messages_sse / generate_content_sse /
 // responses_sse）统一校验；非 SSE 形态（完整 JSON）只在 body 是可解析 JSON
 // 对象时豁免，空体、仅注释或仅空 data: 行没有可解析载荷，不能据此视为完整。
-func sseStreamTerminalEventSeen(protocol modelcheckprofile.Protocol, body []byte) bool {
+func sseStreamTerminalEventSeen(protocol modelcheckprotocol.Protocol, body []byte) bool {
 	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIChat, modelcheckprofile.ProtocolAnthropic, modelcheckprofile.ProtocolGeminiNative, modelcheckprofile.ProtocolOpenAIResponses:
+	case modelcheckprotocol.ProtocolOpenAIChat, modelcheckprotocol.ProtocolAnthropic, modelcheckprotocol.ProtocolGeminiNative, modelcheckprotocol.ProtocolOpenAIResponses:
 	default:
 		return true
 	}
@@ -1021,7 +842,7 @@ func sseStreamTerminalEventSeen(protocol modelcheckprofile.Protocol, body []byte
 	}
 	for _, event := range events {
 		switch protocol {
-		case modelcheckprofile.ProtocolOpenAIChat:
+		case modelcheckprotocol.ProtocolOpenAIChat:
 			if event.done {
 				return true
 			}
@@ -1030,20 +851,20 @@ func sseStreamTerminalEventSeen(protocol modelcheckprofile.Protocol, body []byte
 					return true
 				}
 			}
-		case modelcheckprofile.ProtocolAnthropic:
+		case modelcheckprotocol.ProtocolAnthropic:
 			if strings.TrimSpace(event.event) == "message_stop" {
 				return true
 			}
 			if asString(event.payload["type"]) == "message_stop" {
 				return true
 			}
-		case modelcheckprofile.ProtocolGeminiNative:
+		case modelcheckprotocol.ProtocolGeminiNative:
 			for _, candidate := range listValue(event.payload["candidates"]) {
 				if strings.TrimSpace(asString(mapValue(candidate)["finishReason"])) != "" {
 					return true
 				}
 			}
-		case modelcheckprofile.ProtocolOpenAIResponses:
+		case modelcheckprotocol.ProtocolOpenAIResponses:
 			typeName := strings.TrimSpace(asString(event.payload["type"]))
 			if typeName == "" {
 				typeName = event.event
@@ -1067,7 +888,7 @@ func responseBodyIsCompleteJSON(body []byte) bool {
 	return json.Unmarshal(trimmed, &value) == nil && value != nil
 }
 
-func parseJSONResponse(protocol modelcheckprofile.Protocol, body []byte) (string, string, map[string]any, map[string]any) {
+func parseJSONResponse(protocol modelcheckprotocol.Protocol, body []byte) (string, string, map[string]any, map[string]any) {
 	var value map[string]any
 	if json.Unmarshal(body, &value) != nil {
 		return "", strings.TrimSpace(string(body)), nil, nil
@@ -1080,7 +901,7 @@ func parseJSONResponse(protocol modelcheckprofile.Protocol, body []byte) (string
 			}
 		}
 	}
-	if protocol == modelcheckprofile.ProtocolOpenAIChat {
+	if protocol == modelcheckprotocol.ProtocolOpenAIChat {
 		if choices, ok := value["choices"].([]any); ok && len(choices) > 0 {
 			if choice, ok := choices[0].(map[string]any); ok {
 				if message, ok := choice["message"].(map[string]any); ok {
@@ -1090,7 +911,7 @@ func parseJSONResponse(protocol modelcheckprofile.Protocol, body []byte) (string
 			}
 		}
 	}
-	if protocol == modelcheckprofile.ProtocolAnthropic {
+	if protocol == modelcheckprotocol.ProtocolAnthropic {
 		for _, entry := range listValue(value["content"]) {
 			if record, ok := entry.(map[string]any); ok && record["type"] == "text" {
 				output, _ := record["text"].(string)
@@ -1098,7 +919,7 @@ func parseJSONResponse(protocol modelcheckprofile.Protocol, body []byte) (string
 			}
 		}
 	}
-	if protocol == modelcheckprofile.ProtocolGeminiNative {
+	if protocol == modelcheckprotocol.ProtocolGeminiNative {
 		for _, candidate := range listValue(value["candidates"]) {
 			candidateRecord, _ := candidate.(map[string]any)
 			content, _ := candidateRecord["content"].(map[string]any)
@@ -1130,9 +951,9 @@ func parseJSONResponse(protocol modelcheckprofile.Protocol, body []byte) (string
 	return model, output, mapValue(value["usage"]), value
 }
 
-func parseSSEEventOutput(protocol modelcheckprofile.Protocol, payload map[string]any) string {
+func parseSSEEventOutput(protocol modelcheckprotocol.Protocol, payload map[string]any) string {
 	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIResponses:
+	case modelcheckprotocol.ProtocolOpenAIResponses:
 		// Responses 的 reasoning 增量（reasoning_summary_text.delta /
 		// reasoning_text.delta 等）是推理痕迹，不得并入判分 Output；只有
 		// 事件名承载类型（type 为空）或 response.output_text.* 的文本增量
@@ -1145,7 +966,7 @@ func parseSSEEventOutput(protocol modelcheckprofile.Protocol, payload map[string
 			return asString(payload["delta"]) + asString(payload["text"])
 		}
 		return ""
-	case modelcheckprofile.ProtocolOpenAIChat:
+	case modelcheckprotocol.ProtocolOpenAIChat:
 		// reasoning_content 是推理痕迹，不并入判分 Output（refusal 保持并入
 		// 的既有口径）：思考模型的 delta 推理流不得参与判分。
 		var parts []string
@@ -1157,7 +978,7 @@ func parseSSEEventOutput(protocol modelcheckprofile.Protocol, payload map[string
 			}
 		}
 		return strings.TrimSpace(strings.Join(parts, ""))
-	case modelcheckprofile.ProtocolAnthropic:
+	case modelcheckprotocol.ProtocolAnthropic:
 		return asString(mapValue(payload["delta"])["text"])
 	default:
 		return ""
@@ -1220,7 +1041,7 @@ func isResponseTerminalEvent(eventType string, payload map[string]any) bool {
 	return asString(response["status"]) == "completed"
 }
 
-func responseValueHasEvidence(protocol modelcheckprofile.Protocol, value map[string]any) bool {
+func responseValueHasEvidence(protocol modelcheckprotocol.Protocol, value map[string]any) bool {
 	if value == nil {
 		return false
 	}
@@ -1228,11 +1049,11 @@ func responseValueHasEvidence(protocol modelcheckprofile.Protocol, value map[str
 		return true
 	}
 	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIChat:
+	case modelcheckprotocol.ProtocolOpenAIChat:
 		return len(listValue(value["choices"])) > 0
-	case modelcheckprofile.ProtocolAnthropic:
+	case modelcheckprotocol.ProtocolAnthropic:
 		return len(listValue(value["content"])) > 0
-	case modelcheckprofile.ProtocolGeminiNative:
+	case modelcheckprotocol.ProtocolGeminiNative:
 		return len(listValue(value["candidates"])) > 0
 	default:
 		return len(listValue(value["output"])) > 0
@@ -1242,16 +1063,6 @@ func responseValueHasEvidence(protocol modelcheckprofile.Protocol, value map[str
 func asString(value any) string {
 	text, _ := value.(string)
 	return strings.TrimSpace(text)
-}
-
-func codexUUID() (string, error) {
-	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", err
-	}
-	value[6] = (value[6] & 0x0f) | 0x40
-	value[8] = (value[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%s-%s-%s-%s-%s", hex.EncodeToString(value[0:4]), hex.EncodeToString(value[4:6]), hex.EncodeToString(value[6:8]), hex.EncodeToString(value[8:10]), hex.EncodeToString(value[10:16])), nil
 }
 
 func listValue(value any) []any {

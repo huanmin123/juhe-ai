@@ -1,7 +1,8 @@
 package modelcheckprobe
 
-// w11e modelcheckprobe 错误臂：核心探测终止短路、协议范围跳过、纯函数
-// 分支（错误消息提取、UUID、随机 token nonce、分布相似度、重试证据）。
+// w11e modelcheckprobe 错误臂：核心探测终止短路、纯函数分支（错误消息提取、
+// 分布相似度、重试证据）。2026-12-17 通用化改造后 token/长上下文/structured/
+// tool 家族与 protocolScopedSkip 已删除，相关臂测试随之收窄。
 
 import (
 	"context"
@@ -11,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // w11eStaticTransport 返回固定状态码与响应体。
@@ -29,8 +30,7 @@ func TestW11ERunSuiteTerminalShortCircuits(t *testing.T) {
 	terminal := &w11eStaticTransport{status: http.StatusBadGateway, body: `{"error":{"message":"upstream unavailable"}}`}
 	items, err := RunSuite(context.Background(), Suite{
 		Endpoint: "https://w11e.invalid", Client: &http.Client{Transport: terminal},
-		Model: "gpt-5.6-sol", Profile: "quick", Protocol: modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer: deterministicTokenizer{},
+		Model: "gpt-5.6-sol", Profile: "quick", Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -47,28 +47,24 @@ func TestW11ERunSuiteTerminalShortCircuits(t *testing.T) {
 	if usage.Kind == "" {
 		t.Fatalf("终止短路必须包含 usage 证据: %+v", items)
 	}
-	// 非 Responses 协议：token 探测按协议范围跳过。
+	// 通用化契约：任何协议都不再产出 token/长上下文/structured/tool 家族。
 	skip := &w11eStaticTransport{status: http.StatusOK, body: `{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`}
 	items, err = RunSuite(context.Background(), Suite{
 		Endpoint: "https://w11e.invalid", Client: &http.Client{Transport: skip},
-		Model: "deepseek-v4-flash", Profile: "quick", Protocol: modelcheckprofile.ProtocolOpenAIChat,
-		Tokenizer: deterministicTokenizer{},
+		Model: "deepseek-v4-flash", Profile: "quick", Protocol: modelcheckprotocol.ProtocolOpenAIChat,
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var tokenSkip Evaluation
 	for _, item := range items {
-		if item.Kind == "token_integrity" {
-			tokenSkip = item
+		switch item.Kind {
+		case "token_integrity", "long_context", "structured_output", "tool_calling":
+			t.Fatalf("已删除家族不得再产出: %+v", items)
 		}
-	}
-	if tokenSkip.Kind == "" || tokenSkip.Status != "skipped" {
-		t.Fatalf("非 Responses 协议必须跳过 token 探测: %+v", items)
 	}
 }
 
-func TestW11EErrorValueMessageAndUUIDArms(t *testing.T) {
+func TestW11EErrorValueMessageArms(t *testing.T) {
 	if got := errorValueMessage("direct"); got != "direct" {
 		t.Fatalf("直连消息=%q", got)
 	}
@@ -92,18 +88,6 @@ func TestW11EErrorValueMessageAndUUIDArms(t *testing.T) {
 	}
 	if !isFailureEvent("response.failed") || !isFailureEvent("response.incomplete") || !isFailureEvent("error") || isFailureEvent("response.completed") {
 		t.Fatal("失败事件判定错误")
-	}
-	// W2 F3 接线后 mustHeaderUUID 随 normalizeOpenAIOAuthCodexRequest 删除，
-	// 身份 UUID 生成收敛到 newCodexIdentity/codexUUID 单点。
-	if _, uuidErr := codexUUID(); uuidErr != nil {
-		t.Fatalf("codexUUID=%v", uuidErr)
-	}
-}
-
-func TestW11ETokenRandomArms(t *testing.T) {
-	tokenNonce, err := randomTokenNonce()
-	if err != nil || tokenNonce == "" {
-		t.Fatalf("token nonce=%q err=%v", tokenNonce, err)
 	}
 }
 
@@ -156,7 +140,7 @@ func TestW11ERetryAndEvidenceArms(t *testing.T) {
 	}
 	// A single phase-budget timeout must still expose the attempt detail even
 	// though no retry happened; an ordinary single-attempt quality result keeps
-	// the historical no-attempts shape so the UI keeps rendering its score.
+	// the historical no-attempts shape so the UI keeps rendering its evidence.
 	withTimeout := withRetryEvidence(Evaluation{Kind: "behavior_probe", Status: "skipped", Evidence: map[string]any{}}, Result{
 		HTTPStatus: 200, Incomplete: true, TimeoutPhase: string(TimeoutPhaseFirstSemantic),
 		SemanticResultSeen: false, AttemptDetails: []AttemptDetail{{HTTPStatus: 200, TimeoutPhase: string(TimeoutPhaseFirstSemantic)}},
@@ -175,34 +159,5 @@ func TestW11ERetryAndEvidenceArms(t *testing.T) {
 		if wait := randomRetryWait(); wait < retryWaitMin || wait > retryWaitMax {
 			t.Fatalf("retry wait %v outside [%v,%v]", wait, retryWaitMin, retryWaitMax)
 		}
-	}
-	skip := protocolScopedSkip("token_integrity")
-	if skip.Kind != "token_integrity" || skip.Status != "skipped" {
-		t.Fatalf("协议跳过形态=%+v", skip)
-	}
-}
-
-func TestW11ETokenAndLongContextHelperArms(t *testing.T) {
-	// buildTokenPrompt 目标 token 生成与上界。
-	prompt, tokens, err := buildTokenPrompt(deterministicTokenizer{}, "w11e-prefix", 64)
-	if err != nil || tokens <= 0 || !strings.Contains(prompt, "w11e-prefix") {
-		t.Fatalf("prompt=%q tokens=%d err=%v", prompt, tokens, err)
-	}
-	// 桶对齐检测：不足 4 个非基准样本不触发。
-	if detectsBucketRounding(nil) {
-		t.Fatal("空样本不得检测桶对齐")
-	}
-	// 长上下文提示词构建。
-	definition := LongContextDefinition{Key: "w11e-def", Marker: "W11E_MARKER", TargetInputTokens: 8, MaxOutputTokens: 16}
-	longPrompt, err := buildLongContextPrompt(deterministicTokenizer{}, definition)
-	if err != nil || !strings.Contains(longPrompt, "w11e-def") {
-		t.Fatalf("长上下文 prompt=%q err=%v", longPrompt, err)
-	}
-	tokenizer, err := NewO200kTokenizer()
-	if err != nil {
-		t.Fatalf("o200k tokenizer=%v", err)
-	}
-	if tokenizer.Version() == "" {
-		t.Fatal("tokenizer 版本不可为空")
 	}
 }

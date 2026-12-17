@@ -34,7 +34,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckactive"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckowner"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckquestionbank"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/operationlog"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pgpool"
@@ -449,18 +448,11 @@ func main() {
 		questionTestRunner := modelcheckowner.NewQuestionTestRunner(businessSource.Resolver(), &gatewaydispatch.ProbeAdapter{Dispatcher: &gatewaydispatch.Dispatcher{Client: probeHTTPClient, KeyModel: keyModelGate, Circuit: probeCircuit, DialGuard: probeURLGuard}}, modelCheckTimeouts.Load)
 		questionBankAdmin = modelcheckquestionbank.NewHTTPHandlers(questionBankStore, nil, time.Now, true, questionTestRunner)
 		questionBankSelf = modelcheckquestionbank.NewHTTPHandlers(questionBankStore, nil, time.Now, false, questionTestRunner)
+		quality.SetCredentialSecret(j3bConfig.CredentialSecret)
 		quality.SetQuestionBankVerifier(questionBankStore)
 		schedulerSource := &modelcheckowner.BusinessSchedulerSource{Business: businessConnection.DB, OwnerID: j3bConfig.InstanceID}
 		if schedulerErr := schedulerSource.CheckContract(context.Background()); schedulerErr != nil {
 			fail(fmt.Errorf("verify J3b Gateway scheduler contract: %w", schedulerErr))
-		}
-		tokenizer, tokenizerErr := modelcheckprobe.NewO200kTokenizer()
-		if tokenizerErr != nil {
-			fail(fmt.Errorf("create J3b Gateway tokenizer: %w", tokenizerErr))
-		}
-		modelLimits, modelLimitsErr := modelcheckowner.NewVersionedModelLimits(businessConnection.DB)
-		if modelLimitsErr != nil {
-			fail(fmt.Errorf("create J3b Gateway model-limit source: %w", modelLimitsErr))
 		}
 		healthStatHour, healthStatHourErr := modelcheckowner.LoadBusinessHealthStatHour(context.Background(), businessConnection.DB)
 		if healthStatHourErr != nil {
@@ -504,8 +496,6 @@ func main() {
 			TimeoutPolicy:     modelCheckTimeouts.Load,
 			Enforcement:       enforcement,
 			Quality:           quality,
-			Tokenizer:         tokenizer,
-			ModelLimits:       modelLimits,
 			HealthStatHour:    healthStatHour,
 			QuestionBankAdmin: questionBankAdmin,
 			QuestionBankSelf:  questionBankSelf,

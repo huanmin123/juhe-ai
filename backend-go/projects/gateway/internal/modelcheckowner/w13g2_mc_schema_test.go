@@ -5,7 +5,6 @@ package modelcheckowner
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"testing"
 	"time"
 
@@ -154,14 +153,6 @@ func TestW13g2McQueryGuards(t *testing.T) {
 	}
 }
 
-// TestW13g2McCutoverEvidenceArms 覆盖 cutover_evidence 的错误分支
-// （verifyConfiguredBackupArtifact 68.8%）。
-func TestW13g2McCutoverEvidenceArms(t *testing.T) {
-	s, _ := w13g2McFailStore(t)
-	_ = s
-	// verifyConfiguredBackupArtifact 的错误输入路径经 config 校验覆盖；
-	// 空实现占位由 config_test 覆盖，此处补守卫。
-	if err := func() error { return errors.New("placeholder") }(); err == nil {
-		t.Fatal("占位")
-	}
-}
+// TestW13g2McCutoverEvidenceArms 已删除：原用例只创建空库并断言自造的
+// placeholder 错误，未调用 verifyConfiguredBackupArtifact；真实错误输入路径
+// 由 config_test 覆盖（T400 ④ 空心测试清理）。

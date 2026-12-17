@@ -11,26 +11,23 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // TestResolveConfiguredUpstreamModelMappingPreservesFamilies 锁定 7 pair 矩阵
-// 唯一跨族形态：Gemini native 档案下 stream_generate_content → generate_content
-// 流式归一保持 source/upstream family 投影（协议等价，rank 0 同权）。
+// 唯一跨族形态：Gemini native 协议下 stream_generate_content → generate_content
+// 流式归一保持 source/upstream family 投影（协议等价，rank 0 同权）。请求名
+// 是 exact 源映射别名（非支持项成员），仍构成 exact 命中。
 func TestResolveConfiguredUpstreamModelMappingPreservesFamilies(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gemini", "profile_gemini_native_v1beta")
-	if !ok {
-		t.Fatal("Gemini native profile is required")
-	}
 	seedMappingSupported(t, db, "acct-1", "gemini-3.1-pro-preview")
 	seedMappingEntry(t, db, "acct-1", "gemini-3.5-flash", "stream_generate_content", "gemini-3.1-pro-preview", "generate_content")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gemini-3.5-flash")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolGeminiNative, "gemini-3.5-flash")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.UpstreamModel != "gemini-3.1-pro-preview" || resolved.SourceEndpointFamily != modelcheckprofile.EndpointStreamGenerate || resolved.UpstreamEndpointFamily != modelcheckprofile.EndpointGenerateContent {
+	if resolved.UpstreamModel != "gemini-3.1-pro-preview" || resolved.SourceEndpointFamily != modelcheckprotocol.EndpointStreamGenerate || resolved.UpstreamEndpointFamily != modelcheckprotocol.EndpointGenerateContent {
 		t.Fatalf("resolution=%+v", resolved)
 	}
 }
@@ -42,13 +39,9 @@ func TestResolveConfiguredUpstreamModelMappingPreservesFamilies(t *testing.T) {
 func TestResolveConfiguredUpstreamModelMappingSkipsUnsupportedCrossFamily(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-terra")
 	seedMappingEntry(t, db, "acct-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "messages")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-sol")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,13 +56,9 @@ func TestResolveConfiguredUpstreamModelMappingSkipsUnsupportedCrossFamily(t *tes
 func TestResolveConfiguredUpstreamModelMappingSkipsRetiredResponsesToChat(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-terra")
 	seedMappingEntry(t, db, "acct-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "chat_completions")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-sol")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,37 +70,29 @@ func TestResolveConfiguredUpstreamModelMappingSkipsRetiredResponsesToChat(t *tes
 func TestResolveConfiguredUpstreamModelMappingAcceptsSameFamily(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-terra")
 	seedMappingEntry(t, db, "acct-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "responses")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-sol")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.UpstreamModel != "gpt-5.6-terra" || resolved.SourceEndpointFamily != modelcheckprofile.EndpointResponses || resolved.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses {
+	if resolved.UpstreamModel != "gpt-5.6-terra" || resolved.SourceEndpointFamily != modelcheckprotocol.EndpointResponses || resolved.UpstreamEndpointFamily != modelcheckprotocol.EndpointResponses {
 		t.Fatalf("resolution=%+v", resolved)
 	}
 }
 
 // TestResolveConfiguredUpstreamModelMappingAppliesWhenSourceIsUndeclared 锁定
-// v27 语义：映射源是自由字符串（不必是支持项），请求模型没有直接支持项时
-// 仍可经映射解析出目标支持项的上游名。
+// v27 语义：映射源是自由字符串（不必是支持项），exact 源映射别名在
+// exact-only 准入下仍构成 exact 命中，可解析出目标支持项的上游名。
 func TestResolveConfiguredUpstreamModelMappingAppliesWhenSourceIsUndeclared(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	seedMappingEntry(t, db, "acct-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "responses")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-sol")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.UpstreamModel != "gpt-5.6-terra" || resolved.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses {
+	if resolved.UpstreamModel != "gpt-5.6-terra" || resolved.UpstreamEndpointFamily != modelcheckprotocol.EndpointResponses {
 		t.Fatalf("mapping must apply when the source model has no direct support item: %+v", resolved)
 	}
 }
@@ -122,74 +103,60 @@ func TestResolveConfiguredUpstreamModelMappingAppliesWhenSourceIsUndeclared(t *t
 func TestResolveConfiguredUpstreamModelMappingDirectSupportPrecedesMapping(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-terra")
 	seedMappingEntry(t, db, "acct-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "responses")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-sol")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.UpstreamModel != "gpt-5.6-sol" || resolved.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses {
+	if resolved.UpstreamModel != "gpt-5.6-sol" || resolved.UpstreamEndpointFamily != modelcheckprotocol.EndpointResponses {
 		t.Fatalf("exact direct support must precede mapping: %+v", resolved)
 	}
 }
 
-func TestResolveConfiguredUpstreamModelMappingAdmitsAccountSupportedCatalogExternalModel(t *testing.T) {
+// TestResolveConfiguredUpstreamModelMappingAdmitsExactSupportedModel 锁定
+// 通用化准入：账户 exact 支持项的任意具体名（无目录概念）直连解析成功，
+// 源/目标 family 由检测协议派生。
+func TestResolveConfiguredUpstreamModelMappingAdmitsExactSupportedModel(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	seedMappingSupported(t, db, "acct-1", "deepseek-v4.1-flash")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "deepseek-v4.1-flash")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "deepseek-v4.1-flash")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.UpstreamModel != "deepseek-v4.1-flash" || resolved.SourceEndpointFamily != modelcheckprofile.EndpointResponses || resolved.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses {
-		t.Fatalf("account-supported catalog-external model must resolve directly: %+v", resolved)
+	if resolved.UpstreamModel != "deepseek-v4.1-flash" || resolved.SourceEndpointFamily != modelcheckprotocol.EndpointResponses || resolved.UpstreamEndpointFamily != modelcheckprotocol.EndpointResponses {
+		t.Fatalf("account-supported exact model must resolve directly: %+v", resolved)
 	}
 }
 
-// TestResolveConfiguredUpstreamModelMappingStillRejectsUnsupportedCatalogExternalModel
-// 锁定未声明 fail closed：目录内外模型只要没有支持项/映射命中即零值 nil。
-func TestResolveConfiguredUpstreamModelMappingStillRejectsUnsupportedCatalogExternalModel(t *testing.T) {
+// TestResolveConfiguredUpstreamModelMappingStillRejectsUnsupportedModel 锁定
+// 未声明 fail closed：模型既不是 exact 支持项也无映射命中即零值 nil。
+func TestResolveConfiguredUpstreamModelMappingStillRejectsUnsupportedModel(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-terra")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "deepseek-v4.1-flash")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "deepseek-v4.1-flash")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resolved.UpstreamModel != "" {
-		t.Fatalf("catalog-external model outside account restriction must stay rejected: %+v", resolved)
+		t.Fatalf("model outside account restriction must stay rejected: %+v", resolved)
 	}
 }
 
 // TestResolveConfiguredUpstreamModelMappingFailsClosedWithoutAnyDeclaration
-// 锁定空账户（无支持项、无映射）对目录内模型同样 fail closed：v27 里目录
-// 门槛不再是准入条件。
+// 锁定空账户（无支持项、无映射）fail closed。
 func TestResolveConfiguredUpstreamModelMappingFailsClosedWithoutAnyDeclaration(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-sol")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resolved.UpstreamModel != "" {
-		t.Fatalf("catalog model without account declaration must fail closed: %+v", resolved)
+		t.Fatalf("model without account declaration must fail closed: %+v", resolved)
 	}
 }
 
@@ -199,14 +166,10 @@ func TestResolveConfiguredUpstreamModelMappingFailsClosedWithoutAnyDeclaration(t
 func TestResolveConfiguredUpstreamModelMappingFailsClosedForPrefixOnlyAccount(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	seedMappingPrefixSupported(t, db, "acct-1", "glm-5-*")
 	// 请求名 'glm-5-air' 命中前缀体（后缀非空）：若没有 exact 锚点门，这里
 	// 本应 prefix 直连命中——用可命中的请求名钉住“门本身”是失败原因。
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "glm-5-air")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "glm-5-air")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,68 +178,58 @@ func TestResolveConfiguredUpstreamModelMappingFailsClosedForPrefixOnlyAccount(t 
 	}
 }
 
-// TestResolveConfiguredUpstreamModelMappingEmptyFamilyProfileFallsBackToExactDirect
-// 锁定空 family 兜底（旧语义保留）：SourceEndpointFamilies 为空的未知画像
-// 用空 family 直探一次——exact 直连仍可解析；映射行源族为空被
-// accountmodel 行准入拒绝（fail closed），不会经映射改写。
-func TestResolveConfiguredUpstreamModelMappingEmptyFamilyProfileFallsBackToExactDirect(t *testing.T) {
+// TestResolveConfiguredUpstreamModelMappingUnknownProtocolFailsClosed 锁定
+// 未知协议 fail closed：检测协议只来自 8 标准文本模式派生（准入保证），未知
+// 协议无源族表，解析不得兜底空 family 直探。
+func TestResolveConfiguredUpstreamModelMappingUnknownProtocolFailsClosed(t *testing.T) {
+	if families := modelcheckprotocol.SourceEndpointFamilies(modelcheckprotocol.Protocol("unknown_protocol")); len(families) != 0 {
+		t.Fatalf("未知协议必须产生空源族表: %v", families)
+	}
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	unknownProfile := modelcheckprofile.ProtocolProfile{ID: "w11e-unknown", Protocol: "unknown_protocol"}
-	if families := modelcheckprofile.SourceEndpointFamilies(unknownProfile); len(families) != 0 {
-		t.Fatalf("未知画像必须产生空源族表: %v", families)
-	}
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", unknownProfile, "gpt-5.6-sol")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.Protocol("unknown_protocol"), "gpt-5.6-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.UpstreamModel != "gpt-5.6-sol" || resolved.SourceEndpointFamily != "" || resolved.UpstreamEndpointFamily != "" {
-		t.Fatalf("empty-family fallback must resolve via exact direct hit: %+v", resolved)
+	if resolved.UpstreamModel != "" || resolved.SourceEndpointFamily != "" || resolved.UpstreamEndpointFamily != "" {
+		t.Fatalf("unknown protocol must fail closed: %+v", resolved)
 	}
 }
 
-// TestResolveConfiguredUpstreamModelMappingPrefixMappingRewritesOutboundName
-// 锁定 prefix 映射替换出站名：源 prefix 模式命中请求时，非空后缀拼接到目标
-// prefix 支持项的模式体，产出具体出站名；family 投影取映射行两族。账户按
-// v27 数据契约先带一个 exact 锚点。
-func TestResolveConfiguredUpstreamModelMappingPrefixMappingRewritesOutboundName(t *testing.T) {
+// TestResolveConfiguredUpstreamModelMappingRejectsPrefixMapping 锁定
+// exact-only 准入（模型检测设计 §5.1）：prefix 源映射命中永不允许作为检测
+// 目标——即使 accountmodel.Resolve 原本允许最长前缀匹配并改写出站名，准入
+// 也必须收敛为未命中。
+func TestResolveConfiguredUpstreamModelMappingRejectsPrefixMapping(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	seedMappingPrefixSupported(t, db, "acct-1", "gpt-5.6-terra-*")
 	seedPrefixMappingEntry(t, db, "acct-1", "glm-5-*", "responses", "gpt-5.6-terra-*", "responses")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "glm-5-air")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "glm-5-air")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.UpstreamModel != "gpt-5.6-terra-air" || resolved.SourceEndpointFamily != modelcheckprofile.EndpointResponses || resolved.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses {
-		t.Fatalf("prefix mapping must splice the suffix onto the target pattern body: %+v", resolved)
+	if resolved.UpstreamModel != "" || resolved.SourceEndpointFamily != "" || resolved.UpstreamEndpointFamily != "" {
+		t.Fatalf("prefix mapping must never be a check target: %+v", resolved)
 	}
 }
 
-// TestResolveConfiguredUpstreamModelMappingPrefixSupportDirectHit 锁定 prefix
-// 支持项直连：请求名命中前缀体且有非空后缀时出站名就是请求名本身（账户带
-// exact 锚点满足数据契约）。
-func TestResolveConfiguredUpstreamModelMappingPrefixSupportDirectHit(t *testing.T) {
+// TestResolveConfiguredUpstreamModelMappingRejectsPrefixSupportDirectHit 锁定
+// exact-only 准入：prefix 支持项直连命中（账户带 exact 锚点满足数据契约）
+// 同样不得作为检测目标。
+func TestResolveConfiguredUpstreamModelMappingRejectsPrefixSupportDirectHit(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	seedMappingPrefixSupported(t, db, "acct-1", "glm-5-*")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "glm-5-air")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "glm-5-air")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.UpstreamModel != "glm-5-air" || resolved.SourceEndpointFamily != modelcheckprofile.EndpointResponses {
-		t.Fatalf("prefix support direct hit must keep the requested name: %+v", resolved)
+	if resolved.UpstreamModel != "" || resolved.SourceEndpointFamily != "" {
+		t.Fatalf("prefix support direct hit must never be a check target: %+v", resolved)
 	}
 }
 
@@ -286,32 +239,40 @@ func TestResolveConfiguredUpstreamModelMappingPrefixSupportDirectHit(t *testing.
 func TestResolveConfiguredUpstreamModelMappingAppliesMappingForCatalogExternalModel(t *testing.T) {
 	db := newModelMappingDatabase(t)
 	defer db.Close()
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	// v27：exact 直连优先于映射，源名自身不是支持项时映射才可达（直连优先
 	// 语义由 DirectSupportPrecedesMapping 单独钉住）；锚点满足账户数据契约，
-	// 源 glm-5.2 为目录外名。
+	// 源 glm-5.2 为 exact 源映射别名。
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	seedMappingEntry(t, db, "acct-1", "glm-5.2", "responses", "gpt-5.6-terra", "responses")
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "glm-5.2")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "glm-5.2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.UpstreamModel != "gpt-5.6-terra" || resolved.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses {
-		t.Fatalf("configured mapping must apply to catalog-external source model: %+v", resolved)
+	if resolved.UpstreamModel != "gpt-5.6-terra" || resolved.UpstreamEndpointFamily != modelcheckprotocol.EndpointResponses {
+		t.Fatalf("configured mapping must apply to exact mapping source: %+v", resolved)
 	}
 	// 目标支持项删除（复合外键目标消失）：映射行 JOIN 落空 → 未命中。
 	if _, err := db.Exec(`DELETE FROM account_supported_models WHERE account_id='acct-1' AND id=?`, supportedModelID("gpt-5.6-terra")); err != nil {
 		t.Fatal(err)
 	}
-	restricted, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "glm-5.2")
+	restricted, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "glm-5.2")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if restricted.UpstreamModel != "" {
 		t.Fatalf("mapping whose target support item disappeared must fail closed: %+v", restricted)
+	}
+}
+
+// TestExactSupportedModelNames 锁定候选基础列表：exact 支持项去重字典序，
+// prefix 模式永不进入。
+func TestExactSupportedModelNames(t *testing.T) {
+	models := exactSupportedModelNames(accountModelDeclarations{
+		ExactSupports:  []string{"z-model", "a-model", "z-model", ""},
+		PrefixSupports: []string{"glm-5-*"},
+	})
+	if len(models) != 2 || models[0] != "a-model" || models[1] != "z-model" {
+		t.Fatalf("exact candidates must be deduped and sorted: %v", models)
 	}
 }
 
@@ -459,7 +420,7 @@ func (c *modelMappingConn) QueryContext(_ context.Context, query string, args []
 		return &modelMappingEmptyRows{columns: []string{"source_model", "source_match_mode", "source_endpoint_family", "upstream_model", "match_mode", "target_endpoint_family", "enabled"}}, nil
 	}
 	if strings.Contains(query, "match_mode='exact'") {
-		// supportedModels / accountSupportedCheckModels 的 exact-only 单列读。
+		// supportedModels 的 exact-only 单列读。
 		return &modelMappingSingleRowRows{columns: []string{"upstream_model"}, values: []driver.Value{"gpt-5.6-sol"}}, nil
 	}
 	if strings.Contains(query, "account_supported_models") {
@@ -530,19 +491,15 @@ func assertNoOldColumns(t *testing.T, label, query string) {
 // juhe_business. 前缀、$N 占位符、支持项 JOIN 的 v27 形状，以及解析读路径
 // 不再引用任何旧列（public_model/model_id/target_model_id）。
 func TestResolveConfiguredUpstreamModelMappingPostgresQueryUsesIntegerEnabledLiteral(t *testing.T) {
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("OpenAI Responses profile is required")
-	}
 	rec := &modelMappingRecorder{}
 	db := sql.OpenDB(modelMappingConnector{rec})
 	defer func() { _ = db.Close() }()
-	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-sol")
+	resolved, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 录制驱动的支持项单行（gpt-5.6-sol, exact）必须直连命中。
-	if resolved.UpstreamModel != "gpt-5.6-sol" || resolved.SourceEndpointFamily != modelcheckprofile.EndpointResponses || resolved.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses {
+	if resolved.UpstreamModel != "gpt-5.6-sol" || resolved.SourceEndpointFamily != modelcheckprotocol.EndpointResponses || resolved.UpstreamEndpointFamily != modelcheckprotocol.EndpointResponses {
 		t.Fatalf("recorder direct-hit resolution=%+v", resolved)
 	}
 	mapping := ""

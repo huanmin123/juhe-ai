@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckquestionbank"
 )
 
@@ -51,8 +51,8 @@ func TestResolveQuizQuestions(t *testing.T) {
 		"q1": {ID: "q1", Title: "题一", QuestionText: "题面一", ReferenceAnswer: "答一", Status: modelcheckquestionbank.StatusApproved},
 	}}
 	requested, questions, err = resolveQuizQuestions(context.Background(), reader, []string{"q1", "gone"})
-	if err != nil || !requested || len(questions) != 1 || questions[0].Title != "题一" {
-		t.Fatalf("resolve requested=%v questions=%+v err=%v", requested, questions, err)
+	if err != nil || !requested || len(questions) != 0 {
+		t.Fatalf("任一配置 ID 失效必须整轮不可用（不缩小分母）requested=%v questions=%+v err=%v", requested, questions, err)
 	}
 	reader.err = errQuizReaderBoom
 	if _, _, err := resolveQuizQuestions(context.Background(), reader, []string{"q1"}); err == nil {
@@ -66,25 +66,30 @@ type quizReaderError struct{}
 
 func (*quizReaderError) Error() string { return "boom" }
 
-// TestBuildCustomQuizSummary 钉死 customQuiz 聚合契约：verdict 映射、扣分
-// 口径（仅 failed 且非请求失败）、空题库 unavailable 行、未配置不出现。
+// TestBuildCustomQuizSummary 钉死 customQuiz 聚合契约：verdict 映射、题库
+// 唯一质量分口径（每题等权、仅已判定计入分母）、空题库 unavailable 行、
+// 未配置不出现。
 func TestBuildCustomQuizSummary(t *testing.T) {
 	if _, present := buildCustomQuizSummary(nil, false); present {
 		t.Fatal("unconfigured run must not surface customQuiz")
 	}
 	evaluations := []modelcheckprobe.Evaluation{
-		{Kind: "custom_quiz", Status: "passed", Score: 16, MaxScore: 16, Evidence: map[string]any{"questionId": "q1", "questionTitle": "题一", "verdict": "pass", "reason": "判定通过"}},
-		{Kind: "custom_quiz", Status: "failed", Score: 0, MaxScore: 15, Evidence: map[string]any{"questionId": "q2", "questionTitle": "题二", "verdict": "fail", "reason": "判定不符"}},
-		{Kind: "custom_quiz", Status: "failed", Score: 0, MaxScore: 10, Evidence: map[string]any{"questionId": "q3", "questionTitle": "题三", "verdict": "invalid", "reason": "模型未能输出有效对比判定"}},
-		{Kind: "custom_quiz", Status: "skipped", Score: 0, MaxScore: 10, Evidence: map[string]any{"questionId": "q4", "questionTitle": "题四", "requestFailure": true, "excludedFromScoring": true}},
+		{Kind: "custom_quiz", Status: "passed", Evidence: map[string]any{"questionId": "q1", "questionTitle": "题一", "verdict": "pass", "reason": "判定通过"}},
+		{Kind: "custom_quiz", Status: "failed", Evidence: map[string]any{"questionId": "q2", "questionTitle": "题二", "verdict": "fail", "reason": "判定不符"}},
+		{Kind: "custom_quiz", Status: "failed", Evidence: map[string]any{"questionId": "q3", "questionTitle": "题三", "verdict": "invalid", "reason": "模型未能输出有效对比判定"}},
+		{Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{"questionId": "q4", "questionTitle": "题四", "requestFailure": true, "excludedFromScoring": true}},
 	}
 	summary, present := buildCustomQuizSummary(evaluations, true)
-	if !present || !summary.Enabled || !summary.Executed || summary.MaxScore != 31 {
+	if !present || !summary.Enabled || !summary.Executed {
 		t.Fatalf("summary=%+v present=%v", summary, present)
 	}
-	// q2 判定不符扣 15；q3 invalid→failed 扣 10；q4 请求失败不扣。
-	if summary.Deduction != 25 || summary.Score != 6 {
-		t.Fatalf("deduction=%d score=%d, want 25/6", summary.Deduction, summary.Score)
+	// 4 题配置、3 题已判定（1 通过 2 失败），q4 请求失败未判定 → 33 分且不完整。
+	if summary.ConfiguredCount != 4 || summary.JudgedCount != 3 || summary.PassedCount != 1 ||
+		summary.FailedCount != 2 || summary.UnjudgedCount != 1 {
+		t.Fatalf("counts=%+v, want configured/judged/passed/failed/unjudged=4/3/1/2/1", summary)
+	}
+	if !summary.ScoreAvailable || summary.ScoreComplete || summary.Score == nil || *summary.Score != 33 {
+		t.Fatalf("score=%v available=%v complete=%v, want 33/true/false", summary.Score, summary.ScoreAvailable, summary.ScoreComplete)
 	}
 	if len(summary.Items) != 4 {
 		t.Fatalf("items=%+v", summary.Items)
@@ -100,54 +105,54 @@ func TestBuildCustomQuizSummary(t *testing.T) {
 	if summary.Items[3].Reason != "请求未完成" || summary.Items[3].QuestionID != "q4" {
 		t.Fatalf("request failure item keeps its identity: %+v", summary.Items[3])
 	}
-	// 空题库：家族产出单条 skipped unavailable 行；未作答任何题，score=0
-	// 且 executed=false（BUG-0264：不得把未执行展示成满分）。
+	// 空题库：家族产出单条 skipped unavailable 行；未判定任何题，score=null
+	// 且 executed=false（不得把未执行展示成 0 分或满分）。
 	empty, present := buildCustomQuizSummary([]modelcheckprobe.Evaluation{{Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{"evidenceInsufficient": true, "excludedFromScoring": true, "reason": "quiz_questions_unavailable"}}}, true)
-	if !present || empty.Score != 0 || empty.Executed || empty.MaxScore != 31 || empty.Deduction != 0 || len(empty.Items) != 1 || empty.UnjudgedCount != 1 {
+	if !present || empty.Score != nil || empty.ScoreAvailable || empty.ScoreComplete || empty.Executed || empty.SkipReason != "quiz_questions_unavailable" || len(empty.Items) != 1 || empty.UnjudgedCount != 1 {
 		t.Fatalf("empty bank summary=%+v", empty)
 	}
 	if empty.Items[0].QuestionID != "" || empty.Items[0].Title != "" || empty.Items[0].Verdict != "unavailable" || empty.Items[0].Reason != "quiz_questions_unavailable" {
 		t.Fatalf("empty bank item=%+v", empty.Items[0])
 	}
-	// 全部请求失败转 skipped：同样未执行，score=0、executed=false。
+	// 全部请求失败转 skipped：同样未判定，score=null、executed=false。
 	allFailed := []modelcheckprobe.Evaluation{{Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{"questionId": "q1", "requestFailure": true, "excludedFromScoring": true}}, {Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{"questionId": "q2", "requestFailure": true, "excludedFromScoring": true}}}
 	requestFailure, present := buildCustomQuizSummary(allFailed, true)
-	if !present || requestFailure.Score != 0 || requestFailure.Executed || len(requestFailure.Items) != 2 {
+	if !present || requestFailure.Score != nil || requestFailure.ScoreAvailable || requestFailure.Executed || len(requestFailure.Items) != 2 || requestFailure.JudgedCount != 0 || requestFailure.UnjudgedCount != 2 {
 		t.Fatalf("request-failure-only summary=%+v", requestFailure)
 	}
-	// 有执行题 + 有 skipped：executed=true，扣分口径维持既有行为。
+	// 有判定题 + 有 skipped：已判定题计入分母，未判定题只计入 incomplete。
 	mixed, _ := buildCustomQuizSummary([]modelcheckprobe.Evaluation{
-		{Kind: "custom_quiz", Status: "passed", Score: 15, MaxScore: 15, Evidence: map[string]any{"questionId": "q1", "verdict": "pass"}},
+		{Kind: "custom_quiz", Status: "passed", Evidence: map[string]any{"questionId": "q1", "verdict": "pass"}},
 		{Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{"questionId": "q2", "requestFailure": true, "excludedFromScoring": true}},
 	}, true)
-	if !mixed.Executed || mixed.Score != 31 || mixed.Deduction != 0 || mixed.UnjudgedCount != 1 {
+	if !mixed.Executed || mixed.Score == nil || *mixed.Score != 100 || !mixed.ScoreAvailable || mixed.ScoreComplete || mixed.UnjudgedCount != 1 {
 		t.Fatalf("mixed summary=%+v", mixed)
 	}
-	// 扣分不会把环节得分打成负数。
-	negative, _ := buildCustomQuizSummary([]modelcheckprobe.Evaluation{{Kind: "custom_quiz", Status: "failed", Score: 0, MaxScore: 40, Evidence: map[string]any{"questionId": "q", "verdict": "fail"}}}, true)
-	if negative.Score != 0 || !negative.Executed {
-		t.Fatalf("clamped score=%d executed=%v", negative.Score, negative.Executed)
+	// 单题失败且完整判定：0 分仍属于可用分数（score=0，available=true）。
+	negative, _ := buildCustomQuizSummary([]modelcheckprobe.Evaluation{{Kind: "custom_quiz", Status: "failed", Evidence: map[string]any{"questionId": "q", "verdict": "fail"}}}, true)
+	if negative.Score == nil || *negative.Score != 0 || !negative.Executed || !negative.ScoreAvailable || !negative.ScoreComplete {
+		t.Fatalf("zero score summary=%+v", negative)
 	}
 }
 
-// TestBuildCustomQuizSummaryTimeoutPenalty 钉死超时处罚开启时题库小计与
-// summary.go 的总分扣减同口径：题库超时项不再因 skipped/excluded 豁免，
-// 按该题权重扣减小计；关闭时维持既有豁免。
+// TestBuildCustomQuizSummaryTimeoutPenalty 钉死超时处罚开启时题库小计的口径：
+// 题库超时项不再因 skipped/excluded 豁免，按失败计入已判定题与分母；关闭时
+// 维持未判定语义。
 func TestBuildCustomQuizSummaryTimeoutPenalty(t *testing.T) {
 	evaluations := []modelcheckprobe.Evaluation{
-		{Kind: "custom_quiz", Status: "passed", Score: 16, MaxScore: 16, Evidence: map[string]any{"questionId": "q1", "verdict": "pass", "reason": "通过"}},
-		{Kind: "custom_quiz", Status: "skipped", Score: 0, MaxScore: 15, Evidence: map[string]any{
+		{Kind: "custom_quiz", Status: "passed", Evidence: map[string]any{"questionId": "q1", "verdict": "pass", "reason": "通过"}},
+		{Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{
 			"questionId": "q2", "requestFailure": true, "excludedFromScoring": true,
 			"evidenceInsufficient": true, "terminalFailure": true, "error": "J3b probe timed out",
 		}},
 	}
 	off, _ := buildCustomQuizSummaryWithTimeoutPenalty(evaluations, true, false)
-	if off.Deduction != 0 || off.Score != 31 || off.UnjudgedCount != 1 || off.TimeoutPenalizedUnjudgedCount != 0 {
-		t.Fatalf("timeout penalty off deduction=%d score=%d unjudged=%d penalized=%d, want 0/31/1/0", off.Deduction, off.Score, off.UnjudgedCount, off.TimeoutPenalizedUnjudgedCount)
+	if off.Score == nil || *off.Score != 100 || off.JudgedCount != 1 || off.UnjudgedCount != 1 || off.TimeoutPenalizedUnjudgedCount != 0 || !off.ScoreAvailable || off.ScoreComplete {
+		t.Fatalf("timeout penalty off score=%v judged=%d unjudged=%d penalized=%d available=%v complete=%v, want 100/1/1/0/true/false", off.Score, off.JudgedCount, off.UnjudgedCount, off.TimeoutPenalizedUnjudgedCount, off.ScoreAvailable, off.ScoreComplete)
 	}
 	on, _ := buildCustomQuizSummaryWithTimeoutPenalty(evaluations, true, true)
-	if on.Deduction != 15 || on.Score != 16 || on.UnjudgedCount != 1 || on.TimeoutPenalizedUnjudgedCount != 1 {
-		t.Fatalf("timeout penalty on deduction=%d score=%d unjudged=%d penalized=%d, want 15/16/1/1", on.Deduction, on.Score, on.UnjudgedCount, on.TimeoutPenalizedUnjudgedCount)
+	if on.Score == nil || *on.Score != 50 || on.JudgedCount != 2 || on.PassedCount != 1 || on.FailedCount != 1 || on.UnjudgedCount != 0 || on.TimeoutPenalizedUnjudgedCount != 1 || !on.ScoreAvailable || !on.ScoreComplete {
+		t.Fatalf("timeout penalty on score=%v judged=%d passed=%d failed=%d unjudged=%d penalized=%d available=%v complete=%v, want 50/2/1/1/0/1/true/true", on.Score, on.JudgedCount, on.PassedCount, on.FailedCount, on.UnjudgedCount, on.TimeoutPenalizedUnjudgedCount, on.ScoreAvailable, on.ScoreComplete)
 	}
 }
 
@@ -194,7 +199,7 @@ func TestBuildCustomQuizSummaryRequestFailureReason(t *testing.T) {
 // 纯空白同样视为空）。
 func TestBuildCustomQuizSummaryTerminalWrappedItem(t *testing.T) {
 	terminalWrapped := modelcheckprobe.Evaluation{
-		Kind: "custom_quiz", Status: "warning", Score: 16, MaxScore: 16,
+		Kind: "custom_quiz", Status: "warning",
 		Evidence: map[string]any{
 			"questionId": "q1", "questionTitle": "题一", "verdict": "pass",
 			"reason":         "模型自对比判定通过",
@@ -225,7 +230,7 @@ func TestBuildCustomQuizSummaryTerminalWrappedItem(t *testing.T) {
 
 func TestBuildCustomQuizSummarySkipReason(t *testing.T) {
 	terminal := modelcheckprobe.Evaluation{
-		Kind: "tool_calling", Status: "skipped",
+		Kind: "protocol_basic", Status: "skipped",
 		Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"},
 	}
 	summary, present := buildCustomQuizSummary([]modelcheckprobe.Evaluation{terminal}, true)
@@ -234,16 +239,6 @@ func TestBuildCustomQuizSummarySkipReason(t *testing.T) {
 	}
 	if summary.SkipReason != "prior_terminal_failure" {
 		t.Fatalf("terminal skip reason=%q", summary.SkipReason)
-	}
-	// Token-integrity terminal evidence is diagnostic quality evidence and must
-	// not be reported as the reason the quiz never ran.
-	tokenOnly := modelcheckprobe.Evaluation{
-		Kind: "token_integrity", Status: "skipped",
-		Evidence: map[string]any{"terminalFailure": true},
-	}
-	summary, _ = buildCustomQuizSummary([]modelcheckprobe.Evaluation{tokenOnly}, true)
-	if summary.SkipReason != "not_reached" {
-		t.Fatalf("token-only skip reason=%q", summary.SkipReason)
 	}
 	// Trusted-comparison and comparison-family terminals are diagnostic, not
 	// target-suite truncation; they must not claim the quiz was skipped by a
@@ -311,7 +306,7 @@ func qbQuizRuntimeFixtureWithHandler(t *testing.T, questions []modelcheckprobe.Q
 		Store: store, OwnerID: "gateway-quiz",
 		Now: func() time.Time { return time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC) },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: server.URL, Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1}, nil
+			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1}, nil
 		},
 		QuestionBank: &fakeQuizReader{approved: approved},
 	}
@@ -381,12 +376,12 @@ func TestQBRuntimeRunsCustomQuizFamily(t *testing.T) {
 	if enabled, _ := quiz["enabled"].(bool); !enabled {
 		t.Fatalf("customQuiz=%+v", quiz)
 	}
-	// n=2 → [16,15]；q1 fail 扣 16、q2 pass 不扣 → 31-16=15。
-	if score, _ := quiz["score"].(float64); int(score) != 15 {
-		t.Fatalf("score=%v, want 15", quiz["score"])
+	// 2 题均判定、1 通过 1 失败 → round(100*1/2)=50，完整判定。
+	if score, ok := quiz["score"].(float64); !ok || int(score) != 50 {
+		t.Fatalf("score=%v, want 50", quiz["score"])
 	}
-	if deduction, _ := quiz["deduction"].(float64); int(deduction) != 16 {
-		t.Fatalf("deduction=%v, want 16", quiz["deduction"])
+	if quiz["scoreAvailable"] != true || quiz["scoreComplete"] != true || quiz["judgedCount"] != float64(2) || quiz["unjudgedCount"] != float64(0) {
+		t.Fatalf("quiz scoring state=%+v", quiz)
 	}
 	if executed, _ := quiz["executed"].(bool); !executed {
 		t.Fatalf("run with answered questions must mark executed=true: quiz=%+v", quiz)
@@ -671,11 +666,15 @@ func TestQBRuntimeMultiQuestionPartialTerminal(t *testing.T) {
 	if !present {
 		t.Fatal("configured run must surface customQuiz")
 	}
-	if quiz["executed"] != true || quiz["unjudgedCount"] != float64(1) {
+	if quiz["executed"] != true || quiz["unjudgedCount"] != float64(1) || quiz["judgedCount"] != float64(1) {
 		t.Fatalf("durable quiz state=%+v", quiz)
 	}
-	if score, _ := quiz["score"].(float64); int(score) != 31 {
-		t.Fatalf("terminal family must not deduct prior questions: %+v", quiz)
+	// 已判定通过 1 题、1 题未判定：分数可用但不完整，不因终止前全对而冒充完成。
+	if score, ok := quiz["score"].(float64); !ok || int(score) != 100 {
+		t.Fatalf("terminal family must keep prior judged question scored: %+v", quiz)
+	}
+	if quiz["scoreAvailable"] != true || quiz["scoreComplete"] != false {
+		t.Fatalf("partial-terminal scoring state=%+v", quiz)
 	}
 	items, _ := quiz["items"].([]any)
 	if len(items) != 2 {
@@ -686,8 +685,8 @@ func TestQBRuntimeMultiQuestionPartialTerminal(t *testing.T) {
 	if q1["verdict"] != "passed" || q2["verdict"] != "unavailable" {
 		t.Fatalf("durable verdicts=%+v / %+v", q1, q2)
 	}
-	if q1["excludedFromScoring"] != true || q2["excludedFromScoring"] != true {
-		t.Fatalf("partial-terminal items must be marked excluded from scoring: %+v / %+v", q1, q2)
+	if q1["excludedFromScoring"] != false || q2["excludedFromScoring"] != true {
+		t.Fatalf("only the unjudged terminal item is excluded: %+v / %+v", q1, q2)
 	}
 }
 
@@ -799,9 +798,12 @@ func TestQBRuntimeScheduledCarriesFrozenQuestions(t *testing.T) {
 	if !present {
 		t.Fatal("scheduled run with frozen ids must surface customQuiz even when all ids became invalid")
 	}
-	// id 全部失效 → 未作答任何题：score=0、executed=false（BUG-0264）。
-	if score, _ := quiz["score"].(float64); int(score) != 0 {
-		t.Fatalf("invalid-only ids must stay unexecuted: quiz=%+v", quiz)
+	// id 全部失效 → 未判定任何题：score=null、scoreAvailable=false、executed=false。
+	if score, exists := quiz["score"]; !exists || score != nil {
+		t.Fatalf("invalid-only ids must not produce a score: quiz=%+v", quiz)
+	}
+	if quiz["scoreAvailable"] != false || quiz["scoreComplete"] != false {
+		t.Fatalf("invalid-only ids scoring state=%+v", quiz)
 	}
 	if executed, _ := quiz["executed"].(bool); executed {
 		t.Fatalf("invalid-only ids must mark executed=false: quiz=%+v", quiz)

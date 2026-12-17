@@ -6,8 +6,8 @@
 //     = 'failed' 且 ListHealthSyncRetries 可发现）（S-H5）；
 //   - ④ 死信 run 不再占满健康重试扫描窗口；被跳过的截断行轮转出窗口头部
 //     （S-H6）；
-//   - ⑤ 超时处罚组合（分数达标、无硬失败、TimeoutPenalty）通过真实
-//     BusinessEnforcementApplier 校验并 applied（W-H2）。
+//   - ⑤ 核心超时例外组合（unavailable、无硬失败、TimeoutCoreUnavailableException）
+//     通过真实 BusinessEnforcementApplier 校验并 applied（W-H2）。
 package modelcheckowner
 
 import (
@@ -20,7 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckquestionbank"
 )
 
 // ---- ① S-H1：错误路径终态写 ----
@@ -196,37 +197,32 @@ func TestR7ASchedulerRunsPeriodicStaleSweep(t *testing.T) {
 // 尚未开始——修复后该 run 必须被标记 quality_health_sync_status='failed' 并
 // 能被 ListHealthSyncRetries 重新发现（此前 NULL 状态永久静默丢失健康事实）。
 func TestR7AProjectTrustFailureEntersHealthRetryChain(t *testing.T) {
-	// 探针服务器响应面与 TestRuntimeFullRunFormsUniversalEvidenceBothWays
-	// 保持同一形态（含 VECTOR 分布族与 token 完整性 usage 计数），确保
-	// full 运行形成 formed+trusted 证据，重试扫描的 admission 门可放行。
+	// 真实质量失败：full 运行配置一道题库题并让裁判判失败（score=0<
+	// threshold），使 ProjectTrust 失败标记的 failed 行符合健康重试扫描的
+	// 质量失败门槛；核心传输不可用若带 terminalFailure 会被 modelCheckUnverified
+	// 抑制，不能用来覆盖本链路。
 	server := w14mNewProbeServer(t, func(body string) (int, string) {
-		if strings.Contains(body, "Controlled token integrity probe") {
-			local := strings.Count(body, " x") + 1
-			return http.StatusOK, fmt.Sprintf(`{"model":"gpt-5.6-sol","output_text":"OK","usage":{"input_tokens":%d,"total_tokens":%d}}`, local, local+1)
-		}
-		if strings.Contains(body, "record_model_check") {
-			return http.StatusOK, `{"model":"gpt-5.6-sol","output":[{"type":"function_call","name":"record_model_check","arguments":"{\"code\":\"ok\",\"count\":1}"}],"usage":{"total_tokens":2}}`
-		}
-		if strings.Contains(body, "VECTOR") {
-			return http.StatusOK, w14mOKResponse("gpt-5.6-sol", "VECTOR")
-		}
-		if strings.Contains(body, `"status"`) {
-			return http.StatusOK, w14mOKResponse("gpt-5.6-sol", `{"status":"ok","value":7}`)
+		if strings.Contains(body, "Reference answer:") {
+			verdict := `{"verdict":"fail","questionAlignment":"aligned","keyPointResults":[],"reason":"wrong"}`
+			return http.StatusOK, fmt.Sprintf(`{"model":"gpt-5.6-sol","output_text":%q,"usage":{"total_tokens":2}}`, verdict)
 		}
 		return http.StatusOK, w14mOKResponse("gpt-5.6-sol", "OK-MODEL-CHECK")
 	})
 	store, fp := w14mRuntimeDB(t)
 	fp.disarm()
 	store.HealthStatHour = mustHealthStatHourFunc(t, "UTC")
-	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "r7a-trust", Tokenizer: runtimeTestTokenizer{}, ModelLimits: runtimeTestModelLimits{}, Now: w14mFrozenNow, Resolve: func(context.Context, RunRequest) (Target, error) {
+	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "r7a-trust", Now: w14mFrozenNow, Resolve: func(context.Context, RunRequest) (Target, error) {
 		// Target 形态与 TestRuntimeFullRunFormsUniversalEvidenceBothWays 一致：
-		// 携带 provider/profile 使目标落在目录内，full 运行执行完整探针族
-		// （catalog 外目标只跑 protocol_consistency 子集，证据不形成）。
-		return Target{Endpoint: server.URL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
+		// 携带 provider/profile 与完整协议目标，full 运行执行完整探针族。
+		return Target{Endpoint: server.URL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
 	}}
 	request := w14mQuickRequest()
 	request.Profile = "full"
 	request.Threshold = 70
+	request.CustomQuestionIds = []string{"q1"}
+	runtime.QuestionBank = &fakeQuizReader{approved: map[string]modelcheckquestionbank.Question{
+		"q1": {ID: "q1", Title: "题一", QuestionText: "1+1=?", ReferenceAnswer: "2", Status: modelcheckquestionbank.StatusApproved},
+	}}
 	var runID string
 	request.OnStarted = func(id string) { runID = id }
 	fp.arm("INSERT INTO model_trust_observation_receipts")
@@ -280,8 +276,8 @@ func TestR7AHealthRetryWindowNotStarvedByDeadLetters(t *testing.T) {
 	ctx := context.Background()
 	seed := func(t *testing.T, id, finished string) {
 		t.Helper()
-		if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-			id, "completed", "acct-"+id, "sys", "openai", "gpt-5.6", "quick", "failure", 20, nil,
+		if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+			id, "completed", "acct-"+id, "sys", "openai", "gpt-5.6", "quick", "failure", 20, 100, nil,
 			r7aValidPolicy, r7aValidDecision, r7aValidRequest, finished, "failed", finished); err != nil {
 			t.Fatal(err)
 		}
@@ -306,6 +302,41 @@ func TestR7AHealthRetryWindowNotStarvedByDeadLetters(t *testing.T) {
 	}
 }
 
+// TestR7AHealthRetrySkipsModelCheckUnverifiedRuns 钉死首发/重试同口径：
+// quality_decision_json.modelCheckUnverified=true 的 run 在首发已抑制健康
+// 事实写入，ProjectTrust 失败进入重试链后也不得再次投影（不得借重试绕过
+// 抑制）；缺失该键的旧行按 false 兼容。
+func TestR7AHealthRetrySkipsModelCheckUnverifiedRuns(t *testing.T) {
+	db := newJ3BPGDatabase(t, j3bRetryRunsFixtureDDL(), j3bSchedulerTasksProdDDL())
+	ctx := context.Background()
+	const finished = "2026-08-27T10:00:00Z"
+	insert := func(runID, decision string) {
+		t.Helper()
+		if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+			runID, "completed", "acct-"+runID, "sys", "openai", "gpt-5.6", "full", "failure", 20, 100, nil,
+			r7aValidPolicy, decision, r7aValidRequest, finished, "failed", finished); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("run-verified", `{"evidenceFormed":true,"trustFormed":true}`)
+	insert("run-unverified", `{"evidenceFormed":true,"trustFormed":true,"modelCheckUnverified":true}`)
+	store := &Store{schema: j3bTestSchema, db: db, HealthStatHour: mustHealthStatHourFunc(t, "Asia/Shanghai")}
+	retries, err := store.ListHealthSyncRetries(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(retries) != 1 || retries[0].RunID != "run-verified" {
+		t.Fatalf("unverified 行必须跳过、verified 行必须可见: retries=%+v", retries)
+	}
+	var status string
+	if err := db.QueryRow(j3bQ(`SELECT quality_health_sync_status FROM model_check_runs WHERE id='run-unverified'`)).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" {
+		t.Fatalf("跳过不得改写持久失败状态: %q", status)
+	}
+}
+
 // TestR7AHealthRetrySkippedRowsRotateOutOfWindowHead 覆盖 S-H6 的同型饿死
 // （截断 JSON 行）与轮转语义：第一次扫描窗口被截断行占满（合法行被截断、
 // 结果为空）；跳过行被轮转后第二次扫描合法行进入窗口，截断行保持 failed
@@ -316,14 +347,14 @@ func TestR7AHealthRetrySkippedRowsRotateOutOfWindowHead(t *testing.T) {
 	const validFinished = "2026-08-27T10:30:00Z"
 	for i := 0; i < 16; i++ {
 		id := fmt.Sprintf("truncated-%02d", i)
-		if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-			id, "completed", "acct-"+id, "sys", "openai", "gpt-5.6", "quick", "failure", 20, nil,
+		if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+			id, "completed", "acct-"+id, "sys", "openai", "gpt-5.6", "quick", "failure", 20, 100, nil,
 			"not-json", r7aValidDecision, r7aValidRequest, "2026-08-27T10:00:00Z", "failed", "2026-08-27T10:00:00Z"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-		"run-valid", "completed", "acct-valid", "sys", "openai", "gpt-5.6", "quick", "failure", 20, nil,
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		"run-valid", "completed", "acct-valid", "sys", "openai", "gpt-5.6", "quick", "failure", 20, 100, nil,
 		r7aValidPolicy, r7aValidDecision, r7aValidRequest, validFinished, "failed", validFinished); err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +405,7 @@ func TestR7ARealApplierAcceptsTimeoutPenaltyAtFullScore(t *testing.T) {
 	}
 	ctx := context.Background()
 	occurredAt := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
-	input := QualityEnforcement{AccountID: "acct-r7a", SystemAccountID: "sys-r7a", RunID: "run-timeout-full", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "1", Action: "quality_isolate", Score: 100, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", TimeoutPenalty: true, OccurredAt: occurredAt}
+	input := QualityEnforcement{AccountID: "acct-r7a", SystemAccountID: "sys-r7a", RunID: "run-timeout-full", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "1", Action: "quality_isolate", Score: 100, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", TimeoutCoreUnavailableException: true, OccurredAt: occurredAt}
 	outcome, err := applier.Apply(ctx, input)
 	if err != nil {
 		t.Fatalf("超时处罚组合（分数达标无硬失败）必须被真实 Apply 接受: %v", err)
@@ -390,9 +421,9 @@ func TestR7ARealApplierAcceptsTimeoutPenaltyAtFullScore(t *testing.T) {
 	// 反向：无标记的同形态输入保持拒绝，且不得留下任何副作用。
 	soft := input
 	soft.RunID = "run-soft-full"
-	soft.TimeoutPenalty = false
+	soft.TimeoutCoreUnavailableException = false
 	if _, err := applier.Apply(ctx, soft); err == nil || !strings.Contains(err.Error(), "input is invalid") {
-		t.Fatalf("无超时标记的分数达标输入必须拒绝: err=%v", err)
+		t.Fatalf("无核心超时例外的分数达标输入必须拒绝: err=%v", err)
 	}
 	if err := db.QueryRow(`SELECT config_revision FROM accounts WHERE id='acct-r7a'`).Scan(&revision); err != nil || revision != 2 {
 		t.Fatalf("被拒绝的输入不得改写账户: revision=%d err=%v", revision, err)
@@ -437,9 +468,9 @@ func TestR7AQualityProjectorAppliesTimeoutPenaltyWithRealApplier(t *testing.T) {
 	}
 	store := &Store{schema: j3bTestSchema, db: db, HealthStatHour: mustHealthStatHourFunc(t, "UTC")}
 	projector := &QualityProjector{Store: store, Enforcement: applier}
-	fact := HealthFact{AccountID: "acct-e2e", SystemAccountID: "sys-r7a", StatHour: "2026-08-27T10:00:00Z", RunID: "run-r7a-timeout", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 100, Threshold: 70, Level: "unavailable", PenaltyAction: "quality_isolate", PolicyRevision: "0", AccountConfigRevision: "1", RecoveryIntervalMinutes: 10, TimeoutPenaltyTriggered: true, EnforcementAllowed: true}
+	fact := HealthFact{AccountID: "acct-e2e", SystemAccountID: "sys-r7a", StatHour: "2026-08-27T10:00:00Z", RunID: "run-r7a-timeout", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 100, ScoreAvailable: true, Threshold: 70, Level: "unavailable", PenaltyAction: "quality_isolate", PolicyRevision: "0", AccountConfigRevision: "1", RecoveryIntervalMinutes: 10, TimeoutCoreUnavailableException: true, EnforcementAllowed: true}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
-		t.Fatalf("超时处罚组合必须完整走通 Project→Apply→applied: %v", err)
+		t.Fatalf("核心超时例外组合必须完整走通 Project→Apply→applied: %v", err)
 	}
 	var syncStatus string
 	if err := db.QueryRow(j3bQ(`SELECT quality_health_sync_status FROM model_check_runs WHERE id='run-r7a-timeout'`)).Scan(&syncStatus); err != nil || syncStatus != "applied" {

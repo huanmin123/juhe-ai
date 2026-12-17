@@ -9,7 +9,7 @@ import (
 	"time"
 
 	keymodelruntime "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/key_model_runtime"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 )
 
@@ -20,9 +20,11 @@ import (
 // 上限不是计费值；其余探针族的语义预算按设计 §4.4 原样保留。
 const protocolBasicOutputTokens = upstreamenvelope.DefaultProbeOutputTokens
 
-// Suite runs the ordered credential-free core probes. It stops after a
-// transport failure so that partial evidence is explicit and never treated as
-// a complete quality fact.
+// Suite runs the ordered credential-free universal probes. It stops only after
+// a core-protocol request failure so that partial evidence is explicit; a
+// complete HTTP 200 that fails the basic content gate keeps executing the
+// downstream auxiliary families and the configured question bank so hard
+// anomalies (context tampering / sampling) stay observable (设计 §5.2).
 type Suite struct {
 	// Prefix scopes durable item keys (for example target.* or
 	// trusted_comparison.*). Empty preserves the package's legacy unscoped keys.
@@ -42,8 +44,8 @@ type Suite struct {
 	RequestModel        string
 	ModelMappingApplied bool
 	Profile             string
-	Protocol            modelcheckprofile.Protocol
-	UpstreamProtocol    modelcheckprofile.Protocol
+	Protocol            modelcheckprotocol.Protocol
+	UpstreamProtocol    modelcheckprotocol.Protocol
 	Stream              bool
 	// EndpointMode is preferred over Stream when supplied. Supported modes are
 	// checked before any request is built, preserving Business fail-closed
@@ -57,13 +59,9 @@ type Suite struct {
 	// Comparison is an independently resolved, in-process trusted target.
 	// Quick and full profiles both support trusted comparison; callers must not
 	// provide a client that proxies through another service.
-	Comparison  *Suite
-	Tokenizer   Tokenizer
-	ModelLimits ModelLimitSnapshot
-	Dispatcher  DispatcherPort
-	Capability  keymodelruntime.Capability
-	// Adapter is set only by the resolved source-account contract. The suite
-	// never infers a subscription lane from a generic OpenAI protocol.
+	Comparison *Suite
+	Dispatcher DispatcherPort
+	Capability keymodelruntime.Capability
 	// Retry carries the shared phase policy for every probe family, including
 	// the question-bank answer and judge hops. Production owners must set a
 	// valid Policy; a zero Retry keeps the legacy single-attempt behaviour for
@@ -78,10 +76,10 @@ type Suite struct {
 	// trusted-comparison nested suites never see quiz requests.
 	QuizQuestions []QuizQuestion
 	// TimeoutPenalty 是超时处罚开关（RunRequest.TimeoutPenaltyEnabled 的探针
-	// 层传递字段）：true 时 SummarizeChecksWithTimeoutPenalty 把超时证据
-	// （IsTimeoutPenaltyEvidence 口径）按“该环节判 failed”参与评分。false
-	// （默认）时评分与既有实现逐字节等价。可信对照嵌套套件无需设置：其
-	// 项全部带 trusted_comparison 前缀，本就被超时口径排除。
+	// 层传递字段）：true 时题库超时终态题按失败计入质量分、核心协议超时终态
+	// 证据成为不可用例外资格输入（IsCoreProtocolTimeoutPenaltyEvidence）。
+	// false（默认）时维持全部不处罚口径。可信对照嵌套套件无需设置：其项全部
+	// 带 trusted_comparison 前缀，本就被超时口径排除。
 	TimeoutPenalty bool
 	// probeCapture collects this round's per-probe executed outcomes (behavior
 	// probes and the identity anchor) for the sampling family's paired
@@ -130,10 +128,10 @@ func RunSuite(ctx context.Context, input Suite, timeout time.Duration) ([]Evalua
 	}
 	upstreamMode := strings.TrimSpace(input.UpstreamEndpointMode)
 	if upstreamMode == "" {
-		upstreamMode = modelcheckprofile.EndpointModeForProtocol(input.UpstreamProtocol, stream)
+		upstreamMode = modelcheckprotocol.EndpointModeForProtocol(input.UpstreamProtocol, stream)
 	}
 	results := make([]Result, 0, 4)
-	basic, err := input.tunedBasic(input.Model, "Reply with exactly: OK-MODEL-CHECK", upstreamMode, stream, protocolBasicOutputTokens, 0)
+	basic, err := input.tunedBasic(input.Model, "Reply with exactly: "+ProtocolBasicExpectedOutput, upstreamMode, stream, protocolBasicOutputTokens, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -143,17 +141,18 @@ func RunSuite(ctx context.Context, input Suite, timeout time.Duration) ([]Evalua
 		return nil, executeErr
 	}
 	results = append(results, basicResult)
-	items := make([]Evaluation, 0, len(results)+2)
+	items := make([]Evaluation, 0, 10)
 	items = append(items, scopeEvaluation(input.Prefix, EvaluateBasic(basicResult, input.Model)))
-	// A non-200 result after the retry boundary is terminal for the containing
-	// core family. Do not spend the remaining core probes on an unavailable
-	// upstream; the partial evaluations below retain exact failure evidence.
-	if isTerminalProbeFailure(basicResult) {
-		items = append(items, scopeEvaluation(input.Prefix, EvaluateUsage(results)))
-		return items, nil
+	// 核心协议请求失败（非 200、200 不完整/超限/模型不可用、terminal 等）：
+	// 终止后续探针并补 usage 证据，整轮 unavailable 由 summary 判定。完整 200
+	// 的内容/解析门失败（failed 无 modelMismatch 或 warning）不终止——继续
+	// 执行下游通用探针与已配置题库以捕获硬异常（设计 §5.2：coreSuccess 截断
+	// 取消）。
+	if coreProbeTransportUnavailable(basicResult, input.Model) {
+		return append(items, scopeEvaluation(input.Prefix, EvaluateUsage(results))), nil
 	}
 	if stream {
-		streamRequest, streamErr := input.tunedBasic(input.Model, "Reply with exactly: STREAM-OK", upstreamMode, true, protocolBasicOutputTokens, 0)
+		streamRequest, streamErr := input.tunedBasic(input.Model, "Reply with exactly: "+ProtocolStreamExpectedOutput, upstreamMode, true, protocolBasicOutputTokens, 0)
 		if streamErr != nil {
 			return nil, streamErr
 		}
@@ -164,54 +163,12 @@ func RunSuite(ctx context.Context, input Suite, timeout time.Duration) ([]Evalua
 		}
 		results = append(results, streamResult)
 		items = append(items, scopeEvaluation(input.Prefix, EvaluateProtocolStream(streamResult, input.Model, input.UpstreamProtocol)))
-		if isTerminalProbeFailure(streamResult) {
-			items = append(items, scopeEvaluation(input.Prefix, EvaluateUsage(results)))
-			return items, nil
+		if coreProbeTransportUnavailable(streamResult, input.Model) {
+			return append(items, scopeEvaluation(input.Prefix, EvaluateUsage(results))), nil
 		}
 	}
-	structured, err := input.buildStructured(input.Model, upstreamMode, stream)
-	if err != nil {
-		return nil, err
-	}
-	structured.ItemKey = "structured_output"
-	structuredResult, structuredExecuteErr := input.execute(ctx, structured, timeout)
-	if structuredExecuteErr != nil {
-		return nil, structuredExecuteErr
-	}
-	results = append(results, structuredResult)
-	items = append(items, scopeEvaluation(input.Prefix, EvaluateStructured(structuredResult, input.Model)))
-	if isTerminalProbeFailure(structuredResult) {
-		items = append(items, scopeEvaluation(input.Prefix, EvaluateUsage(results)))
-		return items, nil
-	}
-	tool, err := input.buildTool(input.Model, upstreamMode, stream)
-	if err != nil {
-		return nil, err
-	}
-	tool.ItemKey = "tool_calling"
-	toolResult, toolExecuteErr := input.execute(ctx, tool, timeout)
-	if toolExecuteErr != nil {
-		return nil, toolExecuteErr
-	}
-	results = append(results, toolResult)
-	items = append(items, scopeEvaluation(input.Prefix, EvaluateTool(toolResult, input.Model)))
-	if isTerminalProbeFailure(toolResult) {
-		items = append(items, scopeEvaluation(input.Prefix, EvaluateUsage(results)))
-		return items, nil
-	}
-	coreSuccess := false
-	for _, result := range results {
-		if result.Success {
-			coreSuccess = true
-			break
-		}
-	}
-	if !coreSuccess {
-		items = append(items, scopeEvaluation(input.Prefix, EvaluateUsage(results)))
-		return items, nil
-	}
-	// §16 身份与篡改探针组：quick 与 full 都在五核心通过后执行（核心失败
-	// 截断语义不变；空 Profile 不执行）。终局请求失败按家族约定截断整轮。
+	// §16 身份与篡改探针组：quick 与 full 都在核心协议门之后执行（核心请求
+	// 失败截断语义不变；空 Profile 不执行）。终局请求失败按家族约定截断整轮。
 	var identityAnchor IdentityAnchorProbe
 	if input.Profile == "quick" || input.Profile == "full" {
 		if input.probeCapture == nil {
@@ -232,23 +189,8 @@ func RunSuite(ctx context.Context, input Suite, timeout time.Duration) ([]Evalua
 		input.anchorProbe = &anchor
 	}
 	if input.Profile == "quick" {
-		if reason := input.tokenIdentitySkipReason(); reason == "" {
-			tokenIntegrity, tokenErr := runTokenIntegrity(ctx, input.UpstreamProtocol, input.Model, input.Tokenizer, func(runCtx context.Context, request Request) (Result, error) {
-				return input.execute(runCtx, request, timeout)
-			}, 1, upstreamMode)
-			if tokenErr != nil {
-				return nil, tokenErr
-			}
-			items = append(items, scopeEvaluation(input.Prefix, tokenIntegrity))
-		} else {
-			items = append(items, scopeEvaluation(input.Prefix, catalogScopeSkip("token_integrity", reason)))
-		}
 		if input.Comparison != nil {
-			// Node forms the trusted aggregate from the complete quick target
-			// suite, including usage-shape evidence. Keep that evidence in the
-			// aggregate input without changing the public item order below.
-			targetComparisonItems := append(append([]Evaluation(nil), items...), scopeEvaluation(input.Prefix, EvaluateUsage(results)))
-			comparison, comparisonErr := runQuickTrustedComparison(ctx, input, targetComparisonItems, timeout)
+			comparison, comparisonErr := runQuickTrustedComparison(ctx, input, items, timeout)
 			if comparisonErr != nil {
 				return nil, comparisonErr
 			}
@@ -289,18 +231,6 @@ func RunSuite(ctx context.Context, input Suite, timeout time.Duration) ([]Evalua
 		if behaviorTerminal() {
 			return append(items, scopeEvaluation(input.Prefix, EvaluateUsage(results))), nil
 		}
-		longRun, longTerminal := input.familyRunner(timeout)
-		longContext, longErr := RunLongContext(ctx, input.ProviderCode, input.Model, input.UpstreamProtocol, input.Tokenizer, input.ModelLimits, longRun, upstreamMode)
-		if longErr != nil {
-			return nil, longErr
-		}
-		if longTerminal() {
-			longContext = terminalFamilyEvaluation(longContext)
-		}
-		items = append(items, scopeEvaluation(input.Prefix, longContext))
-		if longTerminal() {
-			return append(items, scopeEvaluation(input.Prefix, EvaluateUsage(results))), nil
-		}
 		stabilityResults := make([]Result, 0, 3)
 		for round := 0; round < 3; round++ {
 			stability, stabilityErr := input.tunedBasic(input.Model, "Reply with exactly one uppercase word: VECTOR", upstreamMode, stream, 16, 0)
@@ -326,17 +256,6 @@ func RunSuite(ctx context.Context, input Suite, timeout time.Duration) ([]Evalua
 		if stabilityTerminal {
 			return append(items, scopeEvaluation(input.Prefix, EvaluateUsage(results))), nil
 		}
-		if reason := input.tokenIdentitySkipReason(); reason == "" {
-			tokenIntegrity, tokenErr := runTokenIntegrity(ctx, input.UpstreamProtocol, input.Model, input.Tokenizer, func(runCtx context.Context, request Request) (Result, error) {
-				return input.execute(runCtx, request, timeout)
-			}, 3, upstreamMode)
-			if tokenErr != nil {
-				return nil, tokenErr
-			}
-			items = append(items, scopeEvaluation(input.Prefix, tokenIntegrity))
-		} else {
-			items = append(items, scopeEvaluation(input.Prefix, catalogScopeSkip("token_integrity", reason)))
-		}
 		if input.Comparison == nil {
 			items = append(items, scopeEvaluation(input.Prefix, Evaluation{Kind: "distribution", Status: "skipped", Evidence: map[string]any{"evidenceInsufficient": true, "excludedFromScoring": true, "reason": "trusted_comparison_not_attached"}}))
 		} else {
@@ -349,10 +268,10 @@ func RunSuite(ctx context.Context, input Suite, timeout time.Duration) ([]Evalua
 			}
 		}
 		// §17 采样统计族：full 在既有家族之后追加。嵌套可信对照套件自身
-		// 不执行本族（预算契约：有对照翻倍而非四倍），由下方构造性 scope
-		// 跳过；对照模型不可用时不再消耗采样请求，直接落跳过证据。
+		// 不执行本族（预算契约：有对照翻倍而非四倍），由构造性 scope 跳过；
+		// 对照模型不可用时不再消耗采样请求，直接落跳过证据。
 		if strings.TrimSpace(input.Prefix) == "trusted_comparison" {
-			items = append(items, scopeEvaluation(input.Prefix, catalogScopeSkip("sampling_statistics", "trusted_comparison_not_attached")))
+			items = append(items, scopeEvaluation(input.Prefix, Evaluation{Kind: "sampling_statistics", Status: "skipped", Evidence: map[string]any{"evidenceInsufficient": true, "excludedFromScoring": true, "notApplicable": true, "reason": "trusted_comparison_not_attached"}}))
 		} else if comparisonSamplingBlocked(items) {
 			items = append(items, scopeEvaluation(input.Prefix, SamplingComparisonUnavailableSkip(input.Comparison.Model)))
 		} else {
@@ -377,11 +296,23 @@ func RunSuite(ctx context.Context, input Suite, timeout time.Duration) ([]Evalua
 	return items, nil
 }
 
-// runQuickTrustedComparison mirrors Node's quick trusted path: the trusted
+// coreProbeTransportUnavailable 判定核心协议探针结果是否属于请求失败（设计
+// §5.2：非 200、200 不完整/超限/模型不可用、terminal 等请求未成功）。与
+// requestFailureEvaluation 的 skipped 分支同口径；完整读取的 HTTP 200 质量
+// 失败（内容/解析门失败）不在此列，不终止后续探针。
+func coreProbeTransportUnavailable(result Result, expectedModel string) bool {
+	if result.Success {
+		return false
+	}
+	return result.Terminal || result.Incomplete || result.HTTPStatus != http.StatusOK ||
+		isResponseLimitFailure(result) || IsModelUnavailable(result, expectedModel)
+}
+
+// runQuickTrustedComparison mirrors the quick trusted path: the trusted
 // account forms its own quick core suite, then the two independently resolved
 // suites are reduced to one bounded comparison item. Quick does not run the
 // full distribution family, so the aggregate is deliberately based on the
-// quick quality items only.
+// quick core evidence only.
 func runQuickTrustedComparison(ctx context.Context, target Suite, targetItems []Evaluation, timeout time.Duration) ([]Evaluation, error) {
 	if target.Comparison == nil {
 		return nil, errors.New("J3b quick trusted comparison is missing comparison suite")
@@ -390,8 +321,6 @@ func runQuickTrustedComparison(ctx context.Context, target Suite, targetItems []
 	comparison.Profile = "quick"
 	comparison.Comparison = nil
 	comparison.Prefix = "trusted_comparison"
-	comparison.Tokenizer = target.Tokenizer
-	comparison.ModelLimits = target.ModelLimits
 	comparisonItems, err := RunSuite(ctx, comparison, timeout)
 	if err != nil {
 		return nil, err
@@ -400,47 +329,61 @@ func runQuickTrustedComparison(ctx context.Context, target Suite, targetItems []
 	return append(comparisonItems, aggregate), nil
 }
 
+// quickTrustedComparisonAggregateKind 是 quick 可信对比唯一聚合项 kind。它是
+// 目标侧 comparison 家族结果（summary 的必需辅助判定按此 exact kind 识别），
+// 但前缀使它不进入硬异常/题库聚合等目标侧扫描。
+const quickTrustedComparisonAggregateKind = "trusted_comparison.comparison"
+
+// buildQuickTrustedComparison reduces the target and trusted comparison quick
+// suites to one aggregate item (kind trusted_comparison.comparison). It is
+// auxiliary evidence only: no scores, no contribution to the quiz-based
+// quality score, and never a target-side hard-anomaly input.
 func buildQuickTrustedComparison(targetItems, comparisonItems []Evaluation) Evaluation {
 	targetBasic := findSuiteEvaluation(targetItems, "protocol_basic")
 	comparisonBasic := findSuiteEvaluation(comparisonItems, "protocol_basic")
-	targetQualityScore, targetQualityMax := quickQualityScore(targetItems)
-	comparisonQualityScore, comparisonQualityMax := quickQualityScore(comparisonItems)
 	targetBasicMismatch := evaluationBool(targetBasic, "modelMismatch")
 	comparisonBasicMismatch := evaluationBool(comparisonBasic, "modelMismatch")
-	targetOK := evaluationSuccess(targetBasic) && !targetBasicMismatch && targetQualityMax > 0 && targetQualityScore == targetQualityMax
-	comparisonOK := evaluationSuccess(comparisonBasic) && !comparisonBasicMismatch && comparisonQualityMax > 0 && comparisonQualityScore == comparisonQualityMax
-	requestFailure := !evaluationSuccess(targetBasic) || !evaluationSuccess(comparisonBasic) || quickQualitySkipped(targetItems) || quickQualitySkipped(comparisonItems)
+	targetBasicSuccess := evaluationSuccess(targetBasic)
+	comparisonBasicSuccess := evaluationSuccess(comparisonBasic)
+	requestFailure := targetBasic == nil || comparisonBasic == nil ||
+		evaluationBool(targetBasic, "requestFailure") || evaluationBool(comparisonBasic, "requestFailure")
 	evidence := map[string]any{
-		"targetQualityScore": targetQualityScore, "targetQualityMax": targetQualityMax,
-		"comparisonQualityScore": comparisonQualityScore, "comparisonQualityMax": comparisonQualityMax,
 		"targetBasicModelMismatch": targetBasicMismatch, "comparisonBasicModelMismatch": comparisonBasicMismatch,
-		"targetBasicSuccess": evaluationSuccess(targetBasic), "comparisonBasicSuccess": evaluationSuccess(comparisonBasic),
+		"targetBasicSuccess": targetBasicSuccess, "comparisonBasicSuccess": comparisonBasicSuccess,
+	}
+	if targetBasic != nil {
+		evidence["targetBasicStatus"] = targetBasic.Status
+	}
+	if comparisonBasic != nil {
+		evidence["comparisonBasicStatus"] = comparisonBasic.Status
 	}
 	if requestFailure {
 		evidence["message"] = "可信对比核心探针请求失败，未形成可比模型证据"
 		evidence["requestFailure"] = true
 		evidence["excludedFromScoring"] = true
-		return Evaluation{Kind: "trusted_comparison.comparison", Status: "skipped", Evidence: evidence}
+		return Evaluation{Kind: quickTrustedComparisonAggregateKind, Status: "skipped", Evidence: evidence}
 	}
-	comparable := targetOK && comparisonOK
-	status, score := "failed", 0
+	targetOK := targetBasicSuccess && targetBasic.Status == "passed" && !targetBasicMismatch
+	comparisonOK := comparisonBasicSuccess && comparisonBasic.Status == "passed" && !comparisonBasicMismatch
+	status := "failed"
 	if targetBasicMismatch || comparisonBasicMismatch {
 		status = "failed"
-	} else if comparable {
-		status, score = "passed", 10
+	} else if targetOK && comparisonOK {
+		status = "passed"
 	} else if comparisonOK {
-		status, score = "warning", 4
+		status = "warning"
 	}
-	if comparisonBasicMismatch {
+	switch {
+	case comparisonBasicMismatch:
 		evidence["message"] = "可信对比账户基础探针返回模型不匹配，不能作为可信对比基准"
-	} else if targetBasicMismatch {
+	case targetBasicMismatch:
 		evidence["message"] = "目标账户基础探针返回模型不匹配，可信对比未形成完整可比结果"
-	} else if comparable {
+	case targetOK && comparisonOK:
 		evidence["message"] = "目标链路和可信对比链路均完成核心探针"
-	} else {
+	default:
 		evidence["message"] = "可信对比未形成完整可比结果"
 	}
-	return Evaluation{Kind: "trusted_comparison.comparison", Status: status, Score: score, MaxScore: 10, Evidence: evidence}
+	return Evaluation{Kind: quickTrustedComparisonAggregateKind, Status: status, Evidence: evidence}
 }
 
 func findSuiteEvaluation(items []Evaluation, kind string) *Evaluation {
@@ -458,70 +401,6 @@ func evaluationSuccess(item *Evaluation) bool {
 
 func evaluationBool(item *Evaluation, key string) bool {
 	return item != nil && evidenceBool(item.Evidence, key)
-}
-
-func quickQualityScore(items []Evaluation) (score, maxScore int) {
-	for _, item := range items {
-		if item.MaxScore <= 0 || item.Status == "skipped" {
-			continue
-		}
-		score += item.Score
-		maxScore += item.MaxScore
-	}
-	return score, maxScore
-}
-
-func quickQualitySkipped(items []Evaluation) bool {
-	for _, item := range items {
-		if item.MaxScore > 0 && item.Status == "skipped" {
-			return true
-		}
-	}
-	return false
-}
-
-// tokenIdentitySkipReason decides whether the token-integrity family may run.
-// Its differential baseline is the versioned o200k GPT tokenizer snapshot, so
-// it is only meaningful for catalog models on GPT itself: a non-Responses
-// protocol, a non-GPT provider (xAI Responses 等自有 tokenizer 上游) and a
-// catalog-external (account-supported) model skip the family with distinct
-// reasons, and the skip evidence stays excludedFromScoring so the brand
-// tokenizer baseline can never enter a foreign model's score.
-func (s Suite) tokenIdentitySkipReason() string {
-	protocol := s.UpstreamProtocol
-	if protocol == "" {
-		protocol = s.Protocol
-	}
-	if protocol != modelcheckprofile.ProtocolOpenAIResponses {
-		return "protocol_scope_not_applicable"
-	}
-	if provider := strings.TrimSpace(s.ProviderCode); provider != "" && !strings.EqualFold(provider, "gpt") {
-		return "provider_scope_not_applicable"
-	}
-	if _, ok := modelcheckprofile.FindForModel(s.ProviderCode, s.ProviderProtocolProfileID, s.Model); !ok {
-		return "model_catalog_scope_not_applicable"
-	}
-	return ""
-}
-
-func (s Suite) supportsTokenIdentityProbes() bool {
-	return s.tokenIdentitySkipReason() == ""
-}
-
-func protocolScopedSkip(kind string) Evaluation {
-	return catalogScopeSkip(kind, "protocol_scope_not_applicable")
-}
-
-// catalogScopeSkip records a family that cannot produce comparable evidence
-// for this target. The item stays out of the score denominator, matching the
-// long_context skip precedent.
-func catalogScopeSkip(kind, reason string) Evaluation {
-	return Evaluation{Kind: kind, Status: "skipped", Evidence: map[string]any{
-		"evidenceInsufficient": true,
-		"excludedFromScoring":  true,
-		"notApplicable":        true,
-		"reason":               reason,
-	}}
 }
 
 func (s Suite) execute(ctx context.Context, request Request, timeout time.Duration) (Result, error) {
@@ -631,12 +510,12 @@ func terminalFamilyEvaluation(item Evaluation) Evaluation {
 func (s Suite) probeMode() (string, bool, error) {
 	mode := strings.TrimSpace(s.EndpointMode)
 	if mode == "" {
-		mode = modelcheckprofile.EndpointModeForProtocol(s.Protocol, s.Stream)
+		mode = modelcheckprotocol.EndpointModeForProtocol(s.Protocol, s.Stream)
 		if mode == "" {
 			return "", false, nil
 		}
 	}
-	if !modelcheckprofile.EndpointModeMatchesProtocol(s.Protocol, mode) {
+	if !modelcheckprotocol.EndpointModeMatchesProtocol(s.Protocol, mode) {
 		return "", false, fmt.Errorf("J3b suite endpoint mode %q does not match protocol %q", mode, s.Protocol)
 	}
 	if len(s.SupportedEndpointModes) > 0 {
@@ -651,7 +530,7 @@ func (s Suite) probeMode() (string, bool, error) {
 			return "", false, fmt.Errorf("J3b suite endpoint mode %q is not enabled by account", mode)
 		}
 	}
-	return mode, modelcheckprofile.EndpointModeIsStreaming(mode), nil
+	return mode, modelcheckprotocol.EndpointModeIsStreaming(mode), nil
 }
 
 func (s Suite) buildBasic(model, prompt, mode string, stream bool) (Request, error) {
@@ -665,7 +544,7 @@ func (s Suite) buildBasic(model, prompt, mode string, stream bool) (Request, err
 	return BuildBasic(protocol, model, prompt, stream)
 }
 
-// tunedBasic builds the basic request shape with the Node per-probe output
+// tunedBasic builds the basic request shape with the shared per-probe output
 // budget and optional sampling temperature.
 func (s Suite) tunedBasic(model, prompt, mode string, stream bool, maxOutputTokens int, temperature float64) (Request, error) {
 	protocol := s.UpstreamProtocol
@@ -675,47 +554,12 @@ func (s Suite) tunedBasic(model, prompt, mode string, stream bool, maxOutputToke
 	return buildBasicWithTunings(protocol, model, prompt, mode, stream, maxOutputTokens, temperature)
 }
 
-func (s Suite) buildStructured(model, mode string, stream bool) (Request, error) {
-	protocol := s.UpstreamProtocol
-	if protocol == "" {
-		protocol = s.Protocol
-	}
-	if mode != "" {
-		return BuildStructuredForEndpointMode(protocol, model, mode)
-	}
-	return BuildStructured(protocol, model, stream)
-}
-
-func (s Suite) buildTool(model, mode string, stream bool) (Request, error) {
-	protocol := s.UpstreamProtocol
-	if protocol == "" {
-		protocol = s.Protocol
-	}
-	if mode != "" {
-		return BuildToolForEndpointMode(protocol, model, mode)
-	}
-	return BuildTool(protocol, model, stream)
-}
-
 func (s Suite) options(endpoint string, headers http.Header, timeout time.Duration) Options {
 	return Options{
 		Endpoint: endpoint, Headers: headers, Client: s.Client, Timeout: timeout,
 		Dispatcher: s.Dispatcher, Capability: s.Capability,
 		ProtocolProfileID: s.ProviderProtocolProfileID,
 	}
-}
-
-func (s Suite) ProfileForModel() modelcheckprofile.ProtocolProfile {
-	for _, candidate := range modelcheckprofile.Profiles() {
-		if candidate.Protocol == s.Protocol {
-			for _, model := range candidate.Models {
-				if model == s.Model {
-					return candidate
-				}
-			}
-		}
-	}
-	return modelcheckprofile.ProtocolProfile{Protocol: s.Protocol, Models: []string{s.Model}}
 }
 
 func scopeEvaluation(prefix string, item Evaluation) Evaluation {
@@ -730,25 +574,32 @@ func scopeEvaluation(prefix string, item Evaluation) Evaluation {
 // RunTrustedComparison directly executes the bounded distribution and model
 // identity probes against the target and its independently resolved trusted
 // comparison account. Only evaluated summaries are returned; provider output
-// is not retained.
+// is not retained. The returned items are auxiliary evidence: they never enter
+// the quiz-based quality score and never form a target-side hard anomaly.
 func RunTrustedComparison(ctx context.Context, target, comparison Suite, timeout time.Duration) ([]Evaluation, error) {
 	if target.Endpoint == "" || target.Model == "" || target.Protocol == "" || comparison.Endpoint == "" || comparison.Model == "" || comparison.Protocol == "" {
 		return nil, fmt.Errorf("J3b trusted comparison target is incomplete")
 	}
-	targetProvider := modelcheckprofile.NormalizeToken(target.ProviderCode)
-	comparisonProvider := modelcheckprofile.NormalizeToken(comparison.ProviderCode)
-	if targetProvider == "" || comparisonProvider == "" || targetProvider != comparisonProvider {
-		return nil, fmt.Errorf("J3b trusted comparison provider is incompatible")
+	// 可比约束（设计 §4.1）：同连接 driver、同连接 preset 身份
+	// （provider_protocol_profile_id）、同检测协议、同目标模型。无任何
+	// 供应商目录/模型清单校验；端点 URL 不作为身份。
+	targetDriver := modelcheckprotocol.NormalizeToken(target.ProviderCode)
+	comparisonDriver := modelcheckprotocol.NormalizeToken(comparison.ProviderCode)
+	if targetDriver == "" || comparisonDriver == "" || targetDriver != comparisonDriver {
+		return nil, fmt.Errorf("J3b trusted comparison connection driver is incompatible")
 	}
-	targetProtocol := modelcheckprofile.NormalizeToken(string(target.Protocol))
-	comparisonProtocol := modelcheckprofile.NormalizeToken(string(comparison.Protocol))
+	targetProtocol := modelcheckprotocol.NormalizeToken(string(target.Protocol))
+	comparisonProtocol := modelcheckprotocol.NormalizeToken(string(comparison.Protocol))
 	if targetProtocol == "" || comparisonProtocol == "" || targetProtocol != comparisonProtocol {
 		return nil, fmt.Errorf("J3b trusted comparison protocol is incompatible")
 	}
-	targetProfile := modelcheckprofile.NormalizeToken(target.ProviderProtocolProfileID)
-	comparisonProfile := modelcheckprofile.NormalizeToken(comparison.ProviderProtocolProfileID)
+	targetProfile := modelcheckprotocol.NormalizeToken(target.ProviderProtocolProfileID)
+	comparisonProfile := modelcheckprotocol.NormalizeToken(comparison.ProviderProtocolProfileID)
 	if targetProfile == "" || comparisonProfile == "" || targetProfile != comparisonProfile {
 		return nil, fmt.Errorf("J3b trusted comparison provider protocol profile is incompatible")
+	}
+	if modelcheckprotocol.NormalizeToken(target.Model) != modelcheckprotocol.NormalizeToken(comparison.Model) {
+		return nil, fmt.Errorf("J3b trusted comparison target model is incompatible")
 	}
 	targetMode, targetStream, err := target.probeMode()
 	if err != nil {
@@ -776,12 +627,6 @@ func RunTrustedComparison(ctx context.Context, target, comparison Suite, timeout
 		// sides, or per-question difficulty noise enters the McNemar
 		// discordant pairs.
 		comparisonSuite.anchorProbe = target.anchorProbe
-		// Long-context and token-integrity evidence must be generated with the
-		// same versioned snapshots as the target. The comparison resolver may
-		// omit these fields; they are owner-wide dependencies, not account
-		// credentials, so copy the target snapshots explicitly.
-		comparisonSuite.Tokenizer = target.Tokenizer
-		comparisonSuite.ModelLimits = target.ModelLimits
 		var err error
 		comparisonItems, err = RunSuite(ctx, comparisonSuite, timeout)
 		if err != nil {
@@ -807,7 +652,7 @@ func RunTrustedComparison(ctx context.Context, target, comparison Suite, timeout
 	execute := func(owner Suite, request Request) (Result, error) {
 		return owner.execute(ctx, request, timeout)
 	}
-	targetBasic, err := target.tunedBasic(targetModel, "Reply with exactly: OK-MODEL-CHECK", targetMode, targetStream, protocolBasicOutputTokens, 0)
+	targetBasic, err := target.tunedBasic(targetModel, "Reply with exactly: "+ProtocolBasicExpectedOutput, targetMode, targetStream, protocolBasicOutputTokens, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -815,7 +660,7 @@ func RunTrustedComparison(ctx context.Context, target, comparison Suite, timeout
 	// The paired request is the independent cross-model contract. The
 	// comparison suite above already ran its own ordinary basic probe; this
 	// request must use the CROSS-MODEL-OK output contract so the comparison item
-	// does not silently score as a generic basic response.
+	// does not silently pass as a generic basic response.
 	comparisonBasic, err := comparison.tunedBasic(comparisonModel, "Reply with exactly: CROSS-MODEL-OK", comparisonMode, comparisonStream, protocolBasicOutputTokens, 0)
 	if err != nil {
 		return nil, err
@@ -837,8 +682,8 @@ func RunTrustedComparison(ctx context.Context, target, comparison Suite, timeout
 	}
 	pairs := make([]DistributionPair, 0, len(distributionDefinitions))
 	for _, definition := range distributionDefinitions {
-		// Node distribution probes pin temperature 0.2 and a 96-token budget so
-		// both accounts sample the same mildly-greedy distribution.
+		// Distribution probes pin temperature 0.2 and a 96-token budget so both
+		// accounts sample the same mildly-greedy distribution.
 		targetRequest, err := target.tunedBasic(targetModel, definition.Prompt, targetMode, targetStream, 96, 0.2)
 		if err != nil {
 			return nil, err
@@ -871,9 +716,6 @@ func RunTrustedComparison(ctx context.Context, target, comparison Suite, timeout
 	distribution.Kind = "distribution_similarity"
 	crossModel.Kind = "comparison"
 	comparisonItems = append(comparisonItems, distribution, crossModel)
-	if strings.TrimSpace(target.Prefix) == "" {
-		return comparisonItems, nil
-	}
 	return comparisonItems, nil
 }
 
@@ -889,7 +731,7 @@ func comparisonCoreModelUnavailable(items []Evaluation) bool {
 	found := false
 	for _, item := range items {
 		switch unscopedKind(item.Kind) {
-		case "protocol_basic", "structured_output", "tool_calling":
+		case "protocol_basic", "protocol_stream", "responses_stream":
 			found = true
 			if !evidenceBool(item.Evidence, "modelUnavailable") {
 				return false
@@ -909,7 +751,17 @@ func appendComparisonUnavailable(items []Evaluation, model string) []Evaluation 
 }
 
 func comparisonEvidenceState(items []Evaluation) (formed, incomplete, negative bool) {
-	required := map[string]bool{"protocol_basic": false, "structured_output": false, "tool_calling": false}
+	// 核心可比证据 = protocol_basic + SSE 模式下的流式基础探针（嵌套对照套件
+	// 按自身模式执行）。目录时代核心家族已退役，不再要求。
+	required := map[string]bool{"protocol_basic": false}
+	for _, item := range items {
+		switch unscopedKind(item.Kind) {
+		case "protocol_stream", "responses_stream":
+			// 嵌套对照套件按自身模式执行流式基础探针：实际出现的流式 kind
+			// 才是必需项（JSON 模式不产生该项）。
+			required[unscopedKind(item.Kind)] = false
+		}
+	}
 	for _, item := range items {
 		kind := unscopedKind(item.Kind)
 		if _, ok := required[kind]; ok {
@@ -935,7 +787,7 @@ func comparisonEvidenceState(items []Evaluation) (formed, incomplete, negative b
 			// scope-neutral skips (trusted_comparison_not_attached). Treating
 			// those as incomplete would permanently cap the comparison aggregate
 			// at warning and make high_confidence unreachable for every trusted
-			// full run after the self cross-model retirement.
+			// full run.
 			if kind == "distribution" || kind == "sampling_statistics" {
 				reason, _ := item.Evidence["reason"].(string)
 				if reason == "trusted_comparison_not_attached" && evidenceBool(item.Evidence, "excludedFromScoring") {

@@ -50,3 +50,32 @@ func TestAuthNoneIsNotADefaultOrFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionAuthStrategyMatrix(t *testing.T) {
+	cases := []struct {
+		name      string
+		protocol  Protocol
+		profileID string
+		want      AuthStrategy
+	}{
+		{"openai default", ProtocolOpenAI, "profile_gpt_openai_v1", AuthBearer},
+		{"openai generic", ProtocolOpenAI, "profile_generic_openai_v1", AuthBearer},
+		{"anthropic standard", ProtocolAnthropic, "profile_anthropic_anthropic_v1", AuthAnthropicAPIKey},
+		{"anthropic deepseek", ProtocolAnthropic, "profile_deepseek_anthropic_v1", AuthAnthropicAPIKey},
+		{"anthropic minimax", ProtocolAnthropic, "profile_minimax_anthropic_v1", AuthAnthropicAPIKey},
+		{"anthropic volcengine", ProtocolAnthropic, "profile_volcengine_anthropic_v1", AuthAnthropicAPIKey},
+		{"anthropic qwen", ProtocolAnthropic, "profile_qwen_anthropic_v1", AuthAnthropicAPIKey},
+		{"anthropic generic", ProtocolAnthropic, "profile_generic_anthropic_v1", AuthAnthropicAPIKey},
+		{"anthropic glm coding", ProtocolAnthropic, "profile_glm_coding_anthropic_v1", AuthBearer},
+		{"anthropic moonshot", ProtocolAnthropic, "profile_moonshot_anthropic_v1", AuthBearer},
+		{"gemini native", ProtocolGemini, "profile_gemini_native_v1beta", AuthGeminiAPIKey},
+		{"gemini generic", ProtocolGemini, "profile_generic_gemini_v1beta", AuthGeminiAPIKey},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ConnectionAuthStrategy(tc.protocol, tc.profileID); got != tc.want {
+				t.Fatalf("ConnectionAuthStrategy(%s,%s) = %s, want %s", tc.protocol, tc.profileID, got, tc.want)
+			}
+		})
+	}
+}

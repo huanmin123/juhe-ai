@@ -22,12 +22,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 const r7a2TerminalMissingError = "J3b probe upstream stream ended without terminal event"
 
-func r7a2StreamRequest(t *testing.T, protocol modelcheckprofile.Protocol) Request {
+func r7a2StreamRequest(t *testing.T, protocol modelcheckprotocol.Protocol) Request {
 	t.Helper()
 	request, err := BuildBasic(protocol, "r7a2-model", "Reply with exactly: OK-MODEL-CHECK", true)
 	if err != nil {
@@ -41,7 +41,7 @@ func r7a2SSEBody(lines ...string) string {
 }
 
 // r7a2Execute 用一次性 httptest 上游执行探针。
-func r7a2Execute(t *testing.T, protocol modelcheckprofile.Protocol, handler http.HandlerFunc) (Result, error) {
+func r7a2Execute(t *testing.T, protocol modelcheckprotocol.Protocol, handler http.HandlerFunc) (Result, error) {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -78,7 +78,7 @@ func TestR7a2ResponsesSSEWithoutCompletedIsIncomplete(t *testing.T) {
 		`data: {"type":"response.output_text.delta","delta":"r7a2 partial answer"}`,
 		``,
 	)
-	result, err := r7a2Execute(t, modelcheckprofile.ProtocolOpenAIResponses, r7a2SSEHandler(body))
+	result, err := r7a2Execute(t, modelcheckprotocol.ProtocolOpenAIResponses, r7a2SSEHandler(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestR7a2ResponsesSSEWithCompletedSucceeds(t *testing.T) {
 		`data: {"type":"response.completed","response":{"status":"completed","model":"r7a2-model","output_text":"OK-MODEL-CHECK"}}`,
 		``,
 	)
-	result, err := r7a2Execute(t, modelcheckprofile.ProtocolOpenAIResponses, r7a2SSEHandler(body))
+	result, err := r7a2Execute(t, modelcheckprotocol.ProtocolOpenAIResponses, r7a2SSEHandler(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestR7a2ChatFinishReasonWithoutDoneSucceeds(t *testing.T) {
 		`data: {"model":"r7a2-model","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"total_tokens":2}}`,
 		``,
 	)
-	result, err := r7a2Execute(t, modelcheckprofile.ProtocolOpenAIChat, r7a2SSEHandler(body))
+	result, err := r7a2Execute(t, modelcheckprotocol.ProtocolOpenAIChat, r7a2SSEHandler(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestR7a2ZeroEventStreamIsIncomplete(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			result, err := r7a2Execute(t, modelcheckprofile.ProtocolOpenAIChat, r7a2SSEHandler(test.body))
+			result, err := r7a2Execute(t, modelcheckprotocol.ProtocolOpenAIChat, r7a2SSEHandler(test.body))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -165,13 +165,13 @@ func TestR7a2ZeroEventStreamIsIncomplete(t *testing.T) {
 func TestR7a2TerminalEvidenceSurvivesTailReadError(t *testing.T) {
 	tests := []struct {
 		name     string
-		protocol modelcheckprofile.Protocol
+		protocol modelcheckprotocol.Protocol
 		body     string
 		output   string
 	}{
 		{
 			name:     "chat [DONE]",
-			protocol: modelcheckprofile.ProtocolOpenAIChat,
+			protocol: modelcheckprotocol.ProtocolOpenAIChat,
 			body: r7a2SSEBody(
 				`data: {"model":"r7a2-model","choices":[{"delta":{"content":"OK-MODEL-CHECK"}}]}`,
 				``,
@@ -182,7 +182,7 @@ func TestR7a2TerminalEvidenceSurvivesTailReadError(t *testing.T) {
 		},
 		{
 			name:     "anthropic message_stop",
-			protocol: modelcheckprofile.ProtocolAnthropic,
+			protocol: modelcheckprotocol.ProtocolAnthropic,
 			body: r7a2SSEBody(
 				`event: content_block_delta`,
 				`data: {"type":"content_block_delta","delta":{"text":"OK-MODEL-CHECK"}}`,
@@ -194,7 +194,7 @@ func TestR7a2TerminalEvidenceSurvivesTailReadError(t *testing.T) {
 		},
 		{
 			name:     "gemini finishReason",
-			protocol: modelcheckprofile.ProtocolGeminiNative,
+			protocol: modelcheckprotocol.ProtocolGeminiNative,
 			body: r7a2SSEBody(
 				`data: {"candidates":[{"content":{"parts":[{"text":"OK-MODEL-CHECK"}],"role":"model"}}]}`,
 				``,
@@ -227,7 +227,7 @@ func TestR7a2ResponsesDirectJSONIncompleteStatusFails(t *testing.T) {
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(writer, `{"model":"r7a2-model","status":"incomplete","output_text":"partial answer","usage":{"total_tokens":2}}`)
 	}
-	result, err := r7a2Execute(t, modelcheckprofile.ProtocolOpenAIResponses, handler)
+	result, err := r7a2Execute(t, modelcheckprotocol.ProtocolOpenAIResponses, handler)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestR7a2ResponsesReasoningDeltaNotMergedIntoOutput(t *testing.T) {
 		`data: {"type":"response.completed","response":{"status":"completed","model":"r7a2-model"}}`,
 		``,
 	)
-	result, err := r7a2Execute(t, modelcheckprofile.ProtocolOpenAIResponses, r7a2SSEHandler(body))
+	result, err := r7a2Execute(t, modelcheckprotocol.ProtocolOpenAIResponses, r7a2SSEHandler(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,10 +266,10 @@ func TestR7a2ResponsesReasoningDeltaNotMergedIntoOutput(t *testing.T) {
 	if result.Output != "OK-MODEL-CHECK" {
 		t.Fatalf("output=%q", result.Output)
 	}
-	if eventOutput := parseSSEEventOutput(modelcheckprofile.ProtocolOpenAIResponses, map[string]any{"type": "response.reasoning_text.delta", "delta": "R7A2-REASONING-SENTINEL"}); eventOutput != "" {
+	if eventOutput := parseSSEEventOutput(modelcheckprotocol.ProtocolOpenAIResponses, map[string]any{"type": "response.reasoning_text.delta", "delta": "R7A2-REASONING-SENTINEL"}); eventOutput != "" {
 		t.Fatalf("reasoning 事件输出必须为空: %q", eventOutput)
 	}
-	if eventOutput := parseSSEEventOutput(modelcheckprofile.ProtocolOpenAIResponses, map[string]any{"type": "response.output_text.delta", "delta": "OK-MODEL-CHECK"}); eventOutput != "OK-MODEL-CHECK" {
+	if eventOutput := parseSSEEventOutput(modelcheckprotocol.ProtocolOpenAIResponses, map[string]any{"type": "response.output_text.delta", "delta": "OK-MODEL-CHECK"}); eventOutput != "OK-MODEL-CHECK" {
 		t.Fatalf("output_text 事件输出必须保留: %q", eventOutput)
 	}
 }

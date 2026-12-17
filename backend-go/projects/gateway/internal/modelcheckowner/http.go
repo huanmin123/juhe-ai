@@ -141,9 +141,7 @@ type ModelCheckSupportedOption struct {
 }
 
 type ModelCheckOptions struct {
-	SupportedModels   []ModelCheckSupportedOption `json:"supportedModels"`
 	SupportedProfiles []ModelCheckSupportedOption `json:"supportedProfiles"`
-	DefaultModel      string                      `json:"defaultModel"`
 	DefaultProfile    string                      `json:"defaultProfile"`
 	TrustedComparison map[string]any              `json:"trustedComparison"`
 }
@@ -151,13 +149,6 @@ type ModelCheckOptions struct {
 type AccountOptions interface {
 	ListAccountOptions(context.Context, AccountOptionsQuery) ([]AccountOption, error)
 	ModelCheckOptions() ModelCheckOptions
-}
-
-// TokenInterceptBaselineActivator is the in-process Gateway port for the
-// calibration activation management command. Implementations must perform a
-// durable CAS; HTTP never reaches Node, DB-service IPC, or another process.
-type TokenInterceptBaselineActivator interface {
-	ActivateTokenInterceptBaseline(context.Context, TokenInterceptBaselineActivation) error
 }
 
 type Authorize func(context.Context, *http.Request) (string, error)
@@ -235,7 +226,6 @@ type RunCommand struct {
 type HTTPHandler struct {
 	Service        RunService
 	AccountOptions AccountOptions
-	Baseline       TokenInterceptBaselineActivator
 	Quality        QualityManagement
 	Active         *modelcheckactive.Registry
 	Authorize      Authorize
@@ -309,12 +299,6 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && path == "/run":
 		h.serveRun(w, r, scope)
-	case r.Method == http.MethodPost && path == "/token-intercept-baselines/activate":
-		if h.ForceActorScope {
-			writeOwnerError(w, http.StatusForbidden, "模型检测 token 截距基线仅限管理员激活")
-			return
-		}
-		h.activateTokenInterceptBaseline(w, r)
 	case r.Method == http.MethodPost && path == "/run/stream":
 		h.serveStream(w, r, scope)
 	case r.Method == http.MethodGet && path == "/run/active":
@@ -416,39 +400,6 @@ func (h *HTTPHandler) serveQuestionBank(w http.ResponseWriter, r *http.Request, 
 	}
 	auth := &authsys.AuthContext{SystemAccountID: strings.TrimSpace(actorSystemAccountID)}
 	call(handlers, w, r.WithContext(authsys.WithAuthContext(r.Context(), auth)))
-}
-
-func (h *HTTPHandler) activateTokenInterceptBaseline(w http.ResponseWriter, r *http.Request) {
-	var input TokenInterceptBaselineActivation
-	if err := decodeOwnerJSON(r, h.maxBody(), &input); err != nil {
-		writeOwnerError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	input = normalizeTokenInterceptBaselineActivation(input)
-	if err := validateTokenInterceptBaselineActivation(input); err != nil {
-		writeOwnerError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if h.Baseline == nil {
-		writeOwnerError(w, http.StatusServiceUnavailable, "J3b Gateway 固定截距基线 owner 未完成接线")
-		return
-	}
-	if err := h.Baseline.ActivateTokenInterceptBaseline(r.Context(), input); err != nil {
-		switch {
-		case errors.Is(err, ErrTokenInterceptBaselineConflict):
-			writeOwnerError(w, http.StatusConflict, err.Error())
-		case errors.Is(err, ErrTokenInterceptBaselineUnavailable):
-			writeOwnerError(w, http.StatusServiceUnavailable, err.Error())
-		default:
-			// A concrete activator is still required to preserve the same
-			// fail-closed service boundary for unexpected storage errors.
-			// 哨兵外的存储故障按统一渲染收敛：500 + 统一文案，原文仅入
-			// 日志（R7-A I-H1，不再透出 PG 原文）。
-			writeOwnerFailure(r, w, err)
-		}
-		return
-	}
-	writeOwnerJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"activated": true, "baselineVersion": input.BaselineVersion}})
 }
 
 func resolveManagementScope(r *http.Request, authenticated string, allowCrossAccount, forceActorScope bool) (ManagementScope, error) {
@@ -1498,7 +1449,13 @@ func adaptFrontendProgressEvent(event ProgressEvent, request RunRequest) (map[st
 			payload["score"] = 0
 		}
 		if _, ok := payload["maxScore"]; !ok {
-			payload["maxScore"] = 100
+			payload["maxScore"] = 0
+		}
+		if _, ok := payload["scoreAvailable"]; !ok {
+			payload["scoreAvailable"] = false
+		}
+		if _, ok := payload["scoreComplete"]; !ok {
+			payload["scoreComplete"] = false
 		}
 		return payload, true
 	case "probe_started":
@@ -1531,7 +1488,7 @@ func adaptFrontendProgressEvent(event ProgressEvent, request RunRequest) (map[st
 			return nil, false
 		}
 		payload["type"] = "item_completed"
-		payload["message"] = progressMessage(payload, "评分完成")
+		payload["message"] = progressMessage(payload, "检测项完成")
 		payload["itemType"] = progressText(payload, "itemType", "")
 		payload["status"] = progressText(payload, "status", "skipped")
 		if _, ok := payload["score"]; !ok {

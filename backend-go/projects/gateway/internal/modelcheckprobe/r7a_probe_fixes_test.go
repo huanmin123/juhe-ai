@@ -7,7 +7,7 @@ package modelcheckprobe
 // Incomplete；P-H2 流式 chat reasoning_content 不并入判分 Output；P-H3 通用
 // responses 解析器对 response.completed 的非 completed status 保持失败口径；
 // P-H5 quiz 作答跳非终态失败（200 错误信封/空 choices/空 content）不送裁判、
-// 不扣分；W-H1 对比账户自身的 modelMismatch 不把目标 run 拉成 suspicious。
+// 不入分母；W-H1 对比账户自身的 modelMismatch 不把目标 run 拉成 suspicious。
 
 import (
 	"context"
@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
-func r7aStreamRequest(t *testing.T, protocol modelcheckprofile.Protocol) Request {
+func r7aStreamRequest(t *testing.T, protocol modelcheckprotocol.Protocol) Request {
 	t.Helper()
 	request, err := BuildBasic(protocol, "r7a-model", "Reply with exactly: OK-MODEL-CHECK", true)
 	if err != nil {
@@ -46,7 +46,7 @@ func TestR7aSSEStreamWithoutTerminalEventIsIncomplete(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolOpenAIChat), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || result.HTTPStatus != http.StatusOK || result.Success || !result.Incomplete {
 			t.Fatalf("无终态干净 EOF 必须置 Incomplete: result=%+v err=%v", result, err)
 		}
@@ -67,7 +67,7 @@ func TestR7aSSEStreamWithoutTerminalEventIsIncomplete(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolOpenAIChat), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || !result.Success || result.Incomplete || result.Output != "OK-MODEL-CHECK" {
 			t.Fatalf("带 [DONE] 必须正常成功: result=%+v err=%v", result, err)
 		}
@@ -81,7 +81,7 @@ func TestR7aSSEStreamWithoutTerminalEventIsIncomplete(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolAnthropic), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolAnthropic), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || result.HTTPStatus != http.StatusOK || result.Success || !result.Incomplete || result.ErrorMessage != r7aTerminalMissingError {
 			t.Fatalf("无 message_stop 干净 EOF 必须置 Incomplete: result=%+v err=%v", result, err)
 		}
@@ -97,7 +97,7 @@ func TestR7aSSEStreamWithoutTerminalEventIsIncomplete(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolAnthropic), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolAnthropic), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || !result.Success || result.Incomplete || result.Output != "OK-MODEL-CHECK" {
 			t.Fatalf("无 data 的 message_stop 必须识别为终态: result=%+v err=%v", result, err)
 		}
@@ -114,7 +114,7 @@ func TestR7aSSEStreamWithoutTerminalEventIsIncomplete(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolAnthropic), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolAnthropic), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || !result.Success || result.Incomplete || result.Output != "OK-MODEL-CHECK" {
 			t.Fatalf("载荷 message_stop 必须识别为终态: result=%+v err=%v", result, err)
 		}
@@ -127,7 +127,7 @@ func TestR7aSSEStreamWithoutTerminalEventIsIncomplete(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolGeminiNative), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolGeminiNative), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || result.HTTPStatus != http.StatusOK || result.Success || !result.Incomplete || result.ErrorMessage != r7aTerminalMissingError {
 			t.Fatalf("无 finishReason 干净 EOF 必须置 Incomplete: result=%+v err=%v", result, err)
 		}
@@ -142,7 +142,7 @@ func TestR7aSSEStreamWithoutTerminalEventIsIncomplete(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolGeminiNative), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolGeminiNative), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || !result.Success || result.Incomplete || result.Output != "OK-MODEL-CHECK" {
 			t.Fatalf("finishReason 终帧必须正常成功: result=%+v err=%v", result, err)
 		}
@@ -157,7 +157,7 @@ func TestR7aSSEStreamWithoutTerminalEventIsIncomplete(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolGeminiNative), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolGeminiNative), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || !result.Success || result.Incomplete {
 			t.Fatalf("finishReason 非空即终态（不限 STOP）: result=%+v err=%v", result, err)
 		}
@@ -167,7 +167,7 @@ func TestR7aSSEStreamWithoutTerminalEventIsIncomplete(t *testing.T) {
 			payload := `{"model":"r7a-model","choices":[{"message":{"content":"OK-MODEL-CHECK"}}],"usage":{"total_tokens":2}}`
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(payload)), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolOpenAIChat), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || !result.Success || result.Incomplete || result.Output != "OK-MODEL-CHECK" {
 			t.Fatalf("完整 JSON 响应必须照常成功: result=%+v err=%v", result, err)
 		}
@@ -180,7 +180,7 @@ func TestR7aSSEStreamWithoutTerminalEventIsIncomplete(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolOpenAIChat), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || result.Success || result.Incomplete {
 			t.Fatalf("流内失败信封是失败定论不是传输截断: result=%+v err=%v", result, err)
 		}
@@ -202,7 +202,7 @@ func TestR7aStreamingReasoningContentNeverEntersJudgedOutput(t *testing.T) {
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 	})
-	result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+	result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolOpenAIChat), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,22 +226,22 @@ func TestR7aResponsesCompletedWithNonCompletedStatusFails(t *testing.T) {
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 	})
-	result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprofile.ProtocolOpenAIResponses), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+	result, err := Execute(context.Background(), r7aStreamRequest(t, modelcheckprotocol.ProtocolOpenAIResponses), Options{Endpoint: "https://r7a.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 	if err != nil || result.Success || result.Incomplete {
 		t.Fatalf("status=incomplete 的 completed 必须失败且非传输截断: result=%+v err=%v", result, err)
 	}
 	if result.ErrorMessage != "response.completed status incomplete" {
 		t.Fatalf("errorMessage=%q", result.ErrorMessage)
 	}
-	_, _, _, _, parseErrorMessage := parseResponseDetailed(modelcheckprofile.ProtocolOpenAIResponses, []byte(body))
+	_, _, _, _, parseErrorMessage := parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIResponses, []byte(body))
 	if parseErrorMessage != "response.completed status incomplete" {
 		t.Fatalf("parseResponseDetailed errorMessage=%q", parseErrorMessage)
 	}
 }
 
 // r7aQuizAnswerEnvelopeTransport 作答跳恒返回 200 错误信封，裁判跳返回 fail
-// 判定：若门失效（错误信封文本冒充作答送裁判），题项会判 failed 扣满 31 分，
-// 与修复后的 skipped 不扣分形成红绿对照。
+// 判定：若门失效（错误信封文本冒充作答送裁判），题项会按 failed 判定计入
+// 分母，与修复后的 skipped 不入分母形成红绿对照。
 type r7aQuizAnswerEnvelopeTransport struct {
 	envelope   string
 	answerReqs int
@@ -275,10 +275,10 @@ func r7aChatOKResponse(request *http.Request, content string) (*http.Response, e
 }
 
 // P-H5：quiz 作答跳 200 错误信封/空输出是非终态失败——不送裁判、按既有请求
-// 失败路径记 error 证据、不扣分不入分母，家族继续后续题目；诊断链路同口径
+// 失败路径记 error 证据、不入分母，家族继续后续题目；诊断链路同口径
 // 转 request_failed 正常结果。
 func TestR7aQuizAnswerHopNonTerminalFailureSkipsGrader(t *testing.T) {
-	t.Run("家族：200 错误信封不送裁判不扣分", func(t *testing.T) {
+	t.Run("家族：200 错误信封不送裁判不入分母", func(t *testing.T) {
 		transport := &r7aQuizAnswerEnvelopeTransport{envelope: `{"error":{"message":"r7a answer hop upstream failure"}}`}
 		suite := quizTestSuite("quick", nil)
 		suite.Client = &http.Client{Transport: transport}
@@ -292,8 +292,8 @@ func TestR7aQuizAnswerHopNonTerminalFailureSkipsGrader(t *testing.T) {
 			t.Fatalf("非终态失败不终止家族，两题各自留证: %+v", items)
 		}
 		for _, item := range quizItems {
-			if item.Status != "skipped" || item.Score != 0 {
-				t.Fatalf("非终态失败必须 skipped 不计分: %+v", item)
+			if item.Status != "skipped" {
+				t.Fatalf("非终态失败必须 skipped 不入分母: %+v", item)
 			}
 			for _, key := range []string{"requestFailure", "excludedFromScoring", "evidenceInsufficient"} {
 				if item.Evidence[key] != true {
@@ -314,8 +314,8 @@ func TestR7aQuizAnswerHopNonTerminalFailureSkipsGrader(t *testing.T) {
 			t.Fatalf("两题各作答一次: answer=%d", transport.answerReqs)
 		}
 		summary := SummarizeChecks(append(quizBaseChecks(), quizItems...), false, "full")
-		if summary.Score != 100 {
-			t.Fatalf("非终态失败不得扣分: %+v", summary)
+		if summary.ScoreAvailable || summary.Level != "uncertain" {
+			t.Fatalf("非终态失败不入分母，题库分不可用: %+v", summary)
 		}
 	})
 	t.Run("家族：空 choices 作答不送裁判", func(t *testing.T) {
@@ -361,18 +361,18 @@ func TestR7aQuizAnswerHopNonTerminalFailureSkipsGrader(t *testing.T) {
 // W-H1：对比账户自身 modelMismatch 不得把目标 run 拉成 suspicious（对比项
 // 异常走 comparison 聚合路径）；目标自身 mismatch 仍照常 suspicious。
 func TestR7aComparisonMismatchDoesNotPoisonTargetSummary(t *testing.T) {
-	targetOK := []Evaluation{{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}}}
-	comparisonMismatch := []Evaluation{{Kind: "trusted_comparison.protocol_basic", Status: "failed", Score: 0, MaxScore: 10, Evidence: map[string]any{"success": true, "modelMismatch": true}}}
+	targetOK := []Evaluation{{Kind: "protocol_basic", Status: "passed", Evidence: map[string]any{"success": true}}}
+	comparisonMismatch := []Evaluation{{Kind: "trusted_comparison.protocol_basic", Status: "failed", Evidence: map[string]any{"success": true, "modelMismatch": true}}}
 	got := SummarizeChecks(append(targetOK, comparisonMismatch...), true, "quick")
-	if got.Level != "likely" {
-		t.Fatalf("对比项自身 mismatch 不得拉 suspicious: %+v", got)
+	if got.Level != "uncertain" {
+		t.Fatalf("对比项自身 mismatch 不得拉 suspicious，无题库分固定 uncertain: %+v", got)
 	}
-	if got.Score != 100 {
-		t.Fatalf("对比项不得进入目标分母或扣分: %+v", got)
+	if got.ScoreAvailable {
+		t.Fatalf("对比项不得进入目标分母: %+v", got)
 	}
-	targetMismatch := []Evaluation{{Kind: "protocol_basic", Status: "failed", Score: 0, MaxScore: 10, Evidence: map[string]any{"success": true, "modelMismatch": true}}}
+	targetMismatch := []Evaluation{{Kind: "protocol_basic", Status: "failed", Evidence: map[string]any{"success": true, "modelMismatch": true, "responseModel": "other"}}}
 	poisoned := SummarizeChecks(append(targetMismatch, comparisonMismatch...), true, "quick")
-	if poisoned.Level != "suspicious" {
+	if poisoned.Level != "suspicious" || !poisoned.HardAnomaly {
 		t.Fatalf("目标自身 mismatch 必须照常 suspicious: %+v", poisoned)
 	}
 }

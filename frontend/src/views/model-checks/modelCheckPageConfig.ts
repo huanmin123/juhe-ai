@@ -1,27 +1,14 @@
 import type { ModelCheckOptions } from '@/types/domain'
 
+// 内置模型目录已退役（2026-12-17）：/options 不再返回 supportedModels/defaultModel，
+// 目标模型只来自目标账户定点补拉的 modelCheckModels。此回退仅保留档位与
+// 可信对比摘要，请求失败时让页面维持可渲染的最小契约。
 export const modelCheckFallbackOptions: ModelCheckOptions = {
-  supportedModels: [
-    { value: 'gpt-5.6-sol', label: 'gpt-5.6-sol' },
-    { value: 'gpt-5.6-terra', label: 'gpt-5.6-terra' },
-    { value: 'gpt-5.6-luna', label: 'gpt-5.6-luna' },
-    { value: 'gpt-5.5', label: 'gpt-5.5' },
-    { value: 'gpt-5.4', label: 'gpt-5.4' },
-    { value: 'claude-opus-5', label: 'claude-opus-5' },
-    { value: 'claude-opus-4-8', label: 'claude-opus-4-8' },
-    { value: 'glm-5.2', label: 'glm-5.2' },
-    { value: 'glm-5.1', label: 'glm-5.1' },
-    { value: 'deepseek-v4-flash', label: 'deepseek-v4-flash' },
-    { value: 'deepseek-v4-pro', label: 'deepseek-v4-pro' },
-    { value: 'gemini-3.5-flash', label: 'gemini-3.5-flash' },
-    { value: 'gemini-3.1-pro-preview', label: 'gemini-3.1-pro-preview' }
-  ],
   supportedProfiles: [
-    { value: 'quick', label: '快速检测', description: '检查基础链路、流式、结构化输出、工具调用、usage 与单轮 Token 诊断，快速给出初步判断' },
-    { value: 'full', label: '强诊断完整检测', description: '准确优先，不以成本和耗时为约束' }
+    { value: 'quick', label: '快速检测', description: '轻量通用文本辅助探针与题库；未配置题库时不产生质量分' },
+    { value: 'full', label: '深度检测', description: '完整通用辅助探针、采样统计与可信对比；题库仍为唯一质量分' }
   ],
   trustedComparison: { enabledByDefault: false, available: true, message: '可信对比默认关闭；选择可信账户后会额外消耗该账户额度。' },
-  defaultModel: 'gpt-5.6-sol',
   defaultProfile: 'quick'
 }
 

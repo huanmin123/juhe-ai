@@ -118,11 +118,14 @@ describe('modelChecksApi 请求形状', () => {
     expect(payloadOf(requests[1])).toEqual({})
   })
 
-  it('accountOptions 透传参数与 signal', async () => {
+  it('accountOptions 透传参数与 signal（含定点补拉 accountId）', async () => {
     const controller = new AbortController()
     await modelChecksApi.accountOptions({ purpose: 'history', limit: 5, keyword: 'k' }, { signal: controller.signal })
     expect(requests[0].params).toEqual({ purpose: 'history', limit: 5, keyword: 'k' })
     expect(requests[0].signal).toBe(controller.signal)
+    // 无目录契约：模型候选按已选账户定点补拉（accountId+limit=1）
+    await modelChecksApi.accountOptions({ purpose: 'run', accountId: 'acc-1', limit: 1 })
+    expect(requests[1].params).toEqual({ purpose: 'run', accountId: 'acc-1', limit: 1 })
   })
 
   it('个人视角 accountOptions 透传 signal', async () => {

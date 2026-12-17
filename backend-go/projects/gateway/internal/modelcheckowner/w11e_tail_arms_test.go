@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 func w11eQualityDDL() []string {
 	return []string{
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT NOT NULL DEFAULT 'active')`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,credentials_encrypted TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT NOT NULL DEFAULT 'active')`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,base_url TEXT,enabled INTEGER)`,
 		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT,PRIMARY KEY (account_id, id))`,
 		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_match_mode TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_supported_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
@@ -33,6 +33,8 @@ func w11eQualityManager(t *testing.T) (*BusinessQualityManager, *sql.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 凭据解密密钥与业务源同一装配：计划准入需校验账户凭据信封。
+	manager.SetCredentialSecret("secret")
 	return manager, db
 }
 
@@ -102,7 +104,7 @@ func TestW11EQualityManagerPolicyArms(t *testing.T) {
 func TestW11EQualityManagerScheduleArms(t *testing.T) {
 	manager, db := w11eQualityManager(t)
 	ctx := context.Background()
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,deleted_at,status) VALUES ('acct-1','sys-1','Account','gpt','conn-acct-1',NULL,'active')`)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,deleted_at,status) VALUES ('acct-1','sys-1','Account','gpt','conn-acct-1','responses_json',?,NULL,'active')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_json"]}`))
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://w11e.invalid/v1',1)`)
 	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`)
 	// 非法输入。
@@ -116,8 +118,8 @@ func TestW11EQualityManagerScheduleArms(t *testing.T) {
 	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "w11e-missing", Model: "gpt-5.6-sol", IntervalMinutes: 10, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "账户不存在") {
 		t.Fatalf("缺账户必须拒绝: %v", err)
 	}
-	// 模型不受支持。
-	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "w11e-model", IntervalMinutes: 10, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不支持") {
+	// 模型不受支持：exact-only 准入下报“不可用”。
+	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "w11e-model", IntervalMinutes: 10, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不可用") {
 		t.Fatalf("不支持模型必须拒绝: %v", err)
 	}
 	created, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "gpt-5.6-sol", IntervalMinutes: 30, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10})
@@ -181,8 +183,8 @@ func TestW11EQualityManagerScheduleArms(t *testing.T) {
 	if err != nil || unchanged.Revision != 2 {
 		t.Fatalf("无变化 patch=%+v err=%v", unchanged, err)
 	}
-	// 更新到不受支持模型。
-	if _, err := manager.PatchSchedule(ctx, "sys-1", item.ID, QualitySchedulePatch{ExpectedRevision: 2, Model: w11eString("w11e-unsupported")}); err == nil || !strings.Contains(err.Error(), "不支持") {
+	// 更新到不受支持模型：exact-only 准入下报“不可用”。
+	if _, err := manager.PatchSchedule(ctx, "sys-1", item.ID, QualitySchedulePatch{ExpectedRevision: 2, Model: w11eString("w11e-unsupported")}); err == nil || !strings.Contains(err.Error(), "不可用") {
 		t.Fatalf("不支持模型更新必须拒绝: %v", err)
 	}
 	// 删除与不存在删除。
@@ -200,54 +202,6 @@ func TestW11EQualityManagerScheduleArms(t *testing.T) {
 	}
 	if _, err := manager.ListSchedules(ctx, "sys-1", 1, 10); err == nil {
 		t.Fatal("表缺失列表必须失败")
-	}
-}
-
-func TestW11EModelLimitsArms(t *testing.T) {
-	if _, err := NewVersionedModelLimits(nil); err == nil || !strings.Contains(err.Error(), "database is required") {
-		t.Fatalf("nil 数据库必须拒绝: %v", err)
-	}
-	db := wbOpenPGDB(t, []string{`CREATE TABLE models (id TEXT PRIMARY KEY,vendor_code TEXT,upstream_model TEXT,scope TEXT,status TEXT,catalog_visible BOOLEAN,context_window_tokens INTEGER,max_input_tokens INTEGER)`})
-	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO models (id,vendor_code,upstream_model,scope,status,catalog_visible,context_window_tokens,max_input_tokens) VALUES ('m-sol','gpt','gpt-5.6-sol','builtin','active',TRUE,200000,120000)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO models (id,vendor_code,upstream_model,scope,status,catalog_visible,context_window_tokens,max_input_tokens) VALUES ('m-terra','gpt','gpt-5.6-terra','builtin','active',TRUE,200000,0)`); err != nil {
-		t.Fatal(err)
-	}
-	limits, err := NewVersionedModelLimits(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if limits.Version() != "business-provider-model-catalog-v1" {
-		t.Fatalf("版本=%q", limits.Version())
-	}
-	tokens, err := limits.MaxInputTokens("gpt", "gpt-5.6-sol", modelcheckprofile.ProtocolOpenAIResponses)
-	if err != nil || tokens != 120000 {
-		t.Fatalf("max tokens=%d err=%v", tokens, err)
-	}
-	tokens, err = limits.MaxInputTokens("gpt", "gpt-5.6-terra", modelcheckprofile.ProtocolOpenAIResponses)
-	if err != nil || tokens != 200000 {
-		t.Fatalf("回退窗口=%d err=%v", tokens, err)
-	}
-	var nilLimits *VersionedModelLimits
-	if _, err := nilLimits.MaxInputTokens("openai", "m", modelcheckprofile.ProtocolOpenAIResponses); err == nil || !strings.Contains(err.Error(), "incomplete") {
-		t.Fatalf("nil 查询必须拒绝: %v", err)
-	}
-	if _, err := limits.MaxInputTokens(" ", "m", modelcheckprofile.ProtocolOpenAIResponses); err == nil || !strings.Contains(err.Error(), "incomplete") {
-		t.Fatalf("空 provider 必须拒绝: %v", err)
-	}
-	if _, err := limits.MaxInputTokens("gpt", " ", modelcheckprofile.ProtocolOpenAIResponses); err == nil || !strings.Contains(err.Error(), "incomplete") {
-		t.Fatalf("空模型必须拒绝: %v", err)
-	}
-	if _, err := limits.MaxInputTokens("gpt", "w11e-missing", modelcheckprofile.ProtocolOpenAIResponses); err == nil || !strings.Contains(err.Error(), "not found") {
-		t.Fatalf("缺模型必须拒绝: %v", err)
-	}
-	if _, err := db.Exec(`INSERT INTO models (id,vendor_code,upstream_model,scope,status,catalog_visible,context_window_tokens,max_input_tokens) VALUES ('m-bad','gpt','gpt-5.6-bad','builtin','active',TRUE,0,-5)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := limits.MaxInputTokens("gpt", "gpt-5.6-bad", modelcheckprofile.ProtocolOpenAIResponses); err == nil || !strings.Contains(err.Error(), "invalid") {
-		t.Fatalf("非法快照必须拒绝: %v", err)
 	}
 }
 
@@ -356,41 +310,41 @@ func TestW11EModelMappingAndEvidenceArms(t *testing.T) {
 		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_match_mode TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_supported_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
 	})
 	defer db.Close()
-	profile, _ := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
 	// db nil 或未声明模型（无支持项、无映射）时返回空解析（fail closed）。
-	if resolution, err := resolveConfiguredUpstreamModelMapping(context.Background(), nil, "acct", profile, "gpt-5.6-sol"); err != nil || resolution.UpstreamModel != "" {
+	if resolution, err := resolveConfiguredUpstreamModelMapping(context.Background(), nil, "acct", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol"); err != nil || resolution.UpstreamModel != "" {
 		t.Fatalf("nil db 解析=%+v err=%v", resolution, err)
 	}
-	if resolution, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct", profile, "w11e-unsupported"); err != nil || resolution.UpstreamModel != "" {
+	if resolution, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct", modelcheckprotocol.ProtocolOpenAIResponses, "w11e-unsupported"); err != nil || resolution.UpstreamModel != "" {
 		t.Fatalf("不支持模型解析=%+v err=%v", resolution, err)
 	}
 	// 映射行缺 target_endpoint_family：accountmodel 行准入拒绝该行（族对校验
 	// 失败），解析收敛为未命中，不再产生独立错误。
 	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`)
 	w11eExec(t, db, `INSERT INTO account_entry_mappings (id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled) VALUES ('map-missing','acct-1','gpt-5.6-alias','exact','responses','conn-x','asm-gpt-5-6-sol','',1)`)
-	if resolution, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-alias"); err != nil || resolution.UpstreamModel != "" {
+	if resolution, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-alias"); err != nil || resolution.UpstreamModel != "" {
 		t.Fatalf("缺 family 的映射行必须按不可准入跳过: resolution=%+v err=%v", resolution, err)
 	}
 	// 映射查询表缺失。
 	if _, err := db.Exec(`DROP TABLE account_entry_mappings`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-sol"); err == nil || !strings.Contains(err.Error(), "model mapping") {
+	if _, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol"); err == nil || !strings.Contains(err.Error(), "model mapping") {
 		t.Fatalf("表缺失必须失败: %v", err)
 	}
-	// 证据聚合边臂（使用契约 family 名）。
+}
+
+// TestW11EEvidenceAggregateArms 是纯函数证据聚合边臂，独立于 PG 夹具，确保
+// 无 PG 授权时也会实际执行（原断言被困在 PG 门控函数内，长期 SKIP）。
+func TestW11EEvidenceAggregateArms(t *testing.T) {
+	// 题库唯一质量分契约下 Evidence 不再承载 score/maxScore，聚合只做族覆盖判定。
 	items := []map[string]any{
 		{"kind": "behavior_probe", "status": "passed", "evidence": map[string]any{}},
 		{"kind": "stability", "status": "skipped", "evidence": map[string]any{"partial": true}},
-		{"kind": "long_context", "status": "passed", "evidence": map[string]any{"completedProbeCount": 1.0, "requiredProbeCount": 2.0}},
-		{"kind": "token_integrity", "status": "passed", "evidence": map[string]any{}, "score": 15, "maxScore": 10},
+		{"kind": "sampling_statistics", "status": "passed", "evidence": map[string]any{"evidenceInsufficient": true}},
 	}
 	aggregate := AggregateEvidence(items)
 	if aggregate.Formed || len(aggregate.Partial) != 1 || len(aggregate.Invalid) != 2 {
 		t.Fatalf("聚合=%+v", aggregate)
-	}
-	if aggregate.MaxScore != 40 || aggregate.Score > 40 {
-		t.Fatalf("分数钳制错误: %+v", aggregate)
 	}
 	if evidenceIncomplete(map[string]any{"requestFailure": true}) != true {
 		t.Fatal("requestFailure 必须判为不完整")

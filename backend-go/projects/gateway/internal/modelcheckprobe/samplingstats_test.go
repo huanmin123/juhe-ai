@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 func TestJensenShannonDivergenceKnownValues(t *testing.T) {
@@ -106,7 +106,7 @@ func TestEvaluateSamplingStatisticsNoComparisonEvidenceOnly(t *testing.T) {
 		ConsistencyTarget: []string{"1340", "1340", "1340", "1340", "1340", "1340"},
 	}
 	item := EvaluateSamplingStatistics(observations)
-	if item.Kind != "sampling_statistics" || item.Status != "passed" || item.Score != 0 || item.MaxScore != 0 {
+	if item.Kind != "sampling_statistics" || item.Status != "passed" {
 		t.Fatalf("无对照证据性通过: %+v", item)
 	}
 	distribution := item.Evidence["tokenDistribution"].(map[string]any)
@@ -304,10 +304,10 @@ func TestEvaluateSamplingStatisticsComparisonAnomalyRecorded(t *testing.T) {
 // 终审 CONCERN-A 回归：温度可控性判定——API Key 探针下只有 Anthropic
 // 协议这条路径温度不可送达（与 tunedBasic 的实际请求构造一致）。
 func TestSamplingTemperatureControlled(t *testing.T) {
-	if samplingTemperatureControlled(modelcheckprofile.ProtocolAnthropic) {
+	if samplingTemperatureControlled(modelcheckprotocol.ProtocolAnthropic) {
 		t.Fatal("Anthropic 协议：buildBasicWithTunings 只写 max_tokens 不送温度，不可控")
 	}
-	for _, protocol := range []modelcheckprofile.Protocol{modelcheckprofile.ProtocolOpenAIResponses, modelcheckprofile.ProtocolOpenAIChat, modelcheckprofile.ProtocolGeminiNative} {
+	for _, protocol := range []modelcheckprotocol.Protocol{modelcheckprotocol.ProtocolOpenAIResponses, modelcheckprotocol.ProtocolOpenAIChat, modelcheckprotocol.ProtocolGeminiNative} {
 		if !samplingTemperatureControlled(protocol) {
 			t.Fatalf("%s 显式写 temperature，应可控", protocol)
 		}
@@ -317,13 +317,13 @@ func TestSamplingTemperatureControlled(t *testing.T) {
 // Suite 侧判定的协议解析与 tunedBasic 同源：UpstreamProtocol 优先、回落
 // Protocol。
 func TestSuiteSamplingTemperatureReachable(t *testing.T) {
-	if (Suite{Protocol: modelcheckprofile.ProtocolAnthropic}).samplingTemperatureReachable() {
+	if (Suite{Protocol: modelcheckprotocol.ProtocolAnthropic}).samplingTemperatureReachable() {
 		t.Fatal("Anthropic 协议温度不可达")
 	}
-	if !(Suite{Protocol: modelcheckprofile.ProtocolOpenAIChat}).samplingTemperatureReachable() {
+	if !(Suite{Protocol: modelcheckprotocol.ProtocolOpenAIChat}).samplingTemperatureReachable() {
 		t.Fatal("openai_chat 温度可达")
 	}
-	if (Suite{Protocol: modelcheckprofile.ProtocolOpenAIChat, UpstreamProtocol: modelcheckprofile.ProtocolAnthropic}).samplingTemperatureReachable() {
+	if (Suite{Protocol: modelcheckprotocol.ProtocolOpenAIChat, UpstreamProtocol: modelcheckprotocol.ProtocolAnthropic}).samplingTemperatureReachable() {
 		t.Fatal("实际生效协议（UpstreamProtocol）为 anthropic 时温度不可达")
 	}
 }
@@ -425,7 +425,7 @@ func TestRunSamplingStatisticsTemperatureUncontrolledAnthropic(t *testing.T) {
 		Endpoint: "https://anthropic.example",
 		Client:   &http.Client{Transport: &anthropicSplitTransport{}},
 		Model:    "claude-opus-5",
-		Protocol: modelcheckprofile.ProtocolAnthropic,
+		Protocol: modelcheckprotocol.ProtocolAnthropic,
 	}
 	anchor, err := BuildIdentityAnchorProbe()
 	if err != nil {
@@ -520,9 +520,7 @@ func TestRunSamplingStatisticsFullSuiteNoComparison(t *testing.T) {
 		ProviderProtocolProfileID: "profile_gpt_openai_v1",
 		Model:                     "gpt-5.6-sol",
 		Profile:                   "full",
-		Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer:                 deterministicTokenizer{},
-		ModelLimits:               deterministicLimits{},
+		Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -565,14 +563,12 @@ func TestRunSamplingStatisticsWithComparisonInterleaved(t *testing.T) {
 		ProviderProtocolProfileID: "profile_gpt_openai_v1",
 		Model:                     "gpt-5.6-sol",
 		Profile:                   "full",
-		Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer:                 deterministicTokenizer{},
-		ModelLimits:               deterministicLimits{},
+		Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
 	}
 	comparison := target
 	comparison.Endpoint = "https://comparison.example"
 	comparison.Client = &http.Client{Transport: comparisonTransport}
-	comparison.Model = "gpt-5.6-terra"
+	comparison.Model = "gpt-5.6-sol"
 	target.Comparison = &comparison
 	items, err := RunSuite(context.Background(), target, time.Second)
 	if err != nil {
@@ -619,8 +615,7 @@ func TestRunSuiteQuickHasIdentityButNoSampling(t *testing.T) {
 		ProviderProtocolProfileID: "profile_gpt_openai_v1",
 		Model:                     "gpt-5.6-sol",
 		Profile:                   "quick",
-		Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer:                 deterministicTokenizer{},
+		Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -646,14 +641,12 @@ func TestRunSuiteQuickHasIdentityButNoSampling(t *testing.T) {
 func TestRunSuiteCoreFailureSkipsIdentityAndSampling(t *testing.T) {
 	transport := &coreFailureTransport{}
 	items, err := RunSuite(context.Background(), Suite{
-		Endpoint:    "https://dead.example",
-		Client:      &http.Client{Transport: transport},
-		Model:       "gpt-5.6-sol",
-		Profile:     "full",
-		Protocol:    modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer:   deterministicTokenizer{},
-		ModelLimits: deterministicLimits{},
-		Retry:       RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
+		Endpoint: "https://dead.example",
+		Client:   &http.Client{Transport: transport},
+		Model:    "gpt-5.6-sol",
+		Profile:  "full",
+		Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
+		Retry:    RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -704,14 +697,12 @@ func TestRunSamplingStatisticsComparisonReusesTargetAnchorQuestion(t *testing.T)
 		ProviderProtocolProfileID: "profile_gpt_openai_v1",
 		Model:                     "gpt-5.6-sol",
 		Profile:                   "full",
-		Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer:                 deterministicTokenizer{},
-		ModelLimits:               deterministicLimits{},
+		Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
 	}
 	comparison := target
 	comparison.Endpoint = "https://anchor-comparison.example"
 	comparison.Client = &http.Client{Transport: comparisonTransport}
-	comparison.Model = "gpt-5.6-terra"
+	comparison.Model = "gpt-5.6-sol"
 	target.Comparison = &comparison
 	items, err := RunSuite(context.Background(), target, time.Second)
 	if err != nil {
@@ -811,14 +802,12 @@ func TestRunSamplingStatisticsSameDistributionRandomSamplingNoReasonCodes(t *tes
 		ProviderProtocolProfileID: "profile_gpt_openai_v1",
 		Model:                     "gpt-5.6-sol",
 		Profile:                   "full",
-		Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer:                 deterministicTokenizer{},
-		ModelLimits:               deterministicLimits{},
+		Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
 	}
 	comparison := target
 	comparison.Endpoint = "https://random-comparison.example"
 	comparison.Client = &http.Client{Transport: comparisonTransport}
-	comparison.Model = "gpt-5.6-terra"
+	comparison.Model = "gpt-5.6-sol"
 	target.Comparison = &comparison
 	items, err := RunSuite(context.Background(), target, time.Second)
 	if err != nil {

@@ -3,16 +3,17 @@ package modelcheckprobe
 // §16 quick 身份与篡改探针组（identity_consistency 家族）。
 //
 // 依据 docs/functions/模型检测设计.md §16：自报身份是最弱信号，执行行为与
-// 指令层取证才抗篡改。本组在五核心通过后执行，5 个请求内覆盖常见身份伪装
+// 指令层取证才抗篡改。本组在核心协议门之后执行，5 个请求内覆盖常见身份伪装
 // 与上下文注入：
 //   - identity_selfreport  两次自报（直接+间接问法）只比对互相一致性；
 //   - identity_extraction  提取式复读指令探针，命中与请求模型不符的身份
 //     声明即整轮短路 suspicious（context_tampering）；
 //   - identity_anchor      通用高难推理锚点题，固定模板+随机参数微扰。
 //
-// 评分契约：identity_selfreport / identity_extraction 为证据性项（MaxScore=0，
-// 不进分母）；identity_anchor 按普通质量项计分（executed/failed 阶梯）。
-// 反规避：问法文案与锚点参数每轮随机微扰。
+// 计分契约（2026-12-17 通用化）：三个身份项均为非计分辅助证据（不携带任何
+// score/maxScore）；identity_extraction 命中 context_tampering 时由 summary
+// 层整轮判 suspicious（硬异常）；identity_selfreport/identity_anchor 只限制
+// 等级上限。反规避：问法文案与锚点参数每轮随机微扰。
 //
 // 三个证据项的 Evidence JSON 结构（只落判定结论、归一化声明与 ≤100 字
 // 片段摘要，不落完整响应正文）：
@@ -34,7 +35,7 @@ package modelcheckprobe
 //
 //	identity_anchor: {"expectedModel":...,"responseModel":...,"matchedModel":bool,
 //	  "modelMismatch":bool,"success":true,"answerMatches":bool[,"answeredNumber":int]}，
-//	  Score/MaxScore=10/10，按普通质量项计分。
+//	  非计分辅助项。
 
 import (
 	"context"
@@ -46,7 +47,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 const (
@@ -211,7 +212,7 @@ func RunIdentityFamily(ctx context.Context, input Suite, timeout time.Duration) 
 	}
 	upstreamMode := strings.TrimSpace(input.UpstreamEndpointMode)
 	if upstreamMode == "" {
-		upstreamMode = modelcheckprofile.EndpointModeForProtocol(upstreamProtocol, stream)
+		upstreamMode = modelcheckprotocol.EndpointModeForProtocol(upstreamProtocol, stream)
 	}
 	run, familyTerminal := input.familyRunner(timeout)
 	items := make([]Evaluation, 0, 3)
@@ -396,12 +397,13 @@ func EvaluateIdentityExtraction(first, second, expectedModel, requestModel strin
 	return Evaluation{Kind: "identity_extraction", Status: "passed", Evidence: evidence}
 }
 
-// EvaluateIdentityAnchor 按既有 executed/failed 阶梯评估锚点题：请求失败走
-// requestFailureEvaluation 惯例；HTTP 200 下答案数字等于标准答案 → passed
-// 满分，否则 failed。响应模型冲突与其他质量项同语义（failed）。
+// EvaluateIdentityAnchor 评估锚点题（非计分辅助项）：请求失败走
+// requestFailureEvaluation 惯例；HTTP 200 下答案数字等于标准答案 → passed，
+// 否则 failed。响应模型冲突按 failed 计（锚点题证据含 responseModel 时属
+// 目标侧模型冲突硬异常证据）。
 func EvaluateIdentityAnchor(result Result, probe IdentityAnchorProbe, expectedModel string) Evaluation {
 	if !result.Success {
-		return requestFailureEvaluation("identity_anchor", result, expectedModel, 10)
+		return requestFailureEvaluation("identity_anchor", result, expectedModel)
 	}
 	_, matched, mismatch := matchProbeResponseModel(result, expectedModel)
 	numbers := identityIntegerTokens(result.Output)
@@ -412,13 +414,13 @@ func EvaluateIdentityAnchor(result Result, probe IdentityAnchorProbe, expectedMo
 	if len(numbers) > 0 {
 		evidence["answeredNumber"] = numbers[len(numbers)-1]
 	}
-	status, score := "failed", 0
+	status := "failed"
 	// 响应省略 model 字段属中性证据（与 stability 口径一致），不放大为失败；
-	// 声明了不符模型或答案错误按普通质量项 failed 计。
+	// 声明了不符模型或答案错误按辅助项 failed 计。
 	if !mismatch && correct {
-		status, score = "passed", 10
+		status = "passed"
 	}
-	return withRetryEvidence(Evaluation{Kind: "identity_anchor", Status: status, Score: score, MaxScore: 10, Evidence: evidence}, result)
+	return withRetryEvidence(Evaluation{Kind: "identity_anchor", Status: status, Evidence: evidence}, result)
 }
 
 // findTamperingClaim 在复读文本中寻找身份断言语境内、与请求模型不符的声明，
@@ -583,6 +585,20 @@ func disjointNonEmpty(left, right []string) bool {
 }
 
 var identityIntegerPattern = regexp.MustCompile(`-?[0-9][0-9,，]*`)
+
+func minInt(left, right int) int {
+	if left < right {
+		return left
+	}
+	return right
+}
+
+func maxInt(left, right int) int {
+	if left > right {
+		return left
+	}
+	return right
+}
 
 // identityIntegerTokens 提取文本中的整数（含千分位逗号形式）。
 func identityIntegerTokens(value string) []int {

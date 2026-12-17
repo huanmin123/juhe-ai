@@ -12,7 +12,7 @@ import (
 	"time"
 
 	keymodelruntime "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/key_model_runtime"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 )
 
@@ -164,7 +164,7 @@ func TestWlExecuteTransportFailureBoundaries(t *testing.T) {
 // mustWlBasicRequest 构造一个最小的合法 basic 探针请求。
 func mustWlBasicRequest(t *testing.T) Request {
 	t.Helper()
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIChat, "gpt-test", "hello", false)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIChat, "gpt-test", "hello", false)
 	if err != nil {
 		t.Fatalf("构造 basic 请求失败: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestWlExecuteDispatcherPaths(t *testing.T) {
 		if _, err := Execute(context.Background(), request, Options{Endpoint: "https://upstream.example", Dispatcher: dispatcher, Timeout: time.Second}); err != nil {
 			t.Fatalf("err=%v", err)
 		}
-		if dispatcher.lastCap.ClientModel != "gpt-test" || dispatcher.lastCap.FinalUpstreamModel != "gpt-test" || dispatcher.lastCap.ClientEndpointFamily != string(modelcheckprofile.ProtocolOpenAIChat) || dispatcher.lastCap.UpstreamEndpointMode != string(modelcheckprofile.ProtocolOpenAIChat) {
+		if dispatcher.lastCap.ClientModel != "gpt-test" || dispatcher.lastCap.FinalUpstreamModel != "gpt-test" || dispatcher.lastCap.ClientEndpointFamily != string(modelcheckprotocol.ProtocolOpenAIChat) || dispatcher.lastCap.UpstreamEndpointMode != string(modelcheckprotocol.ProtocolOpenAIChat) {
 			t.Fatalf("缺省能力必须回填: %+v", dispatcher.lastCap)
 		}
 	})
@@ -256,17 +256,17 @@ func TestWlBuildURLVariants(t *testing.T) {
 	t.Run("出站 URL 形状", func(t *testing.T) {
 		cases := []struct {
 			name     string
-			protocol modelcheckprofile.Protocol
+			protocol modelcheckprotocol.Protocol
 			stream   bool
 			endpoint string
 			wantURL  string
 		}{
 			// v2 直拼（上游 Base URL 版本根契约）：base 不再自动补 /v1、
 			// /v1beta，opPath 取 catalog 模板原样；base 自带版本根时直拼保留。
-			{name: "chat base 无版本根直拼", protocol: modelcheckprofile.ProtocolOpenAIChat, endpoint: "https://api.example.com", wantURL: "https://api.example.com/chat/completions"},
-			{name: "chat base 自带 /v1 版本根直拼", protocol: modelcheckprofile.ProtocolOpenAIChat, endpoint: "https://api.example.com/v1/", wantURL: "https://api.example.com/v1/chat/completions"},
-			{name: "gemini base 无版本根直拼", protocol: modelcheckprofile.ProtocolGeminiNative, endpoint: "https://api.example.com", wantURL: "https://api.example.com/models/m:generateContent"},
-			{name: "gemini sse 保留查询串", protocol: modelcheckprofile.ProtocolGeminiNative, stream: true, endpoint: "https://api.example.com", wantURL: "https://api.example.com/models/m:streamGenerateContent?alt=sse"},
+			{name: "chat base 无版本根直拼", protocol: modelcheckprotocol.ProtocolOpenAIChat, endpoint: "https://api.example.com", wantURL: "https://api.example.com/chat/completions"},
+			{name: "chat base 自带 /v1 版本根直拼", protocol: modelcheckprotocol.ProtocolOpenAIChat, endpoint: "https://api.example.com/v1/", wantURL: "https://api.example.com/v1/chat/completions"},
+			{name: "gemini base 无版本根直拼", protocol: modelcheckprotocol.ProtocolGeminiNative, endpoint: "https://api.example.com", wantURL: "https://api.example.com/models/m:generateContent"},
+			{name: "gemini sse 保留查询串", protocol: modelcheckprotocol.ProtocolGeminiNative, stream: true, endpoint: "https://api.example.com", wantURL: "https://api.example.com/models/m:streamGenerateContent?alt=sse"},
 		}
 		for _, test := range cases {
 			t.Run(test.name, func(t *testing.T) {
@@ -289,26 +289,26 @@ func TestWlBuildURLVariants(t *testing.T) {
 
 func TestWlParseResponseDetailedVariants(t *testing.T) {
 	t.Run("非 JSON 非 SSE 保留原文", func(t *testing.T) {
-		model, output, usage, value, errMessage := parseResponseDetailed(modelcheckprofile.ProtocolOpenAIChat, []byte("  upstream said no  "))
+		model, output, usage, value, errMessage := parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIChat, []byte("  upstream said no  "))
 		if model != "" || output != "upstream said no" || usage != nil || value != nil || errMessage != "" {
 			t.Fatalf("model=%q output=%q usage=%v value=%v err=%q", model, output, usage, value, errMessage)
 		}
 	})
 	t.Run("BOM 前缀 JSON", func(t *testing.T) {
 		body := append([]byte{0xef, 0xbb, 0xbf}, []byte(`{"model":"m","output_text":"hi"}`)...)
-		model, _, _, value, errMessage := parseResponseDetailed(modelcheckprofile.ProtocolOpenAIResponses, body)
+		model, _, _, value, errMessage := parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIResponses, body)
 		if model != "m" || value == nil || errMessage != "" {
 			t.Fatalf("BOM 响应解析错误: model=%q err=%q", model, errMessage)
 		}
 	})
 	t.Run("JSON 顶层错误信封", func(t *testing.T) {
-		_, _, _, _, errMessage := parseResponseDetailed(modelcheckprofile.ProtocolOpenAIChat, []byte(`{"error":{"message":"quota exceeded","code":"insufficient_quota"}}`))
+		_, _, _, _, errMessage := parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIChat, []byte(`{"error":{"message":"quota exceeded","code":"insufficient_quota"}}`))
 		if errMessage != "quota exceeded" {
 			t.Fatalf("错误信封消息=%q", errMessage)
 		}
 	})
 	t.Run("JSON 顶层 message 兜底", func(t *testing.T) {
-		_, _, _, _, errMessage := parseResponseDetailed(modelcheckprofile.ProtocolOpenAIChat, []byte(`{"message":"backend down"}`))
+		_, _, _, _, errMessage := parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIChat, []byte(`{"message":"backend down"}`))
 		if errMessage != "backend down" {
 			t.Fatalf("message 兜底=%q", errMessage)
 		}
@@ -327,35 +327,35 @@ func TestWlParseResponseDetailedVariants(t *testing.T) {
 			"data: [DONE]",
 			"",
 		}, "\n")
-		model, output, _, value, errMessage := parseResponseDetailed(modelcheckprofile.ProtocolOpenAIResponses, []byte(body))
+		model, output, _, value, errMessage := parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIResponses, []byte(body))
 		if model != "gpt-test" || output != "IGNORED" || errMessage != "" || value == nil {
 			t.Fatalf("model=%q output=%q err=%q", model, output, errMessage)
 		}
 	})
 	t.Run("SSE 无终止事件拼接 delta", func(t *testing.T) {
 		body := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"STREAM\"}\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"text\":\"-OK\"}\r\n\r\n"
-		_, output, _, _, _ := parseResponseDetailed(modelcheckprofile.ProtocolOpenAIResponses, []byte(body))
+		_, output, _, _, _ := parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIResponses, []byte(body))
 		if output != "STREAM-OK" {
 			t.Fatalf("CRLF SSE delta 拼接=%q", output)
 		}
 	})
 	t.Run("SSE 失败事件返回事件名", func(t *testing.T) {
 		body := `data: {"type":"response.failed"}`
-		_, _, _, _, errMessage := parseResponseDetailed(modelcheckprofile.ProtocolOpenAIResponses, []byte(body))
+		_, _, _, _, errMessage := parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIResponses, []byte(body))
 		if errMessage != "response.failed" {
 			t.Fatalf("失败事件消息=%q", errMessage)
 		}
 	})
 	t.Run("SSE 嵌套 response 错误信封", func(t *testing.T) {
 		body := `data: {"response":{"error":{"code":"model_not_found"}}}`
-		_, _, _, _, errMessage := parseResponseDetailed(modelcheckprofile.ProtocolOpenAIResponses, []byte(body))
+		_, _, _, _, errMessage := parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIResponses, []byte(body))
 		if errMessage != "model_not_found" {
 			t.Fatalf("嵌套错误=%q", errMessage)
 		}
 	})
 	t.Run("SSE 非法 JSON 事件回退原文", func(t *testing.T) {
 		body := "data: not-json\n\n"
-		_, output, usage, value, errMessage := parseResponseDetailed(modelcheckprofile.ProtocolOpenAIResponses, []byte(body))
+		_, output, usage, value, errMessage := parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIResponses, []byte(body))
 		// 无可解析事件且非 JSON 时整体作为原始文本保留，供上层诊断。
 		if output != "data: not-json" || usage != nil || value != nil || errMessage != "" {
 			t.Fatalf("非法事件必须回退原文: output=%q err=%q", output, errMessage)
@@ -365,49 +365,49 @@ func TestWlParseResponseDetailedVariants(t *testing.T) {
 
 func TestWlParseJSONResponseProtocolShapes(t *testing.T) {
 	t.Run("chat 缺 message 回落 output_text", func(t *testing.T) {
-		_, output, _, _ := parseJSONResponse(modelcheckprofile.ProtocolOpenAIChat, []byte(`{"model":"m","choices":[{}],"output_text":"fallback"}`))
+		_, output, _, _ := parseJSONResponse(modelcheckprotocol.ProtocolOpenAIChat, []byte(`{"model":"m","choices":[{}],"output_text":"fallback"}`))
 		if output != "fallback" {
 			t.Fatalf("output=%q", output)
 		}
 	})
 	t.Run("chat 完整 choices", func(t *testing.T) {
-		_, output, usage, _ := parseJSONResponse(modelcheckprofile.ProtocolOpenAIChat, []byte(`{"model":"m","choices":[{"message":{"content":"hi"}}],"usage":{"total_tokens":3}}`))
+		_, output, usage, _ := parseJSONResponse(modelcheckprotocol.ProtocolOpenAIChat, []byte(`{"model":"m","choices":[{"message":{"content":"hi"}}],"usage":{"total_tokens":3}}`))
 		if output != "hi" || usage["total_tokens"] != float64(3) {
 			t.Fatalf("output=%q usage=%v", output, usage)
 		}
 	})
 	t.Run("anthropic content 文本", func(t *testing.T) {
-		_, output, _, _ := parseJSONResponse(modelcheckprofile.ProtocolAnthropic, []byte(`{"model":"m","content":[{"type":"text","text":"anthropic-out"}]}`))
+		_, output, _, _ := parseJSONResponse(modelcheckprotocol.ProtocolAnthropic, []byte(`{"model":"m","content":[{"type":"text","text":"anthropic-out"}]}`))
 		if output != "anthropic-out" {
 			t.Fatalf("output=%q", output)
 		}
 	})
 	t.Run("anthropic 无文本回落", func(t *testing.T) {
-		_, output, _, _ := parseJSONResponse(modelcheckprofile.ProtocolAnthropic, []byte(`{"model":"m","content":[{"type":"tool_use"}],"text":"plain"}`))
+		_, output, _, _ := parseJSONResponse(modelcheckprotocol.ProtocolAnthropic, []byte(`{"model":"m","content":[{"type":"tool_use"}],"text":"plain"}`))
 		if output != "plain" {
 			t.Fatalf("output=%q", output)
 		}
 	})
 	t.Run("gemini candidates 文本", func(t *testing.T) {
-		_, output, _, _ := parseJSONResponse(modelcheckprofile.ProtocolGeminiNative, []byte(`{"model":"m","candidates":[{"content":{"parts":[{"text":"gemini-out"}]}}]}`))
+		_, output, _, _ := parseJSONResponse(modelcheckprotocol.ProtocolGeminiNative, []byte(`{"model":"m","candidates":[{"content":{"parts":[{"text":"gemini-out"}]}}]}`))
 		if output != "gemini-out" {
 			t.Fatalf("output=%q", output)
 		}
 	})
 	t.Run("responses output 数组文本", func(t *testing.T) {
-		_, output, _, _ := parseJSONResponse(modelcheckprofile.ProtocolOpenAIResponses, []byte(`{"model":"m","output":[{"content":[{"text":"nested-out"}]}]}`))
+		_, output, _, _ := parseJSONResponse(modelcheckprotocol.ProtocolOpenAIResponses, []byte(`{"model":"m","output":[{"content":[{"text":"nested-out"}]}]}`))
 		if output != "nested-out" {
 			t.Fatalf("output=%q", output)
 		}
 	})
 	t.Run("model 缺失取 data[0].model", func(t *testing.T) {
-		model, _, _, _ := parseJSONResponse(modelcheckprofile.ProtocolOpenAIResponses, []byte(`{"data":[{"model":"from-data"}]}`))
+		model, _, _, _ := parseJSONResponse(modelcheckprotocol.ProtocolOpenAIResponses, []byte(`{"data":[{"model":"from-data"}]}`))
 		if model != "from-data" {
 			t.Fatalf("model=%q", model)
 		}
 	})
 	t.Run("非法 JSON 返回原文", func(t *testing.T) {
-		model, output, usage, value := parseJSONResponse(modelcheckprofile.ProtocolOpenAIResponses, []byte("{broken"))
+		model, output, usage, value := parseJSONResponse(modelcheckprotocol.ProtocolOpenAIResponses, []byte("{broken"))
 		if model != "" || output != "{broken" || usage != nil || value != nil {
 			t.Fatalf("model=%q output=%q", model, output)
 		}
@@ -416,7 +416,7 @@ func TestWlParseJSONResponseProtocolShapes(t *testing.T) {
 
 func TestWlParseSSEEventOutputProtocols(t *testing.T) {
 	t.Run("responses delta 与 text", func(t *testing.T) {
-		got := parseSSEEventOutput(modelcheckprofile.ProtocolOpenAIResponses, map[string]any{"delta": "a", "text": "b"})
+		got := parseSSEEventOutput(modelcheckprotocol.ProtocolOpenAIResponses, map[string]any{"delta": "a", "text": "b"})
 		if got != "ab" {
 			t.Fatalf("got=%q", got)
 		}
@@ -427,17 +427,17 @@ func TestWlParseSSEEventOutputProtocols(t *testing.T) {
 			"delta":   map[string]any{"content": "d"},
 		}}}
 		// reasoning_content 是推理痕迹，不并入判分 Output（R7-A P-H2）。
-		if got := strings.TrimSpace(parseSSEEventOutput(modelcheckprofile.ProtocolOpenAIChat, payload)); got != "mfd" {
+		if got := strings.TrimSpace(parseSSEEventOutput(modelcheckprotocol.ProtocolOpenAIChat, payload)); got != "mfd" {
 			t.Fatalf("got=%q", got)
 		}
 	})
 	t.Run("anthropic delta text", func(t *testing.T) {
-		if got := parseSSEEventOutput(modelcheckprofile.ProtocolAnthropic, map[string]any{"delta": map[string]any{"text": "t"}}); got != "t" {
+		if got := parseSSEEventOutput(modelcheckprotocol.ProtocolAnthropic, map[string]any{"delta": map[string]any{"text": "t"}}); got != "t" {
 			t.Fatalf("got=%q", got)
 		}
 	})
 	t.Run("gemini 无输出", func(t *testing.T) {
-		if got := parseSSEEventOutput(modelcheckprofile.ProtocolGeminiNative, nil); got != "" {
+		if got := parseSSEEventOutput(modelcheckprotocol.ProtocolGeminiNative, nil); got != "" {
 			t.Fatalf("got=%q", got)
 		}
 	})
@@ -446,15 +446,15 @@ func TestWlParseSSEEventOutputProtocols(t *testing.T) {
 func TestWlResponseValueHasEvidenceProtocols(t *testing.T) {
 	tests := []struct {
 		name     string
-		protocol modelcheckprofile.Protocol
+		protocol modelcheckprotocol.Protocol
 		value    map[string]any
 		want     bool
 	}{
-		{"model 字段即证据", modelcheckprofile.ProtocolOpenAIResponses, map[string]any{"model": "m"}, true},
-		{"空值无证据", modelcheckprofile.ProtocolOpenAIResponses, map[string]any{}, false},
-		{"chat choices", modelcheckprofile.ProtocolOpenAIChat, map[string]any{"choices": []any{map[string]any{}}}, true},
-		{"anthropic content", modelcheckprofile.ProtocolAnthropic, map[string]any{"content": []any{map[string]any{}}}, true},
-		{"gemini candidates", modelcheckprofile.ProtocolGeminiNative, map[string]any{"candidates": []any{map[string]any{}}}, true},
+		{"model 字段即证据", modelcheckprotocol.ProtocolOpenAIResponses, map[string]any{"model": "m"}, true},
+		{"空值无证据", modelcheckprotocol.ProtocolOpenAIResponses, map[string]any{}, false},
+		{"chat choices", modelcheckprotocol.ProtocolOpenAIChat, map[string]any{"choices": []any{map[string]any{}}}, true},
+		{"anthropic content", modelcheckprotocol.ProtocolAnthropic, map[string]any{"content": []any{map[string]any{}}}, true},
+		{"gemini candidates", modelcheckprotocol.ProtocolGeminiNative, map[string]any{"candidates": []any{map[string]any{}}}, true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -463,55 +463,32 @@ func TestWlResponseValueHasEvidenceProtocols(t *testing.T) {
 			}
 		})
 	}
-	if responseValueHasEvidence(modelcheckprofile.ProtocolOpenAIResponses, nil) {
+	if responseValueHasEvidence(modelcheckprotocol.ProtocolOpenAIResponses, nil) {
 		t.Fatal("nil 值必须无证据")
 	}
 }
 
-func TestWlHasFunctionCallPayloadShapes(t *testing.T) {
-	okArgs := `{"code":"ok","count":1}`
-	tests := []struct {
-		name    string
-		payload map[string]any
-		want    bool
-	}{
-		{"output function_call 字符串参数", map[string]any{"output": []any{map[string]any{"type": "function_call", "name": "record_model_check", "arguments": okArgs}}}, true},
-		{"output 参数对象", map[string]any{"output": []any{map[string]any{"type": "function_call", "name": "record_model_check", "arguments": map[string]any{"code": "ok", "count": float64(1)}}}}, true},
-		{"choices tool_calls", map[string]any{"choices": []any{map[string]any{"message": map[string]any{"tool_calls": []any{map[string]any{"function": map[string]any{"name": "record_model_check", "arguments": okArgs}}}}}}}, true},
-		{"content tool_use", map[string]any{"content": []any{map[string]any{"type": "tool_use", "name": "record_model_check", "input": map[string]any{"code": "ok", "count": float64(1)}}}}, true},
-		{"candidates functionCall", map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"parts": []any{map[string]any{"functionCall": map[string]any{"name": "record_model_check", "args": map[string]any{"code": "ok", "count": float64(1)}}}}}}}}, true},
-		{"参数不匹配", map[string]any{"output": []any{map[string]any{"type": "function_call", "name": "record_model_check", "arguments": `{"code":"bad","count":2}`}}}, false},
-		{"名称不匹配", map[string]any{"output": []any{map[string]any{"type": "function_call", "name": "other", "arguments": okArgs}}}, false},
-		{"非 JSON 参数", map[string]any{"output": []any{map[string]any{"type": "function_call", "name": "record_model_check", "arguments": "!!!"}}}, false},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := hasFunctionCall(test.payload, "record_model_check"); got != test.want {
-				t.Fatalf("got=%v want=%v", got, test.want)
-			}
-		})
-	}
-	if hasFunctionCall(nil, "record_model_check") {
-		t.Fatal("nil payload 必须返回 false")
-	}
-}
-
-func TestWlEvaluateBasicScoreLadder(t *testing.T) {
-	t.Run("成功匹配得满分", func(t *testing.T) {
+func TestWlEvaluateBasicStatusMatrix(t *testing.T) {
+	t.Run("完整 200 模型匹配且固定输出通过", func(t *testing.T) {
 		item := EvaluateBasic(Result{Success: true, ObservedModel: "gpt-test", Output: "OK-MODEL-CHECK"}, "gpt-test")
-		if item.Status != "passed" || item.Score != 10 || item.MaxScore != 10 {
+		if item.Status != "passed" || item.Evidence["success"] != true || item.Evidence["outputMatches"] != true {
 			t.Fatalf("item=%+v", item)
 		}
+		for _, key := range []string{"score", "maxScore"} {
+			if _, exists := item.Evidence[key]; exists {
+				t.Fatalf("评估证据不得携带数值分键 %q: %+v", key, item.Evidence)
+			}
+		}
 	})
-	t.Run("模型不匹配保留诊断分", func(t *testing.T) {
+	t.Run("模型不匹配按 failed 输出且保留硬异常证据", func(t *testing.T) {
 		item := EvaluateBasic(Result{Success: true, ObservedModel: "other", Output: "OK-MODEL-CHECK"}, "gpt-test")
-		if item.Status != "failed" || item.Score != 1 || item.Evidence["modelMismatch"] != true {
+		if item.Status != "failed" || item.Evidence["modelMismatch"] != true || item.Evidence["responseModel"] != "other" {
 			t.Fatalf("item=%+v", item)
 		}
 	})
-	t.Run("仅模型匹配得警告", func(t *testing.T) {
+	t.Run("仅模型匹配输出不符得警告", func(t *testing.T) {
 		item := EvaluateBasic(Result{Success: true, ObservedModel: "gpt-test", Output: "wrong"}, "gpt-test")
-		if item.Status != "warning" || item.Score != 3 {
+		if item.Status != "warning" {
 			t.Fatalf("item=%+v", item)
 		}
 	})
@@ -522,19 +499,19 @@ func TestWlEvaluateBasicScoreLadder(t *testing.T) {
 		}
 	})
 	t.Run("200 失败保留 failed 证据", func(t *testing.T) {
-		item := EvaluateStructured(Result{Success: false, HTTPStatus: 200, Output: "not-json"}, "gpt-test")
-		if item.Status != "failed" || item.Evidence["requestFailure"] != nil {
+		item := EvaluateBasic(Result{Success: false, HTTPStatus: 200, Output: "not-json"}, "gpt-test")
+		if item.Status != "failed" || item.Evidence["requestFailure"] != nil || item.Evidence["success"] != true {
 			t.Fatalf("HTTP 200 的语义失败不能标记 requestFailure: %+v", item)
 		}
 	})
 	t.Run("200 响应超限按请求失败排除", func(t *testing.T) {
 		item := EvaluateBasic(Result{Success: false, HTTPStatus: 200, ErrorMessage: "J3b upstream response exceeded limit"}, "gpt-test")
 		if item.Status != "skipped" || item.Evidence["requestFailure"] != true || item.Evidence["excludedFromScoring"] != true {
-			t.Fatalf("200 响应超限必须按传输失败排除，不能计分: %+v", item)
+			t.Fatalf("200 响应超限必须按传输失败排除: %+v", item)
 		}
 	})
 	t.Run("模型不可用标记", func(t *testing.T) {
-		item := EvaluateTool(Result{Success: false, HTTPStatus: 404, JSON: map[string]any{"error": map[string]any{"code": "model_not_found"}}}, "gpt-test")
+		item := EvaluateBasic(Result{Success: false, HTTPStatus: 404, JSON: map[string]any{"error": map[string]any{"code": "model_not_found"}}}, "gpt-test")
 		if item.Status != "skipped" || item.Evidence["modelUnavailable"] != true || item.Evidence["reason"] != "model_unavailable" {
 			t.Fatalf("item=%+v", item)
 		}
@@ -558,41 +535,22 @@ func TestWlEvaluateBasicScoreLadder(t *testing.T) {
 }
 
 func TestWlEvaluateProtocolStreamKinds(t *testing.T) {
-	if item := EvaluateProtocolStream(Result{Success: true, ObservedModel: "m", Output: "STREAM-OK"}, "m", modelcheckprofile.ProtocolOpenAIChat); item.Kind != "protocol_stream" || item.Status != "passed" {
+	if item := EvaluateProtocolStream(Result{Success: true, ObservedModel: "m", Output: "STREAM-OK"}, "m", modelcheckprotocol.ProtocolOpenAIChat); item.Kind != "protocol_stream" || item.Status != "passed" {
 		t.Fatalf("chat 流评分=%+v", item)
 	}
-	if item := EvaluateStream(Result{Success: true, ObservedModel: "m", Output: "STREAM-OK"}, "m"); item.Kind != "responses_stream" || item.Score != 15 {
+	if item := EvaluateStream(Result{Success: true, ObservedModel: "m", Output: "STREAM-OK"}, "m"); item.Kind != "responses_stream" || item.Status != "passed" {
 		t.Fatalf("responses 流评分=%+v", item)
 	}
-	if item := EvaluateProtocolStream(Result{Success: true, ObservedModel: "mismatch", Output: "STREAM-OK"}, "m", modelcheckprofile.ProtocolOpenAIResponses); item.Status != "failed" || item.Score != 5 {
+	if item := EvaluateProtocolStream(Result{Success: true, ObservedModel: "mismatch", Output: "STREAM-OK"}, "m", modelcheckprotocol.ProtocolOpenAIResponses); item.Status != "failed" || item.Evidence["modelMismatch"] != true {
 		t.Fatalf("流模型不匹配=%+v", item)
 	}
-	if item := EvaluateProtocolStream(Result{Success: false, HTTPStatus: 500}, "m", modelcheckprofile.ProtocolOpenAIResponses); item.Status != "skipped" {
+	if item := EvaluateProtocolStream(Result{Success: false, HTTPStatus: 500}, "m", modelcheckprotocol.ProtocolOpenAIResponses); item.Status != "skipped" {
 		t.Fatalf("流请求失败=%+v", item)
 	}
 }
 
-func TestWlEvaluateStructuredAndToolMismatch(t *testing.T) {
-	if item := EvaluateStructured(Result{Success: true, ObservedModel: "other", Output: `{"status":"ok","value":7}`}, "m"); item.Status != "failed" || item.Score != 5 {
-		t.Fatalf("结构化模型不匹配=%+v", item)
-	}
-	if item := EvaluateStructured(Result{Success: true, ObservedModel: "m", Output: `noise {"status":"ok","value":7} tail`}, "m"); item.Status != "passed" {
-		t.Fatalf("夹带 JSON 输出必须仍可解析: %+v", item)
-	}
-	if item := EvaluateStructured(Result{Success: true, ObservedModel: "m", Output: `{"status":"bad"}`}, "m"); item.Status != "warning" {
-		t.Fatalf("结构化部分失败=%+v", item)
-	}
-	if item := EvaluateTool(Result{Success: true, ObservedModel: "other", JSON: map[string]any{"output": []any{map[string]any{"type": "function_call", "name": "record_model_check", "arguments": `{"code":"ok","count":1}`}}}}, "m"); item.Status != "failed" || item.Score != 5 {
-		t.Fatalf("工具模型不匹配=%+v", item)
-	}
-	if item := EvaluateTool(Result{Success: true, ObservedModel: "m", JSON: map[string]any{}}, "m"); item.Status != "warning" || item.Score != 11 {
-		// 模型匹配但工具未调用：8+3=11 分，落在 warning 档。
-		t.Fatalf("工具未调用=%+v", item)
-	}
-}
-
 func TestWlEvaluateUsageShape(t *testing.T) {
-	if item := EvaluateUsage([]Result{{Success: true, Usage: map[string]any{"input_tokens": float64(3), "junk": "x"}}}); item.Status != "passed" || item.Score != 10 {
+	if item := EvaluateUsage([]Result{{Success: true, Usage: map[string]any{"input_tokens": float64(3), "junk": "x"}}}); item.Status != "passed" {
 		t.Fatalf("item=%+v", item)
 	}
 	if item := EvaluateUsage([]Result{{Success: true}, {Success: false}}); item.Status != "skipped" || item.Evidence["evidenceInsufficient"] != true {
@@ -712,7 +670,7 @@ func TestWlEvaluateDistributionBoundaries(t *testing.T) {
 	passed := EvaluateDistribution([]DistributionPair{
 		{Definition: DistributionDefinition{Key: "style_compact"}, Target: Result{Success: true, Output: "向量召回相关的结果比例较高", Usage: map[string]any{"total_tokens": 8}}, Comparison: Result{Success: true, Output: "向量召回相关的结果比例较高", Usage: map[string]any{"total_tokens": 8}}},
 	})
-	if passed.Status != "passed" || passed.Score != 15 || passed.Evidence["partial"] != false {
+	if passed.Status != "passed" || passed.Evidence["partial"] != false {
 		t.Fatalf("完全一致的分布必须满分: %+v", passed)
 	}
 }
@@ -766,7 +724,7 @@ func TestWlEvaluateCrossModelPairEvidence(t *testing.T) {
 		t.Fatalf("模型不可用=%+v", unavailable)
 	}
 	passed := EvaluateCrossModelPair(Result{Success: true, ObservedModel: "m", Output: "OK-MODEL-CHECK"}, Result{Success: true, ObservedModel: "m", Output: "CROSS-MODEL-OK"}, "m", "m")
-	if passed.Status != "passed" || passed.Score != 10 {
+	if passed.Status != "passed" || passed.Evidence["matchedModel"] != true {
 		t.Fatalf("通过对=%+v", passed)
 	}
 	suspicious := EvaluateCrossModelPair(Result{Success: true, ObservedModel: "same", Output: "OK"}, Result{Success: true, ObservedModel: "same", Output: "OK"}, "m", "other")
@@ -927,182 +885,12 @@ func TestWlIsModelUnavailableVariants(t *testing.T) {
 	}
 }
 
-func TestWlTokenizerO200k(t *testing.T) {
-	tokenizer, err := NewO200kTokenizer()
-	if err != nil {
-		t.Fatalf("初始化 o200k 失败: %v", err)
-	}
-	if tokenizer.Version() == "" {
-		t.Fatal("版本快照不能为空")
-	}
-	count, err := tokenizer.Count("hello world")
-	if err != nil || count <= 0 {
-		t.Fatalf("count=%d err=%v", count, err)
-	}
-	if empty, err := tokenizer.Count("  "); err != nil || empty != 0 {
-		t.Fatalf("空白必须计为零: count=%d err=%v", empty, err)
-	}
-	var nilTokenizer *O200kTokenizer
-	if _, err := nilTokenizer.Count("x"); err == nil {
-		t.Fatal("未初始化的 tokenizer 必须报错")
-	}
-}
-
-func TestWlBuildTokenPromptBoundaries(t *testing.T) {
-	if _, _, err := buildTokenPrompt(deterministicTokenizer{}, "p", -1); err == nil {
-		t.Fatal("负 padding 必须拒绝")
-	}
-	if _, _, err := buildTokenPrompt(deterministicTokenizer{}, "p", 2049); err == nil {
-		t.Fatal("超上限 padding 必须拒绝")
-	}
-	if _, _, err := buildTokenPrompt(wlBrokenTokenizer{}, "p", 4); err == nil {
-		t.Fatal("tokenizer 失败必须上抛")
-	}
-	// 该 tokenizer 每追加一次 " x" 增加 2 个 token，永远无法精确命中奇数目标。
-	if _, _, err := buildTokenPrompt(wlStepTwoTokenizer{}, "p", 3); err == nil {
-		t.Fatal("无法精确构造 padding 时必须报错")
-	}
-	prompt, tokens, err := buildTokenPrompt(deterministicTokenizer{}, "prefix", 5)
-	if err != nil || tokens <= 5 {
-		t.Fatalf("prompt=%q tokens=%d err=%v", prompt, tokens, err)
-	}
-}
-
-type wlBrokenTokenizer struct{}
-
-func (wlBrokenTokenizer) Version() string           { return "broken" }
-func (wlBrokenTokenizer) Count(string) (int, error) { return 0, errors.New("boom-count") }
-
-// wlStepTwoTokenizer 模拟只能成对增长的 tokenizer。
-type wlStepTwoTokenizer struct{}
-
-func (wlStepTwoTokenizer) Version() string { return "step2" }
-func (wlStepTwoTokenizer) Count(value string) (int, error) {
-	return 1 + 2*strings.Count(value, " x"), nil
-}
-
-func TestWlUsageIntegerForms(t *testing.T) {
-	if got := usageInteger(map[string]any{"input_tokens": float64(7)}, "input_tokens"); got != 7 {
-		t.Fatalf("got=%d", got)
-	}
-	if got := usageInteger(map[string]any{"prompt_tokens": 9}, "prompt_tokens"); got != 9 {
-		t.Fatalf("int 形态 got=%d", got)
-	}
-	if got := usageInteger(map[string]any{"input_tokens": float64(-1)}, "input_tokens"); got != -1 {
-		t.Fatalf("负值 got=%d", got)
-	}
-	if got := usageInteger(map[string]any{"input_tokens": 2.5}, "input_tokens"); got != -1 {
-		t.Fatalf("非整数 got=%d", got)
-	}
-	if got := usageInteger(map[string]any{}, "missing"); got != -1 {
-		t.Fatalf("缺失 got=%d", got)
-	}
-}
-
-func TestWlAnalyzeTokenIntegrityVerdicts(t *testing.T) {
-	t.Run("样本不足", func(t *testing.T) {
-		analysis := AnalyzeTokenIntegrity(nil)
-		if analysis.Status != "unsupported" || analysis.ReasonCodes[0] != "reported_usage_missing" {
-			t.Fatalf("analysis=%+v", analysis)
-		}
-	})
-	t.Run("斜率不可用", func(t *testing.T) {
-		fixed := 50
-		samples := make([]TokenSample, 0, 6)
-		for round := 0; round < 3; round++ {
-			for _, padding := range []int{0, 512, 2048} {
-				samples = append(samples, TokenSample{RoundIndex: round, PaddingTokens: padding, LocalInputTokens: 100 + padding, ReportedInputTokens: &fixed})
-			}
-		}
-		analysis := AnalyzeTokenIntegrity(samples)
-		if analysis.Status != "unsupported" || analysis.ReasonCodes[0] != "reported_usage_incompatible" {
-			t.Fatalf("analysis=%+v", analysis)
-		}
-	})
-	t.Run("一致", func(t *testing.T) {
-		samples := make([]TokenSample, 0, 9)
-		for round := 0; round < 3; round++ {
-			for _, padding := range tokenPaddingOrder(round) {
-				reported := 100 + padding
-				samples = append(samples, TokenSample{RoundIndex: round, PaddingTokens: padding, LocalInputTokens: 100 + padding, ReportedInputTokens: &reported})
-			}
-		}
-		analysis := AnalyzeTokenIntegrity(samples)
-		if analysis.Status != "consistent" || analysis.Slope != 1 || analysis.SampleCount != 9 || analysis.RoundCount != 3 {
-			t.Fatalf("analysis=%+v", analysis)
-		}
-	})
-	t.Run("比例膨胀", func(t *testing.T) {
-		samples := make([]TokenSample, 0, 9)
-		for round := 0; round < 3; round++ {
-			for _, padding := range tokenPaddingOrder(round) {
-				reported := 2 * (100 + padding)
-				samples = append(samples, TokenSample{RoundIndex: round, PaddingTokens: padding, LocalInputTokens: 100 + padding, ReportedInputTokens: &reported})
-			}
-		}
-		analysis := AnalyzeTokenIntegrity(samples)
-		if analysis.Status != "suspected_padding" || analysis.ReasonCodes[0] != "proportional_padding" {
-			t.Fatalf("analysis=%+v", analysis)
-		}
-	})
-	t.Run("桶取整降级为警告", func(t *testing.T) {
-		samples := make([]TokenSample, 0, 9)
-		for round := 0; round < 3; round++ {
-			for _, padding := range tokenPaddingOrder(round) {
-				local := 100 + padding
-				reported := ((local + 63) / 64) * 64
-				samples = append(samples, TokenSample{RoundIndex: round, PaddingTokens: padding, LocalInputTokens: local, ReportedInputTokens: &reported})
-			}
-		}
-		analysis := AnalyzeTokenIntegrity(samples)
-		if analysis.Status != "warning" {
-			t.Fatalf("桶取整必须降为 warning: %+v", analysis)
-		}
-		found := false
-		for _, reason := range analysis.ReasonCodes {
-			found = found || reason == "bucket_rounding"
-		}
-		if !found {
-			t.Fatalf("缺少 bucket_rounding 原因码: %+v", analysis)
-		}
-	})
-	t.Run("桶取整样本不足不触发", func(t *testing.T) {
-		reported := 128
-		analysis := AnalyzeTokenIntegrity([]TokenSample{{PaddingTokens: 64, LocalInputTokens: 164, ReportedInputTokens: &reported}})
-		if analysis.Status != "unsupported" {
-			t.Fatalf("analysis=%+v", analysis)
-		}
-	})
-}
-
-func TestWlRoundAndPaddingOrder(t *testing.T) {
-	if got := round(math.NaN()); !math.IsNaN(got) {
-		t.Fatalf("NaN 必须原样保留: %v", got)
-	}
-	if got := round(math.Inf(1)); !math.IsInf(got, 1) {
-		t.Fatalf("Inf 必须原样保留: %v", got)
-	}
-	if got := round(1.2345678901); got != 1.234568 {
-		t.Fatalf("round=%v", got)
-	}
-	orders := map[int][]int{}
-	for round := 0; round < 3; round++ {
-		orders[round] = tokenPaddingOrder(round)
-		if len(orders[round]) != 3 {
-			t.Fatalf("每轮必须三个 padding: %v", orders[round])
-		}
-	}
-	if orders[0][0] != 0 || orders[1][0] != 2048 || orders[2][0] != 512 {
-		t.Fatalf("padding 轮换顺序不符: %v", orders)
-	}
-}
-
 func TestWlEvaluateStabilityLadder(t *testing.T) {
 	passed := EvaluateStability([]Result{
 		{Success: true, ObservedModel: "m", Output: "VECTOR"},
 		{Success: true, ObservedModel: "m", Output: "VECTOR"},
 	}, "m")
-	if passed.Status != "passed" || passed.Score != 15 {
+	if passed.Status != "passed" {
 		t.Fatalf("item=%+v", passed)
 	}
 	partial := EvaluateStability([]Result{
@@ -1113,7 +901,7 @@ func TestWlEvaluateStabilityLadder(t *testing.T) {
 		t.Fatalf("部分通过必须 warning: %+v", partial)
 	}
 	mismatch := EvaluateStability([]Result{{Success: true, ObservedModel: "other", Output: "VECTOR"}}, "m")
-	if mismatch.Status != "failed" || mismatch.Score != 4 {
+	if mismatch.Status != "failed" || mismatch.Evidence["modelMismatch"] != true {
 		t.Fatalf("模型不匹配=%+v", mismatch)
 	}
 	skipped := EvaluateStability([]Result{{Success: false, HTTPStatus: 503}}, "m")
@@ -1127,74 +915,6 @@ func TestWlEvaluateStabilityLadder(t *testing.T) {
 	}
 }
 
-func TestWlEvaluateLongContextLadder(t *testing.T) {
-	mk := func(marker, output string, success bool) LongContextObservation {
-		return LongContextObservation{Key: "k", Marker: marker, Result: Result{Success: success, ObservedModel: "m", Output: output}}
-	}
-	passed := EvaluateLongContext([]LongContextObservation{mk("NEEDLE-LOW-1", "NEEDLE-LOW-1", true), mk("NEEDLE-MED-2", "NEEDLE-MED-2", true)}, "m")
-	if passed.Status != "passed" || passed.Score != 15 {
-		t.Fatalf("item=%+v", passed)
-	}
-	warning := EvaluateLongContext([]LongContextObservation{mk("NEEDLE-LOW-1", "NEEDLE-LOW-1", true), mk("NEEDLE-MED-2", "missed", true)}, "m")
-	if warning.Status != "warning" {
-		t.Fatalf("部分命中必须 warning: %+v", warning)
-	}
-	neutral := EvaluateLongContext([]LongContextObservation{{Key: "k", Marker: "NEEDLE-LOW-1", Result: Result{Success: true, Output: "NEEDLE-LOW-1"}}}, "m")
-	if neutral.Status != "warning" || neutral.Evidence["modelMismatch"] != false {
-		// 缺失响应模型是中立证据：无法满分，也不是替换证据。
-		t.Fatalf("缺失模型必须保持中立: %+v", neutral)
-	}
-	failed := EvaluateLongContext([]LongContextObservation{mk("NEEDLE-LOW-1", "missed", true)}, "m")
-	if failed.Status != "failed" {
-		t.Fatalf("未命中必须 failed: %+v", failed)
-	}
-	skipped := EvaluateLongContext([]LongContextObservation{mk("NEEDLE", "", false)}, "m")
-	if skipped.Status != "skipped" || skipped.Evidence["requestFailure"] != true {
-		t.Fatalf("item=%+v", skipped)
-	}
-}
-
-func TestWlRunLongContextBoundaries(t *testing.T) {
-	t.Run("缺少快照被排除", func(t *testing.T) {
-		item, err := RunLongContext(context.Background(), "openai", "m", modelcheckprofile.ProtocolOpenAIResponses, nil, nil, nil)
-		if err != nil || item.Status != "skipped" || item.Evidence["reason"] != "model_limit_snapshot_not_attached" {
-			t.Fatalf("item=%+v err=%v", item, err)
-		}
-	})
-	t.Run("输入非法", func(t *testing.T) {
-		if _, err := RunLongContext(context.Background(), "openai", " ", modelcheckprofile.ProtocolOpenAIResponses, deterministicTokenizer{}, deterministicLimits{}, nil); err == nil {
-			t.Fatal("空模型必须拒绝")
-		}
-	})
-	t.Run("上限无效被排除", func(t *testing.T) {
-		limits := wlFixedLimits{limit: 100, err: errors.New("no limit")}
-		item, err := RunLongContext(context.Background(), "openai", "m", modelcheckprofile.ProtocolOpenAIResponses, deterministicTokenizer{}, limits, func(context.Context, Request) (Result, error) {
-			return Result{}, errors.New("must-not-run")
-		})
-		if err != nil || item.Status != "skipped" || item.Evidence["reason"] != "model_limit_snapshot_invalid" {
-			t.Fatalf("item=%+v err=%v", item, err)
-		}
-	})
-	t.Run("探针失败上抛", func(t *testing.T) {
-		if _, err := RunLongContext(context.Background(), "openai", "m", modelcheckprofile.ProtocolOpenAIResponses, deterministicTokenizer{}, deterministicLimits{}, func(context.Context, Request) (Result, error) {
-			return Result{}, errors.New("boom")
-		}); err == nil {
-			t.Fatal("run 失败必须上抛")
-		}
-	})
-}
-
-// wlFixedLimits 固定返回上限或错误，用于验证快照校验分支。
-type wlFixedLimits struct {
-	limit int
-	err   error
-}
-
-func (l wlFixedLimits) Version() string { return "fixed-v1" }
-func (l wlFixedLimits) MaxInputTokens(string, string, modelcheckprofile.Protocol) (int, error) {
-	return l.limit, l.err
-}
-
 func TestWlMinIntMaxInt(t *testing.T) {
 	if minInt(1, 2) != 1 || minInt(2, 1) != 1 || maxInt(1, 2) != 2 || maxInt(2, 1) != 2 {
 		t.Fatal("minInt/maxInt 语义错误")
@@ -1205,15 +925,15 @@ func TestWlBuildBasicProtocolRejection(t *testing.T) {
 	if _, err := BuildBasic("weird-protocol", "m", "p", false); err == nil || !strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("未知协议必须拒绝: %v", err)
 	}
-	if _, err := BuildBasic(modelcheckprofile.ProtocolOpenAIChat, " ", "p", false); err == nil {
+	if _, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIChat, " ", "p", false); err == nil {
 		t.Fatal("空模型必须拒绝")
 	}
-	if _, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIChat, "m", "p", modelcheckprofile.EndpointModeResponsesJSON); err == nil {
+	if _, err := BuildBasicForEndpointMode(modelcheckprotocol.ProtocolOpenAIChat, "m", "p", modelcheckprotocol.EndpointModeResponsesJSON); err == nil {
 		t.Fatal("端点模式与协议不匹配必须拒绝")
 	}
 	// Anthropic 不接受 temperature 调节；max_tokens 经统一预算下限钳位
 	// （BUG-0308 扩展裁决：min-100 类中转拒绝更小值）。
-	request, err := buildBasicWithTunings(modelcheckprofile.ProtocolAnthropic, "m", "p", "", false, 5, 0.7)
+	request, err := buildBasicWithTunings(modelcheckprotocol.ProtocolAnthropic, "m", "p", "", false, 5, 0.7)
 	if err != nil {
 		t.Fatalf("err=%v", err)
 	}
@@ -1228,7 +948,7 @@ func TestWlBuildBasicProtocolRejection(t *testing.T) {
 		t.Fatalf("Anthropic 不能携带 temperature: %#v", payload)
 	}
 	// Gemini 输出预算下限 128。
-	request, err = buildBasicWithTunings(modelcheckprofile.ProtocolGeminiNative, "m", "p", "", false, 1, 0.7)
+	request, err = buildBasicWithTunings(modelcheckprotocol.ProtocolGeminiNative, "m", "p", "", false, 1, 0.7)
 	if err != nil {
 		t.Fatalf("err=%v", err)
 	}
@@ -1240,7 +960,7 @@ func TestWlBuildBasicProtocolRejection(t *testing.T) {
 		t.Fatalf("Gemini 预算下限 1024（BUG-0308 扩展裁决）: %#v", generation)
 	}
 	// Codex 归一化忽略 tuning 字段。
-	request, err = buildBasicWithTunings(modelcheckprofile.ProtocolOpenAIResponses, "m", "p", "", false, 1, 0.9)
+	request, err = buildBasicWithTunings(modelcheckprotocol.ProtocolOpenAIResponses, "m", "p", "", false, 1, 0.9)
 	if err != nil {
 		t.Fatalf("err=%v", err)
 	}
@@ -1263,15 +983,12 @@ func TestWlSummaryHelpers(t *testing.T) {
 	if items[0].Kind != "basic" || items[1].Kind != "z" {
 		t.Fatalf("unscopedEvaluations=%+v", items)
 	}
-	evaluations := []Evaluation{{Kind: "basic", Status: "passed"}, {Kind: "token_integrity", Status: "skipped", Evidence: map[string]any{"requestFailure": true}}}
+	evaluations := []Evaluation{{Kind: "basic", Status: "passed"}, {Kind: "stability", Status: "skipped", Evidence: map[string]any{"requestFailure": true}}}
 	if !hasStatus(evaluations, "basic", "passed") || hasStatus(evaluations, "basic", "failed") {
 		t.Fatal("hasStatus 判定错误")
 	}
-	if !hasStatusAny(evaluations, "passed", "basic", "token_integrity") || hasStatusAny(evaluations, "failed", "basic") {
+	if !hasStatusAny(evaluations, "passed", "basic", "stability") || hasStatusAny(evaluations, "failed", "basic") {
 		t.Fatal("hasStatusAny 判定错误")
-	}
-	if !hasRequestFailure(evaluations, "token_integrity") || hasRequestFailure(evaluations, "basic") {
-		t.Fatal("hasRequestFailure 判定错误")
 	}
 	if !evidenceBool(map[string]any{"k": true}, "k") || evidenceBool(nil, "k") {
 		t.Fatal("evidenceBool 判定错误")
@@ -1289,18 +1006,18 @@ func TestWlSummarizeChecksDecisionLadder(t *testing.T) {
 		prof  string
 		level string
 	}{
-		{"模型不匹配即可疑", []Evaluation{{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true, "modelMismatch": true}}}, false, "full", "suspicious"},
-		{"basic 失败不可用", []Evaluation{{Kind: "protocol_basic", Status: "failed", MaxScore: 10, Evidence: map[string]any{"success": false}}}, false, "full", "unavailable"},
-		{"长上下文失败可疑", []Evaluation{{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}}, {Kind: "long_context", Status: "failed", MaxScore: 15}}, false, "full", "suspicious"},
-		{"长上下文警告不确定", []Evaluation{{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}}, {Kind: "long_context", Status: "warning", MaxScore: 15}}, false, "full", "uncertain"},
-		{"行为缺失不确定", []Evaluation{{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}}, {Kind: "behavior_probe", Status: "skipped"}}, false, "full", "uncertain"},
-		{"稳定性请求失败不确定", []Evaluation{{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}}, {Kind: "stability", Status: "warning", MaxScore: 15, Evidence: map[string]any{"requestFailure": true}}}, false, "full", "uncertain"},
-		{"可信对比被跳过不确定", []Evaluation{{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}}, {Kind: "comparison", Status: "skipped"}}, true, "full", "uncertain"},
-		{"可信对比前缀项被忽略", []Evaluation{{Kind: "trusted_comparison.usage_shape", Status: "skipped"}, {Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}}}, true, "full", "likely"},
-		{"quick 高分可能可信", []Evaluation{{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}}}, false, "quick", "likely"},
-		{"quick 中分不确定", []Evaluation{{Kind: "protocol_basic", Status: "warning", Score: 5, MaxScore: 10, Evidence: map[string]any{"success": true}}}, false, "quick", "uncertain"},
-		{"quick 低分可疑", []Evaluation{{Kind: "protocol_basic", Status: "failed", MaxScore: 10, Evidence: map[string]any{"success": true}}}, false, "quick", "unavailable"},
-		{"空检查低分可疑", nil, false, "full", "suspicious"},
+		{"目标模型不匹配即可疑", []Evaluation{passedBasicItem(), Evaluation{Kind: "protocol_basic", Status: "failed", Evidence: map[string]any{"success": true, "modelMismatch": true, "responseModel": "other"}}}, false, "full", "suspicious"},
+		{"basic 内容门失败不可用", []Evaluation{{Kind: "protocol_basic", Status: "failed", Evidence: map[string]any{"success": true}}}, false, "full", "unavailable"},
+		{"题库零分可疑", []Evaluation{passedBasicItem(), quizFailedItem("q1"), quizFailedItem("q2")}, false, "full", "suspicious"},
+		{"题库中段不确定", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2"), quizFailedItem("q3")}, false, "full", "uncertain"},
+		{"行为缺失不确定", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2"), Evaluation{Kind: "behavior_probe", Status: "skipped"}}, false, "full", "uncertain"},
+		{"稳定性请求失败不确定", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2"), Evaluation{Kind: "stability", Status: "warning", Evidence: map[string]any{"requestFailure": true}}}, false, "full", "uncertain"},
+		{"可信对比被跳过不确定", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2"), Evaluation{Kind: "comparison", Status: "skipped"}}, true, "full", "uncertain"},
+		{"可信对比前缀项被忽略", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2"), Evaluation{Kind: "trusted_comparison.usage_shape", Status: "skipped"}}, true, "full", "high_confidence"},
+		{"quick 题库满分可能可信", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2")}, false, "quick", "likely"},
+		{"quick basic 警告不可用", []Evaluation{{Kind: "protocol_basic", Status: "warning", Evidence: map[string]any{"success": true}}}, false, "quick", "unavailable"},
+		{"quick basic 失败不可用", []Evaluation{{Kind: "protocol_basic", Status: "failed", Evidence: map[string]any{"success": true}}}, false, "quick", "unavailable"},
+		{"空检查无题库不确定", nil, false, "full", "uncertain"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -1308,25 +1025,17 @@ func TestWlSummarizeChecksDecisionLadder(t *testing.T) {
 			if summary.Level != test.level {
 				t.Fatalf("level=%s want=%s summary=%+v", summary.Level, test.level, summary)
 			}
-			if summary.MaxScore != 100 {
-				t.Fatalf("MaxScore 必须归一到 100: %+v", summary)
+			if test.level == "unavailable" || test.level == "uncertain" && len(test.items) > 0 && quizConfigured(test.items) == false {
+				if summary.ScoreAvailable {
+					t.Fatalf("该场景不应形成题库分或分值语义不符: %+v", summary)
+				}
 			}
 		})
 	}
-	t.Run("高可信需要全链路通过", func(t *testing.T) {
-		items := []Evaluation{
-			{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}},
-			{Kind: "structured_output", Status: "passed", Score: 15, MaxScore: 15, Evidence: map[string]any{"success": true}},
-			{Kind: "tool_calling", Status: "passed", Score: 15, MaxScore: 15, Evidence: map[string]any{"success": true}},
-			{Kind: "behavior_probe", Status: "passed", Score: 35, MaxScore: 35, Evidence: map[string]any{"success": true}},
-			{Kind: "long_context", Status: "passed", Score: 15, MaxScore: 15},
-			{Kind: "stability", Status: "passed", Score: 15, MaxScore: 15},
-			{Kind: "token_integrity", Status: "passed", Score: 10, MaxScore: 10},
-			{Kind: "distribution_similarity", Status: "passed", Score: 15, MaxScore: 15},
-			{Kind: "comparison", Status: "passed", Score: 10, MaxScore: 10},
-		}
+	t.Run("高可信需要题库与全链路通过", func(t *testing.T) {
+		items := append(fullRequiredPassedChecks(), quizPassedItem("q1"), quizPassedItem("q2"))
 		summary := SummarizeChecks(items, true, "full")
-		if summary.Level != "high_confidence" {
+		if summary.Level != "high_confidence" || !summary.ScoreComplete || summary.Score != 100 {
 			t.Fatalf("可信对比全链路通过必须高可信: %+v", summary)
 		}
 		summary = SummarizeChecks(items, false, "full")
@@ -1334,4 +1043,14 @@ func TestWlSummarizeChecksDecisionLadder(t *testing.T) {
 			t.Fatalf("无可信对比时最高只能 likely（high_confidence 仅信任对比可达）: %+v", summary)
 		}
 	})
+}
+
+// quizConfigured 判定用例里是否配置了题库项（用于断言无题库场景不出分）。
+func quizConfigured(items []Evaluation) bool {
+	for _, item := range items {
+		if unscopedKind(item.Kind) == "custom_quiz" {
+			return true
+		}
+	}
+	return false
 }

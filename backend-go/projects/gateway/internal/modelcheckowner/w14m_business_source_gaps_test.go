@@ -549,7 +549,7 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 		}
 		source := w11eNewSource(t, db)
 		defer fp.disarm()
-		if _, err := source.Resolve(ctx, request); err == nil || !strings.Contains(err.Error(), "model restriction does not allow model") {
+		if _, err := source.Resolve(ctx, request); err == nil || !strings.Contains(err.Error(), "模型检测目标模型不可用") {
 			t.Fatalf("err = %v", err)
 		}
 	})

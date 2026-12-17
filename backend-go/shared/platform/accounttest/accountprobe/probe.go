@@ -440,18 +440,7 @@ func protocolCodeForView(view *View) string {
 //   - gemini api-key：x-goog-api-key；
 //   - 其余 OpenAI 形态：Bearer。
 func upstreamAuthStrategy(view *View) upstreamenvelope.AuthStrategy {
-	switch {
-	case isAnthropicProtocol(view):
-		switch view.ProviderProtocolProfileID {
-		case "profile_glm_coding_anthropic_v1", "profile_moonshot_anthropic_v1":
-			return upstreamenvelope.AuthBearer
-		}
-		return upstreamenvelope.AuthAnthropicAPIKey
-	case isGeminiProtocol(view):
-		return upstreamenvelope.AuthGeminiAPIKey
-	default:
-		return upstreamenvelope.AuthBearer
-	}
+	return upstreamenvelope.ConnectionAuthStrategy(upstreamenvelope.Protocol(protocolCodeForView(view)), view.ProviderProtocolProfileID)
 }
 
 // executeAttempt 构造请求、发起真实上游调用并做协议分类。

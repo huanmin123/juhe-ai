@@ -402,23 +402,8 @@ func buildProbeRequest(ctx context.Context, base *url.URL, input Input, token st
 		BodyFields:        fields,
 		Auth:              upstreamenvelope.Auth{Token: token, ExtraHeaders: map[string]string{}},
 	}
-	// 认证策略映射（与信封 auth.go 的现状取证同源）：Anthropic 默认
-	// x-api-key，GLM/Kimi（moonshot）anthropic 档案改 Bearer；
-	// Gemini 用 x-goog-api-key；其余协议 Bearer。
-	switch protocol {
-	case "anthropic":
-		switch {
-		case input.ProtocolProfileID == "profile_glm_coding_anthropic_v1",
-			input.ProtocolProfileID == "profile_moonshot_anthropic_v1":
-			spec.Auth.Strategy = upstreamenvelope.AuthBearer
-		default:
-			spec.Auth.Strategy = upstreamenvelope.AuthAnthropicAPIKey
-		}
-	case "gemini":
-		spec.Auth.Strategy = upstreamenvelope.AuthGeminiAPIKey
-	default:
-		spec.Auth.Strategy = upstreamenvelope.AuthBearer
-	}
+	// 认证策略统一走信封 ConnectionAuthStrategy（只返回策略名）。
+	spec.Auth.Strategy = upstreamenvelope.ConnectionAuthStrategy(upstreamenvelope.Protocol(protocol), input.ProtocolProfileID)
 	switch {
 	case codexCompatibility:
 		// B 形态（codex_responses 兼容画像，§9.1-B）：保留档案预算字段；

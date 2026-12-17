@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // TimeoutPhase is the phase that exhausted its shared budget. The values are
@@ -142,7 +142,7 @@ func (b *TimeoutBudget) MarkFirstByteSeen() {
 type attemptObserver struct {
 	budget   *TimeoutBudget
 	stream   bool
-	protocol modelcheckprofile.Protocol
+	protocol modelcheckprotocol.Protocol
 	cancel   context.CancelFunc
 
 	mu             sync.Mutex
@@ -159,7 +159,7 @@ type attemptObserver struct {
 	semanticCursor semanticScan
 }
 
-func newAttemptObserver(budget *TimeoutBudget, stream bool, protocol modelcheckprofile.Protocol, cancel context.CancelFunc) *attemptObserver {
+func newAttemptObserver(budget *TimeoutBudget, stream bool, protocol modelcheckprotocol.Protocol, cancel context.CancelFunc) *attemptObserver {
 	observer := &attemptObserver{budget: budget, stream: stream, protocol: protocol, cancel: cancel}
 	if !stream {
 		observer.addTimer(budget.RemainingNonStream(time.Now()), TimeoutPhaseNonStream)
@@ -365,7 +365,7 @@ type semanticScan struct {
 	processed int
 }
 
-func (s *semanticScan) scan(protocol modelcheckprofile.Protocol, body []byte) (semantic, terminal bool) {
+func (s *semanticScan) scan(protocol modelcheckprotocol.Protocol, body []byte) (semantic, terminal bool) {
 	// Incremental classification only consumes events closed by a blank line.
 	// A tail still being written is retried on the next chunk, so a half JSON
 	// payload can never be mistaken for a semantic or terminal event.
@@ -411,10 +411,10 @@ func closedSSEPrefix(body []byte) []byte {
 // separate from parseSSEEventOutput: the latter is a scoring projection that
 // excludes Responses reasoning and returns nothing for Gemini native, while
 // this classifier must count all real model-output events named in the design.
-func classifySSEEvent(protocol modelcheckprofile.Protocol, event sseResponseEvent) (semantic, terminal bool) {
+func classifySSEEvent(protocol modelcheckprotocol.Protocol, event sseResponseEvent) (semantic, terminal bool) {
 	payload := event.payload
 	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIChat:
+	case modelcheckprotocol.ProtocolOpenAIChat:
 		if event.done {
 			return true, true
 		}
@@ -434,7 +434,7 @@ func classifySSEEvent(protocol modelcheckprofile.Protocol, event sseResponseEven
 				terminal = true
 			}
 		}
-	case modelcheckprofile.ProtocolOpenAIResponses:
+	case modelcheckprotocol.ProtocolOpenAIResponses:
 		typeName := strings.TrimSpace(asString(payload["type"]))
 		if typeName == "" {
 			typeName = strings.TrimSpace(event.event)
@@ -457,7 +457,7 @@ func classifySSEEvent(protocol modelcheckprofile.Protocol, event sseResponseEven
 			semantic = true
 			terminal = true
 		}
-	case modelcheckprofile.ProtocolAnthropic:
+	case modelcheckprotocol.ProtocolAnthropic:
 		eventType := strings.TrimSpace(event.event)
 		if eventType == "message_stop" || strings.TrimSpace(asString(payload["type"])) == "message_stop" {
 			return true, true
@@ -484,7 +484,7 @@ func classifySSEEvent(protocol modelcheckprofile.Protocol, event sseResponseEven
 				semantic = true
 			}
 		}
-	case modelcheckprofile.ProtocolGeminiNative:
+	case modelcheckprotocol.ProtocolGeminiNative:
 		for _, candidateValue := range listValue(payload["candidates"]) {
 			candidate := mapValue(candidateValue)
 			for _, partValue := range listValue(mapValue(candidate["content"])["parts"]) {

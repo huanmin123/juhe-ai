@@ -32,13 +32,14 @@
       <div class="quality-config-row">
         <div>
           <div class="quality-config-label">超时处罚</div>
-          <div class="quality-config-help">开启后，检测环节超时（重试耗尽仍无完整响应）按该环节失败计分；核心环节超时导致整轮不可用时直接按下方处罚方式执行。默认关闭，超时不处罚。</div>
+          <div class="quality-config-help">开启后，题库超时终态题按失败计入已判定题与分母；核心协议（protocol_basic / SSE protocol_stream）超时导致整轮不可用时按下方处罚方式执行；辅助探针超时不产生数值分、不单独触发阈值处罚。默认关闭，超时不处罚。</div>
         </div>
         <a-switch v-model:checked="form.timeoutPenaltyEnabled" :disabled="saving" />
       </div>
       <label class="quality-config-field">
         <span>处罚阈值</span>
         <a-input-number v-model:value="form.penaltyThreshold" :min="40" :max="100" :precision="0" :disabled="saving" addon-after="分" />
+        <span class="quality-config-help">阈值按题库质量分的百分比口径解释（0–100 分）：严格小于阈值不达标，等于阈值视为达标；无题库/无质量分时不按阈值判定。</span>
       </label>
       <label class="quality-config-field">
         <span>处罚方式</span>
@@ -51,7 +52,7 @@
       <label class="quality-config-field">
         <span>题库测试（选填，最多 3 题）</span>
         <QuestionBankSelect v-model:value="form.customQuestionIds" :disabled="saving" :is-management-view="isManagementView" />
-        <span class="quality-config-help">选择已通过的题库题目，检测最后逐题作答并按 31 分池扣分。</span>
+        <span class="quality-config-help">题库是唯一质量分来源：每题等权、按已判定题通过率计算 0–100 分。未配置题库时本次检测不产生质量分，不按阈值处罚/恢复（仅未声明模型映射冲突保持独立处罚；其余硬异常仅提示疑似不符并阻断恢复）。</span>
       </label>
     </div>
   </a-spin>

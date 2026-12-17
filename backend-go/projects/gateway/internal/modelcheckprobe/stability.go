@@ -33,18 +33,17 @@ func EvaluateStability(results []Result, expectedModel string) Evaluation {
 	}
 	okRate := float64(okCount) / float64(successCount)
 	modelRate := float64(modelMatchCount) / float64(successCount)
-	score := int((okRate*0.75 + modelRate*0.25) * 15)
-	if modelMismatch {
-		score = int(okRate * 4)
-	}
+	// 稳定度复合值只驱动状态阶梯（与旧分值边界 8/15 对齐），不落任何
+	// score/maxScore 键。
+	composite := okRate*0.75 + modelRate*0.25
 	status := "failed"
 	if !modelMismatch && okRate == 1 && modelRate == 1 {
 		status = "passed"
 		if successCount < len(results) {
 			status = "warning"
 		}
-	} else if !modelMismatch && score >= 8 {
+	} else if !modelMismatch && composite >= 8.0/15.0 {
 		status = "warning"
 	}
-	return Evaluation{Kind: "stability", Status: status, Score: score, MaxScore: 15, Evidence: map[string]any{"expectedModel": expectedModel, "probeCount": len(results), "requestSuccessCount": successCount, "passedCount": okCount, "okRate": okRate, "modelMatchRate": modelRate, "modelMismatch": modelMismatch, "requestFailureCount": len(results) - successCount, "scoringProbeCount": successCount, "partial": successCount < len(results), "observations": observations}}
+	return Evaluation{Kind: "stability", Status: status, Evidence: map[string]any{"expectedModel": expectedModel, "probeCount": len(results), "requestSuccessCount": successCount, "passedCount": okCount, "okRate": okRate, "modelMatchRate": modelRate, "modelMismatch": modelMismatch, "requestFailureCount": len(results) - successCount, "scoringProbeCount": successCount, "partial": successCount < len(results), "observations": observations}}
 }

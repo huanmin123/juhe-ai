@@ -30,12 +30,12 @@ package modelcheckprobe
 // 不受温度影响；paired_divergence 不受影响——配对检验对温度不敏感（目标与
 // 对照两侧同条件采样，采样噪声由 McNemar 的 p 值处理）。
 //
-// 评分契约：三项均不进普通分母（MaxScore=0）；mixing_detected /
-// systematic_divergence 任一成立由 summary 层整轮短路 suspicious（token_
-// distribution 的 distribution_mismatch / distribution_divergent 已随判分
-// 降级移除）。统计证据只落桶计数与统计量（JSD、p 值、桶标签 ≤50 字），
-// 不落完整响应正文。采样串行错峰、对照与目标交错进行（本套件请求天然
-// 串行，无需额外并发控制）。
+// 计分契约（2026-12-17 通用化）：采样统计为非计分辅助证据（不携带任何
+// score/maxScore）；mixing_detected / systematic_divergence 任一成立由
+// summary 层整轮判 suspicious（硬异常；token_distribution 的
+// distribution_mismatch / distribution_divergent 已随判分降级移除）。统计
+// 证据只落桶计数与统计量（JSD、p 值、桶标签 ≤50 字），不落完整响应正文。
+// 采样串行错峰、对照与目标交错进行（本套件请求天然串行，无需额外并发控制）。
 
 import (
 	"context"
@@ -45,7 +45,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 const (
@@ -222,8 +222,8 @@ type SamplingObservations struct {
 // Anthropic 协议的 buildBasicWithTunings 只写 max_tokens，不送温度字段
 // （§4.2 既定避 400 约束）；openai_chat / openai_responses 直连与
 // gemini_native 均显式写 temperature，温度可控。
-func samplingTemperatureControlled(protocol modelcheckprofile.Protocol) bool {
-	return protocol != modelcheckprofile.ProtocolAnthropic
+func samplingTemperatureControlled(protocol modelcheckprotocol.Protocol) bool {
+	return protocol != modelcheckprotocol.ProtocolAnthropic
 }
 
 // samplingTemperatureReachable 报告本套件（目标侧）的采样温度是否可送达
@@ -247,7 +247,7 @@ func RunSamplingStatistics(ctx context.Context, input Suite, timeout time.Durati
 	}
 	upstreamMode := strings.TrimSpace(input.UpstreamEndpointMode)
 	if upstreamMode == "" {
-		upstreamMode = modelcheckprofile.EndpointModeForProtocol(input.UpstreamProtocol, stream)
+		upstreamMode = modelcheckprotocol.EndpointModeForProtocol(input.UpstreamProtocol, stream)
 	}
 	targetRun, targetTerminal := input.familyRunner(timeout)
 	comparison := input.Comparison
@@ -545,7 +545,7 @@ func EvaluateSamplingStatistics(observations SamplingObservations) Evaluation {
 	if partial {
 		evidence["partial"] = true
 	}
-	return Evaluation{Kind: "sampling_statistics", Status: status, Score: 0, MaxScore: 0, Evidence: evidence}
+	return Evaluation{Kind: "sampling_statistics", Status: status, Evidence: evidence}
 }
 
 // JensenShannonDivergence 按答案桶计数计算 base-2 Jensen-Shannon 散度
@@ -655,10 +655,10 @@ func requestUserPrompt(request Request) string {
 	}
 	protocol := request.Protocol
 	if protocol == "" {
-		protocol = modelcheckprofile.ProtocolOpenAIResponses
+		protocol = modelcheckprotocol.ProtocolOpenAIResponses
 	}
 	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIResponses:
+	case modelcheckprotocol.ProtocolOpenAIResponses:
 		if text, ok := payload["input"].(string); ok {
 			return text
 		}
@@ -671,7 +671,7 @@ func requestUserPrompt(request Request) string {
 			}
 		}
 		return ""
-	case modelcheckprofile.ProtocolOpenAIChat, modelcheckprofile.ProtocolAnthropic:
+	case modelcheckprotocol.ProtocolOpenAIChat, modelcheckprotocol.ProtocolAnthropic:
 		for index := len(list(payload["messages"])) - 1; index >= 0; index-- {
 			record := asRecord(list(payload["messages"])[index])
 			if record["role"] != "user" {
@@ -682,7 +682,7 @@ func requestUserPrompt(request Request) string {
 			}
 		}
 		return ""
-	case modelcheckprofile.ProtocolGeminiNative:
+	case modelcheckprotocol.ProtocolGeminiNative:
 		for _, entry := range list(payload["contents"]) {
 			record := asRecord(entry)
 			if record["role"] != "" && record["role"] != "user" {

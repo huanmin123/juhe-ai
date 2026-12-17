@@ -253,7 +253,6 @@ var autofillSkipExactTables = map[string]string{
 	"model_token_integrity_rounds":                 "派生聚合族：Token 完整轮次",
 	"model_identity_baseline_versions":             "派生聚合族：身份基线",
 	"model_identity_source_features":               "派生聚合族：身份来源特征",
-	"model_token_intercept_baseline_versions":      "派生聚合族：Token 拦截基线",
 	"ai_performance_summary_dirty_system_accounts": "派生队列：AI 性能摘要脏账户",
 	// —— owner 状态 / 租约 / 游标 / 瞬时队列族。
 	"background_job_leases":        "owner 租约族：占位行会让本机后端误判任务持有者",

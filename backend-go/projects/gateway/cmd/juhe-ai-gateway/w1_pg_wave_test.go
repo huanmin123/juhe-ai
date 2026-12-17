@@ -308,6 +308,10 @@ func w1g2SeedCircuitRuntimeIndex(t *testing.T, redisURL, namespace string) {
 // postgresSchema 的建表/建索引语句（juhe_j3b 专属 schema；ALTER/UPDATE 迁移
 // 语句对全新 schema 无效果，不复制）。internal 包不可跨模块导入，且 gateway
 // 侧 modelcheckowner.Store 明确“从不创建 schema”，因此由本测试在临时子库补建。
+//
+// 该夹具刻意保留升级前旧库形态（含 T398 登记的退役表/Token 列），用于验证
+// 当前代码在“旧库保留多余对象”时仍可运行；不要按新期望 schema 删除这些
+// 对象，新库 DDL 的退役断言在 maintenance 侧覆盖。
 var w1g2J3bPostgresSchema = []string{
 	`CREATE SCHEMA IF NOT EXISTS juhe_j3b`,
 	`CREATE TABLE IF NOT EXISTS juhe_j3b.model_check_input_versions (identity_key TEXT PRIMARY KEY, next_version BIGINT NOT NULL, updated_at TIMESTAMPTZ NOT NULL)`,

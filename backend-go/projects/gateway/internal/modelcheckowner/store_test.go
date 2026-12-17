@@ -105,58 +105,6 @@ func TestStoreSchemaCheckRejectsRuntimeProjectionColumnDrift(t *testing.T) {
 	}
 }
 
-func TestActivateTokenInterceptBaselineUsesAtomicCAS(t *testing.T) {
-	db := newJ3BPGDatabase(t, `CREATE TABLE `+j3bTestSchema+`.model_token_intercept_baseline_versions (
-		cohort_key_hmac TEXT NOT NULL, requested_model TEXT NOT NULL, tokenizer_version TEXT NOT NULL,
-		probe_set_version TEXT NOT NULL, baseline_version INTEGER NOT NULL, version_status TEXT NOT NULL,
-		evidence_status TEXT NOT NULL, independent_source_count INTEGER NOT NULL, q90_intercept DOUBLE PRECISION,
-		strong_threshold_intercept DOUBLE PRECISION, strong_gate_enabled INTEGER NOT NULL, calibration_note TEXT,
-		updated_at TEXT NOT NULL, PRIMARY KEY(cohort_key_hmac,requested_model,tokenizer_version,probe_set_version,baseline_version))`)
-	store := &Store{db: db, schema: j3bTestSchema}
-	const cohort = "hmac-sha256-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	for _, row := range []struct {
-		version int
-		status  string
-		gate    int
-	}{
-		{version: 1, status: "active", gate: 1},
-		{version: 2, status: "calibration_pending", gate: 0},
-	} {
-		if _, err := db.Exec(j3bQ(`INSERT INTO model_token_intercept_baseline_versions (cohort_key_hmac,requested_model,tokenizer_version,probe_set_version,baseline_version,version_status,evidence_status,independent_source_count,q90_intercept,strong_threshold_intercept,strong_gate_enabled,calibration_note,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`), cohort, "gpt-5.6", "o200k_base@1", "probe-v1", row.version, row.status, "stable", 10, 120, nil, row.gate, nil, "2026-08-27T10:00:00Z"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	input := TokenInterceptBaselineActivation{CohortKeyHMAC: cohort, RequestedModel: "gpt-5.6", TokenizerVersion: "o200k_base@1", ProbeSetVersion: "probe-v1", BaselineVersion: 2, StrongThresholdIntercept: 128, CalibrationNote: "calibrated"}
-	if err := store.ActivateTokenInterceptBaseline(context.Background(), input); err != nil {
-		t.Fatalf("activate err=%v", err)
-	}
-	var status1, status2 string
-	var gate1, gate2 int
-	if err := db.QueryRow(j3bQ(`SELECT version_status,strong_gate_enabled FROM model_token_intercept_baseline_versions WHERE baseline_version=1`)).Scan(&status1, &gate1); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRow(j3bQ(`SELECT version_status,strong_gate_enabled FROM model_token_intercept_baseline_versions WHERE baseline_version=2`)).Scan(&status2, &gate2); err != nil {
-		t.Fatal(err)
-	}
-	if status1 != "retired" || gate1 != 0 || status2 != "active" || gate2 != 1 {
-		t.Fatalf("activation statuses old=%s/%d new=%s/%d", status1, gate1, status2, gate2)
-	}
-	if err := store.ActivateTokenInterceptBaseline(context.Background(), input); !errors.Is(err, ErrTokenInterceptBaselineConflict) {
-		t.Fatalf("replay must conflict, err=%v", err)
-	}
-}
-
-func TestActivateTokenInterceptBaselineFailsClosedWhenStorageMissing(t *testing.T) {
-	db := newJ3BPGDatabase(t)
-	store := &Store{db: db, schema: j3bTestSchema}
-	err := store.ActivateTokenInterceptBaseline(context.Background(), TokenInterceptBaselineActivation{
-		CohortKeyHMAC: "hmac-sha256-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", RequestedModel: "gpt-5.6", TokenizerVersion: "o200k_base@1", ProbeSetVersion: "probe-v1", BaselineVersion: 1, StrongThresholdIntercept: 100, CalibrationNote: "ok",
-	})
-	if !errors.Is(err, ErrTokenInterceptBaselineUnavailable) {
-		t.Fatalf("missing table must return unavailable, err=%v", err)
-	}
-}
-
 func TestApplyHealthFactUsesLatestWinsOrdering(t *testing.T) {
 	tdb := newJ3BPGTestDatabase(t, `CREATE TABLE `+j3bTestSchema+`.account_quality_health_hourly (account_id TEXT NOT NULL, system_account_id TEXT NOT NULL, provider_code TEXT NOT NULL, stat_hour TEXT NOT NULL, observed_at TEXT NOT NULL, model_check_run_id TEXT NOT NULL, model TEXT NOT NULL, profile TEXT NOT NULL, score INTEGER NOT NULL, threshold INTEGER NOT NULL, level TEXT NOT NULL, error_code TEXT, error_message TEXT, updated_at TEXT NOT NULL, PRIMARY KEY(account_id,stat_hour))`)
 	store, err := OpenStore(j3bPGConfig(tdb.DSN))
@@ -205,7 +153,7 @@ func TestListHealthSyncRetriesSkipsInvalidRowsAndPreservesFailureState(t *testin
 	db := newJ3BPGDatabase(t, j3bRetryRunsFixtureDDL(), j3bSchedulerTasksProdDDL())
 	defer db.Close()
 	finished := "2026-08-27T10:15:00Z"
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`), "run-1", "completed", "acct-1", "sys-1", "openai", "gpt-5.6", "full", "failure", 12, nil, `{"revision":"policy-1","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`, `{"evidenceFormed":true,"trustFormed":true}`, `{"configRevision":"3"}`, finished, "failed", finished); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`), "run-1", "completed", "acct-1", "sys-1", "openai", "gpt-5.6", "full", "failure", 12, 100, nil, `{"revision":"policy-1","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`, `{"evidenceFormed":true,"trustFormed":true}`, `{"configRevision":"3"}`, finished, "failed", finished); err != nil {
 		t.Fatal(err)
 	}
 	store := &Store{db: db, schema: j3bTestSchema, HealthStatHour: mustHealthStatHourFunc(t, "Asia/Shanghai")}
@@ -238,8 +186,8 @@ func TestListHealthSyncRetriesKeepsHardQualityFailureAboveThreshold(t *testing.T
 	db := newJ3BPGDatabase(t, j3bRetryRunsFixtureDDL(), j3bSchedulerTasksProdDDL())
 	defer db.Close()
 	finished := "2026-08-27T10:15:00Z"
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-		"run-hard", "completed", "acct-hard", "sys-hard", "openai", "gpt-5.6", "full", "failure", 95, nil,
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		"run-hard", "completed", "acct-hard", "sys-hard", "openai", "gpt-5.6", "full", "failure", 95, 100, nil,
 		`{"revision":"policy-hard","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`,
 		`{"evidenceFormed":true,"trustFormed":true,"hardQualityFailure":true}`,
 		`{"configRevision":"3"}`, finished, "failed", finished); err != nil {
@@ -261,8 +209,8 @@ func TestListHealthSyncRetriesAdmitsUnformedQuickQualityFailure(t *testing.T) {
 	db := newJ3BPGDatabase(t, j3bRetryRunsFixtureDDL(), j3bSchedulerTasksProdDDL())
 	defer db.Close()
 	finished := "2026-08-27T10:15:00Z"
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-		"run-quick-hard", "completed", "acct-quick", "sys-quick", "openai", "gpt-5.6", "quick", "failure", 96, nil,
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		"run-quick-hard", "completed", "acct-quick", "sys-quick", "openai", "gpt-5.6", "quick", "failure", 96, 100, nil,
 		`{"revision":"policy-quick","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`,
 		`{"evidenceFormed":false,"trustFormed":false,"hardQualityFailure":true,"enforcementAllowed":true}`,
 		`{"configRevision":"3"}`, finished, "failed", finished); err != nil {
@@ -293,9 +241,9 @@ func TestListHealthSyncRetriesSkipsMalformedRowsBeforeLaterValidRow(t *testing.T
 	finished := "2026-08-27T10:15:00Z"
 	validPolicy := `{"revision":"policy-1","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`
 	validDecision := `{"evidenceFormed":true,"trustFormed":true}`
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-		"run-bad", "completed", "acct-bad", "sys-bad", "openai", "gpt-5.6", "full", "failure", 20, nil, `{}`, validDecision, `{"configRevision":"3"}`, finished, "failed", "2026-08-27T10:00:00Z",
-		"run-valid", "completed", "acct-valid", "sys-valid", "openai", "gpt-5.6", "full", "failure", 20, nil, validPolicy, validDecision, `{"configRevision":"3"}`, finished, "failed", "2026-08-27T10:01:00Z"); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		"run-bad", "completed", "acct-bad", "sys-bad", "openai", "gpt-5.6", "full", "failure", 20, 100, nil, `{}`, validDecision, `{"configRevision":"3"}`, finished, "failed", "2026-08-27T10:00:00Z",
+		"run-valid", "completed", "acct-valid", "sys-valid", "openai", "gpt-5.6", "full", "failure", 20, 100, nil, validPolicy, validDecision, `{"configRevision":"3"}`, finished, "failed", "2026-08-27T10:01:00Z"); err != nil {
 		t.Fatal(err)
 	}
 	store := &Store{db: db, schema: j3bTestSchema, HealthStatHour: mustHealthStatHourFunc(t, "Asia/Shanghai")}
@@ -317,8 +265,8 @@ func TestListHealthSyncRetriesAdmitsUnavailableWithoutFormedEvidence(t *testing.
 	db := newJ3BPGDatabase(t, j3bRetryRunsFixtureDDL(), j3bSchedulerTasksProdDDL())
 	defer db.Close()
 	finished := "2026-08-27T10:15:00Z"
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-		"run-unavailable", "completed", "acct-unavail", "sys-unavail", "openai", "gpt-5.6", "full", "unavailable", 0, nil,
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		"run-unavailable", "completed", "acct-unavail", "sys-unavail", "openai", "gpt-5.6", "full", "unavailable", 0, 0, nil,
 		`{"revision":"policy-unavail","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`,
 		`{"evidenceFormed":false,"trustFormed":false}`,
 		`{"configRevision":"3"}`, finished, "failed", finished); err != nil {

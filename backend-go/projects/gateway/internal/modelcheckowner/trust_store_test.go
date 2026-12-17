@@ -37,7 +37,7 @@ func TestProjectTrustReceiptsCursorAndLatestAreReplaySafe(t *testing.T) {
 	if _, err := store.db.Exec(j3bQ(`INSERT INTO model_trust_latest_dirty_accounts(system_account_id,account_id,requested_model,dirty_reason,updated_at) VALUES ('sys','acct','gpt-5.6','baseline_changed',?)`), created); err != nil {
 		t.Fatal(err)
 	}
-	projection := TrustProjection{RunID: "run-1", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", UsageIntegrityStatus: "insufficient_evidence", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceFormed: true, TrustFormed: true, TrustScore: 1, EvidenceCoverage: 100, ReasonCodes: []string{"z", "a", "a"}}}
+	projection := TrustProjection{RunID: "run-1", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceFormed: true, TrustFormed: true, TrustScore: 1, EvidenceCoverage: 100, ReasonCodes: []string{"z", "a", "a"}}}
 	if err := store.ProjectTrust(context.Background(), projection); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestTrustMappingStatusMixedFailsClosed(t *testing.T) {
 	if _, err := store.db.Exec(j3bQ(`INSERT INTO model_check_observations(id,run_id,system_account_id,account_id,provider_code,requested_model,mapped_upstream_model,probe_family,observation_status,identity_status,mapping_status,protocol_status,evidence_coverage,created_at) VALUES ('obs-a','run-1','sys','acct','openai','gpt-5.6','gpt-5.6','protocol_basic','complete','consistent','direct','consistent',100,?),('obs-b','run-1','sys','acct','openai','gpt-5.6','gpt-5.6','usage_shape','complete','consistent','configured_mapping','consistent',100,?)`), created, created); err != nil {
 		t.Fatal(err)
 	}
-	projection := TrustProjection{RunID: "run-1", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "unknown", UsageIntegrityStatus: "insufficient_evidence", ProtocolStatus: "consistent", EvidenceStatus: "stable", TrustScore: 1, EvidenceCoverage: 100}}
+	projection := TrustProjection{RunID: "run-1", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "unknown", ProtocolStatus: "consistent", EvidenceStatus: "stable", TrustScore: 1, EvidenceCoverage: 100}}
 	if err := store.ProjectTrust(context.Background(), projection); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestTrustMappingStatusInvalidFailsClosed(t *testing.T) {
 	}
 	// The durable path shares the same fail-closed normalization as mixed data;
 	// validTrustReport does not permit arbitrary historical vocabularies.
-	if validTrustReport(TrustReport{IdentityStatus: "consistent", MappingStatus: "legacy_unmapped", UsageIntegrityStatus: "insufficient_evidence", ProtocolStatus: "consistent", EvidenceStatus: "stable", TrustScore: 1}) {
+	if validTrustReport(TrustReport{IdentityStatus: "consistent", MappingStatus: "legacy_unmapped", ProtocolStatus: "consistent", EvidenceStatus: "stable", TrustScore: 1}) {
 		t.Fatal("invalid mapping vocabulary must not be accepted as a trust report")
 	}
 }
@@ -146,50 +146,24 @@ func trustLatestUsageStatus(t *testing.T, store *Store) string {
 	return usage
 }
 
-func TestProjectTrustPersistsUsageIntegrityTruth(t *testing.T) {
+// Token 用量完整性已随 Token 探针退役：投影不再读写 usage_integrity_status，
+// 旧库列保持 DDL 默认值，且同一游标重放仍按其余事实判定冲突。
+func TestProjectTrustLeavesRetiredUsageIntegrityColumnAtDefault(t *testing.T) {
 	store := openTrustProjectionStore(t)
 	insertTrustProjectionObservation(t, store, "obs-a", "run-1", "2026-08-31T10:00:00Z")
-	projection := TrustProjection{RunID: "run-1", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", UsageIntegrityStatus: "suspected_padding", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceFormed: true, TrustFormed: true, TrustScore: 1, EvidenceCoverage: 100}}
+	projection := TrustProjection{RunID: "run-1", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceFormed: true, TrustFormed: true, TrustScore: 1, EvidenceCoverage: 100}}
 	if err := store.ProjectTrust(context.Background(), projection); err != nil {
 		t.Fatal(err)
 	}
-	if usage := trustLatestUsageStatus(t, store); usage != "suspected_padding" {
-		t.Fatalf("usage=%q, projection truth must reach the latest row instead of the pinned constant", usage)
+	if usage := trustLatestUsageStatus(t, store); usage != "insufficient_evidence" {
+		t.Fatalf("usage=%q, retired column must stay at its DDL default", usage)
 	}
-	// The usage column participates in the same-cursor comparison, so an
-	// identical projection must still replay cleanly.
 	if err := store.ProjectTrust(context.Background(), projection); err != nil {
-		t.Fatalf("identical projection must replay with the usage column in the comparison: %v", err)
-	}
-}
-
-func TestProjectTrustKeepsConclusiveUsageWithoutNewEvidence(t *testing.T) {
-	store := openTrustProjectionStore(t)
-	insertTrustProjectionObservation(t, store, "obs-a", "run-1", "2026-08-31T10:00:00Z")
-	conclusive := TrustProjection{RunID: "run-1", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", UsageIntegrityStatus: "consistent", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceFormed: true, TrustFormed: true, TrustScore: 1, EvidenceCoverage: 100}}
-	if err := store.ProjectTrust(context.Background(), conclusive); err != nil {
-		t.Fatal(err)
-	}
-	insertTrustProjectionObservation(t, store, "obs-b", "run-2", "2026-08-31T10:01:00Z")
-	noEvidence := TrustProjection{RunID: "run-2", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", UsageIntegrityStatus: "insufficient_evidence", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceFormed: true, TrustFormed: true, TrustScore: 1, EvidenceCoverage: 100}}
-	if err := store.ProjectTrust(context.Background(), noEvidence); err != nil {
-		t.Fatal(err)
-	}
-	if usage := trustLatestUsageStatus(t, store); usage != "consistent" {
-		t.Fatalf("usage=%q, an insufficient_evidence projection must keep the stored conclusive state", usage)
-	}
-}
-
-func TestProjectTrustReplayConflictsOnUsageStatusChange(t *testing.T) {
-	store := openTrustProjectionStore(t)
-	insertTrustProjectionObservation(t, store, "obs-a", "run-1", "2026-08-31T10:00:00Z")
-	projection := TrustProjection{RunID: "run-1", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", UsageIntegrityStatus: "consistent", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceFormed: true, TrustFormed: true, TrustScore: 1, EvidenceCoverage: 100}}
-	if err := store.ProjectTrust(context.Background(), projection); err != nil {
-		t.Fatal(err)
+		t.Fatalf("identical projection must replay: %v", err)
 	}
 	conflict := projection
-	conflict.Report.UsageIntegrityStatus = "suspected_padding"
+	conflict.Report.IdentityStatus = "suspected_downgrade"
 	if err := store.ProjectTrust(context.Background(), conflict); err == nil || !strings.Contains(err.Error(), "conflicts") {
-		t.Fatalf("same cursor with a different usage status must fail closed, err=%v", err)
+		t.Fatalf("same cursor with a different identity must fail closed, err=%v", err)
 	}
 }

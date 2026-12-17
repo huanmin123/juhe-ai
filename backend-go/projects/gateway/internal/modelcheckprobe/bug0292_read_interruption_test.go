@@ -2,7 +2,7 @@ package modelcheckprobe
 
 // BUG-0292 回归：模型检测探针对"HTTP 200 但响应体未完整读取"的截断态必须
 // 按传输面请求失败处理——保留已读部分作排障证据、消耗重试阶梯晋级更大预算；
-// 末轮仍不完整时判家族终态（题库族 skipped + excludedFromScoring 不扣分）。
+// 末轮仍不完整时判家族终态（题库族 skipped + excludedFromScoring 不入分母）。
 // 已读内容语义完整（完整 JSON 或流式终态事件）且无流内失败信封时按完整响应
 // 判定。与 accountprobe BUG-0287（probe_budget_timeout_test.go）同构。
 
@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // bug0292FailReader 在读取时返回固定错误，驱动真实读取中断分支。
@@ -45,7 +45,7 @@ func (b *bug0292DeadlineBody) Read(p []byte) (int, error) {
 
 func (b *bug0292DeadlineBody) Close() error { return nil }
 
-func bug0292BasicRequest(t *testing.T, protocol modelcheckprofile.Protocol) Request {
+func bug0292BasicRequest(t *testing.T, protocol modelcheckprotocol.Protocol) Request {
 	t.Helper()
 	request, err := BuildBasic(protocol, "bug0292-model", "Reply with exactly: OK-MODEL-CHECK", false)
 	if err != nil {
@@ -75,7 +75,7 @@ func TestBug0292ExecuteReadInterruptionKeepsPartialEvidence(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.MultiReader(strings.NewReader(partial), bug0292FailReader{})), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIResponses), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), bug0292BasicRequest(t, modelcheckprotocol.ProtocolOpenAIResponses), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || result.HTTPStatus != http.StatusOK || result.Success || !result.Incomplete {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
@@ -90,7 +90,7 @@ func TestBug0292ExecuteReadInterruptionKeepsPartialEvidence(t *testing.T) {
 		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.MultiReader(strings.NewReader(`{"choices":[{"message":{"content":"bug0292 partial ans`), bug0292FailReader{})), Request: request}, nil
 		})
-		result, err := Execute(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+		result, err := Execute(context.Background(), bug0292BasicRequest(t, modelcheckprotocol.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 		if err != nil || result.HTTPStatus != http.StatusOK || result.Success || !result.Incomplete {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
@@ -109,7 +109,7 @@ func TestBug0292ExecuteBudgetDeadlineMidBodyTimesOut(t *testing.T) {
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: &bug0292DeadlineBody{ctx: request.Context(), head: `{"choices":[{"delta":{"content":"bug0292 partial"`}, Request: request}, nil
 	})
-	result, err := Execute(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}, Timeout: 20 * time.Millisecond})
+	result, err := Execute(context.Background(), bug0292BasicRequest(t, modelcheckprotocol.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}, Timeout: 20 * time.Millisecond})
 	if err != nil || result.HTTPStatus != http.StatusOK || result.Success || !result.Incomplete {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -140,7 +140,7 @@ func TestBug0292ExecuteTerminalEventSurvivesReadError(t *testing.T) {
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.MultiReader(strings.NewReader(stream), bug0292FailReader{})), Request: request}, nil
 	})
-	result, err := Execute(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIResponses), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+	result, err := Execute(context.Background(), bug0292BasicRequest(t, modelcheckprotocol.ProtocolOpenAIResponses), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 	if err != nil || !result.Success || result.Incomplete || result.ErrorMessage != "" {
 		t.Fatalf("终态事件已到必须按完整响应判定: result=%+v err=%v", result, err)
 	}
@@ -154,7 +154,7 @@ func TestBug0292ExecuteCompleteJSONSurvivesReadError(t *testing.T) {
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.MultiReader(strings.NewReader(`{"model":"bug0292-model","choices":[{"message":{"content":"OK-MODEL-CHECK"}}],"usage":{"total_tokens":2}}`), bug0292FailReader{})), Request: request}, nil
 	})
-	result, err := Execute(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
+	result, err := Execute(context.Background(), bug0292BasicRequest(t, modelcheckprotocol.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}, Timeout: time.Second})
 	if err != nil || !result.Success || result.Incomplete || result.Output != "OK-MODEL-CHECK" {
 		t.Fatalf("完整 JSON 已到必须按完整响应判定: result=%+v err=%v", result, err)
 	}
@@ -168,7 +168,7 @@ func TestBug0292RetryBudgetTimeoutIsTerminalWithoutRetry(t *testing.T) {
 		attempts++
 		return &http.Response{StatusCode: http.StatusOK, Body: &bug0292DeadlineBody{ctx: request.Context(), head: `{"choices":[{"delta":{"content":"partial"`}, Request: request}, nil
 	})
-	result, err := ExecuteWithRetry(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}}, RetryOptions{Policy: TimeoutPolicy{FirstResponse: time.Second, StreamIdle: 100 * time.Millisecond, FirstSemantic: time.Second, NonStream: 15 * time.Millisecond}, Delay: func(context.Context) error { return nil }})
+	result, err := ExecuteWithRetry(context.Background(), bug0292BasicRequest(t, modelcheckprotocol.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}}, RetryOptions{Policy: TimeoutPolicy{FirstResponse: time.Second, StreamIdle: 100 * time.Millisecond, FirstSemantic: time.Second, NonStream: 15 * time.Millisecond}, Delay: func(context.Context) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestBug0292RetryExhaustionOfReadErrorIsFamilyTerminal(t *testing.T) {
 		attempts++
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.MultiReader(strings.NewReader(`{"choices":[{"delta":{"content":"partial"`), bug0292FailReader{})), Request: request}, nil
 	})
-	result, err := ExecuteWithRetry(context.Background(), bug0292BasicRequest(t, modelcheckprofile.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}}, RetryOptions{Policy: TimeoutPolicy{FirstResponse: time.Second, StreamIdle: 100 * time.Millisecond, FirstSemantic: time.Second, NonStream: 5 * time.Second}, Delay: func(context.Context) error { return nil }})
+	result, err := ExecuteWithRetry(context.Background(), bug0292BasicRequest(t, modelcheckprotocol.ProtocolOpenAIChat), Options{Endpoint: "https://bug0292.example", Client: &http.Client{Transport: transport}}, RetryOptions{Policy: TimeoutPolicy{FirstResponse: time.Second, StreamIdle: 100 * time.Millisecond, FirstSemantic: time.Second, NonStream: 5 * time.Second}, Delay: func(context.Context) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func bug0292QuizSuite(transport http.RoundTripper) Suite {
 		Client:   &http.Client{Transport: transport},
 		Model:    "bug0292-model",
 		Profile:  "quick",
-		Protocol: modelcheckprofile.ProtocolOpenAIChat,
+		Protocol: modelcheckprotocol.ProtocolOpenAIChat,
 		Retry: RetryOptions{
 			Policy: TimeoutPolicy{
 				FirstResponse: 50 * time.Millisecond,
@@ -278,8 +278,9 @@ func bug0292QuizSuite(transport http.RoundTripper) Suite {
 }
 
 // 题库层：作答跳阶段预算到点截断 → 家族 terminal → skipped +
-// excludedFromScoring，部分作答文本只作证据留存，绝不进入裁判，也不扣分
-// （与既有扣 31 用例形成红绿对照）。阶段预算到点是超时终态，不再重试。
+// excludedFromScoring，部分作答文本只作证据留存，绝不进入裁判，也不计入
+// 题库分母；超时处罚开启时该题按失败计入已判定题。阶段预算到点是超时终态，
+// 不再重试。
 func TestBug0292QuizAnswerHopTruncationIsTerminalWithoutDeduction(t *testing.T) {
 	transport := &bug0292QuizTransport{answerTruncations: 99}
 	suite := bug0292QuizSuite(transport)
@@ -292,13 +293,13 @@ func TestBug0292QuizAnswerHopTruncationIsTerminalWithoutDeduction(t *testing.T) 
 		t.Fatalf("作答跳终态必须终止家族: %+v", items)
 	}
 	item := items[0]
-	if item.Status != "skipped" || item.MaxScore != QuizMaxPool || item.Score != 0 {
-		t.Fatalf("截断终态项不得计分且必须携带题目权重: %+v", item)
+	if item.Status != "skipped" {
+		t.Fatalf("截断终态项必须保持 skipped 不入分母: %+v", item)
 	}
 	if item.Evidence["requestFailure"] != true || item.Evidence["excludedFromScoring"] != true || item.Evidence["evidenceInsufficient"] != true || item.Evidence["terminalFailure"] != true {
 		t.Fatalf("terminal evidence=%+v", item.Evidence)
 	}
-	if item.Evidence["httpStatus"] != http.StatusOK || item.Evidence["error"] != "J3b probe timed out" {
+	if item.Evidence["httpStatus"] != http.StatusOK || item.Evidence["error"] != TimeoutPenaltyProbeError {
 		t.Fatalf("truncation evidence=%+v", item.Evidence)
 	}
 	excerpt, _ := item.Evidence["answerExcerpt"].(string)
@@ -311,9 +312,14 @@ func TestBug0292QuizAnswerHopTruncationIsTerminalWithoutDeduction(t *testing.T) 
 	if transport.answerRequests != 1 {
 		t.Fatalf("阶段预算到点必须直接终态: attempts=%d", transport.answerRequests)
 	}
-	summary := SummarizeChecks(append(quizBaseChecks(), item), false, "full")
-	if summary.Score != 100 {
-		t.Fatalf("截断终态不得扣分: %+v", summary)
+	// 关闭超时处罚：终止题不进分母，无法形成题库分（ScoreAvailable=false）。
+	if summary := SummarizeChecks(append(quizBaseChecks(), item), false, "full"); summary.ScoreAvailable || summary.Score != 0 || summary.Level != "uncertain" {
+		t.Fatalf("截断终态不得计入题库分: %+v", summary)
+	}
+	// 开启超时处罚：题库超时终态按失败计入，0/1 → suspicious。
+	penalized := SummarizeChecksWithTimeoutPenalty(append(quizBaseChecks(), item), false, "full", true)
+	if !penalized.ScoreAvailable || penalized.Score != 0 || penalized.Level != "suspicious" {
+		t.Fatalf("开启超时处罚必须按失败计入题库超时终态: %+v", penalized)
 	}
 }
 
@@ -326,7 +332,7 @@ func TestBug0292QuizAnswerHopRecoversOnSecondAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].Status != "passed" || items[0].Score != QuizMaxPool || items[0].MaxScore != QuizMaxPool {
+	if len(items) != 1 || items[0].Status != "passed" || items[0].Evidence["verdict"] != "pass" {
 		t.Fatalf("首轮截断次轮完整必须正常判分: %+v", items)
 	}
 	if transport.answerRequests != 2 || transport.gradeRequests != 1 {
@@ -334,7 +340,7 @@ func TestBug0292QuizAnswerHopRecoversOnSecondAttempt(t *testing.T) {
 	}
 }
 
-// 题库层：裁判跳截断耗尽 → 同作答跳的家族终态口径，不扣分。
+// 题库层：裁判跳截断耗尽 → 同作答跳的家族终态口径，不入分母。
 func TestBug0292QuizGradeHopTruncationIsTerminalWithoutDeduction(t *testing.T) {
 	transport := &bug0292QuizTransport{gradeTruncations: 99, gradeOutput: `{"verdict":"pass","reason":"结论一致"}`}
 	suite := bug0292QuizSuite(transport)
@@ -347,22 +353,21 @@ func TestBug0292QuizGradeHopTruncationIsTerminalWithoutDeduction(t *testing.T) {
 		t.Fatalf("裁判跳终态必须终止家族: %+v", items)
 	}
 	item := items[0]
-	if item.Status != "skipped" || item.MaxScore != QuizMaxPool || item.Score != 0 {
-		t.Fatalf("裁判跳截断终态不得计分且必须携带题目权重: %+v", item)
+	if item.Status != "skipped" {
+		t.Fatalf("裁判跳截断终态必须保持 skipped 不入分母: %+v", item)
 	}
-	if item.Evidence["terminalFailure"] != true || item.Evidence["excludedFromScoring"] != true || item.Evidence["error"] != "J3b probe timed out" {
+	if item.Evidence["terminalFailure"] != true || item.Evidence["excludedFromScoring"] != true || item.Evidence["error"] != TimeoutPenaltyProbeError {
 		t.Fatalf("grade hop truncation evidence=%+v", item.Evidence)
 	}
 	if transport.answerRequests != 1 || transport.gradeRequests != 1 {
 		t.Fatalf("阶段预算到点必须直接终态: answer=%d grade=%d", transport.answerRequests, transport.gradeRequests)
 	}
-	summary := SummarizeChecks(append(quizBaseChecks(), item), false, "full")
-	if summary.Score != 100 {
-		t.Fatalf("截断终态不得扣分: %+v", summary)
+	if summary := SummarizeChecks(append(quizBaseChecks(), item), false, "full"); summary.ScoreAvailable || summary.Level != "uncertain" {
+		t.Fatalf("截断终态不得计入题库分: %+v", summary)
 	}
 }
 
-// 五核心探针截断终态（Incomplete 200 耗尽阶梯）必须保持 skipped + 请求失败
+// 核心协议探针截断终态（Incomplete 200 耗尽阶梯）必须保持 skipped + 请求失败
 // 证据全量保留，不得被 200 分支剥离后按计分 failed 输出（§1.2 终止不得处罚）。
 func TestBug0292CoreProbeTruncationTerminalKeepsRequestFailureEvidence(t *testing.T) {
 	truncated := Result{
@@ -382,11 +387,13 @@ func TestBug0292CoreProbeTruncationTerminalKeepsRequestFailureEvidence(t *testin
 		evaluate func(Result) Evaluation
 	}{
 		{"protocol_basic", func(result Result) Evaluation { return EvaluateBasic(result, "bug0292-model") }},
-		{"tool_calling", func(result Result) Evaluation { return EvaluateTool(result, "bug0292-model") }},
+		{"protocol_stream", func(result Result) Evaluation {
+			return EvaluateProtocolStream(result, "bug0292-model", modelcheckprotocol.ProtocolOpenAIChat)
+		}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			item := testCase.evaluate(truncated)
-			if item.Status != "skipped" || item.MaxScore != 0 {
+			if item.Status != "skipped" {
 				t.Fatalf("截断终态不得按计分 failed 输出: %+v", item)
 			}
 			for _, key := range []string{"requestFailure", "excludedFromScoring", "evidenceInsufficient", "terminalFailure"} {
@@ -394,7 +401,7 @@ func TestBug0292CoreProbeTruncationTerminalKeepsRequestFailureEvidence(t *testin
 					t.Fatalf("截断终态证据缺 %s: %+v", key, item.Evidence)
 				}
 			}
-			if item.Evidence["httpStatus"] != http.StatusOK || item.Evidence["error"] != "J3b probe timed out" {
+			if item.Evidence["httpStatus"] != http.StatusOK || item.Evidence["error"] != TimeoutPenaltyProbeError {
 				t.Fatalf("截断终态证据不符: %+v", item.Evidence)
 			}
 		})
@@ -414,13 +421,17 @@ func TestBug0292SummarizeChecksCoreTruncationIsUnavailable(t *testing.T) {
 		AttemptStatusCodes: []int{http.StatusOK, http.StatusOK, http.StatusOK},
 	}
 	checks := []Evaluation{
-		{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}},
-		{Kind: "structured_output", Status: "passed", Score: 15, MaxScore: 15, Evidence: map[string]any{"success": true}},
-		EvaluateTool(truncated, "bug0292-model"),
+		passedBasicItem(),
+		EvaluateProtocolStream(truncated, "bug0292-model", modelcheckprotocol.ProtocolOpenAIChat),
 	}
 	got := SummarizeChecks(checks, false, "quick")
 	if got.Level != "unavailable" || got.Message != "目标模型链路不可检测或上游不可用" {
 		t.Fatalf("核心探针截断终态必须判整轮不可用: %+v", got)
+	}
+	// 超时处罚开启时，核心协议超时终态命中不可用例外窄谓词。
+	penalized := SummarizeChecksWithTimeoutPenalty(checks, false, "quick", true)
+	if !penalized.TimeoutCoreUnavailableException {
+		t.Fatalf("核心协议超时终态必须命中不可用例外: %+v", penalized)
 	}
 }
 
@@ -429,7 +440,7 @@ func TestBug0292SummarizeChecksCoreTruncationIsUnavailable(t *testing.T) {
 func TestBug0292Complete200QualityFailureStaysScoredFailed(t *testing.T) {
 	complete := Result{HTTPStatus: http.StatusOK, Success: false, ErrorMessage: "late stream failure"}
 	item := EvaluateBasic(complete, "bug0292-model")
-	if item.Status != "failed" || item.MaxScore != 10 {
+	if item.Status != "failed" || item.Evidence["success"] != true {
 		t.Fatalf("完整 200 质量失败必须保持计分 failed: %+v", item)
 	}
 	for _, key := range []string{"requestFailure", "excludedFromScoring", "evidenceInsufficient", "terminalFailure"} {

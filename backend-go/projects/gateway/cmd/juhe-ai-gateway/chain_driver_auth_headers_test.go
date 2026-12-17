@@ -12,8 +12,8 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 )
 
-// BUG-0174 M-4/M-5：主链上游认证头矩阵，对齐 Node driver.ts + 探针
-// probe.go:413-461 的已对齐写法。
+// BUG-0174 M-4/M-5：主链上游认证头矩阵，对齐 Node driver.ts 与探针侧
+// 认证头写法。
 
 func newAuthMatrixRequest(t *testing.T, method, path, body string, header map[string]string) *gatewaypreauth.GatewayRequest {
 	t.Helper()

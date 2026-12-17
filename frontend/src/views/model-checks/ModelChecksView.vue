@@ -69,7 +69,6 @@
       :runs="runs"
       :selected-history-target-account="selectedHistoryTargetAccount"
       :submitting="submitting"
-      :supported-models="options.supportedModels"
       :system-account-filter="systemAccountFilter"
       :system-account-filter-selection="systemAccountFilterSelection"
       :system-account-options-loading="systemAccountOptionsLoading"
@@ -101,7 +100,6 @@
       :description-columns="detailDescriptionColumns"
       :loading="detailLoading"
       :run="currentRun"
-      :supported-models="options.supportedModels"
       :target-display-name="targetDisplayName"
     />
 
@@ -111,7 +109,6 @@
       :account-options-loading="scheduleAccountOptionsLoading"
       :is-management-view="isManagementView"
       :loading="schedulesLoading"
-      :model-options="historyModelOptions"
       :page="schedulesPage"
       :page-size="schedulesPageSize"
       :reset-token="scheduleFormResetToken"
@@ -178,6 +175,9 @@ import {
   checkStatusText,
   formatModelCheckDuration as formatDuration,
   levelText,
+  modelCheckCheckHasScore,
+  modelCheckQuizJudgedCount,
+  modelCheckQuizPassedCount,
   modelCheckQuizState,
   modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
@@ -191,11 +191,11 @@ import {
   translateProbeMessage,
   visibleModelCheckChecks
 } from './modelCheckFormatters'
+import { modelCheckRunScoreAvailable, modelCheckRunScoreText } from './modelCheckDisplay'
 import { modelCheckFallbackOptions, modelCheckPageSize } from './modelCheckPageConfig'
 import {
   canUseModelCheckModelForAccount,
-  modelCheckModelsForAccount,
-  mergeModelCheckRunModelOptions,
+  modelCheckRunModelOptions,
   sameModelCheckAccountProfile
 } from './modelCheckProviderCapabilities'
 import {
@@ -304,7 +304,7 @@ let progressRunCompletedSeen = false
 const form = reactive<ModelCheckRunPayload>({
   targetType: 'account',
   targetId: '',
-  model: modelCheckFallbackOptions.defaultModel,
+  model: '',
   profile: 'quick',
   trustedComparison: false,
   trustedComparisonAccountId: undefined
@@ -374,6 +374,7 @@ const comparisonSelectDisabled = computed(() => submitting.value)
 const accountSelectPlaceholder = computed(() => '输入账户名称搜索')
 const comparisonSelectPlaceholder = computed(() => '可信对比账户（可选）')
 const {
+  accountCachedModels,
   comparisonOptions,
   comparisonOptionsLoading,
   historyTargetOptions,
@@ -381,7 +382,6 @@ const {
   selectedComparisonAccount,
   selectedComparisonAccountProfile,
   selectedHistoryTargetAccount,
-  selectedHistoryTargetAccountProfile,
   selectedTargetAccount,
   selectedTargetAccountProfile,
   targetOptions,
@@ -416,23 +416,26 @@ const {
   ]))
 })
 selectedHistoryTargetAccount.value = initialPageState.historyTargetAccount
-// 历史模型筛选沿用「目录 ∪ 账户支持模型」合并：选中历史目标账户且其候选已缓存时，
-// 目录外模型也可作为筛选条件；未选中账户时历史筛选保持目录全集（发起下拉不回退全局目录）。
+// 历史模型筛选不使用任何目录全集（目录已退役）：选项由已加载历史记录的模型
+// 与已定点补拉的账户缓存模型派生；当前筛选值始终保留在选项中，避免筛选中看不到当前值。
 const historyModelOptions = computed(() => {
-  const historyProfile = selectedHistoryTargetAccountProfile.value
-  if (!historyProfile) {
-    return options.value.supportedModels.map((item) => ({ label: item.label, value: item.value }))
+  const models = new Set<string>()
+  const current = filters.model?.trim()
+  if (current) models.add(current)
+  for (const run of runs.value) {
+    const model = run.model?.trim()
+    if (model) models.add(model)
   }
-  return mergeModelCheckRunModelOptions(options.value.supportedModels, modelCheckModelsForAccount(historyProfile))
+  for (const model of accountCachedModels.value) models.add(model)
+  return [...models].sort().map((model) => ({ label: model, value: model }))
 })
-// 发起检测的模型候选只来自当前账户：未选账户时不回退全局目录（下拉禁用、选项为空），
-// 已选账户但 modelCheckModels 尚未按需加载时保持空候选 + 加载提示（打开下拉触发补拉），
-// 加载完成后收敛为「目录 ∪ 账户支持模型」。
+// 发起检测的模型候选只来自当前账户定点补拉的 modelCheckModels：未选账户时
+// 不回退全局目录（下拉禁用、选项为空），已选账户但候选尚未按需加载时保持
+// 空候选 + 加载提示（打开下拉触发补拉）。
 const runModelOptions = computed(() => {
   const accountProfile = selectedTargetAccountProfile.value
-  const accountModels = accountProfile?.modelCheckModels
-  if (!accountProfile || accountModels === undefined) return []
-  return mergeModelCheckRunModelOptions(options.value.supportedModels, accountModels)
+  if (!accountProfile || accountProfile.modelCheckModels === undefined) return []
+  return modelCheckRunModelOptions(accountProfile)
 })
 const runTargetSelected = computed(() => Boolean(form.targetId.trim()))
 const runModelSelectLoading = computed(() => runTargetSelected.value
@@ -453,7 +456,8 @@ const terminalWaitingText = computed(() => modelCheckRunSession.detached ? '后�
 async function loadOptions(force = false) {
   if (!force && cachedModelCheckOptions) {
     options.value = cachedModelCheckOptions
-    form.model = cachedModelCheckOptions.defaultModel
+    // 无目录契约：/options 不再返回 defaultModel，表单模型保持为空，
+    // 由目标账户定点补拉候选后按账户收敛。
     form.profile = qualityPolicy.value.profile
     ensureRunModelMatchesTarget()
     return
@@ -463,7 +467,6 @@ async function loadOptions(force = false) {
     const nextOptions = await modelChecksApi.options(modelCheckScopeParams.value)
     cachedModelCheckOptions = nextOptions
     options.value = nextOptions
-    form.model = nextOptions.defaultModel
     form.profile = qualityPolicy.value.profile
     ensureRunModelMatchesTarget()
   } catch (error) {
@@ -1112,7 +1115,7 @@ function sameStringArray(left: string[] | undefined, right: string[] | undefined
 
 function resetRunForm() {
   resetRunAccountSelection()
-  form.model = options.value.defaultModel
+  form.model = ''
   form.profile = qualityPolicy.value.profile
   ensureRunModelMatchesTarget()
 }
@@ -1224,10 +1227,13 @@ interface ModelCheckFinalSummary {
   level: ModelCheckLevel
   score: number
   maxScore: number
+  scoreAvailable?: boolean
   message?: string
   modelCheckUnverified?: boolean
   customQuizEnabled?: boolean
   customQuizExecuted?: boolean
+  customQuizJudgedCount?: number
+  customQuizPassedCount?: number
   customQuizUnjudgedCount?: number
   customQuizPenalizedUnjudgedCount?: number
   customQuizSkipReason?: ModelCheckQuizSkipReason
@@ -1235,6 +1241,8 @@ interface ModelCheckFinalSummary {
 
 // 终态行同时服务 run_completed 事件与详情兜底：两类数据源字段形状不同，
 // 但结论口径必须一致（未完整/题库部分执行都要降为 warning，不能绿报完成）。
+// 分数段走 modelCheckRunScoreText：仅 scoreAvailable && maxScore>0 显示数字，
+// 无分显示“未计分”，绝不输出 `0 / 0`（运行级分数即题库质量分）。
 function modelCheckFinalLine(summary: ModelCheckFinalSummary): { level: ModelCheckTerminalLine['level']; text: string } {
   const hasResult = summary.status === 'completed'
   const unjudged = summary.customQuizUnjudgedCount ?? 0
@@ -1244,7 +1252,7 @@ function modelCheckFinalLine(summary: ModelCheckFinalSummary): { level: ModelChe
   // failed/canceled 的 level/score 是失败收尾占位值；结束行不得把它们当成
   // 检测结果输出，详情与终端保持同一口径。
   const parts = [hasResult
-    ? `检测结束：${statusText(summary.status)}，${levelText(summary.level)}，${summary.score}/${summary.maxScore}`
+    ? `检测结束：${statusText(summary.status)}，${levelText(summary.level)}，${modelCheckRunScoreText(summary)}`
     : `检测结束：${statusText(summary.status)}，本轮未形成检测结果（等级与分数为占位值）`]
   if (summary.modelCheckUnverified === true) {
     parts.push('检测未完整执行，分数仅覆盖已执行项')
@@ -1252,13 +1260,18 @@ function modelCheckFinalLine(summary: ModelCheckFinalSummary): { level: ModelChe
   if (summary.customQuizEnabled === true) {
     if (summary.customQuizExecuted === true && unjudged > 0) {
       parts.push(penalized > 0
-        ? `题库测试部分执行（${unjudged} 题未获得判定，其中 ${penalized} 题按超时处罚扣分）`
-        : `题库测试部分执行（${unjudged} 题未获得判定，未判定题目不扣分）`)
+        ? `题库测试部分执行（${unjudged} 题未获得判定，其中 ${penalized} 题按超时处罚计入未通过）`
+        : `题库测试部分执行（${unjudged} 题未获得判定，未判定题不计入质量分）`)
     } else if (summary.customQuizExecuted === true) {
-      parts.push('题库测试已执行')
+      const judged = summary.customQuizJudgedCount
+      const passed = summary.customQuizPassedCount
+      const scored = hasResult && modelCheckRunScoreAvailable(summary)
+      parts.push(judged !== undefined && passed !== undefined && scored
+        ? `题库测试已执行（${passed}/${judged} 题通过，${summary.score} 分）`
+        : '题库测试已执行')
     } else if (unjudged > 0) {
       parts.push(penalized > 0
-        ? `题库测试未获得判定（${unjudged} 题未判定：题目失效或请求失败；其中 ${penalized} 题按超时处罚扣分）`
+        ? `题库测试未获得判定（${unjudged} 题未判定：题目失效或请求失败；其中 ${penalized} 题按超时处罚计入未通过）`
         : `题库测试未获得判定（${unjudged} 题未判定：题目失效或请求失败）`)
     } else if (summary.customQuizSkipReason === 'prior_terminal_failure') {
       parts.push('题库测试未执行（前序终止）')
@@ -1268,6 +1281,8 @@ function modelCheckFinalLine(summary: ModelCheckFinalSummary): { level: ModelChe
       // 旧后端不区分“已到达但未判定”和“未到达”，不得二选一写成确定事实。
       parts.push('题库测试未获得判定（已到达但题目失效/请求失败，或未到达）')
     }
+  } else if (summary.customQuizEnabled === false) {
+    parts.push('未配置题库，本次无质量分')
   }
   const message = runConclusionMessage(summary.message, '', incomplete, summary.level)
   if (message) parts.push(translateProbeMessage(message))
@@ -1290,10 +1305,13 @@ function appendModelCheckRunResult(detail: ModelCheckRunDetail): void {
     level: detail.level,
     score: detail.score,
     maxScore: detail.maxScore,
+    scoreAvailable: detail.scoreAvailable,
     message: detail.message || detail.errorMessage,
     modelCheckUnverified: runModelCheckUnverified(detail.resultSummary, visibleModelCheckChecks(detail.checks ?? [])),
     customQuizEnabled: quiz?.enabled,
     customQuizExecuted: quiz?.executed,
+    customQuizJudgedCount: quiz ? modelCheckQuizJudgedCount(quiz) : undefined,
+    customQuizPassedCount: quiz ? modelCheckQuizPassedCount(quiz) : undefined,
     customQuizUnjudgedCount: quiz ? modelCheckQuizUnjudgedCount(quiz) : undefined,
     customQuizPenalizedUnjudgedCount: quiz ? modelCheckQuizPenalizedUnjudgedCount(quiz) : undefined,
     customQuizSkipReason: quiz?.skipReason
@@ -1328,6 +1346,12 @@ function handleModelCheckProgress(event: ModelCheckProgressEvent) {
     return
   }
   if (event.type === 'item_completed') {
+    const hasScore = modelCheckCheckHasScore({
+      status: event.status,
+      maxScore: event.maxScore,
+      familyTerminal: event.familyTerminal === true
+    })
+    const score = hasScore ? `，${event.score}/${event.maxScore}` : ''
     const attempts = event.attemptCount ? `，${event.attemptCount} 次尝试` : ''
     // terminalFailure 是家族级标志；只有真正终止目标套件的项才写“检测在此
     // 终止”。旧后端缺 terminalStopsRun 时按 itemType 回退，避免 token /
@@ -1338,6 +1362,7 @@ function handleModelCheckProgress(event: ModelCheckProgressEvent) {
       ? '，检测在此终止'
       : event.terminalFailure === true ? '，该项未完成（检测继续）' : ''
     const family = event.familyTerminal === true && !event.terminalFailure ? '，题库家族未完整评分（本题未计分）' : ''
+    const timeoutPenalty = event.timeoutPenalized === true ? '，超时按未通过计入' : ''
     const message = translateProbeMessage(event.message)
     const title = event.questionTitle
       ? `${progressItemTitle(event.itemKey, event.itemType)}（${event.questionTitle}）`
@@ -1347,7 +1372,7 @@ function handleModelCheckProgress(event: ModelCheckProgressEvent) {
       : event.terminalFailure === true || event.familyTerminal === true ? 'warning' : terminalLevelForCheckStatus(event.status)
     appendTerminalLine(
       level,
-      `${title}：${checkStatusText(event.status)}，${event.score}/${event.maxScore}${attempts}${terminal}${family}。${message}`
+      `${title}：${checkStatusText(event.status)}${score}${attempts}${terminal}${family}${timeoutPenalty}。${message}`
     )
     return
   }

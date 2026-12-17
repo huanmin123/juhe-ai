@@ -5,26 +5,26 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 func TestRunBehaviorEvaluatesCredentialFreeConstraints(t *testing.T) {
-	item, err := RunBehavior(context.Background(), modelcheckprofile.ProtocolOpenAIChat, "gpt-5.6-sol", func(_ context.Context, request Request) (Result, error) {
+	item, err := RunBehavior(context.Background(), modelcheckprotocol.ProtocolOpenAIChat, "gpt-5.6-sol", func(_ context.Context, request Request) (Result, error) {
 		return Result{Success: true, Output: "QUARTZ"}, nil
 	})
-	if err != nil || item.Kind != "behavior_probe" || item.MaxScore != 35 || item.Score == 0 {
+	if err != nil || item.Kind != "behavior_probe" || item.Status != "failed" || item.Evidence["successCount"] != 8 || item.Evidence["modelMismatch"] != false {
 		t.Fatalf("item=%#v err=%v", item, err)
 	}
 }
 
 func TestRunBehaviorTreatsMissingModelAsNeutralAndExplicitMismatchAsFailure(t *testing.T) {
-	missing, err := RunBehavior(context.Background(), modelcheckprofile.ProtocolOpenAIChat, "gpt-5.6-sol", func(_ context.Context, request Request) (Result, error) {
+	missing, err := RunBehavior(context.Background(), modelcheckprotocol.ProtocolOpenAIChat, "gpt-5.6-sol", func(_ context.Context, request Request) (Result, error) {
 		return Result{Success: true, Output: behaviorOutputForTest(request)}, nil
 	})
 	if err != nil || missing.Evidence["modelMismatch"] != false {
 		t.Fatalf("missing response model=%#v err=%v", missing, err)
 	}
-	mismatch, err := RunBehavior(context.Background(), modelcheckprofile.ProtocolOpenAIChat, "gpt-5.6-sol", func(_ context.Context, request Request) (Result, error) {
+	mismatch, err := RunBehavior(context.Background(), modelcheckprotocol.ProtocolOpenAIChat, "gpt-5.6-sol", func(_ context.Context, request Request) (Result, error) {
 		return Result{Success: true, ObservedModel: "gpt-5.5", Output: behaviorOutputForTest(request)}, nil
 	})
 	if err != nil || mismatch.Status != "failed" || mismatch.Evidence["modelMismatch"] != true {

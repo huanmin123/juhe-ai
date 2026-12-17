@@ -5,11 +5,11 @@ import "testing"
 func TestEvaluateDistributionAndCrossModel(t *testing.T) {
 	pair := DistributionPair{Definition: distributionDefinitions[1], Target: Result{Success: true, Output: `{"result":83,"tag":"SIGMA"}`}, Comparison: Result{Success: true, Output: `{"result":83,"tag":"SIGMA"}`}}
 	item := EvaluateDistribution([]DistributionPair{pair})
-	if item.Status != "passed" || item.Score != 14 {
+	if item.Status != "passed" {
 		t.Fatalf("distribution=%#v", item)
 	}
 	cross := EvaluateCrossModelPair(Result{Success: true, ObservedModel: "gpt-5.6-sol", Output: "OK-MODEL-CHECK"}, Result{Success: true, ObservedModel: "gpt-5.6-terra", Output: "CROSS-MODEL-OK"}, "gpt-5.6-sol", "gpt-5.6-terra")
-	if cross.Status != "passed" || cross.Score != 10 {
+	if cross.Status != "passed" {
 		t.Fatalf("cross=%#v", cross)
 	}
 }
@@ -20,7 +20,7 @@ func TestEvaluateCrossModelMissingResponseModelsIsWarningEvidence(t *testing.T) 
 		Result{Success: true, Output: "CROSS-MODEL-OK"},
 		"gpt-5.6-terra", "gpt-5.6-terra",
 	)
-	if item.Status != "warning" || item.Score != 2 || item.Evidence["modelMismatch"] != false {
+	if item.Status != "warning" || item.Evidence["modelMismatch"] != false {
 		t.Fatalf("missing response models=%#v", item)
 	}
 }
@@ -42,7 +42,7 @@ func TestEvaluateDistributionUsesOnlySuccessfulPairsForBothRates(t *testing.T) {
 		{Definition: distributionDefinitions[0], Target: Result{Success: true, Output: "向量数据库召回率与相关性说明"}, Comparison: Result{Success: true, Output: "向量数据库召回率与相关性说明"}},
 	}
 	item := EvaluateDistribution(pairs)
-	if item.Status != "warning" || item.Score != 14 || item.Evidence["targetConstraintRate"] != 1.0 || item.Evidence["comparisonConstraintRate"] != 1.0 {
+	if item.Status != "warning" || item.Evidence["targetConstraintRate"] != 1.0 || item.Evidence["comparisonConstraintRate"] != 1.0 {
 		t.Fatalf("mixed-success rates must use successful pairs only: %#v", item)
 	}
 	if item.Evidence["successfulPairCount"] != 1 || item.Evidence["requestFailureCount"] != 1 {
@@ -56,7 +56,7 @@ func TestEvaluateDistributionMixedSuccessPairIsExcludedFailClosed(t *testing.T) 
 		Target:     Result{Success: true, Output: `{"result":83,"tag":"SIGMA"}`},
 		Comparison: Result{Success: false, ErrorMessage: "upstream failure"},
 	}})
-	if item.Status != "skipped" || item.Score != 0 || item.MaxScore != 0 {
+	if item.Status != "skipped" {
 		t.Fatalf("mixed-success pair must not score: %#v", item)
 	}
 }
@@ -75,7 +75,7 @@ func TestEvaluateDistributionNodeGoldenFiveSamples(t *testing.T) {
 		})
 	}
 	item := EvaluateDistribution(pairs)
-	if item.Status != "passed" || item.Score != 15 || item.MaxScore != 15 {
+	if item.Status != "passed" {
 		t.Fatalf("five-sample Node golden=%#v", item)
 	}
 	if item.Evidence["successfulPairCount"] != 5 || item.Evidence["averageSimilarity"] != 1.0 || item.Evidence["averageLengthRatio"] != 1.0 || item.Evidence["averageUsageRatio"] != 1.0 {

@@ -10,14 +10,15 @@ export type ModelCheckStatus = 'running' | 'completed' | 'failed' | 'canceled'
 export type ModelCheckItemStatus = 'passed' | 'warning' | 'failed' | 'skipped'
 export type ModelIdentityStatus = 'consistent' | 'suspected_downgrade' | 'suspected_same_source' | 'population_outlier' | 'insufficient_evidence'
 export type ModelMappingStatus = 'direct' | 'configured_mapping' | 'undeclared_mismatch' | 'unknown'
-export type UsageIntegrityStatus = 'consistent' | 'warning' | 'suspected_padding' | 'unsupported' | 'insufficient_evidence'
 export type ModelProtocolStatus = 'consistent' | 'warning' | 'failed' | 'insufficient_evidence'
 export type ModelEvidenceStatus = 'stable' | 'candidate' | 'bootstrap' | 'insufficient'
 
+// trustReport 已退役 Token/基线/距离专属字段（token_integrity/long_context 随
+// 内置目录退役，2026-12-17）：历史旧记录中的这些字段前端不再读取或展示，
+// 只保留通用映射/协议/覆盖事实与 reasonCodes 只读文案映射。
 export interface ModelCheckTrustReport {
   identityStatus: ModelIdentityStatus
   mappingStatus: ModelMappingStatus
-  usageIntegrityStatus: UsageIntegrityStatus
   protocolStatus: ModelProtocolStatus
   evidenceStatus: ModelEvidenceStatus
   requestedModel?: string
@@ -32,21 +33,6 @@ export interface ModelCheckTrustReport {
   independentSourceCount?: number
   identityObservationCount?: number
   pairedProbeCount?: number
-  slope?: number
-  intercept?: number
-  interceptBaselineMedian?: number
-  interceptBaselineMad?: number
-  interceptBaselineVersion?: number
-  interceptBaselineStatus?: 'unavailable' | 'calibration_pending' | 'active'
-  interceptStrongGateEnabled?: boolean
-  identityDistance?: number
-  pairedDistance?: number
-  pairedBaselineMedian?: number
-  pairedBaselineMad?: number
-  baselineVersion?: number
-  baselineVersionStatus?: 'active' | 'drift_protected' | 'retired'
-  featureVersion?: string
-  tokenizerVersion?: string
   lastObservedAt?: string
 }
 
@@ -64,10 +50,8 @@ export interface ModelCheckTrustedComparisonOptions {
 }
 
 export interface ModelCheckOptions {
-  supportedModels: ModelCheckOption[]
   supportedProfiles: ModelCheckOption[]
   trustedComparison: ModelCheckTrustedComparisonOptions
-  defaultModel: ModelCheckModel
   defaultProfile: ModelCheckProfile
 }
 
@@ -199,11 +183,21 @@ export interface ModelQualityDecision {
   triggered: boolean
   hardFailure: boolean
   timeoutPenaltyEnabled?: boolean
+  /** 仅审计/展示布尔：不驱动健康、处罚或恢复资格（qualityDecision v2） */
   timeoutPenaltyTriggered?: boolean
+  /** 唯一超时不可用例外资格键：仅 timeoutPenaltyEnabled && level=unavailable && 目标侧核心协议超时终态证据 */
+  timeoutCoreUnavailableException?: boolean
   threshold: number
-  score: number
-  configuredAction: ModelQualityPenaltyAction
-  result: ModelQualityEnforcementResult
+  /** 题库质量分；无题库/无分/失败占位时为 null；v1 旧记录缺失键为 undefined（显示“未记录”） */
+  score: number | null
+  /** 是否存在题库质量分（judgedCount>0 且 completed）；false 时不得按阈值判定 */
+  scoreAvailable?: boolean
+  /** 配置题库是否全部完成判定（judgedCount==configuredCount）；恢复要求 true */
+  scoreComplete?: boolean
+  /** 分数来源；仅有质量分时为 "custom_quiz"，无分固定空字符串 */
+  scoreBasis?: 'custom_quiz' | ''
+  configuredAction: ModelQualityPenaltyAction | null
+  result: ModelQualityEnforcementResult | null
   reasonCodes: string[]
   beforeStatus?: import('./base').AccountStatus
   afterStatus?: import('./base').AccountStatus
@@ -349,30 +343,52 @@ export interface ModelCheckQuestionBankOptionsResult {
 
 export type ModelCheckQuizItemVerdict = 'passed' | 'failed' | 'unavailable'
 
-export type ModelCheckQuizSkipReason = 'prior_terminal_failure' | 'not_reached'
+export type ModelCheckQuizSkipReason = 'prior_terminal_failure' | 'not_reached' | 'quiz_questions_unavailable'
 
 export interface ModelCheckQuizItem {
   questionId: string
   title: string
   verdict: ModelCheckQuizItemVerdict
   reason: string
-  /** 该题未参与扣分（请求失败/题目失效/家族终止）；旧记录缺失表示按 verdict 推断 */
+  /** 该题未参与质量分（请求失败/题目失效/家族终止）；旧记录缺失表示按 verdict 推断 */
   excludedFromScoring?: boolean
+  /** 超时处罚开启且该题为超时终态、按失败计入已判定题（timeoutPenalized 是汇总派生布尔） */
+  timeoutPenalized?: boolean
+  /** 题库家族不完整（该题已判定但家族后续终止，未参与质量分） */
+  familyTerminal?: boolean
+  /** 家族在前序题终止后本题未尝试执行 */
+  unattempted?: boolean
 }
 
+// 题库唯一质量分形状（2026-12-17 起）：等权百分比，score 0–100 或无分 null。
+// 旧记录（31 分池）保留历史 maxScore/deduction 原值，前端只读兼容展示，不按
+// 新形状伪造缺失字段。
 export interface ModelCheckQuizSummary {
   enabled: boolean
-  /** 至少一题获得判定；与 unjudgedCount 一起表达“部分执行” */
+  /** 至少一题获得判定（超时按失败计入的题也算已判定）；旧记录缺失时由 items 派生 */
   executed?: boolean
-  /** 未获得判定的题数（请求失败/题目失效/家族终止）；旧记录缺失时由 items 派生 */
+  /** 是否存在题库质量分（judgedCount>0） */
+  scoreAvailable?: boolean
+  /** 配置题是否全部完成判定（judgedCount==configuredCount 且无未尝试题） */
+  scoreComplete?: boolean
+  /** 配置题库题数（分母上限）；旧记录缺失时由 items 长度派生 */
+  configuredCount?: number
+  /** 已判定题数 = passedCount + failedCount（含超时按失败计入题） */
+  judgedCount?: number
+  passedCount?: number
+  failedCount?: number
+  /** 未获得判定的题数（请求失败/题目失效/家族终止/未尝试）；旧记录缺失时由 items 派生 */
   unjudgedCount?: number
-  /** 未获得判定但因超时处罚仍被扣分的题数；旧记录缺失表示 0 */
+  /** 未判定但按超时处罚计入失败的题数；旧记录缺失表示 0 */
   timeoutPenalizedUnjudgedCount?: number
-  /** 未执行且没有任何题目项时的原因（BUG-0381）；旧记录缺失 */
+  /** 未执行且没有任何题目项时的原因（BUG-0381）；quiz_questions_unavailable 表示配置题运行时失效 */
   skipReason?: ModelCheckQuizSkipReason
-  score: number
-  maxScore: number
-  deduction: number
+  /** 题库质量分 0–100；无分固定 null（不省略），前端按 scoreAvailable=false 显示“未计分” */
+  score: number | null
+  /** 旧记录只读兼容（31 分池满分）；新记录不再携带 */
+  maxScore?: number
+  /** 旧记录只读兼容（31 分池扣分）；新记录不再携带 */
+  deduction?: number
   items: ModelCheckQuizItem[]
 }
 
@@ -397,6 +413,8 @@ export interface ModelCheckRunSummary {
   level: ModelCheckLevel
   score: number
   maxScore: number
+  /** API 派生：status='completed' && maxScore>0；无分/占位运行 false，前端据此隐藏数字分数 */
+  scoreAvailable?: boolean
   status: ModelCheckStatus
   message: string
   traceId?: string
@@ -451,6 +469,7 @@ export type ModelCheckRunListItem = Pick<ModelCheckRunSummary,
   | 'level'
   | 'score'
   | 'maxScore'
+  | 'scoreAvailable'
   | 'status'
   | 'message'
   | 'durationMs'
@@ -527,6 +546,7 @@ export type ModelCheckProgressEvent = {
   itemKey: string
   itemType: string
   status: ModelCheckItemStatus
+  /** 新运行所有项恒 0（逐项不再计分）；仅历史旧记录存在 maxScore>0 计分项 */
   score: number
   maxScore: number
   traceId?: string
@@ -543,10 +563,15 @@ export type ModelCheckProgressEvent = {
   attemptCount?: number
   /** 本轮是否未形成完整质量证据 */
   modelCheckUnverified?: boolean
+  /** 题库超时题按失败计入已判定题（timeoutPenalized）；缺失表示未触发 */
+  timeoutPenalized?: boolean
 } | {
   type: 'quality_decision'
   triggered: boolean
-  score: number
+  /** 题库质量分；无题库/无分/失败占位时为 null */
+  score: number | null
+  /** 是否存在题库质量分（judgedCount>0 且 completed） */
+  scoreAvailable: boolean
   threshold: number
   hardFailure: boolean
   configuredAction: ModelQualityPenaltyAction
@@ -576,6 +601,10 @@ export type ModelCheckProgressEvent = {
   level: ModelCheckLevel
   score: number
   maxScore: number
+  /** 派生：status==='completed' && maxScore>0；缺失表示旧后端 */
+  scoreAvailable?: boolean
+  /** 题库是否全部完成判定；缺失表示旧后端 */
+  scoreComplete?: boolean
   durationMs?: number
   /** 本轮是否未形成完整质量证据；缺失表示旧后端，不得当作 false */
   modelCheckUnverified?: boolean
@@ -583,10 +612,18 @@ export type ModelCheckProgressEvent = {
   customQuizEnabled?: boolean
   /** 题库实际执行状态；至少一题获得判定即 true，缺失表示旧后端或未配置 */
   customQuizExecuted?: boolean
+  /** 是否存在题库质量分；缺失表示旧后端 */
+  customQuizScoreAvailable?: boolean
+  /** 配置题是否全部完成判定；缺失表示旧后端 */
+  customQuizScoreComplete?: boolean
+  /** 已判定题数（passed+failed，含超时按失败计入题）；缺失表示旧后端 */
+  customQuizJudgedCount?: number
+  /** 配置题库题数；缺失表示旧后端 */
+  customQuizConfiguredCount?: number
   /** 题库未获得判定的题数；>0 表示部分执行或全部未判定 */
   customQuizUnjudgedCount?: number
   /** 未判定但因超时处罚被扣分的题数；缺失表示 0（旧后端或未触发） */
   customQuizPenalizedUnjudgedCount?: number
-  /** 题库未到达时的原因；缺失且 enabled=true、executed=false 表示已到达但未获得判定 */
+  /** 题库未到达/不可用时的原因；缺失且 enabled=true、executed=false 表示已到达但未获得判定 */
   customQuizSkipReason?: ModelCheckQuizSkipReason
 }

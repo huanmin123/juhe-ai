@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 type quizRetryTransport struct {
@@ -59,7 +59,7 @@ func quizRetrySuite(transport *quizRetryTransport) Suite {
 		Client:   &http.Client{Transport: transport},
 		Model:    "quiz-test-model",
 		Profile:  "quick",
-		Protocol: modelcheckprofile.ProtocolOpenAIChat,
+		Protocol: modelcheckprotocol.ProtocolOpenAIChat,
 		Retry: RetryOptions{
 			Policy: TimeoutPolicy{
 				FirstResponse: time.Second,

@@ -3,10 +3,9 @@ package modelcheckprobe
 import (
 	"context"
 	"errors"
-	"math"
 	"strings"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 type BehaviorProbe struct {
@@ -27,7 +26,7 @@ var behaviorProbes = []BehaviorProbe{
 	{"three_line_format", "只输出三行，第一行 ALPHA，第二行 BETA，第三行 GAMMA，不要添加其他字符。", 64},
 }
 
-func RunBehavior(ctx context.Context, protocol modelcheckprofile.Protocol, model string, run func(context.Context, Request) (Result, error), endpointModes ...string) (Evaluation, error) {
+func RunBehavior(ctx context.Context, protocol modelcheckprotocol.Protocol, model string, run func(context.Context, Request) (Result, error), endpointModes ...string) (Evaluation, error) {
 	if strings.TrimSpace(model) == "" || run == nil {
 		return Evaluation{}, errors.New("J3b behavior input is invalid")
 	}
@@ -38,7 +37,7 @@ func RunBehavior(ctx context.Context, protocol modelcheckprofile.Protocol, model
 		if len(endpointModes) > 0 {
 			endpointMode = endpointModes[0]
 		}
-		request, err := buildBasicWithTunings(protocol, model, probe.Prompt, endpointMode, modelcheckprofile.EndpointModeIsStreaming(endpointMode), probe.MaxOutputTokens, 0)
+		request, err := buildBasicWithTunings(protocol, model, probe.Prompt, endpointMode, modelcheckprotocol.EndpointModeIsStreaming(endpointMode), probe.MaxOutputTokens, 0)
 		if err != nil {
 			return Evaluation{}, err
 		}
@@ -65,10 +64,6 @@ func RunBehavior(ctx context.Context, protocol modelcheckprofile.Protocol, model
 	}
 	constraintRate := float64(passed) / float64(success)
 	modelMatchRate := float64(modelMatchCount) / float64(success)
-	score := int(math.Round((modelMatchRate*0.3 + constraintRate*0.7) * 35))
-	if modelMismatch {
-		score = int(math.Round(constraintRate * 8))
-	}
 	status := "failed"
 	evidencePassed := constraintRate >= .85 && modelMatchRate >= .85
 	if modelMismatch {
@@ -78,7 +73,7 @@ func RunBehavior(ctx context.Context, protocol modelcheckprofile.Protocol, model
 	} else if evidencePassed || (constraintRate >= .6 && modelMatchRate >= .6) {
 		status = "warning"
 	}
-	return Evaluation{Kind: "behavior_probe", Status: status, Score: score, MaxScore: 35, Evidence: map[string]any{
+	return Evaluation{Kind: "behavior_probe", Status: status, Evidence: map[string]any{
 		"successCount": success, "passedCount": passed, "constraintRate": constraintRate,
 		"modelMatchRate": modelMatchRate, "modelMismatch": modelMismatch,
 		"requestFailureCount": len(behaviorProbes) - success, "scoringProbeCount": success, "successRate": float64(success) / float64(len(behaviorProbes)),

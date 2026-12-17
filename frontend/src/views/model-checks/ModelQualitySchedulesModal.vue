@@ -83,7 +83,7 @@
               <a-form-item class="schedule-quiz-field" label="题库测试（选填）">
                 <QuestionBankSelect v-model:value="form.customQuestionIds" :disabled="saving" :is-management-view="isManagementView" />
                 <div class="schedule-field-help">
-                  选择最多 3 道已通过题目；检测最后逐题作答，答错按 31 分池扣分。
+                  选择最多 3 道已通过题目；题库是唯一质量分来源，按已判定题通过率计算 0–100 分。未配置题库时无质量分、不按阈值处罚。
                 </div>
               </a-form-item>
             </div>
@@ -96,7 +96,7 @@
                 <template #label>
                   <span class="schedule-label-with-help">
                     触发阈值
-                    <a-tooltip :title="`检测得分低于 ${form.penaltyThreshold} 分时，${penaltyActionHint(form.penaltyAction)}。`">
+                    <a-tooltip :title="`题库质量分低于 ${form.penaltyThreshold} 分（百分比口径）时，${penaltyActionHint(form.penaltyAction)}。3 题等权时默认 70 要求全对；未配置题库时无质量分、不按阈值处罚。`">
                       <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="触发阈值说明" />
                     </a-tooltip>
                   </span>
@@ -110,7 +110,7 @@
                 <template #label>
                   <span class="schedule-label-with-help">
                     超时处罚
-                    <a-tooltip title="开启后，检测环节超时按该环节失败计分；核心环节超时导致整轮不可用时按处理方式处罚。默认关闭。">
+                    <a-tooltip title="开启后，题库超时题按失败计入；核心协议超时导致整轮不可用时按处理方式处罚；辅助探针超时不计分。默认关闭。">
                       <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="超时处罚说明" />
                     </a-tooltip>
                   </span>
@@ -242,7 +242,6 @@ import type {
 } from '@/types/domain'
 import QuestionBankSelect from './QuestionBankSelect.vue'
 import { executionStateColor, executionStateText, statusText } from './modelCheckFormatters'
-import { mergeModelCheckRunModelOptions } from './modelCheckProviderCapabilities'
 
 interface ScheduleAccountOption {
   label: string
@@ -259,7 +258,6 @@ const props = defineProps<{
   accountOptionsLoading: boolean
   isManagementView: boolean
   loading: boolean
-  modelOptions: Array<{ label: string; value: string }>
   open: boolean
   page: number
   pageSize: number
@@ -341,9 +339,9 @@ const selectedModelOptions = computed(() => {
     : undefined
   const account = remoteAccount ?? pinnedAccount
   if (!account) return []
-  // 检测目标候选 = 目录可检模型 ∪ 账户支持模型，与检测页发起下拉同源，
-  // 避免经 API 建立的目录外 schedule 在 UI 编辑时被单向过滤静默丢弃。
-  const options = mergeModelCheckRunModelOptions(props.modelOptions, account.modelCheckModels)
+  // 检查模型候选只来自该账户定点补拉的 modelCheckModels（无目录回退），
+  // 与检测页发起下拉同源，避免经 API 建立的计划在 UI 编辑时被单向过滤静默丢弃。
+  const options = (account.modelCheckModels ?? []).map((model) => ({ label: model, value: model }))
   const preserveUnresolvedEditModel = Boolean(pinnedAccount && !pinnedAccount.capabilitiesKnown && !remoteAccount)
   if (preserveUnresolvedEditModel && form.model && !options.some((item) => item.value === form.model)) {
     options.unshift({ label: form.model, value: form.model })
@@ -475,11 +473,13 @@ function nextRunText(item: ModelQualitySchedule): string {
   return formatDateTime(item.nextRunAt)
 }
 
+// 最近分数：lastRunScore 仅在 run completed && maxScore>0 时为数字，null/缺失
+// 表示无质量分，显示“未计分”而不是把占位 0 当分数。
 function lastRunText(item: ModelQualitySchedule): string {
   const scoreMissing = item.lastRunScore === null || item.lastRunScore === undefined
   if (!item.lastRunStatus && scoreMissing) return '尚未运行'
   const statusLabel = item.lastRunStatus ? statusText(item.lastRunStatus) : '尚未运行'
-  return `${statusLabel} · ${scoreMissing ? '-' : `${item.lastRunScore} 分`}`
+  return `${statusLabel} · ${scoreMissing ? '未计分' : `${item.lastRunScore} 分`}`
 }
 </script>
 

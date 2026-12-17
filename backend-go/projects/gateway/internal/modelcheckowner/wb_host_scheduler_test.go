@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/supervisor"
 )
 
@@ -24,19 +23,6 @@ func (wbStubSchedulerSource) Claim(context.Context, SchedulerKind, time.Time, in
 type wbStubExecutor struct{}
 
 func (wbStubExecutor) Execute(context.Context, ScheduleTask) error { return nil }
-
-// wbEmptyTokenizer / wbEmptyLimits 用于验证宿主对空版本快照的拒绝。
-type wbEmptyTokenizer struct{}
-
-func (wbEmptyTokenizer) Version() string           { return " " }
-func (wbEmptyTokenizer) Count(string) (int, error) { return 0, nil }
-
-type wbEmptyLimits struct{}
-
-func (wbEmptyLimits) Version() string { return "" }
-func (wbEmptyLimits) MaxInputTokens(string, string, modelcheckprofile.Protocol) (int, error) {
-	return 0, nil
-}
 
 // wbCompleteStoreSeed 在空库上按 requiredColumns 契约建表，
 // 与 CheckSchema 的只读校验保持同一份事实来源。
@@ -74,8 +60,6 @@ func wbValidHostDeps() HostDependencies {
 		}),
 		Quality:        &wbQualityStub{},
 		HealthStatHour: func(time.Time) (string, error) { return "2026-09-01T10", nil },
-		Tokenizer:      runtimeTestTokenizer{},
-		ModelLimits:    runtimeTestModelLimits{},
 		Scheduler:      wbStubSchedulerSource{},
 		Executor:       wbStubExecutor{},
 	}
@@ -95,22 +79,12 @@ func TestWBOpenHostFailsClosedOnIncompleteGates(t *testing.T) {
 		need string
 	}{
 		{name: "disabled config", cfg: Config{Enabled: false}, deps: wbValidHostDeps, need: "disabled"},
-		{name: "handoff without stopped node writer", cfg: Config{Enabled: true, BusinessHandoffConfirmed: true}, deps: wbValidHostDeps, need: "Node writer"},
+		{name: "handoff confirmed without readiness gates", cfg: Config{Enabled: true, BusinessHandoffConfirmed: true}, deps: wbValidHostDeps, need: "readiness gates are incomplete"},
 		{name: "missing resolve", cfg: readyConfig(untouchedDSN), deps: func() HostDependencies {
 			deps := wbValidHostDeps()
 			deps.Resolve = nil
 			return deps
 		}, need: "dependencies are incomplete"},
-		{name: "blank tokenizer version", cfg: readyConfig(untouchedDSN), deps: func() HostDependencies {
-			deps := wbValidHostDeps()
-			deps.Tokenizer = wbEmptyTokenizer{}
-			return deps
-		}, need: "tokenizer snapshot"},
-		{name: "blank model limits version", cfg: readyConfig(untouchedDSN), deps: func() HostDependencies {
-			deps := wbValidHostDeps()
-			deps.ModelLimits = wbEmptyLimits{}
-			return deps
-		}, need: "model-limit snapshot"},
 		{name: "schema missing", cfg: readyConfig(wbSeedPG(t, false)), deps: wbValidHostDeps, need: "verify J3b Gateway schema"},
 		{name: "scheduler missing", cfg: readyConfig(wbSeedPG(t, true)), deps: func() HostDependencies {
 			deps := wbValidHostDeps()
@@ -249,7 +223,7 @@ func TestWBBusinessSchedulerCheckContractVerifiesBusinessTables(t *testing.T) {
 func TestWBBusinessSchedulerLifecycleDelegatesHealthRetryOnly(t *testing.T) {
 	j3b := wbOpenPGDB(t, []string{
 		`CREATE TABLE model_check_scheduler_tasks (id TEXT PRIMARY KEY,kind TEXT,due_at TEXT,claim_owner TEXT,claim_until TEXT,fence_token INTEGER,state TEXT,last_error TEXT,completed_at TEXT,payload TEXT,updated_at TEXT)`,
-		`CREATE TABLE model_check_runs (id TEXT PRIMARY KEY,account_id TEXT,system_account_id TEXT,provider_code TEXT,model TEXT,profile TEXT,level TEXT,score INTEGER,schedule_id TEXT,policy_snapshot_json TEXT,quality_decision_json TEXT,request_summary_json TEXT,finished_at TEXT,status TEXT,quality_health_sync_status TEXT,updated_at TEXT)`,
+		`CREATE TABLE model_check_runs (id TEXT PRIMARY KEY,account_id TEXT,system_account_id TEXT,provider_code TEXT,model TEXT,profile TEXT,level TEXT,score INTEGER,max_score INTEGER,schedule_id TEXT,policy_snapshot_json TEXT,quality_decision_json TEXT,request_summary_json TEXT,finished_at TEXT,status TEXT,quality_health_sync_status TEXT,updated_at TEXT)`,
 	})
 	store := &Store{db: j3b, schema: j3bTestSchema}
 	defer store.Close()

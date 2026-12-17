@@ -14,7 +14,7 @@ import (
 
 	keymodelruntime "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/key_model_runtime"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckquestionbank"
 )
 
@@ -99,8 +99,8 @@ func (r *questionTestRunner) loadTimeoutPolicy(ctx context.Context) (modelcheckp
 	return policy, nil
 }
 
-// suiteFor 组装单题最小诊断套件：不挂 Tokenizer/ModelLimits/Comparison/
-// 进度 hook（本链路只跑 quiz 诊断族，其余家族不执行，快照依赖无观测面）。
+// suiteFor 组装单题最小诊断套件：不挂可信对比/进度 hook（本链路只跑 quiz
+// 诊断族，其余家族不执行，快照依赖无观测面）。
 // Model 用解析出的上游映射模型，RequestModel 保留公开请求模型，二者不等
 // 即 ModelMappingApplied；Retry 使用与普通探针相同的共享阶段预算，题库
 // 两跳不再有专用阶梯。
@@ -111,7 +111,7 @@ func (r *questionTestRunner) suiteFor(target Target, input modelcheckquestionban
 	probeModel := target.UpstreamModel
 	upstreamEndpointMode := target.UpstreamEndpointMode
 	if upstreamEndpointMode == "" {
-		upstreamEndpointMode = modelcheckprofile.EndpointModeForProtocol(target.UpstreamProtocol, false)
+		upstreamEndpointMode = modelcheckprotocol.EndpointModeForProtocol(target.UpstreamProtocol, false)
 	}
 	credentialSourceID := target.CredentialSourceAccountID
 	if credentialSourceID == "" {
@@ -134,7 +134,6 @@ func (r *questionTestRunner) suiteFor(target Target, input modelcheckquestionban
 		EndpointMode:              target.EndpointMode,
 		UpstreamEndpointMode:      target.UpstreamEndpointMode,
 		SupportedEndpointModes:    append([]string(nil), target.SupportedEndpointModes...),
-		SupportedModels:           append([]string(nil), target.SupportedModels...),
 		Client:                    target.Client,
 		Dispatcher:                r.dispatcher,
 		Capability:                keymodelruntime.Capability{CredentialSourceAccountID: credentialSourceID, KeyFingerprint: credentialSourceID, ClientModel: input.Model, ClientEndpointFamily: clientEndpointFamily, FinalUpstreamModel: probeModel, UpstreamEndpointMode: upstreamEndpointMode, DispatchRevision: target.DispatchRevision},

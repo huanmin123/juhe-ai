@@ -7,6 +7,7 @@ import {
   customQuizSkipText,
   itemAttemptCount,
   itemAttempts,
+  modelCheckCheckHasScore,
   modelCheckQuizState,
   modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
@@ -32,15 +33,66 @@ import {
 } from './modelCheckFormatters'
 
 describe('modelCheckQuizSummary 未执行判定', () => {
-  it('以后端 executed=false 为准判定未执行（新后端契约：未执行时 score=0）', () => {
+  it('新形状无分（未配置题库/题目失效/全部未判定）score=null 且原样透出', () => {
     const summary = modelCheckQuizSummary({
-      customQuiz: { enabled: true, executed: false, score: 0, maxScore: 31, deduction: 0, items: [] }
+      customQuiz: { enabled: true, executed: false, score: null, scoreAvailable: false, scoreComplete: false, items: [] }
     })
     expect(summary?.executed).toBe(false)
-    expect(summary?.score).toBe(0)
+    expect(summary?.score).toBeNull()
+    expect(summary?.scoreAvailable).toBe(false)
+    expect(summary?.scoreComplete).toBe(false)
+    expect(summary?.maxScore).toBeUndefined()
+    expect(summary?.deduction).toBeUndefined()
   })
 
-  it('executed=true 时按后端事实判定已执行', () => {
+  it('解析新形状计数与逐题新键（timeoutPenalized/familyTerminal/unattempted）', () => {
+    const summary = modelCheckQuizSummary({
+      customQuiz: {
+        enabled: true,
+        executed: true,
+        scoreAvailable: true,
+        scoreComplete: false,
+        configuredCount: 3,
+        judgedCount: 2,
+        passedCount: 1,
+        failedCount: 1,
+        unjudgedCount: 1,
+        timeoutPenalizedUnjudgedCount: 1,
+        score: 50,
+        items: [
+          { questionId: 'q1', title: '题一', verdict: 'passed', reason: '回答正确' },
+          { questionId: 'q2', title: '题二', verdict: 'failed', reason: '回答不符' },
+          { questionId: 'q3', title: '题三', verdict: 'unavailable', reason: '请求未完成：上游超时', excludedFromScoring: true, timeoutPenalized: true, familyTerminal: true }
+        ]
+      }
+    })
+    expect(summary?.configuredCount).toBe(3)
+    expect(summary?.judgedCount).toBe(2)
+    expect(summary?.passedCount).toBe(1)
+    expect(summary?.failedCount).toBe(1)
+    expect(summary?.scoreAvailable).toBe(true)
+    expect(summary?.scoreComplete).toBe(false)
+    expect(summary?.items[2]?.timeoutPenalized).toBe(true)
+    expect(summary?.items[2]?.familyTerminal).toBe(true)
+    expect(summary?.items[2]?.unattempted).toBeUndefined()
+  })
+
+  it('skipReason=quiz_questions_unavailable（配置题运行时失效）解析并生成题目不可用文案', () => {
+    const summary = modelCheckQuizSummary({
+      customQuiz: {
+        enabled: true,
+        executed: false,
+        scoreAvailable: false,
+        score: null,
+        skipReason: 'quiz_questions_unavailable',
+        items: [{ questionId: '', title: '', verdict: 'unavailable', reason: 'quiz_questions_unavailable', excludedFromScoring: true }]
+      }
+    })
+    expect(summary?.skipReason).toBe('quiz_questions_unavailable')
+    expect(customQuizSkipText(summary!)).toBe('配置的题目在运行时全部或部分失效，本轮未形成质量分。')
+  })
+
+  it('executed=true 时按后端事实判定已执行（旧记录 31 分池保留只读原值）', () => {
     const summary = modelCheckQuizSummary({
       customQuiz: {
         enabled: true,
@@ -53,6 +105,7 @@ describe('modelCheckQuizSummary 未执行判定', () => {
     })
     expect(summary?.executed).toBe(true)
     expect(summary?.score).toBe(25)
+    expect(summary?.maxScore).toBe(31)
     expect(summary?.deduction).toBe(6)
   })
 
@@ -348,7 +401,7 @@ describe('customQuizSkipText 题库未执行原因', () => {
         items: [{ questionId: '', title: '', verdict: 'unavailable', reason: 'quiz_questions_unavailable' }]
       }
     })
-    expect(customQuizSkipText(summary!)).toBe('配置的题目在运行时全部失效。')
+    expect(customQuizSkipText(summary!)).toBe('配置的题目在运行时全部或部分失效，本轮未形成质量分。')
   })
 
   it('题库已到达但单题请求失败时说明没有获得判定，不误报前序终止', () => {
@@ -378,7 +431,7 @@ describe('customQuizSkipText 题库未执行原因', () => {
         items: [{ questionId: 'q1', title: '题一', verdict: 'unavailable', reason: '请求未完成：上游超时（尝试 3/3 次）' }]
       }
     })
-    expect(customQuizSkipText(summary!)).toBe('题目请求未完成或判定无效；其中 1 题按超时处罚扣分。')
+    expect(customQuizSkipText(summary!)).toBe('题目请求未完成或判定无效；其中 1 题按超时处罚计入未通过。')
   })
 
   it('题库四态区分未到达、已到达无判定、部分执行、完整执行', () => {
@@ -408,8 +461,8 @@ describe('customQuizSkipText 题库未执行原因', () => {
     expect(modelCheckQuizState(summary)).toBe('partial')
     expect(modelCheckQuizUnjudgedCount(summary!)).toBe(1)
     expect(summary?.items[0].excludedFromScoring).toBe(true)
-    expect(customQuizPartialText(summary!)).toBe('有 1 题未获得判定；已判定题目计入小计，未判定题目不扣分。')
-    expect(customQuizPartialText(summary!, '题二')).toBe('题库在「题二」处终止；1 题未获得判定，已判定题目未参与扣分。')
+    expect(customQuizPartialText(summary!)).toBe('有 1 题未获得判定；未判定题不计入质量分。')
+    expect(customQuizPartialText(summary!, '题二')).toBe('题库在「题二」处终止；1 题未获得判定，未判定题不计入质量分。')
   })
 
   it('超时处罚开启时未判定题按结构化字段说明扣分，不宣称不扣分', () => {
@@ -429,8 +482,8 @@ describe('customQuizSkipText 题库未执行原因', () => {
       }
     })
     expect(modelCheckQuizPenalizedUnjudgedCount(summary!)).toBe(1)
-    expect(customQuizPartialText(summary!)).toBe('有 1 题未获得判定；已判定题目计入小计，未判定题目中 1 题按超时处罚扣分。')
-    expect(customQuizPartialText(summary!, '题二')).toBe('题库在「题二」处终止；1 题未获得判定（其中 1 题按超时处罚扣分），已判定题目未参与扣分。')
+    expect(customQuizPartialText(summary!)).toBe('有 1 题未获得判定；其中 1 题按超时处罚计入未通过，其余未判定题不计入质量分。')
+    expect(customQuizPartialText(summary!, '题二')).toBe('题库在「题二」处终止；1 题未获得判定（其中 1 题按超时处罚计入未通过），未判定题不计入质量分。')
   })
 
   it('旧 partial 记录缺 unjudgedCount 时按 unavailable 项派生', () => {
@@ -627,5 +680,19 @@ describe('可信度异常原因码映射', () => {
     const { anomalies, coverage } = splitTrustReasonCodes(['mapping_status_conflict', 'mapping_status_invalid'])
     expect(anomalies).toEqual(['mapping_status_conflict', 'mapping_status_invalid'])
     expect(coverage).toEqual([])
+  })
+})
+
+describe('检测项逐项计分判定', () => {
+  it('仅已计分项展示分数，不计分项与 familyTerminal 未计分项不展示', () => {
+    expect(modelCheckCheckHasScore({ status: 'passed', maxScore: 15 })).toBe(true)
+    expect(modelCheckCheckHasScore({ status: 'failed', maxScore: 10 })).toBe(true)
+    expect(modelCheckCheckHasScore({ status: 'warning', maxScore: 10 })).toBe(true)
+    expect(modelCheckCheckHasScore({ status: 'passed', maxScore: 0 })).toBe(false)
+    expect(modelCheckCheckHasScore({ status: 'skipped', maxScore: 10 })).toBe(false)
+    expect(modelCheckCheckHasScore({ status: 'warning', maxScore: 0 })).toBe(false)
+    expect(modelCheckCheckHasScore({ status: 'skipped', maxScore: 0 })).toBe(false)
+    expect(modelCheckCheckHasScore({ status: 'warning', maxScore: 10, familyTerminal: true })).toBe(false)
+    expect(modelCheckCheckHasScore({ status: 'failed', maxScore: 10, familyTerminal: true })).toBe(false)
   })
 })

@@ -5,6 +5,8 @@ package modelcheckowner
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -32,7 +34,7 @@ func w13g2McSeedAccounts(t *testing.T, db *sql.DB) {
 	t.Helper()
 	for _, row := range []string{
 		// v16 契约：探针身份 = (连接驱动 connection_driver_code, 健康检查连接 preset)。
-		`INSERT INTO accounts (id, system_account_id, connection_driver_code, account_type, config_revision, dispatch_revision, status, schedulable, health_check_connection_id) VALUES ('acct-1','sys-1','gpt','api_key',3,7,'active', 1,'conn-acct-1')`,
+		`INSERT INTO accounts (id, system_account_id, connection_driver_code, account_type, config_revision, dispatch_revision, status, schedulable, fallback_enabled, super_priority_enabled, health_check_connection_id) VALUES ('acct-1','sys-1','gpt','api_key',3,7,'active', 1,0,0,'conn-acct-1')`,
 		`INSERT INTO account_connections (id, account_id, connection_preset_code, base_url, enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://example.test', 1)`,
 		`INSERT INTO groups (id, system_account_id, enabled) VALUES ('grp-1','sys-1', 1)`,
 		`INSERT INTO group_accounts (account_id, system_account_id, group_id, enabled) VALUES ('acct-1','sys-1','grp-1', 1)`,
@@ -107,18 +109,14 @@ func TestW13g2McBusinessArms(t *testing.T) {
 		}
 		input := QualityEnforcement{
 			AccountID: "acct-1", SystemAccountID: "sys-1", RunID: "run-1", Action: "disable",
-			Threshold: 70, Score: 10, RecoveryIntervalMinutes: 60,
+			Profile: "quality", Threshold: 70, Score: 10, ScoreAvailable: true, RecoveryIntervalMinutes: 60,
 			PolicyRevision: "5", AccountConfigRevision: "3", OccurredAt: time.Now(),
 		}
 		fp.arm("SELECT enforcement_id,generation,state,trigger_run_id FROM")
 		defer fp.disarm()
-		if _, err := applier.Apply(ctx, input); err == nil {
-			t.Fatalf("应失败")
+		if _, err := applier.Apply(ctx, input); !errors.Is(err, errW13g2McFailpoint) {
+			t.Fatalf("应命中 enforcement 既有行查询 failpoint: %v", err)
 		}
-	})
-	t.Run("recoveryLeaseRead", func(t *testing.T) {
-		fp.arm("read J3b recovery lease placeholder")
-		defer fp.disarm()
 	})
 	t.Run("listAccountOptions", func(t *testing.T) {
 		fp.arm("FROM accounts a")
@@ -127,14 +125,15 @@ func TestW13g2McBusinessArms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := src.ListAccountOptions(ctx, AccountOptionsQuery{Purpose: "run"}); err == nil {
-			t.Fatalf("应失败")
+		query := AccountOptionsQuery{Purpose: "run", SystemAccountID: "sys-1", Limit: 10}
+		if _, err := src.ListAccountOptions(ctx, query); !errors.Is(err, errW13g2McFailpoint) {
+			t.Fatalf("应命中候选查询 failpoint: %v", err)
 		}
 		fp.disarm()
 		fp.armScan("FROM accounts a")
 		defer fp.disarm()
-		if _, err := src.ListAccountOptions(ctx, AccountOptionsQuery{Purpose: "run"}); err == nil {
-			t.Fatalf("badscan 应失败")
+		if _, err := src.ListAccountOptions(ctx, query); err == nil || !strings.Contains(err.Error(), "scan J3b account option") {
+			t.Fatalf("badscan 应命中扫描错误臂: %v", err)
 		}
 	})
 	t.Run("supportedModelsScan", func(t *testing.T) {
@@ -158,10 +157,6 @@ func TestW13g2McBusinessArms(t *testing.T) {
 		if _, _, _, _, _, _, _, _, err := src.readPolicy(ctx, "sys-1"); err == nil {
 			t.Fatalf("badscan 应失败")
 		}
-	})
-	t.Run("readTargetFenceScan", func(t *testing.T) {
-		fp.armScan("readTargetFence placeholder")
-		defer fp.disarm()
 	})
 }
 

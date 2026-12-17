@@ -35,13 +35,13 @@ func r7a2RunTerminal(t *testing.T, store *Store, runID string) (string, sql.Null
 	return status, errorCode, finished, syncStatus
 }
 
-// r7a2InsertRetryRun 以最小 16 列夹具（j3bRetryRunsFixtureDDL）插入一条可被
+// r7a2InsertRetryRun 以最小 17 列夹具（j3bRetryRunsFixtureDDL）插入一条可被
 // ListHealthSyncRetries 发现的 completed + failed 健康发布 run。
 func r7a2InsertRetryRun(t *testing.T, db *sql.DB, runID, policyJSON string) {
 	t.Helper()
 	const finished = "2026-08-27T10:15:00Z"
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-		runID, "completed", "acct-"+runID, "sys-1", "openai", "gpt-5.6-sol", "quick", "failure", 20, nil,
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		runID, "completed", "acct-"+runID, "sys-1", "openai", "gpt-5.6-sol", "quick", "failure", 20, 100, nil,
 		policyJSON, r7aValidDecision, r7aValidRequest, finished, "failed", finished); err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestR7A2TerminalWriteFailureStaysInternalServerError(t *testing.T) {
 
 // r7a2TrustReport 构造一个可通过 validTrustReport 且与 observation 一致的回执。
 func r7a2TrustReport() TrustReport {
-	return TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", UsageIntegrityStatus: "consistent", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceCoverage: 100, EvidenceFormed: true, TrustFormed: true, TrustScore: 0.9, ReasonCodes: []string{}}
+	return TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceCoverage: 100, EvidenceFormed: true, TrustFormed: true, TrustScore: 0.9, ReasonCodes: []string{}}
 }
 
 // r7a2SeedFullRetryRun 在完整运行夹具中插入一条 full run 及其 observation，

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // testTimeoutPolicy returns a phase policy whose budgets are short enough for
@@ -35,7 +35,7 @@ func TestExecuteWithRetryRetriesNonOKThenStopsAtOK(t *testing.T) {
 		_, _ = w.Write([]byte(`{"model":"gpt-5.6-terra","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
 	}))
 	defer server.Close()
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestExecuteWithRetryRetriesNonOKThenStopsAtOK(t *testing.T) {
 }
 
 func TestExecuteWithRetryRejectsPartialOptionsWithoutPolicy(t *testing.T) {
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestExecuteWithRetryRejectsPartialOptionsWithoutPolicy(t *testing.T) {
 }
 
 func TestExecuteWithRetryRejectsMoreThanThreeAttempts(t *testing.T) {
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestExecuteWithRetryDoesNotTrustAuthenticationStatusAsTerminal(t *testing.T
 		_, _ = w.Write([]byte(`{"model":"gpt-5.6-terra","output_text":"OK-MODEL-CHECK"}`))
 	}))
 	defer server.Close()
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestExecuteWithRetryDoesNotRetryHTTP200ProviderErrorEnvelope(t *testing.T) 
 		_, _ = w.Write([]byte(`{"error":{"code":"model_not_found","message":"model unavailable"}}`))
 	}))
 	defer server.Close()
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestExecuteWithRetryThirdFailureIsTerminal(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer server.Close()
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-terra", "Reply with exactly: OK-MODEL-CHECK", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestExecuteWithRetryThirdFailureIsTerminal(t *testing.T) {
 
 func TestEvaluateBasicNonOKIsExcluded(t *testing.T) {
 	item := EvaluateBasic(Result{HTTPStatus: http.StatusTooManyRequests, ErrorMessage: "J3b upstream returned HTTP 429", RetryAttemptCount: 2, RetryMaxAttempts: 3, AttemptStatusCodes: []int{429, 429, 429}}, "gpt-5.6-terra")
-	if item.Status != "skipped" || item.MaxScore != 0 || item.Evidence["requestFailure"] != true || item.Evidence["excludedFromScoring"] != true {
+	if item.Status != "skipped" || item.Evidence["requestFailure"] != true || item.Evidence["excludedFromScoring"] != true {
 		t.Fatalf("item=%+v", item)
 	}
 }

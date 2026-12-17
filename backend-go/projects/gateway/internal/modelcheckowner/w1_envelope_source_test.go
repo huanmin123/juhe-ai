@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckquestionbank"
 )
 
@@ -30,7 +30,7 @@ func TestW1QuestionRunnerPreservesEnvelopeSource(t *testing.T) {
 				ProviderCode:              test.provider,
 				ProviderProtocolProfileID: test.profile,
 				UpstreamModel:             "upstream-model",
-				Protocol:                  modelcheckprofile.ProtocolOpenAIChat,
+				Protocol:                  modelcheckprotocol.ProtocolOpenAIChat,
 			}
 			suite := (&questionTestRunner{}).suiteFor(target, input, testTimeoutPolicy())
 			if suite.ProviderProtocolProfileID != test.profile {
@@ -88,7 +88,7 @@ func (transport *w1OwnerEnvelopeTransport) captured() []w1OwnerEnvelopeRequest {
 }
 
 func TestW1QuestionRunnerReturnsSuiteModeError(t *testing.T) {
-	target := Target{Endpoint: "https://target.invalid", UpstreamModel: "model", Protocol: modelcheckprofile.ProtocolOpenAIChat, EndpointMode: "responses_json"}
+	target := Target{Endpoint: "https://target.invalid", UpstreamModel: "model", Protocol: modelcheckprotocol.ProtocolOpenAIChat, EndpointMode: "responses_json"}
 	resolver := &fakeQuestionTestResolver{target: target}
 	_, err := NewQuestionTestRunner(resolver.Resolve, nil, testTimeoutPolicySource).TestQuestion(context.Background(), modelcheckquestionbank.TestQuestionInput{
 		SystemAccountID: "sys", AccountID: "acct", Model: "model", QuestionText: "question", ReferenceAnswer: "answer",
@@ -115,7 +115,7 @@ func TestW1RuntimeResolvedEnvelopeReachesTargetAndComparison(t *testing.T) {
 			name:     "GLM official version root",
 			provider: "glm", profile: "profile_glm_general_openai_v1",
 			model: "glm-5.2", baseURL: "https://open.bigmodel.cn/api/paas/v4", comparisonBaseURL: "https://comparison.invalid/api/paas/v4",
-			mode:    modelcheckprofile.EndpointModeChatJSON,
+			mode:    modelcheckprotocol.EndpointModeChatJSON,
 			wantURL: "https://open.bigmodel.cn/api/paas/v4/chat/completions", wantComparisonURL: "https://comparison.invalid/api/paas/v4/chat/completions", wantAccept: "application/json",
 		},
 	}
@@ -192,7 +192,7 @@ func w1RuntimeEnvelopeTarget(test struct {
 	return Target{
 		Endpoint: endpoint, ProviderCode: test.provider, ProviderProtocolProfileID: test.profile, ConfigRevision: revisionPrefix + "-config", SourceConfigRevision: revisionPrefix + "-source-config",
 		DispatchRevision: dispatchRevision, SourceDispatchRevision: dispatchRevision,
-		UpstreamModel: test.model, Protocol: modelcheckprofile.ProtocolOpenAIChat, EndpointMode: test.mode,
+		UpstreamModel: test.model, Protocol: modelcheckprotocol.ProtocolOpenAIChat, EndpointMode: test.mode,
 		Prompt: "Reply with exactly: OK-MODEL-CHECK", Headers: http.Header{"Authorization": []string{"Bearer synthetic-test-token"}},
 	}
 }
@@ -261,7 +261,7 @@ func TestW1RuntimeRejectsIncompleteRequestContracts(t *testing.T) {
 	t.Run("trusted comparison admission", func(t *testing.T) {
 		target := Target{
 			Endpoint: "https://target.invalid", Prompt: "hello", ProviderCode: "openai",
-			ProviderProtocolProfileID: "profile_openai_openai_v1", Protocol: modelcheckprofile.ProtocolOpenAIResponses,
+			ProviderProtocolProfileID: "profile_openai_openai_v1", Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
 			ConfigRevision: "target-config", SourceConfigRevision: "target-source-config", DispatchRevision: 1, SourceDispatchRevision: 1,
 			UpstreamModel: "gpt-5.6-sol",
 		}
@@ -288,7 +288,7 @@ func TestW1RuntimeRejectsIncompleteRequestContracts(t *testing.T) {
 			{name: "missing upstream model", mutate: func(comparison *Target, _ *RunRequest) { comparison.UpstreamModel = "" }, want: "resolved J3b trusted comparison target is incomplete"},
 			{name: "invalid dispatch revision", mutate: func(comparison *Target, _ *RunRequest) { comparison.DispatchRevision = 0 }, want: "resolved J3b trusted comparison target is incomplete"},
 			{name: "incompatible provider", mutate: func(comparison *Target, _ *RunRequest) { comparison.ProviderCode = "gemini" }, want: "resolved J3b trusted comparison provider is incompatible"},
-			{name: "incompatible protocol", mutate: func(comparison *Target, _ *RunRequest) { comparison.Protocol = modelcheckprofile.ProtocolOpenAIChat }, want: "resolved J3b trusted comparison protocol is incompatible"},
+			{name: "incompatible protocol", mutate: func(comparison *Target, _ *RunRequest) { comparison.Protocol = modelcheckprotocol.ProtocolOpenAIChat }, want: "resolved J3b trusted comparison protocol is incompatible"},
 			{name: "incompatible profile", mutate: func(comparison *Target, _ *RunRequest) { comparison.ProviderProtocolProfileID = "profile_other" }, want: "resolved J3b trusted comparison provider protocol profile is incompatible"},
 			{name: "stale config revision", mutate: func(comparison *Target, _ *RunRequest) { comparison.ConfigRevision = "stale" }, want: "resolved J3b trusted comparison config revision is stale"},
 			{name: "stale dispatch revision", mutate: func(comparison *Target, _ *RunRequest) { comparison.DispatchRevision++ }, want: "resolved J3b trusted comparison dispatch revision is stale"},
@@ -402,8 +402,8 @@ func TestW1RuntimeCancellationBeforeOutcomeFinalization(t *testing.T) {
 		Resolve: func(context.Context, RunRequest) (Target, error) {
 			return Target{
 				Endpoint: "https://unused.invalid", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1",
-				UpstreamModel: "gpt-5.6-sol", Protocol: modelcheckprofile.ProtocolOpenAIChat,
-				EndpointMode: modelcheckprofile.EndpointModeChatJSON, Prompt: "Reply with exactly: OK-MODEL-CHECK", DispatchRevision: 1,
+				UpstreamModel: "gpt-5.6-sol", Protocol: modelcheckprotocol.ProtocolOpenAIChat,
+				EndpointMode: modelcheckprotocol.EndpointModeChatJSON, Prompt: "Reply with exactly: OK-MODEL-CHECK", DispatchRevision: 1,
 				Client: &http.Client{Transport: transport}, Headers: http.Header{"Authorization": []string{"Bearer synthetic-test-token"}},
 			}, nil
 		},
@@ -505,8 +505,8 @@ func TestW1RuntimeHealthProjectionFailureRemainsRetryable(t *testing.T) {
 		Resolve: func(context.Context, RunRequest) (Target, error) {
 			return Target{
 				Endpoint: "https://unused.invalid", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1",
-				UpstreamModel: "gpt-5.6-sol", Protocol: modelcheckprofile.ProtocolOpenAIChat,
-				EndpointMode: modelcheckprofile.EndpointModeChatJSON, Prompt: "Reply with exactly: OK-MODEL-CHECK", DispatchRevision: 1,
+				UpstreamModel: "gpt-5.6-sol", Protocol: modelcheckprotocol.ProtocolOpenAIChat,
+				EndpointMode: modelcheckprotocol.EndpointModeChatJSON, Prompt: "Reply with exactly: OK-MODEL-CHECK", DispatchRevision: 1,
 				Client: &http.Client{Transport: transport}, Headers: http.Header{"Authorization": []string{"Bearer synthetic-test-token"}},
 			}, nil
 		},
@@ -636,11 +636,11 @@ func TestW1OwnerStoreMergeAndRunScoreFailureContracts(t *testing.T) {
 	wbSeedFailedHealthRun(t, store, "run-score-a", map[string]any{"account": "acct", "profile": "quick", "policy": `{}`, "decision": `{}`, "request": `{}`, "finished": "2026-09-05T09:29:00Z"})
 	wbSeedFailedHealthRun(t, store, "run-score-b", map[string]any{"account": "acct", "profile": "quick", "policy": `{}`, "decision": `{}`, "request": `{}`, "finished": "2026-09-05T09:29:00Z"})
 	scores, err := store.RunScoresByIDs(ctx, []string{"run-score-a", "run-score-a", "", "run-score-b", "missing"})
-	if err != nil || len(scores) != 2 || scores["run-score-a"] != 20 || scores["run-score-b"] != 20 {
+	if err != nil || len(scores) != 2 || scores["run-score-a"] == nil || *scores["run-score-a"] != 20 || scores["run-score-b"] == nil || *scores["run-score-b"] != 20 {
 		t.Fatalf("deduplicated scores=%v err=%v", scores, err)
 	}
 	fp.disarm()
-	fp.armNextErr("SELECT id,score FROM model_check_runs")
+	fp.armNextErr("SELECT id,status,score,max_score FROM model_check_runs")
 	if _, err := store.RunScoresByIDs(ctx, []string{"run-score-a"}); err == nil || !strings.Contains(err.Error(), "iterate J3b run scores") {
 		t.Fatalf("score rows error=%v", err)
 	}
@@ -648,12 +648,12 @@ func TestW1OwnerStoreMergeAndRunScoreFailureContracts(t *testing.T) {
 	if _, err := (*Store)(nil).RunScoresByIDs(ctx, []string{"run"}); err == nil {
 		t.Fatal("nil store score lookup must fail")
 	}
-	fp.arm("SELECT id,score FROM model_check_runs")
+	fp.arm("SELECT id,status,score,max_score FROM model_check_runs")
 	if _, err := store.RunScoresByIDs(ctx, []string{"run-a"}); err == nil || !strings.Contains(err.Error(), "read J3b run scores") {
 		t.Fatalf("score query error=%v", err)
 	}
 	fp.disarm()
-	fp.armScan("SELECT id,score FROM model_check_runs")
+	fp.armScan("SELECT id,status,score,max_score FROM model_check_runs")
 	if _, err := store.RunScoresByIDs(ctx, []string{"run-a"}); err == nil || !strings.Contains(err.Error(), "scan J3b run score") {
 		t.Fatalf("score scan error=%v", err)
 	}
@@ -697,11 +697,11 @@ func TestW1OwnerQuestionScheduleConfigBoundaries(t *testing.T) {
 }
 
 type w1OwnerScoreReader struct {
-	scores map[string]int
+	scores map[string]*int
 	err    error
 }
 
-func (reader w1OwnerScoreReader) RunScoresByIDs(context.Context, []string) (map[string]int, error) {
+func (reader w1OwnerScoreReader) RunScoresByIDs(context.Context, []string) (map[string]*int, error) {
 	if reader.err != nil {
 		return nil, reader.err
 	}
@@ -713,7 +713,7 @@ func TestW1OwnerListSchedulesPagingAndScoreReaderErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, account := range []string{"acct", "acct-2"} {
 		if account == "acct-2" {
-			w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,status) VALUES ('acct-2','sys','Second account','gpt','conn-acct-2','active')`)
+			w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,status) VALUES ('acct-2','sys','Second account','gpt','conn-acct-2','responses_json',?,'active')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_json"]}`))
 			w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-2','acct-2','gpt_openai_v1','https://quality.invalid/v1',1)`)
 			// v27 数据契约：每个资源账户至少一个 exact 支持锚点，否则
 			// CreateSchedule 的上游映射解析 fail closed（无锚点→不支持拒绝）。
@@ -726,7 +726,8 @@ func TestW1OwnerListSchedulesPagingAndScoreReaderErrors(t *testing.T) {
 	if _, err := db.Exec(`UPDATE model_quality_schedules SET last_run_id='run-1' WHERE account_id='acct'`); err != nil {
 		t.Fatal(err)
 	}
-	manager.SetRunScoreReader(w1OwnerScoreReader{scores: map[string]int{"run-1": 88}})
+	score88 := 88
+	manager.SetRunScoreReader(w1OwnerScoreReader{scores: map[string]*int{"run-1": &score88}})
 	page, err := manager.ListSchedules(ctx, "sys", 1, 1)
 	if err != nil || page.Total != 2 || !page.HasMore || len(page.Items) != 1 {
 		t.Fatalf("page=%+v err=%v", page, err)
@@ -761,7 +762,7 @@ func TestW1OwnerHealthProjectorFailureAndIdempotencyContracts(t *testing.T) {
 		store, fp := w14mRuntimeDB(t)
 		fp.disarm()
 		wbSeedFailedHealthRun(t, store, "run-health-invalid", map[string]any{"account": "acct", "profile": "quick", "policy": `{}`, "decision": `{}`, "request": `{}`, "finished": "2026-09-05T09:29:00Z"})
-		fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-09-05T10", RunID: "run-health-invalid", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 9, 5, 10, 30, 0, 0, time.UTC), Score: 20, Threshold: 70, Level: "failure", PenaltyAction: "invalid-action", EnforcementAllowed: true}
+		fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-09-05T10", RunID: "run-health-invalid", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 9, 5, 10, 30, 0, 0, time.UTC), Score: 20, ScoreAvailable: true, Threshold: 70, Level: "failure", PenaltyAction: "invalid-action", EnforcementAllowed: true}
 		projector := &QualityProjector{Store: store, Enforcement: EnforcementApplierFunc(func(context.Context, QualityEnforcement) (EnforcementOutcome, error) {
 			t.Fatal("invalid action must be rejected before enforcement")
 			return EnforcementOutcome{}, nil
@@ -774,7 +775,7 @@ func TestW1OwnerHealthProjectorFailureAndIdempotencyContracts(t *testing.T) {
 		store, fp := w14mRuntimeDB(t)
 		fp.disarm()
 		wbSeedFailedHealthRun(t, store, "run-health-effective", map[string]any{"account": "acct", "profile": "quick", "policy": `{}`, "decision": `{}`, "request": `{}`, "finished": "2026-09-05T09:29:00Z"})
-		fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-09-05T10", RunID: "run-health-effective", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 9, 5, 10, 30, 0, 0, time.UTC), Score: 20, Threshold: 70, Level: "failure", PenaltyAction: "quality_isolate", EnforcementAllowed: true}
+		fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-09-05T10", RunID: "run-health-effective", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 9, 5, 10, 30, 0, 0, time.UTC), Score: 20, ScoreAvailable: true, Threshold: 70, Level: "failure", PenaltyAction: "quality_isolate", EnforcementAllowed: true}
 		projector := &QualityProjector{Store: store, Enforcement: EnforcementApplierFunc(func(context.Context, QualityEnforcement) (EnforcementOutcome, error) {
 			return EnforcementOutcome{AlreadyEffective: true, EnforcementID: "enf-existing", Generation: 2, BeforeStatus: "quality_isolated", AfterStatus: "quality_isolated"}, nil
 		})}
@@ -790,7 +791,7 @@ func TestW1OwnerHealthProjectorFailureAndIdempotencyContracts(t *testing.T) {
 		store, fp := w14mRuntimeDB(t)
 		fp.disarm()
 		wbSeedFailedHealthRun(t, store, "run-health-update", map[string]any{"account": "acct", "profile": "quick", "policy": `{}`, "decision": `{}`, "request": `{}`, "finished": "2026-09-05T09:29:00Z"})
-		fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-09-05T10", RunID: "run-health-update", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 9, 5, 10, 30, 0, 0, time.UTC), Score: 20, Threshold: 70, Level: "failure"}
+		fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-09-05T10", RunID: "run-health-update", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 9, 5, 10, 30, 0, 0, time.UTC), Score: 20, ScoreAvailable: true, Threshold: 70, Level: "failure"}
 		fp.arm("UPDATE model_check_runs SET quality_decision_json")
 		if err := (&QualityProjector{Store: store}).Project(ctx, fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err == nil || !strings.Contains(err.Error(), "merge J3b quality decision outcome") {
 			t.Fatalf("decision update error=%v", err)
@@ -804,7 +805,7 @@ func TestW1OwnerHealthProjectorFailureAndIdempotencyContracts(t *testing.T) {
 		if _, err := store.db.Exec(`DROP TABLE account_quality_health_hourly`); err != nil {
 			t.Fatal(err)
 		}
-		fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-09-05T10", RunID: "run-health-canceled", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 9, 5, 10, 30, 0, 0, time.UTC), Score: 20, Threshold: 70, Level: "failure"}
+		fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-09-05T10", RunID: "run-health-canceled", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 9, 5, 10, 30, 0, 0, time.UTC), Score: 20, ScoreAvailable: true, Threshold: 70, Level: "failure"}
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
 		if err := (&QualityProjector{Store: store}).Project(cancelled, fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err == nil {
@@ -827,6 +828,7 @@ func w1OwnerBusinessQualityFixture(t *testing.T) (*BusinessQualityManager, *sql.
 	if err != nil {
 		t.Fatal(err)
 	}
+	manager.SetCredentialSecret("secret")
 	return manager, db, fp
 }
 
@@ -836,23 +838,23 @@ func TestW1OwnerBusinessQualityFailureContracts(t *testing.T) {
 		manager, db, fp := w1OwnerBusinessQualityFixture(t)
 		fp.disarm()
 		fp.arm("FROM model_quality_policies")
-		if _, err := manager.PatchPolicy(ctx, "sys-1", QualityPolicyPatch{ExpectedRevision: 4, PenaltyThreshold: qbIntPtr(80)}); err == nil {
-			t.Fatal("policy read failure must propagate")
+		if _, err := manager.PatchPolicy(ctx, "sys-1", QualityPolicyPatch{ExpectedRevision: 4, PenaltyThreshold: qbIntPtr(80)}); !errors.Is(err, errW14mInjected) {
+			t.Fatalf("policy read failure must propagate sentinel: %v", err)
 		}
 		fp.disarm()
 		fp.arm("UPDATE model_quality_policies SET")
-		if _, err := manager.PatchPolicy(ctx, "sys-1", QualityPolicyPatch{ExpectedRevision: 4, PenaltyThreshold: qbIntPtr(80)}); err == nil {
-			t.Fatal("policy update failure must propagate")
+		if _, err := manager.PatchPolicy(ctx, "sys-1", QualityPolicyPatch{ExpectedRevision: 4, PenaltyThreshold: qbIntPtr(80)}); !errors.Is(err, errW14mInjected) {
+			t.Fatalf("policy update failure must propagate sentinel: %v", err)
 		}
 		fp.disarm()
 		fp.arm("INSERT INTO model_quality_schedules")
-		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil {
-			t.Fatal("schedule insert failure must propagate")
+		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); !errors.Is(err, errW14mInjected) {
+			t.Fatalf("schedule insert failure must propagate sentinel: %v", err)
 		}
 		fp.disarm()
 		fp.arm("FROM accounts")
-		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil {
-			t.Fatal("schedule account query failure must propagate")
+		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); !errors.Is(err, errW14mInjected) {
+			t.Fatalf("schedule account query failure must propagate sentinel: %v", err)
 		}
 		_ = db
 	})
@@ -863,16 +865,16 @@ func TestW1OwnerBusinessQualityFailureContracts(t *testing.T) {
 			t.Fatal(err)
 		}
 		fp.arm("FROM model_quality_schedules mqs JOIN")
-		if _, err := manager.ListSchedules(ctx, "sys-1", 1, 20); err == nil {
-			t.Fatal("schedule list query failure must propagate")
+		if _, err := manager.ListSchedules(ctx, "sys-1", 1, 20); !errors.Is(err, errW14mInjected) {
+			t.Fatalf("schedule list query failure must propagate sentinel: %v", err)
 		}
 		fp.disarm()
 		if _, err := manager.ListSchedules(ctx, "sys-1", 1, 20); err != nil {
 			t.Fatal(err)
 		}
 		fp.arm("UPDATE model_quality_schedules SET")
-		if _, err := manager.PatchSchedule(ctx, "sys-1", "missing", QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: qbIntPtr(90)}); err == nil {
-			t.Fatal("missing schedule must fail before update")
+		if _, err := manager.PatchSchedule(ctx, "sys-1", "missing", QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: qbIntPtr(90)}); err == nil || !strings.Contains(err.Error(), "定时检查配置不存在") {
+			t.Fatalf("missing schedule must fail before update: %v", err)
 		}
 		fp.disarm()
 		var id string
@@ -880,13 +882,13 @@ func TestW1OwnerBusinessQualityFailureContracts(t *testing.T) {
 			t.Fatal(err)
 		}
 		fp.arm("UPDATE model_quality_schedules SET")
-		if _, err := manager.PatchSchedule(ctx, "sys-1", id, QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: qbIntPtr(90)}); err == nil {
-			t.Fatal("schedule update failure must propagate")
+		if _, err := manager.PatchSchedule(ctx, "sys-1", id, QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: qbIntPtr(90)}); !errors.Is(err, errW14mInjected) {
+			t.Fatalf("schedule update failure must propagate sentinel: %v", err)
 		}
 		fp.disarm()
 		fp.armScan("FROM model_quality_schedules mqs JOIN")
-		if _, err := manager.ListSchedules(ctx, "sys-1", 1, 20); err == nil {
-			t.Fatal("schedule scan failure must propagate")
+		if _, err := manager.ListSchedules(ctx, "sys-1", 1, 20); err == nil || errors.Is(err, errW14mInjected) {
+			t.Fatalf("schedule scan failure must be a real scan error: %v", err)
 		}
 	})
 }

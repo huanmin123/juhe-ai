@@ -79,19 +79,22 @@ func chatJobsFixturePrepare(ctx context.Context, db *sql.DB) error {
 }
 
 // TestChatCodexModelCheckOwnerStoresPresent：属主就位时模型检测矩阵、可信度
-// 投影、基线、调度历史、小时健康与持久化输入闭环全部落库，账户健康四类结果
-// 齐全。
+// 投影、调度历史、小时健康与持久化输入闭环全部落库，账户健康四类结果
+// 齐全（Token 拦截基线已随 2026-12-17 退役，不再断言基线计数）。
 func TestChatCodexModelCheckOwnerStoresPresent(t *testing.T) {
 	dsn := pgtestkit.NewTestDatabase(t, chatJobsFixturePrepare).DSN
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	report := runMockdataForTest(t, dsn, now, "")
 	counts := chatDomainCounts(t, report)
 
+	// 2026-12-17 Token 探针/基线退役：observations 只写通用列且 token_integrity
+	// 家族样本随退役移除（4→3），回执同减（3→2），
+	// model_token_intercept_baseline_versions 不再进期望计数。
 	wantCounts := map[string]int{
-		"model_check_runs": 8, "model_check_observations": 4, "model_check_items": 19,
-		"model_trust_observation_receipts": 3, "model_account_trust_results": 1,
+		"model_check_runs": 8, "model_check_observations": 3, "model_check_items": 26,
+		"model_trust_observation_receipts": 2, "model_account_trust_results": 1,
 		"model_trust_latest_dirty_accounts": 1, "model_trust_aggregation_state": 1,
-		"model_token_intercept_baseline_versions": 1, "model_check_scheduler_tasks": 2,
+		"model_check_scheduler_tasks":   2,
 		"account_quality_health_hourly": 6, "model_check_input_versions": 1,
 		"model_check_inputs": 1, "model_check_execution_claims": 1, "model_check_outcomes": 1,
 		"account_health_outcomes": 4,
@@ -137,10 +140,12 @@ func TestChatCodexModelCheckOwnerStoresPresent(t *testing.T) {
 		" WHERE aggregation_completed_at IS NULL"); n != 1 {
 		t.Fatalf("未聚合 observation 数 %d != 1", n)
 	}
-	// 题库环节：custom_quiz 检查项与 policy_snapshot.customQuestionIds 同批。
+	// 题库环节：两条带题库的已完成样本（quick/full）各绑定
+	// chatCodexQuizQuestionLimit=3 题，检查项与 policy_snapshot.customQuestionIds
+	// 同批，共 6 条。
 	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaJ3B, "model_check_items") +
-		" WHERE item_type = 'custom_quiz'"); n != 3 {
-		t.Fatalf("custom_quiz 检查项 %d != 3", n)
+		" WHERE item_type = 'custom_quiz'"); n != 6 {
+		t.Fatalf("custom_quiz 检查项 %d != 6", n)
 	}
 	// 持久化输入闭环：committed 布尔列与 JSONB payload 落库成功。
 	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaJ3B, "model_check_outcomes") + " WHERE committed"); n != 1 {
@@ -214,8 +219,7 @@ func TestChatCodexModelCheckIdempotent(t *testing.T) {
 		case table == "account_health_outcomes":
 			query = "SELECT COUNT(*) FROM " + qualified(SchemaJobs, table)
 		case strings.HasPrefix(table, "model_check") || strings.HasPrefix(table, "account_quality") ||
-			strings.HasPrefix(table, "model_trust") || strings.HasPrefix(table, "model_token") ||
-			strings.HasPrefix(table, "model_account"):
+			strings.HasPrefix(table, "model_trust") || strings.HasPrefix(table, "model_account"):
 			query = "SELECT COUNT(*) FROM " + qualified(SchemaJ3B, table)
 		default:
 			t.Fatalf("未登记 schema 归属的计数表 %s（chat 表已退役）", table)

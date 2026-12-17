@@ -134,12 +134,18 @@ type BusinessQualityManager struct {
 	// 源），lastRunScore 经该端口按 run id 批量查询；nil 时 lastRunScore 恒
 	// 为 null，列表其余字段不受影响。
 	runScores QualityRunScoreReader
+	// credentialSecret 是计划写入侧凭据模式校验的解密密钥（计划 L39：计划
+	// 创建/修改与发起运行执行同一准入，含凭据 supported_endpoint_modes）。
+	// 未装配时计划写入按 fail-closed 拒绝，绝不跳过凭据模式校验。
+	credentialSecret string
 }
 
 // QualityRunScoreReader 按 run id 批量读取 score（D5）；*Store 以
-// RunScoresByIDs 满足该端口。
+// RunScoresByIDs 满足该端口。无分运行（题库唯一质量分契约：未配置题库/
+// 题库不可用/全部未判定/失败取消占位）键存在但指针为 nil，视图 lastRunScore
+// 保持 null；缺失键表示无该 run。
 type QualityRunScoreReader interface {
-	RunScoresByIDs(ctx context.Context, ids []string) (map[string]int, error)
+	RunScoresByIDs(ctx context.Context, ids []string) (map[string]*int, error)
 }
 
 // SetRunScoreReader 注入 lastRunScore 查询端口（照组合根 Set* 可选端口惯例）。
@@ -153,6 +159,13 @@ func (m *BusinessQualityManager) SetRunScoreReader(reader QualityRunScoreReader)
 func (m *BusinessQualityManager) SetQuestionBankVerifier(verifier QualityQuestionBankVerifier) {
 	if m != nil {
 		m.questionBank = verifier
+	}
+}
+
+// SetCredentialSecret 注入计划写入侧凭据解密密钥（组合根与业务源同一密钥）。
+func (m *BusinessQualityManager) SetCredentialSecret(secret string) {
+	if m != nil {
+		m.credentialSecret = secret
 	}
 }
 
@@ -471,9 +484,11 @@ func (m *BusinessQualityManager) enrichRunScores(ctx context.Context, items []Qu
 		if items[i].LastRunID == nil {
 			continue
 		}
-		if score, ok := scores[strings.TrimSpace(*items[i].LastRunID)]; ok {
-			score := score
-			items[i].LastRunScore = &score
+		// 无分运行键存在但指针为 nil：lastRunScore 保持 null（前端显示
+		// "未计分/—"，不把占位 0 当分数）。
+		if score, ok := scores[strings.TrimSpace(*items[i].LastRunID)]; ok && score != nil {
+			value := *score
+			items[i].LastRunScore = &value
 		}
 	}
 	return nil
@@ -481,27 +496,39 @@ func (m *BusinessQualityManager) enrichRunScores(ctx context.Context, items []Qu
 func (m *BusinessQualityManager) checkScheduleAccount(ctx context.Context, systemID, accountID, model string) error {
 	// 设计 §8 去供应商化：探针身份取 (连接驱动, 健康检查连接 preset)——
 	// revision 45 起 vendor_code 列已删，连接身份唯一载体为
-	// connection_driver_code（CHECK 曾强制两者恒等，vendor 变量名保留），经
-	// check_profile 映射回目录 profile ID；缺健康检查连接行的账户无执行面，
-	// 与缺目录组合同样按不支持拒绝。
-	var vendorCode, preset, endpointMode string
-	err := m.db.QueryRowContext(ctx, m.bind(`SELECT COALESCE(a.connection_driver_code,''),hc.connection_preset_code,COALESCE(a.health_check_endpoint_mode,'') FROM `+m.table("accounts")+` a JOIN `+m.table("account_connections")+` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id WHERE a.id=? AND a.system_account_id=? AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL`), accountID, systemID).Scan(&vendorCode, &preset, &endpointMode)
+	// connection_driver_code（CHECK 曾强制两者恒等，vendor 变量名保留）。
+	// 通用化准入（与发起运行/题库测试同一套）：账户健康检查形态属 8 个
+	// 标准文本模式 + preset/连接组合允许 + 凭据 supported_endpoint_modes
+	// 允许 + 模型为 exact 支持项且映射可解析；缺健康检查连接行的账户无
+	// 执行面，同样按不支持拒绝。
+	var driverCode, preset, endpointMode, encrypted string
+	err := m.db.QueryRowContext(ctx, m.bind(`SELECT COALESCE(a.connection_driver_code,''),hc.connection_preset_code,COALESCE(a.health_check_endpoint_mode,''),a.credentials_encrypted FROM `+m.table("accounts")+` a JOIN `+m.table("account_connections")+` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id WHERE a.id=? AND a.system_account_id=? AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL`), accountID, systemID).Scan(&driverCode, &preset, &endpointMode, &encrypted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("账户不存在、不是当前系统账户的自有账户或无权配置定时检查")
 	}
 	if err != nil {
 		return err
 	}
-	profile, _, ok := businessCheckProfileForMode(vendorCode, preset, endpointMode)
-	if !ok || profile.ID == "" {
-		return errors.New("账户模型限制或供应商协议不支持定时检查模型")
+	protocol, _, ok := businessCheckProtocolForDriver(driverCode, preset, endpointMode)
+	if !ok {
+		return errors.New("当前账户健康检查请求形态不支持定时检查模型；仅支持 8 个标准文本模式（responses/chat/messages/generate_content × JSON/SSE），且请求形态必须由账户健康检查连接 preset 与连接驱动允许")
 	}
-	upstreamMapping, err := resolveConfiguredUpstreamModelMapping(ctx, m.db, accountID, profile, model)
+	if strings.TrimSpace(m.credentialSecret) == "" {
+		return errors.New("模型检测凭据校验未装配，无法保存定时检查配置")
+	}
+	material, err := decryptAccountCredentialMaterial(m.credentialSecret, encrypted)
+	if err != nil {
+		return err
+	}
+	if err := validateCredentialEndpointMode(endpointMode, protocol, material); err != nil {
+		return err
+	}
+	upstreamMapping, err := resolveConfiguredUpstreamModelMapping(ctx, m.db, accountID, protocol, model)
 	if err != nil {
 		return err
 	}
 	if upstreamMapping.UpstreamModel == "" {
-		return errors.New("账户模型限制或供应商协议不支持定时检查模型")
+		return errors.New("定时检查目标模型不可用：必须是账户精确（exact）支持项且能按当前请求形态解析出上游模型；prefix 通配项不能作为检测目标")
 	}
 	return nil
 }

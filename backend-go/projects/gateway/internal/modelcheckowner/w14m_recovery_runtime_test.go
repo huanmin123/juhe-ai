@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // ---- recovery：网关可用性窗口 ----
@@ -219,7 +219,7 @@ func w14mFrozenNow() time.Time {
 
 func w14mResolveOK(serverURL string) Resolver {
 	return func(context.Context, RunRequest) (Target, error) {
-		return Target{Endpoint: serverURL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 3}, nil
+		return Target{Endpoint: serverURL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 3}, nil
 	}
 }
 
@@ -310,7 +310,7 @@ func TestW14MRuntimeComparisonRecheckError(t *testing.T) {
 		if calls.Add(1) > 1 {
 			return Target{}, errors.New("w14m-comparison-boom")
 		}
-		return Target{Endpoint: server.URL, TargetName: "Cmp", Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "cmp", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", UpstreamModel: "gpt-5.6-cmp", DispatchRevision: 5, ConfigRevision: "cfg-cmp-1", SourceConfigRevision: "src-cfg-cmp", SourceDispatchRevision: 6}, nil
+		return Target{Endpoint: server.URL, TargetName: "Cmp", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "cmp", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 5, ConfigRevision: "cfg-cmp-1", SourceConfigRevision: "src-cfg-cmp", SourceDispatchRevision: 6}, nil
 	}
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: func(context.Context, RunRequest) (Target, error) {
 		target, err := w14mResolveOK(server.URL)(context.Background(), RunRequest{})

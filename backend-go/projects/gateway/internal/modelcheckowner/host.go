@@ -21,8 +21,6 @@ import (
 type HostDependencies struct {
 	Resolve           Resolver
 	ResolveComparison Resolver
-	Tokenizer         modelcheckprobe.Tokenizer
-	ModelLimits       modelcheckprobe.ModelLimitSnapshot
 	AccountOptions    AccountOptions
 	Authorize         Authorize
 	Build             BuildRequest
@@ -67,17 +65,6 @@ func OpenHost(ctx context.Context, cfg Config, deps HostDependencies) (*Host, er
 	if deps.Resolve == nil || deps.Authorize == nil || deps.Build == nil || deps.Enforcement == nil || deps.Quality == nil || deps.HealthStatHour == nil {
 		return nil, errors.New("J3b Gateway owner dependencies are incomplete")
 	}
-	// Full-profile probes must have explicit tokenizer and model-limit
-	// snapshots. Allowing a nil dependency would silently mark those probe
-	// families as skipped and could make an incomplete observation look like a
-	// runnable owner. Keep the host fail-closed until Gateway wires real,
-	// versioned sources.
-	if deps.Tokenizer == nil || strings.TrimSpace(deps.Tokenizer.Version()) == "" {
-		return nil, errors.New("J3b Gateway tokenizer snapshot is not configured")
-	}
-	if deps.ModelLimits == nil || strings.TrimSpace(deps.ModelLimits.Version()) == "" {
-		return nil, errors.New("J3b Gateway model-limit snapshot is not configured")
-	}
 	store, err := OpenStore(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open J3b Gateway store: %w", err)
@@ -95,8 +82,8 @@ func OpenHost(ctx context.Context, cfg Config, deps HostDependencies) (*Host, er
 	}
 	store.HealthStatHour = deps.HealthStatHour
 	projector := &QualityProjector{Store: store, Enforcement: deps.Enforcement}
-	runtime := &Runtime{Store: store, Resolve: deps.Resolve, ResolveComparison: deps.ResolveComparison, Tokenizer: deps.Tokenizer, ModelLimits: deps.ModelLimits, Projector: projector, OwnerID: cfg.InstanceID, Dispatcher: deps.Dispatcher, TimeoutPolicy: deps.TimeoutPolicy, QuestionBank: deps.QuestionBank}
-	handler := &HTTPHandler{Service: runtime, Quality: deps.Quality, AccountOptions: deps.AccountOptions, Baseline: store, Active: modelcheckactive.NewRegistry(), Authorize: deps.Authorize, Build: deps.Build, BuildScoped: deps.BuildScoped, QuestionBankAdmin: deps.QuestionBankAdmin, QuestionBankSelf: deps.QuestionBankSelf}
+	runtime := &Runtime{Store: store, Resolve: deps.Resolve, ResolveComparison: deps.ResolveComparison, Projector: projector, OwnerID: cfg.InstanceID, Dispatcher: deps.Dispatcher, TimeoutPolicy: deps.TimeoutPolicy, QuestionBank: deps.QuestionBank}
+	handler := &HTTPHandler{Service: runtime, Quality: deps.Quality, AccountOptions: deps.AccountOptions, Active: modelcheckactive.NewRegistry(), Authorize: deps.Authorize, Build: deps.Build, BuildScoped: deps.BuildScoped, QuestionBankAdmin: deps.QuestionBankAdmin, QuestionBankSelf: deps.QuestionBankSelf}
 	// run-now 服务与 HTTP 面、手动检测共用同一 Store/Runtime/Registry，
 	// 保证 target 槽互斥跨入口成立（D3）。
 	if deps.RunNowFactory != nil {

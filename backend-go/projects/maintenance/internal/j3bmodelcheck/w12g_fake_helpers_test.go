@@ -53,6 +53,9 @@ type w12gFakeConn struct {
 	beginErr    bool
 	pragmaErr   bool
 	commitErr   error
+	// execs 记录所有 ExecContext 语句文本（测试断言 DDL 不含退役对象用；
+	// 不影响既有错误注入分支）。
+	execs []string
 }
 
 var w12gDebugPop bool
@@ -140,6 +143,7 @@ func (c *w12gFakeConn) QueryContext(_ context.Context, query string, _ []driver.
 }
 
 func (c *w12gFakeConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	c.execs = append(c.execs, query)
 	if strings.HasPrefix(strings.TrimSpace(query), "PRAGMA") {
 		if c.pragmaErr {
 			return nil, errW12GDriver

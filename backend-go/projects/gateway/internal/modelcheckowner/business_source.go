@@ -18,9 +18,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamhttp"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamidentity"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -182,13 +183,12 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 	// 执行面只解析健康检查连接，缺行/NULL 时与旧 INNER JOIN
 	// provider_protocol_profiles 缺档案行一样按 404 失败关闭）——多连接行时
 	// 该取法与账户的检测配置逐列对齐，无需 ORDER BY 兜底。
-	// revision 38（设计 §9.11）：protocol 两列退役，protocol_code 由连接
-	// registry surface 派生（旧读面仅读 protocol_code 单列，列集与 Scan
-	// 保持一一对应；该读面排除授权实例行，派生锚账户自身连接）。
+	// revision 38（设计 §9.11）：protocol 两列退役；通用化后认证头由协议 +
+	// 连接 profile ID 统一派生（credentialHeaders），该读面不再消费
+	// protocol_code 派生列（fence 查询仍保留其哈希行为）。
 	query := `SELECT a.connection_driver_code,
-		` + accountidentity.ProtocolCodeSQL("a.id") + ` AS protocol_code,
 		a.config_revision,a.dispatch_revision,a.status,a.schedulable,a.health_check_endpoint_mode,a.account_expires_at,a.cooldown_until,a.last_error_code,COALESCE(a.availability_schedule_json,''),a.credentials_encrypted,a.authorization_instance_authorization_id,a.authorization_instance_source_account_id,hc.base_url,hc.enabled,hc.connection_preset_code,a.proxy_profile_id,proxy.enabled,proxy.type,proxy.host,proxy.port,proxy.username,proxy.password_encrypted,a.name,ga.group_id FROM ` + s.table("accounts") + ` a JOIN ` + s.table("account_connections") + ` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` proxy ON proxy.id=a.proxy_profile_id JOIN ` + s.table("group_accounts") + ` ga ON ga.account_id=a.id AND ga.system_account_id=a.system_account_id AND ga.enabled=` + "1" + ` JOIN ` + s.table("groups") + ` g ON g.id=ga.group_id AND g.enabled=` + "1" + ` WHERE a.id=` + s.placeholder(1) + ` AND a.system_account_id=` + s.placeholder(2) + ` AND a.deleted_at IS NULL AND (g.system_account_id=a.system_account_id OR EXISTS (SELECT 1 FROM ` + s.table("resource_authorizations") + ` group_auth WHERE group_auth.resource_type='group' AND group_auth.resource_id=g.id AND group_auth.resource_owner_system_account_id=g.system_account_id AND group_auth.grantee_system_account_id=a.system_account_id AND group_auth.scope='use' AND group_auth.status='active' AND ` + s.expiryAfterNow("group_auth.expires_at") + `))`
-	var driverCode, preset, protocolCode, encrypted, baseURL, status, endpointMode string
+	var driverCode, preset, encrypted, baseURL, status, endpointMode string
 	var targetName, groupID sql.NullString
 	var accountExpiresAt, cooldownUntil, lastErrorCode, availabilitySchedule sql.NullString
 	var authorizationInstance, authorizationSource sql.NullString
@@ -197,7 +197,7 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 	var proxyPort sql.NullInt64
 	var revision, dispatchRevision int64
 	var schedulable, connectionEnabled bool
-	if err := tx.QueryRowContext(ctx, query, request.TargetID, request.SystemAccountID).Scan(&driverCode, &protocolCode, &revision, &dispatchRevision, &status, &schedulable, &endpointMode, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &encrypted, &authorizationInstance, &authorizationSource, &baseURL, &connectionEnabled, &preset, &proxyProfileID, &proxyEnabled, &proxyType, &proxyHost, &proxyPort, &proxyUsername, &proxyPassword, &targetName, &groupID); err != nil {
+	if err := tx.QueryRowContext(ctx, query, request.TargetID, request.SystemAccountID).Scan(&driverCode, &revision, &dispatchRevision, &status, &schedulable, &endpointMode, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &encrypted, &authorizationInstance, &authorizationSource, &baseURL, &connectionEnabled, &preset, &proxyProfileID, &proxyEnabled, &proxyType, &proxyHost, &proxyPort, &proxyUsername, &proxyPassword, &targetName, &groupID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Target{}, &RequestError{StatusCode: http.StatusNotFound, Message: "J3b Business account does not exist or is outside scope"}
 		}
@@ -256,56 +256,36 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 		}
 		return Target{}, errors.New("J3b Business account is outside availability schedule")
 	}
-	profile, profileID, ok := businessCheckProfileForMode(vendor, preset, endpointMode)
+	protocol, profileID, ok := businessCheckProtocolForDriver(vendor, preset, endpointMode)
 	if !ok {
-		return Target{}, errors.New("J3b Business provider profile does not support model")
+		return Target{}, errors.New("当前账户健康检查请求形态不支持模型检测；仅支持 8 个标准文本模式（responses/chat/messages/generate_content × JSON/SSE），且请求形态必须由账户健康检查连接 preset 与连接驱动允许")
 	}
-	mapping, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, request.TargetID, profile, request.Model)
+	mapping, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, request.TargetID, protocol, request.Model)
 	if err != nil {
 		return Target{}, err
 	}
 	if mapping.UpstreamModel == "" {
-		return Target{}, errors.New("J3b Business account model restriction does not allow model")
+		return Target{}, errors.New("模型检测目标模型不可用：必须是账户精确（exact）支持项且能按当前请求形态解析出上游模型；prefix 通配项不能作为检测目标")
 	}
 	supportedModels, err := s.supportedModels(ctx, request.TargetID)
 	if err != nil {
 		return Target{}, err
 	}
-	// Catalog-internal targets keep the profile protocol byte-for-byte.
-	// Catalog-external supported models run the protocol-consistency subset on
-	// the protocol the account's own endpoint mode speaks (chat_json executes
-	// the Chat Completions suite), so their Target protocol chain follows the
-	// mode instead of the catalog profile.
-	targetProtocol := profile.Protocol
-	if !profileSupportsModel(profile, request.Model) {
-		modeProtocol, modeCheckable := modelcheckprofile.ProtocolForEndpointMode(endpointMode)
-		if !modeCheckable || !catalogExternalEndpointModeCheckable(profile.Protocol, modeProtocol) {
-			return Target{}, errors.New("J3b Business health_check_endpoint_mode is incompatible with provider protocol profile")
-		}
-		targetProtocol = modeProtocol
-	}
+	// 协议链唯一来源 = 账户健康检查 endpoint mode（businessCheckProtocolForDriver
+	// 已校验 8 标准文本模式 + preset 词表 + 连接组合）。跨协议映射已退役，
+	// 映射族对同族收敛（含 Gemini stream_generate_content→generate_content
+	// 归一），上游协议与目标协议一致，上游请求形态保持账户选定形态。
+	targetProtocol := protocol
 	upstreamProtocol := targetProtocol
 	upstreamEndpointMode := endpointMode
-	if mapping.UpstreamEndpointFamily == modelcheckprofile.EndpointChatCompletions {
-		upstreamProtocol = modelcheckprofile.ProtocolOpenAIChat
-		upstreamEndpointMode = modelcheckprofile.EndpointModeForProtocol(upstreamProtocol, modelcheckprofile.EndpointModeIsStreaming(endpointMode))
-	}
-	if targetProtocol != profile.Protocol {
-		// Catalog-external target whose account mode speaks a different shape
-		// than the catalog profile: the whole protocol chain follows the
-		// account's actual request shape. endpointMode is canonical for
-		// targetProtocol because ProtocolForEndpointMode accepted it above.
-		upstreamProtocol = targetProtocol
-		upstreamEndpointMode = endpointMode
-	}
 	material, err := decryptAccountCredentialMaterial(s.credentialSecret, encrypted)
 	if err != nil {
 		return Target{}, err
 	}
-	if err := validateCredentialEndpointMode(endpointMode, targetProtocol, profile, material); err != nil {
+	if err := validateCredentialEndpointMode(endpointMode, targetProtocol, material); err != nil {
 		return Target{}, err
 	}
-	headers, err := credentialHeaders(vendor, profileID, profile.Protocol, protocolCode, material.Token)
+	headers, err := credentialHeaders(profileID, protocol, material.Token)
 	if err != nil {
 		return Target{}, err
 	}
@@ -325,9 +305,8 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 	// base_url/启停取 source 账户的
 	// health_check_connection_id 精确行（与 owner 分支同一确定性取法）。
 	query := `SELECT a.config_revision,a.dispatch_revision,a.health_check_endpoint_mode,sa.config_revision,sa.dispatch_revision,a.status,a.schedulable,a.account_expires_at,a.cooldown_until,a.last_error_code,COALESCE(a.availability_schedule_json,''),sa.id,sa.connection_driver_code,shc.connection_preset_code,
-		` + accountidentity.ProtocolCodeSQL("sa.id") + ` AS protocol_code,
 		sa.credentials_encrypted,shc.base_url,shc.enabled,sa.status,sa.schedulable,sa.account_expires_at,sa.cooldown_until,sa.last_error_code,COALESCE(sa.availability_schedule_json,''),ra.status,ra.expires_at,a.proxy_profile_id,sa.proxy_profile_id,instance_proxy.enabled,instance_proxy.type,instance_proxy.host,instance_proxy.port,instance_proxy.username,instance_proxy.password_encrypted,source_proxy.enabled,source_proxy.type,source_proxy.host,source_proxy.port,source_proxy.username,source_proxy.password_encrypted,a.name,a.system_account_id,ga.group_id FROM ` + s.table("accounts") + ` a JOIN ` + s.table("resource_authorizations") + ` ra ON ra.id=a.authorization_instance_authorization_id AND ra.resource_type='account' AND ra.resource_id=a.authorization_instance_source_account_id AND ra.grantee_system_account_id=` + s.placeholder(1) + ` AND ra.scope='use' JOIN ` + s.table("accounts") + ` sa ON sa.id=a.authorization_instance_source_account_id AND sa.system_account_id=ra.resource_owner_system_account_id AND sa.deleted_at IS NULL JOIN ` + s.table("account_connections") + ` shc ON shc.account_id=sa.id AND shc.id=sa.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` instance_proxy ON instance_proxy.id=a.proxy_profile_id LEFT JOIN ` + s.table("proxy_profiles") + ` source_proxy ON source_proxy.id=sa.proxy_profile_id JOIN ` + s.table("group_accounts") + ` ga ON ga.account_id=a.id AND ga.system_account_id=` + s.placeholder(2) + ` AND ga.enabled=` + "1" + ` AND ga.account_authorization_id=ra.id JOIN ` + s.table("groups") + ` g ON g.id=ga.group_id AND g.enabled=` + "1" + ` WHERE a.id=` + s.placeholder(3) + ` AND a.system_account_id=` + s.placeholder(4) + ` AND a.deleted_at IS NULL AND a.authorization_instance_source_account_id IS NOT NULL AND ra.status='active' AND ` + s.expiryAfterNow("ra.expires_at") + ` AND (g.system_account_id=a.system_account_id OR EXISTS (SELECT 1 FROM ` + s.table("resource_authorizations") + ` group_auth WHERE group_auth.resource_type='group' AND group_auth.resource_id=g.id AND group_auth.resource_owner_system_account_id=g.system_account_id AND group_auth.grantee_system_account_id=a.system_account_id AND group_auth.scope='use' AND group_auth.status='active' AND ` + s.expiryAfterNow("group_auth.expires_at") + `))`
-	var sourceID, driverCode, preset, protocolCode, encrypted, accountStatus, sourceStatus, authorizationStatus, endpointMode string
+	var sourceID, driverCode, preset, encrypted, accountStatus, sourceStatus, authorizationStatus, endpointMode string
 	var targetName, targetOwnerSystemAccountID, groupID sql.NullString
 	var accountExpiresAt, cooldownUntil, lastErrorCode, availabilitySchedule, sourceExpiresAt, sourceCooldownUntil, sourceLastErrorCode, sourceAvailabilitySchedule sql.NullString
 	var baseURL string
@@ -337,7 +316,7 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 	var instanceProxyProfileID, sourceProxyProfileID, instanceProxyType, instanceProxyHost, instanceProxyUsername, instanceProxyPassword, sourceProxyType, sourceProxyHost, sourceProxyUsername, sourceProxyPassword sql.NullString
 	var instanceProxyEnabled, sourceProxyEnabled sql.NullBool
 	var instanceProxyPort, sourceProxyPort sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, query, request.SystemAccountID, request.SystemAccountID, request.TargetID, request.SystemAccountID).Scan(&revision, &dispatchRevision, &endpointMode, &sourceRevision, &sourceDispatchRevision, &accountStatus, &schedulable, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &sourceID, &driverCode, &preset, &protocolCode, &encrypted, &baseURL, &connectionEnabled, &sourceStatus, &sourceSchedulable, &sourceExpiresAt, &sourceCooldownUntil, &sourceLastErrorCode, &sourceAvailabilitySchedule, &authorizationStatus, &expiresAt, &instanceProxyProfileID, &sourceProxyProfileID, &instanceProxyEnabled, &instanceProxyType, &instanceProxyHost, &instanceProxyPort, &instanceProxyUsername, &instanceProxyPassword, &sourceProxyEnabled, &sourceProxyType, &sourceProxyHost, &sourceProxyPort, &sourceProxyUsername, &sourceProxyPassword, &targetName, &targetOwnerSystemAccountID, &groupID); err != nil {
+	if err := s.db.QueryRowContext(ctx, query, request.SystemAccountID, request.SystemAccountID, request.TargetID, request.SystemAccountID).Scan(&revision, &dispatchRevision, &endpointMode, &sourceRevision, &sourceDispatchRevision, &accountStatus, &schedulable, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &sourceID, &driverCode, &preset, &encrypted, &baseURL, &connectionEnabled, &sourceStatus, &sourceSchedulable, &sourceExpiresAt, &sourceCooldownUntil, &sourceLastErrorCode, &sourceAvailabilitySchedule, &authorizationStatus, &expiresAt, &instanceProxyProfileID, &sourceProxyProfileID, &instanceProxyEnabled, &instanceProxyType, &instanceProxyHost, &instanceProxyPort, &instanceProxyUsername, &instanceProxyPassword, &sourceProxyEnabled, &sourceProxyType, &sourceProxyHost, &sourceProxyPort, &sourceProxyUsername, &sourceProxyPassword, &targetName, &targetOwnerSystemAccountID, &groupID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Target{}, &RequestError{StatusCode: http.StatusNotFound, Message: "J3b Business account does not exist or is outside scope"}
 		}
@@ -381,53 +360,34 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 			return Target{}, fmt.Errorf("J3b Business authorized %s account is outside availability schedule", label)
 		}
 	}
-	profile, profileID, ok := businessCheckProfileForMode(vendor, preset, endpointMode)
+	protocol, profileID, ok := businessCheckProtocolForDriver(vendor, preset, endpointMode)
 	if !ok {
-		return Target{}, errors.New("J3b Business provider profile does not support model")
+		return Target{}, errors.New("当前账户健康检查请求形态不支持模型检测；仅支持 8 个标准文本模式（responses/chat/messages/generate_content × JSON/SSE），且请求形态必须由来源账户健康检查连接 preset 与连接驱动允许")
 	}
-	mapping, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, sourceID, profile, request.Model)
+	mapping, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, sourceID, protocol, request.Model)
 	if err != nil {
 		return Target{}, err
 	}
 	if mapping.UpstreamModel == "" {
-		return Target{}, errors.New("J3b Business account model restriction does not allow model")
+		return Target{}, errors.New("模型检测目标模型不可用：必须是来源账户精确（exact）支持项且能按当前请求形态解析出上游模型；prefix 通配项不能作为检测目标")
 	}
 	supportedModels, err := s.supportedModels(ctx, sourceID)
 	if err != nil {
 		return Target{}, err
 	}
-	// 与 owner 分支同源：目录内模型维持档案协议，目录外账户支持模型的协议
-	// 链跟随实例账户自身的 endpoint mode（协议门与 options 侧同源）。
-	targetProtocol := profile.Protocol
-	if !profileSupportsModel(profile, request.Model) {
-		modeProtocol, modeCheckable := modelcheckprofile.ProtocolForEndpointMode(endpointMode)
-		if !modeCheckable || !catalogExternalEndpointModeCheckable(profile.Protocol, modeProtocol) {
-			return Target{}, errors.New("J3b Business health_check_endpoint_mode is incompatible with provider protocol profile")
-		}
-		targetProtocol = modeProtocol
-	}
+	// 与 owner 分支同源：协议链唯一来源 = 实例账户健康检查 endpoint mode
+	// （模式门取实例账户本身，支持项取物理 source 账户，与执行门同源）。
+	targetProtocol := protocol
 	upstreamProtocol := targetProtocol
 	upstreamEndpointMode := endpointMode
-	if mapping.UpstreamEndpointFamily == modelcheckprofile.EndpointChatCompletions {
-		upstreamProtocol = modelcheckprofile.ProtocolOpenAIChat
-		upstreamEndpointMode = modelcheckprofile.EndpointModeForProtocol(upstreamProtocol, modelcheckprofile.EndpointModeIsStreaming(endpointMode))
-	}
-	if targetProtocol != profile.Protocol {
-		// Catalog-external target whose account mode speaks a different shape
-		// than the catalog profile: the whole protocol chain follows the
-		// account's actual request shape. endpointMode is canonical for
-		// targetProtocol because ProtocolForEndpointMode accepted it above.
-		upstreamProtocol = targetProtocol
-		upstreamEndpointMode = endpointMode
-	}
 	material, err := decryptAccountCredentialMaterial(s.credentialSecret, encrypted)
 	if err != nil {
 		return Target{}, err
 	}
-	if err := validateCredentialEndpointMode(endpointMode, targetProtocol, profile, material); err != nil {
+	if err := validateCredentialEndpointMode(endpointMode, targetProtocol, material); err != nil {
 		return Target{}, err
 	}
-	headers, err := credentialHeaders(vendor, profileID, profile.Protocol, protocolCode, material.Token)
+	headers, err := credentialHeaders(profileID, protocol, material.Token)
 	if err != nil {
 		return Target{}, err
 	}
@@ -618,13 +578,13 @@ func (s *BusinessTargetSource) buildRequest(ctx context.Context, actorSystemAcco
 		return RunRequest{}, errors.New("J3b trusted comparison target/source/mapping fence changed while freezing request")
 	}
 	comparison = comparisonRechecked
-	if modelcheckprofile.NormalizeToken(comparison.ProviderCode) == "" || modelcheckprofile.NormalizeToken(target.ProviderCode) == "" || modelcheckprofile.NormalizeToken(comparison.ProviderCode) != modelcheckprofile.NormalizeToken(target.ProviderCode) {
+	if modelcheckprotocol.NormalizeToken(comparison.ProviderCode) == "" || modelcheckprotocol.NormalizeToken(target.ProviderCode) == "" || modelcheckprotocol.NormalizeToken(comparison.ProviderCode) != modelcheckprotocol.NormalizeToken(target.ProviderCode) {
 		return RunRequest{}, &RequestError{StatusCode: http.StatusBadRequest, Message: "可信对比账户必须使用相同供应商"}
 	}
-	if modelcheckprofile.NormalizeToken(string(comparison.Protocol)) == "" || modelcheckprofile.NormalizeToken(string(target.Protocol)) == "" || modelcheckprofile.NormalizeToken(string(comparison.Protocol)) != modelcheckprofile.NormalizeToken(string(target.Protocol)) {
+	if modelcheckprotocol.NormalizeToken(string(comparison.Protocol)) == "" || modelcheckprotocol.NormalizeToken(string(target.Protocol)) == "" || modelcheckprotocol.NormalizeToken(string(comparison.Protocol)) != modelcheckprotocol.NormalizeToken(string(target.Protocol)) {
 		return RunRequest{}, &RequestError{StatusCode: http.StatusBadRequest, Message: "可信对比账户必须使用相同协议"}
 	}
-	if modelcheckprofile.NormalizeToken(comparison.ProviderProtocolProfileID) == "" || modelcheckprofile.NormalizeToken(target.ProviderProtocolProfileID) == "" || modelcheckprofile.NormalizeToken(comparison.ProviderProtocolProfileID) != modelcheckprofile.NormalizeToken(target.ProviderProtocolProfileID) {
+	if modelcheckprotocol.NormalizeToken(comparison.ProviderProtocolProfileID) == "" || modelcheckprotocol.NormalizeToken(target.ProviderProtocolProfileID) == "" || modelcheckprotocol.NormalizeToken(comparison.ProviderProtocolProfileID) != modelcheckprotocol.NormalizeToken(target.ProviderProtocolProfileID) {
 		return RunRequest{}, &RequestError{StatusCode: http.StatusBadRequest, Message: "可信对比账户必须使用相同供应商协议配置"}
 	}
 	request.TrustedComparison = true
@@ -1028,34 +988,25 @@ func parseCredentialEndpointModes(raw any) ([]string, error) {
 }
 
 // validateCredentialEndpointMode validates the Business-selected request
-// shape against the protocol the target will execute. Catalog-internal
-// targets validate against the profile protocol; catalog-external targets
-// validate against the mode-derived protocol, so a mismatch here means the
-// mode itself is not an executable request shape (images/interactions) or
-// carries stray whitespace. The catalog-model mismatch message names the two
-// supported remedies instead of a bare assertion.
-func validateCredentialEndpointMode(endpointMode string, protocol modelcheckprofile.Protocol, profile modelcheckprofile.ProtocolProfile, material accountCredentialMaterial) error {
-	if endpointMode == "" || endpointMode != strings.TrimSpace(endpointMode) || !modelcheckprofile.EndpointModeMatchesProtocol(protocol, endpointMode) {
-		return catalogEndpointModeIncompatibleError(profile)
+// shape against the mode-derived protocol the target will execute. 项目已无
+// 模型目录/供应商协议档案：检测协议只由账户健康检查 endpoint mode 派生
+// （businessCheckProtocolForDriver 已保证 8 标准文本模式与协议匹配，这里是
+// 同一规则的结构性复检），凭据 supported_endpoint_modes 若声明则必须包含
+// 该模式；失败返回中文拒绝错误。
+func validateCredentialEndpointMode(endpointMode string, protocol modelcheckprotocol.Protocol, material accountCredentialMaterial) error {
+	mode := strings.TrimSpace(endpointMode)
+	if mode == "" || endpointMode != mode || !modelcheckprotocol.EndpointModeMatchesProtocol(protocol, mode) {
+		return fmt.Errorf("当前账户健康检查请求形态不支持模型检测；仅支持 8 个标准文本模式（responses/chat/messages/generate_content × JSON/SSE），且必须与请求形态派生的检测协议一致")
 	}
 	if !material.EndpointModesPresent {
-		return errors.New("J3b Business credential supported_endpoint_modes is missing")
+		return errors.New("账户凭据未声明 supported_endpoint_modes，无法确认该请求形态可用于模型检测")
 	}
 	for _, candidate := range material.SupportedEndpointModes {
-		if candidate == endpointMode {
+		if candidate == mode {
 			return nil
 		}
 	}
-	return errors.New("J3b Business health_check_endpoint_mode is not enabled by credential supported_endpoint_modes")
-}
-
-// catalogEndpointModeIncompatibleError is the actionable rejection for a
-// catalog model whose profile protocol cannot run on the account's configured
-// request shape. The catalog subset is fixed to the profile protocol, so the
-// operator either switches the shape to the profile's canonical mode or picks
-// an account-supported model as the check target.
-func catalogEndpointModeIncompatibleError(profile modelcheckprofile.ProtocolProfile) error {
-	return fmt.Errorf("当前供应商协议档案的目录模型检测仅支持 %s 请求形态；请将检查请求形态切换为 %s，或选择账户支持模型作为检测目标", profile.ProtocolLabel, modelcheckprofile.EndpointModeForProtocol(profile.Protocol, false))
+	return fmt.Errorf("账户凭据 supported_endpoint_modes 未允许当前请求形态 %s，该账户不能以此形态发起模型检测", mode)
 }
 
 func decryptCredentialBaseURL(secret, envelope string) (string, error) {
@@ -1112,45 +1063,49 @@ func normalizeCredentialBaseURL(value string) (string, error) {
 	return strings.TrimRight(trimmed, "/"), nil
 }
 
-func credentialHeaders(providerCode, profileID string, protocol modelcheckprofile.Protocol, protocolCode, token string) (http.Header, error) {
+// credentialHeaders 是 owner 侧认证头装配的唯一入口：Anthropic 协议请求先
+// 写缺省 anthropic-version: 2023-06-01（已有值不覆盖，保持各调用点既有
+// anthropic-version 语义），认证策略统一由共享
+// upstreamenvelope.ConnectionAuthStrategy(protocol, providerProtocolProfileID)
+// 返回（唯一规则来源；profile ID 为连接 preset 经 contracts.PresetProfileID
+// 派生的完整身份，GLM Coding/Kimi Anthropic 兼容连接走 Bearer，其余
+// Anthropic 连接走 x-api-key；Gemini native 走 x-goog-api-key；OpenAI 家族及
+// 其他走 Bearer）。项目已无模型目录/供应商特判：不再按 provider/profile 做
+// Anthropic 特判、不再限制 profile_gemini_native_v1beta 独占、不再做
+// provider/profile 匹配校验——准入由连接 (driver,preset) 组合、registry
+// 候选谓词与凭据模式校验保证（含 profile_generic_gemini_v1beta 按 registry
+// 允许面开放）。applySystemIdentity 保留既有语义（只设置 system identity，
+// 不改认证）。
+func credentialHeaders(profileID string, protocol modelcheckprotocol.Protocol, token string) (http.Header, error) {
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("J3b Business credential is empty")
 	}
 	headers := http.Header{}
-	switch protocol {
-	case modelcheckprofile.ProtocolAnthropic:
-		switch profileID {
-		case "profile_anthropic_anthropic_v1":
-			if providerCode != "" && providerCode != "anthropic" {
-				return nil, errors.New("J3b Business Anthropic profile/provider mismatch")
-			}
-		case "profile_deepseek_anthropic_v1":
-			if providerCode != "" && providerCode != "deepseek" {
-				return nil, errors.New("J3b Business DeepSeek Anthropic profile/provider mismatch")
-			}
-		case "profile_glm_coding_anthropic_v1":
-			if providerCode != "" && providerCode != "glm" {
-				return nil, errors.New("J3b Business GLM Coding Anthropic profile/provider mismatch")
-			}
-		}
-		if !(providerCode == "glm" && profileID == "profile_glm_coding_anthropic_v1") {
-			headers.Set("x-api-key", token)
-		} else {
-			headers.Set("Authorization", "Bearer "+token)
-		}
+	if protocol == modelcheckprotocol.ProtocolAnthropic && headers.Get("Anthropic-Version") == "" {
 		headers.Set("anthropic-version", "2023-06-01")
-	case modelcheckprofile.ProtocolGeminiNative:
-		if profileID != "" && profileID != "profile_gemini_native_v1beta" {
-			return nil, errors.New("J3b Business Gemini native profile is unsupported")
-		}
-		if providerCode != "" && providerCode != "gemini" {
-			return nil, errors.New("J3b Business Gemini profile/provider mismatch")
-		}
-		headers.Set("x-goog-api-key", token)
-	default:
-		headers.Set("Authorization", "Bearer "+token)
+	}
+	auth := upstreamenvelope.Auth{Strategy: upstreamenvelope.ConnectionAuthStrategy(upstreamEnvelopeProtocol(protocol), profileID), Token: token}
+	if err := auth.Apply(headers); err != nil {
+		return nil, err
 	}
 	return headers, nil
+}
+
+// upstreamEnvelopeProtocol 把检测协议映射到共享 upstreamenvelope.Protocol
+// （认证策略唯一入口的协议维度）：OpenAI Responses/Chat 同属 openai 协议族；
+// 未知协议返回空串，ConnectionAuthStrategy 按缺省 Bearer 处理（准入已拒绝
+// 未知协议，此分支仅为类型完备）。
+func upstreamEnvelopeProtocol(protocol modelcheckprotocol.Protocol) upstreamenvelope.Protocol {
+	switch protocol {
+	case modelcheckprotocol.ProtocolOpenAIResponses, modelcheckprotocol.ProtocolOpenAIChat:
+		return upstreamenvelope.ProtocolOpenAI
+	case modelcheckprotocol.ProtocolAnthropic:
+		return upstreamenvelope.ProtocolAnthropic
+	case modelcheckprotocol.ProtocolGeminiNative:
+		return upstreamenvelope.ProtocolGemini
+	default:
+		return ""
+	}
 }
 
 func applySystemIdentity(headers http.Header, providerCode, profileID, baseURL string) {

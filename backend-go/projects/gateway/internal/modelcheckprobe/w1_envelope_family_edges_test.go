@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // These transports keep the family tests local and deterministic. The normal
@@ -154,10 +154,10 @@ func w1SamplingSuite(endpoint string, transport http.RoundTripper, model string)
 		ProviderProtocolProfileID: "profile_gpt_openai_v1",
 		Model:                     model,
 		Profile:                   "full",
-		Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
-		EndpointMode:              modelcheckprofile.EndpointModeResponsesJSON,
-		UpstreamProtocol:          modelcheckprofile.ProtocolOpenAIResponses,
-		UpstreamEndpointMode:      modelcheckprofile.EndpointModeResponsesJSON,
+		Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
+		EndpointMode:              modelcheckprotocol.EndpointModeResponsesJSON,
+		UpstreamProtocol:          modelcheckprotocol.ProtocolOpenAIResponses,
+		UpstreamEndpointMode:      modelcheckprotocol.EndpointModeResponsesJSON,
 		Retry:                     RetryOptions{Policy: testTimeoutPolicy()},
 		probeCapture:              newProbeCapture(),
 	}
@@ -182,8 +182,8 @@ func TestW1RunSamplingStatisticsSoftFailuresRemainPartial(t *testing.T) {
 	if err != nil || terminal {
 		t.Fatalf("HTTP 200 语义失败不得终局: err=%v terminal=%v", err, terminal)
 	}
-	if item.Status != "passed" || item.Score != 0 || item.MaxScore != 0 {
-		t.Fatalf("部分采样应保持 evidence-only 通过且零分: %+v", item)
+	if item.Status != "passed" {
+		t.Fatalf("部分采样应保持 evidence-only 通过: %+v", item)
 	}
 	if got := item.Evidence["requestFailureCount"]; got != 4 {
 		t.Fatalf("requestFailureCount=%v, want 4", got)
@@ -281,7 +281,7 @@ func TestW1RunSamplingStatisticsComparisonModeRejectedBeforeHTTP(t *testing.T) {
 	comparisonTransport := &w1FamilyTransport{inner: &wlEchoTransport{}}
 	target := w1SamplingSuite("https://w1-mode-target.example", targetTransport, "gpt-6-luna")
 	comparison := w1SamplingSuite("https://w1-mode-comparison.example", comparisonTransport, "gpt-6-luna")
-	comparison.EndpointMode = modelcheckprofile.EndpointModeChatJSON
+	comparison.EndpointMode = modelcheckprotocol.EndpointModeChatJSON
 	target.Comparison = &comparison
 	_, terminal, err := RunSamplingStatistics(context.Background(), target, time.Second, w1Anchor(t))
 	if err == nil || !strings.Contains(err.Error(), "does not match protocol") || terminal {
@@ -299,10 +299,10 @@ func w1TrustedSuite(endpoint, model string, transport http.RoundTripper) Suite {
 		ProviderCode:              "gpt",
 		ProviderProtocolProfileID: "profile_gpt_openai_v1",
 		Model:                     model,
-		Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
-		EndpointMode:              modelcheckprofile.EndpointModeResponsesJSON,
-		UpstreamProtocol:          modelcheckprofile.ProtocolOpenAIResponses,
-		UpstreamEndpointMode:      modelcheckprofile.EndpointModeResponsesJSON,
+		Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
+		EndpointMode:              modelcheckprotocol.EndpointModeResponsesJSON,
+		UpstreamProtocol:          modelcheckprotocol.ProtocolOpenAIResponses,
+		UpstreamEndpointMode:      modelcheckprotocol.EndpointModeResponsesJSON,
 	}
 }
 
@@ -385,7 +385,7 @@ func TestW1RunTrustedComparisonComparisonModeRejectedBeforeHTTP(t *testing.T) {
 	comparisonTransport := &w1FamilyTransport{inner: &wlEchoTransport{}}
 	target := w1TrustedSuite("https://w1-mode-trusted-target.example", "gpt-6-luna", targetTransport)
 	comparison := w1TrustedSuite("https://w1-mode-trusted-comparison.example", "gpt-6-luna", comparisonTransport)
-	comparison.EndpointMode = modelcheckprofile.EndpointModeChatJSON
+	comparison.EndpointMode = modelcheckprotocol.EndpointModeChatJSON
 	_, err := RunTrustedComparison(context.Background(), target, comparison, time.Second)
 	if err == nil || !strings.Contains(err.Error(), "does not match protocol") {
 		t.Fatalf("对照模式不匹配必须 fail-closed: %v", err)

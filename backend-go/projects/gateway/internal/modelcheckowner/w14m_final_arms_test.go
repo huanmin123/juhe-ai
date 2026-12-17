@@ -94,7 +94,7 @@ func TestW14MBusinessEnforcementArms(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys-1", RunID: "w14m-run", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", PolicyRevision: "4", AccountConfigRevision: "3", RecoveryIntervalMinutes: 15, Score: 10, Threshold: 82, Action: "fallback", Message: strings.Repeat("m", 1200)}
+	input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys-1", RunID: "w14m-run", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", PolicyRevision: "4", AccountConfigRevision: "3", RecoveryIntervalMinutes: 15, Score: 10, ScoreAvailable: true, Threshold: 82, Action: "fallback", Message: strings.Repeat("m", 1200)}
 
 	t.Run("accountUpdateError", func(t *testing.T) {
 		db, fp := w14mFailDB(t, ddl)
@@ -134,27 +134,6 @@ func TestW14MSchedulerExecutorMuxArms(t *testing.T) {
 	}}
 	if err := bad.Execute(ctx, ScheduleTask{Kind: SchedulerScheduled, Payload: []byte("{bad")}); err == nil || !strings.Contains(err.Error(), "decode J3b scheduler payload") {
 		t.Fatalf("err = %v", err)
-	}
-}
-
-// ---- store：token 基线激活错误臂 ----
-
-func TestW14MTokenBaselineActivationArms(t *testing.T) {
-	ctx := context.Background()
-	db, fp := w14mFailDB(t, j3bRuntimeFixtureDDLs())
-	store := &Store{db: db, schema: j3bTestSchema}
-	input := TokenInterceptBaselineActivation{
-		CohortKeyHMAC:            "hmac-sha256-v1:" + strings.Repeat("a", 64),
-		RequestedModel:           "gpt-5.6-sol",
-		TokenizerVersion:         "tok-v1",
-		ProbeSetVersion:          "probe-v1",
-		BaselineVersion:          2,
-		StrongThresholdIntercept: 128,
-	}
-	fp.arm("SET version_status='active'")
-	defer fp.disarm()
-	if err := store.ActivateTokenInterceptBaseline(ctx, input); err == nil {
-		t.Fatal("激活更新注入应报错")
 	}
 }
 

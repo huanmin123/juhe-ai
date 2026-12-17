@@ -379,8 +379,8 @@ func TestWBStoreListHealthSyncRetriesFilters(t *testing.T) {
 			t.Fatalf("重试事实不完整: %+v", retry)
 		}
 	}
-	if len(ids) != 2 || ids[0] != "run-full" || ids[1] != "run-quick" {
-		t.Fatalf("重试清单=%v, 只允许 quick 失败与 formed 完整失败（id 升序）", ids)
+	if len(ids) != 3 || ids[0] != "run-full" || ids[1] != "run-not-formed" || ids[2] != "run-quick" {
+		t.Fatalf("重试清单=%v, full/quick 同口径质量失败均应进入重试（id 升序）", ids)
 	}
 	if _, err := store.ListHealthSyncRetries(context.Background(), 0); err == nil {
 		t.Fatal("非法 limit 必须报错")

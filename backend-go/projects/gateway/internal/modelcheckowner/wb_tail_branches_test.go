@@ -71,7 +71,7 @@ func TestWBTrustAggregationHelpers(t *testing.T) {
 }
 
 func wbValidTrustReport() TrustReport {
-	return TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", UsageIntegrityStatus: "consistent", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceCoverage: 80, TrustScore: 0.9, TrustFormed: true}
+	return TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceCoverage: 80, TrustScore: 0.9, TrustFormed: true}
 }
 
 // ProjectTrust 契约：收据去重、游标单调推进、最新读模型只在更新时改写；

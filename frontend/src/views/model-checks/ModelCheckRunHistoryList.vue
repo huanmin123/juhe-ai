@@ -121,7 +121,7 @@
           <span v-else class="level-pending">—</span>
         </template>
         <template v-else-if="column.key === 'model'">
-          {{ modelText(record.model) }}
+          {{ record.model }}
         </template>
         <template v-else-if="column.key === 'profile'">
           <a-tag :color="profileColor(record.profile)">{{ profileText(record.profile) }}</a-tag>
@@ -150,7 +150,7 @@
           <div class="model-check-mobile-tags">
             <a-tag>{{ targetTypeText(record.targetType) }}</a-tag>
             <a-tag color="geekblue"><ProviderIcon :provider-code="record.providerCode" :name="providerText(record.providerCode)" :size="14" /> {{ providerText(record.providerCode) }}</a-tag>
-            <a-tag>{{ modelText(record.model) }}</a-tag>
+            <a-tag>{{ record.model }}</a-tag>
             <a-tag :color="profileColor(record.profile)">{{ profileText(record.profile) }}</a-tag>
             <a-tag :color="triggerKindColor(record.triggerKind)">{{ triggerKindText(record.triggerKind) }}</a-tag>
             <a-tag v-if="record.status === 'completed'" :color="levelColor(record.level)">{{ levelText(record.level) }}</a-tag>
@@ -160,7 +160,7 @@
           <div class="model-check-mobile-grid">
             <div class="model-check-mobile-metric">
               <span>得分</span>
-              <strong>{{ record.status === 'completed' ? `${record.score} / ${record.maxScore}` : '— / ' + record.maxScore }}</strong>
+              <strong>{{ runScoreText(record) }}</strong>
             </div>
             <div class="model-check-mobile-metric">
               <span>耗时</span>
@@ -197,18 +197,17 @@ import type { PrincipalSelection } from '@/shared/principalLabelCache'
 import type {
   ModelCheckLevel,
   ModelCheckModel,
-  ModelCheckOption,
   ModelCheckRunListItem,
   ModelCheckStatus,
   ModelCheckTriggerKind,
   SystemAccountPrincipalSummary
 } from '@/types/domain'
+import { modelCheckRunScoreText } from './modelCheckDisplay'
 import {
   formatModelCheckDuration as formatDuration,
   levelColor,
   levelText,
   modelCheckLevelOptions as levelOptions,
-  modelCheckModelText,
   modelCheckStatusOptions as statusOptions,
   providerText,
   profileColor,
@@ -233,7 +232,7 @@ export interface ModelCheckRunHistoryFilters {
   triggerKind?: ModelCheckTriggerKind
 }
 
-const props = defineProps<{
+defineProps<{
   filters: ModelCheckRunHistoryFilters
   historyTargetOptions: SelectOption[]
   historyTargetOptionsLoading: boolean
@@ -245,7 +244,6 @@ const props = defineProps<{
   runs: ModelCheckRunListItem[]
   selectedHistoryTargetAccount?: AccountSelection
   submitting: boolean
-  supportedModels: ModelCheckOption[]
   systemAccountFilter: string
   systemAccountFilterSelection?: PrincipalSelection
   systemAccountOptionsLoading: boolean
@@ -321,8 +319,10 @@ function selectStringValue(value: SelectValue): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-function modelText(value: string) {
-  return modelCheckModelText(value, props.supportedModels)
+// 得分列走共享展示判定：仅 scoreAvailable && maxScore>0 显示 `score / maxScore`，
+// 无分显示“未计分”，未完成/占位显示“—”，绝不输出 `0 / 0`。
+function runScoreText(record: ModelCheckRunListItem): string {
+  return modelCheckRunScoreText(record)
 }
 </script>
 

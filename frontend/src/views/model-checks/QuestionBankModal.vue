@@ -417,8 +417,8 @@ const testAccountSelectOptions = computed(() => testAccountOptions.value
 
 const selectedTestAccountProfile = computed(() => testAccountProfilesById.value[testAccountId.value])
 
-// 模型候选仅来自当前账户：profile 已带 modelCheckModels 直接用；尚未按需补拉时
-// modelCheckModelsForAccount 回退能力规则目录，补拉完成后收敛为账户真实候选。
+// 模型候选仅来自当前账户定点补拉的 modelCheckModels（无静态目录回退）：
+// 尚未按需补拉时为空候选，补拉完成后展示账户真实候选。
 const testModelOptions = computed(() => modelCheckModelsForAccount(selectedTestAccountProfile.value)
   .map((model) => ({ label: model, value: model })))
 

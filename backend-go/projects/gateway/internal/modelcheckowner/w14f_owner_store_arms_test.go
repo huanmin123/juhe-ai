@@ -1,8 +1,8 @@
 package modelcheckowner
 
-// w14f_owner_store_arms_test.go：store/input/outcome/query/durable/
-// model_limits/config 的剩余错误臂与过滤分支。复用 w13g2 的失败注入驱动
-// （w13g2McFailStore）与 wb 的内存库（wbOpenPGDB + runtimeTestDDL）。
+// w14f_owner_store_arms_test.go：store/input/outcome/query/durable/config
+// 的剩余错误臂与过滤分支。复用 w13g2 的失败注入驱动（w13g2McFailStore）与
+// wb 的 PG 夹具库（wbOpenPGDB + runtimeTestDDL）。
 
 import (
 	"context"
@@ -33,71 +33,6 @@ func TestW14fOwnerCheckSchemaArms(t *testing.T) {
 	if err := store.CheckSchema(context.Background()); err == nil ||
 		!strings.Contains(err.Error(), "missing columns") {
 		t.Fatalf("缺列应报错: %v", err)
-	}
-}
-
-// ---- ActivateTokenInterceptBaseline 事务臂 ----
-
-func w14fBaselineActivation() TokenInterceptBaselineActivation {
-	return TokenInterceptBaselineActivation{
-		CohortKeyHMAC: "hmac-sha256-v1:" + strings.Repeat("a", 64), RequestedModel: "gpt-5.6-sol", TokenizerVersion: "tok-v1",
-		ProbeSetVersion: "probe-v1", BaselineVersion: 3, StrongThresholdIntercept: 0.4,
-		CalibrationNote: "w14f 校准记录",
-	}
-}
-
-const w14fBaselineDDL = `CREATE TABLE model_token_intercept_baseline_versions (
-	cohort_key_hmac TEXT NOT NULL, requested_model TEXT NOT NULL, tokenizer_version TEXT NOT NULL,
-	probe_set_version TEXT NOT NULL, baseline_version INTEGER NOT NULL, version_status TEXT NOT NULL,
-	evidence_status TEXT NOT NULL, independent_source_count INTEGER NOT NULL, q90_intercept REAL,
-	strong_threshold_intercept REAL NOT NULL DEFAULT 0, strong_gate_enabled INTEGER NOT NULL DEFAULT 0,
-	calibration_note TEXT, updated_at TEXT, PRIMARY KEY (cohort_key_hmac, requested_model, tokenizer_version, probe_set_version, baseline_version))`
-
-func w14fInsertBaseline(t *testing.T, db *sql.DB, status, evidence string, independent int, q90 any) {
-	t.Helper()
-	_, err := db.Exec(`INSERT INTO model_token_intercept_baseline_versions
-		(cohort_key_hmac,requested_model,tokenizer_version,probe_set_version,baseline_version,version_status,evidence_status,independent_source_count,q90_intercept)
-		VALUES (?, 'gpt-5.6-sol','tok-v1','probe-v1',3,?,?,?,?)`, "hmac-sha256-v1:"+strings.Repeat("a", 64), status, evidence, independent, q90)
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestW14fOwnerActivateBaselineArms(t *testing.T) {
-	ctx := context.Background()
-	s, fp := w13g2McFailStore(t)
-	if _, err := s.db.Exec(j3bQualifyDDL(w14fBaselineDDL)); err != nil {
-		t.Fatal(err)
-	}
-	// 候选读取失败（failpoint）。
-	fp.arm("FROM model_token_intercept_baseline_versions")
-	if err := s.ActivateTokenInterceptBaseline(ctx, w14fBaselineActivation()); err == nil ||
-		!strings.Contains(err.Error(), "read candidate version") {
-		t.Fatalf("候选读取失败应报错: %v", err)
-	}
-	fp.disarm()
-	// 候选不存在 → 冲突。
-	if err := s.ActivateTokenInterceptBaseline(ctx, w14fBaselineActivation()); !errors.Is(err, ErrTokenInterceptBaselineConflict) {
-		t.Fatalf("候选不存在应冲突: %v", err)
-	}
-	// 候选不合格（independent < 10）。
-	w14fInsertBaseline(t, s.db, "calibration_pending", "stable", 3, 0.1)
-	if err := s.ActivateTokenInterceptBaseline(ctx, w14fBaselineActivation()); !errors.Is(err, ErrTokenInterceptBaselineConflict) {
-		t.Fatalf("不合格候选应冲突: %v", err)
-	}
-	// 候选合格：退役旧版本失败。
-	if _, err := s.db.Exec(`UPDATE model_token_intercept_baseline_versions SET independent_source_count=12 WHERE version_status='calibration_pending'`); err != nil {
-		t.Fatal(err)
-	}
-	fp.arm("SET version_status='retired'")
-	if err := s.ActivateTokenInterceptBaseline(ctx, w14fBaselineActivation()); err == nil ||
-		!strings.Contains(err.Error(), "retire active version") {
-		t.Fatalf("退役失败应报错: %v", err)
-	}
-	fp.disarm()
-	// 合格候选激活成功。
-	if err := s.ActivateTokenInterceptBaseline(ctx, w14fBaselineActivation()); err != nil {
-		t.Fatalf("合格候选应激活成功: %v", err)
 	}
 }
 
@@ -324,27 +259,7 @@ func TestW14fOwnerDurableErrorArms(t *testing.T) {
 	}
 }
 
-// ---- model limits / config ----
-
-func TestW14fOwnerModelLimitsArms(t *testing.T) {
-	// 目标 schema（设计 §3）：容量快照读 models 单表（vendor_code/upstream_model）。
-	ddl := []string{`CREATE TABLE models (id TEXT, vendor_code TEXT, upstream_model TEXT, scope TEXT DEFAULT 'builtin', status TEXT, catalog_visible BOOLEAN, max_input_tokens INTEGER, context_window_tokens INTEGER)`}
-	db := wbOpenPGDB(t, ddl)
-	limits := &VersionedModelLimits{db: db}
-	// 未知模型 → not found。
-	if _, err := limits.MaxInputTokens("openai", "w14f-missing", ""); err == nil ||
-		!strings.Contains(err.Error(), "not found") {
-		t.Fatalf("未知模型应报错: %v", err)
-	}
-	// limit 非法（0）→ invalid。
-	if _, err := db.Exec(`INSERT INTO models (id, vendor_code, upstream_model, status, catalog_visible, max_input_tokens, context_window_tokens) VALUES ('w14f-zero','openai','w14f-zero','active',TRUE,0,0)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := limits.MaxInputTokens("openai", "w14f-zero", ""); err == nil ||
-		!strings.Contains(err.Error(), "invalid") {
-		t.Fatalf("非法 limit 应报错: %v", err)
-	}
-}
+// ---- config ----
 
 func TestW14fOwnerLoadConfigNilGetenv(t *testing.T) {
 	// nil getenv 应回落 os.Getenv；宿主注入合法 URL 保证加载成功（2026-10-24

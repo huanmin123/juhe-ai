@@ -51,7 +51,7 @@ func TestWProbeHooksFirePerProbeInOrder(t *testing.T) {
 	for index := 0; index < len(sequence); index += 2 {
 		startedKeys = append(startedKeys, sequence[index].payload.ItemKey)
 	}
-	expected := []string{"protocol_basic", "structured_output", "tool_calling", "identity_selfreport", "identity_selfreport", "identity_extraction", "identity_extraction", "identity_anchor"}
+	expected := []string{"protocol_basic", "identity_selfreport", "identity_selfreport", "identity_extraction", "identity_extraction", "identity_anchor"}
 	if !reflect.DeepEqual(startedKeys, expected) {
 		t.Fatalf("started itemKeys=%v 期望=%v", startedKeys, expected)
 	}

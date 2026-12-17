@@ -6,231 +6,112 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // Evaluation is credential-free evidence suitable for durable projection.
+// 2026-12-17 通用化契约：模型检测不再逐项打分——题库是唯一质量分（owner 侧
+// 聚合），探针层只输出 Kind/Status/Evidence；Evidence 保留通用模型匹配/输出
+// 匹配/请求失败/重试/超时等证据。所有 Evaluate* 不得输出任何数值
+// score/maxScore 键。
 type Evaluation struct {
 	Kind     string
 	Status   string
-	Score    int
-	MaxScore int
 	Evidence map[string]any
 }
 
-// 探针家族规范满分（评分契约单源）：本文件的 Evaluate* 与超时处罚分母映射
-// timeoutFamilyMaxScore 共用同一组常量，防止字面量漂移。满分锚定在其他实现
-// 文件的家族（identityprobe/behavior/longcontext/stability）也在此登记常量，
-// 供 timeoutFamilyMaxScore 引用；改动这些家族的满分时必须同步本处。
-const (
-	ProbeMaxScoreProtocolBasic    = 10
-	ProbeMaxScoreStream           = 15 // protocol_stream / responses_stream 共用
-	ProbeMaxScoreStructuredOutput = 15
-	ProbeMaxScoreToolCalling      = 15
-	ProbeMaxScoreUsageShape       = 10
-	ProbeMaxScoreIdentityAnchor   = 10 // 满分锚定 identityprobe.go
-	ProbeMaxScoreStability        = 15 // 满分锚定 stability.go
-	ProbeMaxScoreBehaviorProbe    = 35 // 满分锚定 behavior.go
-	ProbeMaxScoreLongContext      = 15 // 满分锚定 longcontext.go
-)
+// ProtocolBasicExpectedOutput 是 protocol_basic 的固定回复契约（设计 §5.2）。
+const ProtocolBasicExpectedOutput = "OK-MODEL-CHECK"
 
-// timeoutFamilyMaxScore 返回非题库家族超时项进入归一化分母的规范满分
-// （超时处罚契约：开关开启时非题库超时项进分母、得 0 分）。家族失败项按
-// requestFailure 约定不带满分（MaxScore=0），summary 据此取规范值。取值与
-// 各 Evaluate* 的 MaxScore 原值一一对应；"responses_basic" 与 protocol_basic
-// 同为 10（owner 核心探针清单中的别名，探针层 basic 项恒为 protocol_basic）。
-// 证据性家族（sampling_statistics、identity_selfreport、identity_extraction）
-// 与动态满分家族（token_integrity）规范分值为 0，未知 Kind 一律 0：这些超时
-// 项不稀释分数，但 failed 计数与 unavailable 处罚触发链路照常生效。
-func timeoutFamilyMaxScore(kind string) int {
-	switch kind {
-	case "protocol_basic", "responses_basic":
-		return ProbeMaxScoreProtocolBasic
-	case "protocol_stream", "responses_stream":
-		return ProbeMaxScoreStream
-	case "structured_output":
-		return ProbeMaxScoreStructuredOutput
-	case "tool_calling":
-		return ProbeMaxScoreToolCalling
-	case "usage_shape":
-		return ProbeMaxScoreUsageShape
-	case "identity_anchor":
-		return ProbeMaxScoreIdentityAnchor
-	case "stability":
-		return ProbeMaxScoreStability
-	case "behavior_probe":
-		return ProbeMaxScoreBehaviorProbe
-	case "long_context":
-		return ProbeMaxScoreLongContext
-	default:
-		return 0
-	}
-}
+// ProtocolStreamExpectedOutput 是 SSE 模式 protocol_stream 的固定回复契约。
+const ProtocolStreamExpectedOutput = "STREAM-OK"
 
 func EvaluateBasic(result Result, expectedModel string) Evaluation {
 	if !result.Success {
-		return requestFailureEvaluation("protocol_basic", result, expectedModel, ProbeMaxScoreProtocolBasic)
+		return requestFailureEvaluation("protocol_basic", result, expectedModel)
 	}
 	responseModel, matched, modelMismatch := matchProbeResponseModel(result, expectedModel)
-	outputMatches := strings.TrimSpace(result.Output) == "OK-MODEL-CHECK"
-	score := 0
-	if modelMismatch {
-		// Keep the Node oracle's reduced mismatch score. A valid response
-		// shape is still diagnostic evidence, but it must not retain normal
-		// model-identity credit.
-		if outputMatches {
-			score = 1
-		}
-	} else {
-		if matched {
-			score += 3
-		}
-		if outputMatches {
-			score += 7
-		}
-	}
-	status := "failed"
-	if result.Success && modelMismatch {
-		status = "failed"
-	} else if result.Success && matched && outputMatches {
-		status = "passed"
-	} else if result.Success && score >= 3 {
-		status = "warning"
-	}
+	outputMatches := strings.TrimSpace(result.Output) == ProtocolBasicExpectedOutput
 	evidence := probeModelEvidence(result, expectedModel, responseModel, matched, modelMismatch)
 	evidence["success"], evidence["outputMatches"] = result.Success, outputMatches
-	return withRetryEvidence(Evaluation{Kind: "protocol_basic", Status: status, Score: score, MaxScore: ProbeMaxScoreProtocolBasic, Evidence: evidence}, result)
+	// 状态矩阵（设计 §5.2/§6，消费方固定按此定级）：
+	//   - passed：完整 200 且模型匹配 + 固定输出；
+	//   - failed + modelMismatch：完整 200 的模型冲突（硬异常证据，success 恒
+	//     true、responseModel 非空）；
+	//   - warning：完整 200、success=true 的中性门失败——模型匹配但输出不符
+	//     固定文本，或模型字段缺失但输出匹配；
+	//   - 其余完整 200 非 mismatch 失败（内容/解析/模型缺失且输出不符）：failed。
+	//   - 请求失败/非 200/不完整/terminal/模型不可用：requestFailureEvaluation
+	//     的 skipped + requestFailure（核心传输不可用）。
+	status := "failed"
+	switch {
+	case modelMismatch:
+		status = "failed"
+	case matched && outputMatches:
+		status = "passed"
+	case outputMatches || matched:
+		status = "warning"
+	}
+	return withRetryEvidence(Evaluation{Kind: "protocol_basic", Status: status, Evidence: evidence}, result)
 }
 
 // EvaluateProtocolStream evaluates the independent STREAM-OK probe that is
 // issued when the resolved account health-check mode is streaming. It is kept
 // separate from the basic probe: a successful basic response does not prove
 // that the provider can emit the stream framing required by the target.
-func EvaluateProtocolStream(result Result, expectedModel string, protocol modelcheckprofile.Protocol) Evaluation {
+//
+// 状态矩阵（设计 §5.2）：完整 200 且 STREAM-OK 匹配 + 无 modelMismatch =>
+// passed；完整 200 且 modelMismatch => failed（硬异常证据，success 恒 true）；
+// 完整 200 内容/格式/终态结构失败（无 modelMismatch）=> failed/warning（辅助
+// 失败，不硬异常、不停顿）；skipped/requestFailure/terminal => 核心传输不可用。
+func EvaluateProtocolStream(result Result, expectedModel string, protocol modelcheckprotocol.Protocol) Evaluation {
 	kind := "protocol_stream"
-	if protocol == modelcheckprofile.ProtocolOpenAIResponses {
+	if protocol == modelcheckprotocol.ProtocolOpenAIResponses {
+		// Responses 历史别名：仅 SSE 模式语义下保留，供 owner 聚合与窄谓词识别。
 		kind = "responses_stream"
 	}
 	if !result.Success {
-		return requestFailureEvaluation(kind, result, expectedModel, ProbeMaxScoreStream)
+		return requestFailureEvaluation(kind, result, expectedModel)
 	}
 	responseModel, matchedModel, modelMismatch := matchProbeResponseModel(result, expectedModel)
-	outputMatches := strings.TrimSpace(result.Output) == "STREAM-OK"
-	score := 0
-	if modelMismatch {
-		score = 4
-		if outputMatches {
-			score++
-		}
-	} else {
-		score = 8
-		if matchedModel {
-			score += 3
-		}
-		if outputMatches {
-			score += 4
-		}
-	}
+	outputMatches := strings.TrimSpace(result.Output) == ProtocolStreamExpectedOutput
+	evidence := probeModelEvidence(result, expectedModel, responseModel, matchedModel, modelMismatch)
+	evidence["success"], evidence["expectedOutput"], evidence["outputMatches"] = result.Success, ProtocolStreamExpectedOutput, outputMatches
 	status := "failed"
-	if !modelMismatch && score >= 13 {
+	switch {
+	case modelMismatch:
+		status = "failed"
+	case matchedModel && outputMatches:
 		status = "passed"
-	} else if !modelMismatch && score >= 8 {
+	case outputMatches || matchedModel:
+		// 模型字段缺失但输出匹配，或模型匹配但输出不符固定文本：中性辅助失败。
 		status = "warning"
 	}
-	evidence := probeModelEvidence(result, expectedModel, responseModel, matchedModel, modelMismatch)
-	evidence["success"], evidence["expectedOutput"], evidence["outputMatches"] = result.Success, "STREAM-OK", outputMatches
-	return withRetryEvidence(Evaluation{Kind: kind, Status: status, Score: score, MaxScore: ProbeMaxScoreStream, Evidence: evidence}, result)
+	return withRetryEvidence(Evaluation{Kind: kind, Status: status, Evidence: evidence}, result)
 }
 
 // EvaluateStream is retained as the Responses-specific convenience used by
 // callers that do not need to select a protocol item type.
 func EvaluateStream(result Result, expectedModel string) Evaluation {
-	return EvaluateProtocolStream(result, expectedModel, modelcheckprofile.ProtocolOpenAIResponses)
-}
-
-func EvaluateStructured(result Result, expectedModel string) Evaluation {
-	if !result.Success {
-		return requestFailureEvaluation("structured_output", result, expectedModel, ProbeMaxScoreStructuredOutput)
-	}
-	value := safeStructured(parseJSONObject(result.Output))
-	valid := value["status"] == "ok" && value["value"] == float64(7)
-	responseModel, matched, modelMismatch := matchProbeResponseModel(result, expectedModel)
-	score := 0
-	if modelMismatch {
-		score = 4
-		if valid {
-			score++
-		}
-	} else {
-		if result.Success {
-			score = 8
-		}
-		if matched {
-			score += 3
-		}
-		if valid {
-			score += 4
-		}
-	}
-	status := "failed"
-	if modelMismatch {
-		status = "failed"
-	} else if matched && score >= 13 {
-		status = "passed"
-	} else if score >= 8 {
-		status = "warning"
-	}
-	evidence := probeModelEvidence(result, expectedModel, responseModel, matched, modelMismatch)
-	evidence["success"], evidence["outputJson"], evidence["valid"] = result.Success, value, valid
-	return withRetryEvidence(Evaluation{Kind: "structured_output", Status: status, Score: score, MaxScore: ProbeMaxScoreStructuredOutput, Evidence: evidence}, result)
-}
-
-func EvaluateTool(result Result, expectedModel string) Evaluation {
-	if !result.Success {
-		return requestFailureEvaluation("tool_calling", result, expectedModel, ProbeMaxScoreToolCalling)
-	}
-	called := hasFunctionCall(result.JSON, "record_model_check")
-	responseModel, matched, modelMismatch := matchProbeResponseModel(result, expectedModel)
-	score := 0
-	if modelMismatch {
-		score = 4
-		if called {
-			score++
-		}
-	} else {
-		if result.Success {
-			score = 8
-		}
-		if matched {
-			score += 3
-		}
-		if called {
-			score += 4
-		}
-	}
-	status := "failed"
-	if modelMismatch {
-		status = "failed"
-	} else if matched && score >= 13 {
-		status = "passed"
-	} else if score >= 8 {
-		status = "warning"
-	}
-	evidence := probeModelEvidence(result, expectedModel, responseModel, matched, modelMismatch)
-	evidence["success"], evidence["called"] = result.Success, called
-	return withRetryEvidence(Evaluation{Kind: "tool_calling", Status: status, Score: score, MaxScore: ProbeMaxScoreToolCalling, Evidence: evidence}, result)
+	return EvaluateProtocolStream(result, expectedModel, modelcheckprotocol.ProtocolOpenAIResponses)
 }
 
 func EvaluateUsage(results []Result) Evaluation {
 	for _, result := range results {
 		if result.Success && len(result.Usage) > 0 {
-			return Evaluation{Kind: "usage_shape", Status: "passed", Score: ProbeMaxScoreUsageShape, MaxScore: ProbeMaxScoreUsageShape, Evidence: map[string]any{"success": true, "usage": safeUsage(result.Usage)}}
+			return Evaluation{Kind: "usage_shape", Status: "passed", Evidence: map[string]any{"success": true, "usage": safeUsage(result.Usage)}}
 		}
 	}
 	return Evaluation{Kind: "usage_shape", Status: "skipped", Evidence: map[string]any{"evidenceInsufficient": true, "excludedFromScoring": true}}
 }
 
-func requestFailureEvaluation(kind string, result Result, expectedModel string, maxScore int) Evaluation {
+// requestFailureEvaluation keeps the request-failure convention: skipped with
+// request-failure evidence for every transport-boundary failure (HTTP 非 200、
+// 200 不完整/超限/模型不可用、terminal 等)。完整读取的 HTTP 200 质量失败按
+// 既有剥离规则剥掉 requestFailure/excludedFromScoring/evidenceInsufficient
+// 输出 failed：success 保留 true（完整 200 读取成功的事实），requestFailure
+// 不置位，下游据此按基础内容门继续而不是判核心传输不可用。
+func requestFailureEvaluation(kind string, result Result, expectedModel string) Evaluation {
 	evidence := map[string]any{
 		"success":              false,
 		"requestFailure":       true,
@@ -259,16 +140,19 @@ func requestFailureEvaluation(kind string, result Result, expectedModel string, 
 	}
 	// BUG-0292：Incomplete 200 属传输面失败，保持 skipped + 请求失败证据
 	// 路径（terminalFailure 由上方 isTerminalProbeFailure 分支附加，进而
-	// 触发 summary.hasTerminalCoreProbeFailure 的整轮 unavailable 口径），
-	// 不得剥离后按计分 failed 输出；本分支仅服务于完整读取 200 的质量失败。
-	// 200 响应体超过大小上限同样是传输面失败（设计 §1.2 明确不处罚），
-	// 不能因为它没有设置 Incomplete 就落入计分 failed。
+	// 触发 summary 的整轮 unavailable 口径），不得剥离后按内容 failed 输出；
+	// 本分支仅服务于完整读取 200 的质量失败。200 响应体超过大小上限同样是
+	// 传输面失败（设计 §1.2 明确不处罚），不能因为它没有设置 Incomplete 就
+	// 落入内容 failed。
 	if result.HTTPStatus == http.StatusOK && !result.Incomplete &&
 		!IsModelUnavailable(result, expectedModel) && !isResponseLimitFailure(result) {
 		delete(evidence, "requestFailure")
 		delete(evidence, "excludedFromScoring")
 		delete(evidence, "evidenceInsufficient")
-		return Evaluation{Kind: kind, Status: "failed", MaxScore: maxScore, Evidence: evidence}
+		// 完整 HTTP 200 的内容/解析/格式失败：传输读取成功（success=true），
+		// 失败属质量面；下游按 status=failed 的基础内容门/硬异常规则继续。
+		evidence["success"] = true
+		return Evaluation{Kind: kind, Status: "failed", Evidence: evidence}
 	}
 	return Evaluation{Kind: kind, Status: "skipped", Evidence: evidence}
 }
@@ -290,9 +174,9 @@ func withRetryEvidence(item Evaluation, result Result) Evaluation {
 
 // shouldExposeAttemptDetails preserves the historical evidence shape for an
 // ordinary single-attempt quality result: attempts[] is the retry timeline, and
-// emitting it for every policy-mode attempt would replace the item's score
+// emitting it for every policy-mode attempt would replace the item's evidence
 // rendering in the UI. A single phase-budget timeout or an incomplete read is
-// still worth exposing because timeoutPhase/semanticResultSeen are the new
+// still worth exposing because timeoutPhase/semanticResultSeen are the key
 // diagnostic evidence for the failure.
 func shouldExposeAttemptDetails(result Result) bool {
 	return result.RetryAttemptCount > 0 || result.TimeoutPhase != "" || result.Incomplete
@@ -331,20 +215,6 @@ func parseJSONObject(output string) map[string]any {
 	return nil
 }
 
-func safeStructured(value map[string]any) map[string]any {
-	result := make(map[string]any)
-	if value == nil {
-		return result
-	}
-	if status, ok := value["status"].(string); ok {
-		result["status"] = status
-	}
-	if number, ok := value["value"].(float64); ok {
-		result["value"] = number
-	}
-	return result
-}
-
 func safeUsage(value map[string]any) map[string]any {
 	result := make(map[string]any)
 	for _, key := range []string{"input_tokens", "output_tokens", "total_tokens", "prompt_tokens", "completion_tokens", "promptTokenCount", "candidatesTokenCount", "totalTokenCount"} {
@@ -355,54 +225,9 @@ func safeUsage(value map[string]any) map[string]any {
 	return result
 }
 
-func hasFunctionCall(payload map[string]any, name string) bool {
-	if payload == nil {
-		return false
-	}
-	for _, entry := range list(payload["output"]) {
-		record := asRecord(entry)
-		if record["type"] == "function_call" && record["name"] == name {
-			return argumentsMatch(record["arguments"])
-		}
-	}
-	for _, entry := range list(payload["choices"]) {
-		message := asRecord(asRecord(entry)["message"])
-		for _, call := range list(message["tool_calls"]) {
-			fn := asRecord(asRecord(call)["function"])
-			if fn["name"] == name && argumentsMatch(fn["arguments"]) {
-				return true
-			}
-		}
-	}
-	for _, entry := range list(payload["content"]) {
-		record := asRecord(entry)
-		if record["type"] == "tool_use" && record["name"] == name && argumentsMatch(record["input"]) {
-			return true
-		}
-	}
-	for _, candidate := range list(payload["candidates"]) {
-		content := asRecord(asRecord(candidate)["content"])
-		for _, part := range list(content["parts"]) {
-			call := asRecord(asRecord(part)["functionCall"])
-			if call["name"] == name && argumentsMatch(call["args"]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func argumentsMatch(value any) bool {
-	record := asRecord(value)
-	if record == nil {
-		record = parseJSONObject(asText(value))
-	}
-	return asText(record["code"]) == "ok" && record["count"] == float64(1)
-}
-
-// matchProbeResponseModel mirrors Node's configured-mapping contract. A
-// response may legitimately echo either the mapped upstream model or the
-// public request model when Business explicitly configured that mapping.
+// matchProbeResponseModel mirrors the configured-mapping contract. A response
+// may legitimately echo either the mapped upstream model or the public request
+// model when Business explicitly configured that mapping.
 func matchProbeResponseModel(result Result, expectedModel string) (responseModel string, matched, mismatch bool) {
 	responseModel = strings.TrimSpace(result.ObservedModel)
 	if responseModel == "" {

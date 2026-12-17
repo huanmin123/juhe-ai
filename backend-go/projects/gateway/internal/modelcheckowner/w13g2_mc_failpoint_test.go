@@ -363,22 +363,6 @@ func TestW13g2McFailpointCoreArms(t *testing.T) {
 		}
 	})
 
-	t.Run("activateTokenInterceptBaseline", func(t *testing.T) {
-		fp.arm("model_token_intercept_baselines")
-		defer fp.disarm()
-		if err := s.ActivateTokenInterceptBaseline(ctx, TokenInterceptBaselineActivation{
-			CohortKeyHMAC: "hmac", RequestedModel: "m", TokenizerVersion: "t",
-			ProbeSetVersion: "p", BaselineVersion: 1, StrongThresholdIntercept: 0.5,
-		}); err == nil {
-			t.Fatalf("应失败")
-		}
-	})
-
-	t.Run("ensureHealthRetryTasks", func(t *testing.T) {
-		fp.arm("EnsureHealthRetryTasks placeholder")
-		defer fp.disarm()
-	})
-
 	t.Run("projectTrust", func(t *testing.T) {
 		fp.arm("INSERT INTO model_trust_observation_receipts")
 		defer fp.disarm()

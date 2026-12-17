@@ -87,8 +87,7 @@ func TestHostMountRejectsUnreadyAndPreservesStablePaths(t *testing.T) {
 }
 
 func TestHostMountScopedClonesOwnerHandlerAndForcesSelfScope(t *testing.T) {
-	baseline := &fakeBaselineActivator{}
-	owner := &HTTPHandler{Service: fakeRunService{}, Active: modelcheckactive.NewRegistry(), Baseline: baseline, Build: func(context.Context, string, RunCommand) (RunRequest, error) {
+	owner := &HTTPHandler{Service: fakeRunService{}, Active: modelcheckactive.NewRegistry(), Build: func(context.Context, string, RunCommand) (RunRequest, error) {
 		return RunRequest{TargetID: "account", Model: "gpt-5.6", Profile: "quick"}, nil
 	}}
 	host := &Host{Handler: owner}
@@ -113,10 +112,11 @@ func TestHostMountScopedClonesOwnerHandlerAndForcesSelfScope(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"targetId":"self-target"`) {
 		t.Fatalf("self mount must force actor scope: status=%d body=%s", response.Code, response.Body.String())
 	}
+	// 退役的 Token 基线激活路由不复存在：自助面命中统一 404，不暴露管理动作。
 	activation := httptest.NewRecorder()
-	mux.ServeHTTP(activation, httptest.NewRequest(http.MethodPost, "/__aisys__/api/my-model-checks/token-intercept-baselines/activate", strings.NewReader(`{"cohortKeyHmac":"hmac-sha256-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","requestedModel":"gpt-5.6","tokenizerVersion":"o200k_base@1","probeSetVersion":"probe-v1","baselineVersion":2,"strongThresholdIntercept":128,"calibrationNote":"calibrated"}`)))
-	if activation.Code != http.StatusForbidden || baseline.input.BaselineVersion != 0 {
-		t.Fatalf("self mount must reject administrator-only baseline activation: status=%d body=%s input=%+v", activation.Code, activation.Body.String(), baseline.input)
+	mux.ServeHTTP(activation, httptest.NewRequest(http.MethodPost, "/__aisys__/api/my-model-checks/token-intercept-baselines/activate", strings.NewReader(`{}`)))
+	if activation.Code != http.StatusNotFound {
+		t.Fatalf("self mount must not expose retired baseline route: status=%d body=%s", activation.Code, activation.Body.String())
 	}
 	if owner.AllowCrossAccount || owner.ForceActorScope {
 		t.Fatal("scoped mount must not mutate host handler")

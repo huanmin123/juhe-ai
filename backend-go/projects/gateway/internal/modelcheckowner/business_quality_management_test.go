@@ -14,7 +14,7 @@ func TestBusinessQualityManagerPolicyAndScheduleCAS(t *testing.T) {
 	defer db.Close()
 	for _, ddl := range []string{
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT NOT NULL DEFAULT 'active')`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,credentials_encrypted TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT NOT NULL DEFAULT 'active')`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,protocol_surface_code TEXT,base_url TEXT,enabled INTEGER)`,
 		// v27：支持项自持 (upstream_model,match_mode)，映射以 target_supported_model_id
 		// 复合外键指向支持项；计划校验读 exact 支持项，不再触碰 models 目录表。
@@ -27,7 +27,7 @@ func TestBusinessQualityManagerPolicyAndScheduleCAS(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,status) VALUES ('acct','sys','Primary account','gpt','conn-acct','active')`)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,status) VALUES ('acct','sys','Primary account','gpt','conn-acct','responses_json',?,'active')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_json"]}`))
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct','acct','gpt_openai_v1','https://quality.invalid/v1', 1)`)
 	// v27：计划校验按 exact 支持项解析模型，未声明的模型 fail closed。
 	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`)
@@ -35,6 +35,8 @@ func TestBusinessQualityManagerPolicyAndScheduleCAS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 凭据解密密钥与业务源同一装配：计划准入需校验账户凭据信封。
+	m.SetCredentialSecret("secret")
 	policy, err := m.Policy(context.Background(), "sys")
 	if err != nil {
 		t.Fatal(err)

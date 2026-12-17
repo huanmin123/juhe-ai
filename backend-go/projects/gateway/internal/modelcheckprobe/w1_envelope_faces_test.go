@@ -12,7 +12,7 @@ import (
 	"time"
 
 	modelcheckprobe "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountquality"
 	exactkeyprobe "github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
@@ -172,10 +172,10 @@ func w1RunF3(t *testing.T, form string) w1CapturedFace {
 	switch form {
 	case "C":
 		request, err = modelcheckprobe.BuildBasicForEndpointMode(
-			modelcheckprofile.ProtocolOpenAIResponses,
+			modelcheckprotocol.ProtocolOpenAIResponses,
 			w1CrossFaceModel,
 			"w1 cross-face probe challenge",
-			string(modelcheckprofile.EndpointModeResponsesSSE),
+			string(modelcheckprotocol.EndpointModeResponsesSSE),
 		)
 	default:
 		t.Fatalf("F3 has no configured cross-face request for form %q", form)

@@ -134,7 +134,7 @@ func TestSchedulerRunExecutorFailsClosedWithoutRecoveryCAS(t *testing.T) {
 	}
 }
 
-func TestSchedulerRecoveryRequiresFormedEvidenceAndTrust(t *testing.T) {
+func TestSchedulerRecoveryRequiresCompleteAvailableScore(t *testing.T) {
 	var passed []bool
 	runner := &schedulerRunnerStub{}
 	executor := &SchedulerRunExecutor{
@@ -153,11 +153,10 @@ func TestSchedulerRecoveryRequiresFormedEvidenceAndTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(passed) != 1 || passed[0] {
-		t.Fatalf("missing evidence/trust must keep account isolated: %#v", passed)
+		t.Fatalf("missing durable score keys must keep account isolated: %#v", passed)
 	}
-	// A runtime result carrying formed/trusted evidence but a low score must
-	// keep the account isolated.
-	runner.resultData = map[string]any{"evidenceFormed": true, "trustFormed": true, "score": 69, "level": "success"}
+	// 低分：分数可用且完整，但未达冻结阈值，保持隔离。
+	runner.resultData = map[string]any{"score": 69, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "success", "hardFailure": false}
 	encoded, _ = json.Marshal(base)
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: encoded}); err != nil {
 		t.Fatal(err)
@@ -165,28 +164,38 @@ func TestSchedulerRecoveryRequiresFormedEvidenceAndTrust(t *testing.T) {
 	if len(passed) != 2 || passed[1] {
 		t.Fatalf("low score must keep account isolated: %#v", passed)
 	}
-	// A complete, formed/trusted quality result at the frozen threshold is
-	// eligible for the Business generation/CAS completion callback.
-	runner.resultData = map[string]any{"evidenceFormed": true, "trustFormed": true, "score": 70, "level": "success"}
+	// 完整可用分数达到冻结阈值即恢复（不再要求辅助证据 formed/trusted）。
+	runner.resultData = map[string]any{"score": 70, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "success", "hardFailure": false}
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: encoded}); err != nil {
 		t.Fatal(err)
 	}
 	if len(passed) != 3 || !passed[2] {
-		t.Fatalf("formed quality success should pass recovery: %#v", passed)
+		t.Fatalf("complete threshold score should pass recovery: %#v", passed)
 	}
-	runner.resultData = map[string]any{"evidenceFormed": true, "trustFormed": true, "score": 100, "level": "unavailable"}
+	runner.resultData = map[string]any{"score": 100, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "unavailable", "hardFailure": false}
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: encoded}); err != nil {
 		t.Fatal(err)
 	}
 	if len(passed) != 4 || passed[3] {
 		t.Fatalf("unavailable result must keep account isolated: %#v", passed)
 	}
+	// 部分判定（complete=false）或未验证不得恢复。
+	runner.resultData = map[string]any{"score": 100, "scoreAvailable": true, "scoreComplete": false, "modelCheckUnverified": false, "level": "uncertain", "hardFailure": false}
+	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: encoded}); err != nil {
+		t.Fatal(err)
+	}
+	runner.resultData = map[string]any{"score": 100, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": true, "level": "success", "hardFailure": false}
+	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: encoded}); err != nil {
+		t.Fatal(err)
+	}
+	if len(passed) != 6 || passed[4] || passed[5] {
+		t.Fatalf("partial or unverified result must keep account isolated: %#v", passed)
+	}
 }
 
-// quick 检测的恢复门槛（J3B 修复）：不要求 9 族 formed/trusted 证据，
-// 100 分且 level 正常即可解除隔离；suspicious 与 hardFailure 不放行；
-// full 无证据仍不通过。
-func TestSchedulerRecoveryQuickProfileEligibility(t *testing.T) {
+// quick/full 恢复门槛统一：不要求辅助证据 formed/trusted，完整可用分数达标
+// 即可解除隔离；suspicious、hardFailure 与 unverified 不放行。
+func TestSchedulerRecoveryProfileEligibility(t *testing.T) {
 	var passed []bool
 	runner := &schedulerRunnerStub{}
 	executor := &SchedulerRunExecutor{
@@ -201,31 +210,31 @@ func TestSchedulerRecoveryQuickProfileEligibility(t *testing.T) {
 	}
 	quick := ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "quick", ProviderCode: "openai", Threshold: 70, PenaltyAction: "quality_isolate", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "3", ProbeSetVersion: "probe-4", IdentityKey: "identity-5", OwnerID: "gateway-1", EnforcementID: "enf-1", Generation: 2, RecoveryIntervalMinutes: 10}
 	encodedQuick, _ := json.Marshal(quick)
-	// quick 100 分、无证据：通过恢复门槛。
-	runner.resultData = map[string]any{"evidenceFormed": false, "trustFormed": false, "score": 100, "level": "success", "hardFailure": false}
+	// quick 100 分、辅助证据未形成：通过恢复门槛。
+	runner.resultData = map[string]any{"evidenceFormed": false, "trustFormed": false, "score": 100, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "success", "hardFailure": false}
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: encodedQuick}); err != nil {
 		t.Fatal(err)
 	}
 	// quick suspicious：不通过。
-	runner.resultData = map[string]any{"score": 100, "level": "suspicious", "hardFailure": false}
+	runner.resultData = map[string]any{"score": 100, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "suspicious", "hardFailure": false}
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: encodedQuick}); err != nil {
 		t.Fatal(err)
 	}
 	// quick hardFailure：分数达标也不通过。
-	runner.resultData = map[string]any{"score": 100, "level": "success", "hardFailure": true}
+	runner.resultData = map[string]any{"score": 100, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "success", "hardFailure": true}
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: encodedQuick}); err != nil {
 		t.Fatal(err)
 	}
-	// full 无证据：维持 fail-closed。
+	// full 同样不因辅助证据未形成而阻断：完整可用分数达标即通过。
 	full := quick
 	full.Profile = "full"
 	encodedFull, _ := json.Marshal(full)
-	runner.resultData = map[string]any{"evidenceFormed": false, "trustFormed": false, "score": 100, "level": "success", "hardFailure": false}
+	runner.resultData = map[string]any{"evidenceFormed": false, "trustFormed": false, "score": 100, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "success", "hardFailure": false}
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: encodedFull}); err != nil {
 		t.Fatal(err)
 	}
-	if len(passed) != 4 || !passed[0] || passed[1] || passed[2] || passed[3] {
-		t.Fatalf("recovery eligibility=%#v, want [true false false false]", passed)
+	if len(passed) != 4 || !passed[0] || passed[1] || passed[2] || !passed[3] {
+		t.Fatalf("recovery eligibility=%#v, want [true false false true]", passed)
 	}
 }
 

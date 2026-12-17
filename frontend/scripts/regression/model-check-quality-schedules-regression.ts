@@ -56,7 +56,7 @@ assert.match(schedulesModalSource, /\{\{ executionStateText\(item\.executionStat
 assert.doesNotMatch(schedulesModalSource, /item\.enabled \? '运行中' : '已暂停'/, '不得再用 enabled 双值状态标签')
 assert.match(schedulesModalSource, /currentEnforcementAction === 'quality_isolate'" color="red">质量隔离中/, '质量隔离中红标必须保留')
 assert.match(schedulesModalSource, /item\.lastRunScore === null \|\| item\.lastRunScore === undefined/, '上次结果必须识别 lastRunScore 为 null 或缺失')
-assert.match(schedulesModalSource, /scoreMissing \? '-' : `\$\{item\.lastRunScore\} 分`/, '上次结果行必须显示 lastRunScore，缺失时显示 -')
+assert.match(schedulesModalSource, /scoreMissing \? '未计分' : `\$\{item\.lastRunScore\} 分`/, '上次结果行无分时必须显示未计分而不是把占位 0 当分数')
 
 // —— 立即执行：行操作 + 多选批量 ——
 assert.match(schedulesModalSource, /key: 'run-now', label: running \? '执行中' : '立即执行'/, '行操作必须包含立即执行，执行中时提示执行中')
@@ -101,9 +101,10 @@ assert.match(scopedApiSource, /api\.modelChecks\.runNowQualitySchedule\(schedule
 assert.match(scopedApiSource, /api\.myModelChecks\.runNowQualitySchedule\(scheduleId, payload\)/, '自助面 run-now 不携带 scope 参数')
 assert.match(scopedApiSource, /api\.myModelChecks\.runNowQualitySchedulesBatch\(items\)/, '自助面批量 run-now 不携带 scope 参数')
 
-// —— 详情抽屉 qualityDecision 未记录兜底 ——
+// —— 详情抽屉 qualityDecision 未记录兜底 + 无分未计分 ——
 assert.match(drawerSource, /decisionTriggeredText\(run\.qualityDecision\.triggered\)/, '判定行必须经未记录兜底')
-assert.match(drawerSource, /decisionScoreText\(run\.qualityDecision\.score, run\.qualityDecision\.threshold\)/, '分数阈值行必须经未记录兜底')
+assert.match(drawerSource, /decisionScoreText\(run\.qualityDecision\)/, '分数阈值行必须经共享展示判定（未记录/未计分/数字三态）')
+assert.match(drawerSource, /decisionCompleteText\(run\.qualityDecision\.scoreComplete\)/, '判定完整性行必须展示 scoreComplete')
 assert.match(drawerSource, /decisionActionText\(run\.qualityDecision\.configuredAction\)/, '处罚方式行必须经未记录兜底')
 assert.match(drawerSource, /decisionResultText\(run\.qualityDecision\.result\)/, '执行结果行必须经未记录兜底')
 assert.match(drawerSource, /value == null\s*\n\s*\? '未记录'/, 'qualityDecision 字段缺失（含 JSON null）必须显示未记录而非假值文案')
@@ -130,10 +131,22 @@ assert.match(formattersSource, /export function executionStateText/, 'formatters
 assert.match(formattersSource, /export function executionStateColor/, 'formatters 必须导出 executionStateColor')
 assert.match(formattersSource, /export function triggerKindText/, 'formatters 必须导出 triggerKindText')
 
-// —— 题库测试未执行兜底：新 executed 字段 + 历史空执行项数据 ——
+// —— 题库测试未执行兜底：新 executed 字段 + 历史空执行项数据 + 题库唯一质量分形状 ——
 assert.match(typesSource, /executed\?: boolean/, '题库小计类型必须包含可选 executed 字段')
+assert.match(typesSource, /score: number \| null/, '题库小计类型必须以 score=null 表达无分')
+assert.match(typesSource, /scoreAvailable\?: boolean/, '题库小计类型必须包含 scoreAvailable')
+assert.match(typesSource, /scoreComplete\?: boolean/, '题库小计类型必须包含 scoreComplete')
+assert.match(typesSource, /timeoutCoreUnavailableException\?: boolean/, 'qualityDecision 类型必须支持超时不可用例外资格键')
+assert.match(typesSource, /timeoutPenaltyTriggered\?: boolean/, 'qualityDecision 类型必须保留审计布尔 timeoutPenaltyTriggered')
+assert.match(typesSource, /scoreBasis\?: 'custom_quiz' \| ''/, 'qualityDecision 类型必须支持分数来源 scoreBasis')
 assert.match(formattersSource, /value\.executed === false/, '题库小计必须优先消费后端 executed=false 事实')
 assert.match(formattersSource, /items\.some\(\(item\) => item\.verdict === 'passed' \|\| item\.verdict === 'failed'\)/, '历史数据无 executed 字段时必须以 passed/failed 判定兜底（unavailable 全请求失败形态同为未执行）')
-assert.match(drawerSource, /quizSummary\.executed === false \? '未执行题库测试'/, '题库未执行时小计必须显示未执行而非 31/31 满分误导')
+assert.match(drawerSource, /<a-tag v-if="quizState === 'not_reached'" color="default">未执行<\/a-tag>/, '题库未执行时小计必须显示未执行状态标签')
+assert.match(drawerSource, /quizScoreHeadline/, '题库完整判定必须按唯一质量分口径展示分数与通过数')
+assert.match(drawerSource, /quizPartialHeadline/, '题库部分判定必须展示已判定/配置题数')
+assert.doesNotMatch(drawerSource, /quizSummary\.deduction|quizSummary\.maxScore/, '题库小节不得再展示 31 分池满分或扣分语义')
+assert.match(drawerSource, /未配置题库，本次无质量分/, '无题库运行脚注必须说明无质量分原因')
+assert.match(modelChecksViewSource, /modelCheckRunScoreText/, '终端终态行分数必须经共享展示判定（无分不显示 0 / 0）')
+assert.match(modelChecksViewSource, /未配置题库，本次无质量分/, '终端无题库运行必须输出无质量分说明')
 
-console.log('模型质量计划回归通过：间隔下限 5、五状态标签、lastRunScore、run-now 单条/批量、未记录兜底与 schedule_now 文案')
+console.log('模型质量计划回归通过：间隔下限 5、五状态标签、lastRunScore 未计分、run-now 单条/批量、未记录兜底、schedule_now 文案与题库唯一质量分形状')

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // quizDiagnosisInstructions 是提交门禁单题诊断的裁判指令。与题库裁判
@@ -71,7 +71,7 @@ func RunQuizDiagnosis(ctx context.Context, input Suite, timeout time.Duration) (
 	}
 	upstreamMode := strings.TrimSpace(input.UpstreamEndpointMode)
 	if upstreamMode == "" {
-		upstreamMode = modelcheckprofile.EndpointModeForProtocol(upstreamProtocol, stream)
+		upstreamMode = modelcheckprotocol.EndpointModeForProtocol(upstreamProtocol, stream)
 	}
 	run, familyTerminal := input.familyRunner(timeout)
 	var latencyMs int64
@@ -115,7 +115,7 @@ func RunQuizDiagnosis(ctx context.Context, input Suite, timeout time.Duration) (
 
 // quizDiagnosisRequest 与题库裁判跳同构（quizGradingRequest 共用正文拼装
 // quizGradingPrompt），仅把协议槽位指令换成诊断契约。
-func (s Suite) quizDiagnosisRequest(question QuizQuestion, answer string, protocol modelcheckprofile.Protocol, mode string, stream bool) (Request, error) {
+func (s Suite) quizDiagnosisRequest(question QuizQuestion, answer string, protocol modelcheckprotocol.Protocol, mode string, stream bool) (Request, error) {
 	request, err := s.tunedBasic(s.Model, quizGradingPrompt(question, answer), mode, stream, quizMaxOutputTokens, 0)
 	if err != nil {
 		return Request{}, err

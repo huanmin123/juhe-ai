@@ -3,12 +3,12 @@ import { providerDisplayName } from '@/shared/providerDisplay'
 import type {
   ModelCheckCheckResult,
   ModelCheckLevel,
-  ModelCheckOption,
   ModelCheckQuestionBankItem,
   ModelCheckQuestionBankTestVerdict,
   ModelCheckQuestionStatus,
   ModelCheckQuizItem,
   ModelCheckQuizItemVerdict,
+  ModelCheckQuizSkipReason,
   ModelCheckQuizSummary,
   ModelCheckRunSummary,
   ModelCheckProfile,
@@ -124,8 +124,14 @@ export function checkStatusColor(value: NonNullable<ModelCheckCheckResult['statu
   return 'default'
 }
 
-export function modelCheckModelText(value: string, supportedModels: ModelCheckOption[]): string {
-  return supportedModels.find((item) => item.value === value)?.label ?? value
+// 逐项分数展示口径与后端常规计分排除一致：仅 maxScore>0 且非 skipped 的项计入
+// 分数；解题库 familyTerminal 未计分项虽保留原始得分，也不展示逐项分数。
+// 超时处罚开启时后端可能把超时项计入总分（非题库项补分母得 0 分，题库题按
+// MaxScore-Score 扣分），但本函数只描述该项自身展示，不伪造逐项分数。
+export function modelCheckCheckHasScore(
+  check: Pick<ModelCheckCheckResult, 'status' | 'maxScore'> & { familyTerminal?: boolean }
+): boolean {
+  return check.familyTerminal !== true && check.maxScore > 0 && check.status !== 'skipped'
 }
 
 export function formatModelCheckDuration(value?: number): string {
@@ -218,6 +224,11 @@ export function questionDraftKey(questionText: string, referenceAnswer: string, 
   return JSON.stringify([questionText.trim(), referenceAnswer.trim(), [...keyPoints]])
 }
 
+// 题库汇总解析（题库唯一质量分形状，2026-12-17 起）：
+// - 新形状 score=null 表示无分（未配置/题目失效/全部未判定），scoreAvailable
+//   按后端显式布尔解析；score 为 0–100 数值表示存在质量分。
+// - 旧记录（31 分池）保留历史 score/maxScore/deduction 原值做只读兼容展示，
+//   缺失的新字段（scoreAvailable/configuredCount 等）不伪造，由展示层派生。
 export function modelCheckQuizSummary(resultSummary: Record<string, unknown> | undefined): ModelCheckQuizSummary | undefined {
   const value = recordValue(resultSummary?.customQuiz)
   if (!value) return undefined
@@ -231,23 +242,38 @@ export function modelCheckQuizSummary(resultSummary: Record<string, unknown> | u
           title: typeof item.title === 'string' ? item.title : '',
           verdict,
           reason: typeof item.reason === 'string' ? item.reason : '',
-          excludedFromScoring: item.excludedFromScoring === true ? true : undefined
+          excludedFromScoring: item.excludedFromScoring === true ? true : undefined,
+          timeoutPenalized: item.timeoutPenalized === true ? true : undefined,
+          familyTerminal: item.familyTerminal === true ? true : undefined,
+          unattempted: item.unattempted === true ? true : undefined
         }]
       })
     : []
   return {
     enabled: value.enabled === true,
     executed: modelCheckQuizExecuted(value, items),
+    scoreAvailable: typeof value.scoreAvailable === 'boolean' ? value.scoreAvailable : undefined,
+    scoreComplete: typeof value.scoreComplete === 'boolean' ? value.scoreComplete : undefined,
+    configuredCount: numberValue(value.configuredCount),
+    judgedCount: numberValue(value.judgedCount),
+    passedCount: numberValue(value.passedCount),
+    failedCount: numberValue(value.failedCount),
     unjudgedCount: numberValue(value.unjudgedCount) ?? items.filter((item) => item.verdict === 'unavailable').length,
     timeoutPenalizedUnjudgedCount: numberValue(value.timeoutPenalizedUnjudgedCount),
-    skipReason: value.skipReason === 'prior_terminal_failure' || value.skipReason === 'not_reached'
-      ? value.skipReason
-      : undefined,
-    score: numberValue(value.score) ?? 0,
-    maxScore: numberValue(value.maxScore) ?? 31,
-    deduction: numberValue(value.deduction) ?? 0,
+    skipReason: modelCheckQuizSkipReason(value),
+    score: value.score === null ? null : numberValue(value.score) ?? null,
+    maxScore: numberValue(value.maxScore),
+    deduction: numberValue(value.deduction),
     items
   }
+}
+
+function modelCheckQuizSkipReason(value: Record<string, unknown>): ModelCheckQuizSkipReason | undefined {
+  return value.skipReason === 'prior_terminal_failure'
+    || value.skipReason === 'not_reached'
+    || value.skipReason === 'quiz_questions_unavailable'
+    ? value.skipReason
+    : undefined
 }
 
 // 题库未执行判定：新数据以后端 executed 字段为准（false 即未执行，score=0）；
@@ -570,7 +596,24 @@ export function modelCheckQuizUnjudgedCount(summary: ModelCheckQuizSummary): num
   return summary.unjudgedCount ?? summary.items.filter((item) => item.verdict === 'unavailable').length
 }
 
-// 超时处罚开启时，未获得判定的超时题仍按 MaxScore-Score 扣分；旧记录没有
+// 已判定题数（passed+failed，含超时按失败计入题）：新记录用后端 judgedCount；
+// 旧记录缺失时按 passed/failed 判定项派生（unavailable 请求失败/失效题不算）。
+export function modelCheckQuizJudgedCount(summary: ModelCheckQuizSummary): number {
+  if (summary.judgedCount !== undefined) return summary.judgedCount
+  return summary.items.filter((item) => item.verdict === 'passed' || item.verdict === 'failed').length
+}
+
+// 配置题库题数：新记录用后端 configuredCount；旧记录缺失时按 items 长度派生。
+export function modelCheckQuizConfiguredCount(summary: ModelCheckQuizSummary): number {
+  return summary.configuredCount ?? summary.items.length
+}
+
+export function modelCheckQuizPassedCount(summary: ModelCheckQuizSummary): number {
+  if (summary.passedCount !== undefined) return summary.passedCount
+  return summary.items.filter((item) => item.verdict === 'passed').length
+}
+
+// 超时处罚开启时，题库超时终态题按失败计入已判定题与分母；旧记录没有
 // 该字段时按 0 处理，不虚构处罚。
 export function modelCheckQuizPenalizedUnjudgedCount(summary: ModelCheckQuizSummary): number {
   return summary.timeoutPenalizedUnjudgedCount ?? 0
@@ -579,12 +622,16 @@ export function modelCheckQuizPenalizedUnjudgedCount(summary: ModelCheckQuizSumm
 export function customQuizSkipText(summary: ModelCheckQuizSummary, terminalTitle?: string): string {
   if (summary.executed !== false) return ''
   if (summary.items.length) {
-    const onlyUnavailable = summary.items.every((item) => !item.questionId && item.reason.includes('quiz_questions_unavailable'))
-    if (onlyUnavailable) return '配置的题目在运行时全部失效。'
+    const onlyUnavailable = summary.skipReason === 'quiz_questions_unavailable'
+      || summary.items.every((item) => !item.questionId && item.reason.includes('quiz_questions_unavailable'))
+    if (onlyUnavailable) return '配置的题目在运行时全部或部分失效，本轮未形成质量分。'
     const penalized = modelCheckQuizPenalizedUnjudgedCount(summary)
     return penalized > 0
-      ? `题目请求未完成或判定无效；其中 ${penalized} 题按超时处罚扣分。`
+      ? `题目请求未完成或判定无效；其中 ${penalized} 题按超时处罚计入未通过。`
       : '题目请求未完成或判定无效。'
+  }
+  if (summary.skipReason === 'quiz_questions_unavailable') {
+    return '配置的题目在运行时全部或部分失效，本轮未形成质量分。'
   }
   const target = terminalTitle ? `「${terminalTitle}」` : '前序检测项'
   if (summary.skipReason === 'prior_terminal_failure') {
@@ -596,18 +643,20 @@ export function customQuizSkipText(summary: ModelCheckQuizSummary, terminalTitle
   return '该记录未记录题库测试未执行的原因。'
 }
 
+// 部分判定的分母口径（题库唯一质量分）：已判定题计入质量分；未判定题默认
+// 不计入分母、不扣分；超时处罚开启时超时终态题按失败计入已判定题。
 export function customQuizPartialText(summary: ModelCheckQuizSummary, terminalTitle?: string): string {
   const unjudged = modelCheckQuizUnjudgedCount(summary)
   if (unjudged <= 0) return ''
   const penalized = modelCheckQuizPenalizedUnjudgedCount(summary)
   if (terminalTitle) {
-    const penalty = penalized > 0 ? `（其中 ${penalized} 题按超时处罚扣分）` : ''
-    return `题库在「${terminalTitle}」处终止；${unjudged} 题未获得判定${penalty}，已判定题目未参与扣分。`
+    const penalty = penalized > 0 ? `（其中 ${penalized} 题按超时处罚计入未通过）` : ''
+    return `题库在「${terminalTitle}」处终止；${unjudged} 题未获得判定${penalty}，未判定题不计入质量分。`
   }
   if (penalized > 0) {
-    return `有 ${unjudged} 题未获得判定；已判定题目计入小计，未判定题目中 ${penalized} 题按超时处罚扣分。`
+    return `有 ${unjudged} 题未获得判定；其中 ${penalized} 题按超时处罚计入未通过，其余未判定题不计入质量分。`
   }
-  return `有 ${unjudged} 题未获得判定；已判定题目计入小计，未判定题目不扣分。`
+  return `有 ${unjudged} 题未获得判定；未判定题不计入质量分。`
 }
 
 // terminalFailure 是家族级标志，token 诊断和可信对照项可能带该标志但不会

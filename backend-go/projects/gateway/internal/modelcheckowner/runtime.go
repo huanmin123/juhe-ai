@@ -15,7 +15,7 @@ import (
 
 	keymodelruntime "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/key_model_runtime"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/idgen"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
@@ -39,15 +39,15 @@ type Target struct {
 	SourceDispatchRevision int64
 	DispatchRevision       int64
 	OwnPhysicalAccount     bool
-	Protocol               modelcheckprofile.Protocol
+	Protocol               modelcheckprotocol.Protocol
 	// SourceEndpointFamily and UpstreamEndpointFamily are the immutable
 	// model-mapping decision. Keep them distinct from Protocol because a
 	// supported bridge can change the upstream request family.
-	SourceEndpointFamily   modelcheckprofile.EndpointFamily
-	UpstreamEndpointFamily modelcheckprofile.EndpointFamily
+	SourceEndpointFamily   modelcheckprotocol.EndpointFamily
+	UpstreamEndpointFamily modelcheckprotocol.EndpointFamily
 	// UpstreamProtocol is the protocol selected by model mapping. It may differ
 	// from Protocol for a supported bridge (for example Responses -> Chat).
-	UpstreamProtocol     modelcheckprofile.Protocol
+	UpstreamProtocol     modelcheckprotocol.Protocol
 	UpstreamEndpointMode string
 	// EndpointMode is the Business-selected health-check request shape. An
 	// empty value preserves compatibility with older resolver fixtures and is
@@ -75,8 +75,6 @@ type Runtime struct {
 	Store             *Store
 	Resolve           Resolver
 	ResolveComparison Resolver
-	Tokenizer         modelcheckprobe.Tokenizer
-	ModelLimits       modelcheckprobe.ModelLimitSnapshot
 	Projector         *QualityProjector
 	OwnerID           string
 	Now               func() time.Time
@@ -194,20 +192,30 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		if comparisonTarget.Endpoint == "" || comparisonTarget.Prompt == "" || comparisonTarget.UpstreamModel == "" || comparisonTarget.DispatchRevision < 1 {
 			return RunResult{}, errors.New("resolved J3b trusted comparison target is incomplete")
 		}
-		comparisonProvider := modelcheckprofile.NormalizeToken(comparisonTarget.ProviderCode)
-		targetProvider := modelcheckprofile.NormalizeToken(target.ProviderCode)
+		comparisonProvider := modelcheckprotocol.NormalizeToken(comparisonTarget.ProviderCode)
+		targetProvider := modelcheckprotocol.NormalizeToken(target.ProviderCode)
 		if comparisonProvider == "" || targetProvider == "" || comparisonProvider != targetProvider {
 			return RunResult{}, errors.New("resolved J3b trusted comparison provider is incompatible")
 		}
-		comparisonProtocol := modelcheckprofile.NormalizeToken(string(comparisonTarget.Protocol))
-		targetProtocol := modelcheckprofile.NormalizeToken(string(target.Protocol))
+		comparisonProtocol := modelcheckprotocol.NormalizeToken(string(comparisonTarget.Protocol))
+		targetProtocol := modelcheckprotocol.NormalizeToken(string(target.Protocol))
 		if comparisonProtocol == "" || targetProtocol == "" || comparisonProtocol != targetProtocol {
 			return RunResult{}, errors.New("resolved J3b trusted comparison protocol is incompatible")
 		}
-		comparisonProfile := modelcheckprofile.NormalizeToken(comparisonTarget.ProviderProtocolProfileID)
-		targetProfile := modelcheckprofile.NormalizeToken(target.ProviderProtocolProfileID)
+		comparisonProfile := modelcheckprotocol.NormalizeToken(comparisonTarget.ProviderProtocolProfileID)
+		targetProfile := modelcheckprotocol.NormalizeToken(target.ProviderProtocolProfileID)
 		if comparisonProfile == "" || targetProfile == "" || comparisonProfile != targetProfile {
 			return RunResult{}, errors.New("resolved J3b trusted comparison provider protocol profile is incompatible")
+		}
+		comparisonModel := strings.TrimSpace(comparisonTarget.UpstreamModel)
+		targetModel := strings.TrimSpace(target.UpstreamModel)
+		if targetModel == "" {
+			// 与后续探针模型回退同源：resolver 未填 UpstreamModel 时目标实际
+			// 探测 request.Model，准入不得因此把合法的同模型对照拒掉。
+			targetModel = strings.TrimSpace(request.Model)
+		}
+		if comparisonModel == "" || targetModel == "" || comparisonModel != targetModel {
+			return RunResult{}, errors.New("resolved J3b trusted comparison target model is incompatible")
 		}
 		if comparisonTarget.ConfigRevision != request.TrustedComparisonConfigRevision {
 			return RunResult{}, errors.New("resolved J3b trusted comparison config revision is stale")
@@ -225,7 +233,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	inputID, runID, outcomeID, traceID := newID("input"), newID("run"), newID("outcome"), newID("trace")
 	probeSet := request.ProbeSetVersion
 	if probeSet == "" {
-		probeSet = modelcheckprofile.QuickProbeSetVersion
+		probeSet = modelcheckprotocol.QuickProbeSetVersion
 	}
 	identity := request.IdentityKey
 	if identity == "" {
@@ -272,24 +280,11 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	}
 	upstreamEndpointMode := target.UpstreamEndpointMode
 	if upstreamEndpointMode == "" {
-		upstreamEndpointMode = modelcheckprofile.EndpointModeForProtocol(upstreamProtocol, false)
+		upstreamEndpointMode = modelcheckprotocol.EndpointModeForProtocol(upstreamProtocol, false)
 	}
 	payloadSnapshot := map[string]any{"targetType": request.TargetType, "targetId": request.TargetID, "targetName": target.TargetName, "targetOwnerSystemAccountId": target.TargetOwnerSystemAccountID, "groupId": target.GroupID, "model": request.Model, "upstreamModel": upstreamModel, "profile": request.Profile, "protocol": target.Protocol, "providerProtocolProfileId": target.ProviderProtocolProfileID, "sourceEndpointFamily": target.SourceEndpointFamily, "upstreamProtocol": upstreamProtocol, "upstreamEndpointFamily": target.UpstreamEndpointFamily, "endpointMode": target.EndpointMode, "upstreamEndpointMode": upstreamEndpointMode, "endpointFingerprint": endpointFingerprint(target.Endpoint), "probeSetVersion": probeSet, "traceId": traceID, "configRevision": request.ConfigRevision, "sourceConfigRevision": request.SourceConfigRevision, "sourceDispatchRevision": request.SourceDispatchRevision, "policyRevision": request.PolicyRevision, "manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount, "manualEnforcementEligible": manualEnforcementEligible}
 	if request.TrustedComparison {
 		payloadSnapshot["trustedComparison"] = map[string]any{"accountId": request.TrustedComparisonAccountID, "systemAccountId": request.TrustedComparisonSystemAccountID, "configRevision": request.TrustedComparisonConfigRevision, "dispatchRevision": request.TrustedComparisonDispatchRevision, "sourceConfigRevision": request.TrustedComparisonSourceConfigRevision, "sourceDispatchRevision": request.TrustedComparisonSourceDispatchRevision, "upstreamModel": comparisonTarget.UpstreamModel, "protocol": comparisonTarget.Protocol, "providerProtocolProfileId": comparisonTarget.ProviderProtocolProfileID, "sourceEndpointFamily": comparisonTarget.SourceEndpointFamily, "upstreamProtocol": comparisonTarget.UpstreamProtocol, "upstreamEndpointFamily": comparisonTarget.UpstreamEndpointFamily, "endpointFingerprint": endpointFingerprint(comparisonTarget.Endpoint)}
-	}
-	// Catalog-external targets (account-supported models) run the
-	// protocol-consistency probe subset only: the cross-account comparison
-	// evidence and the GPT-tokenizer token-integrity baseline skip them with
-	// excludedFromScoring evidence inside modelcheckprobe. The durable request
-	// snapshot and report carry an explicit detectionScope so the report source
-	// stays honest; catalog models never gain the key and keep their byte shape.
-	detectionScope := ""
-	if _, modelInCatalog := modelcheckprofile.FindForModel(target.ProviderCode, target.ProviderProtocolProfileID, request.Model); !modelInCatalog {
-		detectionScope = "protocol_consistency"
-	}
-	if detectionScope != "" {
-		payloadSnapshot["detectionScope"] = detectionScope
 	}
 	payload, _ := json.Marshal(payloadSnapshot)
 	policySnapshotMap := map[string]any{"revision": request.PolicyRevision, "threshold": request.Threshold, "action": penaltyAction, "recoveryIntervalMinutes": recoveryInterval, "manualEnforcementEnabled": request.ManualEnforcementEnabled, "timeoutPenaltyEnabled": request.TimeoutPenaltyEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount, "manualEnforcementEligible": manualEnforcementEligible}
@@ -426,7 +421,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		<-heartbeatDone
 		return s.finishFailure(ctx, runID, input, claim, now, policyErr)
 	}
-	probeSuite := modelcheckprobe.Suite{Endpoint: target.Endpoint, ProviderCode: target.ProviderCode, ProviderProtocolProfileID: target.ProviderProtocolProfileID, Headers: target.Headers, Model: probeModel, RequestModel: request.Model, ModelMappingApplied: probeModel != request.Model, Profile: request.Profile, Protocol: target.Protocol, UpstreamProtocol: target.UpstreamProtocol, EndpointMode: target.EndpointMode, UpstreamEndpointMode: target.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), target.SupportedEndpointModes...), SupportedModels: append([]string(nil), target.SupportedModels...), Tokenizer: s.Tokenizer, ModelLimits: s.ModelLimits, Retry: modelcheckprobe.RetryOptions{Policy: timeoutPolicy, MaxAttempts: modelcheckprobe.DefaultRetryAttempts}, QuizRequested: quizRequested, QuizQuestions: quizQuestions, TimeoutPenalty: request.TimeoutPenaltyEnabled}
+	probeSuite := modelcheckprobe.Suite{Endpoint: target.Endpoint, ProviderCode: target.ProviderCode, ProviderProtocolProfileID: target.ProviderProtocolProfileID, Headers: target.Headers, Model: probeModel, RequestModel: request.Model, ModelMappingApplied: probeModel != request.Model, Profile: request.Profile, Protocol: target.Protocol, UpstreamProtocol: target.UpstreamProtocol, EndpointMode: target.EndpointMode, UpstreamEndpointMode: target.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), target.SupportedEndpointModes...), Retry: modelcheckprobe.RetryOptions{Policy: timeoutPolicy, MaxAttempts: modelcheckprobe.DefaultRetryAttempts}, QuizRequested: quizRequested, QuizQuestions: quizQuestions, TimeoutPenalty: request.TimeoutPenaltyEnabled}
 	probeSuite.Dispatcher = s.Dispatcher
 	probeSuite.Client = target.Client
 	// 逐探针进度事件：只转发 modelcheckprobe 的真实 hook（每个带标签探针
@@ -449,7 +444,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	}
 	probeSuite.Capability = keymodelruntime.Capability{CredentialSourceAccountID: credentialSourceID, KeyFingerprint: credentialSourceID, ClientModel: request.Model, ClientEndpointFamily: clientEndpointFamily, FinalUpstreamModel: probeModel, UpstreamEndpointMode: upstreamEndpointMode, DispatchRevision: target.DispatchRevision}
 	if request.TrustedComparison {
-		comparisonSuite := &modelcheckprobe.Suite{Endpoint: comparisonTarget.Endpoint, ProviderCode: comparisonTarget.ProviderCode, ProviderProtocolProfileID: comparisonTarget.ProviderProtocolProfileID, Headers: comparisonTarget.Headers, Model: comparisonTarget.UpstreamModel, RequestModel: request.Model, ModelMappingApplied: comparisonTarget.UpstreamModel != request.Model, Profile: request.Profile, Protocol: comparisonTarget.Protocol, UpstreamProtocol: comparisonTarget.UpstreamProtocol, EndpointMode: comparisonTarget.EndpointMode, UpstreamEndpointMode: comparisonTarget.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), comparisonTarget.SupportedEndpointModes...), SupportedModels: append([]string(nil), comparisonTarget.SupportedModels...), Dispatcher: s.Dispatcher, Tokenizer: s.Tokenizer, ModelLimits: s.ModelLimits, Retry: modelcheckprobe.RetryOptions{Policy: timeoutPolicy, MaxAttempts: modelcheckprobe.DefaultRetryAttempts}}
+		comparisonSuite := &modelcheckprobe.Suite{Endpoint: comparisonTarget.Endpoint, ProviderCode: comparisonTarget.ProviderCode, ProviderProtocolProfileID: comparisonTarget.ProviderProtocolProfileID, Headers: comparisonTarget.Headers, Model: comparisonTarget.UpstreamModel, RequestModel: request.Model, ModelMappingApplied: comparisonTarget.UpstreamModel != request.Model, Profile: request.Profile, Protocol: comparisonTarget.Protocol, UpstreamProtocol: comparisonTarget.UpstreamProtocol, EndpointMode: comparisonTarget.EndpointMode, UpstreamEndpointMode: comparisonTarget.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), comparisonTarget.SupportedEndpointModes...), Dispatcher: s.Dispatcher, Retry: modelcheckprobe.RetryOptions{Policy: timeoutPolicy, MaxAttempts: modelcheckprobe.DefaultRetryAttempts}}
 		comparisonSuite.Client = comparisonTarget.Client
 		comparisonSourceID := comparisonTarget.CredentialSourceAccountID
 		if comparisonSourceID == "" {
@@ -457,7 +452,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		}
 		comparisonEndpointMode := comparisonTarget.EndpointMode
 		if comparisonEndpointMode == "" {
-			comparisonEndpointMode = modelcheckprofile.EndpointModeForProtocol(comparisonTarget.Protocol, false)
+			comparisonEndpointMode = modelcheckprotocol.EndpointModeForProtocol(comparisonTarget.Protocol, false)
 		}
 		comparisonClientEndpointFamily := string(comparisonTarget.SourceEndpointFamily)
 		if comparisonClientEndpointFamily == "" {
@@ -490,30 +485,42 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	evidenceItems := make([]map[string]any, 0, len(items))
 	for _, evaluation := range items {
 		// Keep the evaluator's bounded, credential-free evidence available to
-		// the trust projector. Dropping it here would make token or comparison
-		// anomalies indistinguishable from a successful receipt and would force
-		// downstream code to infer trust from score alone.
+		// the trust projector. New runs carry no per-item score: the custom
+		// question bank is the sole quality-score source.
 		evidenceItems = append(evidenceItems, map[string]any{
 			"kind": evaluation.Kind, "status": evaluation.Status,
-			"score": evaluation.Score, "maxScore": evaluation.MaxScore,
 			"evidence": evaluation.Evidence,
 		})
 	}
-	// 超时处罚开关与超时证据存在性（质量判定、健康投影、审计 payload 共用）。
-	// 开关关闭时 timeoutPenaltyTriggered 恒为 false，除 payload 常写键外所有
-	// 路径与既有实现逐字节等价。移到逐项事件之前，使 item_completed 与
-	// run_completed 能带上同一份完整性口径（BUG-0381）。
 	timeoutPenaltyEnabled := request.TimeoutPenaltyEnabled
-	timeoutPenaltyTriggered := timeoutPenaltyEnabled && hasTimeoutPenaltyEvidence(evidenceItems)
-	modelCheckUnverified := hasTerminalEvidence(evidenceItems)
-	if timeoutPenaltyEnabled {
-		// 超时处罚开启：超时证据不再计入“未形成质量判定证据”抑制口径，
-		// 非超时传输失败终端证据仍抑制。
-		modelCheckUnverified = hasTerminalEvidenceExcludingTimeout(evidenceItems)
+	streaming := modelcheckprotocol.EndpointModeIsStreaming(target.EndpointMode)
+	// 运行级判定的唯一事实源在 modelcheckprobe：等级、硬异常及原因、核心
+	// 传输可用性、modelCheckUnverified、核心超时例外与题库聚合均由该包推导，
+	// owner 只消费，不再维护第二套扫描。
+	levelSummary := modelcheckprobe.SummarizeChecksWithQuizConfigured(items, request.TrustedComparison, request.Profile, probeSuite.TimeoutPenalty, len(request.CustomQuestionIds))
+	level, message := levelSummary.Level, levelSummary.Message
+	coreAvailable := levelSummary.CoreTransportAvailable
+	hardAnomaly := levelSummary.HardAnomaly
+	hardAnomalyReasons := levelSummary.HardAnomalyReasons
+	modelCheckUnverified := levelSummary.ModelCheckUnverified
+	timeoutCoreUnavailableException := levelSummary.TimeoutCoreUnavailableException
+	// 分数与等级同源：运行级分数、完整性、口径全部来自上面的 summary（其内部
+	// 唯一调用 AggregateQuizWithConfigured，且与 owner 小计使用同一冻结配置题数）。
+	score, scoreAvailable, scoreComplete, scoreBasis := levelSummary.Score, levelSummary.ScoreAvailable, levelSummary.ScoreComplete, levelSummary.ScoreBasis
+	quizSummary, quizPresent := buildCustomQuizSummaryWithConfig(items, quizRequested, len(request.CustomQuestionIds), request.TimeoutPenaltyEnabled)
+	timeoutPenaltyTriggered := timeoutPenaltyEnabled && (timeoutCoreUnavailableException || (quizPresent && quizSummary.TimeoutPenalizedUnjudgedCount > 0))
+	timeoutPenalizedKeys := make(map[string]bool)
+	if quizPresent {
+		for _, quizItem := range quizSummary.Items {
+			if quizItem.TimeoutPenalized {
+				timeoutPenalizedKeys["custom_quiz:"+quizItem.QuestionID] = true
+				if strings.TrimSpace(quizItem.QuestionID) == "" {
+					timeoutPenalizedKeys["custom_quiz:unavailable"] = true
+				}
+			}
+		}
 	}
 	itemRecords := make([]ItemRecord, 0, len(items))
-	levelSummary := modelcheckprobe.SummarizeChecksWithTimeoutPenalty(items, request.TrustedComparison, request.Profile, probeSuite.TimeoutPenalty)
-	level, message := levelSummary.Level, levelSummary.Message
 	for index, evaluation := range items {
 		status := ItemStatus(evaluation.Status)
 		if status == "" {
@@ -521,19 +528,13 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		}
 		evidence, _ := json.Marshal(evaluation.Evidence)
 		itemKey := customQuizAwareItemKey(evaluation)
-		itemRecords = append(itemRecords, ItemRecord{ID: fmt.Sprintf("%s-item-%04d", runID, index+1), RunID: runID, ItemKey: itemKey, ItemType: evaluation.Kind, Status: status, Score: evaluation.Score, MaxScore: evaluation.MaxScore, EvidenceSummary: string(evidence)})
-		// 逐项评分事件：数据全部来自真实 Evaluation，在 run_completed 前按
-		// 既有项顺序发出，不合成、不重复计数。失败证据通常把原因放在
-		// error 而不是 message，必须回退，否则终端出现空尾巴（BUG-0381）。
-		data := map[string]any{"itemKey": itemKey, "itemType": evaluation.Kind, "status": string(status), "score": evaluation.Score, "maxScore": evaluation.MaxScore, "message": progressEvaluationMessage(evaluation.Evidence)}
-		// 题库逐题事件带题目标题：itemKey 里的 questionId 对用户不可读，
-		// 终端需要直接说明终止/未判定的是哪道题。
-		if title, _ := evaluation.Evidence["questionTitle"].(string); evaluation.Kind == "custom_quiz" && strings.TrimSpace(title) != "" {
+		itemRecords = append(itemRecords, ItemRecord{ID: fmt.Sprintf("%s-item-%04d", runID, index+1), RunID: runID, ItemKey: itemKey, ItemType: evaluation.Kind, Status: status, Score: 0, MaxScore: 0, EvidenceSummary: string(evidence)})
+		// 逐项事件：数据全部来自真实 Evaluation，在 run_completed 前按既有
+		// 项顺序发出。新运行所有项 score/maxScore 恒 0（未计分）。
+		data := map[string]any{"itemKey": itemKey, "itemType": evaluation.Kind, "status": string(status), "score": 0, "maxScore": 0, "message": progressEvaluationMessage(evaluation.Evidence)}
+		if title, _ := evaluation.Evidence["questionTitle"].(string); modelcheckprobe.UnscopedKindForOwner(evaluation.Kind) == "custom_quiz" && strings.TrimSpace(title) != "" {
 			data["questionTitle"] = title
 		}
-		// familyTerminal 是题库家族不完整的家族级标志：之前已判定的题目
-		// 不再带 terminalFailure（避免把终止归错题），但终端仍需说明这些
-		// 题因家族终止而未参与评分。
 		if familyTerminal, _ := evaluation.Evidence["familyTerminal"].(bool); familyTerminal {
 			data["familyTerminal"] = true
 		}
@@ -544,12 +545,14 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		if attempts := progressAttemptCount(evaluation.Evidence); attempts > 0 {
 			data["attemptCount"] = attempts
 		}
+		if timeoutPenalizedKeys[itemKey] {
+			data["timeoutPenalized"] = true
+		}
 		if modelCheckUnverified {
 			data["modelCheckUnverified"] = true
 		}
 		emit(ProgressEvent{Kind: "item_completed", Data: data})
 	}
-	score := levelSummary.Score
 	status := RunCompleted
 	// A completed HTTP 200 probe with negative quality evidence is still a
 	// durable quality result. Transport/execute failures are returned by
@@ -568,8 +571,8 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	} else if hasResponseModelEvidence(evidenceItems) {
 		mappingStatus = "direct"
 	}
-	aggregate := AggregateEvidence(evidenceItems)
-	trustReport := BuildTrustReport(aggregate, evidenceItems)
+	aggregate := AggregateEvidenceWithRequirements(evidenceItems, request.Profile, streaming, request.TrustedComparison)
+	trustReport := BuildTrustReport(aggregate, evidenceItems, hardAnomaly, hardAnomalyReasons)
 	trustReport.MappingStatus = mappingStatus
 	trustReport.RequestedModel = request.Model
 	trustReport.MappedUpstreamModel = probeModel
@@ -580,13 +583,13 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	} else if mappingStatus == "undeclared_mismatch" {
 		trustReport.ReasonCodes = appendReason(trustReport.ReasonCodes, "undeclared_response_model_mismatch")
 	}
-	resultSummary := map[string]any{"evaluations": items, "score": score, "maxScore": 100, "level": level, "trustReport": trustReport, "modelCheckUnverified": modelCheckUnverified, "timeoutPolicy": timeoutPolicyEvidence(timeoutPolicy)}
-	if detectionScope != "" {
-		resultSummary["detectionScope"] = detectionScope
+	runScore, runMaxScore := 0, 0
+	if scoreAvailable {
+		runScore, runMaxScore = score, 100
 	}
+	resultSummary := map[string]any{"evaluations": items, "score": runScore, "maxScore": runMaxScore, "scoreAvailable": scoreAvailable, "scoreComplete": scoreComplete, "level": level, "trustReport": trustReport, "modelCheckUnverified": modelCheckUnverified, "timeoutPolicy": timeoutPolicyEvidence(timeoutPolicy)}
 	// 题库环节小计（前端 resultSummary.customQuiz 契约）：仅在配置了题库
 	// （QuizRequested=true）时出现；未配置不写键，与前端容错一致。
-	quizSummary, quizPresent := buildCustomQuizSummaryWithTimeoutPenalty(items, quizRequested, request.TimeoutPenaltyEnabled)
 	if quizPresent {
 		resultSummary["customQuiz"] = quizSummary
 	}
@@ -600,17 +603,11 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		}
 	}
 	qualityUnavailable := level == "unavailable"
-	// Node's hard gate is narrower than the run-level suspicious label: a
-	// quality anomaly (for example a long-context failure) remains score-driven
-	// until it is independently confirmed. Only an explicit, non-empty response
-	// model conflict bypasses the threshold here.
-	hardQualityFailure := mappingStatus == "undeclared_mismatch"
-	qualityFailed := status == RunCompleted && !qualityUnavailable && (score < request.Threshold || hardQualityFailure)
-	// 超时处罚：开关开启且存在超时证据时，unavailable 不再一律免罚，视为
-	// 质量不达标；关闭时保持 unavailable 不处罚的既有语义。
-	if timeoutPenaltyTriggered && qualityUnavailable {
-		qualityFailed = true
-	}
+	// 独立硬失败只保留未声明模型映射冲突（目标侧 modelMismatch），且必须
+	// 在核心传输可用的前提下生效；其他 hardAnomaly 只提升等级/阻断恢复。
+	hardQualityFailure := coreAvailable && mappingStatus == "undeclared_mismatch"
+	// 质量失败公式与健康投影/健康重试共用 qualityFailureGate，禁止三处漂移。
+	qualityFailed := status == RunCompleted && qualityFailureGate(level, hardQualityFailure, scoreAvailable, score, request.Threshold, timeoutCoreUnavailableException)
 	// Recovery validates whether an existing isolation can be cleared; it must
 	// not create a second enforcement generation when the recovery probe fails.
 	enforcementAllowed := manualEnforcementEligible && qualityFailed && triggerKind != "quality_recovery"
@@ -637,7 +634,23 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	if request.Threshold > 0 {
 		decisionThreshold = request.Threshold
 	}
-	qualityDecisionPayload := map[string]any{"triggerKind": triggerKind, "triggered": triggered, "hardFailure": hardQualityFailure, "score": score, "threshold": decisionThreshold, "configuredAction": penaltyAction, "reasonCodes": decisionReasonCodes, "result": "not_triggered", "decidedAt": finishedAt.Format(time.RFC3339), "evidenceFormed": aggregate.Formed, "trustFormed": aggregate.TrustFormed, "missingFamilies": aggregate.Missing, "partialFamilies": aggregate.Partial, "invalidFamilies": aggregate.Invalid, "manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount, "hardQualityFailure": hardQualityFailure, "enforcementAllowed": enforcementAllowed, "trustReport": trustReport, "modelCheckUnverified": modelCheckUnverified, "timeoutPenaltyEnabled": timeoutPenaltyEnabled, "timeoutPenaltyTriggered": timeoutPenaltyTriggered}
+	decisionScore := any(nil)
+	if scoreAvailable {
+		decisionScore = score
+	}
+	qualityDecisionPayload := map[string]any{
+		"triggerKind": triggerKind, "triggered": triggered, "hardFailure": hardQualityFailure,
+		"score": decisionScore, "scoreAvailable": scoreAvailable, "scoreComplete": scoreComplete, "scoreBasis": scoreBasis,
+		"threshold": decisionThreshold, "configuredAction": penaltyAction, "reasonCodes": decisionReasonCodes,
+		"result": "not_triggered", "decidedAt": finishedAt.Format(time.RFC3339),
+		"evidenceFormed": aggregate.Formed, "trustFormed": aggregate.TrustFormed,
+		"missingFamilies": aggregate.Missing, "partialFamilies": aggregate.Partial, "invalidFamilies": aggregate.Invalid,
+		"manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount,
+		"hardQualityFailure": hardQualityFailure, "enforcementAllowed": enforcementAllowed, "trustReport": trustReport,
+		"modelCheckUnverified": modelCheckUnverified, "timeoutPenaltyEnabled": timeoutPenaltyEnabled,
+		"timeoutCoreUnavailableException": timeoutCoreUnavailableException,
+		"timeoutPenaltyTriggered":         timeoutPenaltyTriggered,
+	}
 	if modelCheckUnverified {
 		qualityDecisionPayload["result"] = "not_triggered"
 		qualityDecisionPayload["qualityDecisionSuppressedReason"] = "未形成质量判定证据"
@@ -655,7 +668,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	if durationMS < 0 {
 		durationMS = 0
 	}
-	if err := s.Store.ProjectOutcome(finalizeCtx, OutcomeProjection{RunID: runID, Status: status, Level: level, Score: score, MaxScore: 100, Message: message, FinishedAt: finishedAt, DurationMS: &durationMS, Items: itemRecords, ResultSummary: resultPayload, QualityDecision: qualityDecision}); err != nil {
+	if err := s.Store.ProjectOutcome(finalizeCtx, OutcomeProjection{RunID: runID, Status: status, Level: level, Score: runScore, MaxScore: runMaxScore, Message: message, FinishedAt: finishedAt, DurationMS: &durationMS, Items: itemRecords, ResultSummary: resultPayload, QualityDecision: qualityDecision}); err != nil {
 		// S-H1：outcome 已提交、run 投影失败——finishFailure 的 CommitOutcome
 		// 会与已提交 outcome 冲突（同 outcomeID 不同 payload），按 running CAS
 		// 就地补终态，不让 run 停留 running 等待 sweep。兜底写不复用 finalizeCtx：
@@ -687,8 +700,9 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	}
 	// Node publishes a health failure only for a completed quality failure or
 	// unavailable result. Publishing successful probes would make the existing
-	// health reader treat a healthy account as failed.
-	qualityHealthEligible := !modelCheckUnverified && (qualityUnavailable || request.Profile == "quick" || (aggregate.Formed && aggregate.TrustFormed))
+	// health reader treat a healthy account as failed. Full and quick use the
+	// same rule: auxiliary evidence formation no longer gates health.
+	qualityHealthEligible := !modelCheckUnverified
 	if status == RunCompleted && (qualityFailed || qualityUnavailable) && qualityHealthEligible && s.Projector != nil && request.Threshold > 0 && request.ProviderCode != "" {
 		statHour, err := s.Store.formatHealthStatHour(finishedAt)
 		if err != nil {
@@ -697,20 +711,24 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 				err = fmt.Errorf("%w; mark J3b health sync failed: %v", err, markErr)
 			}
 			emit(ProgressEvent{Kind: "health_sync_failed", Data: map[string]any{"runId": runID, "message": err.Error()}})
-		} else if err := s.Projector.Project(finalizeCtx, runID, aggregate, HealthFact{AccountID: request.TargetID, SystemAccountID: request.SystemAccountID, StatHour: statHour, RunID: runID, ProviderCode: request.ProviderCode, Model: request.Model, Profile: request.Profile, ScheduleID: request.ScheduleID, PolicyRevision: request.PolicyRevision, AccountConfigRevision: request.ConfigRevision, PenaltyAction: penaltyAction, RecoveryIntervalMinutes: recoveryInterval, EnforcementAllowed: enforcementAllowed, ObservedAt: finishedAt, Score: score, Threshold: request.Threshold, Level: level, HardQualityFailure: hardQualityFailure, TimeoutPenaltyTriggered: timeoutPenaltyTriggered}); err != nil {
+		} else if err := s.Projector.Project(finalizeCtx, runID, aggregate, HealthFact{AccountID: request.TargetID, SystemAccountID: request.SystemAccountID, StatHour: statHour, RunID: runID, ProviderCode: request.ProviderCode, Model: request.Model, Profile: request.Profile, ScheduleID: request.ScheduleID, PolicyRevision: request.PolicyRevision, AccountConfigRevision: request.ConfigRevision, PenaltyAction: penaltyAction, RecoveryIntervalMinutes: recoveryInterval, EnforcementAllowed: enforcementAllowed, ObservedAt: finishedAt, Score: score, ScoreAvailable: scoreAvailable, Threshold: request.Threshold, Level: level, HardQualityFailure: hardQualityFailure, TimeoutCoreUnavailableException: timeoutCoreUnavailableException}); err != nil {
 			// The run/outcome is already durable. Keep the health publication
 			// retryable instead of reporting a false applied state.
 			emit(ProgressEvent{Kind: "health_sync_failed", Data: map[string]any{"runId": runID, "message": err.Error()}})
 		}
 	}
 	runCompletedData := map[string]any{
-		"runId": runID, "status": status, "level": level, "score": score,
-		"maxScore": 100, "message": message,
+		"runId": runID, "status": status, "level": level, "score": runScore,
+		"maxScore": runMaxScore, "scoreAvailable": scoreAvailable, "scoreComplete": scoreComplete, "message": message,
 		"modelCheckUnverified": modelCheckUnverified,
 	}
 	if quizPresent {
 		runCompletedData["customQuizEnabled"] = quizSummary.Enabled
 		runCompletedData["customQuizExecuted"] = quizSummary.Executed
+		runCompletedData["customQuizScoreAvailable"] = quizSummary.ScoreAvailable
+		runCompletedData["customQuizScoreComplete"] = quizSummary.ScoreComplete
+		runCompletedData["customQuizJudgedCount"] = quizSummary.JudgedCount
+		runCompletedData["customQuizConfiguredCount"] = quizSummary.ConfiguredCount
 		if quizSummary.UnjudgedCount > 0 {
 			runCompletedData["customQuizUnjudgedCount"] = quizSummary.UnjudgedCount
 		}
@@ -726,18 +744,21 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	emit(ProgressEvent{Kind: "run_completed", Data: runCompletedData})
 	return RunResult{RunID: runID, Status: string(status), Data: map[string]any{
 		"level":   level,
-		"score":   score,
+		"score":   runScore,
 		"message": message,
 		// Scheduler quality recovery consumes these explicit durable quality
-		// gates. Omitting either flag must remain fail-closed in the executor.
+		// gates. Omitting any of them must remain fail-closed in the executor.
+		"scoreAvailable":       scoreAvailable,
+		"scoreComplete":        scoreComplete,
+		"scoreBasis":           scoreBasis,
 		"evidenceFormed":       aggregate.Formed,
 		"trustFormed":          aggregate.TrustFormed,
 		"missingFamilies":      aggregate.Missing,
 		"partialFamilies":      aggregate.Partial,
 		"invalidFamilies":      aggregate.Invalid,
 		"modelCheckUnverified": modelCheckUnverified,
-		// 恢复门槛输入：quick 与 full 的证据要求不同，hardFailure 独立于
-		// 分数阻止恢复（hardFailure 缺键按无硬失败处理）。
+		// 恢复门槛输入：hardFailure 独立于分数阻止恢复（缺键按无硬失败处理）；
+		// 证据形成/信任形成只作诊断，不再阻断恢复。
 		"profile":       request.Profile,
 		"hardFailure":   hardQualityFailure,
 		"timeoutPolicy": timeoutPolicyEvidence(timeoutPolicy),
@@ -752,7 +773,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 
 // probeCompletedEventData 组织 probe_completed 进度事件数据。必填字段来自
 // 真实探针 hook；可选字段只在有真实值时写入，不虚构映射来源或端点家族。
-func probeCompletedEventData(hook modelcheckprobe.ProbeHook, traceID, requestModel string, sourceEndpointFamily, upstreamEndpointFamily modelcheckprofile.EndpointFamily) map[string]any {
+func probeCompletedEventData(hook modelcheckprobe.ProbeHook, traceID, requestModel string, sourceEndpointFamily, upstreamEndpointFamily modelcheckprotocol.EndpointFamily) map[string]any {
 	data := map[string]any{"itemKey": hook.ItemKey, "traceId": traceID, "statusCode": hook.StatusCode, "success": hook.Success, "durationMs": hook.DurationMS, "requestModel": requestModel, "upstreamModel": hook.UpstreamModel, "modelMappingApplied": hook.ModelMappingApplied}
 	if hook.ExpectedModel != "" {
 		data["expectedModel"] = hook.ExpectedModel
@@ -906,14 +927,6 @@ func progressReasonText(value string) string {
 		return "当前协议不适用该检测项"
 	case "provider_scope_not_applicable":
 		return "当前供应商不适用该检测项"
-	case "model_catalog_scope_not_applicable":
-		return "模型不在当前目录，该项不适用"
-	case "tokenizer_snapshot_not_attached":
-		return "缺少 Tokenizer 快照，Token 用量诊断未执行"
-	case "model_limit_snapshot_not_attached":
-		return "缺少模型限额快照，长上下文检测未执行"
-	case "model_limit_snapshot_invalid":
-		return "模型限额快照无效，长上下文检测未执行"
 	case "trusted_comparison_not_attached":
 		return "未配置可信对比账户"
 	case "comparison_model_unavailable":
@@ -927,14 +940,11 @@ func progressReasonText(value string) string {
 
 // progressTerminalStopsRun distinguishes a terminal item that truncated the
 // target suite from a family/diagnostic terminal that did not stop the run.
-// token_integrity is diagnostic evidence and trusted comparison items belong to
-// the comparison account; both may carry terminalFailure while the target suite
-// continues, so the terminal must not claim "检测在此终止" for them.
+// Trusted comparison items belong to the comparison account and may carry
+// terminalFailure while the target suite continues, so the terminal must not
+// claim "检测在此终止" for them.
 func progressTerminalStopsRun(evaluation modelcheckprobe.Evaluation) bool {
 	kind := modelcheckprobe.UnscopedKindForOwner(evaluation.Kind)
-	if kind == "token_integrity" {
-		return false
-	}
 	if strings.HasPrefix(evaluation.Kind, "trusted_comparison.") {
 		return false
 	}
@@ -964,54 +974,6 @@ func progressAttemptCount(evidence map[string]any) int {
 		return retries + 1
 	}
 	return 0
-}
-
-func hasTerminalEvidence(items []map[string]any) bool {
-	return hasTerminalEvidenceScoped(items, false)
-}
-
-// hasTerminalEvidenceExcludingTimeout 是超时处罚口径的终端证据判定：超时项
-// （IsTimeoutPenaltyEvidence）不再计入“未形成质量判定证据”抑制；非超时
-// 传输失败终端证据仍抑制。trusted_comparison. 前缀项被超时口径排除，保持
-// 其既有终端证据语义。
-func hasTerminalEvidenceExcludingTimeout(items []map[string]any) bool {
-	return hasTerminalEvidenceScoped(items, true)
-}
-
-func hasTerminalEvidenceScoped(items []map[string]any, excludeTimeout bool) bool {
-	for _, item := range items {
-		// Token-integrity probes are diagnostic quality evidence, not transport
-		// evidence. Node's owner deliberately excludes this family from the
-		// terminal non-200 gate so a token probe failure cannot suppress an
-		// otherwise formed quality decision.
-		kind, _ := item["kind"].(string)
-		if modelcheckprobe.UnscopedKindForOwner(kind) == "token_integrity" {
-			continue
-		}
-		evidence, _ := item["evidence"].(map[string]any)
-		if terminal, _ := evidence["terminalFailure"].(bool); !terminal {
-			continue
-		}
-		if excludeTimeout && modelcheckprobe.IsTimeoutPenaltyEvidence(kind, evidence) {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-// hasTimeoutPenaltyEvidence reports whether any target-scoped detection item
-// carries the timeout penalty evidence shape (terminalFailure plus the exact
-// probe timeout classification, trusted_comparison items excluded).
-func hasTimeoutPenaltyEvidence(items []map[string]any) bool {
-	for _, item := range items {
-		kind, _ := item["kind"].(string)
-		evidence, _ := item["evidence"].(map[string]any)
-		if modelcheckprobe.IsTimeoutPenaltyEvidence(kind, evidence) {
-			return true
-		}
-	}
-	return false
 }
 
 func appendObservationIdempotent(ctx context.Context, store *Store, observation ObservationRecord) error {
@@ -1096,7 +1058,7 @@ func (s *Runtime) finishFailure(ctx context.Context, runID string, input InputRe
 		}
 	}
 	payload, _ := json.Marshal(map[string]any{"success": false, "error": message})
-	item := ItemRecord{ID: runID + "-item-0001", RunID: runID, ItemKey: "target.execution", ItemType: "execution", Status: ItemFailed, Score: 0, MaxScore: 100, EvidenceSummary: fmt.Sprintf(`{"message":%q}`, message), ErrorMessage: message}
+	item := ItemRecord{ID: runID + "-item-0001", RunID: runID, ItemKey: "target.execution", ItemType: "execution", Status: ItemFailed, Score: 0, MaxScore: 0, EvidenceSummary: fmt.Sprintf(`{"message":%q}`, message), ErrorMessage: message}
 	finalizeCtx, cancel := context.WithTimeout(context.Background(), s.finalizeWriteBudget())
 	defer cancel()
 	if err := s.Store.CommitOutcome(finalizeCtx, Outcome{OutcomeID: claim.OutcomeID, InputID: input.InputID, InputDigest: input.InputDigest, ObservedAt: finishNow, StoredAt: finishNow, Payload: payload}, claim, finishNow); err != nil {
@@ -1120,7 +1082,7 @@ func (s *Runtime) finishFailure(ctx context.Context, runID string, input InputRe
 		return RunResult{}, terminalFailureError(cause, err)
 	}
 	zeroDuration := int64(0)
-	if err := s.Store.ProjectOutcome(finalizeCtx, OutcomeProjection{RunID: runID, Status: status, Level: "unavailable", Score: 0, MaxScore: 100, Message: message, FinishedAt: finishNow, DurationMS: &zeroDuration, ErrorCode: "model_check_execution_failed", ErrorMessage: message, Items: []ItemRecord{item}, ResultSummary: payload, QualityDecision: []byte(`{}`)}); err != nil {
+	if err := s.Store.ProjectOutcome(finalizeCtx, OutcomeProjection{RunID: runID, Status: status, Level: "unavailable", Score: 0, MaxScore: 0, Message: message, FinishedAt: finishNow, DurationMS: &zeroDuration, ErrorCode: "model_check_execution_failed", ErrorMessage: message, Items: []ItemRecord{item}, ResultSummary: payload, QualityDecision: []byte(`{}`)}); err != nil {
 		// S-H1：失败 outcome 已提交、run 投影失败——按 running CAS 就地补
 		// 终态，避免 run 与已落库 outcome 状态分叉为永久僵尸；错误处理同上。
 		if markErr := s.Store.markRunFailedTerminalRecovery(runID, "model_check_execution_failed", message, finishNow); markErr != nil {

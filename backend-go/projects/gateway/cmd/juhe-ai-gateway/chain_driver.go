@@ -1114,9 +1114,7 @@ func upstreamHeadersOf(req *gatewaypreauth.GatewayRequest, account gatewaydispat
 	case driverProtocolGemini:
 		applyGeminiUpstreamAuthHeaders(headers, account, credential)
 	default:
-		if credential != "" {
-			headers.Set("Authorization", "Bearer "+credential)
-		}
+		applyUpstreamAuthHeaders(headers, upstreamenvelope.ProtocolOpenAI, account.ProviderProtocolProfileID, credential)
 	}
 	return headers
 }
@@ -1145,10 +1143,6 @@ func deleteHeadersWithPrefixFold(headers http.Header, prefix string) {
 // anthropicVersionHeaderValue 是 Anthropic API 缺省协议版本头值。
 const anthropicVersionHeaderValue = "2023-06-01"
 
-// glmCodingAnthropicProfileID 是 GLM Coding Plan Anthropic 兼容档案标识
-// （探针 probe.go:416 同值判定）。
-const glmCodingAnthropicProfileID = "profile_glm_coding_anthropic_v1"
-
 // moonshotAnthropicProfileID 是 Kimi（moonshot）Anthropic 兼容档案标识
 // （contracts PresetMoonshotAnthropicV1 的 ProfileID）。Kimi 的 Anthropic
 // 兼容面要求 Bearer API Key，不接受 x-api-key。
@@ -1156,24 +1150,12 @@ const moonshotAnthropicProfileID = "profile_moonshot_anthropic_v1"
 
 // applyAnthropicUpstreamAuthHeaders 对齐 Node applyAnthropicUpstreamAuthHeaders
 // + anthropicVersionHeader + anthropicBetaHeader
-// （anthropic/driver.ts:146-157/329-352/355-358；探针 probe.go:415-434
-// 为已对齐参照）：GLM Coding 与 Kimi Anthropic 兼容档案走 Bearer API Key；
-// 其余走 x-api-key；anthropic-version 客户端显式携带时透传，否则默认 2023-06-01。
+// （anthropic/driver.ts:146-157/329-352/355-358）：认证策略统一由
+// upstreamenvelope.ConnectionAuthStrategy 解析（GLM Coding 与 Kimi Anthropic
+// 兼容档案走 Bearer API Key，其余走 x-api-key）；anthropic-version 客户端显式
+// 携带时透传，否则默认 2023-06-01。
 func applyAnthropicUpstreamAuthHeaders(headers http.Header, account gatewaydispatch.AccountCandidate, credential string) {
-	switch {
-	case account.ProviderProtocolProfileID == glmCodingAnthropicProfileID:
-		if credential != "" {
-			headers.Set("Authorization", "Bearer "+credential)
-		}
-	case account.ProviderProtocolProfileID == moonshotAnthropicProfileID:
-		if credential != "" {
-			headers.Set("Authorization", "Bearer "+credential)
-		}
-	default:
-		if credential != "" {
-			headers.Set("X-Api-Key", credential)
-		}
-	}
+	applyUpstreamAuthHeaders(headers, upstreamenvelope.ProtocolAnthropic, account.ProviderProtocolProfileID, credential)
 	version := strings.TrimSpace(headers.Get("Anthropic-Version"))
 	if version == "" {
 		version = anthropicVersionHeaderValue
@@ -1185,11 +1167,19 @@ func applyAnthropicUpstreamAuthHeaders(headers http.Header, account gatewaydispa
 }
 
 // applyGeminiUpstreamAuthHeaders 对齐 Node gemini/driver.ts:164-174 +
-// 探针 probe.go:436-461 的 API Key 形态：x-goog-api-key 单头。
+// 探针侧 gemini API Key 形态：x-goog-api-key 单头。
 func applyGeminiUpstreamAuthHeaders(headers http.Header, account gatewaydispatch.AccountCandidate, credential string) {
-	if credential != "" {
-		headers.Set("X-Goog-Api-Key", credential)
+	applyUpstreamAuthHeaders(headers, upstreamenvelope.ProtocolGemini, account.ProviderProtocolProfileID, credential)
+}
+
+// applyUpstreamAuthHeaders 统一调用信封 ConnectionAuthStrategy 与 Auth.Apply；
+// 凭据为空时不写认证头（历史行为，调用方准入负责凭据非空）。
+func applyUpstreamAuthHeaders(headers http.Header, protocol upstreamenvelope.Protocol, providerProtocolProfileID, credential string) {
+	if credential == "" {
+		return
 	}
+	strategy := upstreamenvelope.ConnectionAuthStrategy(protocol, providerProtocolProfileID)
+	_ = upstreamenvelope.Auth{Strategy: strategy, Token: credential}.Apply(headers)
 }
 
 // accountCredentialText 读取账户凭据中的文本字段（等价探针 credentialText）。

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 func w14mSchedulerStore(t *testing.T) (*Store, *SQLSchedulerSource, *w14mFailpoint) {
@@ -338,21 +338,17 @@ func TestW14MBusinessModelsPostgresArms(t *testing.T) {
 	ctx := context.Background()
 	db, fp := w14mBusinessDB(t)
 	w14mSeedPlainAccount(t, db, "acct-1")
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("gpt responses profile is required")
-	}
 
 	// 支持模型扫描错误（v27 两列扫描：假行第二列 nil 同样收敛为 Scan 错误）。
 	fp.armScan("FROM account_supported_models")
 	defer fp.disarm()
-	if _, err := resolveConfiguredUpstreamModelMapping(ctx, db, "acct-1", profile, "gpt-5.6-sol"); err == nil || !strings.Contains(err.Error(), "scan J3b account supported model") {
+	if _, err := resolveConfiguredUpstreamModelMapping(ctx, db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol"); err == nil || !strings.Contains(err.Error(), "scan J3b account supported model") {
 		t.Fatalf("err = %v", err)
 	}
 	fp.disarm()
 	// 迭代错误。
 	fp.armNextErr("FROM account_supported_models")
-	if _, err := resolveConfiguredUpstreamModelMapping(ctx, db, "acct-1", profile, "gpt-5.6-sol"); err == nil || !strings.Contains(err.Error(), "iterate J3b account supported models") {
+	if _, err := resolveConfiguredUpstreamModelMapping(ctx, db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol"); err == nil || !strings.Contains(err.Error(), "iterate J3b account supported models") {
 		t.Fatalf("err = %v", err)
 	}
 	fp.disarm()
@@ -362,10 +358,6 @@ func TestW14MBusinessModelsMappingSupportArms(t *testing.T) {
 	ctx := context.Background()
 	db, _ := w14mBusinessDB(t)
 	w14mSeedPlainAccount(t, db, "acct-1")
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("gpt responses profile is required")
-	}
 	// v27：摘除种子锚点，请求名只经映射命中目标支持项；出站名取目标支持项
 	// 的 upstream_model，而不是请求名。
 	statements := []string{
@@ -379,11 +371,11 @@ func TestW14MBusinessModelsMappingSupportArms(t *testing.T) {
 		}
 	}
 	// 映射命中把出站名改写为目标支持项名 other-model。
-	resolution, err := resolveConfiguredUpstreamModelMapping(ctx, db, "acct-1", profile, "gpt-5.6-sol")
+	resolution, err := resolveConfiguredUpstreamModelMapping(ctx, db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolution.UpstreamModel != "other-model" || resolution.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses {
+	if resolution.UpstreamModel != "other-model" || resolution.UpstreamEndpointFamily != modelcheckprotocol.EndpointResponses {
 		t.Fatalf("映射命中必须改写为目标支持项名: %+v", resolution)
 	}
 }
@@ -548,7 +540,7 @@ func TestW14MTrustProjectionMoreArms(t *testing.T) {
 		if _, err := db.Exec(`INSERT INTO model_check_observations(id,run_id,system_account_id,account_id,provider_code,requested_model,mapped_upstream_model,probe_family,observation_status,identity_status,mapping_status,protocol_status,evidence_coverage,created_at) VALUES ('obs-a','run-1','sys','acct','openai','gpt-5.6','gpt-5.6','protocol_basic','complete','consistent','bogus','consistent',100,'2026-08-31T10:00:00Z')`); err != nil {
 			t.Fatal(err)
 		}
-		projection := TrustProjection{RunID: "run-1", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", UsageIntegrityStatus: "insufficient_evidence", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceFormed: true, TrustFormed: true, TrustScore: 1, EvidenceCoverage: 100}}
+		projection := TrustProjection{RunID: "run-1", SystemAccountID: "sys", AccountID: "acct", RequestedModel: "gpt-5.6", Report: TrustReport{IdentityStatus: "consistent", MappingStatus: "direct", ProtocolStatus: "consistent", EvidenceStatus: "stable", EvidenceFormed: true, TrustFormed: true, TrustScore: 1, EvidenceCoverage: 100}}
 		fp.arm("SELECT identity_status,mapping_status")
 		defer fp.disarm()
 		// 非法 mapping_status 折叠为 unknown；最新结果读取注入先命中。

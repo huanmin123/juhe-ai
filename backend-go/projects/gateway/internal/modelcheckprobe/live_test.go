@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // TestLiveModelCheck is opt-in and intentionally has no credentials or fixed
@@ -33,9 +33,8 @@ func TestLiveModelCheck(t *testing.T) {
 		Headers:         http.Header{"Authorization": []string{"Bearer " + apiKey}},
 		Model:           model,
 		Profile:         profile,
-		Protocol:        modelcheckprofile.ProtocolOpenAIResponses,
+		Protocol:        modelcheckprotocol.ProtocolOpenAIResponses,
 		SupportedModels: supportedModels,
-		Tokenizer:       liveTokenizer(t),
 		Client:          &http.Client{},
 		Retry: RetryOptions{Policy: TimeoutPolicy{
 			FirstResponse: 120 * time.Second,
@@ -54,19 +53,10 @@ func TestLiveModelCheck(t *testing.T) {
 		if evidenceBool(item.Evidence, "requestFailure") {
 			requestFailures++
 		}
-		t.Logf("live item kind=%s status=%s score=%d/%d httpStatus=%v retryAttempts=%v modelMismatch=%v", item.Kind, item.Status, item.Score, item.MaxScore, item.Evidence["httpStatus"], item.Evidence["retryAttemptCount"], item.Evidence["modelMismatch"])
+		t.Logf("live item kind=%s status=%s httpStatus=%v retryAttempts=%v modelMismatch=%v", item.Kind, item.Status, item.Evidence["httpStatus"], item.Evidence["retryAttemptCount"], item.Evidence["modelMismatch"])
 	}
 	summary := SummarizeChecks(items, false, profile)
-	t.Logf("live model check model=%s profile=%s itemStatus=%v requestFailures=%d summary=%s/%d", model, profile, statusCounts, requestFailures, summary.Level, summary.Score)
-}
-
-func liveTokenizer(t *testing.T) Tokenizer {
-	t.Helper()
-	tokenizer, err := NewO200kTokenizer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tokenizer
+	t.Logf("live model check model=%s profile=%s itemStatus=%v requestFailures=%d summary=%s scoreAvailable=%v score=%d", model, profile, statusCounts, requestFailures, summary.Level, summary.ScoreAvailable, summary.Score)
 }
 
 func splitLiveModels(value string) []string {

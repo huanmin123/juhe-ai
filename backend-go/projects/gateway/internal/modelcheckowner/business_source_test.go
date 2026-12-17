@@ -7,11 +7,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamidentity"
 )
 
@@ -108,7 +110,7 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='acct-1' AND id='`+supportedModelID("gpt-5.6-sol")+`'`)
 	seedMappingEntry(t, db, "acct-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "responses")
 	mappedOwner, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol"})
-	if err != nil || mappedOwner.UpstreamModel != "gpt-5.6-terra" || mappedOwner.SourceEndpointFamily != modelcheckprofile.EndpointResponses || mappedOwner.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses || mappedOwner.UpstreamProtocol != modelcheckprofile.ProtocolOpenAIResponses || mappedOwner.UpstreamEndpointMode != modelcheckprofile.EndpointModeResponsesSSE {
+	if err != nil || mappedOwner.UpstreamModel != "gpt-5.6-terra" || mappedOwner.SourceEndpointFamily != modelcheckprotocol.EndpointResponses || mappedOwner.UpstreamEndpointFamily != modelcheckprotocol.EndpointResponses || mappedOwner.UpstreamProtocol != modelcheckprotocol.ProtocolOpenAIResponses || mappedOwner.UpstreamEndpointMode != modelcheckprotocol.EndpointModeResponsesSSE {
 		t.Fatalf("owner Responses same-family mapping must freeze family and request shape: target=%+v err=%v", mappedOwner, err)
 	}
 	w11eExec(t, db, `DELETE FROM account_entry_mappings WHERE account_id='acct-1'`)
@@ -192,7 +194,7 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='source-account-1' AND id='`+supportedModelID("gpt-5.6-sol")+`'`)
 	seedMappingEntry(t, db, "source-account-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "responses")
 	mappedAuthorized, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-authorized", Model: "gpt-5.6-sol"})
-	if err != nil || mappedAuthorized.UpstreamModel != "gpt-5.6-terra" || mappedAuthorized.SourceEndpointFamily != modelcheckprofile.EndpointResponses || mappedAuthorized.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses || mappedAuthorized.UpstreamProtocol != modelcheckprofile.ProtocolOpenAIResponses || mappedAuthorized.UpstreamEndpointMode != modelcheckprofile.EndpointModeResponsesSSE || mappedAuthorized.CredentialSourceAccountID != "source-account-1" {
+	if err != nil || mappedAuthorized.UpstreamModel != "gpt-5.6-terra" || mappedAuthorized.SourceEndpointFamily != modelcheckprotocol.EndpointResponses || mappedAuthorized.UpstreamEndpointFamily != modelcheckprotocol.EndpointResponses || mappedAuthorized.UpstreamProtocol != modelcheckprotocol.ProtocolOpenAIResponses || mappedAuthorized.UpstreamEndpointMode != modelcheckprotocol.EndpointModeResponsesSSE || mappedAuthorized.CredentialSourceAccountID != "source-account-1" {
 		t.Fatalf("authorized source mapping must freeze source identity and upstream family: target=%+v err=%v", mappedAuthorized, err)
 	}
 	w11eExec(t, db, `DELETE FROM account_entry_mappings WHERE account_id='source-account-1'`)
@@ -250,14 +252,14 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	quickRequest, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol", Profile: "quick"})
-	if err != nil || quickRequest.Profile != "quick" || quickRequest.ProbeSetVersion != modelcheckprofile.QuickProbeSetVersion {
+	if err != nil || quickRequest.Profile != "quick" || quickRequest.ProbeSetVersion != modelcheckprotocol.QuickProbeSetVersion {
 		t.Fatalf("explicit quick request must not be constrained by quality policy: request=%+v err=%v", quickRequest, err)
 	}
 	comparisonRequest, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol", Profile: "full", TrustedComparison: true, TrustedComparisonID: "acct-3"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !comparisonRequest.TrustedComparison || comparisonRequest.TrustedComparisonAccountID != "acct-3" || comparisonRequest.TrustedComparisonSystemAccountID != "sys-1" || comparisonRequest.TrustedComparisonConfigRevision != "4" || comparisonRequest.TrustedComparisonDispatchRevision != 9 || comparisonRequest.TrustedComparisonSourceConfigRevision != "4" || comparisonRequest.TrustedComparisonSourceDispatchRevision != 9 || comparisonRequest.ProbeSetVersion != modelcheckprofile.ProbeSetVersion || !strings.Contains(comparisonRequest.IdentityKey, "comparison:sys-1:acct-3:4") {
+	if !comparisonRequest.TrustedComparison || comparisonRequest.TrustedComparisonAccountID != "acct-3" || comparisonRequest.TrustedComparisonSystemAccountID != "sys-1" || comparisonRequest.TrustedComparisonConfigRevision != "4" || comparisonRequest.TrustedComparisonDispatchRevision != 9 || comparisonRequest.TrustedComparisonSourceConfigRevision != "4" || comparisonRequest.TrustedComparisonSourceDispatchRevision != 9 || comparisonRequest.ProbeSetVersion != modelcheckprotocol.ProbeSetVersion || !strings.Contains(comparisonRequest.IdentityKey, "comparison:sys-1:acct-3:4") {
 		t.Fatalf("trusted comparison request=%+v", comparisonRequest)
 	}
 	comparisonTarget, err := source.ComparisonResolver()(context.Background(), comparisonRequest)
@@ -279,7 +281,7 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 		})
 	}
 	quickComparisonRequest, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol", Profile: "quick", TrustedComparison: true, TrustedComparisonID: "acct-3"})
-	if err != nil || !quickComparisonRequest.TrustedComparison || quickComparisonRequest.Profile != "quick" || quickComparisonRequest.ProbeSetVersion != modelcheckprofile.QuickProbeSetVersion {
+	if err != nil || !quickComparisonRequest.TrustedComparison || quickComparisonRequest.Profile != "quick" || quickComparisonRequest.ProbeSetVersion != modelcheckprotocol.QuickProbeSetVersion {
 		t.Fatalf("quick profile trusted comparison must preserve quick probe contract and comparison fences: request=%+v err=%v", quickComparisonRequest, err)
 	}
 	// v27：摘除 sol 锚点后请求名未声明，fail closed（目录门槛不再是准入条件）。
@@ -431,7 +433,9 @@ func TestBusinessTargetSourceRejectsInvalidEndpointModeConfiguration(t *testing.
 		mode       string
 		credential string
 	}{
-		{name: "profile mismatch", mode: "chat_json", credential: `{"api_key":"key","supported_endpoint_modes":["chat_json"]}`},
+		// 通用化准入：preset 词表不允许的形态（gpt_openai_v1 未声明 messages
+		// 面）与非 8 标准文本模式（images_json）都在连接组合门拒绝。
+		{name: "preset forbidden mode", mode: "messages_json", credential: `{"api_key":"key","supported_endpoint_modes":["messages_json"]}`},
 		{name: "selected mode absent", mode: "responses_sse", credential: `{"api_key":"key","supported_endpoint_modes":["responses_json"]}`},
 		{name: "malformed list", mode: "responses_sse", credential: `{"api_key":"key","supported_endpoint_modes":"responses_sse"}`},
 		{name: "unsupported selected mode", mode: "images_json", credential: `{"api_key":"key","supported_endpoint_modes":["images_json"]}`},
@@ -511,37 +515,74 @@ func TestBusinessTargetFenceDetectsMappingAndCredentialDrift(t *testing.T) {
 	}
 }
 
-func TestCredentialHeadersFollowProtocol(t *testing.T) {
+// TestCredentialHeadersAuthMatrix 锁定 owner 侧统一认证头矩阵：认证策略唯一
+// 来源 = upstreamenvelope.ConnectionAuthStrategy(protocol, providerProtocolProfileID)；
+// Anthropic 协议请求缺省写 anthropic-version: 2023-06-01（已有值不覆盖）；
+// GLM Coding 与 Kimi Anthropic 兼容连接走 Bearer，其余 Anthropic 连接走
+// x-api-key；Gemini native（含 generic Gemini）走 x-goog-api-key；OpenAI 家族
+// 走 Bearer。不再有按 provider/profile 的特判或 provider/profile 不匹配校验。
+func TestCredentialHeadersAuthMatrix(t *testing.T) {
 	cases := []struct {
-		name     string
-		protocol modelcheckprofile.Protocol
-		wantKey  string
+		name      string
+		protocol  modelcheckprotocol.Protocol
+		profileID string
+		wantAuth  string // "bearer:<token>" / "xapi:<token>" / "goog:<token>"
+		wantKey   string
 	}{
-		{name: "anthropic api key", protocol: modelcheckprofile.ProtocolAnthropic, wantKey: "key"},
-		{name: "gemini api key", protocol: modelcheckprofile.ProtocolGeminiNative, wantKey: "key"},
+		{name: "standard anthropic", protocol: modelcheckprotocol.ProtocolAnthropic, profileID: "profile_anthropic_anthropic_v1", wantKey: "x-api-key"},
+		{name: "deepseek anthropic", protocol: modelcheckprotocol.ProtocolAnthropic, profileID: "profile_deepseek_anthropic_v1", wantKey: "x-api-key"},
+		{name: "glm coding anthropic", protocol: modelcheckprotocol.ProtocolAnthropic, profileID: "profile_glm_coding_anthropic_v1", wantAuth: "bearer:key", wantKey: ""},
+		{name: "moonshot kimi anthropic", protocol: modelcheckprotocol.ProtocolAnthropic, profileID: "profile_moonshot_anthropic_v1", wantAuth: "bearer:key", wantKey: ""},
+		{name: "minimax anthropic", protocol: modelcheckprotocol.ProtocolAnthropic, profileID: "profile_minimax_anthropic_v1", wantKey: "x-api-key"},
+		{name: "volcengine anthropic", protocol: modelcheckprotocol.ProtocolAnthropic, profileID: "profile_volcengine_anthropic_v1", wantKey: "x-api-key"},
+		{name: "qwen anthropic", protocol: modelcheckprotocol.ProtocolAnthropic, profileID: "profile_qwen_anthropic_v1", wantKey: "x-api-key"},
+		{name: "generic anthropic", protocol: modelcheckprotocol.ProtocolAnthropic, profileID: "profile_generic_anthropic_v1", wantKey: "x-api-key"},
+		{name: "gemini native", protocol: modelcheckprotocol.ProtocolGeminiNative, profileID: "profile_gemini_native_v1beta", wantAuth: "goog:key", wantKey: ""},
+		{name: "generic gemini", protocol: modelcheckprotocol.ProtocolGeminiNative, profileID: "profile_generic_gemini_v1beta", wantAuth: "goog:key", wantKey: ""},
+		{name: "gpt responses", protocol: modelcheckprotocol.ProtocolOpenAIResponses, profileID: "profile_gpt_openai_v1", wantAuth: "bearer:key", wantKey: ""},
+		{name: "glm openai chat", protocol: modelcheckprotocol.ProtocolOpenAIChat, profileID: "profile_glm_general_openai_v1", wantAuth: "bearer:key", wantKey: ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			headers, err := credentialHeaders("", "", tc.protocol, string(tc.protocol), "key")
+			headers, err := credentialHeaders(tc.profileID, tc.protocol, "key")
 			if err != nil {
 				t.Fatal(err)
 			}
-			keyHeader := "x-api-key"
-			if tc.protocol == modelcheckprofile.ProtocolGeminiNative {
-				keyHeader = "x-goog-api-key"
+			switch tc.wantAuth {
+			case "bearer:key":
+				if got := headers.Get("Authorization"); got != "Bearer key" {
+					t.Fatalf("Authorization=%q want Bearer key", got)
+				}
+			case "goog:key":
+				if got := headers.Get("x-goog-api-key"); got != "key" {
+					t.Fatalf("x-goog-api-key=%q want key", got)
+				}
+			default:
+				if got := headers.Get(tc.wantKey); got != "key" {
+					t.Fatalf("%s=%q want key", tc.wantKey, got)
+				}
 			}
-			if got := headers.Get(keyHeader); got != tc.wantKey {
-				t.Fatalf("%s=%q want %q", keyHeader, got, tc.wantKey)
-			}
-			if got := headers.Get("Authorization"); got != "" {
-				t.Fatalf("Authorization=%q want empty for api-key protocol", got)
+			if protocolIsAnthropic(tc.protocol) {
+				if got := headers.Get("Anthropic-Version"); got != "2023-06-01" {
+					t.Fatalf("anthropic-version=%q want default 2023-06-01", got)
+				}
+			} else if got := headers.Get("Anthropic-Version"); got != "" {
+				t.Fatalf("anthropic-version=%q want empty for non-anthropic protocol", got)
 			}
 		})
 	}
-	if _, err := credentialHeaders("glm", "profile_anthropic_anthropic_v1", modelcheckprofile.ProtocolAnthropic, "anthropic", "key"); err == nil {
-		t.Fatal("Anthropic profile/provider mismatch must fail closed")
+	// 缺省 anthropic-version 不覆盖：已有值保持原样。
+	preset := http.Header{}
+	preset.Set("anthropic-version", "2025-01-01")
+	auth := upstreamenvelope.Auth{Strategy: upstreamenvelope.ConnectionAuthStrategy(upstreamenvelope.ProtocolAnthropic, "profile_anthropic_anthropic_v1"), Token: "key"}
+	if err := auth.Apply(preset); err != nil {
+		t.Fatal(err)
 	}
-	glmHeaders, err := credentialHeaders("glm", "profile_glm_coding_anthropic_v1", modelcheckprofile.ProtocolAnthropic, "anthropic", "key")
+	if got := preset.Get("Anthropic-Version"); got != "2025-01-01" {
+		t.Fatalf("preset anthropic-version must not be overwritten: %q", got)
+	}
+	// GLM Coding：Bearer + ZCode identity，无 x-api-key / anthropic-beta。
+	glmHeaders, err := credentialHeaders("profile_glm_coding_anthropic_v1", modelcheckprotocol.ProtocolAnthropic, "key")
 	applySystemIdentity(glmHeaders, "glm", "profile_glm_coding_anthropic_v1", "https://open.bigmodel.cn/api/anthropic")
 	if err != nil || glmHeaders.Get("Authorization") != "Bearer key" || glmHeaders.Get("x-api-key") != "" {
 		t.Fatalf("GLM Coding Anthropic API key headers=%v err=%v", glmHeaders, err)
@@ -549,18 +590,20 @@ func TestCredentialHeadersFollowProtocol(t *testing.T) {
 	if glmHeaders.Get("anthropic-beta") != "" || glmHeaders.Get("user-agent") != "ZCode/"+upstreamidentity.ZCodeVersion || glmHeaders.Get("HTTP-Referer") != "https://zcode.z.ai" {
 		t.Fatalf("GLM Coding API key must use ZCode identity without Anthropic beta headers=%v", glmHeaders)
 	}
-	glmOpenAIHeaders, err := credentialHeaders("glm", "profile_glm_coding_openai_v1", modelcheckprofile.ProtocolOpenAIChat, "openai", "key")
-	applySystemIdentity(glmOpenAIHeaders, "glm", "profile_glm_coding_openai_v1", "https://open.bigmodel.cn/api/coding/paas/v4")
-	if err != nil || glmOpenAIHeaders.Get("Authorization") != "Bearer key" || glmOpenAIHeaders.Get("user-agent") != "ZCode/"+upstreamidentity.ZCodeVersion {
-		t.Fatalf("GLM Coding OpenAI headers=%v err=%v", glmOpenAIHeaders, err)
-	}
-	gptHeaders, err := credentialHeaders("gpt", "profile_gpt_openai_v1", modelcheckprofile.ProtocolOpenAIResponses, "openai", "key")
+	// GPT：Bearer + Codex identity。
+	gptHeaders, err := credentialHeaders("profile_gpt_openai_v1", modelcheckprotocol.ProtocolOpenAIResponses, "key")
 	applySystemIdentity(gptHeaders, "gpt", "profile_gpt_openai_v1", "https://api.openai.com/v1")
 	if err != nil || gptHeaders.Get("Authorization") != "Bearer key" || gptHeaders.Get("user-agent") != upstreamidentity.EffectiveCodexUserAgent() {
 		t.Fatalf("GPT API key headers=%v err=%v", gptHeaders, err)
 	}
-	// 2026-11-05 退役裁决：hybrid 供应商已退役，不再有该档案的凭据头契约；
-	// BUG-0201 的 hybrid 桥接身份断言随契约一并删除，不得保留旧 fixture。
+	// 空 token fail closed。
+	if _, err := credentialHeaders("profile_gpt_openai_v1", modelcheckprotocol.ProtocolOpenAIResponses, "  "); err == nil {
+		t.Fatal("empty credential must fail closed")
+	}
+}
+
+func protocolIsAnthropic(protocol modelcheckprotocol.Protocol) bool {
+	return protocol == modelcheckprotocol.ProtocolAnthropic
 }
 
 func TestDecryptProxyPasswordUsesPasswordField(t *testing.T) {

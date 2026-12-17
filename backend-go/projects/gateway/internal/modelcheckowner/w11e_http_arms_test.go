@@ -189,22 +189,18 @@ func TestW11EWriteQualityErrorArms(t *testing.T) {
 	}
 }
 
-func TestW11EActivateBaselineDefaultErrorArm(t *testing.T) {
-	handler := newTestHTTPHandler()
-	handler.Baseline = &fakeBaselineActivator{err: errors.New("w11e-unexpected")}
-	handler.Authorize = func(context.Context, *http.Request) (string, error) { return "sys-1", nil }
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/token-intercept-baselines/activate", strings.NewReader(`{"cohortKeyHmac":"hmac-sha256-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","requestedModel":"gpt-5.6","tokenizerVersion":"o200k_base@1","probeSetVersion":"probe-v1","baselineVersion":2,"strongThresholdIntercept":128,"calibrationNote":"calibrated"}`)))
-	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "w11e-unexpected") {
-		t.Fatalf("未知激活错误属服务端故障，必须 500 统一文案且不透出原文（R7-A I-H1）: %d %s", response.Code, response.Body.String())
-	}
-	// self 挂载禁止激活。
-	self := newTestHTTPHandler()
-	self.ForceActorScope = true
-	response = httptest.NewRecorder()
-	self.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/token-intercept-baselines/activate", strings.NewReader(`{"cohortKeyHmac":"hmac-sha256-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","requestedModel":"gpt-5.6","tokenizerVersion":"o200k_base@1","probeSetVersion":"probe-v1","baselineVersion":2,"strongThresholdIntercept":128,"calibrationNote":"calibrated"}`)))
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "仅限管理员") {
-		t.Fatalf("self 挂载必须 403: %d", response.Code)
+func TestW11ERetiredBaselineRouteAbsent(t *testing.T) {
+	// 2026-12-17 Token 探针/基线退役：管理面与自助面均不再挂载激活路由，
+	// 统一落到 404，且不依赖任何基线激活器接线。
+	for _, forceActorScope := range []bool{false, true} {
+		handler := newTestHTTPHandler()
+		handler.Authorize = func(context.Context, *http.Request) (string, error) { return "sys-1", nil }
+		handler.ForceActorScope = forceActorScope
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/token-intercept-baselines/activate", strings.NewReader(`{"cohortKeyHmac":"hmac-sha256-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","requestedModel":"gpt-5.6","tokenizerVersion":"o200k_base@1","probeSetVersion":"probe-v1","baselineVersion":2,"strongThresholdIntercept":128,"calibrationNote":"calibrated"}`)))
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("forceActorScope=%v 退役路由必须 404: %d %s", forceActorScope, response.Code, response.Body.String())
+		}
 	}
 }
 
@@ -388,7 +384,7 @@ func TestW11EAdaptFrontendProgressEventArms(t *testing.T) {
 		t.Fatal("缺 runId 的 run_completed 必须被丢弃")
 	}
 	payload, ok = adaptFrontendProgressEvent(ProgressEvent{Kind: "run_completed", Data: map[string]any{"runId": "r1"}}, request)
-	if !ok || payload["score"] != 0 || payload["maxScore"] != 100 || payload["level"] != "unavailable" {
+	if !ok || payload["score"] != 0 || payload["maxScore"] != 0 || payload["scoreAvailable"] != false || payload["scoreComplete"] != false || payload["level"] != "unavailable" {
 		t.Fatalf("run_completed 默认值载荷=%v", payload)
 	}
 	payload, ok = adaptFrontendProgressEvent(ProgressEvent{Kind: "quality_health_sync"}, request)
@@ -431,12 +427,12 @@ func TestW11EAdaptFrontendProbeItemEventArms(t *testing.T) {
 	if !ok || payload["statusCode"] != 0 || payload["success"] != false || payload["durationMs"] != int64(0) {
 		t.Fatalf("probe_completed 默认值载荷=%v", payload)
 	}
-	payload, ok = adaptFrontendProgressEvent(ProgressEvent{Kind: "item_completed", Data: map[string]any{"itemKey": "custom_quiz", "itemType": "custom_quiz", "status": "failed", "score": 20, "maxScore": 31, "message": "题目判定失败"}}, request)
-	if !ok || payload["type"] != "item_completed" || payload["itemType"] != "custom_quiz" || payload["status"] != "failed" || payload["score"] != 20 || payload["maxScore"] != 31 || payload["message"] != "题目判定失败" {
+	payload, ok = adaptFrontendProgressEvent(ProgressEvent{Kind: "item_completed", Data: map[string]any{"itemKey": "custom_quiz", "itemType": "custom_quiz", "status": "failed", "score": 0, "maxScore": 0, "message": "题目判定失败"}}, request)
+	if !ok || payload["type"] != "item_completed" || payload["itemType"] != "custom_quiz" || payload["status"] != "failed" || payload["score"] != 0 || payload["maxScore"] != 0 || payload["message"] != "题目判定失败" {
 		t.Fatalf("item_completed 载荷=%v", payload)
 	}
-	payload, ok = adaptFrontendProgressEvent(ProgressEvent{Kind: "item_completed", Data: map[string]any{"itemKey": "token_integrity"}}, request)
-	if !ok || payload["status"] != "skipped" || payload["score"] != 0 || payload["maxScore"] != 0 || payload["message"] != "评分完成" {
+	payload, ok = adaptFrontendProgressEvent(ProgressEvent{Kind: "item_completed", Data: map[string]any{"itemKey": "behavior_probe"}}, request)
+	if !ok || payload["status"] != "skipped" || payload["score"] != 0 || payload["maxScore"] != 0 || payload["message"] != "检测项完成" {
 		t.Fatalf("item_completed 默认值载荷=%v", payload)
 	}
 }

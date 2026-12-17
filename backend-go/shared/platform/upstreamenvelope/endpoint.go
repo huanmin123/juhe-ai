@@ -31,7 +31,7 @@ const (
 
 // EndpointMode 与三个探针包现役的 endpointMode 命名一致
 // （accountprobe.EndpointMode、exactkeyprobe Input.EndpointMode、
-// modelcheckprofile 的 EndpointModeForProtocol 产物）。
+// modelcheckprotocol 的 EndpointModeForProtocol 产物）。
 type EndpointMode string
 
 const (

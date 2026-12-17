@@ -8,31 +8,25 @@ import (
 	"sort"
 	"strings"
 
-	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
-// ModelCheckOptions returns the immutable catalog advertised by the Node
-// model-check UI. It is derived from the Gateway profile catalog, not from a
-// mutable database row.
+// ModelCheckOptions 返回模型检测页静态档位摘要。项目已无内置模型目录：
+// 不返回 supportedModels/defaultModel 或任何全局模型清单，只提供档位文案
+// （题库唯一质量分口径）、固定缺省档位 quick 与可信对比摘要。模型候选只能
+// 经 ListAccountOptions（accountId 定点补拉）按账户 exact 支持项解析。
 func (s *BusinessTargetSource) ModelCheckOptions() ModelCheckOptions {
-	models := make([]ModelCheckSupportedOption, 0, len(modelcheckprofile.SupportedModels()))
-	for _, model := range modelcheckprofile.SupportedModels() {
-		models = append(models, ModelCheckSupportedOption{Value: model, Label: model})
-	}
 	return ModelCheckOptions{
-		SupportedModels: models,
 		SupportedProfiles: []ModelCheckSupportedOption{
-			{Value: "quick", Label: "快速检测", Description: "最多执行 2 个轻量串行探针，快速给出初步判断"},
-			{Value: "full", Label: "深度检测", Description: "准确优先，执行多轮协议、行为指纹、长上下文、稳定性和可信对比探针"},
+			{Value: "quick", Label: "快速检测", Description: "轻量通用文本辅助探针与题库；未配置题库时不产生质量分"},
+			{Value: "full", Label: "深度检测", Description: "完整通用辅助探针、采样统计与可信对比；题库仍为唯一质量分"},
 		},
-		DefaultModel:   modelcheckprofile.DefaultModel,
-		DefaultProfile: modelcheckprofile.DefaultProfile,
+		DefaultProfile: "quick",
 		TrustedComparison: map[string]any{
 			"enabledByDefault": false,
 			"available":        true,
-			"message":          "可信对比默认关闭；选择一个你信任的可用同协议账户后，会额外消耗该账户额度",
+			"message":          "可信对比默认关闭；选择一个同连接同协议且你信任的可用账户后，会额外消耗该账户额度",
 		},
 	}
 }
@@ -72,10 +66,16 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 		"a.deleted_at IS NULL",
 		"a.authorization_instance_authorization_id IS NULL",
 		"a.authorization_instance_source_account_id IS NULL",
-		// 设计 §8 去供应商化：档案启停门与 profile 谓词改由账户的健康检查连接
-		// 承载（hc = health_check_connection_id 精确行，探针执行面同一取法）。
-		"hc.enabled = " + "1",
-		modelCheckProfilePredicate("a.connection_driver_code", "hc.connection_preset_code"),
+		// 通用化准入：健康检查连接启停门 + registry 组合谓词（8 个标准文本
+		// 模式 × (driver, preset)）。hc = health_check_connection_id 精确行，
+		// 探针执行面同一取法；mode 门取账户自身 health_check_endpoint_mode。
+		// 启停门与 8 模式谓词只约束可发起检测的用途（run/schedule）；history
+		// 是只读历史筛选，不得因账户当前形态不可检测而隐藏旧运行。INNER JOIN
+		// 与 preset 派生仍是所有用途共用的身份/协议可解析性前提（缺连接行或
+		// preset 漂移的账户无法给出稳定选项投影）。
+	}
+	if options.Purpose == "run" || options.Purpose == "schedule" {
+		where = append(where, "hc.enabled = "+"1", modelCheckEndpointModePredicate("a.connection_driver_code", "hc.connection_preset_code", "a.health_check_endpoint_mode"))
 	}
 	if !options.AllSystemAccounts {
 		where = append(where, "a.system_account_id="+s.placeholder(len(args)+1))
@@ -137,9 +137,9 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 		if err := rows.Scan(&candidate.option.ID, &candidate.option.Name, &vendorCode, &candidate.option.ProtocolCode, &candidate.option.ProtocolVersion, &candidate.schedule, &preset); err != nil {
 			return nil, fmt.Errorf("scan J3b account option: %w", err)
 		}
-		// 目录 ID 由 preset 确定性映射得出，下游（modelcheckprofile.Find）
-		// 继续消费旧形状的 profile_* 值。
-		_, profileID, ok := businessCheckProfile(vendorCode, preset)
+		// 连接 preset 派生身份 providerProtocolProfileId（registry 唯一映射）；
+		// WHERE 谓词已保证组合内 preset，映射失败按漂移丢弃该行（fail closed）。
+		profileID, ok := businessCheckProfileID(preset)
 		if !ok {
 			continue
 		}
@@ -164,7 +164,7 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 			}
 		}
 		if options.AccountID != "" {
-			models, err := s.configuredModelCheckModels(ctx, option.ID, option.ID, option.DriverCode, option.ProviderProtocolProfile)
+			models, err := s.configuredModelCheckModels(ctx, option.ID, option.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -223,11 +223,13 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 		"source_accounts.id IS NOT NULL",
 		"source_accounts.deleted_at IS NULL",
 		"source_accounts.system_account_id=ra.resource_owner_system_account_id",
-		// 设计 §8 去供应商化：授权实例的探针身份来自物理 source 账户的
-		// (连接驱动 = connection_driver_code, 健康检查连接 preset)；INNER JOIN
-		// source_hc 取 health_check_connection_id 精确行，缺连接行的 source
-		// 账户无法被探针解析，从选项中剔除。
-		modelCheckProfilePredicate("source_accounts.connection_driver_code", "source_hc.connection_preset_code"),
+		// 通用化准入：授权实例的探针身份来自物理 source 账户的 (连接驱动 =
+		// connection_driver_code, 健康检查连接 preset)；INNER JOIN source_hc 取
+		// health_check_connection_id 精确行，缺连接行的 source 账户无法被探针
+		// 解析，从选项中剔除。8 模式谓词在下方只对可发起检测的用途追加（与普通
+		// 账户分支同口径），history 只读筛选不被当前形态隐藏；模式门取授权实例
+		// 账户本身 a.health_check_endpoint_mode（与执行门 Resolve 同源：模式/
+		// 凭据门取实例账户，支持项取 source 账户）。
 		"bindings.group_id IS NOT NULL",
 		"bindings.enabled=" + "1",
 		"bindings.account_authorization_id=ra.id",
@@ -244,6 +246,9 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 			"ra.grantee_system_account_id="+s.placeholder(len(args)+2),
 		)
 		args = append(args, scope, scope)
+	}
+	if options.Purpose == "run" || options.Purpose == "schedule" {
+		where = append(where, modelCheckEndpointModePredicate("source_accounts.connection_driver_code", "source_hc.connection_preset_code", "a.health_check_endpoint_mode"))
 	}
 	if options.Purpose == "run" {
 		where = append(where,
@@ -300,9 +305,10 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 		if err := rows.Scan(&candidate.option.ID, &candidate.option.Name, &vendorCode, &preset, &candidate.option.ProtocolCode, &candidate.option.ProtocolVersion, &candidate.instanceSchedule, &candidate.sourceSchedule, &candidate.sourceID); err != nil {
 			return nil, fmt.Errorf("scan J3b authorized account option: %w", err)
 		}
-		// WHERE 的 preset 谓词已保证目录内组合，这里同步映射出下游消费的
-		// profile_* ID；谓词与映射同源自 map，漂移时丢弃该行（fail closed）。
-		_, profileID, ok := businessCheckProfile(vendorCode, preset)
+		// WHERE 的 registry 组合谓词已保证 (driver, preset, mode) 允许组合，
+		// 这里同步映射出下游消费的 profile_* ID；谓词与映射同源自 registry，
+		// 漂移时丢弃该行（fail closed）。
+		profileID, ok := businessCheckProfileID(preset)
 		if !ok {
 			continue
 		}
@@ -333,10 +339,10 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 			}
 		}
 		if options.AccountID != "" {
-			// 支持模型读物理 source 账户；协议兼容门读授权实例账户的
+			// 支持模型读物理 source 账户；检测协议读授权实例账户的
 			// health_check_endpoint_mode，与 run 门的 validateCredentialEndpointMode
 			// （business_source.go Resolve）同源，避免 options 与执行两侧判定分歧。
-			models, err := s.configuredModelCheckModels(ctx, candidate.sourceID, option.ID, option.DriverCode, option.ProviderProtocolProfile)
+			models, err := s.configuredModelCheckModels(ctx, candidate.sourceID, option.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -348,7 +354,7 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 }
 
 // accountHealthCheckEndpointMode 读取账户健康检查形态；行缺失返回空串
-// （调用方按无形态处理，保持既有的目录候选口径）。
+// （调用方按无形态处理：非 8 标准文本模式即无检测候选）。
 func (s *BusinessTargetSource) accountHealthCheckEndpointMode(ctx context.Context, accountID string) (string, error) {
 	var endpointMode string
 	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(health_check_endpoint_mode,'') FROM "+s.table("accounts")+" WHERE id="+s.placeholder(1), accountID).Scan(&endpointMode)
@@ -361,99 +367,33 @@ func (s *BusinessTargetSource) accountHealthCheckEndpointMode(ctx context.Contex
 	return strings.TrimSpace(endpointMode), nil
 }
 
-func (s *BusinessTargetSource) configuredModelCheckModels(ctx context.Context, accountID, endpointModeAccountID, providerCode, profileID string) ([]string, error) {
-	endpointMode, err := s.accountHealthCheckEndpointMode(ctx, endpointModeAccountID)
+// configuredModelCheckModels 是账户候选模型的唯一定点补拉入口：读取
+// modeAccountID（模式门账户：普通账户 = 自身；授权实例 = 实例账户）的
+// health_check_endpoint_mode 派生检测协议，仅取 supportAccountID（支持项
+// 账户：普通账户 = 自身；授权实例 = 物理 source 账户）的
+// account_supported_models match_mode='exact' 具体项，逐模型按当前协议解析
+// 映射，可解析者按字典序返回。prefix 通配项永不进入候选；无目录前缀顺序、
+// 无默认模型、无目录外分支。
+func (s *BusinessTargetSource) configuredModelCheckModels(ctx context.Context, supportAccountID, modeAccountID string) ([]string, error) {
+	endpointMode, err := s.accountHealthCheckEndpointMode(ctx, modeAccountID)
 	if err != nil {
 		return nil, err
 	}
-	profile, ok := modelcheckprofile.FindForEndpointMode(providerCode, profileID, endpointMode)
+	protocol, ok := modelcheckprotocol.ProtocolForEndpointMode(endpointMode)
 	if !ok {
-		// 目录未按协议分行的 provider（如 GLM Responses 面）保持旧档案行为。
-		profile, ok = modelcheckprofile.Find(providerCode, profileID)
-		if !ok {
-			return []string{}, nil
-		}
+		// 非 8 标准文本模式账户没有可检候选（页面提示由账户支持模型配置
+		// 决定，不自动补全）。
+		return []string{}, nil
 	}
-	models := make([]string, 0, len(profile.Models))
-	for _, model := range profile.Models {
-		resolved, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, accountID, profile, model)
-		if err != nil {
-			return nil, err
-		}
-		if resolved.UpstreamModel != "" {
-			models = append(models, model)
-		}
-	}
-	// Merge the account's protocol-compatible supported models. The catalog
-	// prefix above keeps the historical order and resolution unchanged; only
-	// account rows outside the catalog are appended (deduplicated, sorted).
-	extra, err := s.accountSupportedCheckModels(ctx, accountID, endpointMode, profile)
+	declarations, err := loadAccountModelDeclarations(ctx, s.db, supportAccountID)
 	if err != nil {
 		return nil, err
 	}
-	if len(extra) > 0 {
-		seen := make(map[string]struct{}, len(models)+len(extra))
-		for _, model := range models {
-			seen[model] = struct{}{}
-		}
-		for _, model := range extra {
-			if _, ok := seen[model]; ok {
-				continue
-			}
-			seen[model] = struct{}{}
+	models := make([]string, 0, len(declarations.ExactSupports))
+	for _, model := range exactSupportedModelNames(declarations) {
+		if _, ok := declarations.resolveExactMapping(protocol, model); ok {
 			models = append(models, model)
 		}
-	}
-	return models, nil
-}
-
-// accountSupportedCheckModels returns the account's account_supported_models
-// rows that can execute as model-check candidates. Only exact rows qualify:
-// prefix patterns are wildcard declarations, not probeable targets, so they
-// never enter the candidate list. Compatibility reads
-// health_check_endpoint_mode from endpointModeAccountID — the account whose
-// mode the runtime resolver validates against the same protocol before
-// issuing a probe (owner accounts pass the same ID twice; authorized
-// instances read the mode from the instance while supported models stay
-// source-scoped). The protocol gate is tiered by catalog scope:
-// catalog-internal models keep the existing profile gate (a Responses-profile
-// model requires a responses-family mode), while catalog-external models are
-// admitted when the account's mode belongs to the protocol-consistency
-// checkable set — the subset executes on the protocol the account's own mode
-// speaks (chat shapes run the Chat Completions suite), and
-// images/interactions or cross-family shapes stay excluded. An absent mode
-// keeps the catalog-only candidates unchanged.
-func (s *BusinessTargetSource) accountSupportedCheckModels(ctx context.Context, accountID, endpointMode string, profile modelcheckprofile.ProtocolProfile) ([]string, error) {
-	// v27 契约：检查模型候选只取 exact 支持项名（upstream_model 自持，不再
-	// JOIN models 取 public_model）；prefix 模式是通配声明，不是可探测目标，
-	// 不得进入候选。
-	rows, err := s.db.QueryContext(ctx, "SELECT upstream_model FROM "+s.table("account_supported_models")+" WHERE account_id="+s.placeholder(1)+" AND match_mode='exact' ORDER BY upstream_model", accountID)
-	if err != nil {
-		return nil, fmt.Errorf("read J3b account options supported models: %w", err)
-	}
-	defer rows.Close()
-	mode := strings.TrimSpace(endpointMode)
-	modeProtocol, modeCheckable := modelcheckprofile.ProtocolForEndpointMode(mode)
-	models := make([]string, 0)
-	for rows.Next() {
-		var model string
-		if err := rows.Scan(&model); err != nil {
-			return nil, fmt.Errorf("scan J3b account options supported model: %w", err)
-		}
-		if model = strings.TrimSpace(model); model == "" {
-			continue
-		}
-		if profileSupportsModel(profile, model) {
-			if !modelcheckprofile.EndpointModeMatchesProtocol(profile.Protocol, mode) {
-				continue
-			}
-		} else if !modeCheckable || !catalogExternalEndpointModeCheckable(profile.Protocol, modeProtocol) {
-			continue
-		}
-		models = append(models, model)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate J3b account options supported models: %w", err)
 	}
 	return models, nil
 }
@@ -470,43 +410,37 @@ func (s *BusinessTargetSource) cooldownClear(column string) string {
 	return "(" + column + " IS NULL OR " + column + "::timestamptz <= CURRENT_TIMESTAMP)"
 }
 
-// modelCheckProfilePredicate keeps the options query aligned with the
-// immutable Gateway model-check catalog. 设计 §8 去供应商化：谓词由目录
-// (ProviderCode, profile ID) 经 preset 反查表投影到新列——每个目录组合生成
-// 一条 (connection_driver_code, connection_preset_code) 等值子句（revision 45
-// 起 vendor_code 列已删，CHECK 曾强制两者恒等；列名由调用方全限定
-// 传入）；无 preset 映射的目录行（旧 openai 供应商）自然不生成子句。The
-// values come only from compiled profile definitions, so the generated SQL
-// remains parameter-free and does not widen the query with caller-controlled
-// identifiers.
-func modelCheckProfilePredicate(vendorColumn, presetColumn string) string {
-	seen := make(map[string]struct{})
-	clauses := make([]string, 0, len(modelcheckprofile.Profiles()))
-	for _, profile := range modelcheckprofile.Profiles() {
-		vendor := escapeSQLLiteral(profile.ProviderCode)
-		for _, profileID := range profile.ProviderProtocolProfileIDs {
-			preset, ok := businessCheckPresetForProfileID(profileID)
-			if !ok {
-				continue
-			}
-			key := vendor + "\x00" + profileID
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			clauses = append(clauses, "("+vendorColumn+"='"+vendor+"' AND "+presetColumn+"='"+escapeSQLLiteral(preset)+"')")
+// modelCheckEndpointModePredicate 生成账户候选 SQL 谓词：由
+// contracts.AllowedEndpointModeCombos() 中属于 8 个标准文本模式的组合生成
+// `(driver='...' AND preset='...' AND modeColumn IN ('...'))` 等值子句（
+// revision 45 起 vendor_code 列已删，连接身份唯一载体为 connection_driver_
+// code，列名由调用方全限定传入；modeColumn 是账户健康检查形态列——授权实
+// 例传实例账户列，模式门取实例账户本身）。组合值全部来自编译期 registry，
+// 生成的 SQL 保持参数无关，不放大调用方可控标识。保留 SQL LIMIT/排序分页
+// 口径：过滤在 SQL 内完成，不把候选拉到内存再分页。
+func modelCheckEndpointModePredicate(driverColumn, presetColumn, modeColumn string) string {
+	type comboKey struct{ driver, preset string }
+	order := make([]comboKey, 0)
+	modes := make(map[comboKey][]string)
+	for _, combo := range businessCheckEndpointModeCombos() {
+		key := comboKey{driver: combo.Driver, preset: combo.Preset}
+		if _, ok := modes[key]; !ok {
+			order = append(order, key)
 		}
+		modes[key] = append(modes[key], combo.Mode)
+	}
+	clauses := make([]string, 0, len(order))
+	for _, key := range order {
+		quotedModes := make([]string, 0, len(modes[key]))
+		for _, mode := range modes[key] {
+			quotedModes = append(quotedModes, "'"+escapeSQLLiteral(mode)+"'")
+		}
+		clauses = append(clauses, "("+driverColumn+"='"+escapeSQLLiteral(key.driver)+"' AND "+presetColumn+"='"+escapeSQLLiteral(key.preset)+"' AND "+modeColumn+" IN ("+strings.Join(quotedModes, ",")+"))")
 	}
 	if len(clauses) == 0 {
 		return "FALSE"
 	}
 	return "(" + strings.Join(clauses, " OR ") + ")"
-}
-
-// businessCheckPresetForProfileID 反查 registry 的 preset↔profile 唯一映射
-// （T254）；供 SQL 谓词生成使用，保持谓词与解析同一映射源。
-func businessCheckPresetForProfileID(profileID string) (string, bool) {
-	return contracts.PresetForProfileID(profileID)
 }
 
 func escapeSQLLiteral(value string) string {

@@ -69,6 +69,23 @@ describe('runModelCheckStream 正常流', () => {
     expect(onComplete).toHaveBeenCalledWith(detail)
   })
 
+  it('题库唯一质量分事件（quality_decision score=null + run_completed scoreAvailable）原样透传', async () => {
+    fetchMock.mockResolvedValue(sseResponse([
+      'event: progress\ndata: {"type":"quality_decision","triggered":false,"score":null,"scoreAvailable":false,"threshold":70,"hardFailure":false,"configuredAction":"fallback","message":"本次未配置题库或未形成质量分，未触发阈值处罚"}\n\n',
+      'event: progress\ndata: {"type":"run_completed","runId":"run-q","status":"completed","level":"uncertain","score":0,"maxScore":0,"scoreAvailable":false,"scoreComplete":false,"customQuizEnabled":false}\n\n',
+      'event: complete\ndata: {"id":"run-q","status":"completed","score":0,"maxScore":0,"scoreAvailable":false}\n\n'
+    ]))
+    const onProgress = vi.fn()
+    const detail = await runModelCheckStream('/model-checks/run/stream', runPayload, { onProgress })
+    expect(onProgress).toHaveBeenNthCalledWith(1, {
+      type: 'quality_decision', triggered: false, score: null, scoreAvailable: false, threshold: 70, hardFailure: false, configuredAction: 'fallback', message: '本次未配置题库或未形成质量分，未触发阈值处罚'
+    })
+    expect(onProgress).toHaveBeenNthCalledWith(2, {
+      type: 'run_completed', runId: 'run-q', status: 'completed', level: 'uncertain', score: 0, maxScore: 0, scoreAvailable: false, scoreComplete: false, customQuizEnabled: false
+    })
+    expect(detail).toEqual({ id: 'run-q', status: 'completed', score: 0, maxScore: 0, scoreAvailable: false })
+  })
+
   it('支持事件跨 chunk 分割与多行 data: 前缀拼接', async () => {
     fetchMock.mockResolvedValue(sseResponse([
       'event: progress\nda',

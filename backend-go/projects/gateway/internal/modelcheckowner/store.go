@@ -30,7 +30,7 @@ var requiredTables = []string{
 	"model_check_input_versions", "model_check_inputs", "model_check_execution_claims", "model_check_outcomes",
 	"model_check_runs", "model_check_items", "model_check_observations",
 	"account_quality_health_hourly",
-	"model_check_scheduler_tasks", "model_token_intercept_baseline_versions",
+	"model_check_scheduler_tasks",
 	"model_account_trust_results", "model_trust_latest_dirty_accounts", "model_trust_observation_receipts", "model_trust_aggregation_state",
 }
 
@@ -75,16 +75,8 @@ var requiredColumns = map[string][]string{
 	"model_check_scheduler_tasks": {
 		"id", "kind", "due_at", "claim_owner", "claim_until", "fence_token", "state", "last_error", "completed_at", "payload", "updated_at",
 	},
-	// The Gateway-owned baseline table deliberately keeps only the durable
-	// calibration and activation facts needed by J3b. Source aggregation is an
-	// offline/worker concern; this table is never populated from a Node bridge.
-	"model_token_intercept_baseline_versions": {
-		"cohort_key_hmac", "requested_model", "tokenizer_version", "probe_set_version", "baseline_version",
-		"version_status", "evidence_status", "independent_source_count", "q90_intercept",
-		"strong_threshold_intercept", "strong_gate_enabled", "calibration_note", "updated_at",
-	},
 	"model_account_trust_results": {
-		"system_account_id", "account_id", "requested_model", "identity_status", "mapping_status", "usage_integrity_status", "protocol_status", "evidence_status", "evidence_coverage", "observation_count", "reason_codes_json", "last_observed_id", "last_observed_at", "updated_at",
+		"system_account_id", "account_id", "requested_model", "identity_status", "mapping_status", "protocol_status", "evidence_status", "evidence_coverage", "observation_count", "reason_codes_json", "last_observed_id", "last_observed_at", "updated_at",
 	},
 	"model_trust_latest_dirty_accounts": {
 		"system_account_id", "account_id", "requested_model", "dirty_reason", "updated_at",
@@ -95,124 +87,6 @@ var requiredColumns = map[string][]string{
 	"model_trust_aggregation_state": {
 		"scope_key", "cursor_created_at", "cursor_id", "last_success_at", "last_error_message", "lag_seconds", "updated_at",
 	},
-}
-
-// ErrTokenInterceptBaselineUnavailable means the dedicated J3b baseline
-// storage is not readable (for example, the table or database is unavailable).
-// HTTP management maps it to 503 rather than pretending activation succeeded.
-var ErrTokenInterceptBaselineUnavailable = errors.New("J3b token intercept baseline storage unavailable")
-
-// ErrTokenInterceptBaselineConflict is returned for stale, missing, or
-// ineligible calibration versions. Activation is intentionally a CAS and the
-// caller must refresh the candidate before retrying.
-var ErrTokenInterceptBaselineConflict = errors.New("J3b token intercept baseline activation conflict")
-
-// TokenInterceptBaselineActivation is the complete, versioned input accepted
-// by the Gateway management endpoint. It mirrors the Node contract without
-// exposing database handles or cross-process adapters.
-type TokenInterceptBaselineActivation struct {
-	CohortKeyHMAC            string  `json:"cohortKeyHmac"`
-	RequestedModel           string  `json:"requestedModel"`
-	TokenizerVersion         string  `json:"tokenizerVersion"`
-	ProbeSetVersion          string  `json:"probeSetVersion"`
-	BaselineVersion          int     `json:"baselineVersion"`
-	StrongThresholdIntercept float64 `json:"strongThresholdIntercept"`
-	CalibrationNote          string  `json:"calibrationNote"`
-}
-
-// ActivateTokenInterceptBaseline performs the only mutable operation exposed
-// for fixed-intercept calibration. The candidate is locked and changed from
-// calibration_pending to active in one transaction; an existing active
-// version is retired in the same transaction. This keeps readers from seeing
-// two active versions or a partially activated candidate.
-func (s *Store) ActivateTokenInterceptBaseline(ctx context.Context, input TokenInterceptBaselineActivation) error {
-	if s == nil || s.db == nil {
-		return ErrTokenInterceptBaselineUnavailable
-	}
-	input = normalizeTokenInterceptBaselineActivation(input)
-	if err := validateTokenInterceptBaselineActivation(input); err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("%w: begin activation transaction: %v", ErrTokenInterceptBaselineUnavailable, err)
-	}
-	rollback := func(e error) error {
-		_ = tx.Rollback()
-		return e
-	}
-	table := s.tokenInterceptBaselineTable()
-	query := `SELECT version_status,evidence_status,independent_source_count,q90_intercept
-		FROM ` + table + ` WHERE cohort_key_hmac=? AND requested_model=? AND tokenizer_version=?
-		AND probe_set_version=? AND baseline_version=? LIMIT 1 FOR UPDATE`
-	var status, evidence string
-	var independent int
-	var q90 sql.NullFloat64
-	err = tx.QueryRowContext(ctx, s.bind(query), input.CohortKeyHMAC, input.RequestedModel, input.TokenizerVersion, input.ProbeSetVersion, input.BaselineVersion).Scan(&status, &evidence, &independent, &q90)
-	if errors.Is(err, sql.ErrNoRows) {
-		return rollback(fmt.Errorf("%w: candidate version does not exist", ErrTokenInterceptBaselineConflict))
-	}
-	if err != nil {
-		return rollback(fmt.Errorf("%w: read candidate version: %v", ErrTokenInterceptBaselineUnavailable, err))
-	}
-	if status != "calibration_pending" || evidence != "stable" || independent < 10 || !q90.Valid || input.StrongThresholdIntercept < q90.Float64 {
-		return rollback(fmt.Errorf("%w: candidate is not eligible for activation", ErrTokenInterceptBaselineConflict))
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+table+` SET version_status='retired',strong_gate_enabled=0,updated_at=? WHERE cohort_key_hmac=? AND requested_model=? AND tokenizer_version=? AND probe_set_version=? AND version_status='active'`), now, input.CohortKeyHMAC, input.RequestedModel, input.TokenizerVersion, input.ProbeSetVersion); err != nil {
-		return rollback(fmt.Errorf("%w: retire active version: %v", ErrTokenInterceptBaselineUnavailable, err))
-	}
-	result, err := tx.ExecContext(ctx, s.bind(`UPDATE `+table+` SET version_status='active',strong_threshold_intercept=?,strong_gate_enabled=1,calibration_note=?,updated_at=? WHERE cohort_key_hmac=? AND requested_model=? AND tokenizer_version=? AND probe_set_version=? AND baseline_version=? AND version_status='calibration_pending'`), input.StrongThresholdIntercept, input.CalibrationNote, now, input.CohortKeyHMAC, input.RequestedModel, input.TokenizerVersion, input.ProbeSetVersion, input.BaselineVersion)
-	if err != nil {
-		return rollback(fmt.Errorf("%w: activate candidate version: %v", ErrTokenInterceptBaselineUnavailable, err))
-	}
-	if changed, err := result.RowsAffected(); err != nil {
-		return rollback(fmt.Errorf("%w: read activation result: %v", ErrTokenInterceptBaselineUnavailable, err))
-	} else if changed != 1 {
-		return rollback(fmt.Errorf("%w: candidate changed before activation", ErrTokenInterceptBaselineConflict))
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("%w: commit activation transaction: %v", ErrTokenInterceptBaselineUnavailable, err)
-	}
-	return nil
-}
-
-func normalizeTokenInterceptBaselineActivation(input TokenInterceptBaselineActivation) TokenInterceptBaselineActivation {
-	input.CohortKeyHMAC = strings.TrimSpace(input.CohortKeyHMAC)
-	input.RequestedModel = strings.TrimSpace(input.RequestedModel)
-	input.TokenizerVersion = strings.TrimSpace(input.TokenizerVersion)
-	input.ProbeSetVersion = strings.TrimSpace(input.ProbeSetVersion)
-	input.CalibrationNote = strings.TrimSpace(input.CalibrationNote)
-	return input
-}
-
-func (s *Store) tokenInterceptBaselineTable() string {
-	return s.schema + ".model_token_intercept_baseline_versions"
-}
-
-func validateTokenInterceptBaselineActivation(input TokenInterceptBaselineActivation) error {
-	if !strings.HasPrefix(strings.ToLower(input.CohortKeyHMAC), "hmac-sha256-v1:") || len(input.CohortKeyHMAC) != len("hmac-sha256-v1:")+64 {
-		return errors.New("cohort key 格式无效")
-	}
-	for _, char := range input.CohortKeyHMAC[len("hmac-sha256-v1:"):] {
-		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')) {
-			return errors.New("cohort key 格式无效")
-		}
-	}
-	if strings.TrimSpace(input.RequestedModel) == "" || len(input.RequestedModel) > 200 || strings.TrimSpace(input.TokenizerVersion) == "" || len(input.TokenizerVersion) > 200 || strings.TrimSpace(input.ProbeSetVersion) == "" || len(input.ProbeSetVersion) > 200 {
-		return errors.New("固定截距基线作用域无效")
-	}
-	if input.BaselineVersion <= 0 || !isFiniteNonNegative(input.StrongThresholdIntercept) {
-		return errors.New("固定截距基线版本或阈值无效")
-	}
-	if note := strings.TrimSpace(input.CalibrationNote); note == "" || len([]rune(note)) > 500 {
-		return errors.New("固定截距校准记录必须为 1 到 500 个字符")
-	}
-	return nil
-}
-
-func isFiniteNonNegative(value float64) bool {
-	return value >= 0 && value < 1.7976931348623157e+308
 }
 
 func OpenStore(cfg Config) (*Store, error) {
@@ -404,8 +278,10 @@ func (s *Store) MergeRunQualityDecision(ctx context.Context, runID string, patch
 }
 
 // RunScoresByIDs 批量读取 run 的 score（D5 lastRunScore 数据源）。ids 上限
-// 200（分页最大 100+1 的两倍冗余）；不存在的 id 不出现在结果里。
-func (s *Store) RunScoresByIDs(ctx context.Context, ids []string) (map[string]int, error) {
+// 200（分页最大 100+1 的两倍冗余）；不存在的 id 不出现在结果里。key 存在但
+// 值为 nil 表示 run 存在但无质量分（非 completed 或 max_score<=0，API 派生
+// scoreAvailable=false）；completed 且 max_score>0 时返回指向 score 的指针。
+func (s *Store) RunScoresByIDs(ctx context.Context, ids []string) (map[string]*int, error) {
 	if s == nil || s.db == nil {
 		return nil, errors.New("J3b store is not open")
 	}
@@ -423,7 +299,7 @@ func (s *Store) RunScoresByIDs(ctx context.Context, ids []string) (map[string]in
 		cleaned = append(cleaned, id)
 	}
 	if len(cleaned) == 0 {
-		return map[string]int{}, nil
+		return map[string]*int{}, nil
 	}
 	if len(cleaned) > 200 {
 		return nil, errors.New("J3b run score lookup input is too large")
@@ -434,19 +310,24 @@ func (s *Store) RunScoresByIDs(ctx context.Context, ids []string) (map[string]in
 		placeholders[i] = "?"
 		args[i] = id
 	}
-	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT id,score FROM `+s.table("model_check_runs")+` WHERE id IN (`+strings.Join(placeholders, ",")+`)`), args...)
+	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT id,status,score,max_score FROM `+s.table("model_check_runs")+` WHERE id IN (`+strings.Join(placeholders, ",")+`)`), args...)
 	if err != nil {
 		return nil, fmt.Errorf("read J3b run scores: %w", err)
 	}
 	defer rows.Close()
-	scores := make(map[string]int, len(cleaned))
+	scores := make(map[string]*int, len(cleaned))
 	for rows.Next() {
-		var id string
-		var score int
-		if err := rows.Scan(&id, &score); err != nil {
+		var id, status string
+		var score, maxScore int
+		if err := rows.Scan(&id, &status, &score, &maxScore); err != nil {
 			return nil, fmt.Errorf("scan J3b run score: %w", err)
 		}
-		scores[id] = score
+		if status == string(RunCompleted) && maxScore > 0 {
+			value := score
+			scores[id] = &value
+		} else {
+			scores[id] = nil
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate J3b run scores: %w", err)
@@ -492,11 +373,15 @@ type HealthSyncRetry struct {
 	ObservedAt                                                                                   time.Time
 	EvidenceFormed, TrustFormed                                                                  bool
 	HardQualityFailure                                                                           bool
-	// TimeoutPenaltyTriggered 从已落库 quality_decision_json 的
-	// timeoutPenaltyTriggered 键读回（finalize 恒写该键），健康重试重建
-	// HealthFact 时透传，unavailable 超时处罚的重试才不丢触发标记。
-	TimeoutPenaltyTriggered bool
-	EnforcementAllowed      bool
+	ScoreAvailable                                                                               bool
+	// TimeoutCoreUnavailableException 从已落库 quality_decision_json 的
+	// timeoutCoreUnavailableException 键读回（finalize 恒写该键）；缺失按
+	// false fail-closed，旧审计键 timeoutPenaltyTriggered=true 不得映射为 true。
+	TimeoutCoreUnavailableException bool
+	// ModelCheckUnverified 从 quality_decision_json 读回；true 表示首发已按
+	// 未验证口径抑制健康事实写入，重试扫描必须跳过（缺失按 false 兼容旧行）。
+	ModelCheckUnverified bool
+	EnforcementAllowed   bool
 }
 
 // healthRetryRotateWarnAt 记录 rotateSkipped 最近一次失败告警的 UnixNano 时刻，
@@ -539,7 +424,7 @@ func (s *Store) ListHealthSyncRetries(ctx context.Context, limit int) ([]HealthS
 	// 把一次坏行升级成健康重试链全体停摆。jsonb_typeof 守卫只对 JSON number
 	// 取值（小数为 number，按 numeric 比较，不触发整型强转失败），其余形状
 	// 经 COALESCE 归为 false（不视为死信，保持可重试）。
-	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT id,account_id,system_account_id,provider_code,model,profile,level,score,schedule_id,policy_snapshot_json,quality_decision_json,request_summary_json,finished_at FROM `+s.table("model_check_runs")+` WHERE status='completed' AND quality_health_sync_status='failed' AND account_id IS NOT NULL AND finished_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM `+s.schedulerTaskTable()+` dead WHERE dead.id='health:'||model_check_runs.id AND COALESCE((CASE WHEN jsonb_typeof(dead.payload::jsonb->'attempts')='number' THEN (dead.payload::jsonb->>'attempts')::numeric END)>=?,false)) ORDER BY updated_at ASC,id ASC LIMIT ?`), HealthRetryMaxAttempts, window)
+	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT id,account_id,system_account_id,provider_code,model,profile,level,score,max_score,schedule_id,policy_snapshot_json,quality_decision_json,request_summary_json,finished_at FROM `+s.table("model_check_runs")+` WHERE status='completed' AND quality_health_sync_status='failed' AND account_id IS NOT NULL AND finished_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM `+s.schedulerTaskTable()+` dead WHERE dead.id='health:'||model_check_runs.id AND COALESCE((CASE WHEN jsonb_typeof(dead.payload::jsonb->'attempts')='number' THEN (dead.payload::jsonb->>'attempts')::numeric END)>=?,false)) ORDER BY updated_at ASC,id ASC LIMIT ?`), HealthRetryMaxAttempts, window)
 	if err != nil {
 		return nil, fmt.Errorf("list J3b health sync retries: %w", err)
 	}
@@ -561,8 +446,9 @@ func (s *Store) ListHealthSyncRetries(ctx context.Context, limit int) ([]HealthS
 	for rows.Next() {
 		var retry HealthSyncRetry
 		var policy, decision, requestSummary, finished string
+		var maxScore int
 		var schedule sql.NullString
-		if err := rows.Scan(&retry.RunID, &retry.AccountID, &retry.SystemAccountID, &retry.ProviderCode, &retry.Model, &retry.Profile, &retry.Level, &retry.Score, &schedule, &policy, &decision, &requestSummary, &finished); err != nil {
+		if err := rows.Scan(&retry.RunID, &retry.AccountID, &retry.SystemAccountID, &retry.ProviderCode, &retry.Model, &retry.Profile, &retry.Level, &retry.Score, &maxScore, &schedule, &policy, &decision, &requestSummary, &finished); err != nil {
 			return nil, fmt.Errorf("scan J3b health sync retry: %w", err)
 		}
 		if retry.AccountID == "" || retry.SystemAccountID == "" || retry.ProviderCode == "" || retry.Model == "" || retry.Profile == "" {
@@ -580,30 +466,29 @@ func (s *Store) ListHealthSyncRetries(ctx context.Context, limit int) ([]HealthS
 			continue
 		}
 		var decisionFields struct {
-			EvidenceFormed          bool  `json:"evidenceFormed"`
-			TrustFormed             bool  `json:"trustFormed"`
-			HardQualityFailure      bool  `json:"hardQualityFailure"`
-			TimeoutPenaltyTriggered bool  `json:"timeoutPenaltyTriggered"`
-			EnforcementAllowed      *bool `json:"enforcementAllowed"`
+			EvidenceFormed                  bool  `json:"evidenceFormed"`
+			TrustFormed                     bool  `json:"trustFormed"`
+			HardQualityFailure              bool  `json:"hardQualityFailure"`
+			ScoreAvailable                  *bool `json:"scoreAvailable"`
+			TimeoutCoreUnavailableException bool  `json:"timeoutCoreUnavailableException"`
+			ModelCheckUnverified            bool  `json:"modelCheckUnverified"`
+			EnforcementAllowed              *bool `json:"enforcementAllowed"`
 		}
 		if err := json.Unmarshal([]byte(decision), &decisionFields); err != nil {
 			rotateSkipped(retry.RunID)
 			continue
 		}
 		retry.HardQualityFailure = decisionFields.HardQualityFailure
-		retry.TimeoutPenaltyTriggered = decisionFields.TimeoutPenaltyTriggered
-		retry.Threshold = int(threshold)
-		qualityFailure := retry.Score < retry.Threshold || retry.Level == "suspicious" || retry.HardQualityFailure
-		// Full diagnostics still require their formed/trusted aggregate. Quick
-		// quality failures are admitted with their explicit quality gate,
-		// matching QualityProjector's direct publication path. Unavailable rows
-		// follow the first-publication rule: an availability fact never
-		// requires formed/trusted evidence, so its retry must not either.
-		quickFailure := retry.Profile == "quick" && retry.Level != "unavailable" && qualityFailure
-		if retry.Level != "unavailable" && !quickFailure && (!decisionFields.EvidenceFormed || !decisionFields.TrustFormed) {
-			rotateSkipped(retry.RunID)
-			continue
+		retry.TimeoutCoreUnavailableException = decisionFields.TimeoutCoreUnavailableException
+		retry.ModelCheckUnverified = decisionFields.ModelCheckUnverified
+		retry.ScoreAvailable = maxScore > 0
+		if decisionFields.ScoreAvailable != nil {
+			retry.ScoreAvailable = *decisionFields.ScoreAvailable
 		}
+		retry.Threshold = int(threshold)
+		// Full/quick both use the same quality-failed formula; auxiliary
+		// evidence formed/trusted no longer gates health or enforcement.
+		qualityFailure := qualityFailureGate(retry.Level, retry.HardQualityFailure, retry.ScoreAvailable, retry.Score, retry.Threshold, retry.TimeoutCoreUnavailableException)
 		retry.EvidenceFormed, retry.TrustFormed = decisionFields.EvidenceFormed, decisionFields.TrustFormed
 		var policySnapshot struct {
 			Revision                  string `json:"revision"`
@@ -652,7 +537,14 @@ func (s *Store) ListHealthSyncRetries(ctx context.Context, limit int) ([]HealthS
 			rotateSkipped(retry.RunID)
 			continue
 		}
-		if retry.Score >= retry.Threshold && retry.Level != "unavailable" && !retry.HardQualityFailure {
+		// 首发在 modelCheckUnverified=true 时已抑制健康事实写入，重试扫描必须
+		// 同口径跳过，避免通过 ProjectTrust 失败重试绕过抑制。缺失该键的旧行
+		// 按 false 处理（兼容既有待重试记录）。
+		if retry.ModelCheckUnverified {
+			rotateSkipped(retry.RunID)
+			continue
+		}
+		if retry.Level != "unavailable" && !qualityFailure {
 			rotateSkipped(retry.RunID)
 			continue
 		}

@@ -13,7 +13,8 @@ package mockdata
 // 覆盖点（docs/functions/Mockdata造数设计.md「验证点」）：
 //   - 模型检测：快速 / 深度 × 运行中 / 已完成 / 失败 / 已取消矩阵，受控
 //     observation 只绑定深度样本，可信度投影（回执 / 账户最新结果 / 聚合游标 /
-//     脏账户）与 observation 事实自洽，Token 拦截基线按 cohort 落一版；
+//     脏账户）与 observation 事实自洽；Token 拦截基线已随 2026-12-17 Token
+//     探针退役退出造数（设计 §8「退役 schema 清理边界」）；
 //   - 后台任务运行：queued/running/completed/failed/skipped 五状态样本；
 //   - 账户健康：outcomes 四类结果样本（属主表存在时）。
 //
@@ -43,14 +44,12 @@ import (
 // 词汇表：与 gateway / 前端 model-checks 的取值域逐字对齐（改这里必须同步
 // frontend/src/types/domain/model-checks.ts 与 gateway modelcheckowner 的校验）。
 const (
-	chatCodexQuickProbeSet     = "multi-provider-model-check-quick-v2-light-suite"
-	chatCodexFullProbeSet      = "multi-provider-model-check-v4-gpt56-preview"
-	chatCodexTokenizerVersion  = "js-tiktoken@1.0.21:o200k_base"
-	chatCodexFeatureVersion    = "identity-features-v2-seven-categories"
-	chatCodexIdentityProbe     = "generated-canary-v2-seven-categories"
-	chatCodexTokenProbeVersion = "token-integrity-v1"
-	chatCodexTrustScopeKey     = "model-trust-observation-aggregation"
-	chatCodexTrustOwnerID      = "mockdata_owner_local"
+	chatCodexQuickProbeSet  = "multi-provider-model-check-quick-v5-question-bank"
+	chatCodexFullProbeSet   = "multi-provider-model-check-v7-question-bank"
+	chatCodexFeatureVersion = "identity-features-v2-seven-categories"
+	chatCodexIdentityProbe  = "generated-canary-v2-seven-categories"
+	chatCodexTrustScopeKey  = "model-trust-observation-aggregation"
+	chatCodexTrustOwnerID   = "mockdata_owner_local"
 	// chatCodexQuizQuestionLimit 是一次运行绑定的题目上限：检查项、resultSummary
 	// 的 customQuiz 与 policy_snapshot.customQuestionIds 都用它，保证三处一致。
 	chatCodexQuizQuestionLimit = 3
@@ -505,48 +504,24 @@ type chatCodexItemSeed struct {
 }
 
 // chatCodexObservationSeed 是一条受控 observation（只出现在深度样本）。
+// 2026-12-17 Token 探针退役：observation 只保留通用观察字段（家族/状态/聚合
+// 完成标记）；HMAC 桶、Tokenizer、padding、轮次与 8 维特征列已退出造数面。
 type chatCodexObservationSeed struct {
-	family        string
-	roundIndex    int
-	paddingTokens int
-	localTokens   int
-	reportedTok   *int
-	cachedTok     *int
-	status        string
-	complete      bool
-	bucket        string
-	cohort        string
-	population    string
-	probe         string
-	fingerprint   string
-	features      [8]float64
+	family   string
+	status   string
+	complete bool
 }
 
-// chatCodexObservationSamples 是深度样本的受控 observation 矩阵：身份来源、
-// Token 轮次与配对窗口各一条，覆盖 observation 表里与可信度相关的全部列族。
+// chatCodexObservationSamples 是深度样本的受控 observation 矩阵：身份来源与
+// 配对窗口各一条（token_integrity 家族随 Token 探针退役不再造样本）。
 var chatCodexObservationSamples = []chatCodexObservationSeed{
 	{
-		family: "identity_observation", roundIndex: 1, paddingTokens: 0, localTokens: 1024,
+		family: "identity_observation",
 		status: "complete", complete: true,
-		bucket: "mockdata-bucket-primary", cohort: "mockdata-cohort-gpt56", population: "mockdata-population-gpt56",
-		probe: "mockdata-probe-identity", fingerprint: "mockdata-fingerprint-upstream",
-		features: [8]float64{0.312, 0.207, 0.118, 0.064, 0.041, 0.022, 0.014, 0.009},
 	},
 	{
-		family: "token_integrity", roundIndex: 2, paddingTokens: 512, localTokens: 1536,
-		reportedTok: chatCodexIntPtr(1586), cachedTok: chatCodexIntPtr(0),
+		family: "distribution",
 		status: "complete", complete: true,
-		bucket: "mockdata-bucket-primary", cohort: "mockdata-cohort-gpt56", population: "mockdata-population-gpt56",
-		probe: "mockdata-probe-token", fingerprint: "mockdata-fingerprint-upstream",
-		features: [8]float64{0.301, 0.211, 0.121, 0.061, 0.043, 0.024, 0.013, 0.010},
-	},
-	{
-		family: "distribution", roundIndex: 3, paddingTokens: 2048, localTokens: 3072,
-		reportedTok: chatCodexIntPtr(3122), cachedTok: chatCodexIntPtr(2048),
-		status: "complete", complete: true,
-		bucket: "mockdata-bucket-paired", cohort: "mockdata-cohort-gpt56", population: "mockdata-population-gpt56",
-		probe: "mockdata-probe-paired", fingerprint: "mockdata-fingerprint-upstream",
-		features: [8]float64{0.298, 0.209, 0.119, 0.066, 0.044, 0.021, 0.015, 0.008},
 	},
 }
 
@@ -555,16 +530,20 @@ var chatCodexObservationSamples = []chatCodexObservationSeed{
 // (account_id, stat_hour) 主键不冲突。
 var chatCodexRunMatrix = []chatCodexRunSeed{
 	{
-		key: "quick_completed", profile: "quick", status: "completed", level: "high_confidence", score: 92,
-		message: "快速检测完成：协议与结构化输出全部通过", ageHours: 7, accountIdx: 0,
+		key: "quick_completed", profile: "quick", status: "completed", level: "likely", score: 100,
+		message: "快速检测完成：通用辅助证据通过，题库完整达标", ageHours: 7, accountIdx: 0, quiz: true,
 		items: []chatCodexItemSeed{
-			{key: "protocol_basic", typ: "protocol_basic", status: "passed", score: 10, maxScore: 10, duration: 820,
+			{key: "protocol_basic", typ: "protocol_basic", status: "passed", score: 0, maxScore: 0, duration: 820,
 				evidence: map[string]any{"success": true, "responseModel": chatCodexFallbackModel}},
-			{key: "structured_output", typ: "structured_output", status: "passed", score: 15, maxScore: 15, duration: 910,
-				evidence: map[string]any{"success": true, "jsonValid": true}},
-			{key: "tool_calling", typ: "tool_calling", status: "passed", score: 15, maxScore: 15, duration: 1180,
-				evidence: map[string]any{"success": true, "toolCallCount": 1}},
-			{key: "usage_shape", typ: "usage_shape", status: "passed", score: 10, maxScore: 10, duration: 640,
+			{key: "protocol_stream", typ: "protocol_stream", status: "passed", score: 0, maxScore: 0, duration: 880,
+				evidence: map[string]any{"success": true, "responseModel": chatCodexFallbackModel}},
+			{key: "usage_shape", typ: "usage_shape", status: "passed", score: 0, maxScore: 0, duration: 640,
+				evidence: map[string]any{"success": true}},
+			{key: "identity_selfreport", typ: "identity_selfreport", status: "passed", score: 0, maxScore: 0, duration: 760,
+				evidence: map[string]any{"success": true}},
+			{key: "identity_extraction", typ: "identity_extraction", status: "passed", score: 0, maxScore: 0, duration: 790,
+				evidence: map[string]any{"success": true}},
+			{key: "identity_anchor", typ: "identity_anchor", status: "passed", score: 0, maxScore: 0, duration: 830,
 				evidence: map[string]any{"success": true}},
 		},
 	},
@@ -577,7 +556,7 @@ var chatCodexRunMatrix = []chatCodexRunSeed{
 		message: "快速检测失败：上游返回 429", errorCode: "model_check_execution_failed",
 		errorMsg: CleanupNamePrefix + "上游限流导致检测失败", ageHours: 21, accountIdx: 0,
 		items: []chatCodexItemSeed{
-			{key: "target.execution", typ: "execution", status: "failed", score: 0, maxScore: 100, duration: 320,
+			{key: "target.execution", typ: "execution", status: "failed", score: 0, maxScore: 0, duration: 320,
 				evidence:  map[string]any{"message": CleanupNamePrefix + "上游限流导致检测失败"},
 				errorCode: "model_check_execution_failed", errorMsg: CleanupNamePrefix + "上游限流导致检测失败"},
 		},
@@ -586,35 +565,37 @@ var chatCodexRunMatrix = []chatCodexRunSeed{
 		key: "quick_canceled", profile: "quick", status: "canceled", level: "unavailable", score: 0,
 		message: "快速检测被取消", ageHours: 28, accountIdx: 1,
 		items: []chatCodexItemSeed{
-			{key: "protocol_basic", typ: "protocol_basic", status: "skipped", score: 0, maxScore: 10, duration: 0,
+			{key: "protocol_basic", typ: "protocol_basic", status: "skipped", score: 0, maxScore: 0, duration: 0,
 				evidence: map[string]any{"cancelled": true}},
 		},
 	},
 	{
-		key: "full_completed", profile: "full", status: "completed", level: "likely", score: 84,
-		message: "深度检测完成：受控 observation 与可信对比样本已生成", ageHours: 35, accountIdx: 0,
+		key: "full_completed", profile: "full", status: "completed", level: "high_confidence", score: 100,
+		message: "深度检测完成：通用辅助证据、可信对比与题库完整通过", ageHours: 35, accountIdx: 0,
 		trusted: true, quiz: true,
 		items: []chatCodexItemSeed{
-			{key: "protocol_basic", typ: "protocol_basic", status: "passed", score: 10, maxScore: 10, duration: 830,
+			{key: "protocol_basic", typ: "protocol_basic", status: "passed", score: 0, maxScore: 0, duration: 830,
 				evidence: map[string]any{"success": true, "responseModel": chatCodexFallbackModel}},
-			{key: "structured_output", typ: "structured_output", status: "passed", score: 15, maxScore: 15, duration: 950,
-				evidence: map[string]any{"success": true, "jsonValid": true}},
-			{key: "tool_calling", typ: "tool_calling", status: "warning", score: 11, maxScore: 15, duration: 1320,
-				evidence: map[string]any{"success": true, "toolCallCount": 1, "partial": true}},
-			{key: "usage_shape", typ: "usage_shape", status: "passed", score: 10, maxScore: 10, duration: 700,
+			{key: "protocol_stream", typ: "protocol_stream", status: "passed", score: 0, maxScore: 0, duration: 870,
+				evidence: map[string]any{"success": true, "responseModel": chatCodexFallbackModel}},
+			{key: "usage_shape", typ: "usage_shape", status: "passed", score: 0, maxScore: 0, duration: 700,
 				evidence: map[string]any{"success": true}},
-			{key: "juice", typ: "juice", status: "passed", score: 15, maxScore: 15, duration: 1420,
-				evidence: map[string]any{"success": true, "hardAnomaly": false}},
-			{key: "long_context", typ: "long_context", status: "passed", score: 15, maxScore: 15, duration: 2100,
-				evidence: map[string]any{"success": true, "needleRate": 1.0}},
-			{key: "identity_observation", typ: "identity_observation", status: "passed", score: 10, maxScore: 10, duration: 1260,
-				evidence: map[string]any{"success": true, "featureVersion": chatCodexFeatureVersion,
-					"probeVersion": chatCodexIdentityProbe, "observationCount": 3}},
-			{key: "token_integrity", typ: "token_integrity", status: "passed", score: 10, maxScore: 10, duration: 2480,
-				evidence: map[string]any{"success": true, "tokenizerVersion": chatCodexTokenizerVersion,
-					"probeVersion": chatCodexTokenProbeVersion, "slope": 1.001, "intercept": 50.0, "roundCount": 3}},
-			{key: "distribution", typ: "distribution", status: "passed", score: 15, maxScore: 15, duration: 1980,
-				evidence: map[string]any{"success": true, "pairedProbeCount": 2}},
+			{key: "identity_selfreport", typ: "identity_selfreport", status: "passed", score: 0, maxScore: 0, duration: 780,
+				evidence: map[string]any{"success": true}},
+			{key: "identity_extraction", typ: "identity_extraction", status: "passed", score: 0, maxScore: 0, duration: 800,
+				evidence: map[string]any{"success": true}},
+			{key: "identity_anchor", typ: "identity_anchor", status: "passed", score: 0, maxScore: 0, duration: 840,
+				evidence: map[string]any{"success": true}},
+			{key: "behavior_probe", typ: "behavior_probe", status: "passed", score: 0, maxScore: 0, duration: 1260,
+				evidence: map[string]any{"success": true}},
+			{key: "stability", typ: "stability", status: "passed", score: 0, maxScore: 0, duration: 1420,
+				evidence: map[string]any{"success": true}},
+			{key: "trusted_comparison.comparison", typ: "trusted_comparison.comparison", status: "passed", score: 0, maxScore: 0, duration: 1980,
+				evidence: map[string]any{"success": true}},
+			{key: "distribution_similarity", typ: "distribution_similarity", status: "passed", score: 0, maxScore: 0, duration: 2050,
+				evidence: map[string]any{"success": true}},
+			{key: "sampling_statistics", typ: "sampling_statistics", status: "passed", score: 0, maxScore: 0, duration: 2200,
+				evidence: map[string]any{"success": true}},
 		},
 		observations: chatCodexObservationSamples,
 	},
@@ -625,11 +606,8 @@ var chatCodexRunMatrix = []chatCodexRunSeed{
 		// 一条 aggregation_completed_at 为空的 observation，与脏账户行自洽。
 		observations: []chatCodexObservationSeed{
 			{
-				family: "identity_observation", roundIndex: 1, paddingTokens: 0, localTokens: 1024,
+				family: "identity_observation",
 				status: "partial", complete: false,
-				bucket: "mockdata-bucket-secondary", cohort: "mockdata-cohort-gpt56", population: "mockdata-population-gpt56",
-				probe: "mockdata-probe-identity", fingerprint: "mockdata-fingerprint-upstream",
-				features: [8]float64{0.287, 0.201, 0.126, 0.070, 0.047, 0.026, 0.017, 0.011},
 			},
 		},
 	},
@@ -638,7 +616,7 @@ var chatCodexRunMatrix = []chatCodexRunSeed{
 		message: "深度检测失败：上游连接中断", errorCode: "model_check_execution_failed",
 		errorMsg: CleanupNamePrefix + "上游连接中断导致检测失败", ageHours: 49, accountIdx: 0,
 		items: []chatCodexItemSeed{
-			{key: "target.execution", typ: "execution", status: "failed", score: 0, maxScore: 100, duration: 410,
+			{key: "target.execution", typ: "execution", status: "failed", score: 0, maxScore: 0, duration: 410,
 				evidence:  map[string]any{"message": CleanupNamePrefix + "上游连接中断导致检测失败"},
 				errorCode: "model_check_execution_failed", errorMsg: CleanupNamePrefix + "上游连接中断导致检测失败"},
 		},
@@ -648,8 +626,6 @@ var chatCodexRunMatrix = []chatCodexRunSeed{
 		message: "深度检测被取消", ageHours: 56, accountIdx: 1,
 	},
 }
-
-func chatCodexIntPtr(value int) *int { return &value }
 
 // seedModelCheckSection 写 J3b 模型检测专库。属主表（juhe_j3b.model_check_runs）
 // 缺失时跳过并记日志（建表由 Run 自举的 j3bmodelcheck 受控 bootstrap 完成，
@@ -714,12 +690,11 @@ func chatCodexObservationID(runID string, index int) string {
 // runs 的 CASCADE 兜底 items/observations）。identity_key 是「账户所有者:账户:
 // 模型:profile:actor:所有者」的拼接值，账户所有者可能是 business 既有管理员
 // （非 mock 标识），只有包含匹配能收敛；调度任务 id 前缀不在首字符时由 payload
-// 兜底；Token 拦截基线没有可承载清理标识的标识列（cohort_key_hmac 必须满足
-// hmac-sha256-v1:<64 hex> 格式），按自己写的校准备注删除。
+// 兜底。（model_token_intercept_baseline_versions 已随 2026-12-17 Token 探针
+// 退役，本域不再写入、无需清理。）
 func clearModelCheckSection(w *chatCodexWriter, tx *sql.Tx) error {
 	id := CleanupIDPrefix + "%"
 	idContains := "%" + CleanupIDPrefix + "%"
-	name := CleanupNamePrefix + "%"
 	steps := []struct {
 		table     string
 		condition string
@@ -731,7 +706,6 @@ func clearModelCheckSection(w *chatCodexWriter, tx *sql.Tx) error {
 		{"model_account_trust_results", "system_account_id LIKE $1 OR account_id LIKE $1 OR last_observed_id LIKE $1", []any{id}},
 		{"model_trust_latest_dirty_accounts", "system_account_id LIKE $1 OR account_id LIKE $1", []any{id}},
 		{"model_trust_aggregation_state", "scope_key = $1 AND cursor_id LIKE $2", []any{chatCodexTrustScopeKey, id}},
-		{"model_token_intercept_baseline_versions", "calibration_note LIKE $1", []any{name}},
 		{"model_check_scheduler_tasks", "id LIKE $1 OR payload::text LIKE $2", []any{id, idContains}},
 		{"account_quality_health_hourly", "account_id LIKE $1 OR model_check_run_id LIKE $1", []any{id}},
 		{"model_check_execution_claims", "input_id LIKE $1 OR outcome_id LIKE $1", []any{id}},
@@ -783,7 +757,11 @@ func writeModelCheckRuns(w *chatCodexWriter, tx *sql.Tx, resources chatCodexReso
 				syncStatus = "applied"
 			}
 		}
-		resultSummary := chatCodexResultSummary(seed, resources, now)
+		resultSummary := chatCodexResultSummary(seed, resources)
+		maxScore := 0
+		if seed.status == "completed" && seed.score > 0 {
+			maxScore = 100
+		}
 		columns := map[string]any{
 			"id": runID, "system_account_id": account.Owner, "actor_system_account_id": account.Owner,
 			"provider_code": account.Provider, "target_type": "account", "target_id": account.ID,
@@ -792,7 +770,7 @@ func writeModelCheckRuns(w *chatCodexWriter, tx *sql.Tx, resources chatCodexReso
 			"api_key_id": chatCodexNullable(chatCodexKeyIDFor(resources, account.Owner)),
 			"model":      account.Model, "profile": seed.profile, "trigger_kind": "manual", "schedule_id": nil,
 			"trusted_comparison_enabled": trusted, "trusted_comparison_available": trustedAvailable,
-			"status": seed.status, "level": seed.level, "score": seed.score, "max_score": 100,
+			"status": seed.status, "level": seed.level, "score": seed.score, "max_score": maxScore,
 			"message": seed.message, "request_summary_json": chatCodexRequestSummary(seed, account, probeSet),
 			"result_summary_json": resultSummary, "policy_snapshot_json": chatCodexPolicySnapshot(resources),
 			"quality_decision_json": chatCodexQualityDecision(seed, resultSummary, now), "probe_set_version": probeSet,
@@ -890,91 +868,85 @@ func chatCodexQuestionIDs(resources chatCodexResources) []string {
 // chatCodexResultSummary 复刻 result_summary：evaluations 与检查项一一对应，
 // 深度完成样本额外携带 trustReport（详情抽屉的受控样本 / 独立来源 / 配对窗口
 // 读数都来自这里）。
-func chatCodexResultSummary(seed chatCodexRunSeed, resources chatCodexResources, now time.Time) string {
+func chatCodexResultSummary(seed chatCodexRunSeed, resources chatCodexResources) string {
 	if seed.status == "running" {
 		return "{}"
 	}
 	evaluations := make([]map[string]any, 0, len(seed.items))
 	for _, item := range seed.items {
 		evaluations = append(evaluations, map[string]any{
-			"kind": item.typ, "status": item.status, "score": item.score, "maxScore": item.maxScore,
+			"kind": item.typ, "status": item.status,
 			"evidence": item.evidence,
 		})
 	}
+	scoreAvailable := seed.status == "completed" && seed.score > 0
+	scoreComplete := scoreAvailable
+	score, maxScore := 0, 0
+	if scoreAvailable {
+		score, maxScore = seed.score, 100
+	}
 	summary := map[string]any{
-		"evaluations": evaluations, "score": seed.score, "maxScore": 100, "level": seed.level,
-		"modelCheckUnverified": seed.status != "completed",
+		"evaluations": evaluations, "score": score, "maxScore": maxScore,
+		"scoreAvailable": scoreAvailable, "scoreComplete": scoreComplete,
+		"level": seed.level, "modelCheckUnverified": seed.status != "completed",
 	}
 	if seed.status == "failed" {
 		summary["message"] = seed.errorMsg
 	}
+	if seed.status != "completed" {
+		summary["qualityDecisionSuppressedReason"] = "未形成质量判定证据"
+	}
 	if seed.profile == "full" && seed.status == "completed" {
-		summary["trustReport"] = chatCodexTrustReport(seed, resources, now)
-		if quiz, ok := chatCodexQuizSummary(resources); ok {
-			summary["customQuiz"] = quiz
-		}
+		summary["trustReport"] = chatCodexTrustReport(seed, resources)
+	}
+	if quiz, ok := chatCodexQuizSummary(resources); ok && seed.quiz && seed.status == "completed" {
+		summary["customQuiz"] = quiz
 	}
 	return string(chatCodexMustJSON(summary))
 }
 
-// chatCodexTrustReport 构造深度样本的可信报告。
-//
-// 计数与 observation 一一对应（observationCount = 本运行 observation 行数、
-// roundCount = 不同 round_index 数、independentSourceCount = 不同上游桶数、
-// identityObservationCount = 身份家族行数、pairedProbeCount = 配对家族行数），
-// 基线读数来自同一 cohort 的 model_token_intercept_baseline_versions 行。
-func chatCodexTrustReport(seed chatCodexRunSeed, resources chatCodexResources, now time.Time) map[string]any {
+// chatCodexTrustReport 构造深度样本的可信报告（形状与计划「TrustReport 移除
+// Token 专属字段」一致：只保留身份/映射/协议/证据状态、覆盖、通用计数、
+// reason codes 与请求/映射/观测模型与探针版本；Token 维度与观察时间字段已
+// 随 2026-12-17 Token 探针退役不再出现）。
+func chatCodexTrustReport(seed chatCodexRunSeed, resources chatCodexResources) map[string]any {
 	account, _ := resources.accountAt(seed.accountIdx)
-	observedAt := now.Add(-time.Duration(seed.ageHours)*time.Hour - 2*time.Minute)
 	return map[string]any{
-		"identityStatus": "consistent", "mappingStatus": "direct", "usageIntegrityStatus": "insufficient_evidence",
+		"identityStatus": "consistent", "mappingStatus": "direct",
 		"protocolStatus": "consistent", "evidenceStatus": "stable",
 		"requestedModel": account.Model, "mappedUpstreamModel": account.Model, "observedModel": account.Model,
-		"mappingApplied": false, "probeSetVersion": chatCodexFullProbeSet, "evidenceCoverage": 92,
-		"reasonCodes": []string{}, "trustScore": 0.87, "trustFormed": true, "evidenceFormed": true,
-		"observationCount": 3, "roundCount": 3, "independentSourceCount": 2,
-		"identityObservationCount": 1, "pairedProbeCount": 2,
-		"slope": 1.001, "intercept": 50.0, "interceptBaselineMedian": 50.0, "interceptBaselineMad": 2.5,
-		"interceptBaselineVersion": 1, "interceptBaselineStatus": "active", "interceptStrongGateEnabled": true,
-		"identityDistance": 0.42, "pairedDistance": 0.19, "pairedBaselineMedian": 0.18, "pairedBaselineMad": 0.03,
-		"baselineVersion": 1, "baselineVersionStatus": "active",
-		"featureVersion": chatCodexFeatureVersion, "tokenizerVersion": chatCodexTokenizerVersion,
-		"lastObservedAt": chatCodexStamp(observedAt),
+		"mappingApplied": false, "probeSetVersion": chatCodexFullProbeSet, "evidenceCoverage": 100,
+		"reasonCodes": []string{}, "trustScore": 1.0, "trustFormed": true, "evidenceFormed": true,
+		"hardAnomaly": false,
 	}
 }
 
-// chatCodexQuizSummary 复刻 resultSummary.customQuiz（题库池 31 分，扣分来自
-// 失败项）；没有已审核题目时返回 false，运行照常落库但页面不展示题库环节。
+// chatCodexQuizSummary 复刻新版 resultSummary.customQuiz：题库是唯一质量分
+// 来源，本题样本全部通过，score=100；没有已审核题目时返回 false，运行照常
+// 落库但页面不展示题库环节。
 func chatCodexQuizSummary(resources chatCodexResources) (map[string]any, bool) {
 	questions := chatCodexQuizQuestions(resources)
 	if len(questions) == 0 {
 		return nil, false
 	}
 	items := make([]map[string]any, 0, len(questions))
-	deduction := 0
-	for index, question := range questions {
-		verdict, reason := "passed", CleanupNamePrefix+"回答命中关键点"
-		if index == len(questions)-1 && len(questions) > 1 {
-			verdict, reason = "failed", CleanupNamePrefix+"缺少关键点，按题扣分"
-			deduction += 8
-		}
+	for _, question := range questions {
 		items = append(items, map[string]any{
-			"questionId": question.ID, "title": question.Title, "verdict": verdict, "reason": reason,
+			"questionId": question.ID, "title": question.Title, "verdict": "passed",
+			"reason": CleanupNamePrefix + "回答命中关键点", "excludedFromScoring": false,
 		})
 	}
-	score := 31 - deduction
-	if score < 0 {
-		score = 0
-	}
-	return map[string]any{"enabled": true, "score": score, "maxScore": 31, "deduction": deduction, "items": items}, true
+	return map[string]any{
+		"enabled": true, "executed": true, "scoreAvailable": true, "scoreComplete": true,
+		"configuredCount": len(questions), "judgedCount": len(questions),
+		"passedCount": len(questions), "failedCount": 0, "unjudgedCount": 0,
+		"timeoutPenalizedUnjudgedCount": 0, "score": 100, "items": items,
+	}, true
 }
 
-// chatCodexQualityDecision 复刻 quality_decision 形状（判定与运行状态一致）。
-// v2 判定键（triggerKind/triggered/hardFailure/score/threshold/configuredAction/
-// result/reasonCodes/beforeStatus/afterStatus/recoveryDueAt/enforcementId/
-// generation/healthSyncResult/healthStatHour/message/decidedAt）与 v1 内部键
-// 并存：样本分数均高于阈值 70，因此全部走 not_triggered 分支（处置字段为
-// null，账户状态前后保持 active），时间字段与运行矩阵 / 小时健康样本同源。
+// chatCodexQualityDecision 复刻 quality_decision v2 形状（判定与运行状态一致）。
+// 有分运行写 score 数值、scoreBasis=custom_quiz；无分/未完成运行 score 为
+// null、scoreBasis 为空串。样本分数达标，因此全部走 not_triggered 分支。
 func chatCodexQualityDecision(seed chatCodexRunSeed, resultSummary string, now time.Time) string {
 	if seed.status == "running" {
 		return "{}"
@@ -990,6 +962,13 @@ func chatCodexQualityDecision(seed chatCodexRunSeed, resultSummary string, now t
 	if seed.status != "completed" {
 		decisionMessage = CleanupNamePrefix + "运行未完成，未形成质量判定"
 	}
+	scoreAvailable := seed.status == "completed" && seed.score > 0
+	var decisionScore any
+	scoreBasis := ""
+	if scoreAvailable {
+		decisionScore = seed.score
+		scoreBasis = "custom_quiz"
+	}
 	decision := map[string]any{
 		"evidenceFormed": seed.status == "completed", "trustFormed": seed.status == "completed",
 		"missingFamilies": []string{}, "partialFamilies": []string{}, "invalidFamilies": []string{},
@@ -997,7 +976,9 @@ func chatCodexQualityDecision(seed chatCodexRunSeed, resultSummary string, now t
 		"hardQualityFailure": false, "enforcementAllowed": false,
 		"modelCheckUnverified": seed.status != "completed",
 		"triggerKind":          "manual", "triggered": false, "hardFailure": false,
-		"score": seed.score, "threshold": 70, "configuredAction": "fallback",
+		"score": decisionScore, "scoreAvailable": scoreAvailable, "scoreComplete": scoreAvailable,
+		"scoreBasis": scoreBasis, "threshold": 70, "configuredAction": "fallback",
+		"timeoutPenaltyEnabled": false, "timeoutCoreUnavailableException": false, "timeoutPenaltyTriggered": false,
 		"reasonCodes":  []string{},
 		"beforeStatus": "active", "afterStatus": "active",
 		"recoveryDueAt": nil, "enforcementId": nil, "generation": nil,
@@ -1053,26 +1034,20 @@ func writeModelCheckItems(w *chatCodexWriter, tx *sql.Tx, resources chatCodexRes
 	return nil
 }
 
-// chatCodexQuizItems 把已审核题目变成 custom_quiz 检查项（最后一题给失败样本，
-// 让扣分链路可见）。
+// chatCodexQuizItems 把已审核题目变成 custom_quiz 检查项。新运行所有项均
+// 不计分（score=max_score=0），题库分只在运行级 customQuiz/run score 体现。
 func chatCodexQuizItems(resources chatCodexResources) ([]chatCodexItemSeed, bool) {
 	questions := chatCodexQuizQuestions(resources)
 	if len(questions) == 0 {
 		return nil, false
 	}
 	items := make([]chatCodexItemSeed, 0, len(questions))
-	for index, question := range questions {
-		verdict := "pass"
-		status := "passed"
-		score := 31
-		if index == len(questions)-1 && len(questions) > 1 {
-			verdict, status, score = "fail", "failed", 23
-		}
+	for _, question := range questions {
 		items = append(items, chatCodexItemSeed{
-			key: "custom_quiz:" + question.ID, typ: "custom_quiz", status: status, score: score,
-			maxScore: 31, duration: 2400,
+			key: "custom_quiz:" + question.ID, typ: "custom_quiz", status: "passed", score: 0,
+			maxScore: 0, duration: 2400,
 			evidence: map[string]any{
-				"questionId": question.ID, "questionTitle": question.Title, "verdict": verdict,
+				"questionId": question.ID, "questionTitle": question.Title, "verdict": "pass",
 				"reason": CleanupNamePrefix + "题库判定样本",
 			},
 		})
@@ -1080,9 +1055,10 @@ func chatCodexQuizItems(resources chatCodexResources) ([]chatCodexItemSeed, bool
 	return items, true
 }
 
-// writeModelCheckObservations 写受控 observation：只绑定深度样本；已完成样本的
-// observation 标记为已聚合，运行中样本留空 aggregation_completed_at（与脏账户行
-// 自洽）。
+// writeModelCheckObservations 写受控 observation：只绑定深度样本，只写通用
+// 映射/协议/覆盖观察列（HMAC 桶、Tokenizer、Token 数值、8 维特征等 Token 专属
+// 列已随 2026-12-17 Token 探针退役）；已完成样本的 observation 标记为已聚合，
+// 运行中样本留空 aggregation_completed_at（与脏账户行自洽）。
 func writeModelCheckObservations(w *chatCodexWriter, tx *sql.Tx, resources chatCodexResources) error {
 	processedAt := chatCodexStamp(w.now.Add(-time.Hour))
 	for _, seed := range chatCodexRunMatrix {
@@ -1106,21 +1082,12 @@ func writeModelCheckObservations(w *chatCodexWriter, tx *sql.Tx, resources chatC
 				"provider_code": account.Provider, "provider_protocol_profile_id": account.Profile,
 				"endpoint_family": chatCodexEndpointFamily, "requested_model": account.Model,
 				"mapped_upstream_model": account.Model, "observed_model": chatCodexNullable(account.Model),
-				"mapping_applied": 0, "upstream_bucket_hmac": observation.bucket,
-				"cohort_key_hmac": observation.cohort, "population_key_hmac": observation.population,
-				"probe_key_hmac": observation.probe, "system_fingerprint_hmac": chatCodexNullable(observation.fingerprint),
-				"probe_family": observation.family, "probe_set_version": chatCodexFullProbeSet,
-				"tokenizer_version": chatCodexTokenizerVersion, "feature_version": chatCodexFeatureVersion,
-				"round_index": observation.roundIndex, "padding_tokens": observation.paddingTokens,
-				"local_input_tokens": observation.localTokens, "reported_input_tokens": chatCodexIntValue(observation.reportedTok),
-				"cached_input_tokens": chatCodexIntValue(observation.cachedTok), "constraint_passed": 1,
+				"mapping_applied": 0,
+				"probe_family":    observation.family, "probe_set_version": chatCodexFullProbeSet,
 				"observation_status": observation.status, "identity_status": "consistent",
 				"mapping_status": "direct", "protocol_status": "consistent", "evidence_coverage": 92,
 				"trace_id":   CleanupTracePrefix + "model-check-" + seed.key,
 				"created_at": chatCodexStamp(createdAt), "aggregation_completed_at": aggregatedAt,
-			}
-			for featureIndex, value := range observation.features {
-				columns[fmt.Sprintf("feature_%d", featureIndex+1)] = value
 			}
 			if err := w.putTx(tx, qualified(SchemaJ3B, "model_check_observations"), columns); err != nil {
 				return err
@@ -1130,19 +1097,13 @@ func writeModelCheckObservations(w *chatCodexWriter, tx *sql.Tx, resources chatC
 	return nil
 }
 
-func chatCodexIntValue(value *int) any {
-	if value == nil {
-		return nil
-	}
-	return *value
-}
-
 // writeModelCheckTrust 写可信度投影：已完成深度样本的 observation 有回执、
 // 账户最新结果与聚合游标；运行中深度样本的 observation 对应脏账户行（尚未
-// 聚合）。Token 拦截基线按 cohort 写一版已生效的基线，供详情页展示基线读数。
+// 聚合）。（Token 拦截基线已随 2026-12-17 Token 探针退役，不再造基线行。）
 //
 // 投影行是「与真实游标聚合器同形」的行，不是调用聚合器产生（本包不得 import
-// gateway——Go 三项目基线）；每个计数的推导来源与 chatCodexTrustReport 一致。
+// gateway——Go 三项目基线）；只写通用列：身份/映射/协议/证据状态、覆盖、计数、
+// reason_codes、探针版本与观测时间。
 func writeModelCheckTrust(w *chatCodexWriter, tx *sql.Tx, resources chatCodexResources, trustedRunID string, now time.Time) error {
 	trustedAccount, ok := resources.accountAt(0)
 	if !ok {
@@ -1164,35 +1125,15 @@ func writeModelCheckTrust(w *chatCodexWriter, tx *sql.Tx, resources chatCodexRes
 			return err
 		}
 	}
-	cohort := chatCodexObservationSamples[0].cohort
-	baselineDigest := chatCodexDigest([]byte(cohort + ":" + trustedAccount.Model))
-	baselineNote := CleanupNamePrefix + "模型检测 Token 拦截基线（造数样本）"
-	if err := w.putTx(tx, qualified(SchemaJ3B, "model_token_intercept_baseline_versions"), map[string]any{
-		"cohort_key_hmac": "hmac-sha256-v1:" + baselineDigest, "requested_model": trustedAccount.Model,
-		"tokenizer_version": chatCodexTokenizerVersion, "probe_set_version": chatCodexFullProbeSet,
-		"baseline_version": 1, "version_status": "active", "evidence_status": "stable",
-		"independent_source_count": 2, "retained_source_count": 2, "excluded_source_count": 0,
-		"median_intercept": 50.0, "mad_intercept": 2.5, "q10_intercept": 48.0, "q90_intercept": 52.0,
-		"strong_threshold_intercept": 96.0, "strong_gate_enabled": 1, "calibration_note": baselineNote,
-		"first_observed_at": chatCodexStamp(now.Add(-72 * time.Hour)), "last_observed_at": lastCreatedAt,
-		"updated_at": processedAt,
-	}); err != nil {
-		return err
-	}
-	// 账户最新可信结果：observation_count / round_count / independent_source_count /
-	// identity_observation_count / paired_probe_count 全部由上面 3 条 observation 推导。
+	// 账户最新可信结果：observation_count 与上面 observation 行数一致。
 	if err := w.putTx(tx, qualified(SchemaJ3B, "model_account_trust_results"), map[string]any{
 		"system_account_id": trustedAccount.Owner, "account_id": trustedAccount.ID,
 		"requested_model": trustedAccount.Model, "identity_status": "consistent",
-		"mapping_status": "direct", "usage_integrity_status": "insufficient_evidence",
+		"mapping_status":  "direct",
 		"protocol_status": "consistent", "evidence_status": "stable", "evidence_coverage": 92,
-		"observation_count": 3, "round_count": 3, "independent_source_count": 2,
-		"identity_observation_count": 1, "paired_probe_count": 2,
-		"slope": 1.001, "intercept": 50.0, "intercept_baseline_median": 50.0, "intercept_baseline_mad": 2.5,
-		"intercept_baseline_version": 1, "intercept_baseline_status": "active", "intercept_strong_gate_enabled": 1,
-		"identity_distance": 0.42, "paired_distance": 0.19, "paired_baseline_median": 0.18,
-		"paired_baseline_mad": 0.03, "baseline_version": 1, "baseline_version_status": "active",
-		"feature_version": chatCodexFeatureVersion, "tokenizer_version": chatCodexTokenizerVersion,
+		"observation_count": len(chatCodexObservationSamples), "round_count": 1, "independent_source_count": 1,
+		"identity_observation_count": 1, "paired_probe_count": 1,
+		"identity_distance": 0.42,
 		"probe_set_version": chatCodexFullProbeSet, "reason_codes_json": "[]",
 		"last_observed_id": lastID, "last_observed_at": lastCreatedAt, "updated_at": processedAt,
 	}); err != nil {
@@ -1368,7 +1309,7 @@ func writeModelCheckDurableInputs(w *chatCodexWriter, tx *sql.Tx, resources chat
 	}); err != nil {
 		return err
 	}
-	outcomePayload := []byte(chatCodexResultSummary(seed, resources, w.now))
+	outcomePayload := []byte(chatCodexResultSummary(seed, resources))
 	if err := w.putTx(tx, qualified(SchemaJ3B, "model_check_outcomes"), map[string]any{
 		"outcome_id": outcomeID, "input_id": inputID, "input_digest": digest, "fence_token": 1,
 		"observed_at": finishedAt, "stored_at": finishedAt,

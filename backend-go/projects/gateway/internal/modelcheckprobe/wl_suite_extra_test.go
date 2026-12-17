@@ -14,7 +14,7 @@ import (
 	"time"
 
 	keymodelruntime "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/key_model_runtime"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // wlEchoTransport 是"全能正确上游"：按探针关键词回放每类探针的期望输出，
@@ -114,27 +114,25 @@ func (t *wlEchoTransport) wlEchoOutput(_, text string) string {
 }
 
 func TestWlRunSuiteFullUniversalWithTrustedComparison(t *testing.T) {
-	// 业务契约（通用套件 v5）：full + 可信对比时，可信对比账户先形成自己的
-	// 完整证据族，再输出 distribution 与 comparison 聚合；定制探针家族
-	//（juice/astra/identity/自配 cross_model）已退役，不再产生证据项。
+	// 业务契约（通用化改造）：full + 可信对比时，可信对比账户先形成自己的
+	// 完整证据族，再输出 distribution 与 comparison 聚合；目录/模型专属家族
+	//（structured/tool/长上下文/token）已退役，不再产生证据项。可比约束要求
+	// 双方同模型。
 	newSuite := func(endpoint string, transport *wlEchoTransport, model string) Suite {
 		return Suite{
-			Endpoint: endpoint,
-			Client:   &http.Client{Transport: transport},
-			// 2026-11-05 退役裁决：openai 兼容供应商退役，catalog 事实归 gpt。
+			Endpoint:                  endpoint,
+			Client:                    &http.Client{Transport: transport},
 			ProviderCode:              "gpt",
 			ProviderProtocolProfileID: "profile_gpt_openai_v1",
 			Model:                     model,
 			Profile:                   "full",
-			Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
-			Tokenizer:                 deterministicTokenizer{},
-			ModelLimits:               deterministicLimits{},
+			Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
 		}
 	}
 	targetTransport := &wlEchoTransport{}
 	comparisonTransport := &wlEchoTransport{}
 	target := newSuite("https://target.example", targetTransport, "gpt-5.6-sol")
-	comparison := newSuite("https://comparison.example", comparisonTransport, "gpt-5.6-terra")
+	comparison := newSuite("https://comparison.example", comparisonTransport, "gpt-5.6-sol")
 	target.Comparison = &comparison
 	items, err := RunSuite(context.Background(), target, time.Second)
 	if err != nil {
@@ -144,7 +142,7 @@ func TestWlRunSuiteFullUniversalWithTrustedComparison(t *testing.T) {
 	for _, item := range items {
 		kinds[unscopedKind(item.Kind)] = item
 	}
-	for _, kind := range []string{"protocol_basic", "structured_output", "tool_calling", "behavior_probe", "long_context", "stability", "token_integrity", "distribution_similarity", "usage_shape"} {
+	for _, kind := range []string{"protocol_basic", "identity_selfreport", "identity_extraction", "identity_anchor", "behavior_probe", "stability", "sampling_statistics", "distribution_similarity", "usage_shape"} {
 		item, ok := kinds[kind]
 		if !ok {
 			t.Fatalf("缺少 %s 证据项: items=%v", kind, kinds)
@@ -153,7 +151,7 @@ func TestWlRunSuiteFullUniversalWithTrustedComparison(t *testing.T) {
 			t.Fatalf("%s 必须 passed, got=%s evidence=%v", kind, item.Status, item.Evidence)
 		}
 	}
-	for _, retired := range []string{"juice", "astra_constants", "identity_observation", "cross_model"} {
+	for _, retired := range []string{"structured_output", "tool_calling", "long_context", "token_integrity", "juice", "astra_constants", "identity_observation", "cross_model"} {
 		if _, ok := kinds[retired]; ok {
 			t.Fatalf("退役家族 %s 不得再产生证据项: %+v", retired, kinds[retired])
 		}
@@ -163,9 +161,10 @@ func TestWlRunSuiteFullUniversalWithTrustedComparison(t *testing.T) {
 	if kinds["comparison"].Status != "passed" {
 		t.Fatalf("健康可信账户的对比聚合应为 passed: %+v", kinds["comparison"])
 	}
+	// 无题库配置：辅助证据全通过也不形成题库分，等级固定 uncertain。
 	summary := SummarizeChecks(items, true, "full")
-	if summary.Level != "high_confidence" {
-		t.Fatalf("全链路通过必须高可信: %+v", summary)
+	if summary.Level != "uncertain" || summary.ScoreAvailable || summary.HardAnomaly {
+		t.Fatalf("无题库分时全链路通过只能 uncertain: %+v", summary)
 	}
 }
 
@@ -176,9 +175,8 @@ func TestWlRunSuiteEmptyProfileRunsCoreOnly(t *testing.T) {
 		Endpoint:     "https://example.test",
 		Client:       &http.Client{Transport: transport},
 		Model:        "claude-opus-5",
-		Protocol:     modelcheckprofile.ProtocolAnthropic,
-		EndpointMode: modelcheckprofile.EndpointModeMessagesJSON,
-		Tokenizer:    deterministicTokenizer{},
+		Protocol:     modelcheckprotocol.ProtocolAnthropic,
+		EndpointMode: modelcheckprotocol.EndpointModeMessagesJSON,
 		// RequestModel 是映射前的公共模型，必须出现在基础证据里。
 		RequestModel:        "public-model",
 		ModelMappingApplied: true,
@@ -186,10 +184,10 @@ func TestWlRunSuiteEmptyProfileRunsCoreOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err=%v", err)
 	}
-	if len(transport.requests) != 3 {
-		t.Fatalf("空 Profile 必须恰好三个核心请求: %d", len(transport.requests))
+	if len(transport.requests) != 1 {
+		t.Fatalf("空 Profile 必须恰好一个核心请求: %d", len(transport.requests))
 	}
-	if len(items) != 4 {
+	if len(items) != 2 {
 		t.Fatalf("空 Profile 证据项=%d: %+v", len(items), items)
 	}
 	if items[0].Kind != "protocol_basic" || items[0].Status != "passed" {
@@ -198,8 +196,8 @@ func TestWlRunSuiteEmptyProfileRunsCoreOnly(t *testing.T) {
 	if items[0].Evidence["requestModel"] != "public-model" || items[0].Evidence["modelMappingApplied"] != true {
 		t.Fatalf("映射证据必须保留: %+v", items[0])
 	}
-	if items[3].Kind != "usage_shape" {
-		t.Fatalf("末项必须是 usage: %+v", items[3])
+	if items[1].Kind != "usage_shape" {
+		t.Fatalf("末项必须是 usage: %+v", items[1])
 	}
 }
 
@@ -207,8 +205,8 @@ func TestWlRunSuiteProbeModeMismatchFailsClosed(t *testing.T) {
 	_, err := RunSuite(context.Background(), Suite{
 		Endpoint:     "https://example.test",
 		Model:        "m",
-		Protocol:     modelcheckprofile.ProtocolOpenAIResponses,
-		EndpointMode: modelcheckprofile.EndpointModeChatJSON,
+		Protocol:     modelcheckprotocol.ProtocolOpenAIResponses,
+		EndpointMode: modelcheckprotocol.EndpointModeChatJSON,
 	}, time.Second)
 	if err == nil || !strings.Contains(err.Error(), "does not match protocol") {
 		t.Fatalf("端点模式与协议不匹配必须失败关闭: %v", err)
@@ -217,53 +215,29 @@ func TestWlRunSuiteProbeModeMismatchFailsClosed(t *testing.T) {
 
 func TestWlSuiteBuildersSelectMode(t *testing.T) {
 	t.Run("显式模式走 EndpointMode 构造", func(t *testing.T) {
-		suite := Suite{Protocol: modelcheckprofile.ProtocolOpenAIChat}
-		basic, err := suite.buildBasic("m", "p", modelcheckprofile.EndpointModeChatSSE, false)
-		if err != nil || basic.EndpointMode != modelcheckprofile.EndpointModeChatSSE {
+		suite := Suite{Protocol: modelcheckprotocol.ProtocolOpenAIChat}
+		basic, err := suite.buildBasic("m", "p", modelcheckprotocol.EndpointModeChatSSE, false)
+		if err != nil || basic.EndpointMode != modelcheckprotocol.EndpointModeChatSSE {
 			t.Fatalf("basic=%+v err=%v", basic, err)
-		}
-		structured, err := suite.buildStructured("m", modelcheckprofile.EndpointModeChatJSON, false)
-		if err != nil || !strings.Contains(string(structured.Body), "response_format") {
-			t.Fatalf("structured err=%v", err)
-		}
-		tool, err := suite.buildTool("m", modelcheckprofile.EndpointModeChatJSON, false)
-		if err != nil || !strings.Contains(string(tool.Body), "record_model_check") {
-			t.Fatalf("tool err=%v", err)
 		}
 	})
 	t.Run("流式构造保留 Gemini 动作", func(t *testing.T) {
-		suite := Suite{Protocol: modelcheckprofile.ProtocolGeminiNative}
+		suite := Suite{Protocol: modelcheckprotocol.ProtocolGeminiNative}
 		basic, err := suite.buildBasic("m", "p", "", true)
 		if err != nil || !strings.Contains(basic.Path, "streamGenerateContent") {
 			t.Fatalf("basic=%+v err=%v", basic, err)
-		}
-		structured, err := suite.buildStructured("m", "", true)
-		if err != nil || !strings.Contains(string(structured.Body), "responseSchema") {
-			t.Fatalf("structured err=%v", err)
-		}
-		tool, err := suite.buildTool("m", "", true)
-		if err != nil || !strings.Contains(string(tool.Body), "functionDeclarations") {
-			t.Fatalf("tool err=%v", err)
 		}
 	})
 }
 
 func TestWlSuiteProbeModeRestrictions(t *testing.T) {
-	_, _, err := (Suite{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: modelcheckprofile.EndpointModeResponsesSSE, SupportedEndpointModes: []string{modelcheckprofile.EndpointModeResponsesJSON}}).probeMode()
+	_, _, err := (Suite{Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: modelcheckprotocol.EndpointModeResponsesSSE, SupportedEndpointModes: []string{modelcheckprotocol.EndpointModeResponsesJSON}}).probeMode()
 	if err == nil || !strings.Contains(err.Error(), "not enabled") {
 		t.Fatalf("未启用模式必须失败: %v", err)
 	}
-	mode, stream, err := (Suite{Protocol: modelcheckprofile.ProtocolGeminiNative}).probeMode()
+	mode, stream, err := (Suite{Protocol: modelcheckprotocol.ProtocolGeminiNative}).probeMode()
 	if err != nil || mode == "" || stream {
 		t.Fatalf("缺省模式按协议推导: mode=%q stream=%v err=%v", mode, stream, err)
-	}
-}
-
-func TestWlSuiteProfileForModelFallback(t *testing.T) {
-	suite := Suite{Model: "gpt-5.6-sol", Protocol: modelcheckprofile.ProtocolOpenAIResponses}
-	profile := suite.ProfileForModel()
-	if profile.Protocol != modelcheckprofile.ProtocolOpenAIResponses {
-		t.Fatalf("ProfileForModel 回退协议=%q", profile.Protocol)
 	}
 }
 
@@ -292,7 +266,7 @@ func TestWlSuiteFamilyRunnerStopsAtTerminal(t *testing.T) {
 		Endpoint: "https://example.test",
 		Client:   &http.Client{Transport: &wlStubTransport{status: 503, body: `{"error":"down"}`}},
 		Model:    "m",
-		Protocol: modelcheckprofile.ProtocolOpenAIResponses,
+		Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
 	}
 	run, terminal := suite.familyRunner(time.Second)
 	first, err := run(context.Background(), mustWlBasicRequest(t))
@@ -310,18 +284,19 @@ func TestWlSuiteFamilyRunnerStopsAtTerminal(t *testing.T) {
 }
 
 func TestWlRunTrustedComparisonValidation(t *testing.T) {
-	valid := Suite{Endpoint: "https://a.example", Model: "m", Protocol: modelcheckprofile.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"}
+	valid := Suite{Endpoint: "https://a.example", Model: "m", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"}
 	tests := []struct {
 		name       string
 		target     Suite
 		comparison Suite
 		wantErr    string
 	}{
-		{"目标缺端点", Suite{Model: "m", Protocol: modelcheckprofile.ProtocolOpenAIResponses}, valid, "incomplete"},
-		{"对比缺模型", valid, Suite{Endpoint: "https://b.example", Protocol: modelcheckprofile.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"}, "incomplete"},
-		{"供应商不匹配", valid, Suite{Endpoint: "https://b.example", Model: "m", Protocol: modelcheckprofile.ProtocolOpenAIResponses, ProviderCode: "anthropic", ProviderProtocolProfileID: "p1"}, "provider is incompatible"},
-		{"协议不匹配", valid, Suite{Endpoint: "https://b.example", Model: "m", Protocol: modelcheckprofile.ProtocolOpenAIChat, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"}, "protocol is incompatible"},
-		{"配置档案不匹配", valid, Suite{Endpoint: "https://b.example", Model: "m", Protocol: modelcheckprofile.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p2"}, "profile is incompatible"},
+		{"目标缺端点", Suite{Model: "m", Protocol: modelcheckprotocol.ProtocolOpenAIResponses}, valid, "incomplete"},
+		{"对比缺模型", valid, Suite{Endpoint: "https://b.example", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"}, "incomplete"},
+		{"供应商不匹配", valid, Suite{Endpoint: "https://b.example", Model: "m", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, ProviderCode: "anthropic", ProviderProtocolProfileID: "p1"}, "driver is incompatible"},
+		{"协议不匹配", valid, Suite{Endpoint: "https://b.example", Model: "m", Protocol: modelcheckprotocol.ProtocolOpenAIChat, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"}, "protocol is incompatible"},
+		{"配置档案不匹配", valid, Suite{Endpoint: "https://b.example", Model: "m", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p2"}, "profile is incompatible"},
+		{"模型不匹配", valid, Suite{Endpoint: "https://b.example", Model: "other", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"}, "target model is incompatible"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -332,7 +307,7 @@ func TestWlRunTrustedComparisonValidation(t *testing.T) {
 		})
 	}
 	t.Run("端点模式不匹配上抛", func(t *testing.T) {
-		target := Suite{Endpoint: "https://a.example", Model: "m", Protocol: modelcheckprofile.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1", EndpointMode: modelcheckprofile.EndpointModeChatJSON}
+		target := Suite{Endpoint: "https://a.example", Model: "m", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1", EndpointMode: modelcheckprotocol.EndpointModeChatJSON}
 		_, err := RunTrustedComparison(context.Background(), target, valid, time.Second)
 		if err == nil || !strings.Contains(err.Error(), "does not match protocol") {
 			t.Fatalf("err=%v", err)
@@ -343,8 +318,8 @@ func TestWlRunTrustedComparisonValidation(t *testing.T) {
 func TestWlRunTrustedComparisonModelUnavailable(t *testing.T) {
 	transport := &wlStubTransport{status: http.StatusNotFound, body: `{"error":{"code":"model_not_found"}}`}
 	items, err := RunTrustedComparison(context.Background(),
-		Suite{Endpoint: "https://a.example", Client: &http.Client{Transport: transport}, Model: "m", Protocol: modelcheckprofile.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"},
-		Suite{Endpoint: "https://b.example", Client: &http.Client{Transport: transport}, Model: "m", Protocol: modelcheckprofile.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"},
+		Suite{Endpoint: "https://a.example", Client: &http.Client{Transport: transport}, Model: "m", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"},
+		Suite{Endpoint: "https://b.example", Client: &http.Client{Transport: transport}, Model: "m", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, ProviderCode: "gpt", ProviderProtocolProfileID: "p1"},
 		time.Second)
 	if err != nil {
 		t.Fatalf("err=%v", err)
@@ -367,13 +342,12 @@ func TestWlRunTrustedComparisonFullIncompleteErrors(t *testing.T) {
 	target := Suite{
 		Endpoint: "https://a.example", Client: &http.Client{Transport: &wlEchoTransport{}},
 		Model: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "p1",
-		Profile: "full", Protocol: modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer: deterministicTokenizer{}, ModelLimits: deterministicLimits{},
+		Profile: "full", Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
 	}
 	comparison := Suite{
 		Endpoint: "https://b.example", Client: &http.Client{Transport: &wlStubTransport{status: 503, body: `{"error":"down"}`}},
-		Model: "gpt-5.6-terra", ProviderCode: "gpt", ProviderProtocolProfileID: "p1",
-		Protocol: modelcheckprofile.ProtocolOpenAIResponses,
+		Model: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "p1",
+		Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
 	}
 	if _, err := RunTrustedComparison(context.Background(), target, comparison, time.Second); err == nil || !strings.Contains(err.Error(), "incomplete") {
 		t.Fatalf("核心证据不完整必须报错: %v", err)
@@ -387,15 +361,13 @@ func TestWlRunTrustedComparisonFullNegativeMarksWarning(t *testing.T) {
 	target := Suite{
 		Endpoint: "https://a.example", Client: &http.Client{Transport: &wlEchoTransport{}},
 		Model: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "p1",
-		Profile: "full", Protocol: modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer: deterministicTokenizer{}, ModelLimits: deterministicLimits{},
+		Profile: "full", Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
 	}
 	comparisonTransport := &wlEchoTransport{}
 	comparison := Suite{
 		Endpoint: "https://b.example", Client: &http.Client{Transport: &wlStabilitySoftFailTransport{inner: comparisonTransport}},
-		Model: "gpt-5.6-terra", ProviderCode: "gpt", ProviderProtocolProfileID: "p1",
-		Profile: "full", Protocol: modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer: deterministicTokenizer{}, ModelLimits: deterministicLimits{},
+		Model: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "p1",
+		Profile: "full", Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
 	}
 	items, err := RunTrustedComparison(context.Background(), target, comparison, time.Second)
 	if err != nil {
@@ -443,35 +415,49 @@ func (t *wlStabilitySoftFailTransport) RoundTrip(request *http.Request) (*http.R
 
 func TestWlComparisonEvidenceStateAndPredicates(t *testing.T) {
 	passed := func(kind string) Evaluation {
-		return Evaluation{Kind: kind, Status: "passed", MaxScore: 10, Score: 10, Evidence: map[string]any{"success": true}}
+		return Evaluation{Kind: kind, Status: "passed", Evidence: map[string]any{"success": true}}
 	}
 	t.Run("核心齐备且健康", func(t *testing.T) {
-		formed, incomplete, negative := comparisonEvidenceState([]Evaluation{passed("protocol_basic"), passed("structured_output"), passed("tool_calling"), passed("usage_shape")})
+		formed, incomplete, negative := comparisonEvidenceState([]Evaluation{passed("protocol_basic"), passed("usage_shape")})
 		if !formed || incomplete || negative {
 			t.Fatalf("formed=%v incomplete=%v negative=%v", formed, incomplete, negative)
 		}
-		if !comparisonEvidenceFormed([]Evaluation{passed("protocol_basic"), passed("structured_output"), passed("tool_calling")}) {
-			t.Fatal("三核心通过必须 formed")
+		if !comparisonEvidenceFormed([]Evaluation{passed("protocol_basic")}) {
+			t.Fatal("核心 basic 通过必须 formed")
+		}
+	})
+	t.Run("流式 kind 实际出现才必需", func(t *testing.T) {
+		// JSON 模式不产生流式项：缺 protocol_stream 不影响 formed。
+		if !comparisonEvidenceFormed([]Evaluation{passed("protocol_basic")}) {
+			t.Fatal("无流式项必须 formed")
+		}
+		// 实际出现流式项时缺其通过证据不 formed。
+		if comparisonEvidenceFormed([]Evaluation{passed("protocol_basic"), {Kind: "protocol_stream", Status: "skipped", Evidence: map[string]any{"requestFailure": true}}}) {
+			t.Fatal("流式项未成功不能 formed")
+		}
+		formed, _, _ := comparisonEvidenceState([]Evaluation{passed("protocol_basic"), passed("responses_stream")})
+		if !formed {
+			t.Fatal("流式项成功必须 formed")
 		}
 	})
 	t.Run("核心缺失不成立", func(t *testing.T) {
-		if comparisonEvidenceFormed([]Evaluation{passed("protocol_basic")}) {
-			t.Fatal("缺两个核心不能 formed")
+		if comparisonEvidenceFormed(nil) {
+			t.Fatal("缺 basic 不能 formed")
 		}
-		formed, _, _ := comparisonEvidenceState([]Evaluation{{Kind: "protocol_basic", Status: "failed", MaxScore: 10, Evidence: map[string]any{"success": false}}, passed("structured_output"), passed("tool_calling")})
+		formed, _, _ := comparisonEvidenceState([]Evaluation{{Kind: "protocol_basic", Status: "failed", Evidence: map[string]any{"success": false}}})
 		if formed {
 			t.Fatal("核心请求失败不能 formed")
 		}
 	})
 	t.Run("核心语义失败为负证据", func(t *testing.T) {
-		items := []Evaluation{passed("protocol_basic"), passed("structured_output"), {Kind: "tool_calling", Status: "failed", MaxScore: 10, Evidence: map[string]any{"success": true}}}
+		items := []Evaluation{{Kind: "protocol_basic", Status: "failed", Evidence: map[string]any{"success": true}}}
 		formed, _, negative := comparisonEvidenceState(items)
 		if !formed || !negative {
 			t.Fatalf("formed=%v negative=%v", formed, negative)
 		}
 	})
 	t.Run("可信族跳过记为不完整", func(t *testing.T) {
-		items := []Evaluation{passed("protocol_basic"), passed("structured_output"), passed("tool_calling"),
+		items := []Evaluation{passed("protocol_basic"),
 			{Kind: "trusted_comparison.stability", Status: "skipped", Evidence: map[string]any{"evidenceInsufficient": true}}}
 		formed, incomplete, negative := comparisonEvidenceState(items)
 		if !formed || !incomplete || negative {
@@ -479,7 +465,7 @@ func TestWlComparisonEvidenceStateAndPredicates(t *testing.T) {
 		}
 	})
 	t.Run("构造性 distribution 中性跳过不影响", func(t *testing.T) {
-		items := []Evaluation{passed("protocol_basic"), passed("structured_output"), passed("tool_calling"),
+		items := []Evaluation{passed("protocol_basic"),
 			{Kind: "trusted_comparison.distribution", Status: "skipped", Evidence: map[string]any{"evidenceInsufficient": true, "excludedFromScoring": true, "reason": "trusted_comparison_not_attached"}}}
 		formed, incomplete, negative := comparisonEvidenceState(items)
 		if !formed || incomplete || negative {
@@ -487,7 +473,7 @@ func TestWlComparisonEvidenceStateAndPredicates(t *testing.T) {
 		}
 	})
 	t.Run("终局族降级并传播失败", func(t *testing.T) {
-		items := []Evaluation{passed("protocol_basic"), passed("structured_output"), passed("tool_calling"),
+		items := []Evaluation{passed("protocol_basic"),
 			{Kind: "trusted_comparison.behavior_probe", Status: "failed", Evidence: map[string]any{"terminalFailure": true}}}
 		formed, incomplete, negative := comparisonEvidenceState(items)
 		if !formed || !incomplete || !negative {
@@ -500,11 +486,9 @@ func TestWlComparisonEvidenceStateAndPredicates(t *testing.T) {
 		}
 		items := []Evaluation{
 			{Kind: "protocol_basic", Status: "skipped", Evidence: map[string]any{"modelUnavailable": true}},
-			{Kind: "structured_output", Status: "skipped", Evidence: map[string]any{"modelUnavailable": true}},
-			{Kind: "tool_calling", Status: "skipped", Evidence: map[string]any{"modelUnavailable": true}},
 		}
 		if !comparisonCoreModelUnavailable(items) {
-			t.Fatal("三核心全部模型不可用必须成立")
+			t.Fatal("核心 basic 模型不可用必须成立")
 		}
 		if !comparisonCoreModelUnavailable(append(items, Evaluation{Kind: "usage_shape", Status: "skipped", Evidence: map[string]any{}})) {
 			t.Fatal("非 core kind 不应影响核心不可用判定")
@@ -527,17 +511,17 @@ func TestWlComparisonEvidenceStateAndPredicates(t *testing.T) {
 
 func TestWlBuildQuickTrustedComparisonVerdicts(t *testing.T) {
 	basic := func(evidence map[string]any) Evaluation {
-		return Evaluation{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: evidence}
+		return Evaluation{Kind: "protocol_basic", Status: "passed", Evidence: evidence}
 	}
 	fullOK := func() []Evaluation {
 		return []Evaluation{
 			basic(map[string]any{"success": true}),
-			{Kind: "structured_output", Status: "passed", Score: 15, MaxScore: 15, Evidence: map[string]any{"success": true}},
+			{Kind: "usage_shape", Status: "passed", Evidence: map[string]any{"success": true}},
 		}
 	}
 	t.Run("双方可比通过", func(t *testing.T) {
 		item := buildQuickTrustedComparison(fullOK(), fullOK())
-		if item.Kind != "trusted_comparison.comparison" || item.Status != "passed" || item.Score != 10 || item.MaxScore != 10 {
+		if item.Kind != "trusted_comparison.comparison" || item.Status != "passed" {
 			t.Fatalf("item=%+v", item)
 		}
 	})
@@ -557,18 +541,18 @@ func TestWlBuildQuickTrustedComparisonVerdicts(t *testing.T) {
 			t.Fatalf("item=%+v", item)
 		}
 	})
-	t.Run("仅对比健康给警告", func(t *testing.T) {
+	t.Run("目标 basic 警告仅对比健康给警告", func(t *testing.T) {
 		target := fullOK()
-		target[1].Status = "warning"
-		target[1].Score = 7
+		target[0].Status = "warning"
 		item := buildQuickTrustedComparison(target, fullOK())
-		if item.Status != "warning" || item.Score != 4 {
+		if item.Status != "warning" {
 			t.Fatalf("item=%+v", item)
 		}
 	})
 	t.Run("请求失败即跳过", func(t *testing.T) {
 		target := fullOK()
-		target[1].Status = "skipped"
+		target[0].Status = "skipped"
+		target[0].Evidence = map[string]any{"requestFailure": true}
 		item := buildQuickTrustedComparison(target, fullOK())
 		if item.Status != "skipped" || item.Evidence["requestFailure"] != true || item.Evidence["excludedFromScoring"] != true {
 			t.Fatalf("item=%+v", item)
@@ -587,14 +571,8 @@ func TestWlFindSuiteEvaluation(t *testing.T) {
 	if found := findSuiteEvaluation(items, "protocol_basic"); found == nil || found.Status != "passed" {
 		t.Fatalf("found=%v", found)
 	}
-	if found := findSuiteEvaluation(items, "structured_output"); found != nil {
+	if found := findSuiteEvaluation(items, "usage_shape"); found != nil {
 		t.Fatalf("缺失项必须返回 nil: %v", found)
-	}
-	if score, max := quickQualityScore(nil); score != 0 || max != 0 {
-		t.Fatalf("空列表=%d/%d", score, max)
-	}
-	if !quickQualitySkipped([]Evaluation{{Kind: "structured_output", Status: "skipped", MaxScore: 10}}) {
-		t.Fatal("核心项 skipped 视为质量缺失")
 	}
 }
 
@@ -620,11 +598,11 @@ func TestWlRunSuiteWithDispatcherCapability(t *testing.T) {
 		Endpoint:     "https://example.test",
 		Dispatcher:   dispatcher,
 		Model:        "gpt-test",
-		Protocol:     modelcheckprofile.ProtocolOpenAIChat,
+		Protocol:     modelcheckprotocol.ProtocolOpenAIChat,
 		Capability:   keymodelruntime.Capability{ClientModel: "preset"},
 		EndpointMode: "",
 	}, time.Second)
-	if err != nil || len(items) != 4 {
+	if err != nil || len(items) != 2 {
 		t.Fatalf("items=%+v err=%v", items, err)
 	}
 	if dispatcher.lastCap.ClientModel != "preset" || dispatcher.lastCap.FinalUpstreamModel != "gpt-test" {
@@ -641,8 +619,8 @@ func TestWlRunSuiteTerminalBasicKeepsUsageEvidence(t *testing.T) {
 		Endpoint:     "https://example.test",
 		Client:       &http.Client{Transport: transport},
 		Model:        "m",
-		Protocol:     modelcheckprofile.ProtocolOpenAIChat,
-		EndpointMode: modelcheckprofile.EndpointModeChatJSON,
+		Protocol:     modelcheckprotocol.ProtocolOpenAIChat,
+		EndpointMode: modelcheckprotocol.EndpointModeChatJSON,
 		Retry:        RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}, time.Second)
 	if err != nil || len(items) != 2 {

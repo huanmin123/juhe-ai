@@ -73,27 +73,23 @@ func EvaluateDistribution(pairs []DistributionPair) Evaluation {
 		averageUsageRatio /= float64(len(usageValues))
 	}
 	similarityScore := 0.30*targetRate + 0.25*comparisonRate + 0.30*averageSimilarity + 0.10*averageLengthRatio + 0.05*averageUsageRatio
-	score := int(math.Round(similarityScore * 15))
-	if score < 0 {
-		score = 0
-	} else if score > 15 {
-		score = 15
-	}
+	// 相似度复合值只驱动状态阶梯（与旧分值边界 12/15、8/15 对齐）；
+	// distribution_similarity 是可信对比的辅助证据项，不携带任何分值。
 	status := "failed"
 	comparisonLooksHealthy := comparisonRate >= 0.7
 	targetLooksDivergent := targetRate < 0.55 || averageSimilarity < 0.25 || averageLengthRatio < 0.35
 	if comparisonLooksHealthy && targetLooksDivergent {
 		status = "failed"
-	} else if score >= 12 {
+	} else if similarityScore >= 12.0/15.0 {
 		if len(successful) < len(pairs) {
 			status = "warning"
 		} else {
 			status = "passed"
 		}
-	} else if score >= 8 {
+	} else if similarityScore >= 8.0/15.0 {
 		status = "warning"
 	}
-	return Evaluation{Kind: "distribution", Status: status, Score: score, MaxScore: 15, Evidence: map[string]any{
+	return Evaluation{Kind: "distribution", Status: status, Evidence: map[string]any{
 		"pairCount": len(pairs), "totalPairs": len(pairs), "successfulPairCount": len(successful),
 		"requestFailureCount": len(pairs) - len(successful), "scoringProbeCount": len(successful),
 		"requestSuccessRate":       roundDistributionMetric(float64(len(successful)) / float64(len(pairs))),
@@ -103,6 +99,7 @@ func EvaluateDistribution(pairs []DistributionPair) Evaluation {
 		"averageSimilarity":        roundDistributionMetric(averageSimilarity),
 		"averageLengthRatio":       roundDistributionMetric(averageLengthRatio),
 		"averageUsageRatio":        roundDistributionMetric(averageUsageRatio),
+		"similarityScore":          roundDistributionMetric(similarityScore),
 		"partial":                  len(successful) < len(pairs),
 	}}
 }
@@ -297,25 +294,13 @@ func EvaluateCrossModelPair(target, comparison Result, targetExpectedModel, comp
 	sameResponseModel := targetResponseModel != "" && comparisonResponseModel != "" && targetResponseModel == comparisonResponseModel
 	suspiciousSameBackend := sameResponseModel && targetExpectedModel != comparisonExpectedModel
 	crossModelMismatch := comparisonMismatch || suspiciousSameBackend
-	score := 0
-	if !crossModelMismatch {
-		if targetMatched {
-			score += 4
-		}
-		if comparisonMatched {
-			score += 4
-		}
-		if strings.TrimSpace(comparison.Output) == "CROSS-MODEL-OK" {
-			score += 2
-		}
-	}
 	status := "warning"
 	if crossModelMismatch {
 		status = "failed"
-	} else if score >= 9 {
+	} else if targetMatched && comparisonMatched && strings.TrimSpace(comparison.Output) == "CROSS-MODEL-OK" {
 		status = "passed"
 	}
-	return Evaluation{Kind: "cross_model", Status: status, Score: score, MaxScore: 10, Evidence: map[string]any{
+	return Evaluation{Kind: "cross_model", Status: status, Evidence: map[string]any{
 		"matchedModel":       targetMatched && comparisonMatched,
 		"targetMatchedModel": targetMatched, "comparisonMatchedModel": comparisonMatched,
 		"targetModelMismatch": targetMismatch, "comparisonModelMismatch": comparisonMismatch,

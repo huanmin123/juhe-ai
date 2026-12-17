@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/sqldialect"
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -57,6 +57,7 @@ func TestWBStoreBindRewritesPlaceholdersOnlyForPostgres(t *testing.T) {
 }
 
 // 表名限定契约：存储形态唯一为 PostgreSQL，表名必须落在 juhe_j3b schema。
+// tokenizer 拦截基线域已随通用化退役，不再有基线表名契约。
 func TestWBStoreQualifiedTableNamesFollowMode(t *testing.T) {
 	postgres := &Store{schema: "juhe_j3b"}
 	if got := postgres.schedulerTaskTable(); got != "juhe_j3b.model_check_scheduler_tasks" {
@@ -64,9 +65,6 @@ func TestWBStoreQualifiedTableNamesFollowMode(t *testing.T) {
 	}
 	if got := postgres.healthTable(); got != "juhe_j3b.account_quality_health_hourly" {
 		t.Fatalf("PostgreSQL 健康表名=%q", got)
-	}
-	if got := postgres.tokenInterceptBaselineTable(); got != "juhe_j3b.model_token_intercept_baseline_versions" {
-		t.Fatalf("PostgreSQL 基线表名=%q", got)
 	}
 }
 
@@ -157,17 +155,6 @@ func TestWBBusinessDialectFragments(t *testing.T) {
 			t.Fatalf("执行适配器表名=%q", got)
 		}
 	})
-}
-
-// 版本化模型容量快照必须暴露稳定版本号，供 full 探针冻结。
-func TestWBVersionedModelLimitsReportsStableVersion(t *testing.T) {
-	limits, err := NewVersionedModelLimits(wbOpenPGDB(t, nil))
-	if err != nil {
-		t.Fatalf("构造 VersionedModelLimits 失败: %v", err)
-	}
-	if got := limits.Version(); got != "business-provider-model-catalog-v1" {
-		t.Fatalf("模型容量快照版本=%q", got)
-	}
 }
 
 // hasTrustText 契约：只有存在且非空字符串的信任报告字段才算有效文本。
@@ -287,11 +274,7 @@ func TestWBParsedCredentialFieldsRejectsNonObjectJSON(t *testing.T) {
 // v27 严格解析器在 PG 夹具上的三种结果：exact 直连、启用映射改写、
 // 映射查询失败向上传播。
 func TestWBResolveConfiguredUpstreamModelMapping(t *testing.T) {
-	// 2026-11-05 退役裁决：openai 兼容供应商退役，Responses 画像归 gpt。
-	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	if !ok {
-		t.Fatal("测试前提失败：找不到 gpt responses 画像")
-	}
+	// 通用化：检测协议由模式派生（Responses 面 = openai_responses）。
 	// v27 schema（§5/§6）：支持项自持 upstream_model/match_mode，映射目标经
 	// target_supported_model_id 复合外键指向本账户支持项。
 	db := wbOpenPGDB(t, []string{
@@ -302,7 +285,7 @@ func TestWBResolveConfiguredUpstreamModelMapping(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO account_supported_models VALUES ('acct-1','asm-sol','gpt-5.6-sol','exact')`); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, model); err != nil || got.UpstreamModel != model {
+	if got, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, model); err != nil || got.UpstreamModel != model {
 		t.Fatalf("exact 支持项直连必须返回请求模型: got=%q err=%v", got.UpstreamModel, err)
 	}
 	if _, err := db.Exec(`INSERT INTO account_supported_models VALUES ('acct-1','asm-terra','gpt-5.6-terra','exact')`); err != nil {
@@ -311,13 +294,13 @@ func TestWBResolveConfiguredUpstreamModelMapping(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO account_entry_mappings VALUES ('map-1','acct-1','gpt-5.6-alias','exact','responses','conn-1','asm-terra','responses',1)`); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-alias"); err != nil || got.UpstreamModel != "gpt-5.6-terra" {
+	if got, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-alias"); err != nil || got.UpstreamModel != "gpt-5.6-terra" {
 		t.Fatalf("启用映射时必须返回配置的上游模型: got=%q err=%v", got.UpstreamModel, err)
 	}
 	if _, err := db.Exec(`DROP TABLE account_entry_mappings`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-alias"); err == nil || !strings.Contains(err.Error(), "model mapping") {
+	if _, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-alias"); err == nil || !strings.Contains(err.Error(), "model mapping") {
 		t.Fatalf("映射查询失败必须向上传播错误: err=%v", err)
 	}
 }

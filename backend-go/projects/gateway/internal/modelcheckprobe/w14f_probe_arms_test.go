@@ -6,22 +6,20 @@ package modelcheckprobe
 // 不可达语句登记（在当前契约下确实无法触发的臂，保持原文不改）：
 //   - probe.go 各 Build* 内 json.Marshal / json.Unmarshal 错误臂（载荷为刚构造
 //     的 map，序列化不失败）；
-//   - probe.go buildBasicWithTunings / applyStructuredToolTunings 的
-//     `generation == nil` 防御臂（BuildBasic 的 Gemini 载荷恒含 generationConfig）；
+//   - probe.go buildBasicWithTunings 的 `generation == nil` 防御臂（BuildBasic
+//     的 Gemini 载荷恒含 generationConfig）；
 //   - probe.go Execute 内最终 http.NewRequestWithContext 错误臂（W2 接线后
 //     由信封 Build 构造，本包 SSRF 校验已先行过滤同一 URL）；
 //   - probe.go parseResponseDetailed 的 `payload == nil` continue 臂
 //     （parseSSEResponseEvents 只收非空 JSON 载荷）与其 json.Marshal 错误臂；
-//   - probe.go newCodexIdentity 内 codexUUID / json.Marshal 的错误臂
-//     （crypto/rand 不失败；W2 接线后 normalizeOpenAIOAuthCodexRequest /
-//     mustHeaderUUID 已删除）；
-//   - token.go randomTokenNonce 的 crypto/rand 错误臂；
 //   - retry.go ExecuteWithRetry 循环自然退出臂（末次尝试必在循环内返回）；
-//   - suite.go probeMode 之后的 tunedBasic / buildStructured / buildTool /
-//     RunTrustedComparison 内部构建错误臂（协议与模式在 probeMode 已通过
-//     校验，同参数构建不会再失败）；
-//   - distribution.go EvaluateDistribution 的 `score < 0` / `score > 15` 收敛臂
-//     （加权分量均非负且权重和为 1）。
+//   - suite.go probeMode 之后的 tunedBasic / RunTrustedComparison 内部构建
+//     错误臂（协议与模式在 probeMode 已通过校验，同参数构建不会再失败）；
+//   - distribution.go EvaluateDistribution 的复合分量越界收敛臂（加权分量均
+//     非负且权重和为 1）。
+//
+// 2026-12-17 通用化改造：structured/tool/token/长上下文构建器与家族已删除，
+// 对应臂测试随删除收窄。
 
 import (
 	"context"
@@ -34,41 +32,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // ---- 探针构建器错误臂 ----
 
 func TestW14fProbeBuilderArms(t *testing.T) {
 	// 空 endpointMode 回落 BuildBasic（194）。
-	if _, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIResponses, "w14f-m", "w14f-p", ""); err != nil {
+	if _, err := BuildBasicForEndpointMode(modelcheckprotocol.ProtocolOpenAIResponses, "w14f-m", "w14f-p", ""); err != nil {
 		t.Fatalf("空模式应回落基础构建: %v", err)
 	}
 	// 基础构建在空模型下报错（201）。
-	if _, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIResponses, "", "w14f-p", "responses_json"); err == nil {
+	if _, err := BuildBasicForEndpointMode(modelcheckprotocol.ProtocolOpenAIResponses, "", "w14f-p", "responses_json"); err == nil {
 		t.Fatalf("空模型构建应报错")
 	}
 	// 模式与协议不匹配（223）。
-	if _, err := buildBasicWithTunings(modelcheckprofile.ProtocolOpenAIResponses, "w14f-m", "w14f-p", "chat_json", false, 16, 0); err == nil {
+	if _, err := buildBasicWithTunings(modelcheckprotocol.ProtocolOpenAIResponses, "w14f-m", "w14f-p", "chat_json", false, 16, 0); err == nil {
 		t.Fatalf("不匹配的 endpoint mode 应报错")
-	}
-	if _, err := BuildStructured(modelcheckprofile.ProtocolOpenAIResponses, "", false); err == nil {
-		t.Fatalf("空模型 structured 构建应报错")
-	}
-	if _, err := BuildStructuredForEndpointMode(modelcheckprofile.ProtocolOpenAIResponses, "", ""); err == nil {
-		t.Fatalf("空模型 structured-for-mode 构建应报错")
-	}
-	if _, err := BuildStructuredForEndpointMode(modelcheckprofile.ProtocolGeminiNative, "w14f-m", "generate_content_json"); err != nil {
-		t.Fatalf("Gemini structured-for-mode 构建不应报错: %v", err)
-	}
-	if _, err := BuildTool(modelcheckprofile.ProtocolOpenAIResponses, "", false); err == nil {
-		t.Fatalf("空模型 tool 构建应报错")
-	}
-	if _, err := BuildToolForEndpointMode(modelcheckprofile.ProtocolOpenAIResponses, "", "responses_json"); err == nil {
-		t.Fatalf("空模型 tool-for-mode 构建应报错")
-	}
-	if _, err := BuildToolForEndpointMode(modelcheckprofile.ProtocolGeminiNative, "w14f-m", "generate_content_json"); err != nil {
-		t.Fatalf("Gemini tool-for-mode 构建不应报错: %v", err)
 	}
 	if message := responseErrorMessage("", nil); message != "" {
 		t.Fatalf("nil 载荷的错误消息应为空: %q", message)
@@ -76,172 +56,9 @@ func TestW14fProbeBuilderArms(t *testing.T) {
 }
 
 func TestW14fSuiteHelperArms(t *testing.T) {
-	// UpstreamProtocol 未设置 → 回落 Protocol；目录内 Responses 模型放行。
-	suite := Suite{ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1", Model: "gpt-5.6-sol", Protocol: modelcheckprofile.ProtocolOpenAIResponses}
-	if !suite.supportsTokenIdentityProbes() {
-		t.Fatalf("目录内 responses 模型应支持 token identity 探针")
-	}
-	// 同协议目录外模型（账户支持模型）必须被目录门跳过，避免 GPT tokenizer
-	// 差分基线混入非 GPT 模型评分。
-	external := Suite{ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1", Model: "deepseek-v4.1-flash", Protocol: modelcheckprofile.ProtocolOpenAIResponses}
-	if external.supportsTokenIdentityProbes() {
-		t.Fatalf("目录外模型不应支持 token identity 探针")
-	}
-	if reason := external.tokenIdentitySkipReason(); reason != "model_catalog_scope_not_applicable" {
-		t.Fatalf("目录外模型 skip reason = %q", reason)
-	}
-	// xAI Responses 虽在目录内，但 tokenizer 基线是 GPT o200k，不得套用。
-	xaiResponses := Suite{ProviderCode: "xai", ProviderProtocolProfileID: "profile_xai_openai_v1", Model: "grok-4.7", Protocol: modelcheckprofile.ProtocolOpenAIResponses}
-	if xaiResponses.supportsTokenIdentityProbes() {
-		t.Fatal("xAI Responses 不应支持 GPT token identity 探针")
-	}
-	if reason := xaiResponses.tokenIdentitySkipReason(); reason != "provider_scope_not_applicable" {
-		t.Fatalf("xAI Responses skip reason = %q", reason)
-	}
 	// 空 Suite 的 probeMode → 无默认模式（549）。
 	if mode, stream, err := (Suite{}).probeMode(); err != nil || mode != "" || stream {
 		t.Fatalf("空 Suite probeMode: %q %v %v", mode, stream, err)
-	}
-}
-
-// ---- token integrity 错误臂 ----
-
-type w14fFuncTokenizer struct {
-	version string
-	count   func(string) (int, error)
-}
-
-func (t w14fFuncTokenizer) Version() string { return t.version }
-func (t w14fFuncTokenizer) Count(value string) (int, error) {
-	return t.count(value)
-}
-
-// w14fSpaceXTokenizer 复刻 deterministicTokenizer 的 " x" 计数语义。
-func w14fSpaceXTokenizer() Tokenizer {
-	return w14fFuncTokenizer{version: "w14f-spacex-v1", count: func(value string) (int, error) {
-		count := 1
-		for index := 0; index+1 < len(value); index++ {
-			if value[index] == ' ' && value[index+1] == 'x' {
-				count++
-			}
-		}
-		return count, nil
-	}}
-}
-
-func TestW14fTokenIntegrityArms(t *testing.T) {
-	ctx := context.Background()
-	responses := modelcheckprofile.ProtocolOpenAIResponses
-	run := func(_ context.Context, request Request) (Result, error) {
-		count := 1 + strings.Count(string(request.Body), " x")
-		return Result{Success: true, HTTPStatus: 200, ObservedModel: request.ExpectedModel, Output: "OK", Usage: map[string]any{"input_tokens": float64(count)}}, nil
-	}
-	// 空 model / nil run（36）。
-	if _, err := runTokenIntegrity(ctx, responses, " ", w14fSpaceXTokenizer(), run, 1); err == nil {
-		t.Fatalf("空 model 应报错")
-	}
-	if _, err := runTokenIntegrity(ctx, responses, "w14f-m", w14fSpaceXTokenizer(), nil, 1); err == nil {
-		t.Fatalf("nil run 应报错")
-	}
-	// rounds < 1（39）。
-	if _, err := runTokenIntegrity(ctx, responses, "w14f-m", w14fSpaceXTokenizer(), run, 0); err == nil {
-		t.Fatalf("rounds=0 应报错")
-	}
-	// tokenizer 前缀计数失败（53）。
-	alwaysErr := w14fFuncTokenizer{version: "w14f-err-v1", count: func(string) (int, error) { return 0, errors.New("w14f count failure") }}
-	if _, err := runTokenIntegrity(ctx, responses, "w14f-m", alwaysErr, run, 1); err == nil {
-		t.Fatalf("计数失败应报错")
-	}
-	// endpoint mode 与协议不匹配（61）。
-	if _, err := runTokenIntegrity(ctx, modelcheckprofile.ProtocolAnthropic, "w14f-m", w14fSpaceXTokenizer(), run, 1, "responses_json"); err == nil {
-		t.Fatalf("模式不匹配应报错")
-	}
-	// run 返回错误（65）。
-	if _, err := runTokenIntegrity(ctx, responses, "w14f-m", w14fSpaceXTokenizer(), func(context.Context, Request) (Result, error) {
-		return Result{}, errors.New("w14f run failure")
-	}, 1); err == nil {
-		t.Fatalf("run 失败应报错")
-	}
-	// 迭代内计数失败（132）：候选含 padding 时报错。
-	paddingErr := w14fFuncTokenizer{version: "w14f-paderr-v1", count: func(value string) (int, error) {
-		if strings.Contains(value, " x") {
-			return 0, errors.New("w14f padding count failure")
-		}
-		return 1, nil
-	}}
-	if _, err := runTokenIntegrity(ctx, responses, "w14f-m", paddingErr, run, 1); err == nil {
-		t.Fatalf("padding 计数失败应报错")
-	}
-	// 零进展 tokenizer：循环耗尽（143）。
-	stuck := w14fFuncTokenizer{version: "w14f-stuck-v1", count: func(string) (int, error) { return 1, nil }}
-	if _, err := runTokenIntegrity(ctx, responses, "w14f-m", stuck, run, 1); err == nil {
-		t.Fatalf("无法构造精确 padding 应报错")
-	}
-	// suspected_padding 状态臂（90）：上报用量与本地计数成比例放大。
-	inflated := func(_ context.Context, request Request) (Result, error) {
-		count := 1 + strings.Count(string(request.Body), " x")
-		return Result{Success: true, HTTPStatus: 200, ObservedModel: request.ExpectedModel, Output: "OK", Usage: map[string]any{"input_tokens": float64(count * 4)}}, nil
-	}
-	item, err := runTokenIntegrity(ctx, responses, "w14f-m", w14fSpaceXTokenizer(), inflated, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if item.Status != "failed" || item.Evidence["requestCount"] == 0 {
-		t.Fatalf("inflated usage 应触发 suspected_padding/failed: %+v", item)
-	}
-}
-
-// ---- long context 错误臂 ----
-
-func TestW14fLongContextArms(t *testing.T) {
-	ctx := context.Background()
-	responses := modelcheckprofile.ProtocolOpenAIResponses
-	limits := deterministicLimits{}
-	okRun := func(_ context.Context, request Request) (Result, error) {
-		return Result{Success: true, HTTPStatus: 200, ObservedModel: request.ExpectedModel, Output: "NEEDLE-LOW"}, nil
-	}
-	// tokenizer 前缀计数失败（47/78）。
-	alwaysErr := w14fFuncTokenizer{version: "w14f-err-v1", count: func(string) (int, error) { return 0, errors.New("w14f count failure") }}
-	if _, err := RunLongContext(ctx, "openai", "w14f-m", responses, alwaysErr, limits, okRun); err == nil {
-		t.Fatalf("计数失败应报错")
-	}
-	// endpoint mode 不匹配（55）。
-	if _, err := RunLongContext(ctx, "openai", "w14f-m", responses, w14fSpaceXTokenizer(), limits, okRun, "chat_json"); err == nil {
-		t.Fatalf("模式不匹配应报错")
-	}
-	// run 失败（65）。
-	if _, err := RunLongContext(ctx, "openai", "w14f-m", responses, w14fSpaceXTokenizer(), limits, func(context.Context, Request) (Result, error) {
-		return Result{}, errors.New("w14f long run failure")
-	}); err == nil {
-		t.Fatalf("run 失败应报错")
-	}
-	// 干扰文本计数失败（84）。
-	fillerErr := w14fFuncTokenizer{version: "w14f-fillererr-v1", count: func(value string) (int, error) {
-		if strings.Contains(value, "干扰") {
-			return 0, errors.New("w14f filler count failure")
-		}
-		return 1, nil
-	}}
-	if _, err := buildLongContextPrompt(fillerErr, LongContextDefinition{Key: "context_low", Marker: "NEEDLE-LOW", TargetInputTokens: 40}); err == nil {
-		t.Fatalf("干扰文本计数失败应报错")
-	}
-	// 线性 tokenizer 驱动增长循环（90）。
-	linear := w14fFuncTokenizer{version: "w14f-linear-v1", count: func(value string) (int, error) {
-		return 1 + len([]rune(value))/8, nil
-	}}
-	prompt, err := buildLongContextPrompt(linear, LongContextDefinition{Key: "context_low", Marker: "NEEDLE-LOW", TargetInputTokens: 40})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len([]rune(prompt)) < 40 {
-		t.Fatalf("线性计数下 prompt 应增长: %d", len([]rune(prompt)))
-	}
-	// 评估：成功但响应缺 model 字段 → needle 命中走中性分支（135）。
-	evaluation := EvaluateLongContext([]LongContextObservation{
-		{Key: "context_low", Marker: "NEEDLE-LOW-x", TargetInputTokens: 10, Result: Result{Success: true, HTTPStatus: 200, Output: "prefix NEEDLE-LOW-x suffix"}},
-	}, "w14f-m")
-	if evaluation.Status != "warning" && evaluation.Status != "passed" {
-		t.Fatalf("缺 model 证据应为 warning/neutral: %+v", evaluation)
 	}
 }
 
@@ -258,7 +75,7 @@ func TestW14fDistributionEvaluationArms(t *testing.T) {
 		Target:     w14fPairResult(true, "THETA 4|7|9", map[string]any{"prompt_tokens": 10.0, "completion_tokens": 10.0}),
 		Comparison: w14fPairResult(true, "THETA 4|7|9", map[string]any{"prompt_tokens": 10.0, "completion_tokens": 10.0}),
 	}
-	// 目标约束失败、可信侧正常 → failed 路径与 0 分量（52/85）。
+	// 目标约束失败、可信侧正常 → failed 路径。
 	divergent := DistributionPair{
 		Definition: DistributionDefinition{Key: "table_extract", Prompt: "北区"},
 		Target:     w14fPairResult(true, "完全无关的输出内容", map[string]any{"prompt_tokens": 10.0, "completion_tokens": 10.0}),
@@ -268,15 +85,15 @@ func TestW14fDistributionEvaluationArms(t *testing.T) {
 	if evaluation.Status != "failed" {
 		t.Fatalf("目标发散应为 failed: %+v", evaluation)
 	}
-	// 中等分数 → warning（93）。
+	// 中等相似度 → warning（相似度复合值落在 8/15 与 12/15 之间）。
 	halfSimilar := DistributionPair{
 		Definition: DistributionDefinition{Key: "style_compact", Prompt: "向量数据库"},
 		Target:     w14fPairResult(true, "向量数据库召回率衡量结果相关内容被找回的比例", map[string]any{"prompt_tokens": 10.0, "completion_tokens": 10.0}),
 		Comparison: w14fPairResult(true, "完全不同的另一句输出内容", map[string]any{"prompt_tokens": 10.0, "completion_tokens": 10.0}),
 	}
 	evaluation = EvaluateDistribution([]DistributionPair{good, halfSimilar})
-	if evaluation.Status == "failed" && evaluation.Score >= 12 {
-		t.Fatalf("中等相似度不应评 failed 高分: %+v", evaluation)
+	if evaluation.Status != "warning" {
+		t.Fatalf("中等相似度应评 warning: %+v", evaluation)
 	}
 	// usage 只有左值（178）。
 	value, ok := distributionTotalTokens(map[string]any{"prompt_tokens": 7.0})
@@ -295,7 +112,7 @@ func TestW14fRetryArms(t *testing.T) {
 	// 零值 RetryOptions + 零超时 → DefaultTimeout 臂（47）。
 	// W2 接线后 Execute 构造需契约形状请求（协议/模式/body/凭据），
 	// 旧"空协议手工 Request"夹具随构造迁移更新为契约形状。
-	w14fBasic, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIResponses, "w14f-m", "w14f-p", modelcheckprofile.EndpointModeResponsesJSON)
+	w14fBasic, err := BuildBasicForEndpointMode(modelcheckprotocol.ProtocolOpenAIResponses, "w14f-m", "w14f-p", modelcheckprotocol.EndpointModeResponsesJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +138,7 @@ func TestW14fRetryArms(t *testing.T) {
 	}
 }
 
-// ---- behavior / identity 评估臂 ----
+// ---- behavior 评估臂 ----
 
 func w14fBehaviorRun(outputs map[string]string, fail bool) func(context.Context, Request) (Result, error) {
 	return func(_ context.Context, request Request) (Result, error) {
@@ -344,7 +161,7 @@ func w14fBehaviorRun(outputs map[string]string, fail bool) func(context.Context,
 
 func TestW14fBehaviorArms(t *testing.T) {
 	ctx := context.Background()
-	responses := modelcheckprofile.ProtocolOpenAIResponses
+	responses := modelcheckprotocol.ProtocolOpenAIResponses
 	// 非法输入（31）。
 	if _, err := RunBehavior(ctx, responses, " ", nil); err == nil {
 		t.Fatalf("空 model 应报错")
@@ -380,32 +197,40 @@ func TestW14fBehaviorArms(t *testing.T) {
 	}
 }
 
-// ---- summary 阶梯臂 ----
+// ---- summary 阶梯臂（题库唯一质量分契约） ----
 
 func TestW14fSummaryArms(t *testing.T) {
-	// stability skipped → uncertain（75）。
+	// full 必需辅助 stability skipped → uncertain（辅助封顶）。
 	uncertain := SummarizeChecks([]Evaluation{
-		{Kind: "protocol_basic", Status: "passed", Score: 10, MaxScore: 10, Evidence: map[string]any{"success": true}},
-		{Kind: "stability", Status: "skipped", Evidence: map[string]any{"excludedFromScoring": true}},
+		passedBasicItem(),
+		quizPassedItem("q1"), quizPassedItem("q2"),
+		Evaluation{Kind: "stability", Status: "skipped", Evidence: map[string]any{"excludedFromScoring": true}},
 	}, false, "full")
 	if uncertain.Level != "uncertain" {
 		t.Fatalf("stability skipped 应 uncertain: %+v", uncertain)
 	}
-	// quick 低分 → suspicious（94）：basic 通过但总分不足。
+	// 题库全错 → 0 分 suspicious。
 	low := SummarizeChecks([]Evaluation{
-		{Kind: "protocol_basic", Status: "passed", Score: 2, MaxScore: 10, Evidence: map[string]any{"success": true}},
+		passedBasicItem(),
+		quizFailedItem("q1"), quizFailedItem("q2"),
 	}, false, "quick")
-	if low.Level != "suspicious" {
-		t.Fatalf("quick 低分应 suspicious: %+v", low)
+	if low.Level != "suspicious" || low.Score != 0 {
+		t.Fatalf("题库零分应 suspicious: %+v", low)
 	}
-	// full 50-77 → uncertain（114）。
-	mid := SummarizeChecks([]Evaluation{
-		{Kind: "protocol_basic", Status: "passed", Score: 8, MaxScore: 10, Evidence: map[string]any{"success": true}},
-		{Kind: "long_context", Status: "passed", Score: 9, MaxScore: 15, Evidence: map[string]any{"success": true}},
-		{Kind: "behavior_probe", Status: "passed", Score: 20, MaxScore: 35, Evidence: map[string]any{"success": true}},
+	// 题库 33 分（1/3）→ suspicious；50 分边界保持 uncertain。
+	boundary := SummarizeChecks([]Evaluation{
+		passedBasicItem(),
+		quizPassedItem("q1"), quizFailedItem("q2"), quizFailedItem("q3"),
 	}, false, "full")
-	if mid.Level != "uncertain" || mid.Score < 50 || mid.Score >= 78 {
-		t.Fatalf("中段分数应 uncertain: %+v", mid)
+	if boundary.Level != "suspicious" || boundary.Score != 33 {
+		t.Fatalf("33 分应 suspicious: %+v", boundary)
+	}
+	half := SummarizeChecks([]Evaluation{
+		passedBasicItem(),
+		quizPassedItem("q1"), quizFailedItem("q2"),
+	}, false, "full")
+	if half.Level != "uncertain" || half.Score != 50 {
+		t.Fatalf("50 分边界应 uncertain: %+v", half)
 	}
 }
 
@@ -485,17 +310,13 @@ func (t *w14fStageTransport) RoundTrip(request *http.Request) (*http.Response, e
 func w14fStageSuite(t *testing.T, transport *w14fStageTransport, profile string, mutate func(*Suite)) Suite {
 	t.Helper()
 	suite := Suite{
-		Endpoint: "http://w14f-target.test",
-		// 2026-11-05 退役裁决：openai 兼容供应商退役，catalog 事实归 gpt；
-		// token_integrity 只在目录内模型上执行，旧 fixture 会被按范围跳过。
+		Endpoint:                  "http://w14f-target.test",
 		ProviderCode:              "gpt",
 		ProviderProtocolProfileID: "profile_gpt_openai_v1",
 		Client:                    &http.Client{Transport: transport},
 		Model:                     w14fTargetModel,
 		Profile:                   profile,
-		Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer:                 deterministicTokenizer{},
-		ModelLimits:               deterministicLimits{},
+		Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
 	}
 	if mutate != nil {
 		mutate(&suite)
@@ -520,14 +341,9 @@ func TestW14fSuiteStageFailures(t *testing.T) {
 		wantErr  string
 	}{
 		{"basic execute error", "quick", nil, func(string) bool { return true }, "w14f retry delay failure"},
-		{"stream stage error", "quick", func(s *Suite) { s.EndpointMode = modelcheckprofile.EndpointModeResponsesSSE }, func(text string) bool { return strings.Contains(text, "STREAM-OK") }, "w14f retry delay failure"},
-		{"structured error", "quick", nil, func(text string) bool { return strings.Contains(text, "json_schema") }, "w14f retry delay failure"},
-		{"tool error", "quick", nil, func(text string) bool { return strings.Contains(text, "record_model_check") }, "w14f retry delay failure"},
-		{"quick token error", "quick", nil, func(text string) bool { return strings.Contains(text, "token-integrity-v1") }, "w14f retry delay failure"},
+		{"stream stage error", "quick", func(s *Suite) { s.EndpointMode = modelcheckprotocol.EndpointModeResponsesSSE }, func(text string) bool { return strings.Contains(text, "STREAM-OK") }, "w14f retry delay failure"},
 		{"full behavior error", "full", nil, func(text string) bool { return strings.Contains(text, "OMEGA") }, "w14f retry delay failure"},
-		{"full long error", "full", nil, func(text string) bool { return strings.Contains(text, "NEEDLE") }, "w14f retry delay failure"},
 		{"full stability error", "full", nil, func(text string) bool { return strings.Contains(text, "VECTOR") }, "w14f retry delay failure"},
-		{"full token error", "full", nil, func(text string) bool { return strings.Contains(text, "token-integrity-v1") }, "w14f retry delay failure"},
 		{"basic url error", "quick", func(s *Suite) { s.Endpoint = "://w14f-bad" }, nil, "endpoint URL is invalid"},
 	}
 	for _, item := range cases {
@@ -549,9 +365,9 @@ func TestW14fSuiteStageFailures(t *testing.T) {
 }
 
 func TestW14fSuiteTerminalFamilyArms(t *testing.T) {
-	// structured 终局（500）→ 提前返回 usage 汇总。
-	transport := &w14fStageTransport{statusMRkr: func(text string) bool { return strings.Contains(text, "json_schema") }}
-	items, err := w14fRunSuite(t, w14fStageSuite(t, transport, "quick", nil))
+	// basic 核心终局（500 耗尽重试）→ 提前返回 usage 汇总。
+	basicTerminal := &w14fStageTransport{statusMRkr: func(text string) bool { return strings.Contains(text, "OK-MODEL-CHECK") }}
+	items, err := w14fRunSuite(t, w14fStageSuite(t, basicTerminal, "quick", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,23 +381,7 @@ func TestW14fSuiteTerminalFamilyArms(t *testing.T) {
 		t.Fatalf("终局返回应包含 usage 评估: %+v", items)
 	}
 
-	// full profile：long context 终局（500）→ 提前返回。
-	longTransport := &w14fStageTransport{statusMRkr: func(text string) bool { return strings.Contains(text, "NEEDLE") }}
-	items, err = w14fRunSuite(t, w14fStageSuite(t, longTransport, "full", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	foundLong := false
-	for _, item := range items {
-		if item.Kind == "long_context" {
-			foundLong = true
-		}
-	}
-	if !foundLong {
-		t.Fatalf("long context 终局项缺失: %+v", items)
-	}
-
-	// full profile：stability 终局（500）→ 提前返回并保留终局证据。
+	// full profile：stability 终局（500）→ 中止余下探针并保留终局证据。
 	stabilityTransport := &w14fStageTransport{statusMRkr: func(text string) bool { return strings.Contains(text, "VECTOR") }}
 	items, err = w14fRunSuite(t, w14fStageSuite(t, stabilityTransport, "full", nil))
 	if err != nil {
@@ -595,12 +395,15 @@ func TestW14fSuiteTerminalFamilyArms(t *testing.T) {
 				t.Fatalf("stability 终局证据=%+v", item)
 			}
 		}
+		if unscopedKind(item.Kind) == "sampling_statistics" {
+			t.Fatalf("辅助家族终局必须中止余下探针: %+v", items)
+		}
 	}
 	if !foundStability {
 		t.Fatalf("stability 终局项缺失: %+v", items)
 	}
 
-	// basic 200 错误信封 → 非终局失败，full 流程仍以 usage 收尾且无对照证据。
+	// basic 200 错误信封 → 核心传输不可用提前返回，仍以 usage 收尾。
 	envelopeTransport := &w14fStageTransport{envelopeMRk: func(text string) bool { return strings.Contains(text, "OK-MODEL-CHECK") }}
 	items, err = w14fRunSuite(t, w14fStageSuite(t, envelopeTransport, "full", nil))
 	if err != nil {
@@ -639,6 +442,7 @@ func TestW14fQuickTrustedComparisonArms(t *testing.T) {
 }
 
 func TestW14fRunTrustedComparisonArms(t *testing.T) {
+	// 可比约束（设计 §4.1）：target 与 comparison 必须同模型。
 	newSuite := func(transport *w14fStageTransport, model string) Suite {
 		return Suite{
 			Endpoint:                  "http://w14f-" + model + ".test",
@@ -646,32 +450,34 @@ func TestW14fRunTrustedComparisonArms(t *testing.T) {
 			ProviderProtocolProfileID: "profile_gpt_openai_v1",
 			Client:                    &http.Client{Transport: transport},
 			Model:                     model,
-			Protocol:                  modelcheckprofile.ProtocolOpenAIResponses,
-			EndpointMode:              modelcheckprofile.EndpointModeResponsesJSON,
-			Tokenizer:                 deterministicTokenizer{},
-			ModelLimits:               deterministicLimits{},
+			Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
+			EndpointMode:              modelcheckprotocol.EndpointModeResponsesJSON,
 		}
 	}
 	ctx := context.Background()
-	targetBase := newSuite(&w14fStageTransport{}, "w14f-sol")
+	targetBase := newSuite(&w14fStageTransport{}, w14fTargetModel)
+	// 模型不一致 → 直接拒绝。
+	if _, err := RunTrustedComparison(ctx, targetBase, newSuite(&w14fStageTransport{}, "w14f-terra"), time.Second); err == nil {
+		t.Fatalf("模型不一致的可信对比应拒绝")
+	}
 	// 对比端 probeMode 失败（685）。
-	badMode := newSuite(&w14fStageTransport{}, "w14f-terra")
+	badMode := newSuite(&w14fStageTransport{}, w14fTargetModel)
 	badMode.EndpointMode = "chat_json"
 	if _, err := RunTrustedComparison(ctx, targetBase, badMode, time.Second); err == nil {
 		t.Fatalf("对比端模式校验应失败")
 	}
 
 	// target basic 请求失败（741）：非法 endpoint 触发 buildURL 错误。
-	targetFail := newSuite(&w14fStageTransport{}, "w14f-sol")
+	targetFail := newSuite(&w14fStageTransport{}, w14fTargetModel)
 	targetFail.Endpoint = "://w14f-bad-target"
-	if _, err := RunTrustedComparison(ctx, targetFail, newSuite(&w14fStageTransport{}, "w14f-terra"), time.Second); err == nil {
+	if _, err := RunTrustedComparison(ctx, targetFail, newSuite(&w14fStageTransport{}, w14fTargetModel), time.Second); err == nil {
 		t.Fatalf("target basic 失败应报错")
 	}
 
 	// comparison cross 请求失败（745）：嵌套对比套件不再发出自配 cross 请求，
 	// RunTrustedComparison 的对比 basic（CROSS-MODEL-OK）即第一次 cross 请求 →
 	// 从第 1 次起 500 + 重试边界报错。
-	comparisonCrossFail := newSuite(&w14fStageTransport{crossFailFrom: 1}, "w14f-terra")
+	comparisonCrossFail := newSuite(&w14fStageTransport{crossFailFrom: 1}, w14fTargetModel)
 	comparisonCrossFail.Profile = "full"
 	comparisonCrossFail.Retry = RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return errors.New("w14f retry delay failure") }}
 	if _, err := RunTrustedComparison(ctx, targetBase, comparisonCrossFail, 30*time.Second); err == nil {
@@ -679,16 +485,16 @@ func TestW14fRunTrustedComparisonArms(t *testing.T) {
 	}
 
 	// 对比端内部套件失败（705）→ RunTrustedComparison 报错（290）。
-	fullTarget := newSuite(&w14fStageTransport{}, "w14f-sol")
+	fullTarget := newSuite(&w14fStageTransport{}, w14fTargetModel)
 	fullTarget.Profile = "full"
-	brokenComparison := newSuite(&w14fStageTransport{}, "w14f-terra")
+	brokenComparison := newSuite(&w14fStageTransport{}, w14fTargetModel)
 	brokenComparison.Endpoint = "://w14f-bad-comparison"
 	if _, err := RunTrustedComparison(ctx, fullTarget, brokenComparison, 30*time.Second); err == nil {
 		t.Fatalf("对比端内部套件失败应报错")
 	}
 
 	// 完整成功 + 非 Full profile → 尾部 return（788）。
-	items, err := RunTrustedComparison(ctx, targetBase, newSuite(&w14fStageTransport{}, "w14f-terra"), time.Second)
+	items, err := RunTrustedComparison(ctx, targetBase, newSuite(&w14fStageTransport{}, w14fTargetModel), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

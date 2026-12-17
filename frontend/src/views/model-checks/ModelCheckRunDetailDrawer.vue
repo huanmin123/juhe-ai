@@ -14,14 +14,13 @@
         <div class="run-detail-identity">
           <div class="run-detail-title">{{ targetDisplayName(run) }}</div>
           <div class="run-detail-subtitle">
-            {{ modelText(run.model) }} · {{ profileText(run.profile) }} · {{ formatDateTime(run.createdAt) }}
+            {{ run.model }} · {{ profileText(run.profile) }} · {{ formatDateTime(run.createdAt) }}
           </div>
         </div>
         <a-space wrap>
           <a-tag :color="statusColor(run.status)">{{ statusText(run.status) }}</a-tag>
           <a-tag v-if="runHasResult" :color="levelColor(run.level)">{{ levelText(run.level) }}</a-tag>
           <a-tag v-if="runTrustedComparison(run)" color="blue">可信对比</a-tag>
-          <a-tag v-if="protocolConsistencyScope" color="purple">协议一致性</a-tag>
         </a-space>
       </div>
 
@@ -29,8 +28,12 @@
         <div class="verdict-icon">{{ verdictIcon }}</div>
         <div class="verdict-body">
           <div class="verdict-score">
-            <span class="verdict-score-value">{{ runHasResult ? run.score : '—' }}</span>
-            <span class="verdict-score-max">/ {{ run.maxScore }}</span>
+            <template v-if="runScoreDisplay === 'score'">
+              <span class="verdict-score-value">{{ run.score }}</span>
+              <span class="verdict-score-max">/ {{ run.maxScore }}</span>
+            </template>
+            <span v-else-if="runScoreDisplay === 'unscored'" class="verdict-score-value">未计分</span>
+            <span v-else class="verdict-score-value">—</span>
             <span v-if="modelCheckUnverified" class="verdict-score-note">仅覆盖已执行项</span>
           </div>
           <div class="verdict-title">{{ verdictTitle }}</div>
@@ -80,7 +83,8 @@
             <div v-for="check in restChecks" :key="check.id" class="rest-row">
               <a-tag :color="checkStatusColor(check.status)">{{ checkStatusText(check.status) }}</a-tag>
               <span class="rest-name">{{ checkTitle(check) }}</span>
-              <span class="rest-score">{{ check.score }} / {{ check.maxScore }}</span>
+              <span v-if="checkHasScore(check)" class="rest-score">{{ check.score }} / {{ check.maxScore }}</span>
+              <span v-else class="rest-score">未计分</span>
             </div>
           </div>
         </a-collapse-panel>
@@ -92,12 +96,8 @@
           <a-tag v-if="quizState === 'not_reached'" color="default">未执行</a-tag>
           <a-tag v-else-if="quizState === 'reached_no_verdict'" color="warning">未获得判定</a-tag>
           <a-tag v-else-if="quizPartial" color="warning">部分未判定</a-tag>
-          <span v-if="quizState === 'executed'" class="section-count">
-            {{ quizSummary.score }} / {{ quizSummary.maxScore }}，扣 {{ quizSummary.deduction }} 分
-          </span>
-          <span v-else-if="quizPartial" class="section-count">
-            已判定 {{ quizSummary.items.length - quizUnjudgedCount }} / {{ quizSummary.items.length }} 题，扣 {{ quizSummary.deduction }} 分
-          </span>
+          <span v-if="quizState === 'executed'" class="section-count">{{ quizScoreHeadline }}</span>
+          <span v-else-if="quizPartial" class="section-count">{{ quizPartialHeadline }}</span>
         </div>
         <div v-if="quizState === 'not_reached'" class="quiz-skip">
           <div class="quiz-skip-title">未执行题库测试</div>
@@ -137,7 +137,7 @@
             <a-descriptions bordered size="small" :column="descriptionColumns">
               <a-descriptions-item label="检测 ID">{{ run.id }}</a-descriptions-item>
               <a-descriptions-item label="账户名称">{{ targetDisplayName(run) }}</a-descriptions-item>
-              <a-descriptions-item label="模型">{{ modelText(run.model) }}</a-descriptions-item>
+              <a-descriptions-item label="模型">{{ run.model }}</a-descriptions-item>
               <a-descriptions-item label="检测模式">{{ profileText(run.profile) }}</a-descriptions-item>
               <a-descriptions-item label="检查来源">{{ triggerKindText(run.triggerKind) }}</a-descriptions-item>
               <a-descriptions-item label="创建时间">{{ formatDateTime(run.createdAt) }}</a-descriptions-item>
@@ -150,7 +150,8 @@
 
             <a-descriptions v-if="run.qualityDecision" bordered size="small" :column="descriptionColumns">
               <a-descriptions-item label="质量判定">{{ decisionTriggeredText(run.qualityDecision.triggered) }}</a-descriptions-item>
-              <a-descriptions-item label="分数 / 阈值">{{ decisionScoreText(run.qualityDecision.score, run.qualityDecision.threshold) }}</a-descriptions-item>
+              <a-descriptions-item label="分数 / 阈值">{{ decisionScoreText(run.qualityDecision) }}</a-descriptions-item>
+              <a-descriptions-item label="判定完整性">{{ decisionCompleteText(run.qualityDecision.scoreComplete) }}</a-descriptions-item>
               <a-descriptions-item label="处罚方式">{{ decisionActionText(run.qualityDecision.configuredAction) }}</a-descriptions-item>
               <a-descriptions-item label="执行结果">{{ decisionResultText(run.qualityDecision.result) }}</a-descriptions-item>
               <a-descriptions-item label="账户状态">{{ run.qualityDecision.beforeStatus || '-' }} → {{ run.qualityDecision.afterStatus || '-' }}</a-descriptions-item>
@@ -162,18 +163,11 @@
             <a-descriptions v-if="trustReport" bordered size="small" :column="descriptionColumns">
               <a-descriptions-item label="模型身份">{{ identityStatusText(trustReport.identityStatus) }}</a-descriptions-item>
               <a-descriptions-item label="模型映射">{{ mappingStatusText(trustReport.mappingStatus) }}</a-descriptions-item>
-              <a-descriptions-item label="Token 诚信">{{ usageIntegrityStatusText(trustReport.usageIntegrityStatus) }}</a-descriptions-item>
-              <a-descriptions-item label="协议一致性">{{ protocolStatusText(trustReport.protocolStatus) }}</a-descriptions-item>
+              <a-descriptions-item label="协议探针">{{ protocolStatusText(trustReport.protocolStatus) }}</a-descriptions-item>
               <a-descriptions-item label="证据充分度">{{ evidenceStatusText(trustReport.evidenceStatus) }}（{{ trustReport.evidenceCoverage }}%）</a-descriptions-item>
               <a-descriptions-item label="受控样本">{{ trustReport.observationCount ?? 0 }} 个 observation / {{ trustReport.roundCount ?? 0 }} 轮</a-descriptions-item>
               <a-descriptions-item label="独立来源桶">{{ trustReport.independentSourceCount ?? 0 }}</a-descriptions-item>
               <a-descriptions-item label="身份特征">{{ trustReport.identityObservationCount ?? 0 }} 个 observation / {{ trustReport.pairedProbeCount ?? 0 }} 组配对</a-descriptions-item>
-              <a-descriptions-item label="身份偏离">{{ identityDistanceText(trustReport) }}</a-descriptions-item>
-              <a-descriptions-item label="模型配对距离">{{ pairedDistanceText(trustReport) }}</a-descriptions-item>
-              <a-descriptions-item label="群体基线">{{ baselineVersionText(trustReport) }}</a-descriptions-item>
-              <a-descriptions-item label="Token 差分">{{ tokenDifferentialText(trustReport) }}</a-descriptions-item>
-              <a-descriptions-item label="固定开销基线">{{ interceptBaselineText(trustReport) }}</a-descriptions-item>
-              <a-descriptions-item label="Tokenizer">{{ trustReport.tokenizerVersion || '尚无可用结果' }}</a-descriptions-item>
               <a-descriptions-item label="诊断依据">{{ trustAnomaliesText }}</a-descriptions-item>
               <a-descriptions-item label="证据覆盖缺口">{{ trustCoverageText }}</a-descriptions-item>
               <a-descriptions-item label="请求 / 上游 / 响应模型">
@@ -196,8 +190,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { formatDateTime } from '@/shared/formatters'
-import type { ModelCheckOption, ModelCheckQuizItem, ModelCheckRunDetail, ModelCheckRunSummary, ModelCheckTrustReport } from '@/types/domain'
+import type { ModelCheckQuizItem, ModelCheckRunDetail, ModelCheckRunSummary, ModelCheckTrustReport, ModelQualityEnforcementResult, ModelQualityPenaltyAction } from '@/types/domain'
 import type { ModelCheckItemAttempt } from './modelCheckFormatters'
+import {
+  modelCheckQualityCompleteText,
+  modelCheckQualityScoreText,
+  modelCheckQuizPartialHeadline,
+  modelCheckQuizScoreHeadline,
+  modelCheckRunScoreDisplay,
+  type ModelCheckRunScoreDisplay
+} from './modelCheckDisplay'
 import {
   checkExtra,
   checkMessage,
@@ -214,11 +216,10 @@ import {
   itemRequestFailure,
   levelColor,
   levelText,
+  modelCheckCheckHasScore,
   modelCheckQuizState,
-  modelCheckModelText,
   modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
-  modelCheckQuizUnjudgedCount,
   profileText,
   quizItemReasonText,
   quizItemRequestFailed,
@@ -244,7 +245,6 @@ const props = defineProps<{
   loading: boolean
   open: boolean
   run?: ModelCheckRunDetail
-  supportedModels: ModelCheckOption[]
   targetDisplayName: (run: Pick<ModelCheckRunSummary, 'targetName' | 'targetId'>) => string
 }>()
 
@@ -259,8 +259,11 @@ const trustReport = computed(() => {
 const visibleChecks = computed(() => visibleModelCheckChecks(props.run?.checks ?? []))
 const quizSummary = computed(() => modelCheckQuizSummary(props.run?.resultSummary))
 const quizState = computed(() => modelCheckQuizState(quizSummary.value))
-const quizUnjudgedCount = computed(() => quizSummary.value ? modelCheckQuizUnjudgedCount(quizSummary.value) : 0)
 const quizPenalizedUnjudgedCount = computed(() => quizSummary.value ? modelCheckQuizPenalizedUnjudgedCount(quizSummary.value) : 0)
+// 题库小节标题（题库唯一质量分口径）：完整判定显示分数/通过数，部分判定显示
+// 已判定计数；无分显示“未计分”，不出现数字占位分数或 31 分池字样。
+const quizScoreHeadline = computed(() => quizSummary.value ? modelCheckQuizScoreHeadline(quizSummary.value) : '')
+const quizPartialHeadline = computed(() => quizSummary.value ? modelCheckQuizPartialHeadline(quizSummary.value) : '')
 const quizItemsDefaultKeys = computed(() => {
   const items = quizSummary.value?.items ?? []
   if (quizState.value === 'reached_no_verdict') return items.map((item, index) => quizItemKey(item, index))
@@ -269,9 +272,14 @@ const quizItemsDefaultKeys = computed(() => {
   }
   return []
 })
-// detectionScope 由后端在目录外（账户支持）模型的检测报告与请求快照中写入；
-// protocol_consistency 表示该次检测只覆盖协议一致性探针子集。
-const protocolConsistencyScope = computed(() => props.run?.resultSummary?.detectionScope === 'protocol_consistency')
+// 运行级分数展示四态：仅 scoreAvailable && maxScore>0 显示 `score / maxScore`；
+// completed 无分显示“未计分”；running 与 failed/canceled 占位显示“—”。
+const runScoreDisplay = computed<ModelCheckRunScoreDisplay>(() => modelCheckRunScoreDisplay({
+  status: props.run?.status ?? 'running',
+  score: props.run?.score ?? 0,
+  maxScore: props.run?.maxScore ?? 0,
+  scoreAvailable: props.run?.scoreAvailable
+}))
 const modelCheckUnverified = computed(() =>
   runModelCheckUnverified(props.run?.resultSummary, visibleChecks.value)
 )
@@ -411,24 +419,32 @@ const verdictLines = computed(() => {
 const verdictFoot = computed(() => {
   if (runIsRunning.value) return ''
   if (!runHasResult.value) return '本轮未形成检测结果，等级与分数为占位值。'
+  // 无分（未配置题库/题目失效/全部未判定）：不显示数字分数，脚注说明无分原因，
+  // 不再写“分数覆盖…”这类有分语义。
+  if (runScoreDisplay.value === 'unscored') {
+    if (quizNotExecuted.value) return '未配置题库，本次无质量分。'
+    if (quizNoVerdict.value) return '题库未形成质量分（已到达但题目失效或请求失败）。'
+    if (terminalIsQuiz.value) return '题库未完整评分，未形成质量分。'
+    return '本轮未形成题库质量分。'
+  }
   if (terminalIsQuiz.value) return '题库未完整评分，小计不代表完整题库得分。'
   if (terminalCheck.value && !modelCheckUnverified.value) {
     // 超时处罚开启时后端显式 modelCheckUnverified=false：套件虽在超时项
     // 终止，但质量判定按超时处罚口径形成，不能写“分数覆盖全部检测项”。
-    return '分数按超时处罚口径覆盖已执行项；终止项按超时处罚扣分。'
+    return '分数按超时处罚口径覆盖已执行项；终止项按超时处罚计入未通过。'
   }
   if (modelCheckUnverified.value) return '分数仅覆盖已执行项，本轮未形成完整质量判定证据。'
   if (quizNoVerdict.value) {
     return quizPenalizedUnjudgedCount.value > 0
-      ? `分数覆盖已执行探针；未判定题目中 ${quizPenalizedUnjudgedCount.value} 题按超时处罚扣分。`
+      ? `分数覆盖已执行探针；未判定题目中 ${quizPenalizedUnjudgedCount.value} 题按超时处罚计入未通过。`
       : '分数覆盖已执行探针，题库未参与评分。'
   }
   if (quizNotExecuted.value) return '分数覆盖已执行探针，题库未参与评分。'
   if (quizPartial.value && quizSummary.value) {
     const penalized = modelCheckQuizPenalizedUnjudgedCount(quizSummary.value)
     return penalized > 0
-      ? `分数覆盖已执行探针；未判定题目中 ${penalized} 题按超时处罚扣分，题库小计不代表完整题库得分。`
-      : '分数覆盖已执行探针；未判定题目不扣分，题库小计不代表完整题库得分。'
+      ? `分数覆盖已执行探针；未判定题目中 ${penalized} 题按超时处罚计入未通过，题库小计不代表完整题库得分。`
+      : '分数覆盖已执行探针；未判定题不计入质量分，题库小计不代表完整题库得分。'
   }
   return '分数覆盖本轮全部检测项。'
 })
@@ -444,8 +460,7 @@ const trustAnomaliesText = computed(() => {
 const trustCoverageText = computed(() => {
   const { coverage } = trustReasonSplit.value
   if (!coverage.length) return '无'
-  const text = coverage.map((code) => trustCoverageCodeText(code)).join('；')
-  return protocolConsistencyScope.value ? `${text}；本次为协议一致性子集检测，其余维度由深度检测覆盖` : text
+  return coverage.map((code) => trustCoverageCodeText(code)).join('；')
 })
 
 const identityStatusText = (value: ModelCheckTrustReport['identityStatus']) => ({
@@ -454,56 +469,41 @@ const identityStatusText = (value: ModelCheckTrustReport['identityStatus']) => (
 const mappingStatusText = (value: ModelCheckTrustReport['mappingStatus']) => ({
   direct: '直接请求', configured_mapping: '已配置模型映射', undeclared_mismatch: '响应模型与请求不一致', unknown: '未知'
 }[value])
-const usageIntegrityStatusText = (value: ModelCheckTrustReport['usageIntegrityStatus']) => ({
-  consistent: '输入 Token 差分一致', warning: '输入 Token 需关注', suspected_padding: '疑似输入 Token 灌水', unsupported: '输入 Token 不支持检测', insufficient_evidence: '证据不足'
-}[value])
 const protocolStatusText = (value: ModelCheckTrustReport['protocolStatus']) => ({
   consistent: '一致', warning: '部分异常', failed: '不一致', insufficient_evidence: '证据不足'
 }[value])
 const evidenceStatusText = (value: ModelCheckTrustReport['evidenceStatus']) => ({
   stable: '稳定基线', candidate: '候选基线', bootstrap: '初始基线', insufficient: '证据不足'
 }[value])
-const tokenDifferentialText = (report: ModelCheckTrustReport) => report.slope === undefined
-  ? '尚无预聚合结果'
-  : `斜率 ${report.slope.toFixed(4)}，截距 ${(report.intercept ?? 0).toFixed(2)}`
-const interceptBaselineText = (report: ModelCheckTrustReport) => report.interceptBaselineVersion === undefined
-  ? '尚未形成预聚合基线'
-  : `v${report.interceptBaselineVersion} / ${{ unavailable: '不可用', calibration_pending: '待真实样本校准', active: '已校准生效' }[report.interceptBaselineStatus ?? 'unavailable']} / 中位数 ${(report.interceptBaselineMedian ?? 0).toFixed(2)} / MAD ${(report.interceptBaselineMad ?? 0).toFixed(2)} / 强判门${report.interceptStrongGateEnabled ? '已开启' : '已关闭'}`
-const identityDistanceText = (report: ModelCheckTrustReport) => report.identityDistance === undefined
-  ? '尚无 leave-one-upstream-out 结果'
-  : `稳健偏离 ${report.identityDistance.toFixed(3)}`
-const pairedDistanceText = (report: ModelCheckTrustReport) => report.pairedDistance === undefined
-  ? '尚无可比配对结果'
-  : `当前 ${report.pairedDistance.toFixed(4)}，群体中位数 ${(report.pairedBaselineMedian ?? 0).toFixed(4)}，MAD ${(report.pairedBaselineMad ?? 0).toFixed(4)}`
-const baselineVersionText = (report: ModelCheckTrustReport) => report.baselineVersion === undefined
-  ? '尚未形成版本化基线'
-  : `v${report.baselineVersion} / ${{ active: '生效中', drift_protected: '群体漂移保护', retired: '已退役' }[report.baselineVersionStatus ?? 'active']} / ${report.featureVersion || '未知特征版本'}`
 
-// 旧记录不回填 qualityDecision 字段：任一关键字段缺失时显示"未记录"，不输出假值文案。
-// 缺失判据用 == null：JSON null 与 undefined 同视为未记录（后端序列化缺失字段可为 null）。
+// qualityDecision 分数/完整性经共享展示判定：v1 旧记录缺键“未记录”，v2 无分
+// （score=null）“未计分”，有分显示 `score / threshold`（阈值按百分比口径）。
 type QualityDecision = NonNullable<ModelCheckRunDetail['qualityDecision']>
 const decisionTriggeredText = (value: QualityDecision['triggered'] | undefined) => value == null
   ? '未记录'
   : value ? '质量不达标' : '质量达标 / 未处罚'
-const decisionScoreText = (score: number | undefined, threshold: number | undefined) => score == null || threshold == null
-  ? '未记录'
-  : `${score} / ${threshold}`
+const decisionScoreText = (decision: QualityDecision) => modelCheckQualityScoreText(decision)
+const decisionCompleteText = (value: QualityDecision['scoreComplete']) => modelCheckQualityCompleteText(value)
 const decisionActionText = (value: QualityDecision['configuredAction'] | undefined) => value == null
   ? '未记录'
   : penaltyActionText(value)
 const decisionResultText = (value: QualityDecision['result'] | undefined) => value == null
   ? '未记录'
   : enforcementResultText(value)
-const penaltyActionText = (value: NonNullable<ModelCheckRunDetail['qualityDecision']>['configuredAction']) => ({ fallback: '降级备用', disable: '停用', quality_isolate: '质量隔离' }[value])
-const enforcementResultText = (value: NonNullable<ModelCheckRunDetail['qualityDecision']>['result']) => ({
+const penaltyActionText = (value: ModelQualityPenaltyAction) => ({ fallback: '降级备用', disable: '停用', quality_isolate: '质量隔离' }[value])
+const enforcementResultText = (value: ModelQualityEnforcementResult) => ({
   not_triggered: '未触发', applied: '已执行', already_effective: '状态已生效', skipped: '已跳过', stale: '因配置变化忽略', pending_retry: '等待重试', failed: '执行失败'
 }[value])
 const healthSyncText = (value: NonNullable<ModelCheckRunDetail['qualityDecision']>['healthSyncResult']) => value === undefined
   ? '未记录'
   : value === 'applied' ? '当前小时已标记不可用' : value === 'pending_retry' ? '等待重试' : value === 'failed' ? '同步失败' : '无需同步'
 
-function modelText(value: string) {
-  return modelCheckModelText(value, props.supportedModels)
+function checkHasScore(check: ModelCheckRunDetail['checks'][number]): boolean {
+  return modelCheckCheckHasScore({
+    status: check.status,
+    maxScore: check.maxScore,
+    familyTerminal: check.evidenceSummary?.familyTerminal === true
+  })
 }
 
 function checkMeta(check: ModelCheckRunDetail['checks'][number]): string {
@@ -512,7 +512,7 @@ function checkMeta(check: ModelCheckRunDetail['checks'][number]): string {
     const duration = check.durationMs === undefined ? '' : ` · ${formatDuration(check.durationMs)}`
     return `${attempts.length} 次尝试${duration}`
   }
-  if (check.status === 'skipped') return '未计分'
+  if (!checkHasScore(check)) return '未计分'
   return `${check.score} / ${check.maxScore}`
 }
 

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // w16g：protocol_basic 输出预算回归（BUG-0308，信封统一设计 §4.3）。
@@ -18,24 +18,24 @@ func TestW16gProtocolBasicBudgetMatchesUpstreamMinimums(t *testing.T) {
 		name     string
 		build    func() (Request, error)
 		field    string
-		protocol modelcheckprofile.Protocol
+		protocol modelcheckprotocol.Protocol
 	}{
 		{"responses_basic", func() (Request, error) {
-			suite := Suite{Model: model, Protocol: modelcheckprofile.ProtocolOpenAIResponses}
-			return suite.tunedBasic(model, "Reply with exactly: OK-MODEL-CHECK", modelcheckprofile.EndpointModeResponsesSSE, true, protocolBasicOutputTokens, 0)
-		}, "max_output_tokens", modelcheckprofile.ProtocolOpenAIResponses},
+			suite := Suite{Model: model, Protocol: modelcheckprotocol.ProtocolOpenAIResponses}
+			return suite.tunedBasic(model, "Reply with exactly: OK-MODEL-CHECK", modelcheckprotocol.EndpointModeResponsesSSE, true, protocolBasicOutputTokens, 0)
+		}, "max_output_tokens", modelcheckprotocol.ProtocolOpenAIResponses},
 		{"chat_basic", func() (Request, error) {
-			suite := Suite{Model: model, Protocol: modelcheckprofile.ProtocolOpenAIChat}
-			return suite.tunedBasic(model, "Reply with exactly: OK-MODEL-CHECK", modelcheckprofile.EndpointModeChatSSE, true, protocolBasicOutputTokens, 0)
-		}, "max_tokens", modelcheckprofile.ProtocolOpenAIChat},
+			suite := Suite{Model: model, Protocol: modelcheckprotocol.ProtocolOpenAIChat}
+			return suite.tunedBasic(model, "Reply with exactly: OK-MODEL-CHECK", modelcheckprotocol.EndpointModeChatSSE, true, protocolBasicOutputTokens, 0)
+		}, "max_tokens", modelcheckprotocol.ProtocolOpenAIChat},
 		{"anthropic_basic", func() (Request, error) {
-			suite := Suite{Model: model, Protocol: modelcheckprofile.ProtocolAnthropic}
-			return suite.tunedBasic(model, "Reply with exactly: OK-MODEL-CHECK", modelcheckprofile.EndpointModeMessagesSSE, true, protocolBasicOutputTokens, 0)
-		}, "max_tokens", modelcheckprofile.ProtocolAnthropic},
+			suite := Suite{Model: model, Protocol: modelcheckprotocol.ProtocolAnthropic}
+			return suite.tunedBasic(model, "Reply with exactly: OK-MODEL-CHECK", modelcheckprotocol.EndpointModeMessagesSSE, true, protocolBasicOutputTokens, 0)
+		}, "max_tokens", modelcheckprotocol.ProtocolAnthropic},
 		{"gemini_basic", func() (Request, error) {
-			suite := Suite{Model: model, Protocol: modelcheckprofile.ProtocolGeminiNative}
-			return suite.tunedBasic(model, "Reply with exactly: OK-MODEL-CHECK", modelcheckprofile.EndpointModeGenerateContentSSE, true, protocolBasicOutputTokens, 0)
-		}, "maxOutputTokens", modelcheckprofile.ProtocolGeminiNative},
+			suite := Suite{Model: model, Protocol: modelcheckprotocol.ProtocolGeminiNative}
+			return suite.tunedBasic(model, "Reply with exactly: OK-MODEL-CHECK", modelcheckprotocol.EndpointModeGenerateContentSSE, true, protocolBasicOutputTokens, 0)
+		}, "maxOutputTokens", modelcheckprotocol.ProtocolGeminiNative},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -49,7 +49,7 @@ func TestW16gProtocolBasicBudgetMatchesUpstreamMinimums(t *testing.T) {
 			}
 			var budget any
 			switch test.protocol {
-			case modelcheckprofile.ProtocolGeminiNative:
+			case modelcheckprotocol.ProtocolGeminiNative:
 				generation, _ := payload["generationConfig"].(map[string]any)
 				budget = generation["maxOutputTokens"]
 			default:

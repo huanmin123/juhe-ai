@@ -337,7 +337,7 @@ func TestSQLSchedulerSourceLeavesNonHealthPayloadUntouchedOnFail(t *testing.T) {
 
 func TestListHealthSyncRetriesScanWindowTruncates(t *testing.T) {
 	// S-H6：扫描的 NOT EXISTS 死信排除引用任务表，夹具补入生产同型表。
-	db := wbOpenPGDB(t, []string{`CREATE TABLE model_check_runs (id TEXT PRIMARY KEY,status TEXT,account_id TEXT,system_account_id TEXT,provider_code TEXT,model TEXT,profile TEXT,level TEXT,score INTEGER,schedule_id TEXT,policy_snapshot_json TEXT,quality_decision_json TEXT,request_summary_json TEXT,finished_at TEXT,quality_health_sync_status TEXT,updated_at TEXT)`, j3bSchedulerTasksProdDDL()})
+	db := wbOpenPGDB(t, []string{`CREATE TABLE model_check_runs (id TEXT PRIMARY KEY,status TEXT,account_id TEXT,system_account_id TEXT,provider_code TEXT,model TEXT,profile TEXT,level TEXT,score INTEGER,max_score INTEGER,schedule_id TEXT,policy_snapshot_json TEXT,quality_decision_json TEXT,request_summary_json TEXT,finished_at TEXT,quality_health_sync_status TEXT,updated_at TEXT)`, j3bSchedulerTasksProdDDL()})
 	defer db.Close()
 	// 40 invalid head rows sort before the single valid row. They pass the
 	// SQL filters (durable completed failed-sync facts) but are skipped by the
@@ -345,12 +345,12 @@ func TestListHealthSyncRetriesScanWindowTruncates(t *testing.T) {
 	// exactly these rows, so the valid row is truncated by the documented
 	// window semantics.
 	for i := 0; i < 40; i++ {
-		if _, err := db.Exec(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			fmt.Sprintf("invalid-%02d", i), "completed", "acct-bad", "sys-bad", "openai", "gpt-5.6", "quick", "failure", 20, nil, "not-json", "{}", "{}", "2030-01-01T00:00:00Z", "failed", "2030-01-01T00:00:00Z"); err != nil {
+		if _, err := db.Exec(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			fmt.Sprintf("invalid-%02d", i), "completed", "acct-bad", "sys-bad", "openai", "gpt-5.6", "quick", "failure", 20, 100, nil, "not-json", "{}", "{}", "2030-01-01T00:00:00Z", "failed", "2030-01-01T00:00:00Z"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(`INSERT INTO model_check_runs VALUES ('run-valid','completed','acct-1','sys-1','gpt','gpt-5.6','quick','failure',20,NULL,` +
+	if _, err := db.Exec(`INSERT INTO model_check_runs VALUES ('run-valid','completed','acct-1','sys-1','gpt','gpt-5.6','quick','failure',20,100,NULL,` +
 		`'{"revision":"policy-1","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}',` +
 		`'{"evidenceFormed":true,"trustFormed":true}','{"configRevision":"3"}','2030-01-02T00:00:00Z','failed','2030-01-02T00:00:00Z')`); err != nil {
 		t.Fatal(err)

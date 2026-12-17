@@ -1,5 +1,6 @@
 # 计划目录
 
+- [计划-20261216T170959705Z](计划-20261216T170959705Z-模型检测通用化与题库主评分.md)：模型检测通用化与题库主评分——用户 2026-12-17 裁决：模型检测入口只开放 8 个标准文本协议模式，删除内置模型目录（`modelcheckprofile`），目标模型只来自账户 exact 支持项；题库等权百分比成为唯一质量分，无题库/无判定不产生分数且不按阈值处罚/恢复；其余通用探针（协议基础、身份三族、usage、behavior、stability、sampling、可信对比）全部改为非计分辅助证据，硬异常 `hardAnomaly` 提升 `suspicious`/阻断恢复，硬异常独立自动处罚面保持 HEAD（仅 `undeclared_mismatch` 独立处罚，`configured_mapping`/`context_tampering`/`mixing`/`systematic` 不新增自动处罚）；full/quick 均不再以辅助证据门 `evidenceFormed/trustFormed` 阻挡题库分/硬异常处罚与恢复（full 既有计划升级影响已披露，见计划升级影响）；退役 `token_integrity`（o200k Tokenizer/基线激活）、`long_context`、`structured_output`、`tool_calling` 与 `detectionScope=protocol_consistency`；新运行无分写 `score=0/max_score=0`，逐项写 `0/0` 不再显示分数；生产存量退役表/列已按后续授权完成物理清理（2026-12-17 T398，定向备份校验后 DROP）。**状态：实施完成（2026-12-17；后端 shared/gateway/maintenance、前端、回归脚本与文档同步已落地，定向测试/typecheck/lint 通过）；首轮 Critique 的 B1/B2/B3、第二轮 Blocker 1/2、第三轮 15 个 PG 陈旧/空心断言、第四轮 B1 残留（R1/R2）与 N1/N3/N6 均已修复；第五轮独立增量复审「通过（无 Blocker）」；第六轮 T399 增量代码无 Blocker、文档同步问题修复后，第七轮复查「通过（无 Blocker）」；T399 授权 PG 实跑完成（三包 PASS 808 / SKIP 7 / FAIL 0，发现并修复 `modelCheckEndpointModePredicate` 缺右括号与 5 个夹具/断言），T395/T399 已销账；后续 T400 测试卫生与三包外 PG 覆盖收口（三包 PASS 811 / SKIP 3 / FAIL 0，cmd/mockdata PG 全绿），T397 dev 重建与页面核对、T398 生产物理清理均已完成；未 commit/push/deploy（发布需另行授权）。**
 - [已删除 AI 账户清敏与历史统计验收（2026-12-15）](deep-dive-review-调度实施验收-20261215.md#deleted-account-retention) 记录 T344 清敏、旧任务、查询权限、升级和发布验证边界。
 - [调度后台统计、探针和恢复补验（2026-12-15）](deep-dive-review-调度实施验收-20261215.md#background-recovery) 记录缓存刷新、手动模式、租约、队列轮转、隔离验证和发布顺序。
 - [调度中止、重试和结算复验（2026-12-15）](deep-dive-review-调度实施验收-20261215.md#dispatch-attribution) 记录 T388 的告警分类、切号预留、取消归因与并发验证。
@@ -70,7 +71,7 @@
 
 - [PLAN-20261003T065946077Z](计划-20261003T065946077Z-CodexOAuth账户模型映射消费.md)：BUG-0269 残余项立项——Codex OAuth 账户的模型映射在请求链未被消费（`chain_driver.go:312-313` OAuth 分支 `ModelOverride` 用 `canonicalAccountModel` 不走映射解析，api_key 分支消费；Node `gpt/driver.ts` 同分支传 `modelMapping?.upstreamModel`），生产零可达（236 条启用映射全 api_key）；范围=OAuth 分支接入同源映射解析 + OAuth mock fixture 全覆盖，控险靠零生产 OAuth 映射现状。**状态：已关闭（OAuth 账户 2026-11-30 全量退场，载体消失；不再实施）。**
 
-- [PLAN-20261003T065859991Z](计划-20261003T065859991Z-模型检测窗口聚合与预聚合管线.md)：BUG-0273 deferred 立项——模型检测窗口聚合/预聚合管线：gateway owner 域按 `(created_at, id)` 游标增量 worker + 7 张只预置 schema 的 stats 表写入器（`model_token_integrity_windows` 等，设计 §15.9 :953/:955）+ TrustReport 证据源从单 run 切窗口 + 阈值口径裁决（0.8 vs 0.5）+ 读侧只 mergeLatest 切换 + retention `inventory.go:152-157` LegacyFactRetain 登记更新；非目标=不改探针执行链；待开始。
+- [PLAN-20261003T065859991Z](计划-20261003T065859991Z-模型检测窗口聚合与预聚合管线.md)：BUG-0273 deferred 立项——模型检测窗口聚合/预聚合管线：gateway owner 域按 `(created_at, id)` 游标增量 worker + 7 张只预置 schema 的 stats 表写入器（`model_token_integrity_windows` 等，设计 §15.9 :953/:955）+ TrustReport 证据源从单 run 切窗口 + 阈值口径裁决（0.8 vs 0.5）+ 读侧只 mergeLatest 切换 + retention `inventory.go:152-157` LegacyFactRetain 登记更新；非目标=不改探针执行链；**状态：已取消（2026-12-17 Token 探针/基线/窗口写入器退役，窗口聚合不再实施）。**
 
 
 - [PLAN-20261002T114140718Z](计划-20261002T114140718Z-架构评估核对与可靠性提升路线.md)：对外部 AI 架构评估逐条取证核对（三处功能目录过时表述坐实并按代码裁决、调度解释链缺口确认为补建而非验证、发布验证确认为接线 fullchain e2e/deploy.sh 已有资产、分布式"草案"定性修正为待实施设计依据），并给出 P0 在途收尾 → P1 契约统一 → P2 发布验证接线 → P3 调度解释链补缺 → P4 支持成本与最小基线的路线；草稿，待用户确认优先级与清理批次授权。

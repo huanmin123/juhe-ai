@@ -88,6 +88,16 @@ export function useModelCheckAccountOptions(input: UseModelCheckAccountOptionsIn
     const id = selectedHistoryTargetAccount.value?.id
     return id ? accountProfilesById.value[id] : undefined
   })
+  // 已定点补拉过的账户缓存模型（历史模型筛选的派生来源之一；不含目录全集——目录已退役）。
+  const accountCachedModels = computed(() => {
+    const models = new Set<string>()
+    for (const profile of Object.values(accountProfilesById.value)) {
+      for (const model of profile.modelCheckModels ?? []) {
+        if (model.trim()) models.add(model)
+      }
+    }
+    return [...models].sort()
+  })
 
   async function loadTargetOptions(keyword = '') {
     const normalizedKeyword = keyword.trim()
@@ -220,9 +230,9 @@ export function useModelCheckAccountOptions(input: UseModelCheckAccountOptionsIn
     await loadAccountModelOptions(input.form.targetId.trim())
   }
 
-  // 按账户定点补拉可检模型（目录可检 ∪ 账户支持模型）。run 目标账户补拉驱动
-  // 模型下拉的加载态；对比账户选定后的补拉用于精确校验（View 层随后清除不
-  // 兼容选择）。账户候选列表不携带 modelCheckModels，目录外模型只有该查询返回。
+  // 按账户定点补拉可检模型（账户 exact 支持项中可解析者，无目录回退）。run
+  // 目标账户补拉驱动模型下拉的加载态；对比账户选定后的补拉用于精确校验
+  // （View 层随后清除不兼容选择）。账户候选列表不携带 modelCheckModels。
   async function loadAccountModelOptions(accountId: string): Promise<void> {
     const id = accountId.trim()
     if (!id || accountProfilesById.value[id]?.modelCheckModels !== undefined) return
@@ -432,6 +442,7 @@ export function useModelCheckAccountOptions(input: UseModelCheckAccountOptionsIn
   }
 
   return {
+    accountCachedModels,
     comparisonOptions,
     comparisonOptionsLoading,
     historyTargetOptions,

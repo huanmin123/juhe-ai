@@ -2,7 +2,6 @@ package modelcheckowner
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 // 凭据信封认证契约：信封结构、base64、nonce/tag 长度、GCM 认证与
@@ -59,51 +58,6 @@ func TestWBCredentialEnvelopeAuthenticationMatrix(t *testing.T) {
 			t.Fatal("空明文必须报错")
 		}
 	})
-}
-
-// ActivateTokenInterceptBaseline 候选资格矩阵：状态/证据/独立来源数/q90/
-// 阈值任一不满足都必须冲突，不得部分激活。
-func TestWBActivateBaselineEligibilityMatrix(t *testing.T) {
-	open := func(t *testing.T) (*Store, *sql.DB) {
-		t.Helper()
-		db := wbOpenPGDB(t, []string{`CREATE TABLE model_token_intercept_baseline_versions (
-			cohort_key_hmac TEXT NOT NULL, requested_model TEXT NOT NULL, tokenizer_version TEXT NOT NULL,
-			probe_set_version TEXT NOT NULL, baseline_version INTEGER NOT NULL, version_status TEXT NOT NULL,
-			evidence_status TEXT NOT NULL, independent_source_count INTEGER NOT NULL, q90_intercept REAL,
-			strong_threshold_intercept REAL, strong_gate_enabled INTEGER NOT NULL, calibration_note TEXT,
-			updated_at TEXT NOT NULL, PRIMARY KEY(cohort_key_hmac,requested_model,tokenizer_version,probe_set_version,baseline_version))`})
-		store := &Store{schema: j3bTestSchema, db: db}
-		return store, db
-	}
-	input := func(strong float64) TokenInterceptBaselineActivation {
-		return TokenInterceptBaselineActivation{CohortKeyHMAC: "hmac-sha256-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", RequestedModel: "m", TokenizerVersion: "t", ProbeSetVersion: "p", BaselineVersion: 2, StrongThresholdIntercept: strong, CalibrationNote: "note"}
-	}
-	cases := []struct {
-		name     string
-		status   string
-		evidence string
-		sources  int
-		q90      any
-		strong   float64
-	}{
-		{name: "wrong status", status: "retired", evidence: "stable", sources: 10, q90: 120.0, strong: 130},
-		{name: "unstable evidence", status: "calibration_pending", evidence: "shaky", sources: 10, q90: 120.0, strong: 130},
-		{name: "too few sources", status: "calibration_pending", evidence: "stable", sources: 9, q90: 120.0, strong: 130},
-		{name: "missing q90", status: "calibration_pending", evidence: "stable", sources: 10, q90: nil, strong: 130},
-		{name: "strong below q90", status: "calibration_pending", evidence: "stable", sources: 10, q90: 120.0, strong: 100},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			store, db := open(t)
-			const cohort = "hmac-sha256-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-			if _, err := db.Exec(`INSERT INTO model_token_intercept_baseline_versions (cohort_key_hmac,requested_model,tokenizer_version,probe_set_version,baseline_version,version_status,evidence_status,independent_source_count,q90_intercept,strong_gate_enabled,updated_at) VALUES (?,?,?,?,?,?,?,?,?,0,?)`, cohort, "m", "t", "p", 2, tc.status, tc.evidence, tc.sources, tc.q90, "2026-09-06T00:00:00Z"); err != nil {
-				t.Fatal(err)
-			}
-			if err := store.ActivateTokenInterceptBaseline(context.Background(), input(tc.strong)); !errors.Is(err, ErrTokenInterceptBaselineConflict) {
-				t.Fatalf("%s 必须冲突: err=%v", tc.name, err)
-			}
-		})
-	}
 }
 
 // 详情读取契约：损坏的检查项证据必须让详情失败关闭而不是输出半份数据。
@@ -208,7 +162,7 @@ func TestWBRunFullProfilePersistsObservations(t *testing.T) {
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store: store, OwnerID: "wb-obs-conflict", Now: func() time.Time { return now },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: server.URL, Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 1}, nil
+			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 1}, nil
 		},
 	}
 	// 观测冲突分支由 TestWBAppendObservationIdempotentErrorBranches 直接覆盖；

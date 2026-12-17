@@ -13,11 +13,11 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 func w11eValidTarget() Target {
-	return Target{Endpoint: "https://w11e.invalid", Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 3, SourceConfigRevision: "5", SourceDispatchRevision: 2}
+	return Target{Endpoint: "https://w11e.invalid", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 3, SourceConfigRevision: "5", SourceDispatchRevision: 2}
 }
 
 func w11eValidRequest() RunRequest {
@@ -97,6 +97,7 @@ func TestW11ERuntimeComparisonAndPolicyArms(t *testing.T) {
 	target := w11eValidTarget()
 	target.ProviderCode = "openai"
 	target.ProviderProtocolProfileID = "profile_openai_openai_v1"
+	target.UpstreamModel = "gpt-5.6-sol"
 	comparison := w11eValidTarget()
 	comparison.ProviderCode = "openai"
 	comparison.ProviderProtocolProfileID = "profile_openai_openai_v1"
@@ -342,15 +343,19 @@ func TestW11EHasResponseModelEvidenceArms(t *testing.T) {
 	if !hasUndeclaredResponseModelMismatch(mismatch) {
 		t.Fatal("非空响应模型失配必须触发")
 	}
-	terminal := []map[string]any{
-		{"kind": "token_integrity", "evidence": map[string]any{"terminalFailure": true}},
-		{"kind": "behavior", "evidence": map[string]any{"terminalFailure": true}},
+	terminal := []modelcheckprobe.Evaluation{
+		{Kind: "protocol_basic", Evidence: map[string]any{"terminalFailure": true}},
+		{Kind: "identity_extraction", Evidence: map[string]any{"terminalFailure": true}},
 	}
-	if !hasTerminalEvidence(terminal) {
-		t.Fatal("非 token 终态证据必须被识别")
+	if !modelcheckprobe.SummarizeChecksWithTimeoutPenalty(terminal, false, "quick", false).ModelCheckUnverified {
+		t.Fatal("非超时豁免口径下终态证据必须被识别")
 	}
-	if hasTerminalEvidence(terminal[:1]) {
-		t.Fatal("token_integrity 终态证据必须被忽略")
+	// 超时处罚开启只豁免目标侧核心协议超时；辅助项超时仍属未验证。
+	if modelcheckprobe.SummarizeChecksWithTimeoutPenalty([]modelcheckprobe.Evaluation{{Kind: "protocol_basic", Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"}}}, false, "quick", true).ModelCheckUnverified {
+		t.Fatal("核心协议超时终态证据必须豁免")
+	}
+	if !modelcheckprobe.SummarizeChecksWithTimeoutPenalty([]modelcheckprobe.Evaluation{{Kind: "identity_extraction", Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"}}}, false, "quick", true).ModelCheckUnverified {
+		t.Fatal("辅助项超时终态证据必须仍置未验证")
 	}
 }
 
@@ -437,58 +442,6 @@ func TestW11EStoreHealthFactArms(t *testing.T) {
 	}
 	if _, err := nilStore.ListHealthSyncRetries(context.Background(), 10); err == nil {
 		t.Fatal("nil store 重试扫描必须拒绝")
-	}
-}
-
-func TestW11ETokenInterceptBaselineArms(t *testing.T) {
-	store := newRuntimeTestStore(t)
-	defer store.Close()
-	valid := TokenInterceptBaselineActivation{CohortKeyHMAC: "hmac-sha256-v1:" + strings.Repeat("a", 64), RequestedModel: "gpt-5.6", TokenizerVersion: "o200k_base@1", ProbeSetVersion: "probe-v1", BaselineVersion: 2, StrongThresholdIntercept: 128, CalibrationNote: "calibrated"}
-	// 校验分支。
-	invalid := valid
-	invalid.CohortKeyHMAC = "hmac-sha256-v1:" + strings.Repeat("g", 64)
-	if err := validateTokenInterceptBaselineActivation(invalid); err == nil || !strings.Contains(err.Error(), "cohort key") {
-		t.Fatalf("非十六进制 cohort key 必须拒绝: %v", err)
-	}
-	invalid = valid
-	invalid.RequestedModel = strings.Repeat("m", 201)
-	if err := validateTokenInterceptBaselineActivation(invalid); err == nil || !strings.Contains(err.Error(), "作用域无效") {
-		t.Fatalf("超长模型必须拒绝: %v", err)
-	}
-	invalid = valid
-	invalid.BaselineVersion = 0
-	if err := validateTokenInterceptBaselineActivation(invalid); err == nil || !strings.Contains(err.Error(), "版本或阈值无效") {
-		t.Fatalf("非法版本必须拒绝: %v", err)
-	}
-	invalid = valid
-	invalid.CalibrationNote = ""
-	if err := validateTokenInterceptBaselineActivation(invalid); err == nil || !strings.Contains(err.Error(), "校准记录") {
-		t.Fatalf("空记录必须拒绝: %v", err)
-	}
-	// 存储侧失败。
-	var nilStore *Store
-	if err := nilStore.ActivateTokenInterceptBaseline(context.Background(), valid); err == nil || !errors.Is(err, ErrTokenInterceptBaselineUnavailable) {
-		t.Fatalf("nil store 必须返回 unavailable: %v", err)
-	}
-	if _, err := store.db.Exec(`CREATE TABLE juhe_j3b.model_token_intercept_baseline_versions (cohort_key_hmac TEXT,requested_model TEXT,tokenizer_version TEXT,probe_set_version TEXT,baseline_version INTEGER,version_status TEXT,evidence_status TEXT,independent_source_count INTEGER,q90_intercept DOUBLE PRECISION,strong_threshold_intercept DOUBLE PRECISION,strong_gate_enabled INTEGER,calibration_note TEXT,updated_at TEXT,PRIMARY KEY(cohort_key_hmac,requested_model,tokenizer_version,probe_set_version,baseline_version))`); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ActivateTokenInterceptBaseline(context.Background(), valid); err == nil || !errors.Is(err, ErrTokenInterceptBaselineConflict) {
-		t.Fatalf("缺失候选必须冲突: %v", err)
-	}
-	if _, err := store.db.Exec(j3bQ(`INSERT INTO model_token_intercept_baseline_versions VALUES (?,?,?,?,?,'calibration_pending','stable',11,100,NULL,0,'','2026-09-16T10:00:00Z')`), valid.CohortKeyHMAC, valid.RequestedModel, valid.TokenizerVersion, valid.ProbeSetVersion, valid.BaselineVersion); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ActivateTokenInterceptBaseline(context.Background(), valid); err != nil {
-		t.Fatalf("合格候选必须激活: %v", err)
-	}
-	if err := store.ActivateTokenInterceptBaseline(context.Background(), valid); err == nil || !errors.Is(err, ErrTokenInterceptBaselineConflict) {
-		t.Fatalf("已激活候选再次激活必须冲突: %v", err)
-	}
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := store.ActivateTokenInterceptBaseline(canceled, valid); err == nil {
-		t.Fatal("canceled 事务必须失败")
 	}
 }
 

@@ -41,7 +41,7 @@ const j3bTestSchema = "juhe_j3b"
 // j3bTablePattern 是测试手写 seed/校验 SQL 的裸表名改写（与生产 PG 臂
 // s.table 的 juhe_j3b. 限定、Business 面的 juhe_business. 限定同形式）。
 // 同前缀族按长名优先排列。
-var j3bTablePattern = regexp.MustCompile(`\b(FROM|INTO|UPDATE|JOIN)\s+(model_check_input_versions|model_check_execution_claims|model_check_observations|model_check_scheduler_tasks|model_token_intercept_baseline_versions|model_trust_latest_dirty_accounts|model_trust_observation_receipts|model_trust_aggregation_state|model_account_trust_results|account_quality_health_hourly|model_check_inputs|model_check_outcomes|model_check_runs|model_check_items|model_quality_schedules|model_quality_policies|account_quality_enforcements|system_settings|accounts|models)\b`)
+var j3bTablePattern = regexp.MustCompile(`\b(FROM|INTO|UPDATE|JOIN)\s+(model_check_input_versions|model_check_execution_claims|model_check_observations|model_check_scheduler_tasks|model_trust_latest_dirty_accounts|model_trust_observation_receipts|model_trust_aggregation_state|model_account_trust_results|account_quality_health_hourly|model_check_inputs|model_check_outcomes|model_check_runs|model_check_items|model_quality_schedules|model_quality_policies|account_quality_enforcements|system_settings|accounts|models)\b`)
 
 // j3bBind 把测试手写 SQL 的 ? 占位符按序改写为 $n（与生产 Store.bind 同一
 // 惯例；夹具 SQL 的字符串字面量不含 ?，计数不受字面量干扰）。
@@ -114,7 +114,7 @@ func newJ3BPGTestDatabase(t *testing.T, ddl ...string) *pgtestkit.TestDatabase {
 var (
 	j3bFixtureTableNames = []string{
 		"model_check_input_versions", "model_check_execution_claims", "model_check_observations",
-		"model_check_scheduler_tasks", "model_token_intercept_baseline_versions",
+		"model_check_scheduler_tasks",
 		"model_trust_latest_dirty_accounts", "model_trust_observation_receipts",
 		"model_trust_aggregation_state", "model_account_trust_results",
 		"account_quality_health_hourly", "model_check_inputs", "model_check_outcomes",
@@ -152,10 +152,11 @@ func j3bNewStore(db *sql.DB) *Store {
 	return &Store{db: db, schema: j3bTestSchema}
 }
 
-// j3bRetryRunsFixtureDDL 是健康重试扫描测试族的 16 列最小 model_check_runs
-// 夹具（列型与生产 bootstrap 对齐，无生产 CHECK/外键）。
+// j3bRetryRunsFixtureDDL 是健康重试扫描测试族的 17 列最小 model_check_runs
+// 夹具（列型与生产 bootstrap 对齐，无生产 CHECK/外键；max_score 供
+// ListHealthSyncRetries 对旧记录推导 scoreAvailable）。
 func j3bRetryRunsFixtureDDL() string {
-	return `CREATE TABLE ` + j3bTestSchema + `.model_check_runs (id TEXT PRIMARY KEY,status TEXT,account_id TEXT,system_account_id TEXT,provider_code TEXT,model TEXT,profile TEXT,level TEXT,score INTEGER,schedule_id TEXT,policy_snapshot_json TEXT,quality_decision_json TEXT,request_summary_json TEXT,finished_at TEXT,quality_health_sync_status TEXT,updated_at TEXT)`
+	return `CREATE TABLE ` + j3bTestSchema + `.model_check_runs (id TEXT PRIMARY KEY,status TEXT,account_id TEXT,system_account_id TEXT,provider_code TEXT,model TEXT,profile TEXT,level TEXT,score INTEGER,max_score INTEGER,schedule_id TEXT,policy_snapshot_json TEXT,quality_decision_json TEXT,request_summary_json TEXT,finished_at TEXT,quality_health_sync_status TEXT,updated_at TEXT)`
 }
 
 // j3bHealthHourlyDDL 是健康投影测试族的 account_quality_health_hourly 夹具

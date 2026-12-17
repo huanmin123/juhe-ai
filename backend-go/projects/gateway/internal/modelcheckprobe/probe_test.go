@@ -12,89 +12,22 @@ import (
 	"time"
 
 	keymodelruntime "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/key_model_runtime"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 )
-
-func TestBuildStructuredAndToolRequestsPreserveProtocolShapes(t *testing.T) {
-	protocols := []modelcheckprofile.Protocol{
-		modelcheckprofile.ProtocolOpenAIResponses,
-		modelcheckprofile.ProtocolOpenAIChat,
-		modelcheckprofile.ProtocolAnthropic,
-		modelcheckprofile.ProtocolGeminiNative,
-	}
-	for _, protocol := range protocols {
-		t.Run(string(protocol), func(t *testing.T) {
-			structured, err := BuildStructured(protocol, "gpt-5.6-sol", false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var structuredBody map[string]any
-			if err := json.Unmarshal(structured.Body, &structuredBody); err != nil {
-				t.Fatal(err)
-			}
-			tool, err := BuildTool(protocol, "gpt-5.6-sol", false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var toolBody map[string]any
-			if err := json.Unmarshal(tool.Body, &toolBody); err != nil {
-				t.Fatal(err)
-			}
-			if _, ok := toolBody["tools"]; !ok {
-				t.Fatalf("tool body missing tools: %#v", toolBody)
-			}
-			assertProbeSamplingTunings(t, protocol, structuredBody, "structured")
-			assertProbeSamplingTunings(t, protocol, toolBody, "tool")
-			switch protocol {
-			case modelcheckprofile.ProtocolOpenAIResponses:
-				if _, ok := structuredBody["text"]; !ok {
-					t.Fatalf("responses structured body missing text: %#v", structuredBody)
-				}
-			case modelcheckprofile.ProtocolOpenAIChat:
-				if _, ok := structuredBody["response_format"]; !ok {
-					t.Fatalf("chat structured body missing response_format: %#v", structuredBody)
-				}
-			case modelcheckprofile.ProtocolGeminiNative:
-				generation, ok := structuredBody["generationConfig"].(map[string]any)
-				if !ok || generation["responseMimeType"] != "application/json" {
-					t.Fatalf("gemini structured body=%#v", structuredBody)
-				}
-			}
-			if strings.Contains(string(tool.Body), "secret") || strings.Contains(string(tool.Body), "Bearer") {
-				t.Fatal("probe body must not contain credentials")
-			}
-		})
-	}
-}
-
-func assertProbeSamplingTunings(t *testing.T, protocol modelcheckprofile.Protocol, payload map[string]any, kind string) {
-	t.Helper()
-	switch protocol {
-	case modelcheckprofile.ProtocolOpenAIResponses, modelcheckprofile.ProtocolOpenAIChat:
-		if got, ok := payload["temperature"].(float64); !ok || got != 0 {
-			t.Fatalf("%s %s temperature=%#v, want 0", protocol, kind, payload["temperature"])
-		}
-	case modelcheckprofile.ProtocolGeminiNative:
-		generation, ok := payload["generationConfig"].(map[string]any)
-		if !ok || generation["temperature"] != float64(0) || generation["maxOutputTokens"] != float64(upstreamenvelope.DefaultProbeOutputTokens) {
-			t.Fatalf("%s %s generationConfig=%#v, want temperature=0 maxOutputTokens=1024（BUG-0308 统一钳位）", protocol, kind, payload["generationConfig"])
-		}
-	}
-}
 
 func TestBuildBasicForEndpointModeUsesExplicitPathAndStream(t *testing.T) {
 	tests := []struct {
 		name, mode, wantPath string
-		protocol             modelcheckprofile.Protocol
+		protocol             modelcheckprotocol.Protocol
 		stream               bool
 	}{
-		{"responses json", modelcheckprofile.EndpointModeResponsesJSON, "/v1/responses", modelcheckprofile.ProtocolOpenAIResponses, false},
-		{"responses sse", modelcheckprofile.EndpointModeResponsesSSE, "/v1/responses", modelcheckprofile.ProtocolOpenAIResponses, true},
-		{"chat json", modelcheckprofile.EndpointModeChatJSON, "/v1/chat/completions", modelcheckprofile.ProtocolOpenAIChat, false},
-		{"chat sse", modelcheckprofile.EndpointModeChatSSE, "/v1/chat/completions", modelcheckprofile.ProtocolOpenAIChat, true},
-		{"messages sse", modelcheckprofile.EndpointModeMessagesSSE, "/v1/messages", modelcheckprofile.ProtocolAnthropic, true},
-		{"gemini sse", modelcheckprofile.EndpointModeGenerateContentSSE, "/v1beta/models/gemini-model:streamGenerateContent?alt=sse", modelcheckprofile.ProtocolGeminiNative, true},
+		{"responses json", modelcheckprotocol.EndpointModeResponsesJSON, "/v1/responses", modelcheckprotocol.ProtocolOpenAIResponses, false},
+		{"responses sse", modelcheckprotocol.EndpointModeResponsesSSE, "/v1/responses", modelcheckprotocol.ProtocolOpenAIResponses, true},
+		{"chat json", modelcheckprotocol.EndpointModeChatJSON, "/v1/chat/completions", modelcheckprotocol.ProtocolOpenAIChat, false},
+		{"chat sse", modelcheckprotocol.EndpointModeChatSSE, "/v1/chat/completions", modelcheckprotocol.ProtocolOpenAIChat, true},
+		{"messages sse", modelcheckprotocol.EndpointModeMessagesSSE, "/v1/messages", modelcheckprotocol.ProtocolAnthropic, true},
+		{"gemini sse", modelcheckprotocol.EndpointModeGenerateContentSSE, "/v1beta/models/gemini-model:streamGenerateContent?alt=sse", modelcheckprotocol.ProtocolGeminiNative, true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -112,7 +45,7 @@ func TestBuildBasicForEndpointModeUsesExplicitPathAndStream(t *testing.T) {
 			if got, ok := payload["stream"].(bool); ok && got != test.stream {
 				t.Fatalf("stream=%v want=%v payload=%#v", got, test.stream, payload)
 			}
-			if test.protocol == modelcheckprofile.ProtocolGeminiNative {
+			if test.protocol == modelcheckprotocol.ProtocolGeminiNative {
 				if _, ok := payload["stream"]; ok {
 					t.Fatal("Gemini native request must select stream through action/query, not JSON stream")
 				}
@@ -122,8 +55,8 @@ func TestBuildBasicForEndpointModeUsesExplicitPathAndStream(t *testing.T) {
 }
 
 func TestBuildBasicForEndpointModeRejectsUnsupportedCrossProtocolMode(t *testing.T) {
-	for _, mode := range []string{"images_json", "interactions_json", modelcheckprofile.EndpointModeChatJSON} {
-		if _, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIResponses, "model", "hello", mode); err == nil {
+	for _, mode := range []string{"images_json", "interactions_json", modelcheckprotocol.EndpointModeChatJSON} {
+		if _, err := BuildBasicForEndpointMode(modelcheckprotocol.ProtocolOpenAIResponses, "model", "hello", mode); err == nil {
 			t.Fatalf("mode %q must fail closed", mode)
 		}
 	}
@@ -132,14 +65,14 @@ func TestBuildBasicForEndpointModeRejectsUnsupportedCrossProtocolMode(t *testing
 func TestBuildBasicWithTuningsAppliesProtocolOutputTokenFloors(t *testing.T) {
 	tests := []struct {
 		name     string
-		protocol modelcheckprofile.Protocol
+		protocol modelcheckprotocol.Protocol
 		want     float64
 		field    string
 	}{
 		// BUG-0308 扩展裁决（2026-10-11）：协议 floor 统一为信封下限 1024，
 		// 旧 16/64 在 min-100 类中转上 400、在思考模型上预算耗尽输出为空。
-		{name: "responses", protocol: modelcheckprofile.ProtocolOpenAIResponses, want: float64(upstreamenvelope.DefaultProbeOutputTokens), field: "max_output_tokens"},
-		{name: "chat", protocol: modelcheckprofile.ProtocolOpenAIChat, want: float64(upstreamenvelope.DefaultProbeOutputTokens), field: "max_tokens"},
+		{name: "responses", protocol: modelcheckprotocol.ProtocolOpenAIResponses, want: float64(upstreamenvelope.DefaultProbeOutputTokens), field: "max_output_tokens"},
+		{name: "chat", protocol: modelcheckprotocol.ProtocolOpenAIChat, want: float64(upstreamenvelope.DefaultProbeOutputTokens), field: "max_tokens"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -158,7 +91,7 @@ func TestBuildBasicWithTuningsAppliesProtocolOutputTokenFloors(t *testing.T) {
 	}
 
 	t.Run("gemini", func(t *testing.T) {
-		request, err := buildBasicWithTunings(modelcheckprofile.ProtocolGeminiNative, "model", "hello", "", false, 8, 0)
+		request, err := buildBasicWithTunings(modelcheckprotocol.ProtocolGeminiNative, "model", "hello", "", false, 8, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +117,7 @@ func TestBuildAndExecuteOpenAIProbe(t *testing.T) {
 		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"ok","usage":{"input_tokens":2}}`))
 	}))
 	defer server.Close()
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-sol", "hello", false)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol", "hello", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +149,7 @@ func (body *responseReadErrorBody) Read(buffer []byte) (int, error) {
 func (body *responseReadErrorBody) Close() error { return nil }
 
 func TestExecutePreservesHTTPStatusOnReadAndLimitFailures(t *testing.T) {
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "model", "hello", false)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "model", "hello", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +176,7 @@ func TestExecutePreservesHTTPStatusOnReadAndLimitFailures(t *testing.T) {
 }
 
 func TestExecuteHTTP200SSEFailureEnvelopeFailsClosedAfterFullBody(t *testing.T) {
-	request, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIResponses, "model", "hello", modelcheckprofile.EndpointModeResponsesSSE)
+	request, err := BuildBasicForEndpointMode(modelcheckprotocol.ProtocolOpenAIResponses, "model", "hello", modelcheckprotocol.EndpointModeResponsesSSE)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,19 +201,19 @@ func TestExecuteHTTP200SSEFailureEnvelopeFailsClosedAfterFullBody(t *testing.T) 
 func TestParseResponseSSEAccumulatesEventsBeforeReturning(t *testing.T) {
 	for _, test := range []struct {
 		name     string
-		protocol modelcheckprofile.Protocol
+		protocol modelcheckprotocol.Protocol
 		body     string
 		want     string
 	}{
 		{
 			name:     "chat",
-			protocol: modelcheckprofile.ProtocolOpenAIChat,
+			protocol: modelcheckprotocol.ProtocolOpenAIChat,
 			body:     "event: chunk\ndata: {\"model\":\"chat-model\",\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\nevent: chunk\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n",
 			want:     "hello",
 		},
 		{
 			name:     "anthropic",
-			protocol: modelcheckprofile.ProtocolAnthropic,
+			protocol: modelcheckprotocol.ProtocolAnthropic,
 			body:     "event: content_block_delta\ndata: {\"delta\":{\"text\":\"hel\"}}\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"lo\"}}\n",
 			want:     "hello",
 		},
@@ -310,7 +243,7 @@ func (d *clientCapturingDispatcher) DispatchWithClient(_ context.Context, _ *htt
 }
 
 func TestExecuteDispatcherUsesResolvedTargetClient(t *testing.T) {
-	request, err := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-sol", "hello", false)
+	request, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol", "hello", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,10 +261,10 @@ func TestExecuteDispatcherUsesResolvedTargetClient(t *testing.T) {
 func TestExecuteParsesAnthropicAndGeminiText(t *testing.T) {
 	for _, test := range []struct {
 		name, body string
-		protocol   modelcheckprofile.Protocol
+		protocol   modelcheckprotocol.Protocol
 	}{
-		{"anthropic", `{"model":"claude-opus-5","content":[{"type":"text","text":"OK-MODEL-CHECK"}],"usage":{"input_tokens":1}}`, modelcheckprofile.ProtocolAnthropic},
-		{"gemini", `{"model":"gemini-3.5-flash","candidates":[{"content":{"parts":[{"text":"OK-MODEL-CHECK"}]}}],"usageMetadata":{"totalTokenCount":2}}`, modelcheckprofile.ProtocolGeminiNative},
+		{"anthropic", `{"model":"claude-opus-5","content":[{"type":"text","text":"OK-MODEL-CHECK"}],"usage":{"input_tokens":1}}`, modelcheckprotocol.ProtocolAnthropic},
+		{"gemini", `{"model":"gemini-3.5-flash","candidates":[{"content":{"parts":[{"text":"OK-MODEL-CHECK"}]}}],"usageMetadata":{"totalTokenCount":2}}`, modelcheckprotocol.ProtocolGeminiNative},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -359,7 +292,7 @@ func TestEvaluateStabilityPreservesPartialEvidence(t *testing.T) {
 }
 
 func TestProbeRejectsUnsafeEndpointAndBoundsResponse(t *testing.T) {
-	request, _ := BuildBasic(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-sol", "hello", false)
+	request, _ := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol", "hello", false)
 	if _, err := Execute(context.Background(), request, Options{Endpoint: "https://user:pass@example.com"}); err == nil {
 		t.Fatal("userinfo endpoint must be rejected")
 	}
@@ -371,55 +304,36 @@ func TestProbeRejectsUnsafeEndpointAndBoundsResponse(t *testing.T) {
 	}
 }
 
-func TestEvaluateStructuredToolAndUsage(t *testing.T) {
-	structured := EvaluateStructured(Result{Success: true, ObservedModel: "gpt-5.6-sol", Output: `prefix {"status":"ok","value":7,"secret":"redacted"}`}, "gpt-5.6-sol")
-	if structured.Status != "passed" || structured.Score != 15 {
-		t.Fatalf("structured=%#v", structured)
-	}
-	if len(structured.Evidence["outputJson"].(map[string]any)) != 2 {
-		t.Fatalf("credential/raw fields leaked: %#v", structured.Evidence)
-	}
-	tool := EvaluateTool(Result{Success: true, ObservedModel: "gpt-5.6-sol", JSON: map[string]any{"output": []any{map[string]any{"type": "function_call", "name": "record_model_check", "arguments": `{"code":"ok","count":1}`}}}}, "gpt-5.6-sol")
-	if tool.Status != "passed" || tool.Score != 15 {
-		t.Fatalf("tool=%#v", tool)
-	}
+func TestEvaluateUsageIsNonScoredEvidence(t *testing.T) {
 	usage := EvaluateUsage([]Result{{Success: true, Usage: map[string]any{"total_tokens": float64(4), "secret": "x"}}})
 	if usage.Status != "passed" || len(usage.Evidence["usage"].(map[string]any)) != 1 {
 		t.Fatalf("usage=%#v", usage)
+	}
+	empty := EvaluateUsage(nil)
+	if empty.Status != "skipped" || empty.Evidence["evidenceInsufficient"] != true || empty.Evidence["excludedFromScoring"] != true {
+		t.Fatalf("usage skip=%#v", empty)
 	}
 }
 
 func TestEvaluateMissingResponseModelIsNeutralEvidence(t *testing.T) {
 	basic := EvaluateBasic(Result{Success: true, ObservedModel: "", Output: "OK-MODEL-CHECK"}, "gpt-5.6-sol")
-	if basic.Status != "warning" || basic.Score != 7 || basic.Evidence["modelMismatch"] != false {
+	if basic.Status != "warning" || basic.Evidence["modelMismatch"] != false {
 		t.Fatalf("basic missing model=%#v", basic)
 	}
-	structured := EvaluateStructured(Result{Success: true, ObservedModel: "", Output: `{"status":"ok","value":7}`}, "gpt-5.6-sol")
-	if structured.Status != "warning" || structured.Score != 12 || structured.Evidence["modelMismatch"] != false {
-		t.Fatalf("structured missing model=%#v", structured)
-	}
-	tool := EvaluateTool(Result{Success: true, ObservedModel: "", JSON: map[string]any{"output": []any{map[string]any{"type": "function_call", "name": "record_model_check", "arguments": `{"code":"ok","count":1}`}}}}, "gpt-5.6-sol")
-	if tool.Status != "warning" || tool.Score != 12 || tool.Evidence["modelMismatch"] != false {
-		t.Fatalf("tool missing model=%#v", tool)
-	}
-	stream := EvaluateProtocolStream(Result{Success: true, ObservedModel: "", Output: "STREAM-OK"}, "gpt-5.6-sol", modelcheckprofile.ProtocolOpenAIResponses)
-	if stream.Status != "warning" || stream.Score != 12 || stream.Evidence["modelMismatch"] != false {
+	stream := EvaluateProtocolStream(Result{Success: true, ObservedModel: "", Output: "STREAM-OK"}, "gpt-5.6-sol", modelcheckprotocol.ProtocolOpenAIResponses)
+	if stream.Status != "warning" || stream.Evidence["modelMismatch"] != false {
 		t.Fatalf("stream missing model=%#v", stream)
 	}
 }
 
-func TestEvaluateExplicitModelMismatchUsesReducedNodeScores(t *testing.T) {
+func TestEvaluateExplicitModelMismatchIsHardAnomalyEvidence(t *testing.T) {
 	basic := EvaluateBasic(Result{Success: true, ObservedModel: "other-model", Output: "OK-MODEL-CHECK"}, "gpt-5.6-sol")
-	if basic.Status != "failed" || basic.Score != 1 {
+	if basic.Status != "failed" || basic.Evidence["modelMismatch"] != true || basic.Evidence["responseModel"] != "other-model" || basic.Evidence["success"] != true {
 		t.Fatalf("basic mismatch=%#v", basic)
 	}
-	structured := EvaluateStructured(Result{Success: true, ObservedModel: "other-model", Output: `{"status":"ok","value":7}`}, "gpt-5.6-sol")
-	if structured.Status != "failed" || structured.Score != 5 {
-		t.Fatalf("structured mismatch=%#v", structured)
-	}
-	tool := EvaluateTool(Result{Success: true, ObservedModel: "other-model", JSON: map[string]any{"output": []any{map[string]any{"type": "function_call", "name": "record_model_check", "arguments": `{"code":"ok","count":1}`}}}}, "gpt-5.6-sol")
-	if tool.Status != "failed" || tool.Score != 5 {
-		t.Fatalf("tool mismatch=%#v", tool)
+	stream := EvaluateProtocolStream(Result{Success: true, ObservedModel: "other-model", Output: "STREAM-OK"}, "gpt-5.6-sol", modelcheckprotocol.ProtocolOpenAIResponses)
+	if stream.Status != "failed" || stream.Evidence["modelMismatch"] != true {
+		t.Fatalf("stream mismatch=%#v", stream)
 	}
 }
 
@@ -431,7 +345,7 @@ func TestEvaluateMappedRequestModelEchoIsConfiguredMappingEvidence(t *testing.T)
 		ModelMappingApplied: true,
 		Output:              "OK-MODEL-CHECK",
 	}, "gpt-5.6-terra")
-	if item.Status != "passed" || item.Score != 10 || item.Evidence["modelMismatch"] != false || item.Evidence["modelMappingApplied"] != true {
+	if item.Status != "passed" || item.Evidence["modelMismatch"] != false || item.Evidence["modelMappingApplied"] != true {
 		t.Fatalf("mapped public-model echo=%#v", item)
 	}
 }
@@ -442,8 +356,8 @@ func TestRunSuiteStopsOnFailureAndFormsCredentialFreeEvaluations(t *testing.T) {
 		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
 	}))
 	defer server.Close()
-	items, err := RunSuite(context.Background(), Suite{Endpoint: server.URL, Model: "gpt-5.6-sol", Protocol: modelcheckprofile.ProtocolOpenAIResponses}, time.Second)
-	if err != nil || len(items) != 4 || items[0].Kind != "protocol_basic" {
+	items, err := RunSuite(context.Background(), Suite{Endpoint: server.URL, Model: "gpt-5.6-sol", Protocol: modelcheckprotocol.ProtocolOpenAIResponses}, time.Second)
+	if err != nil || len(items) != 2 || items[0].Kind != "protocol_basic" || items[1].Kind != "usage_shape" {
 		t.Fatalf("items=%#v err=%v", items, err)
 	}
 }

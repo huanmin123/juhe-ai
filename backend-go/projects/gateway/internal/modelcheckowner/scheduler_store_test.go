@@ -61,10 +61,10 @@ func TestSQLSchedulerSourceFencesCompletionAndFailure(t *testing.T) {
 
 func TestEnsureHealthRetryTasksMaterializesOneTaskPerFailedRun(t *testing.T) {
 	db := newJ3BPGDatabase(t, j3bRetryRunsFixtureDDL(), j3bSchedulerTasksProdDDL())
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-		"run-1", "completed", "acct-1", "sys-1", "openai", "gpt-5.6", "quick", "failure", 20, nil, `{"revision":"policy-1","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`, `{"evidenceFormed":true,"trustFormed":true}`, `{"configRevision":"3"}`, "2030-01-01T00:00:00Z", "failed", "2030-01-01T00:00:00Z",
-		"run-2", "completed", "acct-2", "sys-2", "openai", "gpt-5.6", "quick", "success", 92, nil, `{"revision":"policy-1","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`, `{"evidenceFormed":true,"trustFormed":true}`, `{"configRevision":"3"}`, "2030-01-01T00:00:00Z", "failed", "2030-01-01T00:00:00Z",
-		"run-3", "running", "acct-3", "sys-3", "openai", "gpt-5.6", "quick", "failure", 20, nil, `{"revision":"policy-1","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`, `{"evidenceFormed":true,"trustFormed":true}`, `{"configRevision":"3"}`, "2030-01-01T00:00:00Z", "failed", "2030-01-01T00:00:00Z"); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		"run-1", "completed", "acct-1", "sys-1", "openai", "gpt-5.6", "quick", "failure", 20, 100, nil, `{"revision":"policy-1","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`, `{"evidenceFormed":true,"trustFormed":true}`, `{"configRevision":"3"}`, "2030-01-01T00:00:00Z", "failed", "2030-01-01T00:00:00Z",
+		"run-2", "completed", "acct-2", "sys-2", "openai", "gpt-5.6", "quick", "success", 92, 100, nil, `{"revision":"policy-1","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`, `{"evidenceFormed":true,"trustFormed":true}`, `{"configRevision":"3"}`, "2030-01-01T00:00:00Z", "failed", "2030-01-01T00:00:00Z",
+		"run-3", "running", "acct-3", "sys-3", "openai", "gpt-5.6", "quick", "failure", 20, 100, nil, `{"revision":"policy-1","threshold":70,"action":"quality_isolate","recoveryIntervalMinutes":10}`, `{"evidenceFormed":true,"trustFormed":true}`, `{"configRevision":"3"}`, "2030-01-01T00:00:00Z", "failed", "2030-01-01T00:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
 	store := &Store{db: db, schema: j3bTestSchema, HealthStatHour: mustHealthStatHourFunc(t, "Asia/Shanghai")}

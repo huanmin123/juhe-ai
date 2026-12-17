@@ -12,7 +12,7 @@ import (
 	"time"
 
 	keymodelruntime "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/key_model_runtime"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 )
 
@@ -62,7 +62,7 @@ func TestW1SuiteEnvelopeProfileAndCredentialReachTransport(t *testing.T) {
 		provider       string
 		endpoint       string
 		mode           string
-		protocol       modelcheckprofile.Protocol
+		protocol       modelcheckprotocol.Protocol
 		headers        http.Header
 		response       string
 		wantURL        string
@@ -71,14 +71,14 @@ func TestW1SuiteEnvelopeProfileAndCredentialReachTransport(t *testing.T) {
 	}{
 		{
 			name: "GLM 官方版本根", profile: "profile_glm_general_openai_v1", provider: "glm",
-			endpoint: "https://open.bigmodel.cn/api/paas/v4", mode: modelcheckprofile.EndpointModeChatJSON,
+			endpoint: "https://open.bigmodel.cn/api/paas/v4", mode: modelcheckprotocol.EndpointModeChatJSON,
 			headers:  http.Header{"Authorization": []string{"Bearer glm-token"}},
 			response: `{"model":"glm-model","choices":[{"message":{"content":"OK-MODEL-CHECK"}}]}`,
 			wantURL:  "https://open.bigmodel.cn/api/paas/v4/chat/completions", wantAccept: "application/json",
 		},
 		{
 			name: "GLM 代理 /v1 根", profile: "profile_glm_coding_openai_v1", provider: "glm",
-			endpoint: "https://proxy.example/v1", mode: modelcheckprofile.EndpointModeChatJSON,
+			endpoint: "https://proxy.example/v1", mode: modelcheckprotocol.EndpointModeChatJSON,
 			headers:  http.Header{"Authorization": []string{"Bearer glm-token"}},
 			response: `{"model":"glm-model","choices":[{"message":{"content":"OK-MODEL-CHECK"}}]}`,
 			wantURL:  "https://proxy.example/v1/chat/completions", wantAccept: "application/json",
@@ -87,7 +87,7 @@ func TestW1SuiteEnvelopeProfileAndCredentialReachTransport(t *testing.T) {
 			// v2 直拼：base 无版本根时不再补 /v1，出站=origin+模板
 			//（旧「GLM 空根补 /v1」行为随上游 Base URL 版本根契约删除）。
 			name: "GLM 空根", profile: "profile_glm_general_openai_v1", provider: "glm",
-			endpoint: "https://proxy.example", mode: modelcheckprofile.EndpointModeChatJSON,
+			endpoint: "https://proxy.example", mode: modelcheckprotocol.EndpointModeChatJSON,
 			headers:  http.Header{"Authorization": []string{"Bearer glm-token"}},
 			response: `{"model":"glm-model","choices":[{"message":{"content":"OK-MODEL-CHECK"}}]}`,
 			wantURL:  "https://proxy.example/chat/completions", wantAccept: "application/json",
@@ -96,8 +96,8 @@ func TestW1SuiteEnvelopeProfileAndCredentialReachTransport(t *testing.T) {
 			// v2 直拼：base 不再补 /v1（profile_anthropic_anthropic_v1 的版本
 			// 段由账户 base_url 版本根承载，如 https://api.anthropic.com/v1）。
 			name: "Anthropic messages SSE", profile: "profile_anthropic_anthropic_v1", provider: "anthropic",
-			endpoint: "https://api.anthropic.com", mode: modelcheckprofile.EndpointModeMessagesSSE,
-			protocol:       modelcheckprofile.ProtocolAnthropic,
+			endpoint: "https://api.anthropic.com", mode: modelcheckprotocol.EndpointModeMessagesSSE,
+			protocol:       modelcheckprotocol.ProtocolAnthropic,
 			headers:        http.Header{"Authorization": []string{"Bearer anthropic-token"}},
 			response:       "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"OK-MODEL-CHECK\"}}\n\nevent: message_stop\n\n",
 			wantURL:        "https://api.anthropic.com/messages",
@@ -110,7 +110,7 @@ func TestW1SuiteEnvelopeProfileAndCredentialReachTransport(t *testing.T) {
 			transport := &w1EnvelopeTransport{body: test.response}
 			protocol := test.protocol
 			if protocol == "" {
-				protocol = modelcheckprofile.ProtocolOpenAIChat
+				protocol = modelcheckprotocol.ProtocolOpenAIChat
 			}
 			suite := Suite{
 				Endpoint: test.endpoint, ProviderCode: test.provider,
@@ -146,19 +146,12 @@ func TestW1SuiteEnvelopeProfileAndCredentialReachTransport(t *testing.T) {
 	}
 }
 
-func TestW1SuiteProfileFallbackKeepsProtocolAndModel(t *testing.T) {
-	profile := (Suite{Protocol: modelcheckprofile.ProtocolOpenAIChat, Model: "not-in-catalog"}).ProfileForModel()
-	if profile.Protocol != modelcheckprofile.ProtocolOpenAIChat || len(profile.Models) != 1 || profile.Models[0] != "not-in-catalog" {
-		t.Fatalf("fallback profile=%+v", profile)
-	}
-}
-
 func TestW1ProbeBuildersCoverProtocolShapes(t *testing.T) {
-	protocols := []modelcheckprofile.Protocol{
-		modelcheckprofile.ProtocolOpenAIResponses,
-		modelcheckprofile.ProtocolOpenAIChat,
-		modelcheckprofile.ProtocolAnthropic,
-		modelcheckprofile.ProtocolGeminiNative,
+	protocols := []modelcheckprotocol.Protocol{
+		modelcheckprotocol.ProtocolOpenAIResponses,
+		modelcheckprotocol.ProtocolOpenAIChat,
+		modelcheckprotocol.ProtocolAnthropic,
+		modelcheckprotocol.ProtocolGeminiNative,
 	}
 	for _, protocol := range protocols {
 		t.Run(string(protocol), func(t *testing.T) {
@@ -166,43 +159,31 @@ func TestW1ProbeBuildersCoverProtocolShapes(t *testing.T) {
 			if err != nil || len(basic.Body) == 0 {
 				t.Fatalf("basic=%+v err=%v", basic, err)
 			}
-			if _, err := BuildStructured(protocol, "gpt-5.2", false); err != nil {
-				t.Fatalf("structured: %v", err)
-			}
-			if _, err := BuildTool(protocol, "gpt-5.2", false); err != nil {
-				t.Fatalf("tool: %v", err)
-			}
-			mode := modelcheckprofile.EndpointModeForProtocol(protocol, true)
+			mode := modelcheckprotocol.EndpointModeForProtocol(protocol, true)
 			if _, err := BuildBasicForEndpointMode(protocol, "gpt-5.2", "hello", mode); err != nil {
 				t.Fatalf("basic endpoint mode: %v", err)
-			}
-			if _, err := BuildStructuredForEndpointMode(protocol, "gpt-5.2", mode); err != nil {
-				t.Fatalf("structured endpoint mode: %v", err)
-			}
-			if _, err := BuildToolForEndpointMode(protocol, "gpt-5.2", mode); err != nil {
-				t.Fatalf("tool endpoint mode: %v", err)
 			}
 			if _, err := buildBasicWithTunings(protocol, "gpt-5.2", "hello", mode, true, 16, 0.2); err != nil {
 				t.Fatalf("tunings: %v", err)
 			}
 		})
 	}
-	if _, err := BuildBasic(modelcheckprofile.Protocol("unsupported"), "gpt-5.2", "hello", false); err == nil {
+	if _, err := BuildBasic(modelcheckprotocol.Protocol("unsupported"), "gpt-5.2", "hello", false); err == nil {
 		t.Fatal("unsupported protocol should fail")
 	}
-	if _, err := BuildBasic(modelcheckprofile.ProtocolOpenAIChat, "", "hello", false); err == nil {
+	if _, err := BuildBasic(modelcheckprotocol.ProtocolOpenAIChat, "", "hello", false); err == nil {
 		t.Fatal("empty model should fail")
 	}
-	if _, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIChat, "gpt-5.2", "hello", modelcheckprofile.EndpointModeResponsesSSE); err == nil {
+	if _, err := BuildBasicForEndpointMode(modelcheckprotocol.ProtocolOpenAIChat, "gpt-5.2", "hello", modelcheckprotocol.EndpointModeResponsesSSE); err == nil {
 		t.Fatal("mismatched endpoint mode should fail")
 	}
 }
 
 func TestW1ProbeBudgetAndAuthBoundaries(t *testing.T) {
-	if got := resolveAPIKeyEndpointMode(Request{Protocol: modelcheckprofile.ProtocolGeminiNative, Path: "/v1beta/models/x:streamGenerateContent?alt=sse"}); got != upstreamenvelope.ModeGenerateContentSSE {
+	if got := resolveAPIKeyEndpointMode(Request{Protocol: modelcheckprotocol.ProtocolGeminiNative, Path: "/v1beta/models/x:streamGenerateContent?alt=sse"}); got != upstreamenvelope.ModeGenerateContentSSE {
 		t.Fatalf("gemini stream mode=%q", got)
 	}
-	if got := resolveAPIKeyEndpointMode(Request{Protocol: modelcheckprofile.ProtocolOpenAIChat, Path: "/v1/chat/completions"}); got != upstreamenvelope.ModeChatJSON {
+	if got := resolveAPIKeyEndpointMode(Request{Protocol: modelcheckprotocol.ProtocolOpenAIChat, Path: "/v1/chat/completions"}); got != upstreamenvelope.ModeChatJSON {
 		t.Fatalf("chat fallback mode=%q", got)
 	}
 	for _, value := range []any{float64(0), float64(-1), float64(1.5), "bad"} {
@@ -233,7 +214,7 @@ func TestW1OrdinaryJSONParserKeepsCompleteReadErrorSemantics(t *testing.T) {
 		body:    `{"model":"gpt-5.2","choices":[{"message":{"content":"OK-MODEL-CHECK"}}]}`,
 		readErr: errors.New("synthetic tail read error"),
 	}
-	request, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIChat, "gpt-5.2", "hello", modelcheckprofile.EndpointModeChatJSON)
+	request, err := BuildBasicForEndpointMode(modelcheckprotocol.ProtocolOpenAIChat, "gpt-5.2", "hello", modelcheckprotocol.EndpointModeChatJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +253,7 @@ func TestW1APIKeyCanceledPartialReadKeepsOutputAndSettlesFalse(t *testing.T) {
 	dispatcher := &w1CancelSettlingDispatcher{
 		cancel: cancel, body: `{"choices":[{"message":{"content":"partial-output"}}`, readErr: errors.New("synthetic partial read"),
 	}
-	request, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIChat, "gpt-5.2", "hello", modelcheckprofile.EndpointModeChatJSON)
+	request, err := BuildBasicForEndpointMode(modelcheckprotocol.ProtocolOpenAIChat, "gpt-5.2", "hello", modelcheckprotocol.EndpointModeChatJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,8 +328,8 @@ func w1IdentitySuite(transport http.RoundTripper) Suite {
 	return Suite{
 		Endpoint: "https://identity.example", Client: &http.Client{Transport: transport},
 		ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1",
-		Model: "gpt-6-luna", Profile: "quick", Protocol: modelcheckprofile.ProtocolOpenAIResponses,
-		Tokenizer: deterministicTokenizer{}, anchorProbe: &anchor,
+		Model: "gpt-6-luna", Profile: "quick", Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
+		anchorProbe: &anchor,
 	}
 }
 
@@ -423,8 +404,8 @@ func TestW1RunIdentityFamilyRetryDelayErrorStopsEachStage(t *testing.T) {
 func TestW1RunIdentityFamilyRejectsIncompatibleEndpointBeforeTransport(t *testing.T) {
 	transport := &identityEchoTransport{}
 	suite := w1IdentitySuite(transport)
-	suite.Protocol = modelcheckprofile.ProtocolOpenAIChat
-	suite.EndpointMode = modelcheckprofile.EndpointModeResponsesSSE
+	suite.Protocol = modelcheckprotocol.ProtocolOpenAIChat
+	suite.EndpointMode = modelcheckprotocol.EndpointModeResponsesSSE
 	if _, _, _, err := RunIdentityFamily(context.Background(), suite, time.Second); err == nil {
 		t.Fatal("incompatible endpoint mode should return an error")
 	}
@@ -457,7 +438,7 @@ func TestW1RunQuizFamilyRetryDelayAndEndpointBoundaries(t *testing.T) {
 	transport := &quizTransport{}
 	suite := quizTestSuite("quick", transport)
 	suite.QuizQuestions = quizTestQuestions()
-	suite.EndpointMode = modelcheckprofile.EndpointModeResponsesSSE
+	suite.EndpointMode = modelcheckprotocol.EndpointModeResponsesSSE
 	if _, err := RunQuizFamily(context.Background(), suite, time.Second); err == nil {
 		t.Fatal("incompatible endpoint mode should return an error")
 	}

@@ -16,12 +16,11 @@ func businessEnforcementTestDDL() []string {
 		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,revision INTEGER,profile TEXT,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,model TEXT,custom_question_ids TEXT)`,
 		// 无 ScheduleID 的 Apply 走全局策略路径，configurationMatches 读取
 		// model_quality_policies；列集与真实 schema 的查询投影保持一致。
-		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE)`,
+		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER NOT NULL DEFAULT 1,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE)`,
 	}
 }
 
 func TestBusinessEnforcementApplierUsesRevisionCASAndAtomicUpsert(t *testing.T) {
-	t.Skip("W28②：BusinessEnforcementApplier PG 臂 generation=generation+1 未限定自引用 42702（生产缺陷待裁决，见 docs/待办与阻塞事项.md #W28）")
 	db, err := openPGTestDB(t)
 	if err != nil {
 		t.Fatal(err)
@@ -35,14 +34,14 @@ func TestBusinessEnforcementApplierUsesRevisionCASAndAtomicUpsert(t *testing.T) 
 	if _, err := db.Exec(`INSERT INTO accounts(id,system_account_id,status,config_revision,fallback_enabled,super_priority_enabled,deleted_at,schedulable,last_error_code,last_error_message,updated_at) VALUES ('acct-1','sys-1','active',4,0,1,NULL,1,NULL,NULL,NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules VALUES ('sch-1','sys-1','acct-1',7,'full',70,'quality_isolate',15,0,'gpt-5.6-sol',NULL)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules VALUES ('sch-1','sys-1','acct-1',7,'full',70,'quality_isolate',15,false,'gpt-5.6-sol',NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	applier, err := NewBusinessEnforcementApplier(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := QualityEnforcement{AccountID: "acct-1", SystemAccountID: "sys-1", RunID: "run-1", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-1", Action: "quality_isolate", Score: 20, Threshold: 70, RecoveryIntervalMinutes: 15, Profile: "full", OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)}
+	input := QualityEnforcement{AccountID: "acct-1", SystemAccountID: "sys-1", RunID: "run-1", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-1", Action: "quality_isolate", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 15, Profile: "full", OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)}
 	outcome, err := applier.Apply(context.Background(), input)
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +68,7 @@ func TestBusinessEnforcementApplierUsesRevisionCASAndAtomicUpsert(t *testing.T) 
 	if !strings.HasPrefix(outcome.EnforcementID, "mqe-") {
 		t.Fatalf("enforcement id=%q", outcome.EnforcementID)
 	}
-	retry, err := applier.Apply(context.Background(), QualityEnforcement{AccountID: "acct-1", SystemAccountID: "sys-1", RunID: "run-1", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-1", Action: "quality_isolate", Score: 20, Threshold: 70, RecoveryIntervalMinutes: 15, Profile: "full", OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)})
+	retry, err := applier.Apply(context.Background(), QualityEnforcement{AccountID: "acct-1", SystemAccountID: "sys-1", RunID: "run-1", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-1", Action: "quality_isolate", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 15, Profile: "full", OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatalf("same-run health retry should be idempotent: %v", err)
 	}
@@ -87,7 +86,6 @@ func TestBusinessEnforcementApplierUsesRevisionCASAndAtomicUpsert(t *testing.T) 
 // 硬失败 + 分数达标（96 >= 70）必须被接受并落 recovery_model：
 // 恢复调度按冻结模型回放探针，不得回退到账户当前 health_check_model。
 func TestBusinessEnforcementApplierAcceptsHardFailureAboveThresholdAndStoresRecoveryModel(t *testing.T) {
-	t.Skip("W28②：BusinessEnforcementApplier PG 臂 generation=generation+1 未限定自引用 42702（生产缺陷待裁决，见 docs/待办与阻塞事项.md #W28）")
 	db, err := openPGTestDB(t)
 	if err != nil {
 		t.Fatal(err)
@@ -103,14 +101,14 @@ func TestBusinessEnforcementApplierAcceptsHardFailureAboveThresholdAndStoresReco
 	}
 	// 全局策略行需与冻结的策略快照一致（revision/profile/threshold/action/
 	// recovery），否则 Apply 判定配置过期。
-	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled,custom_question_ids) VALUES ('sys-2',0,'quick',70,'quality_isolate',10, 0)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled) VALUES ('sys-2',0,'quick',1,70,'quality_isolate',10,false)`); err != nil {
 		t.Fatal(err)
 	}
 	applier, err := NewBusinessEnforcementApplier(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := QualityEnforcement{AccountID: "acct-2", SystemAccountID: "sys-2", RunID: "run-hard", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "2", Action: "quality_isolate", Score: 96, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", HardQualityFailure: true, OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)}
+	input := QualityEnforcement{AccountID: "acct-2", SystemAccountID: "sys-2", RunID: "run-hard", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "2", Action: "quality_isolate", Score: 96, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", HardQualityFailure: true, OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)}
 	outcome, err := applier.Apply(context.Background(), input)
 	if err != nil {
 		t.Fatalf("hard failure above threshold must be enforceable: %v", err)
@@ -138,7 +136,6 @@ func TestBusinessEnforcementApplierAcceptsHardFailureAboveThresholdAndStoresReco
 
 // 账户已处于同 action 的有效处罚时返回 AlreadyEffective；不同 action 冲突仍报错。
 func TestBusinessEnforcementApplierSameActionIsAlreadyEffective(t *testing.T) {
-	t.Skip("W28②：BusinessEnforcementApplier PG 臂 generation=generation+1 未限定自引用 42702（生产缺陷待裁决，见 docs/待办与阻塞事项.md #W28）")
 	db, err := openPGTestDB(t)
 	if err != nil {
 		t.Fatal(err)
@@ -155,14 +152,14 @@ func TestBusinessEnforcementApplierSameActionIsAlreadyEffective(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO account_quality_enforcements (account_id,system_account_id,enforcement_id,generation,state,action,trigger_run_id,before_status,after_status,recovery_due_at) VALUES ('acct-3','sys-3','enf-old',3,'active','quality_isolate','run-old','active','quality_isolated','2026-09-01T10:10:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled,custom_question_ids) VALUES ('sys-3',0,'quick',70,'quality_isolate',10, 0)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled) VALUES ('sys-3',0,'quick',1,70,'quality_isolate',10,false)`); err != nil {
 		t.Fatal(err)
 	}
 	applier, err := NewBusinessEnforcementApplier(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	outcome, err := applier.Apply(context.Background(), QualityEnforcement{AccountID: "acct-3", SystemAccountID: "sys-3", RunID: "run-new", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "6", Action: "quality_isolate", Score: 20, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)})
+	outcome, err := applier.Apply(context.Background(), QualityEnforcement{AccountID: "acct-3", SystemAccountID: "sys-3", RunID: "run-new", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "6", Action: "quality_isolate", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatalf("same-action effective enforcement must not error: %v", err)
 	}
@@ -178,7 +175,51 @@ func TestBusinessEnforcementApplierSameActionIsAlreadyEffective(t *testing.T) {
 	if _, err := db.Exec(`UPDATE model_quality_policies SET penalty_action='disable' WHERE system_account_id='sys-3'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := applier.Apply(context.Background(), QualityEnforcement{AccountID: "acct-3", SystemAccountID: "sys-3", RunID: "run-conflict", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "6", Action: "disable", Score: 20, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)}); err == nil || !strings.Contains(err.Error(), "not enforceable") {
+	if _, err := applier.Apply(context.Background(), QualityEnforcement{AccountID: "acct-3", SystemAccountID: "sys-3", RunID: "run-conflict", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "6", Action: "disable", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)}); err == nil || !strings.Contains(err.Error(), "not enforceable") {
 		t.Fatalf("different action conflict must fail closed, err=%v", err)
+	}
+}
+
+// TestBusinessEnforcementApplierNarrowTimeoutExceptionInputGate 锁定输入门
+// 的窄超时例外语义（计划 L64/L65）：分数达标且无豁免 → invalid；附带
+// HardQualityFailure 或窄标志 TimeoutCoreUnavailableException（唯一处罚资格
+// 输入，quality_decision_json 持久化键同名）→ 通过输入门进入后续事务链路
+// （空 schema 上以非 "input is invalid" 的后续错误区分）。审计布尔
+// timeoutPenaltyTriggered 与普通无分/unavailable 非例外不豁免。
+func TestBusinessEnforcementApplierNarrowTimeoutExceptionInputGate(t *testing.T) {
+	db, err := openPGTestDB(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	applier, err := NewBusinessEnforcementApplier(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	occurredAt := time.Date(2026, 12, 17, 8, 0, 0, 0, time.UTC)
+	base := QualityEnforcement{AccountID: "acct-timeout", SystemAccountID: "sys-timeout", RunID: "run-timeout", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "1", Action: "quality_isolate", Score: 96, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", OccurredAt: occurredAt}
+	if _, err := applier.Apply(context.Background(), base); err == nil || !strings.Contains(err.Error(), "input is invalid") {
+		t.Fatalf("score above threshold without any exemption must be rejected at the input gate: %v", err)
+	}
+	withHard := base
+	withHard.RunID = "run-hard"
+	withHard.HardQualityFailure = true
+	if _, err := applier.Apply(context.Background(), withHard); err == nil || strings.Contains(err.Error(), "input is invalid") {
+		t.Fatalf("hard quality failure must pass the input gate: %v", err)
+	}
+	withTimeout := base
+	withTimeout.RunID = "run-core-timeout"
+	withTimeout.TimeoutCoreUnavailableException = true
+	if _, err := applier.Apply(context.Background(), withTimeout); err == nil || strings.Contains(err.Error(), "input is invalid") {
+		t.Fatalf("narrow core-timeout exception must pass the input gate: %v", err)
+	}
+	// 审计布尔语义（timeoutPenaltyTriggered）不得作为资格输入：这里以
+	// HardQualityFailure=false 的普通输入验证窄标志之外的组合被拒绝。
+	auditOnly := base
+	auditOnly.RunID = "run-audit"
+	auditOnly.Score = 0
+	auditOnly.ScoreAvailable = false
+	if _, err := applier.Apply(context.Background(), auditOnly); err == nil || !strings.Contains(err.Error(), "input is invalid") {
+		t.Fatalf("plain no-score/audit-only input must stay rejected: %v", err)
 	}
 }

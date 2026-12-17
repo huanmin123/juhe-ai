@@ -40,7 +40,7 @@ assert.match(view, /function handleScheduleAccountSearch[\s\S]*setTimeout\([\s\S
 assert.match(view, /scheduleAccountOptionsAbortController\?\.abort\(\)/, '定时计划账户搜索必须中止旧请求')
 assert.match(view, /purpose: 'schedule',[\s\S]*accountId: selectedId,[\s\S]*limit: 1/, '定时计划模型选项只能在展开模型下拉后按 accountId 定点加载')
 assert.match(view, /scheduleAccountModelRequestCoordinator\.invalidate\(\)/, '定时计划模型选项必须中止失效上下文请求')
-assert.match(accountOptions, /purpose: 'run',[\s\S]*accountId,[\s\S]*limit: 1/, '手动检测模型选项只能在展开模型下拉后按 accountId 定点加载')
+assert.match(accountOptions, /purpose: 'run',[\s\S]*accountId: id,[\s\S]*limit: 1/, '手动检测模型选项只能在展开模型下拉后按 accountId 定点加载')
 assert.match(accountOptions, /targetModelRequestCoordinator\.run\(/, '手动检测模型选项必须复用 singleflight 协调器')
 assert.match(historyList, /runs: ModelCheckRunListItem\[\]/, '历史列表必须只消费独立窄 DTO，不能复用详情摘要对象')
 

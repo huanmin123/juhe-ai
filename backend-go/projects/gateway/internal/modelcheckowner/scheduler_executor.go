@@ -341,7 +341,7 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 		// quality-isolated account. Recovery must observe the same durable
 		// evidence/trust gates used by health projection; missing metadata is
 		// fail-closed so an older/partial runtime cannot accidentally recover.
-		passed := runErr == nil && result.Status == string(RunCompleted) && runResultRecoveryEligible(result, payload.Threshold, payload.Profile)
+		passed := runErr == nil && result.Status == string(RunCompleted) && runResultRecoveryEligible(result, payload.Threshold)
 		if recoveryErr := e.Recovery(ctx, RecoveryPayload{OwnerID: payload.OwnerID, AccountID: payload.TargetID, EnforcementID: payload.EnforcementID, RunID: result.RunID, Generation: generation, PolicyRevision: policyRevision, RecoveryIntervalMinutes: interval, CompletedAt: time.Now().UTC()}, passed); recoveryErr != nil {
 			// run 未产生有效运行结果（RunID 为空）：构建/领取前的失败路径直接
 			// 以空 RunResult+error 返回，ClaimInput 失败等路径 run 行已建并标
@@ -363,23 +363,14 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	return nil
 }
 
-func runResultEvidenceFormed(result RunResult) bool {
-	data, ok := result.Data.(map[string]any)
-	if !ok {
-		return false
-	}
-	evidence, evidenceOK := data["evidenceFormed"].(bool)
-	trust, trustOK := data["trustFormed"].(bool)
-	return evidenceOK && trustOK && evidence && trust
-}
-
-// runResultRecoveryEligible mirrors the Node recovery boundary: only a
-// completed result whose score meets the frozen threshold and whose level is
-// not unavailable may clear quality isolation. A successful transport alone
-// must never release an enforcement lease. quick 检测证据族少于 full，与发布
-// 口径对齐：不要求 formed/trusted，但 suspicious 与 hardFailure 同样不可
-// 放行；full/空 profile 维持 formed+trusted 的 6 族通用证据门槛。
-func runResultRecoveryEligible(result RunResult, threshold int, profile string) bool {
+// runResultRecoveryEligible is the unified quick/full quality-isolation
+// recovery boundary: status completed (checked by caller first), not
+// modelCheckUnverified, level neither unavailable nor suspicious, no
+// hardQualityFailure, and a complete available custom-quiz score meeting the
+// frozen threshold. Auxiliary evidenceFormed/trustFormed no longer gates
+// recovery; every one of the six durable keys is required (missing keys are
+// fail-closed).
+func runResultRecoveryEligible(result RunResult, threshold int) bool {
 	if threshold < 40 || threshold > 100 {
 		return false
 	}
@@ -389,17 +380,17 @@ func runResultRecoveryEligible(result RunResult, threshold int, profile string) 
 	}
 	score, scoreOK := data["score"].(int)
 	level, levelOK := data["level"].(string)
-	if !scoreOK || !levelOK {
+	hardFailure, hardOK := data["hardFailure"].(bool)
+	scoreAvailable, availableOK := data["scoreAvailable"].(bool)
+	scoreComplete, completeOK := data["scoreComplete"].(bool)
+	unverified, unverifiedOK := data["modelCheckUnverified"].(bool)
+	if !scoreOK || !levelOK || !hardOK || !availableOK || !completeOK || !unverifiedOK {
 		return false
 	}
-	hardFailure, _ := data["hardFailure"].(bool)
-	if profile != "quick" && !runResultEvidenceFormed(result) {
+	if unverified || level == "unavailable" || level == "suspicious" || hardFailure {
 		return false
 	}
-	if score < threshold || level == "unavailable" || hardFailure {
-		return false
-	}
-	return profile != "quick" || level != "suspicious"
+	return scoreAvailable && scoreComplete && score >= threshold
 }
 
 var _ SchedulerExecutor = (*SchedulerRunExecutor)(nil)

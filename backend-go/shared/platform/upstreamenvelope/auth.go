@@ -28,6 +28,26 @@ const (
 	AuthNone AuthStrategy = "none"
 )
 
+// ConnectionAuthStrategy 是连接认证策略的唯一规则来源：按协议与连接
+// provider_protocol_profile_id 返回认证策略（只返回策略名，不应用头）。
+// Anthropic 默认 x-api-key，GLM Coding 与 Kimi Anthropic 兼容档案走 Bearer；
+// Gemini native 走 x-goog-api-key；OpenAI 及其他协议走 Bearer。
+func ConnectionAuthStrategy(protocol Protocol, providerProtocolProfileID string) AuthStrategy {
+	switch protocol {
+	case ProtocolAnthropic:
+		switch strings.TrimSpace(providerProtocolProfileID) {
+		case "profile_glm_coding_anthropic_v1", "profile_moonshot_anthropic_v1":
+			return AuthBearer
+		default:
+			return AuthAnthropicAPIKey
+		}
+	case ProtocolGemini:
+		return AuthGeminiAPIKey
+	default:
+		return AuthBearer
+	}
+}
+
 // Auth 是调用方解析后的凭据与策略。Token 为空属于构造错误（显式 AuthNone
 // 策略除外：无认证请求由调用方显式选择，见 AuthNone）——探针凭据缺失必须
 // 显式失败，不得静默发出无认证请求。

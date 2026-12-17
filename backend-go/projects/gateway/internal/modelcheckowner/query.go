@@ -40,6 +40,7 @@ type RunView struct {
 	Message                    string  `json:"message"`
 	Score                      int     `json:"score"`
 	MaxScore                   int     `json:"maxScore"`
+	ScoreAvailable             bool    `json:"scoreAvailable"`
 	ProbeSetVersion            string  `json:"probeSetVersion"`
 	StartedAt                  string  `json:"startedAt"`
 	TraceID                    *string `json:"traceId,omitempty"`
@@ -230,7 +231,6 @@ func (s *Runtime) mergeLatestTrustReport(ctx context.Context, detail *RunDetail)
 	var row struct {
 		IdentityStatus   string
 		MappingStatus    string
-		UsageIntegrity   string
 		ProtocolStatus   string
 		EvidenceStatus   string
 		EvidenceCoverage int
@@ -239,23 +239,22 @@ func (s *Runtime) mergeLatestTrustReport(ctx context.Context, detail *RunDetail)
 		LastObservedID   sql.NullString
 		LastObservedAt   sql.NullString
 	}
-	query := `SELECT identity_status,mapping_status,usage_integrity_status,protocol_status,evidence_status,evidence_coverage,observation_count,reason_codes_json,last_observed_id,last_observed_at FROM ` + s.Store.table("model_account_trust_results") + ` WHERE system_account_id=? AND account_id=? AND requested_model=? LIMIT 1`
+	query := `SELECT identity_status,mapping_status,protocol_status,evidence_status,evidence_coverage,observation_count,reason_codes_json,last_observed_id,last_observed_at FROM ` + s.Store.table("model_account_trust_results") + ` WHERE system_account_id=? AND account_id=? AND requested_model=? LIMIT 1`
 	err := s.Store.db.QueryRowContext(ctx, s.Store.bind(query), detail.SystemAccountID, strings.TrimSpace(*detail.AccountID), detail.Model).Scan(
-		&row.IdentityStatus, &row.MappingStatus, &row.UsageIntegrity, &row.ProtocolStatus, &row.EvidenceStatus,
+		&row.IdentityStatus, &row.MappingStatus, &row.ProtocolStatus, &row.EvidenceStatus,
 		&row.EvidenceCoverage, &row.ObservationCount, &row.ReasonCodesJSON, &row.LastObservedID, &row.LastObservedAt,
 	)
 	if err != nil {
 		return
 	}
 	trust := map[string]any{
-		"requestedModel":       detail.Model,
-		"identityStatus":       row.IdentityStatus,
-		"mappingStatus":        row.MappingStatus,
-		"usageIntegrityStatus": row.UsageIntegrity,
-		"protocolStatus":       row.ProtocolStatus,
-		"evidenceStatus":       row.EvidenceStatus,
-		"evidenceCoverage":     row.EvidenceCoverage,
-		"observationCount":     row.ObservationCount,
+		"requestedModel":   detail.Model,
+		"identityStatus":   row.IdentityStatus,
+		"mappingStatus":    row.MappingStatus,
+		"protocolStatus":   row.ProtocolStatus,
+		"evidenceStatus":   row.EvidenceStatus,
+		"evidenceCoverage": row.EvidenceCoverage,
+		"observationCount": row.ObservationCount,
 	}
 	if reasons := parseTrustReasonCodes(row.ReasonCodesJSON); reasons != nil {
 		trust["reasonCodes"] = reasons
@@ -384,6 +383,7 @@ func scanRunView(scanner runViewScanner, view *RunView) error {
 	}
 	view.TrustedComparison = trustedComparison != 0
 	view.TrustedComparisonAvailable = trustedComparisonAvailable != 0
+	view.ScoreAvailable = view.Status == string(RunCompleted) && view.MaxScore > 0
 	return nil
 }
 
@@ -401,6 +401,7 @@ func scanRunViewWithSummaries(scanner runViewScanner, view *RunView, requestSumm
 	}
 	view.TrustedComparison = trustedComparison != 0
 	view.TrustedComparisonAvailable = trustedComparisonAvailable != 0
+	view.ScoreAvailable = view.Status == string(RunCompleted) && view.MaxScore > 0
 	return nil
 }
 

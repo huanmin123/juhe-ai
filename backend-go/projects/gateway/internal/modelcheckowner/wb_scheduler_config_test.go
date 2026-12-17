@@ -30,7 +30,7 @@ func TestWBSchedulerRunExecutorContract(t *testing.T) {
 		recoveries <- payload
 		return nil
 	})
-	eligibleResult := RunResult{RunID: "run-ok", Status: string(RunCompleted), Data: map[string]any{"evidenceFormed": true, "trustFormed": true, "score": 90, "level": "likely"}}
+	eligibleResult := RunResult{RunID: "run-ok", Status: string(RunCompleted), Data: map[string]any{"score": 90, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "likely", "hardFailure": false}}
 	executor := func(run SchedulerRunner, build SchedulerRunBuilder) *SchedulerRunExecutor {
 		return &SchedulerRunExecutor{Runtime: run, Build: build, Scheduled: scheduledCompletion, Recovery: recoveryCompletion}
 	}
@@ -134,7 +134,7 @@ func TestWBSchedulerRunExecutorContract(t *testing.T) {
 		payload.RecoveryIntervalMinutes = 15
 		payload.Generation = 3
 		runner := wbStubRunner{run: func(context.Context, RunRequest) (RunResult, error) {
-			return RunResult{RunID: "run-bad", Status: string(RunCompleted), Data: map[string]any{"evidenceFormed": false, "trustFormed": false, "score": 5, "level": "unavailable"}}, nil
+			return RunResult{RunID: "run-bad", Status: string(RunCompleted), Data: map[string]any{"score": 5, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "unavailable", "hardFailure": false}}, nil
 		}}
 		if err := executor(runner, func(context.Context, ScheduledPayload) (RunRequest, error) { return RunRequest{}, nil }).Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: wbPayloadBytes(t, payload)}); err != nil {
 			t.Fatalf("不合格恢复也必须回调: %v", err)
@@ -177,30 +177,36 @@ func wbPayloadBytes(t *testing.T, payload ScheduledPayload) []byte {
 	return raw
 }
 
-// 恢复资格判定契约：只有 formed+trusted、分数达阈值且非 unavailable 的
-// 完成结果才能清除质量隔离（空 profile 按 full 门槛）。
+// 恢复资格判定契约：完整且可用的题库分达到阈值、level 非 unavailable/
+// suspicious、无硬质量失败且未置 modelCheckUnverified；辅助证据 formed/trusted
+// 不再参与恢复门。空 profile 与 quick/full 同门槛。
 func TestWBRunResultRecoveryEligible(t *testing.T) {
-	eligible := RunResult{Status: string(RunCompleted), Data: map[string]any{"evidenceFormed": true, "trustFormed": true, "score": 90, "level": "likely"}}
-	if !runResultRecoveryEligible(eligible, 70, "") {
-		t.Fatal("formed+trusted 且达标的结果必须可恢复")
+	eligible := RunResult{Status: string(RunCompleted), Data: map[string]any{"score": 90, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "likely", "hardFailure": false}}
+	if !runResultRecoveryEligible(eligible, 70) {
+		t.Fatal("完整可用分数达标的结果必须可恢复")
 	}
 	cases := []struct {
 		name   string
 		result RunResult
 	}{
-		{name: "evidence missing", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"evidenceFormed": false, "trustFormed": true, "score": 90, "level": "likely"}}},
-		{name: "score below threshold", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"evidenceFormed": true, "trustFormed": true, "score": 5, "level": "likely"}}},
-		{name: "unavailable level", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"evidenceFormed": true, "trustFormed": true, "score": 90, "level": "unavailable"}}},
+		{name: "score unavailable", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"score": 90, "scoreAvailable": false, "scoreComplete": true, "modelCheckUnverified": false, "level": "likely", "hardFailure": false}}},
+		{name: "score incomplete", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"score": 90, "scoreAvailable": true, "scoreComplete": false, "modelCheckUnverified": false, "level": "likely", "hardFailure": false}}},
+		{name: "unverified", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"score": 90, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": true, "level": "likely", "hardFailure": false}}},
+		{name: "score below threshold", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"score": 5, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "likely", "hardFailure": false}}},
+		{name: "unavailable level", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"score": 90, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "unavailable", "hardFailure": false}}},
+		{name: "suspicious level", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"score": 90, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "suspicious", "hardFailure": false}}},
+		{name: "hard failure", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"score": 90, "scoreAvailable": true, "scoreComplete": true, "modelCheckUnverified": false, "level": "likely", "hardFailure": true}}},
+		{name: "missing durable keys", result: RunResult{Status: string(RunCompleted), Data: map[string]any{"score": 90, "level": "likely"}}},
 		{name: "non map data", result: RunResult{Status: string(RunCompleted), Data: "text"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if runResultRecoveryEligible(tc.result, 70, "") {
+			if runResultRecoveryEligible(tc.result, 70) {
 				t.Fatal("不满足质量门的结果不得恢复")
 			}
 		})
 	}
-	if runResultRecoveryEligible(eligible, 10, "") {
+	if runResultRecoveryEligible(eligible, 10) {
 		t.Fatal("阈值越界必须拒绝恢复")
 	}
 }

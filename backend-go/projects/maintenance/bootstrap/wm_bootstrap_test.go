@@ -128,6 +128,11 @@ func (c *wmPGConn) QueryContext(_ context.Context, query string, args []driver.N
 	if strings.Contains(query, "AND column_name = 'upstream_model'") {
 		return &wmPGRows{columns: []string{"c0"}, values: []driver.Value{int64(1)}}, nil
 	}
+	// revision 48 清敏标记：SealFreshInstall 先探测
+	// accounts.deleted_data_cleared_at 是否存在，零行会被判为探测失败。
+	if strings.Contains(query, "AND column_name = 'deleted_data_cleared_at'") {
+		return &wmPGRows{columns: []string{"c0"}, values: []driver.Value{int64(1)}}, nil
+	}
 	// 阶段记录读取：按捕获的写入值应答（未写过=零行，等价 sql.ErrNoRows）。
 	if strings.Contains(query, `"juhe_business"."global_settings"`) {
 		c.rec.mu.Lock()
@@ -176,10 +181,10 @@ func TestWMEnsurePostgresWrapperMirrorsSchemaCounts(t *testing.T) {
 	// +4 个 CREATE SCHEMA（juhe_chat 随 my-chat 会话面退役——演练场设计 §8；
 	// juhe_codex_context 随 2026-11-07 bridge 退役删除）
 	// 之外还有 1 条能力域形状只读校验查询（M1 起 EnsurePostgres 末尾追加
-	// VerifyPostgresBusinessCapabilityDomainShape，982ed8f2f），录制器按执行
-	// 计数一并收录。
-	if len(rec.execs) != count+5 {
-		t.Fatalf("执行数应等于语句数 + 4 个 CREATE SCHEMA + 1 个能力域形状校验: %d vs %d", len(rec.execs), count)
+	// VerifyPostgresBusinessCapabilityDomainShape，982ed8f2f）与 1 条 usage
+	// 热表 autovacuum 幂等回填（T336/BUG-0386），录制器按执行计数一并收录。
+	if len(rec.execs) != count+6 {
+		t.Fatalf("执行数应等于语句数 + 4 个 CREATE SCHEMA + 1 个能力域形状校验 + 1 个 autovacuum 回填: %d vs %d", len(rec.execs), count)
 	}
 	rec.fail = true
 	if _, err := EnsurePostgres(context.Background(), db); err == nil {

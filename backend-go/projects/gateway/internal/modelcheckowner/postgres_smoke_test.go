@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -53,7 +53,7 @@ func TestPostgresGatewayTrustRuntimeSmoke(t *testing.T) {
 	defer server.Close()
 	now := time.Date(2026, 8, 31, 11, 0, 0, 0, time.UTC)
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-pg-smoke", Now: func() time.Time { return now }, Resolve: func(context.Context, RunRequest) (Target, error) {
-		return Target{Endpoint: server.URL, Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 3}, nil
+		return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 3}, nil
 	}}
 	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "j3b-pg-smoke-system", ActorSystemAccountID: "j3b-pg-smoke-actor", TargetType: "account", TargetID: "j3b-pg-smoke-account", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "pg-smoke-config", PolicyRevision: "pg-smoke-policy", ManualEnforcementEnabled: true, OwnPhysicalAccount: true})
 	if err != nil {
