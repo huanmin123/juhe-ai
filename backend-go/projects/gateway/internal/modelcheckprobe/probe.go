@@ -58,17 +58,21 @@ type Result struct {
 	ExpectedModel       string
 	RequestModel        string
 	ModelMappingApplied bool
-	ObservedModel       string
-	Output              string
-	Usage               map[string]any
-	JSON                map[string]any
-	ErrorMessage        string
-	Duration            time.Duration
-	RetryAttemptCount   int
-	RetryMaxAttempts    int
-	AttemptStatusCodes  []int
-	RetryWaitDurations  []time.Duration
-	AttemptDetails      []AttemptDetail
+	// Protocol 是该次尝试的出站协议，随 request 原样带入。模型匹配规则按
+	// 协议区分（如 Gemini modelVersion 服务版本后缀不算未声明模型替换）；
+	// 测试直构 Result 缺省零值协议时不触发协议专属规则，保持向后兼容。
+	Protocol           modelcheckprotocol.Protocol
+	ObservedModel      string
+	Output             string
+	Usage              map[string]any
+	JSON               map[string]any
+	ErrorMessage       string
+	Duration           time.Duration
+	RetryAttemptCount  int
+	RetryMaxAttempts   int
+	AttemptStatusCodes []int
+	RetryWaitDurations []time.Duration
+	AttemptDetails     []AttemptDetail
 	// TimeoutPhase records the shared phase budget that ended this attempt.
 	// SemanticResultSeen and FirstByteSeen are the evidence used to decide
 	// retry eligibility; Terminal marks a failure that must not be retried.
@@ -233,7 +237,7 @@ func buildBasicWithTunings(protocol modelcheckprotocol.Protocol, model, prompt, 
 
 func Execute(ctx context.Context, request Request, options Options) (Result, error) {
 	started := time.Now()
-	result := Result{ExpectedModel: request.ExpectedModel, RequestModel: request.RequestModel, ModelMappingApplied: request.ModelMappingApplied}
+	result := Result{ExpectedModel: request.ExpectedModel, RequestModel: request.RequestModel, ModelMappingApplied: request.ModelMappingApplied, Protocol: request.Protocol}
 	headers := options.Headers.Clone()
 	if headers == nil {
 		headers = make(http.Header)
@@ -899,6 +903,16 @@ func parseJSONResponse(protocol modelcheckprotocol.Protocol, body []byte) (strin
 			if first, ok := data[0].(map[string]any); ok {
 				model, _ = first["model"].(string)
 			}
+		}
+	}
+	if model == "" && protocol == modelcheckprotocol.ProtocolGeminiNative {
+		// Gemini 协议的模型字段是顶层 modelVersion（JSON 响应与
+		// streamGenerateContent 的每个 SSE chunk 均携带；SSE 路径经
+		// parseResponseDetailed 逐事件喂入本函数自然生效）。缺失时
+		// ObservedModel 为空，模型匹配按中性证据落 warning，会把内容匹配的
+		// 基础门误判为失败（Gemini 账户整轮 unavailable 的根因）。
+		if version, ok := value["modelVersion"].(string); ok {
+			model = strings.TrimSpace(version)
 		}
 	}
 	if protocol == modelcheckprotocol.ProtocolOpenAIChat {

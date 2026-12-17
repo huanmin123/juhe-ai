@@ -150,9 +150,9 @@ func (r *leaseCancelCauseRunner) Run(ctx context.Context, _ RunRequest) (RunResu
 func scheduledLeasePayload(leaseSeconds int64) []byte {
 	payload, _ := json.Marshal(ScheduledPayload{
 		SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct",
-		Model: "gpt-5.6", Profile: "full", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback",
+		Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback",
 		ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4,
-		PolicyRevision: "3", ProbeSetVersion: "probe-4", IdentityKey: "identity-5",
+		PolicyRevision: "3", IdentityKey: "identity-5",
 		ScheduleID: "sch-1", OwnerID: "gateway-1", ScheduleRevision: 2, IntervalMinutes: 60, LeaseSeconds: leaseSeconds,
 	})
 	return payload

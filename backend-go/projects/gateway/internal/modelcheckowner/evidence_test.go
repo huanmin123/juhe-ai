@@ -3,12 +3,14 @@ package modelcheckowner
 import "testing"
 
 func TestAggregateEvidenceFailsClosedForMissingAndPartialFamilies(t *testing.T) {
+	required := RequiredEvidenceFamilies()
+	// 退役族（stability 等）不进聚合：只携带退役族回执时全部必需族缺失。
 	missing := AggregateEvidence([]map[string]any{{"kind": "stability", "status": "passed", "score": 10}})
-	if missing.Formed || missing.TrustFormed || len(missing.Missing) != len(requiredEvidenceFamilies)-1 {
+	if missing.Formed || missing.TrustFormed || len(missing.Missing) != len(required) {
 		t.Fatalf("missing=%#v", missing)
 	}
-	items := make([]map[string]any, 0, len(requiredEvidenceFamilies))
-	for _, family := range requiredEvidenceFamilies {
+	items := make([]map[string]any, 0, len(required))
+	for _, family := range required {
 		items = append(items, map[string]any{"kind": family, "status": "passed", "score": 10})
 	}
 	items[0]["status"] = "partial"
@@ -24,36 +26,47 @@ func TestAggregateEvidenceFailsClosedForMissingAndPartialFamilies(t *testing.T) 
 }
 
 func TestAggregateEvidenceUnknownStatusFailsClosed(t *testing.T) {
-	items := make([]map[string]any, 0, len(requiredEvidenceFamilies))
-	for _, family := range requiredEvidenceFamilies {
+	required := RequiredEvidenceFamilies()
+	items := make([]map[string]any, 0, len(required))
+	for _, family := range required {
 		items = append(items, map[string]any{"kind": family, "status": "passed", "score": 10})
 	}
 	items[0]["status"] = ""
 	aggregate := AggregateEvidence(items)
-	if aggregate.Formed || aggregate.TrustFormed || len(aggregate.Partial) != 1 || aggregate.Partial[0] != requiredEvidenceFamilies[0] {
+	if aggregate.Formed || aggregate.TrustFormed || len(aggregate.Partial) != 1 || aggregate.Partial[0] != required[0] {
 		t.Fatalf("unknown evidence status must fail closed: %+v", aggregate)
 	}
 }
 
 func TestAggregateEvidenceRejectsIncompleteReceiptsAndDuplicates(t *testing.T) {
-	items := make([]map[string]any, 0, len(requiredEvidenceFamilies)+1)
-	for _, family := range requiredEvidenceFamilies {
+	required := RequiredEvidenceFamilies()
+	items := make([]map[string]any, 0, len(required))
+	for _, family := range required {
 		items = append(items, map[string]any{
 			"kind": family, "status": "passed", "score": 10, "maxScore": 10,
 			"evidence": map[string]any{},
 		})
 	}
+	// 不完整回执（partial 证据）必须进入 Invalid 且破坏 Formed。
 	items[0]["evidence"] = map[string]any{"partial": true}
-	items = append(items, map[string]any{"kind": "stability", "status": "passed", "score": 10, "maxScore": 10, "evidence": map[string]any{}})
 	aggregate := AggregateEvidence(items)
-	if aggregate.Formed || aggregate.TrustFormed || len(aggregate.Invalid) != 1 || aggregate.Invalid[0] != requiredEvidenceFamilies[0] {
-		t.Fatalf("incomplete or duplicate receipts must fail closed: %+v", aggregate)
+	if aggregate.Formed || aggregate.TrustFormed || len(aggregate.Invalid) != 1 || aggregate.Invalid[0] != required[0] {
+		t.Fatalf("incomplete receipts must fail closed: %+v", aggregate)
+	}
+	// 必需族的重复回执破坏 Formed 判定（回执去重由 byKind 以最后一条为准，
+	// 重复本身不进 Invalid，由 duplicates 单独承担）。
+	items[0]["evidence"] = map[string]any{}
+	duplicated := append(append([]map[string]any{}, items...), map[string]any{"kind": required[0], "status": "passed", "score": 10, "maxScore": 10, "evidence": map[string]any{}})
+	aggregate = AggregateEvidence(duplicated)
+	if aggregate.Formed || aggregate.TrustFormed || len(aggregate.Invalid) != 0 || len(aggregate.Missing) != 0 {
+		t.Fatalf("duplicate receipts must fail closed: %+v", aggregate)
 	}
 }
 
 func TestAggregateEvidenceTrustScoreUsesReceiptCoverage(t *testing.T) {
-	items := make([]map[string]any, 0, len(requiredEvidenceFamilies))
-	for _, family := range requiredEvidenceFamilies {
+	required := RequiredEvidenceFamilies()
+	items := make([]map[string]any, 0, len(required))
+	for _, family := range required {
 		items = append(items, map[string]any{"kind": family, "status": "failed", "score": 0, "maxScore": 100, "evidence": map[string]any{}})
 	}
 	aggregate := AggregateEvidence(items)
@@ -62,58 +75,35 @@ func TestAggregateEvidenceTrustScoreUsesReceiptCoverage(t *testing.T) {
 	}
 }
 
-func TestAggregateEvidenceAllowsScopedNeutralExclusions(t *testing.T) {
-	required := RequiredEvidenceFamilies("full", false, true)
+func TestAggregateEvidenceDoesNotTreatExcludedFamilyAsNeutral(t *testing.T) {
+	// 中性排除机制已随可信对比退役：excludedFromScoring 回执一律按不完整
+	// 处理，不产生 Neutral 豁免。
+	required := RequiredEvidenceFamilies()
 	items := make([]map[string]any, 0, len(required))
 	for _, family := range required {
 		item := map[string]any{"kind": family, "status": "passed", "score": 10, "maxScore": 10, "evidence": map[string]any{}}
-		if family == "distribution" {
-			item["status"] = "skipped"
-			item["evidence"] = map[string]any{"excludedFromScoring": true, "reason": "trusted_comparison_not_attached"}
-		}
-		items = append(items, item)
-	}
-	aggregate := AggregateEvidenceWithRequirements(items, "full", false, true)
-	if !aggregate.Formed || !aggregate.TrustFormed || aggregate.TrustScore != 1 || len(aggregate.Neutral) != 1 || len(aggregate.Invalid) != 0 {
-		t.Fatalf("scoped neutral exclusions should be formed: %+v", aggregate)
-	}
-}
-
-func TestAggregateEvidenceIgnoresNestedComparisonDistributionSkip(t *testing.T) {
-	// 可信 full 运行：目标侧 distribution 家族由 distribution_similarity 聚合项
-	// 填充；嵌套对照套件自身的 distribution 是结构性 not-attached 跳过，属于
-	// 对照账户 scope，不得折叠为同一族而覆盖目标回执或制造重复。
-	required := RequiredEvidenceFamilies("full", false, true)
-	items := make([]map[string]any, 0, len(required)+1)
-	for _, family := range required {
-		kind := family
-		if family == "distribution" {
-			kind = "distribution_similarity"
-		}
-		items = append(items, map[string]any{"kind": kind, "status": "passed", "evidence": map[string]any{}})
-	}
-	items = append(items, map[string]any{
-		"kind": "trusted_comparison.distribution", "status": "skipped",
-		"evidence": map[string]any{"excludedFromScoring": true, "reason": "trusted_comparison_not_attached"},
-	})
-	aggregate := AggregateEvidenceWithRequirements(items, "full", false, true)
-	if !aggregate.Formed || !aggregate.TrustFormed || aggregate.TrustScore != 1 || len(aggregate.Invalid) != 0 || len(aggregate.Neutral) != 0 {
-		t.Fatalf("nested comparison structural skip must not duplicate target distribution: %+v", aggregate)
-	}
-}
-
-func TestAggregateEvidenceDoesNotTreatArbitraryExcludedFamilyAsNeutral(t *testing.T) {
-	items := make([]map[string]any, 0, len(requiredEvidenceFamilies))
-	for _, family := range requiredEvidenceFamilies {
-		item := map[string]any{"kind": family, "status": "passed", "score": 10, "maxScore": 10, "evidence": map[string]any{}}
-		if family == "sampling_statistics" {
+		if family == "protocol_stream" {
 			item["status"] = "skipped"
 			item["evidence"] = map[string]any{"excludedFromScoring": true, "reason": "probe_unavailable"}
 		}
 		items = append(items, item)
 	}
 	aggregate := AggregateEvidence(items)
-	if aggregate.Formed || aggregate.TrustFormed || len(aggregate.Invalid) != 1 || aggregate.Invalid[0] != "sampling_statistics" {
-		t.Fatalf("arbitrary exclusions must remain fail-closed: %+v", aggregate)
+	if aggregate.Formed || aggregate.TrustFormed || len(aggregate.Invalid) != 1 || aggregate.Invalid[0] != "protocol_stream" || len(aggregate.Neutral) != 0 {
+		t.Fatalf("excluded family receipts must remain fail-closed: %+v", aggregate)
+	}
+}
+
+func TestCanonicalEvidenceFamilyMapsResponsesAliases(t *testing.T) {
+	// Responses 协议别名归一保持；退役的可信对比前缀不再映射（按原样返回，
+	// 不进必需族也不制造豁免）。
+	if got := canonicalEvidenceFamily("responses_basic"); got != "protocol_basic" {
+		t.Fatalf("responses_basic = %q", got)
+	}
+	if got := canonicalEvidenceFamily("responses_stream"); got != "protocol_stream" {
+		t.Fatalf("responses_stream = %q", got)
+	}
+	if got := canonicalEvidenceFamily(" trusted_comparison.protocol_basic "); got != "trusted_comparison.protocol_basic" {
+		t.Fatalf("retired comparison family must not be remapped: %q", got)
 	}
 }

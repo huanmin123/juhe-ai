@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
 
@@ -16,13 +17,15 @@ import (
 // source that creates a task must persist all scope and policy references;
 // the executor never reloads a mutable global policy by itself. OwnerID is a
 // per-claim lease token (<instanceID>#claim-<random>), not a bare instance ID.
+// 2026-12-18 单档契约（设计 §5.2）：profile/timeoutPenaltyEnabled 随档位与
+// 超时处罚开关退役删除；probeSetVersion 不再是新 payload 的组成（存量入队
+// payload 冻结的旧键经 json.Unmarshal 忽略，执行恒用当前常量）。
 type ScheduledPayload struct {
 	SystemAccountID         string `json:"systemAccountId"`
 	ActorSystemAccountID    string `json:"actorSystemAccountId"`
 	TargetType              string `json:"targetType"`
 	TargetID                string `json:"targetId"`
 	Model                   string `json:"model"`
-	Profile                 string `json:"profile"`
 	ProviderCode            string `json:"providerCode"`
 	Threshold               int    `json:"threshold"`
 	PenaltyAction           string `json:"penaltyAction"`
@@ -31,7 +34,6 @@ type ScheduledPayload struct {
 	SourceConfigRevision    string `json:"sourceConfigRevision,omitempty"`
 	SourceDispatchRevision  int64  `json:"sourceDispatchRevision,omitempty"`
 	PolicyRevision          string `json:"policyRevision"`
-	ProbeSetVersion         string `json:"probeSetVersion"`
 	IdentityKey             string `json:"identityKey"`
 	ScheduleID              string `json:"scheduleId"`
 	OwnerID                 string `json:"ownerId,omitempty"`
@@ -44,10 +46,6 @@ type ScheduledPayload struct {
 	// 行冻结进 payload，运行中题目被删/被驳回只影响后续运行；本份 payload
 	// 的解析结果不受影响（不可变契约）。空 = 不执行题库家族。
 	CustomQuestionIds []string `json:"customQuestionIds,omitempty"`
-	// TimeoutPenaltyEnabled 是 claim 时从 schedule 行冻结的超时处罚开关：
-	// 开启后检测环节超时按该环节失败计分/处罚；默认关闭（omitempty）维持
-	// 现状。恢复 payload（quality_recovery）不携带本开关。
-	TimeoutPenaltyEnabled bool `json:"timeoutPenaltyEnabled,omitempty"`
 	// LeaseSeconds 是 claim 时冻结的本行业务租约秒数（统一租约口径，所有行
 	// 同值；题库配置不再放大租约）。执行器按 lease/3 周期续租，每次续租使用
 	// 初始租约长度推进 lease_until；属主围栏释放（SchedulerLeaseReleaser）
@@ -77,20 +75,22 @@ type FailedRunRecorder interface {
 
 // buildFailureRunRecord freezes the payload's scope into a failed-run row.
 // triggerKind keeps the leased kind (scheduled / quality_recovery) so run
-// history stays attributable to the owning scheduler family.
+// history stays attributable to the owning scheduler family. run 行 profile
+// 恒写当前单档值、probe_set_version 恒写当前常量（设计 §5.2/§7：存量
+// payload 冻结的旧值不读取，避免版本号与实际执行集不符）。
 func buildFailureRunRecord(runID string, kind SchedulerKind, payload ScheduledPayload, cause error, now time.Time) RunRecord {
-	summary := map[string]any{"targetType": payload.TargetType, "targetId": payload.TargetID, "model": payload.Model, "profile": payload.Profile, "configRevision": payload.ConfigRevision, "sourceConfigRevision": payload.SourceConfigRevision, "policyRevision": payload.PolicyRevision, "probeSetVersion": payload.ProbeSetVersion}
+	summary := map[string]any{"targetType": payload.TargetType, "targetId": payload.TargetID, "model": payload.Model, "configRevision": payload.ConfigRevision, "sourceConfigRevision": payload.SourceConfigRevision, "policyRevision": payload.PolicyRevision}
 	if payload.ScheduleID != "" {
 		summary["scheduleId"] = payload.ScheduleID
 	}
-	policy := map[string]any{"revision": payload.PolicyRevision, "threshold": payload.Threshold, "action": payload.PenaltyAction, "recoveryIntervalMinutes": payload.RecoveryIntervalMinutes, "timeoutPenaltyEnabled": payload.TimeoutPenaltyEnabled}
+	policy := map[string]any{"revision": payload.PolicyRevision, "threshold": payload.Threshold, "action": payload.PenaltyAction, "recoveryIntervalMinutes": payload.RecoveryIntervalMinutes}
 	request, _ := json.Marshal(summary)
 	policySnapshot, _ := json.Marshal(policy)
 	accountID := ""
 	if payload.TargetType == "account" {
 		accountID = payload.TargetID
 	}
-	return RunRecord{ID: runID, SystemAccountID: payload.SystemAccountID, ActorSystemAccountID: payload.ActorSystemAccountID, ProviderCode: payload.ProviderCode, TargetType: payload.TargetType, TargetID: payload.TargetID, AccountID: accountID, Model: payload.Model, Profile: payload.Profile, TriggerKind: string(kind), ScheduleID: payload.ScheduleID, ProbeSetVersion: payload.ProbeSetVersion, RequestSummary: request, PolicySnapshot: policySnapshot, StartedAt: now}
+	return RunRecord{ID: runID, SystemAccountID: payload.SystemAccountID, ActorSystemAccountID: payload.ActorSystemAccountID, ProviderCode: payload.ProviderCode, TargetType: payload.TargetType, TargetID: payload.TargetID, AccountID: accountID, Model: payload.Model, Profile: "standard", TriggerKind: string(kind), ScheduleID: payload.ScheduleID, ProbeSetVersion: modelcheckprotocol.ProbeSetVersion, RequestSummary: request, PolicySnapshot: policySnapshot, StartedAt: now}
 }
 
 // RecoveryPayload 的 OwnerID 是 claim 级属主 token（<实例 OwnerID>#claim-
@@ -214,7 +214,7 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	if err := json.Unmarshal(task.Payload, &payload); err != nil {
 		return fmt.Errorf("decode J3b scheduler payload: %w", err)
 	}
-	if strings.TrimSpace(payload.SystemAccountID) == "" || strings.TrimSpace(payload.ActorSystemAccountID) == "" || strings.TrimSpace(payload.TargetType) == "" || strings.TrimSpace(payload.TargetID) == "" || strings.TrimSpace(payload.Model) == "" || strings.TrimSpace(payload.Profile) == "" || strings.TrimSpace(payload.ProviderCode) == "" || strings.TrimSpace(payload.ConfigRevision) == "" || payload.DispatchRevision < 1 || strings.TrimSpace(payload.SourceConfigRevision) == "" || payload.SourceDispatchRevision < 1 || strings.TrimSpace(payload.PolicyRevision) == "" || strings.TrimSpace(payload.ProbeSetVersion) == "" || strings.TrimSpace(payload.IdentityKey) == "" || (payload.PenaltyAction != "disable" && payload.PenaltyAction != "fallback" && payload.PenaltyAction != "quality_isolate") || payload.Threshold < 40 || payload.Threshold > 100 {
+	if strings.TrimSpace(payload.SystemAccountID) == "" || strings.TrimSpace(payload.ActorSystemAccountID) == "" || strings.TrimSpace(payload.TargetType) == "" || strings.TrimSpace(payload.TargetID) == "" || strings.TrimSpace(payload.Model) == "" || strings.TrimSpace(payload.ProviderCode) == "" || strings.TrimSpace(payload.ConfigRevision) == "" || payload.DispatchRevision < 1 || strings.TrimSpace(payload.SourceConfigRevision) == "" || payload.SourceDispatchRevision < 1 || strings.TrimSpace(payload.PolicyRevision) == "" || strings.TrimSpace(payload.IdentityKey) == "" || (payload.PenaltyAction != "disable" && payload.PenaltyAction != "fallback" && payload.PenaltyAction != "quality_isolate") || payload.Threshold < 40 || payload.Threshold > 100 {
 		return errors.New("J3b scheduler payload scope or policy snapshot is incomplete")
 	}
 	if task.Kind == SchedulerScheduled && (e.Scheduled == nil || strings.TrimSpace(payload.OwnerID) == "" || payload.ScheduleRevision < 1 || payload.IntervalMinutes < 1) {
@@ -278,7 +278,6 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	request.TargetType = payload.TargetType
 	request.TargetID = payload.TargetID
 	request.Model = payload.Model
-	request.Profile = payload.Profile
 	request.ProviderCode = payload.ProviderCode
 	request.Threshold = payload.Threshold
 	request.PenaltyAction = payload.PenaltyAction
@@ -288,13 +287,11 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	request.SourceConfigRevision = payload.SourceConfigRevision
 	request.SourceDispatchRevision = payload.SourceDispatchRevision
 	request.PolicyRevision = payload.PolicyRevision
-	request.ProbeSetVersion = payload.ProbeSetVersion
 	request.IdentityKey = payload.IdentityKey
 	// 题库配置随 payload 冻结传递（scheduled 与 quality_recovery 同源同语义）。
+	// 档位与超时处罚开关随单档契约退役；payload 中冻结的 probeSetVersion
+	// 旧值不读取，run 行由 runtime 恒写当前常量（设计 §7）。
 	request.CustomQuestionIds = payload.CustomQuestionIds
-	// 超时处罚开关只由 scheduled payload 携带；恢复 payload 不携带（零值
-	// false），与"恢复运行不改写处罚语义"的既有契约一致。
-	request.TimeoutPenaltyEnabled = payload.TimeoutPenaltyEnabled
 	// Runtime.Run has no whole-run deadline: the shared model-check phase
 	// budgets own its lifetime, while the renewal loop keeps the Business lease
 	// alive. Terminal writes below use the original scheduler ctx so a canceled
@@ -363,13 +360,14 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	return nil
 }
 
-// runResultRecoveryEligible is the unified quick/full quality-isolation
+// runResultRecoveryEligible is the unified single-standard quality-isolation
 // recovery boundary: status completed (checked by caller first), not
 // modelCheckUnverified, level neither unavailable nor suspicious, no
-// hardQualityFailure, and a complete available custom-quiz score meeting the
-// frozen threshold. Auxiliary evidenceFormed/trustFormed no longer gates
-// recovery; every one of the six durable keys is required (missing keys are
-// fail-closed).
+// hardQualityFailure, and a complete available composite score (ScoreBasis is
+// always "composite" when scored; the question bank is the only quality score
+// source) meeting the frozen threshold. Auxiliary evidenceFormed/trustFormed
+// no longer gates recovery; every one of the six durable keys is required
+// (missing keys are fail-closed).
 func runResultRecoveryEligible(result RunResult, threshold int) bool {
 	if threshold < 40 || threshold > 100 {
 		return false

@@ -55,11 +55,11 @@ func (t *quizRetryTransport) RoundTrip(request *http.Request) (*http.Response, e
 
 func quizRetrySuite(transport *quizRetryTransport) Suite {
 	return Suite{
-		Endpoint: "https://quiz.example",
-		Client:   &http.Client{Transport: transport},
-		Model:    "quiz-test-model",
-		Profile:  "quick",
-		Protocol: modelcheckprotocol.ProtocolOpenAIChat,
+		Endpoint:     "https://quiz.example",
+		Client:       &http.Client{Transport: transport},
+		Model:        "quiz-test-model",
+		Protocol:     modelcheckprotocol.ProtocolOpenAIChat,
+		EndpointMode: modelcheckprotocol.EndpointModeChatSSE,
 		Retry: RetryOptions{
 			Policy: TimeoutPolicy{
 				FirstResponse: time.Second,

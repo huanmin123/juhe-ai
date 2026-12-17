@@ -12,23 +12,13 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
-// ModelCheckOptions 返回模型检测页静态档位摘要。项目已无内置模型目录：
-// 不返回 supportedModels/defaultModel 或任何全局模型清单，只提供档位文案
-// （题库唯一质量分口径）、固定缺省档位 quick 与可信对比摘要。模型候选只能
-// 经 ListAccountOptions（accountId 定点补拉）按账户 exact 支持项解析。
+// ModelCheckOptions 返回模型检测页静态摘要。2026-12-18 综合计分与单档检测
+// 契约（设计 §5.1）：单一档 standard 仅后端内部值，档位文案、缺省档位与
+// 可信对比摘要随双档/开关/可信对比退役删除，响应体恒为空对象。项目已无内
+// 置模型目录：不返回 supportedModels/defaultModel 或任何全局模型清单；模型
+// 候选只能经 ListAccountOptions（accountId 定点补拉）按账户 exact 支持项解析。
 func (s *BusinessTargetSource) ModelCheckOptions() ModelCheckOptions {
-	return ModelCheckOptions{
-		SupportedProfiles: []ModelCheckSupportedOption{
-			{Value: "quick", Label: "快速检测", Description: "轻量通用文本辅助探针与题库；未配置题库时不产生质量分"},
-			{Value: "full", Label: "深度检测", Description: "完整通用辅助探针、采样统计与可信对比；题库仍为唯一质量分"},
-		},
-		DefaultProfile: "quick",
-		TrustedComparison: map[string]any{
-			"enabledByDefault": false,
-			"available":        true,
-			"message":          "可信对比默认关闭；选择一个同连接同协议且你信任的可用账户后，会额外消耗该账户额度",
-		},
-	}
+	return ModelCheckOptions{}
 }
 
 // ListAccountOptions reads only accounts eligible for the requested purpose.
@@ -340,7 +330,8 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 		}
 		if options.AccountID != "" {
 			// 支持模型读物理 source 账户；检测协议读授权实例账户的
-			// health_check_endpoint_mode，与 run 门的 validateCredentialEndpointMode
+			// health_check_endpoint_mode（固定流式契约下协议派生与 JSON/SSE
+			// 形态无关），与 run 门的 validateCredentialEndpointMode
 			// （business_source.go Resolve）同源，避免 options 与执行两侧判定分歧。
 			models, err := s.configuredModelCheckModels(ctx, candidate.sourceID, option.ID)
 			if err != nil {

@@ -138,11 +138,9 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 			account_id text,
 			model text,
 			interval_minutes int,
-			profile text,
 			penalty_threshold int,
 			penalty_action text,
 			recovery_interval_minutes int,
-			timeout_penalty_enabled boolean NOT NULL DEFAULT false,
 			custom_question_ids text,
 			enabled int,
 			next_run_at text,
@@ -163,7 +161,6 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 			config_source text,
 			config_source_id text,
 			policy_revision int,
-			profile text,
 			penalty_threshold int,
 			recovery_interval_minutes int,
 			recovery_model text,
@@ -189,8 +186,8 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 func w15bScheduleRow(t *testing.T, db *sql.DB, id, accountID, nextRunAt string, enabled int) {
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO juhe_business.model_quality_schedules
-		(id, revision, system_account_id, account_id, model, interval_minutes, profile, penalty_threshold, penalty_action, recovery_interval_minutes, enabled, next_run_at, updated_at)
-		VALUES ($1, 1, 'sys-w15b', $2, 'gpt-w15b', 10, 'quick', 70, 'quality_isolate', 10, $3, $4, $5)`,
+		(id, revision, system_account_id, account_id, model, interval_minutes, penalty_threshold, penalty_action, recovery_interval_minutes, enabled, next_run_at, updated_at)
+		VALUES ($1, 1, 'sys-w15b', $2, 'gpt-w15b', 10, 70, 'quality_isolate', 10, $3, $4, $5)`,
 		id, accountID, enabled, nextRunAt, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		t.Fatalf("种子计划行失败: %v", err)
@@ -306,8 +303,8 @@ func TestW15BClaimQualityRecoveryDueRowsUnderPgx(t *testing.T) {
 	}
 	for _, enforcement := range enforcements {
 		if _, err := db.Exec(`INSERT INTO juhe_business.account_quality_enforcements
-			(account_id, system_account_id, enforcement_id, generation, state, action, config_source, config_source_id, policy_revision, profile, penalty_threshold, recovery_interval_minutes, recovery_due_at, account_config_revision, updated_at)
-			VALUES ($1, 'sys-w15b', $2, 2, 'active', 'quality_isolate', '', '', 1, 'quick', 70, 10, $3, 3, $4)`,
+			(account_id, system_account_id, enforcement_id, generation, state, action, config_source, config_source_id, policy_revision, penalty_threshold, recovery_interval_minutes, recovery_due_at, account_config_revision, updated_at)
+			VALUES ($1, 'sys-w15b', $2, 2, 'active', 'quality_isolate', '', '', 1, 70, 10, $3, 3, $4)`,
 			enforcement.account, enforcement.id, enforcement.dueAt, stamp); err != nil {
 			t.Fatalf("种子处罚行失败: %v", err)
 		}

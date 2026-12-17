@@ -37,6 +37,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -44,12 +45,16 @@ import (
 // 词汇表：与 gateway / 前端 model-checks 的取值域逐字对齐（改这里必须同步
 // frontend/src/types/domain/model-checks.ts 与 gateway modelcheckowner 的校验）。
 const (
-	chatCodexQuickProbeSet  = "multi-provider-model-check-quick-v5-question-bank"
-	chatCodexFullProbeSet   = "multi-provider-model-check-v7-question-bank"
-	chatCodexFeatureVersion = "identity-features-v2-seven-categories"
-	chatCodexIdentityProbe  = "generated-canary-v2-seven-categories"
-	chatCodexTrustScopeKey  = "model-trust-observation-aggregation"
-	chatCodexTrustOwnerID   = "mockdata_owner_local"
+	chatCodexQuickProbeSet = "multi-provider-model-check-quick-v5-question-bank"
+	chatCodexFullProbeSet  = "multi-provider-model-check-v7-question-bank"
+	// chatCodexStandardProbeSet 是 revision 49 起唯一执行档 standard 的探针集
+	// 版本（模型检测综合计分与单档检测设计 §4.1）；上面两个历史常量仅供
+	// 历史 quick / full 样本行保持原值（历史不回填）。
+	chatCodexStandardProbeSet = "multi-provider-model-check-v8-composite"
+	chatCodexFeatureVersion   = "identity-features-v2-seven-categories"
+	chatCodexIdentityProbe    = "generated-canary-v2-seven-categories"
+	chatCodexTrustScopeKey    = "model-trust-observation-aggregation"
+	chatCodexTrustOwnerID     = "mockdata_owner_local"
 	// chatCodexQuizQuestionLimit 是一次运行绑定的题目上限：检查项、resultSummary
 	// 的 customQuiz 与 policy_snapshot.customQuestionIds 都用它，保证三处一致。
 	chatCodexQuizQuestionLimit = 3
@@ -484,6 +489,11 @@ type chatCodexRunSeed struct {
 	ageHours   int
 	accountIdx int
 	items      []chatCodexItemSeed
+	// endpointMode 覆盖 request_summary 的 endpointMode / upstreamEndpointMode
+	//（revision 49 起模型检测固定以账户协议的流式形态执行，run 行不再记录
+	// 账户检查形态本身）；空值保持账户的 health_check_endpoint_mode（历史
+	// 样本行原样保留）。
+	endpointMode string
 	// quiz 为真时把已审核题目追加为 custom_quiz 检查项（与
 	// resultSummary.customQuiz、policy_snapshot.customQuestionIds 同一批）。
 	quiz         bool
@@ -525,7 +535,10 @@ var chatCodexObservationSamples = []chatCodexObservationSeed{
 	},
 }
 
-// chatCodexRunMatrix 是「快速 / 深度 × 运行中 / 已完成 / 失败 / 已取消」矩阵。
+// chatCodexRunMatrix 是「快速 / 深度 × 运行中 / 已完成 / 失败 / 已取消」矩阵，
+// 末尾追加一行 revision 49 单档 standard 样本（新契约执行集：基础门 + 流式 +
+// 身份三族 + 行为 4 题，无 stability / usage_shape / 采样 / 对照项；计分项
+// evidence 带 deductionWeight / deducted，综合分 = 题库分 − 辅助扣分）。
 // ageHours 让运行落在最近两天里（小时健康样本因此跨天），并让同一账户的
 // (account_id, stat_hour) 主键不冲突。
 var chatCodexRunMatrix = []chatCodexRunSeed{
@@ -624,6 +637,32 @@ var chatCodexRunMatrix = []chatCodexRunSeed{
 	{
 		key: "full_canceled", profile: "full", status: "canceled", level: "unavailable", score: 0,
 		message: "深度检测被取消", ageHours: 56, accountIdx: 1,
+	},
+	{
+		// revision 49 单档 standard 样本（模型检测综合计分与单档检测设计
+		// §4.1/§4.2）：执行集按新契约（基础门、流式、自报、提取、锚点、行为
+		// 4 题；无 stability / usage_shape / 采样 / 对照项）；endpoint_mode 用
+		// 流式形态（固定 SSE 执行）；计分项 evidence 带 deductionWeight /
+		// deducted（题库分 100 − 自报 failed 扣 4 − 行为 warning 扣 2 = 综合
+		// 94，likely）；quality_decision 按 composite 口径（无超时键，带
+		// quizScore / auxDeduction）。
+		key: "standard_completed", profile: "standard", status: "completed", level: "likely", score: 94,
+		message: "标准检测完成：题库满分，自报失败与行为告警按综合扣分", ageHours: 63, accountIdx: 0,
+		endpointMode: "messages_sse", quiz: true,
+		items: []chatCodexItemSeed{
+			{key: "protocol_basic", typ: "protocol_basic", status: "passed", score: 0, maxScore: 0, duration: 840,
+				evidence: map[string]any{"success": true, "responseModel": chatCodexFallbackModel}},
+			{key: "protocol_stream", typ: "protocol_stream", status: "passed", score: 0, maxScore: 0, duration: 890,
+				evidence: map[string]any{"success": true, "responseModel": chatCodexFallbackModel, "deductionWeight": 4, "deducted": 0}},
+			{key: "identity_selfreport", typ: "identity_selfreport", status: "failed", score: 0, maxScore: 0, duration: 770,
+				evidence: map[string]any{"success": false, "deductionWeight": 4, "deducted": 4}},
+			{key: "identity_extraction", typ: "identity_extraction", status: "passed", score: 0, maxScore: 0, duration: 810,
+				evidence: map[string]any{"success": true, "deductionWeight": 4, "deducted": 0}},
+			{key: "identity_anchor", typ: "identity_anchor", status: "passed", score: 0, maxScore: 0, duration: 850,
+				evidence: map[string]any{"success": true, "deductionWeight": 4, "deducted": 0}},
+			{key: "behavior_probe", typ: "behavior_probe", status: "warning", score: 0, maxScore: 0, duration: 1270,
+				evidence: map[string]any{"success": false, "deductionWeight": 4, "deducted": 2}},
+		},
 	},
 }
 
@@ -735,13 +774,11 @@ func writeModelCheckRuns(w *chatCodexWriter, tx *sql.Tx, resources chatCodexReso
 		if seed.profile == "full" {
 			probeSet = chatCodexFullProbeSet
 		}
+		if seed.profile == "standard" {
+			probeSet = chatCodexStandardProbeSet
+		}
 		startedAt := now.Add(-time.Duration(seed.ageHours)*time.Hour - 4*time.Minute)
 		finishedAt := startedAt.Add(3 * time.Minute)
-		trusted := 0
-		trustedAvailable := 0
-		if seed.trusted {
-			trusted, trustedAvailable = 1, 1
-		}
 		// 运行中：finished/duration/同步状态必须留空（页面据此显示执行中）；
 		// 终态：写入结束时间、耗时与（已完成运行的）健康同步结果。
 		var finished any
@@ -769,7 +806,9 @@ func writeModelCheckRuns(w *chatCodexWriter, tx *sql.Tx, resources chatCodexReso
 			"account_id": account.ID, "group_id": chatCodexNullable(account.GroupID),
 			"api_key_id": chatCodexNullable(chatCodexKeyIDFor(resources, account.Owner)),
 			"model":      account.Model, "profile": seed.profile, "trigger_kind": "manual", "schedule_id": nil,
-			"trusted_comparison_enabled": trusted, "trusted_comparison_available": trustedAvailable,
+			// trusted_comparison_enabled / trusted_comparison_available 两列已随
+			// revision 49 退役（设计 §5.2），run 行不再写；历史样本的对照快照
+			// 只保留在 request_summary_json.trustedComparison 里。
 			"status": seed.status, "level": seed.level, "score": seed.score, "max_score": maxScore,
 			"message": seed.message, "request_summary_json": chatCodexRequestSummary(seed, account, probeSet),
 			"result_summary_json": resultSummary, "policy_snapshot_json": chatCodexPolicySnapshot(resources),
@@ -799,14 +838,21 @@ func chatCodexKeyIDFor(resources chatCodexResources, owner string) string {
 }
 
 // chatCodexRequestSummary 复刻 runtime 的 request_summary 快照形状。
+// endpointMode / upstreamEndpointMode 默认取账户检查形态（历史样本行原样）；
+// revision 49 起模型检测固定以流式形态执行，standard 样本用 seed.endpointMode
+// 覆盖为实际执行的流式形态。
 func chatCodexRequestSummary(seed chatCodexRunSeed, account chatCodexAccount, probeSet string) string {
+	endpointMode := account.EndpointMode
+	if seed.endpointMode != "" {
+		endpointMode = seed.endpointMode
+	}
 	snapshot := map[string]any{
 		"targetType": "account", "targetId": account.ID, "targetName": account.Name,
 		"targetOwnerSystemAccountId": account.Owner, "groupId": account.GroupID, "model": account.Model,
 		"upstreamModel": account.Model, "profile": seed.profile, "protocol": account.Protocol,
 		"providerProtocolProfileId": account.Profile, "sourceEndpointFamily": chatCodexEndpointFamily,
 		"upstreamProtocol": account.Protocol, "upstreamEndpointFamily": chatCodexEndpointFamily,
-		"endpointMode": account.EndpointMode, "upstreamEndpointMode": account.EndpointMode,
+		"endpointMode": endpointMode, "upstreamEndpointMode": endpointMode,
 		"credentialType": "api_key", "upstreamAdapter": "openai-responses", "endpointFingerprint": "mockdata-endpoint",
 		"probeSetVersion": probeSet, "traceId": CleanupTracePrefix + "model-check-" + seed.key,
 		"configRevision": "1", "sourceConfigRevision": "1", "sourceDispatchRevision": 1,
@@ -899,10 +945,60 @@ func chatCodexResultSummary(seed chatCodexRunSeed, resources chatCodexResources)
 	if seed.profile == "full" && seed.status == "completed" {
 		summary["trustReport"] = chatCodexTrustReport(seed, resources)
 	}
-	if quiz, ok := chatCodexQuizSummary(resources); ok && seed.quiz && seed.status == "completed" {
+	// 综合计分投影（模型检测综合计分与单档检测设计 §5.1）：standard 有分样本
+	// 携带 resultSummary.auxiliaryScore（形状与运行时 auxiliaryScoreProjection
+	// 逐字一致）；历史 quick / full 样本不写该键，维持历史口径（历史运行无该键）。
+	if seed.profile == "standard" && scoreAvailable {
+		summary["auxiliaryScore"] = chatCodexAuxiliaryScore(seed)
+	}
+	if quiz, ok := chatCodexQuizSummary(seed, resources); ok && seed.quiz && seed.status == "completed" {
 		summary["customQuiz"] = quiz
 	}
 	return string(chatCodexMustJSON(summary))
+}
+
+// chatCodexAuxiliaryScore 复刻 resultSummary.auxiliaryScore（gateway
+// modelcheckowner 的 auxiliaryScoreProjection）：{deduction, maxDeduction: 20,
+// items: [{kind, status, weight, deducted}]}。逐项明细从种子检查项的
+// deductionWeight / deducted 证据派生，只收综合计分辅助族（含 deducted=0 的
+// 通过项——运行时投影与前端解析均保留全量明细，展示层自行过滤扣分项），按
+// kind 稳定排序，扣分合计封顶 20，保证与运行时投影形状与数值逐字一致。
+func chatCodexAuxiliaryScore(seed chatCodexRunSeed) map[string]any {
+	scoringKinds := map[string]bool{
+		"protocol_stream": true, "responses_stream": true, "identity_selfreport": true,
+		"identity_extraction": true, "identity_anchor": true, "behavior_probe": true,
+	}
+	type auxiliaryDetail struct {
+		kind     string
+		status   string
+		weight   int
+		deducted int
+	}
+	deduction := 0
+	details := make([]auxiliaryDetail, 0, len(seed.items))
+	for _, item := range seed.items {
+		if !scoringKinds[item.typ] {
+			continue
+		}
+		weight, deducted := 0, 0
+		if value, ok := item.evidence["deductionWeight"].(int); ok {
+			weight = value
+		}
+		if value, ok := item.evidence["deducted"].(int); ok {
+			deducted = value
+		}
+		deduction += deducted
+		details = append(details, auxiliaryDetail{kind: item.typ, status: item.status, weight: weight, deducted: deducted})
+	}
+	if deduction > 20 {
+		deduction = 20
+	}
+	sort.SliceStable(details, func(left, right int) bool { return details[left].kind < details[right].kind })
+	items := make([]map[string]any, 0, len(details))
+	for _, detail := range details {
+		items = append(items, map[string]any{"kind": detail.kind, "status": detail.status, "weight": detail.weight, "deducted": detail.deducted})
+	}
+	return map[string]any{"deduction": deduction, "maxDeduction": 20, "items": items}
 }
 
 // chatCodexTrustReport 构造深度样本的可信报告（形状与计划「TrustReport 移除
@@ -921,10 +1017,12 @@ func chatCodexTrustReport(seed chatCodexRunSeed, resources chatCodexResources) m
 	}
 }
 
-// chatCodexQuizSummary 复刻新版 resultSummary.customQuiz：题库是唯一质量分
-// 来源，本题样本全部通过，score=100；没有已审核题目时返回 false，运行照常
-// 落库但页面不展示题库环节。
-func chatCodexQuizSummary(resources chatCodexResources) (map[string]any, bool) {
+// chatCodexQuizSummary 复刻 resultSummary.customQuiz：题库分来源（历史 quick /
+// full 样本 scoreBasis=custom_quiz、standard 样本 scoreBasis=composite），本题
+// 样本全部通过，score=100；没有已审核题目时返回 false，运行照常落库但页面
+// 不展示题库环节。timeoutPenalizedUnjudgedCount 只由历史样本行保留（超时处罚
+// 开关已随 revision 49 退役，standard 行不再产出该键，历史值只读展示）。
+func chatCodexQuizSummary(seed chatCodexRunSeed, resources chatCodexResources) (map[string]any, bool) {
 	questions := chatCodexQuizQuestions(resources)
 	if len(questions) == 0 {
 		return nil, false
@@ -936,17 +1034,26 @@ func chatCodexQuizSummary(resources chatCodexResources) (map[string]any, bool) {
 			"reason": CleanupNamePrefix + "回答命中关键点", "excludedFromScoring": false,
 		})
 	}
-	return map[string]any{
+	quiz := map[string]any{
 		"enabled": true, "executed": true, "scoreAvailable": true, "scoreComplete": true,
 		"configuredCount": len(questions), "judgedCount": len(questions),
 		"passedCount": len(questions), "failedCount": 0, "unjudgedCount": 0,
-		"timeoutPenalizedUnjudgedCount": 0, "score": 100, "items": items,
-	}, true
+		"score": 100, "items": items,
+	}
+	if seed.profile != "standard" {
+		quiz["timeoutPenalizedUnjudgedCount"] = 0
+	}
+	return quiz, true
 }
 
 // chatCodexQualityDecision 复刻 quality_decision v2 形状（判定与运行状态一致）。
-// 有分运行写 score 数值、scoreBasis=custom_quiz；无分/未完成运行 score 为
-// null、scoreBasis 为空串。样本分数达标，因此全部走 not_triggered 分支。
+// 有分运行写 score 数值：历史 quick / full 样本 scoreBasis=custom_quiz，standard
+// 样本 scoreBasis=composite（score = quizScore − auxDeduction，quizScore /
+// auxDeduction 数值从 resultSummary 自取保证自洽）；无分/未完成运行 score 为
+// null、scoreBasis 为空串。三个超时键（timeoutPenaltyEnabled /
+// timeoutCoreUnavailableException / timeoutPenaltyTriggered）只由历史样本行
+// 保留（超时处罚开关已随 revision 49 退役，standard 行不再产出，历史值只读
+// 展示）。样本分数达标，因此全部走 not_triggered 分支。
 func chatCodexQualityDecision(seed chatCodexRunSeed, resultSummary string, now time.Time) string {
 	if seed.status == "running" {
 		return "{}"
@@ -967,7 +1074,11 @@ func chatCodexQualityDecision(seed chatCodexRunSeed, resultSummary string, now t
 	scoreBasis := ""
 	if scoreAvailable {
 		decisionScore = seed.score
-		scoreBasis = "custom_quiz"
+		if seed.profile == "standard" {
+			scoreBasis = "composite"
+		} else {
+			scoreBasis = "custom_quiz"
+		}
 	}
 	decision := map[string]any{
 		"evidenceFormed": seed.status == "completed", "trustFormed": seed.status == "completed",
@@ -985,6 +1096,13 @@ func chatCodexQualityDecision(seed chatCodexRunSeed, resultSummary string, now t
 		"message": decisionMessage, "decidedAt": chatCodexStamp(finishedAt),
 		"healthSyncResult": nil, "healthStatHour": nil,
 	}
+	if seed.profile == "standard" {
+		delete(decision, "timeoutPenaltyEnabled")
+		delete(decision, "timeoutCoreUnavailableException")
+		delete(decision, "timeoutPenaltyTriggered")
+		decision["quizScore"] = standardQuizScore(summary)
+		decision["auxDeduction"] = standardAuxDeduction(summary)
+	}
 	if seed.status == "completed" {
 		decision["healthSyncResult"] = "applied"
 		decision["healthStatHour"] = healthStatHour
@@ -994,6 +1112,44 @@ func chatCodexQualityDecision(seed chatCodexRunSeed, resultSummary string, now t
 	}
 	decision["result"] = "not_triggered"
 	return string(chatCodexMustJSON(decision))
+}
+
+// standardQuizScore / standardAuxDeduction 从 resultSummary 自取 composite 口径
+// 的题库分（customQuiz.score）与辅助扣分合计（逐 evaluation evidence.deducted
+// 求和），保证 quality_decision 的 score = quizScore − auxDeduction 与运行摘
+// 要数值自洽（模型检测综合计分与单档检测设计 §4.2）。
+func standardQuizScore(summary map[string]any) any {
+	quiz, ok := summary["customQuiz"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	score, ok := quiz["score"].(float64)
+	if !ok {
+		return nil
+	}
+	return int(score)
+}
+
+func standardAuxDeduction(summary map[string]any) int {
+	deduction := 0
+	evaluations, ok := summary["evaluations"].([]any)
+	if !ok {
+		return deduction
+	}
+	for _, entry := range evaluations {
+		evaluation, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		evidence, ok := evaluation["evidence"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if deducted, ok := evidence["deducted"].(float64); ok {
+			deduction += int(deducted)
+		}
+	}
+	return deduction
 }
 
 // writeModelCheckItems 写检查项：已完成 / 失败 / 取消的运行才有项，运行中没有
@@ -1250,7 +1406,9 @@ func writeAccountQualityHealthHourly(w *chatCodexWriter, tx *sql.Tx, resources c
 		columns := map[string]any{
 			"account_id": account.ID, "system_account_id": account.Owner, "provider_code": account.Provider,
 			"stat_hour": observedAt.UTC().Format("2006-01-02T15"), "observed_at": chatCodexStamp(observedAt),
-			"model_check_run_id": chatCodexRunID(seed.key), "model": account.Model, "profile": seed.profile,
+			"model_check_run_id": chatCodexRunID(seed.key), "model": account.Model,
+			// profile 列已随 revision 49 退役（设计 §5.2），小时健康行不再写；
+			// PK 仍是 (account_id, stat_hour)。
 			"score": seed.score, "threshold": 70, "level": seed.level,
 			"error_code": nil, "error_message": nil, "updated_at": chatCodexStamp(observedAt),
 		}

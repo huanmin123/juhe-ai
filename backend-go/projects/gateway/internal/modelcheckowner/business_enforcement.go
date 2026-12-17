@@ -33,15 +33,11 @@ func (a *BusinessEnforcementApplier) Apply(ctx context.Context, input QualityEnf
 	}
 	// 硬失败（undeclared_mismatch 等显式质量门）独立于分数触发处罚：仅当
 	// 分数达标且无硬失败时才判定为非法输入，避免"96 分+硬失败"被拒绝。
-	// 超时处罚窄标志（TimeoutCoreUnavailableException：超时开关开启且
-	// level=unavailable 且目标侧核心协议超时终态证据成立，quality_decision_
-	// json 持久化键 timeoutCoreUnavailableException 的唯一处罚资格输入）同样
-	// 独立于分数：unavailable 主场景核心超时后分数可能无分或达标且无硬失败
-	// ——不豁免该组合会让核心超时例外处罚永不生效。审计布尔
-	// timeoutPenaltyTriggered 与普通无分/unavailable 非例外输入不豁免：
-	// 无分不得当低分，unavailable 仅在窄标志成立时可处罚。
+	// 超时处罚开关退役（设计 §4.6，AC-07）：unavailable 一律不处罚，
+	// TimeoutCoreUnavailableException 处罚资格输入随之删除；普通无分/
+	// unavailable 输入不豁免：无分不得当低分。
 	scoreFailure := input.ScoreAvailable && input.Score < input.Threshold
-	if strings.TrimSpace(input.AccountID) == "" || strings.TrimSpace(input.SystemAccountID) == "" || strings.TrimSpace(input.RunID) == "" || strings.TrimSpace(input.Action) == "" || input.Threshold < 40 || input.Threshold > 100 || (!scoreFailure && !input.HardQualityFailure && !input.TimeoutCoreUnavailableException) || input.RecoveryIntervalMinutes < 10 || input.RecoveryIntervalMinutes > 10080 {
+	if strings.TrimSpace(input.AccountID) == "" || strings.TrimSpace(input.SystemAccountID) == "" || strings.TrimSpace(input.RunID) == "" || strings.TrimSpace(input.Action) == "" || input.Threshold < 40 || input.Threshold > 100 || (!scoreFailure && !input.HardQualityFailure) || input.RecoveryIntervalMinutes < 10 || input.RecoveryIntervalMinutes > 10080 {
 		return EnforcementOutcome{}, errors.New("J3b Business enforcement input is invalid")
 	}
 	if input.Action != "disable" && input.Action != "fallback" && input.Action != "quality_isolate" {
@@ -166,8 +162,9 @@ func (a *BusinessEnforcementApplier) Apply(ctx context.Context, input QualityEnf
 	// recovery_model 冻结触发本次处罚的检测模型：恢复调度按它回放探针，
 	// 缺失时才回落账户当前 health_check_supported_model_id 的支持项具体名
 	// （可能已被改配，冻结优先）。
-	enforcement := `INSERT INTO ` + a.table("account_quality_enforcements") + ` (account_id,system_account_id,enforcement_id,generation,state,action,trigger_run_id,config_source,config_source_id,policy_revision,profile,penalty_threshold,recovery_interval_minutes,recovery_model,account_config_revision,before_status,after_status,fallback_was_enabled,super_priority_was_enabled,started_at,recovery_due_at,created_at,updated_at) VALUES (` + a.placeholders(23) + `) ON CONFLICT(account_id) DO UPDATE SET system_account_id=excluded.system_account_id,enforcement_id=excluded.enforcement_id,generation=account_quality_enforcements.generation+1,state='active',action=excluded.action,trigger_run_id=excluded.trigger_run_id,config_source=excluded.config_source,config_source_id=excluded.config_source_id,policy_revision=excluded.policy_revision,profile=excluded.profile,penalty_threshold=excluded.penalty_threshold,recovery_interval_minutes=excluded.recovery_interval_minutes,recovery_model=excluded.recovery_model,account_config_revision=excluded.account_config_revision,before_status=excluded.before_status,after_status=excluded.after_status,fallback_was_enabled=excluded.fallback_was_enabled,super_priority_was_enabled=excluded.super_priority_was_enabled,started_at=excluded.started_at,recovery_due_at=excluded.recovery_due_at,cleared_at=NULL,updated_at=excluded.updated_at`
-	args := []any{input.AccountID, input.SystemAccountID, enforcementID, 1, "active", input.Action, input.RunID, source, sourceID, policyRevision, defaultProfile(input.Profile), input.Threshold, interval, nullable(input.Model), accountRevision, status, newStatus, fallbackEnabled, superPriority, now.Format(time.RFC3339Nano), recoveryDueAt, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)}
+	// profile 列随 revision 49 删除（设计 §5.2）：处罚行不再持久化档位。
+	enforcement := `INSERT INTO ` + a.table("account_quality_enforcements") + ` (account_id,system_account_id,enforcement_id,generation,state,action,trigger_run_id,config_source,config_source_id,policy_revision,penalty_threshold,recovery_interval_minutes,recovery_model,account_config_revision,before_status,after_status,fallback_was_enabled,super_priority_was_enabled,started_at,recovery_due_at,created_at,updated_at) VALUES (` + a.placeholders(22) + `) ON CONFLICT(account_id) DO UPDATE SET system_account_id=excluded.system_account_id,enforcement_id=excluded.enforcement_id,generation=account_quality_enforcements.generation+1,state='active',action=excluded.action,trigger_run_id=excluded.trigger_run_id,config_source=excluded.config_source,config_source_id=excluded.config_source_id,policy_revision=excluded.policy_revision,penalty_threshold=excluded.penalty_threshold,recovery_interval_minutes=excluded.recovery_interval_minutes,recovery_model=excluded.recovery_model,account_config_revision=excluded.account_config_revision,before_status=excluded.before_status,after_status=excluded.after_status,fallback_was_enabled=excluded.fallback_was_enabled,super_priority_was_enabled=excluded.super_priority_was_enabled,started_at=excluded.started_at,recovery_due_at=excluded.recovery_due_at,cleared_at=NULL,updated_at=excluded.updated_at`
+	args := []any{input.AccountID, input.SystemAccountID, enforcementID, 1, "active", input.Action, input.RunID, source, sourceID, policyRevision, input.Threshold, interval, nullable(input.Model), accountRevision, status, newStatus, fallbackEnabled, superPriority, now.Format(time.RFC3339Nano), recoveryDueAt, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)}
 	if _, err := tx.ExecContext(ctx, enforcement, args...); err != nil {
 		return EnforcementOutcome{}, fmt.Errorf("persist J3b Business enforcement: %w", err)
 	}
@@ -203,29 +200,32 @@ func (a *BusinessEnforcementApplier) readEffectiveOutcome(ctx context.Context, t
 	return outcome, nil
 }
 
+// configurationMatches 校验冻结策略快照与当前配置一致。profile 比较随
+// revision 49 删除（设计 §5.2）；无策略行默认比较只保留 revision=0/阈值 70/
+// fallback/恢复周期 10（设计 §4.1）。
 func (a *BusinessEnforcementApplier) configurationMatches(ctx context.Context, tx *sql.Tx, input QualityEnforcement, policyRevision int) (bool, error) {
 	if strings.TrimSpace(input.ScheduleID) != "" {
 		var revision, threshold, recovery int
-		var profile, action, model string
-		err := tx.QueryRowContext(ctx, `SELECT revision,profile,penalty_threshold,penalty_action,recovery_interval_minutes,model FROM `+a.table("model_quality_schedules")+` WHERE id=`+a.placeholder(1)+` AND system_account_id=`+a.placeholder(2)+` AND account_id=`+a.placeholder(3), input.ScheduleID, input.SystemAccountID, input.AccountID).Scan(&revision, &profile, &threshold, &action, &recovery, &model)
+		var action, model string
+		err := tx.QueryRowContext(ctx, `SELECT revision,penalty_threshold,penalty_action,recovery_interval_minutes,model FROM `+a.table("model_quality_schedules")+` WHERE id=`+a.placeholder(1)+` AND system_account_id=`+a.placeholder(2)+` AND account_id=`+a.placeholder(3), input.ScheduleID, input.SystemAccountID, input.AccountID).Scan(&revision, &threshold, &action, &recovery, &model)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		return revision == policyRevision && profile == defaultProfile(input.Profile) && threshold == input.Threshold && action == input.Action && recovery == input.RecoveryIntervalMinutes && (input.Model == "" || model == input.Model), nil
+		return revision == policyRevision && threshold == input.Threshold && action == input.Action && recovery == input.RecoveryIntervalMinutes && (input.Model == "" || model == input.Model), nil
 	}
 	var revision, threshold, recovery int
-	var profile, action string
-	err := tx.QueryRowContext(ctx, `SELECT revision,profile,penalty_threshold,penalty_action,recovery_interval_minutes FROM `+a.table("model_quality_policies")+` WHERE system_account_id=`+a.placeholder(1), input.SystemAccountID).Scan(&revision, &profile, &threshold, &action, &recovery)
+	var action string
+	err := tx.QueryRowContext(ctx, `SELECT revision,penalty_threshold,penalty_action,recovery_interval_minutes FROM `+a.table("model_quality_policies")+` WHERE system_account_id=`+a.placeholder(1), input.SystemAccountID).Scan(&revision, &threshold, &action, &recovery)
 	if errors.Is(err, sql.ErrNoRows) {
-		return policyRevision == 0 && defaultProfile(input.Profile) == "quick" && input.Threshold == 70 && input.Action == "fallback" && input.RecoveryIntervalMinutes == 10, nil
+		return policyRevision == 0 && input.Threshold == 70 && input.Action == "fallback" && input.RecoveryIntervalMinutes == 10, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return revision == policyRevision && profile == defaultProfile(input.Profile) && threshold == input.Threshold && action == input.Action && recovery == input.RecoveryIntervalMinutes, nil
+	return revision == policyRevision && threshold == input.Threshold && action == input.Action && recovery == input.RecoveryIntervalMinutes, nil
 }
 
 func positiveInt(value string) (int, error) {
@@ -242,13 +242,6 @@ func nonNegativeInt(value string) (int, error) {
 		return 0, errors.New("revision must be a non-negative integer")
 	}
 	return parsed, nil
-}
-
-func defaultProfile(profile string) string {
-	if strings.TrimSpace(profile) == "" {
-		return "quick"
-	}
-	return strings.TrimSpace(profile)
 }
 
 func nullableTime(value time.Time, enabled bool) any {

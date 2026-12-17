@@ -140,8 +140,8 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 		t.Fatalf("[%s] 读 schema_state 失败: %v", ref, err)
 	}
 	// applied 是「注册表步骤数」而非 SchemaRevision：revision 序列有断号
-	//（rev7 已随退役删除；14..19、21、24、43、44 为纯 DDL 空号不入账本），
-	// 当前 29 步（revision 28 authz-recipient-consent-governance 为第 17 个
+	//（rev7 已随退役删除；14..19、21、24、43、44、46..48 为纯 DDL 空号不入账本），
+	// 当前 30 步（revision 28 authz-recipient-consent-governance 为第 17 个
 	// 注册步骤，revision 37 account-connector-free-model-names 为第 23 个，
 	// PLAN PLAN-20261125T134956381Z P1/P6；revision 38
 	// account-schema-final-convergence 为第 24 个，revision 39
@@ -149,11 +149,13 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 	// account-protocol-face 为第 26 个，revision 41
 	// account-single-protocol 为第 27 个，revision 42
 	// generic-vendor-seed 为第 28 个，revision 45
-	// accounts-vendor-code-drop 为第 29 个，PLAN-20261208T025611Z）；
+	// accounts-vendor-code-drop 为第 29 个，PLAN-20261208T025611Z；revision 49
+	// model-check-composite-single-profile 为第 30 个，模型检测综合计分与单档
+	// 检测设计 §5.2）；
 	// schema_state 才按最高 revision 落值。与 upgrade_registry_golden 是两处
 	// 独立计数，改任一处必须同步另一处。
-	if applied != 29 || stateRevision != contracts.SchemaRevision {
-		t.Fatalf("[%s] 账本 applied=%d（want 29 步）/ state revision=%d（want %d）",
+	if applied != 30 || stateRevision != contracts.SchemaRevision {
+		t.Fatalf("[%s] 账本 applied=%d（want 30 步）/ state revision=%d（want %d）",
 			ref, applied, stateRevision, contracts.SchemaRevision)
 	}
 	// revision 45（accounts-vendor-code-drop）删列后的存量行可写性：列与一致性

@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -243,6 +244,7 @@ func TestR7aResponsesCompletedWithNonCompletedStatusFails(t *testing.T) {
 // 判定：若门失效（错误信封文本冒充作答送裁判），题项会按 failed 判定计入
 // 分母，与修复后的 skipped 不入分母形成红绿对照。
 type r7aQuizAnswerEnvelopeTransport struct {
+	mu         sync.Mutex
 	envelope   string
 	answerReqs int
 	gradeReqs  int
@@ -255,14 +257,25 @@ func (t *r7aQuizAnswerEnvelopeTransport) RoundTrip(request *http.Request) (*http
 	}
 	text := string(body)
 	if strings.Contains(text, "Reference answer:") {
+		t.mu.Lock()
 		t.gradeReqs++
+		t.mu.Unlock()
 		return r7aChatOKResponse(request, `{"verdict":"fail","reason":"答案不匹配"}`)
 	}
 	if strings.Contains(text, quizTestQuestionText) {
+		t.mu.Lock()
 		t.answerReqs++
+		t.mu.Unlock()
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(t.envelope)), Request: request}, nil
 	}
 	return r7aChatOKResponse(request, "OK-MODEL-CHECK")
+}
+
+// hopCounts 返回作答跳与裁判跳的请求计数快照。
+func (t *r7aQuizAnswerEnvelopeTransport) hopCounts() (answer int, grade int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.answerReqs, t.gradeReqs
 }
 
 func r7aChatOKResponse(request *http.Request, content string) (*http.Response, error) {
@@ -307,13 +320,14 @@ func TestR7aQuizAnswerHopNonTerminalFailureSkipsGrader(t *testing.T) {
 				t.Fatalf("非终态失败不得携带 terminalFailure: %+v", item.Evidence)
 			}
 		}
-		if transport.gradeReqs != 0 {
-			t.Fatalf("错误信封文本不得冒充作答送裁判: grade=%d", transport.gradeReqs)
+		answer, grade := transport.hopCounts()
+		if grade != 0 {
+			t.Fatalf("错误信封文本不得冒充作答送裁判: grade=%d", grade)
 		}
-		if transport.answerReqs != 2 {
-			t.Fatalf("两题各作答一次: answer=%d", transport.answerReqs)
+		if answer != 2 {
+			t.Fatalf("两题各作答一次: answer=%d", answer)
 		}
-		summary := SummarizeChecks(append(quizBaseChecks(), quizItems...), false, "full")
+		summary := SummarizeChecksWithQuizConfigured(append(quizBaseChecks(), quizItems...), 0)
 		if summary.ScoreAvailable || summary.Level != "uncertain" {
 			t.Fatalf("非终态失败不入分母，题库分不可用: %+v", summary)
 		}
@@ -334,8 +348,8 @@ func TestR7aQuizAnswerHopNonTerminalFailureSkipsGrader(t *testing.T) {
 		if quizItems[0].Evidence["error"] != "J3b quiz answer hop produced no usable output" {
 			t.Fatalf("空输出必须带说明性 error 证据: %+v", quizItems[0].Evidence)
 		}
-		if transport.gradeReqs != 0 {
-			t.Fatalf("空作答不得送裁判: grade=%d", transport.gradeReqs)
+		if _, grade := transport.hopCounts(); grade != 0 {
+			t.Fatalf("空作答不得送裁判: grade=%d", grade)
 		}
 	})
 	t.Run("诊断：错误信封转 request_failed 正常结果", func(t *testing.T) {
@@ -352,8 +366,8 @@ func TestR7aQuizAnswerHopNonTerminalFailureSkipsGrader(t *testing.T) {
 		if !strings.Contains(diagnosis.ErrorMessage, "r7a answer hop upstream failure") {
 			t.Fatalf("errorMessage=%q", diagnosis.ErrorMessage)
 		}
-		if transport.gradeReqs != 0 {
-			t.Fatalf("错误信封文本不得送诊断裁判: grade=%d", transport.gradeReqs)
+		if _, grade := transport.hopCounts(); grade != 0 {
+			t.Fatalf("错误信封文本不得送诊断裁判: grade=%d", grade)
 		}
 	})
 }
@@ -363,7 +377,7 @@ func TestR7aQuizAnswerHopNonTerminalFailureSkipsGrader(t *testing.T) {
 func TestR7aComparisonMismatchDoesNotPoisonTargetSummary(t *testing.T) {
 	targetOK := []Evaluation{{Kind: "protocol_basic", Status: "passed", Evidence: map[string]any{"success": true}}}
 	comparisonMismatch := []Evaluation{{Kind: "trusted_comparison.protocol_basic", Status: "failed", Evidence: map[string]any{"success": true, "modelMismatch": true}}}
-	got := SummarizeChecks(append(targetOK, comparisonMismatch...), true, "quick")
+	got := SummarizeChecksWithQuizConfigured(append(targetOK, comparisonMismatch...), 0)
 	if got.Level != "uncertain" {
 		t.Fatalf("对比项自身 mismatch 不得拉 suspicious，无题库分固定 uncertain: %+v", got)
 	}
@@ -371,7 +385,7 @@ func TestR7aComparisonMismatchDoesNotPoisonTargetSummary(t *testing.T) {
 		t.Fatalf("对比项不得进入目标分母: %+v", got)
 	}
 	targetMismatch := []Evaluation{{Kind: "protocol_basic", Status: "failed", Evidence: map[string]any{"success": true, "modelMismatch": true, "responseModel": "other"}}}
-	poisoned := SummarizeChecks(append(targetMismatch, comparisonMismatch...), true, "quick")
+	poisoned := SummarizeChecksWithQuizConfigured(append(targetMismatch, comparisonMismatch...), 0)
 	if poisoned.Level != "suspicious" || !poisoned.HardAnomaly {
 		t.Fatalf("目标自身 mismatch 必须照常 suspicious: %+v", poisoned)
 	}

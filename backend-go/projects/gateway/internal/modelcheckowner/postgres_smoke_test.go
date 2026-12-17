@@ -55,7 +55,7 @@ func TestPostgresGatewayTrustRuntimeSmoke(t *testing.T) {
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-pg-smoke", Now: func() time.Time { return now }, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 3}, nil
 	}}
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "j3b-pg-smoke-system", ActorSystemAccountID: "j3b-pg-smoke-actor", TargetType: "account", TargetID: "j3b-pg-smoke-account", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "pg-smoke-config", PolicyRevision: "pg-smoke-policy", ManualEnforcementEnabled: true, OwnPhysicalAccount: true})
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "j3b-pg-smoke-system", ActorSystemAccountID: "j3b-pg-smoke-actor", TargetType: "account", TargetID: "j3b-pg-smoke-account", Model: "gpt-5.6-sol", ConfigRevision: "pg-smoke-config", PolicyRevision: "pg-smoke-policy", ManualEnforcementEnabled: true, OwnPhysicalAccount: true})
 	if err != nil {
 		t.Fatal(err)
 	}

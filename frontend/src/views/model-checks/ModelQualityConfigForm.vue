@@ -5,7 +5,7 @@
         type="info"
         show-icon
         message="请先在顶部选择具体系统账户"
-        description="手动检测质量配置按系统账户作用域读写。选定系统账户后即可在这里配置深度检测、手动测试处罚与题库测试。"
+        description="手动检测质量配置按系统账户作用域读写。选定系统账户后即可在这里配置手动测试处罚与题库测试。"
       />
     </div>
     <div v-else class="quality-config">
@@ -17,29 +17,15 @@
       </div>
       <div class="quality-config-row">
         <div>
-          <div class="quality-config-label">深度检测</div>
-          <div class="quality-config-help">开启后手动检查使用深度模式；耗时更长且消耗更多 Token，请按需开启。</div>
-        </div>
-        <a-switch v-model:checked="form.deepDetection" :disabled="saving" />
-      </div>
-      <div class="quality-config-row">
-        <div>
           <div class="quality-config-label">手动测试处罚</div>
           <div class="quality-config-help">开启后，手动检测不达标会按下方方式处罚自有账户；关闭后仅记录检测结果与健康状态，不修改账户。</div>
         </div>
         <a-switch v-model:checked="form.manualEnforcementEnabled" :disabled="saving" />
       </div>
-      <div class="quality-config-row">
-        <div>
-          <div class="quality-config-label">超时处罚</div>
-          <div class="quality-config-help">开启后，题库超时终态题按失败计入已判定题与分母；核心协议（protocol_basic / SSE protocol_stream）超时导致整轮不可用时按下方处罚方式执行；辅助探针超时不产生数值分、不单独触发阈值处罚。默认关闭，超时不处罚。</div>
-        </div>
-        <a-switch v-model:checked="form.timeoutPenaltyEnabled" :disabled="saving" />
-      </div>
       <label class="quality-config-field">
         <span>处罚阈值</span>
         <a-input-number v-model:value="form.penaltyThreshold" :min="40" :max="100" :precision="0" :disabled="saving" addon-after="分" />
-        <span class="quality-config-help">阈值按题库质量分的百分比口径解释（0–100 分）：严格小于阈值不达标，等于阈值视为达标；无题库/无质量分时不按阈值判定。</span>
+        <span class="quality-config-help">阈值按综合质量分的百分比口径解释（0–100 分）：严格小于阈值不达标，等于阈值视为达标；无质量分时不按阈值判定。</span>
       </label>
       <label class="quality-config-field">
         <span>处罚方式</span>
@@ -52,7 +38,7 @@
       <label class="quality-config-field">
         <span>题库测试（选填，最多 3 题）</span>
         <QuestionBankSelect v-model:value="form.customQuestionIds" :disabled="saving" :is-management-view="isManagementView" />
-        <span class="quality-config-help">题库是唯一质量分来源：每题等权、按已判定题通过率计算 0–100 分。未配置题库时本次检测不产生质量分，不按阈值处罚/恢复（仅未声明模型映射冲突保持独立处罚；其余硬异常仅提示疑似不符并阻断恢复）。</span>
+        <span class="quality-config-help">题库是质量分的主要来源：每题等权、按已判定题通过率计算题库分（0–100 分），关键辅助项失败会扣分。未配置题库时本次检测不产生质量分，不按阈值处罚/恢复（仅未声明模型映射冲突保持独立处罚；其余硬异常仅提示疑似不符并阻断恢复）。</span>
       </label>
     </div>
   </a-spin>
@@ -77,9 +63,7 @@ const props = withDefaults(defineProps<{
 })
 
 const form = reactive({
-  deepDetection: false,
   manualEnforcementEnabled: true,
-  timeoutPenaltyEnabled: false,
   penaltyThreshold: 70,
   penaltyAction: 'fallback' as ModelQualityPenaltyAction,
   recoveryIntervalMinutes: 10,
@@ -93,9 +77,7 @@ const penaltyOptions = [
 ]
 
 function syncFromPolicy(policy: ModelQualityPolicy) {
-  form.deepDetection = policy.profile === 'full'
   form.manualEnforcementEnabled = policy.manualEnforcementEnabled
-  form.timeoutPenaltyEnabled = policy.timeoutPenaltyEnabled
   form.penaltyThreshold = policy.penaltyThreshold
   form.penaltyAction = policy.penaltyAction
   form.recoveryIntervalMinutes = policy.recoveryIntervalMinutes
@@ -111,9 +93,7 @@ function resetDraft() {
 function buildInput(): ModelQualityPolicyUpdateInput {
   return {
     expectedRevision: props.policy.revision,
-    profile: form.deepDetection ? 'full' : 'quick',
     manualEnforcementEnabled: form.manualEnforcementEnabled,
-    timeoutPenaltyEnabled: form.timeoutPenaltyEnabled,
     penaltyThreshold: Math.trunc(form.penaltyThreshold),
     penaltyAction: form.penaltyAction,
     recoveryIntervalMinutes: Math.trunc(form.recoveryIntervalMinutes),

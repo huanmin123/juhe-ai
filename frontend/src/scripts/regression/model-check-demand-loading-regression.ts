@@ -29,12 +29,13 @@ assert.match(saveSchedule, /qualitySchedulePatch\(existing, input\)/, '定时计
 assert.match(saveSchedule, /patchQualitySchedule\(existing\.id, patch/, '定时计划编辑必须提交 PATCH')
 assert.match(saveSchedule, /if \(index >= 0\) schedules\.value\.splice\(index, 1, saved\)[\s\S]*else if \(schedulesPage\.value === 1\)/, '定时计划编辑成功必须优先局部替换当前行')
 
-for (const handler of ['handleTargetSearch', 'handleComparisonSearch', 'handleHistoryTargetSearch']) {
+for (const handler of ['handleTargetSearch', 'handleHistoryTargetSearch']) {
   const source = sourceBetween(accountOptions, `function ${handler}`, '\n  }')
   assert.match(source, /setTimeout\([\s\S]*250\)/, `${handler} 必须防抖远程搜索`)
 }
 assert.match(accountOptions, /targetAbortController\?\.abort\(\)/, '目标账户搜索必须中止旧请求')
-assert.match(accountOptions, /comparisonAbortController\?\.abort\(\)/, '可信对比搜索必须中止旧请求')
+// r6 可信对比退役：对比账户候选请求链路整体删除，不得残留
+assert.doesNotMatch(accountOptions, /comparisonAbortController|loadComparisonOptions|handleComparisonSearch/, '可信对比候选请求链路必须随 r6 退役删除')
 assert.match(accountOptions, /historyAbortController\?\.abort\(\)/, '历史账户搜索必须中止旧请求')
 assert.match(view, /function handleScheduleAccountSearch[\s\S]*setTimeout\([\s\S]*250\)/, '定时计划账户搜索必须防抖')
 assert.match(view, /scheduleAccountOptionsAbortController\?\.abort\(\)/, '定时计划账户搜索必须中止旧请求')

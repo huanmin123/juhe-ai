@@ -59,7 +59,7 @@ func TestW14MStoreCheckColumnsArms(t *testing.T) {
 		defer func() { _ = db.Close() }()
 		fp.arm("ON CONFLICT(account_id,stat_hour)")
 		defer fp.disarm()
-		changed, err := w14mPlainStore(db).ApplyHealthFact(ctx, HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", Level: "unavailable", StatHour: "2026-08-27T10", RunID: "run-1", ObservedAt: time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC), Threshold: 80, Score: 10})
+		changed, err := w14mPlainStore(db).ApplyHealthFact(ctx, HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6-sol", Level: "unavailable", StatHour: "2026-08-27T10", RunID: "run-1", ObservedAt: time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC), Threshold: 80, Score: 10})
 		if err == nil || changed || !strings.Contains(err.Error(), "upsert J3b health fact") {
 			t.Fatalf("changed=%t err = %v", changed, err)
 		}

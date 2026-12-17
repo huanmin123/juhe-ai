@@ -9,9 +9,10 @@ import (
 
 // w16g：protocol_basic 输出预算回归（BUG-0308，信封统一设计 §4.3）。
 // 2026-10-11 生产事故：某中转强制输出最低 100，旧预算 16 被 400 拒绝，
-// 模型检测整轮误判"不可检测 0/100"。回归钉死：protocol_basic 家族四条
-// 构建路径（目标/流式/可信对比目标/可信对比对照）的输出预算必须等于
-// protocolBasicOutputTokens（1024 ≥ 事故上游最低值 100）。
+// 模型检测整轮误判"不可检测 0/100"。回归钉死：protocol_basic / protocol_stream
+// 核心探针在四个协议（responses/chat/anthropic/gemini，单档固定流式形态）下
+// 的输出预算必须等于 protocolBasicOutputTokens（1024 ≥ 事故上游最低值 100）；
+// 可信对比构建路径已随对照路径退役删除。
 func TestW16gProtocolBasicBudgetMatchesUpstreamMinimums(t *testing.T) {
 	const model = "gpt-6.1-sol"
 	cases := []struct {

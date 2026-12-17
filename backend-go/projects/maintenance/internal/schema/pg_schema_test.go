@@ -243,7 +243,11 @@ import (
 // account-families-account-fk 守卫 DO 块、父容器名唯一索引与子账户
 // family_id 部分索引；纯加法、无数据步骤）。
 // 685→688：revision 48 清敏标记补列、待处理部分索引与手动测试账户索引。
-const goldenPostgresSchemaStatementCount = 688
+// 688→686：revision 49 模型检测综合计分与单档检测批 -2（超时处罚开关退役：
+// model-quality-timeout-penalty-pg-column 两条幂等 ADD COLUMN 撤销；策略 /
+// 计划两表建表 DDL 原位去 profile 与 timeout_penalty_enabled 列、处罚快照表
+// 原位去 profile 列，不另计语句）。
+const goldenPostgresSchemaStatementCount = 686
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -344,7 +348,10 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// 397→402：2026-12-13 父子账户容器批（revision 47）+5（account_families
 	// 建表、accounts.family_id 列、外键 DO 块、两枚索引）。
 	// revision 48 清敏标记补列、待处理索引与手动测试账户索引 +3。
-	"juhe_business": 405,
+	// revision 49 模型检测综合计分与单档检测批 -2（model-quality-timeout-
+	// penalty-pg-column 两条幂等 ADD COLUMN 撤销；三表建表 DDL 原位去列不另
+	// 计语句）。
+	"juhe_business": 403,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -528,8 +535,11 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 125→126：revision 47 父子账户容器批 +1（accounts.family_id 幂等 ALTER；
 	// account_families 建表内联列不另计）。
 	// revision 48 清敏标记列 +1。
-	if alterColumns != 127 {
-		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 127", alterColumns)
+	// 127→125：revision 49 模型检测综合计分与单档检测批 -2（超时处罚开关退役，
+	// model-quality-policies / model_quality_schedules 两条 timeout_penalty_enabled
+	// 幂等 ALTER 撤销；两表 profile 列为建表内联列原位删除，不占本计数）。
+	if alterColumns != 125 {
+		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 125", alterColumns)
 	}
 	// B08（2026-10-30）撤除 12 条幂等收列语句后为 0；保留计数断言以防新增
 	// DROP COLUMN 绕过 golden 评审。

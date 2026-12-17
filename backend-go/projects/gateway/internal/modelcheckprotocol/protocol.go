@@ -42,11 +42,9 @@ const (
 	EndpointModeGenerateContentSSE  = string(upstreamenvelope.ModeGenerateContentSSE)
 )
 
-const (
-	ProbeSetVersion         = "multi-provider-model-check-v7-question-bank"
-	QuickProbeSetVersion    = "multi-provider-model-check-quick-v5-question-bank"
-	DistributionSampleCount = 5
-)
+// ProbeSetVersion 是单一检测档（standard，综合计分 + 固定流式执行）唯一的
+// 探针集版本（设计 §4.1）：替代退役的 v7 全量与 quick-v5 两常量。
+const ProbeSetVersion = "multi-provider-model-check-v8-composite"
 
 func NormalizeToken(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
 

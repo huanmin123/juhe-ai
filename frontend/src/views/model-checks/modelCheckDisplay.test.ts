@@ -283,7 +283,9 @@ describe('SFC 源码级断言：ModelChecksView.vue 与无目录契约', () => {
     expect(viewSource).toContain("model: ''")
     expect(providerCapabilitiesSource).not.toContain('gpt-5.6-sol')
     expect(providerCapabilitiesSource).not.toContain('modelCheckAccountProfileRules')
-    expect(pageConfigSource).toContain("defaultProfile: 'quick'")
+    // r6 单档检测：/options 空契约，页面不再持有 defaultProfile/档位回退
+    expect(pageConfigSource).not.toContain('defaultProfile')
+    expect(pageConfigSource).not.toContain('supportedProfiles')
     expect(pageConfigSource).not.toContain('.supportedModels')
   })
 
@@ -295,6 +297,35 @@ describe('SFC 源码级断言：ModelChecksView.vue 与无目录契约', () => {
   it('终端终态行分数经共享展示判定，无题库输出无质量分说明', () => {
     expect(viewSource).toContain('modelCheckRunScoreText(summary)')
     expect(viewSource).toContain('未配置题库，本次无质量分')
-    expect(viewSource).toContain('超时按未通过计入')
+  })
+
+  it('r6 单档检测：无档位/超时处罚/可信对比残留，结束行展示综合质量分', () => {
+    expect(viewSource).toContain('综合质量分')
+    expect(viewSource).toContain('辅助扣分明细')
+    expect(viewSource).not.toContain('快速检测')
+    expect(viewSource).not.toContain('深度检测')
+    expect(viewSource).not.toContain('--profile')
+    expect(viewSource).not.toContain('--trusted-account')
+    expect(viewSource).not.toContain('trustedComparison')
+    expect(viewSource).not.toContain('超时按未通过计入')
+    expect(viewSource).not.toContain('form.profile')
+  })
+
+  it('composite 终端分数行守卫与 appendModelCheckRunResult 同源，resultSummary 缺 scoreBasis 以 qualityDecision 兜底', () => {
+    // 真实后端数据形状（resultSummary 只写 auxiliaryScore/customQuiz，scoreBasis 在
+    // qualityDecision）下守卫不得恒 return：终端必须输出综合质量分行与逐项扣分行
+    // （设计 §5.3 / AC-11）。判定本体在 modelCheckFormatters.isCompositeScoreRunDetail。
+    expect(viewSource).toContain('const composite = isCompositeScoreRunDetail(meta, detail.qualityDecision?.scoreBasis)')
+    expect(viewSource).toContain("if (!isCompositeScoreRunDetail(meta, detail.qualityDecision?.scoreBasis) || detail.status !== 'completed') return")
+    expect(viewSource).not.toContain('isCompositeScoreRun(meta)')
+  })
+
+  it('r6 界面删减：历史列表无账户类型与模式列，详情无检测模式与可信对比', () => {
+    expect(pageConfigSource).not.toContain("key: 'targetType'")
+    expect(pageConfigSource).not.toContain("key: 'profile'")
+    expect(drawerSource).not.toContain('检测模式')
+    expect(drawerSource).not.toContain('可信对比')
+    expect(drawerSource).not.toContain('profileText')
+    expect(drawerSource).toContain('综合质量分')
   })
 })

@@ -68,7 +68,7 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	seedMappingSupported(t, db, "acct-2", "gpt-5.6-sol")
 	seedMappingSupported(t, db, "acct-3", "gpt-5.6-sol")
-	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled,custom_question_ids) VALUES ('sys-1',4,'quick', 1,82,'fallback',15, FALSE,NULL)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids) VALUES ('sys-1',4, 1,82,'fallback',15,NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	source, err := NewBusinessTargetSource(db, "secret")
@@ -79,14 +79,6 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	globalRequest, err := source.BuildScopedRequest(context.Background(), ManagementScope{ActorSystemAccountID: "sys-admin", AllSystemAccounts: true}, RunCommand{TargetType: "account", TargetID: "acct-2", Model: "gpt-5.6-sol"})
 	if err != nil || globalRequest.SystemAccountID != "sys-2" || globalRequest.ActorSystemAccountID != "sys-admin" {
 		t.Fatalf("global request must preserve target owner and administrator actor: request=%+v err=%v", globalRequest, err)
-	}
-	globalComparison, err := source.BuildScopedRequest(context.Background(), ManagementScope{ActorSystemAccountID: "sys-admin", AllSystemAccounts: true}, RunCommand{TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol", Profile: "full", TrustedComparison: true, TrustedComparisonID: "acct-2"})
-	if err != nil || globalComparison.SystemAccountID != "sys-1" || globalComparison.TrustedComparisonSystemAccountID != "sys-2" {
-		t.Fatalf("global comparison must independently freeze both account owners: request=%+v err=%v", globalComparison, err)
-	}
-	globalComparisonTarget, err := source.ComparisonResolver()(context.Background(), globalComparison)
-	if err != nil || globalComparisonTarget.ConfigRevision != "3" || globalComparisonTarget.DispatchRevision != 2 {
-		t.Fatalf("global comparison must resolve in its own target tenant: target=%+v err=%v", globalComparisonTarget, err)
 	}
 	selectedRequest, err := source.BuildScopedRequest(context.Background(), ManagementScope{ActorSystemAccountID: "sys-admin", SelectedSystemAccountID: "sys-2"}, RunCommand{TargetType: "account", TargetID: "acct-2", Model: "gpt-5.6-sol"})
 	if err != nil || selectedRequest.SystemAccountID != "sys-2" || selectedRequest.ActorSystemAccountID != "sys-admin" {
@@ -248,41 +240,8 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if err != nil || diagnosticRequest.ManualEnforcementEnabled {
 		t.Fatalf("manual policy disable must freeze into request: request=%+v err=%v", diagnosticRequest, err)
 	}
-	if _, err := db.Exec(`UPDATE model_quality_policies SET profile='full',manual_enforcement_enabled=1 WHERE system_account_id='sys-1'`); err != nil {
+	if _, err := db.Exec(`UPDATE model_quality_policies SET manual_enforcement_enabled=1 WHERE system_account_id='sys-1'`); err != nil {
 		t.Fatal(err)
-	}
-	quickRequest, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol", Profile: "quick"})
-	if err != nil || quickRequest.Profile != "quick" || quickRequest.ProbeSetVersion != modelcheckprotocol.QuickProbeSetVersion {
-		t.Fatalf("explicit quick request must not be constrained by quality policy: request=%+v err=%v", quickRequest, err)
-	}
-	comparisonRequest, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol", Profile: "full", TrustedComparison: true, TrustedComparisonID: "acct-3"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !comparisonRequest.TrustedComparison || comparisonRequest.TrustedComparisonAccountID != "acct-3" || comparisonRequest.TrustedComparisonSystemAccountID != "sys-1" || comparisonRequest.TrustedComparisonConfigRevision != "4" || comparisonRequest.TrustedComparisonDispatchRevision != 9 || comparisonRequest.TrustedComparisonSourceConfigRevision != "4" || comparisonRequest.TrustedComparisonSourceDispatchRevision != 9 || comparisonRequest.ProbeSetVersion != modelcheckprotocol.ProbeSetVersion || !strings.Contains(comparisonRequest.IdentityKey, "comparison:sys-1:acct-3:4") {
-		t.Fatalf("trusted comparison request=%+v", comparisonRequest)
-	}
-	comparisonTarget, err := source.ComparisonResolver()(context.Background(), comparisonRequest)
-	if err != nil || comparisonTarget.ConfigRevision != "4" || comparisonTarget.DispatchRevision != 9 {
-		t.Fatalf("trusted comparison target=%+v err=%v", comparisonTarget, err)
-	}
-	for name, mutate := range map[string]func(*RunRequest){
-		"config":          func(request *RunRequest) { request.TrustedComparisonConfigRevision = "3" },
-		"dispatch":        func(request *RunRequest) { request.TrustedComparisonDispatchRevision = 8 },
-		"source config":   func(request *RunRequest) { request.TrustedComparisonSourceConfigRevision = "3" },
-		"source dispatch": func(request *RunRequest) { request.TrustedComparisonSourceDispatchRevision = 8 },
-	} {
-		t.Run("comparison resolver stale "+name, func(t *testing.T) {
-			stale := comparisonRequest
-			mutate(&stale)
-			if _, err := source.ComparisonResolver()(context.Background(), stale); err == nil {
-				t.Fatalf("comparison resolver must propagate stale %s revision", name)
-			}
-		})
-	}
-	quickComparisonRequest, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol", Profile: "quick", TrustedComparison: true, TrustedComparisonID: "acct-3"})
-	if err != nil || !quickComparisonRequest.TrustedComparison || quickComparisonRequest.Profile != "quick" || quickComparisonRequest.ProbeSetVersion != modelcheckprotocol.QuickProbeSetVersion {
-		t.Fatalf("quick profile trusted comparison must preserve quick probe contract and comparison fences: request=%+v err=%v", quickComparisonRequest, err)
 	}
 	// v27：摘除 sol 锚点后请求名未声明，fail closed（目录门槛不再是准入条件）。
 	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='acct-1' AND id='`+supportedModelID("gpt-5.6-sol")+`'`)

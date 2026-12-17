@@ -1958,10 +1958,12 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		return err
 	}
 
-	// 模型质量策略 / 计划 / 隔离样本。
+	// 模型质量策略 / 计划 / 隔离样本（revision 49 起两表无 profile /
+	// timeout_penalty_enabled 列：档位与超时处罚开关退役，执行集只剩
+	// standard 单档）。
 	for _, owner := range []string{guard.adminID, CleanupIDPrefix + "user_admin"} {
 		if err := w.put(tx, "model_quality_policies", map[string]any{
-			"system_account_id": owner, "revision": 1, "profile": "quick",
+			"system_account_id": owner, "revision": 1,
 			"manual_enforcement_enabled": 1, "penalty_threshold": 70,
 			"penalty_action": "fallback", "recovery_interval_minutes": 30,
 			"created_at": now, "updated_at": now,
@@ -1990,7 +1992,7 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		}
 		if err := w.put(tx, "model_quality_schedules", map[string]any{
 			"id": seed.id, "system_account_id": seed.owner, "account_id": seed.account,
-			"model": model, "interval_minutes": seed.interval, "profile": "quick",
+			"model": model, "interval_minutes": seed.interval,
 			"penalty_threshold": 70, "penalty_action": "fallback",
 			"recovery_interval_minutes": 30, "enabled": seed.enabled, "revision": 1,
 			"next_run_at": w.at(1 * time.Hour), "last_run_id": CleanupIDPrefix + "quality_run_" + seed.status,
@@ -2006,7 +2008,7 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		"generation":     2, "state": "active", "action": "fallback",
 		"trigger_run_id": CleanupIDPrefix + "quality_run_failed",
 		"config_source":  "manual", "config_source_id": nil, "policy_revision": 1,
-		"profile": "quick", "penalty_threshold": 70, "recovery_interval_minutes": 30,
+		"penalty_threshold": 70, "recovery_interval_minutes": 30,
 		"recovery_model":          guard.catalog.modelAt(0).name,
 		"account_config_revision": 1, "before_status": mockAccountStatusError,
 		"after_status": mockAccountStatusError, "fallback_was_enabled": 1,
@@ -2022,7 +2024,7 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		"generation":     1, "state": "cleared", "action": "quality_isolate",
 		"trigger_run_id": CleanupIDPrefix + "quality_run_completed",
 		"config_source":  "schedule", "config_source_id": CleanupIDPrefix + "quality_schedule_primary",
-		"policy_revision": 1, "profile": "quick", "penalty_threshold": 70,
+		"policy_revision": 1, "penalty_threshold": 70,
 		"recovery_interval_minutes": 30, "account_config_revision": 1,
 		"before_status": mockAccountStatusActive, "after_status": mockAccountStatusActive,
 		"fallback_was_enabled": 0, "super_priority_was_enabled": 0,

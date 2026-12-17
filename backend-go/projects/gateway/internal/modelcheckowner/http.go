@@ -31,27 +31,17 @@ type RunService interface {
 }
 
 type RunRequest struct {
-	TargetType, TargetID, Model, Profile         string
-	SystemAccountID, ActorSystemAccountID        string
-	TriggerKind, ScheduleID                      string
-	ProviderCode                                 string
-	Threshold                                    int
-	PenaltyAction                                string
-	RecoveryIntervalMinutes                      int
-	ManualEnforcementEnabled, OwnPhysicalAccount bool
-	// TimeoutPenaltyEnabled 冻结自质量策略/计划行的 timeout_penalty_enabled
-	// （模型检测超时处罚开关）：开启后检测环节超时按该环节失败计分/处罚；
-	// 默认关闭维持现状。随 ScheduledPayload/run-now 快照冻结，运行中配置
-	// 变更不影响本次执行。
-	TimeoutPenaltyEnabled                                                                         bool
-	IdentityKey, ConfigRevision, SourceConfigRevision, PolicyRevision, ProbeSetVersion            string
-	SourceDispatchRevision                                                                        int64
-	DispatchRevision                                                                              int64
-	TrustedComparison                                                                             bool
-	TrustedComparisonAccountID, TrustedComparisonSystemAccountID, TrustedComparisonConfigRevision string
-	TrustedComparisonDispatchRevision                                                             int64
-	TrustedComparisonSourceConfigRevision                                                         string
-	TrustedComparisonSourceDispatchRevision                                                       int64
+	TargetType, TargetID, Model                                       string
+	SystemAccountID, ActorSystemAccountID                             string
+	TriggerKind, ScheduleID                                           string
+	ProviderCode                                                      string
+	Threshold                                                         int
+	PenaltyAction                                                     string
+	RecoveryIntervalMinutes                                           int
+	ManualEnforcementEnabled, OwnPhysicalAccount                      bool
+	IdentityKey, ConfigRevision, SourceConfigRevision, PolicyRevision string
+	SourceDispatchRevision                                            int64
+	DispatchRevision                                                  int64
 	// CustomQuestionIds 是本次运行配置的题库题目 id（≤3，写入时已校验为
 	// approved；定时/恢复路径在 claim 时从 schedule/policy 冻结进 payload）。
 	// 运行时经 QuestionBank 端口过滤失效 id 后组装题库家族。
@@ -134,17 +124,12 @@ type AccountOption struct {
 	ModelCheckModels        []string `json:"modelCheckModels,omitempty"`
 }
 
-type ModelCheckSupportedOption struct {
-	Value       string `json:"value"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
-}
-
-type ModelCheckOptions struct {
-	SupportedProfiles []ModelCheckSupportedOption `json:"supportedProfiles"`
-	DefaultProfile    string                      `json:"defaultProfile"`
-	TrustedComparison map[string]any              `json:"trustedComparison"`
-}
+// ModelCheckOptions 是模型检测页静态摘要。2026-12-18 综合计分与单档检测
+// 契约（设计 §5.1）：supportedProfiles/defaultProfile/trustedComparison 随
+// 快速/深度双档、超时处罚开关与可信对比退役删除，当前无静态选项可下发，
+// 响应体恒为空对象；模型候选只能经 ListAccountOptions（accountId 定点补拉）
+// 按账户 exact 支持项解析。
+type ModelCheckOptions struct{}
 
 type AccountOptions interface {
 	ListAccountOptions(context.Context, AccountOptionsQuery) ([]AccountOption, error)
@@ -214,13 +199,13 @@ func NewSelfAuthorize(auth *modelcheckauth.Authenticator) Authorize {
 type BuildRequest func(context.Context, string, RunCommand) (RunRequest, error)
 type ScopedBuildRequest func(context.Context, ManagementScope, RunCommand) (RunRequest, error)
 
+// RunCommand 是发起检测的 HTTP 请求体。2026-12-18 契约（设计 §5.1）：profile
+// /trustedComparison* 已删除且解码为严格模式，携带已删字段即 400
+// 「模型检测请求体无效」（AC-09）。
 type RunCommand struct {
-	TargetType          string `json:"targetType"`
-	TargetID            string `json:"targetId"`
-	Model               string `json:"model"`
-	Profile             string `json:"profile,omitempty"`
-	TrustedComparison   bool   `json:"trustedComparison,omitempty"`
-	TrustedComparisonID string `json:"trustedComparisonAccountId,omitempty"`
+	TargetType string `json:"targetType"`
+	TargetID   string `json:"targetId"`
+	Model      string `json:"model"`
 }
 
 type HTTPHandler struct {
@@ -935,7 +920,7 @@ func (h *HTTPHandler) serveRun(w http.ResponseWriter, r *http.Request, scope Man
 		writeOwnerError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	summary := modelcheckactive.Summary{TargetID: runRequest.TargetID, Model: runRequest.Model, Profile: runRequest.Profile, StartedAt: time.Now().UTC()}
+	summary := modelcheckactive.Summary{TargetID: runRequest.TargetID, Model: runRequest.Model, Profile: "standard", StartedAt: time.Now().UTC()}
 	handle, release, acquired, current := tryStartManualRun(r.Context(), h.Active, scope, runRequest, summary)
 	if !acquired {
 		w.Header().Set("Retry-After", "1")
@@ -969,7 +954,7 @@ func (h *HTTPHandler) serveStream(w http.ResponseWriter, r *http.Request, scope 
 		writeOwnerError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	summary := modelcheckactive.Summary{TargetID: runRequest.TargetID, Model: runRequest.Model, Profile: runRequest.Profile, StartedAt: time.Now().UTC()}
+	summary := modelcheckactive.Summary{TargetID: runRequest.TargetID, Model: runRequest.Model, Profile: "standard", StartedAt: time.Now().UTC()}
 	handle, release, acquired, current := tryStartManualRun(r.Context(), h.Active, scope, runRequest, summary)
 	if !acquired {
 		w.Header().Set("Retry-After", "1")
@@ -1344,15 +1329,6 @@ func decodeRunCommand(r *http.Request, maxBody int64) (RunCommand, error) {
 	if command.TargetType == "" || command.TargetID == "" || command.Model == "" {
 		return RunCommand{}, errors.New("targetType、targetId、model 为必填")
 	}
-	if command.Profile != "" && command.Profile != "quick" && command.Profile != "full" {
-		return RunCommand{}, errors.New("profile 必须为 quick 或 full")
-	}
-	if command.TrustedComparisonID != "" && !command.TrustedComparison {
-		return RunCommand{}, errors.New("trustedComparisonAccountId 需要 trustedComparison=true")
-	}
-	if command.TrustedComparison && command.TrustedComparisonID == "" {
-		return RunCommand{}, errors.New("trustedComparison=true 需要 trustedComparisonAccountId")
-	}
 	return command, nil
 }
 
@@ -1368,9 +1344,6 @@ func validateBuiltRequest(scope ManagementScope, command RunCommand, request Run
 	}
 	if request.TargetType != "account" || request.TargetID != command.TargetID || request.Model != command.Model {
 		return errors.New("模型检测请求目标快照与原始命令不一致")
-	}
-	if request.Profile != "quick" && request.Profile != "full" {
-		return errors.New("模型检测请求 profile 快照无效")
 	}
 	return nil
 }
@@ -1430,11 +1403,6 @@ func adaptFrontendProgressEvent(event ProgressEvent, request RunRequest) (map[st
 		payload["message"] = progressText(payload, "message", "模型检测已启动")
 		payload["targetId"] = request.TargetID
 		payload["model"] = request.Model
-		payload["profile"] = request.Profile
-		payload["trustedComparison"] = request.TrustedComparison
-		if request.TrustedComparisonAccountID != "" {
-			payload["trustedComparisonAccountId"] = request.TrustedComparisonAccountID
-		}
 		return payload, true
 	case "run_completed":
 		if progressText(payload, "runId", "") == "" {

@@ -58,9 +58,6 @@ func BuildTrustReport(aggregate EvidenceAggregate, items []map[string]any, hardA
 	protocolWarning, protocolFailed := false, false
 	for _, item := range items {
 		kind, _ := item["kind"].(string)
-		if isTrustedComparisonEvidence(kind) {
-			continue
-		}
 		status, _ := item["status"].(string)
 		evidence, _ := item["evidence"].(map[string]any)
 		if evidenceBool(evidence, "success") {
@@ -88,12 +85,6 @@ func BuildTrustReport(aggregate EvidenceAggregate, items []map[string]any, hardA
 				}
 			}
 		}
-		// The self cross-model pair retired with the universal suite (v5); the
-		// gate survives through the trusted-comparison chain, whose comparison
-		// item maps back to the canonical cross_model evidence family.
-		if strings.Contains(canonicalEvidenceFamily(kind), "cross_model") && (status == "failed" || evidenceBool(evidence, "modelMismatch")) {
-			report.ReasonCodes = appendReason(report.ReasonCodes, "cross_model_mismatch")
-		}
 	}
 	if !hasModelResponseEvidence || successfulProtocolCount == 0 {
 		report.ProtocolStatus = "insufficient_evidence"
@@ -117,13 +108,9 @@ func BuildTrustReport(aggregate EvidenceAggregate, items []map[string]any, hardA
 	return report
 }
 
-func isTrustedComparisonEvidence(kind string) bool {
-	return strings.HasPrefix(strings.TrimSpace(kind), "trusted_comparison.")
-}
-
 func isProtocolEvidenceKind(kind string) bool {
 	switch strings.TrimSpace(kind) {
-	case "responses_basic", "protocol_basic", "responses_stream", "protocol_stream", "usage_shape":
+	case "responses_basic", "protocol_basic", "responses_stream", "protocol_stream":
 		return true
 	default:
 		return false

@@ -212,12 +212,13 @@ func TestW11EDecodeRunCommandArms(t *testing.T) {
 		return httptest.NewRequest(http.MethodPost, "/run", strings.NewReader(payload))
 	}
 	for name, payload := range map[string]string{
-		"missing fields":  `{}`,
-		"bad profile":     `{"targetType":"account","targetId":"a","model":"m","profile":"medium"}`,
-		"comparison id":   `{"targetType":"account","targetId":"a","model":"m","trustedComparisonAccountId":"b"}`,
-		"comparison flag": `{"targetType":"account","targetId":"a","model":"m","trustedComparison":true}`,
-		"invalid json":    `{invalid`,
-		"trailing":        `{} {}`,
+		"missing fields": `{}`,
+		// 2026-12-18 单档契约：profile/trustedComparison 为已删字段，严格解码即拒绝。
+		"retired profile field":   `{"targetType":"account","targetId":"a","model":"m","profile":"medium"}`,
+		"retired comparison id":   `{"targetType":"account","targetId":"a","model":"m","trustedComparisonAccountId":"b"}`,
+		"retired comparison flag": `{"targetType":"account","targetId":"a","model":"m","trustedComparison":true}`,
+		"invalid json":            `{invalid`,
+		"trailing":                `{} {}`,
 	} {
 		if _, err := decodeRunCommand(body(payload), 1024); err == nil {
 			t.Fatalf("%s 必须拒绝", name)
@@ -228,16 +229,15 @@ func TestW11EDecodeRunCommandArms(t *testing.T) {
 func TestW11EValidateBuiltRequestArms(t *testing.T) {
 	scope := ManagementScope{ActorSystemAccountID: "sys-1", SelectedSystemAccountID: "sys-1"}
 	command := RunCommand{TargetType: "account", TargetID: "acct-1", Model: "m"}
-	base := RunRequest{SystemAccountID: "sys-1", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "m", Profile: "quick"}
+	base := RunRequest{SystemAccountID: "sys-1", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "m"}
 	if err := validateBuiltRequest(scope, command, base); err != nil {
 		t.Fatalf("基线必须通过: %v", err)
 	}
 	for name, request := range map[string]RunRequest{
-		"scope invalid":   {SystemAccountID: "", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "m", Profile: "quick"},
-		"system mismatch": {SystemAccountID: "sys-2", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "m", Profile: "quick"},
-		"actor mismatch":  {SystemAccountID: "sys-1", ActorSystemAccountID: "sys-2", TargetType: "account", TargetID: "acct-1", Model: "m", Profile: "quick"},
-		"target mismatch": {SystemAccountID: "sys-1", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-2", Model: "m", Profile: "quick"},
-		"profile invalid": {SystemAccountID: "sys-1", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "m", Profile: "medium"},
+		"scope invalid":   {SystemAccountID: "", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "m"},
+		"system mismatch": {SystemAccountID: "sys-2", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "m"},
+		"actor mismatch":  {SystemAccountID: "sys-1", ActorSystemAccountID: "sys-2", TargetType: "account", TargetID: "acct-1", Model: "m"},
+		"target mismatch": {SystemAccountID: "sys-1", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-2", Model: "m"},
 	} {
 		if err := validateBuiltRequest(scope, command, request); err == nil {
 			t.Fatalf("%s 必须拒绝", name)
@@ -328,7 +328,7 @@ func TestW11EHandlerDefaultsAndBuildScopeArms(t *testing.T) {
 	}
 	invalid := newTestHTTPHandler()
 	invalid.Build = func(context.Context, string, RunCommand) (RunRequest, error) {
-		return RunRequest{SystemAccountID: "sys-2", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "a", Model: "m", Profile: "quick"}, nil
+		return RunRequest{SystemAccountID: "sys-2", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "a", Model: "m"}, nil
 	}
 	response = httptest.NewRecorder()
 	invalid.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/run", strings.NewReader(`{"targetType":"account","targetId":"acct-1","model":"gpt-5.6"}`)))
@@ -375,9 +375,9 @@ func TestW11ESSEFlusherAndMarshalArms(t *testing.T) {
 }
 
 func TestW11EAdaptFrontendProgressEventArms(t *testing.T) {
-	request := RunRequest{TargetID: "acct-1", Model: "m", Profile: "quick", TrustedComparison: true, TrustedComparisonAccountID: "acct-2"}
+	request := RunRequest{TargetID: "acct-1", Model: "m"}
 	payload, ok := adaptFrontendProgressEvent(ProgressEvent{Kind: "run_started"}, request)
-	if !ok || payload["type"] != "run_started" || payload["trustedComparisonAccountId"] != "acct-2" || payload["trustedComparison"] != true {
+	if !ok || payload["type"] != "run_started" || payload["targetId"] != "acct-1" {
 		t.Fatalf("run_started 载荷=%v", payload)
 	}
 	if _, ok := adaptFrontendProgressEvent(ProgressEvent{Kind: "run_completed", Data: map[string]any{"status": "completed"}}, request); ok {
@@ -408,7 +408,7 @@ func TestW11EAdaptFrontendProgressEventArms(t *testing.T) {
 // item_completed 三个逐探针事件的字段映射与丢弃边界（缺 itemKey / traceId
 // 丢弃、数值缺失补默认、message 证据为空回退默认文案）。
 func TestW11EAdaptFrontendProbeItemEventArms(t *testing.T) {
-	request := RunRequest{TargetID: "acct-1", Model: "m", Profile: "quick"}
+	request := RunRequest{TargetID: "acct-1", Model: "m"}
 	if _, ok := adaptFrontendProgressEvent(ProgressEvent{Kind: "probe_started", Data: map[string]any{"method": "POST", "path": "/v1/responses"}}, request); ok {
 		t.Fatal("缺 itemKey 的 probe_started 必须被丢弃")
 	}

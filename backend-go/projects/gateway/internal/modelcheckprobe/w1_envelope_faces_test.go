@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ func (source w1CandidateSource) LoadProbeView(context.Context, accountquality.Pr
 }
 
 type w1CapturedTransport struct {
+	mu        sync.Mutex
 	calls     int
 	request   *http.Request
 	body      []byte
@@ -46,23 +48,32 @@ type w1CapturedTransport struct {
 }
 
 func (transport *w1CapturedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
 	transport.calls++
 	body, err := io.ReadAll(request.Body)
 	transport.body = body
 	transport.readErr = err
-	copy := request.Clone(request.Context())
+	captured := request.Clone(request.Context())
 	if request.URL != nil {
 		urlCopy := *request.URL
-		copy.URL = &urlCopy
+		captured.URL = &urlCopy
 	}
-	copy.Header = request.Header.Clone()
-	transport.request = copy
+	captured.Header = request.Header.Clone()
+	transport.request = captured
 	if err != nil {
 		transport.roundTrip = err
 		return nil, err
 	}
 	transport.roundTrip = errors.New(w1CaptureSentinel)
 	return nil, transport.roundTrip
+}
+
+// captured 返回捕获记录快照（RoundTrip 记录与断言读取同经 mu 串行）。
+func (transport *w1CapturedTransport) captured() (calls int, request *http.Request, body []byte, roundTrip, readErr error) {
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	return transport.calls, transport.request, transport.body, transport.roundTrip, transport.readErr
 }
 
 type w1CapturedFace struct {
@@ -244,23 +255,24 @@ func w1RunF4(t *testing.T, form string) w1CapturedFace {
 
 func w1CapturedRequest(t *testing.T, name string, transport *w1CapturedTransport) w1CapturedFace {
 	t.Helper()
-	if transport.calls != 1 {
-		t.Fatalf("%s calls=%d, want exactly one captured call", name, transport.calls)
+	calls, request, rawBody, roundTrip, readErr := transport.captured()
+	if calls != 1 {
+		t.Fatalf("%s calls=%d, want exactly one captured call", name, calls)
 	}
-	if transport.request == nil {
-		t.Fatalf("%s did not capture an HTTP request (transport error=%v)", name, transport.roundTrip)
+	if request == nil {
+		t.Fatalf("%s did not capture an HTTP request (transport error=%v)", name, roundTrip)
 	}
-	if transport.readErr != nil {
-		t.Fatalf("%s request body read failed: %v", name, transport.readErr)
+	if readErr != nil {
+		t.Fatalf("%s request body read failed: %v", name, readErr)
 	}
-	if transport.roundTrip == nil || !strings.Contains(transport.roundTrip.Error(), w1CaptureSentinel) {
-		t.Fatalf("%s did not preserve capture sentinel: %v", name, transport.roundTrip)
+	if roundTrip == nil || !strings.Contains(roundTrip.Error(), w1CaptureSentinel) {
+		t.Fatalf("%s did not preserve capture sentinel: %v", name, roundTrip)
 	}
 	var body map[string]any
-	if err := json.Unmarshal(transport.body, &body); err != nil {
+	if err := json.Unmarshal(rawBody, &body); err != nil {
 		t.Fatalf("%s request body is not a JSON object: %v", name, err)
 	}
-	return w1CapturedFace{name: name, request: transport.request, body: body}
+	return w1CapturedFace{name: name, request: request, body: body}
 }
 
 func w1AssertFaceShape(t *testing.T, face w1CapturedFace, form string) {

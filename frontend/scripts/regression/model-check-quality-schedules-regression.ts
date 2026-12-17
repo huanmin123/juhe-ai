@@ -131,22 +131,24 @@ assert.match(formattersSource, /export function executionStateText/, 'formatters
 assert.match(formattersSource, /export function executionStateColor/, 'formatters 必须导出 executionStateColor')
 assert.match(formattersSource, /export function triggerKindText/, 'formatters 必须导出 triggerKindText')
 
-// —— 题库测试未执行兜底：新 executed 字段 + 历史空执行项数据 + 题库唯一质量分形状 ——
+// —— 题库测试未执行兜底：新 executed 字段 + 历史空执行项数据 + 综合计分形状 ——
 assert.match(typesSource, /executed\?: boolean/, '题库小计类型必须包含可选 executed 字段')
 assert.match(typesSource, /score: number \| null/, '题库小计类型必须以 score=null 表达无分')
 assert.match(typesSource, /scoreAvailable\?: boolean/, '题库小计类型必须包含 scoreAvailable')
 assert.match(typesSource, /scoreComplete\?: boolean/, '题库小计类型必须包含 scoreComplete')
-assert.match(typesSource, /timeoutCoreUnavailableException\?: boolean/, 'qualityDecision 类型必须支持超时不可用例外资格键')
-assert.match(typesSource, /timeoutPenaltyTriggered\?: boolean/, 'qualityDecision 类型必须保留审计布尔 timeoutPenaltyTriggered')
-assert.match(typesSource, /scoreBasis\?: 'custom_quiz' \| ''/, 'qualityDecision 类型必须支持分数来源 scoreBasis')
+// r6 超时处罚退役：qualityDecision 的三个超时键删除，scoreBasis 扩展 composite
+assert.doesNotMatch(typesSource, /timeoutCoreUnavailableException|timeoutPenaltyTriggered|timeoutPenaltyEnabled/, 'qualityDecision 类型不得再声明超时处罚键（r6 退役）')
+assert.match(typesSource, /scoreBasis\?: 'composite' \| 'custom_quiz' \| ''/, 'qualityDecision 类型必须支持分数来源 scoreBasis（composite=综合分，custom_quiz=历史题库分）')
+assert.match(typesSource, /quizScore\?: number \| null/, 'qualityDecision 类型必须新增题库分 quizScore')
+assert.match(typesSource, /auxDeduction\?: number/, 'qualityDecision 类型必须新增辅助扣分 auxDeduction')
 assert.match(formattersSource, /value\.executed === false/, '题库小计必须优先消费后端 executed=false 事实')
 assert.match(formattersSource, /items\.some\(\(item\) => item\.verdict === 'passed' \|\| item\.verdict === 'failed'\)/, '历史数据无 executed 字段时必须以 passed/failed 判定兜底（unavailable 全请求失败形态同为未执行）')
 assert.match(drawerSource, /<a-tag v-if="quizState === 'not_reached'" color="default">未执行<\/a-tag>/, '题库未执行时小计必须显示未执行状态标签')
-assert.match(drawerSource, /quizScoreHeadline/, '题库完整判定必须按唯一质量分口径展示分数与通过数')
+assert.match(drawerSource, /quizScoreHeadline/, '题库完整判定必须按综合计分口径展示分数与通过数')
 assert.match(drawerSource, /quizPartialHeadline/, '题库部分判定必须展示已判定/配置题数')
 assert.doesNotMatch(drawerSource, /quizSummary\.deduction|quizSummary\.maxScore/, '题库小节不得再展示 31 分池满分或扣分语义')
 assert.match(drawerSource, /未配置题库，本次无质量分/, '无题库运行脚注必须说明无质量分原因')
 assert.match(modelChecksViewSource, /modelCheckRunScoreText/, '终端终态行分数必须经共享展示判定（无分不显示 0 / 0）')
 assert.match(modelChecksViewSource, /未配置题库，本次无质量分/, '终端无题库运行必须输出无质量分说明')
 
-console.log('模型质量计划回归通过：间隔下限 5、五状态标签、lastRunScore 未计分、run-now 单条/批量、未记录兜底、schedule_now 文案与题库唯一质量分形状')
+console.log('模型质量计划回归通过：间隔下限 5、五状态标签、lastRunScore 未计分、run-now 单条/批量、未记录兜底、schedule_now 文案与 r6 综合计分形状')

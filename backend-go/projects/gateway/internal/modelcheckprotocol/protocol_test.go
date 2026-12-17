@@ -108,7 +108,7 @@ func TestEndpointModeMatchesProtocol(t *testing.T) {
 	if got := NormalizeToken("  OpenAI-Responses  "); got != "openai-responses" {
 		t.Fatalf("normalize=%q", got)
 	}
-	if ProbeSetVersion != "multi-provider-model-check-v7-question-bank" || QuickProbeSetVersion != "multi-provider-model-check-quick-v5-question-bank" {
-		t.Fatalf("probe set versions changed: %q / %q", ProbeSetVersion, QuickProbeSetVersion)
+	if ProbeSetVersion != "multi-provider-model-check-v8-composite" {
+		t.Fatalf("probe set version changed: %q", ProbeSetVersion)
 	}
 }

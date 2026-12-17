@@ -66,7 +66,7 @@ func TestWBRunGetRunFailsClosedOnMalformedCheckEvidence(t *testing.T) {
 	defer store.Close()
 	ctx := context.Background()
 	now := time.Date(2026, 9, 7, 9, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-bad-check", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", Profile: "quick", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-bad-check", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestWBRunFullProfilePersistsObservations(t *testing.T) {
 	}
 	// 观测冲突分支由 TestWBAppendObservationIdempotentErrorBranches 直接覆盖；
 	// 这里验证 full profile 的完整落库链路。
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "full", ProviderCode: "openai", Threshold: 40, ConfigRevision: "cfg-1", PolicyRevision: "pol-1", ManualEnforcementEnabled: true, OwnPhysicalAccount: true})
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "openai", Threshold: 40, ConfigRevision: "cfg-1", PolicyRevision: "pol-1", ManualEnforcementEnabled: true, OwnPhysicalAccount: true})
 	if err != nil || result.Status != string(RunCompleted) {
 		t.Fatalf("full profile result=%+v err=%v", result, err)
 	}

@@ -195,10 +195,10 @@ func TestHTTPHandlerAuthDeniedLogsStructuredWarnWithoutCredentials(t *testing.T)
 type fakeQualityManager struct{}
 
 func (fakeQualityManager) Policy(context.Context, string) (QualityPolicyView, error) {
-	return QualityPolicyView{SystemAccountID: "sys-1", Revision: 1, Profile: "quick", ManualEnforcementEnabled: true, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}, nil
+	return QualityPolicyView{SystemAccountID: "sys-1", Revision: 1, ManualEnforcementEnabled: true, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}, nil
 }
 func (fakeQualityManager) PatchPolicy(_ context.Context, _ string, p QualityPolicyPatch) (QualityPolicyView, error) {
-	return QualityPolicyView{SystemAccountID: "sys-1", Revision: p.ExpectedRevision + 1, Profile: "quick", ManualEnforcementEnabled: true, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}, nil
+	return QualityPolicyView{SystemAccountID: "sys-1", Revision: p.ExpectedRevision + 1, ManualEnforcementEnabled: true, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}, nil
 }
 func (fakeQualityManager) ListSchedules(context.Context, string, int, int) (QualityScheduleList, error) {
 	return QualityScheduleList{}, nil
@@ -320,7 +320,7 @@ func newTestHTTPHandler() *HTTPHandler {
 		Quality:   fakeQualityManager{},
 		Authorize: func(context.Context, *http.Request) (string, error) { return "sys-1", nil },
 		Build: func(context.Context, string, RunCommand) (RunRequest, error) {
-			return RunRequest{SystemAccountID: "sys-1", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6", Profile: "quick"}, nil
+			return RunRequest{SystemAccountID: "sys-1", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6"}, nil
 		},
 		Heartbeat: 10 * time.Second,
 	}
@@ -339,7 +339,7 @@ func TestHTTPHandlerQualityPolicyAndScheduleRoutes(t *testing.T) {
 		t.Fatalf("patch status=%d body=%s", patch.Code, patch.Body.String())
 	}
 	create := httptest.NewRecorder()
-	handler.ServeHTTP(create, httptest.NewRequest(http.MethodPost, "/quality-schedules", strings.NewReader(`{"accountId":"acct","model":"gpt-5.6","intervalMinutes":60,"profile":"quick","penaltyThreshold":70,"penaltyAction":"fallback","recoveryIntervalMinutes":10}`)))
+	handler.ServeHTTP(create, httptest.NewRequest(http.MethodPost, "/quality-schedules", strings.NewReader(`{"accountId":"acct","model":"gpt-5.6","intervalMinutes":60,"penaltyThreshold":70,"penaltyAction":"fallback","recoveryIntervalMinutes":10}`)))
 	if create.Code != http.StatusOK || !strings.Contains(create.Body.String(), `"id":"sch"`) {
 		t.Fatalf("schedule status=%d body=%s", create.Code, create.Body.String())
 	}
@@ -481,9 +481,10 @@ func TestHTTPHandlerBuildPreservesRequestErrorStatusAndEnvelope(t *testing.T) {
 }
 
 // TestBusinessSourceInputValidationReturnsRequestError 锁定纯输入校验的
-// 错误分类（R7-A 复核缺陷 1）：target incomplete / 非法 profile / 可信对比
-// 自比或缺失账户必须在任何 DB 读取之前返回 *RequestError 400，文案逐字
-// 保持；RequestError 同时满足 error，非 HTTP 调用方语义不变。
+// 错误分类（R7-A 复核缺陷 1）：target incomplete 必须在任何 DB 读取之前
+// 返回 *RequestError 400，文案逐字保持；RequestError 同时满足 error，非
+// HTTP 调用方语义不变。profile 与可信对比字段已随单档契约退役（2026-12-18），
+// 携带它们的请求体在严格解码处即被拒绝，不再进入本校验层。
 func TestBusinessSourceInputValidationReturnsRequestError(t *testing.T) {
 	source := &BusinessTargetSource{}
 	cases := []struct {
@@ -492,9 +493,6 @@ func TestBusinessSourceInputValidationReturnsRequestError(t *testing.T) {
 		want    string
 	}{
 		{"target incomplete", RunCommand{TargetType: "group", TargetID: "acct-1", Model: "gpt-5.6"}, "J3b Business request target is incomplete"},
-		{"profile invalid", RunCommand{TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6", Profile: "bogus"}, "J3b Business policy profile is invalid"},
-		{"comparison self", RunCommand{TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6", TrustedComparison: true, TrustedComparisonID: "acct-1"}, "J3b trusted comparison requires a distinct account"},
-		{"comparison missing", RunCommand{TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6", TrustedComparison: true}, "J3b trusted comparison requires a distinct account"},
 	}
 	for _, tc := range cases {
 		_, err := source.BuildRequest(context.Background(), "sys-1", tc.command)
@@ -519,8 +517,10 @@ func TestHTTPHandlerRunInputValidationIsBadRequest(t *testing.T) {
 		want string
 	}{
 		{"targetType group", `{"targetType":"group","targetId":"acct-1","model":"gpt-5.6"}`, "J3b Business request target is incomplete"},
-		{"profile bogus", `{"targetType":"account","targetId":"acct-1","model":"gpt-5.6","profile":"bogus"}`, "profile 必须为 quick 或 full"},
-		{"trusted comparison self", `{"targetType":"account","targetId":"acct-1","model":"gpt-5.6","trustedComparison":true,"trustedComparisonAccountId":"acct-1"}`, "J3b trusted comparison requires a distinct account"},
+		// 2026-12-18 单档契约（AC-09）：profile / trustedComparison 已退役，
+		// 严格解码下携带即 400「模型检测请求体无效」。
+		{"profile retired", `{"targetType":"account","targetId":"acct-1","model":"gpt-5.6","profile":"bogus"}`, "模型检测请求体无效"},
+		{"trusted comparison retired", `{"targetType":"account","targetId":"acct-1","model":"gpt-5.6","trustedComparison":true,"trustedComparisonAccountId":"acct-1"}`, "模型检测请求体无效"},
 	}
 	for _, route := range []string{"/run", "/run/stream"} {
 		for _, tc := range cases {
@@ -541,7 +541,7 @@ func TestHTTPHandlerRunInputValidationIsBadRequest(t *testing.T) {
 func TestHTTPHandlerRejectsBuildScopeDrift(t *testing.T) {
 	handler := newTestHTTPHandler()
 	handler.Build = func(context.Context, string, RunCommand) (RunRequest, error) {
-		return RunRequest{SystemAccountID: "other", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6", Profile: "quick"}, nil
+		return RunRequest{SystemAccountID: "other", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6"}, nil
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/run", strings.NewReader(`{"targetType":"account","targetId":"acct-1","model":"gpt-5.6"}`)))
@@ -562,20 +562,25 @@ func TestDecodeRunCommandRejectsClientOwnedAndTrailingFields(t *testing.T) {
 	}
 }
 
-func TestDecodeRunCommandValidatesTrustedComparisonContract(t *testing.T) {
-	valid := httptest.NewRequest(http.MethodPost, "/run", strings.NewReader(`{"targetType":"account","targetId":"acct-1","model":"gpt-5.6","trustedComparison":true,"trustedComparisonAccountId":"acct-2"}`))
-	command, err := decodeRunCommand(valid, 1<<20)
-	if err != nil || !command.TrustedComparison || command.TrustedComparisonID != "acct-2" {
-		t.Fatalf("valid trusted comparison command=%+v err=%v", command, err)
-	}
+// TestDecodeRunCommandRejectsRetiredContractFields 锁定 2026-12-18 单档契约
+// （AC-09）：profile / trustedComparison / timeoutPenaltyEnabled 已退役，
+// 严格解码下携带任一已删字段即拒绝；合法最小请求体仍可解码。
+func TestDecodeRunCommandRejectsRetiredContractFields(t *testing.T) {
 	for _, body := range []string{
+		`{"targetType":"account","targetId":"acct-1","model":"gpt-5.6","profile":"quick"}`,
 		`{"targetType":"account","targetId":"acct-1","model":"gpt-5.6","trustedComparison":true}`,
 		`{"targetType":"account","targetId":"acct-1","model":"gpt-5.6","trustedComparisonAccountId":"acct-2"}`,
+		`{"targetType":"account","targetId":"acct-1","model":"gpt-5.6","timeoutPenaltyEnabled":true}`,
 	} {
 		request := httptest.NewRequest(http.MethodPost, "/run", strings.NewReader(body))
 		if _, err := decodeRunCommand(request, 1<<20); err == nil {
-			t.Fatalf("invalid trusted comparison request %q must be rejected", body)
+			t.Fatalf("retired contract field request %q must be rejected", body)
 		}
+	}
+	valid := httptest.NewRequest(http.MethodPost, "/run", strings.NewReader(`{"targetType":"account","targetId":"acct-1","model":"gpt-5.6"}`))
+	command, err := decodeRunCommand(valid, 1<<20)
+	if err != nil || command.TargetType != "account" || command.TargetID != "acct-1" || command.Model != "gpt-5.6" {
+		t.Fatalf("valid minimal command=%+v err=%v", command, err)
 	}
 }
 
@@ -633,7 +638,7 @@ func TestHTTPHandlerSSEUsesFrontendProgressEnvelope(t *testing.T) {
 	}
 	body := response.Body.String()
 	for _, required := range []string{
-		`"type":"run_started"`, `"targetId":"acct-1"`, `"model":"gpt-5.6"`, `"profile":"quick"`, `"trustedComparison":false`,
+		`"type":"run_started"`, `"targetId":"acct-1"`, `"model":"gpt-5.6"`,
 		`"type":"quality_health_sync"`, `"result":"applied"`, `"statHour":"2026-08-28T12:00:00Z"`,
 		`"type":"run_completed"`, `"runId":"run-frontend"`, `"level":"high_confidence"`, `"score":100`,
 	} {
@@ -817,7 +822,7 @@ func TestHTTPHandlerGlobalScopeBuildsTargetTenantAndKeepsQualitySpecific(t *test
 	var builtScope ManagementScope
 	handler.BuildScoped = func(_ context.Context, scope ManagementScope, command RunCommand) (RunRequest, error) {
 		builtScope = scope
-		return RunRequest{SystemAccountID: "sys-2", ActorSystemAccountID: "sys-1", TargetType: command.TargetType, TargetID: command.TargetID, Model: command.Model, Profile: "quick"}, nil
+		return RunRequest{SystemAccountID: "sys-2", ActorSystemAccountID: "sys-1", TargetType: command.TargetType, TargetID: command.TargetID, Model: command.Model}, nil
 	}
 	handler.Service = contractRunService{
 		runResult: RunResult{RunID: "run-global", Status: "completed"},

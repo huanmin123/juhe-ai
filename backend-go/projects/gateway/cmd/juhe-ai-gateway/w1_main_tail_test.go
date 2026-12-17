@@ -357,8 +357,8 @@ func TestW1WOwnerFullBootTailArms(t *testing.T) {
 			VALUES ('w1w-sched-ok','sys_admin','w1w-acc','gpt-4o',1,1,'` + pastText + `','` + nowText + `','` + nowText + `')`,
 		`INSERT INTO juhe_business.model_quality_schedules (id,system_account_id,account_id,model,enabled,revision,next_run_at,created_at,updated_at)
 			VALUES ('w1w-sched-bad-model','sys_admin','w1w-acc-bad','w1w-nonexistent-model',1,1,'` + pastText + `','` + nowText + `','` + nowText + `')`,
-		`INSERT INTO juhe_business.account_quality_enforcements (account_id,system_account_id,enforcement_id,generation,state,action,trigger_run_id,policy_revision,profile,account_config_revision,before_status,after_status,started_at,recovery_due_at,recovery_model,created_at,updated_at)
-			VALUES ('w1w-acc-iso','sys_admin','w1w-enforcement-1',1,'active','quality_isolate','w1w-trigger-run',0,'quick',11,'active','quality_isolated','` + nowText + `','` + pastText + `','gpt-4o','` + nowText + `','` + nowText + `')`,
+		`INSERT INTO juhe_business.account_quality_enforcements (account_id,system_account_id,enforcement_id,generation,state,action,trigger_run_id,policy_revision,account_config_revision,before_status,after_status,started_at,recovery_due_at,recovery_model,created_at,updated_at)
+			VALUES ('w1w-acc-iso','sys_admin','w1w-enforcement-1',1,'active','quality_isolate','w1w-trigger-run',0,11,'active','quality_isolated','` + nowText + `','` + pastText + `','gpt-4o','` + nowText + `','` + nowText + `')`,
 	}
 	seedTx, err := f.pg.DB.BeginTx(context.Background(), nil)
 	if err != nil {

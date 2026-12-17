@@ -16,17 +16,18 @@ func TestBuildTrustReportReadsNestedEvaluatorEvidence(t *testing.T) {
 	aggregate := EvidenceAggregate{Formed: true, TrustFormed: true, TrustScore: 1}
 	report := BuildTrustReport(aggregate, []map[string]any{
 		{"kind": "protocol_basic", "status": "passed", "evidence": map[string]any{"success": true, "responseModel": "other-model", "modelMismatch": true}},
-		{"kind": "cross_model", "status": "passed", "evidence": map[string]any{"modelMismatch": true}},
-		{"kind": "comparison", "status": "failed", "evidence": map[string]any{"modelMismatch": true}},
 		{"kind": "sampling_statistics", "status": "warning", "evidence": map[string]any{"reasonCodes": []any{"mixing_detected"}}},
 	}, true, []string{"mixing_detected"})
 	if !report.TrustFormed || !report.HardAnomaly {
 		t.Fatalf("nested anomalies must preserve formed trust and hard anomaly: %+v", report)
 	}
-	// cross_model 门同时命中原始 cross_model 族证据与可信对比链 comparison 项
-	// （后者经 canonicalEvidenceFamily 映射回 cross_model 族）；采样统计硬异常
-	// 以原始 reasonCode 进入原因码。
-	for _, reason := range []string{"cross_model_mismatch", "mixing_detected"} {
+	// cross_model 门随可信对比退役：cross_model/comparison 族不再扫描、
+	// 不再产出 cross_model_mismatch；identity 降级由 protocol_basic 项的
+	// modelMismatch 证据给出，采样统计硬异常以原始 reasonCode 进入原因码。
+	if report.IdentityStatus != "suspected_downgrade" {
+		t.Fatalf("identity status = %q", report.IdentityStatus)
+	}
+	for _, reason := range []string{"mixing_detected"} {
 		found := false
 		for _, current := range report.ReasonCodes {
 			if current == reason {
@@ -35,6 +36,11 @@ func TestBuildTrustReportReadsNestedEvaluatorEvidence(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("missing reason %q in %+v", reason, report.ReasonCodes)
+		}
+	}
+	for _, reason := range report.ReasonCodes {
+		if reason == "cross_model_mismatch" {
+			t.Fatalf("retired cross_model_mismatch must not appear in %+v", report.ReasonCodes)
 		}
 	}
 }

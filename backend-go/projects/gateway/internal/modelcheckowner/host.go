@@ -19,21 +19,20 @@ import (
 // No dependency may be an HTTP/IPC/queue adapter; source and authentication
 // are owned by the Gateway process and are supplied by its management layer.
 type HostDependencies struct {
-	Resolve           Resolver
-	ResolveComparison Resolver
-	AccountOptions    AccountOptions
-	Authorize         Authorize
-	Build             BuildRequest
-	BuildScoped       ScopedBuildRequest
-	Scheduler         SchedulerSource
-	Executor          SchedulerExecutor
-	Enforcement       EnforcementApplier
-	Quality           QualityManagement
-	ExecutorFactory   func(*Runtime, *QualityProjector) SchedulerExecutor
-	SchedulerFactory  func(*Store, *Runtime, *QualityProjector) (SchedulerSource, SchedulerExecutor)
-	Dispatcher        modelcheckprobe.DispatcherPort
-	TimeoutPolicy     TimeoutPolicySource
-	HealthStatHour    HealthStatHourFunc
+	Resolve          Resolver
+	AccountOptions   AccountOptions
+	Authorize        Authorize
+	Build            BuildRequest
+	BuildScoped      ScopedBuildRequest
+	Scheduler        SchedulerSource
+	Executor         SchedulerExecutor
+	Enforcement      EnforcementApplier
+	Quality          QualityManagement
+	ExecutorFactory  func(*Runtime, *QualityProjector) SchedulerExecutor
+	SchedulerFactory func(*Store, *Runtime, *QualityProjector) (SchedulerSource, SchedulerExecutor)
+	Dispatcher       modelcheckprobe.DispatcherPort
+	TimeoutPolicy    TimeoutPolicySource
+	HealthStatHour   HealthStatHourFunc
 	// RunNowFactory 组装计划立即执行服务（D3/D4）。在 handler 与共享
 	// modelcheckactive Registry 创建之后调用，返回的服务挂进 HTTPHandler；
 	// nil 表示该部署不暴露 run-now 端点（路由按 owner 未接线返回 503）。
@@ -82,7 +81,7 @@ func OpenHost(ctx context.Context, cfg Config, deps HostDependencies) (*Host, er
 	}
 	store.HealthStatHour = deps.HealthStatHour
 	projector := &QualityProjector{Store: store, Enforcement: deps.Enforcement}
-	runtime := &Runtime{Store: store, Resolve: deps.Resolve, ResolveComparison: deps.ResolveComparison, Projector: projector, OwnerID: cfg.InstanceID, Dispatcher: deps.Dispatcher, TimeoutPolicy: deps.TimeoutPolicy, QuestionBank: deps.QuestionBank}
+	runtime := &Runtime{Store: store, Resolve: deps.Resolve, Projector: projector, OwnerID: cfg.InstanceID, Dispatcher: deps.Dispatcher, TimeoutPolicy: deps.TimeoutPolicy, QuestionBank: deps.QuestionBank}
 	handler := &HTTPHandler{Service: runtime, Quality: deps.Quality, AccountOptions: deps.AccountOptions, Active: modelcheckactive.NewRegistry(), Authorize: deps.Authorize, Build: deps.Build, BuildScoped: deps.BuildScoped, QuestionBankAdmin: deps.QuestionBankAdmin, QuestionBankSelf: deps.QuestionBankSelf}
 	// run-now 服务与 HTTP 面、手动检测共用同一 Store/Runtime/Registry，
 	// 保证 target 槽互斥跨入口成立（D3）。

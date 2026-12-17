@@ -1,8 +1,9 @@
 package modelcheckprobe
 
 // quiz_test.go 覆盖题库测试家族：每题等权计分契约（探针层不携带分值，owner
-// 按 passed/judged 聚合）、quick/full 家族位置、顶层门禁、判定、两跳上下文
-// 隔离与 SummarizeChecks 题库聚合扩展。
+// 按 passed/judged 聚合）、单档套件中的题库派发位置（阶段 3 最后派发）、
+// 顶层门禁、判定、两跳上下文隔离与 SummarizeChecksWithQuizConfigured 题库
+// 聚合扩展。
 
 import (
 	"context"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,6 +35,9 @@ func quizTestQuestions() []QuizQuestion {
 // quizTransport 按 body 特征分发：含 "Reference answer:" 的是对比跳，含题面
 // 特征的是作答跳，其余是核心探针。响应格式按请求 path 区分 chat/responses。
 type quizTransport struct {
+	// mu 保护以下可变记录字段：套件阶段 1/2 并发探针下多个 goroutine 同时
+	// 进入 RoundTrip 记录请求体与跳计数。
+	mu                     sync.Mutex
 	bodies                 []string
 	gradeOutput            string
 	gradeStatus            int
@@ -50,6 +55,7 @@ func (t *quizTransport) RoundTrip(request *http.Request) (*http.Response, error)
 		return nil, err
 	}
 	text := string(body)
+	t.mu.Lock()
 	t.bodies = append(t.bodies, text)
 	var payload struct {
 		Model string `json:"model"`
@@ -73,6 +79,7 @@ func (t *quizTransport) RoundTrip(request *http.Request) (*http.Response, error)
 	case strings.Contains(text, "CROSS-MODEL-OK"):
 		output = "CROSS-MODEL-OK"
 	}
+	t.mu.Unlock()
 	if status == 0 {
 		status = http.StatusOK
 	}
@@ -90,14 +97,29 @@ func (t *quizTransport) RoundTrip(request *http.Request) (*http.Response, error)
 }
 
 func quizTestSuite(profile string, transport *quizTransport) Suite {
+	_ = profile // 保留签名兼容既有调用点；单档后不再有档位语义。
 	return Suite{
-		Endpoint: "https://quiz.example",
-		Client:   &http.Client{Transport: transport},
-		Model:    "quiz-test-model",
-		Profile:  profile,
-		Protocol: modelcheckprotocol.ProtocolOpenAIChat,
-		Retry:    RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
+		Endpoint:     "https://quiz.example",
+		Client:       &http.Client{Transport: transport},
+		Model:        "quiz-test-model",
+		Protocol:     modelcheckprotocol.ProtocolOpenAIChat,
+		EndpointMode: modelcheckprotocol.EndpointModeChatSSE,
+		Retry:        RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return nil }},
 	}
+}
+
+// recordedBodies 返回已记录请求体快照（断言读取与 RoundTrip 记录同经 mu 串行）。
+func (t *quizTransport) recordedBodies() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]string(nil), t.bodies...)
+}
+
+// hopCounts 返回作答跳与裁判跳的请求计数快照。
+func (t *quizTransport) hopCounts() (answer int, grade int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.answerRequests, t.gradeRequests
 }
 
 func findQuizItems(items []Evaluation) []Evaluation {
@@ -110,7 +132,11 @@ func findQuizItems(items []Evaluation) []Evaluation {
 	return result
 }
 
-func TestRunSuiteQuizFamilyRunsLastInQuick(t *testing.T) {
+// TestRunSuiteQuizFamilyRunsLast：题库是阶段 3（设计 §4.1），必须在全部核心
+// 与辅助族之后派发。项列表按 kind 稳定排序（custom_quiz 不是末位），因此
+// 派发顺序改用传输请求序列断言：11 个核心/辅助请求先行，末 4 跳全部是题库
+// 两跳（2 题 × 作答+裁判）。
+func TestRunSuiteQuizFamilyRunsLast(t *testing.T) {
 	transport := &quizTransport{gradeOutput: `{"verdict":"pass","reason":"对"}`}
 	suite := quizTestSuite("quick", transport)
 	suite.QuizRequested = true
@@ -123,8 +149,19 @@ func TestRunSuiteQuizFamilyRunsLastInQuick(t *testing.T) {
 	if len(quizItems) != 2 {
 		t.Fatalf("quiz items=%+v all=%+v", quizItems, items)
 	}
-	if items[len(items)-1].Kind != "custom_quiz" || items[len(items)-2].Kind != "custom_quiz" || unscopedKind(items[len(items)-3].Kind) != "usage_shape" {
-		t.Fatalf("quiz family must run last: kinds=%v", evaluationKinds(items))
+	bodies := transport.recordedBodies()
+	if len(bodies) != 15 {
+		t.Fatalf("expected 11 core/auxiliary + 4 quiz hops = 15 requests, got %d", len(bodies))
+	}
+	for _, body := range bodies[:11] {
+		if strings.Contains(body, quizTestQuestionText) || strings.Contains(body, "Reference answer:") {
+			t.Fatalf("quiz hops must be dispatched last, early request leaked quiz material: %s", body)
+		}
+	}
+	for index, body := range bodies[11:] {
+		if !strings.Contains(body, quizTestQuestionText) && !strings.Contains(body, "Reference answer:") {
+			t.Fatalf("last 4 hops must be quiz hops: #%d %s", index, body)
+		}
 	}
 	for _, item := range quizItems {
 		if item.Status != "passed" || item.Evidence["verdict"] != "pass" {
@@ -138,49 +175,12 @@ func TestRunSuiteQuizFamilyRunsLastInQuick(t *testing.T) {
 	}
 }
 
-func TestRunSuiteQuizFamilyRunsLastInFull(t *testing.T) {
-	transport := &quizTransport{gradeOutput: `{"verdict":"pass","reason":"对"}`}
-	suite := quizTestSuite("full", transport)
-	suite.QuizRequested = true
-	suite.QuizQuestions = quizTestQuestions()
-	items, err := RunSuite(context.Background(), suite, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	quizItems := findQuizItems(items)
-	if len(quizItems) != 2 {
-		t.Fatalf("quiz items=%+v all=%+v", quizItems, items)
-	}
-	if items[len(items)-1].Kind != "custom_quiz" || items[len(items)-2].Kind != "custom_quiz" || unscopedKind(items[len(items)-3].Kind) != "usage_shape" {
-		t.Fatalf("quiz family must run last in full: kinds=%v", evaluationKinds(items))
-	}
-}
-
 func evaluationKinds(items []Evaluation) []string {
 	kinds := make([]string, 0, len(items))
 	for _, item := range items {
 		kinds = append(kinds, item.Kind)
 	}
 	return kinds
-}
-
-func TestRunSuiteQuizNotRunForNestedTrustedComparison(t *testing.T) {
-	transport := &quizTransport{gradeOutput: `{"verdict":"pass","reason":"对"}`}
-	suite := quizTestSuite("quick", transport)
-	// 模拟可信对比递归调用的嵌套套件形态：Prefix 非空且带着题目配置。
-	suite.Prefix = "trusted_comparison"
-	suite.QuizRequested = true
-	suite.QuizQuestions = quizTestQuestions()
-	items, err := RunSuite(context.Background(), suite, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if quizItems := findQuizItems(items); len(quizItems) != 0 {
-		t.Fatalf("nested suite must not run quiz family: %+v", quizItems)
-	}
-	if transport.answerRequests != 0 || transport.gradeRequests != 0 {
-		t.Fatalf("nested suite must not issue quiz requests: answer=%d grade=%d", transport.answerRequests, transport.gradeRequests)
-	}
 }
 
 func TestRunSuiteQuizNotRunWhenNotRequested(t *testing.T) {
@@ -195,8 +195,9 @@ func TestRunSuiteQuizNotRunWhenNotRequested(t *testing.T) {
 	if quizItems := findQuizItems(items); len(quizItems) != 0 {
 		t.Fatalf("unrequested quiz family must stay silent: %+v", quizItems)
 	}
-	if transport.answerRequests != 0 || transport.gradeRequests != 0 {
-		t.Fatalf("unrequested quiz family must not issue requests: answer=%d grade=%d", transport.answerRequests, transport.gradeRequests)
+	answer, grade := transport.hopCounts()
+	if answer != 0 || grade != 0 {
+		t.Fatalf("unrequested quiz family must not issue requests: answer=%d grade=%d", answer, grade)
 	}
 }
 
@@ -219,7 +220,7 @@ func TestRunSuiteQuizSkipsWhenQuestionsUnavailable(t *testing.T) {
 	if item.Evidence["excludedFromScoring"] != true || item.Evidence["evidenceInsufficient"] != true || item.Evidence["reason"] != "quiz_questions_unavailable" {
 		t.Fatalf("unavailable quiz evidence=%+v", item.Evidence)
 	}
-	if transport.answerRequests != 0 || transport.gradeRequests != 0 {
+	if answer, grade := transport.hopCounts(); answer != 0 || grade != 0 {
 		t.Fatalf("unavailable quiz family must not issue requests")
 	}
 }
@@ -314,8 +315,8 @@ func TestRunQuizFamilyTerminalStopsFamily(t *testing.T) {
 		t.Fatalf("failing question evidence=%+v", second.Evidence)
 	}
 	// 第 1 题两跳 + 第 2 题作答跳 3 次重试；第 2 题不得再有对比跳。
-	if transport.gradeRequests != 1 {
-		t.Fatalf("grade requests=%d want=1", transport.gradeRequests)
+	if _, grade := transport.hopCounts(); grade != 1 {
+		t.Fatalf("grade requests=%d want=1", grade)
 	}
 }
 
@@ -326,10 +327,11 @@ func TestRunQuizFamilyKeepsHopsIsolated(t *testing.T) {
 	if _, err := RunQuizFamily(context.Background(), suite, time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if len(transport.bodies) != 2 {
-		t.Fatalf("expected exactly two hop requests: %d", len(transport.bodies))
+	bodies := transport.recordedBodies()
+	if len(bodies) != 2 {
+		t.Fatalf("expected exactly two hop requests: %d", len(bodies))
 	}
-	answerBody, gradeBody := transport.bodies[0], transport.bodies[1]
+	answerBody, gradeBody := bodies[0], bodies[1]
 	if !strings.Contains(answerBody, quizTestQuestionText) {
 		t.Fatalf("answer hop must carry the raw question: %s", answerBody)
 	}
@@ -417,7 +419,7 @@ func TestRunQuizFamilyUsesBoundedOutputBudget(t *testing.T) {
 	if _, err := RunQuizFamily(context.Background(), suite, time.Second); err != nil {
 		t.Fatal(err)
 	}
-	for _, body := range transport.bodies {
+	for _, body := range transport.recordedBodies() {
 		if !strings.Contains(body, `"max_tokens":1024`) {
 			t.Fatalf("quiz hop must request %d output tokens: %s", quizMaxOutputTokens, body)
 		}
@@ -457,20 +459,20 @@ func quizBaseChecks() []Evaluation {
 	return []Evaluation{passedBasicItem()}
 }
 
-// ---- SummarizeChecks 题库唯一质量分聚合 ----
+// ---- SummarizeChecksWithQuizConfigured 题库唯一质量分聚合 ----
 
 func TestSummarizeChecksQuizSingleFailedQuestionDropsScoreToZero(t *testing.T) {
 	checks := append(quizBaseChecks(), quizFailedItem("q1"))
-	got := SummarizeChecks(checks, false, "full")
-	if got.Score != 0 || got.MaxScore != 100 || got.ScoreBasis != "custom_quiz" || !got.ScoreAvailable || !got.ScoreComplete || got.Level != "suspicious" {
-		t.Fatalf("single failed question must zero the quiz score: %+v", got)
+	got := SummarizeChecksWithQuizConfigured(checks, 0)
+	if got.Score != 0 || got.MaxScore != 100 || got.ScoreBasis != compositeScoreBasis || !got.ScoreAvailable || !got.ScoreComplete || got.Level != "suspicious" {
+		t.Fatalf("single failed question must zero the composite score: %+v", got)
 	}
 }
 
 func TestSummarizeChecksQuizEqualWeightAcrossQuestionCount(t *testing.T) {
 	// 3 题对 2：66.67 → 67（整数半入），uncertain（<78）。
 	checks := append(quizBaseChecks(), quizPassedItem("q1"), quizPassedItem("q2"), quizFailedItem("q3"))
-	got := SummarizeChecks(checks, false, "full")
+	got := SummarizeChecksWithQuizConfigured(checks, 0)
 	if got.Score != 67 || got.Level != "uncertain" || !got.ScoreComplete {
 		t.Fatalf("two-of-three must round half-up to 67: %+v", got)
 	}
@@ -478,20 +480,17 @@ func TestSummarizeChecksQuizEqualWeightAcrossQuestionCount(t *testing.T) {
 
 func TestSummarizeChecksQuizTerminalFamilyNotJudged(t *testing.T) {
 	checks := append(quizBaseChecks(), quizRequestFailureItem("q1"))
-	got := SummarizeChecks(checks, false, "full")
+	got := SummarizeChecksWithQuizConfigured(checks, 0)
 	if got.ScoreAvailable || got.Score != 0 || got.Level != "uncertain" {
 		t.Fatalf("terminal quiz family must stay out of the denominator: %+v", got)
-	}
-	// 非超时请求失败即使开启超时处罚也不得按失败计入。
-	penalized := SummarizeChecksWithTimeoutPenalty(checks, false, "full", true)
-	if penalized.ScoreAvailable || penalized.Level != "uncertain" {
-		t.Fatalf("non-timeout request failure must stay unjudged with penalty on: %+v", penalized)
 	}
 }
 
 func TestSummarizeChecksQuizUnavailableKeepsScoreEmpty(t *testing.T) {
+	// 显式冻结配置题数 explicitConfigured=1：题库不可用时 judged=0，分数保持
+	// 空（ScoreBasis=""），等级 uncertain。
 	checks := append(quizBaseChecks(), quizUnavailableItem())
-	got := SummarizeChecks(checks, true, "full")
+	got := SummarizeChecksWithQuizConfigured(checks, 1)
 	if got.ScoreAvailable || got.Score != 0 || got.MaxScore != 0 || got.ScoreBasis != "" || got.ScoreComplete || got.Level != "uncertain" {
 		t.Fatalf("unavailable quiz must leave the score empty: %+v", got)
 	}
@@ -500,67 +499,56 @@ func TestSummarizeChecksQuizUnavailableKeepsScoreEmpty(t *testing.T) {
 func TestSummarizeChecksQuizPartialFamilyCountsJudgedQuestions(t *testing.T) {
 	// 家族不完整：Q1 判定通过（降级 warning 但保留判定方向），Q2 终止、Q3
 	// 未尝试——分母只含已判定题（judged=1），ScoreComplete=false 封顶 uncertain。
-	checks := append(quizBaseChecks(),
+	checks := append([]Evaluation{passedBasicItem()},
 		Evaluation{Kind: "custom_quiz", Status: "warning", Evidence: map[string]any{"questionId": "q1", "verdict": "pass", "familyTerminal": true, "evidenceInsufficient": true}},
 		quizRequestFailureItem("q2"),
 		quizUnattemptedItem("q3"),
 	)
-	checks = append([]Evaluation{passedBasicItem()}, checks...)
-	got := SummarizeChecks(checks, false, "full")
+	got := SummarizeChecksWithQuizConfigured(checks, 0)
 	if got.Score != 100 || got.MaxScore != 100 || !got.ScoreAvailable || got.ScoreComplete || got.Level != "uncertain" {
 		t.Fatalf("partial family must count only judged questions: %+v", got)
 	}
 }
 
-// fullRequiredPassedChecks 构造 full + 可信对比全部必需辅助家族通过的背景，
-// 供题库分定级断言复用（与 summary_test.go 的 quickRequiredPassed 同思路）。
-func fullRequiredPassedChecks() []Evaluation {
+// requiredPassedChecks 构造单档套件全部计分辅助项通过的背景（basic 门 + 流式
+// + 三个身份族 + 行为族），供题库分定级断言复用。
+func requiredPassedChecks() []Evaluation {
 	return []Evaluation{
 		passedBasicItem(),
-		Evaluation{Kind: "usage_shape", Status: "passed", Evidence: map[string]any{"success": true}},
+		passedStreamItem(),
 		Evaluation{Kind: "identity_selfreport", Status: "passed", Evidence: map[string]any{"consistent": true}},
 		Evaluation{Kind: "identity_extraction", Status: "passed", Evidence: map[string]any{"clean": true}},
 		Evaluation{Kind: "identity_anchor", Status: "passed", Evidence: map[string]any{"answerMatches": true}},
-		Evaluation{Kind: "behavior_probe", Status: "passed", Evidence: map[string]any{"successCount": 8, "passedCount": 8}},
-		Evaluation{Kind: "stability", Status: "passed", Evidence: map[string]any{"probeCount": 3}},
-		Evaluation{Kind: "sampling_statistics", Status: "passed", Evidence: map[string]any{"reasonCodes": []string{}}},
-		Evaluation{Kind: "comparison", Status: "passed", Evidence: map[string]any{"matchedModel": true}},
-		Evaluation{Kind: "distribution_similarity", Status: "passed", Evidence: map[string]any{"pairCount": 5}},
+		Evaluation{Kind: "behavior_probe", Status: "passed", Evidence: map[string]any{"successCount": 4, "passedCount": 4}},
 	}
 }
 
-func TestSummarizeChecksQuizFullLadderHighConfidence(t *testing.T) {
-	checks := append(fullRequiredPassedChecks(),
-		quizPassedItem("q1"), quizPassedItem("q2"),
-	)
-	got := SummarizeChecks(checks, true, "full")
-	if got.Level != "high_confidence" || got.Score != 100 || !got.ScoreComplete {
-		t.Fatalf("full profile with a perfect quiz must reach high_confidence: %+v", got)
+// TestSummarizeChecksQuizLadderLikely：全部计分辅助项通过 + 题库满分 →
+// likely（high_confidence 不再由新运行产生，设计 §4.3）；1/3=33 → suspicious
+// （<50）；1/2=50 → uncertain（阈值是 <50，边界值 50 落 uncertain）。
+func TestSummarizeChecksQuizLadderLikely(t *testing.T) {
+	checks := append(requiredPassedChecks(), quizPassedItem("q1"), quizPassedItem("q2"))
+	got := SummarizeChecksWithQuizConfigured(checks, 2)
+	if got.Level != "likely" || got.Score != 100 || got.QuizScore != 100 || got.AuxDeduction != 0 || got.ScoreBasis != compositeScoreBasis || !got.ScoreComplete {
+		t.Fatalf("all-pass composite must reach likely: %+v", got)
 	}
-	// 1/3 = 33 分 → suspicious（<50）；2/4=50 分落在 uncertain（≥50 不含 50）。
-	third := append(fullRequiredPassedChecks(), quizPassedItem("q1"), quizFailedItem("q2"), quizFailedItem("q3"))
-	if got := SummarizeChecks(third, true, "full"); got.Score != 33 || got.Level != "suspicious" {
+	third := append(requiredPassedChecks(), quizPassedItem("q1"), quizFailedItem("q2"), quizFailedItem("q3"))
+	if got := SummarizeChecksWithQuizConfigured(third, 3); got.Score != 33 || got.Level != "suspicious" {
 		t.Fatalf("score 33 must be suspicious: %+v", got)
 	}
-	half := append(fullRequiredPassedChecks(), quizPassedItem("q1"), quizFailedItem("q2"))
-	if got := SummarizeChecks(half, true, "full"); got.Score != 50 || got.Level != "uncertain" {
+	half := append(requiredPassedChecks(), quizPassedItem("q1"), quizFailedItem("q2"))
+	if got := SummarizeChecksWithQuizConfigured(half, 2); got.Score != 50 || got.Level != "uncertain" {
 		t.Fatalf("score 50 must stay uncertain (threshold is <50): %+v", got)
 	}
 }
 
-func TestSummarizeChecksIgnoresNestedPrefixQuizItems(t *testing.T) {
-	checks := append(quizBaseChecks(), Evaluation{Kind: "trusted_comparison.custom_quiz", Status: "failed", Evidence: map[string]any{"verdict": "fail"}})
-	got := SummarizeChecks(checks, true, "full")
-	if got.ScoreAvailable || got.Level != "uncertain" {
-		t.Fatalf("nested quiz items must not touch the main score: %+v", got)
-	}
-}
-
-// 超时处罚端到端：题库跳真实超时（本级预算到点，error=TimeoutPenaltyProbeError）
-// 触发家族终态后，SummarizeChecksWithTimeoutPenalty 开启时该题按失败计入
-// （0/1 → suspicious）；关闭时不计入分母（ScoreAvailable=false）。
-func TestRunQuizFamilyTimeoutPenaltyCountsAsFailed(t *testing.T) {
-	t.Run("单题超时开启处罚计入失败", func(t *testing.T) {
+// 超时固定口径（设计 §4.4）：题库跳真实超时（本级预算到点，error="J3b probe
+// timed out"）触发家族终态后，该题 skipped + excludedFromScoring 不计入分母
+// （ScoreAvailable=false），并经 terminalFailure 置 modelCheckUnverified。
+// 超时处罚开关与 SummarizeChecksWithTimeoutPenalty 已退役，不再有任何按失败
+// 计入分支。
+func TestRunQuizFamilyTimeoutTerminalStaysOutOfDenominator(t *testing.T) {
+	t.Run("单题作答跳超时", func(t *testing.T) {
 		transport := &bug0292QuizTransport{answerTruncations: 99}
 		suite := bug0292QuizSuite(transport)
 		suite.QuizQuestions = quizTestQuestions()[:1]
@@ -571,18 +559,15 @@ func TestRunQuizFamilyTimeoutPenaltyCountsAsFailed(t *testing.T) {
 		if len(items) != 1 || items[0].Status != "skipped" {
 			t.Fatalf("超时终止项必须保持 skipped: %+v", items)
 		}
-		if items[0].Evidence["error"] != TimeoutPenaltyProbeError || items[0].Evidence["terminalFailure"] != true {
+		if items[0].Evidence["error"] != "J3b probe timed out" || items[0].Evidence["terminalFailure"] != true || items[0].Evidence["excludedFromScoring"] != true {
 			t.Fatalf("必须是超时口径证据: %+v", items[0].Evidence)
 		}
 		if _, exists := items[0].Evidence["timeoutPenalized"]; exists {
 			t.Fatalf("探针层不得写 timeoutPenalized 键: %+v", items[0].Evidence)
 		}
-		checks := append(quizBaseChecks(), items...)
-		if got := SummarizeChecksWithTimeoutPenalty(checks, false, "full", true); got.Score != 0 || !got.ScoreAvailable || got.Level != "suspicious" {
-			t.Fatalf("开启超时处罚必须把题库超时终态按失败计入: %+v", got)
-		}
-		if got := SummarizeChecksWithTimeoutPenalty(checks, false, "full", false); got.ScoreAvailable || got.Level != "uncertain" {
-			t.Fatalf("关闭超时处罚保持不入分母: %+v", got)
+		got := SummarizeChecksWithQuizConfigured(append(quizBaseChecks(), items...), 0)
+		if got.ScoreAvailable || got.Level != "uncertain" || !got.ModelCheckUnverified {
+			t.Fatalf("题库超时终态不入分母且必须 unverified: %+v", got)
 		}
 	})
 	t.Run("两题首题裁判超时第二题未尝试", func(t *testing.T) {
@@ -593,7 +578,7 @@ func TestRunQuizFamilyTimeoutPenaltyCountsAsFailed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// 首题裁判跳超时即家族终态：失败项为 quiz-1；第二题未执行，
+		// 首题裁判跳超时即家族终态：终止项为 quiz-1；第二题未执行，
 		// 必须产出 unattempted 占位项，否则 unjudgedCount 会少报。
 		if len(items) != 2 || items[0].Status != "skipped" || items[0].Evidence["questionId"] != "quiz-1" {
 			t.Fatalf("两题家族首题超时项必须归属 quiz-1: %+v", items)
@@ -601,9 +586,9 @@ func TestRunQuizFamilyTimeoutPenaltyCountsAsFailed(t *testing.T) {
 		if items[1].Evidence["unattempted"] != true || items[1].Evidence["questionId"] != "quiz-2" {
 			t.Fatalf("第二题未尝试占位项=%+v", items[1].Evidence)
 		}
-		checks := append(quizBaseChecks(), items...)
-		if got := SummarizeChecksWithTimeoutPenalty(checks, false, "full", true); got.Score != 0 || got.Level != "suspicious" {
-			t.Fatalf("开启超时处罚必须按失败计入首题: %+v", got)
+		got := SummarizeChecksWithQuizConfigured(append(quizBaseChecks(), items...), 0)
+		if got.ScoreAvailable || got.Level != "uncertain" || !got.ModelCheckUnverified {
+			t.Fatalf("题库超时终态不入分母且必须 unverified: %+v", got)
 		}
 	})
 }
@@ -643,8 +628,9 @@ func TestRunQuizFamilyJudgeResponseLimitIsRequestFailure(t *testing.T) {
 	})
 	suite := bug0292QuizSuite(transport)
 	// 2MB 响应读取必须落在非流式总预算内；本用例只验证“完整读取的 200
-	// 超限”分支，因此放宽总预算。
-	suite.Retry = RetryOptions{Policy: TimeoutPolicy{FirstResponse: time.Second, StreamIdle: 100 * time.Millisecond, FirstSemantic: time.Second, NonStream: 5 * time.Second}, Delay: func(context.Context) error { return nil }}
+	// 超限”分支，因此放宽总预算。-race 下 2MB 分块读取可超 1s，首响应/首
+	// 语义预算一并放宽，避免预算到点截断抢占响应超限分支（断言口径不变）。
+	suite.Retry = RetryOptions{Policy: TimeoutPolicy{FirstResponse: 10 * time.Second, StreamIdle: 100 * time.Millisecond, FirstSemantic: 10 * time.Second, NonStream: 5 * time.Second}, Delay: func(context.Context) error { return nil }}
 	suite.QuizQuestions = quizTestQuestions()[:1]
 	items, err := RunQuizFamily(context.Background(), suite, time.Second)
 	if err != nil {
@@ -663,7 +649,7 @@ func TestRunQuizFamilyJudgeResponseLimitIsRequestFailure(t *testing.T) {
 	if excerpt, _ := item.Evidence["answerExcerpt"].(string); strings.TrimSpace(excerpt) != "" {
 		t.Fatalf("response limit must not keep answer excerpt: %+v", item.Evidence)
 	}
-	if got := SummarizeChecks(append(quizBaseChecks(), item), false, "full"); got.ScoreAvailable || got.Level != "uncertain" {
+	if got := SummarizeChecksWithQuizConfigured(append(quizBaseChecks(), item), 0); got.ScoreAvailable || got.Level != "uncertain" {
 		t.Fatalf("judge response limit must not enter the denominator: %+v", got)
 	}
 }

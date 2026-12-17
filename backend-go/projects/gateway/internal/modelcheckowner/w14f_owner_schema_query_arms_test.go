@@ -77,8 +77,7 @@ func TestW14fOwnerPostgresSchemaHelperArms(t *testing.T) {
 func w14fOwnerBaseRun(t *testing.T, store *Store) RunRecord {
 	t.Helper()
 	return RunRecord{ID: "w14f-run-query", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai",
-		TargetType: "account", TargetID: "acct", AccountID: "acct", Model: "gpt-5.6-sol", Profile: "full",
-		TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC),
+		TargetType: "account", TargetID: "acct", AccountID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC),
 		RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 }
 

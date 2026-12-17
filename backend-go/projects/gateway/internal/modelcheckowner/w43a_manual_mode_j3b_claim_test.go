@@ -16,8 +16,8 @@ import (
 // 开启账户照常领取（默认路径不变）。
 func TestW43AJ3bScheduledClaimExcludesManualModeAccounts(t *testing.T) {
 	db := newJ3BPGDatabase(t, append(businessSchedulerAccountsDDL(), businessSchedulerSchedulesDDL(),
-		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
-		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
+		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT)`,
+		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,background_probe_enabled) VALUES ('acct-on','gpt',4,NULL,NULL,'active','asm-gpt-5-6-sol',1)`)); err != nil {
 		t.Fatal(err)
@@ -28,10 +28,10 @@ func TestW43AJ3bScheduledClaimExcludesManualModeAccounts(t *testing.T) {
 	}
 	seedSchedulerHealthSupport(t, db, "acct-off")
 	dueAt := now.Add(-time.Minute).Format(time.RFC3339Nano)
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-on',3,'sys','acct-on','gpt-5.6-sol',60,'quick',70,'fallback',15,FALSE,1,?,NULL,NULL,NULL,NULL,NULL,'','[]')`), dueAt); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-on',3,'sys','acct-on','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'','[]')`), dueAt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-off',3,'sys','acct-off','gpt-5.6-sol',60,'quick',70,'fallback',15,FALSE,1,?,NULL,NULL,NULL,NULL,NULL,'','[]')`), dueAt); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-off',3,'sys','acct-off','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'','[]')`), dueAt); err != nil {
 		t.Fatal(err)
 	}
 	store := schedulerStoreFixture(t)
@@ -61,8 +61,8 @@ func TestW43AJ3bScheduledClaimExcludesManualModeAccounts(t *testing.T) {
 // 实例排除，来源开启的实例照常领取）。
 func TestW43AJ3bRecoveryClaimExcludesManualModeAndInstanceFollowsSource(t *testing.T) {
 	db := newJ3BPGDatabase(t, append(businessSchedulerAccountsDDL(), businessSchedulerSchedulesDDL(),
-		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
-		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
+		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT)`,
+		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	dueAt := now.Add(-time.Minute).Format(time.RFC3339Nano)
 	insertAccount := func(id string, probeEnabled int, source string) {
@@ -81,14 +81,14 @@ func TestW43AJ3bRecoveryClaimExcludesManualModeAndInstanceFollowsSource(t *testi
 	insertAccount("src-on", 1, "")
 	insertEnforcement := func(accountID string) {
 		t.Helper()
-		if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements VALUES (?, 'sys', 'enf-'||?, 2,'active','quality_isolate','',8,7,'sch','full',71,15,?,NULL,NULL,'','schedule')`), accountID, accountID, dueAt); err != nil {
+		if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements VALUES (?, 'sys', 'enf-'||?, 2,'active','quality_isolate','',8,7,'sch',71,15,?,NULL,NULL,'','schedule')`), accountID, accountID, dueAt); err != nil {
 			t.Fatal(err)
 		}
 	}
 	insertEnforcement("acct-off")
 	insertEnforcement("inst-src-off")
 	insertEnforcement("inst-src-on")
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled,custom_question_ids) VALUES ('sys',7,'full',1,70,'quality_isolate',15,FALSE,'[]')`)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_policies(system_account_id,revision,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids) VALUES ('sys',7,1,70,'quality_isolate',15,'[]')`)); err != nil {
 		t.Fatal(err)
 	}
 	store := schedulerStoreFixture(t)

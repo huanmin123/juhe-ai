@@ -14,13 +14,12 @@
         <div class="run-detail-identity">
           <div class="run-detail-title">{{ targetDisplayName(run) }}</div>
           <div class="run-detail-subtitle">
-            {{ run.model }} · {{ profileText(run.profile) }} · {{ formatDateTime(run.createdAt) }}
+            {{ run.model }} · {{ formatDateTime(run.createdAt) }}
           </div>
         </div>
         <a-space wrap>
           <a-tag :color="statusColor(run.status)">{{ statusText(run.status) }}</a-tag>
           <a-tag v-if="runHasResult" :color="levelColor(run.level)">{{ levelText(run.level) }}</a-tag>
-          <a-tag v-if="runTrustedComparison(run)" color="blue">可信对比</a-tag>
         </a-space>
       </div>
 
@@ -28,6 +27,7 @@
         <div class="verdict-icon">{{ verdictIcon }}</div>
         <div class="verdict-body">
           <div class="verdict-score">
+            <span v-if="compositeRun && runScoreDisplay === 'score'" class="verdict-score-label">综合质量分</span>
             <template v-if="runScoreDisplay === 'score'">
               <span class="verdict-score-value">{{ run.score }}</span>
               <span class="verdict-score-max">/ {{ run.maxScore }}</span>
@@ -138,7 +138,6 @@
               <a-descriptions-item label="检测 ID">{{ run.id }}</a-descriptions-item>
               <a-descriptions-item label="账户名称">{{ targetDisplayName(run) }}</a-descriptions-item>
               <a-descriptions-item label="模型">{{ run.model }}</a-descriptions-item>
-              <a-descriptions-item label="检测模式">{{ profileText(run.profile) }}</a-descriptions-item>
               <a-descriptions-item label="检查来源">{{ triggerKindText(run.triggerKind) }}</a-descriptions-item>
               <a-descriptions-item label="创建时间">{{ formatDateTime(run.createdAt) }}</a-descriptions-item>
               <a-descriptions-item label="完成时间">{{ formatDateTime(run.finishedAt) }}</a-descriptions-item>
@@ -201,6 +200,7 @@ import {
   type ModelCheckRunScoreDisplay
 } from './modelCheckDisplay'
 import {
+  auxiliaryDeductionDetailText,
   checkExtra,
   checkMessage,
   checkStatusColor,
@@ -211,16 +211,20 @@ import {
   evidenceCompletenessText,
   formatModelCheckDuration as formatDuration,
   formatModelCheckJson as formatJson,
+  isCompositeScoreRun,
   itemAttempts,
   itemTerminalFailure,
   itemRequestFailure,
   levelColor,
   levelText,
+  modelCheckAuxiliaryScore,
   modelCheckCheckHasScore,
+  modelCheckQuizJudgedCount,
+  modelCheckQuizPassedCount,
   modelCheckQuizState,
   modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
-  profileText,
+  modelCheckRunScoreMeta,
   quizItemReasonText,
   quizItemRequestFailed,
   quizItemVerdictColor,
@@ -228,7 +232,6 @@ import {
   runConclusionMessage,
   runModelCheckUnverified,
   runStoppingTerminalType,
-  runTrustedComparison,
   selectRunTerminalCheck,
   splitTrustReasonCodes,
   statusColor,
@@ -260,6 +263,17 @@ const visibleChecks = computed(() => visibleModelCheckChecks(props.run?.checks ?
 const quizSummary = computed(() => modelCheckQuizSummary(props.run?.resultSummary))
 const quizState = computed(() => modelCheckQuizState(quizSummary.value))
 const quizPenalizedUnjudgedCount = computed(() => quizSummary.value ? modelCheckQuizPenalizedUnjudgedCount(quizSummary.value) : 0)
+// composite 运行判别与综合计分解析（r6）：scoreBasis 以 resultSummary 为准、
+// qualityDecision 兜底；历史运行（custom_quiz/''）不进入综合展示分支。
+const runScoreMeta = computed(() => modelCheckRunScoreMeta(props.run?.resultSummary))
+const compositeRun = computed(() => isCompositeScoreRun({ scoreBasis: runScoreMeta.value.scoreBasis ?? props.run?.qualityDecision?.scoreBasis }))
+const auxiliaryScore = computed(() => modelCheckAuxiliaryScore(props.run?.resultSummary))
+const compositeQuizScore = computed(() => runScoreMeta.value.quizScore !== undefined
+  ? runScoreMeta.value.quizScore
+  : quizSummary.value?.score ?? null)
+const compositeAuxDeduction = computed(() => runScoreMeta.value.auxDeduction
+  ?? auxiliaryScore.value?.deduction
+  ?? props.run?.qualityDecision?.auxDeduction)
 // 题库小节标题（题库唯一质量分口径）：完整判定显示分数/通过数，部分判定显示
 // 已判定计数；无分显示“未计分”，不出现数字占位分数或 31 分池字样。
 const quizScoreHeadline = computed(() => quizSummary.value ? modelCheckQuizScoreHeadline(quizSummary.value) : '')
@@ -359,6 +373,18 @@ const verdictLines = computed(() => {
   if (runIsRunning.value) {
     return ['检测尚未结束，结果生成后自动更新。']
   }
+  if (compositeRun.value && runHasResult.value) {
+    // composite 运行（r6）：题库分 / 辅助扣分 / 逐项明细行（分数大字区已带
+    // 「综合质量分」标签）；quizScore 缺失时不虚构题库行。
+    if (compositeQuizScore.value !== null && compositeQuizScore.value !== undefined && quizSummary.value) {
+      lines.push(`题库分 ${compositeQuizScore.value}/100（${modelCheckQuizPassedCount(quizSummary.value)}/${modelCheckQuizJudgedCount(quizSummary.value)} 题通过）`)
+    }
+    if (compositeAuxDeduction.value !== undefined) {
+      lines.push(`辅助扣分 −${compositeAuxDeduction.value}`)
+    }
+    const deductionDetail = auxiliaryScore.value ? auxiliaryDeductionDetailText(auxiliaryScore.value.items) : ''
+    if (deductionDetail) lines.push(`计分项扣分：${deductionDetail}`)
+  }
   if (terminalCheck.value) {
     const title = checkTitle(terminalCheck.value)
     if (terminalIsQuiz.value) {
@@ -428,11 +454,8 @@ const verdictFoot = computed(() => {
     return '本轮未形成题库质量分。'
   }
   if (terminalIsQuiz.value) return '题库未完整评分，小计不代表完整题库得分。'
-  if (terminalCheck.value && !modelCheckUnverified.value) {
-    // 超时处罚开启时后端显式 modelCheckUnverified=false：套件虽在超时项
-    // 终止，但质量判定按超时处罚口径形成，不能写“分数覆盖全部检测项”。
-    return '分数按超时处罚口径覆盖已执行项；终止项按超时处罚计入未通过。'
-  }
+  // 超时处罚已退役（r6）：旧口径的「分数按超时处罚覆盖」说明随之删除，
+  // 历史运行中的超时处罚计数说明仅保留在题库未判定/部分判定分支（只读）。
   if (modelCheckUnverified.value) return '分数仅覆盖已执行项，本轮未形成完整质量判定证据。'
   if (quizNoVerdict.value) {
     return quizPenalizedUnjudgedCount.value > 0
@@ -703,6 +726,11 @@ function terminalFailureFallback(evidence: Record<string, unknown>): string {
   align-items: baseline;
   gap: 4px;
   margin-bottom: 4px;
+}
+
+.verdict-score-label {
+  color: var(--juhe-muted);
+  font-size: 12px;
 }
 
 .verdict-score-value {

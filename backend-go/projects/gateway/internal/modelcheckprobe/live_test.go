@@ -12,18 +12,16 @@ import (
 )
 
 // TestLiveModelCheck is opt-in and intentionally has no credentials or fixed
-// endpoint in source. It provides a repeatable operator path for manual quick
-// and full probes while keeping result evidence bounded to test logs.
+// endpoint in source. It provides a repeatable operator path for a manual
+// single-mode live probe while keeping result evidence bounded to test logs.
+// J3B_LIVE_PROFILE 已退役：单档后不再有档位语义，EndpointMode 由探针契约
+// （Responses 协议固定 responses_sse）决定。
 func TestLiveModelCheck(t *testing.T) {
 	endpoint := strings.TrimSpace(os.Getenv("J3B_LIVE_ENDPOINT"))
 	apiKey := strings.TrimSpace(os.Getenv("J3B_LIVE_API_KEY"))
 	model := strings.TrimSpace(os.Getenv("J3B_LIVE_MODEL"))
-	profile := strings.TrimSpace(os.Getenv("J3B_LIVE_PROFILE"))
-	if endpoint == "" || apiKey == "" || model == "" || profile == "" {
-		t.Skip("set J3B_LIVE_ENDPOINT, J3B_LIVE_API_KEY, J3B_LIVE_MODEL, and J3B_LIVE_PROFILE to run a live model check")
-	}
-	if profile != "quick" && profile != "full" {
-		t.Fatalf("J3B_LIVE_PROFILE=%q, want quick or full", profile)
+	if endpoint == "" || apiKey == "" || model == "" {
+		t.Skip("set J3B_LIVE_ENDPOINT, J3B_LIVE_API_KEY, and J3B_LIVE_MODEL to run a live model check")
 	}
 	supportedModels := splitLiveModels(os.Getenv("J3B_LIVE_SUPPORTED_MODELS"))
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
@@ -32,8 +30,8 @@ func TestLiveModelCheck(t *testing.T) {
 		Endpoint:        endpoint,
 		Headers:         http.Header{"Authorization": []string{"Bearer " + apiKey}},
 		Model:           model,
-		Profile:         profile,
 		Protocol:        modelcheckprotocol.ProtocolOpenAIResponses,
+		EndpointMode:    modelcheckprotocol.EndpointModeResponsesSSE,
 		SupportedModels: supportedModels,
 		Client:          &http.Client{},
 		Retry: RetryOptions{Policy: TimeoutPolicy{
@@ -55,8 +53,8 @@ func TestLiveModelCheck(t *testing.T) {
 		}
 		t.Logf("live item kind=%s status=%s httpStatus=%v retryAttempts=%v modelMismatch=%v", item.Kind, item.Status, item.Evidence["httpStatus"], item.Evidence["retryAttemptCount"], item.Evidence["modelMismatch"])
 	}
-	summary := SummarizeChecks(items, false, profile)
-	t.Logf("live model check model=%s profile=%s itemStatus=%v requestFailures=%d summary=%s scoreAvailable=%v score=%d", model, profile, statusCounts, requestFailures, summary.Level, summary.ScoreAvailable, summary.Score)
+	summary := SummarizeChecksWithQuizConfigured(items, 0)
+	t.Logf("live model check model=%s itemStatus=%v requestFailures=%d summary=%s scoreAvailable=%v score=%d", model, statusCounts, requestFailures, summary.Level, summary.ScoreAvailable, summary.Score)
 }
 
 func splitLiveModels(value string) []string {

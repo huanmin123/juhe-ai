@@ -95,7 +95,7 @@ func TestR7AMarkRunFailedTerminalIsRunningCASOnly(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	ctx := context.Background()
 	now := time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC)
-	running := RunRecord{ID: "r7a-mark-running", SystemAccountID: "sys", ActorSystemAccountID: "sys", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", TriggerKind: "manual", ProbeSetVersion: "p1", StartedAt: now}
+	running := RunRecord{ID: "r7a-mark-running", SystemAccountID: "sys", ActorSystemAccountID: "sys", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "p1", StartedAt: now}
 	if err := store.CreateRun(ctx, running); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,6 @@ func TestR7AProjectTrustFailureEntersHealthRetryChain(t *testing.T) {
 		return Target{Endpoint: server.URL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
 	}}
 	request := w14mQuickRequest()
-	request.Profile = "full"
 	request.Threshold = 70
 	request.CustomQuestionIds = []string{"q1"}
 	runtime.QuestionBank = &fakeQuizReader{approved: map[string]modelcheckquestionbank.Question{
@@ -387,16 +386,16 @@ func TestR7AHealthRetrySkippedRowsRotateOutOfWindowHead(t *testing.T) {
 
 // ---- ⑤ W-H2：超时处罚贯通真实 Apply ----
 
-// TestR7ARealApplierAcceptsTimeoutPenaltyAtFullScore 用真实
+// TestR7ARealApplierAcceptsHardFailureAtFullScore 用真实
 // BusinessEnforcementApplier（含事务、配置匹配与 enforcement PG 写路径）钉住
-// W-H2：unavailable 超时处罚主场景分数达标（100>=70）且无硬失败，必须被
-// Apply 接受并生效；无标记的同形态输入保持拒绝。
-func TestR7ARealApplierAcceptsTimeoutPenaltyAtFullScore(t *testing.T) {
+// 新输入门（设计 §4.6，AC-07）：unavailable/超时处罚标记已退役，分数达标
+// （100>=70）且无硬失败必须保持拒绝；硬失败独立于分数被接受并生效。
+func TestR7ARealApplierAcceptsHardFailureAtFullScore(t *testing.T) {
 	db := newJ3BPGDatabase(t, businessEnforcementTestDDL()...)
 	if _, err := db.Exec(`INSERT INTO accounts (id,system_account_id,status,config_revision,fallback_enabled,super_priority_enabled,deleted_at,schedulable,last_error_code,last_error_message,updated_at) VALUES ('acct-r7a','sys-r7a','active',1,0,0,NULL,1,NULL,NULL,NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO model_quality_policies (system_account_id,revision,profile,penalty_threshold,penalty_action,recovery_interval_minutes) VALUES ('sys-r7a',0,'quick',70,'quality_isolate',10)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_policies (system_account_id,revision,penalty_threshold,penalty_action,recovery_interval_minutes) VALUES ('sys-r7a',0,70,'quality_isolate',10)`); err != nil {
 		t.Fatal(err)
 	}
 	applier, err := NewBusinessEnforcementApplier(db)
@@ -405,10 +404,10 @@ func TestR7ARealApplierAcceptsTimeoutPenaltyAtFullScore(t *testing.T) {
 	}
 	ctx := context.Background()
 	occurredAt := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
-	input := QualityEnforcement{AccountID: "acct-r7a", SystemAccountID: "sys-r7a", RunID: "run-timeout-full", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "1", Action: "quality_isolate", Score: 100, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 10, Profile: "quick", TimeoutCoreUnavailableException: true, OccurredAt: occurredAt}
+	input := QualityEnforcement{AccountID: "acct-r7a", SystemAccountID: "sys-r7a", RunID: "run-hard-full", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "0", AccountConfigRevision: "1", Action: "quality_isolate", Score: 100, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 10, HardQualityFailure: true, OccurredAt: occurredAt}
 	outcome, err := applier.Apply(ctx, input)
 	if err != nil {
-		t.Fatalf("超时处罚组合（分数达标无硬失败）必须被真实 Apply 接受: %v", err)
+		t.Fatalf("硬失败组合（分数达标）必须被真实 Apply 接受: %v", err)
 	}
 	if outcome.AlreadyEffective || outcome.AfterStatus != "quality_isolated" || outcome.Generation != 1 {
 		t.Fatalf("outcome=%+v", outcome)
@@ -418,48 +417,48 @@ func TestR7ARealApplierAcceptsTimeoutPenaltyAtFullScore(t *testing.T) {
 	if err := db.QueryRow(`SELECT status,config_revision FROM accounts WHERE id='acct-r7a'`).Scan(&status, &revision); err != nil || status != "quality_isolated" || revision != 2 {
 		t.Fatalf("status=%q revision=%d err=%v", status, revision, err)
 	}
-	// 反向：无标记的同形态输入保持拒绝，且不得留下任何副作用。
+	// 反向：无硬失败的同形态输入保持拒绝，且不得留下任何副作用。
 	soft := input
 	soft.RunID = "run-soft-full"
-	soft.TimeoutCoreUnavailableException = false
+	soft.HardQualityFailure = false
 	if _, err := applier.Apply(ctx, soft); err == nil || !strings.Contains(err.Error(), "input is invalid") {
-		t.Fatalf("无核心超时例外的分数达标输入必须拒绝: err=%v", err)
+		t.Fatalf("无硬失败的分数达标输入必须拒绝: err=%v", err)
 	}
 	if err := db.QueryRow(`SELECT config_revision FROM accounts WHERE id='acct-r7a'`).Scan(&revision); err != nil || revision != 2 {
 		t.Fatalf("被拒绝的输入不得改写账户: revision=%d err=%v", revision, err)
 	}
 	// 第二代：账户仍在隔离态时不同 action/新 run 会命中 AlreadyEffective，
 	// 这里先把账户恢复为 active（模拟恢复通道），再以新 CAS revision 施加
-	// 带标记处罚——走 enforcement 表 ON CONFLICT 升代路径，证明 PG 冲突写
+	// 硬失败处罚——走 enforcement 表 ON CONFLICT 升代路径，证明 PG 冲突写
 	// 完整可用。
 	if _, err := db.Exec(`UPDATE accounts SET status='active',config_revision=3,schedulable=1 WHERE id='acct-r7a'`); err != nil {
 		t.Fatal(err)
 	}
 	next := input
-	next.RunID = "run-timeout-full-2"
+	next.RunID = "run-hard-full-2"
 	next.AccountConfigRevision = "3"
 	outcome2, err := applier.Apply(ctx, next)
 	if err != nil {
-		t.Fatalf("第二代超时处罚必须成功: %v", err)
+		t.Fatalf("第二代硬失败处罚必须成功: %v", err)
 	}
 	if outcome2.Generation != 2 || outcome2.AlreadyEffective {
 		t.Fatalf("outcome2=%+v", outcome2)
 	}
 }
 
-// TestR7AQualityProjectorAppliesTimeoutPenaltyWithRealApplier 端到端钉住
-// W-H2 标记贯通：QualityProjector.Project 在 unavailable + 超时触发 +
-// 分数达标组合下把 TimeoutPenalty 传给真实 applier，处罚生效且健康发布
-// applied（不再被 Apply 输入校验拒绝后伪装成功）。
-func TestR7AQualityProjectorAppliesTimeoutPenaltyWithRealApplier(t *testing.T) {
+// TestR7AQualityProjectorUnavailableNeverEnforcesWithRealApplier 端到端钉住
+// 新处罚语义（设计 §4.6，AC-07）：unavailable 一律不处罚——真实 applier 在
+// 分数达标 + 配置匹配的组合下也必须保持零调用，健康发布 applied 且账户
+// 状态不变。
+func TestR7AQualityProjectorUnavailableNeverEnforcesWithRealApplier(t *testing.T) {
 	db := newJ3BPGDatabase(t, append([]string{j3bRunsSyncDecisionDDL, j3bHealthHourlyDDL()}, businessEnforcementTestDDL()...)...)
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs(id,quality_health_sync_status,quality_decision_json,updated_at) VALUES ('run-r7a-timeout','pending_retry','{"triggered":false,"result":"not_triggered"}','2026-08-27T10:00:00Z')`)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs(id,quality_health_sync_status,quality_decision_json,updated_at) VALUES ('run-r7a-unavailable','pending_retry','{"triggered":false,"result":"not_triggered"}','2026-08-27T10:00:00Z')`)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO accounts (id,system_account_id,status,config_revision,fallback_enabled,super_priority_enabled,deleted_at,schedulable,last_error_code,last_error_message,updated_at) VALUES ('acct-e2e','sys-r7a','active',1,0,0,NULL,1,NULL,NULL,NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO model_quality_policies (system_account_id,revision,profile,penalty_threshold,penalty_action,recovery_interval_minutes) VALUES ('sys-r7a',0,'quick',70,'quality_isolate',10)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_policies (system_account_id,revision,penalty_threshold,penalty_action,recovery_interval_minutes) VALUES ('sys-r7a',0,70,'quality_isolate',10)`); err != nil {
 		t.Fatal(err)
 	}
 	applier, err := NewBusinessEnforcementApplier(db)
@@ -468,20 +467,24 @@ func TestR7AQualityProjectorAppliesTimeoutPenaltyWithRealApplier(t *testing.T) {
 	}
 	store := &Store{schema: j3bTestSchema, db: db, HealthStatHour: mustHealthStatHourFunc(t, "UTC")}
 	projector := &QualityProjector{Store: store, Enforcement: applier}
-	fact := HealthFact{AccountID: "acct-e2e", SystemAccountID: "sys-r7a", StatHour: "2026-08-27T10:00:00Z", RunID: "run-r7a-timeout", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 100, ScoreAvailable: true, Threshold: 70, Level: "unavailable", PenaltyAction: "quality_isolate", PolicyRevision: "0", AccountConfigRevision: "1", RecoveryIntervalMinutes: 10, TimeoutCoreUnavailableException: true, EnforcementAllowed: true}
+	fact := HealthFact{AccountID: "acct-e2e", SystemAccountID: "sys-r7a", StatHour: "2026-08-27T10:00:00Z", RunID: "run-r7a-unavailable", ProviderCode: "openai", Model: "gpt-5.6-sol", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 100, ScoreAvailable: true, Threshold: 70, Level: "unavailable", PenaltyAction: "quality_isolate", PolicyRevision: "0", AccountConfigRevision: "1", RecoveryIntervalMinutes: 10, EnforcementAllowed: true}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
-		t.Fatalf("核心超时例外组合必须完整走通 Project→Apply→applied: %v", err)
+		t.Fatalf("unavailable 投影必须照常发布健康事实: %v", err)
 	}
 	var syncStatus string
-	if err := db.QueryRow(j3bQ(`SELECT quality_health_sync_status FROM model_check_runs WHERE id='run-r7a-timeout'`)).Scan(&syncStatus); err != nil || syncStatus != "applied" {
+	if err := db.QueryRow(j3bQ(`SELECT quality_health_sync_status FROM model_check_runs WHERE id='run-r7a-unavailable'`)).Scan(&syncStatus); err != nil || syncStatus != "applied" {
 		t.Fatalf("health sync=%q err=%v, want applied", syncStatus, err)
 	}
-	decision := readMergedDecision(t, db, "run-r7a-timeout")
-	if decision["result"] != "applied" || decision["healthSyncResult"] != "applied" || decision["afterStatus"] != "quality_isolated" {
+	decision := readMergedDecision(t, db, "run-r7a-unavailable")
+	if decision["result"] != "not_triggered" || decision["healthSyncResult"] != "applied" {
 		t.Fatalf("decision=%+v", decision)
 	}
 	var status string
-	if err := db.QueryRow(`SELECT status FROM accounts WHERE id='acct-e2e'`).Scan(&status); err != nil || status != "quality_isolated" {
-		t.Fatalf("账户状态=%q err=%v", status, err)
+	var enforcementCount int
+	if err := db.QueryRow(`SELECT status FROM accounts WHERE id='acct-e2e'`).Scan(&status); err != nil || status != "active" {
+		t.Fatalf("账户状态=%q err=%v, want active（不得处罚）", status, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM account_quality_enforcements WHERE account_id='acct-e2e'`).Scan(&enforcementCount); err != nil || enforcementCount != 0 {
+		t.Fatalf("enforcement rows=%d err=%v, want 0", enforcementCount, err)
 	}
 }

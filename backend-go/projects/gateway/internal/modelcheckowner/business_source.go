@@ -107,31 +107,7 @@ func (s *BusinessTargetSource) Resolver() Resolver {
 	return s.Resolve
 }
 
-// ComparisonResolver resolves the separately frozen trusted-comparison
-// account inside the same Gateway process and its own frozen business scope.
-// It never uses the primary target ID or tenant as a fallback.
-func (s *BusinessTargetSource) ComparisonResolver() Resolver {
-	if s == nil {
-		return nil
-	}
-	return func(ctx context.Context, request RunRequest) (Target, error) {
-		if !request.TrustedComparison || strings.TrimSpace(request.TrustedComparisonAccountID) == "" {
-			return Target{}, errors.New("J3b trusted comparison target is not configured")
-		}
-		if strings.TrimSpace(request.TrustedComparisonSystemAccountID) == "" {
-			return Target{}, errors.New("J3b trusted comparison system account is not configured")
-		}
-		comparisonRequest := request
-		comparisonRequest.SystemAccountID = request.TrustedComparisonSystemAccountID
-		comparisonRequest.TargetID = request.TrustedComparisonAccountID
-		comparisonRequest.ConfigRevision = request.TrustedComparisonConfigRevision
-		comparisonRequest.DispatchRevision = request.TrustedComparisonDispatchRevision
-		comparisonRequest.SourceConfigRevision = request.TrustedComparisonSourceConfigRevision
-		comparisonRequest.SourceDispatchRevision = request.TrustedComparisonSourceDispatchRevision
-		return s.Resolve(ctx, comparisonRequest)
-	}
-}
-
+// ComparisonResolver 已随可信对比退役删除（2026-12-18 单档契约，设计 §4.1）。
 func (s *BusinessTargetSource) CheckContract(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return errors.New("J3b Business target source is not initialized")
@@ -149,7 +125,7 @@ func (s *BusinessTargetSource) CheckContract(ctx context.Context) error {
 	// (upstream_model, match_mode)，映射 target 全 ID 化（target_supported_
 	// model_id 复合外键），账户健康检查模型改 health_check_supported_model_id；
 	// models 目录仅余 catalog_model_id 展示元数据引用，读路径不再 JOIN models。
-	contracts := map[string]string{"accounts": "id,name,system_account_id,connection_driver_code,config_revision,dispatch_revision,status,schedulable,health_check_supported_model_id,health_check_endpoint_mode,health_check_connection_id,account_expires_at,cooldown_until,last_error_code,credentials_encrypted,proxy_profile_id,proxy_pool_id,availability_schedule_json,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at", "proxy_pools": "id,enabled,strategy", "proxy_pool_members": "pool_id,proxy_profile_id,enabled", "account_proxy_leases": "account_id,pool_id,proxy_profile_id,generation", "vendors": "id,code,enabled", "models": "id,vendor_code,public_model,upstream_model,scope,status,catalog_visible", "account_connections": "id,account_id,connection_preset_code,base_url,enabled", "account_entry_mappings": "id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled", "proxy_profiles": "id,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak", "group_accounts": "account_id,system_account_id,group_id,account_authorization_id,enabled", "groups": "id,system_account_id,enabled", "resource_authorizations": "id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at", "model_quality_policies": "system_account_id,revision,profile,manual_enforcement_enabled,timeout_penalty_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids", "account_supported_models": "account_id,id,upstream_model,match_mode,catalog_model_id"}
+	contracts := map[string]string{"accounts": "id,name,system_account_id,connection_driver_code,config_revision,dispatch_revision,status,schedulable,health_check_supported_model_id,health_check_endpoint_mode,health_check_connection_id,account_expires_at,cooldown_until,last_error_code,credentials_encrypted,proxy_profile_id,proxy_pool_id,availability_schedule_json,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at", "proxy_pools": "id,enabled,strategy", "proxy_pool_members": "pool_id,proxy_profile_id,enabled", "account_proxy_leases": "account_id,pool_id,proxy_profile_id,generation", "vendors": "id,code,enabled", "models": "id,vendor_code,public_model,upstream_model,scope,status,catalog_visible", "account_connections": "id,account_id,connection_preset_code,base_url,enabled", "account_entry_mappings": "id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled", "proxy_profiles": "id,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak", "group_accounts": "account_id,system_account_id,group_id,account_authorization_id,enabled", "groups": "id,system_account_id,enabled", "resource_authorizations": "id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at", "model_quality_policies": "system_account_id,revision,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids", "account_supported_models": "account_id,id,upstream_model,match_mode,catalog_model_id"}
 	for table, columns := range contracts {
 		if _, err := tx.ExecContext(ctx, "SELECT "+columns+" FROM "+s.table(table)+" LIMIT 0"); err != nil {
 			return fmt.Errorf("verify J3b Business source table %s: %w", table, err)
@@ -256,9 +232,12 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 		}
 		return Target{}, errors.New("J3b Business account is outside availability schedule")
 	}
-	protocol, profileID, ok := businessCheckProtocolForDriver(vendor, preset, endpointMode)
+	// 固定流式契约（设计 §4.1，AC-17）：检测协议仍由账户健康检查形态派生
+	// （准入条件①），执行形态恒为该协议的流式变体；preset 词表与连接组合
+	// 校验均针对派生的流式形态（条件②），不回退 JSON。
+	protocol, profileID, streamingMode, ok := businessCheckStreamingProtocolForDriver(vendor, preset, endpointMode)
 	if !ok {
-		return Target{}, errors.New("当前账户健康检查请求形态不支持模型检测；仅支持 8 个标准文本模式（responses/chat/messages/generate_content × JSON/SSE），且请求形态必须由账户健康检查连接 preset 与连接驱动允许")
+		return Target{}, errors.New("当前账户健康检查请求形态不支持模型检测：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测固定以流式（SSE）形态执行，派生的流式形态必须由账户健康检查连接 preset 与连接驱动允许")
 	}
 	mapping, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, request.TargetID, protocol, request.Model)
 	if err != nil {
@@ -271,18 +250,18 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 	if err != nil {
 		return Target{}, err
 	}
-	// 协议链唯一来源 = 账户健康检查 endpoint mode（businessCheckProtocolForDriver
-	// 已校验 8 标准文本模式 + preset 词表 + 连接组合）。跨协议映射已退役，
-	// 映射族对同族收敛（含 Gemini stream_generate_content→generate_content
-	// 归一），上游协议与目标协议一致，上游请求形态保持账户选定形态。
+	// 协议链唯一来源 = 账户健康检查 endpoint mode 派生的检测协议（businessCheck
+	// StreamingProtocolForDriver 已校验 8 标准文本模式 + preset 流式词表 + 连接
+	// 组合）。跨协议映射已退役，映射族对同族收敛（含 Gemini
+	// stream_generate_content→generate_content 归一），上游协议与目标协议一致；
+	// 执行与上游请求形态恒为派生的流式形态（Target 两形态字段同值）。
 	targetProtocol := protocol
 	upstreamProtocol := targetProtocol
-	upstreamEndpointMode := endpointMode
 	material, err := decryptAccountCredentialMaterial(s.credentialSecret, encrypted)
 	if err != nil {
 		return Target{}, err
 	}
-	if err := validateCredentialEndpointMode(endpointMode, targetProtocol, material); err != nil {
+	if err := validateCredentialEndpointMode(streamingMode, targetProtocol, material); err != nil {
 		return Target{}, err
 	}
 	headers, err := credentialHeaders(profileID, protocol, material.Token)
@@ -296,7 +275,7 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 	if dispatchRevision < 1 {
 		return Target{}, errors.New("J3b Business account dispatch revision is invalid")
 	}
-	return Target{Endpoint: strings.TrimRight(baseURL, "/"), TargetName: strings.TrimSpace(targetName.String), TargetOwnerSystemAccountID: request.SystemAccountID, GroupID: strings.TrimSpace(groupID.String), ProviderCode: vendor, ProviderProtocolProfileID: profileID, ConfigRevision: strconv.FormatInt(revision, 10), SourceConfigRevision: strconv.FormatInt(revision, 10), CredentialSourceAccountID: request.TargetID, SourceDispatchRevision: dispatchRevision, DispatchRevision: dispatchRevision, OwnPhysicalAccount: true, Protocol: targetProtocol, SourceEndpointFamily: mapping.SourceEndpointFamily, UpstreamProtocol: upstreamProtocol, UpstreamEndpointFamily: mapping.UpstreamEndpointFamily, EndpointMode: endpointMode, UpstreamEndpointMode: upstreamEndpointMode, SupportedEndpointModes: append([]string(nil), material.SupportedEndpointModes...), SupportedModels: supportedModels, Headers: headers, Client: client, UpstreamModel: mapping.UpstreamModel, Prompt: "Reply with exactly: OK-MODEL-CHECK"}, nil
+	return Target{Endpoint: strings.TrimRight(baseURL, "/"), TargetName: strings.TrimSpace(targetName.String), TargetOwnerSystemAccountID: request.SystemAccountID, GroupID: strings.TrimSpace(groupID.String), ProviderCode: vendor, ProviderProtocolProfileID: profileID, ConfigRevision: strconv.FormatInt(revision, 10), SourceConfigRevision: strconv.FormatInt(revision, 10), CredentialSourceAccountID: request.TargetID, SourceDispatchRevision: dispatchRevision, DispatchRevision: dispatchRevision, OwnPhysicalAccount: true, Protocol: targetProtocol, SourceEndpointFamily: mapping.SourceEndpointFamily, UpstreamProtocol: upstreamProtocol, UpstreamEndpointFamily: mapping.UpstreamEndpointFamily, EndpointMode: streamingMode, UpstreamEndpointMode: streamingMode, SupportedEndpointModes: append([]string(nil), material.SupportedEndpointModes...), SupportedModels: supportedModels, Headers: headers, Client: client, UpstreamModel: mapping.UpstreamModel, Prompt: "Reply with exactly: OK-MODEL-CHECK"}, nil
 }
 
 func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, request RunRequest) (Target, error) {
@@ -360,9 +339,11 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 			return Target{}, fmt.Errorf("J3b Business authorized %s account is outside availability schedule", label)
 		}
 	}
-	protocol, profileID, ok := businessCheckProtocolForDriver(vendor, preset, endpointMode)
+	// 与 owner 分支同源的固定流式契约（设计 §4.1，AC-17）：模式门取实例账户
+	// 本身，支持项取物理 source 账户；执行形态恒为派生流式形态。
+	protocol, profileID, streamingMode, ok := businessCheckStreamingProtocolForDriver(vendor, preset, endpointMode)
 	if !ok {
-		return Target{}, errors.New("当前账户健康检查请求形态不支持模型检测；仅支持 8 个标准文本模式（responses/chat/messages/generate_content × JSON/SSE），且请求形态必须由来源账户健康检查连接 preset 与连接驱动允许")
+		return Target{}, errors.New("当前账户健康检查请求形态不支持模型检测：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测固定以流式（SSE）形态执行，派生的流式形态必须由来源账户健康检查连接 preset 与连接驱动允许")
 	}
 	mapping, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, sourceID, protocol, request.Model)
 	if err != nil {
@@ -375,16 +356,13 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 	if err != nil {
 		return Target{}, err
 	}
-	// 与 owner 分支同源：协议链唯一来源 = 实例账户健康检查 endpoint mode
-	// （模式门取实例账户本身，支持项取物理 source 账户，与执行门同源）。
 	targetProtocol := protocol
 	upstreamProtocol := targetProtocol
-	upstreamEndpointMode := endpointMode
 	material, err := decryptAccountCredentialMaterial(s.credentialSecret, encrypted)
 	if err != nil {
 		return Target{}, err
 	}
-	if err := validateCredentialEndpointMode(endpointMode, targetProtocol, material); err != nil {
+	if err := validateCredentialEndpointMode(streamingMode, targetProtocol, material); err != nil {
 		return Target{}, err
 	}
 	headers, err := credentialHeaders(profileID, protocol, material.Token)
@@ -401,7 +379,7 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 	if sourceDispatchRevision < 1 {
 		return Target{}, errors.New("J3b Business source account dispatch revision is invalid")
 	}
-	return Target{Endpoint: strings.TrimRight(baseURL, "/"), TargetName: strings.TrimSpace(targetName.String), TargetOwnerSystemAccountID: strings.TrimSpace(targetOwnerSystemAccountID.String), GroupID: strings.TrimSpace(groupID.String), ProviderCode: vendor, ProviderProtocolProfileID: profileID, ConfigRevision: strconv.FormatInt(revision, 10), SourceConfigRevision: strconv.FormatInt(sourceRevision, 10), CredentialSourceAccountID: sourceID, SourceDispatchRevision: sourceDispatchRevision, DispatchRevision: dispatchRevision, OwnPhysicalAccount: false, Protocol: targetProtocol, SourceEndpointFamily: mapping.SourceEndpointFamily, UpstreamProtocol: upstreamProtocol, UpstreamEndpointFamily: mapping.UpstreamEndpointFamily, EndpointMode: endpointMode, UpstreamEndpointMode: upstreamEndpointMode, SupportedEndpointModes: append([]string(nil), material.SupportedEndpointModes...), SupportedModels: supportedModels, Headers: headers, Client: client, UpstreamModel: mapping.UpstreamModel, Prompt: "Reply with exactly: OK-MODEL-CHECK"}, nil
+	return Target{Endpoint: strings.TrimRight(baseURL, "/"), TargetName: strings.TrimSpace(targetName.String), TargetOwnerSystemAccountID: strings.TrimSpace(targetOwnerSystemAccountID.String), GroupID: strings.TrimSpace(groupID.String), ProviderCode: vendor, ProviderProtocolProfileID: profileID, ConfigRevision: strconv.FormatInt(revision, 10), SourceConfigRevision: strconv.FormatInt(sourceRevision, 10), CredentialSourceAccountID: sourceID, SourceDispatchRevision: sourceDispatchRevision, DispatchRevision: dispatchRevision, OwnPhysicalAccount: false, Protocol: targetProtocol, SourceEndpointFamily: mapping.SourceEndpointFamily, UpstreamProtocol: upstreamProtocol, UpstreamEndpointFamily: mapping.UpstreamEndpointFamily, EndpointMode: streamingMode, UpstreamEndpointMode: streamingMode, SupportedEndpointModes: append([]string(nil), material.SupportedEndpointModes...), SupportedModels: supportedModels, Headers: headers, Client: client, UpstreamModel: mapping.UpstreamModel, Prompt: "Reply with exactly: OK-MODEL-CHECK"}, nil
 }
 
 func (s *BusinessTargetSource) supportedModels(ctx context.Context, accountID string) ([]string, error) {
@@ -485,24 +463,6 @@ func (s *BusinessTargetSource) buildRequest(ctx context.Context, actorSystemAcco
 	if command.TargetType != "account" || strings.TrimSpace(command.TargetID) == "" || strings.TrimSpace(command.Model) == "" {
 		return RunRequest{}, &RequestError{StatusCode: http.StatusBadRequest, Message: "J3b Business request target is incomplete"}
 	}
-	// 以下两项是纯调用方输入校验（profile 取值、可信对比必须独立账户），
-	// 在任何 DB 读取之前判定：它们属于用户输入问题，必须经 RequestError
-	// 以 400 透出，而不是在 Resolve/策略读取之后才暴露或落入统一 500。
-	// RequestError 同时满足 error，非 HTTP 调用方语义不变（Error() 即文案）。
-	selectedProfile := strings.TrimSpace(command.Profile)
-	if selectedProfile == "" {
-		// Node's manual model-check route defaults to quick independently of a
-		// saved quality-policy profile. The policy remains frozen below for
-		// enforcement metadata, but it must not reject an explicit quick/full
-		// diagnostic request.
-		selectedProfile = "quick"
-	}
-	if selectedProfile != "quick" && selectedProfile != "full" {
-		return RunRequest{}, &RequestError{StatusCode: http.StatusBadRequest, Message: "J3b Business policy profile is invalid"}
-	}
-	if command.TrustedComparison && (strings.TrimSpace(command.TrustedComparisonID) == "" || command.TrustedComparisonID == command.TargetID) {
-		return RunRequest{}, &RequestError{StatusCode: http.StatusBadRequest, Message: "J3b trusted comparison requires a distinct account"}
-	}
 	target, err := s.Resolve(ctx, RunRequest{SystemAccountID: targetSystemAccountID, TargetType: command.TargetType, TargetID: command.TargetID, Model: command.Model})
 	if err != nil {
 		return RunRequest{}, err
@@ -511,7 +471,7 @@ func (s *BusinessTargetSource) buildRequest(ctx context.Context, actorSystemAcco
 	if err != nil {
 		return RunRequest{}, err
 	}
-	policyProfile, revision, manualEnforcementEnabled, timeoutPenaltyEnabled, threshold, action, recoveryInterval, policyCustomQuestionIds, err := s.readPolicy(ctx, targetSystemAccountID)
+	revision, manualEnforcementEnabled, threshold, action, recoveryInterval, policyCustomQuestionIds, err := s.readPolicy(ctx, targetSystemAccountID)
 	if err != nil {
 		return RunRequest{}, err
 	}
@@ -533,69 +493,16 @@ func (s *BusinessTargetSource) buildRequest(ctx context.Context, actorSystemAcco
 		return RunRequest{}, errors.New("J3b Business target/source/mapping fence changed while freezing request")
 	}
 	target = recheckedTarget
-	currentPolicyProfile, currentRevision, currentManualEnforcementEnabled, currentTimeoutPenaltyEnabled, currentThreshold, currentAction, currentRecoveryInterval, currentCustomQuestionIds, err := s.readPolicy(ctx, targetSystemAccountID)
+	currentRevision, currentManualEnforcementEnabled, currentThreshold, currentAction, currentRecoveryInterval, currentCustomQuestionIds, err := s.readPolicy(ctx, targetSystemAccountID)
 	if err != nil {
 		return RunRequest{}, fmt.Errorf("J3b Business policy changed while freezing request: %w", err)
 	}
-	if currentPolicyProfile != policyProfile || currentRevision != revision || currentManualEnforcementEnabled != manualEnforcementEnabled || currentTimeoutPenaltyEnabled != timeoutPenaltyEnabled || currentThreshold != threshold || currentAction != action || currentRecoveryInterval != recoveryInterval || !sameQualityQuestionIds(currentCustomQuestionIds, policyCustomQuestionIds) {
+	if currentRevision != revision || currentManualEnforcementEnabled != manualEnforcementEnabled || currentThreshold != threshold || currentAction != action || currentRecoveryInterval != recoveryInterval || !sameQualityQuestionIds(currentCustomQuestionIds, policyCustomQuestionIds) {
 		return RunRequest{}, errors.New("J3b Business policy changed while freezing request")
 	}
-	request := RunRequest{TargetType: command.TargetType, TargetID: command.TargetID, Model: command.Model, Profile: selectedProfile, SystemAccountID: targetSystemAccountID, ActorSystemAccountID: actorSystemAccountID, ProviderCode: target.ProviderCode, Threshold: threshold, PenaltyAction: action, RecoveryIntervalMinutes: recoveryInterval, ManualEnforcementEnabled: manualEnforcementEnabled, TimeoutPenaltyEnabled: timeoutPenaltyEnabled, OwnPhysicalAccount: target.OwnPhysicalAccount, ConfigRevision: target.ConfigRevision, DispatchRevision: target.DispatchRevision, SourceConfigRevision: target.SourceConfigRevision, SourceDispatchRevision: target.SourceDispatchRevision, PolicyRevision: revision, ProbeSetVersion: probeSetForProfile(selectedProfile), IdentityKey: targetSystemAccountID + ":" + command.TargetID + ":" + command.Model + ":" + selectedProfile + ":actor:" + actorSystemAccountID, SourceEndpointFamily: string(target.SourceEndpointFamily), UpstreamEndpointFamily: string(target.UpstreamEndpointFamily), UpstreamProtocol: string(target.UpstreamProtocol), UpstreamEndpointMode: target.UpstreamEndpointMode, CustomQuestionIds: policyCustomQuestionIds}
-	if !command.TrustedComparison {
-		return request, nil
-	}
-	comparisonSystemAccountID := targetSystemAccountID
-	if allSystemAccounts {
-		comparisonSystemAccountID, err = s.targetSystemAccountID(ctx, command.TrustedComparisonID)
-		if err != nil {
-			return RunRequest{}, fmt.Errorf("resolve J3b trusted comparison owner: %w", err)
-		}
-	}
-	comparison, err := s.Resolve(ctx, RunRequest{SystemAccountID: comparisonSystemAccountID, TargetType: "account", TargetID: command.TrustedComparisonID, Model: command.Model})
-	if err != nil {
-		var requestErr *RequestError
-		if !errors.As(err, &requestErr) {
-			return RunRequest{}, &RequestError{StatusCode: http.StatusBadRequest, Message: "可信对比账户不支持请求模型或协议"}
-		}
-		return RunRequest{}, requestErr
-	}
-	comparisonFence, err := s.readTargetFence(ctx, comparisonSystemAccountID, command.TrustedComparisonID, comparison)
-	if err != nil {
-		return RunRequest{}, fmt.Errorf("read J3b trusted comparison fence: %w", err)
-	}
-	comparisonRechecked, err := s.Resolve(ctx, RunRequest{SystemAccountID: comparisonSystemAccountID, TargetType: "account", TargetID: command.TrustedComparisonID, Model: command.Model, ConfigRevision: comparison.ConfigRevision, DispatchRevision: comparison.DispatchRevision, SourceConfigRevision: comparison.SourceConfigRevision, SourceDispatchRevision: comparison.SourceDispatchRevision})
-	if err != nil {
-		return RunRequest{}, fmt.Errorf("J3b trusted comparison changed while freezing request: %w", err)
-	}
-	if !sameTargetFence(comparisonRechecked, comparison) {
-		return RunRequest{}, errors.New("J3b trusted comparison revision changed while freezing request")
-	}
-	comparisonRecheckedFence, err := s.readTargetFence(ctx, comparisonSystemAccountID, command.TrustedComparisonID, comparisonRechecked)
-	if err != nil {
-		return RunRequest{}, fmt.Errorf("J3b trusted comparison fence changed while freezing request: %w", err)
-	}
-	if comparisonRecheckedFence != comparisonFence {
-		return RunRequest{}, errors.New("J3b trusted comparison target/source/mapping fence changed while freezing request")
-	}
-	comparison = comparisonRechecked
-	if modelcheckprotocol.NormalizeToken(comparison.ProviderCode) == "" || modelcheckprotocol.NormalizeToken(target.ProviderCode) == "" || modelcheckprotocol.NormalizeToken(comparison.ProviderCode) != modelcheckprotocol.NormalizeToken(target.ProviderCode) {
-		return RunRequest{}, &RequestError{StatusCode: http.StatusBadRequest, Message: "可信对比账户必须使用相同供应商"}
-	}
-	if modelcheckprotocol.NormalizeToken(string(comparison.Protocol)) == "" || modelcheckprotocol.NormalizeToken(string(target.Protocol)) == "" || modelcheckprotocol.NormalizeToken(string(comparison.Protocol)) != modelcheckprotocol.NormalizeToken(string(target.Protocol)) {
-		return RunRequest{}, &RequestError{StatusCode: http.StatusBadRequest, Message: "可信对比账户必须使用相同协议"}
-	}
-	if modelcheckprotocol.NormalizeToken(comparison.ProviderProtocolProfileID) == "" || modelcheckprotocol.NormalizeToken(target.ProviderProtocolProfileID) == "" || modelcheckprotocol.NormalizeToken(comparison.ProviderProtocolProfileID) != modelcheckprotocol.NormalizeToken(target.ProviderProtocolProfileID) {
-		return RunRequest{}, &RequestError{StatusCode: http.StatusBadRequest, Message: "可信对比账户必须使用相同供应商协议配置"}
-	}
-	request.TrustedComparison = true
-	request.TrustedComparisonAccountID = command.TrustedComparisonID
-	request.TrustedComparisonSystemAccountID = comparisonSystemAccountID
-	request.TrustedComparisonConfigRevision = comparison.ConfigRevision
-	request.TrustedComparisonDispatchRevision = comparison.DispatchRevision
-	request.TrustedComparisonSourceConfigRevision = comparison.SourceConfigRevision
-	request.TrustedComparisonSourceDispatchRevision = comparison.SourceDispatchRevision
-	request.IdentityKey += ":comparison:" + comparisonSystemAccountID + ":" + command.TrustedComparisonID + ":" + comparison.ConfigRevision
-	return request, nil
+	// 2026-12-18 单档契约（设计 §5.2）：IdentityKey 不再拼档位；探针集版本
+	// 由 runtime 恒写当前常量，请求链不再携带。
+	return RunRequest{TargetType: command.TargetType, TargetID: command.TargetID, Model: command.Model, SystemAccountID: targetSystemAccountID, ActorSystemAccountID: actorSystemAccountID, ProviderCode: target.ProviderCode, Threshold: threshold, PenaltyAction: action, RecoveryIntervalMinutes: recoveryInterval, ManualEnforcementEnabled: manualEnforcementEnabled, OwnPhysicalAccount: target.OwnPhysicalAccount, ConfigRevision: target.ConfigRevision, DispatchRevision: target.DispatchRevision, SourceConfigRevision: target.SourceConfigRevision, SourceDispatchRevision: target.SourceDispatchRevision, PolicyRevision: revision, IdentityKey: targetSystemAccountID + ":" + command.TargetID + ":" + command.Model + ":actor:" + actorSystemAccountID, SourceEndpointFamily: string(target.SourceEndpointFamily), UpstreamEndpointFamily: string(target.UpstreamEndpointFamily), UpstreamProtocol: string(target.UpstreamProtocol), UpstreamEndpointMode: target.UpstreamEndpointMode, CustomQuestionIds: policyCustomQuestionIds}, nil
 }
 
 // sameTargetFence compares every resolved semantic that can affect an issued
@@ -758,28 +665,32 @@ func fenceValue(value any) string {
 	}
 }
 
-func (s *BusinessTargetSource) readPolicy(ctx context.Context, systemAccountID string) (profile, revision string, manualEnforcementEnabled, timeoutPenaltyEnabled bool, threshold int, action string, recoveryInterval int, customQuestionIds []string, err error) {
-	profile, revision, manualEnforcementEnabled, threshold, action, recoveryInterval = "quick", "0", true, 70, "fallback", 10
-	// timeoutPenaltyEnabled 保持零值 false：无策略行时超时处罚开关默认关闭。
+// readPolicy 读取质量策略行的执行输入。2026-12-18 单档契约（设计 §5.2）：
+// model_quality_policies 的 profile 与 timeout_penalty_enabled 列已删除，
+// 本函数不再读取或校验档位与超时处罚开关；无策略行时的内置默认与
+// business_enforcement.go configurationMatches 同口径（revision=0、阈值 70、
+// fallback、恢复周期 10）。
+func (s *BusinessTargetSource) readPolicy(ctx context.Context, systemAccountID string) (revision string, manualEnforcementEnabled bool, threshold int, action string, recoveryInterval int, customQuestionIds []string, err error) {
+	revision, manualEnforcementEnabled, threshold, action, recoveryInterval = "0", true, 70, "fallback", 10
 	customQuestionIds = []string{}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return "", "", false, false, 0, "", 0, nil, fmt.Errorf("open J3b Business policy transaction: %w", err)
+		return "", false, 0, "", 0, nil, fmt.Errorf("open J3b Business policy transaction: %w", err)
 	}
 	defer tx.Rollback()
-	query := `SELECT revision,profile,manual_enforcement_enabled,timeout_penalty_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids FROM ` + s.table("model_quality_policies") + ` WHERE system_account_id=` + s.placeholder(1) + ` LIMIT 1`
+	query := `SELECT revision,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids FROM ` + s.table("model_quality_policies") + ` WHERE system_account_id=` + s.placeholder(1) + ` LIMIT 1`
 	var rawCustomQuestionIds sql.NullString
-	if scanErr := tx.QueryRowContext(ctx, query, systemAccountID).Scan(&revision, &profile, &manualEnforcementEnabled, &timeoutPenaltyEnabled, &threshold, &action, &recoveryInterval, &rawCustomQuestionIds); scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
-		return "", "", false, false, 0, "", 0, nil, fmt.Errorf("read J3b Business quality policy: %w", scanErr)
+	if scanErr := tx.QueryRowContext(ctx, query, systemAccountID).Scan(&revision, &manualEnforcementEnabled, &threshold, &action, &recoveryInterval, &rawCustomQuestionIds); scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+		return "", false, 0, "", 0, nil, fmt.Errorf("read J3b Business quality policy: %w", scanErr)
 	}
 	if err := tx.Commit(); err != nil {
-		return "", "", false, false, 0, "", 0, nil, fmt.Errorf("commit J3b Business policy read: %w", err)
+		return "", false, 0, "", 0, nil, fmt.Errorf("commit J3b Business policy read: %w", err)
 	}
-	if threshold < 40 || threshold > 100 || recoveryInterval < 10 || recoveryInterval > 10080 || (profile != "quick" && profile != "full") || (action != "disable" && action != "fallback" && action != "quality_isolate") {
-		return "", "", false, false, 0, "", 0, nil, errors.New("J3b Business quality policy is invalid")
+	if threshold < 40 || threshold > 100 || recoveryInterval < 10 || recoveryInterval > 10080 || (action != "disable" && action != "fallback" && action != "quality_isolate") {
+		return "", false, 0, "", 0, nil, errors.New("J3b Business quality policy is invalid")
 	}
 	// 手动检测同样携带题库配置（policy 行 NULL/非法 JSON 归一为空 = 不启用）。
-	return profile, revision, manualEnforcementEnabled, timeoutPenaltyEnabled, threshold, action, recoveryInterval, qualityCustomQuestionIds(rawCustomQuestionIds), nil
+	return revision, manualEnforcementEnabled, threshold, action, recoveryInterval, qualityCustomQuestionIds(rawCustomQuestionIds), nil
 }
 
 func (s *BusinessTargetSource) table(name string) string {
@@ -987,26 +898,28 @@ func parseCredentialEndpointModes(raw any) ([]string, error) {
 	return modes, nil
 }
 
-// validateCredentialEndpointMode validates the Business-selected request
-// shape against the mode-derived protocol the target will execute. 项目已无
-// 模型目录/供应商协议档案：检测协议只由账户健康检查 endpoint mode 派生
-// （businessCheckProtocolForDriver 已保证 8 标准文本模式与协议匹配，这里是
-// 同一规则的结构性复检），凭据 supported_endpoint_modes 若声明则必须包含
-// 该模式；失败返回中文拒绝错误。
+// validateCredentialEndpointMode 校验执行形态与凭据声明的匹配（设计 §4.1
+// 准入条件③）：固定流式契约下执行形态恒为派生流式形态，凭据
+// supported_endpoint_modes 若声明则必须包含该形态；未声明与已声明不含两个
+// 失败分支分别返回设计指定的中文文案（指引「编辑并重新保存该账户凭据以
+// 刷新声明」，与凭据全量保存按连接 preset 派生完整声明集的写侧语义对齐，
+// 仅更新 API Key 的路径不刷新声明）。协议派生与流式形态由
+// businessCheckStreamingProtocolForDriver 保证（8 标准文本模式 → 流式变体），
+// 这里保留形态/协议一致性的结构性复检。
 func validateCredentialEndpointMode(endpointMode string, protocol modelcheckprotocol.Protocol, material accountCredentialMaterial) error {
 	mode := strings.TrimSpace(endpointMode)
 	if mode == "" || endpointMode != mode || !modelcheckprotocol.EndpointModeMatchesProtocol(protocol, mode) {
-		return fmt.Errorf("当前账户健康检查请求形态不支持模型检测；仅支持 8 个标准文本模式（responses/chat/messages/generate_content × JSON/SSE），且必须与请求形态派生的检测协议一致")
+		return fmt.Errorf("模型检测只支持流式（SSE）请求形态：执行形态必须与派生的检测协议一致，%q 不是有效的流式执行形态", endpointMode)
 	}
 	if !material.EndpointModesPresent {
-		return errors.New("账户凭据未声明 supported_endpoint_modes，无法确认该请求形态可用于模型检测")
+		return fmt.Errorf("模型检测只支持流式（SSE）请求形态：账户凭据未声明 supported_endpoint_modes，无法确认 %s 可用，请编辑并重新保存该账户凭据以刷新声明后再检测", mode)
 	}
 	for _, candidate := range material.SupportedEndpointModes {
 		if candidate == mode {
 			return nil
 		}
 	}
-	return fmt.Errorf("账户凭据 supported_endpoint_modes 未允许当前请求形态 %s，该账户不能以此形态发起模型检测", mode)
+	return fmt.Errorf("模型检测只支持流式（SSE）请求形态：当前账户未启用 %s，请编辑并重新保存该账户凭据以刷新声明的请求形态后再检测", mode)
 }
 
 func decryptCredentialBaseURL(secret, envelope string) (string, error) {

@@ -17,8 +17,8 @@ import (
 
 func TestW14MBusinessQualityManagerArms(t *testing.T) {
 	ctx := context.Background()
-	enforcementDDL := `CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT)`
-	scheduleDDL := `CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,profile TEXT,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`
+	enforcementDDL := `CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT)`
+	scheduleDDL := `CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`
 	ddl := append(businessSourceContractDDL(), enforcementDDL, scheduleDDL)
 
 	t.Run("listSchedulesQueryError", func(t *testing.T) {
@@ -38,7 +38,7 @@ func TestW14MBusinessQualityManagerArms(t *testing.T) {
 	t.Run("listSchedulesIterateError", func(t *testing.T) {
 		db, fp := w14mFailDB(t, ddl)
 		w14mSeedPlainAccount(t, db, "acct")
-		if _, err := db.Exec(`INSERT INTO model_quality_schedules VALUES ('sch',1,'sys-1','acct','gpt-5.6-sol',60,'quick',70,'fallback',15,FALSE,1,NULL,NULL,NULL,NULL,NULL,NULL,'','',NULL)`); err != nil {
+		if _, err := db.Exec(`INSERT INTO model_quality_schedules VALUES ('sch',1,'sys-1','acct','gpt-5.6-sol',60,70,'fallback',15,1,NULL,NULL,NULL,NULL,NULL,NULL,'','',NULL)`); err != nil {
 			t.Fatal(err)
 		}
 		manager, err := NewBusinessQualityManager(db)
@@ -61,7 +61,7 @@ func TestW14MBusinessQualityManagerArms(t *testing.T) {
 		}
 		fp.arm("INSERT INTO model_quality_schedules")
 		defer fp.disarm()
-		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil {
+		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil {
 			t.Fatal("创建注入应报错")
 		}
 	})
@@ -85,7 +85,7 @@ func TestW14MBusinessQualityManagerArms(t *testing.T) {
 
 func TestW14MBusinessEnforcementArms(t *testing.T) {
 	ctx := context.Background()
-	enforcementDDL := `CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT)`
+	enforcementDDL := `CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT)`
 	ddl := append(businessSourceContractDDL(), enforcementDDL)
 	seed := func(t *testing.T, db *sql.DB) {
 		t.Helper()
@@ -94,7 +94,7 @@ func TestW14MBusinessEnforcementArms(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys-1", RunID: "w14m-run", ProviderCode: "openai", Model: "gpt-5.6-sol", Profile: "quick", PolicyRevision: "4", AccountConfigRevision: "3", RecoveryIntervalMinutes: 15, Score: 10, ScoreAvailable: true, Threshold: 82, Action: "fallback", Message: strings.Repeat("m", 1200)}
+	input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys-1", RunID: "w14m-run", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "4", AccountConfigRevision: "3", RecoveryIntervalMinutes: 15, Score: 10, ScoreAvailable: true, Threshold: 82, Action: "fallback", Message: strings.Repeat("m", 1200)}
 
 	t.Run("accountUpdateError", func(t *testing.T) {
 		db, fp := w14mFailDB(t, ddl)
@@ -187,7 +187,7 @@ func TestW14MRunDetailNotFound(t *testing.T) {
 
 func TestW14MBusinessRecoveryRescheduleErrorArms(t *testing.T) {
 	ctx := context.Background()
-	enforcementDDL := `CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT)`
+	enforcementDDL := `CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT)`
 	ddl := append(businessSourceContractDDL(), enforcementDDL)
 	when := time.Date(2030, 1, 1, 0, 1, 0, 0, time.UTC)
 	base := RecoveryPayload{OwnerID: "gateway-1", AccountID: "acct", EnforcementID: "enf", RunID: "run-1", Generation: 2, PolicyRevision: 7, RecoveryIntervalMinutes: 10, CompletedAt: when}

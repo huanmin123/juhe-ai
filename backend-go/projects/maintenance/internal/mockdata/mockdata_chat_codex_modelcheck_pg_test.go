@@ -90,12 +90,14 @@ func TestChatCodexModelCheckOwnerStoresPresent(t *testing.T) {
 	// 2026-12-17 Token 探针/基线退役：observations 只写通用列且 token_integrity
 	// 家族样本随退役移除（4→3），回执同减（3→2），
 	// model_token_intercept_baseline_versions 不再进期望计数。
+	// revision 49：新增 standard_completed 样本行（runs 8→9；items +6 探针项
+	// +3 题库项 = 35；小时健康 +1 = 7；observations / 投影 / 持久化输入不变）。
 	wantCounts := map[string]int{
-		"model_check_runs": 8, "model_check_observations": 3, "model_check_items": 26,
+		"model_check_runs": 9, "model_check_observations": 3, "model_check_items": 35,
 		"model_trust_observation_receipts": 2, "model_account_trust_results": 1,
 		"model_trust_latest_dirty_accounts": 1, "model_trust_aggregation_state": 1,
 		"model_check_scheduler_tasks":   2,
-		"account_quality_health_hourly": 6, "model_check_input_versions": 1,
+		"account_quality_health_hourly": 7, "model_check_input_versions": 1,
 		"model_check_inputs": 1, "model_check_execution_claims": 1, "model_check_outcomes": 1,
 		"account_health_outcomes": 4,
 	}
@@ -119,12 +121,13 @@ func TestChatCodexModelCheckOwnerStoresPresent(t *testing.T) {
 		}
 		return n
 	}
-	// 运行矩阵：quick/full × running/completed/failed/canceled 全覆盖。
+	// 运行矩阵：quick/full × running/completed/failed/canceled 全覆盖；
+	// revision 49 起新增 standard 单档样本行（profile 分布 quick/full/standard）。
 	if n := count("SELECT COUNT(DISTINCT status) FROM " + qualified(SchemaJ3B, "model_check_runs")); n != 4 {
 		t.Fatalf("运行状态分布 %d != 4", n)
 	}
-	if n := count("SELECT COUNT(DISTINCT profile) FROM " + qualified(SchemaJ3B, "model_check_runs")); n != 2 {
-		t.Fatalf("运行 profile 分布 %d != 2", n)
+	if n := count("SELECT COUNT(DISTINCT profile) FROM " + qualified(SchemaJ3B, "model_check_runs")); n != 3 {
+		t.Fatalf("运行 profile 分布 %d != 3", n)
 	}
 	// 运行中样本：finished/duration/同步状态必须留空；终态 completed 带 applied。
 	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaJ3B, "model_check_runs") +
@@ -140,12 +143,12 @@ func TestChatCodexModelCheckOwnerStoresPresent(t *testing.T) {
 		" WHERE aggregation_completed_at IS NULL"); n != 1 {
 		t.Fatalf("未聚合 observation 数 %d != 1", n)
 	}
-	// 题库环节：两条带题库的已完成样本（quick/full）各绑定
+	// 题库环节：三条带题库的已完成样本（quick/full/standard）各绑定
 	// chatCodexQuizQuestionLimit=3 题，检查项与 policy_snapshot.customQuestionIds
-	// 同批，共 6 条。
+	// 同批，共 9 条。
 	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaJ3B, "model_check_items") +
-		" WHERE item_type = 'custom_quiz'"); n != 6 {
-		t.Fatalf("custom_quiz 检查项 %d != 6", n)
+		" WHERE item_type = 'custom_quiz'"); n != 9 {
+		t.Fatalf("custom_quiz 检查项 %d != 9", n)
 	}
 	// 持久化输入闭环：committed 布尔列与 JSONB payload 落库成功。
 	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaJ3B, "model_check_outcomes") + " WHERE committed"); n != 1 {
@@ -166,7 +169,7 @@ func TestChatCodexModelCheckJobsMissingSkipsOnlyHealth(t *testing.T) {
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	report := runMockdataForTest(t, dsn, now, "")
 	counts := chatDomainCounts(t, report)
-	if counts["model_check_runs"] != 8 {
+	if counts["model_check_runs"] != 9 {
 		t.Fatalf("juhe_j3b 就位时模型检测段应产出: %v", counts)
 	}
 	if counts["account_health_outcomes"] != 0 {

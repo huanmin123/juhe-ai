@@ -1,17 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelCheckCheckResult } from '../../types/domain'
 import {
+  auxiliaryDeductionDetailText,
   checkMessage,
+  checkStatusText,
   checkTitleByType,
+  compositeScoreText,
   customQuizPartialText,
   customQuizSkipText,
+  isCompositeScoreRun,
+  isCompositeScoreRunDetail,
   itemAttemptCount,
   itemAttempts,
+  modelCheckAuxiliaryScore,
   modelCheckCheckHasScore,
   modelCheckQuizState,
   modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
   modelCheckQuizUnjudgedCount,
+  modelCheckRunScoreMeta,
   questionBankDateTimeText,
   questionCreatorText,
   questionDraftKey,
@@ -694,5 +701,116 @@ describe('检测项逐项计分判定', () => {
     expect(modelCheckCheckHasScore({ status: 'skipped', maxScore: 0 })).toBe(false)
     expect(modelCheckCheckHasScore({ status: 'warning', maxScore: 10, familyTerminal: true })).toBe(false)
     expect(modelCheckCheckHasScore({ status: 'failed', maxScore: 10, familyTerminal: true })).toBe(false)
+  })
+})
+
+describe('r6 综合计分解析与展示（auxiliaryScore / scoreBasis）', () => {
+  it('checkStatusText 的 skipped 文案为「未执行」（r6 起不再写「未计分」）', () => {
+    expect(checkStatusText('skipped')).toBe('未执行')
+    expect(checkStatusText('passed')).toBe('通过')
+    expect(checkStatusText('warning')).toBe('需关注')
+    expect(checkStatusText('failed')).toBe('失败')
+  })
+
+  it('解析 resultSummary.auxiliaryScore 的 deduction/maxDeduction/items', () => {
+    const auxiliary = modelCheckAuxiliaryScore({
+      auxiliaryScore: {
+        deduction: 6,
+        maxDeduction: 20,
+        items: [
+          { kind: 'protocol_stream', status: 'failed', weight: 4, deducted: 4 },
+          { kind: 'behavior_probe', status: 'warning', weight: 4, deducted: 2 },
+          { kind: 'identity_anchor', status: 'passed', weight: 4, deducted: 0 }
+        ]
+      }
+    })
+    expect(auxiliary?.deduction).toBe(6)
+    expect(auxiliary?.maxDeduction).toBe(20)
+    expect(auxiliary?.items).toEqual([
+      { kind: 'protocol_stream', status: 'failed', weight: 4, deducted: 4 },
+      { kind: 'behavior_probe', status: 'warning', weight: 4, deducted: 2 },
+      { kind: 'identity_anchor', status: 'passed', weight: 4, deducted: 0 }
+    ])
+  })
+
+  it('历史运行无 auxiliaryScore 键返回 undefined；坏键不伪造 0 值明细', () => {
+    expect(modelCheckAuxiliaryScore(undefined)).toBeUndefined()
+    expect(modelCheckAuxiliaryScore({})).toBeUndefined()
+    expect(modelCheckAuxiliaryScore({ auxiliaryScore: { deduction: 3 } })).toBeUndefined()
+    expect(modelCheckAuxiliaryScore({ auxiliaryScore: { deduction: 3, maxDeduction: 20, items: [{ status: 'failed' }] } })?.items).toEqual([])
+  })
+
+  it('scoreBasis 判别 composite 运行；历史 custom_quiz/缺失不进入综合分支', () => {
+    expect(isCompositeScoreRun({ scoreBasis: 'composite' })).toBe(true)
+    expect(isCompositeScoreRun({ scoreBasis: 'custom_quiz' })).toBe(false)
+    expect(isCompositeScoreRun({})).toBe(false)
+    const meta = modelCheckRunScoreMeta({ scoreBasis: 'composite', quizScore: 100, auxDeduction: 6 })
+    expect(meta.scoreBasis).toBe('composite')
+    expect(meta.quizScore).toBe(100)
+    expect(meta.auxDeduction).toBe(6)
+    expect(modelCheckRunScoreMeta({}).quizScore).toBeUndefined()
+    expect(modelCheckRunScoreMeta({ quizScore: null }).quizScore).toBeNull()
+    expect(modelCheckRunScoreMeta({ auxDeduction: 'x' }).auxDeduction).toBeUndefined()
+  })
+
+  it('真实后端数据形状：resultSummary 不含 scoreBasis 时守卫以 qualityDecision.scoreBasis 兜底，终端输出综合分行', () => {
+    // v7+ 综合分运行（runtime.go finalize）：resultSummary 只写 auxiliaryScore/
+    // customQuiz，scoreBasis/quizScore/auxDeduction 写在 qualityDecision。
+    const resultSummary = {
+      auxiliaryScore: {
+        deduction: 6,
+        maxDeduction: 20,
+        items: [
+          { kind: 'identity_selfreport', status: 'failed', weight: 4, deducted: 4 },
+          { kind: 'behavior_probe', status: 'warning', weight: 4, deducted: 2 }
+        ]
+      },
+      customQuiz: {
+        enabled: true,
+        executed: true,
+        scoreAvailable: true,
+        scoreComplete: true,
+        configuredCount: 1,
+        judgedCount: 1,
+        passedCount: 1,
+        failedCount: 0,
+        unjudgedCount: 0,
+        score: 100,
+        items: [{ questionId: 'q1', title: '题一', verdict: 'passed', reason: '回答正确' }]
+      }
+    }
+    const qualityDecision = { scoreBasis: 'composite' as const, quizScore: 100, auxDeduction: 6 }
+    const meta = modelCheckRunScoreMeta(resultSummary)
+    expect(meta.scoreBasis).toBeUndefined()
+    // 修复前守卫 isCompositeScoreRun(meta) 恒 false：appendCompositeResultLine 恒 return，
+    // 终端永不输出综合质量分行与逐项扣分行（设计 §5.3 / AC-11）。
+    expect(isCompositeScoreRun(meta)).toBe(false)
+    // appendModelCheckRunResult / appendCompositeResultLine 共用守卫；status='completed'
+    // 为守卫另一半条件；历史/缺失 scoreBasis 不进入综合分支。
+    expect(isCompositeScoreRunDetail(meta, qualityDecision.scoreBasis)).toBe(true)
+    expect(isCompositeScoreRunDetail(meta, undefined)).toBe(false)
+    // 守卫通过后按 appendCompositeResultLine 的既有兜底链（保持不动）解析并输出两行：
+    const auxiliary = modelCheckAuxiliaryScore(resultSummary)
+    const auxDeduction = meta.auxDeduction ?? auxiliary?.deduction ?? qualityDecision.auxDeduction
+    const quizScore = meta.quizScore !== undefined ? meta.quizScore : modelCheckQuizSummary(resultSummary)?.score ?? null
+    expect(compositeScoreText(94, quizScore, auxDeduction)).toBe('综合质量分 94/100（题库分 100，辅助扣分 −6）')
+    expect(`辅助扣分明细：${auxiliaryDeductionDetailText(auxiliary?.items ?? [])}`)
+      .toBe('辅助扣分明细：身份自报一致性 −4 分；行为探针 −2 分')
+  })
+
+  it('综合质量分展示段含题库分与辅助扣分；无分不显示数字', () => {
+    expect(compositeScoreText(94, 100, 6)).toBe('综合质量分 94/100（题库分 100，辅助扣分 −6）')
+    expect(compositeScoreText(80, 100, 20)).toBe('综合质量分 80/100（题库分 100，辅助扣分 −20）')
+    expect(compositeScoreText(null, null, 0)).toBe('综合质量分 未计分（题库分 未计分，辅助扣分 −0）')
+    expect(compositeScoreText(88, undefined, undefined)).toBe('综合质量分 88/100（题库分 未计分，辅助扣分 −0）')
+  })
+
+  it('逐项扣分明细只列 deducted>0 的计分项并带族名标签', () => {
+    expect(auxiliaryDeductionDetailText([
+      { kind: 'protocol_stream', status: 'failed', weight: 4, deducted: 4 },
+      { kind: 'identity_selfreport', status: 'passed', weight: 4, deducted: 0 },
+      { kind: 'behavior_probe', status: 'warning', weight: 4, deducted: 2 }
+    ])).toBe('协议流式 −4 分；行为探针 −2 分')
+    expect(auxiliaryDeductionDetailText([{ kind: 'identity_anchor', status: 'passed', weight: 4, deducted: 0 }])).toBe('')
   })
 })

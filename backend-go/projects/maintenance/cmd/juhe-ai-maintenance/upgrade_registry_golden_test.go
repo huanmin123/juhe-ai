@@ -58,6 +58,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{41, "account-single-protocol", 2},
 		{42, "generic-vendor-seed", 1},
 		{45, "accounts-vendor-code-drop", 1},
+		{49, "model-check-composite-single-profile", 1},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))
@@ -85,7 +86,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 	for _, step := range steps {
 		destructive[step.ID] = step.Destructive
 	}
-	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence", "account-type-dimension-retirement", "account-single-protocol", "accounts-vendor-code-drop"} {
+	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence", "account-type-dimension-retirement", "account-single-protocol", "accounts-vendor-code-drop", "model-check-composite-single-profile"} {
 		if !destructive[id] {
 			t.Fatalf("步骤 %s 应标记 destructive", id)
 		}
@@ -170,6 +171,15 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		}
 		if step.ID == "accounts-vendor-code-drop" && !step.RequiredBeforeStartup {
 			t.Fatal("accounts-vendor-code-drop 应标记 RequiredBeforeStartup（新写链撞 CHECK、旧二进制撞 contracts v32 清单，expand blocked）")
+		}
+		// revision 49 模型检测单档与超时开关退役：新写链不再写 8 个目标列，
+		// 旧二进制删列后因 contracts v35 列清单 fail-fast——两向都强制先
+		// upgrade 后换二进制；DROP 不可回滚必须标 Destructive。
+		if step.ID == "model-check-composite-single-profile" && !step.Destructive {
+			t.Fatal("model-check-composite-single-profile 应标记 destructive（DROP COLUMN 不可回滚）")
+		}
+		if step.ID == "model-check-composite-single-profile" && !step.RequiredBeforeStartup {
+			t.Fatal("model-check-composite-single-profile 应标记 RequiredBeforeStartup（旧二进制删列后撞 contracts v35 列清单，expand blocked）")
 		}
 	}
 	// 约束名必须与 fresh 建表内联 CHECK 的 PG 自动名一致，否则 fresh 与迁移库

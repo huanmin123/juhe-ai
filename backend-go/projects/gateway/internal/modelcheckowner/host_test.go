@@ -88,7 +88,7 @@ func TestHostMountRejectsUnreadyAndPreservesStablePaths(t *testing.T) {
 
 func TestHostMountScopedClonesOwnerHandlerAndForcesSelfScope(t *testing.T) {
 	owner := &HTTPHandler{Service: fakeRunService{}, Active: modelcheckactive.NewRegistry(), Build: func(context.Context, string, RunCommand) (RunRequest, error) {
-		return RunRequest{TargetID: "account", Model: "gpt-5.6", Profile: "quick"}, nil
+		return RunRequest{TargetID: "account", Model: "gpt-5.6"}, nil
 	}}
 	host := &Host{Handler: owner}
 	host.ready.Store(true)

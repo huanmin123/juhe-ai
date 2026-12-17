@@ -335,7 +335,7 @@ func TestW11ECheckBusinessPostgresSchemaRejectsDrifts(t *testing.T) {
 	asView := w11eNewPlan()
 	asView.viewTables["model_quality_policies"] = true
 	missingColumn := w11eNewPlan()
-	missingColumn.missingColumn["model_quality_policies"] = "profile"
+	missingColumn.missingColumn["model_quality_policies"] = "penalty_action"
 	missingPK := w11eNewPlan()
 	missingPK.skipPK["account_quality_enforcements"] = true
 	missingUnique := w11eNewPlan()
@@ -366,7 +366,7 @@ func TestW11ECheckBusinessPostgresSchemaRejectsDrifts(t *testing.T) {
 	}{
 		{schema: "w11e_bs_neg1", plan: missingTable, want: "missing table model_quality_policies"},
 		{schema: "w11e_bs_neg2", plan: asView, want: "want BASE TABLE"},
-		{schema: "w11e_bs_neg3", plan: missingColumn, want: "missing column model_quality_policies.profile"},
+		{schema: "w11e_bs_neg3", plan: missingColumn, want: "missing column model_quality_policies.penalty_action"},
 		{schema: "w11e_bs_neg4", plan: missingPK, want: "missing primary key account_quality_enforcements"},
 		{schema: "w11e_bs_neg5", plan: missingUnique, want: "missing index system_accounts.idx_system_accounts_username_active_unique_lower"},
 		{schema: "w11e_bs_neg6", plan: missingFK, want: "missing foreign key"},

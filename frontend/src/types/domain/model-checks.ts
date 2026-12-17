@@ -1,6 +1,8 @@
 export type ModelCheckTargetType = 'account'
 export type ModelCheckModel = string
-export type ModelCheckProfile = 'quick' | 'full'
+// 单档检测（r6 综合计分契约）：新运行后端固定写 'standard'；'quick'/'full'
+// 仅为历史运行保留解析（信任回放、likely「初步判断」等历史判别依赖）。
+export type ModelCheckProfile = 'quick' | 'full' | 'standard'
 export type ModelCheckTriggerKind = 'manual' | 'scheduled' | 'quality_recovery' | 'schedule_now'
 export type ModelQualityPenaltyAction = 'disable' | 'fallback' | 'quality_isolate'
 export type ModelQualityScheduleExecutionState = 'paused' | 'running' | 'blocked_account' | 'queued' | 'enabled'
@@ -36,24 +38,9 @@ export interface ModelCheckTrustReport {
   lastObservedAt?: string
 }
 
-export interface ModelCheckOption {
-  value: string
-  label: string
-  description?: string
-}
-
-export interface ModelCheckTrustedComparisonOptions {
-  enabledByDefault?: boolean
-  available: boolean
-  unavailableReason?: string
-  message?: string
-}
-
-export interface ModelCheckOptions {
-  supportedProfiles: ModelCheckOption[]
-  trustedComparison: ModelCheckTrustedComparisonOptions
-  defaultProfile: ModelCheckProfile
-}
+// 单档检测（r6）：/options 的 supportedProfiles/defaultProfile/trustedComparison
+// 已随快速/深度双档与可信对比退役，当前为空契约（端点保留）。
+export type ModelCheckOptions = Record<string, never>
 
 export interface ModelCheckAccountOption {
   id: string
@@ -70,20 +57,17 @@ export interface ModelCheckRunPayload {
   targetType: ModelCheckTargetType
   targetId: string
   model: ModelCheckModel
-  profile?: ModelCheckProfile
-  trustedComparison?: boolean
-  trustedComparisonAccountId?: string
+  // 严格解码契约（r6 §5.1）：profile/trustedComparison* 已删除，携带即 400，
+  // 前端不得再发送任何已删字段。
 }
 
 export interface ModelQualityPolicy {
   systemAccountId: string
   revision: number
-  profile: ModelCheckProfile
   manualEnforcementEnabled: boolean
   penaltyThreshold: number
   penaltyAction: ModelQualityPenaltyAction
   recoveryIntervalMinutes: number
-  timeoutPenaltyEnabled: boolean
   customQuestionIds?: string[]
   createdAt?: string
   updatedAt?: string
@@ -91,12 +75,10 @@ export interface ModelQualityPolicy {
 
 export interface ModelQualityPolicyUpdateInput {
   expectedRevision: number
-  profile?: ModelCheckProfile
   manualEnforcementEnabled?: boolean
   penaltyThreshold?: number
   penaltyAction?: ModelQualityPenaltyAction
   recoveryIntervalMinutes?: number
-  timeoutPenaltyEnabled?: boolean
   customQuestionIds?: string[]
 }
 
@@ -108,11 +90,9 @@ export interface ModelQualitySchedule {
   providerCode?: string
   model: string
   intervalMinutes: number
-  profile: ModelCheckProfile
   penaltyThreshold: number
   penaltyAction: ModelQualityPenaltyAction
   recoveryIntervalMinutes: number
-  timeoutPenaltyEnabled: boolean
   enabled: boolean
   executionState: ModelQualityScheduleExecutionState
   /** 触发 executionState=blocked_account 时的账户状态快照（如 disabled/quality_isolated） */
@@ -169,9 +149,7 @@ export interface ModelQualityScheduleRunNowBatchResult {
 }
 
 export interface ModelQualityPolicySnapshot {
-  profile: ModelCheckProfile
   manualEnforcementEnabled: boolean
-  timeoutPenaltyEnabled: boolean
   threshold: number
   action: ModelQualityPenaltyAction
   recoveryIntervalMinutes: number
@@ -182,11 +160,6 @@ export interface ModelQualityDecision {
   triggerKind: ModelCheckTriggerKind
   triggered: boolean
   hardFailure: boolean
-  timeoutPenaltyEnabled?: boolean
-  /** 仅审计/展示布尔：不驱动健康、处罚或恢复资格（qualityDecision v2） */
-  timeoutPenaltyTriggered?: boolean
-  /** 唯一超时不可用例外资格键：仅 timeoutPenaltyEnabled && level=unavailable && 目标侧核心协议超时终态证据 */
-  timeoutCoreUnavailableException?: boolean
   threshold: number
   /** 题库质量分；无题库/无分/失败占位时为 null；v1 旧记录缺失键为 undefined（显示“未记录”） */
   score: number | null
@@ -194,8 +167,12 @@ export interface ModelQualityDecision {
   scoreAvailable?: boolean
   /** 配置题库是否全部完成判定（judgedCount==configuredCount）；恢复要求 true */
   scoreComplete?: boolean
-  /** 分数来源；仅有质量分时为 "custom_quiz"，无分固定空字符串 */
-  scoreBasis?: 'custom_quiz' | ''
+  /** 分数来源；composite=综合质量分（新运行），custom_quiz=历史题库分，无分固定空字符串 */
+  scoreBasis?: 'composite' | 'custom_quiz' | ''
+  /** 综合计分（r6）：题库分（0–100 或无分 null）；历史运行缺失 */
+  quizScore?: number | null
+  /** 综合计分（r6）：辅助项扣分合计（≤20）；历史运行缺失 */
+  auxDeduction?: number
   configuredAction: ModelQualityPenaltyAction | null
   result: ModelQualityEnforcementResult | null
   reasonCodes: string[]
@@ -228,11 +205,9 @@ export interface ModelQualityScheduleMutationInput {
   accountId: string
   model: string
   intervalMinutes: number
-  profile: ModelCheckProfile
   penaltyThreshold: number
   penaltyAction: ModelQualityPenaltyAction
   recoveryIntervalMinutes: number
-  timeoutPenaltyEnabled: boolean
   customQuestionIds?: string[]
   enabled?: boolean
   expectedRevision?: number
@@ -241,7 +216,7 @@ export interface ModelQualityScheduleMutationInput {
 export type ModelQualitySchedulePatchInput = {
   expectedRevision: number
 } & Partial<Pick<ModelQualityScheduleMutationInput,
-  'model' | 'intervalMinutes' | 'profile' | 'penaltyThreshold' | 'penaltyAction' | 'recoveryIntervalMinutes' | 'timeoutPenaltyEnabled' | 'customQuestionIds' | 'enabled'>>
+  'model' | 'intervalMinutes' | 'penaltyThreshold' | 'penaltyAction' | 'recoveryIntervalMinutes' | 'customQuestionIds' | 'enabled'>>
 
 export type ModelCheckQuestionStatus = 'pending' | 'approved' | 'rejected'
 
@@ -352,7 +327,7 @@ export interface ModelCheckQuizItem {
   reason: string
   /** 该题未参与质量分（请求失败/题目失效/家族终止）；旧记录缺失表示按 verdict 推断 */
   excludedFromScoring?: boolean
-  /** 超时处罚开启且该题为超时终态、按失败计入已判定题（timeoutPenalized 是汇总派生布尔） */
+  /** 历史只读（r6 起超时处罚退役，新运行不再产出）：超时处罚开启时该题为超时终态、按失败计入已判定题 */
   timeoutPenalized?: boolean
   /** 题库家族不完整（该题已判定但家族后续终止，未参与质量分） */
   familyTerminal?: boolean
@@ -379,7 +354,7 @@ export interface ModelCheckQuizSummary {
   failedCount?: number
   /** 未获得判定的题数（请求失败/题目失效/家族终止/未尝试）；旧记录缺失时由 items 派生 */
   unjudgedCount?: number
-  /** 未判定但按超时处罚计入失败的题数；旧记录缺失表示 0 */
+  /** 历史只读（r6 起超时处罚退役，新运行不再产出）：未判定但按超时处罚计入失败的题数；旧记录缺失表示 0 */
   timeoutPenalizedUnjudgedCount?: number
   /** 未执行且没有任何题目项时的原因（BUG-0381）；quiz_questions_unavailable 表示配置题运行时失效 */
   skipReason?: ModelCheckQuizSkipReason
@@ -390,6 +365,21 @@ export interface ModelCheckQuizSummary {
   /** 旧记录只读兼容（31 分池扣分）；新记录不再携带 */
   deduction?: number
   items: ModelCheckQuizItem[]
+}
+
+// 综合计分（r6 §5.1）：resultSummary.auxiliaryScore 承载关键辅助项扣分与逐项
+// 明细；历史运行无该键。weight/deducted 单位为分；计分项 failed 满权、warning 半权。
+export interface ModelCheckAuxiliaryScoreItem {
+  kind: string
+  status: ModelCheckItemStatus
+  weight: number
+  deducted: number
+}
+
+export interface ModelCheckAuxiliaryScore {
+  deduction: number
+  maxDeduction: number
+  items: ModelCheckAuxiliaryScoreItem[]
 }
 
 export interface ModelCheckRunSummary {
@@ -405,11 +395,10 @@ export interface ModelCheckRunSummary {
   groupId?: string
   apiKeyId?: string
   model: ModelCheckModel
+  /** 仅供历史判别（likely 初步判断等），无界面展示；新运行固定 'standard' */
   profile: ModelCheckProfile
   triggerKind: ModelCheckTriggerKind
   scheduleId?: string
-  trustedComparison: boolean
-  trustedComparisonAvailable: boolean
   level: ModelCheckLevel
   score: number
   maxScore: number
@@ -465,7 +454,6 @@ export type ModelCheckRunListItem = Pick<ModelCheckRunSummary,
   | 'model'
   | 'profile'
   | 'triggerKind'
-  | 'trustedComparison'
   | 'level'
   | 'score'
   | 'maxScore'
@@ -507,10 +495,8 @@ export type ModelCheckProgressEvent = {
   targetId: string
   targetName?: string
   model: string
-  profile: ModelCheckProfile
-  trustedComparison: boolean
-  trustedComparisonAccountId?: string
-  trustedComparisonAccountName?: string
+  /** 历史事件可能仍带 quick/full；仅内部判别，界面不再展示档位 */
+  profile?: ModelCheckProfile
 } | {
   type: 'run_created'
   message: string
@@ -563,8 +549,6 @@ export type ModelCheckProgressEvent = {
   attemptCount?: number
   /** 本轮是否未形成完整质量证据 */
   modelCheckUnverified?: boolean
-  /** 题库超时题按失败计入已判定题（timeoutPenalized）；缺失表示未触发 */
-  timeoutPenalized?: boolean
 } | {
   type: 'quality_decision'
   triggered: boolean
@@ -622,8 +606,8 @@ export type ModelCheckProgressEvent = {
   customQuizConfiguredCount?: number
   /** 题库未获得判定的题数；>0 表示部分执行或全部未判定 */
   customQuizUnjudgedCount?: number
-  /** 未判定但因超时处罚被扣分的题数；缺失表示 0（旧后端或未触发） */
-  customQuizPenalizedUnjudgedCount?: number
   /** 题库未到达/不可用时的原因；缺失且 enabled=true、executed=false 表示已到达但未获得判定 */
   customQuizSkipReason?: ModelCheckQuizSkipReason
+  /** 综合计分（r6）：辅助项扣分合计（≤20）；缺失表示旧后端，不得当作 0 */
+  auxDeduction?: number
 }

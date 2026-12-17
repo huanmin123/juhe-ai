@@ -21,7 +21,7 @@ func w11eValidTarget() Target {
 }
 
 func w11eValidRequest() RunRequest {
-	return RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick"}
+	return RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol"}
 }
 
 func TestW11ERuntimeValidationArms(t *testing.T) {
@@ -34,9 +34,8 @@ func TestW11ERuntimeValidationArms(t *testing.T) {
 	target := w11eValidTarget()
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: func(context.Context, RunRequest) (Target, error) { return target, nil }}
 	for name, request := range map[string]RunRequest{
-		"scope":   {TargetType: "account", TargetID: "acct", Model: "m", Profile: "quick"},
-		"request": {SystemAccountID: "sys", ActorSystemAccountID: "actor", Model: "m", Profile: "quick"},
-		"profile": {SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "m", Profile: "medium"},
+		"scope":   {TargetType: "account", TargetID: "acct", Model: "m"},
+		"request": {SystemAccountID: "sys", ActorSystemAccountID: "actor", Model: "m"},
 	} {
 		if _, err := runtime.Run(context.Background(), request); err == nil {
 			t.Fatalf("%s 不完整必须拒绝", name)
@@ -91,72 +90,17 @@ func TestW11ERuntimeValidationArms(t *testing.T) {
 	}
 }
 
-func TestW11ERuntimeComparisonAndPolicyArms(t *testing.T) {
+func TestW11ERuntimePolicyArms(t *testing.T) {
+	// 可信对比随 2026-12-18 单档契约退役，比对修订/目标/profile/解析器校验
+	// 已删除；本文件保留策略与触发器非法值校验。
 	store := newRuntimeTestStore(t)
 	defer store.Close()
 	target := w11eValidTarget()
 	target.ProviderCode = "openai"
 	target.ProviderProtocolProfileID = "profile_openai_openai_v1"
 	target.UpstreamModel = "gpt-5.6-sol"
-	comparison := w11eValidTarget()
-	comparison.ProviderCode = "openai"
-	comparison.ProviderProtocolProfileID = "profile_openai_openai_v1"
-	comparison.UpstreamModel = "gpt-5.6-sol"
-	comparison.ConfigRevision = "7"
-	comparison.SourceConfigRevision = "5"
-	comparison.SourceDispatchRevision = 2
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store: store, Resolve: func(context.Context, RunRequest) (Target, error) { return target, nil },
-		ResolveComparison: func(context.Context, RunRequest) (Target, error) { return comparison, nil },
-	}
-	request := w11eValidRequest()
-	request.TrustedComparison = true
-	request.TrustedComparisonAccountID = "acct-2"
-	request.TrustedComparisonSystemAccountID = "sys"
-	request.TrustedComparisonConfigRevision = "7"
-	request.TrustedComparisonDispatchRevision = 3
-	request.TrustedComparisonSourceConfigRevision = "5"
-	request.TrustedComparisonSourceDispatchRevision = 2
-	// 比对修订不完整。
-	incomplete := request
-	incomplete.TrustedComparisonDispatchRevision = 0
-	if _, err := runtime.Run(context.Background(), incomplete); err == nil || !strings.Contains(err.Error(), "comparison revisions are incomplete") {
-		t.Fatalf("比对修订不完整必须拒绝: %v", err)
-	}
-	// 比对目标契约不完整。
-	emptyComparison := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
-		Store: store, Resolve: runtime.Resolve,
-		ResolveComparison: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: "https://w11e.invalid", Prompt: "p", DispatchRevision: 1}, nil
-		},
-	}
-	if _, err := emptyComparison.Run(context.Background(), request); err == nil || !strings.Contains(err.Error(), "comparison target is incomplete") {
-		t.Fatalf("比对目标不完整必须拒绝: %v", err)
-	}
-	// 比对修订失配。
-	for name, mutate := range map[string]func(*RunRequest){
-		"config":          func(r *RunRequest) { r.TrustedComparisonConfigRevision = "stale" },
-		"dispatch":        func(r *RunRequest) { r.TrustedComparisonDispatchRevision = 99 },
-		"source config":   func(r *RunRequest) { r.TrustedComparisonSourceConfigRevision = "stale" },
-		"source dispatch": func(r *RunRequest) { r.TrustedComparisonSourceDispatchRevision = 99 },
-	} {
-		stale := request
-		mutate(&stale)
-		if _, err := runtime.Run(context.Background(), stale); err == nil || !strings.Contains(err.Error(), "stale") {
-			t.Fatalf("比对 %s 失配必须拒绝: %v", name, err)
-		}
-	}
-	// 比对 profile 不兼容。
-	divergent := comparison
-	divergent.ProviderProtocolProfileID = "profile_w11e_other"
-	divergentRuntime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: runtime.Resolve, ResolveComparison: func(context.Context, RunRequest) (Target, error) { return divergent, nil }}
-	if _, err := divergentRuntime.Run(context.Background(), request); err == nil || !strings.Contains(err.Error(), "provider protocol profile is incompatible") {
-		t.Fatalf("比对 profile 失配必须拒绝: %v", err)
-	}
-	// 缺比对解析器。
-	noResolver := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: runtime.Resolve}
-	if _, err := noResolver.Run(context.Background(), request); err == nil || !strings.Contains(err.Error(), "comparison contract is incomplete") {
-		t.Fatalf("缺比对解析器必须拒绝: %v", err)
 	}
 	// 策略/触发器非法。
 	plain := w11eValidRequest()
@@ -229,7 +173,7 @@ func TestW11ERuntimeStorageFailureArms(t *testing.T) {
 	}
 }
 
-func TestW11ERuntimeFullProfileObservationArms(t *testing.T) {
+func TestW11ERuntimeObservationFailureArms(t *testing.T) {
 	store := newRuntimeTestStore(t)
 	defer store.Close()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -239,8 +183,7 @@ func TestW11ERuntimeFullProfileObservationArms(t *testing.T) {
 	target := w11eValidTarget()
 	target.Endpoint = server.URL
 	request := w11eValidRequest()
-	request.Profile = "full"
-	// 观察表缺失 → full profile 观察写入失败。
+	// 观察表缺失 → 观察写入失败。
 	dropped := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: func(context.Context, RunRequest) (Target, error) {
 		if _, err := store.db.Exec(`DROP TABLE IF EXISTS juhe_j3b.model_check_observations`); err != nil {
 			t.Fatal(err)
@@ -321,24 +264,28 @@ func TestW11EHasResponseModelEvidenceArms(t *testing.T) {
 		{"kind": "behavior", "evidence": map[string]any{"success": false, "responseModel": "m"}},
 		{"kind": "behavior", "evidence": map[string]any{"success": true}},
 	}
-	if hasResponseModelEvidence(items) {
-		t.Fatal("可信比对与失败项不得构成响应模型证据")
+	// 可信对比退役：判定不再按 kind 过滤，只读证据本身——成功 + 非空
+	// 响应模型即构成证据（含退役族残留形态）。
+	if !hasResponseModelEvidence(items) {
+		t.Fatal("成功响应模型必须构成证据（判定不按 kind 过滤）")
 	}
 	if hasUndeclaredResponseModelMismatch(items) {
 		t.Fatal("无可信响应模型时不得判定未声明失配")
 	}
-	withEvidence := append(items, map[string]any{"kind": "behavior", "evidence": map[string]any{"success": true, "responseModel": "gpt-5.6-terra"}})
-	if !hasResponseModelEvidence(withEvidence) {
-		t.Fatal("成功响应模型必须构成证据")
+	failedOnly := []map[string]any{
+		{"kind": "behavior", "evidence": map[string]any{"success": false, "responseModel": "m"}},
+		{"kind": "behavior", "evidence": map[string]any{"success": true}},
+	}
+	if hasResponseModelEvidence(failedOnly) {
+		t.Fatal("失败项与缺响应模型项不得构成响应模型证据")
 	}
 	mismatch := []map[string]any{
-		{"kind": "comparison", "evidence": map[string]any{"success": true, "modelMismatch": true, "responseModel": "other"}},
 		{"kind": "behavior", "evidence": map[string]any{"success": true, "modelMismatch": true, "responseModel": ""}},
 		{"kind": "behavior", "evidence": map[string]any{"success": true, "modelMismatch": false, "responseModel": "upstream-x"}},
 		{"kind": "behavior", "evidence": map[string]any{"success": true, "modelMismatch": true, "responseModel": "upstream-x"}},
 	}
-	if hasUndeclaredResponseModelMismatch(mismatch[:3]) {
-		t.Fatal("前三种形态不得触发未声明失配")
+	if hasUndeclaredResponseModelMismatch(mismatch[:2]) {
+		t.Fatal("空响应模型与未失配形态不得触发未声明失配")
 	}
 	if !hasUndeclaredResponseModelMismatch(mismatch) {
 		t.Fatal("非空响应模型失配必须触发")
@@ -347,15 +294,14 @@ func TestW11EHasResponseModelEvidenceArms(t *testing.T) {
 		{Kind: "protocol_basic", Evidence: map[string]any{"terminalFailure": true}},
 		{Kind: "identity_extraction", Evidence: map[string]any{"terminalFailure": true}},
 	}
-	if !modelcheckprobe.SummarizeChecksWithTimeoutPenalty(terminal, false, "quick", false).ModelCheckUnverified {
-		t.Fatal("非超时豁免口径下终态证据必须被识别")
+	if !modelcheckprobe.SummarizeChecksWithQuizConfigured(terminal, 0).ModelCheckUnverified {
+		t.Fatal("终态证据必须置未验证（超时一律不处罚，无豁免分支）")
 	}
-	// 超时处罚开启只豁免目标侧核心协议超时；辅助项超时仍属未验证。
-	if modelcheckprobe.SummarizeChecksWithTimeoutPenalty([]modelcheckprobe.Evaluation{{Kind: "protocol_basic", Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"}}}, false, "quick", true).ModelCheckUnverified {
-		t.Fatal("核心协议超时终态证据必须豁免")
+	if !modelcheckprobe.SummarizeChecksWithQuizConfigured([]modelcheckprobe.Evaluation{{Kind: "protocol_basic", Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"}}}, 0).ModelCheckUnverified {
+		t.Fatal("核心协议超时终态证据同样必须置未验证")
 	}
-	if !modelcheckprobe.SummarizeChecksWithTimeoutPenalty([]modelcheckprobe.Evaluation{{Kind: "identity_extraction", Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"}}}, false, "quick", true).ModelCheckUnverified {
-		t.Fatal("辅助项超时终态证据必须仍置未验证")
+	if !modelcheckprobe.SummarizeChecksWithQuizConfigured([]modelcheckprobe.Evaluation{{Kind: "identity_extraction", Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"}}}, 0).ModelCheckUnverified {
+		t.Fatal("辅助项超时终态证据必须置未验证")
 	}
 }
 
@@ -389,7 +335,7 @@ func TestW11EStoreHealthFactArms(t *testing.T) {
 	store := newRuntimeTestStore(t)
 	defer store.Close()
 	now := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", StatHour: "2026-09-16T10:00:00Z", RunID: "run-1", Model: "m", Profile: "quick", ObservedAt: now, Score: 50, Threshold: 70, Level: "warning"}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", StatHour: "2026-09-16T10:00:00Z", RunID: "run-1", Model: "m", ObservedAt: now, Score: 50, Threshold: 70, Level: "warning"}
 	var nilStore *Store
 	if _, err := nilStore.ApplyHealthFact(context.Background(), fact); err == nil || !strings.Contains(err.Error(), "not open") {
 		t.Fatalf("nil store 健康写入必须拒绝: %v", err)

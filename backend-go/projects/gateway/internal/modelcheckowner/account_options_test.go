@@ -183,23 +183,10 @@ func TestListAccountOptionsFiltersAndFreezesCatalog(t *testing.T) {
 	if _, err := source.ListAccountOptions(context.Background(), AccountOptionsQuery{Purpose: "run", Limit: 50}); err == nil {
 		t.Fatal("unscoped account options must fail closed")
 	}
-	// 通用化 options：无目录模型（DefaultModel/SupportedModels 退役），档位
-	// 文案为题库唯一质量分口径，缺省档位固定 quick。
+	// 2026-12-18 单档契约（设计 §5.1）：supportedProfiles/defaultProfile/
+	// trustedComparison 退役，options 响应体恒为空对象（无任何可选键）。
 	options := source.ModelCheckOptions()
-	if options.DefaultProfile != "quick" || len(options.SupportedProfiles) != 2 {
-		t.Fatalf("options profiles=%+v", options.SupportedProfiles)
-	}
-	for _, profile := range options.SupportedProfiles {
-		if strings.Contains(profile.Description, "长上下文") || strings.Contains(profile.Description, "Token") {
-			t.Fatalf("retired catalog semantics must leave profile copy: %+v", profile)
-		}
-	}
-	if options.SupportedProfiles[0].Value != "quick" || !strings.Contains(options.SupportedProfiles[0].Description, "未配置题库时不产生质量分") {
-		t.Fatalf("quick profile copy drifted: %+v", options.SupportedProfiles[0])
-	}
-	if options.SupportedProfiles[1].Value != "full" || !strings.Contains(options.SupportedProfiles[1].Description, "题库仍为唯一质量分") {
-		t.Fatalf("full profile copy drifted: %+v", options.SupportedProfiles[1])
-	}
+	_ = options
 }
 
 // TestListAccountOptionsHistoryIgnoresCurrentShapeGates

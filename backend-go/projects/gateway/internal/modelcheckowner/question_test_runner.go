@@ -14,7 +14,6 @@ import (
 
 	keymodelruntime "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/key_model_runtime"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckquestionbank"
 )
 
@@ -109,10 +108,9 @@ func (r *questionTestRunner) loadTimeoutPolicy(ctx context.Context) (modelcheckp
 // Prepare 直接拦截（"account id is required"），故回退链与运行链逐字段对齐。
 func (r *questionTestRunner) suiteFor(target Target, input modelcheckquestionbank.TestQuestionInput, policy modelcheckprobe.TimeoutPolicy) modelcheckprobe.Suite {
 	probeModel := target.UpstreamModel
+	// 固定流式契约（设计 §4.1）：Target.EndpointMode 恒为派生流式形态，
+	// 非流式回落删除；UpstreamEndpointMode 空值由套件按上游协议派生流式形态。
 	upstreamEndpointMode := target.UpstreamEndpointMode
-	if upstreamEndpointMode == "" {
-		upstreamEndpointMode = modelcheckprotocol.EndpointModeForProtocol(target.UpstreamProtocol, false)
-	}
 	credentialSourceID := target.CredentialSourceAccountID
 	if credentialSourceID == "" {
 		credentialSourceID = input.AccountID

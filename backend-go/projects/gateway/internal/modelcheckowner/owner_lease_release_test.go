@@ -72,10 +72,10 @@ func TestBusinessSchedulerClaimsUnifiedLeasePerRow(t *testing.T) {
 		}
 	}
 	past := now.Add(-time.Minute).Format(time.RFC3339Nano)
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-quiz',3,'sys','acct-quiz','gpt-5.6-sol',60,'quick',70,'fallback',15,FALSE,1,?,NULL,NULL,NULL,NULL,NULL,'','["mcq-q1","mcq-q2","mcq-q3"]')`), past); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-quiz',3,'sys','acct-quiz','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'','["mcq-q1","mcq-q2","mcq-q3"]')`), past); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-plain',3,'sys','acct-plain','gpt-5.6-sol',60,'quick',70,'fallback',15,FALSE,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL)`), past); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-plain',3,'sys','acct-plain','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL)`), past); err != nil {
 		t.Fatal(err)
 	}
 	store := schedulerStoreFixture(t)
@@ -137,8 +137,8 @@ func TestBusinessSchedulerClaimsUnifiedLeasePerRow(t *testing.T) {
 // 放大恢复租约。
 func TestBusinessSchedulerClaimsUnifiedRecoveryLeasePerRow(t *testing.T) {
 	db := newJ3BPGDatabase(t, append(businessSchedulerAccountsDDL(), businessSchedulerSchedulesDDL(),
-		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
-		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
+		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT)`,
+		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
 	defer db.Close()
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	past := now.Add(-time.Minute).Format(time.RFC3339Nano)
@@ -148,13 +148,13 @@ func TestBusinessSchedulerClaimsUnifiedRecoveryLeasePerRow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled,custom_question_ids) VALUES ('sys-rq',7,'full',1,70,'quality_isolate',15,FALSE,'["mcq-q1","mcq-q2","mcq-q3"]')`)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_policies(system_account_id,revision,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids) VALUES ('sys-rq',7,1,70,'quality_isolate',15,'["mcq-q1","mcq-q2","mcq-q3"]')`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements VALUES ('rq-acct','sys-rq','enf-rq',2,'active','quality_isolate','gpt-5.6-sol',8,7,'','full',71,15,?,NULL,NULL,'','policy')`), past); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements VALUES ('rq-acct','sys-rq','enf-rq',2,'active','quality_isolate','gpt-5.6-sol',8,7,'',71,15,?,NULL,NULL,'','policy')`), past); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements VALUES ('pl-acct','sys-pl','enf-pl',2,'active','quality_isolate','gpt-5.6-sol',8,7,'','full',71,15,?,NULL,NULL,'','policy')`), past); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements VALUES ('pl-acct','sys-pl','enf-pl',2,'active','quality_isolate','gpt-5.6-sol',8,7,'',71,15,?,NULL,NULL,'','policy')`), past); err != nil {
 		t.Fatal(err)
 	}
 	store := schedulerStoreFixture(t)
@@ -219,7 +219,7 @@ func TestOwnerFencedReleaseScheduleLease(t *testing.T) {
 		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',4,NULL,NULL,'active',NULL) ON CONFLICT (id) DO NOTHING`)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch',3,'sys','acct','gpt-5.6-sol',60,'quick',70,'fallback',15,FALSE,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL) ON CONFLICT (id) DO NOTHING`), seededNextRun); err != nil {
+		if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch',3,'sys','acct','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL) ON CONFLICT (id) DO NOTHING`), seededNextRun); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -352,15 +352,15 @@ func TestOwnerFencedReleaseScheduleLease(t *testing.T) {
 func recoveryReleaseFixture(t *testing.T) (*sql.DB, *BusinessSchedulerSource, string, ScheduleTask) {
 	t.Helper()
 	db := newJ3BPGDatabase(t, append(businessSchedulerAccountsDDL(), businessSchedulerSchedulesDDL(),
-		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
-		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
+		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT)`,
+		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
 	t.Cleanup(func() { _ = db.Close() })
 	source := &BusinessSchedulerSource{Business: db, Store: schedulerStoreFixture(t), OwnerID: "gateway-1"}
 	seededDue := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
 	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('rq-acct','gpt',8,NULL,NULL,'quality_isolated',NULL)`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements VALUES ('rq-acct','sys','enf',2,'active','quality_isolate','gpt-5.6-sol',8,7,'','full',71,15,?,NULL,NULL,'','policy')`), seededDue); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements VALUES ('rq-acct','sys','enf',2,'active','quality_isolate','gpt-5.6-sol',8,7,'',71,15,?,NULL,NULL,'','policy')`), seededDue); err != nil {
 		t.Fatal(err)
 	}
 	tasks, err := source.Claim(context.Background(), SchedulerQualityRecovery, time.Now().UTC(), 10)
@@ -544,7 +544,7 @@ func TestSchedulerExecutorEmptyRunIDKeepsLeaseForNaturalExpiry(t *testing.T) {
 			return nil
 		},
 	}
-	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "full", ProviderCode: "openai", Threshold: 70, PenaltyAction: "quality_isolate", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "7", ProbeSetVersion: "probe-4", IdentityKey: "identity-5", OwnerID: "gateway-1", EnforcementID: "enf-1", Generation: 2, RecoveryIntervalMinutes: 15, LeaseSeconds: 4074})
+	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "quality_isolate", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "7", IdentityKey: "identity-5", OwnerID: "gateway-1", EnforcementID: "enf-1", Generation: 2, RecoveryIntervalMinutes: 15, LeaseSeconds: 4074})
 	err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: payload})
 	if err == nil {
 		t.Fatal("recovery settlement rejection must surface")

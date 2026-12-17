@@ -29,8 +29,8 @@ func questionTestTarget() Target {
 		UpstreamModel:             "upstream-mapped-model",
 		Protocol:                  "openai_chat",
 		UpstreamProtocol:          "openai_chat",
-		EndpointMode:              "chat_json",
-		UpstreamEndpointMode:      "chat_json",
+		EndpointMode:              "chat_sse",
+		UpstreamEndpointMode:      "chat_sse",
 	}
 }
 
@@ -140,7 +140,7 @@ func TestQuestionTestRunnerSuiteAssembly(t *testing.T) {
 	if capability.ClientModel != "public-model" || capability.FinalUpstreamModel != "upstream-mapped-model" {
 		t.Fatalf("capability 模型 = %+v", capability)
 	}
-	if capability.ClientEndpointFamily != "openai_chat" || capability.UpstreamEndpointMode != "chat_json" {
+	if capability.ClientEndpointFamily != "openai_chat" || capability.UpstreamEndpointMode != "chat_sse" {
 		t.Fatalf("capability 端点族/模式 = %+v", capability)
 	}
 	// 目标显式携带 CredentialSourceAccountID / SourceEndpointFamily 时优先。
@@ -156,8 +156,10 @@ func TestQuestionTestRunnerSuiteAssembly(t *testing.T) {
 	if explicitCapability.ClientEndpointFamily != "openai_responses" {
 		t.Fatalf("端点族必须取 SourceEndpointFamily: %+v", explicitCapability)
 	}
-	if explicitCapability.UpstreamEndpointMode == "" {
-		t.Fatalf("UpstreamEndpointMode 空缺必须按协议回退: %+v", explicitCapability)
+	// 固定流式契约：UpstreamEndpointMode 空缺原样透传，实际请求形态由
+	// probe 套件按 UpstreamProtocol 派生流式形态（suiteFor 不再回落）。
+	if explicitCapability.UpstreamEndpointMode != "" {
+		t.Fatalf("UpstreamEndpointMode 空缺必须原样透传: %+v", explicitCapability)
 	}
 	// 相同模型（无映射）时 ModelMappingApplied 必须为 false。
 	same := questionTestTarget()

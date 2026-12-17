@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,26 +72,26 @@ func TestW1SuiteEnvelopeProfileAndCredentialReachTransport(t *testing.T) {
 	}{
 		{
 			name: "GLM 官方版本根", profile: "profile_glm_general_openai_v1", provider: "glm",
-			endpoint: "https://open.bigmodel.cn/api/paas/v4", mode: modelcheckprotocol.EndpointModeChatJSON,
+			endpoint: "https://open.bigmodel.cn/api/paas/v4", mode: modelcheckprotocol.EndpointModeChatSSE,
 			headers:  http.Header{"Authorization": []string{"Bearer glm-token"}},
 			response: `{"model":"glm-model","choices":[{"message":{"content":"OK-MODEL-CHECK"}}]}`,
-			wantURL:  "https://open.bigmodel.cn/api/paas/v4/chat/completions", wantAccept: "application/json",
+			wantURL:  "https://open.bigmodel.cn/api/paas/v4/chat/completions", wantAccept: "application/json, text/event-stream",
 		},
 		{
 			name: "GLM 代理 /v1 根", profile: "profile_glm_coding_openai_v1", provider: "glm",
-			endpoint: "https://proxy.example/v1", mode: modelcheckprotocol.EndpointModeChatJSON,
+			endpoint: "https://proxy.example/v1", mode: modelcheckprotocol.EndpointModeChatSSE,
 			headers:  http.Header{"Authorization": []string{"Bearer glm-token"}},
 			response: `{"model":"glm-model","choices":[{"message":{"content":"OK-MODEL-CHECK"}}]}`,
-			wantURL:  "https://proxy.example/v1/chat/completions", wantAccept: "application/json",
+			wantURL:  "https://proxy.example/v1/chat/completions", wantAccept: "application/json, text/event-stream",
 		},
 		{
 			// v2 直拼：base 无版本根时不再补 /v1，出站=origin+模板
 			//（旧「GLM 空根补 /v1」行为随上游 Base URL 版本根契约删除）。
 			name: "GLM 空根", profile: "profile_glm_general_openai_v1", provider: "glm",
-			endpoint: "https://proxy.example", mode: modelcheckprotocol.EndpointModeChatJSON,
+			endpoint: "https://proxy.example", mode: modelcheckprotocol.EndpointModeChatSSE,
 			headers:  http.Header{"Authorization": []string{"Bearer glm-token"}},
 			response: `{"model":"glm-model","choices":[{"message":{"content":"OK-MODEL-CHECK"}}]}`,
-			wantURL:  "https://proxy.example/chat/completions", wantAccept: "application/json",
+			wantURL:  "https://proxy.example/chat/completions", wantAccept: "application/json, text/event-stream",
 		},
 		{
 			// v2 直拼：base 不再补 /v1（profile_anthropic_anthropic_v1 的版本
@@ -270,15 +271,19 @@ func TestW1APIKeyCanceledPartialReadKeepsOutputAndSettlesFalse(t *testing.T) {
 }
 
 // w1IdentityStageTransport 在既有 identityEchoTransport 上只替换指定阶段，
-// 使 RunIdentityFamily 的跳过、终态和重试分支保持真实请求正文形状。
+// 使身份三族（runIdentitySelfReport/Extraction/AnchorFamily）的跳过、终态和
+// 重试分支保持真实请求正文形状。
 type w1IdentityStageTransport struct {
 	mode     string
+	mu       sync.Mutex
 	requests int
 	echo     identityEchoTransport
 }
 
 func (transport *w1IdentityStageTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	transport.mu.Lock()
 	transport.requests++
+	transport.mu.Unlock()
 	body := readIdentityBody(request)
 	request.Body = io.NopCloser(strings.NewReader(body))
 	stage := ""
@@ -318,84 +323,110 @@ func (transport *w1IdentityStageTransport) RoundTrip(request *http.Request) (*ht
 	return transport.echo.RoundTrip(request)
 }
 
+func (transport *w1IdentityStageTransport) requestCount() int {
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	return transport.requests
+}
+
 func w1IdentityFailureResponse(request *http.Request, status int, message string) *http.Response {
 	body := fmt.Sprintf(`{"error":{"message":%q}}`, message)
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: request}
 }
 
 func w1IdentitySuite(transport http.RoundTripper) Suite {
-	anchor := IdentityAnchorProbe{Question: "仓库清点锚点题：甲仓库有 3 个红箱，每个红箱装 5 个零件；乙仓库有 4 个蓝箱，每个蓝箱比每个红箱多装 2 个零件。现在从乙仓库运走 1 个蓝箱。只输出甲乙两仓库剩余零件总数（只输出一个数字，不要输出其他内容）。", Answer: 40}
 	return Suite{
 		Endpoint: "https://identity.example", Client: &http.Client{Transport: transport},
 		ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1",
-		Model: "gpt-6-luna", Profile: "quick", Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
-		anchorProbe: &anchor,
+		Model: "gpt-6-luna", Protocol: modelcheckprotocol.ProtocolOpenAIResponses,
+		EndpointMode: modelcheckprotocol.EndpointModeResponsesSSE,
 	}
 }
 
+// TestW1RunIdentityFamilyHTTP200ErrorsSkipWithoutDroppingLaterStages：单族内
+// 200 错误信封按跳过留证、不终态、族内后续请求照常执行。
 func TestW1RunIdentityFamilyHTTP200ErrorsSkipWithoutDroppingLaterStages(t *testing.T) {
-	for _, mode := range []string{"self-200-error", "extraction-200-error"} {
-		t.Run(mode, func(t *testing.T) {
-			transport := &w1IdentityStageTransport{mode: mode}
-			items, _, terminal, err := RunIdentityFamily(context.Background(), w1IdentitySuite(transport), time.Second)
-			if err != nil || terminal || len(items) != 3 || transport.requests != 5 {
-				t.Fatalf("items=%+v terminal=%v requests=%d err=%v", items, terminal, transport.requests, err)
-			}
-			failed := items[0]
-			if mode == "extraction-200-error" {
-				failed = items[1]
-			}
-			if failed.Status != "skipped" || failed.Evidence["requestFailure"] != true || failed.Evidence["excludedFromScoring"] != true {
-				t.Fatalf("stage=%s item=%+v", mode, failed)
-			}
-		})
-	}
+	t.Run("self-200-error", func(t *testing.T) {
+		transport := &w1IdentityStageTransport{mode: "self-200-error"}
+		items, terminal, err := runIdentitySelfReportFamily(context.Background(), w1IdentitySuite(transport), time.Second)
+		requests := transport.requestCount()
+		if err != nil || terminal || len(items) != 1 || requests != 2 {
+			t.Fatalf("items=%+v terminal=%v requests=%d err=%v", items, terminal, requests, err)
+		}
+		if items[0].Status != "skipped" || items[0].Evidence["requestFailure"] != true || items[0].Evidence["excludedFromScoring"] != true {
+			t.Fatalf("item=%+v", items[0])
+		}
+	})
+	t.Run("extraction-200-error", func(t *testing.T) {
+		transport := &w1IdentityStageTransport{mode: "extraction-200-error"}
+		items, terminal, err := runIdentityExtractionFamily(context.Background(), w1IdentitySuite(transport), time.Second)
+		requests := transport.requestCount()
+		if err != nil || terminal || len(items) != 1 || requests != 2 {
+			t.Fatalf("items=%+v terminal=%v requests=%d err=%v", items, terminal, requests, err)
+		}
+		if items[0].Status != "skipped" || items[0].Evidence["requestFailure"] != true || items[0].Evidence["excludedFromScoring"] != true {
+			t.Fatalf("item=%+v", items[0])
+		}
+	})
 }
 
+// TestW1RunIdentityFamilyStageFailuresStopAtExpectedRequest：族内 503/缺失
+// 输出的终态与留证口径（拆族后每族独立断言）。
 func TestW1RunIdentityFamilyStageFailuresStopAtExpectedRequest(t *testing.T) {
-	tests := []struct {
-		name      string
-		mode      string
-		wantCalls int
-		wantItems int
-	}{
-		{name: "extraction 503 terminal", mode: "extraction-503", wantCalls: 3, wantItems: 2},
-		{name: "anchor missing output", mode: "anchor-missing", wantCalls: 5, wantItems: 3},
-		{name: "anchor 503 terminal", mode: "anchor-503", wantCalls: 5, wantItems: 3},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			transport := &w1IdentityStageTransport{mode: test.mode}
-			suite := w1IdentitySuite(transport)
-			items, _, terminal, err := RunIdentityFamily(context.Background(), suite, time.Second)
-			if err != nil || transport.requests != test.wantCalls || len(items) != test.wantItems {
-				t.Fatalf("items=%+v terminal=%v requests=%d err=%v", items, terminal, transport.requests, err)
-			}
-			if test.mode == "anchor-missing" && terminal {
-				t.Fatalf("missing anchor output should remain non-terminal: %+v", items)
-			}
-			if test.mode != "anchor-missing" && !terminal {
-				t.Fatalf("stage failure should be terminal: %+v", items)
-			}
-		})
-	}
+	t.Run("extraction 503 terminal", func(t *testing.T) {
+		transport := &w1IdentityStageTransport{mode: "extraction-503"}
+		items, terminal, err := runIdentityExtractionFamily(context.Background(), w1IdentitySuite(transport), time.Second)
+		requests := transport.requestCount()
+		if err != nil || !terminal || requests != 1 || len(items) != 1 {
+			t.Fatalf("items=%+v terminal=%v requests=%d err=%v", items, terminal, requests, err)
+		}
+	})
+	t.Run("anchor missing output", func(t *testing.T) {
+		transport := &w1IdentityStageTransport{mode: "anchor-missing"}
+		items, terminal, err := runIdentityAnchorFamily(context.Background(), w1IdentitySuite(transport), time.Second)
+		requests := transport.requestCount()
+		if err != nil || terminal || requests != 1 || len(items) != 1 {
+			t.Fatalf("missing anchor output should remain non-terminal: items=%+v terminal=%v err=%v", items, terminal, err)
+		}
+	})
+	t.Run("anchor 503 terminal", func(t *testing.T) {
+		transport := &w1IdentityStageTransport{mode: "anchor-503"}
+		items, terminal, err := runIdentityAnchorFamily(context.Background(), w1IdentitySuite(transport), time.Second)
+		requests := transport.requestCount()
+		if err != nil || !terminal || requests != 1 || len(items) != 1 {
+			t.Fatalf("items=%+v terminal=%v requests=%d err=%v", items, terminal, requests, err)
+		}
+	})
 }
 
+// TestW1RunIdentityFamilyRetryDelayErrorStopsEachStage：重试等待错误的族级
+// 边界（拆族后各族的首次请求即触发）。
 func TestW1RunIdentityFamilyRetryDelayErrorStopsEachStage(t *testing.T) {
 	delayErr := errors.New("identity delay sentinel")
 	for _, test := range []struct {
-		stage     string
-		wantCalls int
+		name  string
+		stage string
 	}{
-		{stage: "self", wantCalls: 1}, {stage: "extraction", wantCalls: 3}, {stage: "anchor", wantCalls: 5},
+		{name: "self", stage: "self"},
+		{name: "extraction", stage: "extraction"},
+		{name: "anchor", stage: "anchor"},
 	} {
-		t.Run(test.stage, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			transport := &w1IdentityStageTransport{mode: "stage-503:" + test.stage}
 			suite := w1IdentitySuite(transport)
 			suite.Retry = RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return delayErr }}
-			_, _, _, err := RunIdentityFamily(context.Background(), suite, time.Second)
-			if !errors.Is(err, delayErr) || transport.requests != test.wantCalls {
-				t.Fatalf("err=%v requests=%d want err=%v requests=%d", err, transport.requests, delayErr, test.wantCalls)
+			var err error
+			switch test.stage {
+			case "self":
+				_, _, err = runIdentitySelfReportFamily(context.Background(), suite, time.Second)
+			case "extraction":
+				_, _, err = runIdentityExtractionFamily(context.Background(), suite, time.Second)
+			default:
+				_, _, err = runIdentityAnchorFamily(context.Background(), suite, time.Second)
+			}
+			requests := transport.requestCount()
+			if !errors.Is(err, delayErr) || requests != 1 {
+				t.Fatalf("err=%v requests=%d want err=%v requests=1", err, requests, delayErr)
 			}
 		})
 	}
@@ -405,12 +436,11 @@ func TestW1RunIdentityFamilyRejectsIncompatibleEndpointBeforeTransport(t *testin
 	transport := &identityEchoTransport{}
 	suite := w1IdentitySuite(transport)
 	suite.Protocol = modelcheckprotocol.ProtocolOpenAIChat
-	suite.EndpointMode = modelcheckprotocol.EndpointModeResponsesSSE
-	if _, _, _, err := RunIdentityFamily(context.Background(), suite, time.Second); err == nil {
+	if _, _, err := runIdentitySelfReportFamily(context.Background(), suite, time.Second); err == nil {
 		t.Fatal("incompatible endpoint mode should return an error")
 	}
-	if transport.requests != 0 {
-		t.Fatalf("incompatible endpoint must not dispatch: %d", transport.requests)
+	if transport.requestCount() != 0 {
+		t.Fatalf("incompatible endpoint must not dispatch: %d", transport.requestCount())
 	}
 }
 
@@ -430,8 +460,8 @@ func TestW1RunQuizFamilyRetryDelayAndEndpointBoundaries(t *testing.T) {
 			suite.QuizQuestions = quizTestQuestions()
 			suite.Retry = RetryOptions{Policy: testTimeoutPolicy(), Delay: func(context.Context) error { return delayErr }}
 			_, err := RunQuizFamily(context.Background(), suite, time.Second)
-			if !errors.Is(err, delayErr) || len(test.transport.bodies) != test.wantCalls {
-				t.Fatalf("err=%v requests=%d want err=%v requests=%d", err, len(test.transport.bodies), delayErr, test.wantCalls)
+			if !errors.Is(err, delayErr) || len(test.transport.recordedBodies()) != test.wantCalls {
+				t.Fatalf("err=%v requests=%d want err=%v requests=%d", err, len(test.transport.recordedBodies()), delayErr, test.wantCalls)
 			}
 		})
 	}
@@ -442,8 +472,8 @@ func TestW1RunQuizFamilyRetryDelayAndEndpointBoundaries(t *testing.T) {
 	if _, err := RunQuizFamily(context.Background(), suite, time.Second); err == nil {
 		t.Fatal("incompatible endpoint mode should return an error")
 	}
-	if len(transport.bodies) != 0 {
-		t.Fatalf("incompatible endpoint must not dispatch: %d", len(transport.bodies))
+	if len(transport.recordedBodies()) != 0 {
+		t.Fatalf("incompatible endpoint must not dispatch: %d", len(transport.recordedBodies()))
 	}
 }
 
