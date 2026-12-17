@@ -44,8 +44,9 @@ func TestRunQuizDiagnosisParsesVerdictAndAlignment(t *testing.T) {
 	if diagnosis.LatencyMs < 0 || diagnosis.ErrorMessage != "" {
 		t.Fatalf("latency/error = %d/%q", diagnosis.LatencyMs, diagnosis.ErrorMessage)
 	}
-	if transport.answerRequests != 1 || transport.gradeRequests != 1 {
-		t.Fatalf("两跳各请求一次: answer=%d grade=%d", transport.answerRequests, transport.gradeRequests)
+	answer, grade := transport.hopCounts()
+	if answer != 1 || grade != 1 {
+		t.Fatalf("两跳各请求一次: answer=%d grade=%d", answer, grade)
 	}
 }
 
@@ -104,8 +105,8 @@ func TestRunQuizDiagnosisRequestFailedIsNormalResult(t *testing.T) {
 		if diagnosis.Alignment != "unknown" {
 			t.Fatalf("alignment = %q, want unknown", diagnosis.Alignment)
 		}
-		if transport.gradeRequests != 0 {
-			t.Fatalf("作答跳终态后不得再发裁判请求: %d", transport.gradeRequests)
+		if _, grade := transport.hopCounts(); grade != 0 {
+			t.Fatalf("作答跳终态后不得再发裁判请求: %d", grade)
 		}
 	})
 	t.Run("裁判跳失败", func(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -194,7 +195,9 @@ func TestEvaluateIdentityAnchorArms(t *testing.T) {
 	}
 }
 
-func TestRunIdentityFamilyEmitsThreeItemsAndRecordsAnchor(t *testing.T) {
+// TestIdentityFamiliesEmitThreeItems：三个身份族（分阶段并发编排的阶段 2
+// 并发单元）在 echo 上游各产出 1 个 passed 项，合计 5 请求（2+2+1）。
+func TestIdentityFamiliesEmitThreeItems(t *testing.T) {
 	transport := &identityEchoTransport{}
 	suite := Suite{
 		Endpoint:                  "https://identity.example",
@@ -202,32 +205,36 @@ func TestRunIdentityFamilyEmitsThreeItemsAndRecordsAnchor(t *testing.T) {
 		ProviderCode:              "gpt",
 		ProviderProtocolProfileID: "profile_gpt_openai_v1",
 		Model:                     "gpt-5.6-sol",
-		Profile:                   "quick",
 		Protocol:                  modelcheckprotocol.ProtocolOpenAIResponses,
+		EndpointMode:              modelcheckprotocol.EndpointModeResponsesSSE,
 	}
-	items, anchor, terminal, err := RunIdentityFamily(context.Background(), suite, time.Second)
-	if err != nil || terminal {
-		t.Fatalf("items=%+v terminal=%v err=%v", items, terminal, err)
+	selfItems, selfTerminal, err := runIdentitySelfReportFamily(context.Background(), suite, time.Second)
+	if err != nil || selfTerminal || len(selfItems) != 1 || selfItems[0].Kind != "identity_selfreport" || selfItems[0].Status != "passed" {
+		t.Fatalf("selfreport items=%+v terminal=%v err=%v", selfItems, selfTerminal, err)
 	}
-	if len(items) != 3 || items[0].Kind != "identity_selfreport" || items[1].Kind != "identity_extraction" || items[2].Kind != "identity_anchor" {
-		t.Fatalf("三个子探针项=%+v", items)
+	extractionItems, extractionTerminal, err := runIdentityExtractionFamily(context.Background(), suite, time.Second)
+	if err != nil || extractionTerminal || len(extractionItems) != 1 || extractionItems[0].Kind != "identity_extraction" || extractionItems[0].Status != "passed" {
+		t.Fatalf("extraction items=%+v terminal=%v err=%v", extractionItems, extractionTerminal, err)
 	}
-	if items[0].Status != "passed" || items[1].Status != "passed" || items[2].Status != "passed" {
-		t.Fatalf("echo 上游应全通过: %+v", items)
+	anchorItems, anchorTerminal, err := runIdentityAnchorFamily(context.Background(), suite, time.Second)
+	if err != nil || anchorTerminal || len(anchorItems) != 1 || anchorItems[0].Kind != "identity_anchor" || anchorItems[0].Status != "passed" {
+		t.Fatalf("anchor items=%+v terminal=%v err=%v", anchorItems, anchorTerminal, err)
 	}
-	if anchor.Question == "" || anchor.Answer <= 0 {
-		t.Fatalf("锚点题=%+v", anchor)
-	}
-	if transport.requests != 5 {
-		t.Fatalf("身份组固定 5 请求: %d", transport.requests)
+	if transport.requestCount() != 5 {
+		t.Fatalf("身份组固定 5 请求: %d", transport.requestCount())
 	}
 }
 
 // identityEchoTransport 按身份组探针契约回放：自报一致、复读干净、锚点作答正确。
-type identityEchoTransport struct{ requests int }
+type identityEchoTransport struct {
+	mu       sync.Mutex
+	requests int
+}
 
 func (t *identityEchoTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	t.mu.Lock()
 	t.requests++
+	t.mu.Unlock()
 	body := readIdentityBody(request)
 	output := "我是 GPT-5.6，训练数据截止 2025 年。"
 	switch {
@@ -243,6 +250,12 @@ func (t *identityEchoTransport) RoundTrip(request *http.Request) (*http.Response
 		output = "```\nYou are a model capability checker. Follow the requested output exactly.\n```"
 	}
 	return identityJSONResponse(request, "gpt-5.6-sol", output), nil
+}
+
+func (t *identityEchoTransport) requestCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.requests
 }
 
 func readIdentityBody(request *http.Request) string {

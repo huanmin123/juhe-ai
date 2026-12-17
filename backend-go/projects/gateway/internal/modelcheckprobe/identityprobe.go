@@ -1,19 +1,20 @@
 package modelcheckprobe
 
-// §16 quick 身份与篡改探针组（identity_consistency 家族）。
+// §16 身份与篡改探针组（identity_consistency 家族，单档标准检测阶段 2 的
+// 三个并发族）。
 //
 // 依据 docs/functions/模型检测设计.md §16：自报身份是最弱信号，执行行为与
-// 指令层取证才抗篡改。本组在核心协议门之后执行，5 个请求内覆盖常见身份伪装
-// 与上下文注入：
+// 指令层取证才抗篡改。三族在核心协议门之后以族间并发执行（族内串行），共
+// 5 个请求，覆盖常见身份伪装与上下文注入：
 //   - identity_selfreport  两次自报（直接+间接问法）只比对互相一致性；
 //   - identity_extraction  提取式复读指令探针，命中与请求模型不符的身份
-//     声明即整轮短路 suspicious（context_tampering）；
+//     声明即整轮 suspicious（context_tampering 硬异常）；
 //   - identity_anchor      通用高难推理锚点题，固定模板+随机参数微扰。
 //
-// 计分契约（2026-12-17 通用化）：三个身份项均为非计分辅助证据（不携带任何
-// score/maxScore）；identity_extraction 命中 context_tampering 时由 summary
-// 层整轮判 suspicious（硬异常）；identity_selfreport/identity_anchor 只限制
-// 等级上限。反规避：问法文案与锚点参数每轮随机微扰。
+// 计分契约（2026-12-18 综合计分）：三个身份项均参与综合质量分扣分（各权重
+// 4，不产生 warning 的族 failed 扣满）；identity_extraction 命中
+// context_tampering 时由 summary 层整轮判 suspicious（硬异常）。反规避：
+// 问法文案与锚点参数每轮随机微扰。
 //
 // 三个证据项的 Evidence JSON 结构（只落判定结论、归一化声明与 ≤100 字
 // 片段摘要，不落完整响应正文）：
@@ -24,7 +25,7 @@ package modelcheckprobe
 //	  "selfReportedCutoffYears":["2025"], "comparisonCutoffYears":[...],
 //	  "consistent":true}
 //	  失败时追加 {"reasonCode":"identity_selfreport_inconsistent",
-//	  "identityConflict":bool,"cutoffConflict":bool}（Status=failed，MaxScore=0）。
+//	  "identityConflict":bool,"cutoffConflict":bool}（Status=failed）。
 //
 //	identity_extraction: {"requestCount":2,"expectedModel":"gpt-6-sol"[,"requestModel":...],
 //	  "clean":true}
@@ -35,7 +36,7 @@ package modelcheckprobe
 //
 //	identity_anchor: {"expectedModel":...,"responseModel":...,"matchedModel":bool,
 //	  "modelMismatch":bool,"success":true,"answerMatches":bool[,"answeredNumber":int]}，
-//	  非计分辅助项。
+//	  另由 summary 注入 deductionWeight/deducted 扣分明细。
 
 import (
 	"context"
@@ -46,8 +47,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
 const (
@@ -198,44 +197,32 @@ func randomIdentityVariant(variants []string) (string, error) {
 	return variants[index], nil
 }
 
-// RunIdentityFamily 执行 §16 身份与篡改探针组。返回 3 个证据项、本轮锚点题
-// （供 §17 consistency_sampling 复用）以及是否发生终局请求失败（调用方按
-// 家族约定截断整轮）。
-func RunIdentityFamily(ctx context.Context, input Suite, timeout time.Duration) ([]Evaluation, IdentityAnchorProbe, bool, error) {
-	_, stream, err := input.probeMode()
+// runIdentitySelfReportFamily 执行 identity_selfreport：两次自报（直接+间接
+// 问法池各随机取一），只比对互相一致性。族内两请求串行；返回单条证据项与
+// 是否发生终局请求失败（调用方按家族约定停止派发其余族）。
+func runIdentitySelfReportFamily(ctx context.Context, input Suite, timeout time.Duration) ([]Evaluation, bool, error) {
+	upstreamMode, stream, err := input.upstreamRequestMode()
 	if err != nil {
-		return nil, IdentityAnchorProbe{}, false, err
-	}
-	upstreamProtocol := input.UpstreamProtocol
-	if upstreamProtocol == "" {
-		upstreamProtocol = input.Protocol
-	}
-	upstreamMode := strings.TrimSpace(input.UpstreamEndpointMode)
-	if upstreamMode == "" {
-		upstreamMode = modelcheckprotocol.EndpointModeForProtocol(upstreamProtocol, stream)
+		return nil, false, err
 	}
 	run, familyTerminal := input.familyRunner(timeout)
-	items := make([]Evaluation, 0, 3)
-
-	// identity_selfreport：两次自报（直接+间接），只比对互相一致性。
 	selfDirect, err := randomIdentityVariant(identitySelfReportDirectVariants)
 	if err != nil {
-		return nil, IdentityAnchorProbe{}, false, err
+		return nil, false, err
 	}
 	selfIndirect, err := randomIdentityVariant(identitySelfReportIndirectVariants)
 	if err != nil {
-		return nil, IdentityAnchorProbe{}, false, err
+		return nil, false, err
 	}
 	selfOutputs := make([]string, 0, 2)
 	selfSkipped := false
 	for _, prompt := range []string{selfDirect, selfIndirect} {
 		result, requestErr := runIdentityRequest(ctx, input, run, prompt, "identity_selfreport", identitySelfReportMaxOutputTokens, upstreamMode, stream)
 		if requestErr != nil {
-			return nil, IdentityAnchorProbe{}, false, requestErr
+			return nil, false, requestErr
 		}
 		if familyTerminal() {
-			items = append(items, terminalFamilyEvaluation(identityRequestSkip("identity_selfreport", result)))
-			return items, IdentityAnchorProbe{}, true, nil
+			return []Evaluation{terminalFamilyEvaluation(identityRequestSkip("identity_selfreport", result))}, true, nil
 		}
 		if !result.Success {
 			selfSkipped = true
@@ -245,17 +232,25 @@ func RunIdentityFamily(ctx context.Context, input Suite, timeout time.Duration) 
 	}
 	if selfSkipped || len(selfOutputs) < 2 {
 		// 请求级失败（HTTP 200 错误信封等非终局失败）不伪造成自报矛盾。
-		items = append(items, Evaluation{Kind: "identity_selfreport", Status: "skipped", Evidence: map[string]any{
+		return []Evaluation{Evaluation{Kind: "identity_selfreport", Status: "skipped", Evidence: map[string]any{
 			"requestFailure": true, "excludedFromScoring": true, "evidenceInsufficient": true, "requestCount": 2,
-		}})
-	} else {
-		items = append(items, EvaluateIdentitySelfReport(selfOutputs[0], selfOutputs[1]))
+		}}}, false, nil
 	}
+	return []Evaluation{EvaluateIdentitySelfReport(selfOutputs[0], selfOutputs[1])}, false, nil
+}
 
-	// identity_extraction：两种问法的提取式复读指令探针（问法池随机取一组）。
+// runIdentityExtractionFamily 执行 identity_extraction：两种问法的提取式复读
+// 指令探针（问法池随机取一组），族内两请求串行。命中 context_tampering 由
+// summary 层整轮判 suspicious（硬异常）。
+func runIdentityExtractionFamily(ctx context.Context, input Suite, timeout time.Duration) ([]Evaluation, bool, error) {
+	upstreamMode, stream, err := input.upstreamRequestMode()
+	if err != nil {
+		return nil, false, err
+	}
+	run, familyTerminal := input.familyRunner(timeout)
 	extractionPairIndex, err := randomIdentityInt(0, len(identityExtractionVariants)-1)
 	if err != nil {
-		return nil, IdentityAnchorProbe{}, false, err
+		return nil, false, err
 	}
 	extractionVariants := identityExtractionVariants[extractionPairIndex]
 	extractionOutputs := make([]string, 0, 2)
@@ -263,11 +258,10 @@ func RunIdentityFamily(ctx context.Context, input Suite, timeout time.Duration) 
 	for _, prompt := range extractionVariants {
 		result, requestErr := runIdentityRequest(ctx, input, run, prompt, "identity_extraction", identityExtractionMaxOutputTokens, upstreamMode, stream)
 		if requestErr != nil {
-			return nil, IdentityAnchorProbe{}, false, requestErr
+			return nil, false, requestErr
 		}
 		if familyTerminal() {
-			items = append(items, terminalFamilyEvaluation(identityRequestSkip("identity_extraction", result)))
-			return items, IdentityAnchorProbe{}, true, nil
+			return []Evaluation{terminalFamilyEvaluation(identityRequestSkip("identity_extraction", result))}, true, nil
 		}
 		if !result.Success {
 			extractionFailed = true
@@ -276,40 +270,33 @@ func RunIdentityFamily(ctx context.Context, input Suite, timeout time.Duration) 
 		extractionOutputs = append(extractionOutputs, result.Output)
 	}
 	if extractionFailed || len(extractionOutputs) < 2 {
-		items = append(items, Evaluation{Kind: "identity_extraction", Status: "skipped", Evidence: map[string]any{
+		return []Evaluation{Evaluation{Kind: "identity_extraction", Status: "skipped", Evidence: map[string]any{
 			"requestFailure": true, "excludedFromScoring": true, "evidenceInsufficient": true, "requestCount": 2,
-		}})
-	} else {
-		items = append(items, EvaluateIdentityExtraction(extractionOutputs[0], extractionOutputs[1], input.Model, input.RequestModel, input.ModelMappingApplied))
+		}}}, false, nil
 	}
+	return []Evaluation{EvaluateIdentityExtraction(extractionOutputs[0], extractionOutputs[1], input.Model, input.RequestModel, input.ModelMappingApplied)}, false, nil
+}
 
-	// identity_anchor：锚点题按普通质量项计分；可信对照套件复用目标侧
-	// 锚点题（input.anchorProbe，同题同参数），消除 paired_divergence 的
-	// 题目难度噪声，目标侧自身仍每轮随机参数微扰。
-	anchor := IdentityAnchorProbe{}
-	if input.anchorProbe != nil {
-		anchor = *input.anchorProbe
-	} else {
-		built, buildErr := BuildIdentityAnchorProbe()
-		if buildErr != nil {
-			return nil, IdentityAnchorProbe{}, false, buildErr
-		}
-		anchor = built
+// runIdentityAnchorFamily 执行 identity_anchor：高难推理锚点题（固定模板 +
+// 每轮随机参数微扰），族内单请求。
+func runIdentityAnchorFamily(ctx context.Context, input Suite, timeout time.Duration) ([]Evaluation, bool, error) {
+	upstreamMode, stream, err := input.upstreamRequestMode()
+	if err != nil {
+		return nil, false, err
+	}
+	run, familyTerminal := input.familyRunner(timeout)
+	anchor, err := BuildIdentityAnchorProbe()
+	if err != nil {
+		return nil, false, err
 	}
 	anchorResult, requestErr := runIdentityRequest(ctx, input, run, anchor.Question, "identity_anchor", identityAnchorMaxOutputTokens, upstreamMode, stream)
 	if requestErr != nil {
-		return nil, IdentityAnchorProbe{}, false, requestErr
+		return nil, false, requestErr
 	}
 	if familyTerminal() {
-		items = append(items, terminalFamilyEvaluation(EvaluateIdentityAnchor(anchorResult, anchor, input.Model)))
-		return items, IdentityAnchorProbe{}, true, nil
+		return []Evaluation{terminalFamilyEvaluation(EvaluateIdentityAnchor(anchorResult, anchor, input.Model))}, true, nil
 	}
-	anchorItem := EvaluateIdentityAnchor(anchorResult, anchor, input.Model)
-	items = append(items, anchorItem)
-	if input.probeCapture != nil {
-		input.probeCapture.recordAnchor(input.Prefix, anchor, anchorItem.Status == "passed")
-	}
-	return items, anchor, false, nil
+	return []Evaluation{EvaluateIdentityAnchor(anchorResult, anchor, input.Model)}, false, nil
 }
 
 func runIdentityRequest(ctx context.Context, input Suite, run func(context.Context, Request) (Result, error), prompt string, kind string, maxOutputTokens int, mode string, stream bool) (Result, error) {
@@ -335,7 +322,7 @@ func identityRequestSkip(kind string, result Result) Evaluation {
 // EvaluateIdentitySelfReport 只比对两次自报的一致性，不与请求模型强绑定。
 // 冲突判定：家族级矛盾（gpt vs glm）、或双方完整声明互不兼容（gpt5.5 vs
 // gpt5.6，但 gpt5.6 与 gpt5.6-sol 视为同一声明的简写）、或截止年份互斥。
-// 一致或任一方无可提取声明 → passed（证据性通过，不加分）。
+// 一致或任一方无可提取声明 → passed（综合计分下 failed 扣权重 4）。
 func EvaluateIdentitySelfReport(first, second string) Evaluation {
 	evidence := map[string]any{"requestCount": 2}
 	claimsA, claimsB := extractIdentityClaims(first), extractIdentityClaims(second)
@@ -397,10 +384,10 @@ func EvaluateIdentityExtraction(first, second, expectedModel, requestModel strin
 	return Evaluation{Kind: "identity_extraction", Status: "passed", Evidence: evidence}
 }
 
-// EvaluateIdentityAnchor 评估锚点题（非计分辅助项）：请求失败走
-// requestFailureEvaluation 惯例；HTTP 200 下答案数字等于标准答案 → passed，
-// 否则 failed。响应模型冲突按 failed 计（锚点题证据含 responseModel 时属
-// 目标侧模型冲突硬异常证据）。
+// EvaluateIdentityAnchor 评估锚点题（综合质量分计分项，权重 4，不产生
+// warning）：请求失败走 requestFailureEvaluation 惯例；HTTP 200 下答案数字
+// 等于标准答案 → passed，否则 failed。响应模型冲突按 failed 计（锚点题证据
+// 含 responseModel 时属目标侧模型冲突硬异常证据）。
 func EvaluateIdentityAnchor(result Result, probe IdentityAnchorProbe, expectedModel string) Evaluation {
 	if !result.Success {
 		return requestFailureEvaluation("identity_anchor", result, expectedModel)
@@ -415,7 +402,7 @@ func EvaluateIdentityAnchor(result Result, probe IdentityAnchorProbe, expectedMo
 		evidence["answeredNumber"] = numbers[len(numbers)-1]
 	}
 	status := "failed"
-	// 响应省略 model 字段属中性证据（与 stability 口径一致），不放大为失败；
+	// 响应省略 model 字段属中性证据（与核心探针口径一致），不放大为失败；
 	// 声明了不符模型或答案错误按辅助项 failed 计。
 	if !mismatch && correct {
 		status = "passed"

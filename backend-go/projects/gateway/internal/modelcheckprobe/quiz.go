@@ -146,8 +146,7 @@ func appendTerminalQuizItems(items []Evaluation, failing Evaluation, unattempted
 
 // quizUnattemptedEvaluation records a configured question that was never sent
 // because an earlier question terminated the family. It is not a request
-// failure (no request was made) and is excluded from the denominator, so it
-// can never be counted by the timeout-penalty path.
+// failure (no request was made) and is excluded from the denominator.
 func quizUnattemptedEvaluation(question QuizQuestion) Evaluation {
 	return Evaluation{Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{
 		"questionId":           question.ID,
@@ -306,8 +305,8 @@ func quizJudgeHopUsable(result Result) bool {
 
 // quizRequestFailureEvaluation keeps the request-failure convention for a hop
 // that exhausted the retry boundary: skipped, request-failure evidence, never
-// a judged failure. 未判定题不进分母；超时处罚开启且本项为超时终态
-// （IsTimeoutPenaltyEvidence）时由 owner/summary 按失败计入已判定题。
+// a judged failure. 未判定题不进分母；超时终态题按固定口径同样不计入分母
+// （skipped + excludedFromScoring，设计 §4.4：超时一律不处罚）。
 func quizRequestFailureEvaluation(question QuizQuestion, result Result) Evaluation {
 	evidence := map[string]any{
 		"questionId":           question.ID,

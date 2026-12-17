@@ -6,11 +6,9 @@ import { fileURLToPath } from 'node:url'
 import type { AccountOptionSummary } from '../../src/types/domain'
 import {
   canSelectModelCheckAccount,
-  canSelectTrustedModelCheckAccount,
   canUseModelCheckModelForAccount,
   modelCheckModelsForAccount,
-  modelCheckRunModelOptions,
-  sameModelCheckAccountProfile
+  modelCheckRunModelOptions
 } from '../../src/views/model-checks/modelCheckProviderCapabilities'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
@@ -35,25 +33,11 @@ const editScheduleSource = functionSource(schedulesModalSource, 'function edit')
 
 const namedAccount = accountFixture({ id: 'acct_model_check_named', name: '模型检测账户' })
 const unnamedAccount = accountFixture({ id: 'acct_model_check_unnamed', name: '   ' })
-const anthropicAccount = accountFixture({
-  id: 'acct_model_check_anthropic',
+const candidateAccount = accountFixture({
+  id: 'acct_model_check_candidate',
   driverCode: 'anthropic',
   providerProtocolProfileId: 'profile_anthropic_anthropic_v1',
   protocolCode: 'anthropic',
-  protocolVersion: 'v1'
-})
-const secondAnthropicAccount = accountFixture({
-  id: 'acct_model_check_anthropic_trusted',
-  driverCode: 'anthropic',
-  providerProtocolProfileId: 'profile_anthropic_anthropic_v1',
-  protocolCode: 'anthropic',
-  protocolVersion: 'v1'
-})
-const glmAccount = accountFixture({
-  id: 'acct_model_check_glm',
-  driverCode: 'glm',
-  providerProtocolProfileId: 'profile_glm_general_openai_v1',
-  protocolCode: 'openai',
   protocolVersion: 'v1'
 })
 
@@ -73,38 +57,21 @@ assert(!capabilitySource.includes('mergeModelCheckRunModelOptions'), '目录 ∪
 assert(!pageConfigSource.includes('.supportedModels'), '页面回退契约不得再消费全局模型目录字段')
 assert(!pageConfigSource.includes('.defaultModel'), '页面回退契约不得再消费默认模型字段')
 assert(!pageConfigSource.includes('gpt-5.6-sol'), '页面回退契约不得再内置模型目录清单')
-assert(pageConfigSource.includes("defaultProfile: 'quick'"), '页面回退契约必须保留 defaultProfile=quick')
-assert(pageConfigSource.includes('trustedComparison'), '页面回退契约必须保留可信对比摘要')
+// r6 单档检测：/options 空契约，档位与可信对比摘要随双档退役删除
+assert(!pageConfigSource.includes('defaultProfile'), '页面回退契约不得再保留 defaultProfile（r6 单档）')
+assert(!pageConfigSource.includes('supportedProfiles'), '页面回退契约不得再保留 supportedProfiles（r6 单档）')
+assert(!pageConfigSource.includes('trustedComparison'), '页面回退契约不得再保留可信对比摘要（r6 退役）')
 
-// —— 前端准入只做名称/排除过滤；同连接 profile 比较与模型成员校验保留 ——
+// —— 前端准入只做名称/排除过滤；模型成员校验保留（可信对比已随 r6 退役，
+// canSelectTrustedModelCheckAccount/sameModelCheckAccountProfile 一并删除）——
 assert.equal(canSelectModelCheckAccount(namedAccount), true, '有名称账户应可被选择（账户准入由后端 account-options 谓词过滤）')
-assert.equal(canSelectModelCheckAccount(namedAccount, { excludedAccountId: namedAccount.id }), false, '可信对比账户不能选择当前检测目标')
+assert.equal(canSelectModelCheckAccount(namedAccount, { excludedAccountId: namedAccount.id }), false, '被排除账户不能重复出现在候选中')
 assert.equal(canSelectModelCheckAccount(unnamedAccount), false, '无名称账户不应出现在模型检测选项中')
-assert.equal(sameModelCheckAccountProfile(anthropicAccount, secondAnthropicAccount), true, '同连接驱动同协议 profile 的账户应视为同连接')
-assert.equal(sameModelCheckAccountProfile(anthropicAccount, glmAccount), false, '跨连接 profile 账户不得视为同连接')
-assert.equal(canUseModelCheckModelForAccount({ ...anthropicAccount, modelCheckModels: ['claude-opus-4-8'] }, 'claude-opus-4-8'), true, '账户候选内模型应通过成员校验')
-assert.equal(canUseModelCheckModelForAccount({ ...anthropicAccount, modelCheckModels: ['claude-opus-4-8'] }, 'gpt-5.5'), false, '账户候选外模型必须被成员校验拒绝')
-assert.equal(canUseModelCheckModelForAccount({ ...anthropicAccount, modelCheckModels: [] }, 'claude-opus-4-8'), false, '空候选账户不得通过任何模型成员校验')
-assert.equal(canSelectTrustedModelCheckAccount(secondAnthropicAccount, {
-  targetAccount: anthropicAccount,
-  model: 'claude-opus-5',
-  excludedAccountId: anthropicAccount.id
-}), true, '同连接 profile 候选在精确模型未知时应可作为可信对比（选定后定点补拉校验）')
-assert.equal(canSelectTrustedModelCheckAccount({ ...secondAnthropicAccount, modelCheckModels: ['claude-opus-5'] }, {
-  targetAccount: { ...anthropicAccount, modelCheckModels: ['claude-opus-5'] },
-  model: 'claude-opus-5',
-  excludedAccountId: anthropicAccount.id
-}), true, '同连接 profile 且模型候选覆盖目标模型时应可作为可信对比')
-assert.equal(canSelectTrustedModelCheckAccount({ ...secondAnthropicAccount, modelCheckModels: ['claude-opus-4-8'] }, {
-  targetAccount: { ...anthropicAccount, modelCheckModels: ['claude-opus-5'] },
-  model: 'claude-opus-5',
-  excludedAccountId: anthropicAccount.id
-}), false, '对比账户候选不含目标模型时必须拒绝')
-assert.equal(canSelectTrustedModelCheckAccount(glmAccount, {
-  targetAccount: anthropicAccount,
-  model: 'claude-opus-5',
-  excludedAccountId: anthropicAccount.id
-}), false, '可信对比账户不能跨连接 profile 选择')
+assert.equal(canUseModelCheckModelForAccount({ ...candidateAccount, modelCheckModels: ['claude-opus-4-8'] }, 'claude-opus-4-8'), true, '账户候选内模型应通过成员校验')
+assert.equal(canUseModelCheckModelForAccount({ ...candidateAccount, modelCheckModels: ['claude-opus-4-8'] }, 'gpt-5.5'), false, '账户候选外模型必须被成员校验拒绝')
+assert.equal(canUseModelCheckModelForAccount({ ...candidateAccount, modelCheckModels: [] }, 'claude-opus-4-8'), false, '空候选账户不得通过任何模型成员校验')
+assert.ok(!capabilitySource.includes('export function canSelectTrustedModelCheckAccount'), '可信对比预筛 helper 必须随 r6 退役删除')
+assert.ok(!capabilitySource.includes('export function sameModelCheckAccountProfile'), '同连接比较 helper 必须随 r6 退役删除')
 
 assert.match(accountOptionsSource, /from '\.\/modelCheckProviderCapabilities'/, '模型检测账户选项应通过能力 helper 过滤')
 assert.match(accountOptionsSource, /purpose: 'run'/, '运行下拉必须请求专用 run purpose options')
@@ -128,19 +95,23 @@ assert.match(schedulesModalSource, /class="schedule-form-actions"/, '定时检�
 assert.match(schedulesModalSource, /grid-column:\s*1\s*\/\s*-1/, '定时检查操作按钮必须跨列收口，避免编辑态按钮溢出弹窗')
 assert.match(schedulesModalSource, /align-items:\s*start/, '定时检查表单项必须顶部对齐，避免单项校验提示压低同排字段')
 assert.match(schedulesModalSource, /ant-form-item-control\)\s*\{\s*min-height:/, '定时检查桌面表单必须为校验提示预留稳定空间')
-assert.match(schedulesModalSource, /v-model:value="form\.profile"/, '每条定时计划必须独立绑定快速或深度检测模式')
+// r6 单档检测：定时检查弹窗不得再保留快速/深度检测模式单选与超时处罚开关
+assert.doesNotMatch(schedulesModalSource, /form\.profile|检测模式|快速检测|深度检测/, '定时检查弹窗不得再保留检测模式单选（r6 单档）')
+assert.doesNotMatch(schedulesModalSource, /timeoutPenaltyEnabled|超时处罚/, '定时检查弹窗不得再保留超时处罚开关（r6 退役）')
+assert.doesNotMatch(schedulesModalSource, /item\.profile === 'full'/, '定时计划列表不得再展示档位标签')
 assert.match(schedulesModalSource, /v-model:value="form\.penaltyThreshold"/, '每条定时计划必须独立绑定处罚阈值')
 assert.match(schedulesModalSource, /v-model:value="form\.penaltyAction"/, '每条定时计划必须独立绑定处罚方式')
 assert.match(schedulesModalSource, /form\.penaltyAction === 'quality_isolate'/, '定时计划仅在质量隔离时显示独立恢复周期')
 assert.match(schedulesModalSource, /检测配置和处理规则彼此独立/, '定时计划必须明确不继承外部手动配置')
-assert.match(schedulesModalSource, /题库是唯一质量分来源/, '定时计划题库说明必须按唯一质量分口径')
+assert.doesNotMatch(schedulesModalSource, /题库是质量分的主要来源/, '定时检查弹窗题库长说明已按 2026-12-18 用户裁决移除（计分口径统一收敛在手动质量配置末尾规则）')
 assert.match(qualityConfigSource, /v-if="form\.penaltyAction === 'quality_isolate'"/, '只有质量隔离处罚才应显示恢复周期')
-assert.match(qualityConfigSource, /耗时更长且消耗更多 Token/, '深度检测说明必须明确耗时和 Token 成本')
-assert.match(qualityConfigSource, /关闭后仅记录检测结果与健康状态，不修改账户/, '手动处罚说明必须明确关闭后的行为边界')
-assert.match(qualityConfigSource, /仅用于页面手动检查；定时计划使用各自独立配置/, '外部质量配置必须明确只作用于手动检查')
-assert.match(qualityConfigSource, /题库是唯一质量分来源/, '手动质量配置题库说明必须按唯一质量分口径')
+assert.doesNotMatch(qualityConfigSource, /深度检测|timeoutPenaltyEnabled/, '手动质量配置不得再保留深度检测/超时处罚开关（r6）')
+assert.doesNotMatch(qualityConfigSource, /关闭后仅记录检测结果与健康状态/, '手动处罚开关长说明已按 2026-12-18 用户裁决移除')
+assert.doesNotMatch(qualityConfigSource, /仅用于页面手动检查；定时计划使用各自独立配置/, '外部质量配置 intro 长说明已按 2026-12-18 用户裁决移除（自动保存语义由保存 toast 承载）')
+assert.doesNotMatch(qualityConfigSource, /题库是质量分的主要来源/, '手动质量配置题库长说明已按 2026-12-18 用户裁决移除')
+assert.match(qualityConfigSource, /题库分按已判定题通过率计算（每题等权，0–100 分），综合质量分＝题库分−辅助项扣分/, '表单末尾必须保留单条计分规则（题库分口径与综合分构成）')
 assert.match(qualityConfigSource, /未配置题库时本次检测不产生质量分/, '手动质量配置必须提示无题库无分')
-assert.match(qualityConfigSource, /阈值按题库质量分的百分比口径/, '处罚阈值必须说明百分比口径')
+assert.doesNotMatch(qualityConfigSource, /阈值按综合质量分的百分比口径/, '处罚阈值长说明已按 2026-12-18 用户裁决移除（阈值语义收敛到末尾计分规则）')
 assert.match(modelChecksViewSource, /modelCheckModels:\s*\[\.\.\.\(item\.modelCheckModels \?\? \[\]\)\]/, '定时检查账户选项必须保留后台按需返回的账户级模型能力并兼容空能力事实')
 
 // —— 发起模型下拉收敛为账户定点补拉候选：未选账户禁用，无目录回退 ——
@@ -190,7 +161,7 @@ assert.match(loadSchedulesSource, /schedulesRequestSignature[\s\S]*isCurrentSche
 assert.match(modelChecksViewSource, /watch\(schedulesOpen,[\s\S]*invalidateSchedulesRequest\(\)[\s\S]*resetScheduleAccountOptionsState\(\)/, '关闭计划弹窗必须作废列表与候选请求')
 assert.match(modelChecksViewSource, /onDeactivated\([\s\S]*pageActive = false[\s\S]*invalidateSchedulesRequest\(\)[\s\S]*resetScheduleAccountOptionsState\(\)/, 'KeepAlive 停用必须作废计划列表与候选请求')
 
-console.log('模型检测供应商能力回归通过：无内置模型目录，候选只来自账户定点补拉 modelCheckModels，同连接 profile 比较与模型成员校验保留')
+console.log('模型检测供应商能力回归通过：无内置模型目录，候选只来自账户定点补拉 modelCheckModels，模型成员校验保留，可信对比预筛已随 r6 退役删除')
 
 function accountFixture(overrides: Partial<AccountOptionSummary> = {}): AccountOptionSummary {
   return {

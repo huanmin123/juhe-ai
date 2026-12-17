@@ -15,13 +15,13 @@ import (
 
 func w11eQualityDDL() []string {
 	return []string{
-		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
+		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
 		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,credentials_encrypted TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT NOT NULL DEFAULT 'active')`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,base_url TEXT,enabled INTEGER)`,
 		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT,PRIMARY KEY (account_id, id))`,
 		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_match_mode TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_supported_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,action TEXT,state TEXT,recovery_due_at TEXT)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,profile TEXT,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,enabled INTEGER,revision INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,created_at TEXT,updated_at TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,custom_question_ids TEXT,UNIQUE(system_account_id,account_id))`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,revision INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,created_at TEXT,updated_at TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,custom_question_ids TEXT,UNIQUE(system_account_id,account_id))`,
 	}
 }
 
@@ -55,7 +55,7 @@ func TestW11EQualityManagerPolicyArms(t *testing.T) {
 	if _, err := manager.Policy(canceled, "sys-1"); err == nil {
 		t.Fatal("canceled 查询必须失败")
 	}
-	if _, err := db.Exec(`INSERT INTO model_quality_policies VALUES ('sys-1',3,'quick',1,82,'fallback',15,FALSE,'2026-09-16T10:00:00Z','2026-09-16T10:00:00Z',NULL)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_policies VALUES ('sys-1',3,1,82,'fallback',15,'2026-09-16T10:00:00Z','2026-09-16T10:00:00Z',NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	view, err := manager.Policy(context.Background(), "sys-1")
@@ -69,9 +69,6 @@ func TestW11EQualityManagerPolicyArms(t *testing.T) {
 	if _, err := manager.PatchPolicy(context.Background(), "sys-1", QualityPolicyPatch{ExpectedRevision: 3}); err == nil || !strings.Contains(err.Error(), "没有变化") {
 		t.Fatalf("空 patch 必须拒绝: %v", err)
 	}
-	if _, err := manager.PatchPolicy(context.Background(), "sys-1", QualityPolicyPatch{ExpectedRevision: 3, Profile: w11eString("medium")}); err == nil || !strings.Contains(err.Error(), "profile") {
-		t.Fatalf("非法 profile 必须拒绝: %v", err)
-	}
 	if _, err := manager.PatchPolicy(canceled, "sys-1", QualityPolicyPatch{ExpectedRevision: 3, PenaltyThreshold: w11eInt(90)}); err == nil {
 		t.Fatal("canceled 事务必须失败")
 	}
@@ -80,8 +77,8 @@ func TestW11EQualityManagerPolicyArms(t *testing.T) {
 		t.Fatalf("revision 失配必须拒绝: %v", err)
 	}
 	// 字段更新：每个字段独立应用。
-	updated, err := manager.PatchPolicy(context.Background(), "sys-1", QualityPolicyPatch{ExpectedRevision: 3, Profile: w11eString("full"), ManualEnforcementEnabled: w11eBool(false), PenaltyThreshold: w11eInt(90), PenaltyAction: w11eString("disable"), RecoveryIntervalMinutes: w11eInt(30)})
-	if err != nil || updated.Revision != 4 || updated.Profile != "full" || updated.ManualEnforcementEnabled || updated.PenaltyThreshold != 90 || updated.PenaltyAction != "disable" || updated.RecoveryIntervalMinutes != 30 {
+	updated, err := manager.PatchPolicy(context.Background(), "sys-1", QualityPolicyPatch{ExpectedRevision: 3, ManualEnforcementEnabled: w11eBool(false), PenaltyThreshold: w11eInt(90), PenaltyAction: w11eString("disable"), RecoveryIntervalMinutes: w11eInt(30)})
+	if err != nil || updated.Revision != 4 || updated.ManualEnforcementEnabled || updated.PenaltyThreshold != 90 || updated.PenaltyAction != "disable" || updated.RecoveryIntervalMinutes != 30 {
 		t.Fatalf("全字段更新=%+v err=%v", updated, err)
 	}
 	// 无变化 patch 直接提交。
@@ -108,26 +105,26 @@ func TestW11EQualityManagerScheduleArms(t *testing.T) {
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://w11e.invalid/v1',1)`)
 	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`)
 	// 非法输入。
-	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: " ", Model: "m", IntervalMinutes: 10, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不能为空") {
+	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: " ", Model: "m", IntervalMinutes: 10, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不能为空") {
 		t.Fatalf("空账户必须拒绝: %v", err)
 	}
-	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "gpt-5.6-sol", IntervalMinutes: 0, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "间隔") {
+	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "gpt-5.6-sol", IntervalMinutes: 0, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "间隔") {
 		t.Fatalf("非法间隔必须拒绝: %v", err)
 	}
 	// 账户不存在。
-	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "w11e-missing", Model: "gpt-5.6-sol", IntervalMinutes: 10, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "账户不存在") {
+	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "w11e-missing", Model: "gpt-5.6-sol", IntervalMinutes: 10, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "账户不存在") {
 		t.Fatalf("缺账户必须拒绝: %v", err)
 	}
 	// 模型不受支持：exact-only 准入下报“不可用”。
-	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "w11e-model", IntervalMinutes: 10, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不可用") {
+	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "w11e-model", IntervalMinutes: 10, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不可用") {
 		t.Fatalf("不支持模型必须拒绝: %v", err)
 	}
-	created, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "gpt-5.6-sol", IntervalMinutes: 30, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10})
+	created, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "gpt-5.6-sol", IntervalMinutes: 30, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10})
 	if err != nil || created.ID == "" {
 		t.Fatalf("创建计划=%+v err=%v", created, err)
 	}
 	// 同账户重复。
-	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "gpt-5.6-sol", IntervalMinutes: 30, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "已存在") {
+	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct-1", Model: "gpt-5.6-sol", IntervalMinutes: 30, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "已存在") {
 		t.Fatalf("重复计划必须拒绝: %v", err)
 	}
 	// 列表与分页边界。
@@ -163,9 +160,6 @@ func TestW11EQualityManagerScheduleArms(t *testing.T) {
 	if _, err := manager.PatchSchedule(ctx, "sys-1", item.ID, QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: w11eInt(0)}); err == nil || !strings.Contains(err.Error(), "间隔") {
 		t.Fatalf("非法间隔必须拒绝: %v", err)
 	}
-	if _, err := manager.PatchSchedule(ctx, "sys-1", item.ID, QualitySchedulePatch{ExpectedRevision: 1, Profile: w11eString("medium")}); err == nil || !strings.Contains(err.Error(), "profile") {
-		t.Fatalf("非法 profile 必须拒绝: %v", err)
-	}
 	// revision 失配与不存在。
 	if _, err := manager.PatchSchedule(ctx, "sys-1", item.ID, QualitySchedulePatch{ExpectedRevision: 9, PenaltyThreshold: w11eInt(80)}); err == nil || !strings.Contains(err.Error(), "已变化") {
 		t.Fatalf("revision 失配必须拒绝: %v", err)
@@ -175,8 +169,8 @@ func TestW11EQualityManagerScheduleArms(t *testing.T) {
 	}
 	// 字段级更新 + 无变化短路（先放开 terra 模型）。
 	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-gpt-5-6-terra','gpt-5.6-terra','exact')`)
-	patched, err := manager.PatchSchedule(ctx, "sys-1", item.ID, QualitySchedulePatch{ExpectedRevision: 1, Model: w11eString("gpt-5.6-terra"), IntervalMinutes: w11eInt(45), Profile: w11eString("full"), PenaltyThreshold: w11eInt(80), PenaltyAction: w11eString("disable"), RecoveryIntervalMinutes: w11eInt(20), Enabled: w11eBool(false)})
-	if err != nil || patched.Revision != 2 || patched.Model != "gpt-5.6-terra" || patched.IntervalMinutes != 45 || patched.Profile != "full" || patched.PenaltyThreshold != 80 || patched.PenaltyAction != "disable" || patched.RecoveryIntervalMinutes != 20 || patched.Enabled {
+	patched, err := manager.PatchSchedule(ctx, "sys-1", item.ID, QualitySchedulePatch{ExpectedRevision: 1, Model: w11eString("gpt-5.6-terra"), IntervalMinutes: w11eInt(45), PenaltyThreshold: w11eInt(80), PenaltyAction: w11eString("disable"), RecoveryIntervalMinutes: w11eInt(20), Enabled: w11eBool(false)})
+	if err != nil || patched.Revision != 2 || patched.Model != "gpt-5.6-terra" || patched.IntervalMinutes != 45 || patched.PenaltyThreshold != 80 || patched.PenaltyAction != "disable" || patched.RecoveryIntervalMinutes != 20 || patched.Enabled {
 		t.Fatalf("计划更新=%+v err=%v", patched, err)
 	}
 	unchanged, err := manager.PatchSchedule(ctx, "sys-1", item.ID, QualitySchedulePatch{ExpectedRevision: 2, PenaltyThreshold: w11eInt(80)})
@@ -336,15 +330,22 @@ func TestW11EModelMappingAndEvidenceArms(t *testing.T) {
 // TestW11EEvidenceAggregateArms 是纯函数证据聚合边臂，独立于 PG 夹具，确保
 // 无 PG 授权时也会实际执行（原断言被困在 PG 门控函数内，长期 SKIP）。
 func TestW11EEvidenceAggregateArms(t *testing.T) {
-	// 题库唯一质量分契约下 Evidence 不再承载 score/maxScore，聚合只做族覆盖判定。
+	// 单档必需族聚合：退役族（stability/sampling_statistics）不进聚合，
+	// 只携带退役族与一个必需族回执时其余必需族全部缺失。
 	items := []map[string]any{
 		{"kind": "behavior_probe", "status": "passed", "evidence": map[string]any{}},
 		{"kind": "stability", "status": "skipped", "evidence": map[string]any{"partial": true}},
 		{"kind": "sampling_statistics", "status": "passed", "evidence": map[string]any{"evidenceInsufficient": true}},
 	}
 	aggregate := AggregateEvidence(items)
-	if aggregate.Formed || len(aggregate.Partial) != 1 || len(aggregate.Invalid) != 2 {
+	if aggregate.Formed || len(aggregate.Partial) != 0 || len(aggregate.Invalid) != 0 || len(aggregate.Missing) != len(RequiredEvidenceFamilies())-1 {
 		t.Fatalf("聚合=%+v", aggregate)
+	}
+	// 必需族携带不完整回执（requestFailure）时进 Invalid 并破坏 Formed。
+	items = append(items, map[string]any{"kind": "protocol_basic", "status": "passed", "evidence": map[string]any{"requestFailure": true}})
+	aggregate = AggregateEvidence(items)
+	if aggregate.Formed || len(aggregate.Invalid) != 1 || aggregate.Invalid[0] != "protocol_basic" {
+		t.Fatalf("必需族不完整回执=%+v", aggregate)
 	}
 	if evidenceIncomplete(map[string]any{"requestFailure": true}) != true {
 		t.Fatal("requestFailure 必须判为不完整")

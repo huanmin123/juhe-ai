@@ -64,7 +64,7 @@ func TestWBRunStreamDeliversProgressAndPersistsOutcome(t *testing.T) {
 			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 1}, nil
 		},
 	}
-	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"}, func(event ProgressEvent) {
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"}, func(event ProgressEvent) {
 		mu.Lock()
 		callbackEvents = append(callbackEvents, event.Kind)
 		mu.Unlock()
@@ -92,7 +92,7 @@ func TestWBStoreAppendItemOnlyPersistsWhileRunRunning(t *testing.T) {
 	store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, j3bRuntimeFixtureDDLs())}
 	defer store.Close()
 	now := time.Date(2026, 9, 2, 9, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-append", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-append", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(context.Background(), run); err != nil {
 		t.Fatalf("创建 run 失败: %v", err)
 	}
@@ -235,7 +235,7 @@ func wbRunQualityFailingProbe(t *testing.T, store *Store, projector *QualityProj
 			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 1}, nil
 		},
 	}
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", TriggerKind: "manual", ProviderCode: "openai", Threshold: 70, PenaltyAction: "quality_isolate", RecoveryIntervalMinutes: 15, ManualEnforcementEnabled: true, OwnPhysicalAccount: true, ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProviderCode: "openai", Threshold: 70, PenaltyAction: "quality_isolate", RecoveryIntervalMinutes: 15, ManualEnforcementEnabled: true, OwnPhysicalAccount: true, ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
 	if err != nil {
 		t.Fatalf("质量失败 run 不应返回传输错误: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestWBRunStreamEmitsPerProbeAndItemEvents(t *testing.T) {
 			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 1}, nil
 		},
 	}
-	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"}, func(event ProgressEvent) {
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"}, func(event ProgressEvent) {
 		mu.Lock()
 		events = append(events, event)
 		mu.Unlock()

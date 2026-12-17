@@ -1,15 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   canSelectModelCheckAccount,
-  canSelectTrustedModelCheckAccount,
   canUseModelCheckModelForAccount,
   modelCheckModelsForAccount,
-  modelCheckRunModelOptions,
-  sameModelCheckAccountProfile
+  modelCheckRunModelOptions
 } from './modelCheckProviderCapabilities'
 
 // 内置模型目录退役（2026-12-17）：候选只来自账户定点补拉的 modelCheckModels，
-// 无任何供应商静态清单或目录回退；同连接 profile 比较与模型成员校验保留。
+// 无任何供应商静态清单或目录回退；模型成员校验保留。可信对比已随 r6 退役，
+// canSelectTrustedModelCheckAccount/sameModelCheckAccountProfile 一并删除。
 const account = {
   id: 'a1',
   name: 'Alpha',
@@ -70,66 +69,5 @@ describe('canSelectModelCheckAccount 名称与排除过滤', () => {
     expect(canSelectModelCheckAccount({ ...account, name: '   ' })).toBe(false)
     expect(canSelectModelCheckAccount(account, { excludedAccountId: 'a1' })).toBe(false)
     expect(canSelectModelCheckAccount(account, { excludedAccountId: 'other' })).toBe(true)
-  })
-})
-
-describe('sameModelCheckAccountProfile 同连接比较', () => {
-  it('同连接驱动同协议 profile 视为同连接，跨 profile 拒绝', () => {
-    const peer = { ...account, id: 'peer' }
-    const crossProfile = { ...account, id: 'peer-cross', driverCode: 'glm', providerProtocolProfileId: 'profile_glm_general_openai_v1' }
-    expect(sameModelCheckAccountProfile(account, peer)).toBe(true)
-    expect(sameModelCheckAccountProfile(account, crossProfile)).toBe(false)
-    expect(sameModelCheckAccountProfile(undefined, peer)).toBe(false)
-  })
-})
-
-describe('canSelectTrustedModelCheckAccount', () => {
-  const target = {
-    id: 'target',
-    name: '目标账户',
-    driverCode: 'gpt',
-    providerProtocolProfileId: 'profile_gpt_openai_v1',
-    modelCheckModels: ['gpt-5.6-sol']
-  }
-
-  it('admits a same-profile candidate with unknown models (list responses carry no modelCheckModels)', () => {
-    const candidate = {
-      id: 'peer',
-      name: '对比账户',
-      driverCode: 'gpt',
-      providerProtocolProfileId: 'profile_gpt_openai_v1'
-    }
-    expect(canSelectTrustedModelCheckAccount(candidate, {
-      targetAccount: target,
-      model: 'gpt-5.6-sol',
-      excludedAccountId: target.id
-    })).toBe(true)
-  })
-
-  it('keeps the precise model gate once the candidate models are known', () => {
-    const supporting = { ...target, id: 'peer-known-support', name: '已支持对比' }
-    const lacking = { ...target, id: 'peer-known-lacking', name: '不支持对比', modelCheckModels: ['other-model'] }
-    expect(canSelectTrustedModelCheckAccount(supporting, {
-      targetAccount: target, model: 'gpt-5.6-sol', excludedAccountId: target.id
-    })).toBe(true)
-    expect(canSelectTrustedModelCheckAccount(lacking, {
-      targetAccount: target, model: 'gpt-5.6-sol', excludedAccountId: target.id
-    })).toBe(false)
-  })
-
-  it('still rejects cross-profile candidates and the target itself', () => {
-    const crossProfile = {
-      id: 'peer-cross',
-      name: '跨档案账户',
-      driverCode: 'glm',
-      providerProtocolProfileId: 'profile_glm_general_openai_v1'
-    }
-    const self = { ...target, id: target.id }
-    expect(canSelectTrustedModelCheckAccount(crossProfile, {
-      targetAccount: target, model: 'gpt-5.6-sol', excludedAccountId: target.id
-    })).toBe(false)
-    expect(canSelectTrustedModelCheckAccount(self, {
-      targetAccount: target, model: 'gpt-5.6-sol', excludedAccountId: target.id
-    })).toBe(false)
   })
 })

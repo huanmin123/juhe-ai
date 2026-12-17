@@ -487,7 +487,6 @@ func main() {
 		}
 		j3bHost, hostErr := modelcheckowner.OpenHost(context.Background(), j3bConfig, modelcheckowner.HostDependencies{
 			Resolve:           businessSource.Resolver(),
-			ResolveComparison: businessSource.ComparisonResolver(),
 			AccountOptions:    businessSource,
 			Authorize:         adminAuthorize,
 			Build:             businessSource.BuildRequest,
@@ -518,7 +517,7 @@ func main() {
 					if target.ConfigRevision != payload.ConfigRevision {
 						return modelcheckowner.RunRequest{}, errors.New("J3b scheduled account config revision is stale")
 					}
-					return modelcheckowner.RunRequest{TargetType: payload.TargetType, TargetID: payload.TargetID, Model: payload.Model, Profile: payload.Profile, SystemAccountID: payload.SystemAccountID, ActorSystemAccountID: payload.ActorSystemAccountID, ProviderCode: target.ProviderCode, Threshold: payload.Threshold, PenaltyAction: payload.PenaltyAction, ConfigRevision: payload.ConfigRevision, SourceConfigRevision: payload.SourceConfigRevision, SourceDispatchRevision: payload.SourceDispatchRevision, PolicyRevision: payload.PolicyRevision, ProbeSetVersion: payload.ProbeSetVersion, IdentityKey: payload.IdentityKey, DispatchRevision: payload.DispatchRevision}, nil
+					return modelcheckowner.RunRequest{TargetType: payload.TargetType, TargetID: payload.TargetID, Model: payload.Model, SystemAccountID: payload.SystemAccountID, ActorSystemAccountID: payload.ActorSystemAccountID, ProviderCode: target.ProviderCode, Threshold: payload.Threshold, PenaltyAction: payload.PenaltyAction, ConfigRevision: payload.ConfigRevision, SourceConfigRevision: payload.SourceConfigRevision, SourceDispatchRevision: payload.SourceDispatchRevision, PolicyRevision: payload.PolicyRevision, IdentityKey: payload.IdentityKey, DispatchRevision: payload.DispatchRevision}, nil
 				}
 				// 调度租约不再推导 run 总预算：执行期按 lease/3 续租，续租失败
 				// 取消 run（scheduled/recovery 同语义）；LeaseRelease 是属主围栏
@@ -545,7 +544,7 @@ func main() {
 						if target.ConfigRevision != strconv.Itoa(snapshot.ConfigRevision) {
 							return modelcheckowner.RunRequest{}, errors.New("J3b run-now account config revision is stale")
 						}
-						return modelcheckowner.RunRequest{SystemAccountID: snapshot.SystemAccountID, ActorSystemAccountID: snapshot.SystemAccountID, TargetType: "account", TargetID: snapshot.AccountID, Model: snapshot.Model, Profile: snapshot.Profile, ProviderCode: target.ProviderCode, ConfigRevision: target.ConfigRevision, DispatchRevision: target.DispatchRevision, SourceConfigRevision: target.SourceConfigRevision, SourceDispatchRevision: target.SourceDispatchRevision, SourceEndpointFamily: string(target.SourceEndpointFamily), UpstreamEndpointFamily: string(target.UpstreamEndpointFamily), UpstreamProtocol: string(target.UpstreamProtocol), UpstreamEndpointMode: target.UpstreamEndpointMode}, nil
+						return modelcheckowner.RunRequest{SystemAccountID: snapshot.SystemAccountID, ActorSystemAccountID: snapshot.SystemAccountID, TargetType: "account", TargetID: snapshot.AccountID, Model: snapshot.Model, ProviderCode: target.ProviderCode, ConfigRevision: target.ConfigRevision, DispatchRevision: target.DispatchRevision, SourceConfigRevision: target.SourceConfigRevision, SourceDispatchRevision: target.SourceDispatchRevision, SourceEndpointFamily: string(target.SourceEndpointFamily), UpstreamEndpointFamily: string(target.UpstreamEndpointFamily), UpstreamProtocol: string(target.UpstreamProtocol), UpstreamEndpointMode: target.UpstreamEndpointMode}, nil
 					},
 				}
 			},

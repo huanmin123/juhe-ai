@@ -119,7 +119,7 @@ func qbMountHandler(t *testing.T, admin, self *modelcheckquestionbank.HTTPHandle
 		Service: fakeRunService{}, Active: modelcheckactive.NewRegistry(),
 		Authorize: func(context.Context, *http.Request) (string, error) { return "sys-1", nil },
 		Build: func(context.Context, string, RunCommand) (RunRequest, error) {
-			return RunRequest{SystemAccountID: "sys-1", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6", Profile: "quick"}, nil
+			return RunRequest{SystemAccountID: "sys-1", ActorSystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6"}, nil
 		},
 		Heartbeat:         10 * time.Second,
 		QuestionBankAdmin: admin,

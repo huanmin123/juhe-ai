@@ -88,7 +88,7 @@
       :mobile-data-source="runs"
       :loading="loading"
       :pagination="tablePagination"
-      :scroll-x="1360"
+      :scroll-x="1140"
       :loading-more="mobileLoadingMore"
       :mobile-has-more="mobileHasMore"
       mobile-pagination
@@ -107,9 +107,6 @@
             <span class="target-name-cell">{{ targetDisplayName(record) }}</span>
           </div>
         </template>
-        <template v-else-if="column.key === 'targetType'">
-          <a-tag>{{ targetTypeText(record.targetType) }}</a-tag>
-        </template>
         <template v-else-if="column.key === 'providerCode'">
           <a-tag color="geekblue"><ProviderIcon :provider-code="record.providerCode" :name="providerText(record.providerCode)" :size="14" /> {{ providerText(record.providerCode) }}</a-tag>
         </template>
@@ -122,9 +119,6 @@
         </template>
         <template v-else-if="column.key === 'model'">
           {{ record.model }}
-        </template>
-        <template v-else-if="column.key === 'profile'">
-          <a-tag :color="profileColor(record.profile)">{{ profileText(record.profile) }}</a-tag>
         </template>
         <template v-else-if="column.key === 'triggerKind'">
           <a-tag :color="triggerKindColor(record.triggerKind)">{{ triggerKindText(record.triggerKind) }}</a-tag>
@@ -148,14 +142,11 @@
             <a-tag :color="statusColor(record.status)">{{ statusText(record.status) }}</a-tag>
           </div>
           <div class="model-check-mobile-tags">
-            <a-tag>{{ targetTypeText(record.targetType) }}</a-tag>
             <a-tag color="geekblue"><ProviderIcon :provider-code="record.providerCode" :name="providerText(record.providerCode)" :size="14" /> {{ providerText(record.providerCode) }}</a-tag>
             <a-tag>{{ record.model }}</a-tag>
-            <a-tag :color="profileColor(record.profile)">{{ profileText(record.profile) }}</a-tag>
             <a-tag :color="triggerKindColor(record.triggerKind)">{{ triggerKindText(record.triggerKind) }}</a-tag>
             <a-tag v-if="record.status === 'completed'" :color="levelColor(record.level)">{{ levelText(record.level) }}</a-tag>
             <a-tag v-else>—</a-tag>
-            <a-tag v-if="runTrustedComparison(record)" color="blue">可信对比</a-tag>
           </div>
           <div class="model-check-mobile-grid">
             <div class="model-check-mobile-metric">
@@ -210,12 +201,8 @@ import {
   modelCheckLevelOptions as levelOptions,
   modelCheckStatusOptions as statusOptions,
   providerText,
-  profileColor,
-  profileText,
-  runTrustedComparison,
   statusColor,
   statusText,
-  targetTypeText,
   translateProbeMessage,
   triggerKindColor,
   triggerKindText

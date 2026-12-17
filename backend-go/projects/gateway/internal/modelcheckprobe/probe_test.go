@@ -284,13 +284,6 @@ func TestExecuteParsesAnthropicAndGeminiText(t *testing.T) {
 	}
 }
 
-func TestEvaluateStabilityPreservesPartialEvidence(t *testing.T) {
-	result := EvaluateStability([]Result{{Success: true, ObservedModel: "gpt-5.6-sol", Output: "VECTOR"}, {Success: false, ErrorMessage: "timeout"}}, "gpt-5.6-sol")
-	if result.Status != "warning" || result.Evidence["partial"] != true || result.Evidence["requestSuccessCount"] != 1 {
-		t.Fatalf("stability=%#v", result)
-	}
-}
-
 func TestProbeRejectsUnsafeEndpointAndBoundsResponse(t *testing.T) {
 	request, _ := BuildBasic(modelcheckprotocol.ProtocolOpenAIResponses, "gpt-5.6-sol", "hello", false)
 	if _, err := Execute(context.Background(), request, Options{Endpoint: "https://user:pass@example.com"}); err == nil {
@@ -301,17 +294,6 @@ func TestProbeRejectsUnsafeEndpointAndBoundsResponse(t *testing.T) {
 	result, err := Execute(context.Background(), request, Options{Endpoint: server.URL, MaxResponseBytes: 16, Timeout: time.Second})
 	if err != nil || result.ErrorMessage == "" || result.Success {
 		t.Fatalf("bounded result=%+v err=%v", result, err)
-	}
-}
-
-func TestEvaluateUsageIsNonScoredEvidence(t *testing.T) {
-	usage := EvaluateUsage([]Result{{Success: true, Usage: map[string]any{"total_tokens": float64(4), "secret": "x"}}})
-	if usage.Status != "passed" || len(usage.Evidence["usage"].(map[string]any)) != 1 {
-		t.Fatalf("usage=%#v", usage)
-	}
-	empty := EvaluateUsage(nil)
-	if empty.Status != "skipped" || empty.Evidence["evidenceInsufficient"] != true || empty.Evidence["excludedFromScoring"] != true {
-		t.Fatalf("usage skip=%#v", empty)
 	}
 }
 
@@ -350,14 +332,92 @@ func TestEvaluateMappedRequestModelEchoIsConfiguredMappingEvidence(t *testing.T)
 	}
 }
 
+// TestParseJSONResponseGeminiModelVersion：Gemini 协议的模型字段是顶层
+// modelVersion；JSON 响应与 streamGenerateContent SSE chunk（经
+// parseResponseDetailed 逐事件喂 parseJSONResponse）都必须取到 ObservedModel。
+// 其他协议不受影响：chat JSON 的 modelVersion 不是模型字段，不得读取。
+func TestParseJSONResponseGeminiModelVersion(t *testing.T) {
+	model, output, _, _, parseErr := parseResponseDetailed(modelcheckprotocol.ProtocolGeminiNative, []byte(`{"candidates":[{"content":{"parts":[{"text":"OK-MODEL-CHECK"}],"role":"model"}}],"modelVersion":"gemini-2.5-flash-001","usageMetadata":{"totalTokenCount":2}}`))
+	if parseErr != "" || model != "gemini-2.5-flash-001" || output != "OK-MODEL-CHECK" {
+		t.Fatalf("gemini json model=%q output=%q parseErr=%q", model, output, parseErr)
+	}
+	stream := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"STREAM-OK\"}],\"role\":\"model\"}}],\"modelVersion\":\"gemini-2.5-flash\"}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"modelVersion\":\"gemini-2.5-flash\",\"usageMetadata\":{\"totalTokenCount\":2}}\n\n"
+	model, output, _, _, parseErr = parseResponseDetailed(modelcheckprotocol.ProtocolGeminiNative, []byte(stream))
+	if parseErr != "" || model != "gemini-2.5-flash" || output != "STREAM-OK" {
+		t.Fatalf("gemini sse model=%q output=%q parseErr=%q", model, output, parseErr)
+	}
+	model, _, _, _, _ = parseResponseDetailed(modelcheckprotocol.ProtocolOpenAIChat, []byte(`{"choices":[{"message":{"content":"OK-MODEL-CHECK"}}],"modelVersion":"not-a-model-field"}`))
+	if model != "" {
+		t.Fatalf("chat 协议不得读 modelVersion: %q", model)
+	}
+}
+
+// TestMatchProbeResponseModelGeminiServiceVersion：Gemini modelVersion 服务
+// 版本后缀（-001/-0001，纯数字 1..4 位）是同一模型的服务版本，不算未声明
+// 模型替换（硬处罚面）；规则严格限定 Gemini 协议——零值协议（测试直构
+// Result 的向后兼容形态）、其他协议、非纯数字后缀、换名模型一律维持既有
+// mismatch 判定。
+func TestMatchProbeResponseModelGeminiServiceVersion(t *testing.T) {
+	cases := []struct {
+		name     string
+		result   Result
+		expected string
+		matched  bool
+		mismatch bool
+	}{
+		{name: "gemini 三位服务版本后缀 matched", result: Result{Protocol: modelcheckprotocol.ProtocolGeminiNative, ObservedModel: "gemini-2.5-flash-001"}, expected: "gemini-2.5-flash", matched: true},
+		{name: "gemini 四位服务版本后缀 matched", result: Result{Protocol: modelcheckprotocol.ProtocolGeminiNative, ObservedModel: "gemini-2.5-flash-0001"}, expected: "gemini-2.5-flash", matched: true},
+		{name: "gemini 五位后缀 mismatch", result: Result{Protocol: modelcheckprotocol.ProtocolGeminiNative, ObservedModel: "gemini-2.5-flash-00001"}, expected: "gemini-2.5-flash", mismatch: true},
+		{name: "gemini 非数字后缀 mismatch", result: Result{Protocol: modelcheckprotocol.ProtocolGeminiNative, ObservedModel: "gemini-2.5-flash-exp"}, expected: "gemini-2.5-flash", mismatch: true},
+		{name: "gemini 换名模型 mismatch", result: Result{Protocol: modelcheckprotocol.ProtocolGeminiNative, ObservedModel: "gemini-2.0-flash"}, expected: "gemini-2.5-flash", mismatch: true},
+		{name: "零值协议不触发变体规则", result: Result{ObservedModel: "gpt-5.6-sol-001"}, expected: "gpt-5.6-sol", mismatch: true},
+		{name: "chat 协议带后缀仍 mismatch", result: Result{Protocol: modelcheckprotocol.ProtocolOpenAIChat, ObservedModel: "gpt-5.6-sol-001"}, expected: "gpt-5.6-sol", mismatch: true},
+		{name: "gemini 同名精确匹配 matched", result: Result{Protocol: modelcheckprotocol.ProtocolGeminiNative, ObservedModel: "gemini-2.5-flash"}, expected: "gemini-2.5-flash", matched: true},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, matched, mismatch := matchProbeResponseModel(testCase.result, testCase.expected)
+			if matched != testCase.matched || mismatch != testCase.mismatch {
+				t.Fatalf("matched=%v mismatch=%v want %v/%v", matched, mismatch, testCase.matched, testCase.mismatch)
+			}
+		})
+	}
+	// 端到端：Gemini 服务版本回显经 EvaluateBasic 落 passed，不触发硬异常。
+	item := EvaluateBasic(Result{Protocol: modelcheckprotocol.ProtocolGeminiNative, Success: true, ObservedModel: "gemini-2.5-flash-001", Output: "OK-MODEL-CHECK"}, "gemini-2.5-flash")
+	if item.Status != "passed" || item.Evidence["modelMismatch"] != false || item.Evidence["matchedModel"] != true {
+		t.Fatalf("gemini service version basic=%#v", item)
+	}
+}
+
 func TestRunSuiteStopsOnFailureAndFormsCredentialFreeEvaluations(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
 	}))
 	defer server.Close()
-	items, err := RunSuite(context.Background(), Suite{Endpoint: server.URL, Model: "gpt-5.6-sol", Protocol: modelcheckprotocol.ProtocolOpenAIResponses}, time.Second)
-	if err != nil || len(items) != 2 || items[0].Kind != "protocol_basic" || items[1].Kind != "usage_shape" {
-		t.Fatalf("items=%#v err=%v", items, err)
+	// 固定流式（设计 §4.1）：单档套件必须显式给出 SSE EndpointMode；上游为
+	// 非 SSE JSON 时按探针契约失败，本用例聚焦凭证脱敏项构造，因此直接断言
+	// basic/stream 两项产出（错误形态由 suite 流式用例覆盖）。
+	suite := Suite{
+		Endpoint:     server.URL,
+		Model:        "gpt-5.6-sol",
+		Protocol:     modelcheckprotocol.ProtocolOpenAIResponses,
+		EndpointMode: modelcheckprotocol.EndpointModeResponsesSSE,
+	}
+	items, err := RunSuite(context.Background(), suite, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{}
+	for _, item := range items {
+		kinds[item.Kind] = true
+	}
+	if !kinds["protocol_basic"] || !(kinds["protocol_stream"] || kinds["responses_stream"]) {
+		t.Fatalf("basic/stream evaluations must always form: kinds=%v", kinds)
+	}
+	for _, item := range items {
+		if strings.Contains(item.Kind, "usage") || strings.Contains(item.Kind, "stability") {
+			t.Fatalf("retired families must not appear: %#v", items)
+		}
 	}
 }

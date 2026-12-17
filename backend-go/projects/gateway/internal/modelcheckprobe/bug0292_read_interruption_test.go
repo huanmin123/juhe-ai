@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -223,6 +224,7 @@ type bug0292QuizTransport struct {
 	// answerReadErrors makes the first N answer hops emit a truncated head and
 	// then a real read error (retryable) instead of a phase-budget timeout.
 	answerReadErrors int
+	mu               sync.Mutex
 	answerRequests   int
 	gradeRequests    int
 	gradeOutput      string
@@ -236,18 +238,24 @@ func (t *bug0292QuizTransport) RoundTrip(request *http.Request) (*http.Response,
 	text := string(body)
 	truncatedHead := `{"choices":[{"delta":{"content":"` + quizTestAnswerText
 	if strings.Contains(text, "Reference answer:") {
+		t.mu.Lock()
 		t.gradeRequests++
-		if t.gradeRequests <= t.gradeTruncations {
+		gradeRequests := t.gradeRequests
+		t.mu.Unlock()
+		if gradeRequests <= t.gradeTruncations {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: &bug0292DeadlineBody{ctx: request.Context(), head: truncatedHead}, Request: request}, nil
 		}
 		return bug0292ChatResponse(request, t.gradeOutput)
 	}
 	if strings.Contains(text, quizTestQuestionText) {
+		t.mu.Lock()
 		t.answerRequests++
-		if t.answerRequests <= t.answerReadErrors {
+		answerRequests := t.answerRequests
+		t.mu.Unlock()
+		if answerRequests <= t.answerReadErrors {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(io.MultiReader(strings.NewReader(truncatedHead), bug0292FailReader{})), Request: request}, nil
 		}
-		if t.answerRequests <= t.answerTruncations {
+		if answerRequests <= t.answerTruncations {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: &bug0292DeadlineBody{ctx: request.Context(), head: truncatedHead}, Request: request}, nil
 		}
 		return bug0292ChatResponse(request, quizTestAnswerText)
@@ -255,15 +263,23 @@ func (t *bug0292QuizTransport) RoundTrip(request *http.Request) (*http.Response,
 	return bug0292ChatResponse(request, "OK-MODEL-CHECK")
 }
 
+// hopCounts 返回作答跳与裁判跳的请求计数快照。
+func (t *bug0292QuizTransport) hopCounts() (answer int, grade int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.answerRequests, t.gradeRequests
+}
+
 // bug0292QuizSuite 镜像 quizTestSuite 的隔离套件夹具，接受任意 RoundTripper。
-// 非流式总预算取 50ms：预算截断夹具在到点后立即结束，测试不真等秒级窗口。
+// 流式预算（StreamIdle 50ms）与旧非流式总预算同量级：预算截断夹具在到点后
+// 立即结束，测试不真等秒级窗口。
 func bug0292QuizSuite(transport http.RoundTripper) Suite {
 	suite := Suite{
-		Endpoint: "https://quiz.example",
-		Client:   &http.Client{Transport: transport},
-		Model:    "bug0292-model",
-		Profile:  "quick",
-		Protocol: modelcheckprotocol.ProtocolOpenAIChat,
+		Endpoint:     "https://quiz.example",
+		Client:       &http.Client{Transport: transport},
+		Model:        "bug0292-model",
+		Protocol:     modelcheckprotocol.ProtocolOpenAIChat,
+		EndpointMode: modelcheckprotocol.EndpointModeChatSSE,
 		Retry: RetryOptions{
 			Policy: TimeoutPolicy{
 				FirstResponse: 50 * time.Millisecond,
@@ -279,7 +295,7 @@ func bug0292QuizSuite(transport http.RoundTripper) Suite {
 
 // 题库层：作答跳阶段预算到点截断 → 家族 terminal → skipped +
 // excludedFromScoring，部分作答文本只作证据留存，绝不进入裁判，也不计入
-// 题库分母；超时处罚开启时该题按失败计入已判定题。阶段预算到点是超时终态，
+// 题库分母（超时固定口径：一律不处罚，设计 §4.4）。阶段预算到点是超时终态，
 // 不再重试。
 func TestBug0292QuizAnswerHopTruncationIsTerminalWithoutDeduction(t *testing.T) {
 	transport := &bug0292QuizTransport{answerTruncations: 99}
@@ -299,27 +315,27 @@ func TestBug0292QuizAnswerHopTruncationIsTerminalWithoutDeduction(t *testing.T) 
 	if item.Evidence["requestFailure"] != true || item.Evidence["excludedFromScoring"] != true || item.Evidence["evidenceInsufficient"] != true || item.Evidence["terminalFailure"] != true {
 		t.Fatalf("terminal evidence=%+v", item.Evidence)
 	}
-	if item.Evidence["httpStatus"] != http.StatusOK || item.Evidence["error"] != TimeoutPenaltyProbeError {
+	if item.Evidence["httpStatus"] != http.StatusOK || item.Evidence["error"] != "J3b probe timed out" {
 		t.Fatalf("truncation evidence=%+v", item.Evidence)
 	}
 	excerpt, _ := item.Evidence["answerExcerpt"].(string)
 	if !strings.Contains(excerpt, quizTestAnswerText) {
 		t.Fatalf("部分作答文本必须留存为证据: %+v", item.Evidence)
 	}
-	if transport.gradeRequests != 0 {
-		t.Fatalf("截断的部分作答不得进入裁判: grade=%d", transport.gradeRequests)
+	answer, grade := transport.hopCounts()
+	if grade != 0 {
+		t.Fatalf("截断的部分作答不得进入裁判: grade=%d", grade)
 	}
-	if transport.answerRequests != 1 {
-		t.Fatalf("阶段预算到点必须直接终态: attempts=%d", transport.answerRequests)
+	// 套件固定流式后，停顿发生在首个语义结果之前 → stream_idle 预算（可重试）；
+	// 3 次尝试全部停顿后按尝试边界耗尽判家族终态（isTerminalProbeFailure）。
+	if answer != 3 {
+		t.Fatalf("流内停顿在阶梯内重试后耗尽终态: attempts=%d", answer)
 	}
-	// 关闭超时处罚：终止题不进分母，无法形成题库分（ScoreAvailable=false）。
-	if summary := SummarizeChecks(append(quizBaseChecks(), item), false, "full"); summary.ScoreAvailable || summary.Score != 0 || summary.Level != "uncertain" {
-		t.Fatalf("截断终态不得计入题库分: %+v", summary)
-	}
-	// 开启超时处罚：题库超时终态按失败计入，0/1 → suspicious。
-	penalized := SummarizeChecksWithTimeoutPenalty(append(quizBaseChecks(), item), false, "full", true)
-	if !penalized.ScoreAvailable || penalized.Score != 0 || penalized.Level != "suspicious" {
-		t.Fatalf("开启超时处罚必须按失败计入题库超时终态: %+v", penalized)
+	// 超时固定口径：终止题不进分母，无法形成质量分（ScoreAvailable=false），
+	// 且 terminalFailure 置 modelCheckUnverified 抑制处罚与恢复。
+	summary := SummarizeChecksWithQuizConfigured(append(quizBaseChecks(), item), 0)
+	if summary.ScoreAvailable || summary.Score != 0 || summary.Level != "uncertain" || !summary.ModelCheckUnverified {
+		t.Fatalf("截断终态不得计入题库分且必须 unverified: %+v", summary)
 	}
 }
 
@@ -335,8 +351,9 @@ func TestBug0292QuizAnswerHopRecoversOnSecondAttempt(t *testing.T) {
 	if len(items) != 1 || items[0].Status != "passed" || items[0].Evidence["verdict"] != "pass" {
 		t.Fatalf("首轮截断次轮完整必须正常判分: %+v", items)
 	}
-	if transport.answerRequests != 2 || transport.gradeRequests != 1 {
-		t.Fatalf("answer=%d grade=%d", transport.answerRequests, transport.gradeRequests)
+	answer, grade := transport.hopCounts()
+	if answer != 2 || grade != 1 {
+		t.Fatalf("answer=%d grade=%d", answer, grade)
 	}
 }
 
@@ -356,14 +373,16 @@ func TestBug0292QuizGradeHopTruncationIsTerminalWithoutDeduction(t *testing.T) {
 	if item.Status != "skipped" {
 		t.Fatalf("裁判跳截断终态必须保持 skipped 不入分母: %+v", item)
 	}
-	if item.Evidence["terminalFailure"] != true || item.Evidence["excludedFromScoring"] != true || item.Evidence["error"] != TimeoutPenaltyProbeError {
+	if item.Evidence["terminalFailure"] != true || item.Evidence["excludedFromScoring"] != true || item.Evidence["error"] != "J3b probe timed out" {
 		t.Fatalf("grade hop truncation evidence=%+v", item.Evidence)
 	}
-	if transport.answerRequests != 1 || transport.gradeRequests != 1 {
-		t.Fatalf("阶段预算到点必须直接终态: answer=%d grade=%d", transport.answerRequests, transport.gradeRequests)
+	// 作答跳 1 次（完整成功）；裁判跳停顿属 stream_idle 预算，3 次耗尽终态。
+	answer, grade := transport.hopCounts()
+	if answer != 1 || grade != 3 {
+		t.Fatalf("裁判跳停顿阶梯耗尽终态: answer=%d grade=%d", answer, grade)
 	}
-	if summary := SummarizeChecks(append(quizBaseChecks(), item), false, "full"); summary.ScoreAvailable || summary.Level != "uncertain" {
-		t.Fatalf("截断终态不得计入题库分: %+v", summary)
+	if summary := SummarizeChecksWithQuizConfigured(append(quizBaseChecks(), item), 0); summary.ScoreAvailable || summary.Level != "uncertain" || !summary.ModelCheckUnverified {
+		t.Fatalf("截断终态不得计入题库分且必须 unverified: %+v", summary)
 	}
 }
 
@@ -401,15 +420,17 @@ func TestBug0292CoreProbeTruncationTerminalKeepsRequestFailureEvidence(t *testin
 					t.Fatalf("截断终态证据缺 %s: %+v", key, item.Evidence)
 				}
 			}
-			if item.Evidence["httpStatus"] != http.StatusOK || item.Evidence["error"] != TimeoutPenaltyProbeError {
+			if item.Evidence["httpStatus"] != http.StatusOK || item.Evidence["error"] != "J3b probe timed out" {
 				t.Fatalf("截断终态证据不符: %+v", item.Evidence)
 			}
 		})
 	}
 }
 
-// SummarizeChecks：中后段核心探针截断终态经 requestFailure+terminalFailure
-// 证据触发整轮 unavailable（hasTerminalCoreProbeFailure 既有口径）。
+// SummarizeChecksWithQuizConfigured：中后段核心探针截断终态经
+// requestFailure+terminalFailure 证据触发整轮 unavailable
+// （hasTerminalCoreProbeFailure 既有口径）；超时固定口径下不再有例外键，
+// unverified 恒随 terminalFailure 置位。
 func TestBug0292SummarizeChecksCoreTruncationIsUnavailable(t *testing.T) {
 	truncated := Result{
 		HTTPStatus:         http.StatusOK,
@@ -424,14 +445,12 @@ func TestBug0292SummarizeChecksCoreTruncationIsUnavailable(t *testing.T) {
 		passedBasicItem(),
 		EvaluateProtocolStream(truncated, "bug0292-model", modelcheckprotocol.ProtocolOpenAIChat),
 	}
-	got := SummarizeChecks(checks, false, "quick")
+	got := SummarizeChecksWithQuizConfigured(checks, 0)
 	if got.Level != "unavailable" || got.Message != "目标模型链路不可检测或上游不可用" {
 		t.Fatalf("核心探针截断终态必须判整轮不可用: %+v", got)
 	}
-	// 超时处罚开启时，核心协议超时终态命中不可用例外窄谓词。
-	penalized := SummarizeChecksWithTimeoutPenalty(checks, false, "quick", true)
-	if !penalized.TimeoutCoreUnavailableException {
-		t.Fatalf("核心协议超时终态必须命中不可用例外: %+v", penalized)
+	if !got.ModelCheckUnverified {
+		t.Fatalf("核心超时终态必须置 unverified: %+v", got)
 	}
 }
 

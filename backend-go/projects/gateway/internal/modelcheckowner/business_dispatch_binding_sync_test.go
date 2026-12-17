@@ -30,14 +30,14 @@ func TestBusinessEnforcementFallbackSyncsBindingLocalSnapshot(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO group_accounts (account_id,system_account_id,local_fallback_enabled,local_super_priority_enabled,enabled,updated_at) VALUES ('acct-1','sys-1',0,1, 1,'2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules VALUES ('sch-1','sys-1','acct-1',7,'full',70,'fallback',15,false,'gpt-5.6-sol',NULL)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules VALUES ('sch-1','sys-1','acct-1',7,70,'fallback',15,'gpt-5.6-sol',NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	applier, err := NewBusinessEnforcementApplier(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := QualityEnforcement{AccountID: "acct-1", SystemAccountID: "sys-1", RunID: "run-1", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-1", Action: "fallback", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 15, Profile: "full", OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)}
+	input := QualityEnforcement{AccountID: "acct-1", SystemAccountID: "sys-1", RunID: "run-1", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-1", Action: "fallback", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 15, OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)}
 	outcome, err := applier.Apply(context.Background(), input)
 	if err != nil {
 		t.Fatal(err)

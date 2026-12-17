@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,11 +49,12 @@ func TestProgressAttemptCount(t *testing.T) {
 
 func TestProgressEvaluationMessageTranslatesScopeReasonCodes(t *testing.T) {
 	cases := map[string]string{
-		"protocol_scope_not_applicable":   "当前协议不适用该检测项",
-		"provider_scope_not_applicable":   "当前供应商不适用该检测项",
-		"trusted_comparison_not_attached": "未配置可信对比账户",
-		"comparison_model_unavailable":    "可信对比模型不可用",
-		"quiz_questions_unavailable":      "配置的题目在运行时全部失效",
+		"protocol_scope_not_applicable": "当前协议不适用该检测项",
+		"provider_scope_not_applicable": "当前供应商不适用该检测项",
+		"quiz_questions_unavailable":    "配置的题目在运行时全部失效",
+		// 可信对比随单档契约退役：其 reason 码不再有翻译键，按原样透传。
+		"trusted_comparison_not_attached": "trusted_comparison_not_attached",
+		"comparison_model_unavailable":    "comparison_model_unavailable",
 	}
 	for code, want := range cases {
 		if got := progressEvaluationMessage(map[string]any{"reason": code}); got != want {
@@ -65,6 +64,8 @@ func TestProgressEvaluationMessageTranslatesScopeReasonCodes(t *testing.T) {
 }
 
 func TestProgressTerminalStopsRunScope(t *testing.T) {
+	// 可信对比随单档契约退役（设计 §4.1）：目标套件内不再存在「携带
+	// terminalFailure 但不终止运行」的项；任何 terminal 一律 stopsRun。
 	cases := []struct {
 		kind string
 		want bool
@@ -72,9 +73,9 @@ func TestProgressTerminalStopsRunScope(t *testing.T) {
 		{kind: "protocol_basic", want: true},
 		{kind: "custom_quiz", want: true},
 		{kind: "local.stability", want: true},
-		{kind: "distribution_similarity", want: false},
-		{kind: "trusted_comparison.protocol_basic", want: false},
-		{kind: "trusted_comparison.comparison", want: false},
+		{kind: "distribution_similarity", want: true},
+		{kind: "trusted_comparison.protocol_basic", want: true},
+		{kind: "trusted_comparison.comparison", want: true},
 	}
 	for _, testCase := range cases {
 		got := progressTerminalStopsRun(modelcheckprobe.Evaluation{Kind: testCase.kind})
@@ -85,7 +86,7 @@ func TestProgressTerminalStopsRunScope(t *testing.T) {
 }
 
 func TestAdaptFrontendProgressEventCarriesTerminalContext(t *testing.T) {
-	request := RunRequest{TargetID: "acc-1", Model: "gpt-5.6", Profile: "quick"}
+	request := RunRequest{TargetID: "acc-1", Model: "gpt-5.6"}
 	payload, ok := adaptFrontendProgressEvent(ProgressEvent{Kind: "item_completed", Data: map[string]any{
 		"itemKey": "identity_extraction", "itemType": "identity_extraction", "status": "skipped",
 		"score": 0, "maxScore": 0, "message": "J3b probe timed out",
@@ -104,61 +105,38 @@ func TestAdaptFrontendProgressEventCarriesTerminalContext(t *testing.T) {
 	}
 }
 
-func TestModelCheckUnverifiedScopesTimeoutPenalty(t *testing.T) {
+func TestModelCheckUnverifiedHasNoTimeoutExemption(t *testing.T) {
+	// 超时固定口径（设计 §4.4，AC-07）：任何终态失败证据一律抑制质量判定，
+	// 不再有核心超时/题库超时的豁免分支（SummarizeChecksWithTimeoutPenalty
+	// 已随 revision 49 删除）。
 	coreTimeout := []modelcheckprobe.Evaluation{{
 		Kind:     "target.protocol_basic",
 		Evidence: map[string]any{"requestFailure": true, "terminalFailure": true, "error": "J3b probe timed out"},
 	}}
-	if !modelcheckprobe.SummarizeChecksWithTimeoutPenalty(coreTimeout, false, "quick", false).ModelCheckUnverified {
-		t.Fatal("超时处罚关闭时核心超时终态证据必须置 modelCheckUnverified")
-	}
-	if modelcheckprobe.SummarizeChecksWithTimeoutPenalty(coreTimeout, false, "quick", true).ModelCheckUnverified {
-		t.Fatal("超时处罚开启时目标侧核心超时终态证据必须豁免")
+	if !modelcheckprobe.SummarizeChecksWithQuizConfigured(coreTimeout, 0).ModelCheckUnverified {
+		t.Fatal("核心超时终态证据必须置 modelCheckUnverified")
 	}
 	// 辅助项超时仍属未验证；可信对比项不带目标侧证据也不得豁免。
 	for _, kind := range []string{"identity_extraction", "trusted_comparison.protocol_basic"} {
 		items := []modelcheckprobe.Evaluation{{Kind: kind, Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"}}}
-		if !modelcheckprobe.SummarizeChecksWithTimeoutPenalty(items, false, "quick", true).ModelCheckUnverified {
+		if !modelcheckprobe.SummarizeChecksWithQuizConfigured(items, 0).ModelCheckUnverified {
 			t.Fatalf("%s 超时终态仍必须置 modelCheckUnverified", kind)
 		}
 	}
-	// 题库超时终态按失败计入，随超时处罚一起豁免；同形态非超时错误不豁免。
+	// 题库超时终态同样抑制；不再按失败计入分母。
 	quizTimeout := []modelcheckprobe.Evaluation{{Kind: "custom_quiz", Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"}}}
-	if modelcheckprobe.SummarizeChecksWithTimeoutPenalty(quizTimeout, false, "quick", true).ModelCheckUnverified {
-		t.Fatal("按失败计入的题库超时终态必须豁免")
-	}
-	quizCanceled := []modelcheckprobe.Evaluation{{Kind: "custom_quiz", Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe canceled"}}}
-	if !modelcheckprobe.SummarizeChecksWithTimeoutPenalty(quizCanceled, false, "quick", true).ModelCheckUnverified {
-		t.Fatal("非超时题库终态必须置 modelCheckUnverified")
+	if !modelcheckprobe.SummarizeChecksWithQuizConfigured(quizTimeout, 0).ModelCheckUnverified {
+		t.Fatal("题库超时终态必须抑制质量判定")
 	}
 }
 
-func TestCoreProtocolTimeoutPenaltyEvidenceScope(t *testing.T) {
-	timeoutEvidence := map[string]any{"terminalFailure": true, "error": "J3b probe timed out"}
-	for _, kind := range []string{"protocol_basic", "protocol_stream", "responses_stream"} {
-		if !modelcheckprobe.IsCoreProtocolTimeoutPenaltyEvidence(kind, timeoutEvidence) {
-			t.Fatalf("%s 超时终态必须命中核心超时证据", kind)
-		}
-	}
-	for _, kind := range []string{"custom_quiz", "identity_extraction", "trusted_comparison.protocol_basic"} {
-		if modelcheckprobe.IsCoreProtocolTimeoutPenaltyEvidence(kind, timeoutEvidence) {
-			t.Fatalf("%s 不得命中核心超时证据", kind)
-		}
-	}
-	if modelcheckprobe.IsCoreProtocolTimeoutPenaltyEvidence("protocol_basic", map[string]any{"terminalFailure": true, "error": "J3b probe canceled"}) {
-		t.Fatal("非超时错误不得命中核心超时证据")
-	}
-}
-
-// BUG-0259 / §1.2：核心协议探针的终态请求失败同样必须抑制质量判定，与
-// basic 终态失败走同一 modelCheckUnverified 门（超时处罚关闭口径）。
 func TestUnverifiedTerminalEvidenceCoversCoreProbes(t *testing.T) {
 	for _, kind := range []string{"protocol_basic", "protocol_stream", "responses_stream"} {
 		items := []modelcheckprobe.Evaluation{{
 			Kind:     kind,
 			Evidence: map[string]any{"requestFailure": true, "terminalFailure": true},
 		}}
-		if !modelcheckprobe.SummarizeChecksWithTimeoutPenalty(items, false, "quick", false).ModelCheckUnverified {
+		if !modelcheckprobe.SummarizeChecksWithQuizConfigured(items, 0).ModelCheckUnverified {
 			t.Fatalf("%s 终态失败必须抑制质量判定", kind)
 		}
 	}
@@ -167,7 +145,7 @@ func TestUnverifiedTerminalEvidenceCoversCoreProbes(t *testing.T) {
 		Kind:     "custom_quiz",
 		Evidence: map[string]any{"requestFailure": true, "excludedFromScoring": true},
 	}}
-	if modelcheckprobe.SummarizeChecksWithTimeoutPenalty(items, false, "quick", false).ModelCheckUnverified {
+	if modelcheckprobe.SummarizeChecksWithQuizConfigured(items, 0).ModelCheckUnverified {
 		t.Fatal("request failure without terminal evidence must not suppress the quality decision")
 	}
 }
@@ -254,7 +232,7 @@ func TestRuntimeExecutesAndPersistsBasicProbe(t *testing.T) {
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: server.URL + "/v1", TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 3}, nil
 	}}
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", ManualEnforcementEnabled: true, OwnPhysicalAccount: true})
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", ManualEnforcementEnabled: true, OwnPhysicalAccount: true})
 	if err != nil || result.Status != string(RunCompleted) || result.RunID == "" {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -325,7 +303,7 @@ func TestRuntimeKeepsHTTP200QualityFailureCompleted(t *testing.T) {
 			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1}, nil
 		},
 	}
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
 	if err != nil || result.Status != string(RunCompleted) {
 		t.Fatalf("HTTP 200 quality failure must complete durably: result=%+v err=%v", result, err)
 	}
@@ -367,16 +345,13 @@ func TestRuntimeWritesQualityDecisionV2Fields(t *testing.T) {
 	store.HealthStatHour = mustHealthStatHourFunc(t, "UTC")
 	enforcement := &countingEnforcement{}
 	runtime.Projector = &QualityProjector{Store: store, Enforcement: enforcement}
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ProviderCode: "gpt", Threshold: 80, TriggerKind: "scheduled", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", CustomQuestionIds: []string{"q1", "q2"}})
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "gpt", Threshold: 80, TriggerKind: "scheduled", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", CustomQuestionIds: []string{"q1", "q2"}})
 	if err != nil || result.Status != string(RunCompleted) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 	data, ok := result.Data.(map[string]any)
 	if !ok {
 		t.Fatalf("runtime result data=%T, want map", result.Data)
-	}
-	if data["profile"] != "quick" {
-		t.Fatalf("result data profile=%v", data["profile"])
 	}
 	if hardFailure, ok := data["hardFailure"].(bool); !ok || hardFailure {
 		t.Fatalf("result data hardFailure=%v", data["hardFailure"])
@@ -396,8 +371,15 @@ func TestRuntimeWritesQualityDecisionV2Fields(t *testing.T) {
 	if _, ok := fields["reasonCodes"].([]any); !ok {
 		t.Fatalf("decision reasonCodes=%v", fields["reasonCodes"])
 	}
-	if score, ok := fields["score"].(float64); !ok || score != 0 || fields["scoreAvailable"] != true || fields["scoreComplete"] != true || fields["scoreBasis"] != "custom_quiz" {
+	if score, ok := fields["score"].(float64); !ok || score != 0 || fields["scoreAvailable"] != true || fields["scoreComplete"] != true || fields["scoreBasis"] != "composite" {
 		t.Fatalf("decision score=%v available=%v complete=%v basis=%v", fields["score"], fields["scoreAvailable"], fields["scoreComplete"], fields["scoreBasis"])
+	}
+	// quizScore=0（两题均判失败），auxDeduction=0（无辅助扣分项）。
+	if quizScore, ok := fields["quizScore"].(float64); !ok || quizScore != 0 {
+		t.Fatalf("decision quizScore=%v", fields["quizScore"])
+	}
+	if auxDeduction, ok := fields["auxDeduction"].(float64); !ok || auxDeduction != 0 {
+		t.Fatalf("decision auxDeduction=%v", fields["auxDeduction"])
 	}
 	if threshold, ok := fields["threshold"].(float64); !ok || threshold != 80 {
 		t.Fatalf("decision threshold=%v", fields["threshold"])
@@ -414,7 +396,10 @@ func TestRuntimeWritesQualityDecisionV2Fields(t *testing.T) {
 // 超时处罚审计契约：quality_decision_json 始终写入 timeoutPenaltyEnabled /
 // timeoutPenaltyTriggered 两键（关闭或无超时证据时为 false）。无超时证据时
 // 开关本身不改变任何判定（分数、层级、处罚均与关闭时同形）。
-func TestRuntimeWritesTimeoutPenaltyDecisionKeys(t *testing.T) {
+func TestRuntimeWritesCompositeScoreDecisionKeys(t *testing.T) {
+	// 综合计分契约（设计 §4.6/§5.1）：quality_decision_json 写 quizScore/
+	// auxDeduction/scoreBasis=composite，不再有 timeoutPenaltyEnabled/
+	// timeoutPenaltyTriggered 审计键；策略快照同样不再记录超时处罚开关。
 	store := newRuntimeTestStore(t)
 	defer store.Close()
 	store.HealthStatHour = mustHealthStatHourFunc(t, "UTC")
@@ -426,7 +411,7 @@ func TestRuntimeWritesTimeoutPenaltyDecisionKeys(t *testing.T) {
 	enforcement := &countingEnforcement{}
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store:   store,
-		OwnerID: "gateway-timeout-penalty",
+		OwnerID: "gateway-composite-decision",
 		Now:     func() time.Time { return time.Date(2026, 10, 12, 8, 0, 0, 0, time.UTC) },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
 			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1}, nil
@@ -457,24 +442,34 @@ func TestRuntimeWritesTimeoutPenaltyDecisionKeys(t *testing.T) {
 		}
 		return fields
 	}
-	for _, enabled := range []bool{false, true} {
-		result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ProviderCode: "openai", Threshold: 80, TriggerKind: "scheduled", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TimeoutPenaltyEnabled: enabled})
-		if err != nil || result.Status != string(RunCompleted) {
-			t.Fatalf("enabled=%v result=%+v err=%v", enabled, result, err)
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "openai", Threshold: 80, TriggerKind: "scheduled", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
+	if err != nil || result.Status != string(RunCompleted) {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	fields := readDecision(t, result.RunID)
+	// 决策键必须携带综合计分三元组。
+	if fields["scoreBasis"] != "composite" {
+		t.Fatalf("scoreBasis=%v, want composite", fields["scoreBasis"])
+	}
+	if quizScore, ok := fields["quizScore"]; !ok || quizScore != nil {
+		t.Fatalf("无题库运行 quizScore 必须为 JSON null 且键存在: %v", quizScore)
+	}
+	if auxDeduction, ok := fields["auxDeduction"].(float64); !ok || auxDeduction != 0 {
+		t.Fatalf("auxDeduction=%v, want 0", fields["auxDeduction"])
+	}
+	// 超时处罚审计键退役：不存在任何 timeout* 键。
+	for _, banned := range []string{"timeoutPenaltyEnabled", "timeoutPenaltyTriggered", "timeoutPenaltyEligible", "timeoutCoreUnavailableException"} {
+		if _, exists := fields[banned]; exists {
+			t.Fatalf("decision 必须不再携带 %s", banned)
 		}
-		fields := readDecision(t, result.RunID)
-		if fields["timeoutPenaltyEnabled"] != enabled {
-			t.Fatalf("enabled=%v timeoutPenaltyEnabled=%v", enabled, fields["timeoutPenaltyEnabled"])
-		}
-		// 本次运行没有超时证据：触发标记必须为 false。
-		if fields["timeoutPenaltyTriggered"] != false {
-			t.Fatalf("enabled=%v timeoutPenaltyTriggered=%v", enabled, fields["timeoutPenaltyTriggered"])
-		}
-		// 不可变策略快照必须记录同一开关现值。
-		policy := readPolicySnapshot(t, result.RunID)
-		if policy["timeoutPenaltyEnabled"] != enabled {
-			t.Fatalf("enabled=%v policy snapshot timeoutPenaltyEnabled=%v", enabled, policy["timeoutPenaltyEnabled"])
-		}
+	}
+	// 不可变策略快照不再记录超时处罚开关。
+	policy := readPolicySnapshot(t, result.RunID)
+	if _, exists := policy["timeoutPenaltyEnabled"]; exists {
+		t.Fatal("policy snapshot 必须不再携带 timeoutPenaltyEnabled")
+	}
+	if policy["threshold"] != float64(80) {
+		t.Fatalf("policy threshold=%v", policy["threshold"])
 	}
 }
 
@@ -483,11 +478,9 @@ func TestRuntimeRejectsIncompleteTargetContract(t *testing.T) {
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: "https://example.invalid", Prompt: "OK", DispatchRevision: 3}, nil
 	}}
-	base := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "quick"}
+	base := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6"}
 	for name, request := range map[string]RunRequest{
 		"missing target type": func() RunRequest { value := base; value.TargetType = "group"; return value }(),
-		"missing profile":     func() RunRequest { value := base; value.Profile = ""; return value }(),
-		"invalid profile":     func() RunRequest { value := base; value.Profile = "fast"; return value }(),
 		"missing actor":       func() RunRequest { value := base; value.ActorSystemAccountID = ""; return value }(),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -502,7 +495,7 @@ func TestRuntimeRejectsStaleDispatchRevision(t *testing.T) {
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: "https://example.invalid", Prompt: "OK", DispatchRevision: 7}, nil
 	}}
-	request := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "quick", DispatchRevision: 6}
+	request := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", DispatchRevision: 6}
 	if _, err := runtime.Run(context.Background(), request); err == nil || !strings.Contains(err.Error(), "dispatch revision") {
 		t.Fatalf("stale dispatch revision must be rejected, err=%v", err)
 	}
@@ -512,7 +505,7 @@ func TestRuntimeRejectsStaleSourceRevision(t *testing.T) {
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: "https://example.invalid", Prompt: "OK", DispatchRevision: 7, SourceConfigRevision: "source-7", SourceDispatchRevision: 9}, nil
 	}}
-	base := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "quick"}
+	base := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6"}
 	t.Run("config", func(t *testing.T) {
 		request := base
 		request.SourceConfigRevision = "source-6"
@@ -527,74 +520,6 @@ func TestRuntimeRejectsStaleSourceRevision(t *testing.T) {
 			t.Fatalf("stale source dispatch revision must be rejected, err=%v", err)
 		}
 	})
-}
-
-func TestRuntimeRejectsStaleTrustedComparisonRevision(t *testing.T) {
-	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
-		Store: &Store{},
-		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: "https://target.example", Prompt: "OK", UpstreamModel: "gpt-5.6", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, DispatchRevision: 3, ConfigRevision: "cfg-1", SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
-		},
-		ResolveComparison: func(_ context.Context, request RunRequest) (Target, error) {
-			if request.TargetID != "comparison" || request.ConfigRevision != "cfg-2" || request.DispatchRevision != 8 || request.SourceConfigRevision != "src-2" || request.SourceDispatchRevision != 9 {
-				return Target{}, fmt.Errorf("comparison resolver received incomplete frozen revisions: %+v", request)
-			}
-			return Target{Endpoint: "https://comparison.example", Prompt: "OK", UpstreamModel: "gpt-5.6", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, DispatchRevision: 8, ConfigRevision: "cfg-2", SourceConfigRevision: "src-2", SourceDispatchRevision: 9}, nil
-		},
-	}
-	base := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "target", Model: "gpt-5.6", Profile: "full", TrustedComparison: true, TrustedComparisonAccountID: "comparison", TrustedComparisonSystemAccountID: "comparison-sys", ConfigRevision: "cfg-1", TrustedComparisonConfigRevision: "cfg-2", TrustedComparisonDispatchRevision: 8, TrustedComparisonSourceConfigRevision: "src-2", TrustedComparisonSourceDispatchRevision: 9}
-	for name, mutate := range map[string]func(*RunRequest){
-		"system account":  func(request *RunRequest) { request.TrustedComparisonSystemAccountID = "" },
-		"dispatch":        func(request *RunRequest) { request.TrustedComparisonDispatchRevision = 7 },
-		"source config":   func(request *RunRequest) { request.TrustedComparisonSourceConfigRevision = "src-1" },
-		"source dispatch": func(request *RunRequest) { request.TrustedComparisonSourceDispatchRevision = 8 },
-	} {
-		t.Run(name, func(t *testing.T) {
-			request := base
-			mutate(&request)
-			if _, err := runtime.Run(context.Background(), request); err == nil || !strings.Contains(err.Error(), "trusted comparison") {
-				t.Fatalf("stale trusted comparison revision must be rejected, err=%v", err)
-			}
-		})
-	}
-}
-
-func TestRuntimeRejectsIncompatibleTrustedComparisonProfile(t *testing.T) {
-	baseTarget := Target{Endpoint: "https://target.example", Prompt: "OK", UpstreamModel: "gpt-5.6", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, DispatchRevision: 3, ConfigRevision: "cfg-1", SourceConfigRevision: "src-1", SourceDispatchRevision: 4}
-	baseRequest := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "target", Model: "gpt-5.6", Profile: "full", TrustedComparison: true, TrustedComparisonAccountID: "comparison", TrustedComparisonSystemAccountID: "comparison-sys", ConfigRevision: "cfg-1", TrustedComparisonConfigRevision: "cfg-2", TrustedComparisonDispatchRevision: 8, TrustedComparisonSourceConfigRevision: "src-2", TrustedComparisonSourceDispatchRevision: 9}
-	for name, comparison := range map[string]Target{
-		"provider":        {Endpoint: "https://comparison.example", Prompt: "OK", UpstreamModel: "gpt-5.6", ProviderCode: "gemini", ProviderProtocolProfileID: "profile_gemini_openai_chat_v1beta", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, DispatchRevision: 8, ConfigRevision: "cfg-2", SourceConfigRevision: "src-2", SourceDispatchRevision: 9},
-		"protocol":        {Endpoint: "https://comparison.example", Prompt: "OK", UpstreamModel: "gpt-5.6", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", Protocol: modelcheckprotocol.ProtocolOpenAIChat, DispatchRevision: 8, ConfigRevision: "cfg-2", SourceConfigRevision: "src-2", SourceDispatchRevision: 9},
-		"profile":         {Endpoint: "https://comparison.example", Prompt: "OK", UpstreamModel: "gpt-5.6", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_other_v1", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, DispatchRevision: 8, ConfigRevision: "cfg-2", SourceConfigRevision: "src-2", SourceDispatchRevision: 9},
-		"missing profile": {Endpoint: "https://comparison.example", Prompt: "OK", UpstreamModel: "gpt-5.6", ProviderCode: "openai", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, DispatchRevision: 8, ConfigRevision: "cfg-2", SourceConfigRevision: "src-2", SourceDispatchRevision: 9},
-	} {
-		t.Run(name, func(t *testing.T) {
-			runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: &Store{}, Resolve: func(context.Context, RunRequest) (Target, error) { return baseTarget, nil }, ResolveComparison: func(context.Context, RunRequest) (Target, error) { return comparison, nil }}
-			if _, err := runtime.Run(context.Background(), baseRequest); err == nil || !strings.Contains(err.Error(), "trusted comparison") {
-				t.Fatalf("incompatible trusted comparison must be rejected, err=%v", err)
-			}
-		})
-	}
-}
-
-func TestRuntimeManualEnforcementRequiresEnabledPhysicalAccount(t *testing.T) {
-	for name, input := range map[string]struct {
-		trigger string
-		request RunRequest
-		want    bool
-	}{
-		"manual enabled physical":               {request: RunRequest{ManualEnforcementEnabled: true, OwnPhysicalAccount: true}, want: true},
-		"manual disabled physical":              {request: RunRequest{ManualEnforcementEnabled: false, OwnPhysicalAccount: true}, want: false},
-		"manual enabled authorization instance": {request: RunRequest{ManualEnforcementEnabled: true, OwnPhysicalAccount: false}, want: false},
-		"scheduled remains automatic":           {trigger: "scheduled", request: RunRequest{}, want: true},
-		"recovery remains automatic":            {trigger: "quality_recovery", request: RunRequest{}, want: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if got := runtimeEnforcementAllowed(input.trigger, input.request); got != input.want {
-				t.Fatalf("enforcement allowed=%v want=%v", got, input.want)
-			}
-		})
-	}
 }
 
 func TestRuntimeUsesAndFreezesResolvedUpstreamModel(t *testing.T) {
@@ -637,7 +562,7 @@ func TestRuntimeUsesAndFreezesResolvedUpstreamModel(t *testing.T) {
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(context.Context, RunRequest) (Target, error) {
 		return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-terra", DispatchRevision: 3}, nil
 	}}
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
 	if err != nil || result.Status != string(RunCompleted) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -677,118 +602,6 @@ func TestRuntimeUsesAndFreezesResolvedUpstreamModel(t *testing.T) {
 	}
 }
 
-func TestRuntimeExecutesAndFreezesTrustedComparison(t *testing.T) {
-	tdb := newJ3BPGTestDatabase(t, j3bRuntimeFixtureDDLs()...)
-	store, err := OpenStore(j3bPGConfig(tdb.DSN))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	var mu sync.Mutex
-	requests := map[string]int{}
-	newServer := func(name string) *httptest.Server {
-		return httptest.NewServer(&runtimeModelServer{t: t, name: name, expectedModel: "gpt-5.6-sol", mu: &mu, requests: requests})
-	}
-	targetServer := newServer("target")
-	defer targetServer.Close()
-	comparisonServer := newServer("comparison")
-	defer comparisonServer.Close()
-	if targetServer.URL == comparisonServer.URL {
-		t.Fatal("trusted comparison test servers must be distinct")
-	}
-	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	var policyReads atomic.Int32
-	policySource := func(context.Context) (modelcheckprobe.TimeoutPolicy, error) {
-		policyReads.Add(1)
-		return testTimeoutPolicy(), nil
-	}
-	runtime := &Runtime{TimeoutPolicy: policySource,
-		Store:   store,
-		OwnerID: "gateway-1",
-		Now:     func() time.Time { return now },
-		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: targetServer.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "openai", ProviderProtocolProfileID: "openai-responses", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
-		},
-		ResolveComparison: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: comparisonServer.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "openai", ProviderProtocolProfileID: "openai-responses", ConfigRevision: "cfg-2", DispatchRevision: 4, SourceConfigRevision: "src-2", SourceDispatchRevision: 5}, nil
-		},
-	}
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "full", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TrustedComparison: true, TrustedComparisonAccountID: "comparison-acct", TrustedComparisonSystemAccountID: "comparison-sys", TrustedComparisonConfigRevision: "cfg-2", TrustedComparisonDispatchRevision: 4, TrustedComparisonSourceConfigRevision: "src-2", TrustedComparisonSourceDispatchRevision: 5})
-	if err != nil || result.RunID == "" {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-	// The target suite and the nested trusted-comparison suite must reuse one
-	// policy value read once per run, never a second projection.
-	if got := policyReads.Load(); got != 1 {
-		t.Fatalf("timeout policy reads=%d, want exactly one per run", got)
-	}
-	mu.Lock()
-	targetRequests, comparisonRequests := requests["target"], requests["comparison"]
-	mu.Unlock()
-	if targetRequests == 0 || comparisonRequests == 0 {
-		t.Fatalf("trusted comparison probe calls target=%d comparison=%d", targetRequests, comparisonRequests)
-	}
-	var requestSummary string
-	if err := store.db.QueryRow(j3bQ(`SELECT request_summary_json FROM model_check_runs WHERE id=?`), result.RunID).Scan(&requestSummary); err != nil {
-		t.Fatal(err)
-	}
-	var frozen map[string]any
-	if err := json.Unmarshal([]byte(requestSummary), &frozen); err != nil {
-		t.Fatal(err)
-	}
-	comparison, ok := frozen["trustedComparison"].(map[string]any)
-	if !ok || comparison["accountId"] != "comparison-acct" || comparison["systemAccountId"] != "comparison-sys" || comparison["configRevision"] != "cfg-2" || comparison["dispatchRevision"] != float64(4) || comparison["sourceConfigRevision"] != "src-2" || comparison["sourceDispatchRevision"] != float64(5) || comparison["upstreamModel"] != "gpt-5.6-sol" || comparison["endpointFingerprint"] != endpointFingerprint(comparisonServer.URL) {
-		t.Fatalf("frozen trusted comparison=%#v", frozen["trustedComparison"])
-	}
-	var trustedComparisonEnabled, trustedComparisonAvailable int
-	if err := store.db.QueryRow(j3bQ(`SELECT trusted_comparison_enabled,trusted_comparison_available FROM model_check_runs WHERE id=?`), result.RunID).Scan(&trustedComparisonEnabled, &trustedComparisonAvailable); err != nil || trustedComparisonEnabled != 1 || trustedComparisonAvailable != 1 {
-		t.Fatalf("trusted comparison durable state enabled=%d available=%d err=%v", trustedComparisonEnabled, trustedComparisonAvailable, err)
-	}
-	var observations int
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE run_id=?`), result.RunID).Scan(&observations); err != nil || observations < 10 {
-		t.Fatalf("observations=%d err=%v", observations, err)
-	}
-	var trusted int
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE run_id=? AND probe_family LIKE 'trusted_comparison.%'`), result.RunID).Scan(&trusted); err != nil || trusted != 0 {
-		t.Fatalf("trusted comparison observations=%d err=%v", trusted, err)
-	}
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_account_trust_results WHERE system_account_id='comparison-sys' AND account_id='comparison-acct' AND requested_model='gpt-5.6-sol'`)).Scan(&trusted); err != nil || trusted != 0 {
-		t.Fatalf("trusted comparison projection=%d err=%v", trusted, err)
-	}
-	var resultSummary string
-	if err := store.db.QueryRow(j3bQ(`SELECT result_summary_json FROM model_check_runs WHERE id=?`), result.RunID).Scan(&resultSummary); err != nil {
-		t.Fatal(err)
-	}
-	var summary map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(resultSummary), &summary); err != nil {
-		t.Fatal(err)
-	}
-	var report TrustReport
-	if err := json.Unmarshal(summary["trustReport"], &report); err != nil {
-		t.Fatalf("full run trustReport missing or invalid: %v summary=%s", err, resultSummary)
-	}
-	if report.ProtocolStatus == "" || report.IdentityStatus == "" || report.EvidenceCoverage < 0 || report.EvidenceCoverage > 100 {
-		t.Fatalf("full run trustReport=%+v", report)
-	}
-	var latestProtocol, latestIdentity string
-	var latestCoverage int
-	if err := store.db.QueryRow(j3bQ(`SELECT protocol_status,identity_status,evidence_coverage FROM model_account_trust_results WHERE system_account_id='sys' AND account_id='acct' AND requested_model='gpt-5.6-sol'`)).Scan(&latestProtocol, &latestIdentity, &latestCoverage); err != nil {
-		t.Fatal(err)
-	}
-	if latestProtocol != report.ProtocolStatus || latestIdentity != report.IdentityStatus || latestCoverage != report.EvidenceCoverage {
-		t.Fatalf("full run trust/latest drift report=%+v latest=(protocol=%q identity=%q coverage=%d)", report, latestProtocol, latestIdentity, latestCoverage)
-	}
-}
-
-// TestRuntimeFullRunFormsUniversalEvidenceBothWays 验证通用 full 套件的证据
-// 形成（题库唯一质量分契约）：
-//   - 非信任路径：通用族全部产出回执（distribution 以
-//     trusted_comparison_not_attached 中性跳过）→ evidenceFormed/trustFormed
-//     均为真；
-//   - 信任路径：distribution_similarity/comparison 项映射回通用族 → 同样形成，
-//     sampling_statistics 携带对照采样证据；
-//   - 未配置题库时没有质量分，等级固定 uncertain，不授权处罚、不写健康事实
-//     （健康投影只接受质量失败或 unavailable）。
 func TestRuntimeFullRunFormsUniversalEvidenceBothWays(t *testing.T) {
 	store := newRuntimeTestStore(t)
 	defer store.Close()
@@ -865,9 +678,6 @@ func TestRuntimeFullRunFormsUniversalEvidenceBothWays(t *testing.T) {
 			// 目标身份只用连接 driver/preset；不再有内置模型目录或目录外分支。
 			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
 		},
-		ResolveComparison: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1", ConfigRevision: "cfg-2", DispatchRevision: 4, SourceConfigRevision: "src-2", SourceDispatchRevision: 5}, nil
-		},
 	}
 	assertFormedFullRun := func(t *testing.T, request RunRequest) {
 		t.Helper()
@@ -892,13 +702,12 @@ func TestRuntimeFullRunFormsUniversalEvidenceBothWays(t *testing.T) {
 			t.Fatalf("未配置题库的 full run 必须固定 uncertain: %v", level)
 		}
 	}
-	// 非信任 full：通用族形成 + 无题库 uncertain（不写健康事实）。
-	assertFormedFullRun(t, RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "full", ProviderCode: "gpt", Threshold: 70, TriggerKind: "scheduled", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
-	// 信任 full：distribution_similarity/comparison 映射回通用族后同样形成。
-	assertFormedFullRun(t, RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "full", ProviderCode: "gpt", Threshold: 70, TriggerKind: "scheduled", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TrustedComparison: true, TrustedComparisonAccountID: "acct-2", TrustedComparisonSystemAccountID: "sys", TrustedComparisonConfigRevision: "cfg-2", TrustedComparisonDispatchRevision: 4, TrustedComparisonSourceConfigRevision: "src-2", TrustedComparisonSourceDispatchRevision: 5})
-	// 两次 full 运行的 sampling_statistics 观测行必须为 complete。
+	// full：通用族形成 + 无题库 uncertain（不写健康事实）。可信对比随
+	// 2026-12-18 单档契约退役，不再有对照运行形态。
+	assertFormedFullRun(t, RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "gpt", Threshold: 70, TriggerKind: "scheduled", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
+	// full 运行的 sampling_statistics 观测行必须为 complete。
 	var samplingComplete, samplingPartial int
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE probe_family='sampling_statistics' AND observation_status='complete'`)).Scan(&samplingComplete); err != nil || samplingComplete != 2 {
+	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE probe_family='sampling_statistics' AND observation_status='complete'`)).Scan(&samplingComplete); err != nil || samplingComplete != 1 {
 		t.Fatalf("sampling_statistics complete observations=%d err=%v", samplingComplete, err)
 	}
 	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE probe_family='sampling_statistics' AND observation_status<>'complete'`)).Scan(&samplingPartial); err != nil || samplingPartial != 0 {
@@ -919,44 +728,6 @@ func TestRuntimeFullRunFormsUniversalEvidenceBothWays(t *testing.T) {
 	}
 }
 
-func TestRuntimeAllowsQuickTrustedComparison(t *testing.T) {
-	store := newRuntimeTestStore(t)
-	defer store.Close()
-	var mu sync.Mutex
-	requests := map[string]int{}
-	targetServer := httptest.NewServer(&runtimeModelServer{t: t, name: "target", expectedModel: "gpt-5.6-sol", mu: &mu, requests: requests})
-	defer targetServer.Close()
-	comparisonServer := httptest.NewServer(&runtimeModelServer{t: t, name: "comparison", expectedModel: "gpt-5.6-sol", mu: &mu, requests: requests})
-	defer comparisonServer.Close()
-	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
-		Store:   store,
-		OwnerID: "gateway-quick-trusted",
-		Now:     func() time.Time { return time.Date(2026, 8, 28, 13, 0, 0, 0, time.UTC) },
-		Resolve: func(context.Context, RunRequest) (Target, error) {
-			// resolver 不填 UpstreamModel：probe 与可信对比准入都必须回退到
-			// request.Model（gpt-5.6-sol），与对照模型一致。
-			return Target{Endpoint: targetServer.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
-		},
-		ResolveComparison: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: comparisonServer.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", ConfigRevision: "cfg-2", DispatchRevision: 4, SourceConfigRevision: "src-2", SourceDispatchRevision: 5}, nil
-		},
-	}
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TrustedComparison: true, TrustedComparisonAccountID: "comparison-acct", TrustedComparisonSystemAccountID: "comparison-sys", TrustedComparisonConfigRevision: "cfg-2", TrustedComparisonDispatchRevision: 4, TrustedComparisonSourceConfigRevision: "src-2", TrustedComparisonSourceDispatchRevision: 5})
-	if err != nil || result.RunID == "" {
-		t.Fatalf("quick trusted comparison must run: result=%+v err=%v", result, err)
-	}
-	mu.Lock()
-	targetRequests, comparisonRequests := requests["target"], requests["comparison"]
-	mu.Unlock()
-	if targetRequests == 0 || comparisonRequests == 0 {
-		t.Fatalf("quick trusted comparison must probe both accounts: target=%d comparison=%d", targetRequests, comparisonRequests)
-	}
-	var trustedComparisonEnabled, trustedComparisonAvailable int
-	if err := store.db.QueryRow(j3bQ(`SELECT trusted_comparison_enabled,trusted_comparison_available FROM model_check_runs WHERE id=?`), result.RunID).Scan(&trustedComparisonEnabled, &trustedComparisonAvailable); err != nil || trustedComparisonEnabled != 1 || trustedComparisonAvailable != 1 {
-		t.Fatalf("quick trusted comparison durable state enabled=%d available=%d err=%v", trustedComparisonEnabled, trustedComparisonAvailable, err)
-	}
-}
-
 func TestRuntimeRejectsTargetChangeAfterClaim(t *testing.T) {
 	store := newRuntimeTestStore(t)
 	defer store.Close()
@@ -973,7 +744,7 @@ func TestRuntimeRejectsTargetChangeAfterClaim(t *testing.T) {
 			return Target{Endpoint: endpoint, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 1, SourceConfigRevision: "src-1", SourceDispatchRevision: 1}, nil
 		},
 	}
-	_, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
+	_, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
 	if err == nil || !strings.Contains(err.Error(), "changed after claim") {
 		t.Fatalf("target changes after claim must be rejected, calls=%d err=%v", resolveCalls, err)
 	}
@@ -1083,7 +854,7 @@ func TestRuntimeFailureCommitsOutcomeBeforeProjection(t *testing.T) {
 			return Target{Endpoint: "https://target.invalid", Prompt: "hello", Protocol: modelcheckprotocol.Protocol("unsupported"), DispatchRevision: 1}, nil
 		},
 	}
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
 	if err == nil || result.Status != string(RunFailed) {
 		t.Fatalf("result=%+v err=%v, want durable failed result", result, err)
 	}
@@ -1110,7 +881,7 @@ func TestRuntimeCancelCommitsCanceledOutcomeWithIndependentFinalizeContext(t *te
 		<-started
 		cancel()
 	}()
-	result, err := runtime.Run(ctx, RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
+	result, err := runtime.Run(ctx, RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
 	if err == nil || !errors.Is(err, context.Canceled) || result.Status != string(RunCanceled) {
 		t.Fatalf("result=%+v err=%v, want canceled durable result", result, err)
 	}

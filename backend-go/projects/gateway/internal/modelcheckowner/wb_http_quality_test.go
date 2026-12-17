@@ -54,7 +54,8 @@ func (s *wbAccountOptionsStub) ListAccountOptions(context.Context, AccountOption
 	return s.items, s.listEr
 }
 func (s *wbAccountOptionsStub) ModelCheckOptions() ModelCheckOptions {
-	return ModelCheckOptions{DefaultProfile: "quick", SupportedProfiles: []ModelCheckSupportedOption{{Value: "quick", Label: "快速检测"}}}
+	// 2026-12-18 单档契约（设计 §5.1）：options 响应体恒为空对象。
+	return ModelCheckOptions{}
 }
 
 // PATCH /quality-schedules/{id} 契约：空 ID 404、请求体无效 400、
@@ -178,9 +179,9 @@ func TestWBHTTPPatchQualityPolicyMapsQualityErrors(t *testing.T) {
 	})
 }
 
-// GET /options 契约：owner 未接线 503；已接线返回档位摘要（无目录模型：
-// 只含 supportedProfiles/defaultProfile/trustedComparison，不再有
-// defaultModel/supportedModels）。
+// GET /options 契约：owner 未接线 503；已接线返回空对象（2026-12-18 单档
+// 契约，设计 §5.1：supportedProfiles/defaultProfile/trustedComparison 退役，
+// 响应体恒为 {}）。
 func TestWBHTTPOptionsRouteServesModelCheckCatalog(t *testing.T) {
 	t.Run("owner missing", func(t *testing.T) {
 		handler := newTestHTTPHandler()
@@ -197,7 +198,7 @@ func TestWBHTTPOptionsRouteServesModelCheckCatalog(t *testing.T) {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/options", nil))
 		body := response.Body.String()
-		if response.Code != http.StatusOK || !strings.Contains(body, `"defaultProfile":"quick"`) || !strings.Contains(body, `"supportedProfiles"`) || strings.Contains(body, "defaultModel") || strings.Contains(body, "supportedModels") {
+		if response.Code != http.StatusOK || strings.TrimSpace(body) != `{"data":{}}` || strings.Contains(body, "defaultModel") || strings.Contains(body, "supportedModels") || strings.Contains(body, "supportedProfiles") || strings.Contains(body, "defaultProfile") {
 			t.Fatalf("status=%d body=%s", response.Code, body)
 		}
 	})

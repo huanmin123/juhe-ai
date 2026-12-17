@@ -2,11 +2,7 @@
   <div class="model-checks-page">
     <ModelCheckRunPanel
       :account-select-disabled="accountSelectDisabled"
-      :comparison-select-disabled="comparisonSelectDisabled"
       :account-select-placeholder="accountSelectPlaceholder"
-      :comparison-options="comparisonOptions"
-      :comparison-options-loading="comparisonOptionsLoading"
-      :comparison-select-placeholder="comparisonSelectPlaceholder"
       :is-management-view="isManagementView"
       :model="runModelSelectValue"
       :model-options="runModelOptions"
@@ -16,7 +12,6 @@
       :quality-policy="qualityPolicy"
       :quality-policy-loading="qualityPolicyLoading"
       :quality-policy-saving="qualityPolicySaving"
-      :selected-comparison-account="selectedComparisonAccount"
       :selected-target-account="selectedTargetAccount"
       :submitting="submitting"
       :system-account-filter="systemAccountFilter"
@@ -31,9 +26,6 @@
       :terminal-status-text="terminalStatusText"
       :terminal-visible="terminalVisible"
       :terminal-waiting-text="terminalWaitingText"
-      :trusted-comparison-account-id="selectValueOrUndefined(form.trustedComparisonAccountId)"
-      @comparison-dropdown-visible-change="handleComparisonDropdownVisibleChange"
-      @comparison-search="handleComparisonSearch"
       @model-dropdown-visible-change="handleRunModelOptionsDropdown"
       @question-bank-open="openQuestionBank"
       @refresh="loadOptions"
@@ -50,11 +42,9 @@
       @target-search="handleTargetSearch"
       @target-value-update="handleTargetValueUpdate"
       @update:model="handleModelUpdate"
-      @update:selected-comparison-account="selectedComparisonAccount = $event"
       @update:selected-target-account="selectedTargetAccount = $event"
       @update:system-account-filter="systemAccountFilter = $event || allSystemAccountsValue"
       @update:system-account-filter-selection="systemAccountFilterSelection = $event"
-      @update:trusted-comparison-account-id="handleComparisonAccountIdUpdate"
     />
 
     <ModelCheckRunHistoryList
@@ -172,9 +162,13 @@ import type {
 } from '@/types/domain'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
 import {
+  auxiliaryDeductionDetailText,
   checkStatusText,
+  compositeScoreText,
   formatModelCheckDuration as formatDuration,
+  isCompositeScoreRunDetail,
   levelText,
+  modelCheckAuxiliaryScore,
   modelCheckCheckHasScore,
   modelCheckQuizJudgedCount,
   modelCheckQuizPassedCount,
@@ -182,6 +176,7 @@ import {
   modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
   modelCheckQuizUnjudgedCount,
+  modelCheckRunScoreMeta,
   progressItemTitle,
   runConclusionMessage,
   runModelCheckUnverified,
@@ -195,8 +190,7 @@ import { modelCheckRunScoreAvailable, modelCheckRunScoreText } from './modelChec
 import { modelCheckFallbackOptions, modelCheckPageSize } from './modelCheckPageConfig'
 import {
   canUseModelCheckModelForAccount,
-  modelCheckRunModelOptions,
-  sameModelCheckAccountProfile
+  modelCheckRunModelOptions
 } from './modelCheckProviderCapabilities'
 import {
   appendModelCheckTerminalLine,
@@ -304,10 +298,7 @@ let progressRunCompletedSeen = false
 const form = reactive<ModelCheckRunPayload>({
   targetType: 'account',
   targetId: '',
-  model: '',
-  profile: 'quick',
-  trustedComparison: false,
-  trustedComparisonAccountId: undefined
+  model: ''
 })
 const filters = reactive<{
   targetId?: string
@@ -370,36 +361,25 @@ function modelCheckRunListParams(pageState: { current: number; pageSize: number 
   }
 }
 const accountSelectDisabled = computed(() => submitting.value)
-const comparisonSelectDisabled = computed(() => submitting.value)
 const accountSelectPlaceholder = computed(() => '输入账户名称搜索')
-const comparisonSelectPlaceholder = computed(() => '可信对比账户（可选）')
 const {
   accountCachedModels,
-  comparisonOptions,
-  comparisonOptionsLoading,
   historyTargetOptions,
   historyTargetOptionsLoading,
-  selectedComparisonAccount,
-  selectedComparisonAccountProfile,
   selectedHistoryTargetAccount,
   selectedTargetAccount,
   selectedTargetAccountProfile,
   targetOptions,
   targetOptionsLoading,
   targetModelOptionsLoading,
-  handleComparisonDropdownVisibleChange,
-  handleComparisonSearch,
   handleHistoryTargetDropdownVisibleChange,
   handleHistoryTargetSearch,
-  handleTargetChange: handleTargetAccountChange,
   handleTargetDropdownVisibleChange,
   handleTargetSearch,
   handleTargetValueUpdate,
-  loadAccountModelOptions,
   loadTargetModelOptions,
   resetAccountOptionsState,
   resetRunAccountSelection,
-  comparisonOptionText,
   selectValueOrUndefined,
   targetOptionText
 } = useModelCheckAccountOptions({
@@ -456,9 +436,8 @@ const terminalWaitingText = computed(() => modelCheckRunSession.detached ? '后�
 async function loadOptions(force = false) {
   if (!force && cachedModelCheckOptions) {
     options.value = cachedModelCheckOptions
-    // 无目录契约：/options 不再返回 defaultModel，表单模型保持为空，
+    // 无目录契约：/options 当前为空契约（r6 单档检测），表单模型保持为空，
     // 由目标账户定点补拉候选后按账户收敛。
-    form.profile = qualityPolicy.value.profile
     ensureRunModelMatchesTarget()
     return
   }
@@ -467,7 +446,6 @@ async function loadOptions(force = false) {
     const nextOptions = await modelChecksApi.options(modelCheckScopeParams.value)
     cachedModelCheckOptions = nextOptions
     options.value = nextOptions
-    form.profile = qualityPolicy.value.profile
     ensureRunModelMatchesTarget()
   } catch (error) {
     console.error(error)
@@ -479,14 +457,12 @@ async function loadOptions(force = false) {
 
 function handleModelUpdate(model: ModelCheckModel) {
   form.model = model
-  clearIncompatibleComparisonAccount()
 }
 
 async function handleRunModelOptionsDropdown(open: boolean): Promise<void> {
   if (!open) return
   await loadTargetModelOptions()
   ensureRunModelMatchesTarget()
-  clearIncompatibleComparisonAccount()
 }
 
 async function loadQualityPolicy() {
@@ -498,7 +474,6 @@ async function loadQualityPolicy() {
     const loaded = await modelChecksApi.qualityPolicy(modelCheckScopeParams.value)
     if (requestId !== qualityPolicyRequestId || systemAccountId !== modelCheckScopeParams.value?.systemAccountId) return
     qualityPolicy.value = loaded
-    form.profile = qualityPolicy.value.profile
   } catch (error) {
     if (requestId !== qualityPolicyRequestId || systemAccountId !== modelCheckScopeParams.value?.systemAccountId) return
     console.error(error)
@@ -519,7 +494,6 @@ async function saveQualityPolicy(input: ModelQualityPolicyUpdateInput): Promise<
     const saved = await modelChecksApi.saveQualityPolicy(patch, modelCheckScopeParams.value)
     if (systemAccountId !== modelCheckScopeParams.value?.systemAccountId) return false
     qualityPolicy.value = saved
-    form.profile = qualityPolicy.value.profile
     message.success('手动检测质量配置已保存')
     return true
   } catch (error) {
@@ -873,9 +847,7 @@ function isCurrentScheduleRunNowRequest(requestId: number, contextKey: string): 
 }
 
 function handleTargetChange() {
-  handleTargetAccountChange()
   ensureRunModelMatchesTarget()
-  clearIncompatibleComparisonAccount()
 }
 
 function ensureRunModelMatchesTarget() {
@@ -884,27 +856,6 @@ function ensureRunModelMatchesTarget() {
   if (nextModel && !runModelOptions.value.some((item) => item.value === currentModel)) {
     form.model = nextModel
   }
-}
-
-function clearIncompatibleComparisonAccount() {
-  if (!form.trustedComparisonAccountId) return
-  const comparisonProfile = selectedComparisonAccountProfile.value
-  if (!comparisonProfile) return
-  const targetProfile = selectedTargetAccountProfile.value
-  const sameProfile = targetProfile ? sameModelCheckAccountProfile(targetProfile, comparisonProfile) : true
-  if (sameProfile && canUseModelCheckModelForAccount(comparisonProfile, form.model)) return
-  form.trustedComparison = false
-  form.trustedComparisonAccountId = undefined
-  selectedComparisonAccount.value = undefined
-}
-
-// 对比账户选定后定点补拉其精确可检模型（候选列表不携带），补拉完成后再做
-// 一次兼容校验：实际不支持目标模型的候选会被自动清除。
-function handleComparisonAccountIdUpdate(value?: string) {
-  form.trustedComparisonAccountId = value
-  const id = value?.trim()
-  if (!id) return
-  void loadAccountModelOptions(id).then(() => clearIncompatibleComparisonAccount())
 }
 
 // 题库弹窗的测试目标：统一复用 run 面板上方已选定的检测账户与模型；
@@ -924,7 +875,6 @@ async function submitRun(submitOptions?: ModelCheckSubmitOptions) {
   }
   const targetId = form.targetId.trim()
   const selectedModel = form.model
-  const trustedComparisonAccountId = form.trustedComparisonAccountId?.trim()
   if (!targetId) {
     message.warning('请选择 AI 账户')
     return
@@ -932,10 +882,6 @@ async function submitRun(submitOptions?: ModelCheckSubmitOptions) {
   if (selectedTargetAccountProfile.value && !canUseModelCheckModelForAccount(selectedTargetAccountProfile.value, selectedModel)) {
     message.warning('请选择该账户支持的完整模型 ID')
     ensureRunModelMatchesTarget()
-    return
-  }
-  if (trustedComparisonAccountId && trustedComparisonAccountId === targetId) {
-    message.warning('可信对比账户不能和检测目标相同')
     return
   }
   if (submitOptions?.qualityPolicyInput && !qualityScopeLocked.value) {
@@ -954,13 +900,10 @@ async function submitRun(submitOptions?: ModelCheckSubmitOptions) {
     const payload: ModelCheckRunPayload = {
       targetType: form.targetType,
       targetId,
-      model: selectedModel,
-      profile: form.profile,
-      trustedComparison: Boolean(trustedComparisonAccountId),
-      trustedComparisonAccountId: trustedComparisonAccountId || undefined
+      model: selectedModel
     }
     currentRun.value = await startModelCheckRunSession({
-      commandText: `juhe-ai model-check --account "${targetOptionText(targetId)}" --model ${selectedModel} --profile ${form.profile}${trustedComparisonAccountId ? ` --trusted-account "${comparisonOptionText(trustedComparisonAccountId)}"` : ''}`,
+      commandText: `juhe-ai model-check --account "${targetOptionText(targetId)}" --model ${selectedModel}`,
       onProgress: handleModelCheckProgress,
       run: (signal, onProgress) => modelChecksApi.runStream(payload, {
         signal,
@@ -968,9 +911,11 @@ async function submitRun(submitOptions?: ModelCheckSubmitOptions) {
       }, modelCheckScopeParams.value)
     })
     if (currentRun.value.status === 'completed') {
-      // 正常情况下 run_completed 事件已写出结论行；只有事件缺失（例如旧
-      // 进度流或事件帧写失败后仍拿到 complete）才用详情补一条，避免重复。
-      if (!progressRunCompletedSeen) appendModelCheckRunResult(currentRun.value)
+      // 结论行由 run_completed 事件写出；composite 运行的综合质量分行与逐项
+      // 扣分行依赖详情数据（事件不携带题库分数值与明细），事件缺失（例如旧
+      // 进度流或事件帧写失败后仍拿到 complete）时由详情兜底完整行，避免重复。
+      if (progressRunCompletedSeen) appendCompositeResultLine(currentRun.value)
+      else appendModelCheckRunResult(currentRun.value)
       if (modelCheckRunIncomplete(currentRun.value)) {
         message.warning('模型检测结束，结果未完整')
       } else {
@@ -1072,20 +1017,16 @@ function defaultQualityPolicy(): ModelQualityPolicy {
   return {
     systemAccountId: '',
     revision: 0,
-    profile: 'quick',
     manualEnforcementEnabled: true,
     penaltyThreshold: 70,
     penaltyAction: 'fallback',
-    recoveryIntervalMinutes: 10,
-    timeoutPenaltyEnabled: false
+    recoveryIntervalMinutes: 10
   }
 }
 
 function qualityPolicyPatch(policy: ModelQualityPolicy, input: ModelQualityPolicyUpdateInput): ModelQualityPolicyUpdateInput {
   const patch: ModelQualityPolicyUpdateInput = { expectedRevision: input.expectedRevision }
-  if (input.profile !== undefined && policy.profile !== input.profile) patch.profile = input.profile
   if (input.manualEnforcementEnabled !== undefined && policy.manualEnforcementEnabled !== input.manualEnforcementEnabled) patch.manualEnforcementEnabled = input.manualEnforcementEnabled
-  if (input.timeoutPenaltyEnabled !== undefined && policy.timeoutPenaltyEnabled !== input.timeoutPenaltyEnabled) patch.timeoutPenaltyEnabled = input.timeoutPenaltyEnabled
   if (input.penaltyThreshold !== undefined && policy.penaltyThreshold !== input.penaltyThreshold) patch.penaltyThreshold = input.penaltyThreshold
   if (input.penaltyAction !== undefined && policy.penaltyAction !== input.penaltyAction) patch.penaltyAction = input.penaltyAction
   if (input.recoveryIntervalMinutes !== undefined && policy.recoveryIntervalMinutes !== input.recoveryIntervalMinutes) patch.recoveryIntervalMinutes = input.recoveryIntervalMinutes
@@ -1097,11 +1038,9 @@ function qualitySchedulePatch(schedule: ModelQualitySchedule, input: ModelQualit
   const patch: ModelQualitySchedulePatchInput = { expectedRevision: input.expectedRevision ?? schedule.revision }
   if (schedule.model !== input.model) patch.model = input.model
   if (schedule.intervalMinutes !== input.intervalMinutes) patch.intervalMinutes = input.intervalMinutes
-  if (schedule.profile !== input.profile) patch.profile = input.profile
   if (schedule.penaltyThreshold !== input.penaltyThreshold) patch.penaltyThreshold = input.penaltyThreshold
   if (schedule.penaltyAction !== input.penaltyAction) patch.penaltyAction = input.penaltyAction
   if (schedule.recoveryIntervalMinutes !== input.recoveryIntervalMinutes) patch.recoveryIntervalMinutes = input.recoveryIntervalMinutes
-  if (schedule.timeoutPenaltyEnabled !== input.timeoutPenaltyEnabled) patch.timeoutPenaltyEnabled = input.timeoutPenaltyEnabled
   if (schedule.enabled !== (input.enabled !== false)) patch.enabled = input.enabled !== false
   if (input.customQuestionIds !== undefined && !sameStringArray(schedule.customQuestionIds, input.customQuestionIds)) patch.customQuestionIds = input.customQuestionIds
   return patch
@@ -1116,14 +1055,12 @@ function sameStringArray(left: string[] | undefined, right: string[] | undefined
 function resetRunForm() {
   resetRunAccountSelection()
   form.model = ''
-  form.profile = qualityPolicy.value.profile
   ensureRunModelMatchesTarget()
 }
 
 async function syncActiveModelCheckRun() {
   try {
     const active = await modelChecksApi.active(modelCheckScopeParams.value)
-    if (active?.profile) form.profile = active.profile
     reconcileModelCheckRunSessionWithActiveRun(active)
     if (!active && modelCheckRunSession.terminalLines.length) {
       await loadRuns()
@@ -1228,6 +1165,8 @@ interface ModelCheckFinalSummary {
   score: number
   maxScore: number
   scoreAvailable?: boolean
+  /** r6 综合计分：'composite' 时结束行不拼数字分数段，综合分行与逐项扣分由详情数据追加 */
+  scoreBasis?: string
   message?: string
   modelCheckUnverified?: boolean
   customQuizEnabled?: boolean
@@ -1235,24 +1174,32 @@ interface ModelCheckFinalSummary {
   customQuizJudgedCount?: number
   customQuizPassedCount?: number
   customQuizUnjudgedCount?: number
+  /** 历史只读：超时处罚退役后新运行不再产出该计数，仅历史兜底数据可能携带 */
   customQuizPenalizedUnjudgedCount?: number
   customQuizSkipReason?: ModelCheckQuizSkipReason
 }
 
 // 终态行同时服务 run_completed 事件与详情兜底：两类数据源字段形状不同，
 // 但结论口径必须一致（未完整/题库部分执行都要降为 warning，不能绿报完成）。
-// 分数段走 modelCheckRunScoreText：仅 scoreAvailable && maxScore>0 显示数字，
-// 无分显示“未计分”，绝不输出 `0 / 0`（运行级分数即题库质量分）。
+// composite 运行（r6）结束行不拼数字分数段：run_completed 事件不携带题库分数
+// 值与辅助扣分明细，「综合质量分 X/100（题库分 A，辅助扣分 −B）」与逐项扣分
+// 在详情到达后追加（appendCompositeResultLine）；事件缺失时由
+// appendModelCheckRunResult 兜底同一组行。历史运行（custom_quiz/''）分数段走
+// modelCheckRunScoreText：仅 scoreAvailable && maxScore>0 显示数字，无分显示
+// “未计分”，绝不输出 `0 / 0`。
 function modelCheckFinalLine(summary: ModelCheckFinalSummary): { level: ModelCheckTerminalLine['level']; text: string } {
   const hasResult = summary.status === 'completed'
   const unjudged = summary.customQuizUnjudgedCount ?? 0
   const penalized = summary.customQuizPenalizedUnjudgedCount ?? 0
   const quizIncomplete = summary.customQuizEnabled === true && (summary.customQuizExecuted !== true || unjudged > 0)
   const incomplete = hasResult && (summary.modelCheckUnverified === true || quizIncomplete)
+  const composite = summary.scoreBasis === 'composite'
   // failed/canceled 的 level/score 是失败收尾占位值；结束行不得把它们当成
   // 检测结果输出，详情与终端保持同一口径。
   const parts = [hasResult
-    ? `检测结束：${statusText(summary.status)}，${levelText(summary.level)}，${modelCheckRunScoreText(summary)}`
+    ? composite
+      ? `检测结束：${statusText(summary.status)}，${levelText(summary.level)}`
+      : `检测结束：${statusText(summary.status)}，${levelText(summary.level)}，${modelCheckRunScoreText(summary)}`
     : `检测结束：${statusText(summary.status)}，本轮未形成检测结果（等级与分数为占位值）`]
   if (summary.modelCheckUnverified === true) {
     parts.push('检测未完整执行，分数仅覆盖已执行项')
@@ -1265,10 +1212,17 @@ function modelCheckFinalLine(summary: ModelCheckFinalSummary): { level: ModelChe
     } else if (summary.customQuizExecuted === true) {
       const judged = summary.customQuizJudgedCount
       const passed = summary.customQuizPassedCount
-      const scored = hasResult && modelCheckRunScoreAvailable(summary)
-      parts.push(judged !== undefined && passed !== undefined && scored
-        ? `题库测试已执行（${passed}/${judged} 题通过，${summary.score} 分）`
-        : '题库测试已执行')
+      if (composite) {
+        // 综合分行承载题库分与辅助扣分，此处只写通过计数，不把综合分误写为题库分。
+        parts.push(judged !== undefined && passed !== undefined
+          ? `题库测试已执行（${passed}/${judged} 题通过）`
+          : '题库测试已执行')
+      } else {
+        const scored = hasResult && modelCheckRunScoreAvailable(summary)
+        parts.push(judged !== undefined && passed !== undefined && scored
+          ? `题库测试已执行（${passed}/${judged} 题通过，${summary.score} 分）`
+          : '题库测试已执行')
+      }
     } else if (unjudged > 0) {
       parts.push(penalized > 0
         ? `题库测试未获得判定（${unjudged} 题未判定：题目失效或请求失败；其中 ${penalized} 题按超时处罚计入未通过）`
@@ -1300,12 +1254,15 @@ function modelCheckRunIncomplete(detail: ModelCheckRunDetail): boolean {
 
 function appendModelCheckRunResult(detail: ModelCheckRunDetail): void {
   const quiz = modelCheckQuizSummary(detail.resultSummary)
+  const meta = modelCheckRunScoreMeta(detail.resultSummary)
+  const composite = isCompositeScoreRunDetail(meta, detail.qualityDecision?.scoreBasis)
   const line = modelCheckFinalLine({
     status: detail.status,
     level: detail.level,
     score: detail.score,
     maxScore: detail.maxScore,
     scoreAvailable: detail.scoreAvailable,
+    scoreBasis: composite ? 'composite' : meta.scoreBasis,
     message: detail.message || detail.errorMessage,
     modelCheckUnverified: runModelCheckUnverified(detail.resultSummary, visibleModelCheckChecks(detail.checks ?? [])),
     customQuizEnabled: quiz?.enabled,
@@ -1317,17 +1274,34 @@ function appendModelCheckRunResult(detail: ModelCheckRunDetail): void {
     customQuizSkipReason: quiz?.skipReason
   })
   appendTerminalLine(line.level, line.text)
+  if (composite) appendCompositeResultLine(detail)
+}
+
+// composite 运行（r6 综合计分）的分数行：run_completed 事件不携带题库分数值与
+// 辅助扣分明细，详情到达后追加「综合质量分 X/100（题库分 A，辅助扣分 −B）」与
+// 逐项扣分行；scoreBasis 以 resultSummary 为准、qualityDecision 兜底（与
+// appendModelCheckRunResult 同一判定）；无分运行不显示数字（S4），辅助扣分行照常输出。
+function appendCompositeResultLine(detail: ModelCheckRunDetail): void {
+  const meta = modelCheckRunScoreMeta(detail.resultSummary)
+  if (!isCompositeScoreRunDetail(meta, detail.qualityDecision?.scoreBasis) || detail.status !== 'completed') return
+  const auxiliary = modelCheckAuxiliaryScore(detail.resultSummary)
+  const auxDeduction = meta.auxDeduction ?? auxiliary?.deduction ?? detail.qualityDecision?.auxDeduction
+  const quizScore = meta.quizScore !== undefined
+    ? meta.quizScore
+    : modelCheckQuizSummary(detail.resultSummary)?.score ?? null
+  const scored = modelCheckRunScoreAvailable(detail)
+  appendTerminalLine(scored ? 'success' : 'muted', compositeScoreText(scored ? detail.score : null, quizScore, auxDeduction))
+  if (auxiliary) {
+    const deductionDetail = auxiliaryDeductionDetailText(auxiliary.items)
+    if (deductionDetail) appendTerminalLine('info', `辅助扣分明细：${deductionDetail}`)
+  }
 }
 
 function handleModelCheckProgress(event: ModelCheckProgressEvent) {
   if (event.type === 'run_started') {
     rememberAccountLabelIfUnknown(event.targetId, event.targetName)
-    rememberAccountLabelIfUnknown(event.trustedComparisonAccountId, event.trustedComparisonAccountName)
     const targetLabel = event.targetName?.trim() || targetOptionText(event.targetId)
-    const comparisonText = event.trustedComparison
-      ? `，可信对比 ${event.trustedComparisonAccountName?.trim() || (event.trustedComparisonAccountId ? comparisonOptionText(event.trustedComparisonAccountId) : '未记录账户名称')}`
-      : '，可信对比关闭'
-    appendTerminalLine('info', `检测启动：${event.profile === 'full' ? '深度检测' : '快速检测'}，目标 AI 账户 ${targetLabel}，模型 ${event.model}${comparisonText}`)
+    appendTerminalLine('info', `检测启动：目标 AI 账户 ${targetLabel}，模型 ${event.model}`)
     return
   }
   if (event.type === 'run_created') {
@@ -1362,7 +1336,6 @@ function handleModelCheckProgress(event: ModelCheckProgressEvent) {
       ? '，检测在此终止'
       : event.terminalFailure === true ? '，该项未完成（检测继续）' : ''
     const family = event.familyTerminal === true && !event.terminalFailure ? '，题库家族未完整评分（本题未计分）' : ''
-    const timeoutPenalty = event.timeoutPenalized === true ? '，超时按未通过计入' : ''
     const message = translateProbeMessage(event.message)
     const title = event.questionTitle
       ? `${progressItemTitle(event.itemKey, event.itemType)}（${event.questionTitle}）`
@@ -1372,7 +1345,7 @@ function handleModelCheckProgress(event: ModelCheckProgressEvent) {
       : event.terminalFailure === true || event.familyTerminal === true ? 'warning' : terminalLevelForCheckStatus(event.status)
     appendTerminalLine(
       level,
-      `${title}：${checkStatusText(event.status)}${score}${attempts}${terminal}${family}${timeoutPenalty}。${message}`
+      `${title}：${checkStatusText(event.status)}${score}${attempts}${terminal}${family}。${message}`
     )
     return
   }
@@ -1394,7 +1367,12 @@ function handleModelCheckProgress(event: ModelCheckProgressEvent) {
   }
   if (event.type === 'run_completed') {
     progressRunCompletedSeen = true
-    const line = modelCheckFinalLine(event)
+    // 事件不携带题库分数值与辅助扣分明细：结束行写状态与等级，综合质量分行与
+    // 逐项扣分行由详情到达后追加（appendCompositeResultLine）。
+    const line = modelCheckFinalLine({
+      ...event,
+      scoreBasis: event.auxDeduction === undefined ? undefined : 'composite'
+    })
     appendTerminalLine(line.level, line.text)
   }
 }

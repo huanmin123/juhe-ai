@@ -22,7 +22,7 @@ func scheduledRenewFixture(t *testing.T, claimAt time.Time) (*sql.DB, *BusinessS
 	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',4,NULL,NULL,'active',NULL)`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch',3,'sys','acct','gpt-5.6-sol',60,'quick',70,'fallback',15,FALSE,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL)`), claimAt.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch',3,'sys','acct','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL)`), claimAt.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
 	source := &BusinessSchedulerSource{Business: db, Store: &Store{}, OwnerID: "gateway-1", Lease: 6 * time.Minute}
@@ -137,13 +137,13 @@ func TestBusinessSchedulerRenewLeasePreservesDatabaseError(t *testing.T) {
 func recoveryRenewFixture(t *testing.T, claimAt time.Time) (*sql.DB, *BusinessSchedulerSource, ScheduleTask) {
 	t.Helper()
 	db := newJ3BPGDatabase(t, append(businessSchedulerAccountsDDL(), businessSchedulerSchedulesDDL(),
-		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
-		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT,last_recovery_run_id TEXT,cleared_at TEXT)`)...)
+		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT)`,
+		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT,last_recovery_run_id TEXT,cleared_at TEXT)`)...)
 	t.Cleanup(func() { _ = db.Close() })
 	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',8,NULL,NULL,'quality_isolated',NULL)`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements (account_id,system_account_id,enforcement_id,generation,state,action,recovery_model,account_config_revision,policy_revision,config_source_id,profile,penalty_threshold,recovery_interval_minutes,recovery_due_at,recovery_lease_owner,recovery_lease_until,updated_at,config_source) VALUES ('acct','sys','enf',2,'active','quality_isolate','gpt-5.6-sol',8,7,'','full',71,15,?,NULL,NULL,'','policy')`), claimAt.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements (account_id,system_account_id,enforcement_id,generation,state,action,recovery_model,account_config_revision,policy_revision,config_source_id,penalty_threshold,recovery_interval_minutes,recovery_due_at,recovery_lease_owner,recovery_lease_until,updated_at,config_source) VALUES ('acct','sys','enf',2,'active','quality_isolate','gpt-5.6-sol',8,7,'',71,15,?,NULL,NULL,'','policy')`), claimAt.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
 	source := &BusinessSchedulerSource{Business: db, Store: &Store{}, OwnerID: "gateway-1", Lease: 6 * time.Minute}

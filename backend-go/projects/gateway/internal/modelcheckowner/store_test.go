@@ -106,13 +106,13 @@ func TestStoreSchemaCheckRejectsRuntimeProjectionColumnDrift(t *testing.T) {
 }
 
 func TestApplyHealthFactUsesLatestWinsOrdering(t *testing.T) {
-	tdb := newJ3BPGTestDatabase(t, `CREATE TABLE `+j3bTestSchema+`.account_quality_health_hourly (account_id TEXT NOT NULL, system_account_id TEXT NOT NULL, provider_code TEXT NOT NULL, stat_hour TEXT NOT NULL, observed_at TEXT NOT NULL, model_check_run_id TEXT NOT NULL, model TEXT NOT NULL, profile TEXT NOT NULL, score INTEGER NOT NULL, threshold INTEGER NOT NULL, level TEXT NOT NULL, error_code TEXT, error_message TEXT, updated_at TEXT NOT NULL, PRIMARY KEY(account_id,stat_hour))`)
+	tdb := newJ3BPGTestDatabase(t, `CREATE TABLE `+j3bTestSchema+`.account_quality_health_hourly (account_id TEXT NOT NULL, system_account_id TEXT NOT NULL, provider_code TEXT NOT NULL, stat_hour TEXT NOT NULL, observed_at TEXT NOT NULL, model_check_run_id TEXT NOT NULL, model TEXT NOT NULL, score INTEGER NOT NULL, threshold INTEGER NOT NULL, level TEXT NOT NULL, error_code TEXT, error_message TEXT, updated_at TEXT NOT NULL, PRIMARY KEY(account_id,stat_hour))`)
 	store, err := OpenStore(j3bPGConfig(tdb.DSN))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	base := HealthFact{AccountID: "a", SystemAccountID: "sys", ProviderCode: "gpt", StatHour: "2026-08-27T10:00:00Z", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), RunID: "run-2", Model: "gpt-5.6-terra", Profile: "quick", Score: 30, Threshold: 70, Level: "failure"}
+	base := HealthFact{AccountID: "a", SystemAccountID: "sys", ProviderCode: "gpt", StatHour: "2026-08-27T10:00:00Z", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), RunID: "run-2", Model: "gpt-5.6-terra", Score: 30, Threshold: 70, Level: "failure"}
 	if applied, err := store.ApplyHealthFact(context.Background(), base); err != nil || !applied {
 		t.Fatalf("initial applied=%v err=%v", applied, err)
 	}
@@ -362,7 +362,7 @@ func TestRunLifecycleProjectionIsAtomicAndIdempotent(t *testing.T) {
 	}
 	defer store.Close()
 	started := time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC)
-	if err := store.CreateRun(context.Background(), RunRecord{ID: "run-1", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "quick", TriggerKind: "manual", ProbeSetVersion: "v1", StartedAt: started, RequestSummary: json.RawMessage(`{"model":"gpt-5.6"}`), PolicySnapshot: json.RawMessage(`{"threshold":70}`)}); err != nil {
+	if err := store.CreateRun(context.Background(), RunRecord{ID: "run-1", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", TriggerKind: "manual", ProbeSetVersion: "v1", StartedAt: started, RequestSummary: json.RawMessage(`{"model":"gpt-5.6"}`), PolicySnapshot: json.RawMessage(`{"threshold":70}`)}); err != nil {
 		t.Fatal(err)
 	}
 	finished := started.Add(time.Second)

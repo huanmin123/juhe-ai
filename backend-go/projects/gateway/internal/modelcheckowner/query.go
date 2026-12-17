@@ -17,6 +17,9 @@ type RunListResult struct {
 	PageSize int       `json:"pageSize"`
 }
 
+// RunView 是运行列表/详情的视图投影。profile 字段保留（设计 §5.1：仅供后端
+// 历史判别，无界面展示）；trustedComparison/trustedComparisonAvailable 视图
+// 字段随可信对比两列删除（历史运行的可信对比标签随之消失，对照证据项仍可读）。
 type RunView struct {
 	ID                         string  `json:"id"`
 	SystemAccountID            string  `json:"systemAccountId"`
@@ -33,8 +36,6 @@ type RunView struct {
 	Profile                    string  `json:"profile"`
 	TriggerKind                string  `json:"triggerKind"`
 	ScheduleID                 *string `json:"scheduleId,omitempty"`
-	TrustedComparison          bool    `json:"trustedComparison"`
-	TrustedComparisonAvailable bool    `json:"trustedComparisonAvailable"`
 	Status                     string  `json:"status"`
 	Level                      string  `json:"level"`
 	Message                    string  `json:"message"`
@@ -202,6 +203,9 @@ func (s *Runtime) GetRun(ctx context.Context, runID string) (any, bool, error) {
 }
 
 func (s *Runtime) mergeLatestTrustReport(ctx context.Context, detail *RunDetail) {
+	// 历史档位判别（设计 §4.1，AC-16，不得当作死代码清理）：历史 quick 运行
+	// 从不写 observations/信任投影，latest 信任行对其无意义；standard 与
+	// 历史 full 运行合并最新投影。
 	if detail == nil || detail.Profile == "quick" || detail.AccountID == nil || strings.TrimSpace(*detail.AccountID) == "" {
 		return
 	}
@@ -342,10 +346,9 @@ type runViewScanner interface {
 	Scan(...any) error
 }
 
-const runViewColumns = `id,system_account_id,actor_system_account_id,provider_code,target_type,target_id,target_name,target_owner_system_account_id,account_id,group_id,api_key_id,model,profile,trigger_kind,schedule_id,trusted_comparison_enabled,trusted_comparison_available,status,level,message,score,max_score,probe_set_version,started_at,trace_id,finished_at,duration_ms,error_code,error_message,created_at,updated_at`
+const runViewColumns = `id,system_account_id,actor_system_account_id,provider_code,target_type,target_id,target_name,target_owner_system_account_id,account_id,group_id,api_key_id,model,profile,trigger_kind,schedule_id,status,level,message,score,max_score,probe_set_version,started_at,trace_id,finished_at,duration_ms,error_code,error_message,created_at,updated_at`
 
 func scanRunView(scanner runViewScanner, view *RunView) error {
-	var trustedComparison, trustedComparisonAvailable int
 	if err := scanner.Scan(
 		&view.ID,
 		&view.SystemAccountID,
@@ -362,8 +365,6 @@ func scanRunView(scanner runViewScanner, view *RunView) error {
 		&view.Profile,
 		&view.TriggerKind,
 		&view.ScheduleID,
-		&trustedComparison,
-		&trustedComparisonAvailable,
 		&view.Status,
 		&view.Level,
 		&view.Message,
@@ -381,26 +382,21 @@ func scanRunView(scanner runViewScanner, view *RunView) error {
 	); err != nil {
 		return err
 	}
-	view.TrustedComparison = trustedComparison != 0
-	view.TrustedComparisonAvailable = trustedComparisonAvailable != 0
 	view.ScoreAvailable = view.Status == string(RunCompleted) && view.MaxScore > 0
 	return nil
 }
 
 func scanRunViewWithSummaries(scanner runViewScanner, view *RunView, requestSummary, resultSummary, policySnapshot, qualityDecision *string) error {
-	var trustedComparison, trustedComparisonAvailable int
 	if err := scanner.Scan(
 		&view.ID, &view.SystemAccountID, &view.ActorSystemAccountID, &view.ProviderCode, &view.TargetType, &view.TargetID,
 		&view.TargetName, &view.TargetOwnerSystemAccountID, &view.AccountID, &view.GroupID, &view.APIKeyID,
-		&view.Model, &view.Profile, &view.TriggerKind, &view.ScheduleID, &trustedComparison, &trustedComparisonAvailable,
+		&view.Model, &view.Profile, &view.TriggerKind, &view.ScheduleID,
 		&view.Status, &view.Level, &view.Message, &view.Score, &view.MaxScore, &view.ProbeSetVersion, &view.StartedAt,
 		&view.TraceID, &view.FinishedAt, &view.DurationMS, &view.ErrorCode, &view.ErrorMessage, &view.CreatedAt, &view.UpdatedAt,
 		requestSummary, resultSummary, policySnapshot, qualityDecision,
 	); err != nil {
 		return err
 	}
-	view.TrustedComparison = trustedComparison != 0
-	view.TrustedComparisonAvailable = trustedComparisonAvailable != 0
 	view.ScoreAvailable = view.Status == string(RunCompleted) && view.MaxScore > 0
 	return nil
 }

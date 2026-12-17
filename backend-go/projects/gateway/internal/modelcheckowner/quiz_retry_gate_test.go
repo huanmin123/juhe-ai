@@ -45,7 +45,7 @@ func qbQuizPolicyFixture(t *testing.T, dispatcher *quizDispatchCapture) *Runtime
 }
 
 func qbQuizPolicyRequest(trigger string) RunRequest {
-	return RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "sys", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: trigger, CustomQuestionIds: []string{"q1"}}
+	return RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "sys", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: trigger, CustomQuestionIds: []string{"q1"}}
 }
 
 // TestQuizHopsSharePolicyWithoutPerAttemptDeadline 断言 manual / scheduled /

@@ -102,7 +102,7 @@ func TestRuntimeGetRunUsesFoundSignalForMissingRun(t *testing.T) {
 		t.Fatalf("existing result=%#v found=%v err=%v", result, found, err)
 	}
 	detail, ok := result.(RunDetail)
-	if !ok || detail.ID != "run-filter" || detail.TriggerKind != "quality_recovery" || detail.CreatedAt != "2026-08-29T10:00:00Z" || detail.ActorSystemAccountID != "actor-sys-1" || detail.DurationMS == nil || *detail.DurationMS != 25 || !detail.TrustedComparison || !detail.TrustedComparisonAvailable {
+	if !ok || detail.ID != "run-filter" || detail.TriggerKind != "quality_recovery" || detail.CreatedAt != "2026-08-29T10:00:00Z" || detail.ActorSystemAccountID != "actor-sys-1" || detail.DurationMS == nil || *detail.DurationMS != 25 {
 		t.Fatalf("existing detail=%#v", result)
 	}
 	if string(detail.RequestSummary) != `{"targetId":"acct-1"}` || string(detail.ResultSummary) != `{"score":50}` || string(detail.PolicySnapshot) != `{"threshold":70}` || string(detail.QualityDecision) != `{"result":"none"}` || len(detail.Checks) != 1 || detail.Checks[0].ItemKey != "response" {
@@ -227,8 +227,6 @@ func queryRuntimeFixture(t *testing.T) (*Runtime, *sql.DB) {
 		profile TEXT NOT NULL,
 		trigger_kind TEXT NOT NULL,
 		schedule_id TEXT,
-		trusted_comparison_enabled INTEGER NOT NULL,
-		trusted_comparison_available INTEGER NOT NULL,
 		status TEXT NOT NULL,
 		level TEXT NOT NULL,
 		message TEXT NOT NULL,
@@ -278,11 +276,7 @@ func seedQueryRuns(t *testing.T, db *sql.DB) {
 		{"run-earliest", "sys-1", "acct-1", "gpt-4.1", "manual", "completed", "success", "2026-08-29T09:00:00Z"},
 		{"run-other-scope", "sys-2", "acct-1", "gpt-5.6", "quality_recovery", "failed", "failure", "2026-08-29T13:00:00Z"},
 	} {
-		trustedComparison := 0
-		if row.id == "run-filter" {
-			trustedComparison = 1
-		}
-		if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs(id,system_account_id,actor_system_account_id,provider_code,target_type,target_id,target_name,target_owner_system_account_id,account_id,group_id,api_key_id,model,profile,trigger_kind,schedule_id,trusted_comparison_enabled,trusted_comparison_available,status,level,message,score,max_score,probe_set_version,started_at,trace_id,finished_at,duration_ms,error_code,error_message,created_at,updated_at,request_summary_json,result_summary_json,policy_snapshot_json,quality_decision_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`), row.id, row.systemAccountID, "actor-"+row.systemAccountID, "openai", "account", row.targetID, "target-"+row.targetID, row.systemAccountID, row.targetID, "group-1", nil, row.model, "full", row.triggerKind, nil, trustedComparison, trustedComparison, row.status, row.level, "message", 50, 100, "probe-v1", row.createdAt, nil, row.createdAt, 25, nil, nil, row.createdAt, row.createdAt, `{"targetId":"`+row.targetID+`"}`, `{"score":50}`, `{"threshold":70}`, `{"result":"none"}`); err != nil {
+		if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs(id,system_account_id,actor_system_account_id,provider_code,target_type,target_id,target_name,target_owner_system_account_id,account_id,group_id,api_key_id,model,profile,trigger_kind,schedule_id,status,level,message,score,max_score,probe_set_version,started_at,trace_id,finished_at,duration_ms,error_code,error_message,created_at,updated_at,request_summary_json,result_summary_json,policy_snapshot_json,quality_decision_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`), row.id, row.systemAccountID, "actor-"+row.systemAccountID, "openai", "account", row.targetID, "target-"+row.targetID, row.systemAccountID, row.targetID, "group-1", nil, row.model, "full", row.triggerKind, nil, row.status, row.level, "message", 50, 100, "probe-v1", row.createdAt, nil, row.createdAt, 25, nil, nil, row.createdAt, row.createdAt, `{"targetId":"`+row.targetID+`"}`, `{"score":50}`, `{"threshold":70}`, `{"result":"none"}`); err != nil {
 			t.Fatal(err)
 		}
 	}

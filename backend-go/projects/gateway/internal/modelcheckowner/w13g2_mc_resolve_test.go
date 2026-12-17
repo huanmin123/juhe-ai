@@ -93,7 +93,7 @@ func TestW13g2McResolveArms(t *testing.T) {
 func runReq() RunRequest {
 	return RunRequest{
 		SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1",
-		Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "p1",
+		Model: "gpt-5.6-sol", TriggerKind: "manual",
 		Prompt: "ping",
 	}
 }

@@ -39,8 +39,8 @@ func TestBug0248SettleCalledExactlyOnce(t *testing.T) {
 		if !result.Success {
 			t.Fatalf("result=%+v", result)
 		}
-		if len(dispatcher.settleCalls) != 1 || dispatcher.settleCalls[0] != true {
-			t.Fatalf("成功路径 settle 调用序列=%v want [true]", dispatcher.settleCalls)
+		if settleCalls := dispatcher.settleCallsSnapshot(); len(settleCalls) != 1 || settleCalls[0] != true {
+			t.Fatalf("成功路径 settle 调用序列=%v want [true]", settleCalls)
 		}
 	})
 	t.Run("非 200 状态结算一次 false", func(t *testing.T) {
@@ -48,8 +48,8 @@ func TestBug0248SettleCalledExactlyOnce(t *testing.T) {
 		if result.Success {
 			t.Fatalf("result=%+v", result)
 		}
-		if len(dispatcher.settleCalls) != 1 || dispatcher.settleCalls[0] != false {
-			t.Fatalf("非 200 路径 settle 调用序列=%v want [false]", dispatcher.settleCalls)
+		if settleCalls := dispatcher.settleCallsSnapshot(); len(settleCalls) != 1 || settleCalls[0] != false {
+			t.Fatalf("非 200 路径 settle 调用序列=%v want [false]", settleCalls)
 		}
 	})
 	t.Run("响应读取失败结算一次 false", func(t *testing.T) {
@@ -57,8 +57,8 @@ func TestBug0248SettleCalledExactlyOnce(t *testing.T) {
 		if result.Success {
 			t.Fatalf("result=%+v", result)
 		}
-		if len(dispatcher.settleCalls) != 1 || dispatcher.settleCalls[0] != false {
-			t.Fatalf("读取失败路径 settle 调用序列=%v want [false]", dispatcher.settleCalls)
+		if settleCalls := dispatcher.settleCallsSnapshot(); len(settleCalls) != 1 || settleCalls[0] != false {
+			t.Fatalf("读取失败路径 settle 调用序列=%v want [false]", settleCalls)
 		}
 	})
 }

@@ -220,7 +220,20 @@ const ArchitectureVersion = "go-projects-v1"
 // Revision 48 adds accounts.deleted_data_cleared_at, its pending redaction
 // partial index, and an account_test_tasks account_id index. This is additive
 // DDL without a schema_migrations step.
-const SchemaRevision int64 = 48
+//
+// Revision 49 is the model-check composite scoring / single-profile batch
+// (模型检测综合计分与单档检测设计 §5.2，2026-12-17 用户裁决): juhe_business
+// loses model_quality_policies.{profile,timeout_penalty_enabled},
+// model_quality_schedules.{profile,timeout_penalty_enabled} and
+// account_quality_enforcements.profile; juhe_j3b loses
+// account_quality_health_hourly.profile and
+// model_check_runs.{trusted_comparison_enabled,trusted_comparison_available}.
+// model_check_runs.profile is kept as the historical-discrimination column
+// (new runs write 'standard'; no CHECK). The registered destructive step
+// model-check-composite-single-profile runs in the stop-write window: old
+// binaries fail the contracts v35 column lists after the drop, so upgrade
+// must precede the binary swap.
+const SchemaRevision int64 = 49
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

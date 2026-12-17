@@ -60,15 +60,6 @@
               <a-form-item label="检查间隔" name="intervalMinutes" :rules="intervalRules">
                 <a-input-number v-model:value="form.intervalMinutes" :min="5" :max="10080" :precision="0" addon-after="分钟" />
               </a-form-item>
-              <a-form-item class="schedule-profile-field" label="检测模式">
-                <a-radio-group v-model:value="form.profile" button-style="solid">
-                  <a-radio-button value="quick">快速检测</a-radio-button>
-                  <a-radio-button value="full">深度检测</a-radio-button>
-                </a-radio-group>
-                <div class="schedule-field-help">
-                  {{ form.profile === 'full' ? '覆盖更多能力项，耗时更长且消耗更多 Token' : '适合高频巡检，优先验证核心能力' }}
-                </div>
-              </a-form-item>
               <a-form-item class="schedule-state-field">
                 <template #label>
                   <span class="schedule-label-with-help">
@@ -82,9 +73,6 @@
               </a-form-item>
               <a-form-item class="schedule-quiz-field" label="题库测试（选填）">
                 <QuestionBankSelect v-model:value="form.customQuestionIds" :disabled="saving" :is-management-view="isManagementView" />
-                <div class="schedule-field-help">
-                  选择最多 3 道已通过题目；题库是唯一质量分来源，按已判定题通过率计算 0–100 分。未配置题库时无质量分、不按阈值处罚。
-                </div>
               </a-form-item>
             </div>
           </div>
@@ -96,7 +84,7 @@
                 <template #label>
                   <span class="schedule-label-with-help">
                     触发阈值
-                    <a-tooltip :title="`题库质量分低于 ${form.penaltyThreshold} 分（百分比口径）时，${penaltyActionHint(form.penaltyAction)}。3 题等权时默认 70 要求全对；未配置题库时无质量分、不按阈值处罚。`">
+                    <a-tooltip :title="`综合质量分低于 ${form.penaltyThreshold} 分（百分比口径）时，${penaltyActionHint(form.penaltyAction)}。3 题等权时默认 70 要求全对；未配置题库时无质量分、不按阈值处罚。`">
                       <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="触发阈值说明" />
                     </a-tooltip>
                   </span>
@@ -105,17 +93,6 @@
               </a-form-item>
               <a-form-item label="处理方式" name="penaltyAction" :rules="[{ required: true, message: '请选择处理方式' }]">
                 <a-select v-model:value="form.penaltyAction" :options="penaltyOptions" />
-              </a-form-item>
-              <a-form-item class="schedule-timeout-field">
-                <template #label>
-                  <span class="schedule-label-with-help">
-                    超时处罚
-                    <a-tooltip title="开启后，题库超时题按失败计入；核心协议超时导致整轮不可用时按处理方式处罚；辅助探针超时不计分。默认关闭。">
-                      <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="超时处罚说明" />
-                    </a-tooltip>
-                  </span>
-                </template>
-                <a-switch v-model:checked="form.timeoutPenaltyEnabled" />
               </a-form-item>
               <a-form-item
                 v-if="form.penaltyAction === 'quality_isolate'"
@@ -185,7 +162,6 @@
                 <div class="schedule-item-subtitle">
                   <span v-if="item.providerCode">{{ providerDisplayName(item.providerCode) }}</span>
                   <span class="schedule-item-model">{{ item.model }}</span>
-                  <span>{{ item.profile === 'full' ? '深度检测' : '快速检测' }}</span>
                 </div>
               </div>
               <div class="schedule-metric">
@@ -198,7 +174,7 @@
               </div>
               <div class="schedule-metric">
                 <span>不达标处理</span>
-                <strong>低于 {{ item.penaltyThreshold }} 分 · {{ penaltyActionText(item.penaltyAction) }}<template v-if="item.timeoutPenaltyEnabled === true"> · 超时处罚</template></strong>
+                <strong>低于 {{ item.penaltyThreshold }} 分 · {{ penaltyActionText(item.penaltyAction) }}</strong>
                 <small v-if="item.penaltyAction === 'quality_isolate'">每 {{ item.recoveryIntervalMinutes }} 分钟恢复检查</small>
               </div>
               <div class="schedule-metric">
@@ -282,11 +258,9 @@ const form = reactive<ModelQualityScheduleMutationInput>({
   accountId: '',
   model: '',
   intervalMinutes: 60,
-  profile: 'quick',
   penaltyThreshold: 70,
   penaltyAction: 'fallback',
   recoveryIntervalMinutes: 10,
-  timeoutPenaltyEnabled: false,
   customQuestionIds: [],
   enabled: true
 })
@@ -381,11 +355,9 @@ function edit(item: ModelQualitySchedule) {
   form.accountId = item.accountId
   form.model = item.model
   form.intervalMinutes = item.intervalMinutes
-  form.profile = item.profile
   form.penaltyThreshold = item.penaltyThreshold
   form.penaltyAction = item.penaltyAction
   form.recoveryIntervalMinutes = item.recoveryIntervalMinutes
-  form.timeoutPenaltyEnabled = item.timeoutPenaltyEnabled
   form.customQuestionIds = [...(item.customQuestionIds ?? [])]
   form.enabled = item.enabled
   form.expectedRevision = item.revision
@@ -439,11 +411,9 @@ function resetForm() {
   form.accountId = ''
   form.model = ''
   form.intervalMinutes = 60
-  form.profile = 'quick'
   form.penaltyThreshold = 70
   form.penaltyAction = 'fallback'
   form.recoveryIntervalMinutes = 10
-  form.timeoutPenaltyEnabled = false
   form.customQuestionIds = []
   form.enabled = true
   delete form.expectedRevision
@@ -578,11 +548,11 @@ function lastRunText(item: ModelQualitySchedule): string {
 }
 
 .schedule-rule-grid {
-  grid-template-columns: minmax(150px, .7fr) minmax(250px, 1.15fr) minmax(210px, 1fr);
+  grid-template-columns: minmax(150px, .7fr) minmax(250px, 1.15fr);
 }
 
 .schedule-policy-grid {
-  grid-template-columns: minmax(150px, .75fr) minmax(220px, 1fr) minmax(220px, 1fr);
+  grid-template-columns: minmax(150px, .75fr) minmax(220px, 1fr);
 }
 
 .schedule-form :deep(.ant-form-item) {
@@ -595,26 +565,12 @@ function lastRunText(item: ModelQualitySchedule): string {
 }
 
 .schedule-form :deep(.ant-select),
-.schedule-form :deep(.ant-input-number-group-wrapper),
-.schedule-form :deep(.ant-radio-group) {
+.schedule-form :deep(.ant-input-number-group-wrapper) {
   width: 100%;
-}
-
-.schedule-profile-field :deep(.ant-radio-button-wrapper) {
-  width: 50%;
-  padding-inline: 10px;
-  text-align: center;
 }
 
 .schedule-quiz-field {
   grid-column: 1 / -1;
-}
-
-.schedule-field-help {
-  margin-top: 5px;
-  color: var(--juhe-muted);
-  font-size: 12px;
-  line-height: 18px;
 }
 
 .schedule-label-with-help {
@@ -851,8 +807,7 @@ function lastRunText(item: ModelQualitySchedule): string {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .schedule-state-field,
-  .schedule-timeout-field {
+  .schedule-state-field {
     grid-column: 1 / -1;
   }
 
@@ -913,8 +868,7 @@ function lastRunText(item: ModelQualitySchedule): string {
     min-height: 0;
   }
 
-  .schedule-state-field,
-  .schedule-timeout-field {
+  .schedule-state-field {
     grid-column: auto;
   }
 

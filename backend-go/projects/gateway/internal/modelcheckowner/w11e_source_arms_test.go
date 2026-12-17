@@ -49,7 +49,7 @@ func w11eSeedAccount(t *testing.T, db *sql.DB, id string) string {
 	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES (?,'sys-1','gpt','api_key',3,7,'active', 1,'responses_sse',?,?,'Account '||?)`, id, "conn-"+id, envelope, id)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES (?,?,'gpt_openai_v1','https://example.invalid/v1', 1)`, "conn-"+id, id)
 	seedMappingSupported(t, db, id, "gpt-5.6-sol")
-	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled,custom_question_ids) VALUES ('sys-1',4,'quick',1,82,'fallback',15, FALSE,NULL) ON CONFLICT DO NOTHING`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids) VALUES ('sys-1',4,1,82,'fallback',15,NULL) ON CONFLICT DO NOTHING`); err != nil {
 		t.Fatal(err)
 	}
 	return envelope
@@ -89,21 +89,15 @@ func TestW11ESourceConstructorAndFactoryArms(t *testing.T) {
 	}
 }
 
-func TestW11ESourceComparisonResolverAndContractArms(t *testing.T) {
+func TestW11ESourceResolverAndContractArms(t *testing.T) {
+	// 可信对比随 2026-12-18 单档契约退役，ComparisonResolver 已删除。
 	var nilSource *BusinessTargetSource
-	if nilSource.Resolver() != nil || nilSource.ComparisonResolver() != nil {
+	if nilSource.Resolver() != nil {
 		t.Fatal("nil source 的解析器必须为 nil")
 	}
 	db := w11eOpenBusinessDB(t)
 	w11eSeedAccount(t, db, "acct-1")
 	source := w11eNewSource(t, db)
-	resolver := source.ComparisonResolver()
-	if _, err := resolver(context.Background(), RunRequest{}); err == nil || !strings.Contains(err.Error(), "comparison target is not configured") {
-		t.Fatalf("未启用可信对比必须拒绝: %v", err)
-	}
-	if _, err := resolver(context.Background(), RunRequest{TrustedComparison: true, TrustedComparisonAccountID: "acct-1"}); err == nil || !strings.Contains(err.Error(), "system account is not configured") {
-		t.Fatalf("缺少可信对比租户必须拒绝: %v", err)
-	}
 	var nilContract *BusinessTargetSource
 	if err := nilContract.CheckContract(context.Background()); err == nil || !strings.Contains(err.Error(), "not initialized") {
 		t.Fatalf("nil source 契约必须失败: %v", err)
@@ -362,42 +356,7 @@ func TestW11ESourceBuildRequestValidationArms(t *testing.T) {
 	if err != nil || request.TargetType != "account" {
 		t.Fatalf("默认 target type 必须是 account: request=%+v err=%v", request, err)
 	}
-	// 非法 profile。
-	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetID: "acct-1", Model: "gpt-5.6-sol", Profile: "medium"}); err == nil || !strings.Contains(err.Error(), "policy profile is invalid") {
-		t.Fatalf("非法 profile 必须拒绝: %v", err)
-	}
-	// 可信对比缺少独立账户。
-	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetID: "acct-1", Model: "gpt-5.6-sol", TrustedComparison: true}); err == nil || !strings.Contains(err.Error(), "distinct account") {
-		t.Fatalf("可信对比缺少账户必须拒绝: %v", err)
-	}
-	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetID: "acct-1", Model: "gpt-5.6-sol", TrustedComparison: true, TrustedComparisonID: "acct-1"}); err == nil || !strings.Contains(err.Error(), "distinct account") {
-		t.Fatalf("可信对比同账户必须拒绝: %v", err)
-	}
-	// 全局 scope 下可信对比账户不存在。
-	if _, err := source.BuildScopedRequest(context.Background(), ManagementScope{ActorSystemAccountID: "sys-admin", AllSystemAccounts: true}, RunCommand{TargetID: "acct-1", Model: "gpt-5.6-sol", TrustedComparison: true, TrustedComparisonID: "w11e-missing"}); err == nil || !strings.Contains(err.Error(), "does not exist or is outside scope") {
-		t.Fatalf("全局可信对比缺账户必须 404: %v", err)
-	}
-	// 可信对比账户供应商不同：glm 账户经 account_supported_models 显式支持
-	// gpt-5.6-sol（目录外准入）后可解析同一模型，双方解析成功后命中
-	// 连接驱动（vendor 口径）比对门拒绝。
-	w11eSeedVariant(t, db, "acct-gpt", "glm", "glm_general_openai_v1", "chat_json", `{"api_key":"glm-key","supported_endpoint_modes":["chat_json"]}`)
-	seedMappingSupported(t, db, "acct-gpt", "gpt-5.6-sol")
-	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetID: "acct-1", Model: "gpt-5.6-sol", TrustedComparison: true, TrustedComparisonID: "acct-gpt"}); err == nil || !strings.Contains(err.Error(), "相同供应商") {
-		t.Fatalf("跨供应商可信对比必须拒绝: %v", err)
-	}
-	// 可信对比账户协议不同：glm anthropic vs glm openai chat（模型 glm-5.2，
-	// v27 下双方都要经支持项声明 glm-5.2）。连接 preset 使用 OAuth 退场批
-	// 保留的 glm_general_openai_v1（glm_coding_openai_v1 已随批删除）。
-	w11eSeedVariant(t, db, "acct-glm-a", "glm", "glm_coding_anthropic_v1", "messages_json", `{"api_key":"glm-a","supported_endpoint_modes":["messages_json"]}`)
-	w11eSeedVariant(t, db, "acct-glm-c", "glm", "glm_general_openai_v1", "chat_json", `{"api_key":"glm-c","supported_endpoint_modes":["chat_json"]}`)
-	seedMappingSupported(t, db, "acct-glm-a", "glm-5.2")
-	seedMappingSupported(t, db, "acct-glm-c", "glm-5.2")
-	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetID: "acct-glm-a", Model: "glm-5.2", TrustedComparison: true, TrustedComparisonID: "acct-glm-c"}); err == nil || !strings.Contains(err.Error(), "相同协议") {
-		t.Fatalf("跨协议可信对比必须拒绝: %v", err)
-	}
-	// 同协议不同 profile 的可信对比门在 OAuth 退场批后已无 registry 组合
-	// （GLM 仅保留一个 OpenAI 协议 preset，glm_coding_openai_v1 已删除），
-	// 对应用例随连接组合退场删除。
+	// 可信对比与 profile 档位随 2026-12-18 单档契约退役，相关校验已删除。
 	// 目标账户不存在的全局解析 404。
 	if _, err := source.BuildScopedRequest(context.Background(), ManagementScope{ActorSystemAccountID: "sys-admin", AllSystemAccounts: true}, RunCommand{TargetID: "w11e-missing", Model: "gpt-5.6-sol"}); err == nil {
 		var requestError *RequestError
@@ -436,22 +395,21 @@ func TestW11ESourcePolicyAndFenceArms(t *testing.T) {
 		`UPDATE model_quality_policies SET penalty_threshold=101 WHERE system_account_id='sys-1'`,
 		`UPDATE model_quality_policies SET recovery_interval_minutes=5 WHERE system_account_id='sys-1'`,
 		`UPDATE model_quality_policies SET recovery_interval_minutes=10081 WHERE system_account_id='sys-1'`,
-		`UPDATE model_quality_policies SET profile='medium' WHERE system_account_id='sys-1'`,
 		`UPDATE model_quality_policies SET penalty_action='w11e-action' WHERE system_account_id='sys-1'`,
 	} {
 		w11eExec(t, db, update)
-		if _, _, _, _, _, _, _, _, err := source.readPolicy(context.Background(), "sys-1"); err == nil || !strings.Contains(err.Error(), "quality policy is invalid") {
+		if _, _, _, _, _, _, err := source.readPolicy(context.Background(), "sys-1"); err == nil || !strings.Contains(err.Error(), "quality policy is invalid") {
 			t.Fatalf("非法策略必须拒绝（%s）: %v", update, err)
 		}
-		w11eExec(t, db, `UPDATE model_quality_policies SET penalty_threshold=82,recovery_interval_minutes=15,profile='quick',penalty_action='fallback' WHERE system_account_id='sys-1'`)
+		w11eExec(t, db, `UPDATE model_quality_policies SET penalty_threshold=82,recovery_interval_minutes=15,penalty_action='fallback' WHERE system_account_id='sys-1'`)
 	}
 	// 缺省策略行时返回内置默认值。
-	if profile, revision, _, timeoutPenalty, threshold, action, interval, _, err := source.readPolicy(context.Background(), "w11e-no-row"); err != nil || profile != "quick" || revision != "0" || timeoutPenalty || threshold != 70 || action != "fallback" || interval != 10 {
-		t.Fatalf("默认策略=%+v err=%v", profile, err)
+	if revision, manual, threshold, action, interval, questionIds, err := source.readPolicy(context.Background(), "w11e-no-row"); err != nil || revision != "0" || !manual || threshold != 70 || action != "fallback" || interval != 10 || len(questionIds) != 0 {
+		t.Fatalf("默认策略 revision=%s err=%v", revision, err)
 	}
 	// 策略表读取失败。
 	w11eExec(t, db, `DROP TABLE model_quality_policies`)
-	if _, _, _, _, _, _, _, _, err := source.readPolicy(context.Background(), "sys-1"); err == nil || !strings.Contains(err.Error(), "quality policy") {
+	if _, _, _, _, _, _, err := source.readPolicy(context.Background(), "sys-1"); err == nil || !strings.Contains(err.Error(), "quality policy") {
 		t.Fatalf("策略读取失败必须传播: %v", err)
 	}
 	w11eExec(t, db, businessSourceContractDDL()[9])

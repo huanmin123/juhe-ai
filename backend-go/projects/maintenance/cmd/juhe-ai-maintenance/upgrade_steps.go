@@ -1,4 +1,4 @@
-// `maintenance upgrade` 的 29 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
+// `maintenance upgrade` 的 30 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
 // 每个步骤的 Apply 复用既有一次性命令的内部函数（单一实现），stdout/stderr
 // 经 CaptureOutput 捕获后进 detail_json；Check 与 Verify 同源（本文件每个
 // 步骤的 check 闭包同时作为 Satisfied 与 Verify 的实现）。
@@ -52,6 +52,15 @@
 // 退役裁决）是账户供应商维度退场收口：单事务 DROP CHECK
 // accounts_vendor_driver_consistency_check、DROP accounts.vendor_code（FK 随列
 // 删），并把可用性 dirty 触发器组刷新为无 vendor_code 引用的 rev45 文本。
+// revision 49（model-check-composite-single-profile，2026-12-17 模型检测综合
+// 计分与单档检测设计 §5.2，2026-12-17/18 用户裁决）是模型检测档位与超时处罚
+// 开关退役收口：单事务 DROP 8 列——juhe_business 三表 model_quality_policies /
+// model_quality_schedules 的 profile 与 timeout_penalty_enabled、
+// account_quality_enforcements.profile、juhe_j3b 两表
+// account_quality_health_hourly.profile 与 model_check_runs 的
+// trusted_comparison_enabled / trusted_comparison_available（内联列 CHECK 随列
+// 删）；model_check_runs.profile 保留作历史判别列（新运行写 'standard'）。
+// 无数据迁移（历史 JSON 原样保留）；DROP 不可回滚，执行前必须完成可恢复备份。
 package main
 
 import (
@@ -3008,7 +3017,111 @@ func verifyAccountsVendorCodeDrop(ctx context.Context, dsn string) error {
 	return nil
 }
 
-// upgradeSteps 返回 29 步骤注册表（revision 升序；引擎再做一次排序校验）。
+// modelCheckCompositeSingleProfileStepID 是 revision 49 的步骤 ID（模型检测
+// 综合计分与单档检测设计 §5.2）。
+const modelCheckCompositeSingleProfileStepID = "model-check-composite-single-profile"
+
+// modelCheckCompositeDropTargets 是 revision 49 的逐列 DROP 目标（Satisfied /
+// Apply / Verify 与 DestructiveTargets 四处同源，避免披露与执行漂移）。
+var modelCheckCompositeDropTargets = []schema.DestructiveTarget{
+	{Schema: "juhe_business", Table: "model_quality_policies", Column: "profile"},
+	{Schema: "juhe_business", Table: "model_quality_policies", Column: "timeout_penalty_enabled"},
+	{Schema: "juhe_business", Table: "model_quality_schedules", Column: "profile"},
+	{Schema: "juhe_business", Table: "model_quality_schedules", Column: "timeout_penalty_enabled"},
+	{Schema: "juhe_business", Table: "account_quality_enforcements", Column: "profile"},
+	{Schema: "juhe_j3b", Table: "account_quality_health_hourly", Column: "profile"},
+	{Schema: "juhe_j3b", Table: "model_check_runs", Column: "trusted_comparison_enabled"},
+	{Schema: "juhe_j3b", Table: "model_check_runs", Column: "trusted_comparison_available"},
+}
+
+// modelCheckCompositeSingleProfileSatisfied 判定 8 个目标列全部不存在（rev45
+// 口径：fresh 空库表缺席按未满足处理，由 Apply 在受控建表后执行删列）。
+func modelCheckCompositeSingleProfileSatisfied(ctx context.Context, dsn string) (bool, error) {
+	for _, target := range modelCheckCompositeDropTargets {
+		tablePresent, err := tableExists(ctx, dsn, target.Schema, target.Table)
+		if err != nil {
+			return false, err
+		}
+		if !tablePresent {
+			return false, nil
+		}
+		present, err := columnExists(ctx, dsn, target.Schema, target.Table, target.Column)
+		if err != nil {
+			return false, err
+		}
+		if present {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// applyModelCheckCompositeSingleProfile 在单事务内完成 revision 49 的全部结构
+// 收敛：8 个目标列逐列 DROP（内联列 CHECK 随列删）；中断即整体回滚，重跑幂等。
+// 无数据迁移（历史 JSON 与 model_check_runs.profile 历史值原样保留）。
+func applyModelCheckCompositeSingleProfile(ctx context.Context, dsn string) (upgradepipeline.Detail, error) {
+	db, err := openPG(dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	detail := upgradepipeline.Detail{}
+	for _, target := range modelCheckCompositeDropTargets {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(
+			`ALTER TABLE %s.%s DROP COLUMN IF EXISTS %s`, target.Schema, target.Table, target.Column)); err != nil {
+			return nil, fmt.Errorf("DROP COLUMN %s.%s.%s 失败: %w", target.Schema, target.Table, target.Column, err)
+		}
+	}
+	detail["droppedColumns"] = len(modelCheckCompositeDropTargets)
+
+	if err := tx.Commit(); err != nil {
+		return detail, err
+	}
+	fmt.Fprintf(os.Stderr, "revision 49 模型检测单档与超时开关退役：8 个目标列已删除（内联列 CHECK 随列删；model_check_runs.profile 保留作历史判别列）\n")
+	return detail, nil
+}
+
+// verifyModelCheckCompositeSingleProfile 用结构判据复核终态：8 个目标列不存在，
+// 且每个目标列上的 CHECK 约束（contype='c'，列内联 CHECK 按列定位，不硬编码
+// 约束名）也为零——CHECK 随 DROP COLUMN 自动删除，残留即删列不彻底。
+func verifyModelCheckCompositeSingleProfile(ctx context.Context, dsn string) error {
+	problems := []string{}
+	for _, target := range modelCheckCompositeDropTargets {
+		present, err := columnExists(ctx, dsn, target.Schema, target.Table, target.Column)
+		if err != nil {
+			return err
+		}
+		if present {
+			problems = append(problems, fmt.Sprintf("%s.%s.%s 列仍在位", target.Schema, target.Table, target.Column))
+		}
+		checkCount, err := sqlScalar(ctx, dsn, `SELECT count(*) FROM pg_constraint AS c
+			JOIN pg_class AS relation ON relation.oid = c.conrelid
+			JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+			JOIN pg_attribute AS attr ON attr.attrelid = c.conrelid AND attr.attnum = ANY (c.conkey)
+			WHERE c.contype = 'c'
+			  AND namespace.nspname = $1
+			  AND relation.relname = $2
+			  AND attr.attname = $3`, target.Schema, target.Table, target.Column)
+		if err != nil {
+			return err
+		}
+		if checkCount > 0 {
+			problems = append(problems, fmt.Sprintf("%s.%s.%s 列上仍有 %d 个 CHECK 约束", target.Schema, target.Table, target.Column, checkCount))
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("revision 49 模型检测单档与超时开关退役核验未通过：%s", strings.Join(problems, "；"))
+	}
+	return nil
+}
+
+// upgradeSteps 返回 30 步骤注册表（revision 升序；引擎再做一次排序校验）。
 // secret 为空时，凭据类 Check 不允许调用（第 8 步门禁保证到 Apply 阶段必有；
 // dry-run 阶段 Check 若需要 secret 会以错误呈现——预检语义可接受）。
 func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
@@ -4212,6 +4325,38 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 			},
 			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
 				return verifyAccountsVendorCodeDrop(ctx, primaryDSN)
+			},
+		},
+		{
+			// 模型检测综合计分与单档检测设计（2026-12-17/18 用户裁决）：模型
+			// 检测收敛为单一 standard 档、超时处罚开关退役、可信对比退役——
+			// juhe_business 三表去 profile（策略/计划两表连 timeout_penalty_
+			// enabled）、juhe_j3b 两表去 profile（健康小时表）与
+			// trusted_comparison_*（runs 表）。Destructive=true：
+			// RequiredBeforeStartup=true 的理由同 rev45——新写链不再写这些列，
+			// 旧二进制删列后因 contracts v35 列清单 fail-fast，两向都强制先
+			// upgrade 后换二进制。无数据迁移（历史 JSON 原样保留，不回填）；
+			// DROP 不可回滚，执行前必须完成可恢复备份。Satisfied 结构 + 空
+			// schema 未满足（rev45 同款）；Verify 结构判据复核（列 + 其上 CHECK
+			// 均不存在）。
+			Revision: 49, ID: modelCheckCompositeSingleProfileStepID,
+			Title:                 "模型检测单档与超时开关退役：8 列退役（档位 profile ×4、timeout_penalty_enabled ×2、trusted_comparison ×2，model_check_runs.profile 保留作历史判别列）",
+			Target:                upgradepipeline.TargetPrimary,
+			Destructive:           true,
+			RequiredBeforeStartup: true,
+			ImplVersion:           1,
+			// DROP 目标声明（rev45 同款）：步骤型 DROP 不在 ensure 清单，
+			// print-destructive-targets 据此合并披露、发布窗按宿主表整表定向
+			// 备份（列级数据随表转储；--dsn 列级探测在已删列库上过滤为零）。
+			DestructiveTargets: modelCheckCompositeDropTargets,
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				return modelCheckCompositeSingleProfileSatisfied(ctx, primaryDSN)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				return applyModelCheckCompositeSingleProfile(ctx, primaryDSN)
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				return verifyModelCheckCompositeSingleProfile(ctx, primaryDSN)
 			},
 		},
 	}

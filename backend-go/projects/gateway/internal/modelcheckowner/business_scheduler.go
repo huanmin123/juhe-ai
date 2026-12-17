@@ -58,9 +58,11 @@ func (s *BusinessSchedulerSource) CheckContract(ctx context.Context) error {
 	defer tx.Rollback()
 	contracts := []struct{ table, columns string }{
 		{"accounts", "id,system_account_id,connection_driver_code,config_revision,dispatch_revision,authorization_instance_source_account_id,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,availability_schedule_json,schedulable,fallback_enabled,super_priority_enabled,last_error_code,last_error_message,updated_at"},
-		{"model_quality_schedules", "id,revision,system_account_id,account_id,model,interval_minutes,profile,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,updated_at"},
+		// 2026-12-18 单档契约（设计 §5.2）：model_quality_schedules 与
+		// account_quality_enforcements 的 profile 列已删除，契约清单同步。
+		{"model_quality_schedules", "id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,updated_at"},
 		{"model_quality_policies", "system_account_id,custom_question_ids"},
-		{"account_quality_enforcements", "account_id,system_account_id,enforcement_id,generation,state,action,trigger_run_id,config_source,config_source_id,policy_revision,profile,penalty_threshold,recovery_interval_minutes,recovery_model,account_config_revision,recovery_due_at,recovery_lease_owner,recovery_lease_until,last_recovery_run_id,cleared_at,updated_at"},
+		{"account_quality_enforcements", "account_id,system_account_id,enforcement_id,generation,state,action,trigger_run_id,config_source,config_source_id,policy_revision,penalty_threshold,recovery_interval_minutes,recovery_model,account_config_revision,recovery_due_at,recovery_lease_owner,recovery_lease_until,last_recovery_run_id,cleared_at,updated_at"},
 	}
 	for _, contract := range contracts {
 		if _, err := tx.ExecContext(ctx, "SELECT "+contract.columns+" FROM "+s.table(contract.table)+" LIMIT 0"); err != nil {
@@ -138,7 +140,7 @@ func (s *BusinessSchedulerSource) Fail(ctx context.Context, task ScheduleTask, c
 
 func (s *BusinessSchedulerSource) claimSchedules(ctx context.Context, tx *sql.Tx, now time.Time, limit int, lease time.Duration) ([]ScheduleTask, error) {
 	q := s.bind
-	rows, err := tx.QueryContext(ctx, q(`SELECT mqs.id,mqs.revision,mqs.system_account_id,mqs.account_id,mqs.model,mqs.interval_minutes,mqs.profile,mqs.penalty_threshold,mqs.penalty_action,mqs.recovery_interval_minutes,mqs.timeout_penalty_enabled,mqs.custom_question_ids,a.config_revision,a.dispatch_revision,COALESCE(a.connection_driver_code,'') FROM `+s.table("model_quality_schedules")+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id WHERE mqs.enabled=1 AND mqs.next_run_at::timestamptz<=?::timestamptz AND (mqs.lease_until IS NULL OR mqs.lease_until::timestamptz<=?::timestamptz) AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL AND a.status='active' AND a.background_probe_enabled=1 ORDER BY mqs.next_run_at::timestamptz,mqs.id LIMIT ? FOR UPDATE OF mqs SKIP LOCKED`), now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), limit)
+	rows, err := tx.QueryContext(ctx, q(`SELECT mqs.id,mqs.revision,mqs.system_account_id,mqs.account_id,mqs.model,mqs.interval_minutes,mqs.penalty_threshold,mqs.penalty_action,mqs.recovery_interval_minutes,mqs.custom_question_ids,a.config_revision,a.dispatch_revision,COALESCE(a.connection_driver_code,'') FROM `+s.table("model_quality_schedules")+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id WHERE mqs.enabled=1 AND mqs.next_run_at::timestamptz<=?::timestamptz AND (mqs.lease_until IS NULL OR mqs.lease_until::timestamptz<=?::timestamptz) AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL AND a.status='active' AND a.background_probe_enabled=1 ORDER BY mqs.next_run_at::timestamptz,mqs.id LIMIT ? FOR UPDATE OF mqs SKIP LOCKED`), now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, fmt.Errorf("claim J3b schedules: %w", err)
 	}
@@ -147,16 +149,14 @@ func (s *BusinessSchedulerSource) claimSchedules(ctx context.Context, tx *sql.Tx
 	// 在同一事务上执行租约 UPDATE 会得到 driver: bad connection。先把到期
 	// 行全部读入内存并关闭 rows,再统一领取租约。
 	type claimedScheduleRow struct {
-		id, systemID, accountID, model, profile, action, provider                         string
+		id, systemID, accountID, model, action, provider                                  string
 		revision, interval, recoveryInterval, threshold, configRevision, dispatchRevision int
-		// timeoutPenalty 是 PG boolean 列（readPolicy 同语义）。
-		timeoutPenalty    bool
-		customQuestionIds sql.NullString
+		customQuestionIds                                                                 sql.NullString
 	}
 	scanned := make([]claimedScheduleRow, 0, limit)
 	for rows.Next() {
 		var row claimedScheduleRow
-		if err := rows.Scan(&row.id, &row.revision, &row.systemID, &row.accountID, &row.model, &row.interval, &row.profile, &row.threshold, &row.action, &row.recoveryInterval, &row.timeoutPenalty, &row.customQuestionIds, &row.configRevision, &row.dispatchRevision, &row.provider); err != nil {
+		if err := rows.Scan(&row.id, &row.revision, &row.systemID, &row.accountID, &row.model, &row.interval, &row.threshold, &row.action, &row.recoveryInterval, &row.customQuestionIds, &row.configRevision, &row.dispatchRevision, &row.provider); err != nil {
 			return nil, err
 		}
 		scanned = append(scanned, row)
@@ -175,9 +175,11 @@ func (s *BusinessSchedulerSource) claimSchedules(ctx context.Context, tx *sql.Tx
 		if n, _ := res.RowsAffected(); n != 1 {
 			continue
 		}
-		// claim 时冻结：题库 id、超时处罚开关与本行租约秒数取自 schedule 行
-		// 并写入不可变 payload，运行中的配置变更不影响本次执行。
-		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, Profile: row.profile, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: row.action, ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.configRevision), SourceDispatchRevision: int64(row.dispatchRevision), PolicyRevision: strconv.Itoa(row.revision), ProbeSetVersion: probeSetForProfile(row.profile), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.id, OwnerID: claimOwner, ScheduleRevision: row.revision, IntervalMinutes: row.interval, RecoveryIntervalMinutes: row.recoveryInterval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), TimeoutPenaltyEnabled: row.timeoutPenalty, LeaseSeconds: int64(lease / time.Second)})
+		// claim 时冻结：题库 id 与本行租约秒数取自 schedule 行并写入不可变
+		// payload，运行中的配置变更不影响本次执行。档位与超时处罚开关随
+		// 2026-12-18 单档契约退役（设计 §5.2），payload 不再携带；探针集
+		// 版本由执行期恒写当前常量（存量 payload 冻结的旧值不读）。
+		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: row.action, ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.configRevision), SourceDispatchRevision: int64(row.dispatchRevision), PolicyRevision: strconv.Itoa(row.revision), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.id, OwnerID: claimOwner, ScheduleRevision: row.revision, IntervalMinutes: row.interval, RecoveryIntervalMinutes: row.recoveryInterval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), LeaseSeconds: int64(lease / time.Second)})
 		if err != nil {
 			return nil, err
 		}
@@ -193,7 +195,7 @@ func (s *BusinessSchedulerSource) claimRecoveries(ctx context.Context, tx *sql.T
 	// v27 契约：无冻结 recovery_model 时回落账户健康检查支持项的
 	// upstream_model 具体名（health_check_supported_model_id 复合外键 + exact
 	// 模式；prefix 声明不是可探测目标），两者皆缺按空串处理（扫描侧跳过）。
-	rows, err := tx.QueryContext(ctx, q(`SELECT aqe.account_id,aqe.system_account_id,aqe.enforcement_id,aqe.generation,COALESCE(NULLIF(aqe.recovery_model,''),hcsm.upstream_model,''),a.config_revision,a.dispatch_revision,COALESCE(sa.config_revision,a.config_revision),COALESCE(sa.dispatch_revision,a.dispatch_revision),aqe.policy_revision,COALESCE(aqe.config_source_id,''),aqe.profile,aqe.penalty_threshold,aqe.recovery_interval_minutes,COALESCE(a.connection_driver_code,''),COALESCE(CASE WHEN aqe.config_source='schedule' THEN mqs.custom_question_ids END,mqp.custom_question_ids) FROM `+s.table("account_quality_enforcements")+` aqe JOIN `+s.table("accounts")+` a ON a.id=aqe.account_id LEFT JOIN `+s.table("account_supported_models")+` hcsm ON hcsm.account_id=a.id AND hcsm.id=a.health_check_supported_model_id AND hcsm.match_mode='exact' LEFT JOIN `+s.table("accounts")+` sa ON sa.id=a.authorization_instance_source_account_id LEFT JOIN `+s.table("model_quality_schedules")+` mqs ON aqe.config_source='schedule' AND mqs.id=aqe.config_source_id LEFT JOIN `+s.table("model_quality_policies")+` mqp ON mqp.system_account_id=aqe.system_account_id WHERE aqe.state='active' AND aqe.action='quality_isolate' AND aqe.recovery_due_at IS NOT NULL AND aqe.recovery_due_at::timestamptz<=?::timestamptz AND (aqe.recovery_lease_until IS NULL OR aqe.recovery_lease_until::timestamptz<=?::timestamptz) AND a.deleted_at IS NULL AND a.status='quality_isolated' AND a.background_probe_enabled=1 AND COALESCE(sa.background_probe_enabled,1)=1 ORDER BY aqe.recovery_due_at::timestamptz,aqe.account_id LIMIT ? FOR UPDATE OF aqe SKIP LOCKED`), now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), limit)
+	rows, err := tx.QueryContext(ctx, q(`SELECT aqe.account_id,aqe.system_account_id,aqe.enforcement_id,aqe.generation,COALESCE(NULLIF(aqe.recovery_model,''),hcsm.upstream_model,''),a.config_revision,a.dispatch_revision,COALESCE(sa.config_revision,a.config_revision),COALESCE(sa.dispatch_revision,a.dispatch_revision),aqe.policy_revision,COALESCE(aqe.config_source_id,''),aqe.penalty_threshold,aqe.recovery_interval_minutes,COALESCE(a.connection_driver_code,''),COALESCE(CASE WHEN aqe.config_source='schedule' THEN mqs.custom_question_ids END,mqp.custom_question_ids) FROM `+s.table("account_quality_enforcements")+` aqe JOIN `+s.table("accounts")+` a ON a.id=aqe.account_id LEFT JOIN `+s.table("account_supported_models")+` hcsm ON hcsm.account_id=a.id AND hcsm.id=a.health_check_supported_model_id AND hcsm.match_mode='exact' LEFT JOIN `+s.table("accounts")+` sa ON sa.id=a.authorization_instance_source_account_id LEFT JOIN `+s.table("model_quality_schedules")+` mqs ON aqe.config_source='schedule' AND mqs.id=aqe.config_source_id LEFT JOIN `+s.table("model_quality_policies")+` mqp ON mqp.system_account_id=aqe.system_account_id WHERE aqe.state='active' AND aqe.action='quality_isolate' AND aqe.recovery_due_at IS NOT NULL AND aqe.recovery_due_at::timestamptz<=?::timestamptz AND (aqe.recovery_lease_until IS NULL OR aqe.recovery_lease_until::timestamptz<=?::timestamptz) AND a.deleted_at IS NULL AND a.status='quality_isolated' AND a.background_probe_enabled=1 AND COALESCE(sa.background_probe_enabled,1)=1 ORDER BY aqe.recovery_due_at::timestamptz,aqe.account_id LIMIT ? FOR UPDATE OF aqe SKIP LOCKED`), now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, fmt.Errorf("claim J3b recoveries: %w", err)
 	}
@@ -201,14 +203,14 @@ func (s *BusinessSchedulerSource) claimRecoveries(ctx context.Context, tx *sql.T
 	// 与 claimSchedules 同约束:pgx 流式结果未读完时同事务 Exec 必炸
 	// (driver: bad connection),先读入内存并关闭 rows 再统一领取租约。
 	type claimedRecoveryRow struct {
-		accountID, systemID, enforcementID, model, scheduleID, profile, provider                                                        string
+		accountID, systemID, enforcementID, model, scheduleID, provider                                                                 string
 		generation, configRevision, dispatchRevision, sourceConfigRevision, sourceDispatchRevision, policyRevision, threshold, interval int
 		customQuestionIds                                                                                                               sql.NullString
 	}
 	scanned := make([]claimedRecoveryRow, 0, limit)
 	for rows.Next() {
 		var row claimedRecoveryRow
-		if err := rows.Scan(&row.accountID, &row.systemID, &row.enforcementID, &row.generation, &row.model, &row.configRevision, &row.dispatchRevision, &row.sourceConfigRevision, &row.sourceDispatchRevision, &row.policyRevision, &row.scheduleID, &row.profile, &row.threshold, &row.interval, &row.provider, &row.customQuestionIds); err != nil {
+		if err := rows.Scan(&row.accountID, &row.systemID, &row.enforcementID, &row.generation, &row.model, &row.configRevision, &row.dispatchRevision, &row.sourceConfigRevision, &row.sourceDispatchRevision, &row.policyRevision, &row.scheduleID, &row.threshold, &row.interval, &row.provider, &row.customQuestionIds); err != nil {
 			return nil, err
 		}
 		if strings.TrimSpace(row.model) == "" {
@@ -233,7 +235,8 @@ func (s *BusinessSchedulerSource) claimRecoveries(ctx context.Context, tx *sql.T
 		// 恢复路径的题库配置与 scheduled 同语义：触发源是 schedule 时冻结该
 		// schedule 行的配置，否则回落系统账户的 policy 行配置；NULL 一律归一
 		// 为空（不执行题库家族）。租约秒数同步冻结进 payload（契约统一）。
-		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, Profile: row.profile, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: "quality_isolate", ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.sourceConfigRevision), SourceDispatchRevision: int64(row.sourceDispatchRevision), PolicyRevision: strconv.Itoa(row.policyRevision), ProbeSetVersion: probeSetForProfile(row.profile), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.scheduleID, OwnerID: claimOwner, EnforcementID: row.enforcementID, Generation: row.generation, RecoveryIntervalMinutes: row.interval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), LeaseSeconds: int64(lease / time.Second)})
+		// 档位与探针集版本随 2026-12-18 单档契约退役（设计 §5.2）。
+		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: "quality_isolate", ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.sourceConfigRevision), SourceDispatchRevision: int64(row.sourceDispatchRevision), PolicyRevision: strconv.Itoa(row.policyRevision), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.scheduleID, OwnerID: claimOwner, EnforcementID: row.enforcementID, Generation: row.generation, RecoveryIntervalMinutes: row.interval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), LeaseSeconds: int64(lease / time.Second)})
 		if err != nil {
 			return nil, err
 		}
@@ -452,21 +455,19 @@ const TriggerKindScheduleNow = "schedule_now"
 
 // ScheduleRunNowSnapshot 是受理瞬间从计划行（连同账户行）冻结的现值快照：
 // 执行期内的计划编辑不再影响本次运行，完成回写按快照 revision CAS。
+// 档位与超时处罚开关随 2026-12-18 单档契约退役（设计 §5.2），快照不再携带。
 type ScheduleRunNowSnapshot struct {
 	ScheduleID, SystemAccountID, AccountID string
-	Model, Profile, PenaltyAction          string
+	Model, PenaltyAction                   string
 	Threshold                              int
 	IntervalMinutes                        int
 	RecoveryIntervalMinutes                int
-	// TimeoutPenaltyEnabled 是受理瞬间从计划行冻结的超时处罚开关（默认
-	// 关闭）；执行期内的计划编辑不再影响本次运行。
-	TimeoutPenaltyEnabled            bool
-	Revision                         int
-	Enabled                          bool
-	CustomQuestionIds                []string
-	LeaseUntil                       string
-	ProviderCode                     string
-	ConfigRevision, DispatchRevision int
+	Revision                               int
+	Enabled                                bool
+	CustomQuestionIds                      []string
+	LeaseUntil                             string
+	ProviderCode                           string
+	ConfigRevision, DispatchRevision       int
 }
 
 // ScheduleForRunNow 读取计划行现值（join 账户行取 revision/供应商）。账户已
@@ -477,10 +478,9 @@ func (s *BusinessSchedulerSource) ScheduleForRunNow(ctx context.Context, systemI
 	}
 	var snap ScheduleRunNowSnapshot
 	var enabled int
-	var timeoutPenaltyEnabled bool
 	var customQuestionIds sql.NullString
 	var leaseUntil sql.NullString
-	err := s.Business.QueryRowContext(ctx, s.bind(`SELECT mqs.id,mqs.system_account_id,mqs.account_id,mqs.model,mqs.profile,mqs.penalty_threshold,mqs.penalty_action,mqs.interval_minutes,mqs.recovery_interval_minutes,mqs.revision,mqs.enabled,mqs.timeout_penalty_enabled,mqs.custom_question_ids,mqs.lease_until,COALESCE(a.connection_driver_code,''),a.config_revision,a.dispatch_revision FROM `+s.table("model_quality_schedules")+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id AND a.deleted_at IS NULL WHERE mqs.id=? AND mqs.system_account_id=?`), scheduleID, systemID).Scan(&snap.ScheduleID, &snap.SystemAccountID, &snap.AccountID, &snap.Model, &snap.Profile, &snap.Threshold, &snap.PenaltyAction, &snap.IntervalMinutes, &snap.RecoveryIntervalMinutes, &snap.Revision, &enabled, &timeoutPenaltyEnabled, &customQuestionIds, &leaseUntil, &snap.ProviderCode, &snap.ConfigRevision, &snap.DispatchRevision)
+	err := s.Business.QueryRowContext(ctx, s.bind(`SELECT mqs.id,mqs.system_account_id,mqs.account_id,mqs.model,mqs.penalty_threshold,mqs.penalty_action,mqs.interval_minutes,mqs.recovery_interval_minutes,mqs.revision,mqs.enabled,mqs.custom_question_ids,mqs.lease_until,COALESCE(a.connection_driver_code,''),a.config_revision,a.dispatch_revision FROM `+s.table("model_quality_schedules")+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id AND a.deleted_at IS NULL WHERE mqs.id=? AND mqs.system_account_id=?`), scheduleID, systemID).Scan(&snap.ScheduleID, &snap.SystemAccountID, &snap.AccountID, &snap.Model, &snap.Threshold, &snap.PenaltyAction, &snap.IntervalMinutes, &snap.RecoveryIntervalMinutes, &snap.Revision, &enabled, &customQuestionIds, &leaseUntil, &snap.ProviderCode, &snap.ConfigRevision, &snap.DispatchRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ScheduleRunNowSnapshot{}, false, nil
 	}
@@ -488,7 +488,6 @@ func (s *BusinessSchedulerSource) ScheduleForRunNow(ctx context.Context, systemI
 		return ScheduleRunNowSnapshot{}, false, fmt.Errorf("read J3b run-now schedule: %w", err)
 	}
 	snap.Enabled = enabled == 1
-	snap.TimeoutPenaltyEnabled = timeoutPenaltyEnabled
 	snap.CustomQuestionIds = qualityCustomQuestionIds(customQuestionIds)
 	if leaseUntil.Valid {
 		snap.LeaseUntil = leaseUntil.String
@@ -563,12 +562,10 @@ func (s *BusinessSchedulerSource) bind(text string) string {
 	}
 	return b.String()
 }
-func probeSetForProfile(profile string) string {
-	if profile == "full" {
-		return modelcheckprotocol.ProbeSetVersion
-	}
-	return modelcheckprotocol.QuickProbeSetVersion
-}
+
+// probeSetForProfile 已随快速/深度双档退役（2026-12-18 单档契约，设计 §5.2）：
+// 探针集版本恒取 modelcheckprotocol.ProbeSetVersion 单常量，执行期不再按档位
+// 选择，也不再读取存量 payload 冻结的旧值。
 
 var _ SchedulerSource = (*BusinessSchedulerSource)(nil)
 var _ SchedulerLifecycle = (*BusinessSchedulerSource)(nil)
@@ -862,7 +859,7 @@ func (s *ScheduleRunNowService) acceptOnce(ctx context.Context, systemID, schedu
 		}
 		return outcome, nil
 	}
-	summary := modelcheckactive.Summary{TargetID: snapshot.AccountID, Model: snapshot.Model, Profile: snapshot.Profile, StartedAt: now}
+	summary := modelcheckactive.Summary{TargetID: snapshot.AccountID, Model: snapshot.Model, Profile: "standard", StartedAt: now}
 	handle, acquired, current := s.Active.TryStart(ctx, targetKey, summary)
 	if !acquired {
 		s.clearInflight(snapshot.ScheduleID)
@@ -948,6 +945,7 @@ func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID c
 	}
 	// 计划行现值覆盖（与调度 executor.Execute 同语义）：受理快照是本次
 	// 执行的唯一事实来源，Build 只补目标解析结果（endpoint/revision 等）。
+	// 档位与超时处罚开关随单档契约退役，不再回填请求。
 	request.TriggerKind = TriggerKindScheduleNow
 	request.ScheduleID = snapshot.ScheduleID
 	request.SystemAccountID = snapshot.SystemAccountID
@@ -955,14 +953,11 @@ func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID c
 	request.TargetType = "account"
 	request.TargetID = snapshot.AccountID
 	request.Model = snapshot.Model
-	request.Profile = snapshot.Profile
 	request.ProviderCode = snapshot.ProviderCode
 	request.Threshold = snapshot.Threshold
 	request.PenaltyAction = snapshot.PenaltyAction
 	request.RecoveryIntervalMinutes = snapshot.RecoveryIntervalMinutes
-	request.TimeoutPenaltyEnabled = snapshot.TimeoutPenaltyEnabled
 	request.PolicyRevision = strconv.Itoa(snapshot.Revision)
-	request.ProbeSetVersion = probeSetForProfile(snapshot.Profile)
 	request.IdentityKey = snapshot.SystemAccountID + ":" + snapshot.AccountID + ":" + snapshot.Model
 	request.CustomQuestionIds = snapshot.CustomQuestionIds
 	request.OnStarted = func(id string) {
@@ -1040,17 +1035,18 @@ func (s *ScheduleRunNowService) mergeRestoreDecision(runID string, outcome Sched
 }
 
 // failureRunRecord 把受理快照与构建失败原因冻结成 failed run 记录（D6 同
-// 语义：last_run_id 必须指向可查详情）。
+// 语义：last_run_id 必须指向可查详情）。run 行 profile 恒写当前单档值，
+// probe_set_version 恒写当前常量（设计 §5.2，与存量 payload 冻结值解耦）。
 func (snapshot ScheduleRunNowSnapshot) failureRunRecord(runID string, cause error) RunRecord {
-	summary := map[string]any{"targetType": "account", "targetId": snapshot.AccountID, "model": snapshot.Model, "profile": snapshot.Profile, "configRevision": strconv.Itoa(snapshot.ConfigRevision), "policyRevision": strconv.Itoa(snapshot.Revision), "scheduleId": snapshot.ScheduleID}
-	policy := map[string]any{"revision": strconv.Itoa(snapshot.Revision), "threshold": snapshot.Threshold, "action": snapshot.PenaltyAction, "recoveryIntervalMinutes": snapshot.RecoveryIntervalMinutes, "timeoutPenaltyEnabled": snapshot.TimeoutPenaltyEnabled}
+	summary := map[string]any{"targetType": "account", "targetId": snapshot.AccountID, "model": snapshot.Model, "configRevision": strconv.Itoa(snapshot.ConfigRevision), "policyRevision": strconv.Itoa(snapshot.Revision), "scheduleId": snapshot.ScheduleID}
+	policy := map[string]any{"revision": strconv.Itoa(snapshot.Revision), "threshold": snapshot.Threshold, "action": snapshot.PenaltyAction, "recoveryIntervalMinutes": snapshot.RecoveryIntervalMinutes}
 	requestSummary, _ := json.Marshal(summary)
 	policySnapshot, _ := json.Marshal(policy)
 	provider := snapshot.ProviderCode
 	if strings.TrimSpace(provider) == "" {
 		provider = "unknown"
 	}
-	return RunRecord{ID: runID, SystemAccountID: snapshot.SystemAccountID, ActorSystemAccountID: snapshot.SystemAccountID, ProviderCode: provider, TargetType: "account", TargetID: snapshot.AccountID, AccountID: snapshot.AccountID, Model: snapshot.Model, Profile: snapshot.Profile, TriggerKind: TriggerKindScheduleNow, ScheduleID: snapshot.ScheduleID, ProbeSetVersion: probeSetForProfile(snapshot.Profile), RequestSummary: requestSummary, PolicySnapshot: policySnapshot, StartedAt: time.Now().UTC()}
+	return RunRecord{ID: runID, SystemAccountID: snapshot.SystemAccountID, ActorSystemAccountID: snapshot.SystemAccountID, ProviderCode: provider, TargetType: "account", TargetID: snapshot.AccountID, AccountID: snapshot.AccountID, Model: snapshot.Model, Profile: "standard", TriggerKind: TriggerKindScheduleNow, ScheduleID: snapshot.ScheduleID, ProbeSetVersion: modelcheckprotocol.ProbeSetVersion, RequestSummary: requestSummary, PolicySnapshot: policySnapshot, StartedAt: time.Now().UTC()}
 }
 
 var _ SchedulePenaltyRestorer = (*BusinessRecoveryApplier)(nil)

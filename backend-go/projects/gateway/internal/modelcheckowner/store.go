@@ -54,7 +54,9 @@ var requiredColumns = map[string][]string{
 	},
 	"model_check_runs": {
 		"id", "system_account_id", "actor_system_account_id", "provider_code", "target_type", "target_id", "target_name", "target_owner_system_account_id", "account_id", "group_id", "api_key_id",
-		"model", "profile", "trigger_kind", "schedule_id", "trusted_comparison_enabled", "trusted_comparison_available", "status", "level", "score", "max_score", "message", "request_summary_json", "result_summary_json",
+		// profile 保留（设计 §5.2）：仅供后端历史判别（健康重试信任回放跳过
+		// 历史 quick、详情信任报告合并），新运行写 'standard'。
+		"model", "profile", "trigger_kind", "schedule_id", "status", "level", "score", "max_score", "message", "request_summary_json", "result_summary_json",
 		"policy_snapshot_json", "quality_decision_json", "probe_set_version", "started_at", "trace_id", "quality_health_sync_status", "created_at", "updated_at", "finished_at", "duration_ms", "error_code", "error_message",
 	},
 	"model_check_items": {
@@ -69,8 +71,9 @@ var requiredColumns = map[string][]string{
 		"protocol_status", "evidence_coverage", "created_at", "aggregation_completed_at",
 	},
 	"account_quality_health_hourly": {
+		// profile 列已随 revision 49 删除（设计 §5.2）；健康事实不再携带档位。
 		"account_id", "system_account_id", "provider_code", "stat_hour", "observed_at", "model_check_run_id",
-		"model", "profile", "score", "threshold", "level", "error_code", "error_message", "updated_at",
+		"model", "score", "threshold", "level", "error_code", "error_message", "updated_at",
 	},
 	"model_check_scheduler_tasks": {
 		"id", "kind", "due_at", "claim_owner", "claim_until", "fence_token", "state", "last_error", "completed_at", "payload", "updated_at",
@@ -163,7 +166,7 @@ func (s *Store) ApplyHealthFact(ctx context.Context, fact HealthFact) (bool, err
 	if s == nil || s.db == nil {
 		return false, errors.New("J3b store is not open")
 	}
-	if strings.TrimSpace(fact.AccountID) == "" || strings.TrimSpace(fact.SystemAccountID) == "" || strings.TrimSpace(fact.ProviderCode) == "" || strings.TrimSpace(fact.Model) == "" || strings.TrimSpace(fact.Profile) == "" || strings.TrimSpace(fact.Level) == "" || strings.TrimSpace(fact.StatHour) == "" || strings.TrimSpace(fact.RunID) == "" || fact.ObservedAt.IsZero() || fact.Threshold < 40 || fact.Threshold > 100 || fact.Score < 0 || fact.Score > 100 {
+	if strings.TrimSpace(fact.AccountID) == "" || strings.TrimSpace(fact.SystemAccountID) == "" || strings.TrimSpace(fact.ProviderCode) == "" || strings.TrimSpace(fact.Model) == "" || strings.TrimSpace(fact.Level) == "" || strings.TrimSpace(fact.StatHour) == "" || strings.TrimSpace(fact.RunID) == "" || fact.ObservedAt.IsZero() || fact.Threshold < 40 || fact.Threshold > 100 || fact.Score < 0 || fact.Score > 100 {
 		return false, errors.New("health fact identity is incomplete")
 	}
 	if !validHealthStatHour(fact.StatHour) {
@@ -174,8 +177,8 @@ func (s *Store) ApplyHealthFact(ctx context.Context, fact HealthFact) (bool, err
 	}
 	observed := fact.ObservedAt.UTC().Format(time.RFC3339Nano)
 	table := s.healthTable()
-	query := fmt.Sprintf(`INSERT INTO %s AS target (account_id,system_account_id,provider_code,stat_hour,observed_at,model_check_run_id,model,profile,score,threshold,level,error_code,error_message,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,stat_hour) DO UPDATE SET system_account_id=excluded.system_account_id,provider_code=excluded.provider_code,observed_at=excluded.observed_at,model_check_run_id=excluded.model_check_run_id,model=excluded.model,profile=excluded.profile,score=excluded.score,threshold=excluded.threshold,level=excluded.level,error_code=excluded.error_code,error_message=excluded.error_message,updated_at=excluded.updated_at WHERE excluded.observed_at > target.observed_at OR (excluded.observed_at = target.observed_at AND excluded.model_check_run_id > target.model_check_run_id)`, table)
-	result, err := s.db.ExecContext(ctx, s.bind(query), fact.AccountID, fact.SystemAccountID, fact.ProviderCode, fact.StatHour, observed, fact.RunID, fact.Model, fact.Profile, fact.Score, fact.Threshold, fact.Level, nullable(fact.ErrorCode), nullable(fact.ErrorMessage), time.Now().UTC().Format(time.RFC3339Nano))
+	query := fmt.Sprintf(`INSERT INTO %s AS target (account_id,system_account_id,provider_code,stat_hour,observed_at,model_check_run_id,model,score,threshold,level,error_code,error_message,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,stat_hour) DO UPDATE SET system_account_id=excluded.system_account_id,provider_code=excluded.provider_code,observed_at=excluded.observed_at,model_check_run_id=excluded.model_check_run_id,model=excluded.model,score=excluded.score,threshold=excluded.threshold,level=excluded.level,error_code=excluded.error_code,error_message=excluded.error_message,updated_at=excluded.updated_at WHERE excluded.observed_at > target.observed_at OR (excluded.observed_at = target.observed_at AND excluded.model_check_run_id > target.model_check_run_id)`, table)
+	result, err := s.db.ExecContext(ctx, s.bind(query), fact.AccountID, fact.SystemAccountID, fact.ProviderCode, fact.StatHour, observed, fact.RunID, fact.Model, fact.Score, fact.Threshold, fact.Level, nullable(fact.ErrorCode), nullable(fact.ErrorMessage), time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return false, fmt.Errorf("upsert J3b health fact: %w", err)
 	}
@@ -210,13 +213,13 @@ func (s *Store) ReadHealthFact(ctx context.Context, accountID, statHour string) 
 	if accountID == "" || statHour == "" {
 		return HealthFact{}, false, errors.New("health read scope is incomplete")
 	}
-	query := fmt.Sprintf(`SELECT account_id,system_account_id,stat_hour,model_check_run_id,provider_code,model,profile,observed_at,score,threshold,level,error_code,error_message FROM %s WHERE account_id=? AND stat_hour=?`, s.healthTable())
+	query := fmt.Sprintf(`SELECT account_id,system_account_id,stat_hour,model_check_run_id,provider_code,model,observed_at,score,threshold,level,error_code,error_message FROM %s WHERE account_id=? AND stat_hour=?`, s.healthTable())
 	var fact HealthFact
 	var observed string
 	var errorCode, errorMessage sql.NullString
 	err := s.db.QueryRowContext(ctx, s.bind(query), accountID, statHour).Scan(
 		&fact.AccountID, &fact.SystemAccountID, &fact.StatHour, &fact.RunID, &fact.ProviderCode,
-		&fact.Model, &fact.Profile, &observed, &fact.Score, &fact.Threshold, &fact.Level,
+		&fact.Model, &observed, &fact.Score, &fact.Threshold, &fact.Level,
 		&errorCode, &errorMessage,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -366,6 +369,12 @@ func (s *Store) markHealthSyncRecovery(runID, state string) error {
 	return s.MarkHealthSync(ctx, runID, state)
 }
 
+// HealthSyncRetry 是健康重试扫描读回的运行事实。Profile 保留（设计 §5.2）：
+// 它来自保留列 model_check_runs.profile（store.go 扫描 SQL），是运行时代码
+// 仅存的历史档位判别输入之一（health.go ensureTrustProjection 对历史 quick
+// 跳过信任回放，AC-16），不得当作死字段清理。已退役决策键
+// timeoutCoreUnavailableException 不再读回（超时一律不处罚，unavailable 一律
+// 不处罚）；历史 run 的该键原样保留在 quality_decision_json 中不读。
 type HealthSyncRetry struct {
 	RunID, AccountID, SystemAccountID, ProviderCode, Model, Profile, Level, StatHour, ScheduleID string
 	PolicyRevision, AccountConfigRevision, PenaltyAction                                         string
@@ -374,10 +383,6 @@ type HealthSyncRetry struct {
 	EvidenceFormed, TrustFormed                                                                  bool
 	HardQualityFailure                                                                           bool
 	ScoreAvailable                                                                               bool
-	// TimeoutCoreUnavailableException 从已落库 quality_decision_json 的
-	// timeoutCoreUnavailableException 键读回（finalize 恒写该键）；缺失按
-	// false fail-closed，旧审计键 timeoutPenaltyTriggered=true 不得映射为 true。
-	TimeoutCoreUnavailableException bool
 	// ModelCheckUnverified 从 quality_decision_json 读回；true 表示首发已按
 	// 未验证口径抑制健康事实写入，重试扫描必须跳过（缺失按 false 兼容旧行）。
 	ModelCheckUnverified bool
@@ -466,29 +471,29 @@ func (s *Store) ListHealthSyncRetries(ctx context.Context, limit int) ([]HealthS
 			continue
 		}
 		var decisionFields struct {
-			EvidenceFormed                  bool  `json:"evidenceFormed"`
-			TrustFormed                     bool  `json:"trustFormed"`
-			HardQualityFailure              bool  `json:"hardQualityFailure"`
-			ScoreAvailable                  *bool `json:"scoreAvailable"`
-			TimeoutCoreUnavailableException bool  `json:"timeoutCoreUnavailableException"`
-			ModelCheckUnverified            bool  `json:"modelCheckUnverified"`
-			EnforcementAllowed              *bool `json:"enforcementAllowed"`
+			EvidenceFormed       bool  `json:"evidenceFormed"`
+			TrustFormed          bool  `json:"trustFormed"`
+			HardQualityFailure   bool  `json:"hardQualityFailure"`
+			ScoreAvailable       *bool `json:"scoreAvailable"`
+			ModelCheckUnverified bool  `json:"modelCheckUnverified"`
+			EnforcementAllowed   *bool `json:"enforcementAllowed"`
 		}
 		if err := json.Unmarshal([]byte(decision), &decisionFields); err != nil {
 			rotateSkipped(retry.RunID)
 			continue
 		}
 		retry.HardQualityFailure = decisionFields.HardQualityFailure
-		retry.TimeoutCoreUnavailableException = decisionFields.TimeoutCoreUnavailableException
 		retry.ModelCheckUnverified = decisionFields.ModelCheckUnverified
 		retry.ScoreAvailable = maxScore > 0
 		if decisionFields.ScoreAvailable != nil {
 			retry.ScoreAvailable = *decisionFields.ScoreAvailable
 		}
 		retry.Threshold = int(threshold)
-		// Full/quick both use the same quality-failed formula; auxiliary
-		// evidence formed/trusted no longer gates health or enforcement.
-		qualityFailure := qualityFailureGate(retry.Level, retry.HardQualityFailure, retry.ScoreAvailable, retry.Score, retry.Threshold, retry.TimeoutCoreUnavailableException)
+		// All profiles use the same quality-failed formula; auxiliary evidence
+		// formed/trusted no longer gates health or enforcement. 已退役决策键
+		// timeoutCoreUnavailableException 不读回；历史 run 的 unavailable 恒
+		// 不处罚（qualityFailureGate 对 unavailable 恒 false）。
+		qualityFailure := qualityFailureGate(retry.Level, retry.HardQualityFailure, retry.ScoreAvailable, retry.Score, retry.Threshold)
 		retry.EvidenceFormed, retry.TrustFormed = decisionFields.EvidenceFormed, decisionFields.TrustFormed
 		var policySnapshot struct {
 			Revision                  string `json:"revision"`

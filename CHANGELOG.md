@@ -15,6 +15,9 @@
 - `metadata` 扩展通道收紧为**只新增路径**：任何与规范映射路径同名的键（即使本次请求因未传参数而未写入基础报文，如未传 size 时的 `parameters.size`、未传 seconds 时的 `parameters.duration`；含 `contents`、`generationConfig` 等嵌套路径）一律 400 `metadata_conflict`，不再覆盖既有值。原先依赖 `metadata` 改写规范参数的客户端会开始收到 400；这是计费安全边界（防止低档位请求经 metadata 抬高上游实际工作量而按原快照计费）。
 - 单 IP 并发限制从 `groups.scheduling_policy_json.clientIpConcurrencyLimit` 迁至 `api_keys.client_ip_concurrency_limit`（schema revision 25）；新 Key 默认 `-1`（不限制），不自动继承旧分组值。
 - 非对话媒体统一计价启用（schema revision 26）：`models.media_pricing_json` 为权威价格，媒体行按 `second`/`image`/`call` + 分辨率档结算；未配置 `media_pricing_json` 的媒体行继续 legacy 口径，非法模板按无价处理、不回落静态 legacy 价。历史在途任务有创建时快照按快照结算，无快照回退当前目录（非法则 0 成本 + `usage_missing`）。
+- 模型检测综合计分与单档检测（schema revision 49，2026-12-18 批）：检测档位收敛为单一 `standard`，`quick`/`full` 退役——run、quality-policy 与 quality-schedules 请求体不再接受 `profile`，携带即 400 严格解码拒绝（run 端点文案「模型检测请求体无效」）；「超时处罚」开关退役（`timeoutPenaltyEnabled`/`timeoutCoreUnavailableException`/`timeoutPenaltyTriggered` 三键不再产出、新代码不再读取），超时一律不处罚、`unavailable` 一律不处罚；稳定性/采样统计/可信对比退役（`trustedComparison`/`trustedComparisonAccountId` 请求字段与 `trusted_comparison.*` 检测项删除，`GET model-checks/options` 响应恒为空对象）；`hardAnomaly` 只剩 `modelMismatch`（undeclared/configured）与 `context_tampering`，仅 `undeclared_mismatch` 独立处罚；`high_confidence` 不再产生（上限 `likely`）。
+- 模型检测质量分改综合质量分：`score = max(0, quizScore − auxDeduction)`（`scoreBasis="composite"`），`qualityDecision` 新增 `quizScore`/`auxDeduction`，`resultSummary` 新增 `auxiliaryScore`（合计扣分 ≤ 20，`failed` 扣满、`warning` 扣半）；无题库/题库不可用/全部未判定时不产生质量分，不按阈值处罚也不自动恢复。
+- schema revision 49（`model-check-composite-single-profile`）删除 8 列：`model_quality_policies`/`model_quality_schedules` 的 `profile` 与 `timeout_penalty_enabled`、`account_quality_enforcements.profile`、`account_quality_health_hourly.profile`、`model_check_runs.trusted_comparison_enabled`/`trusted_comparison_available`（`model_check_runs.profile` 保留作历史判别列，新运行写 `standard`）；`BusinessSchemaVersion` 升至 `business-postgres-gateway-v35`。
 
 ### Upgrade notes
 
@@ -24,10 +27,11 @@
 - 启动前先跑 `migrate-key-client-ip-limit --dry-run` 核对 `conflicts`/`needsReview`；存在歧义时先人工收敛，避免 upgrade exit 3。
 - 模型目录共享缓存键版本前缀升至 `v3:`：旧二进制写入的 24h 目录条目既缺 `mediaPricing` 字段、也不包含本批新增的 `paraformer-v2`/隐藏的 `qwen3-asr-flash` 行集，新二进制不再命中；升级后首次查询自动回源装载，旧键按 TTL 自然回收，无需手工清 Redis。
 - 本批无新增 schema revision（HEAD 仍为 revision 26）；升级步骤与上述一致，无额外手工命令。
+- revision 49 批（模型检测综合计分与单档检测）：**必须走 `./deploy.sh upgrade` 停写窗口**（默认 `--phase=all`；停写后按 `DestructiveTargets` 定向备份 5 张宿主表，备份先于 DDL；避开 04:00–07:00 备份窗；单人执行，不得两人同时执行发布脚本），不可滚动 `deploy.sh all`。升级前置（旧代码仍在跑时执行）：停用检查形态为 JSON 的账户（以 Gemini 原生账户为主）的启用中定时计划（或确认发布窗内无此类到期计划），Gemini 验证门通过后再启用。发布前只读预检（须授权，结果脱敏）：`timeout_penalty_enabled=true` 行数、五表 `profile` 分布、隔离中处罚数、`quality_health_sync_status='failed'` 数（按 profile 分组）、JSON 检查形态账户数（按协议面分组并交叉「隔离中/有恢复任务/有启用中计划」）。`maintenance upgrade` 自动执行 revision 49 删列步骤，无必须手工执行的独立命令。发布后验证：`/health` 的 `schemaRevision=49`；`verify-release.sh`；Gemini 原生账户真实一轮标准检测（B1 验证门：请求 11+2N、`protocol_basic`/`protocol_stream` 通过、计分项无 `requestFailure`/`terminalFailure`/`evidenceInsufficient`/`partial`、输出预览非空；任一不满足即暂停发布、保留备份、回到设计交用户裁决）。
 
 ### Rollback
 
-backup-required（revision 25 数据迁移与分组策略单键化不可逆；revision 26 加法列本身可忽略，但同一窗口已包含 revision 25）。
+backup-required（revision 49 删列后旧二进制按 contracts `business-postgres-gateway-v35` 清单 fail-fast，**不可仅回退镜像——回滚 = 恢复升级前停写备份 + 回退 `v2026.12.17` 镜像**；revision 25 数据迁移与分组策略单键化不可逆；revision 26 加法列本身可忽略，但同一窗口已包含 revision 25）。
 
 ### Pre-1.0 behavior notes
 

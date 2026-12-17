@@ -10,7 +10,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -224,7 +223,7 @@ func w14mResolveOK(serverURL string) Resolver {
 }
 
 func w14mQuickRequest() RunRequest {
-	return RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"}
+	return RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"}
 }
 
 // w14mProbeServer 按 prompt 片段返回可定制响应。
@@ -301,36 +300,6 @@ func TestW14MRuntimeHeartbeatRenewalFailure(t *testing.T) {
 	}
 }
 
-func TestW14MRuntimeComparisonRecheckError(t *testing.T) {
-	server := w14mNewProbeServer(t, func(string) (int, string) { return http.StatusOK, w14mOKResponse("gpt-5.6-sol", "OK-MODEL-CHECK") })
-	store, fp := w14mRuntimeDB(t)
-	fp.disarm()
-	var calls atomic.Int32
-	compare := func(context.Context, RunRequest) (Target, error) {
-		if calls.Add(1) > 1 {
-			return Target{}, errors.New("w14m-comparison-boom")
-		}
-		return Target{Endpoint: server.URL, TargetName: "Cmp", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "cmp", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 5, ConfigRevision: "cfg-cmp-1", SourceConfigRevision: "src-cfg-cmp", SourceDispatchRevision: 6}, nil
-	}
-	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: w14mFrozenNow, Resolve: func(context.Context, RunRequest) (Target, error) {
-		target, err := w14mResolveOK(server.URL)(context.Background(), RunRequest{})
-		target.ProviderCode = "openai"
-		target.ProviderProtocolProfileID = "profile_openai_openai_v1"
-		return target, err
-	}, ResolveComparison: compare}
-	request := w14mQuickRequest()
-	request.TrustedComparison = true
-	request.TrustedComparisonAccountID = "acct-cmp"
-	request.TrustedComparisonSystemAccountID = "sys"
-	request.TrustedComparisonConfigRevision = "cfg-cmp-1"
-	request.TrustedComparisonDispatchRevision = 5
-	request.TrustedComparisonSourceConfigRevision = "src-cfg-cmp"
-	request.TrustedComparisonSourceDispatchRevision = 6
-	if _, err := runtime.Run(context.Background(), request); err == nil || !strings.Contains(err.Error(), "resolve J3b trusted comparison after claim") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 func TestW14MRuntimeNegativeDurationClamp(t *testing.T) {
 	server := w14mNewProbeServer(t, func(string) (int, string) { return http.StatusOK, w14mOKResponse("gpt-5.6-sol", "OK-MODEL-CHECK") })
 	store, fp := w14mRuntimeDB(t)
@@ -354,15 +323,13 @@ func TestW14MRuntimeNegativeDurationClamp(t *testing.T) {
 	}
 }
 
-// ---- runtime：全档（full）运行变体 ----
+// ---- runtime：标准档运行变体（full/quick 双档已退役） ----
 
 func w14mFullRequest() RunRequest {
-	request := w14mQuickRequest()
-	request.Profile = "full"
-	return request
+	return w14mQuickRequest()
 }
 
-func TestW14MRuntimeFullProfileModelCheckUnverified(t *testing.T) {
+func TestW14MRuntimeModelCheckUnverified(t *testing.T) {
 	// 基础探针拿到非 200（重试边界耗尽）→ 证据标记 terminalFailure，
 	// RunSuite 仍返回 nil 错误 → 运行完成但 modelCheckUnverified=true。
 	server := w14mNewProbeServer(t, func(string) (int, string) { return http.StatusInternalServerError, `{"error":"w14m-down"}` })
@@ -382,7 +349,7 @@ func TestW14MRuntimeFullProfileModelCheckUnverified(t *testing.T) {
 	if !ok || data["modelCheckUnverified"] != true {
 		t.Fatalf("data=%v，want modelCheckUnverified=true", result.Data)
 	}
-	// 非快速档必须已写入观察与 trust 投影。
+	// 运行必须已写入观察与 trust 投影（单档契约下无条件执行）。
 	var count int
 	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE run_id=?`), result.RunID).Scan(&count); err != nil || count == 0 {
 		t.Fatalf("observations=%d err=%v", count, err)
@@ -392,7 +359,7 @@ func TestW14MRuntimeFullProfileModelCheckUnverified(t *testing.T) {
 	}
 }
 
-func TestW14MRuntimeFullProfileUndeclaredMismatch(t *testing.T) {
+func TestW14MRuntimeUndeclaredMismatch(t *testing.T) {
 	// 基础探针成功但响应 model 与请求不一致 → 未声明漂移硬失败。
 	server := w14mNewProbeServer(t, func(body string) (int, string) {
 		if strings.Contains(body, "OK-MODEL-CHECK") {
@@ -417,7 +384,7 @@ func TestW14MRuntimeFullProfileUndeclaredMismatch(t *testing.T) {
 	}
 }
 
-func TestW14MRuntimeFullProfileStoreArms(t *testing.T) {
+func TestW14MRuntimeStoreArms(t *testing.T) {
 	down := func(t *testing.T) (*httptest.Server, *Store, *w14mFailpoint) {
 		t.Helper()
 		server := w14mNewProbeServer(t, func(string) (int, string) { return http.StatusInternalServerError, `{"error":"w14m-down"}` })

@@ -21,8 +21,8 @@ func wbBusinessQualityDDL(t *testing.T) []string {
 		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,credentials_encrypted TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,name TEXT,status TEXT NOT NULL DEFAULT 'active')`,
 		`CREATE TABLE group_accounts (account_id TEXT,system_account_id TEXT,local_fallback_enabled INTEGER,local_super_priority_enabled INTEGER,enabled INTEGER,updated_at TEXT)`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,protocol_surface_code TEXT,base_url TEXT,enabled INTEGER)`,
-		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,profile TEXT,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,enabled INTEGER,revision INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT,custom_question_ids TEXT,UNIQUE(system_account_id,account_id))`,
+		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,revision INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT,custom_question_ids TEXT,UNIQUE(system_account_id,account_id))`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,state TEXT,action TEXT,recovery_due_at TEXT)`,
 		// v27：支持项自持 (upstream_model,match_mode)，映射以 target_supported_model_id
 		// 复合外键指向支持项；计划校验读 exact 支持项，不再触碰 models 目录表。
@@ -48,7 +48,7 @@ func TestWBBusinessQualityManagerCRUDContract(t *testing.T) {
 	ctx := context.Background()
 	t.Run("default policy without row", func(t *testing.T) {
 		view, err := manager.Policy(ctx, "sys")
-		if err != nil || view.Revision != 0 || view.PenaltyThreshold != 70 || view.Profile != "quick" {
+		if err != nil || view.Revision != 0 || view.PenaltyThreshold != 70 {
 			t.Fatalf("默认策略 view=%+v err=%v", view, err)
 		}
 	})
@@ -74,25 +74,25 @@ func TestWBBusinessQualityManagerCRUDContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		same := view.Profile
-		patched, err := manager.PatchPolicy(ctx, "sys", QualityPolicyPatch{ExpectedRevision: 1, Profile: &same})
+		same := view.PenaltyThreshold
+		patched, err := manager.PatchPolicy(ctx, "sys", QualityPolicyPatch{ExpectedRevision: 1, PenaltyThreshold: &same})
 		if err != nil || patched.Revision != 1 {
 			t.Fatalf("无变化修订必须原样返回: view=%+v err=%v", patched, err)
 		}
 	})
-	schedule, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10})
+	schedule, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10})
 	if err != nil || !strings.HasPrefix(schedule.ID, "mqs-") || schedule.Revision != 1 {
 		t.Fatalf("创建定时检查 view=%+v err=%v", schedule, err)
 	}
 	t.Run("duplicate schedule rejected", func(t *testing.T) {
-		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "已存在") {
+		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "已存在") {
 			t.Fatalf("重复配置必须拒绝: err=%v", err)
 		}
 	})
 	t.Run("schedule for unsupported account rejected", func(t *testing.T) {
 		w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,health_check_connection_id,name) VALUES ('acct-2','sys','gpt','conn-acct-2','Account 2')`)
 		w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-2','acct-2','gpt_openai_v1','https://quality.invalid/v1',1)`)
-		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "missing", Model: "gpt-5.6-sol", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不存在") {
+		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "missing", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不存在") {
 			t.Fatalf("缺失账户必须拒绝: err=%v", err)
 		}
 	})
@@ -151,33 +151,27 @@ func TestWBBusinessQualityManagerCRUDContract(t *testing.T) {
 			t.Fatal("非法间隔必须拒绝")
 		}
 		// 2026-10-11 下限收紧：5 分钟为最低档，patch 校验必须放行。
-		if err := validateSchedulePatch(QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: ptrInt(5), Profile: ptrString("quick"), PenaltyThreshold: ptrInt(70), PenaltyAction: ptrString("fallback"), RecoveryIntervalMinutes: ptrInt(10)}); err != nil {
+		if err := validateSchedulePatch(QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: ptrInt(5), PenaltyThreshold: ptrInt(70), PenaltyAction: ptrString("fallback"), RecoveryIntervalMinutes: ptrInt(10)}); err != nil {
 			t.Fatalf("interval=5 必须合法: %v", err)
 		}
-		if err := validateSchedulePatch(QualitySchedulePatch{ExpectedRevision: 1, Profile: ptrString("fast")}); err == nil {
-			t.Fatal("非法 profile 必须拒绝")
-		}
 		for name, input := range map[string]QualityScheduleInput{
-			"missing account":    {Model: "m", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
-			"zero interval":      {AccountID: "acct", Model: "m", IntervalMinutes: 0, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
-			"interval above max": {AccountID: "acct", Model: "m", IntervalMinutes: 10081, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
-			"bad values":         {AccountID: "acct", Model: "m", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 10, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"missing account":    {Model: "m", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"zero interval":      {AccountID: "acct", Model: "m", IntervalMinutes: 0, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"interval above max": {AccountID: "acct", Model: "m", IntervalMinutes: 10081, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"bad values":         {AccountID: "acct", Model: "m", IntervalMinutes: 60, PenaltyThreshold: 10, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
 		} {
 			if err := validateSchedule(input); err == nil {
 				t.Fatalf("%s 必须拒绝", name)
 			}
 		}
 		// 创建校验同样接受 5 分钟最低档。
-		if err := validateSchedule(QualityScheduleInput{AccountID: "acct", Model: "m", IntervalMinutes: 5, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err != nil {
+		if err := validateSchedule(QualityScheduleInput{AccountID: "acct", Model: "m", IntervalMinutes: 5, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err != nil {
 			t.Fatalf("interval=5 创建校验必须合法: %v", err)
 		}
-		if err := validateQualityValues("fast", 70, "fallback", 10); err == nil {
-			t.Fatal("非法 profile 必须拒绝")
-		}
-		if err := validateQualityValues("quick", 70, "bogus", 10); err == nil {
+		if err := validateQualityValues(70, "bogus", 10); err == nil {
 			t.Fatal("非法 action 必须拒绝")
 		}
-		if err := validateQualityValues("quick", 70, "fallback", 9); err == nil {
+		if err := validateQualityValues(70, "fallback", 9); err == nil {
 			t.Fatal("非法恢复周期必须拒绝")
 		}
 	})
@@ -310,9 +304,9 @@ func ctx2() context.Context { return context.Background() }
 func TestWBBusinessEnforcementApplierPolicyAndFences(t *testing.T) {
 	ddl := []string{
 		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,status TEXT,config_revision INTEGER,fallback_enabled INTEGER,super_priority_enabled INTEGER,deleted_at TEXT,schedulable INTEGER,last_error_code TEXT,last_error_message TEXT,updated_at TEXT)`,
-		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT UNIQUE,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,config_source TEXT,config_source_id TEXT,policy_revision INTEGER,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_model TEXT,account_config_revision INTEGER,before_status TEXT,after_status TEXT,fallback_was_enabled INTEGER,super_priority_was_enabled INTEGER,started_at TEXT,recovery_due_at TEXT,created_at TEXT,updated_at TEXT,cleared_at TEXT)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,revision INTEGER,profile TEXT,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,model TEXT,custom_question_ids TEXT)`,
-		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
+		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT UNIQUE,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,config_source TEXT,config_source_id TEXT,policy_revision INTEGER,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_model TEXT,account_config_revision INTEGER,before_status TEXT,after_status TEXT,fallback_was_enabled INTEGER,super_priority_was_enabled INTEGER,started_at TEXT,recovery_due_at TEXT,created_at TEXT,updated_at TEXT,cleared_at TEXT)`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,revision INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,model TEXT,custom_question_ids TEXT)`,
+		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT)`,
 		`CREATE TABLE group_accounts (system_account_id TEXT,group_id TEXT,account_id TEXT,account_authorization_id TEXT,local_priority INTEGER,local_super_priority_enabled INTEGER,local_fallback_enabled INTEGER,enabled INTEGER,created_at TEXT,updated_at TEXT)`,
 	}
 	open := func(t *testing.T) (*sql.DB, *BusinessEnforcementApplier) {
@@ -360,15 +354,14 @@ func TestWBBusinessEnforcementApplierPolicyAndFences(t *testing.T) {
 	})
 	t.Run("policy snapshot must match defaults", func(t *testing.T) {
 		db, applier := open(t)
-		if _, err := db.Exec(`INSERT INTO model_quality_policies VALUES ('sys',3,'full',1,80,'quality_isolate',20,FALSE,NULL)`); err != nil {
+		if _, err := db.Exec(`INSERT INTO model_quality_policies VALUES ('sys',3,1,80,'quality_isolate',20,NULL)`); err != nil {
 			t.Fatal(err)
 		}
-		input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-1", Action: "fallback", Threshold: 70, Score: 20, ScoreAvailable: true, RecoveryIntervalMinutes: 10, PolicyRevision: "0", AccountConfigRevision: "4", Profile: "quick"}
+		input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-1", Action: "fallback", Threshold: 70, Score: 20, ScoreAvailable: true, RecoveryIntervalMinutes: 10, PolicyRevision: "0", AccountConfigRevision: "4"}
 		if _, err := applier.Apply(ctx2(), input); err == nil || !strings.Contains(err.Error(), "configuration is stale") {
 			t.Fatalf("策略漂移必须失败: err=%v", err)
 		}
 		matched := input
-		matched.Profile = "full"
 		matched.Action = "quality_isolate"
 		matched.Threshold = 80
 		matched.RecoveryIntervalMinutes = 20
@@ -408,7 +401,7 @@ func TestWBBusinessEnforcementApplierPolicyAndFences(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-1", Action: "fallback", Threshold: 70, Score: 20, ScoreAvailable: true, RecoveryIntervalMinutes: 10, PolicyRevision: "0", AccountConfigRevision: "4", Profile: "quick"}
+				input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-1", Action: "fallback", Threshold: 70, Score: 20, ScoreAvailable: true, RecoveryIntervalMinutes: 10, PolicyRevision: "0", AccountConfigRevision: "4"}
 				_, err := applier.Apply(ctx2(), input)
 				if tc.account == "" {
 					if err == nil || !strings.Contains(err.Error(), tc.need) {
@@ -429,10 +422,10 @@ func TestWBBusinessEnforcementApplierPolicyAndFences(t *testing.T) {
 				if _, err := db.Exec(`INSERT INTO accounts VALUES ('acct','sys','active',4,0,1,NULL,1,NULL,NULL,NULL)`); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := db.Exec(`INSERT INTO model_quality_policies VALUES ('sys',0,'quick',1,70,?,10,FALSE,NULL)`, action); err != nil {
+				if _, err := db.Exec(`INSERT INTO model_quality_policies VALUES ('sys',0,1,70,?,10,NULL)`, action); err != nil {
 					t.Fatal(err)
 				}
-				input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-1", Action: action, Threshold: 70, Score: 20, ScoreAvailable: true, RecoveryIntervalMinutes: 10, PolicyRevision: "0", AccountConfigRevision: "4", Profile: "quick"}
+				input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-1", Action: action, Threshold: 70, Score: 20, ScoreAvailable: true, RecoveryIntervalMinutes: 10, PolicyRevision: "0", AccountConfigRevision: "4"}
 				if _, err := applier.Apply(ctx2(), input); err != nil {
 					t.Fatalf("%s 执行失败: %v", action, err)
 				}
@@ -458,7 +451,7 @@ func TestWBBusinessEnforcementApplierPolicyAndFences(t *testing.T) {
 		if _, err := db.Exec(`INSERT INTO account_quality_enforcements (account_id,system_account_id,enforcement_id,generation,state,action,trigger_run_id,policy_revision,account_config_revision) VALUES ('acct','sys','old',1,'active','quality_isolate','run-old',0,4)`); err != nil {
 			t.Fatal(err)
 		}
-		input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-2", Action: "fallback", Threshold: 70, Score: 20, ScoreAvailable: true, RecoveryIntervalMinutes: 10, PolicyRevision: "0", AccountConfigRevision: "5", Profile: "quick"}
+		input := QualityEnforcement{AccountID: "acct", SystemAccountID: "sys", RunID: "run-2", Action: "fallback", Threshold: 70, Score: 20, ScoreAvailable: true, RecoveryIntervalMinutes: 10, PolicyRevision: "0", AccountConfigRevision: "5"}
 		if _, err := applier.Apply(ctx2(), input); err == nil || !strings.Contains(err.Error(), "revision is stale") {
 			t.Fatalf("历史执行后的陈旧修订必须拒绝: err=%v", err)
 		}
@@ -624,7 +617,7 @@ func TestWBSourceResolverAdapter(t *testing.T) {
 func TestWBRunRejectsDriftAfterClaim(t *testing.T) {
 	store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, j3bRuntimeFixtureDDLs())}
 	defer store.Close()
-	request := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"}
+	request := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"}
 	target := func(endpoint string) Target {
 		return Target{Endpoint: endpoint, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1, ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1"}
 	}
@@ -640,35 +633,5 @@ func TestWBRunRejectsDriftAfterClaim(t *testing.T) {
 			t.Fatalf("claim 后解析失败必须报错: err=%v", err)
 		}
 	})
-	t.Run("trusted comparison drifts after claim", func(t *testing.T) {
-		var calls atomic.Int64
-		comparison := target("https://comparison.example")
-		comparison.UpstreamModel = "gpt-5.6-sol"
-		comparison.ConfigRevision = "cfg-2"
-		comparison.DispatchRevision = 2
-		comparison.SourceConfigRevision = "src-2"
-		comparison.SourceDispatchRevision = 3
-		runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
-			Store: store, OwnerID: "wb-drift",
-			Resolve: func(context.Context, RunRequest) (Target, error) { return target("https://stable.example"), nil },
-			ResolveComparison: func(context.Context, RunRequest) (Target, error) {
-				if calls.Add(1) > 1 {
-					comparison.Endpoint = "https://rotated.example"
-				}
-				return comparison, nil
-			},
-		}
-		comparisonRequest := request
-		comparisonRequest.Profile = "full"
-		comparisonRequest.TrustedComparison = true
-		comparisonRequest.TrustedComparisonAccountID = "cmp"
-		comparisonRequest.TrustedComparisonSystemAccountID = "sys2"
-		comparisonRequest.TrustedComparisonConfigRevision = "cfg-2"
-		comparisonRequest.TrustedComparisonDispatchRevision = 2
-		comparisonRequest.TrustedComparisonSourceConfigRevision = "src-2"
-		comparisonRequest.TrustedComparisonSourceDispatchRevision = 3
-		if _, err := runtime.Run(context.Background(), comparisonRequest); err == nil || !strings.Contains(err.Error(), "trusted comparison changed after claim") {
-			t.Fatalf("可信对比漂移必须报错: err=%v", err)
-		}
-	})
+	// 可信对比随 2026-12-18 单档契约退役，claim 后对比漂移子测试删除。
 }

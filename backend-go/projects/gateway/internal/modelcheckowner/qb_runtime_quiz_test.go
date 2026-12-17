@@ -135,10 +135,11 @@ func TestBuildCustomQuizSummary(t *testing.T) {
 	}
 }
 
-// TestBuildCustomQuizSummaryTimeoutPenalty 钉死超时处罚开启时题库小计的口径：
-// 题库超时项不再因 skipped/excluded 豁免，按失败计入已判定题与分母；关闭时
-// 维持未判定语义。
-func TestBuildCustomQuizSummaryTimeoutPenalty(t *testing.T) {
+// TestBuildCustomQuizSummaryTimeoutNeverPenalized 钉死超时处罚退役后的题库
+// 小计口径（设计 §4.6，AC-07）：超时一律不处罚——题库请求失败/超时项保持
+// 未判定语义（不计入已判定题与分母），TimeoutPenalized/WithTimeoutPenalty
+// 口径已随 revision 49 删除。
+func TestBuildCustomQuizSummaryTimeoutNeverPenalized(t *testing.T) {
 	evaluations := []modelcheckprobe.Evaluation{
 		{Kind: "custom_quiz", Status: "passed", Evidence: map[string]any{"questionId": "q1", "verdict": "pass", "reason": "通过"}},
 		{Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{
@@ -146,13 +147,9 @@ func TestBuildCustomQuizSummaryTimeoutPenalty(t *testing.T) {
 			"evidenceInsufficient": true, "terminalFailure": true, "error": "J3b probe timed out",
 		}},
 	}
-	off, _ := buildCustomQuizSummaryWithTimeoutPenalty(evaluations, true, false)
-	if off.Score == nil || *off.Score != 100 || off.JudgedCount != 1 || off.UnjudgedCount != 1 || off.TimeoutPenalizedUnjudgedCount != 0 || !off.ScoreAvailable || off.ScoreComplete {
-		t.Fatalf("timeout penalty off score=%v judged=%d unjudged=%d penalized=%d available=%v complete=%v, want 100/1/1/0/true/false", off.Score, off.JudgedCount, off.UnjudgedCount, off.TimeoutPenalizedUnjudgedCount, off.ScoreAvailable, off.ScoreComplete)
-	}
-	on, _ := buildCustomQuizSummaryWithTimeoutPenalty(evaluations, true, true)
-	if on.Score == nil || *on.Score != 50 || on.JudgedCount != 2 || on.PassedCount != 1 || on.FailedCount != 1 || on.UnjudgedCount != 0 || on.TimeoutPenalizedUnjudgedCount != 1 || !on.ScoreAvailable || !on.ScoreComplete {
-		t.Fatalf("timeout penalty on score=%v judged=%d passed=%d failed=%d unjudged=%d penalized=%d available=%v complete=%v, want 50/2/1/1/0/1/true/true", on.Score, on.JudgedCount, on.PassedCount, on.FailedCount, on.UnjudgedCount, on.TimeoutPenalizedUnjudgedCount, on.ScoreAvailable, on.ScoreComplete)
+	summary, present := buildCustomQuizSummaryWithConfig(evaluations, true, 2)
+	if !present || summary.Score == nil || *summary.Score != 100 || summary.JudgedCount != 1 || summary.PassedCount != 1 || summary.FailedCount != 0 || summary.UnjudgedCount != 1 || !summary.ScoreAvailable || summary.ScoreComplete {
+		t.Fatalf("timeout never penalized summary=%+v, want score=100 judged=1 passed=1 failed=0 unjudged=1 available=true complete=false", summary)
 	}
 }
 
@@ -240,17 +237,17 @@ func TestBuildCustomQuizSummarySkipReason(t *testing.T) {
 	if summary.SkipReason != "prior_terminal_failure" {
 		t.Fatalf("terminal skip reason=%q", summary.SkipReason)
 	}
-	// Trusted-comparison and comparison-family terminals are diagnostic, not
-	// target-suite truncation; they must not claim the quiz was skipped by a
-	// prior terminal failure either.
+	// 可信对比随单档契约退役：目标套件内不再存在「携带 terminalFailure 但不
+	// 终止运行」的项；任何 terminal（含退役族残留形态）一律按
+	// prior_terminal_failure 口径，不得回落 not_reached。
 	for _, kind := range []string{"trusted_comparison.protocol_basic", "comparison", "distribution_similarity"} {
 		diagnosticTerminal := modelcheckprobe.Evaluation{
 			Kind: kind, Status: "skipped",
 			Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"},
 		}
 		summary, _ = buildCustomQuizSummary([]modelcheckprobe.Evaluation{diagnosticTerminal}, true)
-		if summary.SkipReason != "not_reached" {
-			t.Fatalf("%s terminal skip reason=%q, want not_reached", kind, summary.SkipReason)
+		if summary.SkipReason != "prior_terminal_failure" {
+			t.Fatalf("%s terminal skip reason=%q, want prior_terminal_failure", kind, summary.SkipReason)
 		}
 	}
 	// Configured-but-not-executed without a usable terminal clue stays generic.
@@ -362,7 +359,7 @@ func TestQBRuntimeRunsCustomQuizFamily(t *testing.T) {
 		{ID: "q2", Title: "题二", Question: "QUESTION-TWO：天空颜色", ReferenceAnswer: "蓝色"},
 	})
 	var events []ProgressEvent
-	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1", "q2"}}, func(event ProgressEvent) {
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1", "q2"}}, func(event ProgressEvent) {
 		events = append(events, event)
 	})
 	if err != nil || result.Status != string(RunCompleted) {
@@ -500,7 +497,7 @@ func TestQBRuntimeRunCompletedCarriesQuizSkipReason(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"boom"}`))
 	})
 	var completed map[string]any
-	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1"}}, func(event ProgressEvent) {
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1"}}, func(event ProgressEvent) {
 		if event.Kind == "run_completed" {
 			completed, _ = event.Data.(map[string]any)
 		}
@@ -544,7 +541,7 @@ func TestQBRuntimeQuizTerminalEventExplainsNoVerdict(t *testing.T) {
 		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
 	})
 	var events []ProgressEvent
-	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1"}}, func(event ProgressEvent) {
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1"}}, func(event ProgressEvent) {
 		events = append(events, event)
 	})
 	if err != nil || result.Status != string(RunCompleted) {
@@ -612,7 +609,7 @@ func TestQBRuntimeMultiQuestionPartialTerminal(t *testing.T) {
 		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
 	})
 	var events []ProgressEvent
-	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1", "q2"}}, func(event ProgressEvent) {
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1", "q2"}}, func(event ProgressEvent) {
 		events = append(events, event)
 	})
 	if err != nil || result.Status != string(RunCompleted) {
@@ -713,7 +710,7 @@ func TestQBRuntimeThreeQuestionPartialTerminalCountsUnattempted(t *testing.T) {
 		}
 	})
 	var events []ProgressEvent
-	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1", "q2", "q3"}}, func(event ProgressEvent) {
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1", "q2", "q3"}}, func(event ProgressEvent) {
 		events = append(events, event)
 	})
 	if err != nil || result.Status != string(RunCompleted) {
@@ -770,7 +767,7 @@ func TestQBRuntimeThreeQuestionPartialTerminalCountsUnattempted(t *testing.T) {
 // resultSummary 不含 customQuiz 键（前端按可缺失容错）。
 func TestQBRuntimeUnconfiguredOmitsCustomQuiz(t *testing.T) {
 	runtime, store := qbQuizRuntimeFixture(t, []modelcheckprobe.QuizQuestion{{ID: "q1", Title: "题一", Question: "QUESTION-ONE", ReferenceAnswer: "2"}})
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual"})
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual"})
 	if err != nil || result.Status != string(RunCompleted) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -789,7 +786,7 @@ func TestQBRuntimeUnconfiguredOmitsCustomQuiz(t *testing.T) {
 // 的 payload 字段），失效 id 被过滤后仍产出 skipped unavailable 项。
 func TestQBRuntimeScheduledCarriesFrozenQuestions(t *testing.T) {
 	runtime, store := qbQuizRuntimeFixture(t, nil)
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "sys", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "1", TriggerKind: "scheduled", ScheduleID: "sch-1", CustomQuestionIds: []string{"deleted-question"}})
+	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "sys", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "1", TriggerKind: "scheduled", ScheduleID: "sch-1", CustomQuestionIds: []string{"deleted-question"}})
 	if err != nil || result.Status != string(RunCompleted) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}

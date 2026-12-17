@@ -82,7 +82,8 @@ func customQuizAwareItemKey(evaluation modelcheckprobe.Evaluation) string {
 // verdict 取 passed/failed/unavailable，reason 与证据一致（中文）。reason
 // 组装前提：纯请求失败证据（quizRequestFailureEvaluation 生成）没有 reason
 // 键，reason 由 error/重试证据现场翻译为"请求未完成：…"；reason 非空时永远
-// 优先。超时按失败计入的题 timeoutPenalized=true 且不再排除计分；家族终止前
+// 优先。超时固定口径（设计 §4.4，D3 已裁决）：超时题一律不计入分母
+// （excludedFromScoring=true），不再有 timeoutPenalized 字段；家族终止前
 // 已判题保留 verdict/reason，只追加 familyTerminal/evidenceInsufficient；
 // 终止后的未尝试题 unattempted=true 且 excludedFromScoring=true。
 type quizAggregateItem struct {
@@ -91,7 +92,6 @@ type quizAggregateItem struct {
 	Verdict             string `json:"verdict"`
 	Reason              string `json:"reason"`
 	ExcludedFromScoring bool   `json:"excludedFromScoring"`
-	TimeoutPenalized    bool   `json:"timeoutPenalized,omitempty"`
 	FamilyTerminal      bool   `json:"familyTerminal,omitempty"`
 	Unattempted         bool   `json:"unattempted,omitempty"`
 }
@@ -100,35 +100,30 @@ type quizAggregateItem struct {
 // { enabled, executed, scoreAvailable, scoreComplete, configuredCount,
 //
 //	judgedCount, passedCount, failedCount, unjudgedCount,
-//	timeoutPenalizedUnjudgedCount, score:number|null, skipReason?, items[] }。
+//	score:number|null, skipReason?, items[] }。
 //
-// 题库是唯一质量分来源：每题等权，score=round(100*passed/judged)，无分时
+// 题库是综合分的题库分来源：每题等权，score=round(100*passed/judged)，无分时
 // score 为 JSON null（不省略）。
 type quizAggregate struct {
-	Enabled                       bool                `json:"enabled"`
-	Executed                      bool                `json:"executed"`
-	ScoreAvailable                bool                `json:"scoreAvailable"`
-	ScoreComplete                 bool                `json:"scoreComplete"`
-	ConfiguredCount               int                 `json:"configuredCount"`
-	JudgedCount                   int                 `json:"judgedCount"`
-	PassedCount                   int                 `json:"passedCount"`
-	FailedCount                   int                 `json:"failedCount"`
-	UnjudgedCount                 int                 `json:"unjudgedCount"`
-	TimeoutPenalizedUnjudgedCount int                 `json:"timeoutPenalizedUnjudgedCount"`
-	Score                         *int                `json:"score"`
-	SkipReason                    string              `json:"skipReason,omitempty"`
-	Items                         []quizAggregateItem `json:"items"`
+	Enabled         bool                `json:"enabled"`
+	Executed        bool                `json:"executed"`
+	ScoreAvailable  bool                `json:"scoreAvailable"`
+	ScoreComplete   bool                `json:"scoreComplete"`
+	ConfiguredCount int                 `json:"configuredCount"`
+	JudgedCount     int                 `json:"judgedCount"`
+	PassedCount     int                 `json:"passedCount"`
+	FailedCount     int                 `json:"failedCount"`
+	UnjudgedCount   int                 `json:"unjudgedCount"`
+	Score           *int                `json:"score"`
+	SkipReason      string              `json:"skipReason,omitempty"`
+	Items           []quizAggregateItem `json:"items"`
 }
 
 // buildCustomQuizSummary 兼容既有调用：配置题数由题项去重推导（同 questionId
 // 只算一题；无 questionId 的单项按一题计）。运行时必须使用显式
 // buildCustomQuizSummaryWithConfig，把冻结的配置题数传进来。
 func buildCustomQuizSummary(evaluations []modelcheckprobe.Evaluation, quizRequested bool) (quizAggregate, bool) {
-	return buildCustomQuizSummaryWithTimeoutPenalty(evaluations, quizRequested, false)
-}
-
-func buildCustomQuizSummaryWithTimeoutPenalty(evaluations []modelcheckprobe.Evaluation, quizRequested bool, timeoutPenalty bool) (quizAggregate, bool) {
-	return buildCustomQuizSummaryWithConfig(evaluations, quizRequested, inferConfiguredQuizCount(evaluations), timeoutPenalty)
+	return buildCustomQuizSummaryWithConfig(evaluations, quizRequested, inferConfiguredQuizCount(evaluations))
 }
 
 func inferConfiguredQuizCount(evaluations []modelcheckprobe.Evaluation) int {
@@ -156,29 +151,28 @@ func inferConfiguredQuizCount(evaluations []modelcheckprobe.Evaluation) int {
 // 第二返回值为 false 表示本次运行未配置题库（家族未执行），调用方不得写
 // customQuiz 键。
 //
-// 计分口径（judged/passed/failed/score/scoreComplete/timeoutPenalized）唯一
-// 事实源是 modelcheckprobe.AggregateQuizWithConfigured；本函数只做展示字段
+// 计分口径（judged/passed/failed/score/scoreComplete/excluded）唯一事实源是
+// modelcheckprobe.AggregateQuizWithConfigured；本函数只做展示字段
 // （verdict/reason/title）与 skipReason 组装，不再自行重算分数。
-func buildCustomQuizSummaryWithConfig(evaluations []modelcheckprobe.Evaluation, quizRequested bool, configuredCount int, timeoutPenalty bool) (quizAggregate, bool) {
+func buildCustomQuizSummaryWithConfig(evaluations []modelcheckprobe.Evaluation, quizRequested bool, configuredCount int) (quizAggregate, bool) {
 	if !quizRequested {
 		return quizAggregate{}, false
 	}
 	if configuredCount < 0 {
 		configuredCount = 0
 	}
-	scoring := modelcheckprobe.AggregateQuizWithConfigured(evaluations, timeoutPenalty, configuredCount)
+	scoring := modelcheckprobe.AggregateQuizWithConfigured(evaluations, configuredCount)
 	aggregate := quizAggregate{
-		Enabled:                       true,
-		Executed:                      scoring.Judged > 0,
-		ScoreAvailable:                scoring.ScoreAvailable,
-		ScoreComplete:                 scoring.ScoreComplete,
-		ConfiguredCount:               scoring.Configured,
-		JudgedCount:                   scoring.Judged,
-		PassedCount:                   scoring.Passed,
-		FailedCount:                   scoring.Failed,
-		UnjudgedCount:                 scoring.Unjudged,
-		TimeoutPenalizedUnjudgedCount: scoring.TimeoutPenalized,
-		Items:                         []quizAggregateItem{},
+		Enabled:         true,
+		Executed:        scoring.Judged > 0,
+		ScoreAvailable:  scoring.ScoreAvailable,
+		ScoreComplete:   scoring.ScoreComplete,
+		ConfiguredCount: scoring.Configured,
+		JudgedCount:     scoring.Judged,
+		PassedCount:     scoring.Passed,
+		FailedCount:     scoring.Failed,
+		UnjudgedCount:   scoring.Unjudged,
+		Items:           []quizAggregateItem{},
 	}
 	if scoring.ScoreAvailable {
 		score := scoring.Score
@@ -219,15 +213,9 @@ func buildCustomQuizSummaryWithConfig(evaluations []modelcheckprobe.Evaluation, 
 			item.FamilyTerminal, _ = evaluation.Evidence["familyTerminal"].(bool)
 			item.Unattempted, _ = evaluation.Evidence["unattempted"].(bool)
 		}
-		// 计分态（排除/超时按失败计入）由聚合唯一事实源给出；展示 verdict
-		// 保留证据原文，便于历史与诊断阅读。
-		if decision.TimeoutPenalized {
-			item.Verdict = "failed"
-			item.ExcludedFromScoring = false
-			item.TimeoutPenalized = true
-		} else {
-			item.ExcludedFromScoring = decision.Excluded
-		}
+		// 计分态（排除：未尝试/请求失败/超时终态一律不计入分母，设计 §4.4）
+		// 由聚合唯一事实源给出；展示 verdict 保留证据原文，便于历史与诊断阅读。
+		item.ExcludedFromScoring = decision.Excluded
 		aggregate.Items = append(aggregate.Items, item)
 	}
 	if scoring.Unavailable {
@@ -242,10 +230,9 @@ func buildCustomQuizSummaryWithConfig(evaluations []modelcheckprobe.Evaluation, 
 }
 
 // hasTerminalEvaluation reports whether any evaluation belongs to a terminal
-// that actually truncated the target suite. Trusted-comparison and comparison-
-// family failures are diagnostic evidence and never stop the run, so they
-// cannot explain why the quiz was skipped (same predicate as the progress
-// terminal contract).
+// that actually truncated the target suite. 可信对比随单档契约退役后，目标
+// 套件内不再存在「携带 terminalFailure 但不终止运行」的项，判定与 progress
+// 终态契约（progressTerminalStopsRun）同一谓词：任何 terminal 一律算数。
 func hasTerminalEvaluation(evaluations []modelcheckprobe.Evaluation) bool {
 	for _, evaluation := range evaluations {
 		if terminal, _ := evaluation.Evidence["terminalFailure"].(bool); terminal && progressTerminalStopsRun(evaluation) {

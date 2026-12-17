@@ -103,25 +103,6 @@
             @update:value="handleModelValueUpdate"
           />
         </div>
-        <div class="model-checks-drawer-field">
-          <span class="model-checks-drawer-label">可信对比账户（可选）</span>
-          <AccountSelect
-            :value="trustedComparisonAccountId"
-            :selected-account="selectedComparisonAccount"
-            show-search
-            allow-clear
-            :disabled="comparisonSelectDisabled || qualityPolicySaving"
-            :filter-option="false"
-            :loading="comparisonOptionsLoading"
-            :options="comparisonOptions"
-            :placeholder="comparisonSelectPlaceholder"
-            class="model-checks-drawer-control"
-            @dropdown-visible-change="emit('comparison-dropdown-visible-change', $event)"
-            @search="emit('comparison-search', $event)"
-            @update:selected-account="emit('update:selectedComparisonAccount', $event)"
-            @update:value="handleComparisonValueUpdate"
-          />
-        </div>
         <div class="model-checks-drawer-mobile-tools">
           <a-button :disabled="submitting || qualityPolicySaving" @click="openToolFromDrawer('question-bank-open')">
             <template #icon><BookOutlined /></template>
@@ -196,11 +177,7 @@ export interface ModelCheckSubmitOptions {
 
 const props = defineProps<{
   accountSelectDisabled: boolean
-  comparisonSelectDisabled: boolean
   accountSelectPlaceholder: string
-  comparisonOptions: SelectOption[]
-  comparisonOptionsLoading: boolean
-  comparisonSelectPlaceholder: string
   isManagementView: boolean
   model?: ModelCheckModel
   modelOptions: Array<{ label: string; value: string }>
@@ -210,7 +187,6 @@ const props = defineProps<{
   qualityScopeLocked: boolean
   qualityPolicyLoading: boolean
   qualityPolicySaving: boolean
-  selectedComparisonAccount?: AccountSelection
   selectedTargetAccount?: AccountSelection
   submitting: boolean
   systemAccountFilter: string
@@ -225,12 +201,9 @@ const props = defineProps<{
   terminalStatusText: string
   terminalVisible: boolean
   terminalWaitingText: string
-  trustedComparisonAccountId?: string
 }>()
 
 const emit = defineEmits<{
-  (event: 'comparison-dropdown-visible-change', open: boolean): void
-  (event: 'comparison-search', value: string): void
   (event: 'model-dropdown-visible-change', open: boolean): void
   (event: 'question-bank-open'): void
   (event: 'refresh', force?: boolean): void
@@ -247,11 +220,9 @@ const emit = defineEmits<{
   (event: 'target-search', value: string): void
   (event: 'target-value-update', value: SelectValue): void
   (event: 'update:model', value: ModelCheckModel): void
-  (event: 'update:selectedComparisonAccount', value?: AccountSelection): void
   (event: 'update:selectedTargetAccount', value?: AccountSelection): void
   (event: 'update:systemAccountFilter', value?: string): void
   (event: 'update:systemAccountFilterSelection', value?: PrincipalSelection): void
-  (event: 'update:trustedComparisonAccountId', value?: string): void
 }>()
 
 const configDrawerOpen = ref(false)
@@ -302,10 +273,6 @@ function handleModelValueUpdate(value: SelectValue) {
   if (typeof value === 'string') {
     emit('update:model', value as ModelCheckModel)
   }
-}
-
-function handleComparisonValueUpdate(value: SelectValue) {
-  emit('update:trustedComparisonAccountId', selectStringValue(value))
 }
 
 // 抽屉内触发检测时把当前质量配置草稿一并交由父组件：

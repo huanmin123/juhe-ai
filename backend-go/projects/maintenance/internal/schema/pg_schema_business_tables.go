@@ -314,12 +314,10 @@ var postgresSchemaBusinessTables = []PGStatement{
 		SQL: `CREATE TABLE IF NOT EXISTS model_quality_policies (
       system_account_id text PRIMARY KEY,
       revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1),
-      profile text NOT NULL DEFAULT 'quick' CHECK (profile IN ('quick', 'full')),
       manual_enforcement_enabled integer NOT NULL DEFAULT 1 CHECK (manual_enforcement_enabled IN (0, 1)),
       penalty_threshold integer NOT NULL DEFAULT 70 CHECK (penalty_threshold BETWEEN 40 AND 100),
       penalty_action text NOT NULL DEFAULT 'fallback' CHECK (penalty_action IN ('disable', 'fallback', 'quality_isolate')),
       recovery_interval_minutes integer NOT NULL DEFAULT 10 CHECK (recovery_interval_minutes BETWEEN 10 AND 10080),
-      timeout_penalty_enabled boolean NOT NULL DEFAULT false,
       created_at text NOT NULL,
       updated_at text NOT NULL,
       FOREIGN KEY (system_account_id) REFERENCES system_accounts(id) ON DELETE CASCADE
@@ -849,11 +847,9 @@ $$`,
       account_id text NOT NULL,
       model text NOT NULL,
       interval_minutes integer NOT NULL DEFAULT 60 CHECK (interval_minutes BETWEEN 1 AND 10080),
-      profile text NOT NULL DEFAULT 'quick' CHECK (profile IN ('quick', 'full')),
       penalty_threshold integer NOT NULL DEFAULT 70 CHECK (penalty_threshold BETWEEN 40 AND 100),
       penalty_action text NOT NULL DEFAULT 'fallback' CHECK (penalty_action IN ('disable', 'fallback', 'quality_isolate')),
       recovery_interval_minutes integer NOT NULL DEFAULT 10 CHECK (recovery_interval_minutes BETWEEN 10 AND 10080),
-      timeout_penalty_enabled boolean NOT NULL DEFAULT false,
       enabled integer NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
       revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1),
       next_run_at text NOT NULL,
@@ -883,7 +879,6 @@ $$`,
       config_source text NOT NULL DEFAULT 'manual' CHECK (config_source IN ('manual', 'schedule')),
       config_source_id text,
       policy_revision integer NOT NULL CHECK (policy_revision >= 0),
-      profile text NOT NULL DEFAULT 'quick' CHECK (profile IN ('quick', 'full')),
       penalty_threshold integer NOT NULL DEFAULT 70 CHECK (penalty_threshold BETWEEN 40 AND 100),
       recovery_interval_minutes integer NOT NULL DEFAULT 10 CHECK (recovery_interval_minutes BETWEEN 10 AND 10080),
       recovery_model text,
@@ -2865,19 +2860,6 @@ FOR EACH ROW EXECUTE FUNCTION account_list_availability_proxy_profile_dirty_trig
 		SchemaName: "juhe_business",
 		Source:     "model-quality-custom-question-ids-pg-column",
 		SQL:        `ALTER TABLE model_quality_schedules ADD COLUMN IF NOT EXISTS custom_question_ids text`,
-	},
-	{
-		// 模型检测超时处罚开关（手动质量策略与定时计划两表）：存量库幂等补
-		// 列，默认 false 维持既有"检测环节超时不单独按失败计分/处罚"的行为；
-		// 新库由建表 DDL 内联声明同形列。
-		SchemaName: "juhe_business",
-		Source:     "model-quality-timeout-penalty-pg-column",
-		SQL:        `ALTER TABLE model_quality_policies ADD COLUMN IF NOT EXISTS timeout_penalty_enabled boolean NOT NULL DEFAULT false`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "model-quality-timeout-penalty-pg-column",
-		SQL:        `ALTER TABLE model_quality_schedules ADD COLUMN IF NOT EXISTS timeout_penalty_enabled boolean NOT NULL DEFAULT false`,
 	},
 	{
 		// 定时质量检查间隔下限从 10 分钟放开到 1 分钟（schedule_now 契约）。

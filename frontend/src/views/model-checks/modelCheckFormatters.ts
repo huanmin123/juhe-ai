@@ -1,7 +1,10 @@
 import { formatDateTime, formatMillisecondsAsSeconds } from '@/shared/formatters'
 import { providerDisplayName } from '@/shared/providerDisplay'
 import type {
+  ModelCheckAuxiliaryScore,
+  ModelCheckAuxiliaryScoreItem,
   ModelCheckCheckResult,
+  ModelCheckItemStatus,
   ModelCheckLevel,
   ModelCheckQuestionBankItem,
   ModelCheckQuestionBankTestVerdict,
@@ -11,7 +14,6 @@ import type {
   ModelCheckQuizSkipReason,
   ModelCheckQuizSummary,
   ModelCheckRunSummary,
-  ModelCheckProfile,
   ModelCheckStatus,
   ModelCheckTriggerKind,
   ModelQualityScheduleExecutionState
@@ -34,25 +36,8 @@ export const modelCheckLevelOptions: Array<{ label: string; value: ModelCheckLev
   { label: '不可检测', value: 'unavailable' }
 ]
 
-export function targetTypeText(value: ModelCheckRunSummary['targetType']): string {
-  if (value === 'account') return 'AI 账户'
-  return value
-}
-
 export function providerText(value: ModelCheckRunSummary['providerCode']): string {
   return providerDisplayName(value)
-}
-
-export function runTrustedComparison(run: Pick<ModelCheckRunSummary, 'trustedComparison'>): boolean {
-  return run.trustedComparison
-}
-
-export function profileText(profile?: ModelCheckProfile): string {
-  return profile === 'full' ? '深度检测' : '快速检测'
-}
-
-export function profileColor(profile?: ModelCheckProfile): string {
-  return profile === 'full' ? 'purple' : 'cyan'
 }
 
 export function statusText(value: ModelCheckStatus): string {
@@ -112,7 +97,7 @@ export function checkStatusText(value: NonNullable<ModelCheckCheckResult['status
   if (value === 'passed') return '通过'
   if (value === 'warning') return '需关注'
   if (value === 'failed') return '失败'
-  if (value === 'skipped') return '未计分'
+  if (value === 'skipped') return '未执行'
   return value
 }
 
@@ -274,6 +259,87 @@ function modelCheckQuizSkipReason(value: Record<string, unknown>): ModelCheckQui
     || value.skipReason === 'quiz_questions_unavailable'
     ? value.skipReason
     : undefined
+}
+
+// —— 综合计分解析（r6 契约）——
+// scoreBasis 元数据（r6）：新契约综合分运行的 resultSummary 只写 auxiliaryScore
+// （deduction/maxDeduction/items）与 customQuiz，scoreBasis/quizScore/auxDeduction
+// 由后端写在 qualityDecision；历史（v7 及更早）运行的 resultSummary.scoreBasis=
+// 'custom_quiz' 为只读历史值，缺失新键时展示层据此走历史题库分口径。
+export interface ModelCheckRunScoreMeta {
+  scoreBasis?: string
+  quizScore?: number | null
+  auxDeduction?: number
+}
+
+export function modelCheckRunScoreMeta(resultSummary: Record<string, unknown> | undefined): ModelCheckRunScoreMeta {
+  const rawBasis = resultSummary?.scoreBasis
+  return {
+    scoreBasis: typeof rawBasis === 'string' && rawBasis ? rawBasis : undefined,
+    quizScore: resultSummary?.quizScore === null ? null : numberValue(resultSummary?.quizScore),
+    auxDeduction: numberValue(resultSummary?.auxDeduction)
+  }
+}
+
+export function isCompositeScoreRun(meta: Pick<ModelCheckRunScoreMeta, 'scoreBasis'>): boolean {
+  return meta.scoreBasis === 'composite'
+}
+
+// composite 运行判别兜底（AI 终端与详情抽屉共用）：新契约综合分运行的
+// resultSummary 不含 scoreBasis（只写 auxiliaryScore/customQuiz），后端把
+// scoreBasis 写在 qualityDecision，故 meta.scoreBasis 缺失时以
+// qualityDecision.scoreBasis 兜底；历史运行（custom_quiz/''）不进入综合分支。
+export function isCompositeScoreRunDetail(
+  meta: Pick<ModelCheckRunScoreMeta, 'scoreBasis'>,
+  qualityDecisionScoreBasis?: string
+): boolean {
+  return isCompositeScoreRun({ scoreBasis: meta.scoreBasis ?? qualityDecisionScoreBasis })
+}
+
+// resultSummary.auxiliaryScore 严格解析：deduction/maxDeduction 缺失即视为无该
+// 键（旧记录或写失败），不伪造 0 值明细。
+export function modelCheckAuxiliaryScore(resultSummary: Record<string, unknown> | undefined): ModelCheckAuxiliaryScore | undefined {
+  const value = recordValue(resultSummary?.auxiliaryScore)
+  if (!value) return undefined
+  const deduction = numberValue(value.deduction)
+  const maxDeduction = numberValue(value.maxDeduction)
+  if (deduction === undefined || maxDeduction === undefined) return undefined
+  const rawItems = Array.isArray(value.items) ? value.items : []
+  const items = rawItems.flatMap((raw): ModelCheckAuxiliaryScoreItem[] => {
+    const item = recordValue(raw)
+    const kind = typeof item?.kind === 'string' ? item.kind.trim() : ''
+    if (!item || !kind) return []
+    const status: ModelCheckItemStatus = item.status === 'passed' || item.status === 'warning' || item.status === 'failed'
+      ? item.status
+      : 'skipped'
+    return [{
+      kind,
+      status,
+      weight: numberValue(item.weight) ?? 0,
+      deducted: numberValue(item.deducted) ?? 0
+    }]
+  })
+  return { deduction, maxDeduction, items }
+}
+
+// 综合质量分展示段（r6 §5.3）：「综合质量分 X/100（题库分 A，辅助扣分 −B）」；
+// 无分运行不显示数字（score=null → 未计分），辅助扣分照常展示。
+export function compositeScoreText(
+  score: number | null | undefined,
+  quizScore: number | null | undefined,
+  auxDeduction: number | undefined
+): string {
+  const quizText = quizScore === null || quizScore === undefined ? '未计分' : `${quizScore}`
+  const scoreText = score === null || score === undefined ? '未计分' : `${score}/100`
+  return `综合质量分 ${scoreText}（题库分 ${quizText}，辅助扣分 −${auxDeduction ?? 0}）`
+}
+
+// 逐项扣分明细（只列 deducted>0 的计分项）：「协议流式 −4 分；行为探针 −2 分」。
+export function auxiliaryDeductionDetailText(items: readonly ModelCheckAuxiliaryScoreItem[]): string {
+  return items
+    .filter((item) => item.deducted > 0)
+    .map((item) => `${checkTitleByType(item.kind, item.kind)} −${item.deducted} 分`)
+    .join('；')
 }
 
 // 题库未执行判定：新数据以后端 executed 字段为准（false 即未执行，score=0）；

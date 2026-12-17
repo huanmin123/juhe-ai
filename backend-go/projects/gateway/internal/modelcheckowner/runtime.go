@@ -72,16 +72,15 @@ type TimeoutPolicySource func(context.Context) (modelcheckprobe.TimeoutPolicy, e
 // requires an injected resolver so credential/source reads remain inside the
 // Gateway owner and never become an HTTP or Node dependency.
 type Runtime struct {
-	Store             *Store
-	Resolve           Resolver
-	ResolveComparison Resolver
-	Projector         *QualityProjector
-	OwnerID           string
-	Now               func() time.Time
-	Lease             time.Duration
-	OnEvent           func(ProgressEvent)
-	Dispatcher        modelcheckprobe.DispatcherPort
-	TimeoutPolicy     TimeoutPolicySource
+	Store         *Store
+	Resolve       Resolver
+	Projector     *QualityProjector
+	OwnerID       string
+	Now           func() time.Time
+	Lease         time.Duration
+	OnEvent       func(ProgressEvent)
+	Dispatcher    modelcheckprobe.DispatcherPort
+	TimeoutPolicy TimeoutPolicySource
 	// QuestionBank 解析题库题目（approved 过滤）。nil 且请求配置了
 	// customQuestionIds 时，题库家族仍按 QuizRequested=true 执行并产出
 	// quiz_questions_unavailable 的 skipped 项（不进分母、不扣分）。
@@ -143,9 +142,6 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	if request.TargetType != "account" || request.TargetID == "" || request.Model == "" {
 		return RunResult{}, errors.New("J3b runtime request is incomplete")
 	}
-	if request.Profile != "quick" && request.Profile != "full" {
-		return RunResult{}, errors.New("J3b runtime profile is invalid")
-	}
 	target, err := s.Resolve(ctx, request)
 	if err != nil {
 		return RunResult{}, fmt.Errorf("resolve J3b target: %w", err)
@@ -177,64 +173,11 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	if request.UpstreamEndpointMode != "" && request.UpstreamEndpointMode != target.UpstreamEndpointMode {
 		return RunResult{}, errors.New("resolved J3b upstream endpoint mode is stale")
 	}
-	var comparisonTarget Target
-	if request.TrustedComparison {
-		if (request.Profile != "quick" && request.Profile != "full") || strings.TrimSpace(request.TrustedComparisonAccountID) == "" || strings.TrimSpace(request.TrustedComparisonSystemAccountID) == "" || s.ResolveComparison == nil {
-			return RunResult{}, errors.New("resolved J3b trusted comparison contract is incomplete")
-		}
-		if strings.TrimSpace(request.TrustedComparisonConfigRevision) == "" || request.TrustedComparisonDispatchRevision < 1 || strings.TrimSpace(request.TrustedComparisonSourceConfigRevision) == "" || request.TrustedComparisonSourceDispatchRevision < 1 {
-			return RunResult{}, errors.New("resolved J3b trusted comparison revisions are incomplete")
-		}
-		comparisonTarget, err = s.ResolveComparison(ctx, request)
-		if err != nil {
-			return RunResult{}, fmt.Errorf("resolve J3b trusted comparison: %w", err)
-		}
-		if comparisonTarget.Endpoint == "" || comparisonTarget.Prompt == "" || comparisonTarget.UpstreamModel == "" || comparisonTarget.DispatchRevision < 1 {
-			return RunResult{}, errors.New("resolved J3b trusted comparison target is incomplete")
-		}
-		comparisonProvider := modelcheckprotocol.NormalizeToken(comparisonTarget.ProviderCode)
-		targetProvider := modelcheckprotocol.NormalizeToken(target.ProviderCode)
-		if comparisonProvider == "" || targetProvider == "" || comparisonProvider != targetProvider {
-			return RunResult{}, errors.New("resolved J3b trusted comparison provider is incompatible")
-		}
-		comparisonProtocol := modelcheckprotocol.NormalizeToken(string(comparisonTarget.Protocol))
-		targetProtocol := modelcheckprotocol.NormalizeToken(string(target.Protocol))
-		if comparisonProtocol == "" || targetProtocol == "" || comparisonProtocol != targetProtocol {
-			return RunResult{}, errors.New("resolved J3b trusted comparison protocol is incompatible")
-		}
-		comparisonProfile := modelcheckprotocol.NormalizeToken(comparisonTarget.ProviderProtocolProfileID)
-		targetProfile := modelcheckprotocol.NormalizeToken(target.ProviderProtocolProfileID)
-		if comparisonProfile == "" || targetProfile == "" || comparisonProfile != targetProfile {
-			return RunResult{}, errors.New("resolved J3b trusted comparison provider protocol profile is incompatible")
-		}
-		comparisonModel := strings.TrimSpace(comparisonTarget.UpstreamModel)
-		targetModel := strings.TrimSpace(target.UpstreamModel)
-		if targetModel == "" {
-			// 与后续探针模型回退同源：resolver 未填 UpstreamModel 时目标实际
-			// 探测 request.Model，准入不得因此把合法的同模型对照拒掉。
-			targetModel = strings.TrimSpace(request.Model)
-		}
-		if comparisonModel == "" || targetModel == "" || comparisonModel != targetModel {
-			return RunResult{}, errors.New("resolved J3b trusted comparison target model is incompatible")
-		}
-		if comparisonTarget.ConfigRevision != request.TrustedComparisonConfigRevision {
-			return RunResult{}, errors.New("resolved J3b trusted comparison config revision is stale")
-		}
-		if comparisonTarget.DispatchRevision != request.TrustedComparisonDispatchRevision {
-			return RunResult{}, errors.New("resolved J3b trusted comparison dispatch revision is stale")
-		}
-		if comparisonTarget.SourceConfigRevision != request.TrustedComparisonSourceConfigRevision {
-			return RunResult{}, errors.New("resolved J3b trusted comparison source account config revision is stale")
-		}
-		if comparisonTarget.SourceDispatchRevision != request.TrustedComparisonSourceDispatchRevision {
-			return RunResult{}, errors.New("resolved J3b trusted comparison source account dispatch revision is stale")
-		}
-	}
 	inputID, runID, outcomeID, traceID := newID("input"), newID("run"), newID("outcome"), newID("trace")
-	probeSet := request.ProbeSetVersion
-	if probeSet == "" {
-		probeSet = modelcheckprotocol.QuickProbeSetVersion
-	}
+	// 单档契约（设计 §4.1）：探针集版本恒为当前代码常量；请求/执行链不再
+	// 携带或读取 probeSetVersion（存量入队 payload 冻结的旧值一律忽略），
+	// run 行恒写当前常量，避免版本号与实际执行集不符。
+	probeSet := modelcheckprotocol.ProbeSetVersion
 	identity := request.IdentityKey
 	if identity == "" {
 		identity = request.SystemAccountID + ":" + request.TargetID + ":" + request.Model
@@ -278,16 +221,12 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	if upstreamProtocol == "" {
 		upstreamProtocol = target.Protocol
 	}
+	// 固定流式契约（设计 §4.1）：resolver 恒写派生的流式形态，UpstreamEndpointMode
+	// 不再有非流式回落；空值交给套件按上游协议派生流式形态。
 	upstreamEndpointMode := target.UpstreamEndpointMode
-	if upstreamEndpointMode == "" {
-		upstreamEndpointMode = modelcheckprotocol.EndpointModeForProtocol(upstreamProtocol, false)
-	}
-	payloadSnapshot := map[string]any{"targetType": request.TargetType, "targetId": request.TargetID, "targetName": target.TargetName, "targetOwnerSystemAccountId": target.TargetOwnerSystemAccountID, "groupId": target.GroupID, "model": request.Model, "upstreamModel": upstreamModel, "profile": request.Profile, "protocol": target.Protocol, "providerProtocolProfileId": target.ProviderProtocolProfileID, "sourceEndpointFamily": target.SourceEndpointFamily, "upstreamProtocol": upstreamProtocol, "upstreamEndpointFamily": target.UpstreamEndpointFamily, "endpointMode": target.EndpointMode, "upstreamEndpointMode": upstreamEndpointMode, "endpointFingerprint": endpointFingerprint(target.Endpoint), "probeSetVersion": probeSet, "traceId": traceID, "configRevision": request.ConfigRevision, "sourceConfigRevision": request.SourceConfigRevision, "sourceDispatchRevision": request.SourceDispatchRevision, "policyRevision": request.PolicyRevision, "manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount, "manualEnforcementEligible": manualEnforcementEligible}
-	if request.TrustedComparison {
-		payloadSnapshot["trustedComparison"] = map[string]any{"accountId": request.TrustedComparisonAccountID, "systemAccountId": request.TrustedComparisonSystemAccountID, "configRevision": request.TrustedComparisonConfigRevision, "dispatchRevision": request.TrustedComparisonDispatchRevision, "sourceConfigRevision": request.TrustedComparisonSourceConfigRevision, "sourceDispatchRevision": request.TrustedComparisonSourceDispatchRevision, "upstreamModel": comparisonTarget.UpstreamModel, "protocol": comparisonTarget.Protocol, "providerProtocolProfileId": comparisonTarget.ProviderProtocolProfileID, "sourceEndpointFamily": comparisonTarget.SourceEndpointFamily, "upstreamProtocol": comparisonTarget.UpstreamProtocol, "upstreamEndpointFamily": comparisonTarget.UpstreamEndpointFamily, "endpointFingerprint": endpointFingerprint(comparisonTarget.Endpoint)}
-	}
+	payloadSnapshot := map[string]any{"targetType": request.TargetType, "targetId": request.TargetID, "targetName": target.TargetName, "targetOwnerSystemAccountId": target.TargetOwnerSystemAccountID, "groupId": target.GroupID, "model": request.Model, "upstreamModel": upstreamModel, "protocol": target.Protocol, "providerProtocolProfileId": target.ProviderProtocolProfileID, "sourceEndpointFamily": target.SourceEndpointFamily, "upstreamProtocol": upstreamProtocol, "upstreamEndpointFamily": target.UpstreamEndpointFamily, "endpointMode": target.EndpointMode, "upstreamEndpointMode": upstreamEndpointMode, "endpointFingerprint": endpointFingerprint(target.Endpoint), "probeSetVersion": probeSet, "traceId": traceID, "configRevision": request.ConfigRevision, "sourceConfigRevision": request.SourceConfigRevision, "sourceDispatchRevision": request.SourceDispatchRevision, "policyRevision": request.PolicyRevision, "manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount, "manualEnforcementEligible": manualEnforcementEligible}
 	payload, _ := json.Marshal(payloadSnapshot)
-	policySnapshotMap := map[string]any{"revision": request.PolicyRevision, "threshold": request.Threshold, "action": penaltyAction, "recoveryIntervalMinutes": recoveryInterval, "manualEnforcementEnabled": request.ManualEnforcementEnabled, "timeoutPenaltyEnabled": request.TimeoutPenaltyEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount, "manualEnforcementEligible": manualEnforcementEligible}
+	policySnapshotMap := map[string]any{"revision": request.PolicyRevision, "threshold": request.Threshold, "action": penaltyAction, "recoveryIntervalMinutes": recoveryInterval, "manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount, "manualEnforcementEligible": manualEnforcementEligible}
 	// 题库配置随 policy_snapshot_json 自然快照：历史记录可读出当次实际引用
 	// 的题目 id（题目删除不回写历史，标题/判定从 items 证据读取）。
 	if len(request.CustomQuestionIds) > 0 {
@@ -302,7 +241,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	if request.TargetType == "account" {
 		accountID = request.TargetID
 	}
-	if err := s.Store.CreateRun(ctx, RunRecord{ID: runID, SystemAccountID: request.SystemAccountID, ActorSystemAccountID: request.ActorSystemAccountID, ProviderCode: providerCode, TargetType: request.TargetType, TargetID: request.TargetID, TargetName: target.TargetName, TargetOwnerSystemAccountID: targetOwnerOrDefault(target.TargetOwnerSystemAccountID, request.SystemAccountID), AccountID: accountID, GroupID: target.GroupID, Model: request.Model, Profile: request.Profile, TriggerKind: triggerKind, ScheduleID: request.ScheduleID, TrustedComparison: request.TrustedComparison, TrustedComparisonAvailable: request.TrustedComparison && comparisonTarget.Endpoint != "", ProbeSetVersion: probeSet, TraceID: traceID, StartedAt: now, RequestSummary: payload, PolicySnapshot: policySnapshot}); err != nil {
+	if err := s.Store.CreateRun(ctx, RunRecord{ID: runID, SystemAccountID: request.SystemAccountID, ActorSystemAccountID: request.ActorSystemAccountID, ProviderCode: providerCode, TargetType: request.TargetType, TargetID: request.TargetID, TargetName: target.TargetName, TargetOwnerSystemAccountID: targetOwnerOrDefault(target.TargetOwnerSystemAccountID, request.SystemAccountID), AccountID: accountID, GroupID: target.GroupID, Model: request.Model, Profile: "standard", TriggerKind: triggerKind, ScheduleID: request.ScheduleID, ProbeSetVersion: probeSet, TraceID: traceID, StartedAt: now, RequestSummary: payload, PolicySnapshot: policySnapshot}); err != nil {
 		return RunResult{}, err
 	}
 	// OnStarted 让受理方（run-now handler）在异步执行早期拿到 runId；
@@ -380,20 +319,6 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		return s.finishFailure(ctx, runID, input, claim, now, errors.New("resolved J3b target changed after claim"))
 	}
 	target = recheckedTarget
-	if request.TrustedComparison {
-		recheckedComparison, comparisonResolveErr := s.ResolveComparison(heartbeatCtx, request)
-		if comparisonResolveErr != nil {
-			heartbeatCancel()
-			<-heartbeatDone
-			return s.finishFailure(ctx, runID, input, claim, now, fmt.Errorf("resolve J3b trusted comparison after claim: %w", comparisonResolveErr))
-		}
-		if !sameTargetFence(recheckedComparison, comparisonTarget) {
-			heartbeatCancel()
-			<-heartbeatDone
-			return s.finishFailure(ctx, runID, input, claim, now, errors.New("resolved J3b trusted comparison changed after claim"))
-		}
-		comparisonTarget = recheckedComparison
-	}
 	emit := func(event ProgressEvent) {
 		if onEvent != nil {
 			onEvent(event)
@@ -421,7 +346,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		<-heartbeatDone
 		return s.finishFailure(ctx, runID, input, claim, now, policyErr)
 	}
-	probeSuite := modelcheckprobe.Suite{Endpoint: target.Endpoint, ProviderCode: target.ProviderCode, ProviderProtocolProfileID: target.ProviderProtocolProfileID, Headers: target.Headers, Model: probeModel, RequestModel: request.Model, ModelMappingApplied: probeModel != request.Model, Profile: request.Profile, Protocol: target.Protocol, UpstreamProtocol: target.UpstreamProtocol, EndpointMode: target.EndpointMode, UpstreamEndpointMode: target.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), target.SupportedEndpointModes...), Retry: modelcheckprobe.RetryOptions{Policy: timeoutPolicy, MaxAttempts: modelcheckprobe.DefaultRetryAttempts}, QuizRequested: quizRequested, QuizQuestions: quizQuestions, TimeoutPenalty: request.TimeoutPenaltyEnabled}
+	probeSuite := modelcheckprobe.Suite{Endpoint: target.Endpoint, ProviderCode: target.ProviderCode, ProviderProtocolProfileID: target.ProviderProtocolProfileID, Headers: target.Headers, Model: probeModel, RequestModel: request.Model, ModelMappingApplied: probeModel != request.Model, Protocol: target.Protocol, UpstreamProtocol: target.UpstreamProtocol, EndpointMode: target.EndpointMode, UpstreamEndpointMode: target.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), target.SupportedEndpointModes...), Retry: modelcheckprobe.RetryOptions{Policy: timeoutPolicy, MaxAttempts: modelcheckprobe.DefaultRetryAttempts}, QuizRequested: quizRequested, QuizQuestions: quizQuestions}
 	probeSuite.Dispatcher = s.Dispatcher
 	probeSuite.Client = target.Client
 	// 逐探针进度事件：只转发 modelcheckprobe 的真实 hook（每个带标签探针
@@ -443,28 +368,6 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		clientEndpointFamily = string(target.Protocol)
 	}
 	probeSuite.Capability = keymodelruntime.Capability{CredentialSourceAccountID: credentialSourceID, KeyFingerprint: credentialSourceID, ClientModel: request.Model, ClientEndpointFamily: clientEndpointFamily, FinalUpstreamModel: probeModel, UpstreamEndpointMode: upstreamEndpointMode, DispatchRevision: target.DispatchRevision}
-	if request.TrustedComparison {
-		comparisonSuite := &modelcheckprobe.Suite{Endpoint: comparisonTarget.Endpoint, ProviderCode: comparisonTarget.ProviderCode, ProviderProtocolProfileID: comparisonTarget.ProviderProtocolProfileID, Headers: comparisonTarget.Headers, Model: comparisonTarget.UpstreamModel, RequestModel: request.Model, ModelMappingApplied: comparisonTarget.UpstreamModel != request.Model, Profile: request.Profile, Protocol: comparisonTarget.Protocol, UpstreamProtocol: comparisonTarget.UpstreamProtocol, EndpointMode: comparisonTarget.EndpointMode, UpstreamEndpointMode: comparisonTarget.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), comparisonTarget.SupportedEndpointModes...), Dispatcher: s.Dispatcher, Retry: modelcheckprobe.RetryOptions{Policy: timeoutPolicy, MaxAttempts: modelcheckprobe.DefaultRetryAttempts}}
-		comparisonSuite.Client = comparisonTarget.Client
-		comparisonSourceID := comparisonTarget.CredentialSourceAccountID
-		if comparisonSourceID == "" {
-			comparisonSourceID = request.TrustedComparisonAccountID
-		}
-		comparisonEndpointMode := comparisonTarget.EndpointMode
-		if comparisonEndpointMode == "" {
-			comparisonEndpointMode = modelcheckprotocol.EndpointModeForProtocol(comparisonTarget.Protocol, false)
-		}
-		comparisonClientEndpointFamily := string(comparisonTarget.SourceEndpointFamily)
-		if comparisonClientEndpointFamily == "" {
-			comparisonClientEndpointFamily = string(comparisonTarget.Protocol)
-		}
-		comparisonSuite.Capability = keymodelruntime.Capability{CredentialSourceAccountID: comparisonSourceID, KeyFingerprint: comparisonSourceID, ClientModel: request.Model, ClientEndpointFamily: comparisonClientEndpointFamily, FinalUpstreamModel: comparisonTarget.UpstreamModel, UpstreamEndpointMode: comparisonEndpointMode, DispatchRevision: comparisonTarget.DispatchRevision}
-		comparisonSuite.OnProbeStarted = probeStartedHook
-		comparisonSuite.OnProbeCompleted = func(hook modelcheckprobe.ProbeHook) {
-			emit(ProgressEvent{Kind: "probe_completed", Data: probeCompletedEventData(hook, traceID, request.Model, comparisonTarget.SourceEndpointFamily, comparisonTarget.UpstreamEndpointFamily)})
-		}
-		probeSuite.Comparison = comparisonSuite
-	}
 	items, probeErr := modelcheckprobe.RunSuite(heartbeatCtx, probeSuite, 0)
 	heartbeatCancel()
 	<-heartbeatDone
@@ -492,34 +395,20 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 			"evidence": evaluation.Evidence,
 		})
 	}
-	timeoutPenaltyEnabled := request.TimeoutPenaltyEnabled
-	streaming := modelcheckprotocol.EndpointModeIsStreaming(target.EndpointMode)
 	// 运行级判定的唯一事实源在 modelcheckprobe：等级、硬异常及原因、核心
-	// 传输可用性、modelCheckUnverified、核心超时例外与题库聚合均由该包推导，
-	// owner 只消费，不再维护第二套扫描。
-	levelSummary := modelcheckprobe.SummarizeChecksWithQuizConfigured(items, request.TrustedComparison, request.Profile, probeSuite.TimeoutPenalty, len(request.CustomQuestionIds))
+	// 传输可用性、modelCheckUnverified、题库聚合与辅助扣分均由该包推导
+	// （综合计分契约，设计 §4.2），owner 只消费，不再维护第二套扫描。
+	levelSummary := modelcheckprobe.SummarizeChecksWithQuizConfigured(items, len(request.CustomQuestionIds))
 	level, message := levelSummary.Level, levelSummary.Message
 	coreAvailable := levelSummary.CoreTransportAvailable
 	hardAnomaly := levelSummary.HardAnomaly
 	hardAnomalyReasons := levelSummary.HardAnomalyReasons
 	modelCheckUnverified := levelSummary.ModelCheckUnverified
-	timeoutCoreUnavailableException := levelSummary.TimeoutCoreUnavailableException
 	// 分数与等级同源：运行级分数、完整性、口径全部来自上面的 summary（其内部
 	// 唯一调用 AggregateQuizWithConfigured，且与 owner 小计使用同一冻结配置题数）。
 	score, scoreAvailable, scoreComplete, scoreBasis := levelSummary.Score, levelSummary.ScoreAvailable, levelSummary.ScoreComplete, levelSummary.ScoreBasis
-	quizSummary, quizPresent := buildCustomQuizSummaryWithConfig(items, quizRequested, len(request.CustomQuestionIds), request.TimeoutPenaltyEnabled)
-	timeoutPenaltyTriggered := timeoutPenaltyEnabled && (timeoutCoreUnavailableException || (quizPresent && quizSummary.TimeoutPenalizedUnjudgedCount > 0))
-	timeoutPenalizedKeys := make(map[string]bool)
-	if quizPresent {
-		for _, quizItem := range quizSummary.Items {
-			if quizItem.TimeoutPenalized {
-				timeoutPenalizedKeys["custom_quiz:"+quizItem.QuestionID] = true
-				if strings.TrimSpace(quizItem.QuestionID) == "" {
-					timeoutPenalizedKeys["custom_quiz:unavailable"] = true
-				}
-			}
-		}
-	}
+	quizScore, auxDeduction := levelSummary.QuizScore, levelSummary.AuxDeduction
+	quizSummary, quizPresent := buildCustomQuizSummaryWithConfig(items, quizRequested, len(request.CustomQuestionIds))
 	itemRecords := make([]ItemRecord, 0, len(items))
 	for index, evaluation := range items {
 		status := ItemStatus(evaluation.Status)
@@ -545,9 +434,6 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		if attempts := progressAttemptCount(evaluation.Evidence); attempts > 0 {
 			data["attemptCount"] = attempts
 		}
-		if timeoutPenalizedKeys[itemKey] {
-			data["timeoutPenalized"] = true
-		}
 		if modelCheckUnverified {
 			data["modelCheckUnverified"] = true
 		}
@@ -571,7 +457,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	} else if hasResponseModelEvidence(evidenceItems) {
 		mappingStatus = "direct"
 	}
-	aggregate := AggregateEvidenceWithRequirements(evidenceItems, request.Profile, streaming, request.TrustedComparison)
+	aggregate := AggregateEvidence(evidenceItems)
 	trustReport := BuildTrustReport(aggregate, evidenceItems, hardAnomaly, hardAnomalyReasons)
 	trustReport.MappingStatus = mappingStatus
 	trustReport.RequestedModel = request.Model
@@ -588,6 +474,8 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		runScore, runMaxScore = score, 100
 	}
 	resultSummary := map[string]any{"evaluations": items, "score": runScore, "maxScore": runMaxScore, "scoreAvailable": scoreAvailable, "scoreComplete": scoreComplete, "level": level, "trustReport": trustReport, "modelCheckUnverified": modelCheckUnverified, "timeoutPolicy": timeoutPolicyEvidence(timeoutPolicy)}
+	// 综合计分投影（设计 §5.1 resultSummary 契约）：辅助扣分与逐项明细。
+	resultSummary["auxiliaryScore"] = auxiliaryScoreProjection(auxDeduction, levelSummary.AuxiliaryItems)
 	// 题库环节小计（前端 resultSummary.customQuiz 契约）：仅在配置了题库
 	// （QuizRequested=true）时出现；未配置不写键，与前端容错一致。
 	if quizPresent {
@@ -597,17 +485,17 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		resultSummary["qualityDecisionSuppressedReason"] = "未形成质量判定证据"
 	}
 	resultPayload, _ := json.Marshal(resultSummary)
-	if request.Profile != "quick" {
-		if err := appendEvaluationObservations(ctx, s.Store, runID, request.SystemAccountID, request.TargetID, providerCode, request.Model, probeModel, mappingStatus, trustReport.ProtocolStatus, trustReport.IdentityStatus, trustReport.EvidenceCoverage, items, now); err != nil {
-			return s.finishFailure(ctx, runID, input, claim, now, err)
-		}
+	// 单档契约（设计 §4.1）：observations 与信任投影每轮执行，档位门删除。
+	if err := appendEvaluationObservations(ctx, s.Store, runID, request.SystemAccountID, request.TargetID, providerCode, request.Model, probeModel, mappingStatus, trustReport.ProtocolStatus, trustReport.IdentityStatus, trustReport.EvidenceCoverage, items, now); err != nil {
+		return s.finishFailure(ctx, runID, input, claim, now, err)
 	}
 	qualityUnavailable := level == "unavailable"
 	// 独立硬失败只保留未声明模型映射冲突（目标侧 modelMismatch），且必须
 	// 在核心传输可用的前提下生效；其他 hardAnomaly 只提升等级/阻断恢复。
 	hardQualityFailure := coreAvailable && mappingStatus == "undeclared_mismatch"
-	// 质量失败公式与健康投影/健康重试共用 qualityFailureGate，禁止三处漂移。
-	qualityFailed := status == RunCompleted && qualityFailureGate(level, hardQualityFailure, scoreAvailable, score, request.Threshold, timeoutCoreUnavailableException)
+	// 质量失败公式与健康投影/健康重试共用 qualityFailureGate，禁止漂移。
+	// 超时处罚开关退役：unavailable 一律不处罚（设计 §4.6，AC-07）。
+	qualityFailed := status == RunCompleted && qualityFailureGate(level, hardQualityFailure, scoreAvailable, score, request.Threshold)
 	// Recovery validates whether an existing isolation can be cleared; it must
 	// not create a second enforcement generation when the recovery probe fails.
 	enforcementAllowed := manualEnforcementEligible && qualityFailed && triggerKind != "quality_recovery"
@@ -638,18 +526,23 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	if scoreAvailable {
 		decisionScore = score
 	}
+	// quizScore 是题库分（int 或 null，设计 §5.1 qualityDecision 契约）；
+	// auxDeduction 恒为 int（无扣分为 0）。
+	decisionQuizScore := any(nil)
+	if quizPresent && quizSummary.ScoreAvailable {
+		decisionQuizScore = quizScore
+	}
 	qualityDecisionPayload := map[string]any{
 		"triggerKind": triggerKind, "triggered": triggered, "hardFailure": hardQualityFailure,
 		"score": decisionScore, "scoreAvailable": scoreAvailable, "scoreComplete": scoreComplete, "scoreBasis": scoreBasis,
+		"quizScore": decisionQuizScore, "auxDeduction": auxDeduction,
 		"threshold": decisionThreshold, "configuredAction": penaltyAction, "reasonCodes": decisionReasonCodes,
 		"result": "not_triggered", "decidedAt": finishedAt.Format(time.RFC3339),
 		"evidenceFormed": aggregate.Formed, "trustFormed": aggregate.TrustFormed,
 		"missingFamilies": aggregate.Missing, "partialFamilies": aggregate.Partial, "invalidFamilies": aggregate.Invalid,
 		"manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount,
 		"hardQualityFailure": hardQualityFailure, "enforcementAllowed": enforcementAllowed, "trustReport": trustReport,
-		"modelCheckUnverified": modelCheckUnverified, "timeoutPenaltyEnabled": timeoutPenaltyEnabled,
-		"timeoutCoreUnavailableException": timeoutCoreUnavailableException,
-		"timeoutPenaltyTriggered":         timeoutPenaltyTriggered,
+		"modelCheckUnverified": modelCheckUnverified,
 	}
 	if modelCheckUnverified {
 		qualityDecisionPayload["result"] = "not_triggered"
@@ -679,24 +572,20 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		}
 		return RunResult{}, err
 	}
-	// Quick checks are diagnostic-only. They retain their run-local report but
-	// must not overwrite durable observations, baselines, or the full-profile
-	// latest projection.
-	if request.Profile != "quick" {
-		// Trust must be receipt-backed before the health/enforcement projector can
-		// observe a formed result. A storage failure is returned to the caller and
-		// deliberately prevents any downstream effect; the durable terminal run
-		// remains available for an idempotent recovery projection.
-		if err := s.Store.ProjectTrust(finalizeCtx, TrustProjection{RunID: runID, SystemAccountID: request.SystemAccountID, AccountID: request.TargetID, RequestedModel: request.Model, Report: trustReport}); err != nil {
-			// S-H5：run 已终态而健康发布尚未开始。quality_health_sync_status
-			// 留空不在重试扫描口径内（只认 'failed'），必须先落入重试链再
-			// 返回，否则该健康样本被永久静默丢弃。兜底写使用新的后台超时
-			// 上下文：ProjectTrust 失败可能源于 finalize 预算耗尽。
-			if markErr := s.Store.markHealthSyncRecovery(runID, "failed"); markErr != nil {
-				err = fmt.Errorf("%w; mark J3b health sync failed: %v", err, markErr)
-			}
-			return RunResult{}, fmt.Errorf("project J3b trust: %w", err)
+	// Trust must be receipt-backed before the health/enforcement projector can
+	// observe a formed result. A storage failure is returned to the caller and
+	// deliberately prevents any downstream effect; the durable terminal run
+	// remains available for an idempotent recovery projection. 单档契约（设计
+	// §4.1）：信任投影每轮执行，原 quick 档位门删除。
+	if err := s.Store.ProjectTrust(finalizeCtx, TrustProjection{RunID: runID, SystemAccountID: request.SystemAccountID, AccountID: request.TargetID, RequestedModel: request.Model, Report: trustReport}); err != nil {
+		// S-H5：run 已终态而健康发布尚未开始。quality_health_sync_status
+		// 留空不在重试扫描口径内（只认 'failed'），必须先落入重试链再
+		// 返回，否则该健康样本被永久静默丢弃。兜底写使用新的后台超时
+		// 上下文：ProjectTrust 失败可能源于 finalize 预算耗尽。
+		if markErr := s.Store.markHealthSyncRecovery(runID, "failed"); markErr != nil {
+			err = fmt.Errorf("%w; mark J3b health sync failed: %v", err, markErr)
 		}
+		return RunResult{}, fmt.Errorf("project J3b trust: %w", err)
 	}
 	// Node publishes a health failure only for a completed quality failure or
 	// unavailable result. Publishing successful probes would make the existing
@@ -711,7 +600,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 				err = fmt.Errorf("%w; mark J3b health sync failed: %v", err, markErr)
 			}
 			emit(ProgressEvent{Kind: "health_sync_failed", Data: map[string]any{"runId": runID, "message": err.Error()}})
-		} else if err := s.Projector.Project(finalizeCtx, runID, aggregate, HealthFact{AccountID: request.TargetID, SystemAccountID: request.SystemAccountID, StatHour: statHour, RunID: runID, ProviderCode: request.ProviderCode, Model: request.Model, Profile: request.Profile, ScheduleID: request.ScheduleID, PolicyRevision: request.PolicyRevision, AccountConfigRevision: request.ConfigRevision, PenaltyAction: penaltyAction, RecoveryIntervalMinutes: recoveryInterval, EnforcementAllowed: enforcementAllowed, ObservedAt: finishedAt, Score: score, ScoreAvailable: scoreAvailable, Threshold: request.Threshold, Level: level, HardQualityFailure: hardQualityFailure, TimeoutCoreUnavailableException: timeoutCoreUnavailableException}); err != nil {
+		} else if err := s.Projector.Project(finalizeCtx, runID, aggregate, HealthFact{AccountID: request.TargetID, SystemAccountID: request.SystemAccountID, StatHour: statHour, RunID: runID, ProviderCode: request.ProviderCode, Model: request.Model, ScheduleID: request.ScheduleID, PolicyRevision: request.PolicyRevision, AccountConfigRevision: request.ConfigRevision, PenaltyAction: penaltyAction, RecoveryIntervalMinutes: recoveryInterval, EnforcementAllowed: enforcementAllowed, ObservedAt: finishedAt, Score: score, ScoreAvailable: scoreAvailable, Threshold: request.Threshold, Level: level, HardQualityFailure: hardQualityFailure}); err != nil {
 			// The run/outcome is already durable. Keep the health publication
 			// retryable instead of reporting a false applied state.
 			emit(ProgressEvent{Kind: "health_sync_failed", Data: map[string]any{"runId": runID, "message": err.Error()}})
@@ -732,15 +621,15 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		if quizSummary.UnjudgedCount > 0 {
 			runCompletedData["customQuizUnjudgedCount"] = quizSummary.UnjudgedCount
 		}
-		if quizSummary.TimeoutPenalizedUnjudgedCount > 0 {
-			runCompletedData["customQuizPenalizedUnjudgedCount"] = quizSummary.TimeoutPenalizedUnjudgedCount
-		}
 		if quizSummary.SkipReason != "" {
 			// 未到达题库时把原因带到终端结束行；题库已到达但没有判定时
 			// SkipReason 为空，前端据此区分“未执行”与“请求失败/无法判定”。
 			runCompletedData["customQuizSkipReason"] = quizSummary.SkipReason
 		}
 	}
+	// 终端结束行契约（设计 §5.1）：新增 auxDeduction（辅助扣分）；已退役的
+	// customQuizPenalizedUnjudgedCount 不再产出。
+	runCompletedData["auxDeduction"] = auxDeduction
 	emit(ProgressEvent{Kind: "run_completed", Data: runCompletedData})
 	return RunResult{RunID: runID, Status: string(status), Data: map[string]any{
 		"level":   level,
@@ -759,7 +648,6 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		"modelCheckUnverified": modelCheckUnverified,
 		// 恢复门槛输入：hardFailure 独立于分数阻止恢复（缺键按无硬失败处理）；
 		// 证据形成/信任形成只作诊断，不再阻断恢复。
-		"profile":       request.Profile,
 		"hardFailure":   hardQualityFailure,
 		"timeoutPolicy": timeoutPolicyEvidence(timeoutPolicy),
 		"qualityDecisionSuppressedReason": func() string {
@@ -769,6 +657,18 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 			return ""
 		}(),
 	}}, nil
+}
+
+// auxiliaryScoreProjection 构造 resultSummary.auxiliaryScore（设计 §5.1）：
+// {deduction, maxDeduction: 20, items: [{kind, status, weight, deducted}]}。
+// items 为 kind 稳定排序的逐项扣分明细；无扣分时 items 为空数组（非 null），
+// 与前端容错一致。
+func auxiliaryScoreProjection(deduction int, items []modelcheckprobe.AuxiliaryItem) map[string]any {
+	projection := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		projection = append(projection, map[string]any{"kind": item.Kind, "status": item.Status, "weight": item.Weight, "deducted": item.Deducted})
+	}
+	return map[string]any{"deduction": deduction, "maxDeduction": 20, "items": projection}
 }
 
 // probeCompletedEventData 组织 probe_completed 进度事件数据。必填字段来自
@@ -827,12 +727,6 @@ func appendEvaluationObservations(ctx context.Context, store *Store, runID, syst
 		if family == "" {
 			return fmt.Errorf("J3b evaluation %d family is empty", index)
 		}
-		// Trusted comparison checks are durable run items, but they are not
-		// observations for the comparison tenant. Long-lived observation and
-		// trust projections remain scoped to the primary target, matching Node.
-		if strings.HasPrefix(family, "trusted_comparison.") {
-			continue
-		}
 		observationIndex++
 		if err := appendObservationIdempotent(ctx, store, ObservationRecord{
 			ID:                  fmt.Sprintf("%s-observation-family-%04d", runID, observationIndex),
@@ -858,17 +752,6 @@ func appendEvaluationObservations(ctx context.Context, store *Store, runID, syst
 
 func hasUndeclaredResponseModelMismatch(items []map[string]any) bool {
 	for _, item := range items {
-		kind, _ := item["kind"].(string)
-		if strings.HasPrefix(kind, "trusted_comparison.") {
-			continue
-		}
-		switch modelcheckprobe.UnscopedKindForOwner(kind) {
-		case "comparison", "distribution", "distribution_similarity":
-			// Node's hard mapping gate uses target response evidence only. A
-			// trusted comparison is supporting diagnostic evidence, never a
-			// configured-model mapping decision.
-			continue
-		}
 		evidence, _ := item["evidence"].(map[string]any)
 		success, _ := evidence["success"].(bool)
 		if !success {
@@ -887,10 +770,6 @@ func hasUndeclaredResponseModelMismatch(items []map[string]any) bool {
 
 func hasResponseModelEvidence(items []map[string]any) bool {
 	for _, item := range items {
-		kind, _ := item["kind"].(string)
-		if strings.HasPrefix(kind, "trusted_comparison.") {
-			continue
-		}
 		evidence, _ := item["evidence"].(map[string]any)
 		success, _ := evidence["success"].(bool)
 		if !success {
@@ -927,10 +806,6 @@ func progressReasonText(value string) string {
 		return "当前协议不适用该检测项"
 	case "provider_scope_not_applicable":
 		return "当前供应商不适用该检测项"
-	case "trusted_comparison_not_attached":
-		return "未配置可信对比账户"
-	case "comparison_model_unavailable":
-		return "可信对比模型不可用"
 	case "quiz_questions_unavailable":
 		return "配置的题目在运行时全部失效"
 	default:
@@ -940,20 +815,10 @@ func progressReasonText(value string) string {
 
 // progressTerminalStopsRun distinguishes a terminal item that truncated the
 // target suite from a family/diagnostic terminal that did not stop the run.
-// Trusted comparison items belong to the comparison account and may carry
-// terminalFailure while the target suite continues, so the terminal must not
-// claim "检测在此终止" for them.
+// 可信对比随 2026-12-18 单档契约退役（设计 §4.1）：目标套件内不再存在
+// 「属于对照账户、携带 terminalFailure 但不终止运行」的项。
 func progressTerminalStopsRun(evaluation modelcheckprobe.Evaluation) bool {
-	kind := modelcheckprobe.UnscopedKindForOwner(evaluation.Kind)
-	if strings.HasPrefix(evaluation.Kind, "trusted_comparison.") {
-		return false
-	}
-	switch kind {
-	case "comparison", "distribution", "distribution_similarity":
-		return false
-	default:
-		return true
-	}
+	return true
 }
 
 // progressAttemptCount reports how many transport attempts produced this

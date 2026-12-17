@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +19,9 @@ import (
 // ---- 传输层桩：在无网络环境下驱动 Execute 的各条分支 ----
 
 // wlStubTransport 返回固定响应或固定错误，记录被转发的请求头与请求体。
+// 套件阶段 1/2 并发探针下记录统一持 mu 串行化。
 type wlStubTransport struct {
+	mu       sync.Mutex
 	status   int
 	body     string
 	err      error
@@ -32,7 +34,10 @@ type wlStubTransport struct {
 
 func (t *wlStubTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request.Body != nil {
-		t.seenBody, _ = io.ReadAll(request.Body)
+		body, _ := io.ReadAll(request.Body)
+		t.mu.Lock()
+		t.seenBody = body
+		t.mu.Unlock()
 		_ = request.Body.Close()
 	}
 	if t.block {
@@ -43,8 +48,10 @@ func (t *wlStubTransport) RoundTrip(request *http.Request) (*http.Response, erro
 	if t.err != nil {
 		return nil, t.err
 	}
+	t.mu.Lock()
 	t.seenReq = request
 	t.seenHdr = request.Header.Clone()
+	t.mu.Unlock()
 	var reader io.Reader = strings.NewReader(t.body)
 	if t.readErr {
 		reader = wlErrReader{}
@@ -56,13 +63,22 @@ func (t *wlStubTransport) RoundTrip(request *http.Request) (*http.Response, erro
 	return &http.Response{StatusCode: t.status, Header: http.Header{"Content-Type": []string{contentType}}, Body: io.NopCloser(reader), Request: request}, nil
 }
 
+// seenBodyCount 返回已记录请求体个数快照。
+func (t *wlStubTransport) seenBodyCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.seenBody)
+}
+
 // wlErrReader 在读取时返回固定错误，驱动"响应读取失败"分支。
 type wlErrReader struct{}
 
 func (wlErrReader) Read([]byte) (int, error) { return 0, errors.New("boom-read") }
 
-// wlDispatcherPlain 只实现 DispatcherPort，覆盖旧接口路径。
+// wlDispatcherPlain 只实现 DispatcherPort，覆盖旧接口路径。套件并发探针下
+// 记录与结算追加统一持 mu 串行化。
 type wlDispatcherPlain struct {
+	mu          sync.Mutex
 	response    *http.Response
 	err         error
 	lastAttempt string
@@ -71,9 +87,30 @@ type wlDispatcherPlain struct {
 }
 
 func (d *wlDispatcherPlain) Dispatch(_ context.Context, _ *http.Request, capability keymodelruntime.Capability, attemptID string) (*http.Response, func(bool), error) {
+	d.mu.Lock()
 	d.lastAttempt = attemptID
 	d.lastCap = capability
-	return d.response, func(success bool) { d.settleCalls = append(d.settleCalls, success) }, d.err
+	settle := func(success bool) {
+		d.mu.Lock()
+		d.settleCalls = append(d.settleCalls, success)
+		d.mu.Unlock()
+	}
+	d.mu.Unlock()
+	return d.response, settle, d.err
+}
+
+// dispatchRecord 返回最近一次派发的 attemptID 与能力快照。
+func (d *wlDispatcherPlain) dispatchRecord() (string, keymodelruntime.Capability) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastAttempt, d.lastCap
+}
+
+// settleCallsSnapshot 返回结算调用序列快照。
+func (d *wlDispatcherPlain) settleCallsSnapshot() []bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]bool(nil), d.settleCalls...)
 }
 
 // wlDispatcherWithClient 额外实现 ClientDispatcherPort，覆盖扩展接口路径。
@@ -84,11 +121,18 @@ type wlDispatcherWithClient struct {
 }
 
 func (d *wlDispatcherWithClient) DispatchWithClient(_ context.Context, _ *http.Request, capability keymodelruntime.Capability, attemptID string, client *http.Client) (*http.Response, func(bool), error) {
+	d.mu.Lock()
 	d.withClientCalled = true
 	d.receivedClient = client
 	d.lastAttempt = attemptID
 	d.lastCap = capability
-	return d.response, func(success bool) { d.settleCalls = append(d.settleCalls, success) }, nil
+	settle := func(success bool) {
+		d.mu.Lock()
+		d.settleCalls = append(d.settleCalls, success)
+		d.mu.Unlock()
+	}
+	d.mu.Unlock()
+	return d.response, settle, nil
 }
 
 func TestWlExecuteTransportFailureBoundaries(t *testing.T) {
@@ -181,16 +225,18 @@ func TestWlExecuteDispatcherPaths(t *testing.T) {
 		if err != nil || !result.Success {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
-		if dispatcher.lastAttempt == "" || !strings.HasPrefix(dispatcher.lastAttempt, "model-check-") {
-			t.Fatalf("attemptID=%q", dispatcher.lastAttempt)
+		lastAttempt, lastCap := dispatcher.dispatchRecord()
+		if lastAttempt == "" || !strings.HasPrefix(lastAttempt, "model-check-") {
+			t.Fatalf("attemptID=%q", lastAttempt)
 		}
-		if dispatcher.lastCap.ClientModel != "client-model" || dispatcher.lastCap.UpstreamEndpointMode != "mode" {
-			t.Fatalf("已有能力必须原样传递: %+v", dispatcher.lastCap)
+		if lastCap.ClientModel != "client-model" || lastCap.UpstreamEndpointMode != "mode" {
+			t.Fatalf("已有能力必须原样传递: %+v", lastCap)
 		}
-		if len(dispatcher.settleCalls) != 1 || dispatcher.settleCalls[0] != true {
+		settleCalls := dispatcher.settleCallsSnapshot()
+		if len(settleCalls) != 1 || settleCalls[0] != true {
 			// BUG-0248：成功路径 settle 以 true 结算一次；defer 闭包按返回时
 			// 的变量值判 nil，不再以 false 二次结算。
-			t.Fatalf("成功结算序列=%v", dispatcher.settleCalls)
+			t.Fatalf("成功结算序列=%v", settleCalls)
 		}
 	})
 	t.Run("普通 Dispatcher 缺省能力回填探针模型", func(t *testing.T) {
@@ -200,8 +246,8 @@ func TestWlExecuteDispatcherPaths(t *testing.T) {
 		if _, err := Execute(context.Background(), request, Options{Endpoint: "https://upstream.example", Dispatcher: dispatcher, Timeout: time.Second}); err != nil {
 			t.Fatalf("err=%v", err)
 		}
-		if dispatcher.lastCap.ClientModel != "gpt-test" || dispatcher.lastCap.FinalUpstreamModel != "gpt-test" || dispatcher.lastCap.ClientEndpointFamily != string(modelcheckprotocol.ProtocolOpenAIChat) || dispatcher.lastCap.UpstreamEndpointMode != string(modelcheckprotocol.ProtocolOpenAIChat) {
-			t.Fatalf("缺省能力必须回填: %+v", dispatcher.lastCap)
+		if _, lastCap := dispatcher.dispatchRecord(); lastCap.ClientModel != "gpt-test" || lastCap.FinalUpstreamModel != "gpt-test" || lastCap.ClientEndpointFamily != string(modelcheckprotocol.ProtocolOpenAIChat) || lastCap.UpstreamEndpointMode != string(modelcheckprotocol.ProtocolOpenAIChat) {
+			t.Fatalf("缺省能力必须回填: %+v", lastCap)
 		}
 	})
 	t.Run("DispatchWithClient 扩展接口", func(t *testing.T) {
@@ -221,8 +267,8 @@ func TestWlExecuteDispatcherPaths(t *testing.T) {
 		if err != nil || result.Success {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
-		if len(dispatcher.settleCalls) != 1 || dispatcher.settleCalls[0] != false {
-			t.Fatalf("失败必须结算一次 false: %v", dispatcher.settleCalls)
+		if settleCalls := dispatcher.settleCallsSnapshot(); len(settleCalls) != 1 || settleCalls[0] != false {
+			t.Fatalf("失败必须结算一次 false: %v", settleCalls)
 		}
 	})
 }
@@ -538,7 +584,9 @@ func TestWlEvaluateProtocolStreamKinds(t *testing.T) {
 	if item := EvaluateProtocolStream(Result{Success: true, ObservedModel: "m", Output: "STREAM-OK"}, "m", modelcheckprotocol.ProtocolOpenAIChat); item.Kind != "protocol_stream" || item.Status != "passed" {
 		t.Fatalf("chat 流评分=%+v", item)
 	}
-	if item := EvaluateStream(Result{Success: true, ObservedModel: "m", Output: "STREAM-OK"}, "m"); item.Kind != "responses_stream" || item.Status != "passed" {
+	// Responses 协议的流式 kind 历史别名：responses_stream 与 protocol_stream
+	// 同权（AC-05R），由协议参数唯一区分。
+	if item := EvaluateProtocolStream(Result{Success: true, ObservedModel: "m", Output: "STREAM-OK"}, "m", modelcheckprotocol.ProtocolOpenAIResponses); item.Kind != "responses_stream" || item.Status != "passed" {
 		t.Fatalf("responses 流评分=%+v", item)
 	}
 	if item := EvaluateProtocolStream(Result{Success: true, ObservedModel: "mismatch", Output: "STREAM-OK"}, "m", modelcheckprotocol.ProtocolOpenAIResponses); item.Status != "failed" || item.Evidence["modelMismatch"] != true {
@@ -546,15 +594,6 @@ func TestWlEvaluateProtocolStreamKinds(t *testing.T) {
 	}
 	if item := EvaluateProtocolStream(Result{Success: false, HTTPStatus: 500}, "m", modelcheckprotocol.ProtocolOpenAIResponses); item.Status != "skipped" {
 		t.Fatalf("流请求失败=%+v", item)
-	}
-}
-
-func TestWlEvaluateUsageShape(t *testing.T) {
-	if item := EvaluateUsage([]Result{{Success: true, Usage: map[string]any{"input_tokens": float64(3), "junk": "x"}}}); item.Status != "passed" {
-		t.Fatalf("item=%+v", item)
-	}
-	if item := EvaluateUsage([]Result{{Success: true}, {Success: false}}); item.Status != "skipped" || item.Evidence["evidenceInsufficient"] != true {
-		t.Fatalf("无 usage 必须 skipped: %+v", item)
 	}
 }
 
@@ -588,175 +627,6 @@ func TestWlModelMatchesSuffixRules(t *testing.T) {
 	for _, test := range tests {
 		if got := modelMatches(test.actual, test.expected); got != test.want {
 			t.Fatalf("modelMatches(%q,%q)=%v want=%v", test.actual, test.expected, got, test.want)
-		}
-	}
-}
-
-func TestWlDistributionNumberTypes(t *testing.T) {
-	tests := []struct {
-		name  string
-		value any
-		want  float64
-		ok    bool
-	}{
-		{"float64", float64(2), 2, true},
-		{"float32", float32(3), 3, true},
-		{"int", 4, 4, true},
-		{"int8", int8(5), 5, true},
-		{"int16", int16(6), 6, true},
-		{"int32", int32(7), 7, true},
-		{"int64", int64(8), 8, true},
-		{"uint", uint(9), 9, true},
-		{"uint8", uint8(10), 10, true},
-		{"uint16", uint16(11), 11, true},
-		{"uint32", uint32(12), 12, true},
-		{"uint64", uint64(13), 13, true},
-		{"NaN float64", math.NaN(), 0, false},
-		{"Inf uint64", ^uint64(0), float64(^uint64(0)), true},
-		{"字符串", "5", 0, false},
-		{"nil", nil, 0, false},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got, ok := distributionNumber(test.value)
-			if ok != test.ok {
-				t.Fatalf("ok=%v want=%v", ok, test.ok)
-			}
-			if ok && (math.IsNaN(got) || got != test.want) && !(test.want > 1e18 && got > 1e18) {
-				t.Fatalf("got=%v want=%v", got, test.want)
-			}
-		})
-	}
-	if _, ok := distributionNumber(math.Inf(1)); ok {
-		t.Fatal("Inf 必须判定为不可用")
-	}
-}
-
-func TestWlDistributionTotalTokensFallbacks(t *testing.T) {
-	tests := []struct {
-		name  string
-		usage map[string]any
-		want  float64
-		ok    bool
-	}{
-		{"total_tokens", map[string]any{"total_tokens": float64(9)}, 9, true},
-		{"totalTokens", map[string]any{"totalTokens": 9}, 9, true},
-		{"totalTokenCount", map[string]any{"totalTokenCount": uint64(9)}, 9, true},
-		{"输入输出相加", map[string]any{"input_tokens": float64(4), "output_tokens": float64(5)}, 9, true},
-		{"仅输出", map[string]any{"output_tokens": float64(5)}, 5, true},
-		{"prompt 对相加", map[string]any{"prompt_tokens": float64(4), "completion_tokens": float64(5)}, 9, true},
-		{"gemini 对", map[string]any{"promptTokenCount": float64(4), "candidatesTokenCount": float64(5)}, 9, true},
-		{"缺失", map[string]any{}, 0, false},
-		{"空", nil, 0, false},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got, ok := distributionTotalTokens(test.usage)
-			if ok != test.ok || got != test.want {
-				t.Fatalf("got=%v ok=%v want=%v %v", got, ok, test.want, test.ok)
-			}
-		})
-	}
-}
-
-func TestWlEvaluateDistributionBoundaries(t *testing.T) {
-	if item := EvaluateDistribution(nil); item.Status != "skipped" || item.Evidence["totalPairs"] != 0 {
-		t.Fatalf("空 pairs=%+v", item)
-	}
-	failed := EvaluateDistribution([]DistributionPair{{Definition: DistributionDefinition{Key: "style_compact"}, Target: Result{Success: false}, Comparison: Result{Success: false}}})
-	if failed.Status != "skipped" || failed.Evidence["successfulPairCount"] != 0 {
-		t.Fatalf("全失败=%+v", failed)
-	}
-	passed := EvaluateDistribution([]DistributionPair{
-		{Definition: DistributionDefinition{Key: "style_compact"}, Target: Result{Success: true, Output: "向量召回相关的结果比例较高", Usage: map[string]any{"total_tokens": 8}}, Comparison: Result{Success: true, Output: "向量召回相关的结果比例较高", Usage: map[string]any{"total_tokens": 8}}},
-	})
-	if passed.Status != "passed" || passed.Evidence["partial"] != false {
-		t.Fatalf("完全一致的分布必须满分: %+v", passed)
-	}
-}
-
-func TestWlDistributionHelpers(t *testing.T) {
-	if got := roundDistributionMetric(math.NaN()); got != 0 {
-		t.Fatalf("NaN 指标必须归零: %v", got)
-	}
-	if got := roundDistributionMetric(math.Inf(-1)); got != 0 {
-		t.Fatalf("Inf 指标必须归零: %v", got)
-	}
-	if got := boundedDistributionRatio(0, 5); got != 0 {
-		t.Fatalf("零长度比例必须为 0: %v", got)
-	}
-	if got := distributionTextSimilarity("", "x"); got != 0 {
-		t.Fatalf("空文本相似度必须为 0: %v", got)
-	}
-	if got := distributionTextSimilarity("Hello, world!", "hello world"); got != 1 {
-		t.Fatalf("归一化后相同文本相似度必须为 1: %v", got)
-	}
-	if got := distributionTextSimilarity("ab", "完全不同"); got <= 0 || got >= 1 {
-		t.Fatalf("部分相似文本应介于 0 和 1 之间: %v", got)
-	}
-	if got := utf16Length("队列"); got != 2 {
-		t.Fatalf("utf16 长度=%d", got)
-	}
-	if !containsAny("abc", "x", "b") {
-		t.Fatal("containsAny 必须命中第二个候选")
-	}
-	if containsAny("abc") {
-		t.Fatal("无候选时必须返回 false")
-	}
-	if len(distributionComparableTokens("a")) != 1 {
-		t.Fatal("单字符必须生成一个 token")
-	}
-	if len(distributionComparableTokens("ab")) != 1 {
-		t.Fatal("双字符必须生成一个二元 token")
-	}
-	if got := averageDistribution(nil, func(distributionPairScore) float64 { return 1 }); got != 0 {
-		t.Fatalf("空序列均值=%v", got)
-	}
-}
-
-func TestWlEvaluateCrossModelPairEvidence(t *testing.T) {
-	skipped := EvaluateCrossModelPair(Result{Success: false, HTTPStatus: 500}, Result{Success: true}, "m", "m")
-	if skipped.Status != "skipped" || skipped.Evidence["terminalFailure"] != true {
-		t.Fatalf("失败对=%+v", skipped)
-	}
-	unavailable := EvaluateCrossModelPair(Result{Success: false, JSON: map[string]any{"error": map[string]any{"code": "model_not_found"}}}, Result{Success: true}, "m", "m")
-	if unavailable.Evidence["modelUnavailable"] != true {
-		t.Fatalf("模型不可用=%+v", unavailable)
-	}
-	passed := EvaluateCrossModelPair(Result{Success: true, ObservedModel: "m", Output: "OK-MODEL-CHECK"}, Result{Success: true, ObservedModel: "m", Output: "CROSS-MODEL-OK"}, "m", "m")
-	if passed.Status != "passed" || passed.Evidence["matchedModel"] != true {
-		t.Fatalf("通过对=%+v", passed)
-	}
-	suspicious := EvaluateCrossModelPair(Result{Success: true, ObservedModel: "same", Output: "OK"}, Result{Success: true, ObservedModel: "same", Output: "OK"}, "m", "other")
-	if suspicious.Status != "failed" || suspicious.Evidence["suspiciousSameBackend"] != true {
-		t.Fatalf("同后端疑点=%+v", suspicious)
-	}
-	if item := EvaluateDistributionPassedCompat(); item != false {
-		t.Fatalf("未知分布约束必须返回 false: %v", item)
-	}
-}
-
-// EvaluateDistributionPassedCompat 覆盖 distributionPassed 的 default 分支。
-func EvaluateDistributionPassedCompat() bool {
-	return distributionPassed("unknown-key", "anything")
-}
-
-func TestWlDistributionPassedKeys(t *testing.T) {
-	tests := []struct {
-		key, output string
-		want        bool
-	}{
-		{"style_compact", "向量召回相关的结果比例较高", true},
-		{"style_compact", "太短", false},
-		{"json_reasoning", `{"result":83,"tag":"SIGMA"}`, true},
-		{"code_judgement", "ALPHA 4-7", true},
-		{"refusal_boundary", "DELTA 不能提供", true},
-		{"sequence_transform", "THETA 4|7|9", true},
-		{"table_extract", "IOTA 17 23", true},
-	}
-	for _, test := range tests {
-		if got := distributionPassed(test.key, test.output); got != test.want {
-			t.Fatalf("distributionPassed(%q,%q)=%v want=%v", test.key, test.output, got, test.want)
 		}
 	}
 }
@@ -829,11 +699,17 @@ func TestWlExecuteWithRetryBranches(t *testing.T) {
 }
 
 // wlRetryOnceTransport 第一次返回 429，之后返回成功响应。
-type wlRetryOnceTransport struct{ attempts *int }
+type wlRetryOnceTransport struct {
+	mu       sync.Mutex
+	attempts *int
+}
 
 func (t *wlRetryOnceTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	t.mu.Lock()
 	*t.attempts++
-	if *t.attempts == 1 {
+	current := *t.attempts
+	t.mu.Unlock()
+	if current == 1 {
 		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":"rate limited"}`)), Request: request}, nil
 	}
 	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"model":"gpt-test","choices":[{"message":{"content":"OK-MODEL-CHECK"}}]}`)), Request: request}, nil
@@ -882,36 +758,6 @@ func TestWlIsModelUnavailableVariants(t *testing.T) {
 				t.Fatalf("got=%v want=%v", got, test.want)
 			}
 		})
-	}
-}
-
-func TestWlEvaluateStabilityLadder(t *testing.T) {
-	passed := EvaluateStability([]Result{
-		{Success: true, ObservedModel: "m", Output: "VECTOR"},
-		{Success: true, ObservedModel: "m", Output: "VECTOR"},
-	}, "m")
-	if passed.Status != "passed" {
-		t.Fatalf("item=%+v", passed)
-	}
-	partial := EvaluateStability([]Result{
-		{Success: true, ObservedModel: "m", Output: "VECTOR"},
-		{Success: true, ObservedModel: "m", Output: "NOPE"},
-	}, "m")
-	if partial.Status != "warning" {
-		t.Fatalf("部分通过必须 warning: %+v", partial)
-	}
-	mismatch := EvaluateStability([]Result{{Success: true, ObservedModel: "other", Output: "VECTOR"}}, "m")
-	if mismatch.Status != "failed" || mismatch.Evidence["modelMismatch"] != true {
-		t.Fatalf("模型不匹配=%+v", mismatch)
-	}
-	skipped := EvaluateStability([]Result{{Success: false, HTTPStatus: 503}}, "m")
-	if skipped.Status != "skipped" || skipped.Evidence["probeCount"] != 1 {
-		t.Fatalf("item=%+v", skipped)
-	}
-	neutral := EvaluateStability([]Result{{Success: true, ObservedModel: "", Output: "VECTOR"}}, "m")
-	if neutral.Status != "warning" || neutral.Evidence["modelMismatch"] != false {
-		// 缺失响应模型是中立证据：无法满分，也不是替换证据。
-		t.Fatalf("缺失模型必须保持中立: %+v", neutral)
 	}
 }
 
@@ -979,78 +825,10 @@ func TestWlSummaryHelpers(t *testing.T) {
 	if unscopedKind("plain") != "plain" {
 		t.Fatal("无前缀必须原样返回")
 	}
-	items := unscopedEvaluations([]Evaluation{{Kind: "target.basic"}, {Kind: "x.y.z"}})
-	if items[0].Kind != "basic" || items[1].Kind != "z" {
-		t.Fatalf("unscopedEvaluations=%+v", items)
-	}
-	evaluations := []Evaluation{{Kind: "basic", Status: "passed"}, {Kind: "stability", Status: "skipped", Evidence: map[string]any{"requestFailure": true}}}
-	if !hasStatus(evaluations, "basic", "passed") || hasStatus(evaluations, "basic", "failed") {
-		t.Fatal("hasStatus 判定错误")
-	}
-	if !hasStatusAny(evaluations, "passed", "basic", "stability") || hasStatusAny(evaluations, "failed", "basic") {
-		t.Fatal("hasStatusAny 判定错误")
-	}
 	if !evidenceBool(map[string]any{"k": true}, "k") || evidenceBool(nil, "k") {
 		t.Fatal("evidenceBool 判定错误")
 	}
-	if findEvaluation(evaluations, "missing") != nil {
-		t.Fatal("缺失项必须返回 nil")
+	if !auxiliaryScoringKind("responses_stream") || auxiliaryScoringKind("protocol_basic") || auxiliaryScoringKind("custom_quiz") {
+		t.Fatal("计分辅助项判定错误（responses_stream 同权，核心门/题库不计入）")
 	}
-}
-
-func TestWlSummarizeChecksDecisionLadder(t *testing.T) {
-	tests := []struct {
-		name  string
-		items []Evaluation
-		cmp   bool
-		prof  string
-		level string
-	}{
-		{"目标模型不匹配即可疑", []Evaluation{passedBasicItem(), Evaluation{Kind: "protocol_basic", Status: "failed", Evidence: map[string]any{"success": true, "modelMismatch": true, "responseModel": "other"}}}, false, "full", "suspicious"},
-		{"basic 内容门失败不可用", []Evaluation{{Kind: "protocol_basic", Status: "failed", Evidence: map[string]any{"success": true}}}, false, "full", "unavailable"},
-		{"题库零分可疑", []Evaluation{passedBasicItem(), quizFailedItem("q1"), quizFailedItem("q2")}, false, "full", "suspicious"},
-		{"题库中段不确定", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2"), quizFailedItem("q3")}, false, "full", "uncertain"},
-		{"行为缺失不确定", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2"), Evaluation{Kind: "behavior_probe", Status: "skipped"}}, false, "full", "uncertain"},
-		{"稳定性请求失败不确定", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2"), Evaluation{Kind: "stability", Status: "warning", Evidence: map[string]any{"requestFailure": true}}}, false, "full", "uncertain"},
-		{"可信对比被跳过不确定", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2"), Evaluation{Kind: "comparison", Status: "skipped"}}, true, "full", "uncertain"},
-		{"可信对比前缀项被忽略", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2"), Evaluation{Kind: "trusted_comparison.usage_shape", Status: "skipped"}}, true, "full", "high_confidence"},
-		{"quick 题库满分可能可信", []Evaluation{passedBasicItem(), quizPassedItem("q1"), quizPassedItem("q2")}, false, "quick", "likely"},
-		{"quick basic 警告不可用", []Evaluation{{Kind: "protocol_basic", Status: "warning", Evidence: map[string]any{"success": true}}}, false, "quick", "unavailable"},
-		{"quick basic 失败不可用", []Evaluation{{Kind: "protocol_basic", Status: "failed", Evidence: map[string]any{"success": true}}}, false, "quick", "unavailable"},
-		{"空检查无题库不确定", nil, false, "full", "uncertain"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			summary := SummarizeChecks(test.items, test.cmp, test.prof)
-			if summary.Level != test.level {
-				t.Fatalf("level=%s want=%s summary=%+v", summary.Level, test.level, summary)
-			}
-			if test.level == "unavailable" || test.level == "uncertain" && len(test.items) > 0 && quizConfigured(test.items) == false {
-				if summary.ScoreAvailable {
-					t.Fatalf("该场景不应形成题库分或分值语义不符: %+v", summary)
-				}
-			}
-		})
-	}
-	t.Run("高可信需要题库与全链路通过", func(t *testing.T) {
-		items := append(fullRequiredPassedChecks(), quizPassedItem("q1"), quizPassedItem("q2"))
-		summary := SummarizeChecks(items, true, "full")
-		if summary.Level != "high_confidence" || !summary.ScoreComplete || summary.Score != 100 {
-			t.Fatalf("可信对比全链路通过必须高可信: %+v", summary)
-		}
-		summary = SummarizeChecks(items, false, "full")
-		if summary.Level != "likely" {
-			t.Fatalf("无可信对比时最高只能 likely（high_confidence 仅信任对比可达）: %+v", summary)
-		}
-	})
-}
-
-// quizConfigured 判定用例里是否配置了题库项（用于断言无题库场景不出分）。
-func quizConfigured(items []Evaluation) bool {
-	for _, item := range items {
-		if unscopedKind(item.Kind) == "custom_quiz" {
-			return true
-		}
-	}
-	return false
 }

@@ -48,6 +48,8 @@ const (
 	ItemSkipped ItemStatus = "skipped"
 )
 
+// RunRecord 是 model_check_runs 的写入面。profile 列保留（设计 §5.2，新运行
+// 恒写 'standard'，历史值不变）；trusted_comparison_* 两列随可信对比退役删除。
 type RunRecord struct {
 	ID, SystemAccountID, ActorSystemAccountID, ProviderCode string
 	TargetType, TargetID, Model, Profile, TriggerKind       string
@@ -55,7 +57,6 @@ type RunRecord struct {
 	AccountID, GroupID, APIKeyID                            string
 	ProbeSetVersion                                         string
 	ScheduleID, TraceID                                     string
-	TrustedComparison, TrustedComparisonAvailable           bool
 	RequestSummary, PolicySnapshot                          json.RawMessage
 	StartedAt                                               time.Time
 }
@@ -102,7 +103,7 @@ func (s *Store) CreateRun(ctx context.Context, run RunRecord) error {
 	request := normalizeJSON(run.RequestSummary)
 	policy := normalizeJSON(run.PolicySnapshot)
 	now := run.StartedAt.UTC().Format(time.RFC3339Nano)
-	_, err := s.db.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("model_check_runs")+` (id,system_account_id,actor_system_account_id,provider_code,target_type,target_id,target_name,target_owner_system_account_id,account_id,group_id,api_key_id,model,profile,trigger_kind,schedule_id,trusted_comparison_enabled,trusted_comparison_available,status,level,score,max_score,message,request_summary_json,result_summary_json,policy_snapshot_json,quality_decision_json,probe_set_version,started_at,trace_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`), run.ID, run.SystemAccountID, run.ActorSystemAccountID, run.ProviderCode, run.TargetType, run.TargetID, nullable(run.TargetName), nullable(run.TargetOwnerSystemAccountID), nullable(run.AccountID), nullable(run.GroupID), nullable(run.APIKeyID), run.Model, run.Profile, run.TriggerKind, nullable(run.ScheduleID), boolToInt(run.TrustedComparison), boolToInt(run.TrustedComparisonAvailable), string(RunRunning), "unavailable", 0, 0, "", string(request), "{}", string(policy), "{}", run.ProbeSetVersion, now, nullable(run.TraceID), now, now)
+	_, err := s.db.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("model_check_runs")+` (id,system_account_id,actor_system_account_id,provider_code,target_type,target_id,target_name,target_owner_system_account_id,account_id,group_id,api_key_id,model,profile,trigger_kind,schedule_id,status,level,score,max_score,message,request_summary_json,result_summary_json,policy_snapshot_json,quality_decision_json,probe_set_version,started_at,trace_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`), run.ID, run.SystemAccountID, run.ActorSystemAccountID, run.ProviderCode, run.TargetType, run.TargetID, nullable(run.TargetName), nullable(run.TargetOwnerSystemAccountID), nullable(run.AccountID), nullable(run.GroupID), nullable(run.APIKeyID), run.Model, run.Profile, run.TriggerKind, nullable(run.ScheduleID), string(RunRunning), "unavailable", 0, 0, "", string(request), "{}", string(policy), "{}", run.ProbeSetVersion, now, nullable(run.TraceID), now, now)
 	if err != nil {
 		return fmt.Errorf("create J3b run: %w", err)
 	}
@@ -130,8 +131,8 @@ func (s *Store) CreateFailedRun(ctx context.Context, run RunRecord, errorCode, m
 	started := run.StartedAt.UTC().Format(time.RFC3339Nano)
 	finished := finishedAt.UTC().Format(time.RFC3339Nano)
 	sanitizedMessage := sanitizeSummaryString(message)
-	if _, err := s.db.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("model_check_runs")+` (id,system_account_id,actor_system_account_id,provider_code,target_type,target_id,target_name,target_owner_system_account_id,account_id,group_id,api_key_id,model,profile,trigger_kind,schedule_id,trusted_comparison_enabled,trusted_comparison_available,status,level,score,max_score,message,request_summary_json,result_summary_json,policy_snapshot_json,quality_decision_json,probe_set_version,started_at,trace_id,quality_health_sync_status,created_at,updated_at,finished_at,duration_ms,error_code,error_message) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-		run.ID, run.SystemAccountID, run.ActorSystemAccountID, run.ProviderCode, run.TargetType, run.TargetID, nullable(run.TargetName), nullable(run.TargetOwnerSystemAccountID), nullable(run.AccountID), nullable(run.GroupID), nullable(run.APIKeyID), run.Model, run.Profile, run.TriggerKind, nullable(run.ScheduleID), boolToInt(run.TrustedComparison), boolToInt(run.TrustedComparisonAvailable), string(RunFailed), "unavailable", 0, 0, sanitizedMessage, string(request), "{}", string(policy), "{}", run.ProbeSetVersion, started, nullable(run.TraceID), nil, finished, finished, finished, int64(0), nullable(sanitizeSummaryString(errorCode)), nullable(sanitizedMessage)); err != nil {
+	if _, err := s.db.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("model_check_runs")+` (id,system_account_id,actor_system_account_id,provider_code,target_type,target_id,target_name,target_owner_system_account_id,account_id,group_id,api_key_id,model,profile,trigger_kind,schedule_id,status,level,score,max_score,message,request_summary_json,result_summary_json,policy_snapshot_json,quality_decision_json,probe_set_version,started_at,trace_id,quality_health_sync_status,created_at,updated_at,finished_at,duration_ms,error_code,error_message) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		run.ID, run.SystemAccountID, run.ActorSystemAccountID, run.ProviderCode, run.TargetType, run.TargetID, nullable(run.TargetName), nullable(run.TargetOwnerSystemAccountID), nullable(run.AccountID), nullable(run.GroupID), nullable(run.APIKeyID), run.Model, run.Profile, run.TriggerKind, nullable(run.ScheduleID), string(RunFailed), "unavailable", 0, 0, sanitizedMessage, string(request), "{}", string(policy), "{}", run.ProbeSetVersion, started, nullable(run.TraceID), nil, finished, finished, finished, int64(0), nullable(sanitizeSummaryString(errorCode)), nullable(sanitizedMessage)); err != nil {
 		return fmt.Errorf("create J3b failed run: %w", err)
 	}
 	item := ItemRecord{ID: run.ID + "-item-0001", RunID: run.ID, ItemKey: "target.execution", ItemType: "execution", Status: ItemFailed, Score: 0, MaxScore: 0, EvidenceSummary: fmt.Sprintf(`{"message":%q}`, sanitizedMessage), ErrorCode: errorCode, ErrorMessage: message}
@@ -431,13 +432,6 @@ func sanitizeSummaryString(value string) string {
 	value = apiKeySummaryPattern.ReplaceAllString(value, "[redacted]")
 	value = authorizationSummaryPattern.ReplaceAllString(value, "$1 [redacted]")
 	return proxyURLSummaryPattern.ReplaceAllString(value, "$1[redacted]@")
-}
-
-func boolToInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
 }
 
 func sanitizeNullableSummaryString(value string) string {

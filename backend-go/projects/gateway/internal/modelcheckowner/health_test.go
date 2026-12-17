@@ -68,8 +68,9 @@ type recordingEnforcement struct{ calls int }
 func (r *recordingEnforcement) Apply(_ context.Context, enforcement QualityEnforcement) (EnforcementOutcome, error) {
 	r.calls++
 	// 校验口径与 BusinessEnforcementApplier.Apply 保持同一契约：分数达标时
-	// 仅硬失败或超时处罚标记可豁免（W-H2），避免 fake 掩盖真实校验。
-	if enforcement.Action != "quality_isolate" || (!(enforcement.ScoreAvailable && enforcement.Score < enforcement.Threshold) && !enforcement.HardQualityFailure && !enforcement.TimeoutCoreUnavailableException) {
+	// 仅硬失败可豁免（超时一律不处罚，设计 §4.6，AC-07），避免 fake 掩盖
+	// 真实校验。
+	if enforcement.Action != "quality_isolate" || (!(enforcement.ScoreAvailable && enforcement.Score < enforcement.Threshold) && !enforcement.HardQualityFailure) {
 		return EnforcementOutcome{}, errors.New("invalid enforcement request")
 	}
 	return EnforcementOutcome{EnforcementID: "enf-recording", Generation: 1, BeforeStatus: "active", AfterStatus: "quality_isolated", RecoveryDueAt: "2026-08-27T10:11:00Z"}, nil
@@ -109,29 +110,27 @@ func readMergedDecision(t *testing.T, db *sql.DB, runID string) map[string]any {
 }
 
 // TestQualityFailureGateFormula 直接钉住 runtime/health/retry 共用的唯一质量
-// 失败公式：unavailable 只认核心超时例外；无分不得当低分；非 unavailable
-// 时忽略超时标志。
+// 失败公式（设计 §4.6，AC-07）：unavailable 一律不处罚（超时处罚开关与核心
+// 超时例外已退役）；无分不得当低分；硬失败独立于分数。
 func TestQualityFailureGateFormula(t *testing.T) {
 	cases := []struct {
-		name                            string
-		level                           string
-		hardFailure, scoreAvailable     bool
-		score, threshold                int
-		timeoutCoreUnavailableException bool
-		want                            bool
+		name                        string
+		level                       string
+		hardFailure, scoreAvailable bool
+		score, threshold            int
+		want                        bool
 	}{
-		{"unavailable + 核心超时例外", "unavailable", false, false, 0, 70, true, true},
-		{"unavailable 无例外即使低分", "unavailable", false, true, 10, 70, false, false},
-		{"unavailable 无例外即使超时标志缺失", "unavailable", true, true, 10, 70, false, false},
-		{"有分低于阈值", "uncertain", false, true, 30, 70, false, true},
-		{"有分达标", "likely", false, true, 96, 70, false, false},
-		{"无分不当低分", "uncertain", false, false, 0, 70, false, false},
-		{"硬失败独立于分数", "likely", true, false, 0, 70, false, true},
-		{"非 unavailable 忽略超时标志", "likely", false, true, 96, 70, true, false},
+		{"unavailable 低分形态不处罚", "unavailable", false, true, 10, 70, false},
+		{"unavailable 硬失败形态不处罚", "unavailable", true, true, 10, 70, false},
+		{"unavailable 无分形态不处罚", "unavailable", false, false, 0, 70, false},
+		{"有分低于阈值", "uncertain", false, true, 30, 70, true},
+		{"有分达标", "likely", false, true, 96, 70, false},
+		{"无分不当低分", "uncertain", false, false, 0, 70, false},
+		{"硬失败独立于分数", "likely", true, false, 0, 70, true},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			got := qualityFailureGate(testCase.level, testCase.hardFailure, testCase.scoreAvailable, testCase.score, testCase.threshold, testCase.timeoutCoreUnavailableException)
+			got := qualityFailureGate(testCase.level, testCase.hardFailure, testCase.scoreAvailable, testCase.score, testCase.threshold)
 			if got != testCase.want {
 				t.Fatalf("qualityFailureGate(...)=%v want %v", got, testCase.want)
 			}
@@ -149,7 +148,7 @@ func TestQualityProjectorPublishesSuspiciousHardFailureAboveThreshold(t *testing
 	projector := &QualityProjector{Store: store, Enforcement: enforcement}
 	// suspicious 本身不再等于质量失败；本用例覆盖“硬失败 + suspicious”组合的
 	// 健康/处罚投影（硬失败独立于分数）。
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-08-27T10:00:00Z", RunID: "run-suspicious", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 96, ScoreAvailable: true, Threshold: 70, Level: "suspicious", HardQualityFailure: true, PenaltyAction: "quality_isolate", EnforcementAllowed: true}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-08-27T10:00:00Z", RunID: "run-suspicious", ProviderCode: "openai", Model: "gpt-5.6", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 96, ScoreAvailable: true, Threshold: 70, Level: "suspicious", HardQualityFailure: true, PenaltyAction: "quality_isolate", EnforcementAllowed: true}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +176,7 @@ func TestQualityProjectorPublishesQuickHardFailureAboveThresholdWithoutAggregate
 	enforcement := &countingEnforcement{}
 	store := &Store{schema: j3bTestSchema, db: db}
 	projector := &QualityProjector{Store: store, Enforcement: enforcement}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-08-27T10:00:00Z", RunID: "run-hard-mismatch", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 96, Threshold: 70, Level: "likely", HardQualityFailure: true, PenaltyAction: "quality_isolate", EnforcementAllowed: true}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-08-27T10:00:00Z", RunID: "run-hard-mismatch", ProviderCode: "openai", Model: "gpt-5.6", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 96, Threshold: 70, Level: "likely", HardQualityFailure: true, PenaltyAction: "quality_isolate", EnforcementAllowed: true}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: false, TrustFormed: false}, fact); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +203,7 @@ func TestQualityProjectorRecordsSkippedWhenEnforcementOwnerMissing(t *testing.T)
 	}
 	store := &Store{schema: j3bTestSchema, db: db}
 	projector := &QualityProjector{Store: store}
-	fact := HealthFact{AccountID: "acct-1", SystemAccountID: "sys-1", StatHour: "2026-08-27T10:00:00Z", RunID: "run-failure", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "failure", EnforcementAllowed: true}
+	fact := HealthFact{AccountID: "acct-1", SystemAccountID: "sys-1", StatHour: "2026-08-27T10:00:00Z", RunID: "run-failure", ProviderCode: "openai", Model: "gpt-5.6", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "failure", EnforcementAllowed: true}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +236,7 @@ func TestQualityProjectorStaleEnforcementStillAppliesHealthFact(t *testing.T) {
 	}
 	enforcement := &failingEnforcement{err: errors.New("J3b Business enforcement configuration is stale")}
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: enforcement}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-08-27T10:00:00Z", RunID: "run-stale", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "failure", PenaltyAction: "quality_isolate", EnforcementAllowed: true}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-08-27T10:00:00Z", RunID: "run-stale", ProviderCode: "openai", Model: "gpt-5.6", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "failure", PenaltyAction: "quality_isolate", EnforcementAllowed: true}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
 		t.Fatalf("stale enforcement must not block the projection: %v", err)
 	}
@@ -262,7 +261,7 @@ func TestQualityProjectorFailedEnforcementStillWritesHealthFact(t *testing.T) {
 	}
 	enforcement := &failingEnforcement{err: errors.New("connection refused")}
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: enforcement}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-08-27T10:00:00Z", RunID: "run-apply-failed", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "failure", PenaltyAction: "quality_isolate", EnforcementAllowed: true}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-08-27T10:00:00Z", RunID: "run-apply-failed", ProviderCode: "openai", Model: "gpt-5.6", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "failure", PenaltyAction: "quality_isolate", EnforcementAllowed: true}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
 		t.Fatalf("enforcement failure must not block health fact: %v", err)
 	}
@@ -287,7 +286,7 @@ func TestQualityProjectorMarksPendingRetryWhenHealthFactFails(t *testing.T) {
 	}
 	enforcement := &countingEnforcement{}
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: enforcement}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-08-27T10:00:00Z", RunID: "run-pending", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "failure", PenaltyAction: "quality_isolate", EnforcementAllowed: true}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", StatHour: "2026-08-27T10:00:00Z", RunID: "run-pending", ProviderCode: "openai", Model: "gpt-5.6", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "failure", PenaltyAction: "quality_isolate", EnforcementAllowed: true}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err == nil {
 		t.Fatal("health fact failure must surface the projection error")
 	}
@@ -314,7 +313,7 @@ func TestQualityProjectorPublishesDiagnosticManualFailureWithoutEnforcement(t *t
 	}
 	recorder := &recordingEnforcement{}
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: recorder}
-	fact := HealthFact{AccountID: "acct-1", SystemAccountID: "sys-1", StatHour: "2026-08-27T10:00:00Z", RunID: "run-diagnostic", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "failure", EnforcementAllowed: false}
+	fact := HealthFact{AccountID: "acct-1", SystemAccountID: "sys-1", StatHour: "2026-08-27T10:00:00Z", RunID: "run-diagnostic", ProviderCode: "openai", Model: "gpt-5.6", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "failure", EnforcementAllowed: false}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +335,7 @@ func TestQualityProjectorRejectsRunIdentityMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", StatHour: "2026-08-27T10:00:00Z", RunID: "run-b", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 90, Threshold: 70, Level: "success"}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", StatHour: "2026-08-27T10:00:00Z", RunID: "run-b", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 90, Threshold: 70, Level: "success"}
 	if err := projector.Project(context.Background(), "run-a", EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err == nil || !strings.Contains(err.Error(), "identity") {
 		t.Fatalf("mismatch must fail closed, err=%v", err)
 	}
@@ -368,7 +367,7 @@ func TestQualityProjectorUnavailableNeverEnforces(t *testing.T) {
 	}
 	recorder := &recordingEnforcement{}
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: recorder}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", StatHour: "2026-08-27T10:00:00Z", RunID: "run-u", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 0, Threshold: 70, Level: "unavailable", EnforcementAllowed: true}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", StatHour: "2026-08-27T10:00:00Z", RunID: "run-u", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 0, Threshold: 70, Level: "unavailable", EnforcementAllowed: true}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +395,7 @@ func TestQualityProjectorPublishesUnformedQuickFailure(t *testing.T) {
 	}
 	recorder := &recordingEnforcement{}
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: recorder}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", StatHour: "2026-08-27T10:00:00Z", RunID: "run-quick-unformed", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "uncertain", PenaltyAction: "quality_isolate", EnforcementAllowed: true}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", StatHour: "2026-08-27T10:00:00Z", RunID: "run-quick-unformed", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "uncertain", PenaltyAction: "quality_isolate", EnforcementAllowed: true}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: false, TrustFormed: false}, fact); err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +417,7 @@ func TestQualityProjectorRejectsSuccessfulHealthFact(t *testing.T) {
 		t.Fatal(err)
 	}
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", StatHour: "2026-08-27T10:00:00Z", RunID: "run-success", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 90, Threshold: 70, Level: "success"}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", StatHour: "2026-08-27T10:00:00Z", RunID: "run-success", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 90, Threshold: 70, Level: "success"}
 	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err == nil || !strings.Contains(err.Error(), "quality failure") {
 		t.Fatalf("successful health fact must be rejected, err=%v", err)
 	}
@@ -438,7 +437,7 @@ func TestQualityProjectorRejectsInvalidStatHourBeforeEnforcement(t *testing.T) {
 	}
 	enforcement := &recordingEnforcement{}
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: enforcement}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", StatHour: "2026-08-27T10:15:00Z", RunID: "run-a", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 20, Threshold: 70, Level: "failure"}
+	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", StatHour: "2026-08-27T10:15:00Z", RunID: "run-a", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 20, Threshold: 70, Level: "failure"}
 	if err := projector.Project(context.Background(), "run-a", EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err == nil || !strings.Contains(err.Error(), "scope") {
 		t.Fatalf("invalid stat hour must fail closed, err=%v", err)
 	}
@@ -501,7 +500,11 @@ func TestHealthSyncRetryExecutorReplaysFailedRun(t *testing.T) {
 // quality_decision_json 读回 timeoutCoreUnavailableException——unavailable
 // 且窄标志为真的失败发布经重试仍执行处罚；无标记的同形态 run 重试后保持
 // 不处罚（无分不得当低分）。
-func TestHealthSyncRetryExecutorRestoresTimeoutCoreUnavailableException(t *testing.T) {
+// TestHealthSyncRetryExecutorUnavailableNeverEnforces 锁定重试链的处罚语义
+// （设计 §4.6，AC-07）：unavailable 一律不处罚——历史 quality_decision_json
+// 携带的 timeoutCoreUnavailableException 键不再被消费（超时处罚开关退役），
+// 同形态 run 重试照常补写健康事实，但处罚端口零调用。
+func TestHealthSyncRetryExecutorUnavailableNeverEnforces(t *testing.T) {
 	// S-H6：ListHealthSyncRetries 的 NOT EXISTS 死信排除引用任务表，夹具补入
 	// 生产同型 model_check_scheduler_tasks。
 	db := newJ3BPGDatabase(t, j3bRetryRunsFixtureDDL(), j3bSchedulerTasksProdDDL(), j3bHealthHourlyDDL())
@@ -516,54 +519,41 @@ func TestHealthSyncRetryExecutorRestoresTimeoutCoreUnavailableException(t *testi
 			t.Fatal(err)
 		}
 	}
+	// 历史决策键（timeoutCoreUnavailableException）保留在行数据里，重试不得
+	// 把它当处罚资格输入。
 	insertRun("run-timeout-retry", "acct-timeout", `{"evidenceFormed":true,"trustFormed":true,"enforcementAllowed":true,"scoreAvailable":false,"timeoutCoreUnavailableException":true,"result":"not_triggered"}`)
-	insertRun("run-plain-retry", "acct-plain", `{"evidenceFormed":true,"trustFormed":true,"enforcementAllowed":true,"scoreAvailable":false,"timeoutCoreUnavailableException":false,"result":"not_triggered"}`)
+	insertRun("run-plain-retry", "acct-plain", `{"evidenceFormed":true,"trustFormed":true,"enforcementAllowed":true,"scoreAvailable":false,"result":"not_triggered"}`)
 	store := &Store{schema: j3bTestSchema, db: db, HealthStatHour: mustHealthStatHourFunc(t, "Asia/Shanghai")}
-	// 读回核对：ListHealthSyncRetries 只消费 timeoutCoreUnavailableException。
 	retries, err := store.ListHealthSyncRetries(context.Background(), 10)
 	if err != nil || len(retries) != 2 {
 		t.Fatalf("retries=%#v err=%v", retries, err)
 	}
-	marked := map[string]bool{}
 	for _, retry := range retries {
-		marked[retry.RunID] = retry.TimeoutCoreUnavailableException
-	}
-	if !marked["run-timeout-retry"] || marked["run-plain-retry"] {
-		t.Fatalf("timeoutCoreUnavailableException 读回不符: %+v", marked)
+		if retry.Level != "unavailable" || retry.ScoreAvailable {
+			t.Fatalf("retry fixture mismatch: %+v", retry)
+		}
 	}
 	enforcement := &countingEnforcement{}
 	executor := &HealthSyncRetryExecutor{Projector: &QualityProjector{Store: store, Enforcement: enforcement}}
-	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerHealthRetry, Payload: []byte(`{"runId":"run-timeout-retry"}`)}); err != nil {
-		t.Fatal(err)
+	for _, runID := range []string{"run-timeout-retry", "run-plain-retry"} {
+		if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerHealthRetry, Payload: []byte(`{"runId":"` + runID + `"}`)}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if enforcement.calls != 1 {
-		t.Fatalf("unavailable + 核心超时例外重试必须执行处罚, calls=%d", enforcement.calls)
+	if enforcement.calls != 0 {
+		t.Fatalf("unavailable 重试一律不得处罚, calls=%d", enforcement.calls)
 	}
-	var state string
-	if err := db.QueryRow(j3bQ(`SELECT quality_health_sync_status FROM model_check_runs WHERE id='run-timeout-retry'`)).Scan(&state); err != nil {
-		t.Fatal(err)
-	}
-	if state != "applied" {
-		t.Fatalf("timeout retry health sync state=%q, want applied", state)
-	}
-	if decision := readMergedDecision(t, db, "run-timeout-retry"); decision["result"] != "applied" {
-		t.Fatalf("timeout retry decision=%+v", decision)
-	}
-	// 无例外键的同形态 run：重试照常补写健康事实，但不处罚。
-	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerHealthRetry, Payload: []byte(`{"runId":"run-plain-retry"}`)}); err != nil {
-		t.Fatal(err)
-	}
-	if enforcement.calls != 1 {
-		t.Fatalf("无核心超时例外的 unavailable 重试不得处罚, calls=%d", enforcement.calls)
-	}
-	if decision := readMergedDecision(t, db, "run-plain-retry"); decision["result"] != "not_triggered" {
-		t.Fatalf("plain retry decision=%+v", decision)
-	}
-	if err := db.QueryRow(j3bQ(`SELECT quality_health_sync_status FROM model_check_runs WHERE id='run-plain-retry'`)).Scan(&state); err != nil {
-		t.Fatal(err)
-	}
-	if state != "applied" {
-		t.Fatalf("plain retry health sync state=%q, want applied", state)
+	for _, runID := range []string{"run-timeout-retry", "run-plain-retry"} {
+		var state string
+		if err := db.QueryRow(j3bQ(`SELECT quality_health_sync_status FROM model_check_runs WHERE id=?`), runID).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if state != "applied" {
+			t.Fatalf("%s health sync state=%q, want applied", runID, state)
+		}
+		if decision := readMergedDecision(t, db, runID); decision["result"] != "not_triggered" {
+			t.Fatalf("%s decision=%+v", runID, decision)
+		}
 	}
 }
 
@@ -576,58 +566,7 @@ func TestCompareLatestWinsRejectsScopeMismatch(t *testing.T) {
 	}
 }
 
-// 核心超时例外契约：unavailable 且 timeoutCoreUnavailableException 为真即按
-// 配置处罚方式执行处罚（unavailable 本身不授权处罚，分数也不参与判断）。
-func TestQualityProjectorUnavailableWithTimeoutCoreExceptionEnforces(t *testing.T) {
-	db := newJ3BPGDatabase(t, j3bRunsSyncDecisionDDL, j3bHealthHourlyDDL())
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs(id,quality_health_sync_status,quality_decision_json,updated_at) VALUES ('run-timeout','pending_retry','{"triggered":true,"result":"not_triggered"}','2026-08-27T10:00:00Z')`)); err != nil {
-		t.Fatal(err)
-	}
-	recorder := &recordingEnforcement{}
-	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: recorder}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", StatHour: "2026-08-27T10:00:00Z", RunID: "run-timeout", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 30, ScoreAvailable: true, Threshold: 70, Level: "unavailable", PenaltyAction: "quality_isolate", TimeoutCoreUnavailableException: true, EnforcementAllowed: true}
-	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
-		t.Fatal(err)
-	}
-	if recorder.calls != 1 {
-		t.Fatalf("unavailable + 核心超时例外必须执行处罚, calls=%d", recorder.calls)
-	}
-	decision := readMergedDecision(t, db, "run-timeout")
-	if decision["result"] != "applied" || decision["healthSyncResult"] != "applied" || decision["afterStatus"] != "quality_isolated" {
-		t.Fatalf("unavailable timeout decision=%+v", decision)
-	}
-	var count int
-	if err := db.QueryRow(j3bQ(`SELECT COUNT(*) FROM account_quality_health_hourly WHERE account_id='acct'`)).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("health fact rows=%d err=%v", count, err)
-	}
-}
-
-// 核心超时例外不以分数低于阈值为前提：unavailable + 例外 + 分数达标
-// （核心超时截断后剩余探针全对）仍按处罚方式执行。
-func TestQualityProjectorUnavailableTimeoutCoreExceptionEnforcesAtFullScore(t *testing.T) {
-	db := newJ3BPGDatabase(t, j3bRunsSyncDecisionDDL, j3bHealthHourlyDDL())
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_check_runs(id,quality_health_sync_status,quality_decision_json,updated_at) VALUES ('run-timeout-pass','pending_retry','{"triggered":false,"result":"not_triggered"}','2026-08-27T10:00:00Z')`)); err != nil {
-		t.Fatal(err)
-	}
-	recorder := &countingEnforcement{}
-	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: recorder}
-	fact := HealthFact{AccountID: "acct", SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", StatHour: "2026-08-27T10:00:00Z", RunID: "run-timeout-pass", ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), Score: 100, ScoreAvailable: true, Threshold: 70, Level: "unavailable", PenaltyAction: "quality_isolate", TimeoutCoreUnavailableException: true, EnforcementAllowed: true}
-	if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
-		t.Fatal(err)
-	}
-	if recorder.calls != 1 {
-		t.Fatalf("超时触发时处罚不看分数：分数达标的 unavailable 也必须处罚, calls=%d", recorder.calls)
-	}
-	if decision := readMergedDecision(t, db, "run-timeout-pass"); decision["result"] != "applied" || decision["healthSyncResult"] != "applied" || decision["afterStatus"] != "quality_isolated" {
-		t.Fatalf("unavailable timeout full-score decision=%+v", decision)
-	}
-	var count int
-	if err := db.QueryRow(j3bQ(`SELECT COUNT(*) FROM account_quality_health_hourly WHERE account_id='acct'`)).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("health fact rows=%d err=%v", count, err)
-	}
-}
-
-// 非核心超时的 unavailable 保持“永不授权处罚”：无例外标志时无论有分低分、
+// unavailable 保持“永不授权处罚”（超时一律不处罚，AC-07）：无论有分低分、
 // 有分达标还是完全无分都不得处罚（无分不得当作低分）。
 func TestQualityProjectorUnavailableWithoutTimeoutNeverEnforces(t *testing.T) {
 	db := newJ3BPGDatabase(t, j3bRunsSyncDecisionDDL, j3bHealthHourlyDDL())
@@ -638,7 +577,7 @@ func TestQualityProjectorUnavailableWithoutTimeoutNeverEnforces(t *testing.T) {
 	}
 	recorder := &countingEnforcement{}
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: recorder}
-	base := HealthFact{SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", Threshold: 70, Level: "unavailable", PenaltyAction: "quality_isolate", EnforcementAllowed: true, ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), StatHour: "2026-08-27T10:00:00Z"}
+	base := HealthFact{SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", Threshold: 70, Level: "unavailable", PenaltyAction: "quality_isolate", EnforcementAllowed: true, ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), StatHour: "2026-08-27T10:00:00Z"}
 	for _, fact := range []HealthFact{
 		func() HealthFact {
 			fact := base
@@ -661,7 +600,7 @@ func TestQualityProjectorUnavailableWithoutTimeoutNeverEnforces(t *testing.T) {
 		}
 	}
 	if recorder.calls != 0 {
-		t.Fatalf("无核心超时例外的 unavailable 不得处罚（含有分低分与无分形态）, calls=%d", recorder.calls)
+		t.Fatalf("unavailable 不得处罚（含有分低分与无分形态）, calls=%d", recorder.calls)
 	}
 	for _, runID := range []string{"run-unavailable-low", "run-unavailable-full", "run-unavailable-noscore"} {
 		if decision := readMergedDecision(t, db, runID); decision["result"] != "not_triggered" || decision["healthSyncResult"] != "applied" {

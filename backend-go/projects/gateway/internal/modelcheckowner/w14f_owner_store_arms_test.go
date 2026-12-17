@@ -43,7 +43,7 @@ func TestW14fOwnerHealthSyncArms(t *testing.T) {
 	s, fp := w13g2McFailStore(t)
 	now := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
 	run := RunRecord{ID: "w14f-run", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai",
-		TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", TriggerKind: "manual",
+		TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual",
 		ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := s.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
@@ -64,8 +64,8 @@ func TestW14fOwnerHealthSyncArms(t *testing.T) {
 	// ReadHealthFact：observed_at 非法 → 解析错误。
 	health := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, wbHealthRuntimeDDL(t))}
 	if _, err := health.db.Exec(`INSERT INTO account_quality_health_hourly
-		(account_id,system_account_id,provider_code,stat_hour,observed_at,model_check_run_id,model,profile,score,threshold,level,error_code,error_message,updated_at)
-		VALUES ('acct','sys','openai','2026-09-16T10','not-a-time','run','m','quick',1,2,'ok','e','m','x')`); err != nil {
+		(account_id,system_account_id,provider_code,stat_hour,observed_at,model_check_run_id,model,score,threshold,level,error_code,error_message,updated_at)
+		VALUES ('acct','sys','openai','2026-09-16T10','not-a-time','run','m',1,2,'ok','e','m','x')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := health.ReadHealthFact(ctx, "acct", "2026-09-16T10"); err == nil ||

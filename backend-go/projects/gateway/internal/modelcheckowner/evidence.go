@@ -21,67 +21,33 @@ type EvidenceAggregate struct {
 	Neutral []string
 }
 
-// RequiredEvidenceFamilies returns the auxiliary evidence families required for
-// the current profile, endpoint streaming mode and trusted-comparison switch:
-//
-//   - base: protocol_basic, SSE protocol_stream, usage_shape,
-//     identity_selfreport, identity_extraction, identity_anchor
-//   - full adds behavior_probe, stability, sampling_statistics
-//   - trusted comparison adds cross_model (quick and full); full additionally
-//     requires distribution. Without trusted comparison neither is required.
+// RequiredEvidenceFamilies returns the auxiliary evidence families required
+// for every run under the 2026-12-18 single-profile contract (设计 §4.1)：
+// protocol_basic、protocol_stream（固定流式下每轮必执行；Responses 协议别名
+// responses_stream 由 canonicalEvidenceFamily 归一）、自报/提取/锚点三族与
+// 行为 4 题。stability、usage_shape、sampling_statistics 与可信对比族
+// （cross_model/distribution）随轻裁退役，不再作为必需证据族。
 //
 // 分工：本列表只服务信任报告/诊断投影（EvidenceAggregate.Formed、Missing,
 // TrustScore 等），不决定运行等级。等级的辅助封顶由 modelcheckprobe 的
-// SummarizeChecksWithTimeoutPenalty 内 requiredAuxiliaryFailed 唯一判定；
-// 两处必须保持同一事件口径，不得用本聚合反推或覆盖 level。
-func RequiredEvidenceFamilies(profile string, streaming bool, trustedComparison bool) []string {
-	families := []string{"protocol_basic"}
-	if streaming {
-		families = append(families, "protocol_stream")
-	}
-	families = append(families, "usage_shape", "identity_selfreport", "identity_extraction", "identity_anchor")
-	if profile == "full" {
-		families = append(families, "behavior_probe", "stability", "sampling_statistics")
-	}
-	if trustedComparison {
-		families = append(families, "cross_model")
-		if profile == "full" {
-			families = append(families, "distribution")
-		}
-	}
-	return families
+// SummarizeChecksWithQuizConfigured 唯一判定；两处必须保持同一事件口径，
+// 不得用本聚合反推或覆盖 level。
+func RequiredEvidenceFamilies() []string {
+	return []string{"protocol_basic", "protocol_stream", "identity_selfreport", "identity_extraction", "identity_anchor", "behavior_probe"}
 }
 
-// requiredEvidenceFamilies is the historical full-profile default family list
-// (non-streaming, without trusted comparison). It is kept for package tests and
-// diagnostics; production callers use AggregateEvidenceWithRequirements with
-// the run's actual profile/mode/trusted-comparison contract.
-var requiredEvidenceFamilies = RequiredEvidenceFamilies("full", false, false)
-
-// AggregateEvidence aggregates with the full-profile default requirements.
-// Runtime must use AggregateEvidenceWithRequirements so quick/streaming and
-// trusted-comparison requirements are evaluated from the actual run.
+// AggregateEvidence aggregates evidence receipts against the single-profile
+// required family list.
 func AggregateEvidence(items []map[string]any) EvidenceAggregate {
-	return AggregateEvidenceWithRequirements(items, "full", false, false)
-}
-
-// AggregateEvidenceWithRequirements validates auxiliary family coverage for the
-// given profile/mode/trusted-comparison contract. It intentionally never
-// infers missing families from the quality score.
-func AggregateEvidenceWithRequirements(items []map[string]any, profile string, streaming bool, trustedComparison bool) EvidenceAggregate {
-	required := RequiredEvidenceFamilies(profile, streaming, trustedComparison)
+	required := RequiredEvidenceFamilies()
 	byKind := make(map[string]map[string]any, len(items))
 	duplicates := make(map[string]bool)
-	neutral := make([]string, 0)
 	for _, item := range items {
 		rawKind, _ := item["kind"].(string)
 		if strings.TrimSpace(rawKind) == "" {
 			continue
 		}
 		kind := canonicalEvidenceFamily(rawKind)
-		// target 的未撤销 comparison/distribution 仍然映射；带 trusted_comparison.
-		// 前缀的非对比项（对照账户自己的协议/身份/行为探针）不是目标证据族，
-		// canonicalEvidenceFamily 返回空串，直接忽略。
 		if strings.TrimSpace(kind) == "" {
 			continue
 		}
@@ -90,15 +56,12 @@ func AggregateEvidenceWithRequirements(items []map[string]any, profile string, s
 		if kind == "custom_quiz" {
 			continue
 		}
-		if kind == "distribution" && neutralExcludedFamily(kind, item["evidence"]) && !containsString(neutral, kind) {
-			neutral = append(neutral, kind)
-		}
 		if _, exists := byKind[kind]; exists {
 			duplicates[kind] = true
 		}
 		byKind[kind] = item
 	}
-	result := EvidenceAggregate{Neutral: neutral}
+	result := EvidenceAggregate{}
 	formedCount := 0
 	for _, family := range required {
 		item, ok := byKind[family]
@@ -108,9 +71,6 @@ func AggregateEvidenceWithRequirements(items []map[string]any, profile string, s
 		}
 		result.Families = append(result.Families, family)
 		status, _ := item["status"].(string)
-		if status == "skipped" && neutralExcludedFamily(family, item["evidence"]) {
-			continue
-		}
 		if status != "passed" && status != "failed" && status != "warning" {
 			result.Partial = append(result.Partial, family)
 		}
@@ -125,15 +85,8 @@ func AggregateEvidenceWithRequirements(items []map[string]any, profile string, s
 	// TrustScore is a receipt-completeness measure, not a quality score. A
 	// complete failed probe is still trustworthy evidence of failure; using
 	// score here would conflate quality with whether the probe actually ran.
-	neutralRequired := 0
-	for _, family := range required {
-		if containsString(result.Neutral, family) {
-			neutralRequired++
-		}
-	}
-	applicable := len(required) - neutralRequired
-	if applicable > 0 {
-		result.TrustScore = float64(formedCount) / float64(applicable)
+	if len(required) > 0 {
+		result.TrustScore = float64(formedCount) / float64(len(required))
 	}
 	if result.Formed {
 		// Trust is formed only from complete receipts.
@@ -142,50 +95,19 @@ func AggregateEvidenceWithRequirements(items []map[string]any, profile string, s
 	return result
 }
 
-// canonicalEvidenceFamily maps probe item kinds (including trusted-comparison
-// scopes) to the stable auxiliary evidence family contract. Trusted-comparison
-// account probes other than the quick aggregate comparison item do not satisfy
-// target-side families and return an empty canonical name. In particular the
-// nested comparison suite's structural distribution skip belongs to the
-// comparison account scope; the target's own distribution_similarity already
-// fills the distribution family, so folding both into one family would report a
-// duplicate receipt and fail evidence formation.
+// canonicalEvidenceFamily maps probe item kinds to the stable auxiliary
+// evidence family contract. 可信对比（trusted_comparison.* 前缀、comparison、
+// distribution_similarity）随 2026-12-18 单档契约退役，不再进入映射表；
+// 历史运行照常按其落库的 resultSummary 展示，运行时不再聚合这些族。
 func canonicalEvidenceFamily(kind string) string {
 	kind = strings.TrimSpace(kind)
-	if strings.HasPrefix(kind, "trusted_comparison.") {
-		if strings.TrimPrefix(kind, "trusted_comparison.") == "comparison" {
-			return "cross_model"
-		}
-		return ""
-	}
 	switch kind {
-	case "comparison":
-		return "cross_model"
-	case "distribution_similarity":
-		return "distribution"
 	case "responses_basic":
 		return "protocol_basic"
 	case "responses_stream":
 		return "protocol_stream"
 	default:
 		return kind
-	}
-}
-
-// neutralExcludedFamily recognizes only the probe suite's trusted-comparison
-// not-attached skip. Arbitrary excluded/insufficient evidence remains an
-// invalid receipt so callers cannot widen the formed gate by setting flags.
-func neutralExcludedFamily(family string, value any) bool {
-	record, ok := value.(map[string]any)
-	if !ok || record == nil || record["excludedFromScoring"] != true {
-		return false
-	}
-	reason, _ := record["reason"].(string)
-	switch family {
-	case "distribution":
-		return reason == "trusted_comparison_not_attached"
-	default:
-		return false
 	}
 }
 

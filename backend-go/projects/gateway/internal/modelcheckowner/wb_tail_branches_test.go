@@ -170,7 +170,7 @@ func TestWBAppendObservationIdempotentErrorBranches(t *testing.T) {
 	store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, j3bRuntimeFixtureDDLs())}
 	defer store.Close()
 	now := time.Date(2026, 9, 6, 9, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-obs", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "full", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-obs", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(context.Background(), run); err != nil {
 		t.Fatal(err)
 	}
@@ -221,8 +221,8 @@ func TestWBEvidenceValueHelpers(t *testing.T) {
 // validateBuiltRequest 契约：scope、目标快照与 profile 必须与命令一致。
 func TestWBValidateBuiltRequestTable(t *testing.T) {
 	scope := ManagementScope{ActorSystemAccountID: "actor", SelectedSystemAccountID: "sys"}
-	command := RunCommand{TargetType: "account", TargetID: "acct", Model: "m", Profile: "quick"}
-	valid := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "m", Profile: "quick"}
+	command := RunCommand{TargetType: "account", TargetID: "acct", Model: "m"}
+	valid := RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "m"}
 	if err := validateBuiltRequest(scope, command, valid); err != nil {
 		t.Fatalf("合法请求不得报错: %v", err)
 	}
@@ -236,7 +236,6 @@ func TestWBValidateBuiltRequestTable(t *testing.T) {
 		{name: "scope mismatch", scope: scope, mut: func(r *RunRequest) { r.SystemAccountID = "other" }, need: "不一致"},
 		{name: "actor mismatch", scope: scope, mut: func(r *RunRequest) { r.ActorSystemAccountID = "other" }, need: "actor"},
 		{name: "target type drift", scope: scope, mut: func(r *RunRequest) { r.TargetType = "group" }, need: "不一致"},
-		{name: "profile invalid", scope: scope, mut: func(r *RunRequest) { r.Profile = "fast" }, need: "profile"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -315,7 +314,7 @@ func TestWBRunRecordValidationAndAppendBranches(t *testing.T) {
 	store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, j3bRuntimeFixtureDDLs())}
 	defer store.Close()
 	ctx := context.Background()
-	base := RunRecord{ID: "run-v", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", Profile: "quick", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: time.Date(2026, 9, 6, 10, 0, 0, 0, time.UTC), RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	base := RunRecord{ID: "run-v", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: time.Date(2026, 9, 6, 10, 0, 0, 0, time.UTC), RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(ctx, base); err != nil {
 		t.Fatalf("合法 run 创建失败: %v", err)
 	}
@@ -416,7 +415,7 @@ type buildProxyClientArgs struct {
 func TestWBBusinessSourceTargetOwnerAndPolicy(t *testing.T) {
 	db := wbOpenPGDB(t, []string{
 		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, deleted_at TEXT)`,
-		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY, revision INTEGER, profile TEXT, manual_enforcement_enabled INTEGER, penalty_threshold INTEGER, penalty_action TEXT, recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE, custom_question_ids TEXT)`,
+		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY, revision INTEGER, manual_enforcement_enabled INTEGER, penalty_threshold INTEGER, penalty_action TEXT, recovery_interval_minutes INTEGER, custom_question_ids TEXT)`,
 	})
 	source, err := NewBusinessTargetSource(db, "secret")
 	if err != nil {
@@ -434,20 +433,20 @@ func TestWBBusinessSourceTargetOwnerAndPolicy(t *testing.T) {
 	if _, err := source.targetSystemAccountID(context.Background(), "acct"); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("空白租户必须报错: err=%v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO model_quality_policies VALUES ('sys',2,'full',1,80,'quality_isolate',20,FALSE,NULL)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_policies VALUES ('sys',2,1,80,'quality_isolate',20,NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	profile, revision, manual, timeoutPenalty, threshold, action, interval, ids, err := source.readPolicy(context.Background(), "sys")
-	if err != nil || profile != "full" || revision != "2" || !manual || timeoutPenalty || threshold != 80 || action != "quality_isolate" || interval != 20 || len(ids) != 0 {
-		t.Fatalf("策略读取=%s/%s/%v/%v/%d/%s/%d/%v err=%v", profile, revision, manual, timeoutPenalty, threshold, action, interval, ids, err)
+	revision, manual, threshold, action, interval, ids, err := source.readPolicy(context.Background(), "sys")
+	if err != nil || revision != "2" || !manual || threshold != 80 || action != "quality_isolate" || interval != 20 || len(ids) != 0 {
+		t.Fatalf("策略读取=%s/%v/%d/%s/%d/%v err=%v", revision, manual, threshold, action, interval, ids, err)
 	}
 	if _, err := db.Exec(`UPDATE model_quality_policies SET penalty_threshold=10 WHERE system_account_id='sys'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, _, _, _, _, err := source.readPolicy(context.Background(), "sys"); err == nil || !strings.Contains(err.Error(), "invalid") {
+	if _, _, _, _, _, _, err := source.readPolicy(context.Background(), "sys"); err == nil || !strings.Contains(err.Error(), "invalid") {
 		t.Fatalf("越界策略必须报错: err=%v", err)
 	}
-	if _, _, _, _, _, _, _, _, err := source.readPolicy(context.Background(), "ghost"); err != nil {
+	if _, _, _, _, _, _, err := source.readPolicy(context.Background(), "ghost"); err != nil {
 		t.Fatalf("缺失策略必须回退默认: err=%v", err)
 	}
 }
@@ -456,9 +455,6 @@ func TestWBBusinessSourceTargetOwnerAndPolicy(t *testing.T) {
 func TestWBMiscBranches(t *testing.T) {
 	if boolIntQuality(false) != 0 || boolIntGateway(false) != 0 {
 		t.Fatal("false 必须映射 0")
-	}
-	if defaultProfile(" ") != "quick" {
-		t.Fatal("空白 profile 必须回退 quick")
 	}
 	if _, err := NewBusinessQualityManager(nil); err == nil {
 		t.Fatal("nil 数据库必须报错")

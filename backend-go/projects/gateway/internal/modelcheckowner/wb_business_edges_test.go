@@ -71,43 +71,6 @@ func mustSource(t *testing.T, db *sql.DB) *BusinessTargetSource {
 }
 
 // 可信对比构建的兼容性矩阵：供应商/协议/画像不一致都以 400 失败关闭。
-func TestWBBuildRequestComparisonCompatibilityMatrix(t *testing.T) {
-	ddl := businessSourceContractDDL()
-	// 账户 B 使用不同协议画像，制造协议/画像不匹配。
-	db := wbOpenPGDB(t, ddl)
-	envelopeA := testCredentialEnvelope(t, "secret", `{"api_key":"key-a","supported_endpoint_modes":["responses_sse"]}`)
-	envelopeB := testCredentialEnvelope(t, "secret", `{"api_key":"key-b","supported_endpoint_modes":["chat_json"]}`)
-	envelopeC := testCredentialEnvelope(t, "secret", `{"api_key":"key-c","supported_endpoint_modes":["messages_json"]}`)
-	statements := []string{
-		`INSERT INTO account_connections(id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-a','acct-a','gpt_openai_v1','https://a.example/v1',1),('conn-b','acct-b','gpt_openai_v1','https://b.example/v1',1),('conn-c','acct-c','anthropic_v1','https://c.example/v1',1)`,
-		`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1)`,
-		`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-a','sys-1','group-1',1)`,
-		`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-b','sys-1','group-1',1)`,
-		`INSERT INTO accounts(id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('acct-a','sys-1','gpt','api_key',1,1,'active',1,'responses_sse','conn-a','` + envelopeA + `')`,
-		`INSERT INTO accounts(id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('acct-b','sys-1','gpt','api_key',1,1,'active',1,'chat_json','conn-b','` + envelopeB + `')`,
-		`INSERT INTO accounts(id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('acct-c','sys-1','anthropic','api_key',1,1,'active',1,'messages_json','conn-c','` + envelopeC + `')`,
-		`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-c','sys-1','group-1',1)`,
-		`INSERT INTO model_quality_policies VALUES ('sys-1',1,'quick',1,70,'fallback',10,FALSE,NULL)`,
-	}
-	for _, statement := range statements {
-		if _, err := db.Exec(statement); err != nil {
-			t.Fatalf("执行 %q 失败: %v", statement, err)
-		}
-	}
-	source := mustSource(t, db)
-	// v27：本矩阵只钉对比账户作用域约束，先给 acct-a 补 exact 锚点让模型
-	// 声明通过（未声明 fail closed 由 resolver 定向测试负责）。
-	seedMappingSupported(t, db, "acct-a", "gpt-5.6-sol")
-	// 同账户不允许对比。
-	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetType: "account", TargetID: "acct-a", Model: "gpt-5.6-sol", TrustedComparison: true, TrustedComparisonID: "acct-a"}); err == nil || !strings.Contains(err.Error(), "distinct account") {
-		t.Fatalf("同账户对比必须拒绝: err=%v", err)
-	}
-	// 对比账户缺失 → 400（wrap 的 RequestError）。
-	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetType: "account", TargetID: "acct-a", Model: "gpt-5.6-sol", TrustedComparison: true, TrustedComparisonID: "acct-ghost"}); err == nil || !strings.Contains(err.Error(), "outside scope") {
-		t.Fatalf("缺失对比账户必须透传 404: err=%v", err)
-	}
-}
-
 // 全局 scope 下的定时/策略读接口：owner 未接线必须以 500 失败关闭。
 func TestWBHTTPQualityRoutesFailClosedWithoutOwner(t *testing.T) {
 	handler := newTestHTTPHandler()
@@ -144,7 +107,7 @@ func TestWBRunGetRunTrustMergeEarlyReturns(t *testing.T) {
 	now := time.Date(2026, 9, 8, 9, 0, 0, 0, time.UTC)
 	seed := func(id string, resultSummary string, level string) {
 		t.Helper()
-		run := RunRecord{ID: id, SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", AccountID: "acct", Model: "m", Profile: "full", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+		run := RunRecord{ID: id, SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", AccountID: "acct", Model: "m", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 		if err := store.CreateRun(ctx, run); err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +138,7 @@ func TestWBStoreProjectOutcomeItemDriftConflicts(t *testing.T) {
 	defer store.Close()
 	ctx := context.Background()
 	now := time.Date(2026, 9, 8, 10, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-drift", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", Profile: "quick", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-drift", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
@@ -197,15 +160,15 @@ func TestWBBusinessSchedulerSkipsBlankRecoveryModel(t *testing.T) {
 	db := wbOpenPGDB(t, []string{
 		`CREATE TABLE accounts (id TEXT PRIMARY KEY,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,status TEXT,health_check_supported_model_id TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1)`,
 		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,profile TEXT,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,updated_at TEXT,custom_question_ids TEXT)`,
-		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
-		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,updated_at TEXT,custom_question_ids TEXT)`,
+		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT)`,
+		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`,
 	})
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := db.Exec(`INSERT INTO accounts (id,connection_driver_code,config_revision,dispatch_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',4,1,NULL,NULL,'quality_isolated','')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO account_quality_enforcements VALUES ('acct','sys','enf',2,'active','quality_isolate','',8,7,'sch','full',71,15,?,NULL,NULL,'','schedule')`, now.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
+	if _, err := db.Exec(`INSERT INTO account_quality_enforcements VALUES ('acct','sys','enf',2,'active','quality_isolate','',8,7,'sch',71,15,?,NULL,NULL,'','schedule')`, now.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
 	store := schedulerStoreFixture(t)

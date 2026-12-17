@@ -90,21 +90,6 @@ func EvaluateProtocolStream(result Result, expectedModel string, protocol modelc
 	return withRetryEvidence(Evaluation{Kind: kind, Status: status, Evidence: evidence}, result)
 }
 
-// EvaluateStream is retained as the Responses-specific convenience used by
-// callers that do not need to select a protocol item type.
-func EvaluateStream(result Result, expectedModel string) Evaluation {
-	return EvaluateProtocolStream(result, expectedModel, modelcheckprotocol.ProtocolOpenAIResponses)
-}
-
-func EvaluateUsage(results []Result) Evaluation {
-	for _, result := range results {
-		if result.Success && len(result.Usage) > 0 {
-			return Evaluation{Kind: "usage_shape", Status: "passed", Evidence: map[string]any{"success": true, "usage": safeUsage(result.Usage)}}
-		}
-	}
-	return Evaluation{Kind: "usage_shape", Status: "skipped", Evidence: map[string]any{"evidenceInsufficient": true, "excludedFromScoring": true}}
-}
-
 // requestFailureEvaluation keeps the request-failure convention: skipped with
 // request-failure evidence for every transport-boundary failure (HTTP 非 200、
 // 200 不完整/超限/模型不可用、terminal 等)。完整读取的 HTTP 200 质量失败按
@@ -215,19 +200,15 @@ func parseJSONObject(output string) map[string]any {
 	return nil
 }
 
-func safeUsage(value map[string]any) map[string]any {
-	result := make(map[string]any)
-	for _, key := range []string{"input_tokens", "output_tokens", "total_tokens", "prompt_tokens", "completion_tokens", "promptTokenCount", "candidatesTokenCount", "totalTokenCount"} {
-		if number, ok := value[key].(float64); ok {
-			result[key] = number
-		}
-	}
-	return result
-}
-
 // matchProbeResponseModel mirrors the configured-mapping contract. A response
 // may legitimately echo either the mapped upstream model or the public request
 // model when Business explicitly configured that mapping.
+//
+// Gemini 专属变体规则：Google modelVersion 惯例在模型名后带服务版本后缀
+// （-001/-002，纯数字 1..4 位），同一模型的不同服务版本不应判未声明模型替换
+// （硬处罚面）。规则严格限定 result.Protocol == gemini：其他协议、非纯数字
+// 后缀、完全不同的模型名一律维持既有 mismatch 判定；零值协议（测试直构
+// Result）不触发该规则。
 func matchProbeResponseModel(result Result, expectedModel string) (responseModel string, matched, mismatch bool) {
 	responseModel = strings.TrimSpace(result.ObservedModel)
 	if responseModel == "" {
@@ -237,7 +218,33 @@ func matchProbeResponseModel(result Result, expectedModel string) (responseModel
 	if !matched && result.ModelMappingApplied && strings.TrimSpace(result.RequestModel) != "" {
 		matched = modelMatches(responseModel, result.RequestModel)
 	}
+	if !matched && responseModel != "" && result.Protocol == modelcheckprotocol.ProtocolGeminiNative && geminiServiceVersionMatches(responseModel, expectedModel) {
+		matched = true
+	}
 	return responseModel, matched, !matched
+}
+
+// geminiServiceVersionMatches 判定 actual 是否为 expected 的 Gemini 服务版本
+// 变体：expected 后跟 '-' 与 1..4 位纯数字后缀（gemini-2.5-flash-001）。
+func geminiServiceVersionMatches(actual, expected string) bool {
+	actual, expected = strings.TrimSpace(actual), strings.TrimSpace(expected)
+	if actual == "" || expected == "" {
+		return false
+	}
+	prefix := expected + "-"
+	if !strings.HasPrefix(actual, prefix) {
+		return false
+	}
+	suffix := strings.TrimPrefix(actual, prefix)
+	if len(suffix) < 1 || len(suffix) > 4 {
+		return false
+	}
+	for index := 0; index < len(suffix); index++ {
+		if suffix[index] < '0' || suffix[index] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func probeModelEvidence(result Result, expectedModel, responseModel string, matched, mismatch bool) map[string]any {
