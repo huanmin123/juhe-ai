@@ -115,7 +115,7 @@
             :data-source="form.members"
             :pagination="false"
             row-key="proxyProfileId"
-            :scroll="{ x: 1240 }"
+            :scroll="memberTableScroll"
           >
             <template #bodyCell="{ column, record, index }">
               <template v-if="column.key === 'name'">
@@ -151,7 +151,7 @@
               <template v-else-if="column.key === 'testStatus'">
                 <a-space :size="6">
                   <a-tag :color="testStatusColor(record.testStatus)">{{ testStatusText(record.testStatus) }}</a-tag>
-                  <span class="pool-muted">{{ formatDateTime(record.lastTestedAt) }}</span>
+                  <span v-if="record.lastTestedAt" class="pool-muted">{{ formatDateTime(record.lastTestedAt) }}</span>
                 </a-space>
               </template>
               <template v-else-if="column.key === 'latency'">
@@ -239,20 +239,38 @@ const poolColumns = [
   { title: '操作', key: 'actions', fixed: 'right', customRender: () => '' }
 ]
 
-const memberColumns = [
-  { title: '成员代理', key: 'name', width: 200, fixed: 'left' },
-  { title: '代理启用', key: 'enabled', width: 90 },
-  { title: '成员启停', key: 'memberEnabled', width: 96 },
-  { title: '权重', key: 'weight', width: 100 },
-  { title: '顺序', key: 'order', width: 130 },
-  { title: '池健康', key: 'poolHealth', width: 140 },
-  { title: '池检测时间', key: 'poolHealthCheckedAt', width: 160 },
-  { title: '检测状态', key: 'testStatus', width: 200 },
-  { title: '延迟', key: 'latency', width: 90 },
-  { title: '租约数', dataIndex: 'leaseCount', key: 'leaseCount', width: 80 },
-  { title: '可分配', key: 'assignable', width: 110 },
-  { title: '', key: 'remove', width: 70, fixed: 'right' }
-]
+// 成员表列集按弹层形态区分（§9.1）：配置列常驻；池健康/池检测时间/延迟/
+// 租约数/可分配是池保存后的运行态，新建弹层（尚未落库）只留占位噪音，
+// 不展示。「检测状态」列头文案为「代理检测」——它是代理自身的探针状态，
+// 与池内健康（池健康列）是两套探测，避免同 row 并排时误读为同一次检测。
+const memberColumns = computed(() => {
+  const columns: Array<{ title?: string; key?: string; dataIndex?: string; width: number; fixed?: string }> = [
+    { title: '成员代理', key: 'name', width: 200, fixed: 'left' },
+    { title: '代理启用', key: 'enabled', width: 90 },
+    { title: '成员启停', key: 'memberEnabled', width: 96 },
+    { title: '权重', key: 'weight', width: 100 },
+    { title: '顺序', key: 'order', width: 130 },
+    { title: '代理检测', key: 'testStatus', width: 200 }
+  ]
+  if (editingId.value) {
+    columns.push(
+      { title: '池健康', key: 'poolHealth', width: 140 },
+      { title: '池检测时间', key: 'poolHealthCheckedAt', width: 160 },
+      { title: '延迟', key: 'latency', width: 90 },
+      { title: '租约数', dataIndex: 'leaseCount', key: 'leaseCount', width: 80 },
+      { title: '可分配', key: 'assignable', width: 110 }
+    )
+  }
+  columns.push({ title: '', key: 'remove', width: 70, fixed: 'right' })
+  return columns
+})
+
+// 横向滚动跟随列集（列宽合计）：编辑态全列 1466；新建态配置列 886。
+// 两态都保留 scroll.x（复审据 antdv 4.2.6 源码核实）：fixed 列的 sticky 内联
+// 样式恒在，但只有 scroll.x 提供表格自身滚动容器与 table-layout:fixed 作为
+// sticky 的参照；去掉后 sticky 相对外层滚动祖先（页面/.ant-modal-wrap）生效，
+// 且表格退回 table-layout:auto、无自身横滚容器，溢出行为不可预期。
+const memberTableScroll = computed(() => ({ x: editingId.value ? 1466 : 886 }))
 
 // 删除前展示影响面（§9.1）：列表行携带租约总数；绑定账户数由删除被拒时的 409 文案给出。
 function poolActionsFor(pool: ProxyPoolSummary): RowActionItem[] {
@@ -482,6 +500,11 @@ function poolRowFromDetail(detail: ProxyPoolDetail): ProxyPoolSummary {
 
 .pool-members-section {
   display: grid;
+  /* 隐式 auto 轨道的最小尺寸是内容的 min-content：成员表 scroll.x 的
+     min-width 会把轨道撑出弹层，把同一轨道的成员添加选择器顶出模态
+     （悬浮在页面右缘）。显式 minmax(0,1fr) 钉死轨道宽度，横向溢出由
+     表格自身的 overflow-x 滚动消化。 */
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 

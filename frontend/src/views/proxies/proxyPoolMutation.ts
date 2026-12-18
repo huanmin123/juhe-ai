@@ -144,10 +144,13 @@ export function sameMembers(
 }
 
 function memberPayloads(form: ProxyPoolFormState): ProxyPoolMemberPayload[] {
+  // 写侧严格白名单是 {proxyProfileId, weight?, enabled?}（§8.1）；成员表单行的
+  // memberEnabled 源自读侧 detail 键，载荷必须翻译回写侧 enabled——
+  // 2026-12-18 生产实证：直接携带 memberEnabled 被严格解码拒绝「代理池参数无效」。
   return form.members.map((member) => ({
     proxyProfileId: member.proxyProfileId,
     weight: clampMemberWeight(member.weight),
-    memberEnabled: member.memberEnabled
+    enabled: member.memberEnabled
   }))
 }
 

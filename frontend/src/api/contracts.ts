@@ -81,7 +81,8 @@ export interface ProxyPoolMemberOptionsParams {
 export interface ProxyPoolMemberPayload {
   proxyProfileId: string
   weight: number
-  memberEnabled: boolean
+  /** 写侧键为 enabled（§8.1 严格白名单 {proxyProfileId, weight?, enabled?}）；读侧成员行才是 memberEnabled。 */
+  enabled: boolean
 }
 
 export interface ProxyPoolCreatePayload {
