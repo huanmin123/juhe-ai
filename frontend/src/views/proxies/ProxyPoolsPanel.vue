@@ -129,13 +129,38 @@
                 <a-switch v-model:checked="record.memberEnabled" checked-children="启用" un-checked-children="停用" size="small" />
               </template>
               <template v-else-if="column.key === 'weight'">
-                <a-input-number v-model:value="record.weight" :min="1" :max="100" :precision="0" size="small" style="width: 84px" />
+                <a-input-number
+                  v-model:value="record.weight"
+                  class="pool-member-inline-input"
+                  :bordered="false"
+                  :controls="false"
+                  :min="1"
+                  :max="100"
+                  :precision="0"
+                  size="small"
+                  aria-label="成员权重"
+                />
               </template>
               <template v-else-if="column.key === 'order'">
-                <a-space :size="4">
-                  <a-button size="small" :disabled="index === 0" @click="moveMember(index, -1)">上移</a-button>
-                  <a-button size="small" :disabled="index === form.members.length - 1" @click="moveMember(index, 1)">下移</a-button>
-                </a-space>
+                <!-- antdv 4.2.6 InputNumber 无 pressEnter emit：回车经外壳原生
+                     keydown 捕获；blur 由组件 emit（FocusEvent）。受控写法：键入
+                     落 orderDrafts 草稿（无闭环时焦点翻转重渲染会把显示重置回
+                     绑定值，用户改不了值），blur/enter 消费草稿重排并清空。 -->
+                <span @keydown.enter="commitOrder(record, $event)">
+                  <a-input-number
+                    class="pool-member-inline-input"
+                    :value="orderDrafts[record.proxyProfileId] ?? index + 1"
+                    :bordered="false"
+                    :controls="false"
+                    :min="1"
+                    :max="form.members.length"
+                    :precision="0"
+                    size="small"
+                    aria-label="成员顺序"
+                    @update:value="(value: number | null) => { orderDrafts[record.proxyProfileId] = value }"
+                    @blur="commitOrder(record, $event)"
+                  />
+                </span>
               </template>
               <template v-else-if="column.key === 'poolHealth'">
                 <a-tooltip :title="proxyPoolHealthTooltip(record)">
@@ -210,7 +235,7 @@ import {
   buildProxyPoolPatchPayload,
   clampMemberWeight,
   defaultProxyPoolForm,
-  movePoolMember,
+  movePoolMemberToPosition,
   proxyPoolFormFromDetail,
   validateProxyPoolForm,
   type ProxyPoolFormState
@@ -248,8 +273,8 @@ const memberColumns = computed(() => {
     { title: '成员代理', key: 'name', width: 200, fixed: 'left' },
     { title: '代理启用', key: 'enabled', width: 90 },
     { title: '成员启停', key: 'memberEnabled', width: 96 },
-    { title: '权重', key: 'weight', width: 100 },
-    { title: '顺序', key: 'order', width: 130 },
+    { title: '权重', key: 'weight', width: 90 },
+    { title: '顺序', key: 'order', width: 90 },
     { title: '代理检测', key: 'testStatus', width: 200 }
   ]
   if (editingId.value) {
@@ -265,12 +290,12 @@ const memberColumns = computed(() => {
   return columns
 })
 
-// 横向滚动跟随列集（列宽合计）：编辑态全列 1466；新建态配置列 886。
+// 横向滚动跟随列集（列宽合计）：编辑态全列 1406；新建态配置列 836。
 // 两态都保留 scroll.x（复审据 antdv 4.2.6 源码核实）：fixed 列的 sticky 内联
 // 样式恒在，但只有 scroll.x 提供表格自身滚动容器与 table-layout:fixed 作为
 // sticky 的参照；去掉后 sticky 相对外层滚动祖先（页面/.ant-modal-wrap）生效，
 // 且表格退回 table-layout:auto、无自身横滚容器，溢出行为不可预期。
-const memberTableScroll = computed(() => ({ x: editingId.value ? 1466 : 886 }))
+const memberTableScroll = computed(() => ({ x: editingId.value ? 1406 : 836 }))
 
 // 删除前展示影响面（§9.1）：列表行携带租约总数；绑定账户数由删除被拒时的 409 文案给出。
 function poolActionsFor(pool: ProxyPoolSummary): RowActionItem[] {
@@ -353,6 +378,7 @@ function openCreate() {
   editingBaseline.value = undefined
   memberAddValue.value = undefined
   Object.assign(form, defaultProxyPoolForm())
+  resetOrderDrafts()
   modalOpen.value = true
 }
 
@@ -365,6 +391,7 @@ async function openEdit(pool: ProxyPoolSummary) {
     editingBaseline.value = { ...nextForm, members: nextForm.members.map((member) => ({ ...member })) }
     Object.assign(form, nextForm)
     memberAddValue.value = undefined
+    resetOrderDrafts()
     modalOpen.value = true
   } catch (error) {
     console.error(error)
@@ -458,8 +485,23 @@ function removeMember(index: number) {
   form.members.splice(index, 1)
 }
 
-function moveMember(index: number, offset: -1 | 1) {
-  form.members = movePoolMember(form.members, index, offset)
+// 顺序直接输入目标序号（§9.1，参考账户优先级行内输入形态）：回车/失焦提交，
+// 越界收敛到 1..成员数，其余行顺移；顺序即 priority（后端按行序归一）。
+// 键入先落 orderDrafts 草稿（按成员 id 键控），提交即消费；清空输入视为取消。
+const orderDrafts = reactive<Record<string, number | null>>({})
+
+function resetOrderDrafts() {
+  for (const key of Object.keys(orderDrafts)) delete orderDrafts[key]
+}
+
+function commitOrder(member: ProxyPoolFormState['members'][number], event?: FocusEvent | KeyboardEvent) {
+  void event
+  const draft = orderDrafts[member.proxyProfileId]
+  delete orderDrafts[member.proxyProfileId]
+  if (draft === null || draft === undefined) return
+  const index = form.members.findIndex((item) => item.proxyProfileId === member.proxyProfileId)
+  if (index < 0) return
+  form.members = movePoolMemberToPosition(form.members, index, Math.trunc(Number(draft)))
 }
 
 function applyPoolDetail(detail: ProxyPoolDetail): void {
@@ -526,6 +568,21 @@ function poolRowFromDetail(detail: ProxyPoolDetail): ProxyPoolSummary {
 
 .pool-member-table :deep(.ant-table-cell) {
   white-space: nowrap;
+}
+
+/* 权重/顺序行内输入（无边框无 spinner，悬停浅底提示可编辑）。 */
+.pool-member-inline-input {
+  width: 64px;
+  border-radius: 6px;
+}
+
+.pool-member-inline-input:hover {
+  background: var(--juhe-surface-soft);
+}
+
+.pool-member-inline-input :deep(.ant-input-number-input) {
+  text-align: center;
+  padding-inline: 4px;
 }
 
 .pool-member-name {

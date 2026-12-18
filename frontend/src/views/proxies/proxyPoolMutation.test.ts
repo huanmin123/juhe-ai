@@ -4,7 +4,7 @@ import {
   buildProxyPoolCreatePayload,
   buildProxyPoolPatchPayload,
   defaultProxyPoolForm,
-  movePoolMember,
+  movePoolMemberToPosition,
   type ProxyPoolFormState
 } from './proxyPoolMutation'
 
@@ -66,12 +66,20 @@ describe('proxyPoolMutation 写载荷键契约', () => {
     expect(untouched.members).toBeUndefined()
   })
 
-  it('movePoolMember 只在合法范围内交换顺序', () => {
+  it('movePoolMemberToPosition 按目标序号移动并越界收敛', () => {
     const form = formWithMember()
-    const second = { ...form.members[0], proxyProfileId: 'proxy-2' }
-    const members = [form.members[0], second]
-    expect(movePoolMember(members, 0, -1).map((m) => m.proxyProfileId)).toEqual(['proxy-1', 'proxy-2'])
-    expect(movePoolMember(members, 0, 1).map((m) => m.proxyProfileId)).toEqual(['proxy-2', 'proxy-1'])
-    expect(movePoolMember(members, 1, 1).map((m) => m.proxyProfileId)).toEqual(['proxy-1', 'proxy-2'])
+    const rows: ProxyPoolFormState['members'] = [
+      { ...form.members[0], proxyProfileId: 'proxy-1' },
+      { ...form.members[0], proxyProfileId: 'proxy-2' },
+      { ...form.members[0], proxyProfileId: 'proxy-3' }
+    ]
+    expect(movePoolMemberToPosition(rows, 0, 3).map((m) => m.proxyProfileId)).toEqual(['proxy-2', 'proxy-3', 'proxy-1'])
+    expect(movePoolMemberToPosition(rows, 2, 1).map((m) => m.proxyProfileId)).toEqual(['proxy-3', 'proxy-1', 'proxy-2'])
+    // 越界下界收敛到序号 1：第 2 行移到最前。
+    expect(movePoolMemberToPosition(rows, 1, 0).map((m) => m.proxyProfileId)).toEqual(['proxy-2', 'proxy-1', 'proxy-3'])
+    // 越界上界收敛到成员数。
+    expect(movePoolMemberToPosition(rows, 1, 99).map((m) => m.proxyProfileId)).toEqual(['proxy-1', 'proxy-3', 'proxy-2'])
+    expect(movePoolMemberToPosition(rows, 1, 2)).toBe(rows)
+    expect(movePoolMemberToPosition(rows, 5, 1)).toBe(rows)
   })
 })

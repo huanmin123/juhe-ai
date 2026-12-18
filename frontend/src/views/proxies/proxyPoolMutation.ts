@@ -154,12 +154,14 @@ function memberPayloads(form: ProxyPoolFormState): ProxyPoolMemberPayload[] {
   }))
 }
 
-/** 行顺序即 priority（§8.1 priority 归一由后端完成）：上移/下移只改变数组顺序。 */
-export function movePoolMember(members: ProxyPoolMemberFormRow[], index: number, offset: -1 | 1): ProxyPoolMemberFormRow[] {
-  const target = index + offset
-  if (index < 0 || index >= members.length || target < 0 || target >= members.length) return members
+/** 顺序即 priority（§8.1 priority 归一由后端完成）：顺序输入目标序号（1 起始），
+ * 越界收敛到 1..成员数；目标等于当前位则原样返回，其余行顺移。 */
+export function movePoolMemberToPosition(members: ProxyPoolMemberFormRow[], index: number, targetPosition: number): ProxyPoolMemberFormRow[] {
+  if (index < 0 || index >= members.length || !Number.isInteger(targetPosition)) return members
+  const targetIndex = Math.min(members.length, Math.max(1, targetPosition)) - 1
+  if (targetIndex === index) return members
   const next = [...members]
   const [moved] = next.splice(index, 1)
-  next.splice(target, 0, moved)
+  next.splice(targetIndex, 0, moved)
   return next
 }
