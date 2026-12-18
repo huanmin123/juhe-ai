@@ -60,11 +60,11 @@ export function modelCheckQualityCompleteText(scoreComplete: boolean | undefined
   return scoreComplete ? '完整判定' : '部分判定'
 }
 
-// 题库完整判定标题：`题库测试 {score}/100（{passed}/{judged} 题通过）`；
+// 题库完整判定标题：`{score}/100（{passed}/{judged} 题通过）`（「题库测试」区标题由页面自带，避免重复）；
 // 无分（score=null，防御旧记录）显示“未计分”。
 export function modelCheckQuizScoreHeadline(summary: ModelCheckQuizSummary): string {
   const scoreText = summary.score === null ? '未计分' : `${summary.score}/100`
-  return `题库测试 ${scoreText}（${modelCheckQuizPassedCount(summary)}/${modelCheckQuizJudgedCount(summary)} 题通过）`
+  return `${scoreText}（${modelCheckQuizPassedCount(summary)}/${modelCheckQuizJudgedCount(summary)} 题通过）`
 }
 
 // 题库部分判定标题：`已判定 {judged}/{configured} 题，{score} 分`；无分显示“未计分”。

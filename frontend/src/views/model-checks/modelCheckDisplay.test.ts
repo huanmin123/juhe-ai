@@ -85,7 +85,7 @@ describe('modelCheckQuizScoreHeadline / PartialHeadline 题库标题', () => {
         ]
       }
     })!
-    expect(modelCheckQuizScoreHeadline(summary)).toBe('题库测试 100/100（2/2 题通过）')
+    expect(modelCheckQuizScoreHeadline(summary)).toBe('100/100（2/2 题通过）')
   })
 
   it('零分显示 0/100 而不是未计分（有判定即有分）', () => {
@@ -97,7 +97,7 @@ describe('modelCheckQuizScoreHeadline / PartialHeadline 题库标题', () => {
         items: [{ questionId: 'q1', title: '题一', verdict: 'failed', reason: '回答不符' }]
       }
     })!
-    expect(modelCheckQuizScoreHeadline(summary)).toBe('题库测试 0/100（0/1 题通过）')
+    expect(modelCheckQuizScoreHeadline(summary)).toBe('0/100（0/1 题通过）')
   })
 
   it('部分判定显示已判定/配置题数与当前得分', () => {
@@ -125,7 +125,7 @@ describe('modelCheckQuizScoreHeadline / PartialHeadline 题库标题', () => {
         items: [{ questionId: 'q1', title: '题一', verdict: 'passed', reason: '回答正确' }]
       }
     })!
-    expect(modelCheckQuizScoreHeadline(summary)).toBe('题库测试 未计分（1/1 题通过）')
+    expect(modelCheckQuizScoreHeadline(summary)).toBe('未计分（1/1 题通过）')
     expect(modelCheckQuizPartialHeadline(summary)).toBe('已判定 1/2 题，未计分')
   })
 
@@ -143,7 +143,7 @@ describe('modelCheckQuizScoreHeadline / PartialHeadline 题库标题', () => {
     expect(summary.deduction).toBe(6)
     expect(summary.scoreAvailable).toBeUndefined()
     // 旧记录无 passedCount/judgedCount：按 items 派生 passed=1, judged=1
-    expect(modelCheckQuizScoreHeadline(summary)).toBe('题库测试 25/100（1/1 题通过）')
+    expect(modelCheckQuizScoreHeadline(summary)).toBe('25/100（1/1 题通过）')
   })
 })
 
@@ -226,8 +226,8 @@ describe('内联挂载：新题库计数与旧记录只读展示', () => {
 
   it('新题库展示等权百分比计数；旧记录保留历史分值派生且不出现 31 分池字样', () => {
     const text = mountText(QuizBlock)
-    expect(text).toContain('题库测试 67/100（2/3 题通过）')
-    expect(text).toContain('题库测试 25/100（1/1 题通过）')
+    expect(text).toContain('67/100（2/3 题通过）')
+    expect(text).toContain('25/100（1/1 题通过）')
     expect(text).not.toContain('/31')
     expect(text).not.toContain('扣')
   })

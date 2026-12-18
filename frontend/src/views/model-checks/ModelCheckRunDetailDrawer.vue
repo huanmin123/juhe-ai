@@ -83,8 +83,8 @@
             <div v-for="check in restChecks" :key="check.id" class="rest-row">
               <a-tag :color="checkStatusColor(check.status)">{{ checkStatusText(check.status) }}</a-tag>
               <span class="rest-name">{{ checkTitle(check) }}</span>
+              <!-- r6 辅助项不带逐项分（扣分已在 verdict 辅助扣分汇总），历史有分项仍显示分数 -->
               <span v-if="checkHasScore(check)" class="rest-score">{{ check.score }} / {{ check.maxScore }}</span>
-              <span v-else class="rest-score">未计分</span>
             </div>
           </div>
         </a-collapse-panel>
@@ -469,7 +469,8 @@ const verdictFoot = computed(() => {
       ? `分数覆盖已执行探针；未判定题目中 ${penalized} 题按超时处罚计入未通过，题库小计不代表完整题库得分。`
       : '分数覆盖已执行探针；未判定题不计入质量分，题库小计不代表完整题库得分。'
   }
-  return '分数覆盖本轮全部检测项。'
+  // r6 综合分＝题库分−辅助扣分，verdict 块已展示两项来源；完整达标时无需再加覆盖说明。
+  return ''
 })
 
 // trustReport.reasonCodes 中「证据覆盖缺口」类码（裸族名 / *_partial / *_evidence_insufficient /
