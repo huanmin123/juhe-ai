@@ -117,8 +117,8 @@ func TestW1RuntimeResolvedEnvelopeReachesTargetAndComparison(t *testing.T) {
 			name:     "GLM official version root",
 			provider: "glm", profile: "profile_glm_general_openai_v1",
 			model: "glm-5.2", baseURL: "https://open.bigmodel.cn/api/paas/v4", comparisonBaseURL: "https://comparison.invalid/api/paas/v4",
-			mode:    modelcheckprotocol.EndpointModeChatJSON,
-			wantURL: "https://open.bigmodel.cn/api/paas/v4/chat/completions", wantComparisonURL: "https://comparison.invalid/api/paas/v4/chat/completions", wantAccept: "application/json",
+			mode:    modelcheckprotocol.EndpointModeChatSSE,
+			wantURL: "https://open.bigmodel.cn/api/paas/v4/chat/completions", wantComparisonURL: "https://comparison.invalid/api/paas/v4/chat/completions", wantAccept: "application/json, text/event-stream",
 		},
 	}
 	for _, test := range tests {
@@ -344,7 +344,7 @@ func TestW1RuntimeCancellationBeforeOutcomeFinalization(t *testing.T) {
 			return Target{
 				Endpoint: "https://unused.invalid", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1",
 				UpstreamModel: "gpt-5.6-sol", Protocol: modelcheckprotocol.ProtocolOpenAIChat,
-				EndpointMode: modelcheckprotocol.EndpointModeChatJSON, Prompt: "Reply with exactly: OK-MODEL-CHECK", DispatchRevision: 1,
+				EndpointMode: modelcheckprotocol.EndpointModeChatSSE, Prompt: "Reply with exactly: OK-MODEL-CHECK", DispatchRevision: 1,
 				Client: &http.Client{Transport: transport}, Headers: http.Header{"Authorization": []string{"Bearer synthetic-test-token"}},
 			}, nil
 		},
@@ -447,7 +447,7 @@ func TestW1RuntimeHealthProjectionFailureRemainsRetryable(t *testing.T) {
 			return Target{
 				Endpoint: "https://unused.invalid", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1",
 				UpstreamModel: "gpt-5.6-sol", Protocol: modelcheckprotocol.ProtocolOpenAIChat,
-				EndpointMode: modelcheckprotocol.EndpointModeChatJSON, Prompt: "Reply with exactly: OK-MODEL-CHECK", DispatchRevision: 1,
+				EndpointMode: modelcheckprotocol.EndpointModeChatSSE, Prompt: "Reply with exactly: OK-MODEL-CHECK", DispatchRevision: 1,
 				Client: &http.Client{Transport: transport}, Headers: http.Header{"Authorization": []string{"Bearer synthetic-test-token"}},
 			}, nil
 		},
@@ -654,7 +654,7 @@ func TestW1OwnerListSchedulesPagingAndScoreReaderErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, account := range []string{"acct", "acct-2"} {
 		if account == "acct-2" {
-			w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,status) VALUES ('acct-2','sys','Second account','gpt','conn-acct-2','responses_json',?,'active')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_json"]}`))
+			w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,status) VALUES ('acct-2','sys','Second account','gpt','conn-acct-2','responses_sse',?,'active')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
 			w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-2','acct-2','gpt_openai_v1','https://quality.invalid/v1',1)`)
 			// v27 数据契约：每个资源账户至少一个 exact 支持锚点，否则
 			// CreateSchedule 的上游映射解析 fail closed（无锚点→不支持拒绝）。

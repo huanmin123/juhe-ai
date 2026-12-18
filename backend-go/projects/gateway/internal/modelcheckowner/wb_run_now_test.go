@@ -1118,7 +1118,7 @@ func TestStoreRunScoresByIDs(t *testing.T) {
 
 func TestStoreCreateFailedRun(t *testing.T) {
 	store := wbRunNowJ3bFixture(t)
-	record := RunRecord{ID: "run-failed-1", SystemAccountID: "sys", ActorSystemAccountID: "sys", ProviderCode: "openai", TargetType: "account", TargetID: "acct", AccountID: "acct", Model: "gpt-5.6-sol", TriggerKind: string(SchedulerScheduled), ScheduleID: "sch-1", ProbeSetVersion: "probe-1", RequestSummary: []byte(`{"targetId":"acct"}`), PolicySnapshot: []byte(`{"threshold":70}`), StartedAt: time.Now().UTC()}
+	record := RunRecord{ID: "run-failed-1", SystemAccountID: "sys", ActorSystemAccountID: "sys", ProviderCode: "openai", TargetType: "account", TargetID: "acct", AccountID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: string(SchedulerScheduled), ScheduleID: "sch-1", ProbeSetVersion: "probe-1", RequestSummary: []byte(`{"targetId":"acct"}`), PolicySnapshot: []byte(`{"threshold":70}`), StartedAt: time.Now().UTC()}
 	if err := store.CreateFailedRun(context.Background(), record, "model_check_build_failed", "目标解析失败", time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}

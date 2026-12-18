@@ -218,7 +218,7 @@ func w14mFrozenNow() time.Time {
 
 func w14mResolveOK(serverURL string) Resolver {
 	return func(context.Context, RunRequest) (Target, error) {
-		return Target{Endpoint: serverURL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 3}, nil
+		return Target{Endpoint: serverURL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 3}, nil
 	}
 }
 
@@ -360,13 +360,16 @@ func TestW14MRuntimeModelCheckUnverified(t *testing.T) {
 }
 
 func TestW14MRuntimeUndeclaredMismatch(t *testing.T) {
-	// 基础探针成功但响应 model 与请求不一致 → 未声明漂移硬失败。
+	// 核心双探针均传输成功但响应 model 与请求不一致 → 未声明漂移硬失败
+	// （hardQualityFailure 要求核心传输可用 + undeclared_mismatch，见
+	// runtime.go 的 hardQualityFailure 判定）。
 	server := w14mNewProbeServer(t, func(body string) (int, string) {
-		if strings.Contains(body, "OK-MODEL-CHECK") {
-			// 基础探针成功但响应 model 是未声明的其他模型。
-			return http.StatusOK, w14mOKResponse("other-model", "OK-MODEL-CHECK")
+		// 响应 model 恒为未声明的其他模型；固定回复按探针契约区分。
+		text := "OK-MODEL-CHECK"
+		if strings.Contains(body, "STREAM-OK") {
+			text = "STREAM-OK"
 		}
-		return http.StatusInternalServerError, `{"error":"w14m-down"}`
+		return http.StatusOK, w14mOKResponse("other-model", text)
 	})
 	store, fp := w14mRuntimeDB(t)
 	fp.disarm()

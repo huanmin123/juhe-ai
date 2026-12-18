@@ -170,7 +170,7 @@ func TestWBAppendObservationIdempotentErrorBranches(t *testing.T) {
 	store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, j3bRuntimeFixtureDDLs())}
 	defer store.Close()
 	now := time.Date(2026, 9, 6, 9, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-obs", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-obs", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(context.Background(), run); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestWBRunRecordValidationAndAppendBranches(t *testing.T) {
 	store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, j3bRuntimeFixtureDDLs())}
 	defer store.Close()
 	ctx := context.Background()
-	base := RunRecord{ID: "run-v", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: time.Date(2026, 9, 6, 10, 0, 0, 0, time.UTC), RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	base := RunRecord{ID: "run-v", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: time.Date(2026, 9, 6, 10, 0, 0, 0, time.UTC), RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(ctx, base); err != nil {
 		t.Fatalf("合法 run 创建失败: %v", err)
 	}

@@ -225,7 +225,7 @@ func TestWBStoreProjectOutcomeIdempotentReplay(t *testing.T) {
 	defer store.Close()
 	ctx := context.Background()
 	now := time.Date(2026, 9, 5, 11, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-proj", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-proj", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestWBStoreMarkHealthSyncContract(t *testing.T) {
 	defer store.Close()
 	ctx := context.Background()
 	now := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-sync", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-sync", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,7 @@ func TestWBRunListRunFiltersAndScopes(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 9, 5, 13, 0, 0, 0, time.UTC)
 	for index, id := range []string{"run-a", "run-b"} {
-		run := RunRecord{ID: id, SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now.Add(time.Duration(index) * time.Minute), RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+		run := RunRecord{ID: id, SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now.Add(time.Duration(index) * time.Minute), RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 		if err := store.CreateRun(ctx, run); err != nil {
 			t.Fatal(err)
 		}
@@ -463,7 +463,7 @@ func TestWBRunGetRunMergesLatestTrustReport(t *testing.T) {
 	defer store.Close()
 	ctx := context.Background()
 	now := time.Date(2026, 9, 5, 14, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-trust", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", AccountID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-trust", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", AccountID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}

@@ -95,7 +95,7 @@ func TestR7AMarkRunFailedTerminalIsRunningCASOnly(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	ctx := context.Background()
 	now := time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC)
-	running := RunRecord{ID: "r7a-mark-running", SystemAccountID: "sys", ActorSystemAccountID: "sys", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "p1", StartedAt: now}
+	running := RunRecord{ID: "r7a-mark-running", SystemAccountID: "sys", ActorSystemAccountID: "sys", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "p1", StartedAt: now}
 	if err := store.CreateRun(ctx, running); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestR7AProjectTrustFailureEntersHealthRetryChain(t *testing.T) {
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "r7a-trust", Now: w14mFrozenNow, Resolve: func(context.Context, RunRequest) (Target, error) {
 		// Target 形态与 TestRuntimeFullRunFormsUniversalEvidenceBothWays 一致：
 		// 携带 provider/profile 与完整协议目标，full 运行执行完整探针族。
-		return Target{Endpoint: server.URL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
+		return Target{Endpoint: server.URL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
 	}}
 	request := w14mQuickRequest()
 	request.Threshold = 70

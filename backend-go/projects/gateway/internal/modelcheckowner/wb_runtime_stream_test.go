@@ -30,6 +30,9 @@ func (s *wbRunStartedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	response := `{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`
 	switch {
+	case strings.Contains(string(body), "STREAM-OK"):
+		// 流式核心探针按其固定回复契约（protocol_stream → STREAM-OK）。
+		response = `{"model":"gpt-5.6-sol","output_text":"STREAM-OK","usage":{"total_tokens":2}}`
 	case strings.Contains(string(body), "record_model_check"):
 		response = `{"model":"gpt-5.6-sol","output":[{"type":"function_call","name":"record_model_check","arguments":"{\"code\":\"ok\",\"count\":1}"}],"usage":{"total_tokens":2}}`
 	case strings.Contains(string(body), "VECTOR"):
@@ -61,7 +64,7 @@ func TestWBRunStreamDeliversProgressAndPersistsOutcome(t *testing.T) {
 			mu.Unlock()
 		},
 		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 1}, nil
+			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", DispatchRevision: 1}, nil
 		},
 	}
 	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"}, func(event ProgressEvent) {
@@ -92,7 +95,7 @@ func TestWBStoreAppendItemOnlyPersistsWhileRunRunning(t *testing.T) {
 	store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, j3bRuntimeFixtureDDLs())}
 	defer store.Close()
 	now := time.Date(2026, 9, 2, 9, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-append", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-append", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(context.Background(), run); err != nil {
 		t.Fatalf("创建 run 失败: %v", err)
 	}
@@ -232,7 +235,7 @@ func wbRunQualityFailingProbe(t *testing.T, store *Store, projector *QualityProj
 			sink(event)
 		},
 		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 1}, nil
+			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", DispatchRevision: 1}, nil
 		},
 	}
 	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProviderCode: "openai", Threshold: 70, PenaltyAction: "quality_isolate", RecoveryIntervalMinutes: 15, ManualEnforcementEnabled: true, OwnPhysicalAccount: true, ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
@@ -268,7 +271,7 @@ func TestWBRunStreamEmitsPerProbeAndItemEvents(t *testing.T) {
 		OwnerID: "wb-probe-hooks",
 		Now:     func() time.Time { return now },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 1}, nil
+			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", DispatchRevision: 1}, nil
 		},
 	}
 	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"}, func(event ProgressEvent) {
@@ -322,12 +325,36 @@ func TestWBRunStreamEmitsPerProbeAndItemEvents(t *testing.T) {
 			lastItemCompletedIndex = index
 		}
 	}
-	if len(startedItems) == 0 || startedItems[0] != "protocol_basic" || len(startedItems) != len(completedItems) {
+	if len(startedItems) == 0 || len(startedItems) != len(completedItems) {
 		t.Fatalf("probe started=%v completed=%v", startedItems, completedItems)
 	}
-	for index, itemKey := range startedItems {
-		if completedItems[index] != itemKey {
-			t.Fatalf("probe started/completed 不成对: %s vs %s", itemKey, completedItems[index])
+	// 核心门 protocol_basic ∥ protocol_stream 并行发出，先后不锁定，但两者
+	// 必须都已 started。
+	coreStarted := map[string]bool{}
+	for _, itemKey := range startedItems {
+		if itemKey == "protocol_basic" || itemKey == "protocol_stream" {
+			coreStarted[itemKey] = true
+		}
+	}
+	if !coreStarted["protocol_basic"] || !coreStarted["protocol_stream"] {
+		t.Fatalf("核心探针未全部 started: %v", startedItems)
+	}
+	// started/completed 由并发钩子独立回调，全局顺序不锁定；按多重集合语义
+	// 配对：每个 started 的 itemKey 必须有相同次数的 completed。
+	startedCounts := map[string]int{}
+	for _, itemKey := range startedItems {
+		startedCounts[itemKey]++
+	}
+	completedCounts := map[string]int{}
+	for _, itemKey := range completedItems {
+		completedCounts[itemKey]++
+	}
+	if len(startedCounts) != len(completedCounts) {
+		t.Fatalf("probe started/completed itemKey 种类不一致: started=%v completed=%v", startedCounts, completedCounts)
+	}
+	for itemKey, startedTotal := range startedCounts {
+		if completedCounts[itemKey] != startedTotal {
+			t.Fatalf("probe started/completed 计数不成对 %s: started=%d completed=%d", itemKey, startedTotal, completedCounts[itemKey])
 		}
 	}
 	var durableItems int

@@ -107,7 +107,7 @@ func TestWBRunGetRunTrustMergeEarlyReturns(t *testing.T) {
 	now := time.Date(2026, 9, 8, 9, 0, 0, 0, time.UTC)
 	seed := func(id string, resultSummary string, level string) {
 		t.Helper()
-		run := RunRecord{ID: id, SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", AccountID: "acct", Model: "m", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+		run := RunRecord{ID: id, SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", AccountID: "acct", Model: "m", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 		if err := store.CreateRun(ctx, run); err != nil {
 			t.Fatal(err)
 		}
@@ -138,7 +138,7 @@ func TestWBStoreProjectOutcomeItemDriftConflicts(t *testing.T) {
 	defer store.Close()
 	ctx := context.Background()
 	now := time.Date(2026, 9, 8, 10, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-drift", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-drift", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}

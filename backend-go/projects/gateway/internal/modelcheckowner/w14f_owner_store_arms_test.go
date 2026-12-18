@@ -43,7 +43,7 @@ func TestW14fOwnerHealthSyncArms(t *testing.T) {
 	s, fp := w13g2McFailStore(t)
 	now := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
 	run := RunRecord{ID: "w14f-run", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai",
-		TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual",
+		TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: "manual",
 		ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := s.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)

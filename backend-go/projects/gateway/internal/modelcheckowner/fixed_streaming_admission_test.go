@@ -89,8 +89,8 @@ func TestFixedStreamingAdmissionRunBuildRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("凭据刷新声明后必须放行: %v", err)
 	}
-	if request.UpstreamEndpointMode != "responses_sse" || request.Protocol != string(modelcheckprotocol.ProtocolOpenAIResponses) || request.UpstreamEndpointFamily != string(modelcheckprotocol.EndpointResponses) {
-		t.Fatalf("执行形态必须冻结为流式: protocol=%q upstreamMode=%q family=%q", request.Protocol, request.UpstreamEndpointMode, request.UpstreamEndpointFamily)
+	if request.UpstreamEndpointMode != "responses_sse" || request.UpstreamProtocol != string(modelcheckprotocol.ProtocolOpenAIResponses) || request.UpstreamEndpointFamily != string(modelcheckprotocol.EndpointResponses) {
+		t.Fatalf("执行形态必须冻结为流式: upstreamProtocol=%q upstreamMode=%q family=%q", request.UpstreamProtocol, request.UpstreamEndpointMode, request.UpstreamEndpointFamily)
 	}
 	// 条件①不满足：媒体形态不是检测目标 → 形态准入文案。
 	if _, err := db.Exec(`UPDATE accounts SET health_check_endpoint_mode='images_json' WHERE id='acct-json'`); err != nil {

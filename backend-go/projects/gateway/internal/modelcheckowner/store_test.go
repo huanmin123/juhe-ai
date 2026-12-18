@@ -362,7 +362,7 @@ func TestRunLifecycleProjectionIsAtomicAndIdempotent(t *testing.T) {
 	}
 	defer store.Close()
 	started := time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC)
-	if err := store.CreateRun(context.Background(), RunRecord{ID: "run-1", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", TriggerKind: "manual", ProbeSetVersion: "v1", StartedAt: started, RequestSummary: json.RawMessage(`{"model":"gpt-5.6"}`), PolicySnapshot: json.RawMessage(`{"threshold":70}`)}); err != nil {
+	if err := store.CreateRun(context.Background(), RunRecord{ID: "run-1", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "v1", StartedAt: started, RequestSummary: json.RawMessage(`{"model":"gpt-5.6"}`), PolicySnapshot: json.RawMessage(`{"threshold":70}`)}); err != nil {
 		t.Fatal(err)
 	}
 	finished := started.Add(time.Second)

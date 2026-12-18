@@ -57,7 +57,7 @@ func qbQualityFixture(t *testing.T) (*BusinessQualityManager, *sql.DB, *fakeQues
 			t.Fatal(err)
 		}
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,status) VALUES ('acct','sys','Primary account','gpt','conn-acct','responses_json',?,'active')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_json"]}`))
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,status) VALUES ('acct','sys','Primary account','gpt','conn-acct','responses_sse',?,'active')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct','acct','gpt_openai_v1','https://quality.invalid/v1', 1)`)
 	// v27：计划校验按 exact 支持项解析模型，未声明的模型 fail closed；
 	// terra 供 PatchSchedule 换模型段使用。

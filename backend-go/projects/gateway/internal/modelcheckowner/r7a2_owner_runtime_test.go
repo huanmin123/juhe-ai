@@ -129,7 +129,7 @@ func TestR7A2TouchRunAdvancesOnlyRunningRows(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	ctx := context.Background()
 	now := time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC)
-	running := RunRecord{ID: "r7a2-touch-running", SystemAccountID: "sys", ActorSystemAccountID: "sys", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "p1", StartedAt: now}
+	running := RunRecord{ID: "r7a2-touch-running", SystemAccountID: "sys", ActorSystemAccountID: "sys", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "p1", StartedAt: now}
 	terminal := running
 	terminal.ID = "r7a2-touch-terminal"
 	for _, run := range []RunRecord{running, terminal} {
@@ -494,7 +494,7 @@ func TestR7A2SweepStaleRunsWritesFinishedAt(t *testing.T) {
 	store := newRuntimeTestStore(t)
 	t.Cleanup(func() { _ = store.Close() })
 	now := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
-	stale := RunRecord{ID: "r7a2-stale-finished", SystemAccountID: "sys", ActorSystemAccountID: "sys", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "manual", ProbeSetVersion: "p1", StartedAt: now.Add(-2 * time.Hour)}
+	stale := RunRecord{ID: "r7a2-stale-finished", SystemAccountID: "sys", ActorSystemAccountID: "sys", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "p1", StartedAt: now.Add(-2 * time.Hour)}
 	if err := store.CreateRun(context.Background(), stale); err != nil {
 		t.Fatal(err)
 	}

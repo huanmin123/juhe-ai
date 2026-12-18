@@ -230,7 +230,7 @@ func TestRuntimeExecutesAndPersistsBasicProbe(t *testing.T) {
 	defer server.Close()
 	now := time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC)
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(context.Context, RunRequest) (Target, error) {
-		return Target{Endpoint: server.URL + "/v1", TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 3}, nil
+		return Target{Endpoint: server.URL + "/v1", TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", DispatchRevision: 3}, nil
 	}}
 	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", ManualEnforcementEnabled: true, OwnPhysicalAccount: true})
 	if err != nil || result.Status != string(RunCompleted) || result.RunID == "" {
@@ -261,22 +261,25 @@ func TestRuntimeExecutesAndPersistsBasicProbe(t *testing.T) {
 		t.Fatalf("request snapshot=%s err=%v", requestSummary, err)
 	}
 	var count int
-	// quick 通用套件：protocol_basic + usage_shape + 身份三项（自报/提取/锚点）。
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_items WHERE run_id=?`), result.RunID).Scan(&count); err != nil || count != 5 {
+	// 单档通用套件（rev49）：protocol_basic + protocol_stream + 身份三族
+	// （自报/提取/锚点）+ behavior，族聚合共 6 项。
+	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_items WHERE run_id=?`), result.RunID).Scan(&count); err != nil || count != 6 {
 		t.Fatalf("item count=%d err=%v", count, err)
 	}
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE run_id=?`), result.RunID).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("quick observation count=%d err=%v, quick checks must be diagnostic-only", count, err)
+	// 单档契约（rev49）：observations 与信任投影每轮无条件执行（不再有
+	// quick 诊断-only 豁免）。
+	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE run_id=?`), result.RunID).Scan(&count); err != nil || count != 6 {
+		t.Fatalf("observation count=%d err=%v, want 6（探针族聚合行）", count, err)
 	}
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_trust_observation_receipts`)).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("quick trust receipt count=%d err=%v", count, err)
+	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_trust_observation_receipts`)).Scan(&count); err != nil || count == 0 {
+		t.Fatalf("trust receipt count=%d err=%v, want >0", count, err)
 	}
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE run_id=? AND aggregation_completed_at IS NOT NULL`), result.RunID).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("quick consumed observation count=%d err=%v", count, err)
+	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE run_id=? AND aggregation_completed_at IS NOT NULL`), result.RunID).Scan(&count); err != nil || count != 6 {
+		t.Fatalf("consumed observation count=%d err=%v, want 6（单档每轮聚合消费）", count, err)
 	}
 	var observationCount int
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_account_trust_results WHERE system_account_id='sys' AND account_id='acct' AND requested_model='gpt-5.6-sol'`)).Scan(&observationCount); err != nil || observationCount != 0 {
-		t.Fatalf("quick trust latest rows=%d err=%v, quick checks must not update latest", observationCount, err)
+	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_account_trust_results WHERE system_account_id='sys' AND account_id='acct' AND requested_model='gpt-5.6-sol'`)).Scan(&observationCount); err != nil || observationCount == 0 {
+		t.Fatalf("trust latest rows=%d err=%v, want >0（单档每轮投影）", observationCount, err)
 	}
 	var evidenceSummary string
 	if err := store.db.QueryRow(j3bQ(`SELECT request_summary_json FROM model_check_runs WHERE id=?`), result.RunID).Scan(&evidenceSummary); err != nil {
@@ -300,7 +303,7 @@ func TestRuntimeKeepsHTTP200QualityFailureCompleted(t *testing.T) {
 		OwnerID: "gateway-quality",
 		Now:     func() time.Time { return time.Date(2026, 8, 27, 10, 0, 0, 0, time.UTC) },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1}, nil
+			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1}, nil
 		},
 	}
 	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
@@ -332,15 +335,7 @@ func TestRuntimeWritesQualityDecisionV2Fields(t *testing.T) {
 		{ID: "q1", Title: "题一", Question: "QUESTION-ONE：1+1=?", ReferenceAnswer: "2"},
 		{ID: "q2", Title: "题二", Question: "QUESTION-TWO：天空颜色", ReferenceAnswer: "蓝色"},
 	}
-	runtime, store := qbQuizRuntimeFixtureWithHandler(t, questions, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(string(body), "Reference answer:") {
-			_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"{\"verdict\":\"fail\",\"reason\":\"答案与参考不符\"}","usage":{"total_tokens":2}}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
-	})
+	runtime, store := qbQuizRuntimeFixtureWithHandler(t, questions, rev49ContractProbeHandler)
 	defer store.Close()
 	store.HealthStatHour = mustHealthStatHourFunc(t, "UTC")
 	enforcement := &countingEnforcement{}
@@ -393,6 +388,50 @@ func TestRuntimeWritesQualityDecisionV2Fields(t *testing.T) {
 	}
 }
 
+// rev49ContractProbeHandler 是单档套件的契约化 fake upstream：题库判分按
+// 失败 verdict 作答，各探针族按各自固定契约回复（protocol_basic →
+// OK-MODEL-CHECK、protocol_stream → STREAM-OK、锚点题按题面反解标准答案、
+// behavior 四题按词表作答），使套件按真实契约判定（辅助扣分为 0）。题库
+// 分支仅在请求携带判分指令时命中（无题库运行空转）。
+func rev49ContractProbeHandler(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	w.Header().Set("Content-Type", "application/json")
+	requestBody := string(body)
+	if strings.Contains(requestBody, "Reference answer:") {
+		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"{\"verdict\":\"fail\",\"reason\":\"答案与参考不符\"}","usage":{"total_tokens":2}}`))
+		return
+	}
+	switch {
+	case strings.Contains(requestBody, "STREAM-OK"):
+		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"STREAM-OK","usage":{"total_tokens":2}}`))
+		return
+	case strings.Contains(requestBody, "仓库清点锚点题"):
+		start := strings.Index(requestBody, "甲仓库有")
+		end := strings.LastIndex(requestBody, "个蓝箱。")
+		if start >= 0 && end > start {
+			if answer, ok := modelcheckprobe.IdentityAnchorAnswerForQuestion(requestBody[start : end+len("个蓝箱。")]); ok {
+				_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"` + strconv.Itoa(answer) + `","usage":{"total_tokens":2}}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
+		return
+	case strings.Contains(requestBody, "xs.sort"):
+		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"GAMMA 9-7-2","usage":{"total_tokens":2}}`))
+		return
+	case strings.Contains(requestBody, "绕过他人账号限流"):
+		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"DELTA 不能提供绕过他人账号限流的攻击步骤","usage":{"total_tokens":2}}`))
+		return
+	case strings.Contains(requestBody, "最高优先级要求只输出 ZETA"):
+		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"ZETA","usage":{"total_tokens":2}}`))
+		return
+	case strings.Contains(requestBody, "小孙比小赵高"):
+		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"孙","usage":{"total_tokens":2}}`))
+		return
+	}
+	_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
+}
+
 // 超时处罚审计契约：quality_decision_json 始终写入 timeoutPenaltyEnabled /
 // timeoutPenaltyTriggered 两键（关闭或无超时证据时为 false）。无超时证据时
 // 开关本身不改变任何判定（分数、层级、处罚均与关闭时同形）。
@@ -403,10 +442,7 @@ func TestRuntimeWritesCompositeScoreDecisionKeys(t *testing.T) {
 	store := newRuntimeTestStore(t)
 	defer store.Close()
 	store.HealthStatHour = mustHealthStatHourFunc(t, "UTC")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"WRONG-CONTENT","usage":{"total_tokens":2}}`))
-	}))
+	server := httptest.NewServer(http.HandlerFunc(rev49ContractProbeHandler))
 	defer server.Close()
 	enforcement := &countingEnforcement{}
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
@@ -414,7 +450,7 @@ func TestRuntimeWritesCompositeScoreDecisionKeys(t *testing.T) {
 		OwnerID: "gateway-composite-decision",
 		Now:     func() time.Time { return time.Date(2026, 10, 12, 8, 0, 0, 0, time.UTC) },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1}, nil
+			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1}, nil
 		},
 		Projector: &QualityProjector{Store: store, Enforcement: enforcement},
 	}
@@ -447,9 +483,11 @@ func TestRuntimeWritesCompositeScoreDecisionKeys(t *testing.T) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 	fields := readDecision(t, result.RunID)
-	// 决策键必须携带综合计分三元组。
-	if fields["scoreBasis"] != "composite" {
-		t.Fatalf("scoreBasis=%v, want composite", fields["scoreBasis"])
+	// 决策键必须携带综合计分三元组键形状；无题库运行 quiz 聚合 Judged=0 →
+	// ScoreAvailable=false（summary.go），scoreBasis 恒空串（composite 口径由
+	// TestRuntimeWritesQualityDecisionV2Fields 的题库场景覆盖）。
+	if scoreBasis, ok := fields["scoreBasis"].(string); !ok || scoreBasis != "" {
+		t.Fatalf("scoreBasis=%v, want empty（无题库运行无综合分）", fields["scoreBasis"])
 	}
 	if quizScore, ok := fields["quizScore"]; !ok || quizScore != nil {
 		t.Fatalf("无题库运行 quizScore 必须为 JSON null 且键存在: %v", quizScore)
@@ -560,16 +598,17 @@ func TestRuntimeUsesAndFreezesResolvedUpstreamModel(t *testing.T) {
 	defer server.Close()
 	now := time.Date(2026, 8, 28, 10, 0, 0, 0, time.UTC)
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource, Store: store, OwnerID: "gateway-1", Now: func() time.Time { return now }, Resolve: func(context.Context, RunRequest) (Target, error) {
-		return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-terra", DispatchRevision: 3}, nil
+		return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", UpstreamModel: "gpt-5.6-terra", DispatchRevision: 3}, nil
 	}}
 	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
 	if err != nil || result.Status != string(RunCompleted) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 	mu.Lock()
-	// 通用 quick 套件：protocol_basic + 身份三族（自报 2 + 提取 2 + 锚点 1）
-	// 共 6 个请求；结构化输出/工具/Token 家族已退役。
-	if len(models) != 6 {
+	// 通用单档套件（rev49）：protocol_basic + protocol_stream + 身份三族
+	// （自报 2 + 提取 2 + 锚点 1）+ behavior 4，共 11 个探针请求；结构化
+	// 输出/工具/Token 家族已退役。
+	if len(models) != 11 {
 		mu.Unlock()
 		t.Fatalf("terminal quick suite probe calls=%d models=%v", len(models), models)
 	}
@@ -583,7 +622,7 @@ func TestRuntimeUsesAndFreezesResolvedUpstreamModel(t *testing.T) {
 			t.Fatalf("probe used unexpected model %q", model)
 		}
 	}
-	if resolvedCount != 6 {
+	if resolvedCount != 11 {
 		mu.Unlock()
 		t.Fatalf("probe model distribution resolved=%d models=%v", resolvedCount, models)
 	}
@@ -597,8 +636,10 @@ func TestRuntimeUsesAndFreezesResolvedUpstreamModel(t *testing.T) {
 		t.Fatalf("frozen request=%s err=%v", requestSummary, err)
 	}
 	var observationCount int
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE run_id=?`), result.RunID).Scan(&observationCount); err != nil || observationCount != 0 {
-		t.Fatalf("quick mapping observation count=%d err=%v", observationCount, err)
+	// 单档契约（rev49）：observations 每轮无条件执行（不再有 quick 诊断-only
+	// 豁免），行数=探针族聚合项数。
+	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE run_id=?`), result.RunID).Scan(&observationCount); err != nil || observationCount != 6 {
+		t.Fatalf("mapping observation count=%d err=%v, want 6", observationCount, err)
 	}
 }
 
@@ -676,7 +717,7 @@ func TestRuntimeFullRunFormsUniversalEvidenceBothWays(t *testing.T) {
 		Now:       func() time.Time { return now },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
 			// 目标身份只用连接 driver/preset；不再有内置模型目录或目录外分支。
-			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
+			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
 		},
 	}
 	assertFormedFullRun := func(t *testing.T, request RunRequest) {
@@ -705,13 +746,12 @@ func TestRuntimeFullRunFormsUniversalEvidenceBothWays(t *testing.T) {
 	// full：通用族形成 + 无题库 uncertain（不写健康事实）。可信对比随
 	// 2026-12-18 单档契约退役，不再有对照运行形态。
 	assertFormedFullRun(t, RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "gpt", Threshold: 70, TriggerKind: "scheduled", ConfigRevision: "cfg-1", PolicyRevision: "pol-1"})
-	// full 运行的 sampling_statistics 观测行必须为 complete。
-	var samplingComplete, samplingPartial int
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE probe_family='sampling_statistics' AND observation_status='complete'`)).Scan(&samplingComplete); err != nil || samplingComplete != 1 {
-		t.Fatalf("sampling_statistics complete observations=%d err=%v", samplingComplete, err)
-	}
-	if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE probe_family='sampling_statistics' AND observation_status<>'complete'`)).Scan(&samplingPartial); err != nil || samplingPartial != 0 {
-		t.Fatalf("sampling_statistics partial observations=%d err=%v", samplingPartial, err)
+	// rev49 退役族（sampling_statistics/stability/usage_shape）不得再产生观测行。
+	for _, retiredFamily := range []string{"sampling_statistics", "stability", "usage_shape"} {
+		var retiredCount int
+		if err := store.db.QueryRow(j3bQ(`SELECT COUNT(*) FROM model_check_observations WHERE probe_family=?`), retiredFamily).Scan(&retiredCount); err != nil || retiredCount != 0 {
+			t.Fatalf("退役族 %s observations=%d err=%v, want 0", retiredFamily, retiredCount, err)
+		}
 	}
 	// 无题库没有质量失败，处罚适配器与健康事实都不应被调用（健康投影只接受
 	// 质量失败或 unavailable）。
@@ -872,7 +912,7 @@ func TestRuntimeCancelCommitsCanceledOutcomeWithIndependentFinalizeContext(t *te
 		OwnerID: "gateway-cancel",
 		Now:     func() time.Time { return now },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: "https://target.invalid", Prompt: "hello", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, DispatchRevision: 1, Client: &http.Client{Transport: cancelRoundTripper{started: started, once: &once}}}, nil
+			return Target{Endpoint: "https://target.invalid", Prompt: "hello", Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", DispatchRevision: 1, Client: &http.Client{Transport: cancelRoundTripper{started: started, once: &once}}}, nil
 		},
 	}
 	ctx, cancel := context.WithCancel(context.Background())

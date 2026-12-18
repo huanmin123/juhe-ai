@@ -303,7 +303,7 @@ func qbQuizRuntimeFixtureWithHandler(t *testing.T, questions []modelcheckprobe.Q
 		Store: store, OwnerID: "gateway-quiz",
 		Now: func() time.Time { return time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC) },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1}, nil
+			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", UpstreamModel: "gpt-5.6-sol", DispatchRevision: 1}, nil
 		},
 		QuestionBank: &fakeQuizReader{approved: approved},
 	}

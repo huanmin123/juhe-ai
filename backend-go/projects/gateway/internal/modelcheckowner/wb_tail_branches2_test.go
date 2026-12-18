@@ -66,7 +66,7 @@ func TestWBRunGetRunFailsClosedOnMalformedCheckEvidence(t *testing.T) {
 	defer store.Close()
 	ctx := context.Background()
 	now := time.Date(2026, 9, 7, 9, 0, 0, 0, time.UTC)
-	run := RunRecord{ID: "run-bad-check", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
+	run := RunRecord{ID: "run-bad-check", SystemAccountID: "sys", ActorSystemAccountID: "actor", ProviderCode: "openai", TargetType: "account", TargetID: "acct", Model: "m", Profile: "standard", TriggerKind: "manual", ProbeSetVersion: "probe-v1", StartedAt: now, RequestSummary: []byte(`{}`), PolicySnapshot: []byte(`{}`)}
 	if err := store.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestWBRunFullProfilePersistsObservations(t *testing.T) {
 	runtime := &Runtime{TimeoutPolicy: testTimeoutPolicySource,
 		Store: store, OwnerID: "wb-obs-conflict", Now: func() time.Time { return now },
 		Resolve: func(context.Context, RunRequest) (Target, error) {
-			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, Prompt: "hello", DispatchRevision: 1}, nil
+			return Target{Endpoint: server.URL, Protocol: modelcheckprotocol.ProtocolOpenAIResponses, EndpointMode: "responses_sse", Prompt: "hello", DispatchRevision: 1}, nil
 		},
 	}
 	// 观测冲突分支由 TestWBAppendObservationIdempotentErrorBranches 直接覆盖；

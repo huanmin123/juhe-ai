@@ -35,7 +35,7 @@ func wbBusinessQualityDDL(t *testing.T) []string {
 // 在创建/更新时重新校验账户与模型约束。
 func TestWBBusinessQualityManagerCRUDContract(t *testing.T) {
 	db := wbOpenPGDB(t, wbBusinessQualityDDL(t))
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,name) VALUES ('acct','sys','gpt','conn-acct','responses_json',?,'Account 1')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_json"]}`))
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,name) VALUES ('acct','sys','gpt','conn-acct','responses_sse',?,'Account 1')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct','acct','gpt_openai_v1','https://quality.invalid/v1',1)`)
 	// v27：支持项自持 upstream_model，exact 锚点即计划校验的解析依据。
 	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`)
