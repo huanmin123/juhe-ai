@@ -246,7 +246,7 @@ func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 	}
 	// 实例状态不可用。
 	w11eExec(t, db, `UPDATE accounts SET status='disabled' WHERE id='acct-auth'`)
-	assertFailure(t, "authorized account is unavailable")
+	assertFailure(t, "授权链目标账户当前不可检测")
 	reset(t)
 	// 授权行状态失效。
 	w11eExec(t, db, `UPDATE resource_authorizations SET status='revoked' WHERE id='grant-1'`)
@@ -260,15 +260,15 @@ func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 	reset(t)
 	// 实例在可用时间窗之外。
 	w11eExec(t, db, `UPDATE accounts SET availability_schedule_json='{"enabled":true,"timezone":"UTC","mode":"allow_windows","windows":[{"daysOfWeek":[1],"start":"00:00","end":"01:00"}]}' WHERE id='acct-auth'`)
-	assertFailure(t, "authorized instance account is outside availability schedule")
+	assertFailure(t, "授权链 instance 账户当前不在可用时段内")
 	reset(t)
 	// 来源账户在可用时间窗之外。
 	w11eExec(t, db, `UPDATE accounts SET availability_schedule_json='{"enabled":true,"timezone":"UTC","mode":"allow_windows","windows":[{"daysOfWeek":[1],"start":"00:00","end":"01:00"}]}' WHERE id='source-1'`)
-	assertFailure(t, "authorized source account is outside availability schedule")
+	assertFailure(t, "授权链 source 账户当前不在可用时段内")
 	reset(t)
 	// 来源账户状态不可用。
 	w11eExec(t, db, `UPDATE accounts SET status='cooldown' WHERE id='source-1'`)
-	assertFailure(t, "authorized account is unavailable")
+	assertFailure(t, "授权链目标账户当前不可检测")
 	reset(t)
 	// 来源凭据损坏。
 	w11eExec(t, db, `UPDATE accounts SET credentials_encrypted='v1:bad:bad:bad' WHERE id='source-1'`)

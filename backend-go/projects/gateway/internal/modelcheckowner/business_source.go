@@ -209,42 +209,45 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 	// disabled），恢复类门禁（schedulable/冷却/可用时段）同步放行。
 	restoreProbe := qualityRecovery || request.TriggerKind == TriggerKindScheduleNow
 	availabilityNow := s.nowUTC()
+	// 准入拒绝（账户状态/调度/可用时段门）包装为 RequestError 4xx：手动发起经
+	// writeOwnerFailure 直达状态与文案，不再映射 500「服务器内部错误」+
+	// j3b_owner_internal_error（T405）；调度/恢复路径仅失败行 error_message 文案改善。
 	switch {
 	case qualityRecovery:
 		if status != "quality_isolated" {
-			return Target{}, errors.New("J3b Business account is unavailable")
+			return Target{}, &RequestError{StatusCode: http.StatusConflict, Message: fmt.Sprintf("目标账户当前状态不可检测（%s），请恢复账户可用后再发起检测", status)}
 		}
 	case restoreProbe:
 		if status != "quality_isolated" && status != "disabled" && status != "active" && status != "temporary_unavailable" && status != "rate_limited" {
-			return Target{}, errors.New("J3b Business account is unavailable")
+			return Target{}, &RequestError{StatusCode: http.StatusConflict, Message: fmt.Sprintf("目标账户当前状态不可检测（%s），请恢复账户可用后再发起检测", status)}
 		}
 	default:
 		if status != "active" && status != "temporary_unavailable" && status != "rate_limited" {
-			return Target{}, errors.New("J3b Business account is unavailable")
+			return Target{}, &RequestError{StatusCode: http.StatusConflict, Message: fmt.Sprintf("目标账户当前状态不可检测（%s），请恢复账户可用后再发起检测", status)}
 		}
 	}
 	if (!restoreProbe && !schedulable) || !connectionEnabled || accountUnavailableAt(accountExpiresAt.String, cooldownUntil.String, lastErrorCode.String, availabilityNow, restoreProbe) {
-		return Target{}, errors.New("J3b Business account is not schedulable")
+		return Target{}, &RequestError{StatusCode: http.StatusConflict, Message: "目标账户当前不可调度（已标记不可调度、冷却中、已到期或连接已停用），暂无法发起检测"}
 	}
 	if allowed, err := availabilityAllowedGateway(availabilitySchedule.String, availabilityNow); err != nil || (!restoreProbe && !allowed) {
 		if err != nil {
 			return Target{}, fmt.Errorf("evaluate J3b account availability schedule: %w", err)
 		}
-		return Target{}, errors.New("J3b Business account is outside availability schedule")
+		return Target{}, &RequestError{StatusCode: http.StatusConflict, Message: "目标账户当前不在可用时段内（availability schedule），暂无法发起检测"}
 	}
 	// 固定流式契约（设计 §4.1，AC-17）：检测协议仍由账户健康检查形态派生
 	// （准入条件①），执行形态恒为该协议的流式变体；preset 词表与连接组合
 	// 校验均针对派生的流式形态（条件②），不回退 JSON。
 	protocol, profileID, streamingMode, ok := businessCheckStreamingProtocolForDriver(vendor, preset, endpointMode)
 	if !ok {
-		return Target{}, errors.New("当前账户健康检查请求形态不支持模型检测：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测固定以流式（SSE）形态执行，派生的流式形态必须由账户健康检查连接 preset 与连接驱动允许")
+		return Target{}, &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: "当前账户健康检查请求形态不支持模型检测：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测固定以流式（SSE）形态执行，派生的流式形态必须由账户健康检查连接 preset 与连接驱动允许"}
 	}
 	mapping, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, request.TargetID, protocol, request.Model)
 	if err != nil {
 		return Target{}, err
 	}
 	if mapping.UpstreamModel == "" {
-		return Target{}, errors.New("模型检测目标模型不可用：必须是账户精确（exact）支持项且能按当前请求形态解析出上游模型；prefix 通配项不能作为检测目标")
+		return Target{}, &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: "模型检测目标模型不可用：必须是账户精确（exact）支持项且能按当前请求形态解析出上游模型；prefix 通配项不能作为检测目标"}
 	}
 	supportedModels, err := s.supportedModels(ctx, request.TargetID)
 	if err != nil {
@@ -328,7 +331,7 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 	qualityRecovery := request.TriggerKind == string(SchedulerQualityRecovery)
 	availabilityNow := s.nowUTC()
 	if ((!qualityRecovery && accountStatus != "active") || (qualityRecovery && accountStatus != "quality_isolated" && accountStatus != "active")) || (!qualityRecovery && !schedulable) || sourceStatus != "active" || !sourceSchedulable || !connectionEnabled || authorizationStatus != "active" || accountUnavailableAt(accountExpiresAt.String, cooldownUntil.String, lastErrorCode.String, availabilityNow, qualityRecovery) || accountUnavailableAt(sourceExpiresAt.String, sourceCooldownUntil.String, sourceLastErrorCode.String, availabilityNow, false) {
-		return Target{}, errors.New("J3b Business authorized account is unavailable")
+		return Target{}, &RequestError{StatusCode: http.StatusConflict, Message: "授权链目标账户当前不可检测（实例或来源账户不可用、不可调度、连接停用或授权失效），请恢复后再发起检测"}
 	}
 	for label, raw := range map[string]string{"instance": availabilitySchedule.String, "source": sourceAvailabilitySchedule.String} {
 		allowed, err := availabilityAllowedGateway(raw, availabilityNow)
@@ -336,21 +339,21 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 			return Target{}, fmt.Errorf("evaluate J3b authorized %s availability schedule: %w", label, err)
 		}
 		if !qualityRecovery && !allowed {
-			return Target{}, fmt.Errorf("J3b Business authorized %s account is outside availability schedule", label)
+			return Target{}, &RequestError{StatusCode: http.StatusConflict, Message: fmt.Sprintf("授权链 %s 账户当前不在可用时段内（availability schedule），暂无法发起检测", label)}
 		}
 	}
 	// 与 owner 分支同源的固定流式契约（设计 §4.1，AC-17）：模式门取实例账户
 	// 本身，支持项取物理 source 账户；执行形态恒为派生流式形态。
 	protocol, profileID, streamingMode, ok := businessCheckStreamingProtocolForDriver(vendor, preset, endpointMode)
 	if !ok {
-		return Target{}, errors.New("当前账户健康检查请求形态不支持模型检测：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测固定以流式（SSE）形态执行，派生的流式形态必须由来源账户健康检查连接 preset 与连接驱动允许")
+		return Target{}, &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: "当前账户健康检查请求形态不支持模型检测：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测固定以流式（SSE）形态执行，派生的流式形态必须由来源账户健康检查连接 preset 与连接驱动允许"}
 	}
 	mapping, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, sourceID, protocol, request.Model)
 	if err != nil {
 		return Target{}, err
 	}
 	if mapping.UpstreamModel == "" {
-		return Target{}, errors.New("模型检测目标模型不可用：必须是来源账户精确（exact）支持项且能按当前请求形态解析出上游模型；prefix 通配项不能作为检测目标")
+		return Target{}, &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: "模型检测目标模型不可用：必须是来源账户精确（exact）支持项且能按当前请求形态解析出上游模型；prefix 通配项不能作为检测目标"}
 	}
 	supportedModels, err := s.supportedModels(ctx, sourceID)
 	if err != nil {
@@ -906,20 +909,22 @@ func parseCredentialEndpointModes(raw any) ([]string, error) {
 // 仅更新 API Key 的路径不刷新声明）。协议派生与流式形态由
 // businessCheckStreamingProtocolForDriver 保证（8 标准文本模式 → 流式变体），
 // 这里保留形态/协议一致性的结构性复检。
+// validateCredentialEndpointMode 的三条拒绝均为手动发起可直接修复的准入拒绝：
+// 包装 RequestError 422 直达文案（T405）；文案原文保留（含调度路径失败行）。
 func validateCredentialEndpointMode(endpointMode string, protocol modelcheckprotocol.Protocol, material accountCredentialMaterial) error {
 	mode := strings.TrimSpace(endpointMode)
 	if mode == "" || endpointMode != mode || !modelcheckprotocol.EndpointModeMatchesProtocol(protocol, mode) {
-		return fmt.Errorf("模型检测只支持流式（SSE）请求形态：执行形态必须与派生的检测协议一致，%q 不是有效的流式执行形态", endpointMode)
+		return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测只支持流式（SSE）请求形态：执行形态必须与派生的检测协议一致，%q 不是有效的流式执行形态", endpointMode)}
 	}
 	if !material.EndpointModesPresent {
-		return fmt.Errorf("模型检测只支持流式（SSE）请求形态：账户凭据未声明 supported_endpoint_modes，无法确认 %s 可用，请编辑并重新保存该账户凭据以刷新声明后再检测", mode)
+		return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测只支持流式（SSE）请求形态：账户凭据未声明 supported_endpoint_modes，无法确认 %s 可用，请编辑并重新保存该账户凭据以刷新声明后再检测", mode)}
 	}
 	for _, candidate := range material.SupportedEndpointModes {
 		if candidate == mode {
 			return nil
 		}
 	}
-	return fmt.Errorf("模型检测只支持流式（SSE）请求形态：当前账户未启用 %s，请编辑并重新保存该账户凭据以刷新声明的请求形态后再检测", mode)
+	return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测只支持流式（SSE）请求形态：当前账户未启用 %s，请编辑并重新保存该账户凭据以刷新声明的请求形态后再检测", mode)}
 }
 
 func decryptCredentialBaseURL(secret, envelope string) (string, error) {

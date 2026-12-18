@@ -2,6 +2,8 @@ package modelcheckowner
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -9,6 +11,26 @@ import (
 )
 
 // ---- AC-17（设计 §4.1 固定流式准入）：三条件、两分支文案、停用/启用豁免 ----
+
+// requireAdmissionRequestError 钉住准入拒绝的 4xx 映射（T405）：手动发起的
+// 状态/调度/形态/模型拒绝必须是 RequestError，经 writeOwnerFailure 直达状态
+// 与文案，不再映射 500「服务器内部错误」。
+func requireAdmissionRequestError(t *testing.T, err error, wantStatus int, wantSubstring string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("必须有拒绝错误")
+	}
+	var reqErr *RequestError
+	if !errors.As(err, &reqErr) {
+		t.Fatalf("必须为 RequestError（T405 4xx 映射）: %v", err)
+	}
+	if reqErr.StatusCode != wantStatus {
+		t.Fatalf("status = %d, want %d", reqErr.StatusCode, wantStatus)
+	}
+	if wantSubstring != "" && !strings.Contains(reqErr.Message, wantSubstring) {
+		t.Fatalf("message %q 必须包含 %q", reqErr.Message, wantSubstring)
+	}
+}
 
 // TestFixedStreamingAdmissionCredentialMessages 锁定凭据声明门（条件③）的
 // 两分支文案：未声明 supported_endpoint_modes 与已声明但不含派生流式形态，
@@ -21,12 +43,14 @@ func TestFixedStreamingAdmissionCredentialMessages(t *testing.T) {
 	if err == nil || err.Error() != "模型检测只支持流式（SSE）请求形态：账户凭据未声明 supported_endpoint_modes，无法确认 responses_sse 可用，请编辑并重新保存该账户凭据以刷新声明后再检测" {
 		t.Fatalf("未声明分支文案不符: %v", err)
 	}
+	requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "未声明 supported_endpoint_modes")
 	// 已声明但不含派生流式形态。
 	jsonOnly := accountCredentialMaterial{Token: "k", EndpointModesPresent: true, SupportedEndpointModes: []string{"responses_json"}}
 	err = validateCredentialEndpointMode(responses, "openai_responses", jsonOnly)
 	if err == nil || err.Error() != "模型检测只支持流式（SSE）请求形态：当前账户未启用 responses_sse，请编辑并重新保存该账户凭据以刷新声明的请求形态后再检测" {
 		t.Fatalf("未启用分支文案不符: %v", err)
 	}
+	requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "当前账户未启用 responses_sse")
 	// 已声明且含派生流式形态 → 放行。
 	if err := validateCredentialEndpointMode(responses, "openai_responses", accountCredentialMaterial{Token: "k", EndpointModesPresent: true, SupportedEndpointModes: []string{"responses_json", "responses_sse"}}); err != nil {
 		t.Fatalf("已声明流式形态必须放行: %v", err)
@@ -79,6 +103,7 @@ func TestFixedStreamingAdmissionRunBuildRequest(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "模型检测只支持流式（SSE）请求形态：当前账户未启用 responses_sse") {
 		t.Fatalf("JSON 形态凭据未声明流式形态必须拒绝: %v", err)
 	}
+	requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "当前账户未启用 responses_sse")
 	// 用户编辑并重新保存凭据（声明补上流式形态）后同一请求放行，执行形态
 	// 恒为流式（EndpointMode/UpstreamEndpointMode 均冻结为 responses_sse）。
 	refreshed := testCredentialEnvelope(t, "secret", `{"api_key":"key-json","supported_endpoint_modes":["responses_json","responses_sse"]}`)
@@ -92,6 +117,20 @@ func TestFixedStreamingAdmissionRunBuildRequest(t *testing.T) {
 	if request.UpstreamEndpointMode != "responses_sse" || request.UpstreamProtocol != string(modelcheckprotocol.ProtocolOpenAIResponses) || request.UpstreamEndpointFamily != string(modelcheckprotocol.EndpointResponses) {
 		t.Fatalf("执行形态必须冻结为流式: upstreamProtocol=%q upstreamMode=%q family=%q", request.UpstreamProtocol, request.UpstreamEndpointMode, request.UpstreamEndpointFamily)
 	}
+	// T405：状态门拒绝必须 409 + 明确文案（此前裸 error 映射 500「服务器内部错误」）。
+	if _, err := db.Exec(`UPDATE accounts SET status='disabled' WHERE id='acct-json'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = source.BuildRequest(context.Background(), "sys-1", command)
+	requireAdmissionRequestError(t, err, http.StatusConflict, "目标账户当前状态不可检测（disabled）")
+	if _, err := db.Exec(`UPDATE accounts SET status='active', schedulable=0 WHERE id='acct-json'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = source.BuildRequest(context.Background(), "sys-1", command)
+	requireAdmissionRequestError(t, err, http.StatusConflict, "目标账户当前不可调度")
+	if _, err := db.Exec(`UPDATE accounts SET schedulable=1 WHERE id='acct-json'`); err != nil {
+		t.Fatal(err)
+	}
 	// 条件①不满足：媒体形态不是检测目标 → 形态准入文案。
 	if _, err := db.Exec(`UPDATE accounts SET health_check_endpoint_mode='images_json' WHERE id='acct-json'`); err != nil {
 		t.Fatal(err)
@@ -100,6 +139,7 @@ func TestFixedStreamingAdmissionRunBuildRequest(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "当前账户健康检查请求形态不支持模型检测") {
 		t.Fatalf("媒体形态账户必须按形态准入拒绝: %v", err)
 	}
+	requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "当前账户健康检查请求形态不支持模型检测")
 }
 
 // TestFixedStreamingAdmissionScheduleAndEnabledOnlyExemption 覆盖定时计划
