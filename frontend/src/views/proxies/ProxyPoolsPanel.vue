@@ -126,42 +126,29 @@
               <template v-else-if="column.key === 'enabled'">
                 <a-tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? '启用' : '停用' }}</a-tag>
               </template>
-              <template v-else-if="column.key === 'memberEnabled'">
-                <a-switch v-model:checked="record.memberEnabled" checked-children="启用" un-checked-children="停用" size="small" />
-              </template>
               <template v-else-if="column.key === 'weight'">
-                <a-input-number
-                  v-model:value="record.weight"
-                  class="pool-member-inline-input"
-                  :bordered="false"
-                  :controls="false"
-                  :min="1"
-                  :max="100"
-                  :precision="0"
-                  size="small"
-                  aria-label="成员权重"
+                <!-- 权重/顺序复用账户优先级编辑器形态（2026-12-18 用户裁决：参考 AI 账户
+                     的数字+编辑图标 trigger → 编辑态输入+确认图标，esc/点外取消）。 -->
+                <AccountPriorityEditor
+                  :editable="true"
+                  :editing="isCellEditing(record, 'weight')"
+                  :priority="record.weight"
+                  label="成员权重"
+                  :save-priority="(value: number) => saveMemberWeight(record, value)"
+                  @cancel-edit="cancelCellEdit()"
+                  @start-edit="startCellEdit(record, 'weight')"
                 />
               </template>
               <template v-else-if="column.key === 'order'">
-                <!-- antdv 4.2.6 InputNumber 无 pressEnter emit：回车经外壳原生
-                     keydown 捕获；blur 由组件 emit（FocusEvent）。受控写法：键入
-                     落 orderDrafts 草稿（无闭环时焦点翻转重渲染会把显示重置回
-                     绑定值，用户改不了值），blur/enter 消费草稿重排并清空。 -->
-                <span @keydown.enter="commitOrder(record, $event)">
-                  <a-input-number
-                    class="pool-member-inline-input"
-                    :value="orderDrafts[record.proxyProfileId] ?? index + 1"
-                    :bordered="false"
-                    :controls="false"
-                    :min="1"
-                    :max="form.members.length"
-                    :precision="0"
-                    size="small"
-                    aria-label="成员顺序"
-                    @update:value="(value: number | null) => { orderDrafts[record.proxyProfileId] = value }"
-                    @blur="commitOrder(record, $event)"
-                  />
-                </span>
+                <AccountPriorityEditor
+                  :editable="true"
+                  :editing="isCellEditing(record, 'order')"
+                  :priority="index + 1"
+                  label="成员顺序"
+                  :save-priority="(value: number) => saveMemberOrder(record, value)"
+                  @cancel-edit="cancelCellEdit()"
+                  @start-edit="startCellEdit(record, 'order')"
+                />
               </template>
               <template v-else-if="column.key === 'poolHealth'">
                 <a-tooltip :title="proxyPoolHealthTooltip(record)">
@@ -190,11 +177,12 @@
                 <a-tag :color="poolMemberAssignableColor(record)">{{ poolMemberAssignableText(record) }}</a-tag>
               </template>
               <template v-else-if="column.key === 'remove'">
-                <!-- mousedown.prevent：避免点移除时先失焦触发 commitOrder 重排——
-                     重排会移动行 DOM，click 合成因 mousedown/mouseup 目标分叉而丢失
-                     （实测第一次点击无效）；按下不夺焦则 click 稳定命中，按 id 删
-                     正确行，残余顺序草稿由 commitOrder 的 findIndex 守卫消化。 -->
-                <a-button danger size="small" type="text" @mousedown.prevent @click="removeMember(record)">移除</a-button>
+                <!-- 成员启停是操作列按钮（2026-12-18 用户裁决：点启用/点停用，
+                     不用单选切换开关）；文案表达动作，状态看「代理启用」列与成员行。 -->
+                <a-space :size="0">
+                  <a-button size="small" type="text" @click="toggleMemberEnabled(record)">{{ record.memberEnabled ? '停用' : '启用' }}</a-button>
+                  <a-button danger size="small" type="text" @click="removeMember(record)">移除</a-button>
+                </a-space>
               </template>
             </template>
           </a-table>
@@ -220,6 +208,7 @@ import { useSubmitAction } from '@/composables/useSubmitAction'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { formatDateTime, formatNumber } from '@/shared/formatters'
 import type { ProxyPoolDetail, ProxyPoolMemberOptionSummary, ProxyPoolSummary } from '@/types/domain'
+import AccountPriorityEditor from '@/views/accounts/AccountPriorityEditor.vue'
 import {
   formatLatency,
   poolMemberAssignableColor,
@@ -278,7 +267,6 @@ const memberColumns = computed(() => {
   const columns: Array<{ title?: string; key?: string; dataIndex?: string; width: number; fixed?: string }> = [
     { title: '成员代理', key: 'name', width: 200, fixed: 'left' },
     { title: '代理启用', key: 'enabled', width: 90 },
-    { title: '成员启停', key: 'memberEnabled', width: 96 },
     { title: '权重', key: 'weight', width: 90 },
     { title: '顺序', key: 'order', width: 90 },
     { title: '代理检测', key: 'testStatus', width: 200 }
@@ -292,16 +280,16 @@ const memberColumns = computed(() => {
       { title: '可分配', key: 'assignable', width: 110 }
     )
   }
-  columns.push({ title: '', key: 'remove', width: 70, fixed: 'right' })
+  columns.push({ title: '', key: 'remove', width: 120, fixed: 'right' })
   return columns
 })
 
-// 横向滚动跟随列集（列宽合计）：编辑态全列 1406；新建态配置列 836。
+// 横向滚动跟随列集（列宽合计）：编辑态全列 1360；新建态配置列 790。
 // 两态都保留 scroll.x（复审据 antdv 4.2.6 源码核实）：fixed 列的 sticky 内联
 // 样式恒在，但只有 scroll.x 提供表格自身滚动容器与 table-layout:fixed 作为
 // sticky 的参照；去掉后 sticky 相对外层滚动祖先（页面/.ant-modal-wrap）生效，
 // 且表格退回 table-layout:auto、无自身横滚容器，溢出行为不可预期。
-const memberTableScroll = computed(() => ({ x: editingId.value ? 1406 : 836 }))
+const memberTableScroll = computed(() => ({ x: editingId.value ? 1360 : 790 }))
 
 // 删除前展示影响面（§9.1）：列表行携带租约总数；绑定账户数由删除被拒时的 409 文案给出。
 function poolActionsFor(pool: ProxyPoolSummary): RowActionItem[] {
@@ -383,8 +371,8 @@ function openCreate() {
   editingUpdatedAt.value = undefined
   editingBaseline.value = undefined
   memberAddValue.value = undefined
+  editingCell.value = undefined
   Object.assign(form, defaultProxyPoolForm())
-  resetOrderDrafts()
   modalOpen.value = true
 }
 
@@ -397,7 +385,7 @@ async function openEdit(pool: ProxyPoolSummary) {
     editingBaseline.value = { ...nextForm, members: nextForm.members.map((member) => ({ ...member })) }
     Object.assign(form, nextForm)
     memberAddValue.value = undefined
-    resetOrderDrafts()
+    editingCell.value = undefined
     modalOpen.value = true
   } catch (error) {
     console.error(error)
@@ -496,33 +484,49 @@ function addMember(profileId: string) {
   })
 }
 
-// 按成员 id 定位而非渲染行号：同行顺序框失焦（blur）先于本按钮 click 触发
-// commitOrder 重排，重排后旧行号闭包指向的是别的成员——按 id 删才不会删错行；
-// 顺带清掉该成员的顺序草稿，避免同弹层会话内重新添加时显示残留序号。
+// 按成员 id 定位而非渲染行号：行序在编辑会话中可能变化，按 id 删才不会删错行；
+// 顺带清掉该成员的编辑态，避免删除后残留。
 function removeMember(member: ProxyPoolFormState['members'][number]) {
   const index = form.members.findIndex((item) => item.proxyProfileId === member.proxyProfileId)
   if (index < 0) return
-  delete orderDrafts[member.proxyProfileId]
+  if (editingCell.value?.id === member.proxyProfileId) editingCell.value = undefined
   form.members.splice(index, 1)
 }
 
-// 顺序直接输入目标序号（§9.1，参考账户优先级行内输入形态）：回车/失焦提交，
-// 越界收敛到 1..成员数，其余行顺移；顺序即 priority（后端按行序归一）。
-// 键入先落 orderDrafts 草稿（按成员 id 键控），提交即消费；清空输入视为取消。
-const orderDrafts = reactive<Record<string, number | null>>({})
-
-function resetOrderDrafts() {
-  for (const key of Object.keys(orderDrafts)) delete orderDrafts[key]
+// 成员启停（操作列按钮，2026-12-18 用户裁决）：直接翻转成员行状态，保存时随
+// members 完整替换提交（写侧键 enabled）。
+function toggleMemberEnabled(member: ProxyPoolFormState['members'][number]) {
+  member.memberEnabled = !member.memberEnabled
 }
 
-function commitOrder(member: ProxyPoolFormState['members'][number], event?: FocusEvent | KeyboardEvent) {
-  void event
-  const draft = orderDrafts[member.proxyProfileId]
-  delete orderDrafts[member.proxyProfileId]
-  if (draft === null || draft === undefined) return
+// 权重/顺序行内编辑（复用账户优先级编辑器形态）：同一时刻只允许一个单元格
+// 进入编辑态（与 AI 账户优先级编辑互斥模式一致）。
+const editingCell = ref<{ id: string; kind: 'order' | 'weight' }>()
+
+function isCellEditing(member: ProxyPoolFormState['members'][number], kind: 'order' | 'weight'): boolean {
+  return editingCell.value?.id === member.proxyProfileId && editingCell.value?.kind === kind
+}
+
+function startCellEdit(member: ProxyPoolFormState['members'][number], kind: 'order' | 'weight') {
+  editingCell.value = { id: member.proxyProfileId, kind }
+}
+
+function cancelCellEdit() {
+  editingCell.value = undefined
+}
+
+function saveMemberOrder(member: ProxyPoolFormState['members'][number], targetPosition: number): Promise<boolean> {
+  // 顺序即 priority（§8.1，后端按行序归一）：目标序号越界收敛到 1..成员数。
   const index = form.members.findIndex((item) => item.proxyProfileId === member.proxyProfileId)
-  if (index < 0) return
-  form.members = movePoolMemberToPosition(form.members, index, Math.trunc(Number(draft)))
+  if (index < 0) return Promise.resolve(true)
+  form.members = movePoolMemberToPosition(form.members, index, targetPosition)
+  return Promise.resolve(true)
+}
+
+function saveMemberWeight(member: ProxyPoolFormState['members'][number], weight: number): Promise<boolean> {
+  // 权重 1..100（§8.1），越界收敛；写入成员行，保存时随 members 提交。
+  member.weight = clampMemberWeight(weight)
+  return Promise.resolve(true)
 }
 
 function applyPoolDetail(detail: ProxyPoolDetail): void {
@@ -589,21 +593,6 @@ function poolRowFromDetail(detail: ProxyPoolDetail): ProxyPoolSummary {
 
 .pool-member-table :deep(.ant-table-cell) {
   white-space: nowrap;
-}
-
-/* 权重/顺序行内输入（无边框无 spinner，悬停浅底提示可编辑）。 */
-.pool-member-inline-input {
-  width: 64px;
-  border-radius: 6px;
-}
-
-.pool-member-inline-input:hover {
-  background: var(--juhe-surface-soft);
-}
-
-.pool-member-inline-input :deep(.ant-input-number-input) {
-  text-align: center;
-  padding-inline: 4px;
 }
 
 .pool-member-name {

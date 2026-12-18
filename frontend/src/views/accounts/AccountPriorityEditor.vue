@@ -4,7 +4,7 @@
       <a-input-number
         ref="inputRef"
         v-model:value="draftPriority"
-        aria-label="账户优先级"
+        :aria-label="label"
         :bordered="false"
         class="account-priority-input"
         :controls="false"
@@ -16,10 +16,10 @@
         @press-enter="save"
       />
       <button
-        aria-label="保存优先级"
+        :aria-label="`保存${label}`"
         class="account-priority-confirm"
         :disabled="saving"
-        title="保存优先级"
+        :title="`保存${label}`"
         type="button"
         @click="save"
       >
@@ -48,13 +48,15 @@ import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
 import { message } from '@/lib/antd'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   editable: boolean
   editing: boolean
+  /** 单元格语义名（aria/title 文案）：缺省「账户优先级」；代理池成员表的顺序/权重复用本组件。 */
+  label?: string
   mobile?: boolean
   priority: number
   savePriority: (priority: number) => Promise<boolean>
-}>()
+}>(), { label: '账户优先级' })
 
 const emit = defineEmits<{
   (event: 'cancel-edit'): void
