@@ -29,6 +29,7 @@ import {
 } from './accountResponseInspectionPolicyPayload'
 import { normalizeAccountProtocolFaces, accountProtocolSelectionModes } from './accountProtocolFaces'
 import { accountFamilySharedConfigWithDefaults } from '@/shared/accountFamilySharedConfigWire'
+import { rememberProxyPoolLabel } from '@/shared/proxyLabelCache'
 import type { AccountModelMappingProviderProfile } from './accountModelMappingProtocolMatrix'
 import { normalizeAccountModelMappings } from './accountModelMappingInput'
 import { normalizeAccountTags, validateAccountModelMappings, validateAccountTags } from './accountSavePayload'
@@ -88,8 +89,8 @@ export function applyAccountFamilySharedConfig(
   form.protocolFace = form.capabilityDomain === 'chat' ? normalized.testProtocol : form.capabilityDomain
   form.supportedModels = normalized.supportedModels.map((item) => ({ ...item }))
   form.healthCheckModel = normalized.healthCheckModel ?? ''
-  form.proxyProfileId = normalized.proxyProfileId || undefined
   form.proxyPoolId = normalized.proxyPoolId || undefined
+  rememberProxyPoolBindingLabel(shared.proxyPoolId, shared.proxyPoolName)
   form.tags = [...normalized.tags]
   form.availabilitySchedule = createAccountAvailabilityScheduleForm(normalized.availabilitySchedule ?? undefined)
   form.temporaryUnavailableContinuousProbeEnabled = normalized.temporaryUnavailableContinuousProbeEnabled
@@ -118,9 +119,6 @@ export function buildAccountFamilySharedConfig(
   const testProtocol = isChat ? form.testProtocol.trim().toLowerCase() : ''
   if (isChat && !testProtocol) return { error: '请选择检查协议' }
   if (isChat && !protocols.includes(testProtocol)) return { error: '检查协议必须属于支持协议' }
-  if (form.proxyProfileId?.trim() && form.proxyPoolId?.trim()) {
-    return { error: '代理与代理池不能同时选择：请只保留一个绑定目标' }
-  }
   const supportedModels = normalizeSupportedModelInputs(form.supportedModels)
   const supportedModelsValidation = validateSupportedModelInputs(supportedModels)
   if (supportedModelsValidation) return { error: supportedModelsValidation }
@@ -153,7 +151,6 @@ export function buildAccountFamilySharedConfig(
       testProtocol,
       supportedModels,
       healthCheckModel,
-      proxyProfileId: form.proxyProfileId?.trim() || null,
       proxyPoolId: form.proxyPoolId?.trim() || null,
       tags: normalizeAccountTags(form.tags),
       availabilitySchedule: buildAccountAvailabilitySchedulePayload(form.availabilitySchedule),
@@ -191,7 +188,6 @@ const SHARED_CONFIG_FIELDS: Array<keyof AccountFamilySharedConfigPatch> = [
   'healthCheckModel',
   'modelMappings',
   'proxyPoolId',
-  'proxyProfileId',
   'protocols',
   'reasoningEffortOverride',
   'responseInspectionRules',
@@ -220,8 +216,6 @@ function normalizedSharedConfigField(
       return normalizeAccountModelMappings(value.modelMappings)
     case 'proxyPoolId':
       return value.proxyPoolId?.trim() || ''
-    case 'proxyProfileId':
-      return value.proxyProfileId?.trim() || ''
     case 'protocols':
       return normalizeAccountProtocolFaces(value.protocols)
     case 'reasoningEffortOverride':
@@ -276,7 +270,6 @@ export interface AccountFamilyConnectionFields {
   baseUrl: string
   protocols: string[]
   testProtocol: string
-  proxyProfileId?: string | null
   proxyPoolId?: string | null
 }
 
@@ -294,14 +287,16 @@ export function accountFamilyConnectionChangedFields(
     changed.push('支持协议')
   }
   if ((before.testProtocol ?? '').trim().toLowerCase() !== (after.testProtocol ?? '').trim().toLowerCase()) changed.push('检查协议')
-  // 代理与代理池是两种绑定目标：同 id 的档案与池互换也算变化。
-  const proxyTarget = (value: AccountFamilyConnectionFields): string => {
-    if (value.proxyProfileId?.trim()) return `profile:${value.proxyProfileId.trim()}`
-    if (value.proxyPoolId?.trim()) return `pool:${value.proxyPoolId.trim()}`
-    return ''
-  }
+  // 账户只绑代理池：池绑定 ID 变化触发连接类字段变化。
+  const proxyTarget = (value: AccountFamilyConnectionFields): string => value.proxyPoolId?.trim() || ''
   if (proxyTarget(before) !== proxyTarget(after)) changed.push('代理')
   return changed
+}
+
+/** 池绑定回填池名（代理池设计 §9.2）：候选未加载时 ProxySelect 按池标签缓存注入选中项。 */
+function rememberProxyPoolBindingLabel(poolId: string | null | undefined, poolName: string | undefined): void {
+  if (!poolId?.trim() || !poolName?.trim()) return
+  rememberProxyPoolLabel(poolId, poolName.trim())
 }
 
 export interface AccountFamilySaveConfirmation {

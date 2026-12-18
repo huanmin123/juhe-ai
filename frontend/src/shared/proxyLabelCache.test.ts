@@ -1,96 +1,98 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  mergeSelectedProxyOptions,
-  proxyLabelForId,
-  proxySelectOptionLabel,
-  proxySelectionForId,
-  rememberProxyLabel,
-  rememberProxyLabels,
-  rememberProxySelection,
-  rememberProxySelections,
-  type ProxyOptionLike
+  PROXY_POOL_MISSING_LABEL,
+  proxyPoolLabelForId,
+  proxyPoolOptionLabel,
+  proxyPoolSelectionForId,
+  rememberProxyPoolLabel,
+  rememberProxyPoolLabels,
+  rememberProxyPoolSelection,
+  type ProxyPoolOptionLike
 } from './proxyLabelCache'
-import type { ProxyProfileOptionSummary } from '@/types/domain'
+import type { ProxyPoolOptionSummary } from '@/types/domain'
 import type { SelectOption } from './selectLabelCache'
 
-function proxy(partial: Partial<ProxyOptionLike> & { id: string; name: string }): ProxyOptionLike {
-  return { ...partial }
+function pool(partial: Partial<ProxyPoolOptionLike> & { id: string; name: string }): ProxyPoolOptionLike {
+  return {
+    enabled: true,
+    memberCount: 2,
+    assignableMemberCount: 2,
+    ...partial
+  }
 }
 
-describe('proxySelectOptionLabel', () => {
-  it('无类型时仅显示名称', () => {
-    expect(proxySelectOptionLabel(proxy({ id: 'p1', name: '代理一' }))).toBe('代理一')
-    expect(proxySelectOptionLabel(proxy({ id: 'p2', name: '代理二', type: '  ' }))).toBe('代理二')
+describe('proxyPoolOptionLabel', () => {
+  it('池选项标签为 池名（N 个成员，M 个可分配）', () => {
+    expect(proxyPoolOptionLabel(pool({ id: 'pool-1', name: '池一' })))
+      .toBe('池一（2 个成员，2 个可分配）')
+    expect(proxyPoolOptionLabel({ id: 'pool-2', name: '池二', enabled: true, memberCount: 3, assignableMemberCount: 1 } as ProxyPoolOptionSummary))
+      .toBe('池二（3 个成员，1 个可分配）')
   })
 
-  it('有类型时以全角括号附加，停用时追加文案', () => {
-    expect(proxySelectOptionLabel(proxy({ id: 'p3', name: '代理三', type: 'http' }))).toBe('代理三（http）')
-    expect(proxySelectOptionLabel(proxy({ id: 'p4', name: '代理四', type: 'socks5', enabled: false }))).toBe('代理四（socks5，已停用）')
-    expect(proxySelectOptionLabel(proxy({ id: 'p5', name: '代理五', type: 'http', enabled: true }))).toBe('代理五（http）')
+  it('停用池追加已停用提示', () => {
+    expect(proxyPoolOptionLabel(pool({ id: 'pool-3', name: '停用池', enabled: false })))
+      .toBe('停用池（2 个成员，2 个可分配），已停用')
   })
 
-  it('兼容 ProxyProfileOptionSummary 形状', () => {
-    const summary = { id: 'p6', name: '代理六', type: 'http', enabled: false } as ProxyProfileOptionSummary
-    expect(proxySelectOptionLabel(summary)).toBe('代理六（http，已停用）')
+  it('无成员或无可分配成员追加提示', () => {
+    expect(proxyPoolOptionLabel(pool({ id: 'pool-4', name: '空池', memberCount: 0, assignableMemberCount: 0 })))
+      .toBe('空池（0 个成员，0 个可分配），无成员')
+    expect(proxyPoolOptionLabel(pool({ id: 'pool-5', name: '全停用池', memberCount: 2, assignableMemberCount: 0 })))
+      .toBe('全停用池（2 个成员，0 个可分配），无可分配成员')
+  })
+
+  it('缺失成员数字段按 0 处理', () => {
+    expect(proxyPoolOptionLabel({ id: 'pool-6', name: '未知池', enabled: true }))
+      .toBe('未知池（0 个成员，0 个可分配），无成员')
   })
 })
 
-describe('rememberProxyLabels / proxyLabelForId', () => {
-  it('批量记录代理标签（含类型后缀）', () => {
-    rememberProxyLabels([
-      proxy({ id: 'px-1', name: '代理一' }),
-      proxy({ id: 'px-2', name: '代理二', type: 'http' })
+describe('rememberProxyPoolLabels / proxyPoolLabelForId', () => {
+  it('批量记录池标签', () => {
+    rememberProxyPoolLabels([
+      pool({ id: 'pool-cache-1', name: '缓存池一' }),
+      pool({ id: 'pool-cache-2', name: '缓存池二', enabled: false })
     ])
-    expect(proxyLabelForId('px-1')).toBe('代理一')
-    expect(proxyLabelForId('px-2')).toBe('代理二（http）')
-    expect(proxyLabelForId('missing')).toBeUndefined()
+    expect(proxyPoolLabelForId('pool-cache-1')).toBe('缓存池一（2 个成员，2 个可分配）')
+    expect(proxyPoolLabelForId('pool-cache-2')).toBe('缓存池二（2 个成员，2 个可分配），已停用')
+    expect(proxyPoolLabelForId('pool-cache-missing')).toBeUndefined()
   })
 
-  it('rememberProxySelection / rememberProxySelections 记录选中项', () => {
-    rememberProxySelection({ id: 'px-3', name: '选中代理' })
-    rememberProxySelections([undefined, { id: 'px-4', name: '选中代理二' }])
-    expect(proxyLabelForId('px-3')).toBe('选中代理')
-    expect(proxyLabelForId('px-4')).toBe('选中代理二')
+  it('rememberProxyPoolSelection 记录选中池标签', () => {
+    rememberProxyPoolSelection({ id: 'pool-cache-3', name: '选中池' })
+    expect(proxyPoolLabelForId('pool-cache-3')).toBe('选中池')
+  })
+
+  it('未传名称不写入缓存', () => {
+    rememberProxyPoolLabel('pool-cache-4', '   ')
+    expect(proxyPoolLabelForId('pool-cache-4')).toBeUndefined()
   })
 })
 
-describe('proxySelectionForId', () => {
+describe('proxyPoolSelectionForId', () => {
   it('空白 id 返回 undefined', () => {
-    expect(proxySelectionForId(undefined)).toBeUndefined()
-    expect(proxySelectionForId('   ')).toBeUndefined()
+    expect(proxyPoolSelectionForId(undefined)).toBeUndefined()
+    expect(proxyPoolSelectionForId('   ')).toBeUndefined()
   })
 
-  it('优先从代理列表解析（带类型后缀）', () => {
-    expect(proxySelectionForId('px-10', [proxy({ id: 'px-10', name: '列表代理', type: 'http' })]))
-      .toEqual({ id: 'px-10', name: '列表代理（http）' })
+  it('优先从池列表解析（完整池选项标签）', () => {
+    expect(proxyPoolSelectionForId('pool-10', [pool({ id: 'pool-10', name: '列表池' })]))
+      .toEqual({ id: 'pool-10', name: '列表池（2 个成员，2 个可分配）' })
   })
 
-  it('代理列表未命中时回退选项列表', () => {
-    const options: SelectOption[] = [{ label: '选项代理', value: 'px-11' }]
-    expect(proxySelectionForId('px-11', [], options)).toEqual({ id: 'px-11', name: '选项代理' })
+  it('池列表未命中时回退选项列表', () => {
+    const options: SelectOption[] = [{ label: '选项池', value: 'pool-11' }]
+    expect(proxyPoolSelectionForId('pool-11', [], options)).toEqual({ id: 'pool-11', name: '选项池' })
   })
 
   it('再未命中时回退缓存，最终未命中返回 undefined', () => {
-    rememberProxyLabel('px-12', '缓存代理')
-    expect(proxySelectionForId('px-12')).toEqual({ id: 'px-12', name: '缓存代理' })
-    expect(proxySelectionForId('px-ghost')).toBeUndefined()
+    rememberProxyPoolLabel('pool-12', '缓存池')
+    expect(proxyPoolSelectionForId('pool-12')).toEqual({ id: 'pool-12', name: '缓存池' })
+    expect(proxyPoolSelectionForId('pool-ghost')).toBeUndefined()
   })
-})
 
-describe('mergeSelectedProxyOptions', () => {
-  it('合并选项列表与选中代理，未知项被忽略', () => {
-    rememberProxyLabel('px-m-cached', '缓存代理')
-    const options: SelectOption[] = [{ label: '窗口代理', value: 'px-m-win' }]
-    const merged = mergeSelectedProxyOptions(
-      options,
-      ['px-m-win', 'px-m-cached', 'ghost', undefined],
-      [undefined, { id: 'px-m-sel', name: '选中代理' }]
-    )
-    expect(merged).toEqual([
-      { label: '窗口代理', value: 'px-m-win' },
-      { label: '选中代理', value: 'px-m-sel' },
-      { label: '缓存代理', value: 'px-m-cached' }
-    ])
+  it('缺失占位常量用于已删除池展示', () => {
+    expect(PROXY_POOL_MISSING_LABEL).toBe('代理池已删除或不可见')
   })
 })

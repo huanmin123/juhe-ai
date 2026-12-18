@@ -24,7 +24,6 @@ import {
   type AccountErrorPolicyRuleForm
 } from './accountErrorPolicyTypes'
 import type { AccountResponseInspectionRuleForm } from './accountResponseInspectionPolicyTypes'
-import { buildProxyOptions } from './accountDerivedState'
 import { exactSupportedModelNames } from './accountSupportedModels'
 import { useAccountEditTagOptions } from './useAccountEditTagOptions'
 import { useAccountProviderModelOptions } from './useAccountProviderModelOptions'
@@ -148,20 +147,16 @@ export function useAccountFamilyEdit(options: UseAccountFamilyEditOptions) {
   }
 
   const {
-    proxies,
     pools: proxyPools,
     loading: proxyOptionsLoading,
     handleDropdown: handleProxyOptionsDropdown,
     handleSearch: handleProxyOptionsSearch
   } = useAccountProxyOptions({
-    errorMessage: '加载代理选项失败',
-    kinds: ['profile', 'pool'],
+    errorMessage: '加载代理池选项失败',
     scope: () => ({
-      selectedIds: [sharedForm.proxyProfileId],
       selectedPoolIds: [sharedForm.proxyPoolId]
     })
   })
-  const proxyOptions = computed(() => buildProxyOptions(proxies.value))
 
   const {
     accountTagOptions: tagOptions,
@@ -234,7 +229,6 @@ export function useAccountFamilyEdit(options: UseAccountFamilyEditOptions) {
     modelsLoading: providerModelsLoading,
     modelsSettled: providerModelOptionsSettled,
     modelsTruncated: providerModelOptionsTruncated,
-    proxyOptions,
     proxyOptionsLoading,
     proxyPools,
     responseInspectionRules,

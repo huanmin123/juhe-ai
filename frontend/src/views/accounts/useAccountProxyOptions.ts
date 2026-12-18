@@ -3,30 +3,31 @@ import { getCurrentInstance, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '@/api/client'
 import { authState } from '@/composables/useAuth'
 import { message } from '@/lib/antd'
-import { rememberProxyLabels, rememberProxyPoolLabels } from '@/shared/proxyLabelCache'
-import type { ProxyOptionItem, ProxyOptionKind, ProxyPoolOptionSummary, ProxyProfileOptionSummary } from '@/types/domain'
+import { rememberProxyPoolLabels } from '@/shared/proxyLabelCache'
+import type { ProxyOptionItem, ProxyPoolOptionSummary } from '@/types/domain'
 
 export interface AccountProxyOptionsScope {
-  selectedIds?: Array<string | undefined>
   selectedPoolIds?: Array<string | undefined>
 }
 
 interface UseAccountProxyOptionsConfig {
   errorMessage?: string
   limit?: number
-  /** 账户下拉 kinds（代理池设计 §8.2）：缺省 profile 保持既有调用方行为。 */
-  kinds?: ProxyOptionKind[]
   scope?: () => AccountProxyOptionsScope
   searchDelayMs?: number
 }
 
+/**
+ * 账户代理池选项加载（代理池设计 §8.2/§9.2）：
+ * - `GET /proxies/options` 已收窄为池-only，不再发送 kinds/selectedIds；
+ * - 已选池通过 selectedPoolIds 回填（含停用池），主窗口只返回启用池；
+ * - 懒加载：创建时不请求，展开下拉或搜索时才请求。
+ */
 export function useAccountProxyOptions(config: UseAccountProxyOptionsConfig = {}) {
-  const proxies = ref<ProxyProfileOptionSummary[]>([])
   const pools = ref<ProxyPoolOptionSummary[]>([])
   const keyword = ref('')
   const loading = ref(false)
   const limit = optionLimitValue(config.limit)
-  const kinds: ProxyOptionKind[] = config.kinds?.length ? config.kinds : ['profile']
   const searchDelayMs = config.searchDelayMs ?? 250
   let requestId = 0
   let loadingKey: string | undefined
@@ -46,9 +47,7 @@ export function useAccountProxyOptions(config: UseAccountProxyOptionsConfig = {}
     const requestKey = JSON.stringify([
       activeIdentity,
       limit,
-      kinds,
       requestKeyword ?? '',
-      scope.selectedIds,
       scope.selectedPoolIds
     ])
     if (!force && loadingKey === requestKey && loadingPromise) {
@@ -59,25 +58,20 @@ export function useAccountProxyOptions(config: UseAccountProxyOptionsConfig = {}
     loadingKey = requestKey
     loadingPromise = (async () => {
       try {
-        const selectedIds: string[] = scope.selectedIds
         const selectedPoolIds: string[] = scope.selectedPoolIds
         const nextOptions = await api.proxies.options({
           keyword: requestKeyword,
           limit,
-          ...(kinds.length > 1 || kinds[0] !== 'profile' ? { kinds } : {}),
-          ...(selectedIds.length > 0 ? { selectedIds } : {}),
           ...(selectedPoolIds.length > 0 ? { selectedPoolIds } : {})
         })
         if (currentRequestId !== requestId || activeIdentity !== proxyOptionIdentityKey()) return
-        const { profiles, poolOptions } = splitProxyOptionItems(nextOptions)
-        rememberProxyLabels(profiles)
+        const poolOptions = normalizeProxyPoolOptionItems(nextOptions)
         rememberProxyPoolLabels(poolOptions)
-        proxies.value = profiles
         pools.value = poolOptions
       } catch (error) {
         if (currentRequestId !== requestId || activeIdentity !== proxyOptionIdentityKey()) return
         console.error(error)
-        message.error(config.errorMessage ?? '加载代理选项失败')
+        message.error(config.errorMessage ?? '加载代理池选项失败')
       } finally {
         if (currentRequestId === requestId) {
           if (loadingKey === requestKey) {
@@ -123,12 +117,11 @@ export function useAccountProxyOptions(config: UseAccountProxyOptionsConfig = {}
     }
   }
 
-  function normalizedScope(scopeOverride?: Partial<AccountProxyOptionsScope>): { selectedIds: string[]; selectedPoolIds: string[] } {
+  function normalizedScope(scopeOverride?: Partial<AccountProxyOptionsScope>): { selectedPoolIds: string[] } {
     const configuredScope = config.scope?.() ?? {}
     const scope = {
       ...configuredScope,
       ...scopeOverride,
-      selectedIds: scopeOverride?.selectedIds ?? configuredScope.selectedIds,
       selectedPoolIds: scopeOverride?.selectedPoolIds ?? configuredScope.selectedPoolIds
     }
     const uniqueSorted = (ids: Array<string | undefined> | undefined): string[] => [...new Set((ids ?? [])
@@ -136,7 +129,6 @@ export function useAccountProxyOptions(config: UseAccountProxyOptionsConfig = {}
       .filter((id): id is string => Boolean(id))
       .sort())]
     return {
-      selectedIds: uniqueSorted(scope.selectedIds),
       selectedPoolIds: uniqueSorted(scope.selectedPoolIds)
     }
   }
@@ -146,7 +138,6 @@ export function useAccountProxyOptions(config: UseAccountProxyOptionsConfig = {}
     const identityChanged = nextIdentity !== activeIdentity
     if (identityChanged) activeIdentity = nextIdentity
     if (!identityChanged) return
-    proxies.value = []
     pools.value = []
     invalidateInFlightRequest()
   }
@@ -179,31 +170,13 @@ export function useAccountProxyOptions(config: UseAccountProxyOptionsConfig = {}
     load,
     loading,
     pools,
-    proxies,
     resetSearch
   }
 }
 
-/** options 响应按 kind 判别拆分（§8.2）：kind 缺省按 profile 兼容既有后端响应。 */
-export function splitProxyOptionItems(items: ProxyOptionItem[]): {
-  profiles: ProxyProfileOptionSummary[]
-  poolOptions: ProxyPoolOptionSummary[]
-} {
-  const profiles: ProxyProfileOptionSummary[] = []
-  const poolOptions: ProxyPoolOptionSummary[] = []
-  for (const item of items ?? []) {
-    if (item.kind === 'pool') {
-      poolOptions.push(item)
-      continue
-    }
-    profiles.push({
-      id: item.id,
-      name: item.name,
-      type: item.type,
-      enabled: item.enabled
-    })
-  }
-  return { profiles, poolOptions }
+/** options 响应只服务代理池；防御性过滤掉非池项（端点契约已收窄为池-only）。 */
+export function normalizeProxyPoolOptionItems(items: ProxyOptionItem[]): ProxyPoolOptionSummary[] {
+  return (items ?? []).filter((item): item is ProxyPoolOptionSummary => item.kind === 'pool')
 }
 
 function proxyOptionIdentityKey(): string {

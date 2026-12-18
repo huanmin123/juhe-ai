@@ -94,7 +94,6 @@
       :capability-domain="capabilityDomain"
       :is-management-view="isManagementView"
       :providers="availableProviders"
-      :proxy-options="proxyOptions"
       :proxy-pools="proxyOptionPools"
       :proxy-options-loading="proxyOptionsLoading"
       @proxy-options-dropdown="handleProxyOptionsDropdown"
@@ -188,7 +187,6 @@
         :mobile-accounts="familyMemberAccounts"
         :mobile-has-more="false"
         :pagination="familyMemberPagination"
-        :proxy="proxyById"
         :refreshing="false"
         :save-concurrency="saveFamilyMemberConcurrency"
         :save-priority="saveFamilyMemberPriority"
@@ -227,7 +225,6 @@
       :mobile-accounts="displayMobileAccounts"
       :mobile-has-more="mobileHasMoreAccounts"
       :pagination="accountTablePagination"
-      :proxy="proxyById"
       :refreshing="mobileRefreshing"
       :row-selection="rowSelection"
       :save-concurrency="saveAccountConcurrency"
@@ -349,7 +346,6 @@
       :model-syncing="modelCatalogSyncing"
       :ok-button-props="modalOkButtonProps"
       :providers="availableProviders"
-      :proxy-options="proxyOptions"
       :proxy-pools="proxyOptionPools"
       :proxy-options-loading="proxyOptionsLoading"
       :protocol-face-options="accountProtocolFaceOptions"
@@ -443,9 +439,7 @@ import AccountFamilyTrafficMigrationModal from './AccountFamilyTrafficMigrationM
 import AccountFilterToolbar from './AccountFilterToolbar.vue'
 import AccountList from './AccountList.vue'
 import {
-  accountByIdMap,
-  buildProxyOptions,
-  proxyByIdMap
+  accountByIdMap
 } from './accountDerivedState'
 import {
   statusOptions
@@ -833,20 +827,18 @@ const editingFamilyMemberId = ref<string>()
 
 async function handleAccountEdit(account: AccountListItem): Promise<void> {
   if (isFamilyAccount(account)) {
-    // 代理候选是懒加载的（前端通用组件规范 §3.5）：冷会话直接打开父编辑时下拉
-    // 无候选，先用族行的代理名称投影回填标签缓存（T358：父行列表带
-    // proxyProfile*/proxyPool* 名称字段后此回填才有效），避免代理字段显示
-    // profile:/pool: 裸复合值。与 openEdit / openClone 同口径。
+    // 代理池候选是懒加载的（前端通用组件规范 §3.5）：冷会话直接打开父编辑时下拉
+    // 无候选，先用族行的代理池名称投影回填标签缓存（T358：父行列表带
+    // proxyPool* 名称字段后此回填才有效），避免代理字段显示裸池 id。
+    // 与 openEdit / openClone 同口径。
     rememberAccountProxyLabel(account)
     const detail = await fetchFamilyDetail(account.id)
     if (!detail) return
-    // 详情回包同样带名称投影：列表行可能是旧快照（行内名称缺失或改名未刷新），
-    // 以详情为准再回填一次，保证冷会话打开弹窗时代理字段稳定显示名称。
+    // 详情回包同样带池名投影：列表行可能是旧快照（行内名称缺失或改名未刷新），
+    // 以详情为准再回填一次，保证冷会话打开弹窗时代理池字段稳定显示名称。
     rememberAccountProxyLabel({
       ...account,
-      proxyProfileName: detail.shared.proxyProfileName ?? account.proxyProfileName,
-      proxyProfileType: detail.shared.proxyProfileType ?? account.proxyProfileType,
-      proxyProfileEnabled: detail.shared.proxyProfileEnabled ?? account.proxyProfileEnabled,
+      proxyPoolId: detail.shared.proxyPoolId ?? account.proxyPoolId,
       proxyPoolName: detail.shared.proxyPoolName ?? account.proxyPoolName
     })
     familyEditId.value = account.id
@@ -1203,20 +1195,15 @@ async function createAccountFamily(context: {
 }
 
 const {
-  proxies,
   pools: proxyOptionPools,
   loading: proxyOptionsLoading,
   handleDropdown: handleProxyOptionsDropdown,
   handleSearch: handleProxyOptionsSearch
 } = useAccountProxyOptions({
-  errorMessage: '加载代理选项失败',
-  // 账户表单代理字段 kind-aware（代理池设计 §8.2/§9.2）：同时拉取代理与代理池候选。
-  kinds: ['profile', 'pool'],
+  errorMessage: '加载代理池选项失败',
+  // 账户表单代理字段池-only（代理池设计 §8.2/§9.2）：选项端点仅返回代理池；
+  // 只回填当前编辑表单已选池，selectedPoolIds 服务端上限 50（含停用池回填）。
   scope: () => ({
-    // Only the currently edited form selection needs options backfill.
-    // Account list rows already carry proxy display fields and must not
-    // inflate selectedIds past the server cap of 20.
-    selectedIds: [form.proxyProfileId],
     selectedPoolIds: [form.proxyPoolId]
   })
 })
@@ -1795,6 +1782,8 @@ function cancelAccountModelCatalogSync(): void {
   modelCatalogSyncing.value = false
 }
 
+// 目录同步草稿入参与账户测试草稿同源：后端 prepareBalanceDraft 读取裸 proxyPoolId
+// 选池成员（无绑定=直连）。
 function currentModelCatalogDiscoveryPayload(): { account: AccountModelCatalogDiscoveryAccountPayload } | undefined {
   // revision 38 过渡入参收口：目录同步草稿改发 connectionPresetCode（registry
   // 唯一推导协议上下文）；后端严格拒绝 providerProtocolProfileId。表单默认值
@@ -1823,7 +1812,7 @@ function currentModelCatalogDiscoveryPayload(): { account: AccountModelCatalogDi
       credentials,
       name: form.name.trim() || undefined,
       groupId: form.groupId,
-      proxyProfileId: form.proxyProfileId,
+      proxyPoolId: form.proxyPoolId,
       // 目录同步载荷只接受具体名：通配支持项不是单条上游目录行，不参与同步种子。
       supportedModels: exactSupportedModelNames(form.supportedModels),
       healthCheckModel: form.healthCheckModel.trim() || undefined,
@@ -2216,10 +2205,6 @@ const {
     await loadFamilyMembers(familyId)
   }
 })
-const proxyByIdMapRef = computed(() => proxyByIdMap(proxies.value))
-
-const proxyOptions = computed(() => buildProxyOptions(proxies.value))
-const proxyById = (proxyProfileId?: string) => proxyProfileId ? proxyByIdMapRef.value.get(proxyProfileId) : undefined
 const accountBaseUrlPlaceholder = computed(() => {
   // 通用中转账户 Base URL 由用户填写站点根（写面按协议族派生 /v1 或 /v1beta）；
   // 不展示某家厂商的默认地址。

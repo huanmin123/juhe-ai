@@ -222,16 +222,20 @@ describe('proxyOptionParams', () => {
     expect(proxyOptionParams(undefined)).toBeUndefined()
   })
 
-  it('keyword trim、selectedIds trim+去重+排序', () => {
-    expect(proxyOptionParams({ keyword: ' 代理 ', limit: 5, selectedIds: [' b ', 'a', 'b', ''] })).toEqual({
-      keyword: '代理',
+  it('keyword trim、selectedPoolIds trim+去重+排序', () => {
+    expect(proxyOptionParams({ keyword: ' 池 ', limit: 5, selectedPoolIds: [' b ', 'a', 'b', ''] })).toEqual({
+      keyword: '池',
       limit: 5,
-      selectedIds: ['a', 'b']
+      selectedPoolIds: ['a', 'b']
     })
   })
 
-  it('全空白 selectedIds 归一化后不输出该字段', () => {
-    expect(proxyOptionParams({ selectedIds: [' ', ''] })).toBeUndefined()
+  it('全空白 selectedPoolIds 归一化后不输出该字段', () => {
+    expect(proxyOptionParams({ selectedPoolIds: [' ', ''] })).toBeUndefined()
+  })
+
+  it('退役参数 kinds/selectedIds 不进入输出', () => {
+    expect(proxyOptionParams({ selectedIds: ['p-1'], kinds: ['profile'] } as unknown as Parameters<typeof proxyOptionParams>[0])).toBeUndefined()
   })
 })
 

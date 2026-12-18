@@ -1,6 +1,10 @@
 import type { RowActionItem } from '@/components/rowActions'
 import { formatDateTime, formatMillisecondsAsSeconds } from '@/shared/formatters'
-import type { ProxyProfileSummary, ProxyTestItemStatus } from '@/types/domain'
+import { PROXY_POOL_MISSING_LABEL } from '@/shared/proxyLabelCache'
+import type { ProxyProfilePoolSummary, ProxyProfileSummary, ProxyTestItemStatus } from '@/types/domain'
+
+/** T366 口径：列表池名缺失时的占位文案（池已删除或当前不可见）；与账户侧共用同一常量。 */
+export { PROXY_POOL_MISSING_LABEL }
 
 export const proxyColumns = [
   { title: '名称', dataIndex: 'name', key: 'name', width: 180, fixed: 'left' },
@@ -9,6 +13,7 @@ export const proxyColumns = [
   { title: '端口', dataIndex: 'port', key: 'port', width: 80 },
   { title: '用户', dataIndex: 'username', key: 'username', width: 130 },
   { title: '状态', key: 'status', width: 160 },
+  { title: '所属代理池', key: 'pools', width: 200 },
   { title: '延迟', key: 'latency', width: 100 },
   { title: '出口 IP', key: 'outboundIp', width: 140 },
   { title: '地区', key: 'outboundRegion', width: 100 },
@@ -39,10 +44,25 @@ export const proxyActions: RowActionItem[] = [
     label: '删除',
     icon: 'delete',
     tone: 'danger',
-    confirmTitle: '确认删除这个代理？若代理仍被账号绑定，删除会被拒绝，需先解绑或改绑。',
+    confirmTitle: '确认删除这个代理？若代理仍是代理池成员，删除会被拒绝，需先在所属代理池中移除成员关系。',
     confirmOkText: '删除'
   }
 ]
+
+export function proxyPoolDisplayName(pool: Pick<ProxyProfilePoolSummary, 'name'>): string {
+  return pool.name?.trim() || PROXY_POOL_MISSING_LABEL
+}
+
+export function proxyPoolTagColor(pool: Pick<ProxyProfilePoolSummary, 'name' | 'enabled'>): string {
+  if (pool.enabled === false || !pool.name?.trim()) return 'default'
+  return 'blue'
+}
+
+export function proxyPoolBindingLabel(pool: Pick<ProxyProfilePoolSummary, 'name' | 'enabled'>): string {
+  const name = pool.name?.trim()
+  if (!name) return PROXY_POOL_MISSING_LABEL
+  return pool.enabled === false ? `${name}（停用）` : name
+}
 
 export function proxyTypeColor(type: string): string {
   if (type === 'socks5' || type === 'socks5h') return 'purple'

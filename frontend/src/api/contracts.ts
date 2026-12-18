@@ -59,10 +59,7 @@ export interface ProxyListParams extends ListParams {
 export interface ProxyOptionParams {
   keyword?: string
   limit?: number
-  selectedIds?: string[]
-  /** 账户下拉（§8.2）：缺省 profile 保持既有调用方行为；pool 项仅在显式请求时返回。 */
-  kinds?: Array<'profile' | 'pool'>
-  /** 与 selectedIds 分开：只匹配代理池，均最多 20 个。 */
+  /** 已选代理池回填（含停用池）；服务端上限 50 个。 */
   selectedPoolIds?: string[]
 }
 
@@ -70,12 +67,6 @@ export interface ProxyPoolListParams {
   page?: number
   pageSize?: number
   keyword?: string
-}
-
-export interface ProxyPoolMemberOptionsParams {
-  keyword?: string
-  limit?: number
-  selectedIds?: string[]
 }
 
 export interface ProxyPoolMemberPayload {
@@ -260,7 +251,6 @@ export interface AccountDraftTestAccountPayload {
   /** 连接测试草稿可省略；模型测试草稿必填。 */
   healthCheckEndpointMode?: import('@/types/domain').AccountHealthCheckEndpointMode
   modelMappings: AccountModelMapping[]
-  proxyProfileId?: string | null
   proxyPoolId?: string | null
   groupId: string
   accountExpiresAt?: string | null
@@ -280,7 +270,7 @@ export interface AccountModelCatalogDiscoveryAccountPayload {
   credentials: Record<string, unknown>
   name?: string
   groupId?: string
-  proxyProfileId?: string | null
+  proxyPoolId?: string | null
   supportedModels?: string[]
   healthCheckModel?: string
   healthCheckEndpointMode?: import('@/types/domain').AccountHealthCheckEndpointMode

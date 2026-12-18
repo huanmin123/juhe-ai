@@ -24,8 +24,10 @@ assert.doesNotMatch(accountListDataSource, /const proxies = ref<ProxyProfileOpti
 interface Option {
   id: string
   name: string
-  type: 'http'
-  enabled: true
+  kind: 'pool'
+  enabled: boolean
+  memberCount: number
+  assignableMemberCount: number
 }
 
 async function waitFor(predicate: () => boolean, label: string, timeoutMs = 1500): Promise<void> {
@@ -40,12 +42,12 @@ function createHarness() {
   const app = createApp({ render: () => null })
   return app.runWithContext(() => useAccountProxyOptions({
     searchDelayMs: 25,
-    scope: () => ({ selectedIds: ['selected-proxy'] })
+    scope: () => ({ selectedPoolIds: ['selected-pool'] })
   }))
 }
 
 function option(id: string): Option {
-  return { id, name: id, type: 'http', enabled: true }
+  return { id, name: id, kind: 'pool', enabled: true, memberCount: 1, assignableMemberCount: 1 }
 }
 
 function setCurrentUser(id: string): void {
@@ -85,12 +87,12 @@ async function verifyLazyLoadAndIdentityIsolation(): Promise<void> {
   assert.equal(calls.length, 0, '创建 composable 时不得请求代理 options')
   first.handleDropdown(true)
   await waitFor(() => calls.length === 1, '首次展开后应请求代理 options')
-  assert.deepEqual(calls[0]?.selectedIds, ['selected-proxy'])
+  assert.deepEqual(calls[0]?.selectedPoolIds, ['selected-pool'])
 
   const second = createHarness()
   second.handleDropdown(true)
   await waitFor(() => calls.length === 2, '相同身份和查询的重复展开也应读取当前代理选项')
-  assert.deepEqual(second.proxies.value.map((item) => item.id), ['proxy-2'])
+  assert.deepEqual(second.pools.value.map((item) => item.id), ['proxy-2'])
 
   setCurrentUser('cache-user-b')
   const third = createHarness()
@@ -114,10 +116,10 @@ async function verifyFailureCanRetry(): Promise<void> {
   console.error = () => undefined
   const harness = createHarness()
   await harness.load()
-  assert.equal(harness.proxies.value.length, 0, '失败不能写入 options')
+  assert.equal(harness.pools.value.length, 0, '失败不能写入 options')
   await harness.load()
   assert.equal(calls, 2, '失败后下次展开必须重新请求')
-  assert.deepEqual(harness.proxies.value.map((item) => item.id), ['retry-proxy'])
+  assert.deepEqual(harness.pools.value.map((item) => item.id), ['retry-proxy'])
 }
 
 async function verifyLateResponsesCannotWin(): Promise<void> {
@@ -135,7 +137,7 @@ async function verifyLateResponsesCannotWin(): Promise<void> {
   await beta
   calls[0].resolve([option('alpha-proxy')])
   await alpha
-  assert.deepEqual(harness.proxies.value.map((item) => item.id), ['beta-proxy'], '迟到响应不得覆盖新搜索结果')
+  assert.deepEqual(harness.pools.value.map((item) => item.id), ['beta-proxy'], '迟到响应不得覆盖新搜索结果')
 }
 
 async function verifySearchCanRevisitAnInvalidatedKey(): Promise<void> {
@@ -155,7 +157,7 @@ async function verifySearchCanRevisitAnInvalidatedKey(): Promise<void> {
   await waitFor(() => !harness.loading.value, '新 alpha 请求完成后 loading 应结束')
   calls[0].resolve([option('stale-alpha-proxy')])
   await firstAlpha
-  assert.deepEqual(harness.proxies.value.map((item) => item.id), ['fresh-alpha-proxy'])
+  assert.deepEqual(harness.pools.value.map((item) => item.id), ['fresh-alpha-proxy'])
 }
 
 async function verifyClosingDropdownCancelsDeferredSearch(): Promise<void> {

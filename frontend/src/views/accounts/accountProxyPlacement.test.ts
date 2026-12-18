@@ -40,16 +40,21 @@ describe('AccountEditModal.vue 代理字段归位（源码级）', () => {
 })
 
 describe('AccountStrategySection.vue 代理字段移除（源码级）', () => {
-  it('不再包含 ProxySelect / proxyProfileId / strategy-proxy-field', () => {
+  it('不再包含 ProxySelect / 直连代理字段 / strategy-proxy-field', () => {
+    const retiredProxyField = ['proxy', 'Profile', 'Id'].join('')
     expect(strategySource).not.toContain('ProxySelect')
-    expect(strategySource).not.toContain('proxyProfileId')
+    expect(strategySource).not.toContain(retiredProxyField)
     expect(strategySource).not.toContain('strategy-proxy-field')
   })
 })
 
 describe('AccountProxyField.vue 共用组件契约（源码级）', () => {
-  it('保留 ProxySelect 渲染且不再包含 OAuth 专用必选代理判断', () => {
+  it('保留 ProxySelect 渲染、池-only 绑定且不再包含 OAuth 专用必选代理判断', () => {
     expect(proxyFieldSource).toContain('<ProxySelect')
+    expect(proxyFieldSource).toContain('form.proxyPoolId')
+    expect(proxyFieldSource).toContain('proxyPools')
+    expect(proxyFieldSource).not.toContain('joinProxyCompositeValue')
+    expect(proxyFieldSource).not.toContain('profile:')
     expect(proxyFieldSource).not.toContain("['gpt', 'anthropic', 'gemini', 'xai']")
     expect(proxyFieldSource).not.toContain('oauth')
   })

@@ -7,7 +7,7 @@
     </ResponsiveListToolbar>
     <ResponsiveDataList table-class="page-table proxy-pool-table" :columns="poolColumns" :data-source="pools" row-key="id" :loading="loading" :loading-more="mobileLoadingMore" :mobile-has-more="mobileHasMore" :pagination="tablePagination" :scroll-x="1120" mobile-pagination pull-refresh-enabled :refreshing="loading" @change="handleTableChange" @mobile-load-more="loadMoreMobilePools" @mobile-refresh="refreshMobilePools">
       <template #emptyText>
-        <a-empty class="page-empty-card" description="先创建代理，再创建代理池或直接在账户中选择代理" />
+        <a-empty class="page-empty-card" description="请先在「代理池」标签页创建代理池，再到「代理」标签页的代理档案表单绑定所属代理池" />
       </template>
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'strategy'">
@@ -93,20 +93,6 @@
         <div class="pool-members-section">
           <div class="pool-members-head">
             <span class="pool-members-title">成员（{{ form.members.length }}/50）</span>
-            <a-select
-              :key="memberAddResetKey"
-              class="pool-member-add-select"
-              :value="memberAddValue"
-              show-search
-              allow-clear
-              :filter-option="false"
-              :loading="memberOptionsLoading"
-              :options="memberOptionSelects"
-              placeholder="添加成员代理（按名称搜索）"
-              @dropdown-visible-change="handleMemberOptionsDropdown"
-              @search="handleMemberOptionsSearch"
-              @update:value="handleMemberAddValue"
-            />
           </div>
           <a-table
             v-if="form.members.length"
@@ -192,7 +178,7 @@
               </template>
             </template>
           </a-table>
-          <div v-else class="pool-members-empty">尚未添加成员。先在「代理」标签页创建代理，再在此处加入代理池。</div>
+          <div v-else class="pool-members-empty">尚未绑定成员。请到「代理」标签页的代理档案表单中，为代理选择所属代理池并绑定。</div>
           <div v-if="form.strategy === 'weighted'" class="pool-weight-hint">权重策略按成员权重分配新绑定；调整权重不影响已有租约。</div>
         </div>
       </a-form>
@@ -202,7 +188,7 @@
 
 <script setup lang="ts">
 import { message } from '@/lib/antd'
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import { api } from '@/api/client'
 import ResponsiveDataList from '@/components/ResponsiveDataList.vue'
@@ -213,7 +199,7 @@ import { useResponsivePagedList } from '@/composables/useResponsivePagedList'
 import { useSubmitAction } from '@/composables/useSubmitAction'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { formatDateTime, formatNumber } from '@/shared/formatters'
-import type { ProxyPoolDetail, ProxyPoolMemberOptionSummary, ProxyPoolSummary } from '@/types/domain'
+import type { ProxyPoolDetail, ProxyPoolSummary } from '@/types/domain'
 import AccountPriorityEditor from '@/views/accounts/AccountPriorityEditor.vue'
 import {
   formatLatency,
@@ -229,7 +215,6 @@ import {
   testStatusColor,
   testStatusText
 } from './proxyPoolDisplay'
-import { useProxyPoolMemberOptions } from './proxyPoolMemberOptions'
 import {
   buildProxyPoolCreatePayload,
   buildProxyPoolPatchPayload,
@@ -247,8 +232,6 @@ const modalOpen = ref(false)
 const editingId = ref<string>()
 const editingUpdatedAt = ref<string>()
 const editingBaseline = ref<ProxyPoolFormState>()
-const memberAddValue = ref<string>()
-const memberAddResetKey = ref(0)
 const form = reactive<ProxyPoolFormState>(defaultProxyPoolForm())
 const { submitAction, submittingRef } = useSubmitAction('proxyPools')
 const poolSaving = submittingRef('proxyPools.save')
@@ -339,19 +322,6 @@ const {
   }
 })
 
-const {
-  loading: memberOptionsLoading,
-  options: memberOptions,
-  handleDropdown: handleMemberOptionsDropdown,
-  handleSearch: handleMemberOptionsSearch
-} = useProxyPoolMemberOptions()
-
-// 成员选择器只展示 id/name/type/enabled/testStatus（§8.1），不展示 host/port/密码。
-const memberOptionSelects = computed(() => memberOptions.value.map((option) => ({
-  label: `${option.name}（${option.type}${option.enabled ? '' : '，已停用'}）`,
-  value: option.id
-})))
-
 function searchPools() {
   resetPagination()
   void loadData()
@@ -376,7 +346,6 @@ function openCreate() {
   editingId.value = undefined
   editingUpdatedAt.value = undefined
   editingBaseline.value = undefined
-  memberAddValue.value = undefined
   editingCell.value = undefined
   Object.assign(form, defaultProxyPoolForm())
   modalOpen.value = true
@@ -390,7 +359,6 @@ async function openEdit(pool: ProxyPoolSummary) {
     const nextForm = proxyPoolFormFromDetail(detail)
     editingBaseline.value = { ...nextForm, members: nextForm.members.map((member) => ({ ...member })) }
     Object.assign(form, nextForm)
-    memberAddValue.value = undefined
     editingCell.value = undefined
     modalOpen.value = true
   } catch (error) {
@@ -453,41 +421,6 @@ async function removePool(pool: ProxyPoolSummary) {
     // 删除被拒绝时展示 409 文案（绑定账户影响面由后端给出）。
     message.error(extractApiErrorMessage(error, '删除代理池失败'))
   }
-}
-
-function handleMemberAddValue(value: string | number | undefined) {
-  memberAddValue.value = undefined
-  // antdv 4 Select 对 value=undefined 走非受控降级（内部态保留上次选中显示），
-  // 仅置 undefined 不会回到占位符；key 重挂载强制回到初始态并清掉搜索词。
-  memberAddResetKey.value += 1
-  const id = String(value ?? '').trim()
-  if (!id) return
-  addMember(id)
-}
-
-function addMember(profileId: string) {
-  if (form.members.some((member) => member.proxyProfileId === profileId)) {
-    message.warning('该代理已在池中')
-    return
-  }
-  if (form.members.length >= 50) {
-    message.warning('代理池成员数量超出上限（最多 50 个）')
-    return
-  }
-  const option: ProxyPoolMemberOptionSummary | undefined = memberOptions.value.find((item) => item.id === profileId)
-  form.members.push({
-    proxyProfileId: profileId,
-    name: option?.name ?? profileId,
-    type: option?.type ?? '',
-    enabled: option?.enabled ?? true,
-    testStatus: option?.testStatus ?? '',
-    weight: clampMemberWeight(1),
-    memberEnabled: true,
-    poolHealthStatus: 'unknown',
-    poolHealthFailureStreak: 0,
-    leaseCount: 0,
-    assignable: (option?.enabled ?? true)
-  })
 }
 
 // 按成员 id 定位而非渲染行号：行序在编辑会话中可能变化，按 id 删才不会删错行；
@@ -560,6 +493,8 @@ function poolRowFromDetail(detail: ProxyPoolDetail): ProxyPoolSummary {
     updatedAt: detail.updatedAt
   }
 }
+
+onMounted(loadData)
 </script>
 
 <style scoped>
@@ -574,8 +509,7 @@ function poolRowFromDetail(detail: ProxyPoolDetail): ProxyPoolSummary {
 .pool-members-section {
   display: grid;
   /* 隐式 auto 轨道的最小尺寸是内容的 min-content：成员表 scroll.x 的
-     min-width 会把轨道撑出弹层，把同一轨道的成员添加选择器顶出模态
-     （悬浮在页面右缘）。显式 minmax(0,1fr) 钉死轨道宽度，横向溢出由
+     min-width 会把轨道撑出弹层。显式 minmax(0,1fr) 钉死轨道宽度，横向溢出由
      表格自身的 overflow-x 滚动消化。 */
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
@@ -591,10 +525,6 @@ function poolRowFromDetail(detail: ProxyPoolDetail): ProxyPoolSummary {
 .pool-members-title {
   color: var(--juhe-muted);
   font-weight: 600;
-}
-
-.pool-member-add-select {
-  min-width: 280px;
 }
 
 .pool-member-table :deep(.ant-table-cell) {

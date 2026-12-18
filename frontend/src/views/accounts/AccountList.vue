@@ -40,7 +40,6 @@
         :group-name="groupName"
         :menu-items="menuItems"
         :priority-editing="editingPriorityAccountId === record.id"
-        :proxy="proxy"
         :save-concurrency="saveConcurrency"
         :save-priority="savePriority"
         :balance-refreshing="balanceRefreshingIds.has(record.id)"
@@ -70,7 +69,6 @@
         :is-management-view="isManagementView"
         :menu-items="menuItems(record)"
         :priority-editing="editingPriorityAccountId === record.id"
-        :proxy="proxy(record.proxyProfileId)"
         :concurrency-editing="editingConcurrencyAccountId === record.id"
         :save-concurrency="saveConcurrency"
         :save-priority="savePriority"
@@ -97,7 +95,7 @@
 <script setup lang="ts">
 import ResponsiveDataList from '@/components/ResponsiveDataList.vue'
 import type { ResponsiveDataListSort } from '@/components/responsiveDataListSorting'
-import type { AccountListItem, ProxyProfileOptionSummary } from '@/types/domain'
+import type { AccountListItem } from '@/types/domain'
 import AccountMobileCard from './AccountMobileCard.vue'
 import AccountTableCell from './AccountTableCell.vue'
 import type { AccountMenuItem } from './accountActionTypes'
@@ -124,7 +122,6 @@ defineProps<{
   mobileAccounts: AccountListItem[]
   mobileHasMore: boolean
   pagination: Record<string, unknown>
-  proxy: (proxyProfileId?: string) => ProxyProfileOptionSummary | undefined
   refreshing: boolean
   // 不传即不出行选择（成员子页面）：表格没有选择列，移动端卡片也没有选择框。
   rowSelection?: Record<string, unknown>

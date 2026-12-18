@@ -42,7 +42,7 @@ const template = JSON.parse(importTemplate) as ImportTemplateDocument
 
 assertEqual(template.type, 'juhe-ai-account-import', '导入模板 type 必须保持当前协议')
 assertEqual(template.version, 4, '导入模板 version 必须保持 v4（账户协议面 + generic 多协议加法字段）')
-assertEqual(template.proxies?.length, 1, '导入模板应继续包含代理 ref 示例')
+assertEqual(template.proxies, undefined, '导入模板不再包含已退役的顶层 proxies 示例（账户只通过 proxyPoolRef/proxyPoolId 绑定代理池）')
 
 const accounts = template.accounts ?? []
 assertTrue(accounts.length >= 8, '导入模板应覆盖对话与媒体域的代表性协议组合')
@@ -165,7 +165,8 @@ assertMatch(aiConversionPrompt, /credentials\.api_keys 多 Key 数组已退役/,
 assertMatch(accountImportProtocolMarkdown, /目录不是门禁/, '协议 Markdown 应说明目录不是门禁')
 assertMatch(accountImportProtocolMarkdown, /`modelMappings` 只做协议等价的账号模型别名/, '协议 Markdown 应说明 modelMappings 只做协议等价别名')
 assertMatch(accountImportProtocolMarkdown, /不接受 `credentials\.anthropic_version` 或 `credentials\.anthropic_beta`/, '协议 Markdown 应明确 Anthropic header 不属于账号凭据')
-assertMatch(accountImportProtocolMarkdown, /`proxyRef` 和 `proxyProfileId` 不能同时填写/, '协议 Markdown 应继续说明代理字段互斥')
+assertMatch(accountImportProtocolMarkdown, /`proxyPoolRef` 和 `proxyPoolId` 不能同时填写/, '协议 Markdown 应继续说明代理池引用字段互斥')
+assertMatch(accountImportProtocolMarkdown, /账户只支持绑定代理池/, '协议 Markdown 应说明账户只支持绑定代理池、直连代理字段已退役')
 
 // ---- 导入弹窗 UI 文案 ----
 assertMatch(importModalSource, /粘贴 juhe-ai-account-import v4 \/ v5 JSON/, '导入弹窗占位符应提示 v4 / v5 协议')

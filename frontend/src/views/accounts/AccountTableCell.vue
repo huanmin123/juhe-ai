@@ -27,7 +27,7 @@
   <AccountFamilyStatusTag v-else-if="columnKey === 'status' && isFamily" :account="account" />
   <AccountStatusTag v-else-if="columnKey === 'status'" :account="account" />
   <template v-else-if="columnKey === 'proxy'">
-    <!-- 父行按 canonical 共享配置展示代理/代理池（设计 §6.1）；未绑定显示不使用。 -->
+    <!-- 父行按 canonical 共享配置展示代理池（设计 §6.1）；未绑定显示不使用。 -->
     <a-tooltip v-if="proxyText" :title="proxyTooltip">
       <a-tag :color="proxyTagColor">{{ proxyText }}</a-tag>
     </a-tooltip>
@@ -99,7 +99,7 @@
 import { InfoCircleOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { computed } from 'vue'
 
-import type { AccountListItem, ProxyProfileOptionSummary } from '@/types/domain'
+import type { AccountListItem } from '@/types/domain'
 import AccountConcurrencyEditor from './AccountConcurrencyEditor.vue'
 import AccountFamilyStatusTag from './AccountFamilyStatusTag.vue'
 import AccountPriorityEditor from './AccountPriorityEditor.vue'
@@ -144,7 +144,6 @@ const props = defineProps<{
   groupName: (accountId: string) => string | undefined
   menuItems: (account: AccountListItem) => AccountMenuItem[]
   priorityEditing: boolean
-  proxy: (proxyProfileId?: string) => ProxyProfileOptionSummary | undefined
   saveConcurrency: (account: AccountListItem, limits: { concurrencyLimit: number; rpmLimit: number }) => Promise<boolean>
   savePriority: (account: AccountListItem, priority: number) => Promise<boolean>
   balanceRefreshing?: boolean
@@ -153,9 +152,9 @@ const props = defineProps<{
 const currentGroupName = computed(() => props.account.boundGroupName ?? props.groupName(props.account.id))
 const isFamily = computed(() => props.account.rowType === 'family')
 
-// 池绑定四态展示（代理池设计 §9.3）：proxyTargetType + proxyMember*/proxyPool* 驱动，
-// 池账户不再误显示「不使用」；直接代理保持原有名称（类型）标签与 tooltip。
-const proxyView = computed(() => accountProxyPresentation(props.account, props.proxy(props.account.proxyProfileId)))
+// 池绑定四态展示（代理池设计 §9.3）：proxyTargetType + proxyMember*/proxyPool* 驱动；
+// 无绑定显示「不使用」，直接代理展示分支已随账户仅绑池退役。
+const proxyView = computed(() => accountProxyPresentation(props.account))
 
 const proxyText = computed(() => proxyView.value.text ?? '')
 const proxyTagColor = computed(() => {

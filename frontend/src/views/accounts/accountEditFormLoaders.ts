@@ -96,7 +96,6 @@ export function buildAccountEditFormLoad(input: AccountFormLoadInput): AccountEd
   )
   const patch: AccountFormModel = {
     ...basicPatch,
-    proxyProfileId: advanced.proxyProfileId,
     // 池绑定回填配置绑定（代理池设计 §9.2）：不能回填有效成员，否则保存会把池改成直接代理。
     proxyPoolId: advanced.proxyPoolId,
     accountExpiresAt,
@@ -236,7 +235,6 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
       credentials,
       capabilityDomain
     ),
-    proxyProfileId: account.proxyProfileId,
     // 克隆复制配置绑定（代理池设计 §8.4）：复制 proxyPoolId（不复制租约），新账户按策略分配。
     proxyPoolId: account.proxyPoolId,
     accountExpiresAt,

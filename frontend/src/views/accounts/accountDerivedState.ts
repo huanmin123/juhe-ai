@@ -1,7 +1,6 @@
-import type { AccountListItem, AccountSummary, GroupOptionSummary, ProviderDefinition, ProxyProfileOptionSummary, SystemAccountPrincipalSummary } from '@/types/domain'
+import type { AccountListItem, AccountSummary, GroupOptionSummary, ProviderDefinition, SystemAccountPrincipalSummary } from '@/types/domain'
 import { groupLabelForId, type GroupSelection } from '@/shared/groupLabelCache'
 import { principalLabelForId, type PrincipalSelection } from '@/shared/principalLabelCache'
-import { proxySelectOptionLabel } from '@/shared/proxyLabelCache'
 import { canManageGroupAccounts, canUseAsTrafficMigrationTarget, type AccountGroupIdResolver } from './accountRules'
 import { isGatewayTestableAccountProfile } from './accountProviderCapabilities'
 
@@ -140,20 +139,8 @@ export function targetSystemAccountLabel(systemAccounts: SystemAccountPrincipalS
   return account?.displayName || principalLabelForId('system_account', systemAccountId) || ''
 }
 
-export function buildProxyOptions(proxies: ProxyProfileOptionSummary[]): SelectOption[] {
-  return proxies.map((proxy) => ({
-    label: proxySelectOptionLabel(proxy),
-    value: proxy.id,
-    disabled: proxy.enabled === false
-  }))
-}
-
 export function providerNameByCodeMap(providers: Array<{ code: string; name: string }>): Map<string, string> {
   return new Map(providers.map((provider) => [provider.code, provider.name]))
-}
-
-export function proxyByIdMap(proxies: ProxyProfileOptionSummary[]): Map<string, ProxyProfileOptionSummary> {
-  return new Map(proxies.map((proxy) => [proxy.id, proxy]))
 }
 
 export function groupByIdMap(groups: GroupOptionSummary[]): Map<string, GroupOptionSummary> {

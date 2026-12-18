@@ -235,7 +235,6 @@ describe('buildAccountEditFormLoad 媒体编辑装载（七项落表单）', () 
       accessType: 'owner',
       credentials: input.credentials,
       modelMappings: [],
-      proxyProfileId: undefined,
       availabilitySchedule: {
         enabled: true,
         timezone: 'Asia/Shanghai',

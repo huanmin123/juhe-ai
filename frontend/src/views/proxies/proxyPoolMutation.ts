@@ -84,7 +84,7 @@ export function validateProxyPoolForm(form: ProxyPoolFormState): string | undefi
   if (form.members.length > 50) return '代理池成员数量超出上限（最多 50 个）'
   const seen = new Set<string>()
   for (const member of form.members) {
-    if (!member.proxyProfileId) return '代理池成员无效，请移除后重新添加'
+    if (!member.proxyProfileId) return '代理池成员无效，请移除'
     if (seen.has(member.proxyProfileId)) return '代理池成员重复，请移除重复行'
     seen.add(member.proxyProfileId)
   }

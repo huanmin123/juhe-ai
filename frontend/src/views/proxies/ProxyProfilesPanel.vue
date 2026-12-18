@@ -7,7 +7,7 @@
     </ResponsiveListToolbar>
     <ResponsiveDataList table-class="page-table proxy-table" :columns="proxyColumns" :data-source="proxies" row-key="id" :loading="loading" :loading-more="mobileLoadingMore" :mobile-has-more="mobileHasMore" :pagination="tablePagination" :scroll-x="1160" mobile-pagination pull-refresh-enabled :refreshing="loading" @change="handleTableChange" @mobile-load-more="loadMoreMobileProxies" @mobile-refresh="refreshMobileProxies">
       <template #emptyText>
-        <a-empty class="page-empty-card" description="先创建代理，再创建代理池或直接在账户中选择代理" />
+        <a-empty class="page-empty-card" description="先创建代理池，再创建代理并绑定所属代理池" />
       </template>
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'type'">
@@ -27,6 +27,12 @@
             <a-tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? '启用' : '停用' }}</a-tag>
             <a-tag :color="testStatusColor(record.testStatus)">{{ testStatusText(record.testStatus) }}</a-tag>
           </a-space>
+        </template>
+        <template v-else-if="column.key === 'pools'">
+          <a-space v-if="proxyPoolsOf(record).length" class="proxy-pools-cell" :size="[4, 4]" wrap>
+            <a-tag v-for="pool in proxyPoolsOf(record)" :key="pool.id" :color="proxyPoolTagColor(pool)">{{ proxyPoolDisplayName(pool) }}</a-tag>
+          </a-space>
+          <span v-else class="muted-cell">-</span>
         </template>
         <template v-else-if="column.key === 'latency'">
           <a-tooltip :title="latencyTooltip(record)">
@@ -83,6 +89,13 @@
               </strong>
             </div>
             <div class="mobile-list-meta-item mobile-list-meta-wide">
+              <span>所属代理池</span>
+              <strong v-if="proxyPoolsOf(record).length" class="proxy-pools-tags">
+                <a-tag v-for="pool in proxyPoolsOf(record)" :key="pool.id" :color="proxyPoolTagColor(pool)">{{ proxyPoolDisplayName(pool) }}</a-tag>
+              </strong>
+              <strong v-else class="muted-cell">-</strong>
+            </div>
+            <div class="mobile-list-meta-item mobile-list-meta-wide">
               <span>用户</span>
               <strong :class="record.username ? 'mono-cell' : 'muted-cell'">{{ record.username || '-' }}</strong>
             </div>
@@ -136,6 +149,21 @@
         <a-form-item label="状态">
           <a-switch v-model:checked="form.enabled" checked-children="启用" un-checked-children="停用" />
         </a-form-item>
+        <a-form-item label="所属代理池">
+          <a-select
+            v-model:value="form.poolIds"
+            mode="multiple"
+            show-search
+            allow-clear
+            :filter-option="false"
+            :loading="poolOptionsLoading"
+            :options="poolSelectOptions"
+            placeholder="选择所属代理池（可多选，按名称搜索）"
+            style="width: 100%"
+            @dropdown-visible-change="handlePoolOptionsDropdown"
+            @search="handlePoolOptionsSearch"
+          />
+        </a-form-item>
       </a-form>
     </a-modal>
 
@@ -151,7 +179,7 @@
 
 <script setup lang="ts">
 import { message } from '@/lib/antd'
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import { api } from '@/api/client'
 import ResponsiveDataList from '@/components/ResponsiveDataList.vue'
@@ -163,7 +191,7 @@ import { useSubmitAction } from '@/composables/useSubmitAction'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { formatNumber } from '@/shared/formatters'
 import { sanitizePaginationState, stringOrFallback, type PagePaginationState } from '@/shared/pageStateSanitizers'
-import type { ProxyProfileMutationResult, ProxyProfileSummary, ProxyTestReport } from '@/types/domain'
+import type { ProxyProfileMutationResult, ProxyProfilePoolSummary, ProxyProfileSummary, ProxyTestReport } from '@/types/domain'
 import ProxyTestReportModal from './ProxyTestReportModal.vue'
 import { buildProxyCreatePayload, buildProxyPatchPayload, reconcileCreatedProxyList, reconcileProxyMutationList, type ProxyFormState } from './proxyMutation'
 import {
@@ -171,11 +199,14 @@ import {
   latencyTooltip,
   proxyActions,
   proxyColumns,
+  proxyPoolDisplayName,
+  proxyPoolTagColor,
   proxyTypeColor,
   proxyTypeOptions,
   testStatusColor,
   testStatusText
 } from './proxyDisplay'
+import { buildProxyPoolSelectOptions, useProxyPoolOptions } from './proxyPoolOptions'
 
 interface ProxiesPageState {
   keyword: string
@@ -202,6 +233,21 @@ const testReport = ref<ProxyTestReport>()
 const DEFAULT_PROXY_TYPE = 'socks5h'
 
 const form = reactive<ProxyFormState>(defaultProxyForm())
+const editingPools = ref<ProxyProfilePoolSummary[]>([])
+const {
+  knownPools,
+  loading: poolOptionsLoading,
+  options: poolOptions,
+  handleDropdown: handlePoolOptionsDropdown,
+  handleSearch: handlePoolOptionsSearch,
+  reset: resetPoolOptions
+} = useProxyPoolOptions()
+const poolSelectOptions = computed(() => buildProxyPoolSelectOptions({
+  selectedIds: form.poolIds,
+  loaded: poolOptions.value,
+  known: knownPools,
+  selectedPools: editingPools.value
+}))
 
 const {
   items: proxies,
@@ -239,6 +285,8 @@ function openCreate() {
   editingId.value = undefined
   editingUpdatedAt.value = undefined
   editingBaseline.value = undefined
+  editingPools.value = []
+  resetPoolOptions()
   Object.assign(form, defaultProxyForm())
   modalOpen.value = true
 }
@@ -246,6 +294,8 @@ function openCreate() {
 function openEdit(proxy: ProxyProfileSummary) {
   editingId.value = proxy.id
   editingUpdatedAt.value = proxy.updatedAt
+  editingPools.value = proxy.pools ?? []
+  resetPoolOptions()
   const nextForm = proxyFormFromSummary(proxy)
   editingBaseline.value = { ...nextForm }
   Object.assign(form, nextForm)
@@ -354,7 +404,7 @@ function resetSearch() {
 }
 
 function defaultProxyForm(): ProxyFormState {
-  return { name: '', description: '', type: DEFAULT_PROXY_TYPE, host: '', port: 7890, username: '', password: '', enabled: true }
+  return { name: '', description: '', type: DEFAULT_PROXY_TYPE, host: '', port: 7890, username: '', password: '', enabled: true, poolIds: [] }
 }
 
 function proxyFormFromSummary(proxy: ProxyProfileSummary): ProxyFormState {
@@ -366,8 +416,13 @@ function proxyFormFromSummary(proxy: ProxyProfileSummary): ProxyFormState {
     port: proxy.port,
     username: proxy.username ?? '',
     password: '',
-    enabled: proxy.enabled
+    enabled: proxy.enabled,
+    poolIds: [...new Set((proxy.pools ?? []).map((pool) => pool.id).filter(Boolean))]
   }
+}
+
+function proxyPoolsOf(proxy: ProxyProfileSummary): ProxyProfilePoolSummary[] {
+  return proxy.pools ?? []
 }
 
 function insertCreatedProxy(proxy: ProxyProfileSummary): void {
@@ -456,6 +511,24 @@ onMounted(loadData)
 .latency-value {
   color: var(--juhe-fg);
   font-variant-numeric: tabular-nums;
+}
+
+.proxy-pools-cell {
+  max-width: 100%;
+}
+
+.proxy-pools-cell :deep(.ant-tag),
+.proxy-pools-tags :deep(.ant-tag) {
+  max-width: 100%;
+  margin-inline-end: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.proxy-pools-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .mobile-list-card :deep(.mobile-list-meta-item strong) {

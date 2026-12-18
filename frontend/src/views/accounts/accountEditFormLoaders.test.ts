@@ -6,10 +6,11 @@ import {
   MINIMAX_OPENAI_V1_PROFILE_ID,
   VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID
 } from '@/shared/providerProtocol'
-import type { AccountEditBasicDetail, AccountCloneContext } from '@/types/domain'
+import type { AccountEditBasicDetail, AccountAdvancedDetail, AccountCloneContext } from '@/types/domain'
+import { proxyPoolLabelForId } from '@/shared/proxyLabelCache'
 
 import { testProviderDefinitions } from './__testkit__/providerFixtures'
-import { buildAccountBasicEditFormLoad, buildAccountCloneFormLoad } from './accountEditFormLoaders'
+import { buildAccountBasicEditFormLoad, buildAccountCloneFormLoad, buildAccountEditFormLoad } from './accountEditFormLoaders'
 import { defaultAccountForm } from './accountFormDefaults'
 
 const providers = testProviderDefinitions()
@@ -246,5 +247,82 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
       providers
     }).patch
     expect(narrowed.protocolFace).toBe('chat_completions')
+  })
+})
+
+describe('代理池绑定装载池-only（代理池设计 D5）', () => {
+  const retiredDirectProxyKey = ['proxy', 'Profile', 'Id'].join('')
+
+  function advancedDetail(partial: Partial<AccountAdvancedDetail> = {}): AccountAdvancedDetail {
+    return {
+      id: 'acc_pool_load',
+      configRevision: 2,
+      accessType: 'owner',
+      modelMappings: [],
+      temporaryUnavailableContinuousProbeEnabled: true,
+      backgroundProbeEnabled: true,
+      balanceQueryEnabled: false,
+      expeditedRecoveryEnabled: false,
+      expeditedOverLimit: false,
+      ...partial
+    }
+  }
+
+  it('编辑详情：回填配置的 proxyPoolId 并按池名回填池标签缓存，不回填有效成员或直连字段', () => {
+    const defaults = defaultAccountForm('minimax', 'media', providers)
+    const { patch } = buildAccountEditFormLoad({
+      account: editDetail({
+        driverCode: 'minimax',
+        providerProtocolProfileId: MINIMAX_OPENAI_V1_PROFILE_ID,
+        connectionPresetCode: 'minimax_media'
+      }),
+      advanced: advancedDetail({
+        proxyPoolId: 'pool-edit-load-1',
+        proxyPoolName: '编辑回填池',
+        proxyMemberProfileId: 'member-edit-1',
+        proxyMemberProfileName: '有效成员一'
+      }),
+      credentials: basicCredentials(),
+      defaults
+    })
+    expect(patch.proxyPoolId).toBe('pool-edit-load-1')
+    expect(Object.keys(patch)).not.toContain(retiredDirectProxyKey)
+    expect(proxyPoolLabelForId('pool-edit-load-1')).toBe('编辑回填池')
+  })
+
+  it('克隆上下文：复制配置的 proxyPoolId 并按池名回填池标签缓存，不复制有效成员', () => {
+    const defaults = defaultAccountForm('minimax', 'media', providers)
+    const account: AccountCloneContext = {
+      id: 'acc_pool_clone',
+      configRevision: 1,
+      driverCode: 'minimax',
+      providerProtocolProfileId: MINIMAX_OPENAI_V1_PROFILE_ID,
+      protocolCode: 'openai',
+      protocolVersion: 'v1',
+      name: '池克隆源',
+      status: 'active',
+      credentialOptions: { base_url: 'https://api.minimax.chat/v1' },
+      concurrencyLimit: 20,
+      rpmLimit: 0,
+      priority: 0,
+      superPriorityEnabled: false,
+      fallbackEnabled: false,
+      clientCompatibility: 'openai_standard',
+      supportedModels: [{ model: 'MiniMax-M3', matchMode: 'exact' }],
+      tags: [],
+      healthCheckModel: 'MiniMax-M3',
+      healthCheckEndpointMode: 'video_create',
+      connectionPresetCode: 'minimax_media',
+      modelMappings: [],
+      temporaryUnavailableContinuousProbeEnabled: true,
+      backgroundProbeEnabled: true,
+      balanceQueryEnabled: false,
+      proxyPoolId: 'pool-clone-load-1',
+      proxyPoolName: '克隆来源池'
+    }
+    const { patch } = buildAccountCloneFormLoad({ account, defaults, providers })
+    expect(patch.proxyPoolId).toBe('pool-clone-load-1')
+    expect(Object.keys(patch)).not.toContain(retiredDirectProxyKey)
+    expect(proxyPoolLabelForId('pool-clone-load-1')).toBe('克隆来源池')
   })
 })

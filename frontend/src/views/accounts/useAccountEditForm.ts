@@ -697,7 +697,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       name: nextName ?? defaults.name,
       groupId: choiceOptions.keepGroup ? form.groupId : undefined,
       group: choiceOptions.keepGroup ? form.group : undefined,
-      proxyProfileId: form.proxyProfileId,
       proxyPoolId: form.proxyPoolId,
       notes: form.notes,
       supportedModels: form.supportedModels.length ? form.supportedModels : defaults.supportedModels,
@@ -905,8 +904,8 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   }
 
   async function openEdit(account: AccountListItem) {
-    // 代理候选是懒加载的：冷会话直接打开编辑时下拉无候选，先用列表行回填标签缓存，
-    // 避免把裸 proxy id 当成最终展示（前端通用组件规范 §3.5）。
+    // 代理池候选懒加载：冷会话直接打开编辑时先用列表行回填池标签缓存，
+    // 避免把裸池 id 当成最终展示（前端通用组件规范 §3.5）。
     rememberAccountProxyLabel(account)
     await openEditAtPath(account.id, accountOperationScopeParams(account, options.accountScopeParams.value), account)
   }

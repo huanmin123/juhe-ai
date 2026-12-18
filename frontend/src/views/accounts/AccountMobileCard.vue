@@ -110,7 +110,7 @@ import { computed } from 'vue'
 
 import RowActions from '@/components/RowActions.vue'
 import type { RowActionItem } from '@/components/rowActions'
-import type { AccountListItem, ProxyProfileOptionSummary } from '@/types/domain'
+import type { AccountListItem } from '@/types/domain'
 import AccountConcurrencyEditor from './AccountConcurrencyEditor.vue'
 import AccountFamilyStatusTag from './AccountFamilyStatusTag.vue'
 import AccountPriorityEditor from './AccountPriorityEditor.vue'
@@ -138,7 +138,6 @@ const props = defineProps<{
   isManagementView: boolean
   menuItems: AccountMenuItem[]
   priorityEditing: boolean
-  proxy?: ProxyProfileOptionSummary
   concurrencyEditing: boolean
   saveConcurrency: (account: AccountListItem, limits: { concurrencyLimit: number; rpmLimit: number }) => Promise<boolean>
   savePriority: (account: AccountListItem, priority: number) => Promise<boolean>
@@ -165,7 +164,7 @@ const emit = defineEmits<{
 }>()
 
 // 池绑定四态展示（代理池设计 §9.3）：移动端复用桌面同一 presentation 规则。
-const proxyView = computed(() => accountProxyPresentation(props.account, props.proxy))
+const proxyView = computed(() => accountProxyPresentation(props.account))
 
 const proxyText = computed(() => proxyView.value.text ?? '')
 const proxyTooltip = computed(() => proxyView.value.tooltip)

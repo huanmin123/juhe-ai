@@ -103,7 +103,6 @@ export function defaultAccountForm(
     reasoningEffortOverride: '',
     modelMappings: [],
     tags: [],
-    proxyProfileId: undefined,
     proxyPoolId: undefined,
     availabilitySchedule: createAccountAvailabilityScheduleForm(),
     notes: '',

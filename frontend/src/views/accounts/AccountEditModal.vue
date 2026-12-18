@@ -131,7 +131,6 @@
               <AccountProxyField
                 :authorized-editing="authorizedEditing"
                 :form="form"
-                :proxy-options="proxyOptions"
                 :proxy-pools="proxyPools"
                 :proxy-options-loading="proxyOptionsLoading"
                 :inert="baselineReadonly"
@@ -785,8 +784,7 @@ const props = withDefaults(defineProps<{
   modelSyncing?: boolean
   okButtonProps: Record<string, unknown>
   providers: ProviderDefinition[]
-  proxyOptions: SelectOption[]
-  /** 代理池候选（代理池设计 §8.2）：kinds=profile,pool 时由父链透传。 */
+  /** 代理池候选（代理池设计 §8.2/§9.2）：账户只绑代理池。 */
   proxyPools?: ProxyPoolOptionSummary[]
   proxyOptionsLoading?: boolean
   selectedProtocolProfile?: ProviderProtocolProfileDefinition

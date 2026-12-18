@@ -1,18 +1,6 @@
 export const importTemplate = JSON.stringify({
   type: 'juhe-ai-account-import',
   version: 4,
-  proxies: [
-    {
-      ref: 'proxy-hk-1',
-      name: '香港代理 1',
-      type: 'http',
-      host: '127.0.0.1',
-      port: 7890,
-      username: '',
-      password: '',
-      enabled: true
-    }
-  ],
   accounts: [
     {
       ref: 'gpt-key-001',
@@ -26,7 +14,6 @@ export const importTemplate = JSON.stringify({
       concurrencyLimit: 3,
       rpmLimit: 0,
       priority: 50,
-      proxyRef: 'proxy-hk-1',
       credentials: {
         api_key: 'sk-xxx'
       },
@@ -244,7 +231,7 @@ export const aiConversionPrompt = [
   '8. healthCheckModel 必须显式填写，且必须是 supportedModels 中的 exact 具体项。',
   '9. modelMappings 只允许协议等价组合（同族模型名改写、Gemini stream_generate_content -> generate_content 归一，以及 images/embeddings/rerank 独立域同族改名）；跨协议映射（含 Responses -> Chat Completions）已退役，提交会被拒绝。',
   '10. 不要编造来源数据里不存在的 token、API Key、邮箱、账号 ID、代理密码或模型列表。',
-  '11. 如果有代理，请放到 proxies 数组，并用账号的 proxyRef 引用代理 ref。',
+  '11. 账户只支持绑定代理池：用顶层 proxyPools 声明池引用（只读，不自动创建池）并用账户 proxyPoolRef 引用，或直接用代理池 ID 填写 proxyPoolId（proxyPoolRef 与 proxyPoolId 二选一）；不要提交 proxyRef 或其他直接代理字段，含旧代理字段的账户行会导入失败。',
   '12. 不确定的信息放到 notes；无法判断是否可立即调度时 status 填 pending_test 或 disabled。'
 ].join('\n')
 
@@ -283,8 +270,8 @@ export const accountImportProtocolMarkdown = [
   '| `version` | 是 | number | `4`（独立账户）或 `5`（含 `families[]` 父子账户）。 |',
   '| `accounts` | 条件 | array | 独立账户数组；v4 至少 1 条，v5 可为空但 `accounts` 与 `families` 合计至少 1 项。 |',
   '| `families` | 否 | array | v5 父子账户数组；每族 1–20 个成员，成员不进入 `accounts[]`；单次总数（独立账户 + 成员）最多 50。 |',
-  '| `proxies` | 否 | array | 代理数组，单次最多 20 条；账户通过 `proxyRef` 引用 `proxies[].ref`。 |',
-  '| `proxyPools` | 否 | array | 代理池引用数组（只读引用，不自动创建池）；账户通过 `proxyPoolRef` 引用 `proxyPools[].ref` 或已有池 ID。引用不存在或已停用的池时该账户导入失败。 |',
+  '| `proxies` | 否 | array | 旧代理数组（仅做形状校验，不被账户消费）；账户不支持通过 `proxies` / `proxyRef` 绑定代理。 |',
+  '| `proxyPools` | 否 | array | 代理池引用数组（只读引用，不自动创建池）；账户通过 `proxyPoolRef` 引用 `proxyPools[].ref` 或已有池 ID，或直接填写 `proxyPoolId`。引用不存在或已停用的池时该账户导入失败。 |',
   '',
   '结构骨架：',
   '',
@@ -312,10 +299,9 @@ export const accountImportProtocolMarkdown = [
   '| `status` | 是 | string | `active`、`pending_test` 或 `disabled`。`active` 导入创建时会转为 `pending_test`；不确定时用 `pending_test` 或 `disabled`。 |',
   '| `groupId` | 二选一 | string | 绑定已有分组 ID；同时存在 `groupName` 时优先使用 `groupId`。 |',
   '| `groupName` | 二选一 | string | 绑定或自动创建同名分组。 |',
-  '| `proxyRef` | 否 | string | 引用 `proxies[].ref` 或已有代理 ID。 |',
-  '| `proxyProfileId` | 否 | string | 直接引用已有代理 ID；不能和 `proxyRef` 同时填写。 |',
-  '| `proxyPoolRef` | 否 | string | 引用 `proxyPools[].ref` 或已有代理池 ID；不能和 `proxyRef` / `proxyProfileId` 同时填写。 |',
-  '| `proxyPoolId` | 否 | string | 直接引用已有代理池 ID；不能和 `proxyRef` / `proxyProfileId` / `proxyPoolRef` 同时填写。 |',
+  '| `proxyRef` | 否 | string | 已退役：旧协议代理引用；填写时该账户项导入失败并提示「账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）」。 |',
+  '| `proxyPoolRef` | 否 | string | 引用 `proxyPools[].ref` 或已有代理池 ID；不能和 `proxyPoolId` 同时填写。 |',
+  '| `proxyPoolId` | 否 | string | 直接引用已有代理池 ID；不能和 `proxyPoolRef` 同时填写。 |',
   '| `concurrencyLimit` | 否 | number | 正整数，并发上限。 |',
   '| `rpmLimit` | 否 | number | 每分钟请求上限；非负整数且不超过 2147483647（int4 上限），0 或缺省表示不限制。 |',
   '| `priority` | 否 | number | 非负整数，调度优先级。 |',
@@ -356,8 +342,8 @@ export const accountImportProtocolMarkdown = [
   '',
   '- 十家真实厂商在同一 `providerCode` + `capabilityDomain` 下只能选择一个协议族（`protocols` 可包含该族多个面）；`generic` 可按矩阵选择多个协议族（每族一条连接，共用站点根）。提交矩阵外的组合会按「协议不可用」失败；`protocolFace` / `protocols` 中的协议不属于对应协议族声明（如 `gemini` 的 `responses`）会按「不属于协议档案」失败。',
   '- `groupId` 和 `groupName` 同时存在时优先使用 `groupId`。',
-  '- `proxyRef` 和 `proxyProfileId` 不能同时填写。',
-  '- `proxyPoolRef` / `proxyPoolId` 与 `proxyRef` / `proxyProfileId` 互斥：账户要么绑定单个代理，要么绑定代理池，不能同时绑定。',
+  '- `proxyPoolRef` 和 `proxyPoolId` 不能同时填写：两者任选其一引用已存在且启用的代理池。',
+  '- 账户只支持绑定代理池：账户行填写 `proxyRef` 或任何旧直接代理字段时该账户项导入失败，提示「账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）」；`proxies[]` 仅做形状校验，不被账户消费。',
   '- `concurrencyLimit` 必须是正整数；`rpmLimit` 必须是非负整数且不超过 2147483647；`priority` 必须是非负整数。',
   '- 导入创建时 `status: "active"` 会转为 `pending_test`，测试通过后才参与调度；明确不希望调度时填 `disabled`。',
   '- `supportedModels` 是对象数组：每项 `{ model, matchMode }`；prefix 必须在名字末尾只带一个 `*`，至少保留一个 exact 项作为检查模型锚点。',
@@ -506,15 +492,17 @@ export const accountImportProtocolMarkdown = [
   '```',
   '',
   '- 族字段：`ref`、`name`、`baseUrl`、`groupId`/`groupName`、`familyTier`、`superPriorityEnabled`、`fallbackEnabled`、`lockEnabled`、`accountExpiresAt`、`shared`、`members`。`superPriorityEnabled` 与 `fallbackEnabled` 互斥。',
-  '- `shared` 与父编辑同形，并必带连接身份 `providerCode`、`protocolFamily`、`capabilityDomain`；模型与协议、代理、标签、时间计划、错误/响应规则、策略与模型都在族级共享，不写进成员。',
+  '- `shared` 与父编辑同形，并必带连接身份 `providerCode`、`protocolFamily`、`capabilityDomain`；模型与协议、代理池（只允许 `proxyPoolId`）、标签、时间计划、错误/响应规则、策略与模型都在族级共享，不写进成员；`shared` 含旧直接代理字段时该族导入失败。',
   '- 成员只写子账户专属字段：`ref`、`status`、`credentials.api_key`、`priority`、`concurrencyLimit`、`rpmLimit`、`superPriorityEnabled`、`fallbackEnabled`、`notes`；成员名由族名按顺序派生，不写 `name`；不要写 `baseUrl`、连接、共享模型或族级字段。',
   '- 导入逐族事务：族名冲突、派生的成员名冲突或成员 Key 冲突时该族整体失败，其他族继续；预览阶段任一族字段非法时整份 `canImport=false`。',
   '',
   '## proxies 字段',
   '',
+  '旧协议兼容段：导入仅对 `proxies` 做数组形状校验，不被账户消费；账户只支持通过 `proxyPoolRef` / `proxyPoolId` 绑定代理池。`proxies[]` 字段形状如下（仅供兼容旧包）：',
+  '',
   '| 字段 | 必填 | 类型 | 说明 |',
   '| --- | --- | --- | --- |',
-  '| `ref` | 是 | string | 代理引用标识，供账户 `proxyRef` 使用。 |',
+  '| `ref` | 是 | string | 代理引用标识（旧协议字段，不再被账户消费）。 |',
   '| `name` | 是 | string | 代理名称；已有同名启用代理时复用。 |',
   '| `type` | 是 | string | `http`、`https`、`socks5`、`socks5h`。 |',
   '| `host` | 是 | string | 代理主机。 |',
@@ -561,7 +549,7 @@ export const accountImportProtocolMarkdown = [
   '- 非对话域账户缺少 `capabilityDomain`，或能力域与协议族组合不可用。',
   '- API Key 账户缺少 `credentials.api_key`，或提交了已退役的 `credentials.api_keys` 数组。',
   '- 提交了 OAuth 账户行（`type: "oauth"` / `type: "google_oauth"`）：OAuth 账户已退役。',
-  '- `proxyRef` 指向的代理不存在、未在 `proxies` 中声明，或普通用户尝试创建新代理。',
+  '- 账户行填写了已退役的 `proxyRef` 或旧直接代理字段：该账户项逐项失败（HTTP 200），提示「账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）」；或 `proxies[]` 形状非法。',
   '- `proxyPoolRef` / `proxyPoolId` 指向的代理池不存在或已停用：池只读引用不会自动创建，需先在目标环境建池。',
   '- 未知字段写入了错误层级，例如把外部系统字段直接放进 `credentials`。',
   '- `supportedModels` 不是 `{ model, matchMode }` 对象数组、混合模式/星号语法非法，或最终集合为空 / 缺少 exact 锚点。',

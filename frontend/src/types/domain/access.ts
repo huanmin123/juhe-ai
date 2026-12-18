@@ -473,6 +473,13 @@ export interface OpenAIAuthURLResult {
   sessionId: string
 }
 
+/** 代理档案所属代理池摘要（GET /proxies 列表项、POST/PATCH 响应）：按池名排序返回。 */
+export interface ProxyProfilePoolSummary {
+  id: string
+  name: string
+  enabled: boolean
+}
+
 export interface ProxyProfileSummary {
   id: string
   name: string
@@ -488,6 +495,8 @@ export interface ProxyProfileSummary {
   outboundRegion?: string
   lastTestMessage?: string
   lastTestedAt?: string
+  /** 所属代理池全量摘要（含停用池；池名缺失时为占位由前端展示兜底）。 */
+  pools: ProxyProfilePoolSummary[]
   updatedAt: string
 }
 
@@ -512,9 +521,9 @@ export interface ProxyProfileMutationResult {
   updatedAt: string
   changed: boolean
   values: ProxyProfileMutationValues
+  /** 当前完整所属代理池摘要（changed=true/false 两分支均返回）。 */
+  pools: ProxyProfilePoolSummary[]
 }
-
-export type ProxyProfileOptionSummary = Pick<ProxyProfileSummary, 'id' | 'name' | 'type' | 'enabled'>
 
 // 代理池（代理池设计 §4.1/§8.1）：管理面列表项与详情成员契约。
 export type ProxyPoolStrategy = 'round_robin' | 'weighted'
@@ -572,16 +581,7 @@ export interface ProxyPoolMutationResult {
   values: Record<string, unknown>
 }
 
-/** 管理员成员选择器（§8.1 member-options）：不返回 host/port/用户名/密码。 */
-export interface ProxyPoolMemberOptionSummary {
-  id: string
-  name: string
-  type: string
-  enabled: boolean
-  testStatus: string
-}
-
-/** 账户下拉（§8.2）：kinds 显式请求 pool 时返回池摘要项，不含成员与敏感字段。 */
+/** 账户/代理表单下拉（代理池设计 §8.2）：仅返回代理池摘要项，不含成员与敏感字段。 */
 export interface ProxyPoolOptionSummary {
   id: string
   name: string
@@ -591,12 +591,8 @@ export interface ProxyPoolOptionSummary {
   assignableMemberCount: number
 }
 
-export type ProxyOptionKind = 'profile' | 'pool'
-
-/** /proxies/options 响应项（§8.2）：按 kind 判别；缺省调用方拿到 profile 项（kind 可缺省）。 */
-export type ProxyOptionItem =
-  | (ProxyProfileOptionSummary & { kind?: 'profile' })
-  | ProxyPoolOptionSummary
+/** GET /proxies/options 响应项（2026-12-18 关系反转 §8.2）：端点已收窄为代理池选项，profile arm 已删除。 */
+export type ProxyOptionItem = ProxyPoolOptionSummary
 
 export interface ProxyProfileListResult {
   items: ProxyProfileSummary[]

@@ -2,7 +2,7 @@ import type { InternalAxiosRequestConfig } from 'axios'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { http } from '../http'
-import { proxiesApi } from './proxies'
+import { proxiesApi, proxyPoolsApi } from './proxies'
 
 interface CapturedRequest {
   method: string
@@ -61,10 +61,26 @@ describe('proxiesApi 请求形状', () => {
     ])
   })
 
-  it('options 归一化参数并使用裸重复键序列化 selectedIds', async () => {
-    await proxiesApi.options({ keyword: ' 代理 ', limit: 5, selectedIds: [' b ', 'a', 'b'] })
-    expect(requests[0].params).toEqual({ keyword: '代理', limit: 5, selectedIds: ['a', 'b'] })
+  it('options 仅发送 keyword/limit/selectedPoolIds 并使用裸重复键序列化', async () => {
+    await proxiesApi.options({
+      keyword: ' 池 ',
+      limit: 5,
+      selectedPoolIds: [' pool-b ', 'pool-a', 'pool-b', ''],
+      // 已退役字段即使由过渡调用方传入也不得发出
+      selectedIds: ['legacy'],
+      kinds: ['profile', 'pool']
+    } as Parameters<typeof proxiesApi.options>[0])
+    expect(requests[0].params).toEqual({ keyword: '池', limit: 5, selectedPoolIds: ['pool-a', 'pool-b'] })
     expect(requests[0].paramsSerializer).toEqual({ indexes: null })
+  })
+
+  it('options 无有效参数时不发送 params', async () => {
+    await proxiesApi.options({ keyword: '   ', selectedPoolIds: [' '] })
+    expect(requests[0].params).toBeUndefined()
+  })
+
+  it('member-options 已退役（proxyPoolsApi 不再提供 memberOptions）', () => {
+    expect('memberOptions' in proxyPoolsApi).toBe(false)
   })
 
   it('test 使用 120s 长超时', async () => {

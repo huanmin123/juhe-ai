@@ -269,3 +269,50 @@ describe('buildAccountDraftTestPayload & buildAccountDraftTestSummary 多协议�
   })
 })
 
+describe('草稿测试载荷池-only（代理池设计 D5）', () => {
+  const retiredDirectProxyKey = ['proxy', 'Profile', 'Id'].join('')
+
+  function draftPayloadForPool(poolId?: string) {
+    const form = apiKeyDraftForm(['sk-pool-draft'])
+    form.proxyPoolId = poolId
+    return buildAccountDraftTestPayload({
+      accounts: [],
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      form,
+      providers
+    })
+  }
+
+  it('草稿输入只提交裸 proxyPoolId，不提交已退役直连字段', () => {
+    const payload = draftPayloadForPool(' pool-draft-1 ')
+    expect(payload.proxyPoolId).toBe('pool-draft-1')
+    expect(Object.keys(payload)).not.toContain(retiredDirectProxyKey)
+  })
+
+  it('草稿摘要由 proxyPoolId 投影 proxyTargetType=pool，不含已退役直连字段', () => {
+    const payload = draftPayloadForPool('pool-draft-2')
+    const summary = buildAccountDraftTestSummary({
+      draftPayload: payload,
+      protocolFace: payload.protocolFace,
+      scopeSystemAccountId: 'sys-1'
+    })
+    expect(summary.proxyTargetType).toBe('pool')
+    expect(summary.proxyPoolId).toBe('pool-draft-2')
+    expect(Object.keys(summary)).not.toContain(retiredDirectProxyKey)
+  })
+
+  it('未绑定池的草稿摘要 proxyTargetType 为 null 且 proxyPoolId 缺省', () => {
+    const payload = draftPayloadForPool(undefined)
+    expect('proxyPoolId' in payload).toBe(false)
+    const summary = buildAccountDraftTestSummary({
+      draftPayload: payload,
+      protocolFace: payload.protocolFace,
+      scopeSystemAccountId: 'sys-1'
+    })
+    expect(summary.proxyTargetType).toBeNull()
+    expect(summary.proxyPoolId).toBeUndefined()
+    expect(Object.keys(summary)).not.toContain(retiredDirectProxyKey)
+  })
+})
+

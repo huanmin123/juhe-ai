@@ -103,8 +103,9 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
     // 已保存账户 PATCH 不再携带该键。
     ...(input.form.healthCheckEndpointMode ? { healthCheckEndpointMode: input.form.healthCheckEndpointMode } : {}),
     modelMappings: payload.modelMappings,
-    proxyProfileId: payload.proxyProfileId,
-    proxyPoolId: payload.proxyPoolId,
+    // 草稿输入池-only（代理池设计 §8.3/§9.2）：只提交裸 proxyPoolId，不再提交已退役的
+    // 直接代理入参；草稿有效成员由后端执行快照返回。未绑定池不携带该键。
+    ...(payload.proxyPoolId !== undefined ? { proxyPoolId: payload.proxyPoolId } : {}),
     groupId: payload.groupId ?? '',
     accountExpiresAt: payload.accountExpiresAt,
     availabilitySchedule: payload.availabilitySchedule as AccountDraftTestAccountPayload['availabilitySchedule'],
@@ -152,7 +153,7 @@ export function buildAccountDraftTestSummary(input: AccountDraftTestSummaryInput
     healthCheckModel: input.draftPayload.healthCheckModel ?? '',
     healthCheckEndpointMode: input.draftPayload.healthCheckEndpointMode ?? 'chat_json',
     modelMappings: input.draftPayload.modelMappings,
-    proxyProfileId: input.draftPayload.proxyProfileId ?? undefined,
+    proxyTargetType: input.draftPayload.proxyPoolId ? 'pool' : null,
     proxyPoolId: input.draftPayload.proxyPoolId ?? undefined,
     schedulable: true,
     accountExpiresAt: input.draftPayload.accountExpiresAt ?? undefined,

@@ -1,16 +1,15 @@
 <template>
   <a-form-item
     class="account-proxy-field"
-    label="代理"
-    tooltip="仅影响这个账号访问上游供应商时使用的代理；选择代理池后每次请求按池策略分配成员。不使用代理时直接按 Base URL 访问上游。"
+    label="代理池"
+    tooltip="仅影响这个账号访问上游供应商时使用的代理：选择代理池后每次请求按池策略分配成员。不使用代理（留空）时直接按 Base URL 访问上游。"
   >
     <ProxySelect
-      v-model:value="proxyTargetValue"
+      v-model:value="proxyPoolValue"
       allow-clear
       :disabled="authorizedEditing"
       :loading="proxyOptionsLoading"
-      placeholder="不使用代理"
-      :options="proxyOptions"
+      placeholder="不使用代理（直连）"
       :pools="proxyPools"
       @dropdown-visible-change="$emit('proxyOptionsDropdown', $event)"
       @search="$emit('proxyOptionsSearch', $event)"
@@ -22,15 +21,12 @@
 import { computed } from 'vue'
 
 import ProxySelect from '@/components/ProxySelect.vue'
-import { joinProxyCompositeValue, splitProxyCompositeValue } from '@/shared/proxyLabelCache'
 import type { ProxyPoolOptionSummary } from '@/types/domain'
-import type { SelectOption } from '@/shared/selectLabelCache'
 import type { AccountFormModel } from './accountFormTypes'
 
 const props = defineProps<{
   authorizedEditing: boolean
   form: AccountFormModel
-  proxyOptions: SelectOption[]
   proxyPools?: ProxyPoolOptionSummary[]
   proxyOptionsLoading?: boolean
 }>()
@@ -40,15 +36,11 @@ defineEmits<{
   (event: 'proxyOptionsSearch', value: string): void
 }>()
 
-// kind-aware 复合值绑定（代理池设计 §9.2）：ProxySelect 的内部值是
-// `profile:<id>` / `pool:<id>`，get/set 在此拆装成表单的裸 proxyProfileId /
-// proxyPoolId，复合值不进入保存 payload。
-const proxyTargetValue = computed<string | undefined>({
-  get: () => joinProxyCompositeValue(props.form.proxyProfileId, props.form.proxyPoolId),
+// 代理池绑定（代理池设计 §9.2/§9.5）：ProxySelect 值编码为裸池 id，直接写入 proxyPoolId。
+const proxyPoolValue = computed<string | undefined>({
+  get: () => props.form.proxyPoolId,
   set: (value) => {
-    const { profileId, poolId } = splitProxyCompositeValue(value)
-    props.form.proxyProfileId = profileId
-    props.form.proxyPoolId = poolId
+    props.form.proxyPoolId = value
   }
 })
 </script>

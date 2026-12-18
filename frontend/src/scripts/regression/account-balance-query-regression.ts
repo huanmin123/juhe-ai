@@ -120,7 +120,7 @@ const advancedPayloadFields = {
   concurrencyLimit: 1, rpmLimit: 0, priority: 0, status: 'active', superPriorityEnabled: false,
   fallbackEnabled: false, supportedModels: [{ model: 'gpt-4o', matchMode: 'exact' }], healthCheckModel: 'gpt-4o',
   healthCheckEndpointMode: 'chat_completions', temporaryUnavailableContinuousProbeEnabled: false,
-  modelMappings: [], tags: [], proxyProfileId: null, accountExpiresAt: null,
+  modelMappings: [], tags: [], proxyPoolId: null, accountExpiresAt: null,
   availabilitySchedule: null, groupId: 'group-a', notes: ''
 } as const
 const baselineWithBalancePayload = {

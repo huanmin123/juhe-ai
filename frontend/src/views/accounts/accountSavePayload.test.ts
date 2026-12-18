@@ -649,3 +649,57 @@ describe('火山方舟音频域凭据（2026-10-17 TTS 迁移批单值定案）'
     expect(payload.credentials).not.toHaveProperty('speech_appid')
   })
 })
+
+describe('代理池绑定池-only（代理池设计 D3/D5）', () => {
+  const retiredDirectProxyKey = ['proxy', 'Profile', 'Id'].join('')
+
+  function poolForm(poolId?: string): AccountFormModel {
+    const form = defaultAccountForm('gpt', 'openai', providers)
+    form.name = '池绑定单测账户'
+    form.groupId = 'group-pool-only'
+    form.apiKey = 'sk-pool-only'
+    form.baseUrl = 'https://api.openai.com/v1'
+    form.supportedModels = supportedModels('gpt-5.4-mini')
+    form.healthCheckModel = 'gpt-5.4-mini'
+    form.proxyPoolId = poolId
+    return form
+  }
+
+  function createPayload(form: AccountFormModel, editingId?: string) {
+    return buildAccountSavePayload({
+      accounts: [],
+      editingId,
+      form,
+      errorPolicyRules: [],
+      responseInspectionRules: []
+    })
+  }
+
+  it('创建：裸池 id 去空白后写入 proxyPoolId，载荷不含已退役直连字段', () => {
+    const payload = createPayload(poolForm('  pool-create-1  '))
+    expect(payload.proxyPoolId).toBe('pool-create-1')
+    expect(Object.keys(payload)).not.toContain(retiredDirectProxyKey)
+    expect(buildAccountUpdatePayload(payload).proxyPoolId).toBe('pool-create-1')
+  })
+
+  it('创建未选代理池：不携带 proxyPoolId 键（无绑定即直连）', () => {
+    const payload = createPayload(poolForm(undefined))
+    expect('proxyPoolId' in payload).toBe(false)
+    expect(Object.keys(payload)).not.toContain(retiredDirectProxyKey)
+  })
+
+  it('编辑清空代理池：输出 null 表示改直连，不再提交已退役直连字段', () => {
+    const payload = createPayload(poolForm('   '), 'acc-edit-pool-1')
+    expect(payload.proxyPoolId).toBeNull()
+    const update = buildAccountUpdatePayload(payload)
+    expect(update.proxyPoolId).toBeNull()
+    expect(Object.keys(update)).not.toContain(retiredDirectProxyKey)
+  })
+
+  it('编辑保留池绑定：差量更新载荷只透传裸 proxyPoolId', () => {
+    const payload = createPayload(poolForm(' pool-keep-1 '))
+    const update = buildAccountUpdatePayload(payload)
+    expect(update.proxyPoolId).toBe('pool-keep-1')
+    expect(Object.keys(update)).not.toContain(retiredDirectProxyKey)
+  })
+})

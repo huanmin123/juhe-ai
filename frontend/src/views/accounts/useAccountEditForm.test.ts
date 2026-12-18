@@ -9,7 +9,7 @@ import {
   VOLCENGINE_OPENAI_V1_PROFILE_ID
 } from '@/shared/providerProtocol'
 import { api } from '@/api/client'
-import { proxyLabelForId } from '@/shared/proxyLabelCache'
+import { proxyPoolLabelForId } from '@/shared/proxyLabelCache'
 import type { AccountAdvancedDetail, AccountCloneContext, AccountEditBasicDetail, AccountListItem, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import { applyMediaCreateDefaults } from './accountMediaCreateDefaults'
 import { testGenericProvider, testProviderDefinitions } from './__testkit__/providerFixtures'
@@ -1043,23 +1043,23 @@ function accountListRow(overrides: Partial<AccountListItem> = {}): AccountListIt
   } as AccountListItem
 }
 
-describe('useAccountEditForm.openEdit（代理标签回填）', () => {
-  it('冷缓存打开编辑：用列表行的代理展示字段回填标签，不依赖下拉候选加载', async () => {
+describe('useAccountEditForm.openEdit（代理池标签回填）', () => {
+  it('冷缓存打开编辑：用列表行的代理池展示字段回填标签，不依赖下拉候选加载', async () => {
     const detailSpy = vi.spyOn(api.myAccounts, 'editBasicDetail').mockResolvedValue(createdAccountDetail)
     const { ctx, unmount } = mountMediaEditForm(() => async () => undefined)
     try {
       await ctx.openEdit(accountListRow({
         id: createdAccountDetail.id,
-        proxyProfileId: 'proxy-cold-open-edit',
-        proxyProfileName: '出海代理',
-        proxyProfileType: 'socks5h',
-        proxyProfileEnabled: true
+        proxyTargetType: 'pool',
+        proxyPoolId: 'pool-cold-open-edit',
+        proxyPoolName: '出海代理池',
+        proxyPoolEnabled: true
       }))
       await flushTicks()
       expect(detailSpy).toHaveBeenCalledWith(createdAccountDetail.id)
       expect(ctx.editingId.value).toBe(createdAccountDetail.id)
-      // 代理候选尚未加载（未展开下拉）时，编辑框也必须拿到名称而不是裸 ID。
-      expect(proxyLabelForId('proxy-cold-open-edit')).toBe('出海代理（socks5h）')
+      // 代理池候选尚未加载（未展开下拉）时，编辑框也必须拿到池名而不是裸池 ID。
+      expect(proxyPoolLabelForId('pool-cold-open-edit')).toBe('出海代理池')
     } finally {
       unmount()
       detailSpy.mockRestore()
@@ -1067,8 +1067,8 @@ describe('useAccountEditForm.openEdit（代理标签回填）', () => {
   })
 })
 
-describe('useAccountEditForm.openClone（代理标签回填）', () => {
-  it('冷缓存打开克隆：用列表行的代理展示字段回填标签，不依赖下拉候选加载', async () => {
+describe('useAccountEditForm.openClone（代理池标签回填）', () => {
+  it('冷缓存打开克隆：复制 proxyPoolId 并用列表行池名回填标签，不依赖下拉候选加载', async () => {
     const cloneSource: AccountCloneContext = {
       id: 'account-clone-proxy',
       configRevision: 2,
@@ -1080,8 +1080,9 @@ describe('useAccountEditForm.openClone（代理标签回填）', () => {
       connectionPresetCode: 'gpt_openai_v1',
       name: '克隆来源账户',
       status: 'active',
-      // clone-context 只回传代理绑定 ID（名称 / 类型 / 启用态由列表行提供）。
-      proxyProfileId: 'proxy-cold-open-clone',
+      // clone-context 只回传代理池配置绑定与池名（代理池设计 §8.4/§9.4）。
+      proxyPoolId: 'pool-cold-open-clone',
+      proxyPoolName: '克隆来源池',
       credentialOptions: { base_url: 'https://api.openai.com/v1' },
       concurrencyLimit: 1,
       rpmLimit: 0,
@@ -1103,16 +1104,16 @@ describe('useAccountEditForm.openClone（代理标签回填）', () => {
     try {
       await ctx.openClone(accountListRow({
         id: cloneSource.id,
-        proxyProfileId: 'proxy-cold-open-clone',
-        proxyProfileName: '出海代理',
-        proxyProfileType: 'socks5h',
-        proxyProfileEnabled: true
+        proxyTargetType: 'pool',
+        proxyPoolId: 'pool-cold-open-clone',
+        proxyPoolName: '克隆来源池',
+        proxyPoolEnabled: true
       }))
       await flushTicks()
       expect(cloneSpy).toHaveBeenCalledWith(cloneSource.id)
-      expect(ctx.form.proxyProfileId).toBe('proxy-cold-open-clone')
-      // 代理候选尚未加载（未展开下拉）时，克隆框也必须拿到名称而不是裸 ID。
-      expect(proxyLabelForId('proxy-cold-open-clone')).toBe('出海代理（socks5h）')
+      expect(ctx.form.proxyPoolId).toBe('pool-cold-open-clone')
+      // 代理池候选尚未加载（未展开下拉）时，克隆框也必须拿到池名而不是裸池 ID。
+      expect(proxyPoolLabelForId('pool-cold-open-clone')).toBe('克隆来源池')
     } finally {
       unmount()
       cloneSpy.mockRestore()

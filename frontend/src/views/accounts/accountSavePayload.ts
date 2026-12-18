@@ -88,8 +88,7 @@ export type AccountSavePayload = {
   backgroundProbeEnabled?: boolean
   modelMappings: AccountFormModel['modelMappings']
   tags: string[]
-  proxyProfileId?: string | null
-  /** 代理池绑定（代理池设计 §8.3）：与 proxyProfileId 互斥；null=清除该目标。 */
+  /** 代理池绑定（代理池设计 §8.3）：账户只支持代理池；null=清除绑定（直连）。 */
   proxyPoolId?: string | null
   accountExpiresAt: string | null
   availabilitySchedule?: AccountAvailabilitySchedulePayload | null
@@ -188,11 +187,6 @@ export function validateAccountSaveForm(input: {
     return '火山方舟音频账户必须填写语音应用 Access Token'
   }
   const formProviderProfile = resolveFormProviderProfile(form, input.providers ?? [])
-  // 代理/代理池互斥（代理池设计 §8.3）：两者同时非空后端 400 proxy_target_conflict，
-  // 前端在提交前拦截并给出可操作文案。
-  if (form.proxyProfileId?.trim() && form.proxyPoolId?.trim()) {
-    return '代理与代理池不能同时选择：请只保留一个绑定目标'
-  }
   const supportedModels = normalizeSupportedModelInputs(form.supportedModels)
   const supportedModelValidation = validateSupportedModelInputs(supportedModels)
   if (supportedModelValidation) return supportedModelValidation
@@ -282,6 +276,7 @@ export function buildAccountSavePayload(input: {
 }): AccountSavePayload {
   const balancePayload = buildAccountBalancePayload(input.form)
   const protocolSelection = accountProtocolsForSave(input.form)
+  const proxyPoolId = saveProxyPoolId(input.form.proxyPoolId, Boolean(input.editingId))
   return {
     // 管理面新表单不再提交 providerCode（后端缺省 generic）；显式厂商/公开 API
     // 调用仍经 buildAccountSavePayload 的 providerCode 入参路径。
@@ -309,10 +304,9 @@ export function buildAccountSavePayload(input: {
     backgroundProbeEnabled: input.form.backgroundProbeEnabled,
     modelMappings: normalizeAccountModelMappings(input.form.modelMappings),
     tags: normalizeAccountTags(input.form.tags),
-    // 互斥输出（§8.3/§9.2）：裸 id 二选一；编辑链未勾选的目标显式传 null 清除，
-    // 保证「池改代理/代理改池」都能整替生效（后端 proxy_target_conflict 不会触发）。
-    proxyProfileId: saveProxyProfileId(input.form.proxyProfileId, Boolean(input.editingId), input.form.proxyPoolId),
-    proxyPoolId: saveProxyPoolId(input.form.proxyPoolId, Boolean(input.editingId), input.form.proxyProfileId),
+    // 账户只支持代理池（代理池设计 §8.3/§9.2）：裸池 id；编辑链清空显式传 null 回直连，
+    // 创建链未选择则不携带该键。
+    ...(proxyPoolId !== undefined ? { proxyPoolId } : {}),
     accountExpiresAt: formatServerDateTimeInput(input.form.accountExpiresAt),
     availabilitySchedule: buildAccountAvailabilitySchedulePayload(input.form.availabilitySchedule),
     groupId: input.form.groupId,
@@ -349,7 +343,6 @@ export function buildAccountUpdatePayload(payload: AccountSavePayload, statusSel
       : {}),
     modelMappings: payload.modelMappings,
     tags: payload.tags,
-    proxyProfileId: payload.proxyProfileId,
     proxyPoolId: payload.proxyPoolId,
     accountExpiresAt: payload.accountExpiresAt,
     availabilitySchedule: payload.availabilitySchedule,
@@ -361,19 +354,12 @@ export function buildAccountUpdatePayload(payload: AccountSavePayload, statusSel
 }
 
 /**
- * 代理目标裸 id 输出（代理池设计 §8.3/§9.2）：
- * - 自身有值时输出裸 id；互斥目标的字段显式输出 null（编辑链），保证改绑整替生效；
- * - 两个目标都为空：创建不携带（无代理），编辑输出 null（清空回直连）。
+ * 代理池裸 id 输出（代理池设计 §8.3/§9.2）：
+ * - 有值时输出去空白后的裸池 id；空池 id 时创建链不携带（直连），编辑链输出 null 清空回直连。
  */
-function saveProxyProfileId(proxyProfileId: string | undefined, editing: boolean, proxyPoolId?: string): string | null | undefined {
-  if (proxyProfileId) return proxyProfileId
-  if (proxyPoolId) return null
-  return editing ? null : undefined
-}
-
-function saveProxyPoolId(proxyPoolId: string | undefined, editing: boolean, proxyProfileId?: string): string | null | undefined {
-  if (proxyPoolId) return proxyPoolId
-  if (proxyProfileId) return null
+function saveProxyPoolId(proxyPoolId: string | undefined, editing: boolean): string | null | undefined {
+  const normalized = proxyPoolId?.trim()
+  if (normalized) return normalized
   return editing ? null : undefined
 }
 

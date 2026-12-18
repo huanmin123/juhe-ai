@@ -365,15 +365,13 @@ export interface AccountSummary {
   tags?: AccountTagSummary[]
   healthCheckModel: string
   healthCheckEndpointMode: AccountHealthCheckEndpointMode
-  proxyProfileId?: string
-  proxyProfileName?: string
-  proxyProfileType?: 'http' | 'https' | 'socks5' | 'socks5h'
-  proxyProfileEnabled?: boolean
+  /** 遗留命名（代理池设计 §8.5）：池不可用/待分配标志，语义明确为池；无绑定账户不适用。 */
   proxyProfileUnavailable?: boolean
+  /** 遗留命名（代理池设计 §8.5）：池级错误原因（含池名）；无绑定账户不适用。 */
   proxyProfileErrorMessage?: string
-  // 代理池绑定展示字段（代理池设计 §8.5）：池绑定时 proxyProfile* 为 null，
+  // 代理池绑定展示字段（代理池设计 §8.5）：账户只绑代理池，无绑定为 null；
   // proxyMember* 是当前租约成员；proxyPoolAssignableMemberCount 驱动待分配/待切换/无可用成员三态。
-  proxyTargetType?: 'profile' | 'pool'
+  proxyTargetType?: 'pool' | null
   proxyPoolId?: string
   proxyPoolName?: string
   proxyPoolEnabled?: boolean
@@ -501,15 +499,13 @@ export interface AccountListItem {
   // 服务端按有效连接声明形态派生的测试方式；旧后端/旧快照可能缺省，
   // 前端此时回退到按能力域与检查形态本地初判。
   testKind?: 'model' | 'connection'
-  proxyProfileId?: string
-  proxyProfileName?: string
-  proxyProfileType?: 'http' | 'https' | 'socks5' | 'socks5h'
-  proxyProfileEnabled?: boolean
+  /** 遗留命名（代理池设计 §8.5）：池不可用/待分配标志，语义明确为池；无绑定账户不适用。 */
   proxyProfileUnavailable?: boolean
+  /** 遗留命名（代理池设计 §8.5）：池级错误原因（含池名）；无绑定账户不适用。 */
   proxyProfileErrorMessage?: string
-  // 代理池绑定展示字段（代理池设计 §8.5）：池绑定时 proxyProfile* 为 null，
+  // 代理池绑定展示字段（代理池设计 §8.5）：账户只绑代理池，无绑定为 null；
   // proxyMember* 是当前租约成员；proxyPoolAssignableMemberCount 驱动待分配/待切换/无可用成员三态。
-  proxyTargetType?: 'profile' | 'pool'
+  proxyTargetType?: 'pool' | null
   proxyPoolId?: string
   proxyPoolName?: string
   proxyPoolEnabled?: boolean
@@ -634,10 +630,15 @@ export interface AccountAdvancedDetail {
   accessType: 'owner' | 'authorized'
   credentials?: AccountCredentials
   modelMappings: AccountModelMapping[]
-  proxyProfileId?: string
   /** 配置的代理池绑定（§8.3）：编辑表单回填配置绑定，proxyPoolName 用于标签注入。 */
   proxyPoolId?: string
   proxyPoolName?: string
+  /** 池运行摘要（m11 详情）：有效成员两字段；池策略/成员数/可分配数用于展示。 */
+  proxyPoolStrategy?: string
+  proxyPoolMemberCount?: number
+  proxyPoolAssignableMemberCount?: number
+  proxyMemberProfileId?: string
+  proxyMemberProfileName?: string
   availabilitySchedule?: AccountAvailabilitySchedule
   accountExpiresAt?: string
   temporaryUnavailableContinuousProbeEnabled: boolean
@@ -724,7 +725,6 @@ export interface AccountCloneContext {
   boundGroupId?: string
   boundGroupName?: string
   modelMappings: AccountModelMapping[]
-  proxyProfileId?: string
   /** 来源账户的代理池绑定（§8.4 克隆）：复制配置绑定，不复制租约；proxyPoolName 供前端展示池名。 */
   proxyPoolId?: string
   proxyPoolName?: string
@@ -812,8 +812,7 @@ export interface AccountBatchEditField<TValue> {
 
 export interface AccountBatchEditUpdates {
   tags?: AccountBatchEditField<string[]>
-  proxyProfileId?: AccountBatchEditField<string | null>
-  /** 代理池批量绑定（§8.4）：与 proxyProfileId 互斥；同一勾选状态下两者恰有一个为 null。 */
+  /** 代理池批量绑定（§8.4）：账户只支持绑定代理池；null 表示清空为直连。 */
   proxyPoolId?: AccountBatchEditField<string | null>
   concurrencyLimit?: AccountBatchEditField<number>
   rpmLimit?: AccountBatchEditField<number>
@@ -905,17 +904,14 @@ export interface AccountFamilySharedConfig extends AccountFamilySharedConfigPatc
   /** 能力域（只读）：父编辑按域渲染共享字段，不进 PATCH。 */
   capabilityDomain?: AccountCapabilityDomain
   /**
-   * 代理绑定名称投影（只读，T358）：与账户行同名代理展示字段同形；
-   * canonical 本体只保留绑定 ID，绑定指向已删除池/档案时这些字段缺席。
+   * 代理绑定名称投影（只读，T358）：账户只绑代理池；canonical 本体只保留
+   * proxyPoolId，绑定指向已删除池时池名缺席。
    */
-  proxyProfileName?: string
-  proxyProfileType?: 'http' | 'https' | 'socks5' | 'socks5h'
-  proxyProfileEnabled?: boolean
   proxyPoolName?: string
 }
 
 /**
- * 父编辑可改的共享字段；出现即整包覆盖（代理/代理池、到期时间计划用 null 表示清除）。
+ * 父编辑可改的共享字段；出现即整包覆盖（代理池、到期时间计划用 null 表示清除）。
  * 读取父详情时后端按 omitempty 省略空集合/空串/缺省 true 的探测开关，
  * 调用方须先经 `accountFamilySharedConfigWithDefaults` 补齐再迭代或比较。
  */
@@ -924,7 +920,6 @@ export interface AccountFamilySharedConfigPatch {
   testProtocol: string
   supportedModels: AccountSupportedModelInput[]
   healthCheckModel?: string
-  proxyProfileId?: string | null
   proxyPoolId?: string | null
   tags: string[]
   availabilitySchedule?: AccountAvailabilitySchedule | null
@@ -1251,7 +1246,10 @@ export interface AccountImportItem {
   protocolFace?: string
   groupName?: string
   groupId?: string
+  /** 旧协议代理引用回显（仅逐项失败的旧行会带；账户只支持 proxyPoolRef/proxyPoolId）。 */
   proxyRef?: string
+  /** 代理池导入引用回显（代理池设计 §8.4 导入预览）。 */
+  proxyPoolRef?: string
   action: 'create' | 'reuse' | 'skip' | 'failed'
   messages: string[]
   warnings: string[]
@@ -1287,7 +1285,6 @@ export interface AccountImportProxyItem {
   action: 'create' | 'reuse' | 'skip' | 'failed'
   messages: string[]
   warnings: string[]
-  proxyProfileId?: string
 }
 
 /** 导入预览池引用行（§8.4/§9.4）：第一版只读引用不建池；缺失/停用池按条目失败提示。 */
@@ -1314,7 +1311,8 @@ export interface AccountExportAccount {
   status: 'active' | 'pending_test' | 'disabled'
   groupId?: string
   groupName?: string
-  proxyRef?: string
+  /** 代理池导出引用（"proxy-pool-<id>"）；账户只输出 proxyPoolRef，恒不输出直连 proxyRef。 */
+  proxyPoolRef?: string
   concurrencyLimit?: number
   /** 每分钟请求上限：仅 >0 时导出（与 concurrencyLimit 同省略规则）；导入缺省落 0。 */
   rpmLimit?: number
@@ -1381,7 +1379,6 @@ export interface AccountExportDocument {
   type: 'juhe-ai-account-import'
   /** v4 为独立账户扁平导出；v5 增加 families[] 嵌套父子账户。 */
   version: 4 | 5
-  proxies?: Array<Record<string, unknown>>
   proxyPools?: Array<Record<string, unknown>>
   accounts: AccountExportAccount[]
   /** v5：父容器与成员嵌套导出，成员不进入 accounts[]。 */

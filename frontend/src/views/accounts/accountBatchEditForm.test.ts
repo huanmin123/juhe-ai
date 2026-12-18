@@ -280,3 +280,36 @@ describe('错误处理规则覆盖', () => {
     expect(build(form).payload?.updates.errorHandlingRuleOverrides).toBeUndefined()
   })
 })
+
+describe('代理池批量绑定池-only（代理池设计 D3/D5）', () => {
+  const retiredDirectProxyKey = ['proxy', 'Profile', 'Id'].join('')
+
+  it('未勾选代理池覆盖：updates 不携带 proxyPoolId', () => {
+    const form = createAccountBatchEditForm()
+    form.enabled.notes = true
+    form.notes = '仅改说明'
+    const result = build(form)
+    expect(result.payload?.updates.notes).toEqual({ enabled: true, value: '仅改说明' })
+    expect(result.payload?.updates.proxyPoolId).toBeUndefined()
+    expect(Object.keys(form.enabled)).not.toContain(retiredDirectProxyKey)
+    expect(Object.keys(form)).not.toContain(retiredDirectProxyKey)
+  })
+
+  it('勾选并填写池 id：去空白后以裸池 id 提交 proxyPoolId 覆盖', () => {
+    const form = createAccountBatchEditForm()
+    form.enabled.proxyPoolId = true
+    form.proxyPoolId = '  pool-batch-1  '
+    const result = build(form)
+    expect(result.payload?.updates.proxyPoolId).toEqual({ enabled: true, value: 'pool-batch-1' })
+    expect(Object.keys(result.payload?.updates ?? {})).not.toContain(retiredDirectProxyKey)
+  })
+
+  it('勾选且留空：提交 null 表示全部改为不使用代理（直连）', () => {
+    const form = createAccountBatchEditForm()
+    form.enabled.proxyPoolId = true
+    form.proxyPoolId = '   '
+    const result = build(form)
+    expect(result.payload?.updates.proxyPoolId).toEqual({ enabled: true, value: null })
+    expect(Object.keys(result.payload?.updates ?? {})).not.toContain(retiredDirectProxyKey)
+  })
+})

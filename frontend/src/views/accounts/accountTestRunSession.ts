@@ -67,7 +67,9 @@ interface StoredAccountSummary {
   clientCompatibility: AccountListItem['clientCompatibility']
   healthCheckModel: string
   healthCheckEndpointMode: AccountListItem['healthCheckEndpointMode']
-  proxyProfileId?: string
+  /** 会话快照只保留池绑定展示字段（代理池设计 §9.2）：账户仅绑池，无直接代理字段。 */
+  proxyTargetType?: AccountListItem['proxyTargetType']
+  proxyPoolId?: string
   proxyProfileUnavailable?: boolean
   schedulable: boolean
   accessType?: AccountListItem['accessType']
@@ -229,7 +231,8 @@ function storeAccountSummary(account: AccountListItem): StoredAccountSummary {
     clientCompatibility: account.clientCompatibility,
     healthCheckModel: account.healthCheckModel,
     healthCheckEndpointMode: account.healthCheckEndpointMode,
-    proxyProfileId: account.proxyProfileId,
+    proxyTargetType: account.proxyTargetType,
+    proxyPoolId: account.proxyPoolId,
     proxyProfileUnavailable: account.proxyProfileUnavailable,
     schedulable: account.schedulable,
     accessType: account.accessType,
@@ -243,6 +246,7 @@ function restoreAccountSummary(value: StoredAccountSummary): AccountListItem | u
   if (!value || typeof value !== 'object') return undefined
   if (typeof value.id !== 'string' || typeof value.name !== 'string' || typeof value.providerCode !== 'string') return undefined
   if (!isAccountHealthCheckEndpointMode(value.healthCheckEndpointMode)) return undefined
+  const proxyPoolId = optionalString(value.proxyPoolId)
   return {
     id: value.id,
     configRevision: finiteOptionalPositiveInteger(value.configRevision),
@@ -269,7 +273,8 @@ function restoreAccountSummary(value: StoredAccountSummary): AccountListItem | u
     clientCompatibility: value.clientCompatibility,
     healthCheckModel: typeof value.healthCheckModel === 'string' ? value.healthCheckModel : '',
     healthCheckEndpointMode: value.healthCheckEndpointMode,
-    proxyProfileId: optionalString(value.proxyProfileId),
+    proxyTargetType: value.proxyTargetType === 'pool' || proxyPoolId ? 'pool' : null,
+    proxyPoolId,
     proxyProfileUnavailable: value.proxyProfileUnavailable === true,
     schedulable: value.schedulable !== false,
     accessType: value.accessType,

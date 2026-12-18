@@ -45,19 +45,18 @@
               </AccountBatchEditField>
 
               <AccountBatchEditField
-                v-model:checked="form.enabled.proxyProfileId"
-                label="代理"
-                description="选择统一代理或代理池；留空表示全部改为不使用代理（直连）。"
+                v-model:checked="form.enabled.proxyPoolId"
+                label="代理池"
+                description="选择统一的代理池；留空表示全部改为不使用代理（直连）。"
               >
                 <template #default="{ disabled }">
                   <ProxySelect
-                    v-model:value="proxyTargetValue"
+                    v-model:value="form.proxyPoolId"
                     allow-clear
                     :disabled="disabled"
                     :loading="proxyOptionsLoading"
-                    :options="proxyOptions"
                     :pools="proxyPools"
-                    placeholder="不使用代理"
+                    placeholder="不使用代理（直连）"
                     @dropdown-visible-change="$emit('proxyOptionsDropdown', $event)"
                     @search="$emit('proxyOptionsSearch', $event)"
                   />
@@ -522,7 +521,6 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { api } from '@/api/client'
 import { useProviderModelSelectOptions } from '@/composables/useProviderModelSelectOptions'
 import ProxySelect from '@/components/ProxySelect.vue'
-import { joinProxyCompositeValue, splitProxyCompositeValue } from '@/shared/proxyLabelCache'
 import { loadAccountProviderModelOptionsResource } from '@/views/accounts/useAccountProviderModelOptions'
 import { message } from '@/lib/antd'
 import { extractApiErrorMessage } from '@/shared/apiError'
@@ -588,12 +586,6 @@ import {
 import { accountOperationScopeParams } from './accountOperationScope'
 import { canBatchEditAccount } from './accountRules'
 
-interface SelectOption {
-  label: string
-  value: string
-  disabled?: boolean
-}
-
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{
   accounts: AccountListItem[]
@@ -601,8 +593,7 @@ const props = defineProps<{
   capabilityDomain?: AccountCapabilityDomain
   isManagementView: boolean
   providers: ProviderDefinition[]
-  proxyOptions: SelectOption[]
-  /** 代理池候选（代理池设计 §9.4）：批量下拉与单账户共用同一 kind-aware 组件与标签缓存。 */
+  /** 代理池候选（代理池设计 §9.4）：批量下拉与单账户共用同一池-only 组件与标签缓存。 */
   proxyPools?: ProxyPoolOptionSummary[]
   proxyOptionsLoading?: boolean
   scopeParams?: { systemAccountId: string }
@@ -635,15 +626,6 @@ const loadedModelContextFields = reactive(new Set<AccountBatchEditContextField>(
 const pendingModelContextFields = new Set<AccountBatchEditContextField>()
 
 const tagOptions = computed(() => props.tags.map((tag) => ({ label: tag.name, value: tag.name })))
-// kind-aware 复合值绑定（代理池设计 §9.2/§9.4 批量共用）：拆装为裸 proxyProfileId / proxyPoolId。
-const proxyTargetValue = computed<string | undefined>({
-  get: () => joinProxyCompositeValue(form.proxyProfileId, form.proxyPoolId),
-  set: (value) => {
-    const { profileId, poolId } = splitProxyCompositeValue(value)
-    form.proxyProfileId = profileId
-    form.proxyPoolId = poolId
-  }
-})
 const accountNameSummary = computed(() => {
   const names = props.accounts.slice(0, 4).map((account) => account.name)
   return props.accounts.length > 4 ? `${names.join('、')} 等 ${props.accounts.length} 个账户` : names.join('、')

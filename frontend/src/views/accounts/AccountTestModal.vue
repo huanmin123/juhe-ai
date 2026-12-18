@@ -214,16 +214,12 @@ const currentProviderName = computed(() => props.account
   ? props.providerName?.(props.account.driverCode) ?? '未知供应商'
   : ''
 )
-// 池绑定同样算「有代理」（代理池设计 §9.2）：proxyTargetType=pool 或配置了 proxyPoolId。
+// 账户只绑代理池（代理池设计 §9.2）：proxyTargetType=pool 或配置了 proxyPoolId 即显示代理池标签。
 const hasProxyTarget = computed(() => Boolean(
-  props.account?.proxyProfileId
-  || props.account?.proxyPoolId
+  props.account?.proxyPoolId
   || props.account?.proxyTargetType === 'pool'
 ))
-const proxyTagText = computed(() => {
-  if (props.account?.proxyTargetType === 'pool' || (!props.account?.proxyProfileId && props.account?.proxyPoolId)) return '代理池'
-  return hasProxyTarget.value ? '有代理' : '无代理'
-})
+const proxyTagText = computed(() => hasProxyTarget.value ? '代理池' : '无代理')
 const proxyTagColor = computed(() => {
   if (props.account?.proxyProfileUnavailable) return 'red'
   return hasProxyTarget.value ? 'cyan' : 'default'

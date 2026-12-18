@@ -4,6 +4,7 @@ import type {
   AccountFamilySharedConfig,
   AccountFamilySharedConfigPatch
 } from '@/types/domain'
+import { proxyPoolLabelForId } from '@/shared/proxyLabelCache'
 import {
   ACCOUNT_FAMILY_FALLBACK_CONFIRMATION,
   accountFamilyConnectionChangedFields,
@@ -27,7 +28,6 @@ function sharedConfig(overrides: Partial<AccountFamilySharedConfig> = {}): Accou
       { model: 'gpt-4o-mini', matchMode: 'exact' }
     ],
     healthCheckModel: 'gpt-4o-mini',
-    proxyProfileId: null,
     proxyPoolId: null,
     tags: ['生产'],
     availabilitySchedule: null,
@@ -114,7 +114,6 @@ describe('父层共享配置：详情 → 表单 → PATCH', () => {
     const cases: Array<(form: AccountFormModel) => void> = [
       (form) => { form.protocols = [] },
       (form) => { form.testProtocol = 'messages' },
-      (form) => { form.proxyProfileId = 'pxe_a'; form.proxyPoolId = 'pool_b' },
       (form) => { form.supportedModels = [{ model: 'gpt-4*', matchMode: 'prefix' }] },
       (form) => { form.healthCheckModel = 'gpt-4o-mini' ; form.supportedModels = [{ model: 'gpt-4o', matchMode: 'exact' }] },
       (form) => { form.tags = ['a'.repeat(41)] }
@@ -122,7 +121,6 @@ describe('父层共享配置：详情 → 表单 → PATCH', () => {
     const expected = [
       '请选择至少一个支持协议',
       '检查协议必须属于支持协议',
-      '代理与代理池不能同时选择：请只保留一个绑定目标',
       '账户支持模型必须至少包含一个精确（exact）模型作为检查模型锚点，纯通配集合不允许保存',
       '检查模型必须从账户精确支持模型中选择',
       '账户标签不能超过 40 个字符'
@@ -159,7 +157,7 @@ describe('父层共享配置：详情 → 表单 → PATCH', () => {
     }
     expect(accountFamilySharedConfigEquals(before, reordered)).toBe(true)
     expect(accountFamilySharedConfigEquals(before, { ...before, healthCheckModel: 'gpt-4o' })).toBe(false)
-    expect(accountFamilySharedConfigEquals(before, { ...before, proxyProfileId: 'pxe_a' })).toBe(false)
+    expect(accountFamilySharedConfigEquals(before, { ...before, proxyPoolId: 'pool_a' })).toBe(false)
     expect(accountFamilySharedConfigEquals(before, {
       ...before,
       modelMappings: [{
@@ -200,10 +198,13 @@ describe('父层共享配置：连接类字段变化', () => {
       { ...base, protocols: ['chat_completions', 'responses'], testProtocol: 'responses' }
     )).toEqual(['检查协议'])
     expect(accountFamilyConnectionChangedFields(base, { ...base, proxyPoolId: 'pool_a' })).toEqual(['代理'])
-    // 代理档案与代理池是两种绑定目标，同 id 互换也算变化。
     expect(accountFamilyConnectionChangedFields(
-      { ...base, proxyProfileId: 'same' },
-      { ...base, proxyProfileId: null, proxyPoolId: 'same' }
+      { ...base, proxyPoolId: 'pool_a' },
+      { ...base, proxyPoolId: 'pool_b' }
+    )).toEqual(['代理'])
+    expect(accountFamilyConnectionChangedFields(
+      { ...base, proxyPoolId: 'pool_a' },
+      { ...base, proxyPoolId: null }
     )).toEqual(['代理'])
   })
 
@@ -293,7 +294,6 @@ describe('父层共享配置：非对话域（image）', () => {
       testProtocol: '',
       supportedModels: [{ model: 'gpt-4o-mini', matchMode: 'exact' }],
       healthCheckModel: 'gpt-4o-mini',
-      proxyProfileId: null,
       proxyPoolId: null,
       tags: ['媒体标签'],
       availabilitySchedule: null,
@@ -426,7 +426,7 @@ describe('父层共享配置：非对话域（image）', () => {
     expect(rules.responseInspectionRules).toEqual([])
   })
 
-  it('检查模型缺失或不在精确支持项时仍报错；代理互斥与标签校验不随域放宽', () => {
+  it('检查模型缺失或不在精确支持项时仍报错；标签校验不随域放宽', () => {
     const shared = mediaSharedConfig()
     const rules = applyAccountFamilySharedConfig(defaultAccountForm('', '', [], '', 'image'), shared)
     const mutatedForm = (mutate: (form: AccountFormModel) => void): AccountFormModel => {
@@ -442,10 +442,24 @@ describe('父层共享配置：非对话域（image）', () => {
       mutatedForm((form) => { form.healthCheckModel = 'gpt-4o' }), rules
     )).toEqual({ error: '检查模型必须从账户精确支持模型中选择' })
     expect(buildAccountFamilySharedConfig(
-      mutatedForm((form) => { form.proxyProfileId = 'pxe_a'; form.proxyPoolId = 'pool_b' }), rules
-    )).toEqual({ error: '代理与代理池不能同时选择：请只保留一个绑定目标' })
-    expect(buildAccountFamilySharedConfig(
       mutatedForm((form) => { form.tags = ['a'.repeat(41)] }), rules
     )).toEqual({ error: '账户标签不能超过 40 个字符' })
+  })
+
+  it('回填共享配置时按池名写入池标签缓存，仅透传 proxyPoolId 与池名', () => {
+    const shared = sharedConfig({
+      proxyPoolId: 'pool-family-cache',
+      proxyPoolName: '族共享池'
+    })
+    const form = editedForm(shared)
+    expect(form.proxyPoolId).toBe('pool-family-cache')
+    expect(proxyPoolLabelForId('pool-family-cache')).toBe('族共享池')
+
+    const rules = applyAccountFamilySharedConfig(defaultAccountForm('', '', [], '', 'chat'), shared)
+    const built = buildAccountFamilySharedConfig(form, rules)
+    if ('error' in built) throw new Error(built.error)
+    expect(built.value.proxyPoolId).toBe('pool-family-cache')
+    expect(Object.keys(built.value)).not.toContain('proxyPoolName')
+    expect(Object.keys(built.value)).not.toContain(['proxy', 'Profile', 'Id'].join(''))
   })
 })

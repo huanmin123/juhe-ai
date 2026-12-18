@@ -23,8 +23,8 @@ const frontendRoot = resolve(currentDir, '../../..')
 const form = createAccountBatchEditForm()
 form.enabled.tags = true
 form.tags = ['生产', ' 生产 ', '回归']
-form.enabled.proxyProfileId = true
-form.proxyProfileId = undefined
+form.enabled.proxyPoolId = true
+form.proxyPoolId = null
 form.enabled.supportedModels = true
 form.supportedModels = [
   { model: 'gpt-5.5', matchMode: 'exact' },
@@ -44,7 +44,7 @@ assert.deepEqual(result.payload?.targets, [
   { accountId: accounts[1].id, configRevision: 7 }
 ], '批量编辑必须携带每个账户的最新配置版本')
 assert.deepEqual(result.payload?.updates.tags, { enabled: true, value: ['生产', '回归'] }, '标签应去重后直接覆盖')
-assert.deepEqual(result.payload?.updates.proxyProfileId, { enabled: true, value: null }, '清空代理必须和未勾选区分')
+assert.deepEqual(result.payload?.updates.proxyPoolId, { enabled: true, value: null }, '清空代理池必须和未勾选区分')
 assert.deepEqual(
   result.payload?.updates.supportedModels,
   {

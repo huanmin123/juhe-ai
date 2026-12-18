@@ -9,6 +9,8 @@ export interface ProxyFormState {
   username: string
   password: string
   enabled: boolean
+  /** 所属代理池 id 集合（代理侧绑定入口；0..N 个池）。 */
+  poolIds: string[]
 }
 
 export function buildProxyCreatePayload(form: ProxyFormState): Record<string, unknown> {
@@ -22,6 +24,9 @@ export function buildProxyCreatePayload(form: ProxyFormState): Record<string, un
     enabled: form.enabled
   }
   if (form.password.trim()) payload.password = form.password
+  // create 的 poolIds 可选：空集合不携带，保持既有载荷形状。
+  const poolIds = normalizeProxyPoolIds(form.poolIds)
+  if (poolIds.length) payload.poolIds = poolIds
   return payload
 }
 
@@ -39,6 +44,10 @@ export function buildProxyPatchPayload(baseline: ProxyFormState, current: ProxyF
   }
   if (baseline.enabled !== current.enabled) payload.enabled = current.enabled
   if (current.password.trim()) payload.password = current.password
+  // poolIds 三态：无差量不提交；差量（含 [] 解除全部）提交目标集合完整替换。
+  if (!sameProxyPoolIds(baseline.poolIds, current.poolIds)) {
+    payload.poolIds = normalizeProxyPoolIds(current.poolIds)
+  }
   return payload
 }
 
@@ -47,7 +56,7 @@ export function hasProxyPatchChanges(baseline: ProxyFormState, current: ProxyFor
 }
 
 export function applyProxyMutation(item: ProxyProfileSummary, mutation: ProxyProfileMutationResult): ProxyProfileSummary {
-  const values = mutation.values
+  const values = mutation.values ?? {}
   return {
     ...item,
     ...(values.name !== undefined ? { name: values.name } : {}),
@@ -63,6 +72,8 @@ export function applyProxyMutation(item: ProxyProfileSummary, mutation: ProxyPro
     ...(values.outboundRegion !== undefined ? { outboundRegion: values.outboundRegion ?? undefined } : {}),
     ...(values.lastTestMessage !== undefined ? { lastTestMessage: values.lastTestMessage ?? undefined } : {}),
     ...(values.lastTestedAt !== undefined ? { lastTestedAt: values.lastTestedAt ?? undefined } : {}),
+    // PATCH 响应两分支均带 pools/updatedAt：直接以响应覆盖列表行归属摘要。
+    ...(mutation.pools !== undefined ? { pools: mutation.pools } : {}),
     updatedAt: mutation.updatedAt
   }
 }
@@ -83,11 +94,20 @@ export function reconcileProxyMutationList(
   const current = items.find((item) => item.id === mutation.id)
   if (!current) return { items, total: state.total }
   const merged = applyProxyMutation(current, mutation)
-  const remaining = items.filter((item) => item.id !== mutation.id)
   const search = state.keyword.trim()
   if (search && !merged.name.startsWith(search)) {
+    const remaining = items.filter((item) => item.id !== mutation.id)
     return { items: remaining, total: Math.max(0, state.total - 1) }
   }
+  // changed=false（或仅响应 pools/updatedAt 回执）时行未推进 updated_at，
+  // 不得按排序契约移动到首位或从后续页误移除，仅原位替换响应字段。
+  if (merged.updatedAt === current.updatedAt) {
+    return {
+      items: items.map((item) => item.id === mutation.id ? merged : item),
+      total: state.total
+    }
+  }
+  const remaining = items.filter((item) => item.id !== mutation.id)
   if (state.page !== 1 && !state.accumulated) {
     return { items: remaining, total: state.total }
   }
@@ -116,4 +136,18 @@ export function reconcileCreatedProxyList(
 function normalizedNullableText(value: string): string | null {
   const text = value.trim()
   return text || null
+}
+
+function normalizeProxyPoolIds(values: readonly string[] | undefined): string[] {
+  return [...new Set((values ?? [])
+    .map((value) => value.trim())
+    .filter(Boolean))]
+    .sort()
+}
+
+function sameProxyPoolIds(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
+  const leftIds = normalizeProxyPoolIds(left)
+  const rightIds = normalizeProxyPoolIds(right)
+  if (leftIds.length !== rightIds.length) return false
+  return leftIds.every((value, index) => value === rightIds[index])
 }

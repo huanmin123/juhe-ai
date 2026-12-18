@@ -95,7 +95,6 @@
             <AccountProxyField
               :authorized-editing="false"
               :form="sharedForm"
-              :proxy-options="proxyOptions"
               :proxy-pools="proxyPools"
               :proxy-options-loading="proxyOptionsLoading"
               @proxy-options-dropdown="handleProxyOptionsDropdown"
@@ -367,7 +366,6 @@ const {
   modelsLoading,
   modelsSettled,
   modelsTruncated,
-  proxyOptions,
   proxyOptionsLoading,
   proxyPools,
   responseInspectionRules,
