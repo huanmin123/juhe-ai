@@ -563,6 +563,15 @@ export interface ProxyPoolDetail extends ProxyPoolSummary {
   members: ProxyPoolMemberDetail[]
 }
 
+/** PATCH /proxy-pools/{id} 响应（routes.go patchHandler）：mutation result 风格，非完整 detail；
+ * 前端更新后需重拉 detail 刷新列表行。 */
+export interface ProxyPoolMutationResult {
+  id: string
+  updatedAt: string
+  changed: boolean
+  values: Record<string, unknown>
+}
+
 /** 管理员成员选择器（§8.1 member-options）：不返回 host/port/用户名/密码。 */
 export interface ProxyPoolMemberOptionSummary {
   id: string

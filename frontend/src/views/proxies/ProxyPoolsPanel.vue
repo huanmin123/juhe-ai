@@ -94,6 +94,7 @@
           <div class="pool-members-head">
             <span class="pool-members-title">成员（{{ form.members.length }}/50）</span>
             <a-select
+              :key="memberAddResetKey"
               class="pool-member-add-select"
               :value="memberAddValue"
               show-search
@@ -189,7 +190,11 @@
                 <a-tag :color="poolMemberAssignableColor(record)">{{ poolMemberAssignableText(record) }}</a-tag>
               </template>
               <template v-else-if="column.key === 'remove'">
-                <a-button danger size="small" type="text" @click="removeMember(index)">移除</a-button>
+                <!-- mousedown.prevent：避免点移除时先失焦触发 commitOrder 重排——
+                     重排会移动行 DOM，click 合成因 mousedown/mouseup 目标分叉而丢失
+                     （实测第一次点击无效）；按下不夺焦则 click 稳定命中，按 id 删
+                     正确行，残余顺序草稿由 commitOrder 的 findIndex 守卫消化。 -->
+                <a-button danger size="small" type="text" @mousedown.prevent @click="removeMember(record)">移除</a-button>
               </template>
             </template>
           </a-table>
@@ -248,6 +253,7 @@ const editingId = ref<string>()
 const editingUpdatedAt = ref<string>()
 const editingBaseline = ref<ProxyPoolFormState>()
 const memberAddValue = ref<string>()
+const memberAddResetKey = ref(0)
 const form = reactive<ProxyPoolFormState>(defaultProxyPoolForm())
 const { submitAction, submittingRef } = useSubmitAction('proxyPools')
 const poolSaving = submittingRef('proxyPools.save')
@@ -420,8 +426,15 @@ const savePool = submitAction('proxyPools.save', async () => {
         modalOpen.value = false
         return
       }
-      const detail = await api.proxyPools.update(targetId, patch)
-      applyPoolDetail(detail)
+      // PATCH 响应是 mutation result（{id, updatedAt, changed, values}），不是完整 detail；
+      // 重拉 detail 刷新列表行（成员数/可分配列由 detail 投影）。
+      const result = await api.proxyPools.update(targetId, patch)
+      try {
+        applyPoolDetail(await api.proxyPools.detail(result.id))
+      } catch (refreshError) {
+        console.error(refreshError)
+        message.warning('代理池已更新，但列表刷新失败，请手动刷新')
+      }
       message.success('代理池已更新')
     } else {
       const detail = await api.proxyPools.create(buildProxyPoolCreatePayload(form))
@@ -450,6 +463,9 @@ async function removePool(pool: ProxyPoolSummary) {
 
 function handleMemberAddValue(value: string | number | undefined) {
   memberAddValue.value = undefined
+  // antdv 4 Select 对 value=undefined 走非受控降级（内部态保留上次选中显示），
+  // 仅置 undefined 不会回到占位符；key 重挂载强制回到初始态并清掉搜索词。
+  memberAddResetKey.value += 1
   const id = String(value ?? '').trim()
   if (!id) return
   addMember(id)
@@ -480,8 +496,13 @@ function addMember(profileId: string) {
   })
 }
 
-function removeMember(index: number) {
-  if (index < 0 || index >= form.members.length) return
+// 按成员 id 定位而非渲染行号：同行顺序框失焦（blur）先于本按钮 click 触发
+// commitOrder 重排，重排后旧行号闭包指向的是别的成员——按 id 删才不会删错行；
+// 顺带清掉该成员的顺序草稿，避免同弹层会话内重新添加时显示残留序号。
+function removeMember(member: ProxyPoolFormState['members'][number]) {
+  const index = form.members.findIndex((item) => item.proxyProfileId === member.proxyProfileId)
+  if (index < 0) return
+  delete orderDrafts[member.proxyProfileId]
   form.members.splice(index, 1)
 }
 
