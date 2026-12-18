@@ -26,7 +26,7 @@ HTTP 状态码、错误码、错误类型和正文可以作为脱敏审计事实
 
 父 `account` scope 的关闭使用可配置的通用协议成功证据阈值，当前默认 `3`；不再要求 `requiredRecoveryScopeKeys` 中每个肇事子 scope 都再次获得流量或逐一成功。父级关闭只解除父 scope 的 shadow/阻断并清理本代父级升级账本，不能关闭、删除或重置仍处于 `OPEN / RECOVERING` 的子 incident；对应模型/lane 后续仍由各自子状态决定是否可派发。这样既避免无流量子模型让父账户永久卡死，也避免父级恢复掩盖局部持续故障。
 
-电路 `dispatch_revision` 只属于上游传输身份：凭据、连接地址、代理绑定、协议和客户端兼容能力变化可以推进 revision。优先级、并发数、调度状态、时间表、模型目录和用户错误策略不得借配置更新清除活动电路；旧 numeric revision、同 revision 重放和迟到探针均必须被 CAS fencing。
+电路 `dispatch_revision` 只属于上游传输身份：凭据、连接地址、代理池绑定/有效租约成员、协议和客户端兼容能力变化可以推进 revision。优先级、并发数、调度状态、时间表、模型目录和用户错误策略不得借配置更新清除活动电路；旧 numeric revision、同 revision 重放和迟到探针均必须被 CAS fencing。
 
 网关普通业务请求的未知上游错误不能直接写 `accounts.status`、Key 持久状态、共享避让、代理健康、模型能力或供应商故障状态。请求侧电路记录“传输是否完成”不等于识别上游业务语义。
 
@@ -45,7 +45,7 @@ OAuth Access Token 刷新链路已于 2026-11-30 随 OAuth 账户退场删除，
 
 代理连通性检测同样只观察 transport。任意状态码的完整 HTTP framing 都证明本次代理链路可达，状态码只作诊断；只有连接、DNS、TLS、代理隧道、绝对 hard timeout、响应中断或 EOF 前 framing 未完成才能写代理检测 `failed`。没有可测试供应商、worker / 配置异常或预算到期前未形成真实请求时写 `unknown`，不得伪装成代理故障。代理检测结果是诊断元数据，不得因单次状态更新刷新无关的全局选路配置；迟到检测写回必须受代理配置 revision / generation 约束。
 
-代理池（[代理池设计](代理池设计.md) §7.5/§7.6）：池停用、无可用成员、租约缺失/失效是 gateway/只读入口本地解析阶段可确认的 `proxy_pool_unavailable`，属于代理准备失败，不写 `accounts.status`、`cooldown_until`、`schedulable`、优先级或账户健康计数；实际请求已经出站后的 HTTP/transport/协议错误仍按原有账户错误策略执行，不因绑定池而豁免或新增处罚。单次出站失败不得立即改租约或下架成员，池健康只由 `proxy-pool-health` 的可用性探测投影（连续 3 次失败 dead、一次成功恢复）。
+代理池（[代理池设计](代理池设计.md) §7.5/§7.6）：账户只支持绑定代理池或无绑定直连，直接代理配置列/分支已退役；绑定池时池停用、无可用成员、租约缺失/失效是 gateway/只读入口本地解析阶段可确认的 `proxy_pool_unavailable`，属于代理准备失败，不直连，不写 `accounts.status`、`cooldown_until`、`schedulable`、优先级或账户健康计数；实际请求已经出站后的 HTTP/transport/协议错误仍按原有账户错误策略执行，不因绑定池而豁免或新增处罚。单次出站失败不得立即改租约或下架成员，池健康只由 `proxy-pool-health` 的可用性探测投影（连续 3 次失败 dead、一次成功恢复）。
 
 ## 3. 允许的请求侧动作
 
@@ -122,7 +122,7 @@ Key 冷却探针的 success、transport failure 和 neutral defer 都必须携�
 - 把业务请求自身的 framing 完整失败直接写成账户/Key 不可用，或把独立探针的失败状态码解释成具体错误语义；
 - 把上游返回的任意错误类别传给客户端，要求客户端承担内部账户状态决策。
 - 用普通协议成功、低上下文探测或旧在途成功，清除用户显式或系统继承策略创建且 provenance 不匹配的冷却、限流或硬错误；
-- 把某个账户经同一代理发生的请求内普通 transport failure 写成代理级排除，连带跳过同代理的其他账户；代理级排除只允许建立在「绑定代理 + 代理链路建立阶段已独立确认的错误形状」上：到代理主机的 TCP/DNS 连接失败、HTTPS 代理 TLS / CONNECT 读写中断 / SOCKS5 握手失败、CONNECT 非 200（含标准、非标准或空 reason phrase，经 `OnProxyConnectResponse` 观察）/ SOCKS5 reply!=0（T320/T321）。CONNECT 502/504 与 SOCKS5 reply 3/4/5/6 只按「代理+目标 host」跳过，认证/策略/代理过载等其余拒绝按代理级跳过；请求级记忆跨 fallback 分组与引擎重入共享。`/v1` 标准库 HTTP transport 下，Go 以无法证明代理特征的裸错误返回的 CONNECT 阶段读写失败、标准库 CONNECT 1 分钟超时与请求定时器先到期的失败不归因代理（已接受的识别边界）。
+- 把某个账户经同一代理发生的请求内普通 transport failure 写成代理级排除，连带跳过同代理的其他账户；代理级排除只允许建立在「绑定代理池的有效成员 + 代理链路建立阶段已独立确认的错误形状」上：到代理主机的 TCP/DNS 连接失败、HTTPS 代理 TLS / CONNECT 读写中断 / SOCKS5 握手失败、CONNECT 非 200（含标准、非标准或空 reason phrase，经 `OnProxyConnectResponse` 观察）/ SOCKS5 reply!=0（T320/T321）。CONNECT 502/504 与 SOCKS5 reply 3/4/5/6 只按「代理+目标 host」跳过，认证/策略/代理过载等其余拒绝按代理级跳过；请求级记忆跨 fallback 分组与引擎重入共享。`/v1` 标准库 HTTP transport 下，Go 以无法证明代理特征的裸错误返回的 CONNECT 阶段读写失败、标准库 CONNECT 1 分钟超时与请求定时器先到期的失败不归因代理（已接受的识别边界）。
 
 代码中的状态码只能用于协议边界、HTTP 响应转发、审计和显式规则匹配；出现 `401/429/5xx` 字面量并不自动违规，但必须能证明它不参与内部账户状态推断。
 

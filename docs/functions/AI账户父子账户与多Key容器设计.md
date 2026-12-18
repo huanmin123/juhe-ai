@@ -12,10 +12,10 @@
 以下为 2026-12-13 用户逐项确认的最终口径；与本文其他章节冲突时以本节为准，实现、验收和复审按本节回正：
 
 1. **共享配置事实源**：父表保存 canonical `shared_config` JSON（仅 `shared` 对象）；`base_url`、`group_id`、`account_expires_at`、`provider_code`、`protocol_family`、`connection_preset_code`、`capability_domain` 保存为父表顶层列。父读面/父编辑不依赖“代表子账户”；父保存在同一族事务内 fan-out 到全部子账户。
-2. **六域范围**：P2 直接做 chat / embedding / rerank / video / audio / image 六域完整契约。统一归属：连接/协议/模型/策略与模型/代理/标签/时间计划/探测/错误与响应规则归父；Key、状态、优先级/并发/RPM、锁死、余额查询、说明归子。域不适用字段不展示、不提供编辑入口；`shared` 整包覆盖语义下按 canonical 现值回传，五域协议键保持空值（见 §13.4）。
+2. **六域范围**：P2 直接做 chat / embedding / rerank / video / audio / image 六域完整契约。统一归属：连接/协议/模型/策略与模型/代理池/标签/时间计划/探测/错误与响应规则归父；Key、状态、优先级/并发/RPM、锁死、余额查询、说明归子。域不适用字段不展示、不提供编辑入口；`shared` 整包覆盖语义下按 canonical 现值回传，五域协议键保持空值（见 §13.4）。
 3. **导出/导入顺序**：v5 先于族创建上线。v5 用嵌套 `families[].members[]`；导入逐族事务，族或成员任一冲突该族整体失败，其他族继续。父行可勾选导出整族，混选生成同时含 `families[]` 与 `accounts[]` 的 v5 文件。
 4. **授权**：族账户（父容器和子账户）整体不进入授权域，只有普通独立账户可授权；授权创建/变更/领取端点对父/子 ID 一律拒绝。族删除不设“拒绝授权”或“撤销授权”分支。
-5. **父行展示与聚合**：父行显示父层共享值（到期、代理、标签、时间计划），不再用 `—` 掩盖已配置字段；RPM 任一子账户 `rpmLimit=0` 时父行显示「不限」；`availableCount` 按有效可调度子账户数，`statusCounts` 按有效状态计数。
+5. **父行展示与聚合**：父行显示父层共享值（到期、代理池、标签、时间计划），不再用 `—` 掩盖已配置字段；RPM 任一子账户 `rpmLimit=0` 时父行显示「不限」；`availableCount` 按有效可调度子账户数，`statusCounts` 按有效状态计数。
 6. **父行批量能力**：父行可勾选参与批量编辑、批量导出、批量启停和批量删除。批量编辑支持共享配置覆盖、族级调度（族档位/族级特权/族级锁死）、整族启停与整族删除、整族导出；父子混选时按字段分别作用，并发/RPM/子账户优先级/Key/说明等父不支持字段只作用于普通账户，结果按成功/跳过汇总。父批量编辑走族级批量端点，不复用 `accounts/batch-update` 直写父 ID。
 7. **最后成员删除**：普通 `DELETE /accounts/{child}` 在事务内发现是最后一个成员时，同事务软删父容器并返回 `familyDeleted/familyId`；不允许留下空父容器。
 8. **族级锁死**：请求已派发到锁死族后，族内无可用子账户时失败闭合，不跨族、不回退到独立账户；若整族在候选阶段就没有可调度子账户（全部停用/不可调度），该族不产生候选，其他族正常承接（锁死不是候选闸门）。
@@ -164,7 +164,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 
 ### 4.3 共享配置与子账户副本
 
-- 子账户仍是完整 `accounts` 行：拥有 `account_connections`、`account_supported_models`、`account_entry_mappings`、`account_tags`、代理绑定、到期、时间计划、错误策略、探测开关等。
+- 子账户仍是完整 `accounts` 行：拥有 `account_connections`、`account_supported_models`、`account_entry_mappings`、`account_tags`、代理池绑定、到期、时间计划、错误策略、探测开关等。
 - 父创建时把批量表单的共享配置复制给每个子账户；父编辑共享字段时在同一族事务内 fan-out 到全部子账户。
 - 父表是共享配置的 canonical 事实源：`shared_config` 存 §7.1 的 `shared` 对象，`base_url/group_id/account_expires_at/provider_code/protocol_family/connection_preset_code/capability_domain` 存顶层列。父详情、父编辑、父行展示都读父表，不再从代表子账户取值；子账户持有副本用于调度。
 - 子账户 Base URL/分组/到期/共享配置只读；API/store 层拒绝子账户独立修改父基线字段。父编辑变更时，全部子账户副本一起更新；后台探测开启时按现有连接变更语义进入 `pending_test`。
@@ -212,7 +212,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 
 ### 5.3 创建后成员变更
 
-- 成员页右上角“添加账户”向已有父账户追加子账户（2026-12-12 用户裁决）：只填写 API Key、优先级、并发上限、每分钟请求上限；连接、模型、分组、代理、标签、时间计划、错误/响应规则、策略与模型等共享配置从父层整包继承，不在添加表单里重复填写。
+- 成员页右上角“添加账户”向已有父账户追加子账户（2026-12-12 用户裁决）：只填写 API Key、优先级、并发上限、每分钟请求上限；连接、模型、分组、代理池、标签、时间计划、错误/响应规则、策略与模型等共享配置从父层整包继承，不在添加表单里重复填写。
 - 新子账户内部名称按 `父名-序号` 自动生成但不展示；成员页、移动端和子账户编辑标题统一显示 Key 掩码（首 8 位 + `...` + 末 8 位，与「我的 API Key」同口径），用户按 Key 区分兄弟账户。
 - 后台自动探测开启时新子账户进入 `pending_test`，关闭时直接可调度；添加动作与父层配置修订号同事务推进，单族最多 20 个子账户，同族重复 Key 拒绝。
 - 子账户删除走普通账户删除入口；删除后父行成员数/聚合刷新。**最少保留一个子账户**：普通 `DELETE /accounts/{child}` 在事务内锁定父行并发现是最后一个成员时，同事务软删父容器并返回 `familyDeleted/familyId`；前端确认框仍先提示“父账户也会一并删除”。任何客户端走普通删除都不得留下空父容器。
@@ -269,7 +269,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 - 并发/用量：子账户求和；RPM 上限任一子账户为 `0`（不限制）时父行显示「不限」，否则显示有限值合计；`currentConcurrency`/`rpmCurrent` 是求和展示，不是父级准入；
 - `lastUsedAt`：子账户最大值；
 - 父行没有自己的 `status`/并发/RPM 运行态，没有余额字段。
-- 代理绑定投影（T358，2026-12-15）：父行按 canonical `shared_config` 的绑定回显 `proxyTargetType`（`"profile"` / `"pool"`）与 `proxyProfileId` / `proxyPoolId`；名称、类型与启用态由 `proxy_profiles` / `proxy_pools` 按绑定 ID JOIN 回显，字段名与账户行同名同形（`proxyProfileName` / `proxyProfileType` / `proxyProfileEnabled`、`proxyPoolName` / `proxyPoolEnabled`，`omitempty`，绑定指向已删除池/档案时整组缺席、ID 保留）。前端族行打开父编辑前用这些字段回填代理标签缓存，冷会话下父编辑代理字段直接显示名称、列表父行代理列显示池名。
+- 代理池绑定投影（T358 随 2026-12-18 关系反转收敛）：父行按 canonical `shared_config` 的 `proxyPoolId` 回显 `proxyTargetType="pool"` 与 `proxyPoolId`；池名、启用态由 `proxy_pools` 按绑定 ID JOIN 回显 `proxyPoolName` / `proxyPoolEnabled`（`omitempty`；绑定指向已删除池时名称与启用态整组缺席、ID 保留）。直接代理字段 `proxyProfileId` 与 `proxyTargetType="profile"` 投影已退役。前端族行打开父编辑前用这些字段回填代理池标签缓存，冷会话下父编辑代理池字段直接显示池名、列表父行代理列显示池名。
 
 一期列表筛选/排序：
 
@@ -283,7 +283,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 父行“成员”操作进入子账户管理子页面，不再使用只读成员弹窗：
 
 - 子页面复用主账户列表的列、排序、行操作和移动端卡片；不另造只读成员表。
-- `GET /account-families/{id}/members` 返回与 `GET /accounts` 相同的 `AccountListItem` 行形状（含状态、限频、用量、标签、代理、分组、到期等普通账户字段），每行另带 `familyId`（父容器 ID）与只读 `apiKeyPreview`（首 8 位 + `...` + 末 8 位）；前端据此识别子账户形态（子账户编辑里父基线字段只读，专属字段保持可编辑）；按 `created_at`、`name` 稳定排序；最多 20 条，不分页。
+- `GET /account-families/{id}/members` 返回与 `GET /accounts` 相同的 `AccountListItem` 行形状（含状态、限频、用量、标签、代理池、分组、到期等普通账户字段），每行另带 `familyId`（父容器 ID）与只读 `apiKeyPreview`（首 8 位 + `...` + 末 8 位）；前端据此识别子账户形态（子账户编辑里父基线字段只读，专属字段保持可编辑）；按 `created_at`、`name` 稳定排序；最多 20 条，不分页。
 - 子页面首列标题为「API Key」，单元格显示 `apiKeyPreview`，不显示内部名称；移动端卡片名称位置同样显示 Key 掩码（2026-12-12 用户裁决）。
 - 子页面行操作与普通账户一致，但不提供克隆：编辑打开现有账户编辑弹窗（父基线字段只读、专属字段可编辑）；删除走普通账户删除；测试/启停/限频/优先级等按普通账户能力执行。分组与标签属于父基线，在子账户编辑中只读，子账户行不提供“绑定分组”入口（§13.3）。
 - 子页面右上角提供“添加账户”：只填写 API Key、优先级、并发上限、每分钟请求上限；共享配置由父层继承（§5.3）。
@@ -312,8 +312,8 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 - 父字段：`id`、`name`、`baseUrl`、`groupId`、`accountExpiresAt`、`providerCode`、`protocolFamily`、`connectionPresetCode`、`capabilityDomain`、`familyTier`、`superPriorityEnabled`、`fallbackEnabled`、`lockEnabled`、`configRevision`、`memberCount`；
 - 共享配置 `shared`：直接读取父表 canonical `shared_config`，字段名与账户保存载荷的同名字段一致，整包返回；不再从代表子账户读取。后端按 `omitempty` 序列化：空集合、空串、缺省 true 的探测开关可能缺席，读取方按缺省补齐（空集合/空串为空，探测开关缺省 true），不得把缺键当作待清空字段：
   - 连接身份（只读，用于前端解析协议候选与模型目录）：`providerCode`、`protocolFamily`、`connectionPresetCode`、`capabilityDomain`（父表顶层列，不属于 `shared_config`）；
-  - 代理绑定名称投影（只读，T358，2026-12-15）：`proxyProfileName`、`proxyProfileType`、`proxyProfileEnabled`、`proxyPoolName`（canonical 本体只保留绑定 ID；名称由 `proxy_profiles` / `proxy_pools` 按绑定 ID JOIN 取得，绑定已删除时缺席；不进 PATCH，保存载荷仍只提交绑定 ID）；
-  - `protocols`、`testProtocol`、`supportedModels`、`healthCheckModel`、`proxyProfileId`、`proxyPoolId`、`tags`、`availabilitySchedule`、`temporaryUnavailableContinuousProbeEnabled`、`backgroundProbeEnabled`；其中 `protocols` / `testProtocol` 只属于对话域，五域由父表 `capabilityDomain` + `connection_preset_code` 唯一决定，canonical `shared_config` 中保持为空；
+  - 代理池绑定名称投影（只读，T358 随 2026-12-18 关系反转收敛）：`proxyPoolName`（canonical 本体只保留绑定 ID `proxyPoolId`；名称由 `proxy_pools` 按绑定 ID JOIN 取得，绑定池已删除时缺席；不进 PATCH，保存载荷仍只提交 `proxyPoolId`）。已退役的直接代理投影 `proxyProfileName/Type/Enabled` 不再返回；
+  - `protocols`、`testProtocol`、`supportedModels`、`healthCheckModel`、`proxyPoolId`、`tags`、`availabilitySchedule`、`temporaryUnavailableContinuousProbeEnabled`、`backgroundProbeEnabled`；其中 `protocols` / `testProtocol` 只属于对话域，五域由父表 `capabilityDomain` + `connection_preset_code` 唯一决定，canonical `shared_config` 中保持为空；
   - `modelMappings`（账号模型别名）与上游请求覆盖 `serviceTierOverride`、`reasoningEffortOverride`（账户里后两者序列化在 `credentials.service_tier_override` / `reasoning_effort_override`，父层用类型化字段承载）；2026-12-12 用户裁决：策略与模型由父账户统一维护，子账户编辑只读；
   - 错误与响应规则平铺为类型化字段 `errorPolicyRules`、`errorHandlingRuleOverrides`、`responseInspectionRules`（账户里这三项序列化在 `credentials` 内；父层不使用 `credentials` 容器，任何情况下不携带 `api_key`）；
 - 到期 `accountExpiresAt` 是共享字段，保存在父表顶层列（随 Base URL、分组一起读写）；
@@ -339,7 +339,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
     "testProtocol": "chat_completions",
     "supportedModels": [{ "model": "gpt-4o", "matchMode": "exact" }],
     "healthCheckModel": "gpt-4o",
-    "proxyProfileId": "pxe_x",
+    "proxyPoolId": "pool_x",
     "tags": ["生产"],
     "availabilitySchedule": null,
     "temporaryUnavailableContinuousProbeEnabled": true,
@@ -359,7 +359,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 2. 本端点只接受父层字段和族级调度字段；请求体出现 `members` 或子账户专属字段（`apiKey`、子账户 `priority`/`concurrencyLimit`/`rpmLimit`/`status` 等）直接 400，提示“子账户专属字段请走普通账户编辑”。
 3. 共享字段分两组，写父表 canonical 配置后 fan-out 到全部子账户：
    - 顶层字段：Base URL、分组、到期（均由父表直接保存）；
-   - `shared` 对象（§7.1 的共享配置去掉连接身份）：支持协议、检查协议、支持模型、检查模型、代理/代理池、标签、时间计划、探测开关、账号模型别名、上游请求覆盖、错误与响应规则。请求带 `shared` 时**整包覆盖父表 `shared_config`** 并 fan-out 到全部子账户（子账户共享字段漂移由此恢复一致）；不带表示保持。`shared` 内不校验连接身份：身份以父表当前值为准，请求体出现 `providerCode` / `protocolFamily` / `connectionPresetCode` / `credentials` / `apiKey` 直接 400。校验规则按能力域：对话域与账户保存同名（支持协议非空、检查协议 ∈ 支持协议）；五域 `protocols` / `testProtocol` 恒为空（由能力域唯一决定，出现非空值 400），支持模型与检查模型规则同账户保存（检查模型取自精确支持项）；代理与代理池互斥、模型别名按账户映射矩阵校验、标签与时间计划及两类规则按现有校验。
+   - `shared` 对象（§7.1 的共享配置去掉连接身份）：支持协议、检查协议、支持模型、检查模型、代理池、标签、时间计划、探测开关、账号模型别名、上游请求覆盖、错误与响应规则。请求带 `shared` 时**整包覆盖父表 `shared_config`** 并 fan-out 到全部子账户（子账户共享字段漂移由此恢复一致）；不带表示保持。`shared` 内不校验连接身份：身份以父表当前值为准，请求体出现 `providerCode` / `protocolFamily` / `connectionPresetCode` / `credentials` / `apiKey` 直接 400。校验规则按能力域：对话域与账户保存同名（支持协议非空、检查协议 ∈ 支持协议）；五域 `protocols` / `testProtocol` 恒为空（由能力域唯一决定，出现非空值 400），支持模型与检查模型规则同账户保存（检查模型取自精确支持项）；代理池只接受 `proxyPoolId`，请求顶层或 `shared` 携带已退役 `proxyProfileId`（含 `null`）在未知字段报错前返回定制 400「账户仅支持绑定代理池（proxyPoolId），请先在代理池中配置成员」，模型别名按账户映射矩阵校验、标签与时间计划及两类规则按现有校验。
    顶层字段与 `shared` 都必须逐字段 diff：只有实际变化才写父表、fan-out 子账户并推进子账户修订号；同值保存不得推进任何子账户修订号，避免打开中的子账户编辑误报 CAS 冲突。
 4. `familyTier` 只写父容器，必须是大于等于 0 的整数；不 fan-out，不改变子账户 `priority`。族间先比 `familyTier`，族内再比子账户 `priority`；独立账户按自身 `priority` 作为族档位参与同一排序。
 5. `superPriorityEnabled` / `fallbackEnabled` 是族级特权，只写父容器，作用父层级（整族候选分层），两者互斥；不 fan-out，不改变子账户 `super_priority_enabled` / `fallback_enabled`。缺省字段表示保持父容器当前值，显式传 `true` 时另一项必须为 `false`。
@@ -367,7 +367,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 7. 父名称只改父容器，不重命名子账户；子账户名称保持创建时的编号名；父改名必须校验同 owner 未删除账户名/族名冲突。
 8. 父容器没有子账户时本端点返回 400「父账户没有子账户，无法编辑」（revision 冲突仍优先 409）；空父容器不是正常状态（最后成员删除会连带删父），前端同时禁用保存。
 9. 共享字段变化按现有账户 patch 副作用处理（`backend-go/projects/gateway/internal/accounts/patch.go` 的 `connectionChanged`、`healthCheckRequired` 与后台探测开关同步臂）：
-   - 连接类字段：Base URL、支持协议/检查协议（仅对话域）、代理/代理池。连接类字段变化、后台探测开启且子账户未停用时，子账户进入 `pending_test`；前端保存前的提示触发条件与此一致（§13.4）；
+   - 连接类字段：Base URL、支持协议/检查协议（仅对话域）、代理池。连接类字段变化、后台探测开启且子账户未停用时，子账户进入 `pending_test`；前端保存前的提示触发条件与此一致（§13.4）；
    - 支持模型、检查模型变化只触发一次配置变更复检，不进入 `pending_test`，不影响调度；
    - 后台自动探测由开转关：全部子账户按手动模式归一化（`patch.go` 的 `backgroundProbeDisabling` 臂与 `backgroundProbeNormalizedStatus`）——`pending_test` → `active`，`temporary_unavailable` / `rate_limited` / `quality_isolated` → `error`，同时取消特供、解除锁死；由关转开只为 `active` 子账户安排一次即时健康检查，不改状态。
 10. 事务锁序：父 `account_families` 行 `SELECT ... FOR UPDATE` → 子账户按 ID 升序 `FOR UPDATE`；复用现有 `retryAccountWriteTx` 处理 40P01/40001（`backend-go/projects/gateway/internal/accounts/write.go:409-429`）。
@@ -486,7 +486,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
         "testProtocol": "chat_completions",
         "supportedModels": [{ "model": "gpt-4o", "matchMode": "exact" }],
         "healthCheckModel": "gpt-4o",
-        "proxyRef": "proxy-hk-1",
+        "proxyPoolRef": "proxy-pool-pool-hk",
         "tags": ["生产"],
         "availabilitySchedule": null,
         "temporaryUnavailableContinuousProbeEnabled": true,
@@ -519,14 +519,14 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 语义：
 
 - `accounts` 仍承载独立账户，行为与 v4 相同；`families` 承载父容器与成员，二者可同时出现；总数按“独立账户 + 全部成员”计，仍受单次 50 个账户上限约束。
-- 族级 `shared` 使用父编辑 `shared` 的字段名（§7.1），不包含 `api_key`、`name`、`status`；v5 wire 额外携带连接身份 `providerCode`、`protocolFamily`、`capabilityDomain`（导入侧据此解析 preset；父表 canonical `shared_config` 不存这三项，分别落顶层列）。成员只带子账户专属字段（Key、状态、调度参数、特权、说明）与 `ref`，不重复连接、模型、分组、标签；锁死/余额查询/额度恢复等子账户配置当前不进入 v5 wire，不随导出/导入迁移。
+- 族级 `shared` 使用父编辑 `shared` 的字段名（§7.1），不包含 `api_key`、`name`、`status`；v5 wire 额外携带连接身份 `providerCode`、`protocolFamily`、`capabilityDomain`（导入侧据此解析 preset；父表 canonical `shared_config` 不存这三项，分别落顶层列）。代理池绑定在 v5 wire 以 `proxyPoolRef`（导出侧）或 `proxyPoolId` 接受，解析后落父表 canonical `proxyPoolId`；导出 `ExportFamilyShared` 只写 `proxyPoolRef`、无 `ProxyRef`；旧直连键 `proxyRef`/`proxyProfileId` 在 `shared` 出现时整族 failed，message 为「账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）」。成员只带子账户专属字段（Key、状态、调度参数、特权、说明）与 `ref`，不重复连接、模型、分组、代理池、标签；锁死/余额查询/额度恢复等子账户配置当前不进入 v5 wire，不随导出/导入迁移。
 - 成员 `name` 不进入 v5 wire：导入时按族名生成 `<族名>-1`…`<族名>-N` 编号名，成员名冲突按派生名判定；导出不回写成员名。
 - `familyTier`、族级特权、`lockEnabled`、`accountExpiresAt` 在族级；`priority`、并发/RPM、子账户特权在成员级。
 - 导入逐族事务：父容器 + 全部成员任一失败整族回滚，不留下空父容器或部分成员；成员少于 1 或超过 20 拒绝该族。
 - 五域族 `shared` 的 `protocols` / `testProtocol` 必须为空；出现非空值按字段非法处理，预览阶段整族失败、`canImport=false`，执行期也不会写出带协议的 canonical。
 - 预览阶段任一族计划失败（字段/成员/上限不合法）时整份导入 `canImport=false`，与现有独立账户预览的 all-or-nothing 确认口径一致；执行阶段的族名/成员名/成员 Key 冲突才按“该族失败、其他族继续”隔离。
-- 导入仍执行分组/代理/标签解析、重复账户检查、`active → pending_test` 安全转换与权限校验；族名、成员名或成员 Key 任一冲突时该族整体失败（`skipDuplicates` 不会把族内冲突降级为跳过），其他族继续执行，不静默改关系。
-- 导出：父行导出为 `families[]`，成员嵌套在 `members[]`；独立账户仍导出为 `accounts[]`；不再产生“族关系丢失”警告。子账户不按独立账户平铺导出：直接选择子账户 ID 或筛选命中子账户时跳过并计入 `skippedAccounts`，子账户只能随父行导出。纯独立账户导出上限 500 个账户；选择或筛选命中父行时按整族 v5 导出，与导入协议共用“独立账户 + 全部成员”合计 50 个账户上限。P4 起按列表筛选导出与主列表同口径命中父行：`CollectExportIDs` 返回的 `afam_` 前缀 ID 转入 `familyIds` 按整族嵌套导出，独立账户 ID 仍走 `accounts[]`，混合结果输出 v5；`summary.matchedAccounts` 记录命中的父行 + 独立账户数，成员随父行计入导出账户数。父行批量导出、父子混选与筛选导出均不把子账户当独立账户平铺。
+- 导入仍执行分组/代理池/标签解析、重复账户检查、`active → pending_test` 安全转换与权限校验；族名、成员名或成员 Key 任一冲突时该族整体失败（`skipDuplicates` 不会把族内冲突降级为跳过），其他族继续执行，不静默改关系。
+- 导出：父行导出为 `families[]`，成员嵌套在 `members[]`；独立账户仍导出为 `accounts[]`；不再产生“族关系丢失”警告。子账户不按独立账户平铺导出：直接选择子账户 ID 或筛选命中子账户时跳过并计入 `skippedAccounts`，子账户只能随父行导出。纯独立账户导出上限 500 个账户；选择或筛选命中父行时按整族 v5 导出，与导入协议共用“独立账户 + 全部成员”合计 50 个账户上限。P4 起按列表筛选导出与主列表同口径命中父行：`CollectExportIDs` 返回的 `afam_` 前缀 ID 转入 `familyIds` 按整族嵌套导出，独立账户 ID 仍走 `accounts[]`，混合结果输出 v5；`summary.matchedAccounts` 记录命中的父行 + 独立账户数，成员随父行计入导出账户数。父行批量导出、父子混选与筛选导出均不把子账户当独立账户平铺；父行 `shared` 的代理池绑定写 `proxyPoolRef`（无 `ProxyRef`），导出恒不产出 `proxies[]`。
 - v5 读取侧保留 v4 兼容：v4 包没有 `families`，按独立账户导入；v5 包可以只有 `accounts` 或只有 `families`。写入侧仍执行相同的字段严格校验。
 
 ## 11. schema、迁移与回滚
@@ -563,7 +563,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 | `GET /accounts` | 新增 `rowType = "family"` 父行（聚合成员数/可调度数/状态计数/并发/RPM/用量、族档位与族级锁死，`effectiveAvailability`/`availabilityPresentation` 按聚合状态映射）；子账户默认不返回，`familyId` 筛选只返回该族子账户。 |
 | `GET /accounts/options` | 排除族子账户。 |
 | `GET /account-families/{id}` | 父编辑上下文（父字段 + 父表 canonical `shared` + 成员数 + `familyTier` + 族级特权 + `lockEnabled`）；不返回成员专属字段编辑列表。 |
-| `PATCH /account-families/{id}` | 父编辑；只接受父层字段（Base URL、分组、到期）、`shared`（整包覆盖父表 canonical JSON）、`familyTier`、族级特权和 `lockEnabled`，CAS + fan-out；同值字段 no-op；`members`、子账户专属字段、`shared` 内的连接身份/`credentials` 直接 400。 |
+| `PATCH /account-families/{id}` | 父编辑；只接受父层字段（Base URL、分组、到期）、`shared`（整包覆盖父表 canonical JSON；只接受 `proxyPoolId`，携带已退役 `proxyProfileId` 定制 400）、`familyTier`、族级特权和 `lockEnabled`，CAS + fan-out；同值字段 no-op；`members`、子账户专属字段、`shared` 内的连接身份/`credentials` 直接 400。 |
 | `POST /account-families/batch-update` | 父行批量编辑（最多 100 个父目标）；只接受 `targets` 与 `updates` 的共享配置/族级档位/族级特权/族级锁死，`shared` 按字段合并到父现有 canonical（未提交字段保留）；逐父独立事务，失败/冲突进 `skipped`；与 `accounts/batch-update` 分离，不能把父 ID 当账户 ID 写入。 |
 | `POST /account-families/{id}/lock` / `unlock` | 族级锁死开关；只写父表，不写子账户锁死。 |
 | `POST /account-families/{id}/status` | `{ status: "disabled" \| "active" }`：停用写全部子账户，启用只恢复已停用子账户。 |
@@ -588,7 +588,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 
 - 父行保留全部列，名称单行；成员数量只在状态列 `N/M 可用` 中呈现，不再重复描述；
 - 父行优先级列显示族档位数值，展示与行内编辑形态和普通账户优先级一致，不加“族”前缀/标签；子账户行仍显示自己的数字优先级；
-- 聚合状态、并发/用量合计、分组正常展示；RPM 任一子账户不限时显示「不限」，否则显示有限值合计；父行显示父层共享的到期、代理、标签、时间计划值，不再用 `—` 掩盖已配置字段；父行状态列在 `N/M 可用` 旁展示族级超级优先/降级备用标签；
+- 聚合状态、并发/用量合计、分组正常展示；RPM 任一子账户不限时显示「不限」，否则显示有限值合计；父行显示父层共享的到期、代理池、标签、时间计划值，不再用 `—` 掩盖已配置字段；父行状态列在 `N/M 可用` 旁展示族级超级优先/降级备用标签；
 - 父行可勾选参与批量编辑、批量导出、批量启停和批量删除；父子混选批量编辑按字段分别作用，父不支持的并发/RPM/子账户优先级/Key/说明等字段只作用于普通账户，结果按成功/跳过汇总；
 - 操作列保留“成员”“编辑”两个入口；删除整族和族级操作合并进“更多”，桌面与移动端可见操作不超过三个；
 - “编辑”打开父编辑表单；“删除整族”在“更多”内二次确认“将删除父账户和 N 个子账户（N 把 Key）”；
@@ -602,7 +602,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 - “添加账户”弹窗只包含 API Key、优先级、并发上限、每分钟请求上限四项；其余共享配置由父层继承，弹窗里不放共享字段，避免用户误以为可单独覆盖；添加成功后成员列表与父行聚合即时刷新（2026-12-12 用户裁决）；
 - 子账户的超级优先/降级备用、特供、迁移流量、锁死、清理运行状态、人工隔离、停用/启用只作用于该子账户，不产生父行族级效果；父行对应操作按 §13.5 覆盖全部子账户；
 - 编辑打开现有账户编辑弹窗；标题栏不显示名称输入，改为“编辑子账户 + Key 掩码 + 协议徽章 + 状态”；父基线字段（Base URL、分组、共享配置、策略与模型）只读，子账户专属字段（Key、状态、并发/RPM/优先级/特权、锁死配置、余额查询配置、说明）按普通账户维护；
-- 只读形态：弹窗里不放说明文案（2026-12-12 用户裁决：去掉顶部说明，只读范围与规则写在本文件），也不逐个字段堆提示；只读区域整体置灰、鼠标与键盘都不可操作，值照常显示；其中“错误处理策略”“响应检查策略”两个面板在只读形态下连同每条规则的明细一起展开，继承的系统规则与父层规则（优先级、动作、匹配条件、恢复策略与时长、说明）直接可见，卡内的增删、移动、清空等编辑动作不显示。只读范围：Base URL、加入分组、代理/代理池、支持模型与协议、检查模型、账户标签、时间计划、后台自动探测与持续恢复探活、错误与响应规则、策略与模型（账号模型别名、上游请求覆盖）；到期时间随父基线一起只读（到期由父编辑 fan-out 到全部子账户）。只读字段的值不进保存差量；子账户专属字段保持可编辑（2026-12-12 用户裁决：子账户能配置的字段不禁用）；
+- 只读形态：弹窗里不放说明文案（2026-12-12 用户裁决：去掉顶部说明，只读范围与规则写在本文件），也不逐个字段堆提示；只读区域整体置灰、鼠标与键盘都不可操作，值照常显示；其中“错误处理策略”“响应检查策略”两个面板在只读形态下连同每条规则的明细一起展开，继承的系统规则与父层规则（优先级、动作、匹配条件、恢复策略与时长、说明）直接可见，卡内的增删、移动、清空等编辑动作不显示。只读范围：Base URL、加入分组、代理池、支持模型与协议、检查模型、账户标签、时间计划、后台自动探测与持续恢复探活、错误与响应规则、策略与模型（账号模型别名、上游请求覆盖）；到期时间随父基线一起只读（到期由父编辑 fan-out 到全部子账户）。只读字段的值不进保存差量；子账户专属字段保持可编辑（2026-12-12 用户裁决：子账户能配置的字段不禁用）；
 - 子账户行不提供“绑定分组”入口：分组属于父基线，在父编辑中修改；
 - 测试、单账户流量迁移使用与普通账户相同的弹窗；子账户不提供克隆（2026-12-12 用户裁决），需要新增 Key 走“添加账户”，需要独立账户走普通创建；
 - 子账户优先级与特权只在族内排序；规则写在本文件与特权设置的成功提示里，子页面不额外显示规则提示，减少视觉干扰（2026-12-12 用户裁决）；
@@ -620,7 +620,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 - 共享字段保存 fan-out 到全部子账户；Base URL 只允许在父层修改；
 - 保存整体事务 + 父 `expectedConfigRevision` CAS；冲突提示刷新，不部分保存；
 - 表单沿用账户编辑的两段式，不另造独立小节名：
-  - 「常用配置」：标题栏行内父名称、Base URL、支持模型、对话域支持协议/检查协议、检查模型、代理、加入分组、账户标签；五域协议由能力域唯一决定，不在父编辑里展示（标题栏协议徽章已显示当前协议），提交时保持空值；不显示 API Key 与说明；小节提示“保存后同步到全部子账户”；
+  - 「常用配置」：标题栏行内父名称、Base URL、支持模型、对话域支持协议/检查协议、检查模型、代理池、加入分组、账户标签；五域协议由能力域唯一决定，不在父编辑里展示（标题栏协议徽章已显示当前协议），提交时保持空值；不显示 API Key 与说明；小节提示“保存后同步到全部子账户”；
   - 「高级配置」：调度参数（优先级/特权）、策略与模型（账号模型别名、上游请求覆盖）、稳定性与锁死（仅后台自动探测与持续恢复探活）、余额与到期（仅到期时间）、时间计划、错误与响应规则；不显示余额查询；折叠卡与账户编辑使用同一个卡片外壳组件，默认全部收起，摘要行在收起时显示当前值。媒体域与普通账户编辑同口径，不展示持续恢复探活与上游请求覆盖（值随 `shared` 原样保存，不因隐藏被清空）：
 
     | 卡片 | 字段 | 摘要行 |
@@ -634,10 +634,10 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 
   - 没有子账户时隐藏共享字段与共享配置卡，保留父层基线字段，并显示“暂无子账户，共享配置不可编辑”；
   - 共享配置直接读父表 canonical `shared_config` 展示；父层不提供「从上游同步模型」（父容器不持有 Key），模型候选按父表连接身份的厂商与协议档案过滤；
-  - 代理与代理池、标签、模型目录的候选沿用账户编辑同一套选项加载器与懒加载时机；
+  - 代理池、标签、模型目录的候选沿用账户编辑同一套选项加载器与懒加载时机（代理选项为池-only）；
   - 弹窗宽度与账户编辑一致（860），桌面端内容区滚动、标题与保存按钮固定；窄屏断点 640px，单列整页滚动；
 - 保存前确认合并为一次（校验通过后、提交前），仅在以下任一情况出现时弹出，确认后才提交；取消则弹窗保持、输入保留；其余保存不弹窗：
-  - 连接类字段（Base URL、支持协议、检查协议、代理/代理池）发生变化且后台自动探测开启：标题“保存后整族可能进入待检查，期间不可调度”，内容列出本次变更的字段，并说明“将同步到 N 个子账户；检查通过前整族不可调度”；
+  - 连接类字段（Base URL、支持协议、检查协议、代理池）发生变化且后台自动探测开启：标题“保存后整族可能进入待检查，期间不可调度”，内容列出本次变更的字段，并说明“将同步到 N 个子账户；检查通过前整族不可调度”；
   - 族级特权由非「整族降级备用」改为「整族降级备用」：标题“整族设为降级备用”，内容“整族只在主池不可用后才会尝试：其他账户可用时，本族子账户不承接请求”；
 - 关闭「后台自动探测」开关沿用账户编辑的确认交互（取消回弹），文案按整族表述；
 - 规则说明放在提示气泡与本文件里，不在表单正文堆叠说明文字；
@@ -671,7 +671,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 ## 14. 验收标准
 
 1. **创建**：创建表单无账户关系选择；多 Key 点击创建时出现“多账户 / 父子账户”选择，选择父子模式后 N 把 Key 创建 1 个父容器 + N 个子账户；父无 Key；子账户有 `family_id`、同分组、Base URL 副本；任一失败整批回滚；单 Key 和多账户模式行为不变。
-2. **列表**：主列表只显示父行和普通独立账户；子账户不单独出现；父行名称单行、成员数只在状态列 `N/M 可用`；父行优先级列显示族档位数值且可直接行内编辑；聚合状态、并发/用量求和正确，RPM 任一子账户不限时显示「不限」；父行显示父层共享的到期、代理、标签、时间计划值；普通账户行不变。
+2. **列表**：主列表只显示父行和普通独立账户；子账户不单独出现；父行名称单行、成员数只在状态列 `N/M 可用`；父行优先级列显示族档位数值且可直接行内编辑；聚合状态、并发/用量求和正确，RPM 任一子账户不限时显示「不限」；父行显示父层共享的到期、代理池、标签、时间计划值；普通账户行不变。
 3. **族级排序与特权**：父编辑保存族档位后只改父行、不改子账户 `priority`；族级特权只写父行，不改子账户标记；候选排序按 `族级 fallback/super → family_tier → 子 fallback/super → 子 priority`，独立账户按“自身 fallback/super → 自身 priority”参与；A 族 1 → B 族 2 → C 族 3 时，B 的子账户不会插到 A 前，C 不会插到 B 中间；子账户超级优先只在本族内领先，不能越过族档位和族级特权；热质量与容量重排只在同一七元 tier 内生效，不得跨族层；高档位族子账户不可用时低档位族可直接承接。
 4. **子账户管理子页面**：父行“成员”进入子页面；返回全部子账户且行形状与 `GET /accounts` 一致，列、排序、行操作、移动端卡片与主列表一致；首列显示 API Key 掩码而非内部名称；无行选择（多选列）；编辑打开普通账户编辑弹窗，标题显示 Key 掩码，父基线字段（含策略与模型）只读、子账户专属字段可编辑；删除走普通账户确认并刷新父行聚合，删除最后一个子账户时先提示父账户一并删除；无独立筛选/分页；不提供克隆。
 5. **父编辑**：只包含父层字段、族档位、族级特权和共享配置（模型与协议、策略与模型、代理与标签、时间计划、错误与响应规则、探测开关），不包含子账户表格；共享字段以 `shared` 整包提交并 fan-out；请求带 `members`、子账户专属字段或 `shared` 内的连接身份/`credentials` 返回 400；`expectedConfigRevision` 冲突 409 且零写入；子账户直接修改父基线字段被拒；连接类字段变化且后台探测开启时保存前出现待检查确认，改为族级降级备用时保存前出现主池确认。
@@ -707,7 +707,7 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_family_id_fk
 
 P5 前端已接真实接口（2026-12-13）：开发态族行夹具 `accountFamilyMock.ts` / `accountFamilyMockApi.ts` 及其单测已删除，账户页不再有示例族或接口接管。主列表父行来自 `GET /accounts` 的 `rowType=family` 行；成员页经 `GET /account-families/{id}/members` 读取真实子账户；父详情/编辑、族级特权/锁死/启停/整族迁出、父行批量编辑/启停/删除/导出全部走 `account-families` 端点；多 Key 选“父子账户”走 `POST /accounts/batch` + `relationMode=family`。子账户是真实 `accounts` 行，编辑/测试/余额/单账户迁移/删除复用普通账户链路；成员页操作后刷新成员列表与父行聚合（`refreshAccountMutationRows` 的成员分支）。成员页不提供行选择，列排序在页面内完成（`accountFamilyMemberSort.ts`）。
 
-- 父层共享配置实现位置：详情 ↔ 表单 ↔ `shared` 的转换、校验、变化与连接类判定、保存前确认在 `accountFamilySharedConfig.ts`；协议候选、模型目录、代理、标签、映射候选的加载在 `useAccountFamilyEdit.ts`；界面在 `AccountFamilyEditModal.vue` 与 `AccountFamilyProbeSection.vue`。父编辑外壳复用账户编辑的标题栏与「常用配置 / 高级配置」折叠卡，隐藏父不支持字段（API Key、并发/RPM、锁死配置、余额查询、说明），调度参数卡只保留族档位与族级特权；「策略与模型」卡承载账号模型别名、服务等级/思考级别覆盖。
+- 父层共享配置实现位置：详情 ↔ 表单 ↔ `shared` 的转换、校验、变化与连接类判定、保存前确认在 `accountFamilySharedConfig.ts`；协议候选、模型目录、代理池、标签、映射候选的加载在 `useAccountFamilyEdit.ts`；界面在 `AccountFamilyEditModal.vue` 与 `AccountFamilyProbeSection.vue`。父编辑外壳复用账户编辑的标题栏与「常用配置 / 高级配置」折叠卡，隐藏父不支持字段（API Key、并发/RPM、锁死配置、余额查询、说明），调度参数卡只保留族档位与族级特权；「策略与模型」卡承载账号模型别名、服务等级/思考级别覆盖。
 - 子账户编辑的父基线只读：`AccountEditModal.vue` 的子账户模式（`familyMember`）与 `accountBaselineReadonly.ts`；Base URL、模型策略、策略与模型、到期只读。子账户专属字段（Key、状态、调度参数、锁死配置、余额查询配置、说明）保持可编辑。
 - 父行批量编辑：父子混选时先按账户字段提交独立账户批量编辑，保存后再打开父账户批量编辑；父账户走 `POST /account-families/batch-update`（最多 100 个父目标，`shared` 按字段合并到各父现有 canonical，版本冲突/已删除进 `skipped`），父 ID 不写 `accounts/batch-update`。批量停用/删除确认框点名父行会连同全部子账户执行。
 

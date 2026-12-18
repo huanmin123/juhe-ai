@@ -139,7 +139,7 @@ Gemini 原生账户的诊断形态集合由 registry preset 的允许集决定�
 
 ### 5.1 新增和编辑表单测试
 
-- 连接测试账户（testKind=connection）不要求表单 `healthCheckModel`，测试弹窗不加载模型候选、不显示请求形态，直接以草稿凭据 / Base URL / 代理发起连通性探测。
+- 连接测试账户（testKind=connection）不要求表单 `healthCheckModel`，测试弹窗不加载模型候选、不显示请求形态，直接以草稿凭据 / Base URL / 有效代理目标发起连通性探测（无绑定 = 直连；草稿信封池-only，`proxyProfileId` 显式拒绝）。
 - 模型测试账户的测试候选取「平台目录启用可测模型 ∪ 表单草稿 exact 支持项」（§5）：表单里手填的目录外自定义模型（exact）同样可选、可测，`matchMode=prefix` 的末尾单星模式不是具体模型，不进入候选也不接受作为测试 `model`。
 - 测试弹窗默认选中表单 `healthCheckModel`，用户可自由切换任意候选模型；切换不回写表单，也不修改检查模型。
 - 刚加入表单的支持项（含目录外自定义模型）在保存前即可在表单测试中选择验证；只有用户保存表单后才成为账户正式配置。
@@ -155,8 +155,8 @@ Gemini 原生账户的诊断形态集合由 registry preset 的允许集决定�
 - 能力域拆分 v8-C 对话协议面排除：目录 mode ∈ {`image_generation`, `video`} 的行不得经对话协议族（chat_completions/responses/messages/generate_content/interactions）进入对话测试候选或获得对话测试形态（mode=`audio` 行整体排除维持既有契约）；图像行只经 images_json 测试面的图像分支（`images` 协议 + api_key 门）保持可测，且测试形态只余 `images_json`。据此对话账户的测试下拉不再把生图/视频模型当作对话协议测试目标；`images_json` 测试面的图像模型分支不受影响（图像域账户继续经它选择图像模型）。**2026-11-01 媒体域连通性裁决起**，视频行（`video` 协议 + api_key 门）经 `video_create` 连通性测试形态进入候选（仅该形态，不进对话族；OAuth 账户已退场，不存在 google_oauth 视频账户，见 §17）。
 - 不受账户支持项限制，允许用户验证尚未加入账户支持模型的供应商模型。
 - 默认选中账户 `healthCheckModel`，但用户可以为本次测试自由切换其他候选模型。
-- 后端固定命中当前账户并绕过账户 `supportedModels` 调度过滤，只验证该账户凭据、Base URL、代理、协议和指定模型的实际响应。
-- 草稿测试支持 `proxyPoolId`（代理池设计 §6.1/§8.3）：执行前按池策略临时选一个成员、不写 `account_proxy_leases`，选定成员只进入草稿测试信封用于本次出站；保存账户时重新按池策略分配，不承诺与测试出口一致。池停用/无 enabled 成员时 400 明确失败，不直连；本地池不可用按 `proxy_pool_unavailable` 归类，不写账户状态。
+- 后端固定命中当前账户并绕过账户 `supportedModels` 调度过滤，只验证该账户凭据、Base URL、有效代理目标、协议和指定模型的实际响应。
+- 草稿测试支持 `proxyPoolId`（代理池设计 §6.1/§8.3）：草稿信封池-only，只接受 `proxyPoolId`，已退役 `proxyProfileId`（含 `null`）在解析层显式拒绝；无池绑定 = 直连。执行前按池策略临时选一个成员、不写 `account_proxy_leases`，选定成员只进入草稿测试信封用于本次出站（`TestDraftSnapshot.ProxyProfileID` 作为执行期有效成员快照参数保留，不是账户配置列）；保存账户时重新按池策略分配，不承诺与测试出口一致。池停用/无 enabled 成员时 400 明确失败，不直连；本地池不可用按 `proxy_pool_unavailable` 归类，不写账户状态。
 - 测试成功不会把模型追加到 `supportedModels`，不会修改检查模型，也不会自动保存任何账户配置。
 - 只有默认的保存检查模型和保存检查请求形态同时未被用户临时改动，且账户当前持久不可调度时，协议完成的成功结果才可触发上述恢复例外；模型、请求形态、配置版本、任务终态或账户资格任一不匹配均不恢复。
 
@@ -252,7 +252,7 @@ runApiKeyRecoveryProbe()
 
 配置变更按影响分层：
 
-- 凭据、Base URL、供应商协议档案或关键代理变化：保存后进入 `pending_test`，立即投递后台激活检查，避免未经系统确认的新连接配置继续参与调度。
+- 凭据、Base URL、供应商协议档案或关键代理池绑定/有效租约成员变化：保存后进入 `pending_test`，立即投递后台激活检查，避免未经系统确认的新连接配置继续参与调度。
 - 检查模型变化：保持原账户状态，重置下次检查时间并立即投递后台健康检查；模型级配置失败不能直接停用整个账户。
 - 支持模型变化：必须保证检查模型仍在支持模型中；保存后刷新账号能力缓存，不把人工测试结果作为保存条件。
 - 名称、标签、备注、优先级等非连接配置：不改变状态，不触发激活检查。
@@ -273,7 +273,7 @@ J1 账户健康探针统一返回 `complete_success`、`upstream_http_failure`�
 
 自动 transport 失败候选：
 
-- Base URL、代理、DNS、连接或 TLS 故障。
+- Base URL、代理池/有效租约成员代理链路、DNS、连接或 TLS 故障。
 - lane hard timeout、读取中断、响应未完整结束或 framing 未完成。
 
 凭据失效、账户级授权失败、限流、封禁或服务级故障不得从上游 status/body 自动推断；只有用户显式账户错误策略可以授权对应业务动作。本地可验证的凭据缺失、解密失败、配置非法和 API Key 生命周期错误走独立本地路径。
@@ -314,7 +314,7 @@ J1 账户健康探针统一返回 `complete_success`、`upstream_http_failure`�
 
 - `GET /accounts/{id}/test-options`（含 `/my-accounts` 镜像）顶层返回 `testKind: "model" | "connection"`。连接测试恒返回 `data=[]`、`total=0`，不再因账户存在同供应商对话目录行等无关目录组合返回 500。
 - `POST /accounts/{id}/test`、`POST /accounts/test-draft`：连接测试不要求 `model` / `testEndpointMode`，任务行 `model`、`test_endpoint_mode` 写 NULL（列 nullable），结果 JSON 带 `testKind`；模型测试按 §5.1/§5.2 的目标规则执行。
-- 草稿测试请求与快照携带 `providerCode`、`capabilityDomain` 与协议字段（chat 域支持 `protocols` / `testProtocol` / `protocolFamily` / `protocolFace`，非 chat 域为域名，+ 可选 `baseUrl`；旧 `connectionPresetCode` 仅作兼容入参）；已保存账户草稿测试的协议合法性与 `PATCH` 编辑同源（`generic` 账户允许保存前跨族切换目标测试协议，厂商账户允许在当前 preset 声明面内切换，超范围仍 400 拒绝）。草稿执行信封 `ClientCompatibility` 统一为 `openai_standard`（与保存账户测试、J1 同形）。快照同时携带凭据声明形态与完整支持模型（exact + prefix：prefix 项保留用于映射目标校验，人工测试候选只取 exact 项）。媒体与输入型 chat 草稿可只凭连接配置发起连接测试，草稿校验不要求检查模型/形态，由快照准备阶段按最终声明集派生。连接测试显式携带的域形态只按能力域 lane 校验，不以检查模型的目录证据作为门禁——目录是字典不是门禁，账户声明的目录外自定义图像模型同样可发起连接测试；模型测试的 `images_json` 仍要求检查模型具备目录 images 证据。草稿测试选项接口（`POST /accounts/test-draft-options`、`POST /my-accounts/test-draft-options`）同样返回 `testKind`，连接测试为空候选。
+- 草稿测试请求与快照携带 `providerCode`、`capabilityDomain` 与协议字段（chat 域支持 `protocols` / `testProtocol` / `protocolFamily` / `protocolFace`，非 chat 域为域名，+ 可选 `baseUrl`；旧 `connectionPresetCode` 仅作兼容入参）；草稿信封池-only，支持 `proxyPoolId`（临时选成员、不写租约、不落库），`proxyProfileId`（含 `null`）显式拒绝；已保存账户草稿测试的协议合法性与 `PATCH` 编辑同源（`generic` 账户允许保存前跨族切换目标测试协议，厂商账户允许在当前 preset 声明面内切换，超范围仍 400 拒绝）。草稿执行信封 `ClientCompatibility` 统一为 `openai_standard`（与保存账户测试、J1 同形）。快照同时携带凭据声明形态与完整支持模型（exact + prefix：prefix 项保留用于映射目标校验，人工测试候选只取 exact 项）。媒体与输入型 chat 草稿可只凭连接配置发起连接测试，草稿校验不要求检查模型/形态，由快照准备阶段按最终声明集派生。连接测试显式携带的域形态只按能力域 lane 校验，不以检查模型的目录证据作为门禁——目录是字典不是门禁，账户声明的目录外自定义图像模型同样可发起连接测试；模型测试的 `images_json` 仍要求检查模型具备目录 images 证据。草稿测试选项接口（`POST /accounts/test-draft-options`、`POST /my-accounts/test-draft-options`）同样返回 `testKind`，连接测试为空候选。
 - 新增 / 编辑表单的模型测试默认使用草稿 `healthCheckModel`，候选来自「平台目录启用可测模型 ∪ 草稿 exact 支持项」（§5/§5.1）；请求携带的顶层 `model` 可为任一候选（含目录外自定义模型），不要求等于检查模型，后端按账户协议与具体模型构造请求，不回写表单。
 - 模型测试的列表测试必须显式提交本次 `model`，并校验模型属于当前账户的「平台目录启用可测试模型 ∪ exact 支持项」，不要求属于账户 `supportedModels` 的调度过滤；`matchMode=prefix` 模式不是具体模型，不能作为测试 `model`。图像生成模型必须使用实际图片 endpoint，不能因为账户保存了 `responses_sse` 就发送文本 Responses 请求，也不能回退为模型目录探针。
 - 连接测试按连接器注册表的 preset × endpoint mode 规格执行（§17），不接受客户端自定义路径或请求体；模型测试与连接测试均按账户唯一 Key 执行单 Key 探测（账户内多 Key 池化批测已于 2026-12-10 随多 key 退役删除，历史契约见 [AI账户多key退役与批量多账户创建设计](AI账户多key退役与批量多账户创建设计.md)）。
@@ -371,7 +371,7 @@ J1 账户健康探针统一返回 `complete_success`、`upstream_http_failure`�
 | qwen | `video_*` / `audio_job_*` / `audio_transcription_json` → `GET /tasks/{probe_id}`（音频/视频档 base 为 api/v1 版本根）；`embeddings_json` → `POST /embeddings`（base 承载服务根，向量档 base 为 compatible-mode 版本根）；`rerank_json` → `POST /services/rerank/text-rerank/text-rerank`（重排档 base 为 api/v1 版本根） | 无 / `model_only` | 400 / 404 / 422 |
 
 - 规格的 `ExpectedRejectionStatus` 永远不得包含 401 / 403；执行层即使收到被错误登记的这两个码也会强制按失败处理。
-- 出站沿用既有通道：账户 base_url 版本根、账户凭据认证策略与伴随头、账户代理、系统客户端身份头、SSRF 守卫、分级超时与脱敏。
+- 出站沿用既有通道：账户 base_url 版本根、账户凭据认证策略与伴随头、有效代理目标（无绑定直连）、系统客户端身份头、SSRF 守卫、分级超时与脱敏。
 - 认证头可被规格覆盖（openspeech 的 `speech_token`）；凭据缺失时本地显式失败，不回退其他凭据键。
 - 认证之外的协议必需头由规格 `ExtraHeaders` 声明并支持 `{probe_id}` / `{model}` 占位（火山 AUC 的资源/请求/序号三件套）；缺少这些头时上游可能返回 200 + 业务错误，连接测试会误判为连通。
 

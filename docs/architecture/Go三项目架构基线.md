@@ -58,6 +58,7 @@ backend-go/
 - 只处理请求生命周期内的工作：鉴权、业务事务、上游协议适配、响应和必要的热状态。
 - 调度内核（候选选择、排序、过滤、重试、超时）只接受通用参数（优先级、熔断状态、超时预算、重试预算、通用排除集），不感知客户端画像与供应商身份；客户端与供应商差异只存在于协议适配层与用户显式配置，来源避让等画像侧信号先由准备层固化为通用调度排除集与有序分派段。
 - 一般不启动业务定时器；方案 A 的 J3b scheduler 是显式注册、可取消、可观测的唯一例外，且不得导入 `jobs` 的内部实现。不在请求结束后偷偷启动无 owner 的 goroutine。
+- 代理绑定边界（2026-12-18 关系反转后）：AI 账户只接受 `proxyPoolId`（空=直连），请求体出现 `proxyProfileId` 在解析入口显式 400 拒绝；代理档案通过 `poolIds` 绑定 0..N 个代理池（PATCH 三态：缺省不改 / `[]` 全解绑 / 数组替换），`GET /proxies/options` 只返回池项（`kind: 'pool'`，含 `memberCount/assignableMemberCount`）；池编辑器只调成员属性，`member-options` 已退役。网关运行时只保留「有效池成员」与「无绑定直连」两条路径，直连 profile 分支已清理；`gatewayruntimecache` 的 `ProxyProfileID` 键继续表示有效成员档案 ID（无绑定时为空）。余额输入身份摘要为 v3 六参（`providerCode`、`credentialFingerprint`、`configJSON`、`credentialIdentity`、`proxyPoolID`、`proxyMemberProfileID`），无绑定两段空串；既有 v2 摘要全部失效，下一轮查询自愈。
 - 业务成功后产生的事实必须按对应功能契约持久化；需要异步处理的功能使用持久事实或明确的外部协议发现工作，不把进程内 channel 当作可靠队列。
 
 ### `jobs`
@@ -69,12 +70,14 @@ backend-go/
 - `jobs` 直接向账户配置的上游执行轻量诊断，不经 Node 或 Go gateway。J3b 由 gateway 进程内直接向上游执行，其诊断入口不经过 jobs。两者都不实现未获授权的用户请求路由、配额或跨项目写回。
 - PostgreSQL 使用稳定数据库契约（唯一存储形态）。`jobs` 绝不成为历史 Node SQLite 文件的第二 writer，也不以 Node/gateway RPC 为 fallback（该边界随 2026-09-05 Node 清零与 2026-10-25 存储收口成为纯历史约束，保留防止回归）。
 - 账户健康探针输入在派发上游前执行 `accounts.config_revision` 新鲜度门（2026-10-10 起，随 AI 账户特供快速恢复通道落地，对所有账户行配置变更通用）：输入 JSON 校验与 TTL 校验通过后、构造上游请求前按 `input.AccountID` 重读账户 `config_revision`，与 `input.ConfigRevision` 不一致即拒绝上游调用。查询落在 PG 直读 reader 的 `LoadAccountConfigRevision`（业务库连接面），由 `NewRunnerWithDirectInputReader` 注入 Runner，不经 jobs Store（2026-10-24/25 存储收口后输入源恒 PostgreSQL 直读业务库；原 sqlite 直读臂、files 文件输入后备通道与签名文件通道已分别随存储收口和 2026-11-28 A02 退役，相关 env 一并退役）。作用域仅是 `accounts` 行配置，不覆盖全局调度设置；线性化点是 freshness SELECT 返回后、构造上游请求前，门后提交的补丁竞态允许请求已发出，写回由既有 fence 拒绝。数据库读失败或账户不存在按失败关闭（`input_freshness_unavailable`，不写回账户状态、不计失败，按账户 10 分钟限频）；定时路径拒绝记 `account_health_input_stale_before_dispatch` Warn 日志（零写回、零计数、零退避），显式请求路径以 `input_stale_before_dispatch` / `input_freshness_unavailable` 终态消费请求（audit-only，`account_health_current_state` 零写入）。完整契约见 [AI 账户特供快速恢复通道设计](../functions/AI账户特供快速恢复通道设计.md)。
+- 代理相关后台路径随 2026-12-18 关系反转只保留池绑定/有效成员分支：余额自动探测、账号脱敏清理、延迟投影、模型目录与能力探测、授权版本失效等直连 `proxy_profile_id` 分支已清理（无池绑定账户按直连处理，绑定池账户无有效租约时按失败/重试语义处理，不静默回落直连）；后台余额探测输入摘要走 v3 六参，池绑定候选携带租约成员 ID，无绑定保持空串。
 
 ### `maintenance`
 
 - 命令启动后完成一次明确工作并退出，必须支持 dry-run（若命令会写数据）或明确列出影响范围、失败位置和恢复方式。
 - 只能调用共享契约和自己的 maintenance adapter；不能复用 `gateway`/`jobs` 的内部 service。
 - 历史迁移、schema 校验、索引重建和审计/操作日志一致性修复都应有独立命令和报告，不放进常驻定时循环。
+- 当前 schema 契约由 `shared/contracts` 统一声明：`SchemaRevision = 51`、`MinRequiredRevision = SchemaRevision`、业务契约 `business-postgres-gateway-v36`。2026-12-18 代理池关系反转包含两个 `Destructive=true` + `RequiredBeforeStartup=true` 步骤，执行 SQL/DDL 全部收敛在 `internal/directproxymigration` 包（`ImplVersion=1`）：revision 50 `direct-proxy-account-pool-migration`（存量直连代理账户含软删行与家庭 `shared_config` 旧键迁移为共享单成员代理池、写粘性租约，单事务无映射表幂等，Preflight 阻断项 fail-closed）与 revision 51 `accounts-direct-proxy-binding-retirement`（删除 `accounts.proxy_profile_id` 列、互斥 CHECK、外键、索引并重装可用性/代理池 dirty 触发器收敛直连分支；`DestructiveTargets` 仅登记 `juhe_business.accounts.proxy_profile_id` 并由该包导出，`upgrade_steps.go` 与 `print-destructive-targets` 动态引用）。两步仅在 `contract`/`all` 相位执行，`expand` 被前置门禁 blocked；必须在停写/停服窗口一次完成 rev50+rev51 后再启动新版进程（rev51 删列后旧二进制按 contracts v35 清单 fail-fast，rev50 改写家庭 `shared_config` 后即进入旧二进制不兼容窗口）。rev50 会改写账户行/家庭 JSON 并新建池/成员/租约，定向 DROP 目标不覆盖数据改写，因此发布窗必须执行全量整库备份（`JUHE_AI_DEPLOY_FULL_BACKUP=1`）；回滚 = 恢复发布前全量备份 + 旧镜像，不可仅回退镜像。结构定义收敛点与冻结历史触发器保护见 [代理池设计](../functions/代理池设计.md) 与 [升级兼容与迁移账本设计](../functions/升级兼容与迁移账本设计.md) revision 50/51 条目。
 
 ## 4. 并发和任务优先级
 

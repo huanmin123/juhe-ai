@@ -76,7 +76,7 @@ PostgreSQL + Redis 形态最初为高用户量、高请求量部署引入，用�
 
 | PostgreSQL schema | 数据域 | 主要表 |
 | --- | --- | --- |
-| `juhe_business` | 业务库 | 系统账户、会话、供应商、协议与协议档案、账号、分组、路由策略、调度偏好、安全策略、API Key、授权、代理、设置、公告、系统团队、外部来源系统、账户测试任务 / 会话、自定义模型、媒体任务 |
+| `juhe_business` | 业务库 | 系统账户、会话、供应商、协议与协议档案、账号、分组、路由策略、调度偏好、安全策略、API Key、授权、代理、代理池与账户代理租约、设置、公告、系统团队、外部来源系统、账户测试任务 / 会话、自定义模型、媒体任务 |
 | `juhe_dataset` | 数据集域 | 审计事实（`audit_logs` / `audit_log_attempts` / `audit_payload_refs` / `audit_payload_blobs` / `audit_error_groups`）、操作日志四表、`public_api_logs`、运行日志索引历史表（`runtime_logs` / `runtime_log_file_cursors`，2026-11-09 起 F1 索引已下架，仅保留历史行，待生产 DROP）、模型检测三表、`api_key_record_cleanup_targets` |
 | `juhe_usage` | 使用记录域 | `usage_records`（日分区）及其列表索引；原四张 `usage_record_shard_*` 逻辑目录表已随 revision 23 删除 |
 | `juhe_stats` | 统计结果域 | 用量桶、额度窗口、范围窗口、排行、账号质量、`stats_job_state` 等预聚合结果（逐表键与口径见 [统计指标与分层聚合设计](统计指标与分层聚合设计.md)） |
@@ -89,7 +89,7 @@ schema 权威是 maintenance 的 Go DDL（`backend-go/projects/maintenance/inter
 
 ### 存储域边界（承自 SQLite 存储说明 2026-10-25 退役）
 
-- **业务库（`juhe_business`）是恢复的硬边界**，保存可恢复核心业务数据：`system_accounts` / `system_sessions`、`global_settings` / `system_settings`、`vendors` / `models`、`proxy_profiles`、`proxy_pools` / `proxy_pool_members` / `account_proxy_leases`（代理池配置与粘性租约）、`accounts` 及其连接 / 端点模式 / 支持模型 / 入口映射 / 标签 / 测试任务 / 测试会话、`groups` / `group_authorization_settings` / `group_accounts` / `group_account_stats_dirty`、`route_strategies` / `route_strategy_groups`、`scheduling_preferences`、`security_policies`（API Key 安全策略实体，2026-11-07 schema revision 19 随 `api_keys.security_policy_id` 绑定列交付，表形态与调度偏好同构）、`api_keys`、`system_teams` / `system_team_members`、`resource_authorization_*` 三表、`external_integration_sources` / `external_integration_source_tokens`、`announcements` / `announcement_reads`。供应商 / 协议档案的当前清单与约束以 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) 与 [核心功能设计](核心功能设计.md) 为准；代理池表/序列/健康列以 [代理池设计](代理池设计.md) 与 maintenance DDL 为准。`providers`、`provider_protocol_profiles`、`provider_protocol_profile_families`、`protocols`、`protocol_endpoint_families`、`custom_provider_models` 均为历史表：前四类已从 fresh DDL 删除，`protocols`/`protocol_endpoint_families` 无运行时读方、待下一 schema revision 退役。
+- **业务库（`juhe_business`）是恢复的硬边界**，保存可恢复核心业务数据：`system_accounts` / `system_sessions`、`global_settings` / `system_settings`、`vendors` / `models`、`proxy_profiles`、`proxy_pools` / `proxy_pool_members` / `account_proxy_leases`（代理池配置与粘性租约）、`accounts` 及其连接 / 端点模式 / 支持模型 / 入口映射 / 标签 / 测试任务 / 测试会话、`groups` / `group_authorization_settings` / `group_accounts` / `group_account_stats_dirty`、`route_strategies` / `route_strategy_groups`、`scheduling_preferences`、`security_policies`（API Key 安全策略实体，2026-11-07 schema revision 19 随 `api_keys.security_policy_id` 绑定列交付，表形态与调度偏好同构）、`api_keys`、`system_teams` / `system_team_members`、`resource_authorization_*` 三表、`external_integration_sources` / `external_integration_source_tokens`、`announcements` / `announcement_reads`。供应商 / 协议档案的当前清单与约束以 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) 与 [核心功能设计](核心功能设计.md) 为准；代理池表/序列/健康列以 [代理池设计](代理池设计.md) 与 maintenance DDL 为准。2026-12-18 代理池关系反转（revision 50/51）后，账户代理绑定只保留 `accounts.proxy_pool_id`（空 = 直连），`accounts.proxy_profile_id` 列及其 CHECK、外键、索引与直连脏触发器分支已删除，fresh DDL 与升级终态一致；「代理池设计」§4.4/§4.5 的成员与租约约束、账户列表可用性脏标记（`accounts` 行比较 `proxy_pool_id`；`proxy_pools` / `proxy_pool_members` / `account_proxy_leases` 变化及 `proxy_profiles` 关键展示列/进入或离开 `dead` 的变化按绑定账户扇出，统一汇集到 advisory 锁与有界等待）保持不变。`providers`、`provider_protocol_profiles`、`provider_protocol_profile_families`、`protocols`、`protocol_endpoint_families`、`custom_provider_models` 均为历史表：前四类已从 fresh DDL 删除，`protocols`/`protocol_endpoint_families` 无运行时读方、待下一 schema revision 退役。
 - **数据集域与统计结果域是可丢弃、可重建数据**（含使用记录分区、审计 payload blob、日志索引、统计缓存），只有离线取证时才额外停机备份；默认备份只覆盖业务库与部署配置。
 - 运行时代码不做跨 schema 的隐式耦合查询；业务写入归 gateway 唯一 owner，统计结果域写入归 jobs 串行提交，审计 / 操作日志 / 模型检测归各自 owner（运行日志索引已随 F1 下架）（见"队列与消费并发"）。
 - 使用记录列表由 repository 内部有界读取并稳定合并，不做全量精确 `COUNT(*)`；账户名筛选先在业务库解析账户 ID 集合，再以 `account_id IN (...)` 查明细（授权场景解析范围包含授权实例名称、来源账户名称与分组授权来源分组内账户名称，保证被授权用户按来源账户名可命中且不越权）。
@@ -120,7 +120,7 @@ schema 权威是 maintenance 的 Go DDL（`backend-go/projects/maintenance/inter
 
 ### 约束与并发
 
-- 业务唯一约束继续由数据库兜底，例如账号名称、API Key token hash、分组绑定、授权来源等。
+- 业务唯一约束继续由数据库兜底，例如账号名称、API Key token hash、分组绑定、授权来源等；代理池侧继续由 `proxy_pool_members` 主键 `(pool_id, proxy_profile_id)` 与 `UNIQUE (pool_id, priority)`、`account_proxy_leases` 主键及 `(pool_id, proxy_profile_id)` 复合外键兜底（[代理池设计](代理池设计.md) §4）。
 - 管理端幂等仍保留 Redis 防重复提交 + 数据库唯一约束双层保护。
 - PostgreSQL 不存在文件级全局写锁，但仍存在行锁、索引页竞争、连接池耗尽、长事务和 autovacuum 压力；不能把所有队列无限并发。
 - System API 管理端 DB 在途请求默认保留保护阈值：standalone 默认 `64`，performance 默认 `256`，可按高性能部署压测继续调整。（Node 时代截面，现行以 Go gateway 管理面实现为准。）
@@ -153,7 +153,7 @@ juhe-ai:{<namespace>:<域>}:{driver}:{cache-name}:v{version}:{scope}:{key}
 - `{<namespace>:<域>}` 是 Cluster hash tag：同一域的所有键固定同一 slot，域间可分布到不同 slot。域清单集中在 `shared/platform/rediscfg`（circuit、j3b、keymodel、hotquality、clientip、session、runtimecache、ratelimit、callertier、quota、obs、routestate、proxyhealth、inval、realtime、speedfirst、oauth、authstate、settings）。其中 `oauth` 是历史命名空间名，当前承载通用跨进程锁与状态版本键；OAuth 账户、token 刷新与凭据轮换已于 2026-11-30 退场。
 - `oauth` 域的现行契约只保留通用跨进程锁与状态版本：锁键 `juhe-ai:{<namespace>:oauth}:lock:<entity>:<id>` 使用 `SET NX PX` + 随机 token + compare-delete 释放；状态版本键 `juhe-ai:{<namespace>:oauth}:version:state:<account:<id>|apikey:<id>>` 以 INCR + PEXPIRE 单调推进，由读者批量 MGET，序号变化即重载 PG 快照。两者只存锁 token 与整型版本，不写凭据或正文；PG 仍是唯一事实源。原 `lock:oauth-refresh`、`version:account-credentials` 与 OAuth 刷新退避键已随 2026-11-30 账户退场删除。
 - `settings` 域版本键（B5）：`juhe-ai:{<namespace>:settings}:version:settings:sys_admin`，gateway `Update`/`UpdateSection` system 提交后与 jobs 自动覆盖写后 INCR；jobs `jobssettings` 读前比较并清空 60s 键缓存。只存整型版本，不复制设置值；`global_settings` 品牌不纳入。
-- 代理池成员健康投影（C7-R，[代理池设计](代理池设计.md) §7.4）：`juhe-ai:{<namespace>}:proxy-pool:member-health:<proxy_profile_id>`，jobs `proxy-pool-health` 每完成一次可用性探测写 `healthy|degraded|dead`（TTL 5min，刷新覆盖），gateway 请求解析时批量 MGET；缺失/失败回退 PG `proxy_profiles.pool_health_status`。它是独立领域键，**不是** gateway `inval`/`runtimecache` 内部键；jobs 不发布 gateway 失效事件，gateway 也不写该键。代理档案连接变更、成员移除或池删除时 best-effort DEL（失败靠 TTL）。
+- 代理池成员健康投影（C7-R，[代理池设计](代理池设计.md) §7.4）：`juhe-ai:{<namespace>}:proxy-pool:member-health:<proxy_profile_id>`，其中 `<proxy_profile_id>` 是池成员档案 ID（即 `proxy_pool_members.proxy_profile_id`，不是账户绑定列）。jobs `proxy-pool-health` 每完成一次可用性探测写 `healthy|degraded|dead`（TTL 5min，刷新覆盖），gateway 请求解析时批量 MGET；缺失/失败回退 PG `proxy_profiles.pool_health_status`。它是独立领域键，**不是** gateway `inval`/`runtimecache` 内部键；jobs 不发布 gateway 失效事件，gateway 也不写该键。代理档案 `poolIds` 变更触碰所属池（含移出池）并发布池失效；移出成员清理其成员健康键，连接变更重置池健康投影并清理成员健康键，池删除清理对应成员健康键，均为 best-effort DEL（失败靠 TTL）。
 - `circuit` / `keymodel` / `hotquality` 三个域含全局索引与多键原子 Lua，必须单 slot；这是已知容量边界，热点域只能垂直扩容。
 - 跨进程同键必须逐域对齐：gateway 的 normal-route 延迟降级/恢复探针写 `proxyhealth`，jobs 的速度优先恢复读取器必须用 `proxyhealth`（不能再用 `speedfirst`）；gateway 的 policy avoidance 写 `keymodel`，jobs 列表可用性投影读取避让态必须用 `keymodel`，而恢复探针状态仍读 `proxyhealth`。一个读取器不能把两类键合并到同一 namespace，否则会静默读空、把避让账户标成可用。
 - 缓存失效优先递增 domain version，实现常量成本失效，不做全库 `SCAN + DEL`。
@@ -306,7 +306,7 @@ Go 三项目没有 Redis 任务队列（Node 时代的 Redis Streams consumer gr
 
 ## 初始化与数据边界
 
-schema 初始化与默认 seed 由 `juhe-ai-maintenance --ensure-schema / --seed`（`--dsn` 单形态）幂等执行；项目只提供当前 PostgreSQL schema 初始化、默认 seed 和当前运行路径回归，不提供旧结构迁移脚本、启动期自动迁移、双读双写或旧 schema 兼容。历史数据是否保留、如何导入、如何对齐旧结构，由上线窗口在代码库外单独处理，并最终落到当前 schema。
+schema 初始化与默认 seed 由 `juhe-ai-maintenance --ensure-schema / --seed`（`--dsn` 单形态）幂等执行；项目只提供当前 PostgreSQL schema 初始化、默认 seed 和当前运行路径回归，不提供旧结构迁移脚本、启动期自动迁移、双读双写或旧 schema 兼容。历史数据是否保留、如何导入、如何对齐旧结构，由上线窗口在代码库外单独处理，并最终落到当前 schema。当前 schema 形状已收敛到 revision 51 / 业务 schema v36：fresh 初始化直接创建当前形状（账户只含 `proxy_pool_id`），revision 50/51 的存量数据改写与直连代理列退役由 maintenance 一次性升级步骤执行，详见 [升级兼容与迁移账本设计](升级兼容与迁移账本设计.md)。
 
 初始化后必须执行登录、管理 CRUD、网关请求、usage 写入、统计聚合、缓存失效、Redis 重启降级和备份恢复验证；验证不通过时按当前 schema 和当前代码修复，不在运行路径增加旧结构兼容分支。
 
