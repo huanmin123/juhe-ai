@@ -133,13 +133,10 @@ type PatchInput struct {
 	// TestProtocol 是测试协议（camelCase testProtocol）：必须 ∈ 最终支持
 	// 协议集合；更新 accounts.protocol_face 与健康检查三件套。
 	TestProtocol *string
-	// ProxyProfileID mirrors input.proxyProfileId (nullable id tri-state).
-	ProxyProfileID        *string
-	ProxyProfileIDPresent bool
 	// ProxyPoolID mirrors input.proxyPoolId（代理池设计 §8.3，nullable id
-	// tri-state）：缺省 = 不修改、null = 清除（含解除绑定）、值 = 设置/改绑。
-	// 与 ProxyProfileID 互斥（写入面同时非空 400 proxy_target_conflict）；
-	// 绑定/解绑在同一补丁事务内替换/删除粘性租约（§6.1）。
+	// tri-state）：缺省 = 不修改、null = 清除（解除绑定=直连）、值 = 设置/改绑。
+	// 账户只允许绑定代理池，直接代理字段已退役；绑定/解绑在同一补丁事务内
+	// 替换/删除粘性租约（§6.1）。
 	ProxyPoolID        *string
 	ProxyPoolIDPresent bool
 	// GroupID mirrors input.groupId (required non-empty string when present).
@@ -192,7 +189,7 @@ func familyChildBaselineFieldMessage(input PatchInput) string {
 		return "子账户模型别名由父账户统一维护，请编辑父账户"
 	case input.HealthCheckModel != nil:
 		return "子账户检查模型由父账户统一维护，请编辑父账户"
-	case input.ProxyProfileIDPresent || input.ProxyPoolIDPresent:
+	case input.ProxyPoolIDPresent:
 		return "子账户代理配置由父账户统一维护，请编辑父账户"
 	case input.TagsPresent:
 		return "子账户标签由父账户统一维护，请编辑父账户"
@@ -233,7 +230,7 @@ func authorizedInstanceSourceFieldMessage(input PatchInput) string {
 		return "授权实例的模型映射只读跟随来源账户"
 	case input.HealthCheckModel != nil:
 		return "授权实例的健康检查配置只读跟随来源账户"
-	case input.ProxyProfileIDPresent || input.ProxyPoolIDPresent:
+	case input.ProxyPoolIDPresent:
 		return "授权实例的代理配置只读跟随来源账户"
 	case input.AccountExpiresAtPresent:
 		return "授权实例的账户到期时间只读跟随来源账户"
@@ -315,8 +312,6 @@ func accountPatchChangeLabel(field string) string {
 		return "模型映射"
 	case "tags":
 		return "标签"
-	case "proxyProfileId":
-		return "代理"
 	case "proxyPoolId":
 		return "代理池"
 	case "schedulable":
@@ -431,7 +426,6 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 		protocolCode              string
 		protocolVersion           string
 		clientCompatibility       string
-		proxyProfileID            sql.NullString
 		proxyPoolID               sql.NullString
 		balanceQueryEnabled       int
 		balanceQueryConfigJSON    string
@@ -494,7 +488,6 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 			COALESCE(accounts.connection_driver_code, '') AS connection_driver_code,
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version, '' AS client_compatibility,
-			accounts.proxy_profile_id,
 			accounts.proxy_pool_id,
 			accounts.balance_query_enabled, accounts.balance_query_config_json,
 			accounts.balance_query_next_refresh_at,
@@ -522,7 +515,7 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 		&row.healthCheckConnectionID, &row.currentHealthCheckPreset, &row.currentBaseURL, &row.providerCode,
 		&row.connectionDriverCode,
 		&row.protocolCode, &row.protocolVersion,
-		&row.clientCompatibility, &row.proxyProfileID, &row.proxyPoolID, &row.balanceQueryEnabled,
+		&row.clientCompatibility, &row.proxyPoolID, &row.balanceQueryEnabled,
 		&row.balanceQueryConfigJSON, &row.balanceQueryNextRefreshAt, &row.temporaryProbeEnabled,
 		&row.nextHealthCheckAt,
 		&row.lastHealthCheckAt, &row.lastHealthSuccessAt, &row.healthCheckFailureCount,
@@ -934,24 +927,13 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 		}
 	}
 
-	// Proxy profile / proxy pool（代理池设计 §8.3）：各自 nullable id tri-state
-	//（缺省 = 不修改、null = 清除该目标、值 = 设置），两者互斥（写入面同时
-	// 非空 400 proxy_target_conflict）。设置目标必须解析到 enabled 的代理/池；
+	// 代理池（代理池设计 §8.3）：nullable id tri-state（缺省 = 不修改、
+	// null = 清除绑定=直连、值 = 设置）。设置目标必须解析到 enabled 的池；
 	// 池绑定/解绑在同一补丁事务内替换/删除粘性租约（§6.1，锁序 池→账户，
-	// 池行 FOR UPDATE 先于下方 accounts UPDATE）；直接代理绑定不得残留租约。
-	// 计入连接面变化（connectionChanged）与余额身份（§10.3）。
-	profileSubmitted := false
+	// 池行 FOR UPDATE 先于下方 accounts UPDATE）。账户仅支持绑定代理池，
+	// 直接代理字段已退役。计入连接面变化（connectionChanged）与余额身份（§10.3）。
 	poolSubmitted := false
-	var requestedProfile *string
 	var requestedPool *string
-	if input.ProxyProfileIDPresent && input.ProxyProfileID != nil {
-		trimmed := strings.TrimSpace(*input.ProxyProfileID)
-		if trimmed == "" {
-			return nil, &ValidationError{Message: "代理配置无效"}
-		}
-		requestedProfile = &trimmed
-		profileSubmitted = true
-	}
 	if input.ProxyPoolIDPresent && input.ProxyPoolID != nil {
 		trimmed := strings.TrimSpace(*input.ProxyPoolID)
 		if trimmed == "" {
@@ -960,13 +942,10 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 		requestedPool = &trimmed
 		poolSubmitted = true
 	}
-	if profileSubmitted && poolSubmitted {
-		return nil, proxyTargetConflictError()
-	}
 	// proxyLeasePlan 汇总本次补丁的租约动作（在 accounts UPDATE 之后执行，
 	// 届时账户行已持有锁且 proxy_pool_id 列已是新值）：
 	//   assign = 绑定/改绑池（写/替换租约，reason=pool_reassigned）
-	//   clear  = 解绑/改走直接代理（删除租约；直接代理不残留租约）
+	//   clear  = 解绑（删除租约；无绑定=直连）
 	proxyLeaseAction := ""
 	proxyLeasePoolID := ""
 	proxyLeaseMember := ""
@@ -991,53 +970,10 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 			addChange("proxyPoolId", nullPtrString(row.proxyPoolID), nullPtrString(next))
 			sets = append(sets, "proxy_pool_id = ?")
 			setArgs = append(setArgs, next)
-			if row.proxyProfileID.Valid && row.proxyProfileID.String != "" {
-				// 至多一个非空（§4.4 CHECK）：改绑池清除既有直接代理。
-				sets = append(sets, "proxy_profile_id = NULL")
-			}
-		}
-	case profileSubmitted:
-		changed := !row.proxyProfileID.Valid || row.proxyProfileID.String != *requestedProfile
-		if changed {
-			enabled, err := s.resolveEnabledProxyProfile(ctx, tx, *requestedProfile)
-			if err != nil {
-				return nil, err
-			}
-			if !enabled {
-				return nil, &ValidationError{Message: "代理不存在或已停用，请选择一个已启用的代理"}
-			}
-			// 直接代理绑定不得残留池租约（协调人约束 + §4.3/§6.5）：改绑
-			// 直接代理时删除既有租约并清空池列。
-			proxyChanged = true
-			addChange("proxyProfileId", nullPtrString(row.proxyProfileID),
-				nullPtrString(sql.NullString{String: *requestedProfile, Valid: true}))
-			sets = append(sets, "proxy_profile_id = ?")
-			setArgs = append(setArgs, sql.NullString{String: *requestedProfile, Valid: true})
-			if row.proxyPoolID.Valid && row.proxyPoolID.String != "" {
-				proxyLeaseAction = "clear"
-				sets = append(sets, "proxy_pool_id = NULL")
-			}
-		}
-	case input.ProxyProfileIDPresent:
-		// proxyProfileId:null = 清除直接代理（旧三态行为）；若同时提交
-		// proxyPoolId:null，则两列一起解除绑定（§8.3）。非空值已在
-		// profileSubmitted 分支处理。
-		if row.proxyProfileID.Valid && row.proxyProfileID.String != "" {
-			proxyChanged = true
-			addChange("proxyProfileId", nullPtrString(row.proxyProfileID), nil)
-			sets = append(sets, "proxy_profile_id = NULL")
-		}
-		if input.ProxyPoolIDPresent {
-			if row.proxyPoolID.Valid && row.proxyPoolID.String != "" {
-				proxyLeaseAction = "clear"
-				proxyChanged = true
-				addChange("proxyPoolId", nullPtrString(row.proxyPoolID), nil)
-				sets = append(sets, "proxy_pool_id = NULL")
-			}
 		}
 	case input.ProxyPoolIDPresent:
-		// proxyPoolId:null = 清除该目标（与 proxyProfileId:null 同时提交 =
-		// 解除绑定，§8.3）。行内无池绑定时为幂等 no-op。
+		// proxyPoolId:null = 清除绑定（无绑定=直连）。行内无池绑定时为幂等
+		// no-op。
 		if row.proxyPoolID.Valid && row.proxyPoolID.String != "" {
 			proxyLeaseAction = "clear"
 			proxyChanged = true
@@ -1879,8 +1815,8 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 	// the capability boundary, writes the enabled flag plus the normalized
 	// config and refreshes the next-refresh generation when the balance
 	// identity changed. balanceRelevant（归档 :712-717）还包括代理切换
-	// （currentProxyProfileId !== nextProxyProfileId → proxyChanged）：代理
-	// 属于余额身份的一部分（identity 比较含 proxyProfileId），纯代理切换也要
+	// （currentProxyPoolId !== nextProxyPoolId → proxyChanged）：代理池绑定
+	// 属于余额身份的一部分（identity 比较含 proxyPoolId），纯代理池切换也要
 	// 重验能力边界并把启用账户的 next_refresh_at 提前到当下。Node rides
 	// nextCredentials, falling back to the decrypted current credentials
 	// (accountManagementPatchNeedsCredentials 含 balance 字段)，所以余额相关
@@ -1926,14 +1862,6 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 		if enabled && nextBalanceConfig == nil {
 			return nil, &ValidationError{Message: "开启上游余额查询时必须选择查询类型"}
 		}
-		nextProxyProfileID := row.proxyProfileID.String
-		if input.ProxyProfileIDPresent {
-			if input.ProxyProfileID == nil {
-				nextProxyProfileID = ""
-			} else {
-				nextProxyProfileID = strings.TrimSpace(*input.ProxyProfileID)
-			}
-		}
 		// 代理池设计 §10.3：池绑定参与余额身份；池列变化重置刷新代次。
 		nextProxyPoolID := row.proxyPoolID.String
 		if input.ProxyPoolIDPresent {
@@ -1943,19 +1871,15 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 				nextProxyPoolID = strings.TrimSpace(*input.ProxyPoolID)
 			}
 		}
-		nextProxyValue := any(nil)
-		if nextProxyProfileID != "" {
-			nextProxyValue = nextProxyProfileID
-		}
 		nextProxyPoolValue := any(nil)
 		if nextProxyPoolID != "" {
 			nextProxyPoolValue = nextProxyPoolID
 		}
 		identityChanged := !balanceIdentityEqual(
 			s.balanceIdentityValue(row.balanceQueryEnabled == 1, currentBalanceConfig, row.providerCode,
-				currentCredentialsForBalance, row.proxyProfileID.String, row.proxyPoolID.String),
+				currentCredentialsForBalance, row.proxyPoolID.String),
 			s.balanceIdentityValue(enabled, nextBalanceConfig, row.providerCode,
-				currentCredentialsForBalance, nextProxyValue, nextProxyPoolValue),
+				currentCredentialsForBalance, nextProxyPoolValue),
 		)
 		if identityChanged {
 			balanceIdentityChangedFlag = true
@@ -2148,9 +2072,9 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 	// 代理池粘性租约替换/删除（代理池设计 §6.1「账户 PATCH 改绑池」）：账户
 	// UPDATE 与租约写入同一事务。assign = 绑定/改绑池（reason=pool_reassigned，
 	// generation 取共享序列；健康全 dead 时 proxyLeaseMember 为空——绑定生效
-	// 无租约，首次请求解析补租约）；clear = 解绑/改走直接代理（删除租约，
-	// 直接代理绑定不残留租约）。池行锁已在上方变更探测段获取（锁序
-	// 池→账户→租约）；assign 助手内的重入加锁为同事务 no-op。
+	// 无租约，首次请求解析补租约）；clear = 解绑（删除租约；无绑定=直连）。
+	// 池行锁已在上方变更探测段获取（锁序 池→账户→租约）；assign 助手内的
+	// 重入加锁为同事务 no-op。
 	switch proxyLeaseAction {
 	case "assign":
 		if proxyLeaseMember != "" {
@@ -2889,7 +2813,7 @@ func parseStoredBalanceConfig(raw string) (map[string]any, error) {
 // proxyPoolID 是代理池设计 §10.3 的池绑定维度：池绑定/改绑改变有效出口，
 // 身份比较必须包含配置池 ID（租约成员迁移的代次重置由余额读面承载，本写面
 // 以配置绑定参与身份，任何池列变化都会重置刷新代次）。
-func (s *Store) balanceIdentityValue(enabled bool, config map[string]any, providerCode string, credentials Credentials, proxyProfileID any, proxyPoolID any) map[string]any {
+func (s *Store) balanceIdentityValue(enabled bool, config map[string]any, providerCode string, credentials Credentials, proxyPoolID any) map[string]any {
 	fingerprints := []any{}
 	for _, key := range EffectiveAccountApiKeys(credentials) {
 		fingerprints = append(fingerprints, s.balanceAPIKeyFingerprint(key))
@@ -2903,9 +2827,6 @@ func (s *Store) balanceIdentityValue(enabled bool, config map[string]any, provid
 		identity["normalizedConfig"] = config
 	}
 	identity["normalizedBaseUrl"] = normalizedBalanceBaseURL(credentials["base_url"])
-	if text, ok := proxyProfileID.(string); ok && strings.TrimSpace(text) != "" {
-		identity["proxyProfileId"] = strings.TrimSpace(text)
-	}
 	if text, ok := proxyPoolID.(string); ok && strings.TrimSpace(text) != "" {
 		identity["proxyPoolId"] = strings.TrimSpace(text)
 	}
@@ -2953,7 +2874,6 @@ func patchHasMixedEditField(input PatchInput) bool {
 		input.AccountExpiresAtPresent ||
 		input.AvailabilitySchedulePresent ||
 		input.ModelMappingsPresent ||
-		input.ProxyProfileIDPresent ||
 		input.ProxyPoolIDPresent ||
 		input.GroupIDPresent ||
 		input.BalanceQueryEnabled != nil ||

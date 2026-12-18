@@ -400,19 +400,14 @@ func TestW1XSelectorResourceAccessorsTable(t *testing.T) {
 		ProtocolVersion:              sql.NullString{String: "v1", Valid: true},
 		CredentialsEncrypted:         sql.NullString{String: "creds", Valid: true},
 		ConcurrencyLimit:             7,
-		ProxyProfileID:               sql.NullString{String: "px-1", Valid: true},
 		ResourceAccountID:            sql.NullString{String: "w1x-res", Valid: true},
 		ResourceProtocolCode:         sql.NullString{String: "responses", Valid: true},
 		ResourceProtocolVersion:      sql.NullString{String: "v2", Valid: true},
 		ResourceCredentialsEncrypted: sql.NullString{String: "res-creds", Valid: true},
-		ResourceProxyProfileID:       sql.NullString{String: "px-res", Valid: true},
 		ResourceConcurrencyLimit:     sql.NullInt64{Int64: 3, Valid: true},
 	}
 	if got := row.resourceAccountID(); got != "w1x-res" {
 		t.Fatalf("resourceAccountID = %q", got)
-	}
-	if got := row.resourceProxyProfileID(); got != "px-res" {
-		t.Fatalf("resourceProxyProfileID = %q", got)
 	}
 	// B4 W2：resourceProviderCode 过渡读取已删除（vendor 域断言见 resourceVendorCode 用例）。
 	if got := row.resourceVendorCode(); got != "" {
@@ -435,13 +430,9 @@ func TestW1XSelectorResourceAccessorsTable(t *testing.T) {
 	fallback := &chainCandidateRow{ID: "w1x-fb", ConcurrencyLimit: 9,
 		ProtocolCode:         sql.NullString{String: "chat", Valid: true},
 		ProtocolVersion:      sql.NullString{String: "v1", Valid: true},
-		CredentialsEncrypted: sql.NullString{String: "creds", Valid: true},
-		ProxyProfileID:       sql.NullString{String: "px-1", Valid: true}}
+		CredentialsEncrypted: sql.NullString{String: "creds", Valid: true}}
 	if got := fallback.resourceAccountID(); got != "w1x-fb" {
 		t.Fatalf("回退 resourceAccountID = %q", got)
-	}
-	if got := fallback.resourceProxyProfileID(); got != "px-1" {
-		t.Fatalf("回退 resourceProxyProfileID = %q", got)
 	}
 	if got := fallback.resourceProtocolCode(); got != "chat" {
 		t.Fatalf("回退 resourceProtocolCode = %q", got)
@@ -454,10 +445,6 @@ func TestW1XSelectorResourceAccessorsTable(t *testing.T) {
 	}
 	if got := fallback.resourceConcurrencyLimit(); got != 9 {
 		t.Fatalf("回退 resourceConcurrencyLimit = %d", got)
-	}
-	// ProxyProfileID 也缺失时空串兜底。
-	if got := (&chainCandidateRow{ID: "w1x-none"}).resourceProxyProfileID(); got != "" {
-		t.Fatalf("全缺失 resourceProxyProfileID = %q", got)
 	}
 }
 

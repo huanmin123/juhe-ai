@@ -127,11 +127,12 @@ func TestW14BExportFiltersAndProxyRef(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 	ctx := context.Background()
-	now := "2026-09-17T00:00:00.000Z"
 
-	// 两个账户共享同一代理（引用复用臂）+ 一个绑定缺失代理。
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-		VALUES ('proxy-w14b-sh', ?, 'w14b-sh-proxy', 'http', '127.0.0.1', 8080, true, ?, ?)`, adminID, now, now)
+	// 两个账户共享同一代理池（引用复用臂）+ 一个绑定缺失代理池。
+	seedProxyPoolFixture(t, env, adminID, "prof-w14b-sh", "w14b-sh-proxy", true, "", "pool-w14b-sh", "w14b-sh-pool", "round_robin", true, true, 0, 1)
+	// 夹具模拟历史脏数据（账户绑定不存在的池）：生产 FK 阻止该形态，测试库
+	// 拆除 FK 以覆盖导出对缺失池的静默跳过分支。
+	env.exec(t, `ALTER TABLE juhe_business.accounts DROP CONSTRAINT IF EXISTS accounts_proxy_pool_id_fkey`)
 	for _, item := range []struct{ id, name string }{{"acc-w14b-e1", "w14b-e1"}, {"acc-w14b-e2", "w14b-e2"}, {"acc-w14b-e3", "w14b-e3"}} {
 		sealed, err := EncryptJSON(testSecret, Credentials{"api_key": "sk-" + item.id, "base_url": "https://api.openai.com/v1"})
 		if err != nil {
@@ -140,11 +141,11 @@ func TestW14BExportFiltersAndProxyRef(t *testing.T) {
 		env.seedExportableAccount(t, item.id, adminID, item.name, "active")
 		env.exec(t, `UPDATE accounts SET credentials_encrypted = ? WHERE id = ?`, sealed, item.id)
 	}
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w14b-sh' WHERE id IN ('acc-w14b-e1','acc-w14b-e2')`)
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w14b-gone' WHERE id = 'acc-w14b-e3'`)
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-w14b-sh' WHERE id IN ('acc-w14b-e1','acc-w14b-e2')`)
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-w14b-gone' WHERE id = 'acc-w14b-e3'`)
 
 	// 过滤收集：keyword 命中前两个；模型系列前缀（gpt，替代退役 providerCode）
-	// 命中全部 gpt-4o-mini 支持项行；共享代理只导出一份引用。
+	// 命中全部 gpt-4o-mini 支持项行；共享池只导出一份池明细，直连代理段恒空。
 	ids, err := env.store.CollectExportIDs(ctx, map[string]any{"keyword": "w14b-e", "modelPrefix": "gpt", "type": "api_key", "status": "active"}, scope)
 	if err != nil {
 		t.Fatalf("导出收集应成功：%v", err)
@@ -156,11 +157,14 @@ func TestW14BExportFiltersAndProxyRef(t *testing.T) {
 	if err != nil {
 		t.Fatalf("导出应成功：%v", err)
 	}
-	if len(result.Document.Proxies) != 1 {
-		t.Fatalf("共享代理应合并为一项：%+v", result.Document.Proxies)
+	if len(result.Document.Proxies) != 0 {
+		t.Fatalf("直连代理段不应导出：%+v", result.Document.Proxies)
 	}
-	// 绑定缺失代理：引用臂（占位或错误，按实现至少不崩溃并保留两个成功项）。
-	if len(result.Document.Accounts) < 2 {
+	if len(result.Document.ProxyPools) != 1 || result.Document.ProxyPools[0].Ref != "proxy-pool-pool-w14b-sh" {
+		t.Fatalf("共享池应合并为一项：%+v", result.Document.ProxyPools)
+	}
+	// 绑定缺失代理池：仅输出引用（池明细静默跳过），保留全部账户项。
+	if len(result.Document.Accounts) < 3 {
 		t.Fatalf("导出账户数不符：%d", len(result.Document.Accounts))
 	}
 	// exportFiltersOptions 纯函数分支（all/sorts/tagIds；modelPrefix 的 "all"

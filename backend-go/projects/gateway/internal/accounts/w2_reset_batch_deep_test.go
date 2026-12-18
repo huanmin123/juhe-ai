@@ -155,7 +155,7 @@ func TestW2RuntimeResetOwnerDeepBranches(t *testing.T) {
 func TestW2BatchScheduleAndDispatchOutbox(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
-	seedImportProxy(t, env, "pp-batch2", adminID, "批量代理二")
+	seedProxyPoolFixture(t, env, adminID, "pp-batch2", "批量代理二", true, "", "pool-batch2", "批量池二", "round_robin", true, true, 0, 1)
 	first, second, rev1, rev2 := w2BatchAccounts(t, env, adminID)
 
 	// 时间表变更：写入 schedule JSON 与下一次检查时间。
@@ -198,18 +198,18 @@ func TestW2BatchScheduleAndDispatchOutbox(t *testing.T) {
 		t.Fatalf("相同时间表应无变化：%v", result.ChangedFields)
 	}
 
-	// 代理变更触发 dispatch revision outbox 事件行。
+	// 代理池变更触发 dispatch revision outbox 事件行。
 	env.exec(t, `DELETE FROM account_circuit_outbox`)
 	input = BatchUpdateInput{
 		Targets: []BatchUpdateTarget{{AccountID: first, ConfigRevision: revision(first)}, {AccountID: second, ConfigRevision: revision(second)}},
-		Updates: w2EnabledFields(map[string]any{"proxyProfileId": "pp-batch2"}),
+		Updates: w2EnabledFields(map[string]any{"proxyPoolId": "pool-batch2"}),
 	}
 	result, err = w2BatchUpdate(t, env, adminID, input)
 	if err != nil {
-		t.Fatalf("代理批量失败：%v", err)
+		t.Fatalf("代理池批量失败：%v", err)
 	}
-	if !strings.Contains(strings.Join(result.ChangedFields, ","), "proxyProfileId") {
-		t.Fatalf("代理未列入变更：%v", result.ChangedFields)
+	if !strings.Contains(strings.Join(result.ChangedFields, ","), "proxyPoolId") {
+		t.Fatalf("代理池未列入变更：%v", result.ChangedFields)
 	}
 	// dispatch revision 前进（代理属于网关运行时相关字段）。
 	dispatchRevision := env.queryCell(t, `SELECT dispatch_revision FROM accounts WHERE id = ?`, first)

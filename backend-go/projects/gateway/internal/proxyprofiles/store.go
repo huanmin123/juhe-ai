@@ -10,7 +10,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -23,11 +22,6 @@ const (
 	// 池健康投影重置值（代理池设计 §6.2）：连接变更后旧检测事实作废。
 	poolHealthResetStatus = "unknown"
 	poolHealthResetStreak = 0
-)
-
-const (
-	proxyUsagePreviewLimit = 3
-	proxyUsageWindowLimit  = proxyUsagePreviewLimit + 1
 )
 
 // Typed failures rendered by the route layer.
@@ -59,26 +53,28 @@ type DuplicateNameError struct{ Name string }
 
 func (e *DuplicateNameError) Error() string { return "代理名称已存在：" + e.Name }
 
-// InUseError mirrors ProxyInUseError.
-type InUseError struct {
-	AccountCount             int
-	AccountNames             []string
-	AccountCountIsLowerBound bool
-}
+// PoolMemberInvalidError mirrors the D1 poolIds validation failure: 400
+// code proxy_pool_member_invalid with the shared 代理参数无效 message
+// (malformed array, blank/non-string id, duplicate id).
+type PoolMemberInvalidError struct{}
 
-func (e *InUseError) Error() string {
-	names := ""
-	if len(e.AccountNames) > 0 {
-		names = "：" + strings.Join(e.AccountNames, "、")
-		if e.AccountCountIsLowerBound || e.AccountCount > len(e.AccountNames) {
-			names += " 等"
-		}
-	}
-	countText := fmt.Sprintf("%d", e.AccountCount)
-	if e.AccountCountIsLowerBound {
-		countText = fmt.Sprintf("至少 %d", e.AccountCount)
-	}
-	return fmt.Sprintf("这个代理仍被 %s 个账户使用，请先在账户管理中解绑或改绑后再删除%s", countText, names)
+func (e *PoolMemberInvalidError) ErrorCode() string { return "proxy_pool_member_invalid" }
+func (e *PoolMemberInvalidError) Error() string     { return "代理参数无效" }
+
+// PoolNotFoundError mirrors the D1 poolIds existence failure: 400 code
+// proxy_pool_not_found / 所属代理池不存在.
+type PoolNotFoundError struct{}
+
+func (e *PoolNotFoundError) ErrorCode() string { return "proxy_pool_not_found" }
+func (e *PoolNotFoundError) Error() string     { return "所属代理池不存在" }
+
+// PoolMemberLimitError mirrors the D1 per-pool member limit failure: 400 code
+// proxy_pool_member_limit / 代理池成员数量超出上限（最多 50 个）.
+type PoolMemberLimitError struct{}
+
+func (e *PoolMemberLimitError) ErrorCode() string { return "proxy_pool_member_limit" }
+func (e *PoolMemberLimitError) Error() string {
+	return "代理池成员数量超出上限（最多 50 个）"
 }
 
 // PoolMemberReferenceError mirrors the 代理池设计 §8.6
@@ -158,6 +154,15 @@ func (s *Store) notifyRuntimeUpdated() {
 	s.inval.Invalidate(inval.TopicGatewayRuntime, "proxy_profile_updated")
 }
 
+// notifyPoolRuntimeUpdated publishes proxy_pool_updated when a profile write
+// touched member rows/pool rows (D1 失效：触碰池时同时发池失效).
+func (s *Store) notifyPoolRuntimeUpdated() {
+	if s.inval == nil {
+		return
+	}
+	s.inval.Invalidate(inval.TopicGatewayRuntime, "proxy_pool_updated")
+}
+
 // resetMemberHealth deletes the shared Redis member-health key best-effort
 // (§6.2)：失败只告警（实现方负责），键最多保留到 TTL 过期，gateway 期间回退
 // PG pool_health_* 事实源。
@@ -198,23 +203,32 @@ func itoa(value int) string {
 	return digits
 }
 
+// PoolSummary is the profile's 所属代理池 projection (D1): id/name/enabled
+// only, ordered by pool name.
+type PoolSummary struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+}
+
 // ProfileSummary mirrors ProxyProfileSummary.
 type ProfileSummary struct {
-	ID              string  `json:"id"`
-	Name            string  `json:"name"`
-	Description     *string `json:"description,omitempty"`
-	Type            string  `json:"type"`
-	Host            string  `json:"host"`
-	Port            int     `json:"port"`
-	Username        *string `json:"username,omitempty"`
-	Enabled         bool    `json:"enabled"`
-	TestStatus      string  `json:"testStatus"`
-	LatencyMs       *int64  `json:"latencyMs,omitempty"`
-	OutboundIp      *string `json:"outboundIp,omitempty"`
-	OutboundRegion  *string `json:"outboundRegion,omitempty"`
-	LastTestMessage *string `json:"lastTestMessage,omitempty"`
-	LastTestedAt    *string `json:"lastTestedAt,omitempty"`
-	UpdatedAt       string  `json:"updatedAt"`
+	ID              string        `json:"id"`
+	Name            string        `json:"name"`
+	Description     *string       `json:"description,omitempty"`
+	Type            string        `json:"type"`
+	Host            string        `json:"host"`
+	Port            int           `json:"port"`
+	Username        *string       `json:"username,omitempty"`
+	Enabled         bool          `json:"enabled"`
+	TestStatus      string        `json:"testStatus"`
+	LatencyMs       *int64        `json:"latencyMs,omitempty"`
+	OutboundIp      *string       `json:"outboundIp,omitempty"`
+	OutboundRegion  *string       `json:"outboundRegion,omitempty"`
+	LastTestMessage *string       `json:"lastTestMessage,omitempty"`
+	LastTestedAt    *string       `json:"lastTestedAt,omitempty"`
+	UpdatedAt       string        `json:"updatedAt"`
+	Pools           []PoolSummary `json:"pools"`
 }
 
 // ListResult mirrors ProxyProfileListResult.
@@ -226,26 +240,22 @@ type ListResult struct {
 	PageSize int              `json:"pageSize"`
 }
 
-// OptionSummary mirrors ProxyProfileOptionSummary plus the 代理池设计 §8.2
-// kind discriminator. Profile items keep the legacy id/name/type/enabled
-// shape (kind added additively); pool items omit type and carry the pool
-// counts — never members, host, port or credentials.
+// OptionSummary is the 代理池设计 §8.2 pool-only option item (D3): the
+// profile arm was retired with the relation inversion. Fields:
+// id/name/kind/enabled/memberCount/assignableMemberCount — never members,
+// type, host, port or credentials.
 type OptionSummary struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Kind    string `json:"kind"`
-	Type    string `json:"type,omitempty"`
-	Enabled bool   `json:"enabled"`
-	// Pool-only fields (nil/omitted on profile items).
-	MemberCount           *int `json:"memberCount,omitempty"`
-	AssignableMemberCount *int `json:"assignableMemberCount,omitempty"`
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Kind                  string `json:"kind"`
+	Enabled               bool   `json:"enabled"`
+	MemberCount           *int   `json:"memberCount,omitempty"`
+	AssignableMemberCount *int   `json:"assignableMemberCount,omitempty"`
 }
 
-// Option kinds for the shared account-form dropdown (§8.2).
-const (
-	OptionKindProfile = "profile"
-	OptionKindPool    = "pool"
-)
+// OptionKindPool is the only option kind served by GET /proxies/options
+// after D3 (profile arm deleted).
+const OptionKindPool = "pool"
 
 // isProxyNameDuplicate mirrors isDuplicateProxyNameError: Node matches the
 // unique index names surfaced by better-sqlite3/pg; the Go drivers report

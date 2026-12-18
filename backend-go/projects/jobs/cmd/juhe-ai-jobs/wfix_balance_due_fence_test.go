@@ -228,7 +228,7 @@ func (c *fenceRecorderConn) ExecContext(_ context.Context, query string, args []
 
 func (c *fenceRecorderConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	c.rec.capture(query, args)
-	return &fenceEmptyRows{columns: []string{"id", "system_account_id", "dispatch_revision", "config_revision", "credentials_encrypted", "balance_query_next_refresh_at", "proxy_profile_id"}}, nil
+	return &fenceEmptyRows{columns: []string{"id", "system_account_id", "dispatch_revision", "config_revision", "credentials_encrypted", "balance_query_next_refresh_at", "proxy_pool_id"}}, nil
 }
 
 func (c *fenceRecorderConn) CheckNamedValue(value *driver.NamedValue) error {

@@ -92,26 +92,27 @@ type PrecheckSummaryMapper struct {
 // assembles (the domain-owned effective availability/presentation is applied
 // by the hook above).
 type PrecheckAccountSummary struct {
-	ID                           string
-	SystemAccountID              string
-	OwnerSystemAccountID         string
-	ProviderCode                 string
-	ProviderProtocolProfileID    string
-	ProtocolCode                 string
-	ProtocolVersion              string
-	Name                         string
-	Credentials                  map[string]any
-	Status                       string
-	ConcurrencyLimit             int
-	CurrentConcurrency           int
-	Priority                     int
-	SuperPriorityEnabled         bool
-	FallbackEnabled              bool
-	ClientCompatibility          string
-	SupportedModels              []string
-	ModelMappings                []gatewayruntimecache.AccountModelMapping
-	HealthCheckModel             string
-	HealthCheckEndpointMode      string
+	ID                        string
+	SystemAccountID           string
+	OwnerSystemAccountID      string
+	ProviderCode              string
+	ProviderProtocolProfileID string
+	ProtocolCode              string
+	ProtocolVersion           string
+	Name                      string
+	Credentials               map[string]any
+	Status                    string
+	ConcurrencyLimit          int
+	CurrentConcurrency        int
+	Priority                  int
+	SuperPriorityEnabled      bool
+	FallbackEnabled           bool
+	ClientCompatibility       string
+	SupportedModels           []string
+	ModelMappings             []gatewayruntimecache.AccountModelMapping
+	HealthCheckModel          string
+	HealthCheckEndpointMode   string
+	// ProxyProfileID 是账户当前有效代理成员档案 id（池绑定账户写入；无绑定直连为空）。
 	ProxyProfileID               string
 	Schedulable                  bool
 	CooldownUntil                string

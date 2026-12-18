@@ -2,14 +2,15 @@ package proxypools
 
 // HTTP surface of the pool family (代理池设计 §8.1，全部 admin：
 //
-//	GET    /__aisys__/api/proxy-pools/member-options (requireAdmin; 注册在 /{id} 之前)
 //	GET    /__aisys__/api/proxy-pools                (requireAdmin)
 //	POST   /__aisys__/api/proxy-pools                (requireAdmin + mutation guard proxy-pools.create)
 //	GET    /__aisys__/api/proxy-pools/{id}           (requireAdmin)
 //	PATCH  /__aisys__/api/proxy-pools/{id}           (requireAdmin)
 //	DELETE /__aisys__/api/proxy-pools/{id}           (requireAdmin)
 //
-// 池全局可见（C6 A）：不按 system_account_id 过滤，该列只作创建者审计。
+// member-options 已于 2026-12-18 关系反转退役删除（D4）：成员入口改为代理
+// 档案 poolIds；池编辑器保留成员表调属性/移除。池全局可见（C6 A）：不按
+// system_account_id 过滤，该列只作创建者审计。
 
 import (
 	"encoding/json"
@@ -17,8 +18,6 @@ import (
 	"math"
 	"math/big"
 	"net/http"
-	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,13 +26,9 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 )
 
-// Mount wires the pool route family. member-options registers before the
-// /{id} routes per §8.1 so the literal path is never captured as a pool id.
+// Mount wires the pool route family.
 func Mount(k *kernel.Kernel, deps *authsys.Deps, store *Store, sink authsys.OperationLogSink) {
 	prefix := "/__aisys__/api"
-	k.Register("GET "+prefix+"/proxy-pools/member-options", deps.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		memberOptionsHandler(w, r, store)
-	})))
 	k.Register("GET "+prefix+"/proxy-pools", deps.RequireAdmin(http.HandlerFunc(listHandler(store))))
 	k.Register("POST "+prefix+"/proxy-pools", deps.RequireAdmin(kernel.MutationGuardMiddleware(kernel.MutationGuardOptions{
 		OperationKey: "proxy-pools.create",
@@ -94,84 +89,8 @@ func membersFingerprint(value any) []map[string]any {
 }
 
 // ---------------------------------------------------------------------------
-// GET /member-options
+// GET / (paged list)
 // ---------------------------------------------------------------------------
-
-func memberOptionsHandler(w http.ResponseWriter, r *http.Request, store *Store) {
-	values := r.URL.Query()
-	selectedIds, badRequest := parseSelectedMemberOptionIds(values)
-	if badRequest != "" {
-		kernel.WriteBadRequest(w, badRequest)
-		return
-	}
-	limitValue, hasLimit := integerQueryValue(values.Get("limit"))
-	limit := optionLimitValue(limitValue, hasLimit)
-	options, err := store.ListMemberOptions(r.Context(), strings.TrimSpace(values.Get("keyword")), limit, selectedIds)
-	if err != nil {
-		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
-		return
-	}
-	kernel.WriteOK(w, options, "")
-}
-
-// parseSelectedMemberOptionIds mirrors parseSelectedProxyOptionIds
-// (proxyprofiles): only selectedIds / selectedIds[] keys, scalar strings
-// without commas, deduped, sorted, max 20.
-func parseSelectedMemberOptionIds(values url.Values) ([]string, string) {
-	for key := range values {
-		if key == "selectedIds" || key == "selectedIds[]" {
-			continue
-		}
-		if strings.HasPrefix(key, "selectedIds[") {
-			return nil, "代理池成员选项 selectedIds 无效"
-		}
-	}
-	rawValues := []string{}
-	rawValues = append(rawValues, values["selectedIds"]...)
-	rawValues = append(rawValues, values["selectedIds[]"]...)
-	if len(rawValues) == 0 {
-		return nil, ""
-	}
-	selectedIds := []string{}
-	seen := map[string]bool{}
-	for _, value := range rawValues {
-		text := strings.TrimSpace(value)
-		if text == "" {
-			continue
-		}
-		if strings.Contains(text, ",") || strings.HasPrefix(text, "[") || len(text) > 120 {
-			return nil, "代理池成员选项 selectedIds 无效"
-		}
-		if seen[text] {
-			continue
-		}
-		seen[text] = true
-		selectedIds = append(selectedIds, text)
-	}
-	sort.Strings(selectedIds)
-	if len(selectedIds) > 20 {
-		return nil, "代理池成员选项 selectedIds 最多 20 个"
-	}
-	return selectedIds, ""
-}
-
-// optionLimitValue mirrors optionLimitValue (proxyprofiles): present integer
-// -> clamp 1..50, otherwise 50.
-func optionLimitValue(value float64, present bool) int {
-	if !present {
-		return 50
-	}
-	if value > 50 {
-		return 50
-	}
-	if value < 1 {
-		return 1
-	}
-	return int(value)
-}
-
-// integerQueryValue mirrors Node integerQueryValue (shared/query-values.ts)
-// byte for byte — see proxyprofiles/routes.go for the grammar notes.
 func integerQueryValue(raw string) (float64, bool) {
 	text := strings.TrimSpace(raw)
 	if text == "" {

@@ -1315,6 +1315,8 @@ func GatewayAccountProtocolModelScope(
 }
 
 // AccountCircuitDispatchRevision mirrors accountCircuitDispatchRevision.
+// proxyProfileId 在修订载荷中为账户当前有效代理成员档案 id（池绑定账户；
+// 无绑定直连为空），proxyUrl 为对应成员出口 URL。
 func AccountCircuitDispatchRevision(account gatewayruntimecache.OpenAIAccountSecret) (string, error) {
 	if account.DispatchRevision != nil && *account.DispatchRevision > 0 {
 		return fmt.Sprintf("%d", *account.DispatchRevision), nil

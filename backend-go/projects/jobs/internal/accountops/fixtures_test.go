@@ -54,7 +54,6 @@ const accountOpsFixtureSchema = `CREATE TABLE juhe_business.accounts (
 	credentials_encrypted text NOT NULL,
 	credential_fingerprint text,
 	credential_mask text NOT NULL DEFAULT '',
-	proxy_profile_id text,
 	proxy_pool_id text,
 	concurrency_limit integer NOT NULL DEFAULT 5000,
 	priority integer NOT NULL DEFAULT 0,

@@ -197,7 +197,7 @@ func TestSuperGroupOuterFixtures(t *testing.T) {
 	})
 
 	t.Run("outer-503-proxy-exhausted", func(t *testing.T) {
-		// §7 outer-503-proxy-exhausted：两 S 成员候选绑定同一不可达代理且可
+		// §7 outer-503-proxy-exhausted：两 S 成员候选绑定同一不可达代理池且可
 		// 重放——CONNECT 在 TLS 前被代理拒绝（代理级终态），S1/S2 分类均
 		// proxy_exhausted，客户端 payload 与 upstream_exhausted 同形（503
 		// upstream_candidates_exhausted）。
@@ -221,13 +221,28 @@ func TestSuperGroupOuterFixtures(t *testing.T) {
 			t.Fatalf("parse proxy port: %v", err)
 		}
 		if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-			VALUES ('proxy_outer_reject', '外层拒绝隧道代理', 'http', ?, ?, NULL, NULL, 1, ?, ?)`),
+			VALUES ('proxy_outer_reject', '外层拒绝隧道代理', 'http', ?, ?, NULL, NULL, TRUE, ?, ?)`),
 			proxyHost, proxyPort, chainRouteTestNow, chainRouteTestNow); err != nil {
 			t.Fatalf("seed proxy profile: %v", err)
 		}
+		if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+			VALUES ('pool_outer_reject', ?, '外层拒绝隧道代理池', 'round_robin', TRUE, ?, ?)`),
+			fixture.systemAccount, chainRouteTestNow, chainRouteTestNow); err != nil {
+			t.Fatalf("seed proxy pool: %v", err)
+		}
+		if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_pool_members (pool_id, proxy_profile_id, priority, weight, enabled, created_at, updated_at)
+			VALUES ('pool_outer_reject', 'proxy_outer_reject', 0, 1, TRUE, ?, ?)`),
+			chainRouteTestNow, chainRouteTestNow); err != nil {
+			t.Fatalf("seed proxy pool member: %v", err)
+		}
 		for _, accountID := range []string{"acc_sa1", "acc_sa2", "acc_sb1", "acc_sb2"} {
-			if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_outer_reject' WHERE id = ?`), accountID); err != nil {
-				t.Fatalf("bind proxy to %s: %v", accountID, err)
+			if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_pool_id = 'pool_outer_reject' WHERE id = ?`), accountID); err != nil {
+				t.Fatalf("bind proxy pool to %s: %v", accountID, err)
+			}
+			if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_proxy_leases (account_id, pool_id, proxy_profile_id, assignment_reason, assigned_at, updated_at)
+				VALUES (?, 'pool_outer_reject', 'proxy_outer_reject', 'initial', ?, ?)`),
+				accountID, chainRouteTestNow, chainRouteTestNow); err != nil {
+				t.Fatalf("seed proxy lease for %s: %v", accountID, err)
 			}
 		}
 		chain, _, shutdown := composeChainWithSpool(t, fixture, nil)

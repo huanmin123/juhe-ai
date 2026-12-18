@@ -32,8 +32,8 @@ type chainProxyPoolOverride struct {
 
 // chainProxyPoolTargetResolver is the dispatch-preparation adapter over the
 // shared resolver with a gateway lease writer (proxy design §10.1). It only
-// acts on pool-bound candidates; direct-proxy and unbound candidates pass
-// through unchanged. Successful in-request reassignments are remembered
+// acts on pool-bound candidates; unbound candidates pass through unchanged.
+// Successful in-request reassignments are remembered
 // locally so subsequent requests do not fall back to the stale cached member.
 type chainProxyPoolTargetResolver struct {
 	resolver  chainProxyTargetResolver

@@ -148,10 +148,8 @@ func TestW13AExportHelpers(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, adminID)
 	env.seedExportableAccount(t, "acc-w13a-ex1", adminID, "w13a-ex1", "active")
 	env.seedExportableAccount(t, "acc-w13a-ex2", adminID, "w13a-ex2", "pending_test")
-	now := "2026-09-17T00:00:00.000Z"
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, username, enabled, test_status, created_at, updated_at)
-		VALUES ('proxy-w13a-ex', ?, 'w13a-ex-proxy', 'socks5', 'h', 1080, 'user', true, 'unknown', ?, ?)`, adminID, now, now)
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w13a-ex' WHERE id = 'acc-w13a-ex1'`)
+	seedProxyPoolFixture(t, env, adminID, "proxy-w13a-ex", "w13a-ex-proxy", true, "", "pool-w13a-ex", "w13a-ex-pool", "round_robin", true, true, 0, 1)
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-w13a-ex' WHERE id = 'acc-w13a-ex1'`)
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 
 	result, err := env.store.ExportAccounts(context.Background(), ExportOptions{
@@ -163,8 +161,18 @@ func TestW13AExportHelpers(t *testing.T) {
 	if len(result.Document.Accounts) != 2 {
 		t.Fatalf("导出账户数不一致：%d", len(result.Document.Accounts))
 	}
-	if len(result.Document.Proxies) != 1 || result.Document.Proxies[0].Name != "w13a-ex-proxy" {
-		t.Fatalf("代理应导出：%+v", result.Document.Proxies)
+	// 导出恒不产出 proxies[]（直连代理退役）；绑池账户只输出 proxyPoolRef。
+	if len(result.Document.Proxies) != 0 {
+		t.Fatalf("直连代理段不应导出：%+v", result.Document.Proxies)
+	}
+	poolRef := ""
+	for _, account := range result.Document.Accounts {
+		if account.Name == "w13a-ex1" && account.ProxyPoolRef != nil {
+			poolRef = *account.ProxyPoolRef
+		}
+	}
+	if poolRef != "proxy-pool-pool-w13a-ex" {
+		t.Fatalf("绑池账户应导出 proxyPoolRef：%q", poolRef)
 	}
 	// 状态投影。
 	if got := env.queryCell(t, `SELECT status FROM accounts WHERE id = 'acc-w13a-ex1'`); got != "active" {

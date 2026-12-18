@@ -486,6 +486,7 @@ func mustLease(t *testing.T, store *Store) OwnerLease {
 
 func TestW9HPgDirectInputReaderChain(t *testing.T) {
 	db, dsn := w9hOpenKitDB(t)
+	directInputPoolEnsureSchema(t, db)
 
 	// Settings needed by loadDirectSchedule (idempotent canonical values).
 	for key, value := range map[string]string{
@@ -500,11 +501,10 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 			VALUES ('sys_admin', $1, $2, $3) ON CONFLICT (system_account_id, key) DO NOTHING`, key, value, w9hFixtureNow)
 	}
 
-	// (a) simple due api_key account with a proxy.
+	// (a) simple due api_key account bound to a proxy pool (租约成员给代理信封).
 	w9hSeedBusinessAccount(t, db, "w9h-din-1", "deepseek", "profile_deepseek_openai_v1", "api_key", "active", "chat_json", sql.NullString{}, sql.NullString{})
-	w9hMustExec(t, db, `INSERT INTO juhe_business.proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-		VALUES ('w9h-proxy-1', 'sys_admin', 'w9h proxy', 'http', '127.0.0.1', 8080, true, $1, $2)`, w9hFixtureNow, w9hFixtureNow)
-	w9hMustExec(t, db, `UPDATE juhe_business.accounts SET proxy_profile_id = 'w9h-proxy-1' WHERE id = 'w9h-din-1'`)
+	directInputPoolSeedProxyPool(t, db, "w9h-pool-1", "w9h-proxy-1", true, true, "w9h-din-1")
+	w9hMustExec(t, db, `UPDATE juhe_business.accounts SET proxy_pool_id = 'w9h-pool-1' WHERE id = 'w9h-din-1'`)
 
 	// (b) authorization instance: source account + active authorization grant.
 	// OAuth 账户已于 2026-11-30 全量退场：来源账户改为 gpt API Key（Responses

@@ -49,7 +49,6 @@ var accountPatchGatewayRuntimeFields = map[string]bool{
 	"priority":             true,
 	"superPriorityEnabled": true,
 	"fallbackEnabled":      true,
-	"proxyProfileId":       true,
 	// 代理池绑定/解绑/改绑（代理池设计 §8.3/§10.2）同样进入网关运行时缓存
 	// 失效（reason 沿用 account_management_patch）：有效出口成员随租约变化。
 	"proxyPoolId":                                true,

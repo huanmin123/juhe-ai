@@ -1,9 +1,10 @@
 package main
 
 // worker_balance_detect_pool_test.go 覆盖余额自动探测的池绑定有效目标（代理
-// 池设计 §5.2/§10.3 只读入口）：候选代理字段解析为当前租约成员；余额查询身
-// 份摘要槽含 proxy_pool_id + 有效成员档案 ID（租约迁移视为不同输入）；无有
+// 池设计 §5.2/§10.3 只读入口）：候选代理字段解析为当前租约成员；余额查询
+// 身份摘要含 proxy_pool_id + 有效成员档案 ID（租约迁移视为不同输入）；无有
 // 效租约/池不可用时该候选明确失败走既有 retry 机制，不直连、不直连旧成员。
+// 账户只允许绑定代理池或空：无池绑定候选 = 直连，摘要池/成员段为空。
 
 import (
 	"context"
@@ -97,8 +98,8 @@ func TestBalanceDetectPoolCandidateResolvesLeaseMember(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildQueryInput: %v", err)
 	}
-	if input.ProxyProfileID != "pool:w-pool-ok:w-pool-ok-member" {
-		t.Fatalf("身份摘要槽必须含池 ID + 有效成员档案 ID，得到 %q", input.ProxyProfileID)
+	if input.ProxyPoolID != "w-pool-ok" || input.ProxyMemberProfileID != "w-pool-ok-member" {
+		t.Fatalf("身份摘要输入必须含池 ID + 有效成员档案 ID，得到 pool=%q member=%q", input.ProxyPoolID, input.ProxyMemberProfileID)
 	}
 	if input.Proxy == nil {
 		t.Fatal("池绑定候选必须携带成员出站信封")
@@ -157,53 +158,28 @@ func TestBalanceDetectPoolUnavailableFailsCandidate(t *testing.T) {
 	}
 }
 
-// TestBalanceDetectDirectProfileIdentityUnchanged 直接代理候选的身份摘要槽
-// 保持配置档案 ID（既有语义），出站信封按档案行构造。
-func TestBalanceDetectDirectProfileIdentityUnchanged(t *testing.T) {
+// TestBalanceDetectUnboundCandidateDirect 无池绑定候选 = 直连：候选池/成员
+// 字段为空，buildQueryInput 不出站代理信封、摘要池/成员段为空。
+func TestBalanceDetectUnboundCandidateDirect(t *testing.T) {
 	runtime, _, _ := wgNewBalanceRuntime(t, "", false)
-	sealed, err := accountbalance.EncryptV1Envelope(runtime.secret, []byte(`{"password":"direct-pass"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runtime.business.db.Exec(`INSERT INTO juhe_business.proxy_profiles (id, type, host, port, username, password_encrypted, enabled)
-		VALUES ('w-direct-profile', 'http', 'direct.example', 8080, 'direct-user', ?, TRUE)
-		ON CONFLICT (id) DO NOTHING`, sealed); err != nil {
-		t.Fatal(err)
-	}
-	wgSeedDueAccount(t, runtime.business.db, "w-direct-acc", "http://127.0.0.1:1", -time.Minute)
-	if _, err := runtime.business.db.Exec(`UPDATE juhe_business.accounts SET proxy_profile_id = 'w-direct-profile' WHERE id = 'w-direct-acc'`); err != nil {
-		t.Fatal(err)
-	}
+	wgSeedDueAccount(t, runtime.business.db, "w-unbound-acc", "http://127.0.0.1:1", -time.Minute)
 	ctx := context.Background()
 	selected, err := runtime.ListDueCandidates(ctx, 5)
 	if err != nil || len(selected) != 1 {
 		t.Fatalf("候选准备: %v %v", selected, err)
 	}
 	candidate := selected[0]
-	if candidate.ProxyPoolID != "" || candidate.ProxyMemberProfileID != "" || candidate.ProxyProfileID != "w-direct-profile" {
-		t.Fatalf("直接代理候选字段必须保持既有语义: %+v", candidate)
+	if candidate.ProxyPoolID != "" || candidate.ProxyMemberProfileID != "" {
+		t.Fatalf("无池绑定候选不得携带池/成员字段: %+v", candidate)
 	}
 	input, err := runtime.buildQueryInput(ctx, candidate, opsjobs.BalanceQueryConfig{Adapter: "builtin"})
 	if err != nil {
 		t.Fatalf("buildQueryInput: %v", err)
 	}
-	if input.ProxyProfileID != "w-direct-profile" {
-		t.Fatalf("直接代理身份摘要槽必须保持配置档案 ID，得到 %q", input.ProxyProfileID)
+	if input.ProxyPoolID != "" || input.ProxyMemberProfileID != "" {
+		t.Fatalf("无池绑定摘要池/成员段必须为空，得到 pool=%q member=%q", input.ProxyPoolID, input.ProxyMemberProfileID)
 	}
-	if input.Proxy == nil {
-		t.Fatal("直接代理候选必须保持既有出站信封")
-	}
-	plaintext, err := accountbalance.DecryptV1Envelope(runtime.secret, input.Proxy.Ciphertext)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var envelope struct {
-		URL string `json:"url"`
-	}
-	if err := json.Unmarshal(plaintext, &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(envelope.URL, "http://direct-user:direct-pass@direct.example:8080") {
-		t.Fatalf("直接代理出站信封必须保持既有语义，得到 %s", envelope.URL)
+	if input.Proxy != nil {
+		t.Fatal("无池绑定候选不得携带代理信封（直连）")
 	}
 }

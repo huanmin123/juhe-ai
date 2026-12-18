@@ -78,7 +78,7 @@ func seedBatchAccounts(t *testing.T, env *testEnv) ([]string, string) {
 		}
 		ids = append(ids, dataMap(t, payload)["id"].(string))
 	}
-	seedImportProxy(t, env, "pp-1", adminID, "批量副作用代理")
+	seedProxyPoolFixture(t, env, adminID, "prof-1", "批量副作用代理", true, "", "pool-1", "批量副作用池", "round_robin", true, true, 0, 1)
 	return ids, adminID
 }
 
@@ -94,7 +94,7 @@ func TestAccountBatchUpdatePostCommitEffects(t *testing.T) {
 
 	code, updated := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
 		batchEffectsBody(ids[0], 1, ids[1], 1,
-			`{"proxyProfileId":{"enabled":true,"value":"pp-1"},"concurrencyLimit":{"enabled":true,"value":888}}`))
+			`{"proxyPoolId":{"enabled":true,"value":"pool-1"},"concurrencyLimit":{"enabled":true,"value":888}}`))
 	if code != http.StatusOK {
 		t.Fatalf("proxy batch: %d %v", code, updated)
 	}
@@ -186,7 +186,7 @@ func TestAccountBatchUpdateDispatchGatedByProxyChange(t *testing.T) {
 		fake.reset()
 		code, updated := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
 			batchEffectsBody(ids[0], 2+int64(round), ids[1], 2+int64(round),
-				`{"proxyProfileId":{"enabled":true,"value":"pp-1"}}`))
+				`{"proxyPoolId":{"enabled":true,"value":"pool-1"}}`))
 		if code != http.StatusOK {
 			t.Fatalf("proxy batch round %d: %d %v", round, code, updated)
 		}
@@ -233,7 +233,7 @@ func TestAccountBatchUpdateAdvancesDispatchFamily(t *testing.T) {
 		'sealed', 'masked', 'ra-batch-effects', ?, ?, ?)`, adminID, ids[0], now, now)
 
 	code, updated := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
-		batchEffectsBody(ids[0], 1, ids[1], 1, `{"proxyProfileId":{"enabled":true,"value":"pp-1"}}`))
+		batchEffectsBody(ids[0], 1, ids[1], 1, `{"proxyPoolId":{"enabled":true,"value":"pool-1"}}`))
 	if code != http.StatusOK {
 		t.Fatalf("family batch: %d %v", code, updated)
 	}
@@ -277,7 +277,7 @@ func TestAccountBatchUpdateInvalidatorFailureKeepsOK(t *testing.T) {
 
 	code, updated := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
 		batchEffectsBody(ids[0], 1, ids[1], 1,
-			`{"proxyProfileId":{"enabled":true,"value":"pp-1"},"concurrencyLimit":{"enabled":true,"value":889}}`))
+			`{"proxyPoolId":{"enabled":true,"value":"pool-1"},"concurrencyLimit":{"enabled":true,"value":889}}`))
 	if code != http.StatusOK {
 		t.Fatalf("batch must survive invalidator failure: %d %v", code, updated)
 	}
@@ -290,7 +290,7 @@ func TestAccountBatchUpdateInvalidatorFailureKeepsOK(t *testing.T) {
 		if revision := env.queryCell(t, `SELECT dispatch_revision FROM accounts WHERE id = ?`, id); revision != "3" {
 			t.Fatalf("dispatch_revision for %s: %v", id, revision)
 		}
-		if proxy := env.queryCell(t, `SELECT proxy_profile_id FROM accounts WHERE id = ?`, id); proxy != "pp-1" {
+		if proxy := env.queryCell(t, `SELECT proxy_pool_id FROM accounts WHERE id = ?`, id); proxy != "pool-1" {
 			t.Fatalf("proxy write for %s: %v", id, proxy)
 		}
 	}
@@ -313,7 +313,7 @@ func TestAccountBatchUpdateDispatchRollsBackWithBatch(t *testing.T) {
 	env.exec(t, `UPDATE accounts SET config_revision = 2, updated_at = ? WHERE id = ?`, now, ids[1])
 
 	code, conflict := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
-		batchEffectsBody(ids[0], 1, ids[1], 1, `{"proxyProfileId":{"enabled":true,"value":"pp-1"}}`))
+		batchEffectsBody(ids[0], 1, ids[1], 1, `{"proxyPoolId":{"enabled":true,"value":"pool-1"}}`))
 	if code != http.StatusConflict {
 		t.Fatalf("stale batch: %d %v", code, conflict)
 	}
@@ -323,7 +323,7 @@ func TestAccountBatchUpdateDispatchRollsBackWithBatch(t *testing.T) {
 		if revision := env.queryCell(t, `SELECT dispatch_revision FROM accounts WHERE id = ?`, id); revision != "2" {
 			t.Fatalf("rollback must restore dispatch_revision for %s: %v", id, revision)
 		}
-		if proxy := env.queryCell(t, `SELECT proxy_profile_id FROM accounts WHERE id = ?`, id); proxy != "" {
+		if proxy := env.queryCell(t, `SELECT proxy_pool_id FROM accounts WHERE id = ?`, id); proxy != "" {
 			t.Fatalf("rollback must restore proxy for %s: %v", id, proxy)
 		}
 	}

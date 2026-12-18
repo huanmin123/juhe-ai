@@ -59,8 +59,8 @@ type ExecutorOptions struct {
 	Secret string
 	// Now 供总耗时测量；nil 使用 time.Now。
 	Now func() time.Time
-	// ProxyResolver 把草稿/任务绑定的代理档案解析为出站 URL；nil 时草稿
-	// 路径保持直连（海外上游直连不可达，装配侧必须注入）。
+	// ProxyResolver 把草稿执行快照中的有效成员（池草稿临时选定成员）解析为
+	// 出站 URL；nil 时草稿路径保持直连（无池绑定才允许直连，见 §5.2）。
 	ProxyResolver func(ctx context.Context, proxyProfileID string) (string, error)
 }
 
@@ -169,8 +169,8 @@ func (e *Executor) resolveView(ctx context.Context, task accounttest.ManualTestT
 				return nil, unsupportedGatewayProtocolTestMessage, nil
 			}
 			view := draftView(e.secret, draft, task.Model, task.TestEndpointMode)
-			// 草稿绑定的代理档案解析为出站 URL：海外上游直连不可达，解析
-			// 失败按配置错误 fail（不再静默直连卡满 60s 超时窗口）。
+			// 池草稿有效成员执行快照解析为出站 URL：解析失败按配置错误 fail（不静默
+			// 直连卡满 60s 超时窗口）；快照为空 = 无池绑定直连。
 			if draft.ProxyProfileID != "" && e.proxyResolver != nil {
 				proxyURL, proxyErr := e.proxyResolver(ctx, draft.ProxyProfileID)
 				if proxyErr != nil {

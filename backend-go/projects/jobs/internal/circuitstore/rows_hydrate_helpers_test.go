@@ -32,11 +32,6 @@ func TestBuildBasePayloadOwnerRow(t *testing.T) {
 		healthCheckModel: " gpt-4o-mini ", healthCheckEndpointMode: "chat_completions",
 		notes:                            sql.NullString{String: "备注", Valid: true},
 		availabilityScheduleJSON:         sql.NullString{String: validScheduleJSON(), Valid: true},
-		configuredProxyProfileID:         sql.NullString{String: "proxy-1", Valid: true},
-		resolvedProxyProfileID:           sql.NullString{String: "proxy-1", Valid: true},
-		proxyProfileName:                 sql.NullString{String: "主代理", Valid: true},
-		proxyProfileType:                 sql.NullString{String: "socks5", Valid: true},
-		proxyProfileEnabled:              0,
 		authorizationInstanceSourceID:    sql.NullString{String: "src-9", Valid: true},
 		boundGroupID:                     sql.NullString{String: "group-1", Valid: true},
 		boundGroupName:                   sql.NullString{String: "默认分组", Valid: true},
@@ -67,11 +62,11 @@ func TestBuildBasePayloadOwnerRow(t *testing.T) {
 	if payload["notes"] != "备注" || payload["healthCheckModel"] != "gpt-4o-mini" {
 		t.Fatalf("可选文本键不符: %v", payload)
 	}
-	if payload["proxyProfileId"] != "proxy-1" || payload["proxyProfileName"] != "主代理" || payload["proxyProfileType"] != "socks5" {
-		t.Fatalf("代理键不符: %v", payload)
+	if _, exists := payload["proxyTargetType"]; exists {
+		t.Fatalf("无池绑定行（直连）不得写 proxyTargetType: %v", payload)
 	}
-	if payload["proxyProfileEnabled"] != false || payload["proxyProfileUnavailable"] != true {
-		t.Fatalf("代理停用必须标记 unavailable: %v", payload)
+	if _, exists := payload["proxyPoolId"]; exists {
+		t.Fatalf("无池绑定行（直连）不得写 proxyPoolId: %v", payload)
 	}
 	schedule, ok := payload["availabilitySchedule"].(map[string]any)
 	if !ok {
@@ -109,9 +104,6 @@ func TestBuildBasePayloadAuthorizedRow(t *testing.T) {
 		sourceProviderCode:                  sql.NullString{String: "gpt", Valid: true},
 		sourceProviderProfileID:             sql.NullString{String: "src-profile", Valid: true},
 		sourceConcurrencyLimit:              42,
-		sourceProxyProfileID:                sql.NullString{String: "src-proxy", Valid: true},
-		resolvedProxyProfileID:              sql.NullString{String: "src-proxy", Valid: true},
-		proxyProfileEnabled:                 1,
 		boundGroupID:                        sql.NullString{String: "group-1", Valid: true},
 		bindingSystemAccountID:              sql.NullString{String: "sys-2", Valid: true},
 		boundGroupAccountAuthorizationID:    sql.NullString{String: "auth-1", Valid: true},
@@ -152,8 +144,8 @@ func TestBuildBasePayloadAuthorizedRow(t *testing.T) {
 	if payload["groupBindStatus"] != "bound" {
 		t.Fatalf("绑定一致时应为 bound: %v", payload["groupBindStatus"])
 	}
-	if payload["proxyProfileId"] != "src-proxy" || payload["proxyProfileUnavailable"] != nil && payload["proxyProfileUnavailable"] != false {
-		t.Fatalf("来源代理启用时不得标记 unavailable: %v", payload["proxyProfileUnavailable"])
+	if _, exists := payload["proxyTargetType"]; exists {
+		t.Fatalf("无池绑定授权行（直连）不得写 proxyTargetType: %v", payload)
 	}
 	if payload["ownerSystemAccountName"] != "资源拥有者" {
 		t.Fatalf("owner 名称键不符: %v", payload)
@@ -162,36 +154,7 @@ func TestBuildBasePayloadAuthorizedRow(t *testing.T) {
 
 // TestRowMappingHelpers 覆盖行映射辅助函数的分支。
 func TestRowMappingHelpers(t *testing.T) {
-	row := managementRow{}
-	// clientCompatibility 物理列随供应商解耦退役（设计 §8.11）：配置值恒 nil，
-	// 兼容键全量由派生函数回退（clientCompatibilityValue 已删除）。
-	// resolvedProxyProfileID。
-	if got := resolvedProxyProfileID(row, true); got != "" {
-		t.Fatalf("authorized 无来源代理为空: %s", got)
-	}
-	row.sourceProxyProfileID = sql.NullString{String: "src-proxy", Valid: true}
-	if got := resolvedProxyProfileID(row, true); got != "src-proxy" {
-		t.Fatalf("authorized 代理取来源: %s", got)
-	}
-	row.configuredProxyProfileID = sql.NullString{String: "own-proxy", Valid: true}
-	if got := resolvedProxyProfileID(row, false); got != "own-proxy" {
-		t.Fatalf("owner 代理取自身配置: %s", got)
-	}
-	// proxyUnavailable（先置 enabled=1 且已解析，保证初始不标记 unavailable）。
-	row.proxyProfileEnabled = 1
-	row.resolvedProxyProfileID = sql.NullString{String: "own-proxy", Valid: true}
-	if proxyUnavailable(row, false) {
-		t.Fatal("已解析且启用不得标记 unavailable")
-	}
-	row.proxyProfileEnabled = 0
-	if !proxyUnavailable(row, false) {
-		t.Fatal("代理停用必须标记 unavailable")
-	}
-	row.resolvedProxyProfileID = sql.NullString{}
-	if !proxyUnavailable(row, false) {
-		t.Fatal("配置代理无法解析必须标记 unavailable")
-	}
-	// proxyProfileType 白名单。
+	// proxyProfileType 白名单（池租约成员档案类型）。
 	for _, validType := range []string{"http", "https", "socks5", "socks5h"} {
 		if proxyProfileType(sql.NullString{String: validType, Valid: true}) != validType {
 			t.Fatalf("类型 %s 应保留", validType)

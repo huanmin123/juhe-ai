@@ -307,7 +307,8 @@ func TestW13GParseTestBodies(t *testing.T) {
 		{"priority": 0.5},
 		{"superPriorityEnabled": 1},
 		{"fallbackEnabled": 1},
-		{"proxyProfileId": 1},
+		{"proxyProfileId": 1}, // 退役直连入参负向载荷
+		{"proxyPoolId": 1},
 		{"accountExpiresAt": 1},
 		{"availabilitySchedule": 1},
 		{"notes": 1},
@@ -340,7 +341,7 @@ func TestW13GParseTestBodies(t *testing.T) {
 		"modelMappings":    []any{},
 		"concurrencyLimit": float64(5), "priority": float64(2),
 		"superPriorityEnabled": true, "fallbackEnabled": false,
-		"proxyProfileId": " pp ", "accountExpiresAt": " 2026-02-02 ",
+		"proxyPoolId": " pp ", "accountExpiresAt": " 2026-02-02 ",
 		"availabilitySchedule": map[string]any{"type": "always"}, "notes": "note",
 	}
 	input, message := parseTestDraftAccountInput(full)
@@ -352,20 +353,31 @@ func TestW13GParseTestBodies(t *testing.T) {
 		input.Priority == nil || *input.Priority != 2 ||
 		input.SuperPriorityEnabled == nil || !*input.SuperPriorityEnabled ||
 		input.FallbackEnabled == nil || *input.FallbackEnabled ||
-		input.ProxyProfileID == nil || *input.ProxyProfileID != "pp" ||
+		input.ProxyPoolID == nil || *input.ProxyPoolID != "pp" ||
 		input.AccountExpiresAt == nil || *input.AccountExpiresAt != "2026-02-02" ||
 		input.Notes == nil || *input.Notes != "note" || input.AvailabilitySchedule == nil {
 		t.Fatalf("草稿规范化：%+v", input)
+	}
+	// 已退役的直接代理入参（含 null/字符串）显式拒绝。
+	for _, value := range []any{" pp ", nil} {
+		bad := map[string]any{}
+		for key, item := range full {
+			bad[key] = item
+		}
+		bad["proxyProfileId"] = value
+		if _, message := parseTestDraftAccountInput(bad); message != "账户测试参数无效" {
+			t.Fatalf("proxyProfileId=%v 应拒绝：%q", value, message)
+		}
 	}
 	// null 形态清空可选字段。
 	clearable := map[string]any{
 		"providerCode": "gpt", "name": "n", "type": "api_key",
 		"healthCheckModel": "m", "healthCheckEndpointMode": "chat_json", "groupId": "g1",
-		"proxyProfileId": nil, "accountExpiresAt": nil, "notes": nil, "availabilitySchedule": nil,
+		"proxyPoolId": nil, "accountExpiresAt": nil, "notes": nil, "availabilitySchedule": nil,
 		"credentials": nil, "supportedModels": nil, "modelMappings": nil,
 	}
 	input, message = parseTestDraftAccountInput(clearable)
-	if message != "" || input == nil || input.ProxyProfileID != nil || input.AccountExpiresAt != nil ||
+	if message != "" || input == nil || input.ProxyPoolID != nil || input.AccountExpiresAt != nil ||
 		input.Notes != nil || input.AvailabilitySchedule != nil || input.Credentials != nil ||
 		input.SupportedModels != nil || input.ModelMappings != nil {
 		t.Fatalf("null 清空：%+v %q", input, message)
@@ -386,7 +398,7 @@ func TestW13GDraftSnapshotPreparationArms(t *testing.T) {
 		input := &TestDraftAccountInput{
 			// providerProtocolProfileId 已不是入参契约（§9.3 推导供给）：
 			// 恒空提交，协议上下文由 vendor 语义推导。
-			ProviderCode: "gpt", Name: "d1", 
+			ProviderCode: "gpt", Name: "d1",
 			HealthCheckModel: "gpt-4o-mini", HealthCheckEndpointMode: "chat_json", GroupID: groupID,
 			Credentials:     Credentials{"api_key": "sk-w13g-d", "base_url": "https://api.openai.com/v1"},
 			SupportedModels: []string{"gpt-4o-mini"},
@@ -509,7 +521,7 @@ func TestW13GDraftVendorGateArms(t *testing.T) {
 	access := AccessScope{ViewerID: adminID, IsAdmin: true}
 	build := func(providerCode string) *TestDraftAccountInput {
 		return &TestDraftAccountInput{
-			ProviderCode: providerCode, Name: "d1", 
+			ProviderCode: providerCode, Name: "d1",
 			HealthCheckModel: "gpt-4o-mini", HealthCheckEndpointMode: "chat_json", GroupID: groupID,
 			Credentials:     Credentials{"api_key": "sk-w13g-v", "base_url": "https://api.openai.com/v1"},
 			SupportedModels: []string{"gpt-4o-mini"},

@@ -16,16 +16,16 @@ func TestW14BListPageProjectionArms(t *testing.T) {
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 	now := "2026-09-17T00:00:00.000Z"
 
-	// 代理可用 + 代理停用（绑定仍指向停用代理）两组。
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-		VALUES ('proxy-w14b-l1', ?, 'w14b-l1-proxy', 'http', '127.0.0.1', 7890, true, ?, ?)`, adminID, now, now)
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-		VALUES ('proxy-w14b-l2', ?, 'w14b-l2-proxy', 'http', '127.0.0.1', 7891, false, ?, ?)`, adminID, now, now)
+	// 池可用 + 池停用（绑定仍指向停用池）两组。
+	seedProxyPoolFixture(t, env, adminID, "prof-w14b-l1", "w14b-l1-proxy", true, "", "pool-w14b-l1", "w14b-l1-pool", "round_robin", true, true, 0, 1)
+	seedProxyPoolFixture(t, env, adminID, "prof-w14b-l2", "w14b-l2-proxy", true, "", "pool-w14b-l2", "w14b-l2-pool", "round_robin", false, true, 0, 1)
 	for _, item := range []struct{ id, name string }{{"acc-w14b-l1", "w14b-l1"}, {"acc-w14b-l2", "w14b-l2"}, {"acc-w14b-l3", "w14b-l3"}} {
 		env.seedAccount(t, item.id, adminID, item.name, "active")
 	}
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w14b-l1' WHERE id = 'acc-w14b-l1'`)
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w14b-l2' WHERE id = 'acc-w14b-l2'`)
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-w14b-l1' WHERE id = 'acc-w14b-l1'`)
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-w14b-l2' WHERE id = 'acc-w14b-l2'`)
+	env.exec(t, `INSERT INTO account_proxy_leases (account_id, pool_id, proxy_profile_id, assignment_reason, assigned_at, updated_at)
+		VALUES ('acc-w14b-l1', 'pool-w14b-l1', 'prof-w14b-l1', 'initial', NOW(), NOW())`)
 	// 标签 + 锁状态 + 分组绑定（跨 owner 绑定异常臂）。
 	env.exec(t, `INSERT INTO account_tags (id, system_account_id, name, created_at, updated_at)
 		VALUES ('tag-w14b-l', ?, 'w14b-l-tag', ?, ?)`, adminID, now, now)
@@ -55,8 +55,13 @@ func TestW14BListPageProjectionArms(t *testing.T) {
 	if len(l1.Tags) != 1 || l1.Tags[0].Name != "w14b-l-tag" {
 		t.Fatalf("标签投影不符：%+v", l1.Tags)
 	}
-	if l1.ProxyProfileName == nil || *l1.ProxyProfileName != "w14b-l1-proxy" || l1.ProxyProfileEnabled == nil || !*l1.ProxyProfileEnabled {
-		t.Fatalf("可用代理投影不符：%+v", l1.ProxyProfileName)
+	if l1.ProxyTargetType == nil || *l1.ProxyTargetType != "pool" ||
+		l1.ProxyPoolName == nil || *l1.ProxyPoolName != "w14b-l1-pool" ||
+		l1.ProxyPoolEnabled == nil || !*l1.ProxyPoolEnabled ||
+		l1.ProxyMemberProfileID == nil || *l1.ProxyMemberProfileID != "prof-w14b-l1" ||
+		l1.ProxyMemberProfileName == nil || *l1.ProxyMemberProfileName != "w14b-l1-proxy" ||
+		l1.ProxyMemberProfileEnabled == nil || !*l1.ProxyMemberProfileEnabled {
+		t.Fatalf("池/有效成员投影不符：%+v", l1)
 	}
 	if l1.LockState == nil || *l1.LockState != "ENGAGED" {
 		t.Fatalf("锁状态投影不符：%+v", l1.LockState)

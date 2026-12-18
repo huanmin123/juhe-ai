@@ -193,11 +193,11 @@ type AdvancedDetail struct {
 	EffectiveQuotaRecoveryPolicy map[string]map[string]any           `json:"effectiveQuotaRecoveryPolicy"`
 	EffectiveErrorHandlingRules  []EffectiveAccountErrorHandlingRule `json:"effectiveErrorHandlingRules"`
 	ModelMappings                []ModelMapping                      `json:"modelMappings"`
-	ProxyProfileID               *string                             `json:"proxyProfileId,omitempty"`
 	// 代理池配置绑定摘要（代理池设计 §8.3）：配置绑定 proxyPoolId 与池摘要
 	//（名称/策略/成员数/可分配成员数）及当前租约有效成员。编辑回填必须使用
-	// 配置绑定（proxyProfileId/proxyPoolId），不得回填有效成员——否则保存会
-	// 把池改成直接代理。授权实例行读来源账户绑定（§5.2 source 覆盖）。
+	// 配置绑定（proxyPoolId），不得回填有效成员——否则保存会把配置池覆盖成
+	// 其他目标。授权实例行读来源账户绑定（§5.2 source 覆盖）。直接代理
+	// proxyProfileId 已退役。
 	ProxyPoolID                    *string               `json:"proxyPoolId,omitempty"`
 	ProxyPoolName                  *string               `json:"proxyPoolName,omitempty"`
 	ProxyPoolStrategy              *string               `json:"proxyPoolStrategy,omitempty"`
@@ -241,7 +241,6 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 		systemAccountID            string
 		credentialsEncrypted       sql.NullString
 		sourceCredentialsEncrypted sql.NullString
-		proxyProfileID             sql.NullString
 		proxyPoolID                sql.NullString
 		sourceProxyPoolID          sql.NullString
 		availabilityScheduleJSON   sql.NullString
@@ -255,7 +254,6 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 		activeAuthorizationID      sql.NullString
 		sourceStatus               sql.NullString
 		sourceSchedulable          sql.NullInt64
-		sourceProxyProfileID       sql.NullString
 		sourceAvailabilityJSON     sql.NullString
 		sourceAccountExpiresAt     sql.NullString
 		sourceProbeEnabled         sql.NullInt64
@@ -278,7 +276,6 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 				ELSE NULL
 			END AS credentials_encrypted,
 			source_accounts.credentials_encrypted AS source_credentials_encrypted,
-			accounts.proxy_profile_id,
 			accounts.proxy_pool_id,
 			source_accounts.proxy_pool_id AS source_proxy_pool_id,
 			accounts.availability_schedule_json,
@@ -292,7 +289,6 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 			active_authorizations.id AS active_authorization_id,
 			source_accounts.status AS source_status,
 			source_accounts.schedulable AS source_schedulable,
-			source_accounts.proxy_profile_id AS source_proxy_profile_id,
 			source_accounts.availability_schedule_json AS source_availability_schedule_json,
 			source_accounts.account_expires_at AS source_account_expires_at,
 			source_accounts.background_probe_enabled AS source_background_probe_enabled,
@@ -317,12 +313,12 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 		LIMIT 1`), args...).Scan(
 		&row.id, &row.configRevision, &row.systemAccountID,
 		&row.credentialsEncrypted, &row.sourceCredentialsEncrypted,
-		&row.proxyProfileID, &row.proxyPoolID, &row.sourceProxyPoolID,
+		&row.proxyPoolID, &row.sourceProxyPoolID,
 		&row.availabilityScheduleJSON, &row.accountExpiresAt,
 		&row.backgroundProbeEnabled, &row.probeEnabled, &row.balanceQueryEnabled, &row.balanceQueryConfigJSON,
 		&row.authorizationID, &row.sourceAccountID, &row.activeAuthorizationID,
 		&row.sourceStatus, &row.sourceSchedulable,
-		&row.sourceProxyProfileID, &row.sourceAvailabilityJSON,
+		&row.sourceAvailabilityJSON,
 		&row.sourceAccountExpiresAt, &row.sourceBackgroundProbe, &row.sourceProbeEnabled,
 		&row.expeditedRecoveryEnabled)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -424,7 +420,6 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 		EffectiveQuotaRecoveryPolicy: effectivePolicy,
 		EffectiveErrorHandlingRules:  effectiveRules,
 		ModelMappings:                mappings,
-		ProxyProfileID:               nullPtrString(row.proxyProfileID),
 		AccountExpiresAt:             nullPtrString(row.accountExpiresAt),
 		BackgroundProbeEnabled:       row.backgroundProbeEnabled == 1,
 		TemporaryUnavailableContinuousProbeEnabled: row.probeEnabled == 1,
@@ -508,7 +503,6 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 	}
 	if isAuthorized {
 		detail.AccessType = "authorized"
-		detail.ProxyProfileID = nullPtrString(row.sourceProxyProfileID)
 		detail.AccountExpiresAt = nullPtrString(row.sourceAccountExpiresAt)
 		detail.BackgroundProbeEnabled = row.sourceBackgroundProbe.Valid && row.sourceBackgroundProbe.Int64 == 1
 		detail.TemporaryUnavailableContinuousProbeEnabled = row.sourceProbeEnabled.Valid && row.sourceProbeEnabled.Int64 == 1

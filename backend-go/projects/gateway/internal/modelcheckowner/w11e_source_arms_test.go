@@ -299,7 +299,7 @@ func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 
 func w11eAccountFields(t *testing.T, db *sql.DB, id string) map[string]any {
 	t.Helper()
-	rows, err := db.Query(`SELECT connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,account_expires_at,cooldown_until,last_error_code,availability_schedule_json,credentials_encrypted,proxy_profile_id,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at,name FROM accounts WHERE id=?`, id)
+	rows, err := db.Query(`SELECT connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,account_expires_at,cooldown_until,last_error_code,availability_schedule_json,credentials_encrypted,proxy_pool_id,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at,name FROM accounts WHERE id=?`, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,8 +328,8 @@ func w11eAccountFields(t *testing.T, db *sql.DB, id string) map[string]any {
 
 func w11eRestoreAccount(t *testing.T, db *sql.DB, id string, fields map[string]any) {
 	t.Helper()
-	w11eExec(t, db, `UPDATE accounts SET connection_driver_code=?,account_type=?,config_revision=?,dispatch_revision=?,status=?,schedulable=?,health_check_endpoint_mode=?,account_expires_at=?,cooldown_until=?,last_error_code=?,availability_schedule_json=?,credentials_encrypted=?,proxy_profile_id=?,authorization_instance_authorization_id=?,authorization_instance_source_account_id=?,deleted_at=?,name=? WHERE id=?`,
-		fields["connection_driver_code"], fields["account_type"], fields["config_revision"], fields["dispatch_revision"], fields["status"], fields["schedulable"], fields["health_check_endpoint_mode"], fields["account_expires_at"], fields["cooldown_until"], fields["last_error_code"], fields["availability_schedule_json"], fields["credentials_encrypted"], fields["proxy_profile_id"], fields["authorization_instance_authorization_id"], fields["authorization_instance_source_account_id"], fields["deleted_at"], fields["name"], id)
+	w11eExec(t, db, `UPDATE accounts SET connection_driver_code=?,account_type=?,config_revision=?,dispatch_revision=?,status=?,schedulable=?,health_check_endpoint_mode=?,account_expires_at=?,cooldown_until=?,last_error_code=?,availability_schedule_json=?,credentials_encrypted=?,proxy_pool_id=?,authorization_instance_authorization_id=?,authorization_instance_source_account_id=?,deleted_at=?,name=? WHERE id=?`,
+		fields["connection_driver_code"], fields["account_type"], fields["config_revision"], fields["dispatch_revision"], fields["status"], fields["schedulable"], fields["health_check_endpoint_mode"], fields["account_expires_at"], fields["cooldown_until"], fields["last_error_code"], fields["availability_schedule_json"], fields["credentials_encrypted"], fields["proxy_pool_id"], fields["authorization_instance_authorization_id"], fields["authorization_instance_source_account_id"], fields["deleted_at"], fields["name"], id)
 }
 
 func TestW11ESourceBuildRequestValidationArms(t *testing.T) {
@@ -516,41 +516,13 @@ func TestW11EDecryptCredentialHelpers(t *testing.T) {
 	}
 }
 
-func TestW11EBuildProxyClientArms(t *testing.T) {
-	valid := sql.NullString{String: "proxy-1", Valid: true}
-	// 缺 profile 直接返回 nil client。
-	if client, err := buildProxyClient("secret", sql.NullString{}, sql.NullBool{}, sql.NullString{}, sql.NullString{}, sql.NullInt64{}, sql.NullString{}, sql.NullString{}); err != nil || client != nil {
-		t.Fatalf("无代理引用必须返回 nil client: %v", err)
-	}
-	// 禁用/端口非法。
-	if _, err := buildProxyClient("secret", valid, sql.NullBool{Bool: false, Valid: true}, sql.NullString{String: "http", Valid: true}, sql.NullString{String: "proxy.example", Valid: true}, sql.NullInt64{Int64: 0, Valid: true}, sql.NullString{}, sql.NullString{}); err == nil || !strings.Contains(err.Error(), "proxy profile is unavailable") {
-		t.Fatalf("禁用代理必须拒绝: %v", err)
-	}
-	if _, err := buildProxyClient("secret", valid, sql.NullBool{Bool: true, Valid: true}, sql.NullString{String: "http", Valid: true}, sql.NullString{String: "proxy.example", Valid: true}, sql.NullInt64{Int64: 70000, Valid: true}, sql.NullString{}, sql.NullString{}); err == nil || !strings.Contains(err.Error(), "proxy profile is unavailable") {
-		t.Fatalf("端口越界必须拒绝: %v", err)
-	}
-	// 协议不支持。
-	if _, err := buildProxyClient("secret", valid, sql.NullBool{Bool: true, Valid: true}, sql.NullString{String: "ftp", Valid: true}, sql.NullString{String: "proxy.example", Valid: true}, sql.NullInt64{Int64: 8080, Valid: true}, sql.NullString{}, sql.NullString{}); err == nil || !strings.Contains(err.Error(), "proxy protocol is unsupported") {
-		t.Fatalf("非法协议必须拒绝: %v", err)
-	}
-	// 用户名缺密码。
-	if _, err := buildProxyClient("secret", valid, sql.NullBool{Bool: true, Valid: true}, sql.NullString{String: "http", Valid: true}, sql.NullString{String: "proxy.example", Valid: true}, sql.NullInt64{Int64: 8080, Valid: true}, sql.NullString{String: "user", Valid: true}, sql.NullString{}); err == nil || !strings.Contains(err.Error(), "proxy password is unavailable") {
-		t.Fatalf("缺密码必须拒绝: %v", err)
-	}
-	// 密码信封损坏。
-	if _, err := buildProxyClient("secret", valid, sql.NullBool{Bool: true, Valid: true}, sql.NullString{String: "http", Valid: true}, sql.NullString{String: "proxy.example", Valid: true}, sql.NullInt64{Int64: 8080, Valid: true}, sql.NullString{String: "user", Valid: true}, sql.NullString{String: "v1:bad:bad:bad", Valid: true}); err == nil || !strings.Contains(err.Error(), "proxy password is unavailable") {
-		t.Fatalf("损坏密码必须拒绝: %v", err)
-	}
-	// socks5 映射为 socks5h。
-	client, err := buildProxyClient("secret", valid, sql.NullBool{Bool: true, Valid: true}, sql.NullString{String: "socks5", Valid: true}, sql.NullString{String: "127.0.0.1", Valid: true}, sql.NullInt64{Int64: 1080, Valid: true}, sql.NullString{}, sql.NullString{})
+func TestW11EBuildProxyClientURLArms(t *testing.T) {
+	client, err := buildProxyClientURL("http://127.0.0.1:8080")
 	if err != nil || client == nil {
-		t.Fatalf("socks5 代理必须可构建: %v", err)
+		t.Fatalf("合法代理 URL 必须返回 client: %v", err)
 	}
-	// 带密码的 http 代理。
-	password := testCredentialEnvelope(t, "secret", `{"password":"pw"}`)
-	client, err = buildProxyClient("secret", valid, sql.NullBool{Bool: true, Valid: true}, sql.NullString{String: "http", Valid: true}, sql.NullString{String: "127.0.0.1", Valid: true}, sql.NullInt64{Int64: 8080, Valid: true}, sql.NullString{String: "user", Valid: true}, sql.NullString{String: password, Valid: true})
-	if err != nil || client == nil {
-		t.Fatalf("带密码代理必须可构建: %v", err)
+	if _, err := buildProxyClientURL("ftp://127.0.0.1:21"); err == nil {
+		t.Fatal("非法代理协议必须拒绝")
 	}
 }
 

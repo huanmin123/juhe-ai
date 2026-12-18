@@ -298,39 +298,38 @@ type ListItem struct {
 	// （授权实例行取来源账户值，与 ConcurrencyLimit 同规则）；RPMCurrent /
 	// RPMResetAt 由 hydrateCurrentConcurrency 按运行态端口叠加（ResetAt 为当前
 	// 窗口结束时刻 RFC3339，未配置/缺读时省略）。
-	RPMLimit                 int          `json:"rpmLimit"`
-	RPMCurrent               int          `json:"rpmCurrent"`
-	RPMResetAt               *string      `json:"rpmResetAt,omitempty"`
-	Priority                 int          `json:"priority"`
-	SuperPriorityEnabled     bool         `json:"superPriorityEnabled"`
-	FallbackEnabled          bool         `json:"fallbackEnabled"`
-	ClientCompatibility      string       `json:"clientCompatibility"`
-	Tags                     []TagSummary `json:"tags"`
-	HealthCheckModel         string       `json:"healthCheckModel"`
-	HealthCheckEndpointMode  string       `json:"healthCheckEndpointMode"`
-	ProxyProfileID           *string      `json:"proxyProfileId,omitempty"`
-	ProxyProfileName         *string      `json:"proxyProfileName,omitempty"`
-	ProxyProfileType         *string      `json:"proxyProfileType,omitempty"`
-	ProxyProfileEnabled      *bool        `json:"proxyProfileEnabled,omitempty"`
-	ProxyProfileUnavailable  *bool        `json:"proxyProfileUnavailable,omitempty"`
-	ProxyProfileErrorMessage *string      `json:"proxyProfileErrorMessage,omitempty"`
-	// 代理池绑定呈现（代理池设计 §8.5）：proxyTargetType 是判别字段（"profile"
-	// = 配置的直接代理 / "pool" = 配置的代理池；无代理缺席）。池绑定时
-	// proxyProfileId 保持 null，配置绑定在 proxyPool*，有效成员（粘性租约）
-	// 在 proxyMemberProfile*；proxyPoolAssignableMemberCount 供前端区分
-	// 「待分配 / 待切换 / 无可用成员」。字段名 proxyProfileUnavailable 沿用
-	// 历史兼容（池绑定下语义扩展为「有效代理目标不可用」）。
-	ProxyTargetType                *string               `json:"proxyTargetType,omitempty"`
-	ProxyPoolID                    *string               `json:"proxyPoolId,omitempty"`
-	ProxyPoolName                  *string               `json:"proxyPoolName,omitempty"`
-	ProxyPoolEnabled               *bool                 `json:"proxyPoolEnabled,omitempty"`
-	ProxyMemberProfileID           *string               `json:"proxyMemberProfileId,omitempty"`
-	ProxyMemberProfileName         *string               `json:"proxyMemberProfileName,omitempty"`
-	ProxyMemberProfileType         *string               `json:"proxyMemberProfileType,omitempty"`
-	ProxyMemberProfileEnabled      *bool                 `json:"proxyMemberProfileEnabled,omitempty"`
-	ProxyPoolAssignableMemberCount *int                  `json:"proxyPoolAssignableMemberCount,omitempty"`
-	Schedulable                    bool                  `json:"schedulable"`
-	AvailabilitySchedule           *AvailabilitySchedule `json:"availabilitySchedule,omitempty"`
+	RPMLimit                int          `json:"rpmLimit"`
+	RPMCurrent              int          `json:"rpmCurrent"`
+	RPMResetAt              *string      `json:"rpmResetAt,omitempty"`
+	Priority                int          `json:"priority"`
+	SuperPriorityEnabled    bool         `json:"superPriorityEnabled"`
+	FallbackEnabled         bool         `json:"fallbackEnabled"`
+	ClientCompatibility     string       `json:"clientCompatibility"`
+	Tags                    []TagSummary `json:"tags"`
+	HealthCheckModel        string       `json:"healthCheckModel"`
+	HealthCheckEndpointMode string       `json:"healthCheckEndpointMode"`
+	// 代理池绑定呈现（代理池设计 §8.5）：账户仅支持绑定代理池，proxyTargetType
+	// 是判别字段（"pool" = 配置的代理池；无绑定缺席/前端不展示）。配置绑定在
+	// proxyPool*，有效成员（粘性租约）在 proxyMemberProfile*；
+	// proxyPoolAssignableMemberCount 供前端区分「待分配 / 待切换 / 无可用成员」。
+	// 字段名 proxyProfileUnavailable / proxyProfileErrorMessage 沿用历史兼容
+	// （池绑定下语义为池级「有效代理目标不可用」与池错误消息）；直接代理
+	// proxyProfileId/Name/Type/Enabled 已退役。
+	ProxyTargetType                *string `json:"proxyTargetType,omitempty"`
+	ProxyPoolID                    *string `json:"proxyPoolId,omitempty"`
+	ProxyPoolName                  *string `json:"proxyPoolName,omitempty"`
+	ProxyPoolEnabled               *bool   `json:"proxyPoolEnabled,omitempty"`
+	ProxyMemberProfileID           *string `json:"proxyMemberProfileId,omitempty"`
+	ProxyMemberProfileName         *string `json:"proxyMemberProfileName,omitempty"`
+	ProxyMemberProfileType         *string `json:"proxyMemberProfileType,omitempty"`
+	ProxyMemberProfileEnabled      *bool   `json:"proxyMemberProfileEnabled,omitempty"`
+	ProxyPoolAssignableMemberCount *int    `json:"proxyPoolAssignableMemberCount,omitempty"`
+	// ProxyProfileUnavailable / ProxyProfileErrorMessage 是遗留命名（语义已
+	// 明确为池绑定：池不可用/待分配标志与池错误消息），保留供兼容。
+	ProxyProfileUnavailable  *bool                 `json:"proxyProfileUnavailable,omitempty"`
+	ProxyProfileErrorMessage *string               `json:"proxyProfileErrorMessage,omitempty"`
+	Schedulable              bool                  `json:"schedulable"`
+	AvailabilitySchedule     *AvailabilitySchedule `json:"availabilitySchedule,omitempty"`
 	// AvailabilityScheduleGate 是 accounts.availability_schedule_gate 派生列
 	// （《时间计划闸门与账户状态解耦设计》§3.1/§5.4）：NULL = 无计划（恒开）/
 	// 1 = 时段内 / 0 = 时段外。前端以 status=active && gate=0 展示「非时间段」。
@@ -632,14 +631,8 @@ type listRow struct {
 	// COALESCE(source_accounts.health_check_connection_id,
 	// accounts.health_check_connection_id) 指向的 enabled 连接优先，否则
 	// enabled 按 id ASC 首个。未配置连接/形态的老数据为空集。
-	endpointModesRaw sql.NullString
-	endpointModes    []string
-	proxyProfileID   sql.NullString
-	proxyProfileName sql.NullString
-	proxyProfileType sql.NullString
-	// proxy_profiles.enabled 在 PostgreSQL 为 boolean，扫描目标用 NullBool
-	// 对齐驱动类型。
-	proxyProfileEnabled    sql.NullBool
+	endpointModesRaw       sql.NullString
+	endpointModes          []string
 	proxyPoolID            sql.NullString
 	proxyPoolName          sql.NullString
 	proxyPoolEnabled       sql.NullBool
@@ -674,14 +667,9 @@ type listRow struct {
 	sourceProviderProtocolProfileID     sql.NullString
 	sourceProtocolCode                  sql.NullString
 	sourceProtocolVersion               sql.NullString
-	sourceProxyProfileID                sql.NullString
 	sourceConcurrencyLimit              sql.NullInt64
 	sourceRPMLimit                      sql.NullInt64
 	sourceClientCompatibility           sql.NullString
-	resolvedSourceProxyProfileID        sql.NullString
-	sourceProxyProfileName              sql.NullString
-	sourceProxyProfileType              sql.NullString
-	sourceProxyProfileEnabled           sql.NullBool
 	boundGroupLocalPriority             sql.NullInt64
 	boundGroupLocalSuperPriorityEnabled sql.NullInt64
 	boundGroupLocalFallbackEnabled      sql.NullInt64
@@ -764,10 +752,6 @@ func listItemColumns(alias string) []string {
 			"WHERE check_model.account_id = " + alias + ".id " +
 			"AND check_model.id = " + alias + ".health_check_supported_model_id), '') AS health_check_model",
 		alias + ".health_check_endpoint_mode",
-		alias + ".proxy_profile_id",
-		"proxy_profiles.name AS proxy_profile_name",
-		"proxy_profiles.type AS proxy_profile_type",
-		"proxy_profiles.enabled AS proxy_profile_enabled",
 		// 代理池绑定呈现（代理池设计 §8.5）：配置池行（自身 + source）、租约
 		// 成员行与有效池可分配成员数。
 		alias + ".proxy_pool_id",
@@ -807,7 +791,6 @@ func listItemColumns(alias string) []string {
 		// source_driver_code 等普通列同形状。
 		"CASE WHEN source_accounts.id IS NULL THEN NULL ELSE " + accountidentity.ProtocolCodeSQL("source_accounts.id") + " END AS source_protocol_code",
 		"CASE WHEN source_accounts.id IS NULL THEN NULL ELSE " + accountidentity.ProtocolVersionSQL("source_accounts.id") + " END AS source_protocol_version",
-		"source_accounts.proxy_profile_id AS source_proxy_profile_id",
 		"source_accounts.concurrency_limit AS source_concurrency_limit",
 		// 每分钟请求上限来源投影（AI账户每分钟请求上限设计 §6.1）：授权实例行的
 		// 配置值取来源账户（与 source_concurrency_limit 同规则）。
@@ -815,10 +798,6 @@ func listItemColumns(alias string) []string {
 		// client_compatibility 列已退役（设计 §9.11）：来源投影 NULL，显示值
 		// 由 normalizeOpenAIAccountClientCompatibility 按来源 vendor/type 派生。
 		"NULL AS source_client_compatibility",
-		"source_proxy_profiles.id AS resolved_source_proxy_profile_id",
-		"source_proxy_profiles.name AS source_proxy_profile_name",
-		"source_proxy_profiles.type AS source_proxy_profile_type",
-		"source_proxy_profiles.enabled AS source_proxy_profile_enabled",
 		"group_bindings.local_priority AS bound_group_local_priority",
 		"group_bindings.local_super_priority_enabled AS bound_group_local_super_priority_enabled",
 		"group_bindings.local_fallback_enabled AS bound_group_local_fallback_enabled",
@@ -854,14 +833,11 @@ func listItemColumns(alias string) []string {
 }
 
 // listJoins renders the management-list joins: ranked group bindings,
-// bound group name, system account names, the proxy profile display row and
-// the stamped instance's runtime authorization row (Node
-// account-management-list.repository.ts:324-325 — both dialects share the plain
-// LEFT JOIN and the `authorizations` alias). The source trio mirrors Node
-// :326-328 plus the COALESCE display join :451-454 split into dedicated
-// `source_proxy_profiles` aliases so owner rows keep the instance-frozen display
-// values. Every join is LEFT and keyed on a unique column, so pagination's
-// pageSize+1 probe cannot fan out.
+// bound group name, system account names, proxy pool display/lease rows and
+// the stamped instance's runtime authorization row. The source trio mirrors
+// Node :326-328 plus the COALESCE display join split into dedicated pool joins.
+// Every join is LEFT and keyed on a unique column, so pagination's pageSize+1
+// probe cannot fan out.
 //
 // 2026-12-02 去供应商化：账户列表不再返回供应商展示名（providerName /
 // source_provider_name），vendor 维表 JOIN 一并删除；2026-12-08 vendor_code
@@ -882,15 +858,11 @@ func (s *Store) listJoins() (cte, joins string) {
 	joins += ` LEFT JOIN ` + s.table("groups") + ` bound_groups ON bound_groups.id = group_bindings.group_id
 		LEFT JOIN ` + s.table("system_accounts") + ` system_accounts_ref
 			ON system_accounts_ref.id = accounts.system_account_id
-		LEFT JOIN ` + s.table("proxy_profiles") + ` proxy_profiles
-			ON proxy_profiles.id = accounts.proxy_profile_id
 		LEFT JOIN ` + s.table("resource_authorizations") + ` authorizations
 			ON authorizations.id = accounts.authorization_instance_authorization_id
 		LEFT JOIN ` + s.table("accounts") + ` source_accounts
 			ON source_accounts.id = accounts.authorization_instance_source_account_id
 			AND source_accounts.deleted_at IS NULL
-		LEFT JOIN ` + s.table("proxy_profiles") + ` source_proxy_profiles
-			ON source_proxy_profiles.id = source_accounts.proxy_profile_id
 		-- 代理池绑定呈现（代理池设计 §8.5）：配置池行（自身 + source）、粘性
 		-- 租约（租约键 = source account 或账户自身，§5.2）及其成员/档案行、
 		-- 有效池可分配成员数。每个 JOIN 均按唯一键且 LATERAL 聚合恒返回一行，
@@ -952,8 +924,7 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 		&row.lastHealthCheckErrorCode, &row.lastHealthCheckErrorMessage,
 		&row.lastHealthCheckTraceID, &row.cooldownRetestLastAt, &row.cooldownRetestLastStatusCode,
 		&row.healthCheckModel,
-		&row.healthCheckEndpointMode, &row.proxyProfileID, &row.proxyProfileName,
-		&row.proxyProfileType, &row.proxyProfileEnabled,
+		&row.healthCheckEndpointMode,
 		&row.proxyPoolID, &row.proxyPoolName, &row.proxyPoolEnabled,
 		&row.sourceProxyPoolID, &row.sourceProxyPoolName, &row.sourceProxyPoolEnabled,
 		&row.leasePoolID, &row.leaseProfileID, &row.leaseMemberEnabled,
@@ -964,10 +935,8 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 		&row.authorizationID, &row.sourceAccountID, &row.authorizationEffectiveSourceType,
 		&row.sourceDriverCode, &row.sourceProviderProtocolProfileID,
 		&row.sourceProtocolCode, &row.sourceProtocolVersion,
-		&row.sourceProxyProfileID, &row.sourceConcurrencyLimit, &row.sourceRPMLimit,
+		&row.sourceConcurrencyLimit, &row.sourceRPMLimit,
 		&row.sourceClientCompatibility,
-		&row.resolvedSourceProxyProfileID, &row.sourceProxyProfileName,
-		&row.sourceProxyProfileType, &row.sourceProxyProfileEnabled,
 		&row.boundGroupLocalPriority, &row.boundGroupLocalSuperPriorityEnabled,
 		&row.boundGroupLocalFallbackEnabled,
 		&row.balanceQueryEnabled, &row.balanceQueryNextRefreshAt,
@@ -1482,11 +1451,11 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 			item.BindingSystemAccountID = &binding
 		}
 	}
-	// 代理目标呈现（代理池设计 §8.5 + §5.2 解析顺序）：source pool > source
-	// profile > 实例自身 direct profile；实例自身的池绑定不参与解析（普通账
-	// 户使用自身绑定）。池绑定行 proxyProfileId 恒 null（配置绑定在 proxyPool*，
-	// 有效成员在 proxyMemberProfile*）；直接代理行补 proxyTargetType="profile"；
-	// 无代理行不写 targetType。
+	// 代理目标呈现（代理池设计 §8.5 + §5.2 解析顺序）：授权实例只认 source 池
+	// （source account 优先；实例自身池不参与解析），普通账户使用自身绑定。
+	// 账户仅支持绑定代理池：池绑定行 proxyTargetType="pool"（配置绑定在
+	// proxyPool*，有效成员在 proxyMemberProfile*），无绑定行不写 targetType
+	// （前端不展示；直接代理字段已退役）。
 	effectivePoolID := ""
 	effectivePoolName := sql.NullString{}
 	effectivePoolEnabled := sql.NullBool{}
@@ -1554,66 +1523,6 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		if unavailable {
 			item.ProxyProfileUnavailable = &unavailable
 			if access.CanAccessAll() && message != "" {
-				item.ProxyProfileErrorMessage = &message
-			}
-		}
-	} else if authorized {
-		// Node :525-528 + :561-565: the authorized proxy id is source-only
-		// while the display row resolves through
-		// COALESCE(source_proxy_profile_id, configured_proxy_profile_id)
-		// (:451-452). With no source proxy the display row falls back to the
-		// configured profile and the id stays undefined.
-		if row.sourceProxyProfileID.Valid && row.sourceProxyProfileID.String != "" {
-			profileTargetType := "profile"
-			item.ProxyTargetType = &profileTargetType
-			proxyID := row.sourceProxyProfileID.String
-			item.ProxyProfileID = &proxyID
-			resolved := row.resolvedSourceProxyProfileID.Valid && row.resolvedSourceProxyProfileID.String != ""
-			if resolved {
-				item.ProxyProfileName = nullPtrString(row.sourceProxyProfileName)
-				if proxyType := normalizedProxyType(row.sourceProxyProfileType); proxyType != nil {
-					item.ProxyProfileType = proxyType
-				}
-				if row.sourceProxyProfileEnabled.Valid {
-					enabled := row.sourceProxyProfileEnabled.Bool
-					item.ProxyProfileEnabled = &enabled
-				}
-			}
-			unavailable := !resolved || !row.sourceProxyProfileEnabled.Valid || !row.sourceProxyProfileEnabled.Bool
-			if unavailable {
-				item.ProxyProfileUnavailable = &unavailable
-				if access.CanAccessAll() {
-					message := "代理不存在或已停用，请选择一个已启用的代理"
-					item.ProxyProfileErrorMessage = &message
-				}
-			}
-		} else if row.proxyProfileID.Valid && row.proxyProfileID.String != "" {
-			profileTargetType := "profile"
-			item.ProxyTargetType = &profileTargetType
-			item.ProxyProfileName = nullPtrString(row.proxyProfileName)
-			if proxyType := normalizedProxyType(row.proxyProfileType); proxyType != nil {
-				item.ProxyProfileType = proxyType
-			}
-			if row.proxyProfileEnabled.Valid {
-				enabled := row.proxyProfileEnabled.Bool
-				item.ProxyProfileEnabled = &enabled
-			}
-		}
-	} else if row.proxyProfileID.Valid && row.proxyProfileID.String != "" {
-		profileTargetType := "profile"
-		item.ProxyTargetType = &profileTargetType
-		item.ProxyProfileID = &row.proxyProfileID.String
-		item.ProxyProfileName = nullPtrString(row.proxyProfileName)
-		if proxyType := normalizedProxyType(row.proxyProfileType); proxyType != nil {
-			item.ProxyProfileType = proxyType
-		}
-		enabled := row.proxyProfileEnabled.Bool && row.proxyProfileEnabled.Valid
-		item.ProxyProfileEnabled = &enabled
-		unavailable := !row.proxyProfileEnabled.Valid || !row.proxyProfileEnabled.Bool
-		if unavailable {
-			item.ProxyProfileUnavailable = &unavailable
-			if access.CanAccessAll() {
-				message := "代理不存在或已停用，请选择一个已启用的代理"
 				item.ProxyProfileErrorMessage = &message
 			}
 		}

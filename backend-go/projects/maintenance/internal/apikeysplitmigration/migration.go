@@ -511,7 +511,7 @@ func copyAccountRow(ctx context.Context, tx *sql.Tx, source splitSourceRow,
 	// 继承矩阵（任务 2.c，以 shared/contracts/business_schema.go accounts 列
 	// 清单为准逐列核对）：业务配置列逐列继承（status/schedulable/探针与恢复
 	// 开关/余额配置/并发与 RPM/优先级/时间计划与闸门/备注/到期/
-	// capability_domain/protocol_face/连接驱动/代理引用/检查形态）；
+	// capability_domain/protocol_face/连接驱动/代理池引用/检查形态）；
 	// id/created_at/updated_at 用迁移时刻；last_used_at/健康统计列/错误统计列/
 	// 冷却列/运行态 revision 列（dispatch_revision、circuit_projection_revision、
 	// availability_schedule_next_check_at、balance_query_next_refresh_at）置
@@ -522,7 +522,7 @@ func copyAccountRow(ctx context.Context, tx *sql.Tx, source splitSourceRow,
 		INSERT INTO juhe_business.accounts (
 		  id, system_account_id, connection_driver_code, name, status,
 		  credentials_encrypted, credential_fingerprint, credential_mask,
-		  proxy_profile_id, proxy_pool_id,
+		  proxy_pool_id,
 		  concurrency_limit, rpm_limit, priority, super_priority_enabled, fallback_enabled,
 		  schedulable, availability_schedule_json, availability_schedule_gate,
 		  notes, account_expires_at,
@@ -534,19 +534,19 @@ func copyAccountRow(ctx context.Context, tx *sql.Tx, source splitSourceRow,
 		) VALUES (
 		  $1, $2, $3, $4, $5,
 		  $6, $7, $8,
-		  $9, $10,
-		  $11, $12, $13, $14, $15,
-		  $16, $17, $18,
-		  $19, $20,
-		  $21, $22,
-		  $23, $24, $25,
-		  $26,
-		  $27, $28,
-		  $29, $29
+		  $9,
+		  $10, $11, $12, $13, $14,
+		  $15, $16, $17,
+		  $18, $19,
+		  $20, $21,
+		  $22, $23, $24,
+		  $25,
+		  $26, $27,
+		  $28, $28
 		)`,
 		newID, source.systemAccountID, source.connectionDriverCode, name, source.status,
 		envelope, credentialFingerprint(key), maskSecret(key),
-		nullText(source.proxyProfileID), nullText(source.proxyPoolID),
+		nullText(source.proxyPoolID),
 		source.concurrencyLimit, source.rpmLimit, source.priority,
 		source.superPriorityEnabled, source.fallbackEnabled,
 		source.schedulable, nullText(source.availabilityScheduleJSON), nullInt(source.availabilityScheduleGate),
@@ -773,7 +773,6 @@ type splitSourceRow struct {
 	systemAccountID                            string
 	connectionDriverCode                       string
 	status                                     string
-	proxyProfileID                             sql.NullString
 	proxyPoolID                                sql.NullString
 	concurrencyLimit                           int
 	rpmLimit                                   int
@@ -803,7 +802,7 @@ func scanAccountForSplit(ctx context.Context, q querier, accountID string) (spli
 	var source splitSourceRow
 	err := q.QueryRowContext(ctx, `
 		SELECT id, system_account_id, connection_driver_code, status,
-		       proxy_profile_id, proxy_pool_id,
+		       proxy_pool_id,
 		       concurrency_limit, rpm_limit, priority, super_priority_enabled, fallback_enabled,
 		       schedulable, availability_schedule_json, availability_schedule_gate,
 		       notes, account_expires_at,
@@ -813,7 +812,7 @@ func scanAccountForSplit(ctx context.Context, q querier, accountID string) (spli
 		       balance_query_enabled, balance_query_config_json
 		FROM juhe_business.accounts WHERE id = $1`, accountID).Scan(
 		&source.id, &source.systemAccountID, &source.connectionDriverCode, &source.status,
-		&source.proxyProfileID, &source.proxyPoolID,
+		&source.proxyPoolID,
 		&source.concurrencyLimit, &source.rpmLimit, &source.priority, &source.superPriorityEnabled,
 		&source.fallbackEnabled,
 		&source.schedulable, &source.availabilityScheduleJSON, &source.availabilityScheduleGate,

@@ -127,12 +127,11 @@ type CreateInput struct {
 	Priority             *int
 	SuperPriorityEnabled *bool
 	FallbackEnabled      *bool
-	ProxyProfileID       *string
 	// ProxyPoolID 是代理池绑定入参（代理池设计 §8.3，camelCase proxyPoolId）：
-	// 与 ProxyProfileID 互斥（写入面同时非空 400 proxy_target_conflict）；
-	// nil/空白 = 无池绑定。绑池账户的粘性租约由创建事务写入
-	// account_proxy_leases（reason=initial；健康全 dead 时无租约，首次请求
-	// 解析时补租约）。
+	// nil/空白 = 无池绑定（无绑定=直连）。账户只允许绑定代理池，直接代理
+	// 入参 proxyProfileId 已退役（写路径 400 拒绝）。绑池账户的粘性租约由
+	// 创建事务写入 account_proxy_leases（reason=initial；健康全 dead 时无租约，
+	// 首次请求解析时补租约）。
 	ProxyPoolID          *string
 	GroupID              *string
 	AccountExpiresAt     *string

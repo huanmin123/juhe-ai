@@ -1,4 +1,4 @@
-// `maintenance upgrade` 的 30 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
+// `maintenance upgrade` 的 32 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
 // 每个步骤的 Apply 复用既有一次性命令的内部函数（单一实现），stdout/stderr
 // 经 CaptureOutput 捕获后进 detail_json；Check 与 Verify 同源（本文件每个
 // 步骤的 check 闭包同时作为 Satisfied 与 Verify 的实现）。
@@ -83,6 +83,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/accountsingleprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/authzgovernance"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/capabilitydomain"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/directproxymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/groupspolicymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/keyipmigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
@@ -3121,7 +3122,7 @@ func verifyModelCheckCompositeSingleProfile(ctx context.Context, dsn string) err
 	return nil
 }
 
-// upgradeSteps 返回 30 步骤注册表（revision 升序；引擎再做一次排序校验）。
+// upgradeSteps 返回 32 步骤注册表（revision 升序；引擎再做一次排序校验）。
 // secret 为空时，凭据类 Check 不允许调用（第 8 步门禁保证到 Apply 阶段必有；
 // dry-run 阶段 Check 若需要 secret 会以错误呈现——预检语义可接受）。
 func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
@@ -4357,6 +4358,108 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 			},
 			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
 				return verifyModelCheckCompositeSingleProfile(ctx, primaryDSN)
+			},
+		},
+		{
+			// 代理池关系反转批（2026-12-18 用户裁决）：存量直连代理绑定账户
+			// 迁移为共享单成员代理池。Destructive=true + RequiredBeforeStartup=true：
+			// 数据改写（账户绑定/家庭共享配置/新建池成员租约）不可回滚，且新
+			// 二进制只消费池绑定，必须停写窗口 + 全量备份后以 contract/all 相位
+			// 执行（expand blocked）。Preflight 阻断项 fail-closed、报告项人工
+			// 复核；Apply 单事务、无映射表、重跑幂等；Satisfied/Verify 双态并
+			// 校验终态不变式。本步骤无 DROP 目标（数据改写依赖全量备份）。
+			Revision: directproxymigration.Revision50, ID: directproxymigration.StepID50,
+			Title:                 directproxymigration.StepTitle50,
+			Target:                upgradepipeline.TargetPrimary,
+			Destructive:           true,
+			RequiredBeforeStartup: true,
+			ImplVersion:           directproxymigration.ImplVersion,
+			Preflight: func(ctx context.Context, _ upgradepipeline.Env) error {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				report, preflightErr := directproxymigration.Rev50Preflight(ctx, db)
+				fmt.Fprintf(os.Stderr, "%s\n", report.FormatReport())
+				return preflightErr
+			},
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return false, err
+				}
+				defer db.Close()
+				return directproxymigration.Rev50Satisfied(ctx, db)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return nil, err
+				}
+				defer db.Close()
+				report, applyErr := directproxymigration.Rev50Apply(ctx, db)
+				detail := upgradepipeline.Detail(report.Detail())
+				if applyErr != nil {
+					return detail, applyErr
+				}
+				fmt.Fprintf(os.Stderr, "revision 50 账户直连代理迁移完成：创建单成员池 %d、成员 %d、迁移账户 %d（软删 %d）、租约 %d、改写家庭 %d（软删 %d）\n",
+					report.PoolsCreated, report.MembersCreated, report.AccountsMigrated, report.SoftDeletedAccountsMigrated,
+					report.LeasesUpserted, report.FamiliesRewritten, report.SoftDeletedFamiliesRewritten)
+				return detail, nil
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				return directproxymigration.Rev50Verify(ctx, db)
+			},
+		},
+		{
+			// 代理池关系反转批（2026-12-18 用户裁决）：账户直连代理绑定退役。
+			// Destructive=true + RequiredBeforeStartup=true：删除旧绑定列及其
+			// 互斥 CHECK、外键、索引，同事务重装可用性 dirty 触发器组与代理池
+			// dirty 触发器组（fresh 单源文本）；不可回滚，必须全量备份 + 停写
+			// 窗口执行。DROP 目标由 directproxymigration.DestructiveTargets 动态
+			// 披露（步骤型 DROP 不在 ensure 清单）。
+			Revision: directproxymigration.Revision51, ID: directproxymigration.StepID51,
+			Title:                 directproxymigration.StepTitle51,
+			Target:                upgradepipeline.TargetPrimary,
+			Destructive:           true,
+			RequiredBeforeStartup: true,
+			ImplVersion:           directproxymigration.ImplVersion,
+			DestructiveTargets:    directproxymigration.DestructiveTargets,
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return false, err
+				}
+				defer db.Close()
+				return directproxymigration.Rev51Satisfied(ctx, db)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return nil, err
+				}
+				defer db.Close()
+				result, applyErr := directproxymigration.Rev51Apply(ctx, db)
+				detail := upgradepipeline.Detail(result.Detail())
+				if applyErr != nil {
+					return detail, applyErr
+				}
+				fmt.Fprintf(os.Stderr, "revision 51 账户直连代理绑定退役：列/CHECK/外键/索引已清理，dirty 触发器组已重装\n")
+				return detail, nil
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				return directproxymigration.Rev51Verify(ctx, db)
 			},
 		},
 	}

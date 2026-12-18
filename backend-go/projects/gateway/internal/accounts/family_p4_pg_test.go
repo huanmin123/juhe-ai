@@ -59,7 +59,6 @@ func TestFamilyP4DetailAndPatchPG(t *testing.T) {
 		"testProtocol":         "chat_completions",
 		"supportedModels":      []map[string]any{{"model": "gpt-4o-mini", "matchMode": "exact"}},
 		"healthCheckModel":     "gpt-4o-mini",
-		"proxyProfileId":       nil,
 		"proxyPoolId":          nil,
 		"tags":                 []string{"P4标签"},
 		"availabilitySchedule": nil,

@@ -39,14 +39,11 @@ type familyListRow struct {
 	updatedAt            string
 	systemAccountID      string
 	ownerName            sql.NullString
-	// 代理名称投影（T358）：父行绑定存 canonical shared_config（JSON），名称/
-	// 类型/启用态经 proxy_pools / proxy_profiles 按 JSON 绑定 ID JOIN 回显
-	// （与子行同列同名）；绑定指向已删除池/档案时整组 NULL，投影缺席。
-	familyPoolName       sql.NullString
-	familyPoolEnabled    sql.NullBool
-	familyProfileName    sql.NullString
-	familyProfileType    sql.NullString
-	familyProfileEnabled sql.NullBool
+	// 代理池名称投影（T358）：父行绑定存 canonical shared_config（JSON），池名/
+	// 启用态经 proxy_pools 按 JSON 绑定 ID JOIN 回显；绑定指向已删除池时
+	// 整组 NULL，投影缺席。直接代理字段已退役。
+	familyPoolName    sql.NullString
+	familyPoolEnabled sql.NullBool
 
 	memberCount      int
 	activeCount      int
@@ -288,8 +285,6 @@ func (s *Store) listFamilyCandidates(ctx context.Context, options NormalizedList
 			f.fallback_enabled, f.lock_enabled, f.config_revision, f.created_at, f.updated_at,
 			f.system_account_id, COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, f.system_account_id),
 			family_pools.name AS family_pool_name, family_pools.enabled AS family_pool_enabled,
-			family_profiles.name AS family_profile_name, family_profiles.type AS family_profile_type,
-			family_profiles.enabled AS family_profile_enabled,
 			COUNT(members.id),
 			COALESCE(SUM(CASE WHEN members.status = 'active'
 				AND COALESCE(members.availability_schedule_gate, 1) <> 0 THEN 1 ELSE 0 END), 0),
@@ -317,18 +312,16 @@ func (s *Store) listFamilyCandidates(ctx context.Context, options NormalizedList
 		LEFT JOIN `+s.table("accounts")+` members ON members.family_id = f.id AND members.deleted_at IS NULL
 		LEFT JOIN `+s.table("groups")+` groups ON groups.id = f.group_id
 		LEFT JOIN `+s.table("system_accounts")+` system_accounts_ref ON system_accounts_ref.id = f.system_account_id
-		-- 代理名称投影（T358）：绑定 ID 在 canonical shared_config JSON 里，按
-		-- PK JOIN 恒至多一行，不放大分页探针；池/档案已删除时整组 NULL。
+		-- 代理池名称投影（T358）：绑定 ID 在 canonical shared_config JSON 里，按
+		-- PK JOIN 恒至多一行，不放大分页探针；池已删除时 NULL。
 		LEFT JOIN `+s.table("proxy_pools")+` family_pools
-			ON family_pools.id = (f.shared_config::jsonb->>'proxyPoolId')
-		LEFT JOIN `+s.table("proxy_profiles")+` family_profiles
-			ON family_profiles.id = (f.shared_config::jsonb->>'proxyProfileId')`+where+`
+			ON family_pools.id = (f.shared_config::jsonb->>'proxyPoolId')`+where+`
 		GROUP BY f.id, f.name, f.base_url, f.group_id, groups.name, f.account_expires_at,
 			f.provider_code, f.protocol_family, f.connection_preset_code, f.capability_domain,
 			f.shared_config, f.family_tier, f.super_priority_enabled, f.fallback_enabled,
 			f.lock_enabled, f.config_revision, f.created_at, f.updated_at, f.system_account_id,
 			system_accounts_ref.display_name, system_accounts_ref.username,
-			family_pools.id, family_profiles.id`), args...)
+			family_pools.id`), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +336,6 @@ func (s *Store) listFamilyCandidates(ctx context.Context, options NormalizedList
 			&row.fallbackEnabled, &row.lockEnabled, &row.configRevision, &row.createdAt, &row.updatedAt,
 			&row.systemAccountID, &row.ownerName,
 			&row.familyPoolName, &row.familyPoolEnabled,
-			&row.familyProfileName, &row.familyProfileType, &row.familyProfileEnabled,
 			&row.memberCount, &row.activeCount, &row.scheduleCount,
 			&row.pendingCount, &row.disabledCount, &row.errorCount, &row.temporaryCount, &row.rateLimitedCount,
 			&row.isolatedCount, &row.availableCount,
@@ -492,11 +484,11 @@ func buildFamilyListItem(row *familyListRow) ListItem {
 		BackgroundProbeEnabled: backgroundProbeEnabled,
 		EffectiveAvailability:  familyEffectiveAvailability(row),
 	}
-	// 共享代理与时间计划投影（复审 M3）：父行没有自己的代理列，按 canonical
-	// shared_config 的绑定展示；名称/类型/启用态与子行同名同形（T358），由
-	// listFamilyCandidates 的 proxy_pools / proxy_profiles JOIN 按 JSON 绑定
-	// ID 取得，绑定指向已删除池/档案时整组 NULL、名称字段缺席（ID 保留）。
-	// 时间计划直接复用共享配置形状。
+	// 共享代理池与时间计划投影（复审 M3 + 2026-12-18 关系反转）：父行没有自己
+	// 的代理列，按 canonical shared_config 的 proxyPoolId 展示池绑定；池名/
+	// 启用态由 listFamilyCandidates 的 proxy_pools JOIN 按 JSON 绑定 ID 取得，
+	// 绑定指向已删除池时整组 NULL、名称字段缺席（ID 保留）。直接代理字段已
+	// 退役。时间计划直接复用共享配置形状。
 	if shared.ProxyPoolID != "" {
 		targetType := "pool"
 		poolID := shared.ProxyPoolID
@@ -506,19 +498,6 @@ func buildFamilyListItem(row *familyListRow) ListItem {
 			item.ProxyPoolName = &row.familyPoolName.String
 			enabled := row.familyPoolEnabled.Bool && row.familyPoolEnabled.Valid
 			item.ProxyPoolEnabled = &enabled
-		}
-	} else if shared.ProxyProfileID != "" {
-		targetType := "profile"
-		profileID := shared.ProxyProfileID
-		item.ProxyTargetType = &targetType
-		item.ProxyProfileID = &profileID
-		if row.familyProfileName.Valid && row.familyProfileName.String != "" {
-			item.ProxyProfileName = &row.familyProfileName.String
-			if proxyType := normalizedProxyType(row.familyProfileType); proxyType != nil {
-				item.ProxyProfileType = proxyType
-			}
-			enabled := row.familyProfileEnabled.Bool && row.familyProfileEnabled.Valid
-			item.ProxyProfileEnabled = &enabled
 		}
 	}
 	if shared.AvailabilitySchedule != nil {

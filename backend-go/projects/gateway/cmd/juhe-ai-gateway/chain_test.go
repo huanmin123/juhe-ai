@@ -39,6 +39,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pgpool"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/bootstrap"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 	sharedupstreamhttp "github.com/huanminabc/juhe-ai/backend-go-platform/upstreamhttp"
 )
 
@@ -127,6 +128,7 @@ func newChainFixture(t *testing.T) *chainFixture {
 	if err != nil {
 		t.Fatalf("create selector: %v", err)
 	}
+	chainTestWireProxyReadResolver(t, selector, db)
 	models.SetAccountsSelector(selector)
 	catalogSource, err := newChainCatalogSource(db)
 	if err != nil {
@@ -172,7 +174,7 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			config_revision INTEGER, dispatch_revision INTEGER,
 			circuit_projection_revision INTEGER,
 			credentials_encrypted TEXT, credential_fingerprint TEXT, credential_mask TEXT,
-			proxy_profile_id TEXT, proxy_pool_id TEXT, cooldown_until TEXT,
+			proxy_pool_id TEXT, cooldown_until TEXT,
 			availability_schedule_json TEXT, availability_schedule_next_check_at TEXT, availability_schedule_gate INTEGER,
 			notes TEXT, last_used_at TEXT,
 			last_error_message TEXT, last_error_code TEXT, last_error_trace_id TEXT,
@@ -291,7 +293,7 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			updated_at TEXT)`,
 		`CREATE TABLE proxy_profiles (
 			id TEXT PRIMARY KEY, name TEXT, type TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL,
-			username TEXT, password_encrypted TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+			username TEXT, password_encrypted TEXT, enabled BOOLEAN NOT NULL DEFAULT TRUE,
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		`CREATE TABLE response_inspection_policies (
 			id TEXT PRIMARY KEY, name TEXT, enabled INTEGER NOT NULL, priority INTEGER NOT NULL,
@@ -395,6 +397,24 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			t.Fatalf("seed schema: %v: %v", statement, err)
 		}
 	}
+	seedMediaPoolSchema(t, db)
+}
+
+// chainTestWireProxyReadResolver 给链级夹具选择器装真实只读池解析器（与生产
+// chain_runtime 同源），供池绑定账户 hydration 解析池成员目标。
+func chainTestWireProxyReadResolver(t *testing.T, selector *chainAccountsSelector, db *sql.DB) {
+	t.Helper()
+	store, err := proxyresolve.NewPostgresStore(db)
+	if err != nil {
+		t.Fatalf("create proxy pool store: %v", err)
+	}
+	resolver, err := proxyresolve.New(proxyresolve.Options{
+		Store: store, Decrypter: chainProxyPasswordDecrypter{secret: "chain-test-secret"},
+	})
+	if err != nil {
+		t.Fatalf("create proxy pool read resolver: %v", err)
+	}
+	selector.SetProxyTargets(resolver)
 }
 
 // chainPointAccountAtUpstream 把既有夹具账户的连接行指向 mock 上游（B4 第一
@@ -1553,7 +1573,7 @@ func seedChainSelectorDB(t *testing.T) *sql.DB {
 	statements := []string{
 		`CREATE TABLE groups (id TEXT PRIMARY KEY, system_account_id TEXT, enabled INTEGER, group_type TEXT, group_kind TEXT NOT NULL DEFAULT 'standard', scheduling_policy_json TEXT)`,
 		`CREATE TABLE super_group_members (id TEXT PRIMARY KEY, super_group_id TEXT NOT NULL, member_group_id TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, family_id TEXT, connection_driver_code TEXT, name TEXT, status TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', background_probe_enabled INTEGER NOT NULL DEFAULT 1, schedulable INTEGER, availability_schedule_gate INTEGER, concurrency_limit INTEGER, rpm_limit INTEGER, priority INTEGER, super_priority_enabled INTEGER, fallback_enabled INTEGER, config_revision INTEGER, dispatch_revision INTEGER, last_health_success_at TEXT, credentials_encrypted TEXT, proxy_profile_id TEXT, proxy_pool_id TEXT, cooldown_until TEXT, last_error_message TEXT, last_error_code TEXT, stream_failure_count INTEGER, stream_failure_window_started_at TEXT, account_expires_at TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT, health_check_connection_id TEXT, authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT, authorization_instance_owner_system_account_id TEXT, deleted_at TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, family_id TEXT, connection_driver_code TEXT, name TEXT, status TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', background_probe_enabled INTEGER NOT NULL DEFAULT 1, schedulable INTEGER, availability_schedule_gate INTEGER, concurrency_limit INTEGER, rpm_limit INTEGER, priority INTEGER, super_priority_enabled INTEGER, fallback_enabled INTEGER, config_revision INTEGER, dispatch_revision INTEGER, last_health_success_at TEXT, credentials_encrypted TEXT, proxy_pool_id TEXT, cooldown_until TEXT, last_error_message TEXT, last_error_code TEXT, stream_failure_count INTEGER, stream_failure_window_started_at TEXT, account_expires_at TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT, health_check_connection_id TEXT, authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT, authorization_instance_owner_system_account_id TEXT, deleted_at TEXT)`,
 		`CREATE TABLE account_families (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, name TEXT NOT NULL, base_url TEXT NOT NULL DEFAULT '', group_id TEXT, account_expires_at TEXT, provider_code TEXT NOT NULL DEFAULT 'gpt', protocol_family TEXT NOT NULL DEFAULT 'openai', connection_preset_code TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', shared_config TEXT NOT NULL DEFAULT '{}', family_tier INTEGER NOT NULL DEFAULT 0, super_priority_enabled BOOLEAN NOT NULL DEFAULT FALSE, fallback_enabled BOOLEAN NOT NULL DEFAULT FALSE, lock_enabled BOOLEAN NOT NULL DEFAULT FALSE, config_revision INTEGER NOT NULL DEFAULT 1, created_at TEXT, updated_at TEXT, deleted_at TEXT)`,
 		`CREATE TABLE group_accounts (account_id TEXT, system_account_id TEXT, group_id TEXT, account_authorization_id TEXT, local_priority INTEGER, local_super_priority_enabled INTEGER, local_fallback_enabled INTEGER, enabled INTEGER, created_at TEXT)`,
 		// v27 单形状夹具（同 seedChainBusinessSchema，列保持宽松：毒行用例需
@@ -1565,7 +1585,7 @@ func seedChainSelectorDB(t *testing.T) *sql.DB {
 		`CREATE TABLE account_endpoint_modes (connection_id TEXT, endpoint_mode TEXT, PRIMARY KEY (connection_id, endpoint_mode))`,
 		`CREATE TABLE models (id TEXT PRIMARY KEY, vendor_code TEXT, public_model TEXT, upstream_model TEXT, scope TEXT, status TEXT, supported_endpoint_modes_json TEXT, supported_tools_by_protocol_json TEXT NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(supported_tools_by_protocol_json::jsonb) = 'object'), input_modalities_json TEXT NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(input_modalities_json::jsonb) = 'array'), output_modalities_json TEXT NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(output_modalities_json::jsonb) = 'array'), media_pricing_json TEXT)`,
 		`CREATE TABLE account_api_key_runtime_states (account_id TEXT, key_fingerprint TEXT, key_index INTEGER, status TEXT, cooldown_until TEXT, next_probe_at TEXT, recovery_started_at TEXT)`,
-		`CREATE TABLE proxy_profiles (id TEXT PRIMARY KEY, type TEXT, host TEXT, port INTEGER, username TEXT, password_encrypted TEXT, enabled INTEGER)`,
+		`CREATE TABLE proxy_profiles (id TEXT PRIMARY KEY, name TEXT, type TEXT, host TEXT, port INTEGER, username TEXT, password_encrypted TEXT, enabled BOOLEAN NOT NULL DEFAULT TRUE)`,
 		`CREATE TABLE juhe_stats.account_quality_scores (account_id TEXT PRIMARY KEY, quality_score REAL, quality_state TEXT, ewma_first_token_ms REAL, last_sample_at TEXT)`,
 		`INSERT INTO groups (id, system_account_id, enabled, group_type, scheduling_policy_json) VALUES ('grp-limit', 'sys_admin', 1, 'personal', NULL)`,
 	}
@@ -1584,5 +1604,6 @@ func seedChainSelectorDB(t *testing.T) *sql.DB {
 			t.Fatalf("seed %q: %v", statement[:40], err)
 		}
 	}
+	seedMediaPoolSchema(t, db)
 	return db
 }

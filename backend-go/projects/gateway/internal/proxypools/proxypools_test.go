@@ -5,7 +5,6 @@ package proxypools
 // （pgtestkit 授权门，缺 JUHE_AI_TEST_EXTERNAL=1 时跳过）。
 
 import (
-	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -160,72 +159,12 @@ func TestPlanMemberReplaceKeepsIntersectionAndReorders(t *testing.T) {
 	}
 }
 
-func TestParseSelectedMemberOptionIds(t *testing.T) {
-	if _, message := parseSelectedMemberOptionIds(urlValuesOf(map[string][]string{"selectedIds": {"a,b"}})); message != "代理池成员选项 selectedIds 无效" {
-		t.Fatalf("csv selectedIds not rejected: %q", message)
-	}
-	if _, message := parseSelectedMemberOptionIds(urlValuesOf(map[string][]string{"selectedIds[0]": {"a"}})); message != "代理池成员选项 selectedIds 无效" {
-		t.Fatalf("indexed selectedIds not rejected: %q", message)
-	}
-	many := urlValuesOf(map[string][]string{})
-	for index := 0; index < 21; index++ {
-		many["selectedIds[]"] = append(many["selectedIds[]"], "id-"+itoa(index))
-	}
-	if _, message := parseSelectedMemberOptionIds(many); message != "代理池成员选项 selectedIds 最多 20 个" {
-		t.Fatalf("selectedIds cap not enforced: %q", message)
-	}
-	ids, message := parseSelectedMemberOptionIds(urlValuesOf(map[string][]string{"selectedIds": {"b", " a "}, "selectedIds[]": {"b"}}))
-	if message != "" || len(ids) != 2 || ids[0] != "a" || ids[1] != "b" {
-		t.Fatalf("selectedIds merge wrong: %#v %q", ids, message)
-	}
-}
-
-func urlValuesOf(raw map[string][]string) map[string][]string { return raw }
-
-func TestMemberOptionSummaryShape(t *testing.T) {
-	// §8.1：member-options 只暴露 id/name/type/enabled/testStatus。
-	encoded, err := json.Marshal(MemberOptionSummary{ID: "p-1", Name: "代理", Type: "http", Enabled: true, TestStatus: "passed"})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	text := string(encoded)
-	for _, key := range []string{`"id"`, `"name"`, `"type"`, `"enabled"`, `"testStatus"`} {
-		if !strings.Contains(text, key) {
-			t.Fatalf("member option missing %s: %s", key, text)
-		}
-	}
-	for _, forbidden := range []string{"host", "port", "username", "password", "outboundIp"} {
-		if strings.Contains(text, forbidden) {
-			t.Fatalf("member option leaks %s: %s", forbidden, text)
-		}
-	}
-}
-
-func TestMemberOptionMergeOrder(t *testing.T) {
-	merged := mergeMemberOptionRows(
-		[]memberOptionRow{
-			{id: "w2", name: "Beta", typeCode: "http", enabled: true, testStatus: "unknown", updatedAt: "2026-01-02"},
-			{id: "w1", name: "Alpha", typeCode: "socks5", enabled: false, testStatus: "failed", updatedAt: "2026-01-03"},
-		},
-		[]memberOptionRow{
-			{id: "s1", name: "Alpha", typeCode: "http", enabled: true, testStatus: "passed", updatedAt: "2026-01-01"},
-		})
-	// name ASC；同名按 updated_at DESC（窗口行 01-03 胜出），再去 id ASC。
-	if len(merged) != 3 || merged[0].ID != "w1" || merged[0].Enabled || merged[0].TestStatus != "failed" ||
-		merged[1].ID != "s1" || !merged[1].Enabled || merged[2].ID != "w2" {
-		t.Fatalf("member options merge wrong: %#v", merged)
-	}
-}
-
 func TestParseInvalidQueries(t *testing.T) {
 	if _, present := integerQueryValue("abc"); present {
 		t.Fatal("non-integer limit should be absent")
 	}
 	if value, present := integerQueryValue(" 7 "); !present || value != 7 {
 		t.Fatalf("trimmed integer wrong: %v %v", value, present)
-	}
-	if optionLimitValue(0, true) != 1 || optionLimitValue(999, true) != 50 || optionLimitValue(0, false) != 50 {
-		t.Fatal("option limit clamp wrong")
 	}
 	if intFromQuery(1e300, true, 20) != int(^uint(0)>>1) {
 		t.Fatal("intFromQuery overflow clamp wrong")

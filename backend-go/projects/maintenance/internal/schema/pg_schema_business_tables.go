@@ -665,7 +665,6 @@ $$`,
       credential_mask text NOT NULL DEFAULT '',
       oauth_access_token_expires_at text,
       oauth_refresh_token_present integer NOT NULL DEFAULT 0,
-      proxy_profile_id text,
       proxy_pool_id text,
       concurrency_limit integer NOT NULL DEFAULT 5000,
       rpm_limit integer NOT NULL DEFAULT 0,
@@ -719,8 +718,6 @@ $$`,
       deleted_by text,
       created_at text NOT NULL,
       updated_at text NOT NULL,
-      CONSTRAINT accounts_proxy_target_single_check CHECK (proxy_profile_id IS NULL OR proxy_pool_id IS NULL),
-      FOREIGN KEY (proxy_profile_id) REFERENCES proxy_profiles(id),
       FOREIGN KEY (proxy_pool_id) REFERENCES proxy_pools(id) ON DELETE RESTRICT,
       FOREIGN KEY (authorization_instance_source_account_id) REFERENCES accounts(id),
       FOREIGN KEY (authorization_instance_authorization_id) REFERENCES resource_authorizations(id),
@@ -1939,7 +1936,8 @@ $$`,
 	{
 		// 代理池绑定列（代理池设计 §4.4）：CREATE TABLE 只救新库，存量库必须
 		// 显式补列；列级 REFERENCES 同时补挂外键，ON DELETE RESTRICT 与契约
-		// 一致。accounts_proxy_target_single_check 由下方 DO 块幂等补挂。
+		// 一致。二元互斥 CHECK 已随直连代理绑定列退役；proxy_pool_id 外键由
+		// 下方 DO 块幂等兜底补挂。
 		SchemaName: "juhe_business",
 		Source:     "account-proxy-pool-pg-column",
 		SQL:        `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS proxy_pool_id text REFERENCES proxy_pools(id) ON DELETE RESTRICT`,
@@ -2023,6 +2021,9 @@ $$`,
 		//   - account_type 缺席且 vendor_code 在位（revision 39-44 存量形状）：
 		//     走 DirtyTriggersStatementRev39SQL（该时点冻结文本仍引用
 		//     vendor_code，与列在位的库自洽）；
+		//   - 直连代理绑定列缺席（revision 51 删列后的目标形状）：执行
+		//     DirtyTriggersStatementRev51SQL（Rev46 文本去掉直连列引用）；
+		//     该臂判定必须在 rev46 臂之前，否则 rev51 后仍会装回 rev46 文本；
 		//   - 其余（rev37 及更早旧形状库加法相）：只执行触发器卸载 DROP 清单、
 		//     不装任何旧形状函数；rev37 第 5 步（36→37 时点自洽）与 rev38 第
 		//     5 步（fresh 单源）随后按各自时点重装，卸载期间 dirty 缺失由发布
@@ -2241,7 +2242,6 @@ BEGIN
     new_accounts.name,
     new_accounts.account_type,
     new_accounts.status,
-    new_accounts.proxy_profile_id,
     new_accounts.proxy_pool_id,
     new_accounts.concurrency_limit,
     new_accounts.rpm_limit,
@@ -2292,7 +2292,6 @@ BEGIN
     old_accounts.name,
     old_accounts.account_type,
     old_accounts.status,
-    old_accounts.proxy_profile_id,
     old_accounts.proxy_pool_id,
     old_accounts.concurrency_limit,
     old_accounts.rpm_limit,
@@ -2600,6 +2599,8 @@ DROP TRIGGER IF EXISTS account_list_availability_proxies ON proxy_profiles;
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_proxy_dirty_trigger();
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_mark_dirty_proxy(text, text);
 ` +
+			DirtyTriggersShapeGuardRev51Head +
+			DirtyTriggersStatementRev51SQL +
 			dirtyTriggersShapeGuardRev46Head +
 			DirtyTriggersStatementRev46SQL +
 			dirtyTriggersShapeGuardRev45Head +
@@ -2701,8 +2702,6 @@ BEGIN
     RETURN NULL;
   END IF;
   PERFORM juhe_business.account_list_availability_mark_dirty_accounts(ARRAY(
-    SELECT accounts.id FROM accounts WHERE accounts.proxy_profile_id = NEW.id
-    UNION
     SELECT accounts.id FROM accounts
     INNER JOIN proxy_pool_members ON proxy_pool_members.pool_id = accounts.proxy_pool_id
     WHERE proxy_pool_members.proxy_profile_id = NEW.id
@@ -2970,24 +2969,14 @@ END
 $$`,
 	},
 	{
-		// 账户代理目标二选一（代理池设计 §4.4）：新库由 CREATE TABLE 内联，
-		// 存量库由本 DO 块幂等补挂 CHECK；proxy_pool_id 外键同样兜底补挂，
-		// 防止列已存在但外键缺失的半成品库通过启动门。
+		// 账户代理池绑定外键兜底（代理池设计 §4.4）：二元互斥 CHECK 已随
+		// 直连代理绑定列退役（revision 51），本 DO 块只保留 proxy_pool_id
+		// 外键的幂等补挂分支，防止列已存在但外键缺失的半成品库通过启动门。
 		SchemaName: "juhe_business",
 		Source:     "accounts-proxy-target-single-check",
 		SQL: `DO $$
 BEGIN
   IF to_regclass('juhe_business.accounts') IS NOT NULL THEN
-    IF NOT EXISTS (
-      SELECT 1 FROM pg_constraint AS c
-      JOIN pg_class AS relation ON relation.oid = c.conrelid
-      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
-      WHERE namespace.nspname = 'juhe_business'
-        AND relation.relname = 'accounts'
-        AND c.conname = 'accounts_proxy_target_single_check'
-    ) THEN
-      EXECUTE 'ALTER TABLE juhe_business.accounts ADD CONSTRAINT accounts_proxy_target_single_check CHECK (proxy_profile_id IS NULL OR proxy_pool_id IS NULL)';
-    END IF;
     IF NOT EXISTS (
       SELECT 1 FROM pg_constraint AS c
       JOIN pg_class AS relation ON relation.oid = c.conrelid

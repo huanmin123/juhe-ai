@@ -247,7 +247,10 @@ import (
 // model-quality-timeout-penalty-pg-column 两条幂等 ADD COLUMN 撤销；策略 /
 // 计划两表建表 DDL 原位去 profile 与 timeout_penalty_enabled 列、处罚快照表
 // 原位去 profile 列，不另计语句）。
-const goldenPostgresSchemaStatementCount = 686
+// 686→685：2026-12-18 账户直连代理绑定列退役批——juhe_business -1（
+// idx_accounts_proxy_profile 索引语句撤除；建表 DDL、约束与 dirty-triggers
+// 语句原位收敛不另计语句）。
+const goldenPostgresSchemaStatementCount = 685
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -350,8 +353,10 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// revision 48 清敏标记补列、待处理索引与手动测试账户索引 +3。
 	// revision 49 模型检测综合计分与单档检测批 -2（model-quality-timeout-
 	// penalty-pg-column 两条幂等 ADD COLUMN 撤销；三表建表 DDL 原位去列不另
-	// 计语句）。
-	"juhe_business": 403,
+	// 计语句）。686→685 / 403→402：2026-12-18 账户直连代理绑定列退役批 -
+	// 1（idx_accounts_proxy_profile 索引语句撤除；建表 DDL / 约束 / 触发器
+	// 文本原位收敛不另计语句）。
+	"juhe_business": 402,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -757,11 +762,11 @@ func TestPostgresAccountsHealthCheckContract(t *testing.T) {
 		t.Fatalf("account-endpoint-mode-pg-check must recreate the named endpoint_mode CHECK")
 	}
 	// 顺手项：dirty 触发器 ROW() 比较纳入健康检查连接列（revision 45 起
-	// fresh 原文不再引用 vendor_code，逐臂断言见下）。revision 46 起 fresh
-	// 原文第一臂由 rev46 臂判定头收口（其后才是 rev45/rev39 存量形状臂）。
-	headEnd := strings.Index(dirtyTriggers, dirtyTriggersShapeGuardRev46Head)
+	// fresh 原文不再引用 vendor_code，逐臂断言见下）。revision 51 起 fresh
+	// 原文第一臂由 rev51 臂判定头收口（其后才是 rev46/rev45/rev39 存量形状臂）。
+	headEnd := strings.Index(dirtyTriggers, DirtyTriggersShapeGuardRev51Head)
 	if headEnd < 0 {
-		t.Fatalf("dirty trigger shape guard missing the revision 46 arm head")
+		t.Fatalf("dirty trigger shape guard missing the revision 51 arm head")
 	}
 	freshArm := dirtyTriggers[:headEnd]
 	for _, fragment := range []string{

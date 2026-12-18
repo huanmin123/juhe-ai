@@ -1,8 +1,8 @@
 package accounts
 
-// w14b sub2api 来源全字段适配：OAuth/API Key 账户的 notes/并发/优先级/过期/
-// 代理引用透传、私网 Base URL 默认放行（2026-09-19 决策）、平台/类型/凭据
-// 缺失跳过臂。
+// w14b sub2api 来源全字段适配：API Key 账户的 notes/并发/优先级/过期透传、
+// 来源 proxy_key 映射为已退役 proxyRef 后逐项 failed、私网 Base URL 默认放行
+//（2026-09-19 决策）、平台/类型/凭据缺失跳过臂。
 
 import (
 	"context"
@@ -22,7 +22,8 @@ func TestW14BSub2APIFullFieldAdaptation(t *testing.T) {
 				"host": "proxy.example.com", "port": float64(8080), "status": "active"},
 		},
 		"accounts": []any{
-			// 全字段 api_key：notes/并发/优先级/过期/代理引用全部透传。
+			// 全字段 api_key：notes/并发/优先级/过期透传；proxy_key 生成 proxyRef
+			// 后按退役键逐项失败。
 			map[string]any{
 				"name": "w14b-full-key", "platform": "openai", "type": "api_key",
 				"credentials": map[string]any{"api_key": "sk-src-full", "base_url": "https://api.openai.com/v1"},
@@ -63,15 +64,19 @@ func TestW14BSub2APIFullFieldAdaptation(t *testing.T) {
 		t.Fatalf("应接受两条 API Key 账户条目：%d", len(result.Accounts))
 	}
 	joined := ""
+	byName := map[string]ImportItem{}
 	for _, item := range result.Accounts {
 		name := ""
 		if item.Name != nil {
 			name = *item.Name
+			byName[name] = item
 		}
 		joined += name + ":" + strings.Join(item.Messages, "|") + ";" + item.Action + "\n"
 	}
-	if !strings.Contains(joined, "w14b-full-key") || strings.Contains(joined, "w14b-src-oauth") {
-		t.Fatalf("API Key 全字段账户应被接受、OAuth 行不应入列：%s", joined)
+	if strings.Contains(joined, "w14b-src-oauth") || byName["w14b-full-key"].Action != importActionFailed ||
+		!strings.Contains(strings.Join(byName["w14b-full-key"].Messages, "|"), "账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）") ||
+		byName["w14b-unsafe"].Action != importActionCreate {
+		t.Fatalf("来源账户应保留两 API Key 条目，proxy_key 行退役失败、无代理行可创建：%s", joined)
 	}
 	skipMessages := strings.Join(result.Source.Messages, "|")
 	// 2026-09-19 决策：私网 base_url 默认放行后，原「缺少可用 API Key 或

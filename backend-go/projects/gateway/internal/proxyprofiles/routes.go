@@ -45,6 +45,8 @@ func Mount(k *kernel.Kernel, deps *authsys.Deps, store *Store, sink authsys.Oper
 				"username": kernel.TextField(kernel.BodyField(r, "username")),
 				// Node sensitiveFingerprint never leaks the material.
 				"password": sensitiveFingerprint(kernel.BodyField(r, "password")),
+				// D1: poolIds part of the create dedupe fingerprint.
+				"poolIds": kernel.SortedTextValues(kernel.BodyField(r, "poolIds")),
 			}, nil
 		},
 	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,20 +85,12 @@ func sensitiveFingerprint(value any) string {
 // GET /options
 // ---------------------------------------------------------------------------
 
+// optionsHandler serves the D3 pool-only options endpoint: only kind:'pool'
+// items are returned. kinds/selectedIds parameters are retired — still
+// accepted but neither validated nor effective (never 400). selectedPoolIds
+// backfill includes disabled pools (see pool_options.go).
 func optionsHandler(w http.ResponseWriter, r *http.Request, store *Store) {
 	values := r.URL.Query()
-	selectedIds, badRequest := parseSelectedProxyOptionIds(values)
-	if badRequest != "" {
-		kernel.WriteBadRequest(w, badRequest)
-		return
-	}
-	// 代理池设计 §8.2：kinds 缺省 profile（现有调用方行为不变）；
-	// selectedPoolIds 与 selectedIds 分开，规则一致。
-	kinds, badRequest := parseProxyOptionKinds(values)
-	if badRequest != "" {
-		kernel.WriteBadRequest(w, badRequest)
-		return
-	}
 	selectedPoolIds, badRequest := parseSelectedPoolOptionIds(values)
 	if badRequest != "" {
 		kernel.WriteBadRequest(w, badRequest)
@@ -105,63 +99,17 @@ func optionsHandler(w http.ResponseWriter, r *http.Request, store *Store) {
 	limitValue, hasLimit := integerQueryValue(values.Get("limit"))
 	limit := optionLimitValue(limitValue, hasLimit)
 	keyword := strings.TrimSpace(values.Get("keyword"))
-	merged := []optionRow{}
-	if kinds.profile {
-		profileRows, err := store.profileOptionRows(r.Context(), keyword, limit, selectedIds)
-		if err != nil {
-			kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
-			return
-		}
-		merged = append(merged, profileRows...)
+	options, err := store.ListPoolOptions(r.Context(), keyword, limit, selectedPoolIds)
+	if err != nil {
+		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
+		return
 	}
-	if kinds.pool {
-		poolRows, err := store.poolOptionRows(r.Context(), keyword, limit, selectedPoolIds)
-		if err != nil {
-			kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
-			return
-		}
-		merged = append(merged, poolRows...)
-	}
-	sortMergedOptionRows(merged)
-	kernel.WriteOK(w, optionSummaries(merged), "")
+	kernel.WriteOK(w, options, "")
 }
 
-// proxyOptionKinds is the parsed §8.2 kinds query (default: profile only).
-type proxyOptionKinds struct {
-	profile bool
-	pool    bool
-}
-
-// parseProxyOptionKinds mirrors the kinds contract: absent/empty resolves to
-// the profile-only default; otherwise a comma-separated combination of
-// profile/pool (duplicates collapse, unknown values are rejected).
-func parseProxyOptionKinds(values url.Values) (proxyOptionKinds, string) {
-	raw := strings.TrimSpace(values.Get("kinds"))
-	if raw == "" {
-		return proxyOptionKinds{profile: true}, ""
-	}
-	kinds := proxyOptionKinds{}
-	for _, piece := range strings.Split(raw, ",") {
-		switch strings.TrimSpace(piece) {
-		case "profile":
-			kinds.profile = true
-		case "pool":
-			kinds.pool = true
-		case "":
-			return proxyOptionKinds{}, "代理选项 kinds 无效"
-		default:
-			return proxyOptionKinds{}, "代理选项 kinds 无效"
-		}
-	}
-	if !kinds.profile && !kinds.pool {
-		return proxyOptionKinds{}, "代理选项 kinds 无效"
-	}
-	return kinds, ""
-}
-
-// parseSelectedPoolOptionIds mirrors parseSelectedProxyOptionIds for the
-// pool arm: only selectedPoolIds / selectedPoolIds[] keys are accepted,
-// scalar strings without commas, deduped, sorted, max 20.
+// parseSelectedPoolOptionIds: only selectedPoolIds / selectedPoolIds[] keys
+// are accepted, scalar strings without commas, deduped, sorted, max 50 (D3
+// widened from 20).
 func parseSelectedPoolOptionIds(values url.Values) ([]string, string) {
 	for key := range values {
 		if key == "selectedPoolIds" || key == "selectedPoolIds[]" {
@@ -194,49 +142,8 @@ func parseSelectedPoolOptionIds(values url.Values) ([]string, string) {
 		selectedIds = append(selectedIds, text)
 	}
 	sort.Strings(selectedIds)
-	if len(selectedIds) > 20 {
-		return nil, "代理选项 selectedPoolIds 最多 20 个"
-	}
-	return selectedIds, ""
-}
-
-// parseSelectedProxyOptionIds mirrors parseSelectedProxyOptionIds: only the
-// selectedIds / selectedIds[] keys are accepted, scalar strings without
-// commas, deduped, sorted, max 20.
-func parseSelectedProxyOptionIds(values url.Values) ([]string, string) {
-	for key := range values {
-		if key == "selectedIds" || key == "selectedIds[]" {
-			continue
-		}
-		if strings.HasPrefix(key, "selectedIds[") {
-			return nil, "代理选项 selectedIds 无效"
-		}
-	}
-	rawValues := []string{}
-	rawValues = append(rawValues, values["selectedIds"]...)
-	rawValues = append(rawValues, values["selectedIds[]"]...)
-	if len(rawValues) == 0 {
-		return nil, ""
-	}
-	selectedIds := []string{}
-	seen := map[string]bool{}
-	for _, value := range rawValues {
-		text := strings.TrimSpace(value)
-		if text == "" {
-			continue
-		}
-		if strings.Contains(text, ",") || strings.HasPrefix(text, "[") || len(text) > 120 {
-			return nil, "代理选项 selectedIds 无效"
-		}
-		if seen[text] {
-			continue
-		}
-		seen[text] = true
-		selectedIds = append(selectedIds, text)
-	}
-	sort.Strings(selectedIds)
-	if len(selectedIds) > 20 {
-		return nil, "代理选项 selectedIds 最多 20 个"
+	if len(selectedIds) > 50 {
+		return nil, "代理选项 selectedPoolIds 最多 50 个"
 	}
 	return selectedIds, ""
 }
@@ -419,7 +326,7 @@ func createHandler(w http.ResponseWriter, r *http.Request, store *Store, sink au
 	}
 	input, badRequest := parseProxyInput(body, false)
 	if badRequest != "" {
-		kernel.WriteBadRequest(w, badRequest)
+		writeProxyParseFailure(w, input, badRequest)
 		return
 	}
 	profile, err := store.Create(r.Context(), input, auth.SystemAccountID)
@@ -428,6 +335,17 @@ func createHandler(w http.ResponseWriter, r *http.Request, store *Store, sink au
 		return
 	}
 	if sink != nil {
+		changes := []authsys.OperationLogChange{
+			safeChange("name", "名称", nil, profile.Name),
+			safeChange("type", "类型", nil, profile.Type),
+			safeChange("host", "主机", nil, profile.Host),
+			safeChange("port", "端口", nil, profile.Port),
+			safeChange("username", "用户名", nil, profile.Username),
+			safeChange("password", "密码", nil, textOrNil(input.Password)),
+			safeChange("enabled", "启用状态", nil, profile.Enabled),
+		}
+		// D1：所属池变更摘要（池名/id 列表）。
+		changes = append(changes, safeChange("pools", "所属代理池", nil, poolSummaryText(profile.Pools)))
 		sink.Record(authsys.OperationLogEntry{
 			ActorSystemAccountID: auth.SystemAccountID,
 			ActorUsername:        auth.Username,
@@ -442,15 +360,7 @@ func createHandler(w http.ResponseWriter, r *http.Request, store *Store, sink au
 			ResourceName:         profile.Name,
 			Summary:              "创建代理：" + profile.Name,
 			VisibilityScope:      "admin_only",
-			Changes: []authsys.OperationLogChange{
-				safeChange("name", "名称", nil, profile.Name),
-				safeChange("type", "类型", nil, profile.Type),
-				safeChange("host", "主机", nil, profile.Host),
-				safeChange("port", "端口", nil, profile.Port),
-				safeChange("username", "用户名", nil, profile.Username),
-				safeChange("password", "密码", nil, textOrNil(input.Password)),
-				safeChange("enabled", "启用状态", nil, profile.Enabled),
-			},
+			Changes:              changes,
 		}, r)
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -473,7 +383,7 @@ func patchHandler(w http.ResponseWriter, r *http.Request, store *Store, sink aut
 	}
 	input, badRequest := parseProxyInput(body, true)
 	if badRequest != "" {
-		kernel.WriteBadRequest(w, badRequest)
+		writeProxyParseFailure(w, input, badRequest)
 		return
 	}
 	outcome, err := store.Patch(r.Context(), r.PathValue("id"), input)
@@ -519,6 +429,7 @@ func diffSafeChanges(before, after map[string]any) []authsys.OperationLogChange 
 	labels := map[string]string{
 		"name": "名称", "description": "说明", "type": "类型", "host": "主机",
 		"port": "端口", "username": "用户名", "enabled": "启用状态",
+		"pools": "所属代理池",
 	}
 	changes := []authsys.OperationLogChange{}
 	for field, label := range labels {
@@ -707,6 +618,7 @@ func parseProxyInput(body map[string]any, update bool) (proxyInput, string) {
 	allowed := map[string]bool{
 		"name": true, "description": true, "type": true, "host": true,
 		"port": true, "username": true, "password": true, "enabled": true,
+		"poolIds":           true,
 		"expectedUpdatedAt": update,
 	}
 	for key := range body {
@@ -783,6 +695,18 @@ func parseProxyInput(body map[string]any, update bool) (proxyInput, string) {
 		}
 		input.Enabled = &enabled
 	}
+	// D1：poolIds 三态（PATCH 缺省/[]/数组）；非法结构、空串；重复 id 拒绝 —
+	// 全部归入 code proxy_pool_member_invalid / 代理参数无效。parse 阶段先
+	// 置标记，handler 依标记输出 code；store 侧再做一次防御校验。
+	if value, ok := body["poolIds"]; ok {
+		ids, valid := parseProxyPoolIDs(value)
+		if !valid {
+			input.poolIDsInvalid = true
+			return input, "代理参数无效"
+		}
+		input.HasPoolIDs = true
+		input.PoolIDs = ids
+	}
 	if update {
 		expectedUpdatedAt, ok := body["expectedUpdatedAt"]
 		if !ok || expectedUpdatedAt == nil {
@@ -821,10 +745,45 @@ func parseProxyInput(body map[string]any, update bool) (proxyInput, string) {
 	return input, ""
 }
 
+// parseProxyPoolIDs validates the D1 poolIds shape: array of non-empty,
+// non-duplicate strings (trimmed). Missing/absent key is handled by the caller.
+func parseProxyPoolIDs(value any) ([]string, bool) {
+	list, isList := value.([]any)
+	if !isList {
+		return nil, false
+	}
+	ids := make([]string, 0, len(list))
+	seen := map[string]bool{}
+	for _, item := range list {
+		text, isText := item.(string)
+		if !isText {
+			return nil, false
+		}
+		id := strings.TrimSpace(text)
+		if id == "" || seen[id] {
+			return nil, false
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids, true
+}
+
+// writeProxyParseFailure renders parseProxyInput failures: the retired-invalid
+// poolIds shape carries code proxy_pool_member_invalid (D1), every other
+// parse failure keeps the generic 400.
+func writeProxyParseFailure(w http.ResponseWriter, input proxyInput, message string) {
+	if input.poolIDsInvalid {
+		writeMutationError(w, &PoolMemberInvalidError{}, message)
+		return
+	}
+	kernel.WriteBadRequest(w, message)
+}
+
 // writeMutationError mirrors the Node catch blocks: 409 for conflicts and
-// duplicate names, 400 with the message otherwise.
+// duplicate names, coded 400 for D1 poolIds validation failures, 400 with the
+// message otherwise.
 func writeMutationError(w http.ResponseWriter, err error, fallback string) {
-	var conflict interface{ Error() string }
 	if errors.Is(err, ErrConflict) {
 		kernel.WriteJSON(w, http.StatusConflict, map[string]string{"message": err.Error()})
 		return
@@ -832,11 +791,6 @@ func writeMutationError(w http.ResponseWriter, err error, fallback string) {
 	var duplicate *DuplicateNameError
 	if errors.As(err, &duplicate) {
 		kernel.WriteJSON(w, http.StatusConflict, map[string]string{"message": duplicate.Error()})
-		return
-	}
-	var inUse *InUseError
-	if errors.As(err, &inUse) {
-		kernel.WriteJSON(w, http.StatusConflict, map[string]string{"message": inUse.Error()})
 		return
 	}
 	// 代理池设计 §8.6：代理被池引用 → 409 proxy_pool_member_reference_conflict。
@@ -848,7 +802,15 @@ func writeMutationError(w http.ResponseWriter, err error, fallback string) {
 		})
 		return
 	}
-	_ = conflict
+	// D1：poolIds 校验失败 → 400 code + message。
+	var coder interface{ ErrorCode() string }
+	if errors.As(err, &coder) {
+		kernel.WriteJSON(w, http.StatusBadRequest, map[string]string{
+			"code":    coder.ErrorCode(),
+			"message": err.Error(),
+		})
+		return
+	}
 	message := fallback
 	if err != nil {
 		message = err.Error()
@@ -909,26 +871,27 @@ func isSensitiveChangeField(field string) bool {
 	return sensitiveChangeFields[strings.TrimSpace(strings.ToLower(field))]
 }
 
-// normalizeSafeValue mirrors normalizeSafeValue: strings truncate at 200,
-// structured values serialize truncated.
+// normalizeSafeValue mirrors normalizeSafeValue: strings truncate at 200
+// runes, structured values serialize truncated (UTF-8 boundary safe).
 func normalizeSafeValue(value any) string {
 	if value == nil {
 		return ""
 	}
 	if text, ok := value.(string); ok {
-		const limit = 200
-		if len(text) > limit {
-			return text[:limit]
-		}
-		return text
+		return truncateSafeValue(text)
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return ""
 	}
+	return truncateSafeValue(string(encoded))
+}
+
+func truncateSafeValue(text string) string {
 	const limit = 200
-	if len(encoded) > limit {
-		return string(encoded[:limit])
+	runes := []rune(text)
+	if len(runes) > limit {
+		return string(runes[:limit])
 	}
-	return string(encoded)
+	return text
 }

@@ -165,7 +165,6 @@ const authzPGFixtureSchema = `
       credential_mask text DEFAULT '',
       oauth_access_token_expires_at text,
       oauth_refresh_token_present integer DEFAULT 0,
-      proxy_profile_id text,
       proxy_pool_id text,
       concurrency_limit integer DEFAULT 5000,
       rpm_limit integer DEFAULT 0,

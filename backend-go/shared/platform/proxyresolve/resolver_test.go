@@ -145,26 +145,30 @@ func resolveTarget(t *testing.T, resolver *Resolver, accountID string) Target {
 	return target
 }
 
-func TestResolveDirectProfile(t *testing.T) {
+func TestResolveNoBindingDirect(t *testing.T) {
 	store := &fakeStore{
-		bindings: map[string]AccountBinding{"a": {AccountID: "a", ConfiguredProfileID: "p1"}},
-		profiles: map[string]Profile{"p1": testProfile("p1", true, HealthHealthy)},
+		bindings: map[string]AccountBinding{"a": {AccountID: "a"}},
 	}
 	target := resolveTarget(t, testResolver(t, store, nil, nil), "a")
-	if target.Kind != KindProfile || target.ProfileID != "p1" || target.URL != "http://127.0.0.1:8080" {
+	if target.Kind != KindDirect || target.ProfileID != "" || target.URL != "" || !target.Available() {
 		t.Fatalf("unexpected target: %+v", target)
 	}
 }
 
-func TestResolveDirectProfileSocks5Auth(t *testing.T) {
+func TestResolvePoolMemberSocks5Auth(t *testing.T) {
 	profile := testProfile("p1", true, HealthHealthy)
 	profile.Type = "socks5"
 	profile.Port = 1080
 	profile.Username = "u"
 	profile.PasswordEncrypted = "enc"
 	store := &fakeStore{
-		bindings: map[string]AccountBinding{"a": {AccountID: "a", ConfiguredProfileID: "p1"}},
+		bindings: map[string]AccountBinding{"a": {AccountID: "a", ConfiguredPoolID: "pool1"}},
+		pools:    map[string]Pool{"pool1": {ID: "pool1", Enabled: true, Strategy: "round_robin"}},
+		members: map[string][]Member{"pool1": {
+			{PoolID: "pool1", ProfileID: "p1", Priority: 0, Weight: 1, Enabled: true},
+		}},
 		profiles: map[string]Profile{"p1": profile},
+		leases:   map[string]Lease{"a": {AccountID: "a", PoolID: "pool1", ProxyProfileID: "p1"}},
 	}
 	target := resolveTarget(t, testResolver(t, store, nil, nil), "a")
 	if target.URL != "socks5h://u:pw-enc@127.0.0.1:1080" {
@@ -280,30 +284,20 @@ func TestResolvePoolNoAssignable(t *testing.T) {
 	}
 }
 
-func TestResolveConflict(t *testing.T) {
-	store := &fakeStore{
-		bindings: map[string]AccountBinding{"a": {AccountID: "a", ConfiguredProfileID: "p1", ConfiguredPoolID: "pool1"}},
-		profiles: map[string]Profile{"p1": testProfile("p1", true, HealthHealthy)},
-		pools:    map[string]Pool{"pool1": {ID: "pool1", Enabled: true}},
-	}
-	target := resolveTarget(t, testResolver(t, store, nil, nil), "a")
-	if target.UnavailableCode != CodeProxyTargetConflict {
-		t.Fatalf("unexpected target: %+v", target)
-	}
-}
-
-func TestResolveSourcePoolOverridesInstanceProfile(t *testing.T) {
+func TestResolveSourcePoolOverridesInstancePool(t *testing.T) {
 	store := &fakeStore{
 		bindings: map[string]AccountBinding{"inst": {
-			AccountID: "inst", SourceAccountID: "src", SourcePoolID: "pool1", ConfiguredProfileID: "instance-p1",
+			AccountID: "inst", SourceAccountID: "src", SourcePoolID: "pool1", ConfiguredPoolID: "instance-pool",
 		}},
-		pools: map[string]Pool{"pool1": {ID: "pool1", Enabled: true, Strategy: "round_robin"}},
+		pools: map[string]Pool{
+			"pool1":         {ID: "pool1", Enabled: true, Strategy: "round_robin"},
+			"instance-pool": {ID: "instance-pool", Enabled: true, Strategy: "round_robin"},
+		},
 		members: map[string][]Member{"pool1": {
 			{PoolID: "pool1", ProfileID: "m1", Priority: 0, Weight: 1, Enabled: true},
 		}},
 		profiles: map[string]Profile{
-			"m1":          testProfile("m1", true, HealthHealthy),
-			"instance-p1": testProfile("instance-p1", true, HealthHealthy),
+			"m1": testProfile("m1", true, HealthHealthy),
 		},
 		leases: map[string]Lease{"src": {AccountID: "src", PoolID: "pool1", ProxyProfileID: "m1"}},
 	}
@@ -316,14 +310,17 @@ func TestResolveSourcePoolOverridesInstanceProfile(t *testing.T) {
 func TestResolveInstancePoolIgnored(t *testing.T) {
 	store := &fakeStore{
 		bindings: map[string]AccountBinding{"inst": {
-			AccountID: "inst", SourceAccountID: "src", SourceProfileID: "src-p1", ConfiguredPoolID: "pool1",
+			AccountID: "inst", SourceAccountID: "src", ConfiguredPoolID: "pool1",
 		}},
-		profiles: map[string]Profile{
-			"src-p1": testProfile("src-p1", true, HealthHealthy),
-		},
+		pools: map[string]Pool{"pool1": {ID: "pool1", Enabled: true, Strategy: "round_robin"}},
+		members: map[string][]Member{"pool1": {
+			{PoolID: "pool1", ProfileID: "m1", Priority: 0, Weight: 1, Enabled: true},
+		}},
+		profiles: map[string]Profile{"m1": testProfile("m1", true, HealthHealthy)},
+		leases:   map[string]Lease{"src": {AccountID: "src", PoolID: "pool1", ProxyProfileID: "m1"}},
 	}
 	target := resolveTarget(t, testResolver(t, store, nil, nil), "inst")
-	if target.Kind != KindProfile || target.ProfileID != "src-p1" {
+	if target.Kind != KindDirect || target.URL != "" || !target.Available() {
 		t.Fatalf("unexpected target: %+v", target)
 	}
 }

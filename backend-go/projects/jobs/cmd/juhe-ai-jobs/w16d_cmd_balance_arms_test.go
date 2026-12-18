@@ -68,9 +68,9 @@ func (f *w16dBalanceFixture) insertDueAccount(t *testing.T, id string, dispatch 
 
 func TestW16DBalanceDecryptCredentialsArms(t *testing.T) {
 	fixture := w16dNewBalanceFixture(t, true)
-	// 明文 JSON + api_keys → 通过。
-	plaintext := `{"api_keys":["sk-w16d"],"base_url":"http://127.0.0.1:1"}`
-	if credentials, ok := fixture.runtime.decryptCredentials(plaintext); !ok || credentials["base_url"] != "http://127.0.0.1:1" {
+	// 明文 JSON 单 api_key → 通过。
+	plaintext := `{"api_key":"sk-w16d","base_url":"http://127.0.0.1:1"}`
+	if credentials, ok := fixture.runtime.decryptCredentials(plaintext); !ok || credentials["api_key"] != "sk-w16d" || credentials["base_url"] != "http://127.0.0.1:1" {
 		t.Fatalf("明文 JSON 必须通过: %v %v", credentials, ok)
 	}
 	// 非明文且解密失败 → false（既有分支）。
@@ -164,23 +164,33 @@ func TestW16DBalanceQueryBuiltinArms(t *testing.T) {
 	if _, err := fixture.runtime.QueryBuiltin(ctx, selected[0], opsjobs.BalanceQueryConfig{Adapter: "builtin"}); err == nil {
 		t.Fatal("缺 base_url 必须报错")
 	}
-	// 代理 envelope 错误：候选携带 proxy_profile_id，代理解析失败（713-715）。
+	// 池绑定候选代理目标不可用（成员档案非法类型）：候选保留池绑定，
+	// buildQueryInput 明确失败，不直连。
 	if _, err := fixture.business.Exec(`DELETE FROM juhe_business.accounts WHERE id = 'w16d-nobase'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fixture.business.Exec(`INSERT INTO juhe_business.proxy_profiles (id, type, host, port) VALUES ('w16d-proxy-bad', 'ftp', '127.0.0.1', 1080)`); err != nil {
+	if _, err := fixture.business.Exec(`INSERT INTO juhe_business.proxy_profiles (id, type, host, port, enabled) VALUES ('w16d-pool-member', 'ftp', '127.0.0.1', 1080, TRUE)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.business.Exec(`INSERT INTO juhe_business.proxy_pools (id, name, strategy, enabled) VALUES ('w16d-pool', 'w16d-pool', 'round_robin', TRUE)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.business.Exec(`INSERT INTO juhe_business.proxy_pool_members (pool_id, proxy_profile_id, priority, weight, enabled) VALUES ('w16d-pool', 'w16d-pool-member', 0, 1, TRUE)`); err != nil {
 		t.Fatal(err)
 	}
 	fixture.insertDueAccount(t, "w16d-proxy-bad", int64(3), due, `{"api_key":"sk-ok","base_url":"http://127.0.0.1:1"}`)
-	if _, err := fixture.business.Exec(`UPDATE juhe_business.accounts SET proxy_profile_id = 'w16d-proxy-bad' WHERE id = 'w16d-proxy-bad'`); err != nil {
+	if _, err := fixture.business.Exec(`INSERT INTO juhe_business.account_proxy_leases (account_id, pool_id, proxy_profile_id, generation, assignment_reason) VALUES ('w16d-proxy-bad', 'w16d-pool', 'w16d-pool-member', 1, 'initial')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.business.Exec(`UPDATE juhe_business.accounts SET proxy_pool_id = 'w16d-pool' WHERE id = 'w16d-proxy-bad'`); err != nil {
 		t.Fatal(err)
 	}
 	selected, err = fixture.runtime.ListDueCandidates(ctx, 5)
 	if err != nil || len(selected) != 1 {
-		t.Fatalf("代理候选准备: %v %v", selected, err)
+		t.Fatalf("池绑定候选准备: %v %v", selected, err)
 	}
 	if _, err := fixture.runtime.QueryBuiltin(ctx, selected[0], opsjobs.BalanceQueryConfig{Adapter: "builtin"}); err == nil {
-		t.Fatal("非法代理类型必须报错")
+		t.Fatal("池成员非法代理类型必须报错")
 	}
 	// 上游不可达 → ExecuteBalanceQuery 错误（630-632）。先清掉上一候选避免混入。
 	if _, err := fixture.business.Exec(`DELETE FROM juhe_business.accounts WHERE id = 'w16d-proxy-bad'`); err != nil {

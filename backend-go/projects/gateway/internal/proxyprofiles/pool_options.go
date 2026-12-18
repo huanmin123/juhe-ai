@@ -1,11 +1,13 @@
 package proxyprofiles
 
-// Pool options arm of the shared account-form dropdown (代理池设计 §8.2):
-// the pool SQL lives inside the proxyprofiles Store so the /proxies/options
-// endpoint stays one handler without a cross-package dependency cycle with
-// proxypools. Pool items carry enabled pools only (§8.7：普通用户仅 enabled
-// 池摘要；与代理 options 的 enabled 口径一致), the id/name/kind/enabled
-// summary plus member counts — never members, host, port or credentials.
+// Pool-only options arm of the shared account-form dropdown (代理池设计 §8.2
+// D3；2026-12-18 关系反转后 profile arm 删除): the pool SQL lives inside the
+// proxyprofiles Store so the /proxies/options endpoint stays one handler
+// without a cross-package dependency cycle with proxypools. Pool items carry
+// id/name/kind/enabled/memberCount/assignableMemberCount — never members,
+// type, host, port or credentials. The main window lists enabled pools only;
+// selectedPoolIds backfill does NOT filter enabled so already-selected
+// disabled pools stay visible for display.
 
 import (
 	"context"
@@ -25,10 +27,9 @@ const poolOptionCountColumns = `
 				AND (pr.pool_health_status IS NULL OR pr.pool_health_status <> 'dead')
 				AND pr.pool_health_failure_streak < 3) AS assignable_member_count`
 
-// ListPoolOptions returns enabled pool summaries for the dropdown: the
-// keyword window plus the explicitly selected ids, merged in the canonical
-// option order. enabled=true on both arms mirrors the profile options
-// contract (selected-but-disabled pools stay hidden).
+// ListPoolOptions returns pool summaries for the dropdown: the enabled-pool
+// keyword window plus the explicitly selected ids (selected backfill keeps
+// disabled pools visible, D3), merged in the canonical option order.
 func (s *Store) ListPoolOptions(ctx context.Context, keyword string, limit int, selectedPoolIds []string) ([]OptionSummary, error) {
 	merged, err := s.poolOptionRows(ctx, keyword, limit, selectedPoolIds)
 	if err != nil {
@@ -38,7 +39,8 @@ func (s *Store) ListPoolOptions(ctx context.Context, keyword string, limit int, 
 }
 
 // poolOptionRows merges the enabled-pool keyword window with the explicitly
-// selected pool ids, name ASC, updated_at DESC, id ASC.
+// selected pool ids (without the enabled filter), name ASC, updated_at DESC,
+// id ASC.
 func (s *Store) poolOptionRows(ctx context.Context, keyword string, limit int, selectedPoolIds []string) ([]optionRow, error) {
 	keyword = strings.TrimSpace(keyword)
 	if limit < 1 {
@@ -74,7 +76,7 @@ func (s *Store) poolOptionRows(ctx context.Context, keyword string, limit int, s
 			SELECT p.id, p.name, p.enabled, ` +
 			s.revisionSelectExpression() + `,` + poolOptionCountColumns + `
 			FROM juhe_business.proxy_pools p
-			WHERE p.enabled = true AND p.id IN (` + placeholders(len(selectedPoolIds)) + `)
+			WHERE p.id IN (` + placeholders(len(selectedPoolIds)) + `)
 			ORDER BY p.name ASC, p.updated_at DESC, p.id ASC`
 		selectedQueryRows, err := s.db.QueryContext(ctx, s.bind(selectedQuery), idsToAny(selectedPoolIds)...)
 		if err != nil {
@@ -105,7 +107,7 @@ func scanPoolOptionRows(rows rowScanner) ([]optionRow, error) {
 		out = append(out, optionRow{
 			id:                    id,
 			name:                  name,
-			kind:                  OptionKindPool,
+			enabled:               boolFromValue(enabled),
 			updatedAt:             updatedAt,
 			memberCount:           memberCount,
 			assignableMemberCount: assignable,

@@ -206,7 +206,7 @@ func TestW7CBalancePostgresStoreContract(t *testing.T) {
 	}
 }
 
-func w7cSeedCandidate(t *testing.T, db *sql.DB, id, baseURL, credentialJSON, configJSON string, enabled int, nextRefresh any, proxyID string) {
+func w7cSeedCandidate(t *testing.T, db *sql.DB, id, baseURL, credentialJSON, configJSON string, enabled int, nextRefresh any, poolID string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), w7cScanLimitBudget)
 	defer cancel()
@@ -215,21 +215,60 @@ func w7cSeedCandidate(t *testing.T, db *sql.DB, id, baseURL, credentialJSON, con
 	// revision 45 删列，CHECK 曾强制两者恒等，值恒等）。'gpt' 是注册表
 	// 真实厂商（golden prepare 已种子 vendors 行），非空 driver 保证候选通过
 	// Input.Validate；accounts.system_account_id 无外键，'w7c-sys' 字面量即
-	// 满足 NOT NULL 契约。
+	// 满足 NOT NULL 契约。账户只允许绑定代理池或空（proxy_pool_id），不再有
+	// 直接代理列。
 	if _, err := db.ExecContext(ctx, `
 INSERT INTO juhe_business.accounts (
   id, system_account_id, config_revision, dispatch_revision, connection_driver_code,
   name, account_type, protocol_face, status, credentials_encrypted, schedulable,
-  balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, proxy_profile_id,
+  balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, proxy_pool_id,
   deleted_at, authorization_instance_authorization_id, health_check_supported_model_id, health_check_endpoint_mode,
   created_at, updated_at
 ) VALUES ($1,'w7c-sys',1,1,'gpt',$1,'api_key','chat_completions','active',$2,1,$3::integer,$4,$5,NULLIF($6,''),NULL,NULL,NULL,'chat_json',$7,$7)
 ON CONFLICT (id) DO UPDATE SET credentials_encrypted=excluded.credentials_encrypted,
   balance_query_enabled=excluded.balance_query_enabled, balance_query_config_json=excluded.balance_query_config_json,
-  balance_query_next_refresh_at=excluded.balance_query_next_refresh_at, proxy_profile_id=excluded.proxy_profile_id,
+  balance_query_next_refresh_at=excluded.balance_query_next_refresh_at, proxy_pool_id=excluded.proxy_pool_id,
   updated_at=excluded.updated_at`,
-		id, credentialJSON, enabled, configJSON, nextRefresh, proxyID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		id, credentialJSON, enabled, configJSON, nextRefresh, poolID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatalf("seed account %s: %v", id, err)
+	}
+}
+
+// w7cSeedPool 写入代理池与成员行（池已启用；成员启用）。账户绑定
+// proxy_pool_id 必须先于本调用建池，以满足 accounts.proxy_pool_id 外键。
+func w7cSeedPool(t *testing.T, db *sql.DB, poolID, memberID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), w7cScanLimitBudget)
+	defer cancel()
+	now := time.Now().UTC()
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO juhe_business.proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+VALUES ($1,'w7c-sys',$1,'round_robin',TRUE,$2,$2)
+ON CONFLICT (id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at`,
+		poolID, now); err != nil {
+		t.Fatalf("seed pool %s: %v", poolID, err)
+	}
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO juhe_business.proxy_pool_members (pool_id, proxy_profile_id, priority, weight, enabled, created_at, updated_at)
+VALUES ($1,$2,0,1,TRUE,$3,$3)
+ON CONFLICT (pool_id, proxy_profile_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at`,
+		poolID, memberID, now); err != nil {
+		t.Fatalf("seed pool member %s/%s: %v", poolID, memberID, err)
+	}
+}
+
+// w7cSeedPoolLease 为已存在账户固化租约成员（只读 reader 不补租约）。
+func w7cSeedPoolLease(t *testing.T, db *sql.DB, accountID, poolID, memberID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), w7cScanLimitBudget)
+	defer cancel()
+	now := time.Now().UTC()
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO juhe_business.account_proxy_leases (account_id, pool_id, proxy_profile_id, generation, assignment_reason, assigned_at, updated_at)
+VALUES ($1,$2,$3,1,'initial',$4,$4)
+ON CONFLICT (account_id) DO UPDATE SET pool_id=excluded.pool_id, proxy_profile_id=excluded.proxy_profile_id, updated_at=excluded.updated_at`,
+		accountID, poolID, memberID, now); err != nil {
+		t.Fatalf("seed pool lease %s -> %s/%s: %v", accountID, poolID, memberID, err)
 	}
 }
 
@@ -264,13 +303,21 @@ func TestW7CDirectInputReaderContract(t *testing.T) {
 	w7cSeedCandidate(t, db, "w7c-acct-first", "", credential.Ciphertext, `{}`, 0, past, "")
 	w7cSeedCandidate(t, db, "w7c-acct-recovery", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, nil, "")
 	w7cSeedProxy(t, db, "w7c-proxy-http", "http", "10.0.0.8", 8080, "w7c-user", password.Ciphertext, true)
-	w7cSeedCandidate(t, db, "w7c-acct-proxy-http", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-proxy-http")
+	w7cSeedPool(t, db, "w7c-pool-http", "w7c-proxy-http")
+	w7cSeedCandidate(t, db, "w7c-acct-proxy-http", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-pool-http")
+	w7cSeedPoolLease(t, db, "w7c-acct-proxy-http", "w7c-pool-http", "w7c-proxy-http")
 	w7cSeedProxy(t, db, "w7c-proxy-socks", "socks5", "10.0.0.9", 1080, "", "", true)
-	w7cSeedCandidate(t, db, "w7c-acct-proxy-socks", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-proxy-socks")
+	w7cSeedPool(t, db, "w7c-pool-socks", "w7c-proxy-socks")
+	w7cSeedCandidate(t, db, "w7c-acct-proxy-socks", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-pool-socks")
+	w7cSeedPoolLease(t, db, "w7c-acct-proxy-socks", "w7c-pool-socks", "w7c-proxy-socks")
 	w7cSeedProxy(t, db, "w7c-proxy-bad", "gre", "10.0.0.10", 47, "", "", true)
-	w7cSeedCandidate(t, db, "w7c-acct-proxy-bad", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-proxy-bad")
+	w7cSeedPool(t, db, "w7c-pool-bad", "w7c-proxy-bad")
+	w7cSeedCandidate(t, db, "w7c-acct-proxy-bad", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-pool-bad")
+	w7cSeedPoolLease(t, db, "w7c-acct-proxy-bad", "w7c-pool-bad", "w7c-proxy-bad")
 	w7cSeedProxy(t, db, "w7c-proxy-off", "http", "10.0.0.11", 8080, "", "", false)
-	w7cSeedCandidate(t, db, "w7c-acct-proxy-off", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-proxy-off")
+	w7cSeedPool(t, db, "w7c-pool-off", "w7c-proxy-off")
+	w7cSeedCandidate(t, db, "w7c-acct-proxy-off", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-pool-off")
+	w7cSeedPoolLease(t, db, "w7c-acct-proxy-off", "w7c-pool-off", "w7c-proxy-off")
 	w7cSeedCandidate(t, db, "w7c-acct-badcred", "", "not-an-envelope", `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "")
 	w7cSeedCandidate(t, db, "w7c-acct-badconfig", "", credential.Ciphertext, `{"adapter":5}`, 1, past, "")
 	w7cSeedCandidate(t, db, "w7c-acct-nobaseurl", "", `{"api_key":"sk-w7c"}`, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "")

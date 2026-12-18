@@ -48,7 +48,6 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   oauth_type text,
   connection_driver_code text NOT NULL DEFAULT '',
   credentials_encrypted text NOT NULL,
-  proxy_profile_id text,
   proxy_pool_id text,
   account_expires_at text,
   cooldown_until text,
@@ -308,21 +307,21 @@ func TestConnectivityCandidateAuthorizedInstancesPG(t *testing.T) {
 
 	// 1) 媒体域实例：自身无连接行，来源连接声明 images_json。
 	seedSource(t, "src-media", "image", "gpt-image-model", "images_json",
-		map[string]any{"api_keys": []any{"sk-media"}})
+		map[string]any{"api_key": "sk-media"})
 	connectivityPGSeedConnection(t, db, "src-media", "gpt_openai_v1", "https://media.example.com/v1", "images_json")
 	seedInstance(t, "inst-media", "src-media", "authz-media", "image")
 	connectivityPGSeedBinding(t, db, "group-media", "sys-grantee", "inst-media")
 
 	// 2) chat 域仅输入型实例：来源连接只声明 embeddings_json。
 	seedSource(t, "src-embed", "chat", "gpt-embed-model", "embeddings_json",
-		map[string]any{"api_keys": []any{"sk-embed"}})
+		map[string]any{"api_key": "sk-embed"})
 	connectivityPGSeedConnection(t, db, "src-embed", "gpt_openai_v1", "https://embed.example.com/v1", "embeddings_json")
 	seedInstance(t, "inst-embed", "src-embed", "authz-embed", "chat")
 	connectivityPGSeedBinding(t, db, "group-embed", "sys-grantee", "inst-embed")
 
 	// 3) chat 域实例的来源连接同时含对话生成形态：必须被 NOT EXISTS 排除。
 	seedSource(t, "src-chatgen", "chat", "gpt-chat-model", "chat_json",
-		map[string]any{"api_keys": []any{"sk-chatgen"}})
+		map[string]any{"api_key": "sk-chatgen"})
 	connectivityPGSeedConnection(t, db, "src-chatgen", "gpt_openai_v1", "https://chatgen.example.com/v1", "embeddings_json", "chat_json")
 	seedInstance(t, "inst-chatgen", "src-chatgen", "authz-chatgen", "chat")
 	connectivityPGSeedBinding(t, db, "group-chatgen", "sys-grantee", "inst-chatgen")
@@ -333,7 +332,7 @@ func TestConnectivityCandidateAuthorizedInstancesPG(t *testing.T) {
 		 credentials_encrypted, capability_domain, health_check_endpoint_mode, created_at, updated_at)
 		VALUES ('plain-embed', 'sys-grantee', 'owner', 'api_key', 'active', 'gpt',
 		 $1, 'chat', 'embeddings_json', $2, $2)`,
-		connectivityPGSeal(t, map[string]any{"api_keys": []any{"sk-plain"}}), connectivityPGNow)
+		connectivityPGSeal(t, map[string]any{"api_key": "sk-plain"}), connectivityPGNow)
 	connectivityPGSeedCheckModel(t, db, "plain-embed", "gpt-embed-model")
 	connectivityPGSeedConnection(t, db, "plain-embed", "gpt_openai_v1", "https://plain.example.com/v1", "embeddings_json")
 	connectivityPGSeedBinding(t, db, "group-plain", "sys-grantee", "plain-embed")
@@ -443,7 +442,7 @@ func TestConnectivityClampedBatchCarriesOverDuePG(t *testing.T) {
 			 credentials_encrypted, capability_domain, health_check_endpoint_mode, created_at, updated_at)
 			VALUES ($1, 'sys-grantee', $1, 'api_key', 'active', 'gpt',
 			 $2, 'image', 'images_json', $3, $3)`,
-			id, connectivityPGSeal(t, map[string]any{"api_keys": []any{"sk-" + id}}), connectivityPGNow)
+			id, connectivityPGSeal(t, map[string]any{"api_key": "sk-" + id}), connectivityPGNow)
 		connectivityPGSeedCheckModel(t, db, id, "gpt-image-model")
 		connectivityPGSeedConnection(t, db, id, "gpt_openai_v1", "https://"+id+".example.com/v1", "images_json")
 		connectivityPGSeedBinding(t, db, "group-"+id, "sys-grantee", id)

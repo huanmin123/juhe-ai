@@ -510,7 +510,8 @@ func w1tProxyDB(t *testing.T, rows ...string) *sql.DB {
 	t.Helper()
 	db := newChainFixturePGDatabase(t)
 	if _, err := db.Exec(`CREATE TABLE proxy_profiles (id TEXT PRIMARY KEY, type TEXT NOT NULL, host TEXT NOT NULL,
-		port INTEGER NOT NULL, username TEXT NOT NULL DEFAULT '', password_encrypted TEXT NOT NULL DEFAULT '')`); err != nil {
+		port INTEGER NOT NULL, username TEXT NOT NULL DEFAULT '', password_encrypted TEXT NOT NULL DEFAULT '',
+		enabled BOOLEAN NOT NULL DEFAULT TRUE)`); err != nil {
 		t.Fatalf("建 proxy_profiles: %v", err)
 	}
 	for index, row := range rows {
@@ -531,6 +532,14 @@ func TestW1TProxyURLEnvelopeTails(t *testing.T) {
 		db := w1uOpenPlainSQLite(t, "w1t-proxy-pgbare.sqlite3")
 		if _, err := resolveProxyURLEnvelope(ctx, db, secret, "prof-1"); err == nil {
 			t.Fatal("无 juhe_business schema 的库上查询 proxy_profiles 必须报错")
+		}
+	})
+
+	t.Run("停用代理档案 fail closed", func(t *testing.T) {
+		db := w1tProxyDB(t, `INSERT INTO proxy_profiles (id, type, host, port, enabled) VALUES ('p-disabled', 'http', '127.0.0.1', 8080, FALSE)`)
+		if _, err := resolveProxyURLEnvelope(ctx, db, secret, "p-disabled"); err == nil ||
+			!strings.Contains(err.Error(), "有效成员档案已停用") {
+			t.Fatalf("err = %v, want 有效成员档案已停用", err)
 		}
 	})
 
@@ -597,13 +606,13 @@ func TestW1TManualBuildInputDefaultsAndProxyError(t *testing.T) {
 		}
 	})
 
-	t.Run("代理信封解析失败上抛", func(t *testing.T) {
-		db := w1tProxyDB(t, `INSERT INTO proxy_profiles (id, type, host, port) VALUES ('bad', 'ftp', 'h', 1)`)
-		refresher := &gatewayManualBalanceRefresher{db: db, secret: secret, now: time.Now}
+	t.Run("池绑定候选拒绝直连执行", func(t *testing.T) {
+		refresher := &gatewayManualBalanceRefresher{secret: secret, now: time.Now}
 		candidate := base
-		candidate.ProxyProfileID = sql.NullString{String: "bad", Valid: true}
-		if _, err := refresher.buildManualInput(context.Background(), candidate); err == nil {
-			t.Fatal("坏代理档案必须上抛错误")
+		candidate.ProxyPoolID = sql.NullString{String: "pool-w1t", Valid: true}
+		if _, err := refresher.buildManualInput(context.Background(), candidate); err == nil ||
+			!strings.Contains(err.Error(), "账户绑定代理池") {
+			t.Fatalf("err = %v, want 账户绑定代理池", err)
 		}
 	})
 }

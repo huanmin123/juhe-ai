@@ -1,9 +1,9 @@
 // Package proxypools ports the proxy pool management family (代理池设计
-// §8.1 管理面代理池 CRUD + §8.2 member-options): the admin paged list,
-// pool detail with member/lease/assignable projections, the create/patch/
-// delete writes with optimistic updated_at CAS and two-phase priority
-// replacement, the mutation deduplication guard on create, the operation log
-// entries and the committed-write runtime invalidation
+// §8.1 管理面代理池 CRUD; member-options 已随 2026-12-18 关系反转退役):
+// the admin paged list, pool detail with member/lease/assignable projections,
+// the create/patch/delete writes with optimistic updated_at CAS and two-phase
+// priority replacement, the mutation deduplication guard on create, the
+// operation log entries and the committed-write runtime invalidation
 // (proxy_pool_updated, §10.2).
 package proxypools
 

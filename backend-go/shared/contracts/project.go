@@ -233,7 +233,13 @@ const ArchitectureVersion = "go-projects-v1"
 // model-check-composite-single-profile runs in the stop-write window: old
 // binaries fail the contracts v35 column lists after the drop, so upgrade
 // must precede the binary swap.
-const SchemaRevision int64 = 49
+//
+// v36 (revision 50/51)：代理池关系反转批（代理解析关系反转与账户仅绑池实现
+// 设计 D7）——revision 50 把存量直连代理账户迁移为共享单成员池（含软删账户/
+// 家庭共享配置），revision 51 删除账户直连代理绑定列及其约束、索引与可用性
+// dirty 触发器直连分支。两步均为 Destructive+RequiredBeforeStartup，必须停写
+// 窗口执行并先完成全量备份；旧二进制删列后撞 contracts v36 列清单 fail-fast。
+const SchemaRevision int64 = 51
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

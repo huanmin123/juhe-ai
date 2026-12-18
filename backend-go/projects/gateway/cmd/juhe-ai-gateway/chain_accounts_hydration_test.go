@@ -2,7 +2,7 @@ package main
 
 // G20 phase-3 account selector hydration assertions: the field-by-field
 // contract of the full openAIAccountSecretFromRow port (rotation transient,
-// fresh quality score, proxy profile, diagnostics, authorizations).
+// fresh quality score, pool member proxy target, diagnostics, authorizations).
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 )
 
 // seedHydratedAccount extends the fixture with a second account that carries
@@ -28,16 +29,7 @@ func TestChainAccountsSelectorHydratesFullSecret(t *testing.T) {
 		}
 	}
 
-	// Proxy profile (Node proxy_profiles row with an encrypted password).
-	proxyPassword, err := accounts.EncryptJSON("chain-test-secret", map[string]any{"password": "proxy-pass"})
-	if err != nil {
-		t.Fatalf("encrypt proxy password: %v", err)
-	}
-	seed(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('proxy_1', '出口一', 'http', '10.0.0.8', 8080, 'alice', ?, 1, ?, ?)`, proxyPassword, now, now)
-
-	// Rotation pool account 已随多 key 机制退役：本用例改写为单 key 账户 +
-	// proxy profile binding。
+	// 池绑定账户（rotation pool 已随多 key 机制退役：单 key 账户 + 池绑定）。
 	credentials, err := accounts.EncryptJSON("chain-test-secret", map[string]any{
 		"api_key":  "sk-pool-key-a",
 		"base_url": "https://pool.example.com/v1",
@@ -45,8 +37,17 @@ func TestChainAccountsSelectorHydratesFullSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encrypt credentials: %v", err)
 	}
-	seed(`INSERT INTO accounts (id, system_account_id, name, status, schedulable, concurrency_limit, priority, credentials_encrypted, proxy_profile_id, cooldown_until, last_error_message, stream_failure_count, stream_failure_window_started_at, deleted_at, health_check_endpoint_mode) VALUES ('acc_pool', ?, '池化账户', 'active', 1, 7, 3, ?, 'proxy_1', '2020-01-01T00:00:00.000Z', '上游已限流', 4, '2026-09-03T10:00:00.000Z', NULL, 'chat_json')`,
+	seed(`INSERT INTO accounts (id, system_account_id, name, status, schedulable, concurrency_limit, priority, credentials_encrypted, proxy_pool_id, cooldown_until, last_error_message, stream_failure_count, stream_failure_window_started_at, deleted_at, health_check_endpoint_mode) VALUES ('acc_pool', ?, '池化账户', 'active', 1, 7, 3, ?, 'pool_1', '2020-01-01T00:00:00.000Z', '上游已限流', 4, '2026-09-03T10:00:00.000Z', NULL, 'chat_json')`,
 		fixture.systemAccount, credentials)
+	fixture.selector.SetProxyTargets(&fakeProxyBatchResolver{targets: map[string]proxyresolve.Target{
+		"acc_pool": {
+			Kind:            proxyresolve.KindPoolMember,
+			ProfileID:       "member_1",
+			PoolID:          "pool_1",
+			MemberProfileID: "member_1",
+			URL:             "http://alice:proxy-pass@10.0.0.8:8080",
+		},
+	}})
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, local_priority, created_at)
 		VALUES (?, ?, 'acc_pool', 1, 2, ?)`, fixture.groupID, fixture.systemAccount, now)
 	// B4 第一批单连接事实源：BaseURL 断言值移到连接行（health_check_connection_id
@@ -88,9 +89,16 @@ func TestChainAccountsSelectorHydratesFullSecret(t *testing.T) {
 		t.Fatalf("apiKey = %q", pool.APIKey)
 	}
 
-	// Proxy profile hydration (Node proxyUrlFromRow).
-	if pool.ProxyProfileID == nil || *pool.ProxyProfileID != "proxy_1" {
+	// 池有效成员 hydration：ProxyProfileID 为有效成员档案 id，ProxyPoolID /
+	// ProxyMemberProfileID / ProxyURL 均来自池目标解析。
+	if pool.ProxyProfileID == nil || *pool.ProxyProfileID != "member_1" {
 		t.Fatalf("proxyProfileId = %v", pool.ProxyProfileID)
+	}
+	if pool.ProxyMemberProfileID == nil || *pool.ProxyMemberProfileID != "member_1" {
+		t.Fatalf("proxyMemberProfileId = %v", pool.ProxyMemberProfileID)
+	}
+	if pool.ProxyPoolID == nil || *pool.ProxyPoolID != "pool_1" {
+		t.Fatalf("proxyPoolId = %v", pool.ProxyPoolID)
 	}
 	if pool.ProxyURL == nil || *pool.ProxyURL != "http://alice:proxy-pass@10.0.0.8:8080" {
 		t.Fatalf("proxyUrl = %v", pool.ProxyURL)

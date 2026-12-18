@@ -204,7 +204,6 @@ CREATE TABLE accounts (
   credentials_encrypted TEXT NOT NULL,
   credential_fingerprint TEXT NOT NULL DEFAULT '',
   credential_mask TEXT NOT NULL DEFAULT '',
-  proxy_profile_id TEXT,
   proxy_pool_id TEXT,
   concurrency_limit INTEGER NOT NULL DEFAULT 10,
   rpm_limit INTEGER NOT NULL DEFAULT -1,
@@ -433,7 +432,7 @@ func TestMigrateSplitApplyAndIdempotentRerun(t *testing.T) {
 		seedColumn{"concurrency_limit", 20},
 		seedColumn{"rpm_limit", 60},
 		seedColumn{"priority", 50},
-		seedColumn{"proxy_profile_id", "pp-1"},
+		seedColumn{"proxy_pool_id", "pool-1"},
 		seedColumn{"notes", "原始备注"},
 		seedColumn{"availability_schedule_json", `{"mode":"always"}`},
 		seedColumn{"availability_schedule_gate", 3},
@@ -644,7 +643,7 @@ func TestMigrateSplitApplyAndIdempotentRerun(t *testing.T) {
 		inherited(`SELECT concurrency_limit FROM juhe_business.accounts WHERE id = $1`, 20)
 		inherited(`SELECT rpm_limit FROM juhe_business.accounts WHERE id = $1`, 60)
 		inherited(`SELECT priority FROM juhe_business.accounts WHERE id = $1`, 50)
-		inherited(`SELECT proxy_profile_id FROM juhe_business.accounts WHERE id = $1`, "pp-1")
+		inherited(`SELECT proxy_pool_id FROM juhe_business.accounts WHERE id = $1`, "pool-1")
 		inherited(`SELECT notes FROM juhe_business.accounts WHERE id = $1`, "原始备注")
 		inherited(`SELECT availability_schedule_json FROM juhe_business.accounts WHERE id = $1`, `{"mode":"always"}`)
 		inherited(`SELECT availability_schedule_gate FROM juhe_business.accounts WHERE id = $1`, 3)

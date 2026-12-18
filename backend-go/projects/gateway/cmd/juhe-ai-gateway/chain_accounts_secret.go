@@ -44,9 +44,8 @@ func chainAccountCapabilityDomain(value string) capabilitydomain.Domain {
 // chainSecretOptions mirrors OpenAIAccountSecretOptions (the hydration loads
 // the caller prefetched for the batch).
 type chainSecretOptions struct {
-	proxyProfiles map[string]chainProxyProfileResolution
-	// proxyTargets 是池绑定候选的只读解析结果（按账户 ID）。直接代理候选不
-	// 需要该表；池绑定时缺失/不可用按 proxyProfileUnavailable 处理。
+	// proxyTargets 是池绑定候选的只读解析结果（按账户 ID）。无绑定（直连）候选
+	// 不需要该表；池绑定时缺失/不可用按 proxyProfileUnavailable 处理。
 	proxyTargets map[string]proxyresolve.Target
 	// connectionModes 是单连接事实源（health_check_connection_id 指向的 enabled
 	// 连接优先，否则 enabled 连接按 id 升序首个，与候选窗口 connection_base_url
@@ -117,11 +116,11 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	if baseURL == "" {
 		return nil, nil
 	}
-	// 有效代理目标（代理池设计 §5.2/§10.1）：池绑定写有效成员，直接代理走
-	// 既有 profile 解析；池分支的 ProxyPoolID 恒写，即使本次解析不可用，以便
-	// dispatch 准备阶段识别并执行请求时健康门/租约修复。
-	effectiveProxyProfileID, effectiveProxyPoolID := row.effectiveProxyBinding()
-	proxyProfileID := effectiveProxyProfileID
+	// 有效代理目标（代理池设计 §5.2/§10.1）：仅池绑定账户写有效成员；池分支的
+	// ProxyPoolID 恒写，即使本次解析不可用，以便 dispatch 准备阶段识别并执行
+	// 请求时健康门/租约修复。无池绑定（直连）账户的代理字段恒空。
+	effectiveProxyPoolID := row.effectiveProxyPoolID()
+	proxyProfileID := ""
 	var proxyPoolID, proxyMemberProfileID *string
 	var proxyProfile chainProxyProfileResolution
 	if effectiveProxyPoolID != "" {
@@ -147,8 +146,6 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 			proxyURL := target.URL
 			proxyProfile = chainProxyProfileResolution{proxyURL: &proxyURL}
 		}
-	} else {
-		proxyProfile = chainResolveProxyURL(proxyProfileID, options.proxyProfiles)
 	}
 
 	isAccountAuthorized := access.accountAccessType == chainAccountAccessAuthorized
@@ -475,25 +472,6 @@ func chainIsAnthropicProtocolProfile(protocolCode, protocolVersion string) bool 
 
 func chainIsGeminiProtocolProfile(protocolCode, protocolVersion string) bool {
 	return chainNormalizeProviderToken(protocolCode) == "gemini" && chainNormalizeProviderToken(protocolVersion) == "v1beta"
-}
-
-// chainResolveProxyURL mirrors resolveOpenAIAccountProxyUrl.
-func chainResolveProxyURL(proxyProfileID string, profiles map[string]chainProxyProfileResolution) chainProxyProfileResolution {
-	if proxyProfileID != "" && profiles != nil {
-		if resolution, ok := profiles[proxyProfileID]; ok {
-			return resolution
-		}
-		message := "代理不存在或已停用，请选择一个已启用的代理"
-		return chainProxyUnavailable(message)
-	}
-	// Node resolveProxyUrlForProfile(nil) resolves to undefined without a
-	// lookup; a missing profile id surfaces as the unavailable contract only
-	// when an id exists but was not prefetched.
-	if proxyProfileID == "" {
-		return chainProxyProfileResolution{}
-	}
-	message := "代理不存在或已停用，请选择一个已启用的代理"
-	return chainProxyUnavailable(message)
 }
 
 // ---------------------------------------------------------------------------

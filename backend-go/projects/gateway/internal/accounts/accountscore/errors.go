@@ -28,8 +28,6 @@ func (e *RevisionConflictError) Error() string { return e.Message }
 // 代理池写入面错误码（代理池设计 §8.6，ValidationError.Code 随 {code,message}
 // 400 返回）。门面与 accountstransfer 批量/导入域共用，避免字面量分叉。
 const (
-	// ProxyTargetConflictCode: proxyProfileId 与 proxyPoolId 同时非空（400）。
-	ProxyTargetConflictCode = "proxy_target_conflict"
 	// ProxyPoolNotFoundCode: 池不存在（400，路由族按 ValidationError 渲染）。
 	ProxyPoolNotFoundCode = "proxy_pool_not_found"
 	// ProxyPoolDisabledCode: 池停用（400）。

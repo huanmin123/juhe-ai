@@ -842,26 +842,24 @@ func TestW2BChainAccountsScanFaultArms(t *testing.T) {
 	}
 }
 
-// TestW2BProxyRowsIterationFault 覆盖 1457：代理行迭代在 rows.Err() 处失败
-// （Next 首次即报错 → 循环体不执行 → 错误收口）。夹具重钉 PG（T67 批）。
-func TestW2BProxyRowsIterationFault(t *testing.T) {
+// TestW2BProxyEnvelopeQueryFault 覆盖代理有效成员档案解析的查询故障臂：
+// QueryRow 迭代遇注入错误时上抛，不静默回落直连。夹具重钉 PG（T67 批）。
+func TestW2BProxyEnvelopeQueryFault(t *testing.T) {
 	plain, dsn := w2bOpenBusinessPGFixture(t)
 	if _, err := plain.Exec(`CREATE TABLE IF NOT EXISTS proxy_profiles (id TEXT PRIMARY KEY, name TEXT,
 			type TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT,
-			password_encrypted TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL,
+			password_encrypted TEXT, enabled BOOLEAN NOT NULL DEFAULT TRUE, created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL)`); err != nil {
 		t.Fatalf("建 proxy_profiles 失败: %v", err)
 	}
-	if _, err := plain.Exec(`INSERT INTO proxy_profiles (id, type, host, port, enabled, created_at, updated_at)
-			VALUES ('proxy-w2b', 'http', '10.0.0.1', 8080, 1, '2026-09-04', '2026-09-04')`); err != nil {
+	if _, err := plain.Exec(`INSERT INTO proxy_profiles (id, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
+			VALUES ('proxy-w2b', 'http', '10.0.0.1', 8080, '', '', TRUE, '2026-09-04', '2026-09-04')`); err != nil {
 		t.Fatalf("seed proxy: %v", err)
 	}
-	// 选择器按生产 PG 形态以 juhe_business 限定名查询，匹配键收窄为表名。
+	// resolveProxyURLEnvelope 按生产 PG 形态以 juhe_business 限定名查询，匹配键收窄为表名。
 	wrapped := w2bOpenFaultyPG(t, dsn,
 		&w2bFaultRule{match: func(query string) bool { return strings.Contains(query, "proxy_profiles") }, action: w2bFaultNextError})
-	selector := &chainAccountsSelector{db: wrapped, secret: "chain-test-secret", now: time.Now,
-		candidateFinalLimit: 4, candidateScanLimit: 8}
-	if _, err := selector.resolveProxyURLsForProfiles(context.Background(), []string{"proxy-w2b"}); err == nil {
+	if _, err := resolveProxyURLEnvelope(context.Background(), wrapped, "chain-test-secret", "proxy-w2b"); err == nil {
 		t.Fatal("代理行迭代失败必须上抛")
 	}
 }

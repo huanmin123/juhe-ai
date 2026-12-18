@@ -1227,6 +1227,11 @@ func createBody(body map[string]any) (CreateInput, string) {
 	if _, exists := body["schedulable"]; exists {
 		return CreateInput{}, schedulableReadOnlyMessage
 	}
+	// 账户仅支持绑定代理池：已退役的直接代理入参 proxyProfileId（含 null/
+	// 任意值）必须显式拒绝，且优先于严格白名单通用「账户参数无效」报错。
+	if _, exists := body["proxyProfileId"]; exists {
+		return CreateInput{}, accountProxyProfileRetiredMessage
+	}
 	providerCode := strings.TrimSpace(textString(body["providerCode"]))
 	if providerCode == "" {
 		// 2026-12-02 账户去供应商化：管理面创建不再要求供应商，缺省落通用中转
@@ -1244,7 +1249,7 @@ func createBody(body map[string]any) (CreateInput, string) {
 			"baseUrl", "credentials",
 			"supportedModels", "healthCheckModel", "modelMappings",
 			"tags", "status", "skipInitialHealthCheck", "concurrencyLimit", "rpmLimit", "priority",
-			"superPriorityEnabled", "fallbackEnabled", "proxyProfileId", "proxyPoolId",
+			"superPriorityEnabled", "fallbackEnabled", "proxyPoolId",
 			"groupId", "accountExpiresAt", "availabilitySchedule", "balanceQueryEnabled",
 			"balanceQueryConfig", "temporaryUnavailableContinuousProbeEnabled",
 			"backgroundProbeEnabled",
@@ -1438,17 +1443,7 @@ func createBody(body map[string]any) (CreateInput, string) {
 		}
 		input.FallbackEnabled = &enabled
 	}
-	if value, exists := body["proxyProfileId"]; exists {
-		if value == nil {
-			input.ProxyProfileID = nil
-		} else if text, ok := value.(string); ok {
-			input.ProxyProfileID = &text
-		} else {
-			return CreateInput{}, "账户参数无效"
-		}
-	}
-	// 代理池绑定（代理池设计 §8.3）：创建缺省/null = 无代理；与 proxyProfileId
-	// 互斥的写入面校验在 createInTx 统一承载（400 proxy_target_conflict）。
+	// 代理池绑定（代理池设计 §8.3）：创建缺省/null = 无代理（直连）。
 	if value, exists := body["proxyPoolId"]; exists {
 		if value == nil {
 			input.ProxyPoolID = nil
@@ -1565,13 +1560,18 @@ func patchBody(body map[string]any) (PatchInput, string) {
 	if _, exists := body["schedulable"]; exists {
 		return PatchInput{}, schedulableReadOnlyMessage
 	}
+	// 账户仅支持绑定代理池：已退役的直接代理入参 proxyProfileId（含 null/
+	// 任意值）必须显式拒绝，且优先于严格白名单通用「账户更新参数无效」报错。
+	if _, exists := body["proxyProfileId"]; exists {
+		return PatchInput{}, accountProxyProfileRetiredMessage
+	}
 	for key := range body {
 		switch key {
 		case "expectedConfigRevision", "name", "notes", "status", "concurrencyLimit", "rpmLimit",
 			"priority", "superPriorityEnabled", "fallbackEnabled",
 			"credentials", "credentialsPatch", "supportedModels", "healthCheckModel",
 			"baseUrl", "modelMappings", "tags", "accountExpiresAt",
-			"availabilitySchedule", "clearFailureState", "proxyProfileId", "proxyPoolId", "groupId",
+			"availabilitySchedule", "clearFailureState", "proxyPoolId", "groupId",
 			"balanceQueryEnabled", "balanceQueryConfig",
 			"temporaryUnavailableContinuousProbeEnabled", "backgroundProbeEnabled", "expeditedRecoveryEnabled",
 			// 域不可变校验入参（携带即校验，≠ 行现值拒绝）。
@@ -1781,19 +1781,7 @@ func patchBody(body map[string]any) (PatchInput, string) {
 		}
 		input.ModelMappingsPresent = true
 	}
-	if value, exists := body["proxyProfileId"]; exists {
-		input.ProxyProfileIDPresent = true
-		if value != nil {
-			if text, ok := value.(string); ok {
-				input.ProxyProfileID = &text
-			} else {
-				return PatchInput{}, "账户更新参数无效"
-			}
-		}
-	}
-	// 代理池绑定（代理池设计 §8.3）：PATCH 缺省 = 不修改、null = 清除（含
-	// 与 proxyProfileId:null 同时提交的解除绑定）。互斥（同时非空 400
-	// proxy_target_conflict）由补丁事务统一承载。
+	// 代理池绑定（代理池设计 §8.3）：PATCH 缺省 = 不修改、null = 清除。
 	if value, exists := body["proxyPoolId"]; exists {
 		input.ProxyPoolIDPresent = true
 		if value != nil {

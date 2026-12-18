@@ -387,25 +387,49 @@ func TestW2ImportPreviewProxyResolution(t *testing.T) {
 	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, test_status, created_at, updated_at)
 		VALUES ('pp-disabled', ?, '停用代理', 'socks5', 'proxy.example.com', 1080, false, 'unknown', ?, ?)`, adminID, now, now)
 
-	t.Run("proxyRef 与 proxyProfileId 互斥", func(t *testing.T) {
-		account := w2APIKeyAccount("a", "g")
-		account["proxyRef"] = "p1"
-		account["proxyProfileId"] = "pp-existing"
-		result := w2Preview(t, env, w2NativeDoc([]map[string]any{account}, nil), "", ImportOptions{}, adminID)
-		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "proxyRef 和 proxyProfileId 只能填写一个") {
-			t.Fatalf("消息不一致：%s", w2Messages(w2Item(t, result, 0)))
+	seedProxyPoolFixture(t, env, adminID, "prof-w2-pool", "池代理", true, "", "pool-w2-on", "启用池", "round_robin", true, true, 0, 1)
+	seedProxyPoolFixture(t, env, adminID, "prof-w2-pool-off", "停用池代理", true, "", "pool-w2-off", "停用池", "round_robin", false, true, 0, 1)
+
+	t.Run("已退役直接代理键逐项失败", func(t *testing.T) {
+		for _, directKey := range []string{"proxyRef", "proxyProfileId"} {
+			account := w2WithField(w2APIKeyAccount("a", "g"), directKey, "pp-existing")
+			result := w2Preview(t, env, w2NativeDoc([]map[string]any{account}, nil), "", ImportOptions{}, adminID)
+			item := w2Item(t, result, 0)
+			if item.Action != importActionFailed || !strings.Contains(w2Messages(item), "账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）") {
+				t.Fatalf("%s 应逐项 failed + 定制文案：%s %s", directKey, item.Action, w2Messages(item))
+			}
 		}
 	})
-	t.Run("proxyProfileId 不存在与停用", func(t *testing.T) {
-		missing := w2WithField(w2APIKeyAccount("a", "g"), "proxyProfileId", "pp-missing")
-		result := w2Preview(t, env, w2NativeDoc([]map[string]any{missing}, nil), "", ImportOptions{}, adminID)
-		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "代理不存在：pp-missing") {
-			t.Fatalf("消息不一致：%s", w2Messages(w2Item(t, result, 0)))
+	t.Run("proxyProfileId 任意值均按退役拒绝", func(t *testing.T) {
+		for _, value := range []any{"pp-missing", "pp-disabled", nil, float64(3)} {
+			account := w2WithField(w2APIKeyAccount("a", "g"), "proxyProfileId", value)
+			result := w2Preview(t, env, w2NativeDoc([]map[string]any{account}, nil), "", ImportOptions{}, adminID)
+			item := w2Item(t, result, 0)
+			if item.Action != importActionFailed || !strings.Contains(w2Messages(item), "账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）") {
+				t.Fatalf("proxyProfileId=%v 应退役拒绝：%s", value, w2Messages(item))
+			}
 		}
-		disabled := w2WithField(w2APIKeyAccount("b", "g"), "proxyProfileId", "pp-disabled")
+	})
+	t.Run("代理池引用复用与停用/缺失拒绝", func(t *testing.T) {
+		okAccount := w2WithField(w2APIKeyAccount("a", "g"), "proxyPoolId", "pool-w2-on")
+		result := w2Preview(t, env, w2NativeDoc([]map[string]any{okAccount}, nil), "", ImportOptions{}, adminID)
+		if item := w2Item(t, result, 0); item.Action != importActionCreate {
+			t.Fatalf("已存在启用池应可引用：%s %s", item.Action, w2Messages(item))
+		}
+		disabled := w2WithField(w2APIKeyAccount("b", "g"), "proxyPoolId", "pool-w2-off")
 		result = w2Preview(t, env, w2NativeDoc([]map[string]any{disabled}, nil), "", ImportOptions{}, adminID)
-		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "代理已停用：停用代理") {
-			t.Fatalf("消息不一致：%s", w2Messages(w2Item(t, result, 0)))
+		if item := w2Item(t, result, 0); item.Action != importActionFailed || !strings.Contains(w2Messages(item), "代理池已停用") {
+			t.Fatalf("停用池应明确失败：%s", w2Messages(item))
+		}
+		refAccount := w2WithField(w2APIKeyAccount("c", "g"), "proxyPoolRef", "proxy-pool-pool-w2-on")
+		result = w2Preview(t, env, w2NativeDoc([]map[string]any{refAccount}, nil), "", ImportOptions{}, adminID)
+		if item := w2Item(t, result, 0); item.Action != importActionCreate {
+			t.Fatalf("proxyPoolRef 应复用已存在池：%s", w2Messages(item))
+		}
+		missing := w2WithField(w2APIKeyAccount("d", "g"), "proxyPoolRef", "proxy-pool-pool-missing")
+		result = w2Preview(t, env, w2NativeDoc([]map[string]any{missing}, nil), "", ImportOptions{}, adminID)
+		if item := w2Item(t, result, 0); item.Action != importActionFailed || !strings.Contains(w2Messages(item), "代理池不存在") {
+			t.Fatalf("缺失池应明确失败：%s", w2Messages(item))
 		}
 	})
 	t.Run("已存在同名代理按 reuse 处理", func(t *testing.T) {
@@ -426,7 +450,7 @@ func TestW2ImportPreviewProxyResolution(t *testing.T) {
 		if len(result.Proxies) != 1 || result.Proxies[0].Action != importActionSkip {
 			t.Fatalf("代理应 skip：%+v", result.Proxies)
 		}
-		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "代理引用未创建：p1") {
+		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）") {
 			t.Fatalf("账户消息不一致：%s", w2Messages(w2Item(t, result, 0)))
 		}
 	})
@@ -441,7 +465,7 @@ func TestW2ImportPreviewProxyResolution(t *testing.T) {
 		if !strings.Contains(strings.Join(result.Proxies[0].Messages, "|"), "代理名称不能为空") {
 			t.Fatalf("代理消息不一致：%+v", result.Proxies[0].Messages)
 		}
-		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "代理引用不可用：p1") {
+		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）") {
 			t.Fatalf("账户消息不一致：%s", w2Messages(w2Item(t, result, 0)))
 		}
 	})
@@ -458,7 +482,7 @@ func TestW2ImportPreviewProxyResolution(t *testing.T) {
 	t.Run("未知 proxyRef", func(t *testing.T) {
 		account := w2WithField(w2APIKeyAccount("a", "g"), "proxyRef", "ghost")
 		result := w2Preview(t, env, w2NativeDoc([]map[string]any{account}, nil), "", ImportOptions{}, adminID)
-		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "代理引用不存在：ghost") {
+		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）") {
 			t.Fatalf("消息不一致：%s", w2Messages(w2Item(t, result, 0)))
 		}
 	})
@@ -518,7 +542,7 @@ func TestW2ImportConfirmExecutesPlan(t *testing.T) {
 	body := `{"data":{"type":"` + accountImportProtocolType + `","version":` + fmt.Sprint(accountImportProtocolVersion) + `,` +
 		`"proxies":[{"ref":"p1","name":"导入代理","type":"socks5","host":"proxy.example.com","port":1080}],` +
 		`"accounts":[{"ref":"a1","name":"导入账户","providerCode":"gpt","protocolFace":"chat_completions",` +
-		`"type":"api_key","status":"active","groupName":"导入分组","proxyRef":"p1",` +
+		`"type":"api_key","status":"active","groupName":"导入分组",` +
 		`"credentials":{"api_key":"sk-import-1","base_url":"https://api.openai.com/v1"},` +
 		// P2b2 §11.5：显式提交支持项使检查模型 gpt-4o-mini 是 exact 成员
 		//（registry gpt chat 默认集不含该名字，省略回填会让显式检查模型出集）。
@@ -550,13 +574,17 @@ func TestW2ImportConfirmExecutesPlan(t *testing.T) {
 	}
 	createdID := item["accountId"].(string)
 
-	// DB 副作用：账户、分组、代理均落库；active 导入重映射为 pending_test。
-	var status, groupID, proxyID string
-	if err := env.db.QueryRow(`SELECT status, proxy_profile_id FROM accounts WHERE id = $1`, createdID).Scan(&status, &proxyID); err != nil {
+	// DB 副作用：账户、分组、proxies[] 均落库（proxies[] 不再被账户消费）；
+	// active 导入重映射为 pending_test，无池绑定即直连。
+	var status, groupID, proxyID, boundPoolID string
+	if err := env.db.QueryRow(`SELECT status, COALESCE(proxy_pool_id, '') FROM accounts WHERE id = $1`, createdID).Scan(&status, &boundPoolID); err != nil {
 		t.Fatalf("账户未落库：%v", err)
 	}
 	if status != "pending_test" {
 		t.Fatalf("导入账户状态应为 pending_test，实际 %s", status)
+	}
+	if boundPoolID != "" {
+		t.Fatalf("未绑池导入账户不应有池绑定：%q", boundPoolID)
 	}
 	if err := env.db.QueryRow(`SELECT id FROM groups WHERE system_account_id = $1 AND name = '导入分组'`, adminID).Scan(&groupID); err != nil {
 		t.Fatalf("分组未落库：%v", err)

@@ -14,10 +14,10 @@ type FamilySharedConfig struct {
 	SupportedModels  []SupportedModelInput `json:"supportedModels,omitempty"`
 	HealthCheckModel string                `json:"healthCheckModel,omitempty"`
 
-	// ProxyProfileID / ProxyPoolID 是目标环境内的本地绑定 ID；导入/导出
-	// wire 使用 proxyRef / proxyPoolRef，由 transfer 层解析映射。
-	ProxyProfileID string `json:"proxyProfileId,omitempty"`
-	ProxyPoolID    string `json:"proxyPoolId,omitempty"`
+	// ProxyPoolID 是目标环境内的本地代理池绑定 ID；导入/导出 wire 使用
+	// proxyPoolRef，由 transfer 层解析映射。账户只允许绑定代理池，旧的
+	// proxyProfileId 键已退役（写路径拒绝）。
+	ProxyPoolID string `json:"proxyPoolId,omitempty"`
 
 	Tags                                       []string `json:"tags,omitempty"`
 	AvailabilitySchedule                       any      `json:"availabilitySchedule,omitempty"`

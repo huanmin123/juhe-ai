@@ -41,9 +41,6 @@ func w9hProbeStoreFixture(t *testing.T) (*proberepo.Store, *proberepoStoreHandle
 // 限定；列集合对齐 LoadAccountForTest/LoadAccountForGroup 读取面）。
 func wgSeedRecoveryAccount(t *testing.T, store *proberepoStoreHandle) string {
 	t.Helper()
-	if _, err := store.db.Exec(`ALTER TABLE juhe_business.accounts ADD COLUMN IF NOT EXISTS proxy_profile_id TEXT`); err != nil {
-		t.Fatal(err)
-	}
 	credentials, err := json.Marshal(map[string]any{"api_key": "sk-rt", "base_url": "http://127.0.0.1:1"})
 	if err != nil {
 		t.Fatal(err)

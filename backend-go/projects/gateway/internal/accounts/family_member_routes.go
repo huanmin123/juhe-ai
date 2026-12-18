@@ -157,6 +157,10 @@ func (d *Deps) familyMemberAddHandler(selfOnly bool) http.HandlerFunc {
 
 func parseFamilyMemberAddBody(body map[string]any) (FamilyMemberAddInput, string) {
 	input := FamilyMemberAddInput{}
+	// 账户仅支持绑定代理池：已退役直接代理键显式定制拒绝。
+	if _, exists := body["proxyProfileId"]; exists {
+		return input, accountProxyProfileRetiredMessage
+	}
 	allowed := map[string]bool{
 		"apiKey": true, "priority": true, "concurrencyLimit": true, "rpmLimit": true,
 		"superPriorityEnabled": true, "fallbackEnabled": true, "notes": true,

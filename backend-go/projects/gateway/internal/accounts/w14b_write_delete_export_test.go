@@ -90,12 +90,12 @@ func TestW14BCreateValidationArms(t *testing.T) {
 		t.Fatalf("负优先级应拒绝：%v", err)
 	}
 
-	// 代理不存在。
-	missingProxy := "proxy-nope"
+	// 池不存在。
+	missingPool := "pool-nope"
 	proxyInput := valid
-	proxyInput.ProxyProfileID = &missingProxy
-	if _, err := env.store.Create(ctx, proxyInput, scope); err == nil || !strings.Contains(err.Error(), "代理不存在或已停用") {
-		t.Fatalf("缺失代理应拒绝：%v", err)
+	proxyInput.ProxyPoolID = &missingPool
+	if _, err := env.store.Create(ctx, proxyInput, scope); err == nil || !strings.Contains(err.Error(), "代理池不存在") {
+		t.Fatalf("缺失池应拒绝：%v", err)
 	}
 
 	// 支持模型为空 / 检查模型不在支持集合。
@@ -150,14 +150,13 @@ func TestW14BCreateValidationArms(t *testing.T) {
 		t.Fatalf("空 scope 应拒绝：%v", err)
 	}
 
-	// 成功路径（覆盖代理解析 + 过期 + 备注 + 超级优先臂）。
-	enabledProxy := "proxy-w14b-on"
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-		VALUES (?, ?, 'w14b-on-proxy', 'http', '127.0.0.1', 7890, true, ?, ?)`, enabledProxy, adminID, now, now)
+	// 成功路径（覆盖池绑定/租约 + 过期 + 备注 + 超级优先臂）。
+	seedProxyPoolFixture(t, env, adminID, "prof-w14b-on", "w14b-on-proxy", true, "", "pool-w14b-on", "w14b-on-pool", "round_robin", true, true, 0, 1)
+	enabledPool := "pool-w14b-on"
 	expires := "2031-01-01T00:00:00Z"
 	notes := "w14b 创建备注"
 	success := valid
-	success.ProxyProfileID = &enabledProxy
+	success.ProxyPoolID = &enabledPool
 	success.AccountExpiresAt = &expires
 	success.Notes = &notes
 	super := true
@@ -167,9 +166,10 @@ func TestW14BCreateValidationArms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("合法创建应成功：%v", err)
 	}
-	if got := env.queryCell(t, `SELECT proxy_profile_id FROM accounts WHERE id = ?`, created.ID); got != enabledProxy {
-		t.Fatalf("代理应绑定：%s", got)
+	if got := env.queryCell(t, `SELECT proxy_pool_id FROM accounts WHERE id = ?`, created.ID); got != enabledPool {
+		t.Fatalf("池应绑定：%s", got)
 	}
+	assertPoolLease(t, env, created.ID, enabledPool, "prof-w14b-on", "initial")
 	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND super_priority_enabled = 1`, created.ID) != 1 {
 		t.Fatal("超级优先应落库")
 	}
@@ -214,12 +214,11 @@ func TestW14BExportAccountsArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-		VALUES ('proxy-w14b-exp', ?, 'w14b-exp-proxy', 'socks5', 'h', 1080, true, ?, ?)`, adminID, now, now)
-	// 正常账户：超级优先 + 降级备用 + 代理 + 分组绑定 + 备注。
+	seedProxyPoolFixture(t, env, adminID, "prof-w14b-exp", "w14b-exp-proxy", true, "", "pool-w14b-exp", "w14b-exp-pool", "round_robin", true, true, 0, 1)
+	// 正常账户：超级优先 + 降级备用 + 池绑定 + 分组绑定 + 备注。
 	env.seedExportableAccount(t, "acc-w14b-exp-a", adminID, "w14b-exp-a", "active")
 	env.exec(t, `UPDATE accounts SET credentials_encrypted = ?, super_priority_enabled = 1, fallback_enabled = 1,
-		proxy_profile_id = 'proxy-w14b-exp', notes = 'w14b 导出备注', priority = 3 WHERE id = 'acc-w14b-exp-a'`, sealed)
+		proxy_pool_id = 'pool-w14b-exp', notes = 'w14b 导出备注', priority = 3 WHERE id = 'acc-w14b-exp-a'`, sealed)
 	env.exec(t, `INSERT INTO group_accounts (system_account_id, group_id, account_id, created_at, updated_at)
 		VALUES (?, 'grp-w14b-exp', 'acc-w14b-exp-a', ?, ?)`, adminID, now, now)
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, created_at, updated_at)
@@ -243,8 +242,11 @@ func TestW14BExportAccountsArms(t *testing.T) {
 	if exported.SuperPriorityEnabled == nil || !*exported.SuperPriorityEnabled || exported.FallbackEnabled == nil || !*exported.FallbackEnabled {
 		t.Fatalf("超级优先/降级应回显：%+v", exported)
 	}
-	if exported.ProxyRef == nil {
-		t.Fatalf("代理引用应回显：%+v", exported)
+	if exported.ProxyPoolRef == nil || *exported.ProxyPoolRef != "proxy-pool-pool-w14b-exp" {
+		t.Fatalf("池引用应回显：%+v", exported)
+	}
+	if len(result.Document.Proxies) != 0 {
+		t.Fatalf("导出恒不产出 proxies[]：%+v", result.Document.Proxies)
 	}
 	if exported.GroupName == nil || *exported.GroupName != "w14b-exp-group" {
 		t.Fatalf("分组名应回显：%+v", exported)

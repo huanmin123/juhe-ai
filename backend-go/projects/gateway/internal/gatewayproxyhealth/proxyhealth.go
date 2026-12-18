@@ -3,8 +3,6 @@ package gatewayproxyhealth
 import (
 	"container/list"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -321,20 +319,13 @@ func (s *ProxyHealthService) evictOldestLocked() {
 // ---------------------------------------------------------------------------
 // Bucket key derivation.
 
-// GatewayProxyKey mirrors gatewayProxyKey: ok=false mirrors undefined.
+// GatewayProxyKey mirrors gatewayProxyKey: keyed by the effective proxy member
+// profile id only; ok=false mirrors undefined (unbound direct accounts).
 func GatewayProxyKey(account gatewayruntimecache.OpenAIAccountSecret) (string, bool) {
 	if account.ProxyProfileID != nil && *account.ProxyProfileID != "" {
 		return fmt.Sprintf("proxy:profile:%s", *account.ProxyProfileID), true
 	}
-	if account.ProxyURL != nil && *account.ProxyURL != "" {
-		return fmt.Sprintf("proxy:url:%s", proxyURLKeyHash(*account.ProxyURL)), true
-	}
 	return "", false
-}
-
-func proxyURLKeyHash(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // GatewayUpstreamBucketKeys mirrors gatewayUpstreamBucketKeys.

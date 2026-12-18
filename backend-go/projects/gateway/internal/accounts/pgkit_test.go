@@ -220,7 +220,6 @@ const accountsPGFixtureSchema = `
       credential_mask text NOT NULL DEFAULT '',
       oauth_access_token_expires_at text,
       oauth_refresh_token_present integer NOT NULL DEFAULT 0,
-      proxy_profile_id text,
       proxy_pool_id text REFERENCES juhe_business.proxy_pools(id) ON DELETE RESTRICT,
       concurrency_limit integer NOT NULL DEFAULT 5000,
       rpm_limit integer NOT NULL DEFAULT 0,
@@ -270,8 +269,7 @@ const accountsPGFixtureSchema = `
       deleted_at text,
       deleted_by text,
       created_at text NOT NULL,
-      updated_at text NOT NULL,
-      CONSTRAINT accounts_proxy_target_single_check CHECK (proxy_profile_id IS NULL OR proxy_pool_id IS NULL)
+      updated_at text NOT NULL
     );
 	CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_owner_name_unique
       ON juhe_business.accounts (system_account_id, name) WHERE deleted_at IS NULL;

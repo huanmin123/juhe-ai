@@ -200,6 +200,21 @@ func (d *Deps) familyBatchUpdateHandler(selfOnly bool) http.HandlerFunc {
 // superPriorityEnabled?,fallbackEnabled?,lockEnabled?}}。父不支持的字段一律 400。
 func parseFamilyBatchUpdateBody(body map[string]any) (FamilyBatchUpdateInput, string) {
 	input := FamilyBatchUpdateInput{}
+	// 账户仅支持绑定代理池：已退役直接代理键在顶层或 updates/shared 任意
+	// 位置出现都优先返回定制文案。
+	if _, exists := body["proxyProfileId"]; exists {
+		return input, accountProxyProfileRetiredMessage
+	}
+	if rawUpdates, ok := body["updates"].(map[string]any); ok {
+		if _, exists := rawUpdates["proxyProfileId"]; exists {
+			return input, accountProxyProfileRetiredMessage
+		}
+		if rawShared, ok := rawUpdates["shared"].(map[string]any); ok {
+			if _, exists := rawShared["proxyProfileId"]; exists {
+				return input, accountProxyProfileRetiredMessage
+			}
+		}
+	}
 	for key := range body {
 		if key != "targets" && key != "updates" {
 			return input, "父账户批量编辑参数无效：不支持字段 " + key
@@ -248,6 +263,9 @@ func parseFamilyBatchUpdateBody(body map[string]any) (FamilyBatchUpdateInput, st
 		return input, "updates 必须是对象"
 	}
 	for key := range updates {
+		if key == "proxyProfileId" {
+			return input, accountProxyProfileRetiredMessage
+		}
 		switch key {
 		case "shared", "familyTier", "superPriorityEnabled", "fallbackEnabled", "lockEnabled":
 		default:
@@ -258,8 +276,12 @@ func parseFamilyBatchUpdateBody(body map[string]any) (FamilyBatchUpdateInput, st
 		return input, "请选择要修改的字段"
 	}
 	if value, exists := updates["shared"]; exists {
-		if _, ok := value.(map[string]any); !ok {
+		record, ok := value.(map[string]any)
+		if !ok {
 			return input, "shared 必须是对象"
+		}
+		if _, exists := record["proxyProfileId"]; exists {
+			return input, accountProxyProfileRetiredMessage
 		}
 		input.Shared = value
 		input.SharedPresent = true

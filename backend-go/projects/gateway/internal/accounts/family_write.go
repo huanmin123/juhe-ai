@@ -153,9 +153,6 @@ func familySharedConfigFromCreateInput(input CreateInput) (string, error) {
 	if input.HealthCheckModel != nil {
 		config.HealthCheckModel = strings.TrimSpace(*input.HealthCheckModel)
 	}
-	if input.ProxyProfileID != nil {
-		config.ProxyProfileID = strings.TrimSpace(*input.ProxyProfileID)
-	}
 	if input.ProxyPoolID != nil {
 		config.ProxyPoolID = strings.TrimSpace(*input.ProxyPoolID)
 	}
@@ -431,8 +428,8 @@ func assertFamilyMemberSharesBaseline(member *accountscore.CreateInput, family a
 // 列或子账户专属字段，出现即拒绝，避免整包写入把事实源写分叉。
 var familySharedConfigKeys = map[string]bool{
 	"protocols": true, "testProtocol": true, "supportedModels": true, "healthCheckModel": true,
-	"proxyProfileId": true, "proxyPoolId": true,
-	"tags": true, "availabilitySchedule": true,
+	"proxyPoolId": true,
+	"tags":        true, "availabilitySchedule": true,
 	"temporaryUnavailableContinuousProbeEnabled": true, "backgroundProbeEnabled": true,
 	"modelMappings": true, "serviceTierOverride": true, "reasoningEffortOverride": true,
 	"errorPolicyRules": true, "errorHandlingRuleOverrides": true, "responseInspectionRules": true,
@@ -449,6 +446,11 @@ func normalizeFamilySharedConfig(raw string) (string, error) {
 	var record map[string]any
 	if err := json.Unmarshal([]byte(raw), &record); err != nil || record == nil {
 		return "", &ValidationError{Message: "父账户共享配置必须是 JSON 对象"}
+	}
+	// 账户仅支持绑定代理池：家庭 shared_config 的旧直接代理键 proxyProfileId
+	// （含 null/任意值）必须在未知字段通用报错前显式拒绝并返回定制文案。
+	if _, exists := record["proxyProfileId"]; exists {
+		return "", &ValidationError{Message: accountProxyProfileRetiredMessage}
 	}
 	unknown := []string{}
 	for key := range record {

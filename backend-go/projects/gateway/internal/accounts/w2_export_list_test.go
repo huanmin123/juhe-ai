@@ -16,7 +16,7 @@ func TestW2ExportByIDAndFilters(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedImportProxy(t, env, "pp-export", adminID, "导出代理")
+	seedProxyPoolFixture(t, env, adminID, "pp-export", "导出代理", true, "", "pool-export", "导出池", "round_robin", true, true, 0, 1)
 	ids := []string{}
 	for _, name := range []string{"导出甲", "导出乙"} {
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", createPayload(name))
@@ -25,7 +25,7 @@ func TestW2ExportByIDAndFilters(t *testing.T) {
 		}
 		ids = append(ids, dataMap(t, payload)["id"].(string))
 	}
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'pp-export' WHERE id = ?`, ids[0])
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-export' WHERE id = ?`, ids[0])
 
 	t.Run("按 ID 导出", func(t *testing.T) {
 		body := `{"accountIds":["` + strings.Join(ids, `","`) + `"]}`
@@ -46,7 +46,7 @@ func TestW2ExportByIDAndFilters(t *testing.T) {
 			t.Fatalf("导出账户数量不一致：%v", document["accounts"])
 		}
 		summary := data["summary"].(map[string]any)
-		if summary["accounts"] != float64(2) || summary["proxies"] != float64(1) {
+		if summary["accounts"] != float64(2) || summary["proxies"] != float64(0) || summary["proxyPools"] != float64(1) {
 			t.Fatalf("导出汇总不一致：%v", summary)
 		}
 		first := accounts[0].(map[string]any)
@@ -54,13 +54,15 @@ func TestW2ExportByIDAndFilters(t *testing.T) {
 		if credentials["api_key"] != "sk-live-secret-1234567890" {
 			t.Fatalf("导出应包含明文凭据（导出面契约）：%v", credentials)
 		}
-		// 代理引用以 proxies 列表 + proxyRef 回显。
-		proxies, ok := document["proxies"].([]any)
-		if !ok || len(proxies) != 1 {
-			t.Fatalf("导出代理数量不一致：%v", document["proxies"])
+		// 账户只输出 proxyPoolRef；直连代理段恒不导出。
+		if _, exists := document["proxies"]; exists {
+			t.Fatalf("导出不得产出 proxies[]：%v", document["proxies"])
 		}
-		if first["proxyRef"] != "proxy-pp-export" {
-			t.Fatalf("代理引用回显不一致：%v", first["proxyRef"])
+		if _, exists := first["proxyRef"]; exists {
+			t.Fatalf("账户不得导出 proxyRef：%v", first["proxyRef"])
+		}
+		if first["proxyPoolRef"] != "proxy-pool-pool-export" {
+			t.Fatalf("代理池引用回显不一致：%v", first["proxyPoolRef"])
 		}
 		// 审计。
 		found := false

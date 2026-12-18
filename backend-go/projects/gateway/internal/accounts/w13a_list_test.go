@@ -14,18 +14,21 @@ func TestW13AListFilterMatrixAndHydration(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, adminID)
 	now := "2026-09-17T00:00:00.000Z"
 
-	// 代理三态：启用 / 停用。
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, test_status, created_at, updated_at)
-		VALUES ('proxy-w13a-on', ?, 'w13a-on', 'socks5', 'h', 1080, true, 'unknown', ?, ?)`, adminID, now, now)
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, test_status, created_at, updated_at)
-		VALUES ('proxy-w13a-off', ?, 'w13a-off', 'http', 'h', 8080, false, 'unknown', ?, ?)`, adminID, now, now)
+	// 池三态：启用 / 停用 / 缺失。
+	seedProxyPoolFixture(t, env, adminID, "prof-w13a-on", "w13a-on", true, "", "pool-w13a-on", "w13a-on-pool", "round_robin", true, true, 0, 1)
+	seedProxyPoolFixture(t, env, adminID, "prof-w13a-off", "w13a-off", true, "", "pool-w13a-off", "w13a-off-pool", "round_robin", false, true, 0, 1)
+	// 夹具模拟历史脏数据（账户绑定不存在的池）：生产 FK 阻止该形态，测试库
+	// 拆除 FK 以覆盖列表的缺失池防御分支。
+	env.exec(t, `ALTER TABLE juhe_business.accounts DROP CONSTRAINT IF EXISTS accounts_proxy_pool_id_fkey`)
 
 	env.seedAccount(t, "acc-w13a-l1", adminID, "w13a-l1", "active")
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w13a-on' WHERE id = 'acc-w13a-l1'`)
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-w13a-on' WHERE id = 'acc-w13a-l1'`)
+	env.exec(t, `INSERT INTO account_proxy_leases (account_id, pool_id, proxy_profile_id, assignment_reason, assigned_at, updated_at)
+		VALUES ('acc-w13a-l1', 'pool-w13a-on', 'prof-w13a-on', 'initial', NOW(), NOW())`)
 	env.seedAccount(t, "acc-w13a-l2", adminID, "w13a-l2", "active")
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w13a-off' WHERE id = 'acc-w13a-l2'`)
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-w13a-off' WHERE id = 'acc-w13a-l2'`)
 	env.seedAccount(t, "acc-w13a-l3", adminID, "w13a-l3", "active")
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w13a-gone' WHERE id = 'acc-w13a-l3'`)
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-w13a-gone' WHERE id = 'acc-w13a-l3'`)
 	env.seedAccount(t, "acc-w13a-l4", adminID, "w13a-l4", "active")
 	env.seedAccount(t, "acc-w13a-l5", adminID, "w13a-l5", "rate_limited")
 	env.exec(t, `UPDATE accounts SET cooldown_until = '2030-01-01T00:00:00Z' WHERE id = 'acc-w13a-l5'`)
@@ -48,8 +51,11 @@ func TestW13AListFilterMatrixAndHydration(t *testing.T) {
 		t.Fatalf("列表应 200：%d %v", code, payload)
 	}
 	items := listItems(t, payload)
-	if items["acc-w13a-l1"]["proxyProfileId"] != "proxy-w13a-on" || items["acc-w13a-l1"]["proxyProfileName"] != "w13a-on" {
-		t.Fatalf("启用代理投影不一致：%v", items["acc-w13a-l1"])
+	l1 := items["acc-w13a-l1"]
+	if l1["proxyTargetType"] != "pool" || l1["proxyPoolId"] != "pool-w13a-on" ||
+		l1["proxyPoolName"] != "w13a-on-pool" || l1["proxyPoolEnabled"] != true ||
+		l1["proxyMemberProfileId"] != "prof-w13a-on" || l1["proxyMemberProfileName"] != "w13a-on" {
+		t.Fatalf("启用池/有效成员投影不一致：%v", l1)
 	}
 	if items["acc-w13a-l2"]["proxyProfileUnavailable"] != true {
 		t.Fatalf("停用代理应标记不可用：%v", items["acc-w13a-l2"])
@@ -138,11 +144,9 @@ func TestW13AListAuthorizedProxyProjection(t *testing.T) {
 	ownerID := env.login(t, "w13a-lo", "owner-pass", "user")
 	memberID := env.login(t, "w13a-me", "member-pass", "user")
 	env.seedAccount(t, "acc-w13a-lsrc", ownerID, "w13a-lsrc", "active")
-	now := "2026-09-17T00:00:00.000Z"
-	// 来源账户绑定启用代理。
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, test_status, created_at, updated_at)
-		VALUES ('proxy-w13a-lsrc', ?, 'w13a-lsrc-proxy', 'socks5', 'h', 1080, true, 'unknown', ?, ?)`, ownerID, now, now)
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w13a-lsrc' WHERE id = 'acc-w13a-lsrc'`)
+	// 来源账户绑定启用池。
+	seedProxyPoolFixture(t, env, ownerID, "prof-w13a-lsrc", "w13a-lsrc-proxy", true, "", "pool-w13a-lsrc", "w13a-lsrc-pool", "round_robin", true, true, 0, 1)
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-w13a-lsrc' WHERE id = 'acc-w13a-lsrc'`)
 	env.seedProviderAndDefaultGroup(t, memberID)
 	env.seedTeamMember(t, "team-w13a-list", ownerID, memberID)
 	// 授权大简化后团队发放不直接落 runtime 行；直接种已领取形态行。
@@ -160,18 +164,19 @@ func TestW13AListAuthorizedProxyProjection(t *testing.T) {
 	if !ok {
 		t.Fatalf("实例应可见：%v", items)
 	}
-	if instance["proxyProfileName"] != "w13a-lsrc-proxy" || instance["proxyProfileEnabled"] != true {
-		t.Fatalf("来源代理投影不一致：%v", instance)
+	if instance["proxyTargetType"] != "pool" || instance["proxyPoolId"] != "pool-w13a-lsrc" ||
+		instance["proxyPoolName"] != "w13a-lsrc-pool" || instance["proxyPoolEnabled"] != true {
+		t.Fatalf("来源池投影不一致：%v", instance)
 	}
 
-	// 来源代理停用 → 实例侧不可用（无管理员文案）。
-	env.exec(t, `UPDATE proxy_profiles SET enabled = false WHERE id = 'proxy-w13a-lsrc'`)
+	// 来源池停用 → 实例侧不可用（无管理员文案）。
+	env.exec(t, `UPDATE proxy_pools SET enabled = false WHERE id = 'pool-w13a-lsrc'`)
 	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/my-accounts", ""); code != http.StatusOK {
 		t.Fatalf("成员列表二应 200：%d %v", code, payload)
 	} else {
 		items = listItems(t, payload)
 		if items["acc-w13a-linst"]["proxyProfileUnavailable"] != true {
-			t.Fatalf("停用来源代理应不可用：%v", items["acc-w13a-linst"])
+			t.Fatalf("停用来源池应不可用：%v", items["acc-w13a-linst"])
 		}
 		if items["acc-w13a-linst"]["proxyProfileErrorMessage"] != nil {
 			t.Fatalf("非管理员不应带修复文案：%v", items["acc-w13a-linst"])

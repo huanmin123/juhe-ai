@@ -34,6 +34,7 @@ func w1FreshCacheFor(t *testing.T, fixture *chainFixture) *gatewayruntimecache.S
 	if err != nil {
 		t.Fatalf("selector = %v", err)
 	}
+	chainTestWireProxyReadResolver(t, selector, fixture.db)
 	models.SetAccountsSelector(selector)
 	catalogSource, err := newChainCatalogSource(fixture.db)
 	if err != nil {

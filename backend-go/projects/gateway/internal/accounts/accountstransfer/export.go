@@ -82,9 +82,9 @@ type ExportAccount struct {
 	Status           string  `json:"status"`
 	GroupID          *string `json:"groupId,omitempty"`
 	GroupName        *string `json:"groupName,omitempty"`
-	ProxyRef         *string `json:"proxyRef,omitempty"`
 	// ProxyPoolRef 是代理池绑定的 wire 字段（代理池设计 §8.4）：绑池账户写
-	// "proxy-pool-<id>"，与 ProxyRef 互斥；池明细在顶层 proxyPools 段。
+	// "proxy-pool-<id>"；池明细在顶层 proxyPools 段。账户直连代理 proxyRef
+	// 已退役，导出恒不产出（无绑定 = 直连）。
 	ProxyPoolRef     *string `json:"proxyPoolRef,omitempty"`
 	ConcurrencyLimit *int    `json:"concurrencyLimit,omitempty"`
 	// RPMLimit 是每分钟请求上限的 wire 字段（AI账户每分钟请求上限设计 §6.4）：
@@ -112,8 +112,8 @@ type ExportAccount struct {
 }
 
 // ExportProxyPoolMember 是导出池明细的成员引用（代理池设计 §8.4）：成员用
-// proxyProfileId（不导出成员密码；成员代理明细随账户 proxyRef 段或缺失时
-// 目标环境按已存在代理解析）。
+// proxyProfileId（不导出成员密码；成员代理明细不随账户导出，目标环境按
+// 已存在代理/池成员解析）。
 type ExportProxyPoolMember struct {
 	ProxyProfileID string `json:"proxyProfileId"`
 	Enabled        bool   `json:"enabled"`
@@ -129,7 +129,9 @@ type ExportProxyPool struct {
 	Members  []ExportProxyPoolMember `json:"members"`
 }
 
-// ExportDocument mirrors AccountExportDocument.
+// ExportDocument mirrors AccountExportDocument. Proxies 字段保留以防旧调用
+// 方编译，但导出恒不产出 proxies[]（omitempty 且永不填充）：代理成员档案
+// 不随导出补齐（D5 现状边界）。
 type ExportDocument struct {
 	Type       string            `json:"type"`
 	Version    int               `json:"version"`
@@ -236,19 +238,17 @@ func (s *Service) ExportAccounts(ctx context.Context, options ExportOptions, acc
 		result.Document.Version = AccountImportProtocolVersionFamily
 	}
 	result.Document.Accounts = []ExportAccount{}
-	proxyRefs := map[string]string{}
 	poolRefs := map[string]bool{}
 	for _, row := range ordered {
-		exported, err := s.buildExportAccount(ctx, row, proxyRefs, poolRefs,
-			&result.Document.Proxies, &result.Document.ProxyPools)
+		exported, err := s.buildExportAccount(ctx, row, poolRefs, &result.Document.ProxyPools)
 		if err != nil {
 			return nil, err
 		}
 		result.Document.Accounts = append(result.Document.Accounts, exported)
 	}
 	for index := range families {
-		exported, err := s.buildExportFamily(ctx, &families[index], memberProjection, proxyRefs, poolRefs,
-			&result.Document.Proxies, &result.Document.ProxyPools)
+		exported, err := s.buildExportFamily(ctx, &families[index], memberProjection, poolRefs,
+			&result.Document.ProxyPools)
 		if err != nil {
 			return nil, err
 		}
@@ -299,7 +299,6 @@ type ExportAccountRow struct {
 	credentialsEncrypted   string
 	healthCheckModel       string
 	capabilityDomain       string
-	proxyProfileID         sql.NullString
 	proxyPoolID            sql.NullString
 	availabilitySchedule   sql.NullString
 	accountExpiresAt       sql.NullString
@@ -350,7 +349,7 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 				FROM `+s.store.Table("account_supported_models")+` check_model
 				WHERE check_model.account_id = accounts.id
 					AND check_model.id = accounts.health_check_supported_model_id), '') AS health_check_model_name,
-			accounts.capability_domain, accounts.proxy_profile_id,
+			accounts.capability_domain,
 			accounts.proxy_pool_id,
 			accounts.availability_schedule_json, accounts.account_expires_at, accounts.concurrency_limit,
 			accounts.rpm_limit,
@@ -386,7 +385,7 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 		var authorizationID, sourceAccountID sql.NullString
 		if err := rows.Scan(&row.id, &row.familyID, &row.providerCode, &row.name,
 			&row.notes, &row.Status, &schedulable, &row.credentialsEncrypted,
-			&row.healthCheckModel, &row.capabilityDomain, &row.proxyProfileID,
+			&row.healthCheckModel, &row.capabilityDomain,
 			&row.proxyPoolID,
 			&row.availabilitySchedule, &row.accountExpiresAt, &row.concurrencyLimit,
 			&row.rpmLimit,
@@ -484,10 +483,11 @@ func (s *Service) hydrateExportProtocols(ctx context.Context, rows []ExportAccou
 	return nil
 }
 
-// buildExportAccount mirrors buildExportAccount + exportAccount's proxy-ref
-// materialization（含代理池引用，代理池设计 §8.4）：绑池账户写
-// proxyPoolRef="proxy-pool-<id>" 并把池明细去重收集到顶层 proxyPools 段。
-func (s *Service) buildExportAccount(ctx context.Context, row *ExportAccountRow, proxyRefs map[string]string, poolRefs map[string]bool, proxies *[]ExportProxy, pools *[]ExportProxyPool) (ExportAccount, error) {
+// buildExportAccount mirrors buildExportAccount + exportAccount's proxy-pool-ref
+// materialization（代理池设计 §8.4）：绑池账户写
+// proxyPoolRef="proxy-pool-<id>" 并把池明细去重收集到顶层 proxyPools 段；
+// 账户直连代理 proxyRef 已退役，导出只输出 pool 引用。
+func (s *Service) buildExportAccount(ctx context.Context, row *ExportAccountRow, poolRefs map[string]bool, pools *[]ExportProxyPool) (ExportAccount, error) {
 	status := ExportAccountStatus(row)
 	protocolFamily, ok := contracts.ProtocolFamilyForPreset(row.currentHealthCheckPreset)
 	if !ok {
@@ -528,15 +528,8 @@ func (s *Service) buildExportAccount(ctx context.Context, row *ExportAccountRow,
 	} else if row.boundGroupID.Valid && row.boundGroupID.String != "" {
 		exported.GroupID = &row.boundGroupID.String
 	}
-	if row.proxyProfileID.Valid && row.proxyProfileID.String != "" {
-		if ref, err := s.exportProxyRef(ctx, row.proxyProfileID.String, proxyRefs, proxies); err != nil {
-			return ExportAccount{}, err
-		} else if ref != nil {
-			exported.ProxyRef = ref
-		}
-	}
-	// 代理池绑定（代理池设计 §8.4）：proxyPoolRef 与 ProxyRef 互斥（行级
-	// CHECK 至多一个非空）；池明细按池 ID 去重收集一次。
+	// 代理池绑定（代理池设计 §8.4）：账户只输出 proxyPoolRef；池明细按池 ID
+	// 去重收集一次（导出恒不产出 proxies[]）。
 	if row.proxyPoolID.Valid && row.proxyPoolID.String != "" {
 		poolID := row.proxyPoolID.String
 		ref := "proxy-pool-" + poolID
@@ -695,8 +688,7 @@ func OrderedKeys(c accountscore.Credentials) []string {
 
 // exportProxyPool 是顶层 proxyPools 段的池明细收集器（代理池设计 §8.4）：
 // 池名/策略/启用 + 成员引用（成员用 proxyProfileId，不重复导出成员密码；
-// 成员代理明细由账户 proxyRef 段承载）。池行缺失返回 nil（FK 保证存在，
-// 兜底静默跳过）。
+// 代理成员档案不随账户导出）。池行缺失返回 nil（FK 保证存在，兜底静默跳过）。
 func (s *Service) exportProxyPool(ctx context.Context, poolID string) (*ExportProxyPool, error) {
 	var pool struct {
 		name     string
@@ -742,55 +734,6 @@ func (s *Service) exportProxyPool(ctx context.Context, poolID string) (*ExportPr
 		Enabled:  pool.enabled,
 		Members:  members,
 	}, nil
-}
-
-// exportProxyRef mirrors exportProxyRef: one shared ref per enabled profile.
-func (s *Service) exportProxyRef(ctx context.Context, proxyProfileID string, proxyRefs map[string]string, proxies *[]ExportProxy) (*string, error) {
-	if existing, ok := proxyRefs[proxyProfileID]; ok {
-		return &existing, nil
-	}
-	var row struct {
-		name        string
-		proxyType   string
-		host        string
-		port        int
-		username    sql.NullString
-		password    sql.NullString
-		description sql.NullString
-		// proxy_profiles.enabled 在 PostgreSQL 为 boolean，扫描目标用 bool
-		// 对齐驱动类型。
-		enabled bool
-	}
-	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT name, type, host, port, username, password_encrypted,
-			description, enabled FROM `+s.store.Table("proxy_profiles")+` WHERE id = ? LIMIT 1`), proxyProfileID).
-		Scan(&row.name, &row.proxyType, &row.host, &row.port, &row.username, &row.password,
-			&row.description, &row.enabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !row.enabled {
-		return nil, nil
-	}
-	ref := "proxy-" + proxyProfileID
-	proxy := ExportProxy{
-		Ref: ref, Name: row.name, Type: row.proxyType, Host: row.host, Port: row.port,
-		Username: accountscore.NullPtrString(row.username), Description: accountscore.NullPtrString(row.description),
-		Enabled: true,
-	}
-	if row.password.Valid && strings.TrimSpace(row.password.String) != "" {
-		var secret accountscore.Credentials
-		if err := accountscore.DecryptJSON(s.store.Secret(), row.password.String, &secret); err == nil {
-			if password, ok := secret["password"].(string); ok && password != "" {
-				proxy.Password = &password
-			}
-		}
-	}
-	proxyRefs[proxyProfileID] = ref
-	*proxies = append(*proxies, proxy)
-	return &ref, nil
 }
 
 func StrPtrOrNil(value string) *string {

@@ -1,11 +1,10 @@
 package main
 
 // 媒体任务面代理池有效目标解析测试（代理池设计 §5.2 授权实例覆盖 / §5.3 统一
-// 解析契约，C10：消除实例 source 覆盖差异）：
+// 解析契约，C10）：
 //
-//   - mediaJobEffectiveProxyBinding 纯函数表：实例行 source 池 > source 代理 >
-//     实例自身直接代理（实例自身的池绑定恒不参与）；普通账户自身池/代理；
-//     两列同时非空（自身或 source）显式失败不选边。
+//   - mediaJobEffectiveProxyBinding 纯函数表：实例行 source 池优先，实例自身池
+//     恒不参与；source 无池=直连；普通账户自身池或无绑定直连。
 //   - resolveMediaJobAccountProxyURL PG 面：池绑定走当前租约成员 URL（只读，
 //     不重分配）；租约缺失/成员停用/健康 dead 明确不可用，不直连；无绑定直连。
 //
@@ -72,8 +71,8 @@ func seedMediaPoolProfile(t *testing.T, db *sql.DB, id string) {
 		t.Fatalf("encrypt proxy password: %v", err)
 	}
 	if _, err := db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES (?, ?, 'http', '127.0.0.1', 18080, 'proxyuser', ?, 1, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')
-		ON CONFLICT (id) DO UPDATE SET password_encrypted = EXCLUDED.password_encrypted, enabled = 1`), id, id, proxyPassword); err != nil {
+		VALUES (?, ?, 'http', '127.0.0.1', 18080, 'proxyuser', ?, TRUE, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')
+		ON CONFLICT (id) DO UPDATE SET password_encrypted = EXCLUDED.password_encrypted, enabled = TRUE`), id, id, proxyPassword); err != nil {
 		t.Fatalf("seed pool profile: %v", err)
 	}
 }
@@ -126,25 +125,17 @@ func seedMediaPoolLease(t *testing.T, db *sql.DB, accountID, poolID, memberID st
 // TestMediaJobEffectiveProxyBinding 有效绑定纯函数表（§5.2）。
 func TestMediaJobEffectiveProxyBinding(t *testing.T) {
 	cases := []struct {
-		name        string
-		account     *chainMediaJobAccount
-		wantKind    string
-		wantTarget  string
-		wantLease   string
-		wantBindErr bool
+		name       string
+		account    *chainMediaJobAccount
+		wantKind   string
+		wantTarget string
+		wantLease  string
 	}{
 		{
 			name:      "无绑定直连",
 			account:   &chainMediaJobAccount{ID: "a1"},
 			wantKind:  "none",
 			wantLease: "a1",
-		},
-		{
-			name:       "自身直接代理",
-			account:    &chainMediaJobAccount{ID: "a2", ProxyProfileID: "prof-1"},
-			wantKind:   "profile",
-			wantTarget: "prof-1",
-			wantLease:  "a2",
 		},
 		{
 			name:       "自身池绑定",
@@ -154,57 +145,22 @@ func TestMediaJobEffectiveProxyBinding(t *testing.T) {
 			wantLease:  "a3",
 		},
 		{
-			name:       "实例 source 池覆盖（实例自身直接代理不参与）",
-			account:    &chainMediaJobAccount{ID: "a4", SourceAccountID: "src-1", ProxyProfileID: "own-prof", SourcePoolID: "src-pool"},
+			name:       "实例 source 池覆盖（实例自身池不参与）",
+			account:    &chainMediaJobAccount{ID: "a4", SourceAccountID: "src-1", ProxyPoolID: "own-pool", SourcePoolID: "src-pool"},
 			wantKind:   "pool",
 			wantTarget: "src-pool",
 			wantLease:  "src-1",
 		},
 		{
-			name:       "实例 source 代理覆盖（实例自身代理不参与）",
-			account:    &chainMediaJobAccount{ID: "a5", SourceAccountID: "src-2", ProxyProfileID: "own-prof", SourceProfileID: "src-prof"},
-			wantKind:   "profile",
-			wantTarget: "src-prof",
-			wantLease:  "src-2",
-		},
-		{
-			name:       "实例无 source 绑定回落实例自身直接代理",
-			account:    &chainMediaJobAccount{ID: "a6", SourceAccountID: "src-3", ProxyProfileID: "own-prof"},
-			wantKind:   "profile",
-			wantTarget: "own-prof",
-			wantLease:  "src-3",
-		},
-		{
-			name:        "实例自身两列同时非空是数据损坏（与共享解析契约同判定，不静默选边）",
-			account:     &chainMediaJobAccount{ID: "a6b", SourceAccountID: "src-3", ProxyProfileID: "own-prof", ProxyPoolID: "own-pool"},
-			wantBindErr: true,
-		},
-		{
-			name:        "实例 source 两列冲突显式失败",
-			account:     &chainMediaJobAccount{ID: "a7", SourceAccountID: "src-4", SourceProfileID: "s-p", SourcePoolID: "s-pool"},
-			wantBindErr: true,
-		},
-		{
-			name:        "自身两列冲突显式失败",
-			account:     &chainMediaJobAccount{ID: "a8", ProxyProfileID: "p", ProxyPoolID: "q"},
-			wantBindErr: true,
+			name:      "实例 source 无池按直连（实例自身池不参与）",
+			account:   &chainMediaJobAccount{ID: "a6", SourceAccountID: "src-2", ProxyPoolID: "own-pool"},
+			wantKind:  "none",
+			wantLease: "src-2",
 		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			kind, targetID, leaseKey, bindErr := mediaJobEffectiveProxyBinding(testCase.account)
-			if testCase.wantBindErr {
-				if bindErr == nil {
-					t.Fatalf("want conflict error, got kind=%q target=%q", kind, targetID)
-				}
-				if _, ok := bindErr.(*mediaJobProxyUnavailableError); !ok {
-					t.Fatalf("conflict must surface as mediaJobProxyUnavailableError, got %T", bindErr)
-				}
-				return
-			}
-			if bindErr != nil {
-				t.Fatalf("unexpected bind error: %v", bindErr)
-			}
+			kind, targetID, leaseKey := mediaJobEffectiveProxyBinding(testCase.account)
 			if kind != testCase.wantKind || targetID != testCase.wantTarget || leaseKey != testCase.wantLease {
 				t.Fatalf("binding = (%q,%q,%q), want (%q,%q,%q)", kind, targetID, leaseKey, testCase.wantKind, testCase.wantTarget, testCase.wantLease)
 			}
@@ -266,13 +222,11 @@ func TestMediaJobPoolMemberProxyURL(t *testing.T) {
 		t.Fatalf("reset member health: %v", err)
 	}
 
-	// 实例行 source 覆盖（C10 端到端）：实例行带自身 proxy_profile_id 诱饵
-	// （source 无绑定时的回落位；实例自身池绑定不参与解析），source 账户租约
-	// 成员才是有效出口。
-	seedMediaPoolProfile(t, fixtureDB, "m-own-prof")
+	// 实例行 source 覆盖（C10 端到端）：实例行带自身池绑定诱饵（实例自身池
+	// 绑定不参与解析），source 账户租约成员才是有效出口。
 	instance := &chainMediaJobAccount{
 		ID:              "acc-inst",
-		ProxyProfileID:  "m-own-prof",
+		ProxyPoolID:     "ignored-own-pool",
 		SourceAccountID: "acc-m1",
 		SourcePoolID:    "m-pool",
 	}
@@ -290,18 +244,11 @@ func TestMediaJobPoolMemberProxyURL(t *testing.T) {
 		t.Fatalf("unbound = (%q,%v), want (\"\",nil)", proxyURL, err)
 	}
 
-	// 自身直接代理 → 既有 profile 直读行为（含解密）。
-	seedMediaPoolProfile(t, fixtureDB, "m-prof-direct")
-	proxyURL, err = runtime.resolveMediaJobAccountProxyURL(ctx, &chainMediaJobAccount{ID: "acc-direct", ProxyProfileID: "m-prof-direct"})
-	if err != nil || proxyURL != wantURL {
-		t.Fatalf("profile binding = (%q,%v), want %q", proxyURL, err, wantURL)
-	}
-
-	// 自身直接代理停用 → 明确不可用（既有失败语义，不回落直连）。
-	if _, err := fixtureDB.Exec(fixtureBind(`UPDATE proxy_profiles SET enabled = 0 WHERE id = 'm-prof-direct'`)); err != nil {
-		t.Fatalf("disable profile: %v", err)
-	}
-	if _, err := runtime.resolveMediaJobAccountProxyURL(ctx, &chainMediaJobAccount{ID: "acc-direct", ProxyProfileID: "m-prof-direct"}); err == nil {
-		t.Fatal("disabled profile: want unavailable error")
+	// 实例 source 无池 → 直连，实例自身池绑定不参与。
+	proxyURL, err = runtime.resolveMediaJobAccountProxyURL(ctx, &chainMediaJobAccount{
+		ID: "acc-inst-unbound", ProxyPoolID: "m-pool", SourceAccountID: "acc-plain",
+	})
+	if err != nil || proxyURL != "" {
+		t.Fatalf("instance source unbound = (%q,%v), want (\"\",nil)", proxyURL, err)
 	}
 }

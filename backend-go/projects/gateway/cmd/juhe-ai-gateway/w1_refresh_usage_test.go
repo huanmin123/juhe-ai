@@ -5,8 +5,8 @@ package main
 
 // w1z 补充覆盖（w1z 前缀，与其他 w1* 批次不冲突）：
 //  1. compose_account_balance_refresh.go：resolveProxyURLEnvelope 全臂、
-//     buildManualInput 拒绝臂、RefreshManual 的 runner 取消/过期/错误臂与
-//     dispatchRevision=0 + socks5h 代理 committed 臂、TestDraft 上游三臂
+//     buildManualInput 拒绝臂（含池绑定拒绝）、RefreshManual 的 runner
+//     取消/过期/错误臂与 dispatchRevision=0 committed 臂、TestDraft 上游三臂
 //     （成功 JSON / 非 2xx / 网络错误）与输入校验臂、RefreshDraftModelCatalog
 //     错误臂（缺 base_url / 非 2xx / 网络错误）。
 //  2. chain_usage.go：spooledUsageRecorder 的 nil-spool 丢弃计数 + 采样告警、
@@ -73,7 +73,8 @@ func w1zOpenProxyProfileDB(t *testing.T) *sql.DB {
 		host TEXT NOT NULL DEFAULT '',
 		port INTEGER NOT NULL DEFAULT 0,
 		username TEXT NOT NULL DEFAULT '',
-		password_encrypted TEXT NOT NULL DEFAULT ''
+		password_encrypted TEXT NOT NULL DEFAULT '',
+		enabled BOOLEAN NOT NULL DEFAULT TRUE
 	)`); err != nil {
 		t.Fatalf("建 proxy_profiles 表失败: %v", err)
 	}
@@ -209,8 +210,9 @@ func w1zNewManualTestQueue(t *testing.T, repo *w1zManualTestRepo) *accounttest.M
 // compose_account_balance_refresh.go
 // ---------------------------------------------------------------------------
 
-// TestW1ZResolveProxyURLEnvelopeArms 覆盖代理解析的直连/不存在/成功（http
-// 带认证 + socks5→socks5h）/类型不支持/端口非法/密码解密失败/表缺失分支。
+// TestW1ZResolveProxyURLEnvelopeArms 覆盖有效成员代理解析的空直连/成员缺失
+// 报错/成功（http 带认证 + socks5→socks5h）/类型不支持/端口非法/密码解密失败/
+// 表缺失分支。
 func TestW1ZResolveProxyURLEnvelopeArms(t *testing.T) {
 	db := w1zOpenProxyProfileDB(t)
 	passwordEnvelope, err := platformaccountbalance.NewCredentialEnvelope(w1zRefreshSecret, "proxy_password", map[string]any{"password": "w1z-pass"})
@@ -226,6 +228,10 @@ func TestW1ZResolveProxyURLEnvelopeArms(t *testing.T) {
 	w1zSeedProxyProfile(t, db, "w1z-prof-badtype", "ftp", "127.0.0.1", 21, "", "")
 	w1zSeedProxyProfile(t, db, "w1z-prof-badport", "http", "127.0.0.1", 70000, "", "")
 	w1zSeedProxyProfile(t, db, "w1z-prof-badsecret", "http", "127.0.0.1", 8081, "u", wrongSecretEnvelope.Ciphertext)
+	w1zSeedProxyProfile(t, db, "w1z-prof-disabled", "http", "127.0.0.1", 8082, "", "")
+	if _, err := db.Exec(`UPDATE juhe_business.proxy_profiles SET enabled = FALSE WHERE id = 'w1z-prof-disabled'`); err != nil {
+		t.Fatalf("停用 proxy profile 失败: %v", err)
+	}
 
 	cases := []struct {
 		name      string
@@ -234,8 +240,9 @@ func TestW1ZResolveProxyURLEnvelopeArms(t *testing.T) {
 		wantURL   string
 		wantErr   string
 	}{
-		{name: "空 profile 直连", profileID: "   ", wantNil: true},
-		{name: "profile 不存在直连", profileID: "w1z-prof-missing", wantNil: true},
+		{name: "空有效成员直连", profileID: "   ", wantNil: true},
+		{name: "有效成员不存在报错", profileID: "w1z-prof-missing", wantErr: "有效成员档案不存在"},
+		{name: "有效成员已停用 fail closed", profileID: "w1z-prof-disabled", wantErr: "有效成员档案已停用"},
 		{name: "http 代理带认证解封", profileID: "w1z-prof-http", wantURL: "http://w1z-user:w1z-pass@127.0.0.1:8080"},
 		{name: "socks5 映射 socks5h 远程 DNS", profileID: "w1z-prof-socks", wantURL: "socks5h://10.0.0.7:1080"},
 		{name: "类型不支持", profileID: "w1z-prof-badtype", wantErr: "不支持的 proxy 类型"},
@@ -309,6 +316,12 @@ func TestW1ZRefreshManualInputValidationArms(t *testing.T) {
 	zeroRevisionCandidate := w1zSealedCandidate(t, accounts.Credentials{"api_key": "sk-w1z", "base_url": "http://127.0.0.1:9"})
 	zeroRevisionCandidate.ConfigRevision = 0
 
+	poolBoundCandidate := w1zSealedCandidate(t, accounts.Credentials{"api_key": "sk-w1z", "base_url": "http://127.0.0.1:9"})
+	poolBoundCandidate.ProxyPoolID = sql.NullString{String: "pool-w1z", Valid: true}
+
+	sourcePoolBoundCandidate := w1zSealedCandidate(t, accounts.Credentials{"api_key": "sk-w1z", "base_url": "http://127.0.0.1:9"})
+	sourcePoolBoundCandidate.SourcePoolID = sql.NullString{String: "source-pool-w1z", Valid: true}
+
 	cases := []struct {
 		name      string
 		candidate accounts.BalanceRefreshCandidate
@@ -319,6 +332,8 @@ func TestW1ZRefreshManualInputValidationArms(t *testing.T) {
 		{name: "配置 JSON 损坏", candidate: brokenConfigCandidate, wantErr: "查询配置无效"},
 		{name: "配置未知字段", candidate: unknownConfigFieldCandidate, wantErr: "查询配置无效"},
 		{name: "configRevision 非正", candidate: zeroRevisionCandidate, wantErr: "configRevision 必须是正整数"},
+		{name: "账户绑定代理池", candidate: poolBoundCandidate, wantErr: "账户绑定代理池"},
+		{name: "授权实例源账户绑定代理池", candidate: sourcePoolBoundCandidate, wantErr: "账户绑定代理池"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -335,11 +350,11 @@ func TestW1ZRefreshManualInputValidationArms(t *testing.T) {
 
 // TestW1ZRefreshManualRunnerArms 覆盖 runner 侧错误臂与 committed 附加臂：
 // 已取消上下文、runner 时钟超前（input 过期 → report.Errors 原样上抛）、
-// dispatchRevision=0 回落 InputVersion=1 + socks5h 代理 → committed。
+// dispatchRevision=0 回落 InputVersion=1 → committed（无池绑定直连候选）。
 func TestW1ZRefreshManualRunnerArms(t *testing.T) {
-	candidate := func(proxyProfileID sql.NullString, dispatchRevision int64) accounts.BalanceRefreshCandidate {
+	candidate := func(poolID sql.NullString, dispatchRevision int64) accounts.BalanceRefreshCandidate {
 		item := w1zSealedCandidate(t, accounts.Credentials{"api_key": "sk-w1z", "base_url": "http://127.0.0.1:9"})
-		item.ProxyProfileID = proxyProfileID
+		item.ProxyPoolID = poolID
 		item.DispatchRevision = dispatchRevision
 		return item
 	}
@@ -358,20 +373,17 @@ func TestW1ZRefreshManualRunnerArms(t *testing.T) {
 		t.Fatalf("过期输入 err = %v，want 包含 过期", err)
 	}
 
-	// ③ dispatchRevision=0 → InputVersion 回落 1；socks5 代理 → socks5h envelope
-	// （canned doer 持有 transport，仅校验信封不真实拨号）→ committed。
-	proxyDB := w1zOpenProxyProfileDB(t)
-	w1zSeedProxyProfile(t, proxyDB, "w1z-prof-manual", "socks5", "10.0.0.9", 1080, "", "")
-	proxyRefresher := w1zNewBalanceRefresher(t, `{"unit":"USD","remaining":"4.25"}`, time.Now, proxyDB)
-	outcome, err := proxyRefresher.RefreshManual(context.Background(), candidate(sql.NullString{String: "w1z-prof-manual", Valid: true}, 0))
+	// ③ dispatchRevision=0 → InputVersion 回落 1，无池绑定直连候选 → committed。
+	proxyRefresher := w1zNewBalanceRefresher(t, `{"unit":"USD","remaining":"4.25"}`, time.Now, nil)
+	outcome, err := proxyRefresher.RefreshManual(context.Background(), candidate(sql.NullString{}, 0))
 	if err != nil {
-		t.Fatalf("代理候选 committed: %v", err)
+		t.Fatalf("直连候选 committed: %v", err)
 	}
 	if !outcome.Persisted || outcome.Outcome != "committed" {
-		t.Fatalf("代理候选 outcome = %+v，want committed", outcome)
+		t.Fatalf("直连候选 outcome = %+v，want committed", outcome)
 	}
 	if outcome.Snapshot["status"] != "fresh" || outcome.Snapshot["remainingUsd"] != "4.250000" {
-		t.Fatalf("代理候选快照 = %v", outcome.Snapshot)
+		t.Fatalf("直连候选快照 = %v", outcome.Snapshot)
 	}
 }
 

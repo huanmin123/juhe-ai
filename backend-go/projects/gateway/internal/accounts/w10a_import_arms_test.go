@@ -1,8 +1,8 @@
 package accounts
 
-// w10a import 臂攻坚：executeImportPlan 的代理创建失败链（含未解析代理引用
-// 的账户失败臂）与账户重复名的 failed/skip 双臂。夹具沿用 w2_import_source
-// 的 sub2api 文档契约；代理名称唯一索引与生产 schema 对齐后注入冲突。
+// w10a import 臂攻坚：executeImportPlan 的代理创建失败链与账户重复名的
+// failed/skip 双臂。夹具沿用 w2_import_source 的 sub2api 文档契约；代理名称
+// 唯一索引与生产 schema 对齐后注入冲突。
 
 import (
 	"context"
@@ -45,7 +45,7 @@ func TestW10AImportProxyFailedArm(t *testing.T) {
 			map[string]any{"name": "w10a代理失败账户", "platform": "OpenAI", "type": "api_key",
 				"credentials":     map[string]any{"api_key": "sk-w10a-1", "base_url": "https://api.openai.com/v1"},
 				"supportedModels": testSupportModelObjects("gpt-4o-mini"),
-				"proxy_key":       "p1"},
+				"groupName":       "w10a-分组"},
 		},
 	}
 	result, err := env.store.ExecuteImport(context.Background(), document, importSourceSub2Api,
@@ -73,22 +73,15 @@ func TestW10AImportProxyFailedArm(t *testing.T) {
 	if !strings.Contains(joined, "代理名称已存在：来源代理") {
 		t.Fatalf("代理失败消息缺失：%s", joined)
 	}
-	// 代理失败 → 引用它的账户在任何写入前失败。
-	if result.Summary.Accounts.Failed != 1 {
-		t.Fatalf("账户失败计数不一致：%+v", result.Summary)
+	// 代理失败不再阻断账户（账户不消费 proxies[]/proxyRef）：账户应成功创建。
+	if result.Summary.Accounts.Create != 1 || result.Summary.Accounts.Failed != 0 {
+		t.Fatalf("账户汇总不一致：%+v", result.Summary)
 	}
-	if len(result.Accounts) != 1 || result.Accounts[0].Action != importActionFailed {
-		t.Fatalf("账户项应失败：%+v", result.Accounts)
+	if len(result.Accounts) != 1 || result.Accounts[0].Action != importActionCreate || result.Accounts[0].AccountID == nil {
+		t.Fatalf("账户项应创建：%+v", result.Accounts)
 	}
-	message := ""
-	if result.Accounts[0].Messages != nil {
-		message = strings.Join(result.Accounts[0].Messages, "|")
-	}
-	if !strings.Contains(message, "代理创建失败，账户未导入：sub2api-proxy-1") {
-		t.Fatalf("账户失败消息缺失：%s", message)
-	}
-	if count := env.count(t, `SELECT COUNT(*) FROM accounts WHERE name = 'w10a代理失败账户'`); count != 0 {
-		t.Fatalf("失败的账户不应落库：%d", count)
+	if count := env.count(t, `SELECT COUNT(*) FROM accounts WHERE name = 'w10a代理失败账户'`); count != 1 {
+		t.Fatalf("独立账户应落库：%d", count)
 	}
 }
 

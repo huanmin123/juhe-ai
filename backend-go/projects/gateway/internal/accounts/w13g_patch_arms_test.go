@@ -1,6 +1,6 @@
 package accounts
 
-// w13g Patch 可达错误臂补测：代理解析、凭据信封、余额配置、标签、分组绑定
+// w13g Patch 可达错误臂补测：池解析、凭据信封、余额配置、标签、分组绑定
 // 与探活开关传播。
 //
 // 不可达登记（w13g）：
@@ -25,59 +25,62 @@ func TestW13GPatchProxyArms(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 	env.seedAccount(t, "acc-w13g-px", adminID, "w13g-px", "active")
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-		VALUES ('proxy-w13g-off', ?, '停用代理', 'http', '192.0.2.1', 8080, false, ?, ?)`, adminID, now, now)
+	seedProxyPoolFixture(t, env, adminID, "prof-w13g-on", "启用代理", true, "", "pool-w13g-on", "启用池", "round_robin", true, true, 0, 1)
+	seedProxyPoolFixture(t, env, adminID, "prof-w13g-off", "停用池代理", true, "", "pool-w13g-off", "停用池", "round_robin", false, true, 0, 1)
 	admin := AccessScope{ViewerID: adminID, IsAdmin: true}
 
-	// 不存在的代理。
-	missing := "proxy-w13g-none"
+	// 不存在的池。
+	missing := "pool-w13g-none"
 	if _, err := env.store.Patch(context.Background(), "acc-w13g-px", PatchInput{
-		ExpectedConfigRevision: 1, ProxyProfileID: &missing, ProxyProfileIDPresent: true,
-	}, admin); err == nil || !strings.Contains(err.Error(), "代理不存在") {
-		t.Fatalf("缺失代理：%v", err)
+		ExpectedConfigRevision: 1, ProxyPoolID: &missing, ProxyPoolIDPresent: true,
+	}, admin); err == nil || !strings.Contains(err.Error(), "代理池不存在") {
+		t.Fatalf("缺失池：%v", err)
 	}
-	// 停用的代理。
-	disabled := "proxy-w13g-off"
+	// 停用的池。
+	disabled := "pool-w13g-off"
 	if _, err := env.store.Patch(context.Background(), "acc-w13g-px", PatchInput{
-		ExpectedConfigRevision: 1, ProxyProfileID: &disabled, ProxyProfileIDPresent: true,
-	}, admin); err == nil || !strings.Contains(err.Error(), "代理不存在") {
-		t.Fatalf("停用代理：%v", err)
+		ExpectedConfigRevision: 1, ProxyPoolID: &disabled, ProxyPoolIDPresent: true,
+	}, admin); err == nil || !strings.Contains(err.Error(), "代理池已停用") {
+		t.Fatalf("停用池：%v", err)
 	}
-	// 代理清空（nil 值）→ 成功移除。
+	// 池清空（nil 值）→ 成功（无绑定 = 直连）。
 	_, err := env.store.Patch(context.Background(), "acc-w13g-px", PatchInput{
-		ExpectedConfigRevision: 1, ProxyProfileIDPresent: true,
+		ExpectedConfigRevision: 1, ProxyPoolIDPresent: true,
 	}, admin)
 	if err != nil {
-		t.Fatalf("清空代理：%v", err)
+		t.Fatalf("清空池绑定：%v", err)
 	}
 
-	// BUG-0291：绑定中的代理清空（nil 值）→ 行内绑定必须真实移除。
-	// changed 判定曾把 (requested == nil) != current.Valid 写反，清空已绑定
-	// 代理被误判为"无变化"静默跳过，接口 200 但绑定残留。
+	// 绑池后清空（nil 值）→ 行内池绑定与租约真实移除。
 	env.seedAccount(t, "acc-w13g-px2", adminID, "w13g-px2", "active")
-	enabled := "proxy-w13g-on"
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-		VALUES ('proxy-w13g-on', ?, '启用代理', 'http', '192.0.2.2', 8080, true, ?, ?)`, adminID, now, now)
-	if _, err := env.store.Patch(context.Background(), "acc-w13g-px2", PatchInput{
-		ExpectedConfigRevision: 1, ProxyProfileID: &enabled, ProxyProfileIDPresent: true,
-	}, admin); err != nil {
-		t.Fatalf("绑定启用代理：%v", err)
+	enabled := "pool-w13g-on"
+	bound, err := env.store.Patch(context.Background(), "acc-w13g-px2", PatchInput{
+		ExpectedConfigRevision: 1, ProxyPoolID: &enabled, ProxyPoolIDPresent: true,
+	}, admin)
+	if err != nil {
+		t.Fatalf("绑定启用池：%v", err)
 	}
-	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = 'acc-w13g-px2' AND proxy_profile_id = 'proxy-w13g-on'`) != 1 {
-		t.Fatal("代理应已绑定")
+	if bound == nil || !slices.Contains(bound.ChangedFields, "proxyPoolId") {
+		t.Fatalf("绑定应记入 changedFields：%+v", bound)
 	}
+	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = 'acc-w13g-px2' AND proxy_pool_id = 'pool-w13g-on'`) != 1 {
+		t.Fatal("池应已绑定")
+	}
+	assertPoolLease(t, env, "acc-w13g-px2", "pool-w13g-on", "prof-w13g-on", "pool_reassigned")
 	cleared, err := env.store.Patch(context.Background(), "acc-w13g-px2", PatchInput{
-		ExpectedConfigRevision: 2, ProxyProfileIDPresent: true,
+		ExpectedConfigRevision: 2, ProxyPoolIDPresent: true,
 	}, admin)
 	if err != nil || cleared == nil {
-		t.Fatalf("清空已绑定代理：%v %v", cleared, err)
+		t.Fatalf("清空已绑定池：%v %v", cleared, err)
 	}
-	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = 'acc-w13g-px2' AND (proxy_profile_id IS NULL OR proxy_profile_id = '')`) != 1 {
-		t.Fatal("清空后行内代理绑定应移除")
+	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = 'acc-w13g-px2' AND (proxy_pool_id IS NULL OR proxy_pool_id = '')`) != 1 {
+		t.Fatal("清空后行内池绑定应移除")
 	}
-	if !slices.Contains(cleared.ChangedFields, "proxyProfileId") {
+	if !slices.Contains(cleared.ChangedFields, "proxyPoolId") {
 		t.Fatalf("清空应记入 changedFields：%v", cleared.ChangedFields)
+	}
+	if env.count(t, `SELECT COUNT(*) FROM account_proxy_leases WHERE account_id = 'acc-w13g-px2'`) != 0 {
+		t.Fatal("清空后租约应移除")
 	}
 }
 

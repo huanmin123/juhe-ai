@@ -119,7 +119,7 @@ func (p *ResultProjector) contractStatements() []string {
 		"SELECT id,test_status,latency_ms,outbound_ip,outbound_region,last_test_message,last_tested_at,updated_at FROM juhe_business.proxy_profiles LIMIT 0",
 		"SELECT outcome_id,proxy_id,input_version,disposition,reason,applied_at FROM juhe_business.proxy_latency_projection_receipts LIMIT 0",
 		"SELECT consumer_key,stored_at,outcome_id,updated_at FROM juhe_business.proxy_latency_projection_cursors LIMIT 0",
-		"SELECT id,proxy_profile_id,authorization_instance_source_account_id,system_account_id FROM juhe_business.accounts LIMIT 0",
+		"SELECT id,authorization_instance_source_account_id,system_account_id FROM juhe_business.accounts LIMIT 0",
 		"SELECT account_id,source_generation FROM juhe_business.account_list_availability_projections LIMIT 0",
 		"SELECT account_id,generation,available_at_ms FROM juhe_business.account_list_availability_dirty LIMIT 0",
 		"UPDATE juhe_business.proxy_profiles SET test_status=test_status WHERE FALSE",

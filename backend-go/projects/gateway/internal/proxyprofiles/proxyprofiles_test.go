@@ -20,7 +20,7 @@ import (
 )
 
 // proxySchema 列型照抄 maintenance 生产业务 DDL 的 proxy_profiles
-// （enabled boolean、时间列 timestamptz）；accounts 取删除守卫消费的最小列集。
+// （enabled boolean、时间列 timestamptz）；池三表用于 options/D1 夹具。
 const proxySchema = `
 	CREATE SCHEMA IF NOT EXISTS juhe_business;
 	CREATE TABLE juhe_business.proxy_profiles (
@@ -40,8 +40,19 @@ const proxySchema = `
 		weight INTEGER NOT NULL DEFAULT 1, enabled BOOLEAN NOT NULL DEFAULT true,
 		created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
 		PRIMARY KEY (pool_id, proxy_profile_id), UNIQUE (pool_id, priority));
+	CREATE SEQUENCE IF NOT EXISTS juhe_business.account_proxy_lease_generation_seq;
 	CREATE TABLE juhe_business.accounts (
-		id TEXT PRIMARY KEY, name TEXT NOT NULL, deleted_at TEXT, proxy_profile_id TEXT);
+		id TEXT PRIMARY KEY, name TEXT NOT NULL, deleted_at TIMESTAMPTZ,
+		proxy_pool_id TEXT REFERENCES juhe_business.proxy_pools(id) ON DELETE RESTRICT);
+	CREATE TABLE juhe_business.account_proxy_leases (
+		account_id TEXT PRIMARY KEY REFERENCES juhe_business.accounts(id) ON DELETE CASCADE,
+		pool_id TEXT NOT NULL REFERENCES juhe_business.proxy_pools(id) ON DELETE RESTRICT,
+		proxy_profile_id TEXT NOT NULL REFERENCES juhe_business.proxy_profiles(id) ON DELETE RESTRICT,
+		generation BIGINT NOT NULL DEFAULT nextval('juhe_business.account_proxy_lease_generation_seq'),
+		assignment_reason TEXT NOT NULL DEFAULT 'manual',
+		assigned_at TIMESTAMPTZ NOT NULL,
+		updated_at TIMESTAMPTZ NOT NULL,
+		FOREIGN KEY (pool_id, proxy_profile_id) REFERENCES juhe_business.proxy_pool_members(pool_id, proxy_profile_id) ON DELETE RESTRICT);
 `
 
 type proxyFixture struct {
@@ -93,38 +104,40 @@ func (f *proxyFixture) auth(role string) *authsys.AuthContext {
 
 func TestProxyOptionsMergesWindowAndSelected(t *testing.T) {
 	fixture := newProxyFixture(t)
-	seed := []string{
-		`INSERT INTO juhe_business.proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at) VALUES
-			('p-1', 'sa-1', 'Beta', 'http', 'h1', 8080, true, '2026-01-01', '2026-01-01'),
-			('p-2', 'sa-1', 'Alpha', 'http', 'h2', 8080, true, '2026-01-02', '2026-01-02'),
-			('p-3', 'sa-1', '停用', 'http', 'h3', 8080, false, '2026-01-03', '2026-01-03')`,
+	// D3 pool-only options：主窗口只列 enabled 池；selectedPoolIds 回填含停用池。
+	if _, err := fixture.db.Exec(`INSERT INTO juhe_business.proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at) VALUES
+		('pool-1', 'sa-1', 'Beta', 'round_robin', true, '2026-01-01', '2026-01-01'),
+		('pool-2', 'sa-1', 'Alpha', 'round_robin', true, '2026-01-02', '2026-01-02'),
+		('pool-3', 'sa-1', '停用池', 'weighted', false, '2026-01-03', '2026-01-03')`); err != nil {
+		t.Fatalf("seed: %v", err)
 	}
-	for _, statement := range seed {
-		if _, err := fixture.db.Exec(statement); err != nil {
-			t.Fatalf("seed: %v", err)
-		}
-	}
-	options, err := fixture.store.ListOptions(context.Background(), "", 50, []string{"p-1"})
+	options, err := fixture.store.ListPoolOptions(context.Background(), "", 50, []string{"pool-3"})
 	if err != nil {
 		t.Fatalf("options: %v", err)
 	}
-	// 停用代理不进选项；选中项并入后按 name 排序。
-	if len(options) != 2 || options[0].ID != "p-2" || options[1].ID != "p-1" {
+	if len(options) != 3 || options[0].ID != "pool-2" || options[1].ID != "pool-1" || options[2].ID != "pool-3" {
 		t.Fatalf("options wrong: %#v", options)
 	}
-	// selectedIds 契约：CSV / 超限 / 非法键。
-	if _, message := parseSelectedProxyOptionIds(urlValuesOf(map[string][]string{"selectedIds": {"a,b"}})); message != "代理选项 selectedIds 无效" {
-		t.Fatalf("csv selectedIds not rejected: %q", message)
+	if options[0].Kind != OptionKindPool || !options[0].Enabled || options[2].Enabled {
+		t.Fatalf("pool option shape wrong: %#v", options)
 	}
-	if _, message := parseSelectedProxyOptionIds(urlValuesOf(map[string][]string{"selectedIds[0]": {"a"}})); message != "代理选项 selectedIds 无效" {
-		t.Fatalf("indexed selectedIds not rejected: %q", message)
+	// selectedPoolIds 契约：CSV / 非法键 / 上限 50。
+	if _, message := parseSelectedPoolOptionIds(urlValuesOf(map[string][]string{"selectedPoolIds": {"a,b"}})); message != "代理选项 selectedPoolIds 无效" {
+		t.Fatalf("csv selectedPoolIds not rejected: %q", message)
+	}
+	if _, message := parseSelectedPoolOptionIds(urlValuesOf(map[string][]string{"selectedPoolIds[0]": {"a"}})); message != "代理选项 selectedPoolIds 无效" {
+		t.Fatalf("indexed selectedPoolIds not rejected: %q", message)
 	}
 	many := urlValuesOf(map[string][]string{})
-	for index := 0; index < 21; index++ {
-		many["selectedIds[]"] = append(many["selectedIds[]"], "id-"+string(rune('a'+index)))
+	for index := 0; index < 50; index++ {
+		many["selectedPoolIds[]"] = append(many["selectedPoolIds[]"], "id-"+strconv.Itoa(index))
 	}
-	if _, message := parseSelectedProxyOptionIds(many); message != "代理选项 selectedIds 最多 20 个" {
-		t.Fatalf("selectedIds cap not enforced: %q", message)
+	if ids, message := parseSelectedPoolOptionIds(many); message != "" || len(ids) != 50 {
+		t.Fatalf("50 ids should pass: %d %q", len(ids), message)
+	}
+	many["selectedPoolIds[]"] = append(many["selectedPoolIds[]"], "id-50")
+	if _, message := parseSelectedPoolOptionIds(many); message != "代理选项 selectedPoolIds 最多 50 个" {
+		t.Fatalf("selectedPoolIds cap not enforced: %q", message)
 	}
 }
 
@@ -247,22 +260,26 @@ func TestProxyPatchCASAndTestStateReset(t *testing.T) {
 	}
 }
 
-func TestProxyDeleteInUseGuard(t *testing.T) {
+func TestProxyDeleteBlockedByPoolMembershipInFixture(t *testing.T) {
 	fixture := newProxyFixture(t)
 	fixture.seedProfile(t, "p-1", "2026-09-01T00:00:00.000Z", "unknown")
-	if _, err := fixture.db.Exec(`INSERT INTO juhe_business.accounts (id, name, proxy_profile_id) VALUES ('a-1', '账户A', 'p-1')`); err != nil {
-		t.Fatalf("seed account: %v", err)
+	if _, err := fixture.db.Exec(`INSERT INTO juhe_business.proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+		VALUES ('pool-1', 'sa-1', '池', 'round_robin', true, '2026-09-01', '2026-09-01')`); err != nil {
+		t.Fatalf("seed pool: %v", err)
+	}
+	if _, err := fixture.db.Exec(`INSERT INTO juhe_business.proxy_pool_members (pool_id, proxy_profile_id, priority, weight, enabled, created_at, updated_at)
+		VALUES ('pool-1', 'p-1', 0, 1, true, '2026-09-01', '2026-09-01')`); err != nil {
+		t.Fatalf("seed member: %v", err)
 	}
 	_, err := fixture.store.Delete(context.Background(), "p-1")
-	var inUse *InUseError
-	if err == nil || !asInUse(err, &inUse) {
-		t.Fatalf("in-use not detected: %v", err)
+	var referenced *PoolMemberReferenceError
+	if err == nil || !asPoolReferenceError(err, &referenced) {
+		t.Fatalf("pool reference guard missing: %v", err)
 	}
-	if inUse.Error() != "这个代理仍被 1 个账户使用，请先在账户管理中解绑或改绑后再删除：账户A" {
-		t.Fatalf("in-use message wrong: %q", inUse.Error())
+	// 解除成员后可删除。
+	if _, err := fixture.db.Exec(`DELETE FROM juhe_business.proxy_pool_members WHERE pool_id = 'pool-1'`); err != nil {
+		t.Fatalf("remove member: %v", err)
 	}
-	// 解绑后可删除。
-	fixture.db.Exec(`UPDATE juhe_business.accounts SET proxy_profile_id = NULL WHERE id = 'a-1'`)
 	name, err := fixture.store.Delete(context.Background(), "p-1")
 	if err != nil || name != "代理-p-1" {
 		t.Fatalf("delete wrong: %q %v", name, err)
@@ -272,14 +289,6 @@ func TestProxyDeleteInUseGuard(t *testing.T) {
 	if err != nil || name != "" {
 		t.Fatalf("second delete wrong: %q %v", name, err)
 	}
-}
-
-func asInUse(err error, target **InUseError) bool {
-	if typed, ok := err.(*InUseError); ok {
-		*target = typed
-		return true
-	}
-	return false
 }
 
 func TestProxyCreateRouteWritesOperationLog(t *testing.T) {

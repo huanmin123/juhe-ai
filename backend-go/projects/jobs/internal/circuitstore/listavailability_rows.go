@@ -56,7 +56,6 @@ type managementRow struct {
 	lastUsedAt                          sql.NullString
 	authorizationInstanceOwnerID        sql.NullString
 	authorizationInstanceSourceID       sql.NullString
-	configuredProxyProfileID            sql.NullString
 	authorizationID                     sql.NullString
 	authorizationStatus                 sql.NullString
 	authorizationExpiresAt              sql.NullString
@@ -83,7 +82,6 @@ type managementRow struct {
 	sourceLastHealthCheckErrorCode      sql.NullString
 	sourceLastHealthCheckErrorMessage   sql.NullString
 	sourceLastHealthCheckTraceID        sql.NullString
-	sourceProxyProfileID                sql.NullString
 	sourceConcurrencyLimit              any
 	bindingSystemAccountID              sql.NullString
 	boundGroupID                        sql.NullString
@@ -92,10 +90,6 @@ type managementRow struct {
 	boundGroupLocalPriority             any
 	boundGroupLocalSuperPriorityEnabled any
 	boundGroupLocalFallbackEnabled      any
-	resolvedProxyProfileID              sql.NullString
-	proxyProfileName                    sql.NullString
-	proxyProfileType                    sql.NullString
-	proxyProfileEnabled                 any
 	// background_probe_enabled 是后台自动探测总开关（accounts 列，总开关设计
 	// §9）：前端「手动」标签与状态抑制依据。两列恒 NOT NULL（契约 v20）。
 	backgroundProbeEnabled       any
@@ -158,7 +152,6 @@ const managementRowColumns = `
       account_rows.last_used_at,
       account_rows.authorization_instance_owner_system_account_id,
       account_rows.authorization_instance_source_account_id,
-      account_rows.configured_proxy_profile_id,
       account_rows.authorization_id,
       account_rows.authorization_status,
       account_rows.authorization_expires_at,
@@ -185,7 +178,6 @@ const managementRowColumns = `
       account_rows.source_last_health_check_error_code,
       account_rows.source_last_health_check_error_message,
       account_rows.source_last_health_check_trace_id,
-      account_rows.source_proxy_profile_id,
       account_rows.source_concurrency_limit,
       COALESCE(
         account_rows.authorization_resource_owner_system_account_id,
@@ -206,10 +198,6 @@ const managementRowColumns = `
       group_bindings.local_priority AS bound_group_local_priority,
       group_bindings.local_super_priority_enabled AS bound_group_local_super_priority_enabled,
       group_bindings.local_fallback_enabled AS bound_group_local_fallback_enabled,
-      proxy_profiles.id AS resolved_proxy_profile_id,
-      proxy_profiles.name AS proxy_profile_name,
-      proxy_profiles.type AS proxy_profile_type,
-      proxy_profiles.enabled AS proxy_profile_enabled,
       account_rows.background_probe_enabled,
       account_rows.source_background_probe_enabled
 `
@@ -279,7 +267,6 @@ func managementAccountRowsCTE(table func(string) string) string {
         accounts.created_at,
         accounts.authorization_instance_owner_system_account_id,
         accounts.authorization_instance_source_account_id,
-        accounts.proxy_profile_id AS configured_proxy_profile_id,
         authorizations.id AS authorization_id,
         authorizations.status AS authorization_status,
         authorizations.expires_at AS authorization_expires_at,
@@ -310,24 +297,18 @@ func managementAccountRowsCTE(table func(string) string) string {
         source_accounts.last_health_check_error_code AS source_last_health_check_error_code,
         source_accounts.last_health_check_error_message AS source_last_health_check_error_message,
         source_accounts.last_health_check_trace_id AS source_last_health_check_trace_id,
-        source_accounts.proxy_profile_id AS source_proxy_profile_id,
         source_accounts.concurrency_limit AS source_concurrency_limit,
         accounts.proxy_pool_id AS configured_proxy_pool_id,
         source_accounts.proxy_pool_id AS source_proxy_pool_id,
         COALESCE(accounts.authorization_instance_source_account_id, accounts.id) AS proxy_lease_account_id,
-        -- 有效绑定解析（代理池设计 §5.2）：source 有池用 source 池；source 有直接
-        -- 代理用 source 代理；实例自身既有的池绑定任何情况下都不参与解析（即使
-        -- source 行缺失或 source 无绑定）。普通账户使用自身配置。
+        -- 有效绑定解析（代理池设计 §5.2）：source 有池用 source 池；实例自身的
+        -- 池绑定任何情况下都不参与解析（即使 source 行缺失或 source 无绑定）。
+        -- 普通账户使用自身配置；无绑定=直连。
         CASE
           WHEN source_accounts.proxy_pool_id IS NOT NULL THEN source_accounts.proxy_pool_id
           WHEN accounts.authorization_instance_source_account_id IS NOT NULL THEN NULL
           ELSE accounts.proxy_pool_id
         END AS effective_proxy_pool_id,
-        CASE
-          WHEN source_accounts.proxy_pool_id IS NOT NULL THEN NULL
-          WHEN source_accounts.proxy_profile_id IS NOT NULL THEN source_accounts.proxy_profile_id
-          ELSE accounts.proxy_profile_id
-        END AS effective_proxy_profile_id,
         accounts.background_probe_enabled,
         source_accounts.background_probe_enabled AS source_background_probe_enabled
       FROM ` + table("accounts") + ` accounts
@@ -373,9 +354,8 @@ func proxyPoolAssignableMemberCountSQL(table func(string) string) string {
 
 // managementPageSQL 组装完整列表行查询（PG 用 LATERAL 选绑定）。
 //
-// 池绑定面（代理池设计 §5.2/§8.5）：直接代理 join 改用
-// effective_proxy_profile_id（source 覆盖后），池/租约/成员/租约成员档案按
-// effective pool + 租约键（source account 优先）join，可分配数走子查询。
+// 池绑定面（代理池设计 §5.2/§8.5）：池/租约/成员/租约成员档案按 effective
+// pool + 租约键（source account 优先）join，可分配数走子查询；无绑定=直连。
 func (l *ProjectionItemLoader) managementPageSQL(idCount int) string {
 	table := func(name string) string {
 		return "juhe_business." + name
@@ -420,8 +400,6 @@ func (l *ProjectionItemLoader) managementPageSQL(idCount int) string {
         account_rows.authorization_instance_owner_system_account_id,
         account_rows.system_account_id
       )
-    LEFT JOIN ` + table("proxy_profiles") + ` proxy_profiles
-      ON proxy_profiles.id = account_rows.effective_proxy_profile_id
     LEFT JOIN ` + table("proxy_pools") + ` proxy_pools
       ON proxy_pools.id = account_rows.effective_proxy_pool_id
     LEFT JOIN ` + table("account_proxy_leases") + ` lease
@@ -511,7 +489,6 @@ func scanManagementRow(rows *sql.Rows) (managementRow, error) {
 		&row.lastUsedAt,
 		&row.authorizationInstanceOwnerID,
 		&row.authorizationInstanceSourceID,
-		&row.configuredProxyProfileID,
 		&row.authorizationID,
 		&row.authorizationStatus,
 		&row.authorizationExpiresAt,
@@ -538,7 +515,6 @@ func scanManagementRow(rows *sql.Rows) (managementRow, error) {
 		&row.sourceLastHealthCheckErrorCode,
 		&row.sourceLastHealthCheckErrorMessage,
 		&row.sourceLastHealthCheckTraceID,
-		&row.sourceProxyProfileID,
 		&row.sourceConcurrencyLimit,
 		&row.ownerSystemAccountID,
 		&row.ownerSystemAccountName,
@@ -549,10 +525,6 @@ func scanManagementRow(rows *sql.Rows) (managementRow, error) {
 		&row.boundGroupLocalPriority,
 		&row.boundGroupLocalSuperPriorityEnabled,
 		&row.boundGroupLocalFallbackEnabled,
-		&row.resolvedProxyProfileID,
-		&row.proxyProfileName,
-		&row.proxyProfileType,
-		&row.proxyProfileEnabled,
 		&row.backgroundProbeEnabled,
 		&row.sourceBackgroundProbeEnabled,
 		&row.effectiveProxyPoolID,
@@ -666,29 +638,9 @@ func buildBasePayload(row managementRow, tags []map[string]any, lock *accountLoc
 		payload["fallbackEnabled"] = booleanValue(row.fallbackEnabled)
 	}
 	// 代理目标判别（代理池设计 §5.2/§8.5）：池绑定写 proxyPool*/proxyMember*
-	// 字段族；直接代理保持现有 proxyProfile* 行为并补 proxyTargetType="profile"；
-	// 无池无直接代理时不写 proxyTargetType。池绑定时下方 direct 展示列经
-	// effective NULL join 天然缺省，proxyUnavailable 因有效 profile 为空恒
-	// false，不可用标记由池分支负责。
+	// 字段族与池可用性标记；无绑定=直连，不写 proxyTargetType（无直连档案字段）。
 	if poolID := effectiveProxyPoolID(row); poolID != "" {
 		applyProxyPoolPayload(payload, row, poolID)
-	} else if proxyProfileID := resolvedProxyProfileID(row, authorized); proxyProfileID != "" {
-		payload["proxyTargetType"] = "profile"
-		payload["proxyProfileId"] = proxyProfileID
-	}
-	if row.proxyProfileName.Valid && row.proxyProfileName.String != "" {
-		payload["proxyProfileName"] = row.proxyProfileName.String
-	}
-	if proxyType := proxyProfileType(row.proxyProfileType); proxyType != "" {
-		payload["proxyProfileType"] = proxyType
-	}
-	if row.proxyProfileEnabled != nil {
-		payload["proxyProfileEnabled"] = booleanValue(row.proxyProfileEnabled)
-	}
-	proxyUnavailable := proxyUnavailable(row, authorized)
-	if proxyUnavailable {
-		payload["proxyProfileUnavailable"] = true
-		// proxyProfileErrorMessage 仅 canAccessAll 行携带（role='user' 无）。
 	}
 	if schedule := parseScheduleText(row.availabilityScheduleJSON.String, row.availabilityScheduleJSON.Valid); schedule != nil {
 		payload["availabilitySchedule"] = schedule
@@ -736,7 +688,7 @@ func buildBasePayload(row managementRow, tags []map[string]any, lock *accountLoc
 }
 
 // effectiveProxyPoolID 返回行上解析出的有效池绑定（代理池设计 §5.2，SQL 侧
-// effective_proxy_pool_id）；空串表示非池绑定（直接代理或无代理）。
+// effective_proxy_pool_id）；空串表示无池绑定（直连）。
 func effectiveProxyPoolID(row managementRow) string {
 	if row.effectiveProxyPoolID.Valid && row.effectiveProxyPoolID.String != "" {
 		return row.effectiveProxyPoolID.String
@@ -810,40 +762,6 @@ func proxyPoolAvailability(row managementRow) proxyPoolAvailabilityStatus {
 		return proxyPoolAvailabilityStatus{unavailable: true, message: label + "当前成员不可用，将在下次请求重新分配"}
 	}
 	return proxyPoolAvailabilityStatus{}
-}
-
-func resolvedProxyProfileID(row managementRow, authorized bool) string {
-	// 池绑定时直接代理配置不参与有效目标（代理池设计 §5.2）：proxyProfileId
-	// 只写直接代理有效 profile，池绑定一律不写。
-	if effectiveProxyPoolID(row) != "" {
-		return ""
-	}
-	if authorized {
-		if row.sourceProxyProfileID.Valid && row.sourceProxyProfileID.String != "" {
-			return row.sourceProxyProfileID.String
-		}
-		// source 无池无直接代理时回落到实例自身的直接代理绑定（§5.2），
-		// 实例自身的池绑定已在 effectiveProxyPoolID 处排除。
-		if row.configuredProxyProfileID.Valid && row.configuredProxyProfileID.String != "" {
-			return row.configuredProxyProfileID.String
-		}
-		return ""
-	}
-	if row.configuredProxyProfileID.Valid && row.configuredProxyProfileID.String != "" {
-		return row.configuredProxyProfileID.String
-	}
-	return ""
-}
-
-func proxyUnavailable(row managementRow, authorized bool) bool {
-	proxyProfileID := resolvedProxyProfileID(row, authorized)
-	if proxyProfileID == "" {
-		return false
-	}
-	if !row.resolvedProxyProfileID.Valid || row.resolvedProxyProfileID.String == "" {
-		return true
-	}
-	return !booleanValue(row.proxyProfileEnabled)
 }
 
 func proxyProfileType(value sql.NullString) string {

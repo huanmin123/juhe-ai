@@ -40,7 +40,6 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   dispatch_revision INTEGER NOT NULL DEFAULT 1,
   config_revision INTEGER NOT NULL DEFAULT 1,
   credentials_encrypted TEXT NOT NULL,
-  proxy_profile_id TEXT,
   proxy_pool_id TEXT,
   balance_query_enabled INTEGER NOT NULL DEFAULT 0,
   balance_query_config_json TEXT NOT NULL DEFAULT '{}',

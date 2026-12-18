@@ -586,18 +586,24 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 		}
 	})
 
-	t.Run("proxyUnavailable", func(t *testing.T) {
+	t.Run("proxyPoolUnavailable", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
 		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
-		if _, err := db.Exec(`INSERT INTO proxy_profiles(id,system_account_id,name,enabled,type,host,port,username,password_encrypted) VALUES ('proxy-broken','sys-1','proxy-broken', FALSE,'http','127.0.0.1',1,'','')`); err != nil {
+		if _, err := db.Exec(`INSERT INTO proxy_profiles(id,system_account_id,name,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak) VALUES ('proxy-broken','sys-1','proxy-broken', FALSE,'http','127.0.0.1',1,'','','unknown',0)`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`UPDATE accounts SET proxy_profile_id='proxy-broken' WHERE id='acct-source'`); err != nil {
+		if _, err := db.Exec(`INSERT INTO proxy_pools(id,system_account_id,name,strategy,enabled,created_at,updated_at) VALUES ('pool-broken','sys-1','pool-broken','round_robin', FALSE, now(), now())`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO proxy_pool_members(pool_id,proxy_profile_id,priority,weight,enabled,created_at,updated_at) VALUES ('pool-broken','proxy-broken',0,1,TRUE,now(),now())`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE accounts SET proxy_pool_id='pool-broken' WHERE id='acct-source'`); err != nil {
 			t.Fatal(err)
 		}
 		source := w11eNewSource(t, db)
 		defer fp.disarm()
-		if _, err := source.Resolve(ctx, request); err == nil || !strings.Contains(err.Error(), "proxy profile is unavailable") {
+		if _, err := source.Resolve(ctx, request); err == nil || !strings.Contains(err.Error(), "proxy pool unavailable") {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -605,15 +611,24 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 	t.Run("proxyUnsupportedProtocol", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
 		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
-		if _, err := db.Exec(`INSERT INTO proxy_profiles(id,system_account_id,name,enabled,type,host,port,username,password_encrypted) VALUES ('proxy-socks6','sys-1','proxy-socks6', TRUE,'socks6','127.0.0.1',1,'','')`); err != nil {
+		if _, err := db.Exec(`INSERT INTO proxy_profiles(id,system_account_id,name,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak) VALUES ('proxy-socks6','sys-1','proxy-socks6', TRUE,'socks6','127.0.0.1',1,'','','healthy',0)`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`UPDATE accounts SET proxy_profile_id='proxy-socks6' WHERE id='acct-source'`); err != nil {
+		if _, err := db.Exec(`INSERT INTO proxy_pools(id,system_account_id,name,strategy,enabled,created_at,updated_at) VALUES ('pool-socks6','sys-1','pool-socks6','round_robin', TRUE, now(), now())`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO proxy_pool_members(pool_id,proxy_profile_id,priority,weight,enabled,created_at,updated_at) VALUES ('pool-socks6','proxy-socks6',0,1,TRUE,now(),now())`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO account_proxy_leases(account_id,pool_id,proxy_profile_id,assignment_reason,assigned_at,updated_at) VALUES ('acct-source','pool-socks6','proxy-socks6','initial',now(),now())`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE accounts SET proxy_pool_id='pool-socks6' WHERE id='acct-source'`); err != nil {
 			t.Fatal(err)
 		}
 		source := w11eNewSource(t, db)
 		defer fp.disarm()
-		if _, err := source.Resolve(ctx, request); err == nil || !strings.Contains(err.Error(), "不支持的代理协议") {
+		if _, err := source.Resolve(ctx, request); err == nil || !strings.Contains(err.Error(), "proxy pool unavailable") {
 			t.Fatalf("err = %v", err)
 		}
 	})

@@ -382,7 +382,6 @@ type batchLockedAccount struct {
 	protocolVersion                    string
 	status                             string
 	credentials                        accountscore.Credentials
-	proxyProfileID                     sql.NullString
 	proxyPoolID                        sql.NullString
 	balanceQueryEnabled                bool
 	concurrencyLimit                   int
@@ -447,8 +446,8 @@ type batchPreparedAccount struct {
 	// 差异，execute 段经 AccountWriter 端口同事务同步（T100）；nil = 无需写。
 	// 代理池租约动作（代理池设计 §8.4）：prepared 段记录目标绑定，execute 段
 	// 在账户 CAS UPDATE 之后同事务执行（每账户独立租约）。
-	//   leaseAction "assign" = 绑定/改绑池（resolvedProxyPool 非空 + 成员已选）
-	//   leaseAction "clear"  = 解绑/改走直接代理（删除既有租约）
+	//   leaseAction "assign" = 绑定/改绑池（resolvedPool 非空 + 成员已选）
+	//   leaseAction "clear"  = 解绑（删除既有租约；无绑定=直连）
 	leaseAction string
 	leasePoolID string
 }
@@ -478,6 +477,12 @@ type batchDispatchBinding struct {
 // per request, exactly like the Node repository transaction).
 func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, access accountscore.AccessScope) (*BatchUpdateResult, error) {
 	ctx = accountscore.EnsureCtx(ctx)
+	// 账户仅支持绑定代理池：直接代理字段 proxyProfileId 已退役，程序化批量
+	// 入参携带该键（含 enabled=false/null/任意值）同样显式拒绝（HTTP 入口由
+	// BatchUpdateBody 先行拦截）。
+	if _, exists := input.Updates["proxyProfileId"]; exists {
+		return nil, &accountscore.ValidationError{Message: accountProxyProfileRetiredMessage}
+	}
 	if err := AssertBatchTargets(input.Targets); err != nil {
 		return nil, err
 	}
@@ -577,7 +582,7 @@ func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, acces
 			// UPDATE 与租约写入同一批事务；每账户独立选成员与租约（round_robin/
 			// weighted 按当前租约数逐账户分配）。assign = 绑定/改绑池（reason=
 			// pool_reassigned，generation 取共享序列；成员为空 = 健康全 dead，
-			// 允许绑定但无租约）；clear = 解绑/改走直接代理（删除旧租约）。池行
+			// 允许绑定但无租约）；clear = 解绑（删除旧租约；无绑定=直连）。池行
 			// 锁已在 prepareBatchUpdates 获取（锁序 池→账户→租约）。
 			switch account.leaseAction {
 			case "assign":
@@ -809,7 +814,7 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
 			accounts.status, accounts.credentials_encrypted,
-			accounts.proxy_profile_id, accounts.proxy_pool_id, accounts.balance_query_enabled, accounts.concurrency_limit,
+			accounts.proxy_pool_id, accounts.balance_query_enabled, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,
 			accounts.schedulable, accounts.availability_schedule_json,
@@ -846,7 +851,7 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 		if err := rows.Scan(&account.id, &account.configRevision, &account.systemAccountID,
 			&account.providerCode, &account.providerProtocolProfileID, &account.protocolCode,
 			&account.protocolVersion, &account.status, &credentialsEncrypted,
-			&account.proxyProfileID, &account.proxyPoolID, &balanceEnabled, &account.concurrencyLimit,
+			&account.proxyPoolID, &balanceEnabled, &account.concurrencyLimit,
 			&account.rpmLimit,
 			&account.priority, &superPriority, &fallback, &schedulable, &scheduleJSON,
 			&account.accountExpiresAt, &account.notes, &account.cooldownUntil, &account.lastErrorCode,
@@ -1006,50 +1011,13 @@ func (s *Service) prepareBatchUpdates(ctx context.Context, q accountscore.Querye
 			return nil, &accountscore.ValidationError{Message: "模型与协议配置只能批量覆盖到相同供应商、能力域和协议的账户"}
 		}
 	}
-	resolvedProxy := ""
-	resolveProxy := false
-	if update, ok := updates["proxyProfileId"]; ok && update.Enabled {
-		resolveProxy = true
-		if update.Value != nil {
-			text := strings.TrimSpace(textString(update.Value))
-			if text == "" {
-				return nil, &accountscore.ValidationError{Message: "代理配置不能为空"}
-			}
-			owner := ""
-			if len(accounts) > 0 {
-				owner = accounts[0].systemAccountID
-			}
-			if strings.TrimSpace(owner) == "" {
-				return nil, &accountscore.ValidationError{Message: "账户归属不能为空"}
-			}
-			var id string
-			// proxy_profiles.enabled 在 PostgreSQL 为 boolean，扫描目标用
-			// bool 对齐驱动类型。
-			var enabled bool
-			err := q.QueryRowContext(ctx, s.store.Bind(`SELECT id, enabled FROM `+s.store.Table("proxy_profiles")+`
-				WHERE id = ? AND system_account_id = ? LIMIT 1`), text, owner).Scan(&id, &enabled)
-			if errors.Is(err, sql.ErrNoRows) || (err == nil && !enabled) {
-				return nil, &accountscore.ValidationError{Message: "代理不存在或已停用，请选择一个已启用的代理"}
-			}
-			if err != nil {
-				return nil, err
-			}
-			resolvedProxy = id
-		}
-	}
-	// 代理池绑定（代理池设计 §8.4）：三态与 proxyProfileId 一致，互斥（设置
-	// 值同时非空整批 400 proxy_target_conflict）；池为全局资源（不按 owner
-	// 过滤，§8.7）。绑定值整批统一：先锁池行（锁序 池→账户→租约，先于下方
-	// 全部账户 CAS UPDATE），再校验池存在/enabled 与成员；逐账户成员分配在
-	// execute 段同事务执行（每账户独立租约）。
+	// 代理池绑定（代理池设计 §8.4）：三态（缺省/勾选 null/勾选值）；池为
+	// 全局资源（不按 owner 过滤，§8.7）。绑定值整批统一：先锁池行（锁序
+	// 池→账户→租约，先于下方全部账户 CAS UPDATE），再校验池存在/enabled 与
+	// 成员；逐账户成员分配在 execute 段同事务执行（每账户独立租约）。账户
+	// 只支持绑池，直接代理字段 proxyProfileId 已退役（批量解析入口显式拒绝）。
 	resolvedPool := ""
 	resolvePool := false
-	profileUpdate, hasProfileUpdate := updates["proxyProfileId"]
-	poolUpdate, hasPoolUpdate := updates["proxyPoolId"]
-	if hasProfileUpdate && hasPoolUpdate && profileUpdate.Enabled && poolUpdate.Enabled &&
-		profileUpdate.Value != nil && poolUpdate.Value != nil {
-		return nil, &accountscore.ValidationError{Message: "代理与代理池不能同时选择", Code: accountscore.ProxyTargetConflictCode}
-	}
 	if update, ok := updates["proxyPoolId"]; ok && update.Enabled {
 		resolvePool = true
 		if update.Value != nil {
@@ -1069,7 +1037,7 @@ func (s *Service) prepareBatchUpdates(ctx context.Context, q accountscore.Querye
 
 	prepared := make([]batchPreparedAccount, 0, len(accounts))
 	for index := range accounts {
-		result, err := s.prepareBatchAccount(ctx, q, &accounts[index], updates, resolvedProxy, resolveProxy, resolvedPool, resolvePool)
+		result, err := s.prepareBatchAccount(ctx, q, &accounts[index], updates, resolvedPool, resolvePool)
 		if err != nil {
 			return nil, err
 		}
@@ -1109,7 +1077,7 @@ func JSONValueDeepEqual(left, right any) bool {
 // prepareBatchAccount mirrors prepareAccountUpdateAsync for the supported
 // field subset. changedFields are collected and sorted; main-column writes use
 // the same physical columns the Node repository assigns.
-func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Queryer, account *batchLockedAccount, updates map[string]BatchUpdateField, resolvedProxy string, resolveProxy bool, resolvedPool string, resolvePool bool) (batchPreparedAccount, error) {
+func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Queryer, account *batchLockedAccount, updates map[string]BatchUpdateField, resolvedPool string, resolvePool bool) (batchPreparedAccount, error) {
 	result := batchPreparedAccount{
 		accountID:              account.id,
 		expectedConfigRevision: account.configRevision,
@@ -1359,37 +1327,9 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		result.hasTags = true
 	}
 
-	// proxyProfileId / proxyPoolId（代理池设计 §8.4）：三态与单账户编辑一致，
-	// 互斥（设置值同时非空已在 prepareBatchUpdates 统一拒绝）；至多一个非空
-	//（§4.4 CHECK）由各臂的对侧清列承载；池绑定变化在 execute 段同事务为每
-	// 账户独立分配/删除租约（leaseAction）。
-	var nextProxy *string
-	proxyChanged := false
-	if resolveProxy {
-		if resolvedProxy != "" {
-			text := resolvedProxy
-			nextProxy = &text
-		}
-		currentProxy := accountscore.NullPtrString(account.proxyProfileID)
-		proxyChanged = !NullableTextEqual(nextProxy, currentProxy)
-		if proxyChanged {
-			addChange("proxyProfileId")
-			if nextProxy == nil {
-				setColumn("proxy_profile_id", nil)
-			} else {
-				setColumn("proxy_profile_id", *nextProxy)
-				// 改绑直接代理清空既有池绑定；execute 段删除旧租约（直接代理
-				// 绑定不得残留租约）。
-				if account.proxyPoolID.Valid && account.proxyPoolID.String != "" && !resolvePool {
-					setColumn("proxy_pool_id", nil)
-					result.leaseAction = "clear"
-				}
-			}
-			if account.balanceQueryEnabled {
-				setColumn("balance_query_next_refresh_at", accountscore.IsoMillis(s.store.Now()))
-			}
-		}
-	}
+	// proxyPoolId（代理池设计 §8.4）：三态与单账户编辑一致；池绑定变化在
+	// execute 段同事务为每账户独立分配/删除租约（leaseAction）。账户仅支持
+	// 绑定代理池，直接代理字段已退役。
 	poolChanged := false
 	if resolvePool {
 		var nextPool *string
@@ -1410,10 +1350,6 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 				setColumn("proxy_pool_id", *nextPool)
 				result.leaseAction = "assign"
 				result.leasePoolID = resolvedPool
-				// 改绑池清空既有直接代理（至多一个非空）。
-				if account.proxyProfileID.Valid && account.proxyProfileID.String != "" && !resolveProxy {
-					setColumn("proxy_profile_id", nil)
-				}
 			}
 			if account.balanceQueryEnabled {
 				setColumn("balance_query_next_refresh_at", accountscore.IsoMillis(s.store.Now()))
@@ -1422,7 +1358,7 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	}
 	// Node account-batch-edit.service.ts:391: dispatchRevisionChanged: proxyChanged —
 	// the same field comparison that drives the changedFields entry.
-	result.dispatchRevisionChanged = proxyChanged || poolChanged
+	result.dispatchRevisionChanged = poolChanged
 
 	// Dispatch fields.
 	nextConcurrency := account.concurrencyLimit
@@ -1601,7 +1537,7 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	// Health check reschedule marker (column exists in the maintenance schema).
 	// T100：连接行 modes 变化同样改变运行时能力面，与凭据域变更同臂清排期。
 	// 五域声明面退役：supportedEndpointModes 对五域按忽略处理，不触发清排期。
-	shouldScheduleHealthCheck := proxyChanged || supportedModelsChanged || healthCheckModelChanged ||
+	shouldScheduleHealthCheck := poolChanged || supportedModelsChanged || healthCheckModelChanged ||
 		modelMappingsChanged
 	if shouldScheduleHealthCheck && nextStatus != "disabled" {
 		setColumn("next_health_check_at", nil)
@@ -1639,7 +1575,7 @@ var batchGroupStatsFields = map[string]bool{"status": true, "schedulable": true,
 
 var batchGatewayFields = map[string]bool{
 	"status": true, "schedulable": true, "concurrencyLimit": true, "rpmLimit": true, "priority": true,
-	"superPriorityEnabled": true, "fallbackEnabled": true, "proxyProfileId": true, "proxyPoolId": true,
+	"superPriorityEnabled": true, "fallbackEnabled": true, "proxyPoolId": true,
 	"supportedModels": true, "modelMappings": true, "healthCheckModel": true,
 	"availabilitySchedule": true, "accountExpiresAt": true,
 	"errorHandlingRules": true, "responseInspectionRules": true,
@@ -1891,6 +1827,16 @@ func BoolValue(value any, fallback bool) bool {
 // update key sets with the discriminated {enabled, value} union per field.
 func BatchUpdateBody(body map[string]any) (BatchUpdateInput, string) {
 	input := BatchUpdateInput{Updates: map[string]BatchUpdateField{}}
+	// 账户仅支持绑定代理池：已退役的直接代理字段 proxyProfileId（含 null/
+	// 任意值）在严格白名单/批量字段白名单之前显式拒绝并返回定制 400 文案。
+	if _, exists := body["proxyProfileId"]; exists {
+		return BatchUpdateInput{}, accountProxyProfileRetiredMessage
+	}
+	if rawUpdates, ok := body["updates"].(map[string]any); ok {
+		if _, exists := rawUpdates["proxyProfileId"]; exists {
+			return BatchUpdateInput{}, accountProxyProfileRetiredMessage
+		}
+	}
 	for key := range body {
 		switch key {
 		case "targets", "updates":
@@ -1935,6 +1881,11 @@ func BatchUpdateBody(body map[string]any) (BatchUpdateInput, string) {
 	rawUpdates, ok := body["updates"].(map[string]any)
 	if !ok {
 		return BatchUpdateInput{}, BatchFieldsPrompt
+	}
+	// 批量更新载荷 updates.proxyProfileId（含 enabled=false/null/任意值）显式
+	// 拒绝，优先于批量字段白名单的通用提示。
+	if _, exists := rawUpdates["proxyProfileId"]; exists {
+		return BatchUpdateInput{}, accountProxyProfileRetiredMessage
 	}
 	anyEnabled := false
 	for field, value := range rawUpdates {
@@ -1989,7 +1940,7 @@ func BatchUpdateBody(body map[string]any) (BatchUpdateInput, string) {
 }
 
 var BatchUpdateFields = map[string]bool{
-	"tags": true, "proxyProfileId": true, "proxyPoolId": true, "concurrencyLimit": true, "rpmLimit": true, "priority": true,
+	"tags": true, "proxyPoolId": true, "concurrencyLimit": true, "rpmLimit": true, "priority": true,
 	"superPriorityEnabled": true, "fallbackEnabled": true, "accountExpiresAt": true,
 	"availabilitySchedule": true, "notes": true, "errorHandlingRules": true,
 	"responseInspectionRules": true, "supportedModels": true, "healthCheckModel": true,
@@ -2024,13 +1975,18 @@ const (
 // consumes (the credential-config fields keep their structural checks here and
 // are rejected in the store with the companion-slice notice).
 func ValidateBatchUpdateValue(field string, value any) string {
+	// 已退役的直接代理字段 proxyProfileId 统一返回定制文案（显式拒绝，不落
+	// 入下方字段白名单）。
+	if field == "proxyProfileId" {
+		return accountProxyProfileRetiredMessage
+	}
 	switch field {
 	case "tags":
 		list, ok := value.([]any)
 		if !ok || len(list) > 24 {
 			return BatchFieldsPrompt
 		}
-	case "proxyProfileId", "proxyPoolId":
+	case "proxyPoolId":
 		if value == nil {
 			return ""
 		}

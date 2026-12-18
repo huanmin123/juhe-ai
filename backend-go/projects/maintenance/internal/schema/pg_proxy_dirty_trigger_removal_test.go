@@ -100,7 +100,11 @@ func TestProxyDirtyTriggerRemovalOnPostgres(t *testing.T) {
 	dirtyCountForProxy := func() int {
 		var count int
 		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM juhe_business.account_list_availability_dirty
-			WHERE account_id IN (SELECT id FROM juhe_business.accounts WHERE proxy_profile_id = $1)`, proxyID).Scan(&count); err != nil {
+			WHERE account_id IN (
+				SELECT accounts.id FROM juhe_business.accounts
+				INNER JOIN juhe_business.proxy_pool_members
+				   ON proxy_pool_members.pool_id = accounts.proxy_pool_id
+				WHERE proxy_pool_members.proxy_profile_id = $1)`, proxyID).Scan(&count); err != nil {
 			t.Fatalf("查询 dirty 计数失败: %v", err)
 		}
 		return count

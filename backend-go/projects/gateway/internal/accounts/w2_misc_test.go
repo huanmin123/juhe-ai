@@ -199,6 +199,8 @@ func TestW2ParseTestDraftAccountInputMatrix(t *testing.T) {
 			{"superPriorityEnabled 非布尔", w2Merge(valid, map[string]any{"superPriorityEnabled": "yes"})},
 			{"fallbackEnabled 非布尔", w2Merge(valid, map[string]any{"fallbackEnabled": 1})},
 			{"proxyProfileId 非字符串", w2Merge(valid, map[string]any{"proxyProfileId": 3})},
+			{"proxyProfileId 任意值退役拒绝", w2Merge(valid, map[string]any{"proxyProfileId": nil})},
+			{"proxyPoolId 非字符串", w2Merge(valid, map[string]any{"proxyPoolId": 3})},
 			{"accountExpiresAt 非字符串", w2Merge(valid, map[string]any{"accountExpiresAt": 3})},
 			{"availabilitySchedule 非对象", w2Merge(valid, map[string]any{"availabilitySchedule": "x"})},
 			{"notes 非字符串", w2Merge(valid, map[string]any{"notes": 9})},
@@ -211,7 +213,7 @@ func TestW2ParseTestDraftAccountInputMatrix(t *testing.T) {
 	})
 	t.Run("可空与可选值放行", func(t *testing.T) {
 		if message := parse(w2Merge(valid, map[string]any{
-			"proxyProfileId": nil, "accountExpiresAt": nil,
+			"proxyPoolId": nil, "accountExpiresAt": nil,
 			"concurrencyLimit": float64(20), "priority": float64(0),
 			"superPriorityEnabled": true, "fallbackEnabled": false,
 			// supportedModels v2 对象数组（73b1cb8b1 契约；字符串数组已退役）。

@@ -94,6 +94,16 @@ func (d *Deps) familyDeleteHandler(w http.ResponseWriter, r *http.Request) {
 
 func parseFamilyPatchBody(body map[string]any) (FamilyPatchInput, string) {
 	input := FamilyPatchInput{}
+	// 账户仅支持绑定代理池：已退役的直接代理字段 proxyProfileId（含 null/
+	// 任意值）优先于通用未知字段报错命中定制 400 文案。
+	if _, exists := body["proxyProfileId"]; exists {
+		return input, accountProxyProfileRetiredMessage
+	}
+	if shared, ok := body["shared"].(map[string]any); ok {
+		if _, exists := shared["proxyProfileId"]; exists {
+			return input, accountProxyProfileRetiredMessage
+		}
+	}
 	allowed := map[string]bool{
 		"expectedConfigRevision": true, "name": true, "baseUrl": true, "groupId": true,
 		"accountExpiresAt": true, "familyTier": true, "superPriorityEnabled": true,
@@ -169,6 +179,9 @@ func parseFamilyPatchBody(body map[string]any) (FamilyPatchInput, string) {
 		record, ok := value.(map[string]any)
 		if !ok {
 			return input, "shared 必须是对象"
+		}
+		if _, exists := record["proxyProfileId"]; exists {
+			return input, accountProxyProfileRetiredMessage
 		}
 		raw, err := json.Marshal(record)
 		if err != nil {

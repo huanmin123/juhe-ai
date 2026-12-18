@@ -41,17 +41,9 @@ func TestChainRealtimeSharedProxyDialsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse proxy port: %v", err)
 	}
-	now := "2026-10-04T00:00:00.000Z"
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('proxy_reject', '拒绝隧道代理', 'http', ?, ?, NULL, NULL, 1, ?, ?)`), proxyHost, proxyPort, now, now); err != nil {
-		t.Fatalf("seed proxy profile: %v", err)
-	}
-
 	seedRealtimeAccount(t, fixture, "acc_rt_proxy_1", upstream.URL, "sk-rt-proxy-1", 0)
 	seedRealtimeAccount(t, fixture, "acc_rt_proxy_2", upstream.URL, "sk-rt-proxy-2", 10)
-	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_reject' WHERE id IN ('acc_rt_proxy_1', 'acc_rt_proxy_2')`)); err != nil {
-		t.Fatalf("bind realtime accounts to proxy: %v", err)
-	}
+	seedRealtimePoolProxy(t, fixture, "pool_reject", "proxy_reject", true, "http", proxyHost, proxyPort, "acc_rt_proxy_1", "acc_rt_proxy_2")
 
 	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
 	server := httptest.NewServer(chain)
@@ -95,17 +87,9 @@ func TestChainRealtimeTargetScopedProxyFailureRetriesOtherHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse proxy port: %v", err)
 	}
-	now := "2026-10-04T00:00:00.000Z"
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('proxy_502', '目标不可达代理', 'http', ?, ?, NULL, NULL, 1, ?, ?)`), proxyHost, proxyPort, now, now); err != nil {
-		t.Fatalf("seed proxy profile: %v", err)
-	}
-
 	seedRealtimeAccount(t, fixture, "acc_rt_target_a", "http://127.0.0.1:8", "sk-rt-target-a", 0)
 	seedRealtimeAccount(t, fixture, "acc_rt_target_b", "http://127.0.0.1:9", "sk-rt-target-b", 10)
-	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_502' WHERE id IN ('acc_rt_target_a', 'acc_rt_target_b')`)); err != nil {
-		t.Fatalf("bind realtime accounts to proxy: %v", err)
-	}
+	seedRealtimePoolProxy(t, fixture, "pool_502", "proxy_502", true, "http", proxyHost, proxyPort, "acc_rt_target_a", "acc_rt_target_b")
 
 	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
 	server := httptest.NewServer(chain)
@@ -141,15 +125,8 @@ func TestChainRealtimeUnavailableProxyDoesNotDialDirect(t *testing.T) {
 	upstream := platformmock.New()
 	defer upstream.Close()
 
-	now := "2026-10-04T00:00:00.000Z"
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('proxy_disabled', '停用代理', 'http', '127.0.0.1', 3128, NULL, NULL, 0, ?, ?)`), now, now); err != nil {
-		t.Fatalf("seed disabled proxy profile: %v", err)
-	}
 	seedRealtimeAccount(t, fixture, "acc_rt_proxy_disabled", upstream.URL, "sk-rt-proxy-disabled", 0)
-	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_disabled' WHERE id = 'acc_rt_proxy_disabled'`)); err != nil {
-		t.Fatalf("bind disabled proxy: %v", err)
-	}
+	seedRealtimePoolProxy(t, fixture, "pool_disabled", "proxy_disabled", false, "http", "127.0.0.1", 3128, "acc_rt_proxy_disabled")
 
 	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
 	server := httptest.NewServer(chain)
@@ -184,16 +161,9 @@ func TestChainRealtimeMalformedProxyDoesNotDialDirect(t *testing.T) {
 	upstream := platformmock.New()
 	defer upstream.Close()
 
-	now := "2026-10-04T00:00:00.000Z"
-	// 空 type/host 由 chainProxyURLFromRow 拼成 "://:0"：解析失败形态。
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('proxy_malformed', '非法代理', '', '', 0, NULL, NULL, 1, ?, ?)`), now, now); err != nil {
-		t.Fatalf("seed malformed proxy profile: %v", err)
-	}
 	seedRealtimeAccount(t, fixture, "acc_rt_malformed", upstream.URL, "sk-rt-malformed", 0)
-	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_malformed' WHERE id = 'acc_rt_malformed'`)); err != nil {
-		t.Fatalf("bind malformed proxy: %v", err)
-	}
+	// 空 type/host 的成员档案不可构建代理 URL：池目标解析失败，禁止直连。
+	seedRealtimePoolProxy(t, fixture, "pool_malformed", "proxy_malformed", true, "", "", 0, "acc_rt_malformed")
 
 	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
 	server := httptest.NewServer(chain)
@@ -291,18 +261,11 @@ func TestChainRealtimeCONNECTWithoutReasonPhraseIsAttributed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse proxy port: %v", err)
 	}
-	now := "2026-10-04T00:00:00.000Z"
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('proxy_no_reason', '无 reason phrase 代理', 'http', ?, ?, NULL, NULL, 1, ?, ?)`), proxyHost, proxyPort, now, now); err != nil {
-		t.Fatalf("seed proxy profile: %v", err)
-	}
 	seedRealtimeAccount(t, fixture, "acc_rt_no_reason", "http://127.0.0.1:8", "sk-rt-no-reason", 0)
 	// 同代理的第二候选用于证明 CONNECT 状态归因真正写入代理记忆：若未写入，
 	// 第二候选会再次真实拨号，proxy.Hits() 变成 2。
 	seedRealtimeAccount(t, fixture, "acc_rt_no_reason_2", "http://127.0.0.1:9", "sk-rt-no-reason-2", 1)
-	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_no_reason' WHERE id IN ('acc_rt_no_reason', 'acc_rt_no_reason_2')`)); err != nil {
-		t.Fatalf("bind realtime accounts to proxy: %v", err)
-	}
+	seedRealtimePoolProxy(t, fixture, "pool_no_reason", "proxy_no_reason", true, "http", proxyHost, proxyPort, "acc_rt_no_reason", "acc_rt_no_reason_2")
 
 	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
 	server := httptest.NewServer(chain)
@@ -337,16 +300,9 @@ func TestChainRealtimeInvalidProxyDoesNotConsumeDialBudget(t *testing.T) {
 	upstream := platformmock.New()
 	defer upstream.Close()
 
-	now := "2026-10-04T00:00:00.000Z"
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('proxy_invalid_budget', '非法代理', '', '', 0, NULL, NULL, 1, ?, ?)`), now, now); err != nil {
-		t.Fatalf("seed malformed proxy profile: %v", err)
-	}
 	seedRealtimeAccount(t, fixture, "acc_rt_invalid_budget", upstream.URL, "sk-rt-invalid-budget", 0)
 	seedRealtimeAccount(t, fixture, "acc_rt_direct_budget", upstream.URL, "sk-rt-direct-budget", 10)
-	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_invalid_budget' WHERE id = 'acc_rt_invalid_budget'`)); err != nil {
-		t.Fatalf("bind malformed proxy: %v", err)
-	}
+	seedRealtimePoolProxy(t, fixture, "pool_invalid_budget", "proxy_invalid_budget", true, "", "", 0, "acc_rt_invalid_budget")
 
 	chain, apiKey, _, _ := realtimeBridgeComposeWithDeps(t, fixture, true, func(deps *chainRuntimeDeps) {
 		deps.RequestRealAttemptLimit = 1
@@ -532,17 +488,10 @@ func TestChainRealtimeSocks5hProxyUsesRemoteDNS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse proxy port: %v", err)
 	}
-	now := "2026-10-04T00:00:00.000Z"
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('proxy_socks5h', 'SOCKS5H 代理', 'socks5h', ?, ?, NULL, NULL, 1, ?, ?)`), proxyHost, proxyPort, now, now); err != nil {
-		t.Fatalf("seed proxy profile: %v", err)
-	}
 	// localhost 强制代理侧解析域名；本地解析会退化为 IPv4 ATYP。
 	baseURL := strings.Replace(upstream.URL, "127.0.0.1", "localhost", 1)
 	seedRealtimeAccount(t, fixture, "acc_rt_socks5h", baseURL, "sk-rt-socks5h", 0)
-	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_socks5h' WHERE id = 'acc_rt_socks5h'`)); err != nil {
-		t.Fatalf("bind realtime account to proxy: %v", err)
-	}
+	seedRealtimePoolProxy(t, fixture, "pool_socks5h", "proxy_socks5h", true, "socks5h", proxyHost, proxyPort, "acc_rt_socks5h")
 
 	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
 	server := httptest.NewServer(chain)
@@ -635,6 +584,34 @@ func (p *connectTunnelProxy) Hits() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.hits
+}
+
+// seedRealtimePoolProxy 种成员档案 + 单成员池 + 每个账户租约并绑定池。
+func seedRealtimePoolProxy(
+	t *testing.T, fixture *chainFixture, poolID, profileID string, profileEnabled bool,
+	proxyType, host string, port int, accountIDs ...string,
+) {
+	t.Helper()
+	now := "2026-10-04T00:00:00.000Z"
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := fixture.db.Exec(fixtureBind(query), args...); err != nil {
+			t.Fatalf("seed realtime proxy pool: %v: %v", query, err)
+		}
+	}
+	exec(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`, profileID, profileID, proxyType, host, port, profileEnabled, now, now)
+	exec(`INSERT INTO proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, 'round_robin', TRUE, ?, ?)`, poolID, fixture.systemAccount, poolID, now, now)
+	exec(`INSERT INTO proxy_pool_members (pool_id, proxy_profile_id, priority, weight, enabled, created_at, updated_at)
+		VALUES (?, ?, 0, 1, TRUE, ?, ?)`, poolID, profileID, now, now)
+	for _, accountID := range accountIDs {
+		exec(`UPDATE accounts SET proxy_pool_id = ? WHERE id = ?`, poolID, accountID)
+		exec(`INSERT INTO account_proxy_leases (account_id, pool_id, proxy_profile_id, assignment_reason, assigned_at, updated_at)
+			VALUES (?, ?, ?, 'initial', ?, ?)
+			ON CONFLICT (account_id) DO UPDATE SET pool_id = EXCLUDED.pool_id, proxy_profile_id = EXCLUDED.proxy_profile_id, updated_at = EXCLUDED.updated_at`,
+			accountID, poolID, profileID, now, now)
+	}
 }
 
 // realtimeProxyTargetResolver 是实时链池目标解析端口的测试替身：记录调用
@@ -757,16 +734,9 @@ func TestChainRealtimeTargetScopedProxyFailureSkipsSameHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse proxy port: %v", err)
 	}
-	now := "2026-10-04T00:00:00.000Z"
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('proxy_502_same', '同目标不可达代理', 'http', ?, ?, NULL, NULL, 1, ?, ?)`), proxyHost, proxyPort, now, now); err != nil {
-		t.Fatalf("seed proxy profile: %v", err)
-	}
 	seedRealtimeAccount(t, fixture, "acc_rt_same_a", "http://127.0.0.1:8", "sk-rt-same-a", 0)
 	seedRealtimeAccount(t, fixture, "acc_rt_same_b", "http://127.0.0.1:8", "sk-rt-same-b", 10)
-	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_502_same' WHERE id IN ('acc_rt_same_a', 'acc_rt_same_b')`)); err != nil {
-		t.Fatalf("bind realtime accounts to proxy: %v", err)
-	}
+	seedRealtimePoolProxy(t, fixture, "pool_502_same", "proxy_502_same", true, "http", proxyHost, proxyPort, "acc_rt_same_a", "acc_rt_same_b")
 
 	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
 	server := httptest.NewServer(chain)

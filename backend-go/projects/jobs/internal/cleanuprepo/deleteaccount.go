@@ -264,7 +264,7 @@ func (s *DeletedAccountStore) redactExpiredAccount(ctx context.Context, accountI
 	if _, err = tx.ExecContext(ctx, s.Business.Bind(fmt.Sprintf(`
       UPDATE %s SET
         name = '账户已删除', credentials_encrypted = '', credential_mask = '',
-        credential_fingerprint = NULL, proxy_profile_id = NULL, proxy_pool_id = NULL,
+        credential_fingerprint = NULL, proxy_pool_id = NULL,
         status = 'disabled', schedulable = 0, concurrency_limit = 5000, rpm_limit = 0,
         priority = 0, super_priority_enabled = 0, fallback_enabled = 0,
         availability_schedule_json = NULL, availability_schedule_next_check_at = NULL,

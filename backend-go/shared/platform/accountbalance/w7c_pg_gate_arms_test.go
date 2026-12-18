@@ -31,11 +31,17 @@ func TestW7CRunnerReleaseAndScanArms(t *testing.T) {
 	}
 	past := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
 	w7cSeedProxy(t, db, "w7c-proxy-badport", "http", "10.0.0.20", 70000, "", "", true)
-	w7cSeedCandidate(t, db, "w7c-acct-badport", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-proxy-badport")
+	w7cSeedPool(t, db, "w7c-pool-badport", "w7c-proxy-badport")
+	w7cSeedCandidate(t, db, "w7c-acct-badport", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-pool-badport")
+	w7cSeedPoolLease(t, db, "w7c-acct-badport", "w7c-pool-badport", "w7c-proxy-badport")
 	w7cSeedProxy(t, db, "w7c-proxy-badpass", "http", "10.0.0.21", 8080, "u", notJSON, true)
-	w7cSeedCandidate(t, db, "w7c-acct-badpass", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-proxy-badpass")
+	w7cSeedPool(t, db, "w7c-pool-badpass", "w7c-proxy-badpass")
+	w7cSeedCandidate(t, db, "w7c-acct-badpass", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-pool-badpass")
+	w7cSeedPoolLease(t, db, "w7c-acct-badpass", "w7c-pool-badpass", "w7c-proxy-badpass")
 	w7cSeedProxy(t, db, "w7c-proxy-wrongpass", "http", "10.0.0.22", 8080, "u", wrongTypeCiphertext, true)
-	w7cSeedCandidate(t, db, "w7c-acct-wrongpass", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-proxy-wrongpass")
+	w7cSeedPool(t, db, "w7c-pool-wrongpass", "w7c-proxy-wrongpass")
+	w7cSeedCandidate(t, db, "w7c-acct-wrongpass", "", credential.Ciphertext, `{"adapter":"builtin","intervalMinutes":5}`, 1, past, "w7c-pool-wrongpass")
+	w7cSeedPoolLease(t, db, "w7c-acct-wrongpass", "w7c-pool-wrongpass", "w7c-proxy-wrongpass")
 
 	reader, err := NewPostgresDirectInputReader(db, w7cBalanceSecret, 15*time.Minute, nil)
 	if err != nil {

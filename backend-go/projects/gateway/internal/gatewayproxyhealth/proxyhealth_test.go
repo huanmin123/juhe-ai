@@ -193,8 +193,8 @@ func TestGatewayProxyKey(t *testing.T) {
 	if key, ok := GatewayProxyKey(accountFixture{proxyProfileID: &profile}.build()); !ok || key != "proxy:profile:p1" {
 		t.Fatalf("profile key = %q ok=%v", key, ok)
 	}
-	if key, ok := GatewayProxyKey(accountFixture{proxyURL: stringPtrValue("https://proxy:9")}.build()); !ok || !strings.HasPrefix(key, "proxy:url:") {
-		t.Fatalf("url key = %q ok=%v", key, ok)
+	if key, ok := GatewayProxyKey(accountFixture{proxyURL: stringPtrValue("https://proxy:9")}.build()); ok {
+		t.Fatalf("url-only account must not derive proxy key, got %q", key)
 	}
 	if _, ok := GatewayProxyKey(accountFixture{}.build()); ok {
 		t.Fatal("no proxy must return ok=false")
@@ -353,13 +353,14 @@ func TestSuppressGatewayUpstreamBucketLocallyForSeconds(t *testing.T) {
 	log := &recordingLog{}
 	store := NewMemoryRuntimeStateStore(clock.Now)
 	service := NewProxyHealthService(clock.Now, store, ProxyHealthOptions{}, log.record)
-	a := accountFixture{id: "a", systemAccountID: "sys", vendorCode: "p", proxyURL: stringPtrValue("http://user:pass@proxy:9")}.build()
+	a := accountFixture{id: "a", systemAccountID: "sys", vendorCode: "p",
+		proxyProfileID: stringPtrValue("member-suppress"), proxyURL: stringPtrValue("http://user:pass@proxy:9")}.build()
 
 	decision := service.SuppressGatewayUpstreamBucketLocallyForSeconds(a, 30, "维护避让", FailureRecordOptions{})
 	if !decision.Recorded || !decision.Suspected || decision.DistinctAccountCount == nil || *decision.DistinctAccountCount != 1 {
 		t.Fatalf("suppress decision = %+v", decision)
 	}
-	if decision.ProxyKey == nil || !strings.HasPrefix(*decision.ProxyKey, "proxy:url:") {
+	if decision.ProxyKey == nil || !strings.HasPrefix(*decision.ProxyKey, "proxy:profile:") {
 		t.Fatalf("proxyKey = %v", decision.ProxyKey)
 	}
 	entry, ok := service.getMemoryEntry(*decisionProxyKeyOf(decision))

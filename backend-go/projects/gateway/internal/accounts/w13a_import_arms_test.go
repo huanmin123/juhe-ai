@@ -368,15 +368,15 @@ func TestW13AImportGroupAndProxyResolutionArms(t *testing.T) {
 			account(map[string]any{"groupId": "grp-default-" + adminID, "name": "w13a-r2"}),
 			// groupId 与 groupName 都缺。
 			account(map[string]any{"groupId": nil, "groupName": nil, "name": "w13a-r3"}),
-			// proxyRef + proxyProfileId 同时填写。
+			// 直连代理旧键（proxyRef / proxyProfileId）逐项 failed + 定制文案。
 			account(map[string]any{"groupName": "w13a-g2", "name": "w13a-r4", "proxyRef": "p", "proxyProfileId": "proxy-w13a-off"}),
-			// proxyProfileId 不存在。
+			// proxyProfileId 退役拒绝（不查询代理是否存在）。
 			account(map[string]any{"groupName": "w13a-g2", "name": "w13a-r5", "proxyProfileId": "proxy-w13a-none"}),
-			// proxyProfileId 已停用。
+			// proxyProfileId 退役拒绝（停用/启用代理均拒绝）。
 			account(map[string]any{"groupName": "w13a-g2", "name": "w13a-r6", "proxyProfileId": "proxy-w13a-off"}),
-			// proxyRef 不存在（未在文档中规划）。
+			// proxyRef 退役拒绝（任意值均拒绝，不查询是否存在）。
 			account(map[string]any{"groupName": "w13a-g2", "name": "w13a-r7", "proxyRef": "p-missing"}),
-			// proxyRef 命中已停用的直接引用。
+			// proxyRef 任意值同样命中退役拒绝。
 			account(map[string]any{"groupName": "w13a-g2", "name": "w13a-r8", "proxyRef": "proxy-w13a-off"}),
 		},
 		nil,
@@ -402,11 +402,31 @@ func TestW13AImportGroupAndProxyResolutionArms(t *testing.T) {
 		t.Fatalf("第 1 个账户不应因分组供应商失败：%+v", result.Accounts[1])
 	}
 	assertMessage(2, "账户 groupId 或 groupName 必填")
-	assertMessage(3, "proxyRef 和 proxyProfileId 只能填写一个")
-	assertMessage(4, "代理不存在")
-	assertMessage(5, "代理已停用")
-	assertMessage(6, "代理引用不存在")
-	assertMessage(7, "代理已停用")
+	for index := 3; index <= 7; index++ {
+		assertMessage(index, "账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）")
+		if result.Accounts[index].Action != importActionFailed {
+			t.Fatalf("第 %d 个账户应 failed：%+v", index, result.Accounts[index])
+		}
+	}
+
+	// 池导入引用：仅复用已存在池（停用池明确失败，不静默丢绑）。
+	seedProxyPoolFixture(t, env, adminID, "prof-w13a-off-pool", "w13a-off-pool-proxy", true, "", "pool-w13a-off", "停用池", "round_robin", false, true, 0, 1)
+	poolResult, err := env.store.PreviewImport(context.Background(), w2NativeDoc(
+		[]map[string]any{
+			account(map[string]any{"groupName": "w13a-g2", "name": "w13a-r10", "proxyPoolId": "pool-w13a-off"}),
+			account(map[string]any{"groupName": "w13a-g2", "name": "w13a-r11", "proxyPoolRef": "proxy-pool-missing"}),
+		},
+		nil,
+	), "", ImportOptions{}, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(poolResult.Accounts[0].Messages, "|"); !strings.Contains(got, "代理池已停用") {
+		t.Fatalf("停用池应明确失败：%s", got)
+	}
+	if got := strings.Join(poolResult.Accounts[1].Messages, "|"); !strings.Contains(got, "代理池不存在") {
+		t.Fatalf("缺失池应明确失败：%s", got)
+	}
 
 	// 分组不存在 + 未启用创建 → 分组不存在消息（createMissingGroups=false）。
 	result, err = env.store.PreviewImport(context.Background(), w2NativeDoc(
@@ -457,8 +477,8 @@ func TestW13AImportExecuteArms(t *testing.T) {
 		t.Fatalf("库内重名开启 skipDuplicates 应跳过：%+v", result.Accounts)
 	}
 
-	// 执行：未启用代理创建 + 账户引用文档内代理 → 代理跳过（1558-1559）、
-	// 账户在计划层因代理未创建失败（1363-1364）。
+	// 执行：未启用代理创建 + 账户带退役 proxyRef → 代理跳过、账户计划期按
+	// 定制文案失败（不再进入代理创建失败链）。
 	result, err = env.store.ExecuteImport(context.Background(), w2NativeDoc(
 		[]map[string]any{withAPIKeyAccountOverrides(w2APIKeyAccount("w13a-px-acct", "w13a-g-exec3"), map[string]any{"proxyRef": "p-new"})},
 		[]map[string]any{w2Proxy("p-new", "w13a-never-proxy")},
@@ -470,8 +490,8 @@ func TestW13AImportExecuteArms(t *testing.T) {
 		t.Fatalf("未启用创建时代理应跳过：%+v", result.Proxies)
 	}
 	if len(result.Accounts) != 1 || result.Accounts[0].Action != importActionFailed ||
-		!strings.Contains(strings.Join(result.Accounts[0].Messages, "|"), "代理引用未创建") {
-		t.Fatalf("账户应因代理未创建失败：%+v", result.Accounts)
+		!strings.Contains(strings.Join(result.Accounts[0].Messages, "|"), "账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）") {
+		t.Fatalf("账户应因退役代理引用失败：%+v", result.Accounts)
 	}
 
 	// 重复导入幂等：同名代理/分组已存在 → 计划层直接复用（ExecuteImport
@@ -508,14 +528,14 @@ func TestW13AImportCreateInputAndFullExecute(t *testing.T) {
 	// 全字段成功导入：健康检查模型/形态、并发、优先级、开关、标签、过期与
 	// 备注（importCreateInput 全臂）。映射与支持模型保持同协议同族。
 	account := withAPIKeyAccountOverrides(w2APIKeyAccount("w13a-full-acct", "w13a-g-full"), map[string]any{
-		"concurrencyLimit":        float64(7),
-		"priority":                float64(2),
-		"superPriorityEnabled":    true,
-		"healthCheckModel":        "gpt-4o-mini",
-		"accountExpiresAt":        "2027-01-01T00:00:00Z",
-		"notes":                   "w13a 备注创建",
-		"tags":                    []any{"w13a-tag-a", " w13a-tag-a "},
-		"supportedModels":         []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}, map[string]any{"model": "m-a", "matchMode": "exact"}, map[string]any{"model": "u-a", "matchMode": "exact"}},
+		"concurrencyLimit":     float64(7),
+		"priority":             float64(2),
+		"superPriorityEnabled": true,
+		"healthCheckModel":     "gpt-4o-mini",
+		"accountExpiresAt":     "2027-01-01T00:00:00Z",
+		"notes":                "w13a 备注创建",
+		"tags":                 []any{"w13a-tag-a", " w13a-tag-a "},
+		"supportedModels":      []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}, map[string]any{"model": "m-a", "matchMode": "exact"}, map[string]any{"model": "u-a", "matchMode": "exact"}},
 		// B4 W2（设计 §8）：映射条目须引用 targetConnectionPresetCode 且写入侧
 		// 解析连接行——导入面连接解析未迁移，映射不随导入载荷携带。
 		"temporaryUnavailableContinuousProbeEnabled": false,

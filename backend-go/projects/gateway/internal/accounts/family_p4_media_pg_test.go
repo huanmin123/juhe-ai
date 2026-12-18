@@ -93,7 +93,6 @@ func TestFamilyP4MediaPatchPG(t *testing.T) {
 		"testProtocol":         "",
 		"supportedModels":      []map[string]any{{"model": "gpt-4o", "matchMode": "exact"}},
 		"healthCheckModel":     "gpt-4o",
-		"proxyProfileId":       nil,
 		"proxyPoolId":          nil,
 		"tags":                 []string{"媒体标签"},
 		"availabilitySchedule": nil,

@@ -32,7 +32,7 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 		 health_check_endpoint_mode, created_at, updated_at)
 		VALUES ('src-health', 'sys-owner', '来源', 'api_key', 'active', $1, 'gpt',
 		 'embeddings_json', $2, $2)`,
-		h.sealCredentials(t, map[string]any{"api_keys": []any{"sk-src-one", "sk-src-two"}}), nowMillisText())
+		h.sealCredentials(t, map[string]any{"api_key": "sk-src-one"}), nowMillisText())
 	// v27 契约：检查模型是支持项引用（实例行自身为 NULL，读取来源账户的有效值）。
 	srcCheckModelID := h.seedModel(t, "src-health", "gpt-health-model")
 	h.exec(t, `UPDATE juhe_business.accounts SET health_check_supported_model_id = $1 WHERE id = 'src-health'`, srcCheckModelID)
@@ -61,8 +61,7 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 	if view.HealthCheckModel != "gpt-health-model" || view.HealthCheckEndpointMode != "embeddings_json" {
 		t.Fatalf("实例健康检查配置必须投影来源: model=%q mode=%q", view.HealthCheckModel, view.HealthCheckEndpointMode)
 	}
-	keys, _ := view.Credentials["api_keys"].([]any)
-	if len(keys) != 2 || keys[0] != "sk-src-one" || keys[1] != "sk-src-two" {
+	if view.Credentials["api_key"] != "sk-src-one" {
 		t.Fatalf("实例凭据必须取来源封套: %#v", view.Credentials)
 	}
 	if len(view.SupportedModels) != 1 || view.SupportedModels[0] != "gpt-health-model" {

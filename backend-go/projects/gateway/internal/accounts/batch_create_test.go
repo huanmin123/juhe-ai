@@ -112,7 +112,7 @@ func TestBatchCreateAccountsHTTP(t *testing.T) {
 		if code != http.StatusCreated {
 			t.Fatalf("批量创建失败：%d %v", code, payload)
 		}
-		data := dataMap(t, payload)["data"].(map[string]any)
+		data := dataMap(t, payload)
 		accounts := data["accounts"].([]any)
 		if len(accounts) != 3 {
 			t.Fatalf("应创建 3 个账户（apiKeys 去重后）：%v", data)
@@ -165,15 +165,18 @@ func TestBatchCreateAccountsHTTP(t *testing.T) {
 		if code != http.StatusCreated {
 			t.Fatalf("单 key 批量创建失败：%d %v", code, payload)
 		}
-		data := dataMap(t, payload)["data"].(map[string]any)
-		accounts := data["accounts"].([]any)
-		if len(accounts) != 1 {
+		data := dataMap(t, payload)
+		// 单 key 走单创建链（等价 POST /accounts 响应，不包 accounts 列表，
+		// 只回 id/status/configRevision）。
+		if _, hasList := data["accounts"]; hasList {
 			t.Fatalf("单 key 应走单创建形态：%v", data)
 		}
-		record := accounts[0].(map[string]any)
+		if data["id"] == nil || data["status"] != "pending_test" || data["configRevision"] == nil {
+			t.Fatalf("单 key 响应摘要字段缺失：%v", data)
+		}
 		// 单 key 不加编号，等价 POST /accounts 响应。
-		if record["name"] != "single" {
-			t.Fatalf("单 key 不应加编号：%v", record)
+		if got := env.queryCell(t, `SELECT name FROM accounts WHERE name = 'single'`); got != "single" {
+			t.Fatalf("单 key 不应加编号：%q", got)
 		}
 		if got := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE name = 'single'`); got == "" {
 			t.Fatal("单 key 账户未落库")
@@ -230,11 +233,11 @@ func TestBatchCreateAccountsHTTP(t *testing.T) {
 
 	t.Run("配额中途失败整批回滚", func(t *testing.T) {
 		env := newTestEnv(t)
-		owner := "owner-batch-limit"
+		owner := env.login(t, "owner-batch-limit", "owner-pass", "super_admin")
 		// 上限 2：已有 1 个账户占位 → 批量第 1 个成功后配额满，第 2 个失败，
 		// 整批事务回滚（任一失败无部分成功形态）。
 		limit := int64(2)
-		env.seedOwnerWithLimit(t, owner, &limit)
+		env.exec(t, `UPDATE system_accounts SET ai_account_limit = ? WHERE id = ?`, limit, owner)
 		env.seedProviderAndDefaultGroup(t, owner)
 		env.seedAccount(t, "acc-batch-existing", owner, "existing", "active")
 
@@ -282,12 +285,12 @@ func TestBatchCreateRollbackUsesStore(t *testing.T) {
 	env.seedAccount(t, "acc-batch-store", owner, "existing", "active")
 
 	input := CreateInput{
-		ProviderCode:       "gpt",
-		Name:               "store-rollback",
-		BaseURL:            "https://api.openai.com/v1",
-		Credentials:        Credentials{"base_url": "https://api.openai.com/v1"},
+		ProviderCode:        "gpt",
+		Name:                "store-rollback",
+		BaseURL:             "https://api.openai.com/v1",
+		Credentials:         Credentials{"base_url": "https://api.openai.com/v1"},
 		SupportedModelItems: []accountscore.SupportedModelInput{{Model: "gpt-4o-mini", MatchMode: accountscore.SupportMatchModeExact}},
-		HealthCheckModel:   strPtr("gpt-4o-mini"),
+		HealthCheckModel:    strPtr("gpt-4o-mini"),
 	}
 	if _, err := env.store.CreateBatch(context.Background(), input, []string{"sk-1", "sk-2"},
 		AccessScope{ViewerID: owner}); err == nil {

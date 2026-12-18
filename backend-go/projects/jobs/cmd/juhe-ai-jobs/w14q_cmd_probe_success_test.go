@@ -51,8 +51,6 @@ func w14qSeedProbeHTTPAccount(t *testing.T, handle *proberepoStoreHandle, upstre
 		t.Fatal(err)
 	}
 	statements := []string{
-		// seedProbeCoreTables 的账户形状已含代理列；IF NOT EXISTS 兼容旧夹具。
-		`ALTER TABLE juhe_business.accounts ADD COLUMN IF NOT EXISTS proxy_profile_id TEXT`,
 		`INSERT INTO juhe_business.groups (id, system_account_id) VALUES ('g-w14q', 'sys-w14q')`,
 		`INSERT INTO juhe_business.group_accounts (group_id, system_account_id, account_id) VALUES ('g-w14q', 'sys-w14q', 'acc-w14q')`,
 		// 供应商解耦形态：身份 connection_driver_code + 健康检查连接行（探针 profile 由
@@ -68,9 +66,9 @@ func w14qSeedProbeHTTPAccount(t *testing.T, handle *proberepoStoreHandle, upstre
 	}
 	for index, statement := range statements {
 		var execErr error
-		if index == 3 {
+		if index == 2 {
 			_, execErr = handle.db.Exec(statement, envelope)
-		} else if index == 5 {
+		} else if index == 4 {
 			// 探针上游地址取自连接行 base_url（凭据 JSON 不再承载，设计 §2.1）。
 			_, execErr = handle.db.Exec(statement, baseURL)
 		} else {

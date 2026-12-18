@@ -51,7 +51,6 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   last_error_code TEXT,
   last_error_message TEXT,
   credentials_encrypted TEXT NOT NULL DEFAULT '{}',
-  proxy_profile_id TEXT,
   proxy_pool_id TEXT,
   authorization_instance_authorization_id TEXT,
   authorization_instance_source_account_id TEXT,
@@ -89,6 +88,19 @@ CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
   created_at TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (account_id, id)
+);
+CREATE TABLE IF NOT EXISTS juhe_business.account_entry_mappings (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  source_model TEXT NOT NULL,
+  source_match_mode TEXT NOT NULL DEFAULT 'exact',
+  source_endpoint_family TEXT NOT NULL,
+  target_connection_id TEXT NOT NULL,
+  target_supported_model_id TEXT NOT NULL,
+  target_endpoint_family TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS juhe_business.account_connections (
   id TEXT PRIMARY KEY,

@@ -293,6 +293,27 @@ const aipublicPGFixtureSchema = `
       last_blocked_reason text,
       last_error_message text
     );
+	CREATE TABLE IF NOT EXISTS juhe_business.account_families (
+      id text PRIMARY KEY,
+      system_account_id text NOT NULL,
+      name text NOT NULL,
+      base_url text NOT NULL,
+      group_id text,
+      account_expires_at text,
+      provider_code text NOT NULL,
+      protocol_family text NOT NULL,
+      connection_preset_code text,
+      capability_domain text NOT NULL DEFAULT 'chat',
+      shared_config text NOT NULL DEFAULT '{}',
+      family_tier integer NOT NULL DEFAULT 0,
+      super_priority_enabled boolean NOT NULL DEFAULT false,
+      fallback_enabled boolean NOT NULL DEFAULT false,
+      lock_enabled boolean NOT NULL DEFAULT false,
+      config_revision integer NOT NULL DEFAULT 1,
+      created_at text NOT NULL,
+      updated_at text NOT NULL,
+      deleted_at text
+    );
 	CREATE TABLE IF NOT EXISTS juhe_business.accounts (
       id text PRIMARY KEY,
       config_revision integer NOT NULL DEFAULT 1,
@@ -306,6 +327,8 @@ const aipublicPGFixtureSchema = `
       -- 容错（原始插入行缺协议），生产形状自 revision 41 起 NOT NULL；值域与
       -- revision 41 同为九值（4 个对话协议面 + 5 个域名面）。
       protocol_face text CHECK (protocol_face IS NULL OR protocol_face IN ('chat_completions','responses','messages','generate_content','video','audio','image','embedding','rerank')),
+      -- revision 47 父子账户容器加法列（夹具不建 account_families 表/FK）。
+      family_id text,
       -- revision 39：OAuth 账户退场，oauth_type / account_type 及 OAuth
       -- 过期/refresh 列已 DROP（账户只剩 API Key 一种形态）。
       name text NOT NULL,
@@ -313,7 +336,6 @@ const aipublicPGFixtureSchema = `
       credentials_encrypted text NOT NULL,
       credential_fingerprint text,
       credential_mask text NOT NULL DEFAULT '',
-      proxy_profile_id text,
       proxy_pool_id text,
       concurrency_limit integer NOT NULL DEFAULT 5000,
       rpm_limit integer NOT NULL DEFAULT 0,
@@ -361,6 +383,8 @@ const aipublicPGFixtureSchema = `
       authorization_instance_authorization_id text,
       authorization_instance_owner_system_account_id text,
       deleted_at text,
+      -- revision 48 软删账户清敏标记列。
+      deleted_data_cleared_at text,
       deleted_by text,
       created_at text NOT NULL,
       updated_at text NOT NULL

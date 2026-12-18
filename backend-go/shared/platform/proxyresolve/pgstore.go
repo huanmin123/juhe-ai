@@ -33,9 +33,7 @@ func (s *PostgresStore) LoadBindings(ctx context.Context, accountIDs []string) (
 	}
 	query := `SELECT a.id,
        COALESCE(a.authorization_instance_source_account_id, ''),
-       COALESCE(a.proxy_profile_id, ''),
        COALESCE(a.proxy_pool_id, ''),
-       COALESCE(source_account.proxy_profile_id, ''),
        COALESCE(source_account.proxy_pool_id, '')
 FROM juhe_business.accounts a
 LEFT JOIN juhe_business.accounts source_account
@@ -52,9 +50,7 @@ WHERE a.id IN (` + placeholders(len(ids)) + `)`
 		if err := rows.Scan(
 			&binding.AccountID,
 			&binding.SourceAccountID,
-			&binding.ConfiguredProfileID,
 			&binding.ConfiguredPoolID,
-			&binding.SourceProfileID,
 			&binding.SourcePoolID,
 		); err != nil {
 			return nil, fmt.Errorf("scan proxy binding: %w", err)

@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"strings"
 	"testing"
 	"time"
 
@@ -289,19 +288,6 @@ func TestW1AccountsSecretHelpers(t *testing.T) {
 	}
 	if _, err := chainParseGroupSchedulingPolicy(sql.NullString{String: "bad", Valid: true}, true, 5000); err == nil {
 		t.Fatal("非法 JSON 必须报错")
-	}
-	// chainResolveProxyURL。
-	proxyURL := "socks5h://127.0.0.1:1080"
-	resolution := chainResolveProxyURL("prof_1", map[string]chainProxyProfileResolution{"prof_1": {proxyURL: &proxyURL}})
-	if resolution.proxyURL == nil || *resolution.proxyURL != "socks5h://127.0.0.1:1080" {
-		t.Fatalf("命中 = %+v", resolution)
-	}
-	missing := chainResolveProxyURL("prof_404", nil)
-	if missing.unavailable == nil || !strings.Contains(*missing.errorMessage, "代理不存在") {
-		t.Fatalf("缺失 = %+v", missing)
-	}
-	if got := chainResolveProxyURL("", nil); got.unavailable != nil {
-		t.Fatalf("空 ID = %+v", got)
 	}
 	// （chainResourceAuthorizationQuotaLimited 段随授权额度域退役删除。）
 	// nullInt64Ptr。

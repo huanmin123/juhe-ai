@@ -102,15 +102,12 @@ func TestProxyPoolCreateConflictAndDisabled(t *testing.T) {
 	env.exec(t, `INSERT INTO proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
 		VALUES (?, ?, '空池', 'round_robin', true, NOW(), NOW())`, emptyPool, adminID)
 
-	// 同时提交 proxyProfileId + proxyPoolId → 400 proxy_target_conflict。
+	// 同时提交已退役 proxyProfileId + proxyPoolId → 400 定制文案（不再静默丢弃旧键）。
 	body := strings.Replace(poolCreatePayload("conflict-account", "pool-1"),
 		`"supportedModels"`, `"proxyProfileId":"prof-a","supportedModels"`, 1)
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", body)
-	if code != http.StatusBadRequest {
-		t.Fatalf("conflict: %d %v", code, payload)
-	}
-	if payload["code"] != "proxy_target_conflict" {
-		t.Fatalf("conflict code: %v", payload)
+	if code != http.StatusBadRequest || payload["message"] != accountProxyProfileRetiredMessage {
+		t.Fatalf("retired proxyProfileId: %d %v", code, payload)
 	}
 
 	// 池停用 → 400 proxy_pool_disabled。
@@ -148,7 +145,7 @@ func TestProxyPoolCreateWritesInitialLeaseAndListFields(t *testing.T) {
 	}
 	assertPoolLease(t, env, id, "pool-1", "prof-a", "initial")
 
-	// 列表：proxyTargetType=pool + 池/成员/可分配成员数字段；proxyProfileId 恒 null。
+	// 列表：proxyTargetType=pool + 池/成员/可分配成员数字段；已退役直连字段不下发。
 	items := poolListItems(t, env)
 	item := findListItem(items, id)
 	if item == nil {
@@ -170,7 +167,7 @@ func TestProxyPoolCreateWritesInitialLeaseAndListFields(t *testing.T) {
 		t.Fatalf("assignable count: %v", item["proxyPoolAssignableMemberCount"])
 	}
 	if _, exists := item["proxyProfileId"]; exists {
-		t.Fatalf("pool row must keep proxyProfileId null: %v", item["proxyProfileId"])
+		t.Fatalf("retired direct proxy field must be absent: %v", item["proxyProfileId"])
 	}
 	if unavailable, ok := item["proxyProfileUnavailable"].(bool); ok && unavailable {
 		t.Fatal("可用池 + 可用成员不得标红")
@@ -264,11 +261,11 @@ func TestProxyPoolPatchRebindAndUnbindLeaseContract(t *testing.T) {
 		t.Fatalf("generation 必须取共享序列新值：%s", got)
 	}
 
-	// PATCH 同时提交 profile + pool → 400 proxy_target_conflict，绑定不变。
+	// PATCH 提交已退役 proxyProfileId（即使同时带池）→ 400 定制文案，绑定不变。
 	code, payload = env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id,
 		`{"expectedConfigRevision":2,"proxyProfileId":"prof-a","proxyPoolId":"pool-1"}`)
-	if code != http.StatusBadRequest || payload["code"] != "proxy_target_conflict" {
-		t.Fatalf("patch conflict: %d %v", code, payload)
+	if code != http.StatusBadRequest || payload["message"] != accountProxyProfileRetiredMessage {
+		t.Fatalf("patch retired proxyProfileId: %d %v", code, payload)
 	}
 	assertPoolLease(t, env, id, "pool-2", "prof-b", "pool_reassigned")
 
@@ -285,15 +282,15 @@ func TestProxyPoolPatchRebindAndUnbindLeaseContract(t *testing.T) {
 		t.Fatalf("unbind pool column: %v", got)
 	}
 
-	// PATCH 改走直接代理：直接代理绑定不得残留租约。
+	// PATCH 携带已退役直接代理键：400 定制文案，仍保持直连无租约。
 	env.exec(t, `UPDATE accounts SET config_revision = 3 WHERE id = ?`, id)
 	code, payload = env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id,
 		`{"expectedConfigRevision":3,"proxyProfileId":"prof-a"}`)
-	if code != http.StatusOK {
-		t.Fatalf("patch profile: %d %v", code, payload)
+	if code != http.StatusBadRequest || payload["message"] != accountProxyProfileRetiredMessage {
+		t.Fatalf("patch retired profile: %d %v", code, payload)
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_proxy_leases WHERE account_id = ?`, id) != 0 {
-		t.Fatal("直接代理绑定不得残留租约")
+		t.Fatal("直连账户不得残留租约")
 	}
 }
 
@@ -315,15 +312,12 @@ func TestProxyPoolBatchUpdateIndependentLeases(t *testing.T) {
 		ids = append(ids, dataMap(t, payload)["id"].(string))
 	}
 
-	// 互斥：同时勾选 proxyProfileId 与 proxyPoolId → 400。
+	// 已退役 proxyProfileId 与 proxyPoolId 同时勾选 → 400 定制文案。
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
 		`{"targets":[{"accountId":"`+ids[0]+`","configRevision":1},{"accountId":"`+ids[1]+`","configRevision":1}],
 		"updates":{"proxyProfileId":{"enabled":true,"value":"prof-a"},"proxyPoolId":{"enabled":true,"value":"pool-1"}}}`)
-	if code != http.StatusBadRequest {
-		t.Fatalf("batch conflict: %d %v", code, payload)
-	}
-	if payload["code"] != "proxy_target_conflict" {
-		t.Fatalf("batch conflict code: %v", payload)
+	if code != http.StatusBadRequest || payload["message"] != accountProxyProfileRetiredMessage {
+		t.Fatalf("batch retired profile: %d %v", code, payload)
 	}
 
 	// 绑池：两账户独立租约（成员 A/B 各一）。
@@ -412,9 +406,9 @@ func TestProxyPoolExportImportRoundTrip(t *testing.T) {
 			// connections/healthCheck* 键已退役，导入侧点名拒绝。
 			"protocolFamily": "openai", "protocolFace": "chat_completions", "capabilityDomain": "chat",
 			"baseUrl": "https://api.openai.com/v1", "status": "active",
-			"credentials":     map[string]any{"api_key": "sk-import-pool-1234567890"},
-			"groupName":       "默认分组",
-			"supportedModels": []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}, map[string]any{"model": "gpt-4.1", "matchMode": "exact"}},
+			"credentials":      map[string]any{"api_key": "sk-import-pool-1234567890"},
+			"groupName":        "默认分组",
+			"supportedModels":  []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}, map[string]any{"model": "gpt-4.1", "matchMode": "exact"}},
 			"healthCheckModel": "gpt-4o-mini",
 			"proxyPoolRef":     "proxy-pool-pool-1",
 		}},
@@ -443,9 +437,9 @@ func TestProxyPoolExportImportRoundTrip(t *testing.T) {
 			"name": "imported-missing-pool", "providerCode": "gpt",
 			"protocolFamily": "openai", "protocolFace": "chat_completions", "capabilityDomain": "chat",
 			"baseUrl": "https://api.openai.com/v1", "status": "active",
-			"credentials":     map[string]any{"api_key": "sk-import-pool-2"},
-			"groupName":       "默认分组",
-			"supportedModels": []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}, map[string]any{"model": "gpt-4.1", "matchMode": "exact"}},
+			"credentials":      map[string]any{"api_key": "sk-import-pool-2"},
+			"groupName":        "默认分组",
+			"supportedModels":  []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}, map[string]any{"model": "gpt-4.1", "matchMode": "exact"}},
 			"healthCheckModel": "gpt-4o-mini",
 			"proxyPoolId":      "pool-missing",
 		}},

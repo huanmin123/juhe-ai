@@ -356,12 +356,24 @@ func TestW1NListAccountsForGroupQueryErrorArms(t *testing.T) {
 			},
 		},
 		{
-			name: "hydration proxy_profiles 缺失",
+			name: "hydration 代理池档案表缺失",
 			prepare: func(t *testing.T, db *sql.DB) {
-				if _, err := db.Exec(`UPDATE accounts SET proxy_profile_id = 'w1n_px_err'`); err != nil {
-					t.Fatalf("bind proxy profile: %v", err)
+				now := "2026-01-01T00:00:00.000Z"
+				statements := []string{
+					`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled)
+						VALUES ('w1n_px_profile', 'w1n 池成员代理', 'http', '127.0.0.1', 8080, NULL, NULL, TRUE)`,
+					`INSERT INTO proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+						VALUES ('w1n_px_err', 'sys_admin', 'w1n 坏库代理池', 'round_robin', TRUE, '` + now + `', '` + now + `')`,
+					`INSERT INTO proxy_pool_members (pool_id, proxy_profile_id, priority, weight, enabled, created_at, updated_at)
+						VALUES ('w1n_px_err', 'w1n_px_profile', 0, 1, TRUE, '` + now + `', '` + now + `')`,
+					`UPDATE accounts SET proxy_pool_id = 'w1n_px_err'`,
 				}
-				w1nDropTables(t, db, "proxy_profiles")
+				for _, statement := range statements {
+					if _, err := db.Exec(statement); err != nil {
+						t.Fatalf("prepare proxy pool: %v", err)
+					}
+				}
+				w1nDropTables(t, db, "proxy_profiles CASCADE")
 			},
 		},
 	}
@@ -383,6 +395,7 @@ func TestW1NListAccountsForGroupQueryErrorArms(t *testing.T) {
 			if err != nil {
 				t.Fatalf("create selector: %v", err)
 			}
+			chainTestWireProxyReadResolver(t, selector, db)
 			result, err := selector.ListOpenAIAccountsForGroupResult(context.Background(), "grp-limit", "sys_admin",
 				gatewayruntimecache.OpenAIAccountsForGroupOptions{
 					RequestedModel:         testCase.model,
@@ -425,73 +438,6 @@ func TestW1NHydrationLoadsEmptyIDs(t *testing.T) {
 		if quality == nil || len(quality) != 0 {
 			t.Fatalf("quality = %+v, want 非 nil 空 map", quality)
 		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// 7. resolveProxyURLsForProfiles 契约：缺失/停用/不可解密/成功
-// ---------------------------------------------------------------------------
-
-func TestW1NResolveProxyURLsForProfilesContracts(t *testing.T) {
-	fixture := newChainFixture(t)
-	now := "2026-09-04T00:00:00.000Z"
-	seed := func(query string, args ...any) {
-		t.Helper()
-		if _, err := fixture.db.Exec(fixtureBind(query), args...); err != nil {
-			t.Fatalf("seed proxy: %v: %v", query, err)
-		}
-	}
-	seed(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('w1n_px_disabled', '停用代理', 'http', '10.0.0.1', 8080, NULL, NULL, 0, ?, ?)`, now, now)
-	seed(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('w1n_px_badpass', '坏密码代理', 'http', '10.0.0.2', 8080, 'alice', 'w1n-not-an-envelope', 1, ?, ?)`, now, now)
-	seed(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('w1n_px_plain', '匿名代理', 'http', '10.0.0.3', 8888, NULL, NULL, 1, ?, ?)`, now, now)
-
-	resolutions, err := fixture.selector.resolveProxyURLsForProfiles(context.Background(),
-		[]string{"w1n_px_ghost", "w1n_px_disabled", "w1n_px_badpass", "w1n_px_plain", ""})
-	if err != nil {
-		t.Fatalf("resolve proxy urls: %v（契约错误绝不作为 error 返回）", err)
-	}
-	if len(resolutions) != 4 {
-		t.Fatalf("resolutions = %d 条（空白 id 必须被过滤）, want 4: %+v", len(resolutions), resolutions)
-	}
-	cases := []struct {
-		id              string
-		wantURL         string
-		wantUnavailable bool
-		wantMessage     string
-	}{
-		{id: "w1n_px_ghost", wantUnavailable: true, wantMessage: "代理不存在或已停用，请选择一个已启用的代理"},
-		{id: "w1n_px_disabled", wantUnavailable: true, wantMessage: "代理不存在或已停用，请选择一个已启用的代理"},
-		{id: "w1n_px_badpass", wantUnavailable: true, wantMessage: "代理凭据不可解密，请检查代理配置"},
-		{id: "w1n_px_plain", wantURL: "http://10.0.0.3:8888"},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.id, func(t *testing.T) {
-			resolution, ok := resolutions[testCase.id]
-			if !ok {
-				t.Fatalf("缺少 %s 的解析结果: %+v", testCase.id, resolutions)
-			}
-			if testCase.wantUnavailable {
-				if resolution.unavailable == nil || !*resolution.unavailable {
-					t.Fatalf("%s 必须标记 unavailable: %+v", testCase.id, resolution)
-				}
-				if resolution.errorMessage == nil || *resolution.errorMessage != testCase.wantMessage {
-					t.Fatalf("%s errorMessage = %v, want %q", testCase.id, resolution.errorMessage, testCase.wantMessage)
-				}
-				if resolution.proxyURL != nil {
-					t.Fatalf("%s 不可用时不得返回 proxyURL: %v", testCase.id, resolution.proxyURL)
-				}
-				return
-			}
-			if resolution.proxyURL == nil || *resolution.proxyURL != testCase.wantURL {
-				t.Fatalf("%s proxyURL = %v, want %q", testCase.id, resolution.proxyURL, testCase.wantURL)
-			}
-			if resolution.unavailable != nil || resolution.errorMessage != nil {
-				t.Fatalf("%s 可用时不得携带 unavailable/errorMessage: %+v", testCase.id, resolution)
-			}
-		})
 	}
 }
 

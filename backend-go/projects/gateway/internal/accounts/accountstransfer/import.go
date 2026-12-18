@@ -90,7 +90,6 @@ type ImportItem struct {
 	CapabilityDomain *string `json:"capabilityDomain,omitempty"`
 	GroupName        *string `json:"groupName,omitempty"`
 	GroupID          *string `json:"groupId,omitempty"`
-	ProxyRef         *string `json:"proxyRef,omitempty"`
 	// ProxyPoolRef 是代理池导入引用回显（代理池设计 §8.4 导入预览）。
 	ProxyPoolRef *string  `json:"proxyPoolRef,omitempty"`
 	Action       string   `json:"action"`
@@ -330,9 +329,8 @@ type normalizedImportProxy struct {
 }
 
 type importProxyPlan struct {
-	source         normalizedImportProxy
-	item           ImportProxyItem
-	proxyProfileID string
+	source normalizedImportProxy
+	item   ImportProxyItem
 }
 
 // NormalizedImportAccount mirrors the normalized import account row (facade
@@ -358,15 +356,15 @@ type NormalizedImportAccount struct {
 	connectionPreset string
 	// baseURL 是账户唯一连接的上游版本根（v3 baseUrl；旧包取
 	// connections[0].baseUrl 或凭据 base_url）。
-	baseURL        string
-	credentials    accountscore.Credentials
-	groupID        string
-	groupName      string
-	proxyRef       string
-	proxyProfileID string
-	// proxyPoolRef / proxyPoolID 是代理池导入引用（代理池设计 §8.4）：与
-	// proxyRef/proxyProfileId 互斥；proxyPoolRef 是导出侧 "proxy-pool-<id>"
-	// 引用。解析后的池 ID 落 plan.proxyPoolID，经 Store.Create 分配租约。
+	baseURL     string
+	credentials accountscore.Credentials
+	groupID     string
+	groupName   string
+	// proxyPoolRef / proxyPoolID 是代理池导入引用（代理池设计 §8.4）：
+	// proxyPoolRef 是导出侧 "proxy-pool-<id>" 引用；账户直连代理
+	// proxyRef/proxyProfileId 已退役（出现即逐项 failed，见
+	// accountImportProxyProfileRetiredMessage）。解析后的池 ID 落
+	// plan.proxyPoolID，经 Store.Create 分配租约。
 	proxyPoolRef     string
 	proxyPoolID      string
 	concurrencyLimit int
@@ -412,10 +410,9 @@ func (a *NormalizedImportAccount) Push(message string) {
 }
 
 type importAccountPlan struct {
-	source         NormalizedImportAccount
-	item           ImportItem
-	groupID        string
-	proxyProfileID string
+	source  NormalizedImportAccount
+	item    ImportItem
+	groupID string
 	// proxyPoolID 是解析后的已存在池 ID（§8.4）：执行链经 Store.Create 分配
 	// 租约（reason=initial）；缺失/停用池时账户条目失败，不静默丢绑。
 	proxyPoolID string
@@ -562,7 +559,7 @@ func (s *Service) buildImportPlan(ctx context.Context, data any, sourceMode stri
 		store: s, access: access, targetOwner: owner, providers: providers,
 		options: rawOptions, sourceMode: sourceMode, documentVersion: documentVersion,
 	}
-	proxyPlans, proxyByRef := s.planImportProxies(ctx, rawProxies, planCtx)
+	proxyPlans := s.planImportProxies(ctx, rawProxies, planCtx)
 
 	groupIDsByKey := map[string]string{}
 	groupNamesToCreate := map[string]ImportGroupCreatePlan{}
@@ -570,7 +567,7 @@ func (s *Service) buildImportPlan(ctx context.Context, data any, sourceMode stri
 	allPlans := make([]*importAccountPlan, 0, len(rawAccounts))
 	nextAccountIndex := 1
 	for _, raw := range rawAccounts {
-		plan, err := s.planImportAccount(ctx, raw, nextAccountIndex, planCtx, proxyByRef, groupIDsByKey, groupNamesToCreate)
+		plan, err := s.planImportAccount(ctx, raw, nextAccountIndex, planCtx, groupIDsByKey, groupNamesToCreate)
 		if err != nil {
 			return nil, err
 		}
@@ -582,7 +579,7 @@ func (s *Service) buildImportPlan(ctx context.Context, data any, sourceMode stri
 	}
 	families := make([]importFamilyPlan, 0, len(rawFamilies))
 	for index, raw := range rawFamilies {
-		plan, err := s.planImportFamily(ctx, raw, index+1, planCtx, proxyByRef, groupIDsByKey, groupNamesToCreate, &nextAccountIndex)
+		plan, err := s.planImportFamily(ctx, raw, index+1, planCtx, groupIDsByKey, groupNamesToCreate, &nextAccountIndex)
 		if err != nil {
 			return nil, err
 		}
@@ -1126,7 +1123,7 @@ func NormalizeImportProxyType(value any) string {
 	}
 }
 
-func (s *Service) planImportProxies(ctx context.Context, rawProxies []any, planCtx *importPlanContext) ([]importProxyPlan, map[string]*importProxyPlan) {
+func (s *Service) planImportProxies(ctx context.Context, rawProxies []any, planCtx *importPlanContext) []importProxyPlan {
 	plans := make([]importProxyPlan, 0, len(rawProxies))
 	for index, raw := range rawProxies {
 		plans = append(plans, s.planImportProxy(ctx, raw, index+1, planCtx))
@@ -1144,7 +1141,7 @@ func (s *Service) planImportProxies(ctx context.Context, rawProxies []any, planC
 		}
 		proxyByRef[ref] = &plans[index]
 	}
-	return plans, proxyByRef
+	return plans
 }
 
 func (s *Service) planImportProxy(ctx context.Context, value any, index int, planCtx *importPlanContext) importProxyPlan {
@@ -1208,9 +1205,6 @@ func (s *Service) planImportProxy(ctx context.Context, value any, index int, pla
 	}
 	if len(plan.item.Messages) > 0 {
 		plan.item.Action = ImportActionFailed
-	}
-	if plan.item.ProxyProfileID != nil {
-		plan.proxyProfileID = *plan.item.ProxyProfileID
 	}
 	return plan
 }
@@ -1342,7 +1336,7 @@ var importAccountKeys = map[string]bool{
 	// registry 自动派生。
 	"providerProtocolProfileId": true,
 	"type":                      true, "status": true, "credentials": true, "groupId": true, "groupName": true,
-	"proxyRef": true, "proxyProfileId": true, "concurrencyLimit": true, "rpmLimit": true, "priority": true,
+	"concurrencyLimit": true, "rpmLimit": true, "priority": true,
 	"superPriorityEnabled": true, "fallbackEnabled": true, "supportedModels": true,
 	"healthCheckModel": true, "healthCheckEndpointMode": true,
 	"temporaryUnavailableContinuousProbeEnabled": true, "backgroundProbeEnabled": true,
@@ -1350,14 +1344,37 @@ var importAccountKeys = map[string]bool{
 	"accountExpiresAt": true, "availabilitySchedule": true, "notes": true,
 	// B1 断点批（设计 §8 wire schema）：连接集合与健康检查三件套的连接维度入参。
 	"connections": true, "healthCheckConnectionPresetCode": true,
-	// 代理池设计 §8.4 导入协议：账户字段 proxyPoolRef/proxyPoolId 与
-	// proxyRef/proxyProfileId 互斥；只引用已存在且 enabled 的池，缺失/停用
-	// 明确失败（不静默丢绑、不直连）。
+	// 代理池设计 §8.4 导入协议：账户只允许池字段 proxyPoolRef/proxyPoolId，
+	// 只引用已存在且 enabled 的池（缺失/停用明确失败，不静默丢绑、不直连）；
+	// 账户直连代理 proxyRef/proxyProfileId 已退役，出现即逐项失败定制文案
+	// （键不入白名单，由 planImportAccount 显式检测，见 N9）。
 	"proxyPoolRef": true, "proxyPoolId": true,
 }
 
+// accountImportHasRetiredProxyBinding 检测账户行是否携带已退役的直连代理
+// 键（proxyRef / proxyProfileId；含 null、空串与任意值）。显式检测保证
+// 返回定制逐项失败文案，而不是通用未知字段或字段类型报错。
+func accountImportHasRetiredProxyBinding(record map[string]any) bool {
+	_, hasProxyRef := record["proxyRef"]
+	_, hasProxyProfileID := record["proxyProfileId"]
+	return hasProxyRef || hasProxyProfileID
+}
+
+// filterImportRetiredProxyBindingKeys 返回剔除已退役直连代理键的记录视图，
+// 供未知字段校验使用（不修改原始导入数据；定制文案由调用方显式追加）。
+func filterImportRetiredProxyBindingKeys(record map[string]any) map[string]any {
+	filtered := make(map[string]any, len(record))
+	for key, value := range record {
+		if key == "proxyRef" || key == "proxyProfileId" {
+			continue
+		}
+		filtered[key] = value
+	}
+	return filtered
+}
+
 func (s *Service) planImportAccount(ctx context.Context, value any, index int, planCtx *importPlanContext,
-	proxyByRef map[string]*importProxyPlan, groupIDsByKey map[string]string, groupNamesToCreate map[string]ImportGroupCreatePlan,
+	groupIDsByKey map[string]string, groupNamesToCreate map[string]ImportGroupCreatePlan,
 ) (importAccountPlan, error) {
 	plan := importAccountPlan{
 		item: ImportItem{Index: index, Action: ImportActionCreate, Messages: []string{}, Warnings: []string{}},
@@ -1376,7 +1393,14 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 		return plan, nil
 	}
 	messages := &plan.item.Messages
-	appendUnknownImportFields(record, importAccountKeys, "账户配置", messages)
+	if accountImportHasRetiredProxyBinding(record) {
+		source.Push(accountImportProxyProfileRetiredMessage)
+		// 仅校验视图过滤退役键，避免通用未知字段报错重复/取代定制文案；
+		// 原 record 不删改。
+		appendUnknownImportFields(filterImportRetiredProxyBindingKeys(record), importAccountKeys, "账户配置", messages)
+	} else {
+		appendUnknownImportFields(record, importAccountKeys, "账户配置", messages)
+	}
 	source.ref = ImportOptionalTextField(record, "ref", "账户 ref", messages)
 	source.name = ImportOptionalTextField(record, "name", "账户名称", messages)
 	source.providerCode = ImportOptionalTextField(record, "providerCode", "账户 providerCode", messages)
@@ -1406,9 +1430,8 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	}
 	source.groupID = ImportOptionalTextField(record, "groupId", "账户 groupId", messages)
 	source.groupName = ImportOptionalTextField(record, "groupName", "账户 groupName", messages)
-	source.proxyRef = ImportOptionalTextField(record, "proxyRef", "账户 proxyRef", messages)
-	source.proxyProfileID = ImportOptionalTextField(record, "proxyProfileId", "账户 proxyProfileId", messages)
-	// 代理池导入引用（代理池设计 §8.4）：与 proxyRef/proxyProfileId 互斥。
+	// 代理池导入引用（代理池设计 §8.4）：账户仅允许池引用；直连代理旧键
+	// proxyRef/proxyProfileId 已在上方显式拒绝。
 	source.proxyPoolRef = ImportOptionalTextField(record, "proxyPoolRef", "账户 proxyPoolRef", messages)
 	source.proxyPoolID = ImportOptionalTextField(record, "proxyPoolId", "账户 proxyPoolId", messages)
 	source.concurrencyLimit = ImportOptionalPositiveIntegerField(record, "concurrencyLimit", "账户 concurrencyLimit", messages)
@@ -1534,7 +1557,6 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	plan.item.ProviderCode = TextPointerOrNil(source.providerCode)
 	plan.item.GroupName = TextPointerOrNil(source.groupName)
 	plan.item.GroupID = TextPointerOrNil(source.groupID)
-	plan.item.ProxyRef = TextPointerOrNil(source.proxyRef)
 	plan.item.ProxyPoolRef = TextPointerOrNil(source.proxyPoolRef)
 
 	// v4 协议：chat 行必填（一个账户恰好一个协议），面先映射协议族再由
@@ -1615,7 +1637,7 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	if err := s.resolveImportAccountGroup(ctx, &plan, planCtx, groupIDsByKey, groupNamesToCreate); err != nil {
 		return plan, err
 	}
-	if err := s.resolveImportAccountProxy(ctx, &plan, proxyByRef); err != nil {
+	if err := s.resolveImportAccountProxy(ctx, &plan); err != nil {
 		return plan, err
 	}
 	if len(plan.item.Messages) > 0 {
@@ -2053,93 +2075,42 @@ func (s *Service) resolveImportAccountGroup(ctx context.Context, plan *importAcc
 	return nil
 }
 
-// resolveImportAccountProxy mirrors resolveAccountProxyAsync（含代理池引用，
-// 代理池设计 §8.4）：proxyRef/proxyProfileId 与 proxyPoolRef/proxyPoolId 互
-// 斥；池只引用已存在且 enabled 的池，缺失/停用按账户级 message 明确失败，
-// 不静默丢绑、不直连。proxyPoolRef 解析导出侧 "proxy-pool-<id>" 形态。
-func (s *Service) resolveImportAccountProxy(ctx context.Context, plan *importAccountPlan, proxyByRef map[string]*importProxyPlan) error {
+// resolveImportAccountProxy 解析账户代理池引用（代理池设计 §8.4）：账户
+// 只允许 proxyPoolRef/proxyPoolId；直连代理旧键（proxyRef/proxyProfileId）
+// 已由 planImportAccount 显式逐项拒绝定制文案。池只引用已存在且 enabled 的
+// 池，缺失/停用按账户级 message 明确失败，不静默丢绑、不直连。
+// proxyPoolRef 解析导出侧 "proxy-pool-<id>" 形态。
+func (s *Service) resolveImportAccountProxy(ctx context.Context, plan *importAccountPlan) error {
 	source := &plan.source
 	item := &plan.item
-	hasProfileTarget := source.proxyRef != "" || source.proxyProfileID != ""
-	hasPoolTarget := source.proxyPoolRef != "" || source.proxyPoolID != ""
-	if hasProfileTarget && hasPoolTarget {
-		item.Messages = append(item.Messages, "proxyRef/proxyProfileId 与 proxyPoolRef/proxyPoolId 只能填写一个")
+	if source.proxyPoolRef == "" && source.proxyPoolID == "" {
 		return nil
 	}
 	if source.proxyPoolRef != "" && source.proxyPoolID != "" {
 		item.Messages = append(item.Messages, "proxyPoolRef 和 proxyPoolId 只能填写一个")
 		return nil
 	}
-	if hasPoolTarget {
-		requested := source.proxyPoolID
-		if requested == "" {
-			requested = importProxyPoolRefID(source.proxyPoolRef)
-		}
-		if requested == "" {
-			item.Messages = append(item.Messages, "代理池引用无效："+source.proxyPoolRef)
-			return nil
-		}
-		pool, err := s.FindImportPoolByID(ctx, requested)
-		if err != nil {
-			return err
-		}
-		if pool == nil {
-			item.Messages = append(item.Messages, "代理池不存在："+requested)
-			return nil
-		}
-		if !pool.enabled {
-			item.Messages = append(item.Messages, "代理池已停用："+pool.name)
-			return nil
-		}
-		plan.proxyPoolID = pool.id
+	requested := source.proxyPoolID
+	if requested == "" {
+		requested = importProxyPoolRefID(source.proxyPoolRef)
+	}
+	if requested == "" {
+		item.Messages = append(item.Messages, "代理池引用无效："+source.proxyPoolRef)
 		return nil
 	}
-	if source.proxyRef != "" && source.proxyProfileID != "" {
-		item.Messages = append(item.Messages, "proxyRef 和 proxyProfileId 只能填写一个")
-		return nil
-	}
-	if source.proxyProfileID != "" {
-		proxy, err := s.FindImportProxyByID(ctx, source.proxyProfileID)
-		if err != nil {
-			return err
-		}
-		if proxy == nil {
-			item.Messages = append(item.Messages, "代理不存在："+source.proxyProfileID)
-			return nil
-		}
-		if !proxy.enabled {
-			item.Messages = append(item.Messages, "代理已停用："+proxy.name)
-			return nil
-		}
-		plan.proxyProfileID = proxy.id
-		return nil
-	}
-	if source.proxyRef == "" {
-		return nil
-	}
-	if planned, ok := proxyByRef[source.proxyRef]; ok {
-		if planned.item.Action == ImportActionFailed {
-			item.Messages = append(item.Messages, "代理引用不可用："+source.proxyRef)
-		}
-		if planned.item.Action == ImportActionSkip {
-			item.Messages = append(item.Messages, "代理引用未创建："+source.proxyRef)
-		}
-		plan.proxyProfileID = planned.proxyProfileID
-		return nil
-	}
-	proxy, err := s.FindImportProxyByID(ctx, source.proxyRef)
+	pool, err := s.FindImportPoolByID(ctx, requested)
 	if err != nil {
 		return err
 	}
-	if proxy == nil {
-		item.Messages = append(item.Messages, "代理引用不存在："+source.proxyRef)
+	if pool == nil {
+		item.Messages = append(item.Messages, "代理池不存在："+requested)
 		return nil
 	}
-	if !proxy.enabled {
-		item.Messages = append(item.Messages, "代理已停用："+proxy.name)
+	if !pool.enabled {
+		item.Messages = append(item.Messages, "代理池已停用："+pool.name)
 		return nil
 	}
-	plan.proxyProfileID = proxy.id
+	plan.proxyPoolID = pool.id
 	return nil
 }
 
@@ -2345,14 +2316,10 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 		return err
 	}
 
-	// 1. Proxies: create planned rows, reuse on duplicate names, map refs.
-	createdProxyByRef := map[string]string{}
+	// 1. Proxies: create planned rows, reuse on duplicate names. 代理段保留
+	// 形状校验与创建/复用意（导出恒不产出 proxies[]，账户不再消费 proxyRef）。
 	for index := range plan.proxies {
 		proxy := &plan.proxies[index]
-		if proxy.item.Action == ImportActionReuse && proxy.proxyProfileID != "" {
-			createdProxyByRef[proxy.source.ref] = proxy.proxyProfileID
-			continue
-		}
 		if proxy.item.Action != ImportActionCreate {
 			continue
 		}
@@ -2364,7 +2331,6 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 			plan.result.Summary.Proxies.Failed++
 			continue
 		}
-		proxy.proxyProfileID = proxyID
 		proxy.item.ProxyProfileID = &proxyID
 		if reuse {
 			proxy.item.Action = ImportActionReuse
@@ -2374,41 +2340,13 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 		} else {
 			proxy.item.Messages = []string{"已创建代理"}
 		}
-		createdProxyByRef[proxy.source.ref] = proxyID
 	}
 
-	// 2. Proxy refs created during this run resolve onto their accounts
-	//（族成员同样消费族级 proxyRef，必须一起解析）。
+	// 2. Accounts with retired direct-proxy keys already failed in planning;
+	// no proxy ref resolution runs for them.
 	allPlans := importPlanAccountPointers(plan)
-	for _, account := range allPlans {
-		if account.item.Action != ImportActionCreate || account.source.proxyRef == "" || account.proxyProfileID != "" {
-			continue
-		}
-		if proxyID, ok := createdProxyByRef[account.source.proxyRef]; ok {
-			account.proxyProfileID = proxyID
-		}
-	}
 
-	// 3. Accounts whose proxy failed to create fail before any write
-	// (failAccountsWithUnresolvedImportProxy).
-	proxyPlanByRef := map[string]bool{}
-	for index := range plan.proxies {
-		proxyPlanByRef[plan.proxies[index].source.ref] = true
-	}
-	for _, account := range allPlans {
-		if account.item.Action != ImportActionCreate || account.source.proxyRef == "" || account.proxyProfileID != "" {
-			continue
-		}
-		if !proxyPlanByRef[account.source.proxyRef] {
-			continue
-		}
-		account.item.Action = ImportActionFailed
-		account.item.Messages = []string{"代理创建失败，账户未导入：" + account.source.proxyRef}
-		plan.result.Summary.Accounts.Create--
-		plan.result.Summary.Accounts.Failed++
-	}
-
-	// 4. Groups: create planned rows, reuse on duplicate names.
+	// 3. Groups: create planned rows, reuse on duplicate names.
 	for key, group := range plan.groupNamesToCreate {
 		groupID, reuse, err := s.CreateImportGroup(ctx, group, owner, nowISO)
 		if err != nil {
@@ -2435,7 +2373,7 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 		plan.groupIDsByKey[key] = groupID
 	}
 
-	// 5. Accounts: create through the shared create path.
+	// 4. Accounts: create through the shared create path.
 	for index := range plan.accounts {
 		account := &plan.accounts[index]
 		if account.item.Action != ImportActionCreate {
@@ -2445,7 +2383,7 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 		if groupID == "" && account.source.groupName != "" {
 			groupID = plan.groupIDsByKey[accountImportGroupKey(account.source.groupName)]
 		}
-		input := ImportCreateInput(&account.source, groupID, account.proxyProfileID, account.proxyPoolID)
+		input := ImportCreateInput(&account.source, groupID, account.proxyPoolID)
 		createdID, createdStatus, err := s.deps.Writer.CreateAccount(ctx, input, access)
 		if err != nil {
 			// 重名分类（BUG-0294/A15）：Create 已把原始 UNIQUE 冲突预转为
@@ -2482,7 +2420,7 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 		}
 	}
 
-	// 6. Families: parent + members in one transaction; conflict/error rolls
+	// 5. Families: parent + members in one transaction; conflict/error rolls
 	// back the whole family and continues with the next one.
 	s.executeImportFamilyPlan(ctx, plan, access)
 
@@ -2583,7 +2521,7 @@ func (s *Service) CreateImportGroup(ctx context.Context, group ImportGroupCreate
 // status remap (active imports start as pending_test for the initial health
 // check). proxyPoolID 是已解析的池绑定（代理池设计 §8.4，空串 = 无池绑定）；
 // 创建事务按池策略分配粘性租约（reason=initial）。
-func ImportCreateInput(source *NormalizedImportAccount, groupID, proxyProfileID, proxyPoolID string) accountscore.CreateInput {
+func ImportCreateInput(source *NormalizedImportAccount, groupID, proxyPoolID string) accountscore.CreateInput {
 	input := accountscore.CreateInput{
 		ProviderCode:   source.providerCode,
 		Name:           source.name,
@@ -2665,9 +2603,6 @@ func ImportCreateInput(source *NormalizedImportAccount, groupID, proxyProfileID,
 	}
 	if groupID != "" {
 		input.GroupID = &groupID
-	}
-	if proxyProfileID != "" {
-		input.ProxyProfileID = &proxyProfileID
 	}
 	if proxyPoolID != "" {
 		input.ProxyPoolID = &proxyPoolID

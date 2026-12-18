@@ -1,9 +1,9 @@
 package main
 
-// 媒体任务面出站代理消费 chain 级集成测试（与同步 lane 同源的账户绑定代理：
-// 账户配了代理 → 任务面轮询/内容出站走该代理（取消同出口，不再单列）；未配
-// 代理保持直连由既有全量媒体测试回归覆盖（它们不配代理）；档案停用/删除 →
-// 503 代理不可用，绝不静默回落直连）。
+// 媒体任务面出站代理消费 chain 级集成测试（与同步 lane 同源的账户绑定代理池：
+// 账户绑池 → 任务面轮询/内容出站经当前租约成员代理（取消同出口，不再单列）；
+// 无绑定保持直连由既有全量媒体测试回归覆盖（它们不配代理）；池/成员/档案
+// 停用或缺失 → 503 代理不可用，绝不静默回落直连）。
 //
 // 观测拓扑：账户 base_url 直指 mockupstream 引擎，网关与引擎之间插一台本地
 // httptest「代理服务器」（只收绝对 URI 的 HTTP 代理形态请求，逐笔记录
@@ -101,25 +101,33 @@ func newMediaForwardingProxy(t *testing.T) (*mediaProxyHitRecorder, string) {
 
 // seedMediaProxyProfile 种 http 代理档案（proxyuser + AES-GCM 加密密码，覆盖
 // 解密分支；fixture secret 与 MediaJobsSecret/selector 同为 chain-test-secret）
-// 并把账户绑定到该档案，返回档案 id。
+// + 单成员池 + 账户租约并绑定池，返回档案 id。
 func seedMediaProxyProfile(t *testing.T, fixture *chainFixture, accountID, host string, port int, enabled bool) string {
 	t.Helper()
 	proxyPassword, err := accounts.EncryptJSON("chain-test-secret", map[string]any{"password": "proxypass"})
 	if err != nil {
 		t.Fatalf("encrypt proxy password: %v", err)
 	}
-	enabledValue := 1
-	if !enabled {
-		enabledValue = 0
-	}
 	now := "2026-10-16T00:00:00.000Z"
 	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
 		VALUES ('proxy_media', '任务面出口', 'http', ?, ?, 'proxyuser', ?, ?, ?, ?)`),
-		host, port, proxyPassword, enabledValue, now, now); err != nil {
+		host, port, proxyPassword, enabled, now, now); err != nil {
 		t.Fatalf("seed proxy profile: %v", err)
 	}
-	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_media' WHERE id = ?`), accountID); err != nil {
-		t.Fatalf("bind account proxy profile: %v", err)
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+		VALUES ('pool_media', ?, '任务面出口池', 'round_robin', TRUE, ?, ?)`), fixture.systemAccount, now, now); err != nil {
+		t.Fatalf("seed proxy pool: %v", err)
+	}
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_pool_members (pool_id, proxy_profile_id, priority, weight, enabled, created_at, updated_at)
+		VALUES ('pool_media', 'proxy_media', 0, 1, TRUE, ?, ?)`), now, now); err != nil {
+		t.Fatalf("seed proxy pool member: %v", err)
+	}
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_proxy_leases (account_id, pool_id, proxy_profile_id, assignment_reason, assigned_at, updated_at)
+		VALUES (?, 'pool_media', 'proxy_media', 'initial', ?, ?)`), accountID, now, now); err != nil {
+		t.Fatalf("seed account proxy lease: %v", err)
+	}
+	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_pool_id = 'pool_media' WHERE id = ?`), accountID); err != nil {
+		t.Fatalf("bind account proxy pool: %v", err)
 	}
 	return "proxy_media"
 }
@@ -244,10 +252,10 @@ func TestChainMediaJobTaskPlaneConsumesAccountProxy(t *testing.T) {
 	}
 }
 
-// TestChainMediaJobTaskPlaneProxyUnavailableFailsClosed 失败语义：档案停用/
-// 删除后任务面轮询 503「代理不可用」（含档案 id），mock 引擎未收到任何请求
-// （无直连旁路、无回落），media_jobs 行无损坏。创建与首轮轮询在档案启用时
-// 先行完成（经代理），随后逐臂收口。
+// TestChainMediaJobTaskPlaneProxyUnavailableFailsClosed 失败语义：池/成员/
+// 代理档案停用或删除后任务面轮询 503「代理不可用」（含池 id），mock 引擎
+// 未收到任何请求（无直连旁路、无回落），media_jobs 行无损坏。创建与首轮
+// 轮询在池成员档案启用时先行完成（经代理），随后逐臂收口。
 func TestChainMediaJobTaskPlaneProxyUnavailableFailsClosed(t *testing.T) {
 	fixture := newChainFixture(t)
 	mock := platformmock.New()
@@ -273,8 +281,8 @@ func TestChainMediaJobTaskPlaneProxyUnavailableFailsClosed(t *testing.T) {
 	hitsBaseline := len(recorder.snapshot())
 	mockBaseline := len(mock.Requests())
 
-	// 臂 1：档案停用 → 轮询 503 代理不可用（含档案 id），无任何出站。
-	if _, err := fixture.db.Exec(`UPDATE proxy_profiles SET enabled = 0 WHERE id = 'proxy_media'`); err != nil {
+	// 臂 1：池成员档案停用 → 轮询 503 代理不可用（含池 id），无任何出站。
+	if _, err := fixture.db.Exec(`UPDATE proxy_profiles SET enabled = FALSE WHERE id = 'proxy_media'`); err != nil {
 		t.Fatalf("disable proxy profile: %v", err)
 	}
 	response, payload := mediaVideoClientDo(t, server.URL, http.MethodGet, "/v1/video/generations/"+jobID, fixture.apiKeySecret, "", nil)
@@ -283,7 +291,13 @@ func TestChainMediaJobTaskPlaneProxyUnavailableFailsClosed(t *testing.T) {
 	}
 	assertMediaProxyUnavailablePayload(t, payload)
 
-	// 臂 2：档案删除 → 同一失败语义（缺失臂），仍无任何出站。
+	// 臂 2：成员/租约/档案删除 → 同一失败语义（缺失臂），仍无任何出站。
+	if _, err := fixture.db.Exec(`DELETE FROM account_proxy_leases WHERE account_id = 'acc_video_proxy_off'`); err != nil {
+		t.Fatalf("delete proxy lease: %v", err)
+	}
+	if _, err := fixture.db.Exec(`DELETE FROM proxy_pool_members WHERE pool_id = 'pool_media'`); err != nil {
+		t.Fatalf("delete proxy pool member: %v", err)
+	}
 	if _, err := fixture.db.Exec(`DELETE FROM proxy_profiles WHERE id = 'proxy_media'`); err != nil {
 		t.Fatalf("delete proxy profile: %v", err)
 	}
@@ -311,12 +325,12 @@ func TestChainMediaJobTaskPlaneProxyUnavailableFailsClosed(t *testing.T) {
 	}
 }
 
-// assertMediaProxyUnavailablePayload 断言 503 错误信封含「代理不可用」、档案
+// assertMediaProxyUnavailablePayload 断言 503 错误信封含「代理不可用」、池
 // id 与 proxy_unavailable 错误码（不得含代理密码）。
 func assertMediaProxyUnavailablePayload(t *testing.T, payload []byte) {
 	t.Helper()
 	body := string(payload)
-	for _, want := range []string{"代理不可用", "proxy_media", "proxy_unavailable"} {
+	for _, want := range []string{"代理不可用", "pool_media", "proxy_unavailable"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("错误信封缺少 %q: %s", want, body)
 		}

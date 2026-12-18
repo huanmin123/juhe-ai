@@ -23,8 +23,9 @@ type DraftSnapshot struct {
 	ProtocolCode              string `json:"protocolCode,omitempty"`
 	ProtocolVersion           string `json:"protocolVersion,omitempty"`
 	Name                      string `json:"name"`
-	// ProxyProfileID 是表单草稿绑定的代理档案：执行侧解析为出站 ProxyURL，
-	// 缺失时海外上游直连不可达（历史卡死根因）。
+	// ProxyProfileID 是池草稿执行期有效成员快照字段（非账户直连绑定列）：
+	// 执行侧解析为出站 ProxyURL；由网关草稿准备阶段临时选定成员写入，缺失时
+	// 无池绑定/直连（海外上游直连不可达为历史卡死根因）。
 	ProxyProfileID          string                      `json:"proxyProfileId,omitempty"`
 	Credentials             map[string]any              `json:"credentials"`
 	ClientCompatibility     string                      `json:"clientCompatibility"`

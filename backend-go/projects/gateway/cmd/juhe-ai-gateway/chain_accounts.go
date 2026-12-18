@@ -12,7 +12,6 @@ package main
 //   - gateway-dispatch-candidate-window.repository.ts
 //     (listGatewayDispatchCandidateRows + listGatewayDispatchModelCandidateRows
 //     + orderGatewayDispatchCandidateRowsForDispatch + the fresh quality rows),
-//   - proxy.repository.ts (resolveProxyUrlsForProfiles + proxyUrlFromRow),
 //   - openai-endpoint-modes.ts + provider-protocol.ts (runtime endpoint modes).
 //
 // 账户内 API Key 池投影（accountApiKeyEntries / pool isolation /
@@ -197,7 +196,6 @@ type chainCandidateRow struct {
 	ConfigRevision                           sql.NullInt64
 	DispatchRevision                         sql.NullInt64
 	CredentialsEncrypted                     sql.NullString
-	ProxyProfileID                           sql.NullString
 	ProxyPoolID                              sql.NullString
 	CooldownUntil                            sql.NullString
 	LastErrorMessage                         sql.NullString
@@ -245,7 +243,6 @@ type chainCandidateRow struct {
 	ResourceCooldownUntil        sql.NullString
 	ResourceLastErrorCode        sql.NullString
 	ResourceCredentialsEncrypted sql.NullString
-	ResourceProxyProfileID       sql.NullString
 	ResourceProxyPoolID          sql.NullString
 	ResourceConcurrencyLimit     sql.NullInt64
 	ResourceRPMLimit             sql.NullInt64
@@ -287,7 +284,7 @@ var chainCandidateColumns = `group_accounts.account_id,
 			accounts.schedulable, accounts.concurrency_limit, accounts.rpm_limit, accounts.priority, accounts.super_priority_enabled,
 			accounts.fallback_enabled,
 			accounts.config_revision, accounts.dispatch_revision, accounts.credentials_encrypted,
-			accounts.proxy_profile_id, accounts.proxy_pool_id, accounts.cooldown_until, accounts.last_error_message,
+			accounts.proxy_pool_id, accounts.cooldown_until, accounts.last_error_message,
 			accounts.stream_failure_count, accounts.stream_failure_window_started_at,
 			accounts.account_expires_at,
 			COALESCE((SELECT check_model.upstream_model FROM {supportedModels} check_model
@@ -323,7 +320,6 @@ var chainCandidateColumns = `group_accounts.account_id,
 			source_accounts.cooldown_until AS resource_cooldown_until,
 			source_accounts.last_error_code AS resource_last_error_code,
 			source_accounts.credentials_encrypted AS resource_credentials_encrypted,
-			source_accounts.proxy_profile_id AS resource_proxy_profile_id,
 			source_accounts.proxy_pool_id AS resource_proxy_pool_id,
 			source_accounts.concurrency_limit AS resource_concurrency_limit,
 			source_accounts.rpm_limit AS resource_rpm_limit,
@@ -641,33 +637,23 @@ func (s *chainAccountsSelector) assembleOpenAIAccountsForGroupResult(ctx context
 		if err != nil {
 			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
 		}
-		proxyProfileIDs := make([]string, 0, len(batch))
-		poolAccountIDs := make([]string, 0, len(batch))
+		proxyPoolAccountIDs := make([]string, 0, len(batch))
 		for _, item := range batch {
-			profileID, poolID := item.row.effectiveProxyBinding()
-			if profileID != "" {
-				proxyProfileIDs = append(proxyProfileIDs, profileID)
+			if item.row.effectiveProxyPoolID() != "" {
+				proxyPoolAccountIDs = append(proxyPoolAccountIDs, item.row.ID)
 			}
-			if poolID != "" {
-				poolAccountIDs = append(poolAccountIDs, item.row.ID)
-			}
-		}
-		proxyProfiles, err := s.resolveProxyURLsForProfiles(ctx, proxyProfileIDs)
-		if err != nil {
-			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
 		}
 		// 池绑定候选的只读解析（代理池设计 §10.1）：这里只解析当前租约与 URL，
 		// 不写租约；请求时健康门与重分配由 dispatch 准备阶段完成。
 		var proxyTargets map[string]proxyresolve.Target
-		if s.proxyTargets != nil && len(poolAccountIDs) > 0 {
-			proxyTargets, err = s.proxyTargets.ResolveBatch(ctx, poolAccountIDs)
+		if s.proxyTargets != nil && len(proxyPoolAccountIDs) > 0 {
+			proxyTargets, err = s.proxyTargets.ResolveBatch(ctx, proxyPoolAccountIDs)
 			if err != nil {
 				return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
 			}
 		}
 		for _, item := range batch {
 			account, err := s.openAIAccountSecretFromRow(ctx, item.row, groupAccess, item.access, chainSecretOptions{
-				proxyProfiles:       proxyProfiles,
 				proxyTargets:        proxyTargets,
 				supportedModels:     supportedModels,
 				modelMappings:       modelMappings,
@@ -783,7 +769,7 @@ func candidateScanDest(row *chainCandidateRow) []any {
 		&row.Schedulable, &row.ConcurrencyLimit, &row.RPMLimit, &row.Priority, &row.SuperPriorityEnabled,
 		&row.FallbackEnabled,
 		&row.ConfigRevision, &row.DispatchRevision, &row.CredentialsEncrypted,
-		&row.ProxyProfileID, &row.ProxyPoolID, &row.CooldownUntil, &row.LastErrorMessage,
+		&row.ProxyPoolID, &row.CooldownUntil, &row.LastErrorMessage,
 		&row.StreamFailureCount, &row.StreamFailureWindowStartedAt,
 		&row.AccountExpiresAt, &row.HealthCheckModel, &row.HealthCheckEndpointMode, &row.BackgroundProbeDisabled,
 		&row.AuthorizationInstanceSourceAccountID, &row.AuthorizationInstanceAuthorizationID,
@@ -800,7 +786,6 @@ func candidateScanDest(row *chainCandidateRow) []any {
 		&row.ResourceCooldownUntil,
 		&row.ResourceLastErrorCode,
 		&row.ResourceCredentialsEncrypted,
-		&row.ResourceProxyProfileID,
 		&row.ResourceProxyPoolID,
 		&row.ResourceConcurrencyLimit,
 		&row.ResourceRPMLimit,
@@ -1666,16 +1651,6 @@ func (row *chainCandidateRow) resourceAccountID() string {
 	return row.ID
 }
 
-func (row *chainCandidateRow) resourceProxyProfileID() string {
-	if row.ResourceProxyProfileID.Valid && row.ResourceProxyProfileID.String != "" {
-		return row.ResourceProxyProfileID.String
-	}
-	if row.ProxyProfileID.Valid {
-		return row.ProxyProfileID.String
-	}
-	return ""
-}
-
 // isAuthorizationInstance reports whether the row is an authorization
 // instance. Its own proxy_pool_id never participates in target resolution
 // (proxy design §5.2), even when the source account row is missing.
@@ -1691,40 +1666,20 @@ func (row *chainCandidateRow) configuredProxyPoolID() string {
 	return ""
 }
 
-// effectiveProxyBinding applies the §5.2 precedence without mixing the two
-// target kinds:
-//   - source pool wins (a source pool+profile pair is a conflict for the
-//     resolver to reject, not to silently choose);
-//   - otherwise source profile wins;
-//   - authorization instances fall back to their own direct profile and never
-//     to their own pool;
-//   - ordinary accounts prefer their own pool, then their own profile.
-func (row *chainCandidateRow) effectiveProxyBinding() (profileID, poolID string) {
+// effectiveProxyPoolID applies the §5.2 pool precedence:
+//   - authorization instances only use the source account's pool; the
+//     instance's own pool never participates; a source without a pool resolves
+//     to direct (no bindings);
+//   - ordinary accounts use their own pool, otherwise direct.
+func (row *chainCandidateRow) effectiveProxyPoolID() string {
 	sourcePoolID := ""
 	if row.ResourceProxyPoolID.Valid {
 		sourcePoolID = strings.TrimSpace(row.ResourceProxyPoolID.String)
 	}
-	sourceProfileID := ""
-	if row.ResourceProxyProfileID.Valid {
-		sourceProfileID = strings.TrimSpace(row.ResourceProxyProfileID.String)
-	}
-	if sourcePoolID != "" {
-		return "", sourcePoolID
-	}
-	if sourceProfileID != "" {
-		return sourceProfileID, ""
-	}
-	configuredProfileID := ""
-	if row.ProxyProfileID.Valid {
-		configuredProfileID = strings.TrimSpace(row.ProxyProfileID.String)
-	}
 	if row.isAuthorizationInstance() {
-		return configuredProfileID, ""
+		return sourcePoolID
 	}
-	if ownPoolID := row.configuredProxyPoolID(); ownPoolID != "" {
-		return "", ownPoolID
-	}
-	return configuredProfileID, ""
+	return row.configuredProxyPoolID()
 }
 
 // normalizeIdentityFromDriver 用连接驱动列回填 vendor 透传字段（revision 45
@@ -2193,68 +2148,12 @@ func (s *chainAccountsSelector) loadProtocolConnectionsByAccountIds(ctx context.
 	return result, rows.Err()
 }
 
-// chainProxyProfileResolution mirrors ProxyProfileUrlResolution.
+// chainProxyProfileResolution holds the runtime proxy URL / unavailable state
+// for a pool target (ProxyProfileID is the effective member profile id).
 type chainProxyProfileResolution struct {
 	proxyURL     *string
 	unavailable  *bool
 	errorMessage *string
-}
-
-// resolveProxyURLsForProfiles mirrors resolveProxyUrlsForProfiles: the proxy
-// profiles table read with the AES-GCM password decryption; disabled or
-// missing profiles surface the Node unavailable contract (never an error).
-func (s *chainAccountsSelector) resolveProxyURLsForProfiles(ctx context.Context, proxyProfileIDs []string) (map[string]chainProxyProfileResolution, error) {
-	ids := uniqueNonEmpty(proxyProfileIDs)
-	output := map[string]chainProxyProfileResolution{}
-	if len(ids) == 0 {
-		return output, nil
-	}
-	placeholders := strings.TrimRight(strings.Repeat("?, ", len(ids)), ", ")
-	query := fmt.Sprintf(`SELECT id, type, host, port, username, password_encrypted, enabled FROM %s WHERE id IN (%s)`, s.table("proxy_profiles"), placeholders)
-	rows, err := s.db.QueryContext(ctx, s.bind(query), rowsArgs(ids)...)
-	if err != nil {
-		return nil, err
-	}
-	type proxyRow struct {
-		id                string
-		proxyType         string
-		host              string
-		port              int
-		username          sql.NullString
-		passwordEncrypted sql.NullString
-		// proxy_profiles.enabled 在权威 PG DDL 中是 boolean（sqlite 为
-		// INTEGER 0/1）：NullBool 经 database/sql 可扫（int64 0/1 经
-		// driver.Bool 转换），NullInt64 会在 PG 上 bool→int64 扫描失败。
-		enabled sql.NullBool
-	}
-	rowsByID := map[string]*proxyRow{}
-	for rows.Next() {
-		proxy := &proxyRow{}
-		if err := rows.Scan(&proxy.id, &proxy.proxyType, &proxy.host, &proxy.port, &proxy.username, &proxy.passwordEncrypted, &proxy.enabled); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rowsByID[proxy.id] = proxy
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-	for _, id := range ids {
-		proxy := rowsByID[id]
-		if proxy == nil || !proxy.enabled.Valid || !proxy.enabled.Bool {
-			output[id] = chainProxyUnavailable("代理不存在或已停用，请选择一个已启用的代理")
-			continue
-		}
-		url, err := chainProxyURLFromRow(s.secret, proxy.proxyType, proxy.host, proxy.port, proxy.username.String, proxy.passwordEncrypted.String)
-		if err != nil {
-			output[id] = chainProxyUnavailable("代理凭据不可解密，请检查代理配置")
-			continue
-		}
-		output[id] = chainProxyProfileResolution{proxyURL: &url}
-	}
-	return output, nil
 }
 
 func chainProxyUnavailable(message string) chainProxyProfileResolution {
@@ -2262,7 +2161,7 @@ func chainProxyUnavailable(message string) chainProxyProfileResolution {
 	return chainProxyProfileResolution{unavailable: &unavailable, errorMessage: &message}
 }
 
-// chainProxyURLFromRow mirrors proxyUrlFromRow + proxyPassword.
+// chainProxyURLFromRow builds a proxy URL from a proxy_profiles row.
 func chainProxyURLFromRow(secret, proxyType, host string, port int, username, passwordEncrypted string) (string, error) {
 	protocol := proxyType
 	if proxyType == "socks5h" || proxyType == "socks5" {

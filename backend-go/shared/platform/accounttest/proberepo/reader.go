@@ -594,7 +594,7 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
     SELECT a.id, a.system_account_id, a.name, a.status, a.connection_driver_code,
 	  `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_code,
 	  `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_version,
-	      a.config_revision, a.dispatch_revision, a.credentials_encrypted, a.proxy_profile_id,
+	      a.config_revision, a.dispatch_revision, a.credentials_encrypted,
       a.availability_schedule_gate,
       a.authorization_instance_authorization_id, a.authorization_instance_source_account_id,
       a.authorization_instance_owner_system_account_id,
@@ -602,7 +602,7 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 	  `+accountidentity.ProtocolCodeSQL("src.id")+` AS resource_protocol_code,
 	  `+accountidentity.ProtocolVersionSQL("src.id")+` AS resource_protocol_version,
       src.status AS resource_status,
-	      src.credentials_encrypted AS resource_credentials_encrypted, src.proxy_profile_id AS resource_proxy_profile_id,
+	      src.credentials_encrypted AS resource_credentials_encrypted,
 	      COALESCE(a.proxy_pool_id, ''), COALESCE(src.proxy_pool_id, ''),
 	      pool.enabled, lease.proxy_profile_id,
 	      lease_profile.enabled, COALESCE(lease_profile.pool_health_status, 'unknown'),
@@ -626,16 +626,14 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		id, systemID, name, status                sql.NullString
 		vendor, protocolCode, protocolVersion     sql.NullString
 		credentials                               sql.NullString
-		proxyProfileID                            sql.NullString
 		availabilityScheduleGate                  sql.NullInt64
 		authzID, sourceID, authzOwner             sql.NullString
 		resourceAccountID, resourceVendor         sql.NullString
 		resourceProtocol, resourceProtocolVersion sql.NullString
 		resourceStatus                            sql.NullString
 		resourceCredentials                       sql.NullString
-		resourceProxyProfileID                    sql.NullString
 		proxyPoolID, resourceProxyPoolID          sql.NullString
-		leaseProxyProfileID                       sql.NullString
+		leaseMemberProfileID                      sql.NullString
 		leaseProxyHealth                          sql.NullString
 		proxyPoolEnabled, leaseProxyEnabled       sql.NullBool
 		leaseMemberEnabled                        sql.NullBool
@@ -645,13 +643,13 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 	row := s.db.QueryRowContext(ctx, s.bind(query), accountID)
 	if err := row.Scan(&id, &systemID, &name, &status, &vendor,
 		&protocolCode, &protocolVersion,
-		&configRevision, &dispatchRevision, &credentials, &proxyProfileID, &availabilityScheduleGate,
+		&configRevision, &dispatchRevision, &credentials, &availabilityScheduleGate,
 		&authzID, &sourceID, &authzOwner,
 		&resourceAccountID, &resourceVendor,
 		&resourceProtocol, &resourceProtocolVersion,
 		&resourceStatus,
-		&resourceCredentials, &resourceProxyProfileID,
-		&proxyPoolID, &resourceProxyPoolID, &proxyPoolEnabled, &leaseProxyProfileID,
+		&resourceCredentials,
+		&proxyPoolID, &resourceProxyPoolID, &proxyPoolEnabled, &leaseMemberProfileID,
 		&leaseProxyEnabled, &leaseProxyHealth, &leaseMemberEnabled, &leaseProxyStreak); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -698,28 +696,19 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 	if err != nil {
 		return nil, nil
 	}
-	// 有效代理目标（代理池设计 §5.2/§7.5）：source pool > source profile >
-	// 实例自身 direct profile；实例自身 pool 不参与。池绑定只使用已固化租约
-	// 成员；池停用/租约缺失/成员不可分配时该探针明确失败，不直连。
+	// 有效代理目标（代理池设计 §5.2/§7.5）：授权实例只认 source 池，无绑定=
+	// 直连；普通账户用自身池。池绑定只使用已固化租约成员；池停用/租约缺失/
+	// 成员不可分配时该探针明确失败，不直连。
 	effectivePoolID := proxyPoolID.String
 	if resourceAccountID.String != "" {
 		effectivePoolID = resourceProxyPoolID.String
 	}
-	if strings.TrimSpace(effectivePoolID) != "" {
-		configuredProfile := proxyProfileID.String
-		if resourceAccountID.String != "" {
-			configuredProfile = resourceProxyProfileID.String
-		}
-		if strings.TrimSpace(configuredProfile) != "" {
-			return nil, fmt.Errorf("账户 %s 代理与代理池同时绑定（数据损坏），探针不直连", id.String)
-		}
-	}
-	resolvedProxyProfileID := ""
+	effectiveMemberProfileID := ""
 	if strings.TrimSpace(effectivePoolID) != "" {
 		if !proxyPoolEnabled.Valid || !proxyPoolEnabled.Bool {
 			return nil, fmt.Errorf("账户 %s 代理池不存在或已停用，探针不直连", id.String)
 		}
-		if !leaseProxyProfileID.Valid || strings.TrimSpace(leaseProxyProfileID.String) == "" {
+		if !leaseMemberProfileID.Valid || strings.TrimSpace(leaseMemberProfileID.String) == "" {
 			return nil, fmt.Errorf("账户 %s 代理池租约不可用，探针不直连", id.String)
 		}
 		if !leaseProxyEnabled.Valid || !leaseProxyEnabled.Bool ||
@@ -728,13 +717,9 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 			strings.EqualFold(strings.TrimSpace(leaseProxyHealth.String), "dead") {
 			return nil, fmt.Errorf("账户 %s 代理池成员不可分配，探针不直连", id.String)
 		}
-		resolvedProxyProfileID = strings.TrimSpace(leaseProxyProfileID.String)
-	} else if resourceAccountID.String != "" && strings.TrimSpace(resourceProxyProfileID.String) != "" {
-		resolvedProxyProfileID = strings.TrimSpace(resourceProxyProfileID.String)
-	} else {
-		resolvedProxyProfileID = strings.TrimSpace(proxyProfileID.String)
+		effectiveMemberProfileID = strings.TrimSpace(leaseMemberProfileID.String)
 	}
-	proxyURL, err := s.loadProxyURL(ctx, resolvedProxyProfileID)
+	proxyURL, err := s.loadProxyURL(ctx, effectiveMemberProfileID)
 	if err != nil {
 		return nil, err
 	}

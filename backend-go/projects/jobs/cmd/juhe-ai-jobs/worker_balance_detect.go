@@ -251,7 +251,6 @@ type balanceDetectionRow struct {
 	configRevision  int64
 	credentials     string
 	nextRefreshAt   *time.Time
-	proxyProfileID  sql.NullString
 	proxyPoolID     sql.NullString
 }
 
@@ -360,7 +359,7 @@ func (r *balanceDetectRuntime) ListDueCandidates(ctx context.Context, limit int)
 		dueGTSQL, dueGTArg := balanceDueCompare(">", cursorText)
 		dueEQSQL, dueEQArg := balanceDueCompare("=", cursorText)
 		query := fmt.Sprintf(`
-      SELECT id, system_account_id, dispatch_revision, config_revision, credentials_encrypted, balance_query_next_refresh_at, proxy_profile_id, COALESCE(proxy_pool_id, '')
+      SELECT id, system_account_id, dispatch_revision, config_revision, credentials_encrypted, balance_query_next_refresh_at, COALESCE(proxy_pool_id, '')
       FROM %s
       WHERE balance_query_next_refresh_at IS NOT NULL
         AND %s <= ?
@@ -383,7 +382,7 @@ func (r *balanceDetectRuntime) ListDueCandidates(ctx context.Context, limit int)
 				credentials        sql.NullString
 				dueRaw             any
 			)
-			if err := rows.Scan(&id, &systemID, &dispatch, &revision, &credentials, &dueRaw, &row.proxyProfileID, &row.proxyPoolID); err != nil {
+			if err := rows.Scan(&id, &systemID, &dispatch, &revision, &credentials, &dueRaw, &row.proxyPoolID); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -447,7 +446,6 @@ func (r *balanceDetectRuntime) ListDueCandidates(ctx context.Context, limit int)
 				InputVersion:    row.dispatchVersion,
 				ConfigRevision:  row.configRevision,
 				NextRefreshAt:   ptrString(next),
-				ProxyProfileID:  row.proxyProfileID.String,
 				ProxyPoolID:     row.proxyPoolID.String,
 			}
 			if target, hasTarget := proxyTargets[row.id]; hasTarget {
@@ -841,17 +839,12 @@ func (r *balanceDetectRuntime) buildQueryInput(ctx context.Context, candidate op
 		providerCode, credentialsText string
 	)
 	query := fmt.Sprintf(`
-      SELECT COALESCE(a.connection_driver_code, ''), a.credentials_encrypted, p.id, p.type, p.host, p.port, p.username, p.password_encrypted
+      SELECT COALESCE(a.connection_driver_code, ''), a.credentials_encrypted
       FROM %s a
-      LEFT JOIN %s p ON p.id = a.proxy_profile_id
       WHERE a.id = ? AND a.deleted_at IS NULL
-    `, r.business.table("accounts"), r.business.table("proxy_profiles"))
-	var (
-		proxyID, proxyKind, proxyHost, proxyUser, proxyPassword sql.NullString
-		proxyPort                                               sql.NullInt64
-	)
+    `, r.business.table("accounts"))
 	if err := r.business.db.QueryRowContext(ctx, query, textParam(candidate.ID)).
-		Scan(&providerCode, &credentialsText, &proxyID, &proxyKind, &proxyHost, &proxyPort, &proxyUser, &proxyPassword); err != nil {
+		Scan(&providerCode, &credentialsText); err != nil {
 		return accountbalance.Input{}, fmt.Errorf("读取余额探测账户失败: %w", err)
 	}
 	credentials := r.cachedCredentials(candidate.ID, credentialsText)
@@ -888,12 +881,12 @@ func (r *balanceDetectRuntime) buildQueryInput(ctx context.Context, candidate op
 			IntervalMinutes:         config.IntervalMinutes,
 			PreferredBuiltinAdapter: accountbalance.Adapter(config.PreferredBuiltinAdapter),
 		},
-		// 执行核据此打快照 inputDigest（BUG-0286）：换绑代理必须立即失效。
-		ProxyProfileID: strings.TrimSpace(candidate.ProxyProfileID),
-		APIKey:         accountbalance.CredentialEnvelope{Kind: "api_key", Ciphertext: credentialsText},
-		Trigger:        accountbalance.TriggerFirstProbe,
-		IssuedAt:       now,
-		ExpiresAt:      now.Add(balanceDetectInputTTL),
+		// 执行核据此打快照 inputDigest（BUG-0286）：池/有效成员段随池绑定
+		// 候选设置，无池绑定保持空串（直连）。
+		APIKey:    accountbalance.CredentialEnvelope{Kind: "api_key", Ciphertext: credentialsText},
+		Trigger:   accountbalance.TriggerFirstProbe,
+		IssuedAt:  now,
+		ExpiresAt: now.Add(balanceDetectInputTTL),
 	}
 	if candidate.NextRefreshAt != nil {
 		parsed, err := parseBalanceInstant(*candidate.NextRefreshAt)
@@ -915,7 +908,8 @@ func (r *balanceDetectRuntime) buildQueryInput(ctx context.Context, candidate op
 		if err != nil {
 			return accountbalance.Input{}, err
 		}
-		input.ProxyProfileID = balancePoolProxyIdentity(poolID, memberID)
+		input.ProxyPoolID = poolID
+		input.ProxyMemberProfileID = memberID
 		proxy, err := r.proxyEnvelope(member.id, member.kind, member.host, member.port, member.user, member.password)
 		if err != nil {
 			return accountbalance.Input{}, err
@@ -923,14 +917,7 @@ func (r *balanceDetectRuntime) buildQueryInput(ctx context.Context, candidate op
 		input.Proxy = proxy
 		return input, nil
 	}
-	// 直接代理/未绑定保持既有语义：配置档案行原样构造出站信封。
-	if strings.TrimSpace(candidate.ProxyProfileID) != "" && proxyHost.Valid {
-		proxy, err := r.proxyEnvelope(proxyID.String, proxyKind.String, proxyHost.String, proxyPort.Int64, proxyUser.String, proxyPassword.String)
-		if err != nil {
-			return accountbalance.Input{}, err
-		}
-		input.Proxy = proxy
-	}
+	// 无池绑定 = 直连：代理信封与摘要池/成员段均保持空。
 	return input, nil
 }
 
@@ -963,15 +950,6 @@ func (r *balanceDetectRuntime) loadBalanceProxyProfile(ctx context.Context, prof
 		return balanceProxyProfileRow{}, fmt.Errorf("读取代理池成员代理档案失败: %w", err)
 	}
 	return row, nil
-}
-
-// balancePoolProxyIdentity 生成余额输入身份摘要的代理槽值（代理池设计
-// §10.3）：池绑定 = "pool:<poolID>:<有效成员档案 ID>"，租约迁移（成员变化）
-// 与换绑池都改变摘要；gateway 读端（LoadBalanceInputDigests /
-// balance_subdomain_bridge）必须产出同一槽值。直接代理保持配置档案 ID，
-// 未绑定保持空串。
-func balancePoolProxyIdentity(poolID, memberProfileID string) string {
-	return "pool:" + strings.TrimSpace(poolID) + ":" + strings.TrimSpace(memberProfileID)
 }
 
 func (r *balanceDetectRuntime) cachedCredentials(accountID, envelopeText string) map[string]any {

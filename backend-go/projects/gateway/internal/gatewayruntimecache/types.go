@@ -365,9 +365,9 @@ type OpenAIAccountSecret struct {
 	CredentialSourceAccountID *string               `json:"credentialSourceAccountId,omitempty"`
 	ProxyProfileID            *string               `json:"proxyProfileId,omitempty"`
 	// ProxyPoolID / ProxyMemberProfileID 是池绑定账户的运行态判别与有效成员
-	// （代理池设计 §10.1）：池绑定账户的 ProxyProfileID 为有效成员档案；直接
-	// 代理账户两字段为空。ProxyPoolID 非空触发 dispatch 准备阶段的请求时健康门
-	// 与租约修复。
+	// （代理池设计 §10.1）：ProxyProfileID 语义为有效成员档案 id（池绑定账户
+	// 写入；无绑定直连账户为空）。ProxyPoolID 非空触发 dispatch 准备阶段的请求时
+	// 健康门与租约修复。
 	ProxyPoolID                  *string        `json:"proxyPoolId,omitempty"`
 	ProxyMemberProfileID         *string        `json:"proxyMemberProfileId,omitempty"`
 	ProxyURL                     *string        `json:"proxyUrl,omitempty"`

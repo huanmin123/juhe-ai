@@ -161,6 +161,7 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 		env.exec(t, `UPDATE accounts SET health_check_supported_model_id = ? WHERE id = ?`, checkModelID, target.AccountID)
 	}
 	// 凭据覆盖：错误处理规则 + 响应检查规则 + 服务等级清除。
+	seedProxyPoolFixture(t, env, adminID, "prof-w14b", "w14b-proxy", true, "", "pool-w14b", "w14b-pool", "round_robin", true, true, 0, 1)
 	w14bRefreshTargets(t, env, targets)
 	result, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
@@ -173,10 +174,10 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 				"enabled": true, "name": "r", "priority": float64(1), "action": "observe",
 				"match": map[string]any{"outputTextIncludes": []any{"err"}},
 			}}),
-			"serviceTierOverride":    field("serviceTierOverride", nil),
-			"notes":                  field("notes", nil),
-			"accountExpiresAt":       field("accountExpiresAt", "2027-01-01T00:00:00Z"),
-			"proxyProfileId":         field("proxyProfileId", "proxy-w14b"),
+			"serviceTierOverride": field("serviceTierOverride", nil),
+			"notes":               field("notes", nil),
+			"accountExpiresAt":    field("accountExpiresAt", "2027-01-01T00:00:00Z"),
+			"proxyPoolId":         field("proxyPoolId", "pool-w14b"),
 		},
 	}, scope)
 	if err != nil {
@@ -185,8 +186,8 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 	if len(result.Items) != 2 {
 		t.Fatalf("批量结果数不符：%+v", result.Items)
 	}
-	if got := env.count(t, `SELECT COUNT(*) FROM accounts WHERE proxy_profile_id = 'proxy-w14b'`); got != 2 {
-		t.Fatalf("代理解析应落库：%d", got)
+	if got := env.count(t, `SELECT COUNT(*) FROM accounts WHERE proxy_pool_id = 'pool-w14b'`); got != 2 {
+		t.Fatalf("代理池解析应落库：%d", got)
 	}
 	if got := env.count(t, `SELECT COUNT(*) FROM accounts WHERE account_expires_at IS NOT NULL`); got != 2 {
 		t.Fatalf("过期时间应落库：%d", got)
@@ -215,30 +216,37 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 		}
 	}
 
-	// 代理解析清空 + 无效代理（不存在/停用）臂。
+	// 代理池解析清空 + 无效池（不存在/停用）臂 + 退役直接代理键拒绝。
 	w14bRefreshTargets(t, env, targets)
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
-		Updates: map[string]BatchUpdateField{"proxyProfileId": field("proxyProfileId", nil)},
+		Updates: map[string]BatchUpdateField{"proxyPoolId": field("proxyPoolId", nil)},
 	}, scope); err != nil {
-		t.Fatalf("清空代理应成功：%v", err)
+		t.Fatalf("清空代理池应成功：%v", err)
 	}
 	w14bRefreshTargets(t, env, targets)
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
-		Updates: map[string]BatchUpdateField{"proxyProfileId": field("proxyProfileId", "proxy-missing")},
-	}, scope); err == nil || !strings.Contains(err.Error(), "代理不存在或已停用") {
-		t.Fatalf("缺失代理应拒绝：%v", err)
+		Updates: map[string]BatchUpdateField{"proxyProfileId": field("proxyProfileId", "prof-w14b")},
+	}, scope); err == nil || !strings.Contains(err.Error(), "账户仅支持绑定代理池（proxyPoolId）") {
+		t.Fatalf("退役 proxyProfileId 应定制拒绝：%v", err)
 	}
-	env.exec(t, `UPDATE proxy_profiles SET enabled = false WHERE id = 'proxy-w14b'`)
 	w14bRefreshTargets(t, env, targets)
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
-		Updates: map[string]BatchUpdateField{"proxyProfileId": field("proxyProfileId", "proxy-w14b")},
-	}, scope); err == nil || !strings.Contains(err.Error(), "代理不存在或已停用") {
-		t.Fatalf("停用代理应拒绝：%v", err)
+		Updates: map[string]BatchUpdateField{"proxyPoolId": field("proxyPoolId", "pool-missing")},
+	}, scope); err == nil || !strings.Contains(err.Error(), "代理池不存在") {
+		t.Fatalf("缺失代理池应拒绝：%v", err)
 	}
-	env.exec(t, `UPDATE proxy_profiles SET enabled = true WHERE id = 'proxy-w14b'`)
+	env.exec(t, `UPDATE proxy_pools SET enabled = false WHERE id = 'pool-w14b'`)
+	w14bRefreshTargets(t, env, targets)
+	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
+		Targets: targets,
+		Updates: map[string]BatchUpdateField{"proxyPoolId": field("proxyPoolId", "pool-w14b")},
+	}, scope); err == nil || !strings.Contains(err.Error(), "代理池已停用") {
+		t.Fatalf("停用代理池应拒绝：%v", err)
+	}
+	env.exec(t, `UPDATE proxy_pools SET enabled = true WHERE id = 'pool-w14b'`)
 
 	// 凭据覆盖字段传非法值臂（端点形态已自动派生，不再作为批量覆盖字段）。
 	w14bRefreshTargets(t, env, targets)

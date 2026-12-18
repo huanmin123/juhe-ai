@@ -1,15 +1,19 @@
 package proxyprofiles
 
-// Read half of the proxy family: paged admin list plus the shared /options
-// endpoint (Node listProxiesPageAsync / listProxyOptionsAsync).
+// Read half of the proxy family: paged admin list（含所属代理池投影）plus the
+// option merge helpers shared with the pool-only /options store
+// (pool_options.go；D3 profile arm 已退役).
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 )
 
 // ListPage mirrors listProxiesPageAsync: pageSize 1..200 (default 20), page
 // bounded by the 1001-row window, keyword prefix filter, updated_at DESC.
+// D1: every list item carries pools: [{id,name,enabled}] aggregated by pool
+// name; pageSize+1 and keyword only concern the profile name.
 func (s *Store) ListPage(ctx context.Context, page, pageSize int, keyword string) (ListResult, error) {
 	pageSize = clampInt(pageSize, 1, 200)
 	maxPage := (1001 - 1) / pageSize
@@ -55,6 +59,19 @@ func (s *Store) ListPage(ctx context.Context, page, pageSize int, keyword string
 		profiles = profiles[:pageSize]
 		hasMore = true
 	}
+	if len(profiles) > 0 {
+		profileIDs := make([]string, len(profiles))
+		for index := range profiles {
+			profileIDs[index] = profiles[index].ID
+		}
+		poolsByProfile, poolErr := s.loadPoolSummaries(ctx, s.db, profileIDs)
+		if poolErr != nil {
+			return ListResult{}, poolErr
+		}
+		for index := range profiles {
+			profiles[index].Pools = poolSummariesFor(poolsByProfile, profiles[index].ID)
+		}
+	}
 	total := (page-1)*pageSize + len(profiles)
 	if hasMore {
 		total++
@@ -68,70 +85,64 @@ func (s *Store) ListPage(ctx context.Context, page, pageSize int, keyword string
 	}, nil
 }
 
-// ListOptions mirrors listProxyOptionsAsync: enabled profiles matching the
-// keyword window plus the explicitly selected ids, merged name-ordered.
-func (s *Store) ListOptions(ctx context.Context, keyword string, limit int, selectedIds []string) ([]OptionSummary, error) {
-	merged, err := s.profileOptionRows(ctx, keyword, limit, selectedIds)
-	if err != nil {
-		return nil, err
-	}
-	return optionSummaries(merged), nil
+// rowsQuerier abstracts the query entry shared by *sql.DB and *sql.Tx for
+// multi-row reads.
+type rowsQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// profileOptionRows merges the enabled-profile keyword window with the
-// explicitly selected ids (§8.2 profile kind arm of the shared dropdown).
-func (s *Store) profileOptionRows(ctx context.Context, keyword string, limit int, selectedIds []string) ([]optionRow, error) {
-	keyword = strings.TrimSpace(keyword)
-	if limit < 1 {
-		limit = 1
+// loadPoolSummaries aggregates the profile's 所属代理池 rows ordered by pool
+// name (D1). Disabled pools stay visible (existence is the bind gate), and the
+// projection never leaks host/port/credentials.
+func (s *Store) loadPoolSummaries(ctx context.Context, querier rowsQuerier, profileIDs []string) (map[string][]PoolSummary, error) {
+	out := map[string][]PoolSummary{}
+	if len(profileIDs) == 0 {
+		return out, nil
 	}
-	if limit > 50 {
-		limit = 50
-	}
-	keywordClause := ""
-	params := []any{}
-	if keyword != "" {
-		keywordClause = " AND " + s.keywordFilter()
-		params = s.keywordFilterParams(keyword)
-	}
-	windowQuery := `
-		SELECT ` + s.optionSelectColumns() + `
-		FROM ` + s.table("proxy_profiles") + `
-		WHERE ` + s.enabledFilter() + keywordClause + `
-		ORDER BY name ASC, updated_at DESC, id ASC
-		LIMIT ?`
-	rows, err := s.db.QueryContext(ctx, s.bind(windowQuery), append(params, limit)...)
+	query := `
+		SELECT m.proxy_profile_id, p.id, p.name, p.enabled
+		FROM ` + s.table("proxy_pool_members") + ` m
+		JOIN ` + s.table("proxy_pools") + ` p ON p.id = m.pool_id
+		WHERE m.proxy_profile_id IN (` + placeholders(len(profileIDs)) + `)
+		ORDER BY p.name ASC, p.id ASC`
+	rows, err := querier.QueryContext(ctx, s.bind(query), idsToAny(profileIDs)...)
 	if err != nil {
 		return nil, err
 	}
-	windowRows, err := scanOptionRows(rows)
+	defer rows.Close()
+	for rows.Next() {
+		var profileID, poolID, poolName string
+		var enabled any
+		if err := rows.Scan(&profileID, &poolID, &poolName, &enabled); err != nil {
+			return nil, err
+		}
+		out[profileID] = append(out[profileID], PoolSummary{ID: poolID, Name: poolName, Enabled: boolFromValue(enabled)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) loadProfilePools(ctx context.Context, querier rowsQuerier, profileID string) ([]PoolSummary, error) {
+	poolsByProfile, err := s.loadPoolSummaries(ctx, querier, []string{profileID})
 	if err != nil {
 		return nil, err
 	}
-	selectedRows := []optionRow{}
-	if len(selectedIds) > 0 {
-		selectedQuery := `
-			SELECT ` + s.optionSelectColumns() + `
-			FROM ` + s.table("proxy_profiles") + `
-			WHERE ` + s.enabledFilter() + ` AND id IN (` + placeholders(len(selectedIds)) + `)
-			ORDER BY name ASC, updated_at DESC, id ASC`
-		selectedQueryRows, err := s.db.QueryContext(ctx, s.bind(selectedQuery), idsToAny(selectedIds)...)
-		if err != nil {
-			return nil, err
-		}
-		selectedRows, err = scanOptionRows(selectedQueryRows)
-		if err != nil {
-			return nil, err
-		}
+	return poolSummariesFor(poolsByProfile, profileID), nil
+}
+
+func poolSummariesFor(poolsByProfile map[string][]PoolSummary, profileID string) []PoolSummary {
+	if pools, ok := poolsByProfile[profileID]; ok && pools != nil {
+		return pools
 	}
-	return mergeOptionRows(windowRows, selectedRows), nil
+	return []PoolSummary{}
 }
 
 type optionRow struct {
 	id        string
 	name      string
-	kind      string
-	typeCode  string
+	enabled   bool
 	updatedAt string
 	// Pool-kind extras (proxy_pools join counts); zero on profile rows.
 	memberCount           int
@@ -144,23 +155,6 @@ type rowScanner interface {
 	Scan(dest ...any) error
 	Close() error
 	Err() error
-}
-
-func scanOptionRows(rows rowScanner) ([]optionRow, error) {
-	defer rows.Close()
-	out := []optionRow{}
-	for rows.Next() {
-		var (
-			id, name, typeCode string
-			enabled            any
-			updatedAt          string
-		)
-		if err := rows.Scan(&id, &name, &typeCode, &enabled, &updatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, optionRow{id: id, name: name, kind: OptionKindProfile, typeCode: typeCode, updatedAt: updatedAt})
-	}
-	return out, rows.Err()
 }
 
 // mergeOptionRows dedupes by id keeping the later (selected) row's payload
@@ -184,7 +178,7 @@ func mergeOptionRows(windowRows, selectedRows []optionRow) []optionRow {
 }
 
 // sortMergedOptionRows is the stable name ASC -> updated_at DESC -> id ASC
-// insertion sort shared by the profile merge and the §8.2 cross-kind merge.
+// insertion sort shared by the pool option merge.
 func sortMergedOptionRows(rows []optionRow) {
 	for i := 1; i < len(rows); i++ {
 		for j := i; j > 0; j-- {
@@ -208,34 +202,23 @@ func sortMergedOptionRows(rows []optionRow) {
 	}
 }
 
-// optionSummaries projects merged rows onto the wire shape (§8.2): kind
-// discriminator on every item, pool counts only on pool items.
+// optionSummaries projects merged pool rows onto the wire shape (§8.2 D3):
+// kind:'pool' with id/name/kind/enabled/memberCount/assignableMemberCount.
 func optionSummaries(rows []optionRow) []OptionSummary {
 	options := make([]OptionSummary, 0, len(rows))
 	for _, row := range rows {
-		summary := OptionSummary{
-			ID:      row.id,
-			Name:    row.name,
-			Kind:    row.kind,
-			Type:    row.typeCode,
-			Enabled: true,
-		}
-		if row.kind == OptionKindPool {
-			summary.Type = ""
-			memberCount := row.memberCount
-			assignable := row.assignableMemberCount
-			summary.MemberCount = &memberCount
-			summary.AssignableMemberCount = &assignable
-		}
-		options = append(options, summary)
+		memberCount := row.memberCount
+		assignable := row.assignableMemberCount
+		options = append(options, OptionSummary{
+			ID:                    row.id,
+			Name:                  row.name,
+			Kind:                  OptionKindPool,
+			Enabled:               row.enabled,
+			MemberCount:           &memberCount,
+			AssignableMemberCount: &assignable,
+		})
 	}
 	return options
-}
-
-// mergeProxyOptionRows mirrors mergeProxyOptionRows: enabled-only, name ASC,
-// updated_at DESC, id ASC.
-func mergeProxyOptionRows(windowRows, selectedRows []optionRow) []OptionSummary {
-	return optionSummaries(mergeOptionRows(windowRows, selectedRows))
 }
 
 func clampInt(value, minValue, maxValue int) int {
@@ -246,13 +229,6 @@ func clampInt(value, minValue, maxValue int) int {
 		return maxValue
 	}
 	return value
-}
-
-// enabledFilter renders the enabled predicate: PG stores
-// `enabled boolean` (Node listProxyOptionsAsync proxy.repository.ts:263,273
-// uses `enabled = true`).
-func (s *Store) enabledFilter() string {
-	return "enabled = true"
 }
 
 // keywordFilter renders the name prefix window per dialect (Node
@@ -281,15 +257,6 @@ func (s *Store) summarySelectColumns() string {
 	return `id, name, description, type, host, port, username, enabled, test_status,
 			latency_ms, outbound_ip, outbound_region, last_test_message,
 			to_char(last_tested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS last_tested_at,
-			to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at`
-}
-
-// optionSelectColumns renders the options projection (Node
-// listProxyOptionsAsync proxy.repository.ts:261-265): PG textifies updated_at
-// with the same US pattern used for the summary revision so the option merge
-// ordering keeps comparing UTC text.
-func (s *Store) optionSelectColumns() string {
-	return `id, name, type, enabled,
 			to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at`
 }
 

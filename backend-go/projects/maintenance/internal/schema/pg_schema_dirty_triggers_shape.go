@@ -18,6 +18,10 @@ import "strings"
 //     vendor_code，原文 ROW 比较同步去引用；revision 46 起 fresh 建表无
 //     account_api_key_runtime_states，原文同步去 key 池触发器与函数，fresh 库
 //     bootstrap 形状与 digest 不变）；
+//   - account_type 缺席且 accounts 直连代理绑定列缺席（revision 51 删列后
+//     的目标形状）：执行 DirtyTriggersStatementRev51SQL（在 Rev46 文本基础
+//     上去掉直连列引用）；该臂必须先于 rev46 臂判定，否则 rev51 后仍命中
+//     rev46 臂装回引用已删列的文本；
 //   - account_type 缺席、vendor_code 缺席且 key 池运行态表缺席（revision 46
 //     删表后的目标形状，fresh 库 upgrade 路径同形状）：执行
 //     DirtyTriggersStatementRev46SQL（无 key 池触发器与函数，臂内附带卸载
@@ -645,6 +649,20 @@ BEGIN
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
       AND column_name = 'account_type'
+  ) THEN
+`
+
+// DirtyTriggersShapeGuardRev51Head 是 DO 块中 revision 51 臂的判定头：
+// account_type 缺席且 accounts 直连代理绑定列缺席（revision 51 已 DROP）时
+// 安装 DirtyTriggersStatementRev51SQL。判定必须先于 rev46 臂——rev46 臂仅
+// 探 vendor_code 缺席与 key 池运行态表缺席，rev51 后两者同样成立，若先落
+// rev46 臂会把仍引用已删直连列的文本装回库。导出供迁移包 guard 顺序测试
+// 定位。
+const DirtyTriggersShapeGuardRev51Head = `
+  ELSIF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
+      AND column_name = 'proxy_profile_id'
   ) THEN
 `
 
@@ -1359,3 +1377,14 @@ var DirtyTriggersStatementRev46SQL = strings.ReplaceAll(
 		dirtyTriggersStatementRev46RuntimeFunctionBlock, ""),
 	dirtyTriggersStatementRev46RuntimeTriggerBlock, "") +
 	"DROP FUNCTION IF EXISTS juhe_business.account_list_availability_runtime_state_dirty_trigger();\n"
+
+// DirtyTriggersStatementRev51SQL 是 revision 51（直连代理绑定列退役）目标
+// 形状的账户列表可用性脏标记触发器组最终文本：与 Rev46SQL 相比去掉
+// accounts 直连代理绑定列在两段 ROW() 比较中的引用（列已 DROP，连接目标
+// 仅由 proxy_pool_id 承载）。由 Rev46SQL 单点运行时派生（删除两行 ROW 比较），
+// 杜绝长文本手工漂移；rev51 臂（直连列缺席）安装本文本。不得与
+// Rev46SQL/Rev45SQL/Rev39SQL/LegacySQL 互相同步。
+var DirtyTriggersStatementRev51SQL = strings.ReplaceAll(
+	strings.ReplaceAll(DirtyTriggersStatementRev46SQL,
+		"\n    new_accounts.proxy_profile_id,\n", "\n"),
+	"\n    old_accounts.proxy_profile_id,\n", "\n")

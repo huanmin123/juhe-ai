@@ -154,12 +154,11 @@ func newGatewayBalanceOwnerID() string {
 	return "gateway-manual-" + hex.EncodeToString(buf)
 }
 
-// resolveProxyURLEnvelope 复用 J2 代理解析语义（socks5 → socks5h 远程 DNS，
-// 对齐 jobs worker_balance_detect.go proxyEnvelope）：按 profile ID 读取
-// proxy_profiles 行并封成 proxy_url envelope。profile 不存在或 proxyID 为空
-// 返回 (nil, nil)（直连）。
-func resolveProxyURLEnvelope(ctx context.Context, db *sql.DB, secret, proxyProfileID string) (*accountbalance.CredentialEnvelope, error) {
-	profileID := strings.TrimSpace(proxyProfileID)
+// resolveProxyURLEnvelope 解析草稿有效成员档案的出站代理信封（池草稿临时选定
+// 成员的有效成员快照；非直连单代理绑定）。profile 不存在或已停用时显式报错
+// （fail closed，不静默回落直连）；空 profileID 返回 (nil, nil)（无绑定直连）。
+func resolveProxyURLEnvelope(ctx context.Context, db *sql.DB, secret, memberProfileID string) (*accountbalance.CredentialEnvelope, error) {
+	profileID := strings.TrimSpace(memberProfileID)
 	if profileID == "" {
 		return nil, nil
 	}
@@ -167,17 +166,21 @@ func resolveProxyURLEnvelope(ctx context.Context, db *sql.DB, secret, proxyProfi
 	var (
 		id, kind, host, username, encryptedPassword sql.NullString
 		port                                        sql.NullInt64
+		enabled                                     sql.NullBool
 	)
-	query := `SELECT id, type, host, port, username, password_encrypted
+	query := `SELECT id, type, host, port, username, password_encrypted, enabled
 		FROM ` + table + ` WHERE id = ? LIMIT 1`
 	query = strings.Replace(query, "?", "$1", 1)
 	err := db.QueryRowContext(ctx, query, profileID).
-		Scan(&id, &kind, &host, &port, &username, &encryptedPassword)
+		Scan(&id, &kind, &host, &port, &username, &encryptedPassword, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, fmt.Errorf("代理不可用（有效成员档案不存在: %s）", profileID)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !enabled.Valid || !enabled.Bool {
+		return nil, fmt.Errorf("代理不可用（有效成员档案已停用: %s）", profileID)
 	}
 	proxyKind := kind.String
 	if proxyKind == "socks5" {
@@ -258,6 +261,17 @@ func (r *gatewayManualBalanceRefresher) buildManualInput(ctx context.Context, ca
 	if status == "" {
 		status = "active"
 	}
+	// 池绑定账户的手动刷新在候选查询门禁已拒绝；此处二次守卫确保池绑定候选
+	// 永远不会走无代理直连执行（池出口手动刷新未实现，见计划 D5 例外条款）。
+	ownPool := strings.TrimSpace(candidate.ProxyPoolID.String)
+	sourcePool := strings.TrimSpace(candidate.SourcePoolID.String)
+	if ownPool != "" || sourcePool != "" {
+		bound := ownPool
+		if bound == "" {
+			bound = sourcePool
+		}
+		return accountbalance.Input{}, fmt.Errorf("账户绑定代理池（池: %s），余额手动刷新暂不支持池出口执行，已拒绝以避免直连", bound)
+	}
 	now := r.now().UTC()
 	input := accountbalance.Input{
 		AccountID:       candidate.ID,
@@ -271,12 +285,11 @@ func (r *gatewayManualBalanceRefresher) buildManualInput(ctx context.Context, ca
 		Config:          config,
 		// credentials_encrypted 列即 v1 信封密文，解封后含 api_key 字段
 		// （同 jobs buildQueryInput 的直用语义，不重复加密）。
-		// CredentialFingerprint / ConfigJSON / ProxyProfileID 原文随候选行
-		// 携带：执行核据此打快照 inputDigest（BUG-0286），与 J2 周期路径
-		// 同源同列。
+		// CredentialFingerprint / ConfigJSON 原文随候选行携带：执行核据此打
+		// 快照 inputDigest（BUG-0286），与 J2 周期路径同源同列。无池绑定账户为
+		// 直连，Proxy 恒空（代理池出口不在此执行端口支持范围）。
 		CredentialFingerprint: candidate.CredentialFingerprint,
 		ConfigJSON:            candidate.ConfigJSON,
-		ProxyProfileID:        strings.TrimSpace(candidate.ProxyProfileID.String),
 		APIKey:                accountbalance.CredentialEnvelope{Kind: "api_key", Ciphertext: candidate.CredentialsEnvelope},
 		Trigger:               accountbalance.TriggerManual,
 		IssuedAt:              now,
@@ -284,11 +297,6 @@ func (r *gatewayManualBalanceRefresher) buildManualInput(ctx context.Context, ca
 		// 手动刷新没有 due fence（Node business fence 只约束周期恢复）。
 		NextRefreshAt: nil,
 	}
-	proxy, err := resolveProxyURLEnvelope(ctx, r.db, r.secret, candidate.ProxyProfileID.String)
-	if err != nil {
-		return accountbalance.Input{}, err
-	}
-	input.Proxy = proxy
 	return input, nil
 }
 
@@ -364,11 +372,12 @@ func (r *gatewayManualBalanceRefresher) TestDraft(ctx context.Context, input acc
 		BaseURL:         baseURL,
 		Config:          config,
 		// 草稿快照不落库（inputDigest 无消费方），透传仅保持输入身份完整。
-		ProxyProfileID: strings.TrimSpace(derefText(input.ProxyProfileID)),
-		APIKey:         keyEnvelope,
-		Trigger:        accountbalance.TriggerManual,
-		IssuedAt:       now,
-		ExpiresAt:      now.Add(manualBalanceInputTTL),
+		// 池草稿的临时选定成员经 draft 有效成员快照进入，执行链据此解析出站
+		// 代理（不直接绑定具体档案）。
+		APIKey:    keyEnvelope,
+		Trigger:   accountbalance.TriggerManual,
+		IssuedAt:  now,
+		ExpiresAt: now.Add(manualBalanceInputTTL),
 	}
 	proxy, err := resolveProxyURLEnvelope(ctx, r.db, r.secret, derefText(input.ProxyProfileID))
 	if err != nil {
@@ -547,8 +556,8 @@ func domainCatalogModes(domain capabilitydomain.Domain) map[string]bool {
 	return map[string]bool{"chat": true, "responses": true}
 }
 
-// resolveProxyURL 解出代理串（直连返回 ""）。失败按错误上抛（路由渲染
-// 400「获取上游模型目录失败」契约）。
+// resolveProxyURL 解出草稿有效成员代理串（无绑定直连返回 ""，有效成员缺失/
+// 不可用按错误上抛，路由渲染 400「获取上游模型目录失败」契约）。
 func (r *gatewayModelCatalogRefresher) resolveProxyURL(ctx context.Context, proxyProfileID *string) (string, error) {
 	envelope, err := resolveProxyURLEnvelope(ctx, r.db, r.secret, derefText(proxyProfileID))
 	if err != nil || envelope == nil {

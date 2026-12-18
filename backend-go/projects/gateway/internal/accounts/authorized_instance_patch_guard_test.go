@@ -25,7 +25,6 @@ func TestAuthorizedInstanceSourceFieldMessage(t *testing.T) {
 		{"supportedModels", PatchInput{SupportedModelItems: models, SupportedModelsPresent: true}},
 		{"modelMappings", PatchInput{ModelMappings: mappings, ModelMappingsPresent: true}},
 		{"healthCheckModel", PatchInput{HealthCheckModel: &text}},
-		{"proxyProfileId", PatchInput{ProxyProfileID: &text, ProxyProfileIDPresent: true}},
 		{"proxyPoolId", PatchInput{ProxyPoolID: &text, ProxyPoolIDPresent: true}},
 		{"accountExpiresAt", PatchInput{AccountExpiresAt: &text, AccountExpiresAtPresent: true}},
 		{"availabilitySchedule", PatchInput{AvailabilitySchedule: map[string]any{}, AvailabilitySchedulePresent: true}},

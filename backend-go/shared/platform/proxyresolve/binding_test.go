@@ -17,40 +17,16 @@ func TestAccountBindingEffective(t *testing.T) {
 			key:  "a",
 		},
 		{
-			name: "ordinary profile",
-			bind: AccountBinding{AccountID: "a", ConfiguredProfileID: "p1"},
-			kind: BindingProfile, target: "p1", key: "a",
-		},
-		{
 			name: "ordinary pool",
 			bind: AccountBinding{AccountID: "a", ConfiguredPoolID: "pool1"},
 			kind: BindingPool, target: "pool1", key: "a",
 		},
 		{
-			name: "ordinary conflict",
-			bind: AccountBinding{AccountID: "a", ConfiguredProfileID: "p1", ConfiguredPoolID: "pool1"},
-			kind: BindingConflict, key: "a",
-		},
-		{
-			name: "instance source pool wins over instance profile",
+			name: "instance source pool wins over instance pool",
 			bind: AccountBinding{
-				AccountID: "inst", SourceAccountID: "src", SourcePoolID: "pool1", ConfiguredProfileID: "instance-p1",
+				AccountID: "inst", SourceAccountID: "src", SourcePoolID: "pool1", ConfiguredPoolID: "pool2",
 			},
 			kind: BindingPool, target: "pool1", key: "src",
-		},
-		{
-			name: "instance source profile wins over instance pool",
-			bind: AccountBinding{
-				AccountID: "inst", SourceAccountID: "src", SourceProfileID: "src-p1", ConfiguredPoolID: "pool1",
-			},
-			kind: BindingProfile, target: "src-p1", key: "src",
-		},
-		{
-			name: "instance falls back to own profile",
-			bind: AccountBinding{
-				AccountID: "inst", SourceAccountID: "src", ConfiguredProfileID: "instance-p1",
-			},
-			kind: BindingProfile, target: "instance-p1", key: "src",
 		},
 		{
 			name: "instance own pool is ignored",
@@ -60,35 +36,11 @@ func TestAccountBindingEffective(t *testing.T) {
 			kind: BindingNone, key: "src",
 		},
 		{
-			name: "instance source pool ignores instance dual columns",
-			bind: AccountBinding{
-				AccountID: "inst", SourceAccountID: "src", SourcePoolID: "pool1",
-				ConfiguredProfileID: "instance-p1", ConfiguredPoolID: "pool2",
-			},
-			kind: BindingPool, target: "pool1", key: "src",
-		},
-		{
-			name: "instance source profile ignores instance dual columns",
-			bind: AccountBinding{
-				AccountID: "inst", SourceAccountID: "src", SourceProfileID: "src-p1",
-				ConfiguredProfileID: "instance-p1", ConfiguredPoolID: "pool2",
-			},
-			kind: BindingProfile, target: "src-p1", key: "src",
-		},
-		{
-			name: "instance configured conflict",
+			name: "instance source without pool is direct",
 			bind: AccountBinding{
 				AccountID: "inst", SourceAccountID: "src",
-				ConfiguredProfileID: "instance-p1", ConfiguredPoolID: "pool1",
 			},
-			kind: BindingConflict, key: "src",
-		},
-		{
-			name: "source conflict",
-			bind: AccountBinding{
-				AccountID: "inst", SourceAccountID: "src", SourcePoolID: "pool1", SourceProfileID: "src-p1",
-			},
-			kind: BindingConflict, key: "src",
+			kind: BindingNone, key: "src",
 		},
 	}
 	for _, tc := range cases {

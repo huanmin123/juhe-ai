@@ -46,7 +46,6 @@ CREATE TABLE accounts (
   credentials_encrypted TEXT NOT NULL,
   credential_fingerprint TEXT NOT NULL DEFAULT '',
   credential_mask TEXT NOT NULL DEFAULT '',
-  proxy_profile_id TEXT,
   proxy_pool_id TEXT,
   concurrency_limit INTEGER NOT NULL DEFAULT 10,
   rpm_limit INTEGER NOT NULL DEFAULT -1,

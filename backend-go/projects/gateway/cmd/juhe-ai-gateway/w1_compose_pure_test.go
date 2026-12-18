@@ -508,47 +508,6 @@ func TestW1CChainFilterEndpointModes(t *testing.T) {
 // chain_accounts_secret.go：资源行投影
 // ---------------------------------------------------------------------------
 
-func TestW1CChainResolveProxyURL(t *testing.T) {
-	proxyURL := "socks5h://127.0.0.1:1080"
-	found := chainProxyProfileResolution{proxyURL: &proxyURL}
-	unavailableMessage := "代理不存在或已停用，请选择一个已启用的代理"
-	cases := []struct {
-		name            string
-		profileID       string
-		profiles        map[string]chainProxyProfileResolution
-		wantURL         string
-		wantUnavailable bool
-		wantMessage     string
-	}{
-		{"空ID直接零值", "", map[string]chainProxyProfileResolution{"p1": found}, "", false, ""},
-		{"命中预取解析", "p1", map[string]chainProxyProfileResolution{"p1": found}, proxyURL, false, ""},
-		{"未命中返回不可用", "p2", map[string]chainProxyProfileResolution{"p1": found}, "", true, unavailableMessage},
-		{"无预取表返回不可用", "p3", nil, "", true, unavailableMessage},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := chainResolveProxyURL(tc.profileID, tc.profiles)
-			if tc.wantURL == "" {
-				if got.proxyURL != nil {
-					t.Fatalf("代理 URL 应为 nil，实际 %q", *got.proxyURL)
-				}
-			} else if got.proxyURL == nil || *got.proxyURL != tc.wantURL {
-				t.Fatalf("代理 URL 期望 %q 实际 %#v", tc.wantURL, got.proxyURL)
-			}
-			if unavailable := got.unavailable != nil && *got.unavailable; unavailable != tc.wantUnavailable {
-				t.Fatalf("unavailable 期望 %v 实际 %v", tc.wantUnavailable, unavailable)
-			}
-			if tc.wantMessage == "" {
-				if got.errorMessage != nil {
-					t.Fatalf("错误消息应为 nil，实际 %q", *got.errorMessage)
-				}
-			} else if got.errorMessage == nil || *got.errorMessage != tc.wantMessage {
-				t.Fatalf("错误消息期望 %q 实际 %#v", tc.wantMessage, got.errorMessage)
-			}
-		})
-	}
-}
-
 // （TestW1CChainResourceAuthorizationQuotaLimited 随授权额度域退役：limits_json
 // 受限位解析函数已删除，runtime 元数据不再携带 GroupAuthorizationQuotaLimited。）
 

@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-// poolBoundRow 构造一行池绑定账户（池 P 启用、可分配成员数默认 3、无租约），
-// direct 代理列保持 join 未命中（effective NULL）的零值形状。
+// poolBoundRow 构造一行池绑定账户（池 P 启用、可分配成员数默认 3、无租约）；
+// 无直接代理列（关系反转后账户只允许绑定代理池或空）。
 func poolBoundRow() managementRow {
 	return managementRow{
 		id:                             "pool-acc-1",
@@ -58,12 +58,6 @@ func TestBuildBasePayloadPoolPendingAssignment(t *testing.T) {
 	}
 	if _, exists := payload["proxyProfileErrorMessage"]; exists {
 		t.Fatalf("待分配不得写 proxyProfileErrorMessage: %v", payload["proxyProfileErrorMessage"])
-	}
-	// 池绑定时 direct 代理字段族不得写。
-	for _, key := range []string{"proxyProfileId", "proxyProfileName", "proxyProfileType", "proxyProfileEnabled"} {
-		if _, exists := payload[key]; exists {
-			t.Fatalf("池绑定不得写 %s: %v", key, payload[key])
-		}
 	}
 }
 
@@ -214,78 +208,22 @@ func TestProxyPoolAvailabilityMissingPoolName(t *testing.T) {
 	}
 }
 
-// TestResolvedProxyProfileIDPoolOverride 覆盖池绑定对直接代理配置的覆盖：
-// proxyProfileId 只写直接代理有效 profile。
-func TestResolvedProxyProfileIDPoolOverride(t *testing.T) {
-	row := poolBoundRow()
-	row.configuredProxyProfileID = mustNullString("own-proxy")
-	if got := resolvedProxyProfileID(row, false); got != "" {
-		t.Fatalf("池绑定 owner 行不得回落配置代理: %q", got)
-	}
-	row.sourceProxyProfileID = mustNullString("src-proxy")
-	if got := resolvedProxyProfileID(row, true); got != "" {
-		t.Fatalf("池绑定 authorized 行不得回落来源代理: %q", got)
-	}
-	row.effectiveProxyPoolID = sql.NullString{}
-	if got := resolvedProxyProfileID(row, true); got != "src-proxy" {
-		t.Fatalf("非池绑定 authorized 行保持来源代理: %q", got)
-	}
-	if got := resolvedProxyProfileID(row, false); got != "own-proxy" {
-		t.Fatalf("非池绑定 owner 行保持配置代理: %q", got)
-	}
-}
-
-// TestResolvedProxyProfileIDInstanceFallback 覆盖 §5.2 的实例回落：source 无池
-// 无直接代理时使用实例自身的直接代理；source 有池时实例直接代理不参与。
-func TestResolvedProxyProfileIDInstanceFallback(t *testing.T) {
-	row := poolBoundRow()
-	row.effectiveProxyPoolID = sql.NullString{}
-	row.authorizationInstanceSourceID = mustNullString("src-1")
-	row.sourceProxyProfileID = sql.NullString{}
-	row.configuredProxyProfileID = mustNullString("instance-proxy")
-	if got := resolvedProxyProfileID(row, true); got != "instance-proxy" {
-		t.Fatalf("source 无绑定时应回落实例直接代理: %q", got)
-	}
-	row.sourceProxyProfileID = mustNullString("src-proxy")
-	if got := resolvedProxyProfileID(row, true); got != "src-proxy" {
-		t.Fatalf("source 直接代理必须优先: %q", got)
-	}
-	row.effectiveProxyPoolID = mustNullString("pool-1")
-	row.sourceProxyProfileID = sql.NullString{}
-	if got := resolvedProxyProfileID(row, true); got != "" {
-		t.Fatalf("source 绑池时实例直接代理不得参与: %q", got)
-	}
-}
-
-// TestBuildBasePayloadDirectTargetType 覆盖 direct 行的 proxyTargetType 与
-// 无代理行的缺省。
-func TestBuildBasePayloadDirectTargetType(t *testing.T) {
-	direct := managementRow{
-		id: "acc-direct", systemAccountID: "sys-1", ownerSystemAccountID: "sys-1",
-		providerCode: "openai", status: "active", schedulable: 1, configuredProxyProfileID: mustNullString("proxy-1"),
-		resolvedProxyProfileID: mustNullString("proxy-1"),
-		proxyProfileName:       mustNullString("主代理"),
-		proxyProfileType:       mustNullString("http"),
-		proxyProfileEnabled:    1,
-	}
-	payload := buildBasePayload(direct, nil, nil)
-	if payload["proxyTargetType"] != "profile" || payload["proxyProfileId"] != "proxy-1" {
-		t.Fatalf("direct 行 target 判别不符: %v", payload)
-	}
-	if _, exists := payload["proxyProfileUnavailable"]; exists {
-		t.Fatalf("启用直接代理不得标记不可用: %v", payload)
-	}
-	empty := managementRow{id: "acc-none", systemAccountID: "sys-1", ownerSystemAccountID: "sys-1",
+// TestBuildBasePayloadUnboundDirectOmitsProxyTarget 覆盖无池绑定行（直连）
+// 不写 proxyTargetType 与任何代理字段族。
+func TestBuildBasePayloadUnboundDirectOmitsProxyTarget(t *testing.T) {
+	row := managementRow{id: "acc-direct", systemAccountID: "sys-1", ownerSystemAccountID: "sys-1",
 		status: "active", schedulable: 1}
-	payload = buildBasePayload(empty, nil, nil)
-	if _, exists := payload["proxyTargetType"]; exists {
-		t.Fatalf("无池无直接代理不得写 proxyTargetType: %v", payload)
+	payload := buildBasePayload(row, nil, nil)
+	for _, key := range []string{"proxyTargetType", "proxyPoolId", "proxyMemberProfileId", "proxyProfileUnavailable"} {
+		if _, exists := payload[key]; exists {
+			t.Fatalf("无池绑定（直连）不得写 %s: %v", key, payload)
+		}
 	}
 }
 
 // TestManagementPageSQLProxyPoolConstruction 断言分页 SQL 的池绑定面构造：
 // CTE 带出池列与租约键、有效绑定 CASE、池/租约/成员/档案 join、可分配子查询，
-// 且直接代理 join 不再使用旧 COALESCE。
+// 且不再包含已退役的直连代理列与 join。
 func TestManagementPageSQLProxyPoolConstruction(t *testing.T) {
 	loader := &ProjectionItemLoader{}
 	sql := loader.managementPageSQL(1)
@@ -295,16 +233,11 @@ func TestManagementPageSQLProxyPoolConstruction(t *testing.T) {
 		"COALESCE(accounts.authorization_instance_source_account_id, accounts.id) AS proxy_lease_account_id",
 		"WHEN source_accounts.proxy_pool_id IS NOT NULL THEN source_accounts.proxy_pool_id",
 		"WHEN accounts.authorization_instance_source_account_id IS NOT NULL THEN NULL",
-		"WHEN source_accounts.proxy_pool_id IS NOT NULL THEN NULL",
-		"WHEN source_accounts.proxy_profile_id IS NOT NULL THEN source_accounts.proxy_profile_id",
 		"AS effective_proxy_pool_id",
-		"AS effective_proxy_profile_id",
 		"juhe_business.proxy_pools proxy_pools\n      ON proxy_pools.id = account_rows.effective_proxy_pool_id",
 		"juhe_business.account_proxy_leases lease\n      ON lease.account_id = account_rows.proxy_lease_account_id\n      AND lease.pool_id = account_rows.effective_proxy_pool_id",
 		"juhe_business.proxy_pool_members lease_member\n      ON lease_member.pool_id = lease.pool_id\n      AND lease_member.proxy_profile_id = lease.proxy_profile_id",
 		"juhe_business.proxy_profiles lease_profile\n      ON lease_profile.id = lease.proxy_profile_id",
-		"juhe_business.proxy_profiles proxy_profiles\n      ON proxy_profiles.id = account_rows.effective_proxy_profile_id",
-		"proxy_profiles.id AS resolved_proxy_profile_id",
 		"AS proxy_pool_name",
 		"AS proxy_pool_enabled",
 		"AS proxy_pool_assignable_member_count",
@@ -323,9 +256,6 @@ func TestManagementPageSQLProxyPoolConstruction(t *testing.T) {
 		if !strings.Contains(sql, needle) {
 			t.Fatalf("分页 SQL 缺少池绑定片段 %q", needle)
 		}
-	}
-	if strings.Contains(sql, "COALESCE(account_rows.source_proxy_profile_id, account_rows.configured_proxy_profile_id)") {
-		t.Fatal("直接代理 join 不得再使用旧 COALESCE(source, configured)")
 	}
 	if !strings.Contains(sql, "LEFT JOIN LATERAL") {
 		t.Fatal("既有 LATERAL 绑定选择不得被移除")

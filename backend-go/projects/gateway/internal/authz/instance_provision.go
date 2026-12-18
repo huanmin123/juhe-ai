@@ -204,7 +204,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 	if _, err := tx.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("accounts")+`
 		(id, system_account_id, connection_driver_code,
 		 name, status, credentials_encrypted, credential_fingerprint, credential_mask,
-		 proxy_profile_id, concurrency_limit, rpm_limit,
+		 concurrency_limit, rpm_limit,
 		 priority, super_priority_enabled, fallback_enabled, schedulable, notes, account_expires_at,
 		 cooldown_until, last_error_code, last_error_message,
 		 cooldown_retest_observation_started_at, stream_failure_count, stream_failure_window_started_at,
@@ -213,7 +213,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		 authorization_instance_source_account_id, authorization_instance_authorization_id,
 		 authorization_instance_owner_system_account_id,
 		 created_at, updated_at)
-		VALUES (?, ?, ?, ?, 'active', ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, 'active', ?, NULL, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		id, in.GranteeID, source.connectionDriverCode,
 		name, instanceEmptyCredentials, "",
 		source.concurrencyLimit, source.rpmLimit, 0, 0, 0,

@@ -58,7 +58,7 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 		}
 		ids = append(ids, dataMap(t, payload)["id"].(string))
 	}
-	seedImportProxy(t, env, "pp-1", adminID, "批量代理")
+	seedProxyPoolFixture(t, env, adminID, "pp-1", "批量代理", true, "", "pool-1", "批量池", "round_robin", true, true, 0, 1)
 
 	// batch-edit-context: field payload per account, owner fields stripped.
 	code, context := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-edit-context",
@@ -157,7 +157,7 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 			{"accountId":"` + ids[1] + `","configRevision":1}],
 		"updates":{
 			"tags":{"enabled":true,"value":["批量","导入"]},
-			"proxyProfileId":{"enabled":true,"value":"pp-1"},
+			"proxyPoolId":{"enabled":true,"value":"pool-1"},
 			"concurrencyLimit":{"enabled":true,"value":777},
 			"priority":{"enabled":true,"value":42},
 			"superPriorityEnabled":{"enabled":true,"value":true},
@@ -189,7 +189,7 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 	wantChanged := map[string]bool{
 		"accountExpiresAt": true, "availabilitySchedule": true, "concurrencyLimit": true,
 		"modelMappings": true, "notes": true, "priority": true,
-		"proxyProfileId": true, "superPriorityEnabled": true, "supportedModels": true, "tags": true,
+		"proxyPoolId": true, "superPriorityEnabled": true, "supportedModels": true, "tags": true,
 	}
 	changed := changedFieldSet(t, updated)
 	if len(changed) != len(wantChanged) {
@@ -225,7 +225,7 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 		AND accounts.concurrency_limit = 777 AND accounts.super_priority_enabled = 1 AND accounts.fallback_enabled = 0
 		AND accounts.notes = '批量备注' AND accounts.account_expires_at = '2030-01-01T00:00:00.000Z'
 		AND accounts.health_check_endpoint_mode = 'chat_sse' AND check_model.upstream_model = 'gpt-4o-mini'
-		AND accounts.proxy_profile_id = 'pp-1' AND accounts.availability_schedule_json IS NOT NULL
+		AND accounts.proxy_pool_id = 'pool-1' AND accounts.availability_schedule_json IS NOT NULL
 		AND accounts.availability_schedule_next_check_at IS NOT NULL AND accounts.status = 'active'`, ids[0]) != 1 {
 		t.Fatal("batch row contract violated")
 	}
@@ -345,13 +345,21 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 		t.Fatalf("super+fallback: %d %v", code, superFallback)
 	}
 
-	// Unknown proxy is refused before any write.
+	// Unknown proxy pool is refused before any write; retired direct proxy key
+	// returns the dedicated rejection copy.
 	code, badProxy := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update", `{"targets":[
 			{"accountId":"`+ids[0]+`","configRevision":2},
 			{"accountId":"`+ids[1]+`","configRevision":2}],
+		"updates":{"proxyPoolId":{"enabled":true,"value":"pool-missing"}}}`)
+	if code != http.StatusBadRequest || badProxy["message"] != "代理池不存在" {
+		t.Fatalf("bad proxy pool: %d %v", code, badProxy)
+	}
+	code, retiredProxy := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update", `{"targets":[
+			{"accountId":"`+ids[0]+`","configRevision":2},
+			{"accountId":"`+ids[1]+`","configRevision":2}],
 		"updates":{"proxyProfileId":{"enabled":true,"value":"pp-missing"}}}`)
-	if code != http.StatusBadRequest || badProxy["message"] != "代理不存在或已停用，请选择一个已启用的代理" {
-		t.Fatalf("bad proxy: %d %v", code, badProxy)
+	if code != http.StatusBadRequest || retiredProxy["message"] != accountProxyProfileRetiredMessage {
+		t.Fatalf("retired proxyProfileId: %d %v", code, retiredProxy)
 	}
 
 	// User role cannot reach the admin batch surface.
@@ -377,7 +385,7 @@ func importNativeDocument() string {
 				{"ref":"a1","name":"导入一号","providerCode":"gpt","protocolFace":"chat_completions","baseUrl":"https://api.openai.com/v1","type":"api_key","status":"active",
 		 "credentials":{"api_key":"sk-import-secret-1","base_url":"https://api.openai.com/v1"},
 		 "groupName":"导入分组","tags":["导入"],"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],
-		 "healthCheckModel":"gpt-4o-mini","notes":"第一条","proxyRef":"proxy-1"},
+		 "healthCheckModel":"gpt-4o-mini","notes":"第一条","proxyPoolRef":"proxy-pool-pool-import"},
 				{"ref":"a2","name":"导入二号","providerCode":"gpt","protocolFace":"chat_completions","baseUrl":"https://api.openai.com/v1","type":"api_key","status":"disabled",
 		 "credentials":{"api_key":"sk-import-secret-2","base_url":"https://api.openai.com/v1"},
 		 "groupName":"导入分组","supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],
@@ -394,6 +402,7 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
+	seedProxyPoolFixture(t, env, adminID, "prof-import-pool", "导入池代理", true, "", "pool-import", "导入池", "round_robin", true, true, 0, 1)
 
 	baseAccounts := env.count(t, `SELECT COUNT(*) FROM accounts`)
 	baseGroups := env.count(t, `SELECT COUNT(*) FROM groups`)
@@ -503,7 +512,8 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 	}
 
 	// Rows: accounts created pending_test/disabled with sealed credentials,
-	// group + proxy materialized, bindings in place.
+	// group + pool binding materialized; proxies[] is still created as a shape
+	// resource but not consumed by accounts.
 	if env.count(t, `SELECT COUNT(*) FROM accounts`) != baseAccounts+2 {
 		t.Fatal("confirm account count")
 	}
@@ -534,9 +544,10 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 	if strings.Contains(proxyPassword, "proxy-secret-1") {
 		t.Fatal("imported proxy password must be sealed")
 	}
-	if bound := env.queryCell(t, `SELECT proxy_profile_id FROM accounts WHERE id = ?`, createdID); bound != proxyID {
-		t.Fatalf("proxy binding: %v", bound)
+	if bound := env.queryCell(t, `SELECT COALESCE(proxy_pool_id, '') FROM accounts WHERE id = ?`, createdID); bound != "pool-import" {
+		t.Fatalf("account pool binding: %v", bound)
 	}
+	assertPoolLease(t, env, createdID, "pool-import", "prof-import-pool", "initial")
 	if env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE account_id = ?
 		AND upstream_model = 'gpt-4o-mini'`, createdID) != 1 {
 		t.Fatal("imported supported models missing")
@@ -729,8 +740,8 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	}
 	pendingID := dataMap(t, pending)["id"].(string)
 
-	seedImportProxy(t, env, "pp-exp", adminID, "导出代理")
-	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'pp-exp' WHERE id = ?`, alphaID)
+	seedProxyPoolFixture(t, env, adminID, "pp-exp", "导出代理", true, "", "pool-exp", "导出池", "round_robin", true, true, 0, 1)
+	env.exec(t, `UPDATE accounts SET proxy_pool_id = 'pool-exp' WHERE id = ?`, alphaID)
 	// An authorization instance never exports (skipped like a missing row).
 	// v27 守卫触发器按 authorization_instance_authorization_id 分类实例：补
 	// 授权 ID 列（实例类），检查模型引用保持 NULL。
@@ -758,7 +769,8 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 		t.Fatalf("export accounts: %v", accounts)
 	}
 	summary := result["summary"].(map[string]any)
-	if summary["accounts"] != float64(3) || summary["skippedAccounts"] != float64(2) {
+	if summary["accounts"] != float64(3) || summary["skippedAccounts"] != float64(2) ||
+		summary["proxies"] != float64(0) || summary["proxyPools"] != float64(1) {
 		t.Fatalf("export summary: %v", summary)
 	}
 	// Request order is preserved.
@@ -797,8 +809,11 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	if len(tags) != 2 || tags[0].(string) != "主力" || tags[1].(string) != "生产" {
 		t.Fatalf("export tags: %v", tags)
 	}
-	if alphaDoc["groupName"] != "默认分组" || alphaDoc["proxyRef"] != "proxy-pp-exp" {
-		t.Fatalf("alpha group/proxy: %v", alphaDoc)
+	if alphaDoc["groupName"] != "默认分组" || alphaDoc["proxyPoolRef"] != "proxy-pool-pool-exp" {
+		t.Fatalf("alpha group/pool: %v", alphaDoc)
+	}
+	if _, hasProxyRef := alphaDoc["proxyRef"]; hasProxyRef {
+		t.Fatalf("explicit proxyRef must not be exported: %v", alphaDoc)
 	}
 	if alphaDoc["concurrencyLimit"] != float64(5000) || alphaDoc["priority"] != float64(0) {
 		t.Fatalf("alpha dispatch fields: %v", alphaDoc)
@@ -807,14 +822,16 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	if _, hasNotes := alphaDoc["notes"]; hasNotes {
 		t.Fatalf("empty notes must stay omitted: %v", alphaDoc)
 	}
-	proxies := document["proxies"].([]any)
-	if len(proxies) != 1 {
-		t.Fatalf("export proxies: %v", proxies)
+	if _, hasProxies := document["proxies"]; hasProxies {
+		t.Fatalf("export must not emit proxies[]: %v", document["proxies"])
 	}
-	proxy := proxies[0].(map[string]any)
-	if proxy["ref"] != "proxy-pp-exp" || proxy["name"] != "导出代理" || proxy["type"] != "socks5" ||
-		proxy["host"] != "127.0.0.1" || proxy["port"] != float64(1080) || proxy["enabled"] != true {
-		t.Fatalf("export proxy entry: %v", proxy)
+	proxyPools := document["proxyPools"].([]any)
+	if len(proxyPools) != 1 {
+		t.Fatalf("export proxyPools: %v", proxyPools)
+	}
+	pool := proxyPools[0].(map[string]any)
+	if pool["ref"] != "proxy-pool-pool-exp" || pool["name"] != "导出池" || pool["strategy"] != "round_robin" {
+		t.Fatalf("export proxy pool entry: %v", pool)
 	}
 
 	bravoDoc := accounts[1].(map[string]any)

@@ -57,13 +57,12 @@ type Snapshot struct {
 	// 收敛为单 Key 凭据身份（AI账户多key退役与批量多账户创建设计 §4）；算法
 	// 变化使授权修订指纹整体重算——升级后首次凭据读取即按新算法重算并刷新
 	// 授权修订，属预期行为，无兼容分支。
-	APIKeyFingerprint     string           `json:"apiKeyFingerprint,omitempty"`
-	ProxyProfile          *ProxyProfile    `json:"proxyProfile,omitempty"`
-	ProxyPool             *ProxyPool       `json:"proxyPool,omitempty"`
-	Connections           []Connection     `json:"connections"`
-	SupportedModels       []SupportedModel `json:"supportedModels"`
-	EntryMappings         []EntryMapping   `json:"entryMappings"`
-	SchemaVersion         int              `json:"schemaVersion"`
+	APIKeyFingerprint string           `json:"apiKeyFingerprint,omitempty"`
+	ProxyPool         *ProxyPool       `json:"proxyPool,omitempty"`
+	Connections       []Connection     `json:"connections"`
+	SupportedModels   []SupportedModel `json:"supportedModels"`
+	EntryMappings     []EntryMapping   `json:"entryMappings"`
+	SchemaVersion     int              `json:"schemaVersion"`
 }
 
 // Connection is one enabled account_connections row and its endpoint modes.
@@ -74,7 +73,7 @@ type Connection struct {
 	EndpointModes        []string `json:"endpointModes"`
 }
 
-// ProxyProfile is the direct proxy binding summary (no credentials).
+// ProxyProfile is a proxy profile summary used by pool members (no credentials).
 type ProxyProfile struct {
 	ID       string `json:"id"`
 	Type     string `json:"type"`
@@ -133,23 +132,23 @@ func Load(ctx context.Context, db Queryer, accountID, secret string) (Snapshot, 
 	var snap Snapshot
 	snap.AccountID = accountID
 	snap.SchemaVersion = Version
-	var proxyProfileID, proxyPoolID sql.NullString
+	var proxyPoolID sql.NullString
 	var credentialsEncrypted string
 	// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列
 	// 已退役，快照的协议身份改由连接 registry surface 派生（授权实例投影到
 	// 来源账户连接）。revision 39 起 account_type / oauth_type 列已 DROP，
-	// 不再参与快照（PLAN-20261130T030430596Z）。
+	// 不再参与快照（PLAN-20261130T030430596Z）。账户代理绑定只保留代理池。
 	err := db.QueryRowContext(ctx, `SELECT
 		COALESCE(connection_driver_code, ''), COALESCE(connection_driver_code, ''),
 		`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+`,
 		`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+`,
 		COALESCE(capability_domain, 'chat'),
-		credentials_encrypted, proxy_profile_id, proxy_pool_id
+		credentials_encrypted, proxy_pool_id
 		FROM juhe_business.accounts WHERE id = $1`, accountID).Scan(
 		&snap.VendorCode, &snap.ConnectionDriverCode,
 		&snap.ProtocolCode, &snap.ProtocolVersion,
 		&snap.CapabilityDomain,
-		&credentialsEncrypted, &proxyProfileID, &proxyPoolID)
+		&credentialsEncrypted, &proxyPoolID)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -159,15 +158,6 @@ func Load(ctx context.Context, db Queryer, accountID, secret string) (Snapshot, 
 	}
 	snap.APIKeyFingerprint = apiKeyFingerprint(secret, credentials)
 
-	if proxyProfileID.Valid && strings.TrimSpace(proxyProfileID.String) != "" {
-		profile, err := loadProxyProfile(ctx, db, proxyProfileID.String)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return Snapshot{}, err
-		}
-		if err == nil {
-			snap.ProxyProfile = &profile
-		}
-	}
 	if proxyPoolID.Valid && strings.TrimSpace(proxyPoolID.String) != "" {
 		pool, err := loadProxyPool(ctx, db, proxyPoolID.String)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -196,14 +186,6 @@ func Load(ctx context.Context, db Queryer, accountID, secret string) (Snapshot, 
 	}
 	snap.EntryMappings = mappings
 	return snap, nil
-}
-
-func loadProxyProfile(ctx context.Context, db Queryer, id string) (ProxyProfile, error) {
-	var profile ProxyProfile
-	err := db.QueryRowContext(ctx, `SELECT id, type, host, port, COALESCE(username, ''), enabled
-		FROM juhe_business.proxy_profiles WHERE id = $1`, id).Scan(
-		&profile.ID, &profile.Type, &profile.Host, &profile.Port, &profile.Username, &profile.Enabled)
-	return profile, err
 }
 
 func loadProxyPool(ctx context.Context, db Queryer, id string) (ProxyPool, error) {
@@ -333,7 +315,7 @@ func decodeEndpointModes(raw string) ([]string, error) {
 // 语义）。替换 Key 即凭证身份变化。算法变化使授权修订指纹整体重算：升级后
 // 首次凭据读取即按新算法重算并按既有 revision 机制刷新授权修订，属预期，
 // 不保留旧算法兼容分支。OAuth subject 指纹已随 OAuth 账户形态退场删除
-//（PLAN-20261130T030430596Z）。
+// （PLAN-20261130T030430596Z）。
 //
 // The value is HMAC-SHA256 with the runtime secret; raw material never reaches
 // the snapshot, stored revisions or logs.

@@ -302,10 +302,6 @@ func familyMemberCreateInput(parent *familyWriteParent, name string, input Famil
 		value := shared.HealthCheckModel
 		child.HealthCheckModel = &value
 	}
-	if shared.ProxyProfileID != "" {
-		value := shared.ProxyProfileID
-		child.ProxyProfileID = &value
-	}
 	if shared.ProxyPoolID != "" {
 		value := shared.ProxyPoolID
 		child.ProxyPoolID = &value

@@ -372,7 +372,7 @@ func (e *testEnv) seedHealthProjection(t *testing.T, accountID string) {
 }
 
 // TestBug0162PatchExtendedFieldsAndHealthReset covers the extended PATCH field
-// set (modelMappings / proxyProfileId / groupId / balance config / probe flag)
+// set (modelMappings / proxyPoolId / groupId / balance config / probe flag)
 // plus the health-state reset and the post-commit configuration dispatch.
 func TestBug0162PatchExtendedFieldsAndHealthReset(t *testing.T) {
 	env, effects := newBug0162Env(t)
@@ -382,8 +382,7 @@ func TestBug0162PatchExtendedFieldsAndHealthReset(t *testing.T) {
 	now := "2026-09-01T00:00:00.000Z"
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, is_default, group_type, created_at, updated_at)
 		VALUES ('grp-alt', ?, '备用分组', 1, 0, 'personal', ?, ?)`, adminID, now, now)
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-		VALUES ('proxy-1', ?, '出口代理', 'http', 'proxy.example.internal', 8080, true, ?, ?)`, adminID, now, now)
+	seedProxyPoolFixture(t, env, adminID, "prof-1", "出口代理", true, "", "pool-1", "出口池", "round_robin", true, true, 0, 1)
 
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", createPayload("alpha"))
 	if code != http.StatusCreated {
@@ -396,7 +395,7 @@ func TestBug0162PatchExtendedFieldsAndHealthReset(t *testing.T) {
 	// （连接面迁移归后续切片）；本用例保持其余扩展字段覆盖。
 	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id, `{
 		"expectedConfigRevision": 1,
-		"proxyProfileId": "proxy-1",
+		"proxyPoolId": "pool-1",
 		"groupId": "grp-alt",
 		"temporaryUnavailableContinuousProbeEnabled": false,
 		"balanceQueryConfig": {"adapter":"builtin","preferredBuiltinAdapter":"sub2api"}
@@ -408,7 +407,7 @@ func TestBug0162PatchExtendedFieldsAndHealthReset(t *testing.T) {
 	for _, item := range dataMap(t, patched)["changedFields"].([]any) {
 		changed[item.(string)] = true
 	}
-	for _, field := range []string{"proxyProfileId", "groupId", "temporaryUnavailableContinuousProbeEnabled", "balanceQueryConfig"} {
+	for _, field := range []string{"proxyPoolId", "groupId", "temporaryUnavailableContinuousProbeEnabled", "balanceQueryConfig"} {
 		if !changed[field] {
 			t.Fatalf("changedFields missing %s: %v", field, changed)
 		}
@@ -450,10 +449,15 @@ func TestBug0162PatchExtendedFieldsAndHealthReset(t *testing.T) {
 	if code != http.StatusBadRequest || payload["message"] != "账户分组无效" {
 		t.Fatalf("foreign group: %d %v", code, payload)
 	}
-	// An unknown proxy fails with the Node copy.
+	// An unknown pool fails with the pool-not-found contract.
+	code, payload = env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id, `{"expectedConfigRevision": 2, "proxyPoolId": "pool-missing"}`)
+	if code != http.StatusBadRequest || payload["message"] != "代理池不存在" {
+		t.Fatalf("missing pool: %d %v", code, payload)
+	}
+	// Retired direct-proxy field is rejected with the dedicated copy.
 	code, payload = env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id, `{"expectedConfigRevision": 2, "proxyProfileId": "proxy-missing"}`)
-	if code != http.StatusBadRequest || payload["message"] != "代理不存在或已停用，请选择一个已启用的代理" {
-		t.Fatalf("missing proxy: %d %v", code, payload)
+	if code != http.StatusBadRequest || payload["message"] != accountProxyProfileRetiredMessage {
+		t.Fatalf("retired proxy field: %d %v", code, payload)
 	}
 }
 

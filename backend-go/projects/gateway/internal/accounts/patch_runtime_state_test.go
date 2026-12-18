@@ -19,13 +19,6 @@ import (
 //	缺口 2  余额快照清理端口（归档 accounts.routes.ts:355-364 +
 //	        account-balance-snapshot-cleanup.service.ts:220-224）。
 
-func seedEnabledProxyProfile(t *testing.T, env *testEnv, ownerID, id string) {
-	t.Helper()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-		VALUES (?, ?, '出口代理', 'http', 'proxy.example.internal', 8080, true, ?, ?)`, id, ownerID, now, now)
-}
-
 // TestPatchConnectionChangeArmsPendingTest mirrors the archive linkage
 // (:591-593): a proxy switch without explicit status input pushes the active
 // account into pending_test and normalizes the runtime state for the
@@ -34,7 +27,7 @@ func TestPatchConnectionChangeArmsPendingTest(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedEnabledProxyProfile(t, env, adminID, "proxy-1")
+	seedProxyPoolFixture(t, env, adminID, "prof-1", "出口代理", true, "", "pool-1", "出口池", "round_robin", true, true, 0, 1)
 
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", createPayload("conn-pending"))
 	if code != http.StatusCreated {
@@ -44,13 +37,13 @@ func TestPatchConnectionChangeArmsPendingTest(t *testing.T) {
 	env.seedHealthProjection(t, id)
 
 	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id,
-		`{"expectedConfigRevision":1,"proxyProfileId":"proxy-1"}`)
+		`{"expectedConfigRevision":1,"proxyPoolId":"pool-1"}`)
 	if code != http.StatusOK {
 		t.Fatalf("patch: %d %v", code, patched)
 	}
 	changed := changedFieldSet(t, patched)
-	if !changed["status"] || !changed["schedulable"] || !changed["proxyProfileId"] {
-		t.Fatalf("changedFields must carry status + schedulable + proxyProfileId: %v", changed)
+	if !changed["status"] || !changed["schedulable"] || !changed["proxyPoolId"] {
+		t.Fatalf("changedFields must carry status + schedulable + proxyPoolId: %v", changed)
 	}
 	if changed["runtimeState"] {
 		t.Fatal("status changed, so the derived runtimeState entry must stay absent")
@@ -217,7 +210,7 @@ func TestPatchRuntimeStateDerivedChangeEntry(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedEnabledProxyProfile(t, env, adminID, "proxy-2")
+	seedProxyPoolFixture(t, env, adminID, "prof-2", "出口代理", true, "", "pool-2", "出口池", "round_robin", true, true, 0, 1)
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", createPayload("derived"))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, payload)
@@ -228,12 +221,12 @@ func TestPatchRuntimeStateDerivedChangeEntry(t *testing.T) {
 	env.exec(t, `UPDATE accounts SET schedulable = 1 WHERE id = ?`, id)
 
 	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id,
-		`{"expectedConfigRevision":1,"proxyProfileId":"proxy-2"}`)
+		`{"expectedConfigRevision":1,"proxyPoolId":"pool-2"}`)
 	if code != http.StatusOK {
 		t.Fatalf("patch: %d %v", code, patched)
 	}
 	changed := changedFieldSet(t, patched)
-	if !changed["proxyProfileId"] || !changed["runtimeState"] {
+	if !changed["proxyPoolId"] || !changed["runtimeState"] {
 		t.Fatalf("derived normalization must surface runtimeState: %v", changed)
 	}
 	if changed["status"] || changed["schedulable"] {
@@ -255,7 +248,7 @@ func TestPatchRateLimitedRearmUsesSettingsPort(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedEnabledProxyProfile(t, env, adminID, "proxy-3")
+	seedProxyPoolFixture(t, env, adminID, "prof-3", "出口代理", true, "", "pool-3", "出口池", "round_robin", true, true, 0, 1)
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", createPayload("cooling"))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, payload)
@@ -267,7 +260,7 @@ func TestPatchRateLimitedRearmUsesSettingsPort(t *testing.T) {
 
 	before := time.Now().UTC()
 	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id,
-		`{"expectedConfigRevision":1,"status":"rate_limited","proxyProfileId":"proxy-3"}`)
+		`{"expectedConfigRevision":1,"status":"rate_limited","proxyPoolId":"pool-3"}`)
 	if code != http.StatusOK {
 		t.Fatalf("patch: %d %v", code, patched)
 	}
@@ -377,7 +370,7 @@ func TestPatchProxySwitchRevalidatesBalanceIdentity(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedEnabledProxyProfile(t, env, adminID, "proxy-balance-1")
+	seedProxyPoolFixture(t, env, adminID, "prof-balance-1", "出口代理", true, "", "pool-balance-1", "出口池", "round_robin", true, true, 0, 1)
 	cleaner := &recordingBalanceSnapshotCleaner{}
 	env.store.SetBalanceSnapshotCleaner(cleaner)
 
@@ -394,7 +387,7 @@ func TestPatchProxySwitchRevalidatesBalanceIdentity(t *testing.T) {
 	env.exec(t, `UPDATE accounts SET balance_query_next_refresh_at = '2030-01-01T00:00:00.000Z' WHERE id = ?`, id)
 
 	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id,
-		`{"expectedConfigRevision":1,"proxyProfileId":"proxy-balance-1"}`)
+		`{"expectedConfigRevision":1,"proxyPoolId":"pool-balance-1"}`)
 	if code != http.StatusOK {
 		t.Fatalf("proxy patch: %d %v", code, patched)
 	}

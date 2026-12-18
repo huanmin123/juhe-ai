@@ -245,12 +245,12 @@ func clearRecoverableProxyDispatchFailures(failedProxyDispatchKeys map[string]Pr
 	}
 }
 
+// accountProxyDispatchKey keys request-scoped proxy memory by the effective
+// proxy member profile id (pool-bound accounts); unbound direct candidates
+// have no proxy memory key.
 func accountProxyDispatchKey(account AccountCandidate) string {
 	if account.ProxyProfileID != nil && *account.ProxyProfileID != "" {
 		return "profile:" + *account.ProxyProfileID
-	}
-	if account.ProxyURL != nil && *account.ProxyURL != "" {
-		return "url:" + *account.ProxyURL
 	}
 	return ""
 }

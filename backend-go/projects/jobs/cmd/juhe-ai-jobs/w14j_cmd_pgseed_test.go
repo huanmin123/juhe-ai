@@ -190,7 +190,6 @@ func w14jPGSeedStatements() []string {
 		`ALTER TABLE juhe_business.accounts ALTER COLUMN cooldown_until SET DEFAULT NULL`,
 		`ALTER TABLE juhe_business.accounts ALTER COLUMN deleted_at SET DEFAULT NULL`,
 		`ALTER TABLE juhe_business.accounts ALTER COLUMN last_error_code SET DEFAULT NULL`,
-		`ALTER TABLE juhe_business.accounts ALTER COLUMN proxy_profile_id SET DEFAULT NULL`,
 		// 前波最小形状表补生产主键（空表/无重复数据时安全；已存在则跳过）。
 		`ALTER TABLE juhe_business.groups ADD CONSTRAINT groups_pkey PRIMARY KEY (id)`,
 		`ALTER TABLE juhe_business.group_accounts ADD CONSTRAINT group_accounts_pkey PRIMARY KEY (group_id, account_id)`,

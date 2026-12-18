@@ -34,35 +34,37 @@ func TestWJListPageHydratesTestColumns(t *testing.T) {
 	}
 }
 
-// TestWJListOptionsSortTieBreaks 固定选项合并排序的二级键：同名按更新时间
-// 倒序，再按 id 升序。
-func TestWJListOptionsSortTieBreaks(t *testing.T) {
+// TestWJListPoolOptionsSortTieBreaks 固定池选项合并排序：名称升序、名内
+// updated_at 倒序、再按 id 升序（D3 pool-only）。
+func TestWJListPoolOptionsSortTieBreaks(t *testing.T) {
 	fixture := newProxyFixture(t)
 	statements := []string{
-		`INSERT INTO juhe_business.proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-			VALUES ('o-1', 'sa-1', '同名', 'http', 'h', 8080, true, '2026-01-01', '2026-01-05')`,
-		`INSERT INTO juhe_business.proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-			VALUES ('o-2', 'sa-1', '同名2', 'http', 'h', 8080, true, '2026-01-01', '2026-01-04')`,
-		`INSERT INTO juhe_business.proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-			VALUES ('o-0', 'sa-1', '同名3', 'http', 'h', 8080, true, '2026-01-01', '2026-01-04')`,
-		`INSERT INTO juhe_business.proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
-			VALUES ('a-first', 'sa-1', 'AAA', 'http', 'h', 8080, true, '2026-01-01', '2026-01-01')`,
+		`INSERT INTO juhe_business.proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+			VALUES ('o-1', 'sa-1', '同名', 'round_robin', true, '2026-01-01', '2026-01-05')`,
+		`INSERT INTO juhe_business.proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+			VALUES ('o-2', 'sa-1', '同名2', 'round_robin', true, '2026-01-01', '2026-01-04')`,
+		`INSERT INTO juhe_business.proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+			VALUES ('o-0', 'sa-1', '同名3', 'round_robin', true, '2026-01-01', '2026-01-04')`,
+		`INSERT INTO juhe_business.proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+			VALUES ('a-first', 'sa-1', 'AAA', 'round_robin', true, '2026-01-01', '2026-01-01')`,
 	}
 	for _, statement := range statements {
 		if _, err := fixture.db.Exec(statement); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 	}
-	options, err := fixture.store.ListOptions(context.Background(), "", 50, []string{"a-first", "o-1"})
+	options, err := fixture.store.ListPoolOptions(context.Background(), "", 50, []string{"a-first", "o-1"})
 	if err != nil {
-		t.Fatalf("ListOptions: %v", err)
+		t.Fatalf("ListPoolOptions: %v", err)
 	}
-	// 名称升序 AAA 在前；同名（按 id 去重窗口）内更新时间倒序 o-1(01-05) 领先。
-	if len(options) != 4 || options[0].ID != "a-first" {
+	// 名称升序 AAA 在前；同名去重窗口内更新时间倒序 o-1(01-05) 领先。
+	if len(options) != 4 || options[0].ID != "a-first" || options[1].ID != "o-1" {
 		t.Fatalf("排序不符: %#v", options)
 	}
-	if options[1].ID != "o-1" {
-		t.Fatalf("同名组必须按更新时间倒序: %#v", options)
+	for _, option := range options {
+		if option.Kind != OptionKindPool {
+			t.Fatalf("options 必须全部为 pool kind: %#v", options)
+		}
 	}
 }
 

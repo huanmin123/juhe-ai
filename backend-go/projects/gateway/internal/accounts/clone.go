@@ -83,10 +83,9 @@ type CloneContext struct {
 	BoundGroupID         *string        `json:"boundGroupId,omitempty"`
 	BoundGroupName       *string        `json:"boundGroupName,omitempty"`
 	ModelMappings        []ModelMapping `json:"modelMappings"`
-	ProxyProfileID       *string        `json:"proxyProfileId,omitempty"`
 	// ProxyPoolID / ProxyPoolName 是源账户代理池配置绑定与池名（代理池设计
-	// §8.3 克隆契约）：克隆复制 proxyPoolId（或 proxyProfileId），不复制租约
-	//（C9 A），新账户由创建事务按池策略重新分配。池名供前端克隆上下文展示。
+	// §8.3 克隆契约）：克隆只复制 proxyPoolId，不复制租约（C9 A），新账户由
+	// 创建事务按池策略重新分配。池名供前端克隆上下文展示。
 	ProxyPoolID          *string               `json:"proxyPoolId,omitempty"`
 	ProxyPoolName        *string               `json:"proxyPoolName,omitempty"`
 	AvailabilitySchedule *AvailabilitySchedule `json:"availabilitySchedule,omitempty"`
@@ -212,7 +211,6 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		healthCheckConnectionID  sql.NullString
 		currentHealthCheckPreset string
 		currentBaseURL           string
-		proxyProfileID           sql.NullString
 		proxyPoolID              sql.NullString
 		proxyPoolName            sql.NullString
 		availabilitySchedule     sql.NullString
@@ -256,7 +254,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 				WHERE check_model.account_id = accounts.id
 					AND check_model.id = accounts.health_check_supported_model_id), '') AS health_check_model_name,
 			accounts.health_check_endpoint_mode,
-			accounts.proxy_profile_id, accounts.proxy_pool_id,
+			accounts.proxy_pool_id,
 			clone_pools.name AS proxy_pool_name,
 			accounts.availability_schedule_json, accounts.account_expires_at,
 			accounts.background_probe_enabled,
@@ -283,7 +281,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		&row.concurrencyLimit, &row.rpmLimit,
 		&row.priority, &row.superPriorityEnabled, &row.fallbackEnabled,
 		&row.clientCompatibility, &row.healthCheckModel, &row.healthCheckEndpointMode,
-		&row.proxyProfileID, &row.proxyPoolID, &row.proxyPoolName,
+		&row.proxyPoolID, &row.proxyPoolName,
 		&row.availabilitySchedule, &row.accountExpiresAt,
 		&row.backgroundProbeEnabled, &row.continuousProbeEnabled, &row.balanceQueryEnabled, &row.balanceQueryConfigJSON,
 		&row.authorizationID, &row.sourceAccountID, &row.boundGroupID, &row.boundGroupName,
@@ -464,7 +462,6 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		BoundGroupID:              nullPtrString(row.boundGroupID),
 		BoundGroupName:            nullPtrString(row.boundGroupName),
 		ModelMappings:             mappings,
-		ProxyProfileID:            nullPtrString(row.proxyProfileID),
 		ProxyPoolID:               nullPtrString(row.proxyPoolID),
 		ProxyPoolName:             nullPtrString(row.proxyPoolName),
 		AccountExpiresAt:          nullPtrString(row.accountExpiresAt),

@@ -1019,19 +1019,15 @@ type chainMediaJobAccount struct {
 	BaseURL                   string
 	Credential                string
 	Credentials               map[string]any
-	// ProxyProfileID 是账户行自身绑定的代理档案 id（出站代理消费键；NULL
-	// 经 COALESCE 扫成空串 = 直连）。
-	ProxyProfileID string
 	// 代理池有效目标解析输入（代理池设计 §5.2 授权实例覆盖，C10）：任务面
-	// 出站代理统一按有效目标解析——实例行（SourceAccountID 非空）取 source
-	// 池 > source 代理 > 实例自身直接代理，实例自身的池绑定不参与；普通账户
-	// 用自身池/代理。池绑定出站走当前租约成员 URL（只读解析，不修复租约）。
+	// 出站代理统一按池有效目标解析——实例行（SourceAccountID 非空）取 source
+	// 池，实例自身池绑定不参与；普通账户用自身池；无池绑定即直连。池绑定出站
+	// 走当前租约成员 URL（只读解析，不修复租约）。
 	SourceAccountID string
 	// AuthorizationID 是授权实例的 runtime id（空 = 普通账户）。任务轮询
 	// 必须重新校验 runtime/source/接受修订，不能只凭账户行状态。
 	AuthorizationID string
 	ProxyPoolID     string
-	SourceProfileID string
 	SourcePoolID    string
 }
 
@@ -1052,18 +1048,16 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 	// JSON 推导或回退厂商默认 URL。无启用连接时 BaseURL 为空，出站构造按
 	// 配置异常失败而不是猜一个地址。
 	// 代理有效目标解析输入（代理池设计 §5.2，C10）：source 账户行一并水合，
-	// 实例行出站代理按 source 池 > source 代理 > 实例自身直接代理解析
-	// （实例自身 proxy_pool_id 恒不参与；租约键 = source account）。
+	// 实例行出站代理取 source 池；普通账户用自身池；实例自身池不参与（租约键
+	// = source account）；无池绑定即直连。
 	row := m.db.QueryRowContext(ctx, `SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.connection_driver_code, ''),
 		COALESCE(conn.connection_preset_code, ''), COALESCE(conn.base_url, ''),
 		`+accountidentity.SurfaceProtocolCodeCaseExpr("conn")+`, `+accountidentity.SurfaceProtocolVersionCaseExpr("conn")+`,
 		accounts.status, COALESCE(accounts.capability_domain, 'chat'), COALESCE(accounts.health_check_endpoint_mode, ''),
 		COALESCE(accounts.cooldown_until, ''), COALESCE(accounts.credentials_encrypted, ''), COALESCE(accounts.deleted_at, ''),
-		COALESCE(accounts.proxy_profile_id, ''),
 		COALESCE(accounts.authorization_instance_source_account_id, ''),
 		COALESCE(accounts.authorization_instance_authorization_id, ''),
 		COALESCE(accounts.proxy_pool_id, ''),
-		COALESCE(src.proxy_profile_id, ''),
 		COALESCE(src.proxy_pool_id, '')
 		FROM `+m.mediaAccountsTable()+` accounts
 		LEFT JOIN LATERAL (
@@ -1081,8 +1075,8 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 	if err := row.Scan(&account.ID, &account.OwnerSystemAccountID, &account.ProviderCode,
 		&healthCheckPreset, &account.BaseURL, &account.ProtocolCode, &account.ProtocolVersion,
 		&account.Status, &account.CapabilityDomain, &account.HealthCheckEndpointMode,
-		&account.CooldownUntil, &credentialsEncrypted, &deletedAt, &account.ProxyProfileID,
-		&account.SourceAccountID, &account.AuthorizationID, &account.ProxyPoolID, &account.SourceProfileID, &account.SourcePoolID); err != nil {
+		&account.CooldownUntil, &credentialsEncrypted, &deletedAt,
+		&account.SourceAccountID, &account.AuthorizationID, &account.ProxyPoolID, &account.SourcePoolID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -1230,122 +1224,59 @@ func (m *mediaJobsRuntime) mediaConnectionsTable() string {
 	return "juhe_business.account_connections"
 }
 
-// mediaJobProxyUnavailableError 标记任务面出站代理解析失败（档案缺失/停用/
-// 凭据不可解密）：渲染层按 503 回带原文（含「代理不可用」与档案 id，不含
-// 代理凭据），对应同步 lane 的 proxy_unavailable 语义——绝不静默回落直连。
+// mediaJobProxyUnavailableError 标记任务面出站代理解析失败（池/成员/档案
+// 缺失或停用、健康不可用、凭据不可解密）：渲染层按 503 回带原文（含「代理
+// 不可用」与池 id，不含代理凭据），对应同步 lane 的 proxy_unavailable 语义
+// ——绝不静默回落直连。
 type mediaJobProxyUnavailableError struct{ message string }
 
 func (e *mediaJobProxyUnavailableError) Error() string { return e.message }
 
-// mediaJobEffectiveProxyBinding 计算任务面出站代理的有效绑定（代理池设计
-// §5.2 授权实例覆盖，C10）：实例行（SourceAccountID 非空）取 source 池 >
-// source 代理 > 实例自身直接代理，实例自身的池绑定恒不参与；普通账户用自身
-// 池/代理；两列同时非空是数据损坏，显式失败不选边。返回
-// (kind, targetID, leaseKey)：leaseKey 是池租约所有者（source account 或
-// 账户自身）。
-func mediaJobEffectiveProxyBinding(account *chainMediaJobAccount) (kind string, targetID string, leaseKey string, err error) {
-	ownProfile := strings.TrimSpace(account.ProxyProfileID)
+// mediaJobEffectiveProxyBinding 计算任务面出站代理的有效池绑定（代理池设计
+// §5.2 授权实例覆盖，C10）：实例行（SourceAccountID 非空）取 source 池（实例
+// 自身池恒不参与）；普通账户用自身池；无池绑定 = 直连（"none"）。返回
+// (kind, targetID, leaseKey)：leaseKey 是池租约所有者（source account 或账户
+// 自身）。
+func mediaJobEffectiveProxyBinding(account *chainMediaJobAccount) (kind string, targetID string, leaseKey string) {
 	ownPool := strings.TrimSpace(account.ProxyPoolID)
-	if ownProfile != "" && ownPool != "" {
-		return "", "", "", &mediaJobProxyUnavailableError{message: "代理不可用（账户同时绑定代理与代理池，数据损坏）"}
-	}
 	sourceID := strings.TrimSpace(account.SourceAccountID)
 	if sourceID != "" {
-		sourcePool := strings.TrimSpace(account.SourcePoolID)
-		sourceProfile := strings.TrimSpace(account.SourceProfileID)
-		if sourcePool != "" && sourceProfile != "" {
-			return "", "", "", &mediaJobProxyUnavailableError{message: "代理不可用（来源账户同时绑定代理与代理池，数据损坏）"}
+		if sourcePool := strings.TrimSpace(account.SourcePoolID); sourcePool != "" {
+			return "pool", sourcePool, sourceID
 		}
-		if sourcePool != "" {
-			return "pool", sourcePool, sourceID, nil
-		}
-		if sourceProfile != "" {
-			return "profile", sourceProfile, sourceID, nil
-		}
-		if ownProfile != "" {
-			return "profile", ownProfile, sourceID, nil
-		}
-		return "none", "", sourceID, nil
+		return "none", "", sourceID
 	}
 	if ownPool != "" {
-		return "pool", ownPool, strings.TrimSpace(account.ID), nil
+		return "pool", ownPool, strings.TrimSpace(account.ID)
 	}
-	if ownProfile != "" {
-		return "profile", ownProfile, strings.TrimSpace(account.ID), nil
-	}
-	return "none", "", strings.TrimSpace(account.ID), nil
+	return "none", "", strings.TrimSpace(account.ID)
 }
 
 // resolveMediaJobAccountProxyURL 解析任务面出站代理 URL（代理池设计 §5.2/
-// §5.3 统一有效目标解析，C10：不再只读本行 proxy_profile_id，消除实例
-// source 覆盖差异）：
+// §5.3 统一有效目标解析，C10）：
 //
-//   - 无绑定 → ("", nil)（直连；空 ProxyURL 走池构建的显式禁环境代理直连
+//   - 无池绑定 → ("", nil)（直连；空 ProxyURL 走池构建的显式禁环境代理直连
 //     transport，未配代理账户的行为与改动前逐字一致）；
-//   - 直接代理 → proxy_profiles 档案 → proxy_url（socks5→socks5h 归一与
-//     AES-GCM 密码解封沿 chainProxyURLFromRow）；缺失/停用/凭据不可解密 →
-//     *mediaJobProxyUnavailableError；
 //   - 代理池 → 当前租约成员 URL（mediaJobPoolMemberProxyURL）；租约缺失、
 //     池/成员/档案停用或健康 dead → *mediaJobProxyUnavailableError——池绑定
 //     账户绝不静默回落直连、不退回旧成员，也不在任务面重分配租约（租约修复
 //     只属于 gateway 请求解析路径，§6.6）。
 //
 // 占位符裸 `?` 与 hydrateAccount 同先例（PG 侧由 sqldialect driver 兜底改写
-// $n）；表前缀 PG 方言为 juhe_business.。enabled 列 NullBool 扫描沿
-// resolveProxyURLsForProfiles 的 PG boolean 列经 database/sql 可扫（int64
-// 0/1 同样接受）。
+// $n）；表前缀 PG 方言为 juhe_business.。
 func (m *mediaJobsRuntime) resolveMediaJobAccountProxyURL(ctx context.Context, account *chainMediaJobAccount) (string, error) {
 	if account == nil {
 		return "", nil
 	}
-	kind, targetID, leaseKey, bindErr := mediaJobEffectiveProxyBinding(account)
-	if bindErr != nil {
-		return "", bindErr
-	}
+	kind, targetID, leaseKey := mediaJobEffectiveProxyBinding(account)
 	switch kind {
 	case "none":
 		return "", nil
-	case "profile":
-		return m.resolveMediaJobProfileProxyURL(ctx, targetID)
 	case "pool":
 		return m.resolveMediaJobPoolMemberProxyURL(ctx, leaseKey, targetID)
 	default:
 		return "", &mediaJobProxyUnavailableError{message: "代理不可用（未知代理绑定）"}
 	}
-}
-
-// resolveMediaJobProfileProxyURL 是直接代理绑定的出站 URL 解析（原
-// resolveMediaJobAccountProxyURL 的 profile 直读臂，行为逐字保持）。
-func (m *mediaJobsRuntime) resolveMediaJobProfileProxyURL(ctx context.Context, profileID string) (string, error) {
-	profileID = strings.TrimSpace(profileID)
-	if profileID == "" {
-		return "", nil
-	}
-	table := "juhe_business.proxy_profiles"
-	var (
-		proxyType, host, username, passwordEncrypted sql.NullString
-		port                                         sql.NullInt64
-		enabled                                      sql.NullBool
-	)
-	query := `SELECT type, host, port, username, password_encrypted, enabled
-		FROM ` + table + ` WHERE id = ? LIMIT 1`
-	err := m.db.QueryRowContext(ctx, query, profileID).
-		Scan(&proxyType, &host, &port, &username, &passwordEncrypted, &enabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", &mediaJobProxyUnavailableError{message: "代理不可用（代理档案不存在或已停用: " + profileID + "）"}
-	}
-	if err != nil {
-		return "", fmt.Errorf("查询媒体任务账户代理档案失败: %w", err)
-	}
-	if !enabled.Valid || !enabled.Bool {
-		return "", &mediaJobProxyUnavailableError{message: "代理不可用（代理档案不存在或已停用: " + profileID + "）"}
-	}
-	proxyURL, err := chainProxyURLFromRow(m.secret, proxyType.String, host.String, int(port.Int64), username.String, passwordEncrypted.String)
-	if err != nil {
-		// 不透传解密错误细节（可能含密文形态信息），归一为不可用语义。
-		return "", &mediaJobProxyUnavailableError{message: "代理不可用（代理凭据不可解密: " + profileID + "）"}
-	}
-	return proxyURL, nil
 }
 
 // resolveMediaJobPoolMemberProxyURL 解析池绑定账户的当前租约成员出站 URL：

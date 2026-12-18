@@ -388,16 +388,11 @@ func TestV5FamilyCanonicalAndExportGuardsPG(t *testing.T) {
 		t.Fatalf("五域协议族不应留下父容器：%d", got)
 	}
 
-	// B1/M3/M4：文件内新建代理 + protocolFace-only shared + 关闭持续探测。
+	// B1/M3/M4：池引用 + protocolFace-only shared + 关闭持续探测。
+	seedProxyPoolFixture(t, env, adminID, "prof-b1", "B1 代理", true, "", "pool-b1", "B1 池", "round_robin", true, true, 0, 1)
 	doc := map[string]any{
 		"type":    accountImportProtocolType,
 		"version": float64(accountImportProtocolVersionFamily),
-		"proxies": []any{
-			map[string]any{
-				"ref": "proxy-b1", "name": "B1 导入代理", "type": "http",
-				"host": "127.0.0.1", "port": float64(7890), "enabled": true,
-			},
-		},
 		"families": []any{
 			map[string]any{
 				"name": "代理族", "baseUrl": "https://api.openai.com/v1", "groupName": "导入分组",
@@ -410,7 +405,7 @@ func TestV5FamilyCanonicalAndExportGuardsPG(t *testing.T) {
 						map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"},
 					},
 					"healthCheckModel": "gpt-4o-mini",
-					"proxyRef":         "proxy-b1",
+					"proxyPoolRef":     "proxy-pool-pool-b1",
 					"temporaryUnavailableContinuousProbeEnabled": false,
 				},
 				"members": []any{
@@ -432,12 +427,12 @@ func TestV5FamilyCanonicalAndExportGuardsPG(t *testing.T) {
 		strings.Contains(shared, "capabilityDomain") {
 		t.Fatalf("canonical 不应包含连接身份：%s", shared)
 	}
-	if !strings.Contains(shared, "proxyProfileId") || !strings.Contains(shared, "chat_completions") {
-		t.Fatalf("canonical 缺代理或测试协议：%s", shared)
+	if !strings.Contains(shared, "proxyPoolId") || !strings.Contains(shared, "chat_completions") {
+		t.Fatalf("canonical 缺池或测试协议：%s", shared)
 	}
-	memberProxyID := env.queryCell(t, `SELECT proxy_profile_id FROM juhe_business.accounts WHERE family_id = ?`, familyID)
-	if memberProxyID == "" || !strings.Contains(shared, memberProxyID) {
-		t.Fatalf("父表 canonical 未包含同次新建代理：shared=%s memberProxy=%q", shared, memberProxyID)
+	memberPoolID := env.queryCell(t, `SELECT proxy_pool_id FROM juhe_business.accounts WHERE family_id = ?`, familyID)
+	if memberPoolID != "pool-b1" || !strings.Contains(shared, memberPoolID) {
+		t.Fatalf("父表 canonical 未包含池绑定：shared=%s memberPool=%q", shared, memberPoolID)
 	}
 	if got := env.queryCell(t, `SELECT temporary_unavailable_continuous_probe_enabled FROM juhe_business.accounts WHERE family_id = ?`, familyID); got != "0" {
 		t.Fatalf("成员持续探测开关 = %q，want 0", got)
@@ -467,10 +462,14 @@ func TestV5FamilyCanonicalAndExportGuardsPG(t *testing.T) {
 		exported.Summary.SkippedAccounts != 1 {
 		t.Fatalf("子账户不应平铺导出：%+v", exported)
 	}
-	if exported.Document.Families[0].Shared.ProxyRef == nil ||
+	if exported.Document.Families[0].Shared.ProxyPoolRef == nil ||
+		*exported.Document.Families[0].Shared.ProxyPoolRef != "proxy-pool-pool-b1" ||
 		exported.Document.Families[0].Shared.TemporaryUnavailableContinuousProbeEnabled == nil ||
 		*exported.Document.Families[0].Shared.TemporaryUnavailableContinuousProbeEnabled {
-		t.Fatalf("导出 shared 未保留代理/探针开关：%+v", exported.Document.Families[0].Shared)
+		t.Fatalf("导出 shared 未保留池引用/探针开关：%+v", exported.Document.Families[0].Shared)
+	}
+	if len(exported.Document.Proxies) != 0 {
+		t.Fatalf("导出恒不产出 proxies[]：%+v", exported.Document.Proxies)
 	}
 
 	// M4：protocolFace-only shared 导出后可跨环境重导入。
@@ -485,6 +484,9 @@ func TestV5FamilyCanonicalAndExportGuardsPG(t *testing.T) {
 	target := newTestEnv(t)
 	targetAdminID := target.login(t, "root", "root-pass", "super_admin")
 	target.seedProviderAndDefaultGroup(t, targetAdminID)
+	// 池引用只复用已存在池：目标环境需具备同 ID 的池。
+	seedProxyPoolFixture(t, target, targetAdminID, "prof-b1-target", "B1 目标代理", true, "",
+		"pool-b1", "B1 目标池", "round_robin", true, true, 0, 1)
 	targetScope := AccessScope{ViewerID: targetAdminID, IsAdmin: true}
 	reimported, err := target.store.ExecuteImport(ctx, wire, "", ImportOptions{}, targetScope)
 	if err != nil || !reimported.Imported || len(reimported.Families) != 1 ||

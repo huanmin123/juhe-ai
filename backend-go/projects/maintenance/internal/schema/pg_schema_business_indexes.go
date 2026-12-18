@@ -336,11 +336,6 @@ $do$`,
 	{
 		SchemaName: "juhe_business",
 		Source:     "business",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_accounts_proxy_profile ON accounts(proxy_profile_id, id)`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "business",
 		SQL:        `CREATE INDEX IF NOT EXISTS idx_accounts_proxy_pool ON accounts(proxy_pool_id, id)`,
 	},
 	{

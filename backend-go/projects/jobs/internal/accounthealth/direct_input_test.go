@@ -157,7 +157,7 @@ func (rows *directInputRowsLifecycleRows) Next(dest []driver.Value) error {
 }
 
 func directInputLifecycleCandidateColumns() []string {
-	columns := make([]string, 52)
+	columns := make([]string, 45)
 	for index := range columns {
 		columns[index] = fmt.Sprintf("c%d", index)
 	}
@@ -169,16 +169,16 @@ func directInputLifecycleCandidateValues() []driver.Value {
 }
 
 // directInputLifecycleCandidateValuesFor 的列序与 directInputCandidatesSQL 的
-// SELECT 投影逐列对齐（revision 39 已删除 account_type/oauth_type，共 52 列）：
+// SELECT 投影逐列对齐（revision 39 已删除 account_type/oauth_type；
+// 2026-12-18 关系反转删除直连代理 7 列——账户只绑池——共 45 列）：
 // 身份 connection_driver_code 位于 index 4，派生 protocol_code/version 位于 5/6，状态与
 // schedulable 位于 7/8，健康检查 mode/model 位于 9/10，连接面 preset/base_url
 // 位于 11/12，expedited_recovery_enabled 位于 17，cooldown fence 位于 18/19，
 // a.background_probe_enabled 位于 21；授权实例五列位于 22..26；source 身份七列
 // 位于 27..33（id/config_revision/vendor/protocol/version/preset/base_url），
 // source 状态七列位于 34..40（40 为 COALESCE 的 source_background_probe_enabled），
-// binding 两列 41/42，proxy 七列 43..49，池绑定两列（a.proxy_pool_id/
-// source.proxy_pool_id）位于 50/51（本夹具为直接代理候选，池列为 NULL，不触发
-// 池解析路径）。
+// binding 两列 41/42，池绑定两列（a.proxy_pool_id/source.proxy_pool_id）位于
+// 43/44（本夹具为无池绑定候选，池列为 NULL，走直连路径）。
 func directInputLifecycleCandidateValuesFor(accountID string) []driver.Value {
 	secret := "direct-input-rows-lifecycle-secret"
 	// 账户多 key 退役（2026-12-10）：夹具凭据为账户唯一 api_key（原 api_keys
@@ -187,7 +187,7 @@ func directInputLifecycleCandidateValuesFor(accountID string) []driver.Value {
 	if err != nil {
 		panic(err)
 	}
-	values := make([]driver.Value, 52)
+	values := make([]driver.Value, 45)
 	values[0] = accountID
 	values[1] = int64(1)
 	values[2] = int64(2)
@@ -223,11 +223,6 @@ func directInputLifecycleCandidateValuesFor(accountID string) []driver.Value {
 	values[40] = int64(1) // source_background_probe_enabled（COALESCE 投影）
 	values[41] = "group-1"
 	values[42] = "authorization-1"
-	values[43] = "proxy-1"
-	values[44] = true
-	values[45] = "http"
-	values[46] = "127.0.0.1"
-	values[47] = int64(8080)
 	return values
 }
 

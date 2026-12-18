@@ -94,6 +94,7 @@ var wgCmdStatsTables = []string{
 	"client_ip_registry", "client_ip_stats_daily", "client_ip_account_stats_daily",
 	"client_ip_usage_range_windows", "client_ip_account_usage_range_windows",
 	"client_ip_range_window_dirty_ips", "client_ip_account_range_window_dirty_ips",
+	"usage_scope_daily_prefix", "usage_scope_daily_prefix_dirty",
 }
 
 // wgCmdExtractTableDDL 从 maintenance 权威 schema 源提取指定表的 CREATE TABLE

@@ -167,10 +167,13 @@ func TestW12CBalanceConfigHelpers(t *testing.T) {
 	if _, err := parseBalanceInstant("not-a-time"); err == nil {
 		t.Fatal("非法时间必须拒绝")
 	}
-	// decryptCredentials：明文 JSON 数组键 / 空键 / 信封解密。
+	// decryptCredentials：明文 JSON 单 api_key / 空白键 / 信封解密。
 	runtime, _, _ := wgNewBalanceRuntime(t, "", false)
-	if credentials, ok := runtime.decryptCredentials(`{"api_keys":["sk-a",""]}`); !ok || len(credentials) != 1 {
-		t.Fatalf("api_keys 数组应可用: %v %v", credentials, ok)
+	if credentials, ok := runtime.decryptCredentials(`{"api_key":"sk-a"}`); !ok || credentials["api_key"] != "sk-a" {
+		t.Fatalf("明文 JSON 单 api_key 应可用: %v %v", credentials, ok)
+	}
+	if _, ok := runtime.decryptCredentials(`{"api_keys":["sk-a"]}`); ok {
+		t.Fatal("api_keys 池键必须被忽略")
 	}
 	if _, ok := runtime.decryptCredentials(`{"api_key": "   "}`); ok {
 		t.Fatal("空白 api_key 必须拒绝")

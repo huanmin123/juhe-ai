@@ -436,11 +436,12 @@ func TestChainProxyHealthPortRecordsFailureAndAvoidsBucket(t *testing.T) {
 	service := gatewayproxyhealth.NewProxyHealthService(nil, gatewayproxyhealth.NewMemoryRuntimeStateStore(nil), gatewayproxyhealth.ProxyHealthOptions{}, nil)
 	port := chainProxyHealthPort{service: service}
 	// The port records proxy-scope failures (RecordGatewayProxyFailureAsync),
-	// so the bucket keys off the shared proxy URL; the avoid applies once two
-	// distinct accounts failed.
+	// so the bucket keys off the shared effective member profile id; the avoid
+	// applies once two distinct accounts failed.
+	sharedProfile := "member-shared"
 	shared := "https://proxy.internal:8080"
-	a1 := gatewaydispatch.AccountCandidate{ID: "a1", SystemAccountID: "sys", VendorCode: "openai", BaseURL: "https://api.example.com", ProxyURL: strPtrOf(shared)}
-	a2 := gatewaydispatch.AccountCandidate{ID: "a2", SystemAccountID: "sys", VendorCode: "openai", BaseURL: "https://api.example.com", ProxyURL: strPtrOf(shared)}
+	a1 := gatewaydispatch.AccountCandidate{ID: "a1", SystemAccountID: "sys", VendorCode: "openai", BaseURL: "https://api.example.com", ProxyProfileID: strPtrOf(sharedProfile), ProxyURL: strPtrOf(shared)}
+	a2 := gatewaydispatch.AccountCandidate{ID: "a2", SystemAccountID: "sys", VendorCode: "openai", BaseURL: "https://api.example.com", ProxyProfileID: strPtrOf(sharedProfile), ProxyURL: strPtrOf(shared)}
 	if err := port.RecordFailureAsync(context.Background(), a1, "connect failed"); err != nil {
 		t.Fatalf("RecordFailureAsync: %v", err)
 	}

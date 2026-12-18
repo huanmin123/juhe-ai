@@ -157,7 +157,7 @@ const pgTestSchema = `
 	CREATE TABLE juhe_business.accounts (
 		id TEXT PRIMARY KEY, name TEXT, system_account_id TEXT, connection_driver_code TEXT,
 		-- revision 38：旧 type 列更名 account_type（协议列已退役）。
-		account_type TEXT, status TEXT, deleted_at TEXT, proxy_profile_id TEXT,
+		account_type TEXT, status TEXT, deleted_at TEXT,
 		capability_domain TEXT DEFAULT 'chat', protocol_face TEXT NOT NULL DEFAULT 'chat_completions',
 		authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT,
 		authorization_instance_owner_system_account_id TEXT, last_used_at TEXT,
@@ -310,7 +310,7 @@ const testSchema = `
 		status TEXT NOT NULL, expires_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 	CREATE TABLE accounts (
 		id TEXT PRIMARY KEY, name TEXT NOT NULL, system_account_id TEXT NOT NULL, connection_driver_code TEXT,
-		type TEXT NOT NULL, status TEXT NOT NULL, deleted_at TEXT, proxy_profile_id TEXT,
+		type TEXT NOT NULL, status TEXT NOT NULL, deleted_at TEXT,
 		authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT,
 		authorization_instance_owner_system_account_id TEXT, last_used_at TEXT,
 		last_health_check_at TEXT, last_health_success_at TEXT, next_health_check_at TEXT,

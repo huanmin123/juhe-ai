@@ -263,7 +263,7 @@ func TestPrepareBatchAccountOverridesArms(t *testing.T) {
 	child := &batchLockedAccount{id: "acc-child", capabilityDomain: "image", familyID: sqlNullString("fam-1")}
 	_, err := service.prepareBatchAccount(context.Background(), nil, child, map[string]BatchUpdateField{
 		"errorHandlingRuleOverrides": {Enabled: true, Value: overrides},
-	}, "", false, "", false)
+	}, "", false)
 	if err == nil || !strings.Contains(err.Error(), "子账户服务等级、思考级别与错误/响应规则由父账户统一维护") {
 		t.Fatalf("子账户覆盖应按父基线文案拒绝：%v", err)
 	}
@@ -272,7 +272,7 @@ func TestPrepareBatchAccountOverridesArms(t *testing.T) {
 	for _, field := range []string{"errorHandlingRules", "responseInspectionRules", "serviceTierOverride"} {
 		_, err = service.prepareBatchAccount(context.Background(), nil, child, map[string]BatchUpdateField{
 			field: {Enabled: true, Value: []any{}},
-		}, "", false, "", false)
+		}, "", false)
 		if err == nil || !strings.Contains(err.Error(), "子账户服务等级、思考级别与错误/响应规则由父账户统一维护") {
 			t.Fatalf("子账户 %s 应按父基线文案拒绝：%v", field, err)
 		}
@@ -282,7 +282,7 @@ func TestPrepareBatchAccountOverridesArms(t *testing.T) {
 	plain := &batchLockedAccount{id: "acc-plain", capabilityDomain: "image"}
 	_, err = service.prepareBatchAccount(context.Background(), nil, plain, map[string]BatchUpdateField{
 		"errorHandlingRuleOverrides": {Enabled: true, Value: overrides},
-	}, "", false, "", false)
+	}, "", false)
 	if err == nil || err.Error() != batchOverridesRequireRulesMessage {
 		t.Fatalf("覆盖无规则应拒绝：%v", err)
 	}
@@ -293,7 +293,7 @@ func TestPrepareBatchAccountOverridesArms(t *testing.T) {
 	prepared, err := service.prepareBatchAccount(context.Background(), nil, withRules, map[string]BatchUpdateField{
 		"errorHandlingRules":         {Enabled: true, Value: []any{}},
 		"errorHandlingRuleOverrides": {Enabled: true, Value: overrides},
-	}, "", false, "", false)
+	}, "", false)
 	if err != nil {
 		t.Fatalf("覆盖 + 规则同批应成功：%v", err)
 	}

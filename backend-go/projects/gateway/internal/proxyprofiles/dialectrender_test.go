@@ -100,8 +100,17 @@ func (c *proxyRecorderConn) Prepare(string) (driver.Stmt, error) {
 
 func (c *proxyRecorderConn) Close() error { return nil }
 
+type proxyRecorderTx struct{}
+
+func (proxyRecorderTx) Commit() error   { return nil }
+func (proxyRecorderTx) Rollback() error { return nil }
+
 func (c *proxyRecorderConn) Begin() (driver.Tx, error) {
-	return nil, errors.New("recorder: Begin 不应被调用")
+	return proxyRecorderTx{}, nil
+}
+
+func (c *proxyRecorderConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	return proxyRecorderTx{}, nil
 }
 
 func (c *proxyRecorderConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -191,63 +200,82 @@ func newProxyRenderFixture(t *testing.T) *proxyRenderFixture {
 
 // ---- PG 渲染断言 ----
 
-// TestPostgresListOptionsRendersBooleanFilterAndKeyword 照 Node
-// listProxyOptionsAsync（proxy.repository.ts:260-277）断言 window 与 selected
-// 查询：enabled = true、COLLATE "C" + starts_with 三参窗口、updated_at 经
-// to_char 文本化。
-func TestPostgresListOptionsRendersBooleanFilterAndKeyword(t *testing.T) {
+// TestPostgresListPoolOptionsRendersEnabledFilterAndCounts 断言 D3 pool-only
+// options SQL：主窗口只列 enabled 池 + COLLATE "C"+starts_with 关键词；选中
+// 回填按 id 查询且不过滤 enabled；计数子查询与 to_char 文本化 updated_at。
+func TestPostgresListPoolOptionsRendersEnabledFilterAndCounts(t *testing.T) {
 	fixture := newProxyRenderFixture(t)
-	optionColumns := []string{"id", "name", "type", "enabled", "updated_at"}
+	optionColumns := []string{"id", "name", "enabled", "updated_at", "member_count", "assignable_member_count"}
 	fixture.rec.script("LIMIT", optionColumns, [][]driver.Value{
-		{"p-1", "Alpha", "http", true, "2026-09-01T00:00:00.000000Z"},
+		{"pool-1", "Alpha", true, "2026-09-01T00:00:00.000000Z", int64(2), int64(1)},
 	})
-	fixture.rec.script("id IN", optionColumns, [][]driver.Value{
-		{"p-9", "Zeta", "http", true, "2026-09-02T00:00:00.000000Z"},
+	fixture.rec.script("p.id IN", optionColumns, [][]driver.Value{
+		{"pool-9", "Zeta", false, "2026-09-02T00:00:00.000000Z", int64(1), int64(0)},
 	})
-	options, err := fixture.store.ListOptions(context.Background(), "Alpha", 20, []string{"p-9"})
+	options, err := fixture.store.ListPoolOptions(context.Background(), "Alpha", 20, []string{"pool-9"})
 	if err != nil {
-		t.Fatalf("ListOptions: %v", err)
+		t.Fatalf("ListPoolOptions: %v", err)
 	}
-	if len(options) != 2 || options[0].ID != "p-1" || options[1].ID != "p-9" {
+	if len(options) != 2 || options[0].ID != "pool-1" || options[1].ID != "pool-9" {
 		t.Fatalf("options wrong: %#v", options)
+	}
+	if options[0].Kind != OptionKindPool || !options[0].Enabled ||
+		options[0].MemberCount == nil || *options[0].MemberCount != 2 ||
+		options[0].AssignableMemberCount == nil || *options[0].AssignableMemberCount != 1 {
+		t.Fatalf("window option projection wrong: %#v", options[0])
+	}
+	if options[1].Kind != OptionKindPool || options[1].Enabled ||
+		options[1].MemberCount == nil || *options[1].MemberCount != 1 ||
+		options[1].AssignableMemberCount == nil || *options[1].AssignableMemberCount != 0 {
+		t.Fatalf("selected disabled option projection wrong: %#v", options[1])
 	}
 
 	statements := fixture.rec.all()
 	if len(statements) != 2 {
 		t.Fatalf("语句数 = %d, 期望 2：\n%v", len(statements), statements)
 	}
-	wantWindow := bindTestPG(`
-		SELECT id, name, type, enabled,
-			to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
-		FROM juhe_business.proxy_profiles
-		WHERE enabled = true AND (name COLLATE "C" >= ? AND name COLLATE "C" < ? AND starts_with(name, ?))
-		ORDER BY name ASC, updated_at DESC, id ASC
-		LIMIT ?`)
-	if statements[0].query != wantWindow {
-		t.Fatalf("window 查询文本不匹配：\n%s\n期望：\n%s", statements[0].query, wantWindow)
+	windowSQL := strings.Join(strings.Fields(statements[0].query), " ")
+	for _, fragment := range []string{
+		"FROM juhe_business.proxy_pools p",
+		`WHERE p.enabled = true AND (name COLLATE "C" >= $1 AND name COLLATE "C" < $2 AND starts_with(name, $3))`,
+		"ORDER BY p.name ASC, p.updated_at DESC, p.id ASC",
+		"AS member_count",
+		"AS assignable_member_count",
+		`to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at`,
+		"LIMIT $4",
+	} {
+		wantFragment := strings.Join(strings.Fields(fragment), " ")
+		if !strings.Contains(windowSQL, wantFragment) {
+			t.Fatalf("window 查询缺少片段 %q：\n%s", wantFragment, statements[0].query)
+		}
 	}
 	if strings.Contains(statements[0].query, "enabled = 1") {
 		t.Fatalf("PG window 查询不得出现整数比较：%s", statements[0].query)
 	}
-	wantWindowArgs := []any{"Alpha", "Alphb", "Alpha", 20}
+	wantWindowArgs := []any{"Alpha", "Alphb", "Alpha", int64(20)}
 	if len(statements[0].args) != len(wantWindowArgs) {
-		t.Fatalf("window 参数数 = %d, 期望 %d", len(statements[0].args), len(wantWindowArgs))
+		t.Fatalf("window 参数数 = %d, 期望 %d（%v）", len(statements[0].args), len(wantWindowArgs), statements[0].args)
 	}
 	for i, want := range wantWindowArgs {
 		if fmt.Sprintf("%v", statements[0].args[i]) != fmt.Sprintf("%v", want) {
 			t.Fatalf("window 参数[%d] = %v, 期望 %v", i, statements[0].args[i], want)
 		}
 	}
-	wantSelected := bindTestPG(`
-			SELECT id, name, type, enabled,
-			to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
-			FROM juhe_business.proxy_profiles
-			WHERE enabled = true AND id IN (?)
-			ORDER BY name ASC, updated_at DESC, id ASC`)
-	if statements[1].query != wantSelected {
-		t.Fatalf("selected 查询文本不匹配：\n%s\n期望：\n%s", statements[1].query, wantSelected)
+	selectedSQL := strings.Join(strings.Fields(statements[1].query), " ")
+	for _, fragment := range []string{
+		"FROM juhe_business.proxy_pools p",
+		"WHERE p.id IN ($1)",
+		"ORDER BY p.name ASC, p.updated_at DESC, p.id ASC",
+	} {
+		wantFragment := strings.Join(strings.Fields(fragment), " ")
+		if !strings.Contains(selectedSQL, wantFragment) {
+			t.Fatalf("selected 查询缺少片段 %q：\n%s", wantFragment, statements[1].query)
+		}
 	}
-	if len(statements[1].args) != 1 || fmt.Sprintf("%v", statements[1].args[0]) != "p-9" {
+	if strings.Contains(selectedSQL, "p.enabled = true") {
+		t.Fatalf("selected 回填不得过滤 enabled（供已选停用池回填）：\n%s", statements[1].query)
+	}
+	if len(statements[1].args) != 1 || fmt.Sprintf("%v", statements[1].args[0]) != "pool-9" {
 		t.Fatalf("selected 参数 = %v", statements[1].args)
 	}
 }
@@ -267,6 +295,9 @@ func TestPostgresListPageRendersTimeTextAndKeyword(t *testing.T) {
 		{"p-1", "Alpha", nil, "http", "h", int64(8080), nil, true, "unknown", nil, nil, nil, nil,
 			"2026-09-01T00:00:00.000Z", "2026-09-01T00:00:00.000000Z"},
 	})
+	fixture.rec.script("FROM juhe_business.proxy_pool_members m",
+		[]string{"proxy_profile_id", "id", "name", "enabled"},
+		[][]driver.Value{{"p-1", "pool-1", "AlphaPool", false}})
 	result, err := fixture.store.ListPage(context.Background(), 1, 20, "Alpha")
 	if err != nil {
 		t.Fatalf("ListPage: %v", err)
@@ -276,6 +307,13 @@ func TestPostgresListPageRendersTimeTextAndKeyword(t *testing.T) {
 	}
 	if result.Items[0].LastTestedAt == nil || *result.Items[0].LastTestedAt != "2026-09-01T00:00:00.000Z" {
 		t.Fatalf("lastTestedAt wrong: %#v", result.Items[0].LastTestedAt)
+	}
+	if len(result.Items[0].Pools) != 1 || result.Items[0].Pools[0].ID != "pool-1" ||
+		result.Items[0].Pools[0].Name != "AlphaPool" || result.Items[0].Pools[0].Enabled {
+		t.Fatalf("list pools projection wrong: %#v", result.Items[0].Pools)
+	}
+	if len(fixture.rec.all()) != 2 || !strings.Contains(fixture.rec.all()[1].query, "ORDER BY p.name ASC, p.id ASC") {
+		t.Fatalf("list pools query missing/wrong: %#v", fixture.rec.all())
 	}
 
 	statement := fixture.rec.all()[0]

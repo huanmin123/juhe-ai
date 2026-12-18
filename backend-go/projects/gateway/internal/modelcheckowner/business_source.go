@@ -125,7 +125,7 @@ func (s *BusinessTargetSource) CheckContract(ctx context.Context) error {
 	// (upstream_model, match_mode)，映射 target 全 ID 化（target_supported_
 	// model_id 复合外键），账户健康检查模型改 health_check_supported_model_id；
 	// models 目录仅余 catalog_model_id 展示元数据引用，读路径不再 JOIN models。
-	contracts := map[string]string{"accounts": "id,name,system_account_id,connection_driver_code,config_revision,dispatch_revision,status,schedulable,health_check_supported_model_id,health_check_endpoint_mode,health_check_connection_id,account_expires_at,cooldown_until,last_error_code,credentials_encrypted,proxy_profile_id,proxy_pool_id,availability_schedule_json,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at", "proxy_pools": "id,enabled,strategy", "proxy_pool_members": "pool_id,proxy_profile_id,enabled", "account_proxy_leases": "account_id,pool_id,proxy_profile_id,generation", "vendors": "id,code,enabled", "models": "id,vendor_code,public_model,upstream_model,scope,status,catalog_visible", "account_connections": "id,account_id,connection_preset_code,base_url,enabled", "account_entry_mappings": "id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled", "proxy_profiles": "id,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak", "group_accounts": "account_id,system_account_id,group_id,account_authorization_id,enabled", "groups": "id,system_account_id,enabled", "resource_authorizations": "id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at", "model_quality_policies": "system_account_id,revision,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids", "account_supported_models": "account_id,id,upstream_model,match_mode,catalog_model_id"}
+	contracts := map[string]string{"accounts": "id,name,system_account_id,connection_driver_code,config_revision,dispatch_revision,status,schedulable,health_check_supported_model_id,health_check_endpoint_mode,health_check_connection_id,account_expires_at,cooldown_until,last_error_code,credentials_encrypted,proxy_pool_id,availability_schedule_json,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at", "proxy_pools": "id,enabled,strategy", "proxy_pool_members": "pool_id,proxy_profile_id,enabled", "account_proxy_leases": "account_id,pool_id,proxy_profile_id,generation", "vendors": "id,code,enabled", "models": "id,vendor_code,public_model,upstream_model,scope,status,catalog_visible", "account_connections": "id,account_id,connection_preset_code,base_url,enabled", "account_entry_mappings": "id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled", "proxy_profiles": "id,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak", "group_accounts": "account_id,system_account_id,group_id,account_authorization_id,enabled", "groups": "id,system_account_id,enabled", "resource_authorizations": "id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at", "model_quality_policies": "system_account_id,revision,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids", "account_supported_models": "account_id,id,upstream_model,match_mode,catalog_model_id"}
 	for table, columns := range contracts {
 		if _, err := tx.ExecContext(ctx, "SELECT "+columns+" FROM "+s.table(table)+" LIMIT 0"); err != nil {
 			return fmt.Errorf("verify J3b Business source table %s: %w", table, err)
@@ -163,17 +163,14 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 	// 连接 profile ID 统一派生（credentialHeaders），该读面不再消费
 	// protocol_code 派生列（fence 查询仍保留其哈希行为）。
 	query := `SELECT a.connection_driver_code,
-		a.config_revision,a.dispatch_revision,a.status,a.schedulable,a.health_check_endpoint_mode,a.account_expires_at,a.cooldown_until,a.last_error_code,COALESCE(a.availability_schedule_json,''),a.credentials_encrypted,a.authorization_instance_authorization_id,a.authorization_instance_source_account_id,hc.base_url,hc.enabled,hc.connection_preset_code,a.proxy_profile_id,proxy.enabled,proxy.type,proxy.host,proxy.port,proxy.username,proxy.password_encrypted,a.name,ga.group_id FROM ` + s.table("accounts") + ` a JOIN ` + s.table("account_connections") + ` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` proxy ON proxy.id=a.proxy_profile_id JOIN ` + s.table("group_accounts") + ` ga ON ga.account_id=a.id AND ga.system_account_id=a.system_account_id AND ga.enabled=` + "1" + ` JOIN ` + s.table("groups") + ` g ON g.id=ga.group_id AND g.enabled=` + "1" + ` WHERE a.id=` + s.placeholder(1) + ` AND a.system_account_id=` + s.placeholder(2) + ` AND a.deleted_at IS NULL AND (g.system_account_id=a.system_account_id OR EXISTS (SELECT 1 FROM ` + s.table("resource_authorizations") + ` group_auth WHERE group_auth.resource_type='group' AND group_auth.resource_id=g.id AND group_auth.resource_owner_system_account_id=g.system_account_id AND group_auth.grantee_system_account_id=a.system_account_id AND group_auth.scope='use' AND group_auth.status='active' AND ` + s.expiryAfterNow("group_auth.expires_at") + `))`
+		a.config_revision,a.dispatch_revision,a.status,a.schedulable,a.health_check_endpoint_mode,a.account_expires_at,a.cooldown_until,a.last_error_code,COALESCE(a.availability_schedule_json,''),a.credentials_encrypted,a.authorization_instance_authorization_id,a.authorization_instance_source_account_id,hc.base_url,hc.enabled,hc.connection_preset_code,a.name,ga.group_id FROM ` + s.table("accounts") + ` a JOIN ` + s.table("account_connections") + ` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id JOIN ` + s.table("group_accounts") + ` ga ON ga.account_id=a.id AND ga.system_account_id=a.system_account_id AND ga.enabled=` + "1" + ` JOIN ` + s.table("groups") + ` g ON g.id=ga.group_id AND g.enabled=` + "1" + ` WHERE a.id=` + s.placeholder(1) + ` AND a.system_account_id=` + s.placeholder(2) + ` AND a.deleted_at IS NULL AND (g.system_account_id=a.system_account_id OR EXISTS (SELECT 1 FROM ` + s.table("resource_authorizations") + ` group_auth WHERE group_auth.resource_type='group' AND group_auth.resource_id=g.id AND group_auth.resource_owner_system_account_id=g.system_account_id AND group_auth.grantee_system_account_id=a.system_account_id AND group_auth.scope='use' AND group_auth.status='active' AND ` + s.expiryAfterNow("group_auth.expires_at") + `))`
 	var driverCode, preset, encrypted, baseURL, status, endpointMode string
 	var targetName, groupID sql.NullString
 	var accountExpiresAt, cooldownUntil, lastErrorCode, availabilitySchedule sql.NullString
 	var authorizationInstance, authorizationSource sql.NullString
-	var proxyProfileID, proxyType, proxyHost, proxyUsername, proxyPassword sql.NullString
-	var proxyEnabled sql.NullBool
-	var proxyPort sql.NullInt64
 	var revision, dispatchRevision int64
 	var schedulable, connectionEnabled bool
-	if err := tx.QueryRowContext(ctx, query, request.TargetID, request.SystemAccountID).Scan(&driverCode, &revision, &dispatchRevision, &status, &schedulable, &endpointMode, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &encrypted, &authorizationInstance, &authorizationSource, &baseURL, &connectionEnabled, &preset, &proxyProfileID, &proxyEnabled, &proxyType, &proxyHost, &proxyPort, &proxyUsername, &proxyPassword, &targetName, &groupID); err != nil {
+	if err := tx.QueryRowContext(ctx, query, request.TargetID, request.SystemAccountID).Scan(&driverCode, &revision, &dispatchRevision, &status, &schedulable, &endpointMode, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &encrypted, &authorizationInstance, &authorizationSource, &baseURL, &connectionEnabled, &preset, &targetName, &groupID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Target{}, &RequestError{StatusCode: http.StatusNotFound, Message: "J3b Business account does not exist or is outside scope"}
 		}
@@ -187,7 +184,7 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 	}
 	// 探针身份的 vendor 口径 = 连接驱动（值恒等，沿用旧变量名）。
 	vendor := driverCode
-	client, err := s.effectiveProxyClient(ctx, request.TargetID, proxyProfileID, proxyEnabled, proxyType, proxyHost, proxyPort, proxyUsername, proxyPassword)
+	client, err := s.effectiveProxyClient(ctx, request.TargetID)
 	if err != nil {
 		return Target{}, err
 	}
@@ -287,7 +284,7 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 	// base_url/启停取 source 账户的
 	// health_check_connection_id 精确行（与 owner 分支同一确定性取法）。
 	query := `SELECT a.config_revision,a.dispatch_revision,a.health_check_endpoint_mode,sa.config_revision,sa.dispatch_revision,a.status,a.schedulable,a.account_expires_at,a.cooldown_until,a.last_error_code,COALESCE(a.availability_schedule_json,''),sa.id,sa.connection_driver_code,shc.connection_preset_code,
-		sa.credentials_encrypted,shc.base_url,shc.enabled,sa.status,sa.schedulable,sa.account_expires_at,sa.cooldown_until,sa.last_error_code,COALESCE(sa.availability_schedule_json,''),ra.status,ra.expires_at,a.proxy_profile_id,sa.proxy_profile_id,instance_proxy.enabled,instance_proxy.type,instance_proxy.host,instance_proxy.port,instance_proxy.username,instance_proxy.password_encrypted,source_proxy.enabled,source_proxy.type,source_proxy.host,source_proxy.port,source_proxy.username,source_proxy.password_encrypted,a.name,a.system_account_id,ga.group_id FROM ` + s.table("accounts") + ` a JOIN ` + s.table("resource_authorizations") + ` ra ON ra.id=a.authorization_instance_authorization_id AND ra.resource_type='account' AND ra.resource_id=a.authorization_instance_source_account_id AND ra.grantee_system_account_id=` + s.placeholder(1) + ` AND ra.scope='use' JOIN ` + s.table("accounts") + ` sa ON sa.id=a.authorization_instance_source_account_id AND sa.system_account_id=ra.resource_owner_system_account_id AND sa.deleted_at IS NULL JOIN ` + s.table("account_connections") + ` shc ON shc.account_id=sa.id AND shc.id=sa.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` instance_proxy ON instance_proxy.id=a.proxy_profile_id LEFT JOIN ` + s.table("proxy_profiles") + ` source_proxy ON source_proxy.id=sa.proxy_profile_id JOIN ` + s.table("group_accounts") + ` ga ON ga.account_id=a.id AND ga.system_account_id=` + s.placeholder(2) + ` AND ga.enabled=` + "1" + ` AND ga.account_authorization_id=ra.id JOIN ` + s.table("groups") + ` g ON g.id=ga.group_id AND g.enabled=` + "1" + ` WHERE a.id=` + s.placeholder(3) + ` AND a.system_account_id=` + s.placeholder(4) + ` AND a.deleted_at IS NULL AND a.authorization_instance_source_account_id IS NOT NULL AND ra.status='active' AND ` + s.expiryAfterNow("ra.expires_at") + ` AND (g.system_account_id=a.system_account_id OR EXISTS (SELECT 1 FROM ` + s.table("resource_authorizations") + ` group_auth WHERE group_auth.resource_type='group' AND group_auth.resource_id=g.id AND group_auth.resource_owner_system_account_id=g.system_account_id AND group_auth.grantee_system_account_id=a.system_account_id AND group_auth.scope='use' AND group_auth.status='active' AND ` + s.expiryAfterNow("group_auth.expires_at") + `))`
+		sa.credentials_encrypted,shc.base_url,shc.enabled,sa.status,sa.schedulable,sa.account_expires_at,sa.cooldown_until,sa.last_error_code,COALESCE(sa.availability_schedule_json,''),ra.status,ra.expires_at,a.name,a.system_account_id,ga.group_id FROM ` + s.table("accounts") + ` a JOIN ` + s.table("resource_authorizations") + ` ra ON ra.id=a.authorization_instance_authorization_id AND ra.resource_type='account' AND ra.resource_id=a.authorization_instance_source_account_id AND ra.grantee_system_account_id=` + s.placeholder(1) + ` AND ra.scope='use' JOIN ` + s.table("accounts") + ` sa ON sa.id=a.authorization_instance_source_account_id AND sa.system_account_id=ra.resource_owner_system_account_id AND sa.deleted_at IS NULL JOIN ` + s.table("account_connections") + ` shc ON shc.account_id=sa.id AND shc.id=sa.health_check_connection_id JOIN ` + s.table("group_accounts") + ` ga ON ga.account_id=a.id AND ga.system_account_id=` + s.placeholder(2) + ` AND ga.enabled=` + "1" + ` AND ga.account_authorization_id=ra.id JOIN ` + s.table("groups") + ` g ON g.id=ga.group_id AND g.enabled=` + "1" + ` WHERE a.id=` + s.placeholder(3) + ` AND a.system_account_id=` + s.placeholder(4) + ` AND a.deleted_at IS NULL AND a.authorization_instance_source_account_id IS NOT NULL AND ra.status='active' AND ` + s.expiryAfterNow("ra.expires_at") + ` AND (g.system_account_id=a.system_account_id OR EXISTS (SELECT 1 FROM ` + s.table("resource_authorizations") + ` group_auth WHERE group_auth.resource_type='group' AND group_auth.resource_id=g.id AND group_auth.resource_owner_system_account_id=g.system_account_id AND group_auth.grantee_system_account_id=a.system_account_id AND group_auth.scope='use' AND group_auth.status='active' AND ` + s.expiryAfterNow("group_auth.expires_at") + `))`
 	var sourceID, driverCode, preset, encrypted, accountStatus, sourceStatus, authorizationStatus, endpointMode string
 	var targetName, targetOwnerSystemAccountID, groupID sql.NullString
 	var accountExpiresAt, cooldownUntil, lastErrorCode, availabilitySchedule, sourceExpiresAt, sourceCooldownUntil, sourceLastErrorCode, sourceAvailabilitySchedule sql.NullString
@@ -295,10 +292,7 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 	var revision, dispatchRevision, sourceRevision, sourceDispatchRevision int64
 	var schedulable, sourceSchedulable, connectionEnabled bool
 	var expiresAt sql.NullString
-	var instanceProxyProfileID, sourceProxyProfileID, instanceProxyType, instanceProxyHost, instanceProxyUsername, instanceProxyPassword, sourceProxyType, sourceProxyHost, sourceProxyUsername, sourceProxyPassword sql.NullString
-	var instanceProxyEnabled, sourceProxyEnabled sql.NullBool
-	var instanceProxyPort, sourceProxyPort sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, query, request.SystemAccountID, request.SystemAccountID, request.TargetID, request.SystemAccountID).Scan(&revision, &dispatchRevision, &endpointMode, &sourceRevision, &sourceDispatchRevision, &accountStatus, &schedulable, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &sourceID, &driverCode, &preset, &encrypted, &baseURL, &connectionEnabled, &sourceStatus, &sourceSchedulable, &sourceExpiresAt, &sourceCooldownUntil, &sourceLastErrorCode, &sourceAvailabilitySchedule, &authorizationStatus, &expiresAt, &instanceProxyProfileID, &sourceProxyProfileID, &instanceProxyEnabled, &instanceProxyType, &instanceProxyHost, &instanceProxyPort, &instanceProxyUsername, &instanceProxyPassword, &sourceProxyEnabled, &sourceProxyType, &sourceProxyHost, &sourceProxyPort, &sourceProxyUsername, &sourceProxyPassword, &targetName, &targetOwnerSystemAccountID, &groupID); err != nil {
+	if err := s.db.QueryRowContext(ctx, query, request.SystemAccountID, request.SystemAccountID, request.TargetID, request.SystemAccountID).Scan(&revision, &dispatchRevision, &endpointMode, &sourceRevision, &sourceDispatchRevision, &accountStatus, &schedulable, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &sourceID, &driverCode, &preset, &encrypted, &baseURL, &connectionEnabled, &sourceStatus, &sourceSchedulable, &sourceExpiresAt, &sourceCooldownUntil, &sourceLastErrorCode, &sourceAvailabilitySchedule, &authorizationStatus, &expiresAt, &targetName, &targetOwnerSystemAccountID, &groupID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Target{}, &RequestError{StatusCode: http.StatusNotFound, Message: "J3b Business account does not exist or is outside scope"}
 		}
@@ -306,13 +300,7 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 	}
 	// 探针身份的 vendor 口径 = 连接驱动（值恒等，沿用旧变量名）。
 	vendor := driverCode
-	proxyProfileID, proxyEnabled, proxyType, proxyHost, proxyPort, proxyUsername, proxyPassword := sourceProxyProfileID, sourceProxyEnabled, sourceProxyType, sourceProxyHost, sourceProxyPort, sourceProxyUsername, sourceProxyPassword
-	if !proxyProfileID.Valid || strings.TrimSpace(proxyProfileID.String) == "" {
-		// Node resolves the physical source proxy first and falls back to the
-		// virtual instance proxy only when the source has no proxy reference.
-		proxyProfileID, proxyEnabled, proxyType, proxyHost, proxyPort, proxyUsername, proxyPassword = instanceProxyProfileID, instanceProxyEnabled, instanceProxyType, instanceProxyHost, instanceProxyPort, instanceProxyUsername, instanceProxyPassword
-	}
-	client, err := s.effectiveProxyClient(ctx, request.TargetID, proxyProfileID, proxyEnabled, proxyType, proxyHost, proxyPort, proxyUsername, proxyPassword)
+	client, err := s.effectiveProxyClient(ctx, request.TargetID)
 	if err != nil {
 		return Target{}, err
 	}
@@ -616,7 +604,7 @@ func (s *BusinessTargetSource) readTargetFence(ctx context.Context, actorSystemA
 	// 可变事实。
 	accountQuery := `SELECT a.id,a.system_account_id,a.connection_driver_code,
 		` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_code,
-		a.config_revision,a.dispatch_revision,a.status,a.schedulable,a.account_expires_at,a.cooldown_until,a.last_error_code,a.credentials_encrypted,a.proxy_profile_id,a.authorization_instance_authorization_id,a.authorization_instance_source_account_id,a.deleted_at,hc.id,hc.enabled,hc.base_url,hc.connection_preset_code,proxy.id,proxy.enabled,proxy.type,proxy.host,proxy.port,proxy.username,proxy.password_encrypted FROM ` + s.table("accounts") + ` a LEFT JOIN ` + s.table("account_connections") + ` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` proxy ON proxy.id=a.proxy_profile_id WHERE a.id=` + s.placeholder(1) + ` ORDER BY a.id`
+		a.config_revision,a.dispatch_revision,a.status,a.schedulable,a.account_expires_at,a.cooldown_until,a.last_error_code,a.credentials_encrypted,a.authorization_instance_authorization_id,a.authorization_instance_source_account_id,a.deleted_at,hc.id,hc.enabled,hc.base_url,hc.connection_preset_code FROM ` + s.table("accounts") + ` a LEFT JOIN ` + s.table("account_connections") + ` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id WHERE a.id=` + s.placeholder(1) + ` ORDER BY a.id`
 	if err := appendRows("account:"+targetID, accountQuery, targetID); err != nil {
 		return "", fmt.Errorf("read J3b Business target fence account: %w", err)
 	}
@@ -1048,18 +1036,10 @@ func (d businessProxyDecrypter) DecryptProxyPassword(_ context.Context, encrypte
 // effectiveProxyClient resolves the account's effective proxy target (proxy
 // design §5.2/§7.5): a pool binding uses the current sticky lease via the
 // shared resolver (read-only, no lease repair); an unavailable pool/member
-// fails the check instead of dialing directly. Direct profiles resolve through
-// the binding's targetID so a concurrent rebind cannot fall back to a stale
-// caller column and connect directly.
-func (s *BusinessTargetSource) effectiveProxyClient(
-	ctx context.Context,
-	accountID string,
-	profileID sql.NullString,
-	enabled sql.NullBool,
-	proxyType, host sql.NullString,
-	port sql.NullInt64,
-	username, password sql.NullString,
-) (*http.Client, error) {
+// fails the check instead of dialing directly; an unbound account dials
+// directly. The binding is loaded from the account row (source pool wins for
+// authorization instances), so stale caller columns cannot bypass it.
+func (s *BusinessTargetSource) effectiveProxyClient(ctx context.Context, accountID string) (*http.Client, error) {
 	store, err := proxyresolve.NewPostgresStore(s.db)
 	if err != nil {
 		return nil, fmt.Errorf("J3b Business proxy resolver: %w", err)
@@ -1068,11 +1048,7 @@ func (s *BusinessTargetSource) effectiveProxyClient(
 	if err != nil {
 		return nil, fmt.Errorf("J3b Business proxy binding: %w", err)
 	}
-	binding, ok := bindings[accountID]
-	if !ok {
-		return buildProxyClient(s.credentialSecret, profileID, enabled, proxyType, host, port, username, password)
-	}
-	kind, targetID := binding.Effective()
+	kind, _ := bindings[accountID].Effective()
 	switch kind {
 	case proxyresolve.BindingPool:
 		resolver, err := proxyresolve.New(proxyresolve.Options{
@@ -1091,63 +1067,15 @@ func (s *BusinessTargetSource) effectiveProxyClient(
 				target.UnavailableCode, target.UnavailableMessage)
 		}
 		return buildProxyClientURL(target.URL)
-	case proxyresolve.BindingProfile:
-		// 绑定快照可能晚于账户行读取；直接档案也按 binding 的 targetID 重新
-		// 取行，避免“已从池改为直接代理”的窗口复用旧 NULL 列直连。
-		profiles, err := store.LoadProfiles(ctx, []string{targetID})
-		if err != nil {
-			return nil, fmt.Errorf("J3b Business proxy profile: %w", err)
-		}
-		profile, ok := profiles[targetID]
-		if !ok || !profile.Enabled {
-			return nil, errors.New("J3b Business proxy profile is unavailable")
-		}
-		proxyURL, err := proxyresolve.BuildProfileURL(ctx, profile, businessProxyDecrypter{secret: s.credentialSecret})
-		if err != nil {
-			return nil, fmt.Errorf("J3b Business proxy profile: %w", err)
-		}
-		return buildProxyClientURL(proxyURL)
-	case proxyresolve.BindingConflict:
-		return nil, errors.New("J3b Business proxy target conflict")
+	case proxyresolve.BindingNone:
+		return nil, nil
 	default:
-		return buildProxyClient(s.credentialSecret, profileID, enabled, proxyType, host, port, username, password)
+		return nil, errors.New("J3b Business proxy binding is unsupported")
 	}
 }
 
 func buildProxyClientURL(proxyURL string) (*http.Client, error) {
 	client, err := upstreamhttp.SharedClient(proxyURL, upstreamhttp.TransportOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("J3b Business proxy client: %w", err)
-	}
-	return client, nil
-}
-
-func buildProxyClient(secret string, profileID sql.NullString, enabled sql.NullBool, proxyType, host sql.NullString, port sql.NullInt64, username, password sql.NullString) (*http.Client, error) {
-	if !profileID.Valid || strings.TrimSpace(profileID.String) == "" {
-		return nil, nil
-	}
-	if !enabled.Valid || !enabled.Bool || strings.TrimSpace(host.String) == "" || port.Int64 < 1 || port.Int64 > 65535 {
-		return nil, errors.New("J3b Business proxy profile is unavailable")
-	}
-	scheme := strings.ToLower(strings.TrimSpace(proxyType.String))
-	if scheme == "socks5" {
-		scheme = "socks5h"
-	}
-	if scheme != "http" && scheme != "https" && scheme != "socks5h" {
-		return nil, errors.New("J3b Business proxy protocol is unsupported")
-	}
-	proxyURL := &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.TrimSpace(host.String), strconv.FormatInt(port.Int64, 10))}
-	if user := strings.TrimSpace(username.String); user != "" {
-		if strings.TrimSpace(password.String) == "" {
-			return nil, errors.New("J3b Business proxy password is unavailable")
-		}
-		plain, err := decryptProxyPassword(secret, password.String)
-		if err != nil {
-			return nil, errors.New("J3b Business proxy password is unavailable")
-		}
-		proxyURL.User = url.UserPassword(user, plain)
-	}
-	client, err := upstreamhttp.SharedClient(proxyURL.String(), upstreamhttp.TransportOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("J3b Business proxy client: %w", err)
 	}

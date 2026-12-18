@@ -69,7 +69,9 @@ var importFamilySharedKeys = map[string]bool{
 	"providerCode": true, "protocolFamily": true, "capabilityDomain": true,
 	"protocolFace": true, "protocols": true, "testProtocol": true,
 	"supportedModels": true, "healthCheckModel": true,
-	"proxyRef": true, "proxyProfileId": true, "proxyPoolRef": true, "proxyPoolId": true,
+	// 代理池导入引用：账户仅绑池；shared 的旧直连键 proxyRef/proxyProfileId
+	// 不由白名单接受，planImportFamily 显式逐项拒绝定制文案。
+	"proxyPoolRef": true, "proxyPoolId": true,
 	"tags": true, "availabilitySchedule": true,
 	"temporaryUnavailableContinuousProbeEnabled": true, "backgroundProbeEnabled": true,
 	"modelMappings": true, "serviceTierOverride": true, "reasoningEffortOverride": true,
@@ -86,7 +88,7 @@ var importFamilyMemberKeys = map[string]bool{
 // 把族级 shared 字段合并进成员记录后，所有既有 provider/协议/模型/代理/分组
 // 校验与 v4 单账户导入完全同源。
 func (s *Service) planImportFamily(ctx context.Context, value any, index int, planCtx *importPlanContext,
-	proxyByRef map[string]*importProxyPlan, groupIDsByKey map[string]string,
+	groupIDsByKey map[string]string,
 	groupNamesToCreate map[string]ImportGroupCreatePlan, nextAccountIndex *int,
 ) (importFamilyPlan, error) {
 	plan := importFamilyPlan{
@@ -148,6 +150,11 @@ func (s *Service) planImportFamily(ctx context.Context, value any, index int, pl
 		plan.item.Messages = append(plan.item.Messages, "族 shared 不能为空")
 	} else if sharedRecord == nil {
 		plan.item.Messages = append(plan.item.Messages, "族 shared 必须是对象")
+	} else if accountImportHasRetiredProxyBinding(sharedRecord) {
+		// 家庭 shared 含旧直连代理键（proxyProfileId/proxyRef）逐项 failed
+		// 定制文案；过滤校验视图避免通用未知字段报错覆盖定制文案，不改原数据。
+		plan.item.Messages = append(plan.item.Messages, accountImportProxyProfileRetiredMessage)
+		appendUnknownImportFields(filterImportRetiredProxyBindingKeys(sharedRecord), importFamilySharedKeys, "族 shared", messages)
 	} else {
 		appendUnknownImportFields(sharedRecord, importFamilySharedKeys, "族 shared", messages)
 	}
@@ -189,7 +196,13 @@ func (s *Service) planImportFamily(ctx context.Context, value any, index int, pl
 			break
 		}
 		memberMessages := &[]string{}
-		appendUnknownImportFields(memberRecord, importFamilyMemberKeys, fmt.Sprintf("第 %d 个子账户", memberIndex+1), memberMessages)
+		memberView := memberRecord
+		if accountImportHasRetiredProxyBinding(memberRecord) {
+			// 子账户行同样只允许绑池：旧直连代理键由 planImportAccount 显式
+			// 逐项拒绝定制文案，未知字段校验使用过滤视图避免叠加通用报错。
+			memberView = filterImportRetiredProxyBindingKeys(memberRecord)
+		}
+		appendUnknownImportFields(memberView, importFamilyMemberKeys, fmt.Sprintf("第 %d 个子账户", memberIndex+1), memberMessages)
 		credentials := map[string]any{}
 		for key, value := range sharedCredentials {
 			credentials[key] = value
@@ -239,7 +252,7 @@ func (s *Service) planImportFamily(ctx context.Context, value any, index int, pl
 			}
 			merged[key] = value
 		}
-		memberPlan, planErr := s.planImportAccount(ctx, merged, *nextAccountIndex, planCtx, proxyByRef, groupIDsByKey, groupNamesToCreate)
+		memberPlan, planErr := s.planImportAccount(ctx, merged, *nextAccountIndex, planCtx, groupIDsByKey, groupNamesToCreate)
 		*nextAccountIndex = *nextAccountIndex + 1
 		if planErr != nil {
 			return plan, planErr
@@ -365,7 +378,6 @@ func canonicalFamilyShared(member *importAccountPlan) (string, error) {
 		TestProtocol:         testProtocol,
 		SupportedModels:      append([]accountscore.SupportedModelInput{}, source.supportedModelItems...),
 		HealthCheckModel:     source.healthCheckModel,
-		ProxyProfileID:       member.proxyProfileID,
 		ProxyPoolID:          member.proxyPoolID,
 		Tags:                 append([]string{}, source.tags...),
 		AvailabilitySchedule: source.availabilityScheduleRaw,
@@ -435,7 +447,7 @@ func (s *Service) executeImportFamilyPlan(ctx context.Context, plan *ImportPlan,
 			if memberGroupID == "" && member.source.groupName != "" {
 				memberGroupID = plan.groupIDsByKey[accountImportGroupKey(member.source.groupName)]
 			}
-			memberInputs = append(memberInputs, ImportCreateInput(&member.source, memberGroupID, member.proxyProfileID, member.proxyPoolID))
+			memberInputs = append(memberInputs, ImportCreateInput(&member.source, memberGroupID, member.proxyPoolID))
 		}
 		if family.item.Action == ImportActionFailed {
 			s.failImportFamily(family, "子账户计划失败，整族未导入")
@@ -445,9 +457,8 @@ func (s *Service) executeImportFamilyPlan(ctx context.Context, plan *ImportPlan,
 			s.failImportFamily(family, "族没有可导入的子账户")
 			continue
 		}
-		// canonical 必须在代理/分组执行段之后重建：文件内新建代理的本地 ID
-		// 在计划期尚未回填，沿用计划期快照会让父表漏掉 proxyProfileId，导出
-		// 时 proxyRef 丢失（P2b 复审 B1）。
+		// canonical 必须在代理/分组执行段之后重建：池绑定的本地代理池 ID 在
+		// 计划期已解析并落在 member.proxyPoolID（proxyPoolRef 由导出侧映射）。
 		sharedConfig, err := canonicalFamilyShared(&family.members[0])
 		if err != nil {
 			s.failImportFamily(family, err.Error())

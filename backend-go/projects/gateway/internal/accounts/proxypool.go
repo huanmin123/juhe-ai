@@ -28,17 +28,14 @@ import (
 // 代理池写入面错误码（§8.6）：常量下沉 accountscore（门面与批量/导入域共
 // 用），此处保留门面别名。
 const (
-	ProxyTargetConflictCode = accountscore.ProxyTargetConflictCode
-	ProxyPoolNotFoundCode   = accountscore.ProxyPoolNotFoundCode
-	ProxyPoolDisabledCode   = accountscore.ProxyPoolDisabledCode
-	ProxyPoolEmptyCode      = accountscore.ProxyPoolEmptyCode
+	ProxyPoolNotFoundCode = accountscore.ProxyPoolNotFoundCode
+	ProxyPoolDisabledCode = accountscore.ProxyPoolDisabledCode
+	ProxyPoolEmptyCode    = accountscore.ProxyPoolEmptyCode
 )
 
-// 代理目标互斥（§8.3）：创建/PATCH/批量同时提交非空 proxyProfileId 与
-// proxyPoolId 统一 400 proxy_target_conflict。
-func proxyTargetConflictError() *ValidationError {
-	return &ValidationError{Message: "代理与代理池不能同时选择", Code: ProxyTargetConflictCode}
-}
+// accountProxyProfileRetiredMessage 是账户写路径拒绝已退役直接代理入参
+// proxyProfileId（含 null/任意值）的统一 400 文案。
+const accountProxyProfileRetiredMessage = "账户仅支持绑定代理池（proxyPoolId），请先在代理池中配置成员"
 
 // trimmedProxyTarget 折叠可选指针入参：nil 或空白串一律视为未提交（创建缺省
 // /null = 无代理；PATCH null = 清除）。
@@ -147,13 +144,4 @@ func (s *Store) clearAccountProxyPoolLease(ctx context.Context, q queryer, accou
 	_, err := q.ExecContext(ctx, s.bind(`DELETE FROM `+s.table("account_proxy_leases")+`
 		WHERE account_id = ?`), accountID)
 	return err
-}
-
-// assertProxyWriteTargetConflict 是写入面统一的「至多一个非空」判定
-// （§5.2 两列同时非空是数据损坏，写入路径显式 400）。
-func assertProxyWriteTargetConflict(profileTarget, poolTarget string) error {
-	if strings.TrimSpace(profileTarget) != "" && strings.TrimSpace(poolTarget) != "" {
-		return proxyTargetConflictError()
-	}
-	return nil
 }

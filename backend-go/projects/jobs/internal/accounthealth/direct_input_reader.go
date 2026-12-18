@@ -401,7 +401,7 @@ func (d directInputProxyDecrypter) DecryptProxyPassword(_ context.Context, encry
 
 // directCandidateEffectivePoolID 应用 §5.2 授权实例覆盖：实例（授权臂行）取
 // source 池绑定，实例自身池绑定不参与；普通账户取自身池绑定。空串 = 无池
-// 绑定（保持既有直接代理/直连读面不变）。
+// 绑定（直连）。
 func directCandidateEffectivePoolID(candidate directCandidate) string {
 	if candidate.authorization != nil {
 		return candidate.sourceProxyPoolID
@@ -620,7 +620,6 @@ SELECT
   source.account_expires_at, source.cooldown_until, source.last_error_code, source.credentials_encrypted,
   COALESCE(source.background_probe_enabled, 1) AS source_background_probe_enabled,
   binding.group_id, binding.account_authorization_id,
-  proxy.id, proxy.enabled, proxy.type, proxy.host, proxy.port, proxy.username, proxy.password_encrypted,
   a.proxy_pool_id, source.proxy_pool_id
 FROM juhe_business.accounts a
 JOIN juhe_business.account_health_jobs_input_versions iv ON iv.account_id = a.id
@@ -649,7 +648,6 @@ LEFT JOIN LATERAL (
     AND (a.authorization_instance_authorization_id IS NULL OR ga.account_authorization_id = a.authorization_instance_authorization_id)
   ORDER BY ga.updated_at DESC, ga.group_id ASC, ga.account_id ASC LIMIT 1
 ) binding ON TRUE
-LEFT JOIN juhe_business.proxy_profiles proxy ON proxy.id = CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.proxy_profile_id ELSE source.proxy_profile_id END
 WHERE a.deleted_at IS NULL
   AND COALESCE(hc.connection_preset_code, source_hc.connection_preset_code) IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'anthropic_openai_v1', 'glm_general_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'moonshot_openai_v1', 'moonshot_anthropic_v1', 'volcengine_ark', 'volcengine_anthropic_v1', 'qwen_dashscope', 'qwen_anthropic_v1', 'minimax_openai_v1', 'minimax_anthropic_v1', 'generic_openai_v1', 'generic_anthropic_v1', 'generic_gemini_v1beta')
   AND (CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_endpoint_mode ELSE source.health_check_endpoint_mode END) IN ('chat_json', 'chat_sse', 'responses_json', 'responses_sse', 'messages_json', 'messages_sse', 'generate_content_json', 'generate_content_sse', 'interactions_json', 'interactions_sse')
@@ -722,10 +720,7 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 	var sourceRevision sql.NullInt64
 	var accountBackgroundProbe, sourceBackgroundProbe sql.NullInt64
 	var groupID, bindingAuthorizationID sql.NullString
-	var proxyID, proxyType, proxyHost, proxyUsername, proxyPassword sql.NullString
 	var accountPoolID, sourcePoolID sql.NullString
-	var proxyEnabled sql.NullBool
-	var proxyPort sql.NullInt64
 	if err := rows.Scan(
 		&result.account.ID, &result.inputVersion, &result.account.ConfigRevision, &result.account.DispatchRevision, &accountVendor,
 		&accountProtocol, &accountProtocolVersion, &result.account.Status, &schedulable,
@@ -739,7 +734,6 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 		&sourceStatus, &sourceSchedulable, &sourceExpires, &sourceCooldown, &sourceError, &sourceCredentials,
 		&sourceBackgroundProbe,
 		&groupID, &bindingAuthorizationID,
-		&proxyID, &proxyEnabled, &proxyType, &proxyHost, &proxyPort, &proxyUsername, &proxyPassword,
 		&accountPoolID, &sourcePoolID,
 	); err != nil {
 		return directCandidate{}, fmt.Errorf("解码 PG direct input 候选失败: %w", err)
@@ -807,9 +801,6 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 			value := result.source.ConfigRevision
 			result.account.Cooldown.SourceConfigRevision = &value
 		}
-	}
-	if proxyID.Valid {
-		result.proxy = &exactkeyprobe.DirectProxy{ID: proxyID.String, Enabled: proxyEnabled.Bool, Type: proxyType.String, Host: proxyHost.String, Port: int(proxyPort.Int64), Username: proxyUsername.String, PasswordEncrypted: proxyPassword.String}
 	}
 	result.proxyPoolID = accountPoolID.String
 	result.sourceProxyPoolID = sourcePoolID.String

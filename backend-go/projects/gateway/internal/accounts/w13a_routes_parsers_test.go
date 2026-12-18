@@ -56,7 +56,7 @@ func TestW13ACreateBodyValidationArms(t *testing.T) {
 		{"priority 非数字", map[string]any{"priority": "x"}},
 		{"superPriorityEnabled 非布尔", map[string]any{"superPriorityEnabled": "x"}},
 		{"fallbackEnabled 非布尔", map[string]any{"fallbackEnabled": "x"}},
-		{"proxyProfileId 非字符串", map[string]any{"proxyProfileId": 3}},
+		{"proxyProfileId 任意值拒绝", map[string]any{"proxyProfileId": 3}},
 		{"groupId 非字符串", map[string]any{"groupId": 3}},
 		{"accountExpiresAt 非字符串", map[string]any{"accountExpiresAt": 3}},
 		{"balanceQueryEnabled 非布尔", map[string]any{"balanceQueryEnabled": "x"}},
@@ -156,7 +156,8 @@ func TestW13APatchBodyValidationArms(t *testing.T) {
 		{"modelMappings 项非对象", map[string]any{"expectedConfigRevision": float64(1), "modelMappings": []any{"x"}}},
 		{"modelMappings 未知键", map[string]any{"expectedConfigRevision": float64(1),
 			"modelMappings": []any{map[string]any{"bogus": 1}}}},
-		{"proxyProfileId 非字符串", map[string]any{"expectedConfigRevision": float64(1), "proxyProfileId": 3}},
+		{"proxyProfileId 任意值拒绝", map[string]any{"expectedConfigRevision": float64(1), "proxyProfileId": 3}},
+		{"proxyPoolId 非字符串", map[string]any{"expectedConfigRevision": float64(1), "proxyPoolId": 3}},
 		{"groupId null", map[string]any{"expectedConfigRevision": float64(1), "groupId": nil}},
 		{"groupId 非字符串", map[string]any{"expectedConfigRevision": float64(1), "groupId": 3}},
 		{"balanceQueryEnabled 非布尔", map[string]any{"expectedConfigRevision": float64(1), "balanceQueryEnabled": "x"}},
@@ -175,13 +176,17 @@ func TestW13APatchBodyValidationArms(t *testing.T) {
 	input, message := patchBody(map[string]any{
 		"expectedConfigRevision": float64(2), "name": "n", "notes": " ", "status": "active",
 		"credentialsPatch": map[string]any{"api_key": "sk"}, "availabilitySchedule": map[string]any{},
-		"accountExpiresAt": nil, "proxyProfileId": nil, "clearFailureState": true,
+		"accountExpiresAt": nil, "proxyPoolId": nil, "clearFailureState": true,
 	})
 	if message != "" || input.ExpectedConfigRevision != 2 || !input.CredentialsPatch ||
 		!input.AvailabilitySchedulePresent || !input.AccountExpiresAtPresent ||
-		input.AccountExpiresAt != nil || input.ProxyProfileID != nil || !input.ProxyProfileIDPresent ||
+		input.AccountExpiresAt != nil || input.ProxyPoolID != nil || !input.ProxyPoolIDPresent ||
 		!input.ClearFailureState {
 		t.Fatalf("合法 patch 体解析不一致：%+v %s", input, message)
+	}
+	// 已退役的直接代理入参（含 null）显式定制拒绝。
+	if _, message := patchBody(map[string]any{"expectedConfigRevision": float64(1), "proxyProfileId": nil}); message != accountProxyProfileRetiredMessage {
+		t.Fatalf("proxyProfileId 应返回定制拒绝文案：%q", message)
 	}
 }
 

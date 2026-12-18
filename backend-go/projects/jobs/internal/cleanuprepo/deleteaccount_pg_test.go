@@ -131,12 +131,12 @@ func t344SeedAccount(t *testing.T, db *sql.DB, id string, deletedAt, familyID, s
 	}
 	exec(`INSERT INTO juhe_business.accounts
 	  (id,system_account_id,connection_driver_code,name,status,credentials_encrypted,credential_fingerprint,credential_mask,
-	   proxy_profile_id,notes,availability_schedule_json,last_error_code,last_error_message,last_error_trace_id,
+	   proxy_pool_id,notes,availability_schedule_json,last_error_code,last_error_message,last_error_trace_id,
 	   health_check_failure_started_at,last_health_check_error_message,balance_query_enabled,balance_query_config_json,
 	   capability_domain,protocol_face,family_id,authorization_instance_source_account_id,authorization_instance_authorization_id,
 	   deleted_at,created_at,updated_at)
 	  VALUES ($1,'sys','gpt','private name','disabled','cipher-secret','fingerprint','mask-secret',
-	   'proxy-1','private notes','{"secret":true}','private-code','private error','trace-secret',
+	   'pool-1','private notes','{"secret":true}','private-code','private error','trace-secret',
 	   '2026-01-01','private health error',1,'{"secret":"balance"}',
 	   'chat','chat_completions',$2,$3,$4,$5,'2026-01-01','2026-01-01')`, id, familyID, sourceID, authorizationID, deletedAt)
 	exec(`INSERT INTO juhe_business.account_connections (id,account_id,connection_preset_code,base_url,created_at,updated_at)
@@ -237,7 +237,7 @@ func TestT344RedactExpiredPostgres(t *testing.T) {
 	var fingerprint, notes, proxy, healthModel, healthConnection, family, lastError, healthError sql.NullString
 	err = db.QueryRowContext(ctx, `SELECT name,credentials_encrypted,credential_mask,balance_query_config_json,status,
 	  system_account_id,connection_driver_code,protocol_face,created_at,deleted_at,deleted_data_cleared_at,
-	  credential_fingerprint,notes,proxy_profile_id,health_check_supported_model_id,health_check_connection_id,family_id,last_error_message,last_health_check_error_message
+	  credential_fingerprint,notes,proxy_pool_id,health_check_supported_model_id,health_check_connection_id,family_id,last_error_message,last_health_check_error_message
 	  FROM juhe_business.accounts WHERE id='old'`).Scan(&name, &encrypted, &mask, &balance, &status, &owner, &driver, &face, &created, &deleted, &cleared,
 		&fingerprint, &notes, &proxy, &healthModel, &healthConnection, &family, &lastError, &healthError)
 	if err != nil || name != "账户已删除" || encrypted != "" || mask != "" || balance != "{}" || status != "disabled" ||

@@ -112,7 +112,7 @@ func TestW14MTrustProjectionWriteArms(t *testing.T) {
 // w14mOptionsDDL 与 account_options_test 的表结构一致（revision 38：协议列退役、type 更名 account_type）。
 var w14mOptionsDDL = []string{
 	// 目标 schema（设计 §2.1/§9）：账户探针身份 = (connection_driver_code, 健康检查连接)。
-	`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,account_type TEXT,status TEXT,schedulable INTEGER,account_expires_at TEXT,cooldown_until TEXT,last_error_code TEXT,availability_schedule_json TEXT,availability_schedule_gate INTEGER,proxy_profile_id TEXT,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,deleted_at TEXT)`,
+	`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,account_type TEXT,status TEXT,schedulable INTEGER,account_expires_at TEXT,cooldown_until TEXT,last_error_code TEXT,availability_schedule_json TEXT,availability_schedule_gate INTEGER,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,deleted_at TEXT)`,
 	`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,protocol_surface_code TEXT,base_url TEXT,enabled INTEGER)`,
 	// w14mOptionsAccountsDDL 的 group_accounts 需含 system_account_id。
 	`CREATE TABLE group_accounts (account_id TEXT,system_account_id TEXT,group_id TEXT,account_authorization_id TEXT,enabled INTEGER)`,

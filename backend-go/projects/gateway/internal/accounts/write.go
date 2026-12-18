@@ -872,31 +872,14 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		return nil, &ValidationError{Message: "超级优先和降级备用不能同时开启"}
 	}
 
-	// Proxy profile (must exist and stay enabled).
-	proxyProfileID := sql.NullString{}
-	proxyProfileTarget := ""
-	if input.ProxyProfileID != nil && strings.TrimSpace(*input.ProxyProfileID) != "" {
-		proxyProfileTarget = strings.TrimSpace(*input.ProxyProfileID)
-		enabled, err := s.resolveEnabledProxyProfile(ctx, tx, proxyProfileTarget)
-		if err != nil {
-			return nil, err
-		}
-		if !enabled {
-			return nil, &ValidationError{Message: "代理不存在或已停用，请选择一个已启用的代理"}
-		}
-		proxyProfileID = sql.NullString{String: proxyProfileTarget, Valid: true}
-	}
-	// 代理池绑定（代理池设计 §8.3）：与 proxyProfileId 互斥（同时非空 400
-	// proxy_target_conflict）；缺省/null = 无代理。池必须存在且 enabled、至少
-	// 一个 enabled 成员（proxy_pool_empty）；健康全 dead 允许创建但无租约。
-	// 池行锁在账户 INSERT 之前获取（锁序 池→账户→租约，与请求时重分配同序）。
+	// 代理池绑定（代理池设计 §8.3）：缺省/null = 无代理（直连）。池必须存在且
+	// enabled、至少一个 enabled 成员（proxy_pool_empty）；健康全 dead 允许创建
+	// 但无租约。池行锁在账户 INSERT 之前获取（锁序 池→账户→租约，与请求时
+	// 重分配同序）。
 	proxyPoolID := sql.NullString{}
 	proxyPoolTarget := ""
 	proxyPoolLeaseMember := ""
 	if trimmedPool, poolSet := trimmedProxyTarget(input.ProxyPoolID); poolSet {
-		if err := assertProxyWriteTargetConflict(proxyProfileTarget, trimmedPool); err != nil {
-			return nil, err
-		}
 		if err := s.lockProxyPoolForWrite(ctx, tx, trimmedPool); err != nil {
 			return nil, err
 		}
@@ -1024,7 +1007,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	if _, err := tx.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("accounts")+`
 		(id, system_account_id,
 		 name, status, credentials_encrypted, credential_fingerprint, credential_mask,
-		 proxy_profile_id, proxy_pool_id,
+		 proxy_pool_id,
 		 concurrency_limit,
 		 rpm_limit,
 		 priority, super_priority_enabled, fallback_enabled, schedulable,
@@ -1037,10 +1020,10 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 			protocol_face, family_id,
 			stream_failure_count, stream_failure_window_started_at, balance_query_next_refresh_at,
 			created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		id, systemAccountID,
 		strings.TrimSpace(input.Name), nextStatus, sealed, fingerprint, mask,
-		proxyProfileID, proxyPoolID, concurrencyLimit, rpmLimit,
+		proxyPoolID, concurrencyLimit, rpmLimit,
 		priority, boolInt(superPriorityEnabled), boolInt(fallbackEnabled), boolInt(schedulable),
 		scheduleJSONValue, nextCheckAt, scheduleGate, notes, accountExpiresAt,
 		sql.NullString{}, lastErrorCode, lastErrorMessage,
@@ -1352,22 +1335,6 @@ func (s *Store) defaultGroupForWrite(ctx context.Context, q queryer, systemAccou
 		return nil, err
 	}
 	return &row, nil
-}
-
-func (s *Store) resolveEnabledProxyProfile(ctx context.Context, q queryer, proxyProfileID string) (bool, error) {
-	// proxy_profiles.enabled 在 PostgreSQL 为 boolean，扫描目标用 bool 对齐
-	// 驱动类型（同 list.go 的 NullBool 先例）。
-	var id string
-	var enabled bool
-	err := q.QueryRowContext(ctx, s.bind(`SELECT id, enabled FROM `+s.table("proxy_profiles")+`
-		WHERE id = ?`), proxyProfileID).Scan(&id, &enabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return enabled, nil
 }
 
 // replaceAccountSupportedModels 是 accountstransfer 移植端口的支持项整替换

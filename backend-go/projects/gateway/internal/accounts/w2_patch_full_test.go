@@ -74,9 +74,8 @@ func TestW2PatchBalanceAndProxyAndGroup(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedImportProxy(t, env, "pp-patch", adminID, "补丁代理")
-	seedImportProxy(t, env, "pp-patch-disabled", adminID, "停用代理")
-	env.exec(t, `UPDATE proxy_profiles SET enabled = FALSE WHERE id = 'pp-patch-disabled'`)
+	seedProxyPoolFixture(t, env, adminID, "pp-patch", "补丁代理", true, "", "pool-patch", "补丁池", "round_robin", true, true, 0, 1)
+	seedProxyPoolFixture(t, env, adminID, "pp-patch-disabled", "停用代理", true, "", "pool-patch-disabled", "停用池", "round_robin", false, true, 0, 1)
 	// 第二个 openai 分组用于换绑。
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, group_type, created_at, updated_at)
 		VALUES ('grp-patch-b', ?, '补丁分组B', 1, 'personal', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, adminID)
@@ -96,30 +95,34 @@ func TestW2PatchBalanceAndProxyAndGroup(t *testing.T) {
 		t.Fatalf("余额开关未落库：%s", got)
 	}
 
-	// 代理设置与置空。
-	code, _ = w2PatchBody(t, env, id, `"proxyProfileId":"pp-patch"`)
+	// 代理池设置与置空。
+	code, _ = w2PatchBody(t, env, id, `"proxyPoolId":"pool-patch"`)
 	if code != http.StatusOK {
-		t.Fatalf("代理设置: %d", code)
+		t.Fatalf("代理池设置: %d", code)
 	}
-	if got := env.queryCell(t, `SELECT proxy_profile_id FROM accounts WHERE id = ?`, id); got != "pp-patch" {
-		t.Fatalf("代理未绑定：%s", got)
+	if got := env.queryCell(t, `SELECT proxy_pool_id FROM accounts WHERE id = ?`, id); got != "pool-patch" {
+		t.Fatalf("代理池未绑定：%s", got)
 	}
-	// BUG-0291 修复后：PATCH 置空代理（proxyProfileId: null）必须真实移除
-	// 行内绑定（旧判定 `(requested == nil) != current.Valid` 写反时静默无操作）。
-	code, payload = w2PatchBody(t, env, id, `"proxyProfileId":null`)
+	// PATCH 置空代理池（proxyPoolId: null）必须真实移除行内绑定。
+	code, payload = w2PatchBody(t, env, id, `"proxyPoolId":null`)
 	if code != http.StatusOK {
-		t.Fatalf("代理置空: %d %v", code, payload)
+		t.Fatalf("代理池置空: %d %v", code, payload)
 	}
-	if !containsChange(dataMap(t, payload)["changedFields"], "proxyProfileId") {
+	if !containsChange(dataMap(t, payload)["changedFields"], "proxyPoolId") {
 		t.Fatalf("置空应列入变更：%v", dataMap(t, payload)["changedFields"])
 	}
-	if got := env.queryCell(t, `SELECT COALESCE(proxy_profile_id,'') FROM accounts WHERE id = ?`, id); got != "" {
-		t.Fatalf("置空后代理应移除：%s", got)
+	if got := env.queryCell(t, `SELECT COALESCE(proxy_pool_id,'') FROM accounts WHERE id = ?`, id); got != "" {
+		t.Fatalf("置空后代理池应移除：%s", got)
 	}
-	// 停用代理拒绝绑定（读取实时修订号）。
-	code, payload = w2PatchBody(t, env, id, `"proxyProfileId":"pp-patch-disabled"`)
-	if code != http.StatusBadRequest {
-		t.Fatalf("停用代理应拒绝：%d %v", code, payload)
+	// 停用代理池拒绝绑定（读取实时修订号）。
+	code, payload = w2PatchBody(t, env, id, `"proxyPoolId":"pool-patch-disabled"`)
+	if code != http.StatusBadRequest || !strings.Contains(payload["message"].(string), "代理池已停用") {
+		t.Fatalf("停用代理池应拒绝：%d %v", code, payload)
+	}
+	// 已退役直接代理键定制拒绝。
+	code, payload = w2PatchBody(t, env, id, `"proxyProfileId":"pp-patch"`)
+	if code != http.StatusBadRequest || payload["message"] != accountProxyProfileRetiredMessage {
+		t.Fatalf("proxyProfileId 应定制拒绝：%d %v", code, payload)
 	}
 
 	// 分组换绑：绑定到补丁分组 B 并校验 group_accounts。
@@ -342,7 +345,7 @@ func TestW2PatchTagReplaceAndLabels(t *testing.T) {
 	labels := map[string]string{
 		"name": "名称", "notes": "备注", "credentials": "凭据", "status": "状态",
 		"concurrencyLimit": "并发限制", "priority": "优先级", "tags": "标签",
-		"proxyProfileId": "代理", "schedulable": "参与调度", "groupId": "绑定分组",
+		"proxyPoolId": "代理池", "schedulable": "参与调度", "groupId": "绑定分组",
 		"balanceQueryEnabled": "余额查询", "clearFailureState": "异常恢复",
 	}
 	for field, want := range labels {

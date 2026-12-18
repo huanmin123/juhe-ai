@@ -77,9 +77,9 @@ func TestW1TAccountsSelectorLoaderArms(t *testing.T) {
 		}
 		// （account_api_key_runtime_states 中毒臂已随多 key 机制退役删除。）
 		mustExec(`INSERT INTO proxy_profiles (id, type, host, port, username, password_encrypted, enabled)
-			VALUES ('pp-w1t-p4', 'http', NULL, 8080, NULL, NULL, 1)`)
-		if _, err := selector.resolveProxyURLsForProfiles(ctx, []string{"pp-w1t-p4"}); err == nil {
-			t.Fatal("NULL host 必须扫描失败")
+			VALUES ('pp-w1t-p4', 'http', NULL, 8080, NULL, NULL, TRUE)`)
+		if _, err := resolveProxyURLEnvelope(ctx, db, "w1t-secret", "pp-w1t-p4"); err == nil {
+			t.Fatal("NULL host 必须解析失败")
 		}
 		// PG 的 REAL 列在写入期即拒绝非数值（22P02），中毒列按列型重钉为
 		// TEXT：非数值写入成功、扫描进 float64 时失败（T67 批披露）。

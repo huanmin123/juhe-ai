@@ -336,11 +336,12 @@ func TestWhProxyHealthRecordExtras(t *testing.T) {
 	ctx := contextBackground()
 	clock := newFakeClock(1_000_000)
 	service, _ := newMemoryProxyHealth(clock)
-	a := accountFixture{id: "a", systemAccountID: "sys", vendorCode: "p", proxyURL: stringPtrValue("http://proxy:9"), baseURL: "https://x.example.com"}.build()
+	a := accountFixture{id: "a", systemAccountID: "sys", vendorCode: "p",
+		proxyProfileID: stringPtrValue("member-p"), proxyURL: stringPtrValue("http://proxy:9"), baseURL: "https://x.example.com"}.build()
 
 	// RecordGatewayProxyFailure 默认收敛到 proxy scope：桶键只有 proxy:*。
 	decision := service.RecordGatewayProxyFailure(a, "代理失败", FailureRecordOptions{})
-	if !decision.Recorded || decision.ProxyKey == nil || len(decision.BucketKeys) != 1 || !strings.HasPrefix(decision.BucketKeys[0], "proxy:url:") {
+	if !decision.Recorded || decision.ProxyKey == nil || len(decision.BucketKeys) != 1 || !strings.HasPrefix(decision.BucketKeys[0], "proxy:profile:") {
 		t.Fatalf("proxy scope 记录 = %+v", decision)
 	}
 	// Async 内存回退与 proxy success 清理。

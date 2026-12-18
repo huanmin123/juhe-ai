@@ -35,12 +35,19 @@ func TestWJProxyOptionsAndListHandlers(t *testing.T) {
 	fixture := newProxyFixture(t)
 	fixture.seedProfile(t, "p-1", "2026-01-01", "unknown")
 
-	// options：非法 selectedIds → 400。
+	// options：D3 退役参数 selectedIds/kinds 不再 400；恒 200 pool-only。
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/__aisys__/api/proxies/options?selectedIds=a,b", nil)
+	request := httptest.NewRequest(http.MethodGet, "/__aisys__/api/proxies/options?selectedIds=a,b&kinds=profile,bad", nil)
+	optionsHandler(recorder, request, fixture.store)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("retired selectedIds/kinds 必须忽略并 200: %d %s", recorder.Code, recorder.Body.String())
+	}
+	// options：非法 selectedPoolIds 仍 400。
+	recorder = httptest.NewRecorder()
+	request = httptest.NewRequest(http.MethodGet, "/__aisys__/api/proxies/options?selectedPoolIds=a,b", nil)
 	optionsHandler(recorder, request, fixture.store)
 	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("csv selectedIds 必须 400: %d", recorder.Code)
+		t.Fatalf("csv selectedPoolIds 必须 400: %d", recorder.Code)
 	}
 
 	// options：合法查询 → 200。
@@ -207,11 +214,17 @@ func TestWJWriteMutationErrorMapping(t *testing.T) {
 	if recorder.Code != http.StatusConflict {
 		t.Fatalf("DuplicateName 必须 409: %d", recorder.Code)
 	}
-	// 在用 → 409。
+	// 池成员引用冲突 → 409 + code（D1/§8.6）；直连账户引用 InUseError 已退役。
 	recorder = httptest.NewRecorder()
-	writeMutationError(recorder, &InUseError{AccountCount: 2, AccountNames: []string{"a", "b"}}, "fallback")
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("InUse 必须 409: %d", recorder.Code)
+	writeMutationError(recorder, &PoolMemberReferenceError{}, "fallback")
+	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "proxy_pool_member_reference_conflict") {
+		t.Fatalf("PoolMemberReference 必须 409 + code: %d %s", recorder.Code, recorder.Body.String())
+	}
+	// D1 poolIds 校验失败 → 400 + code。
+	recorder = httptest.NewRecorder()
+	writeMutationError(recorder, &PoolMemberInvalidError{}, "fallback")
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "proxy_pool_member_invalid") {
+		t.Fatalf("PoolMemberInvalid 必须 400 + code: %d %s", recorder.Code, recorder.Body.String())
 	}
 	// 普通错误 → 400（kernel 渲染通用文案，不透传内部错误文本）。
 	recorder = httptest.NewRecorder()

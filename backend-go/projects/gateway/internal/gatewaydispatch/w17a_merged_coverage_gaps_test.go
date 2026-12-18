@@ -230,10 +230,14 @@ func TestW17aKeyModelCapabilityUsesRevisionAndCredentialSource(t *testing.T) {
 }
 
 func TestW17aAccountPreparationSmallBranches(t *testing.T) {
-	// accountProxyDispatchKey：ProxyURL 分支。
+	// accountProxyDispatchKey：仅有效成员 ProxyProfileID 参与键，无绑定直连不建键。
+	profileID := "proxy-w17a-member"
 	proxyURL := "http://proxy.example:8080"
-	if key := accountProxyDispatchKey(AccountCandidate{ProxyURL: &proxyURL}); key != "url:"+proxyURL {
-		t.Fatalf("key = %q", key)
+	if key := accountProxyDispatchKey(AccountCandidate{ProxyProfileID: &profileID, ProxyURL: &proxyURL}); key != "profile:"+profileID {
+		t.Fatalf("key = %q, want profile:%s", key, profileID)
+	}
+	if key := accountProxyDispatchKey(AccountCandidate{ProxyURL: &proxyURL}); key != "" {
+		t.Fatalf("url-only key = %q, want empty (no direct-proxy key)", key)
 	}
 
 	// wrapCodexPreparationError：非 adapter 错误原样返回。

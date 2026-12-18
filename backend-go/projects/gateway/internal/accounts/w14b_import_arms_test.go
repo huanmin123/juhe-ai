@@ -62,16 +62,16 @@ func TestW14BImportProxyCache(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 
-	// 两个账户复用同一代理 ref：第二次走 proxyLookup 缓存命中臂。
+	// 两个账户共存 + 共享代理 ref：代理计划仍去重一次创建，但不再被账户消费。
 	sharedProxy := map[string]any{"ref": "p1", "name": "w14b-shared-proxy", "type": "socks5", "host": "proxy.example.com", "port": float64(1080)}
 	account := func(name string) map[string]any {
 		// B1 断点批（设计 §8）：导入账户显式携带连接集合与健康检查三件套；
 		// supportedModels 显式携带（省略时按 §11.5 走 registry 默认回填，
 		// gpt chat 默认名不含 gpt-4o-mini，会使显式检查模型成员校验失败）。
 		return map[string]any{"name": name, "providerCode": "gpt", "protocolFamily": "openai", "protocolFace": "chat_completions", "baseUrl": "https://api.openai.com/v1",
-			"status": "active", "groupName": "w14b-gc", "proxyRef": "p1",
-			"credentials":     map[string]any{"api_key": "sk-" + name},
-			"supportedModels": []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
+			"status": "active", "groupName": "w14b-gc",
+			"credentials":      map[string]any{"api_key": "sk-" + name},
+			"supportedModels":  []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
 			"healthCheckModel": "gpt-4o-mini"}
 	}
 	result, err := env.store.PreviewImport(context.Background(), w13aRawDoc(
@@ -82,7 +82,7 @@ func TestW14BImportProxyCache(t *testing.T) {
 	}
 	for index := range []int{0, 1} {
 		if result.Accounts[index].Action != importActionCreate {
-			t.Fatalf("共享代理账户应创建：%+v", result.Accounts[index])
+			t.Fatalf("无直连代理引用的账户应创建：%+v", result.Accounts[index])
 		}
 	}
 	if len(result.Proxies) != 1 || result.Proxies[0].Action != importActionCreate {

@@ -75,20 +75,22 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 	}
 
 	if len(result.Accounts) != 1 {
-		t.Fatalf("应产出 1 个可导入账户：%+v", result.Accounts)
+		t.Fatalf("应产出 1 个账户计划项：%+v", result.Accounts)
 	}
 	first := result.Accounts[0]
-	if first.Name == nil || *first.Name != "密钥账户" || first.Action != importActionCreate {
-		t.Fatalf("第一个账户项不一致：%+v", first)
+	// 来源适配器仍把 proxy_key 映射为账户 proxyRef；账户计划层按退役直连键
+	// 逐项 failed（不静默丢绑）。
+	if first.Name == nil || *first.Name != "密钥账户" || first.Action != importActionFailed {
+		t.Fatalf("第一个账户项应 failed：%+v", first)
+	}
+	if !strings.Contains(strings.Join(first.Messages, "|"), "账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）") {
+		t.Fatalf("退役 proxyRef 消息缺失：%+v", first.Messages)
 	}
 	// Sub2API 的 OpenAI 平台账户落到 gpt 真实厂商的 OpenAI 协议面（协议族由
 	// 档案派生回显；OAuth 退场后账户类型维度不再回显）。
 	if first.ProviderCode == nil || *first.ProviderCode != openAICompatibleProvider ||
 		first.ProtocolFamily == nil || *first.ProtocolFamily != "openai" {
 		t.Fatalf("供应商/协议族映射不一致：%+v", first)
-	}
-	if first.ProxyRef == nil || *first.ProxyRef != "sub2api-proxy-1" {
-		t.Fatalf("代理引用映射不一致：%+v", first)
 	}
 
 	// 代理改写：ref 序号化、type 归一化为小写；停用代理不进入文档。
@@ -112,8 +114,29 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 		}
 	}
 
-	// 执行导入验证凭据落库：多 key 记录不落库，只有单 key 账户写入。
+	// 计划含失败账户 → 不可执行，不落库。
 	executed, err := env.store.ExecuteImport(context.Background(), document, importSourceSub2Api, ImportOptions{},
+		AccessScope{ViewerID: adminID, IsAdmin: true})
+	if err != nil {
+		t.Fatalf("ExecuteImport 错误：%v", err)
+	}
+	if executed.Imported || executed.Summary.Accounts.Create != 0 || executed.Summary.Accounts.Failed != 1 {
+		t.Fatalf("含退役 proxyRef 的导入不应执行：%+v", executed.Summary)
+	}
+	if count := env.count(t, `SELECT COUNT(*) FROM accounts WHERE name = '密钥账户'`); count != 0 {
+		t.Fatalf("失败账户不应落库：%d", count)
+	}
+
+	// 去除直连代理引用后，同样的来源账户可正常导入并验证凭据落库。
+	cleanDocument := map[string]any{
+		"type": "sub2api-export", "version": float64(2), "exported_at": "2026-01-01T00:00:00Z",
+		"accounts": []any{
+			map[string]any{"name": "密钥账户", "platform": "OpenAI", "type": "api_key",
+				"credentials":     map[string]any{"api_key": "sk-live-1", "base_url": "https://api.openai.com/v1"},
+				"supportedModels": testSupportModelObjects("gpt-4o-mini")},
+		},
+	}
+	executed, err = env.store.ExecuteImport(context.Background(), cleanDocument, importSourceSub2Api, ImportOptions{},
 		AccessScope{ViewerID: adminID, IsAdmin: true})
 	if err != nil {
 		t.Fatalf("ExecuteImport 错误：%v", err)

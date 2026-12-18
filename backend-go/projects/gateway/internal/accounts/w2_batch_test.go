@@ -52,7 +52,7 @@ func w2EnabledFields(pairs map[string]any) map[string]BatchUpdateField {
 func TestW2BatchUpdateFullFieldSuccess(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
-	seedImportProxy(t, env, "pp-batch", adminID, "批量代理")
+	seedProxyPoolFixture(t, env, adminID, "pp-batch", "批量代理", true, "", "pool-batch", "批量池", "round_robin", true, true, 0, 1)
 	first, second, rev1, rev2 := w2BatchAccounts(t, env, adminID)
 
 	input := BatchUpdateInput{
@@ -61,7 +61,7 @@ func TestW2BatchUpdateFullFieldSuccess(t *testing.T) {
 			"concurrencyLimit":        float64(88),
 			"priority":                float64(7),
 			"superPriorityEnabled":    true,
-			"proxyProfileId":          "pp-batch",
+			"proxyPoolId":             "pool-batch",
 			"notes":                   "批量备注",
 			"healthCheckModel":        "gpt-4.1",
 			"supportedModels":         testSupportModelObjects("gpt-4o-mini", "gpt-4.1"),
@@ -76,7 +76,7 @@ func TestW2BatchUpdateFullFieldSuccess(t *testing.T) {
 		t.Fatalf("BatchUpdate 错误：%v", err)
 	}
 	changed := strings.Join(result.ChangedFields, ",")
-	for _, expected := range []string{"concurrencyLimit", "priority", "superPriorityEnabled", "proxyProfileId",
+	for _, expected := range []string{"concurrencyLimit", "priority", "superPriorityEnabled", "proxyPoolId",
 		"notes", "healthCheckModel", "tags", "accountExpiresAt",
 		"serviceTierOverride", "reasoningEffortOverride"} {
 		if !strings.Contains(changed, expected) {
@@ -100,8 +100,8 @@ func TestW2BatchUpdateFullFieldSuccess(t *testing.T) {
 	if concurrency != 88 || priority != 7 || !super {
 		t.Fatalf("调度字段不一致：%d %d %v", concurrency, priority, super)
 	}
-	if got := env.queryCell(t, `SELECT proxy_profile_id FROM accounts WHERE id = ?`, first); got != "pp-batch" {
-		t.Fatalf("代理绑定不一致：%s", got)
+	if got := env.queryCell(t, `SELECT proxy_pool_id FROM accounts WHERE id = ?`, first); got != "pool-batch" {
+		t.Fatalf("代理池绑定不一致：%s", got)
 	}
 	if got := env.queryCell(t, `SELECT local_priority FROM group_accounts WHERE account_id = ?`, first); got != "7" {
 		t.Fatalf("分组本地优先级未同步：%s", got)
@@ -325,8 +325,8 @@ func TestW2ValidateBatchUpdateValueMatrix(t *testing.T) {
 		reject bool
 	}{
 		{"tags 非数组", "tags", "x", true},
-		{"proxyProfileId 非字符串", "proxyProfileId", 3, true},
-		{"proxyProfileId 空白", "proxyProfileId", "  ", true},
+		{"proxyPoolId 非字符串", "proxyPoolId", 3, true},
+		{"proxyPoolId 空白", "proxyPoolId", "  ", true},
 		{"concurrencyLimit 非法", "concurrencyLimit", "x", true},
 		{"concurrencyLimit 为零", "concurrencyLimit", float64(0), true},
 		{"priority 负数", "priority", float64(-1), true},
@@ -362,8 +362,14 @@ func TestW2ValidateBatchUpdateValueMatrix(t *testing.T) {
 			}
 		})
 	}
+	// 已退役的直接代理字段（任意值含 nil）显式返回定制文案。
+	for _, value := range []any{nil, 3, "  "} {
+		if message := validateBatchUpdateValue("proxyProfileId", value); message != accountProxyProfileRetiredMessage {
+			t.Fatalf("proxyProfileId=%v 应返回定制文案：%q", value, message)
+		}
+	}
 	// nil 语义：可空字段放行，必填字段拒绝。
-	for _, field := range []string{"proxyProfileId", "accountExpiresAt", "availabilitySchedule",
+	for _, field := range []string{"proxyPoolId", "accountExpiresAt", "availabilitySchedule",
 		"serviceTierOverride", "reasoningEffortOverride"} {
 		if message := validateBatchUpdateValue(field, nil); message != "" {
 			t.Fatalf("可空字段 nil 应放行：%s -> %q", field, message)

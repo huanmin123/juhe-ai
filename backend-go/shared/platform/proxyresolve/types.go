@@ -1,6 +1,6 @@
 // Package proxyresolve is the shared account proxy-target resolver for the
 // proxy-pool design (docs/functions/代理池设计.md §5.3/§6). It owns the
-// direct-profile / pool-member / no-proxy decision, member allocation, and the
+// pool-member / no-proxy (direct) decision, member allocation, and the
 // request-time lease-repair contract. Storage, Redis health, and password
 // decryption are injected so gateway, jobs, OAuth, balance, and probe callers
 // can share the same semantics without importing each other.
@@ -13,7 +13,6 @@ type Kind string
 
 const (
 	KindDirect     Kind = "direct"
-	KindProfile    Kind = "profile"
 	KindPoolMember Kind = "pool_member"
 )
 
@@ -22,7 +21,6 @@ const (
 const (
 	CodeProxyUnavailable     = "proxy_unavailable"
 	CodeProxyPoolUnavailable = "proxy_pool_unavailable"
-	CodeProxyTargetConflict  = "proxy_target_conflict"
 )
 
 // Target is the effective proxy target for one account. URL is empty only for
@@ -49,29 +47,27 @@ func (t Target) Available() bool {
 }
 
 // BindingKind is the effective configured binding after source-account
-// precedence (proxy design §5.2).
+// precedence (proxy design §5.2). Accounts bind either to a pool or to nothing
+// (direct); direct single-profile bindings have been retired.
 type BindingKind string
 
 const (
-	BindingNone     BindingKind = "none"
-	BindingProfile  BindingKind = "profile"
-	BindingPool     BindingKind = "pool"
-	BindingConflict BindingKind = "conflict"
+	BindingNone BindingKind = "none"
+	BindingPool BindingKind = "pool"
 )
 
-// AccountBinding carries the raw configured and source-account proxy columns.
-// The store loads it; Effective applies the design precedence:
-//   - authorization instance: source pool > source profile > instance profile;
-//     the instance's own pool never participates.
-//   - ordinary account: configured pool or configured profile (at most one).
+// AccountBinding carries the raw configured and source-account proxy pool
+// columns. The store loads it; Effective applies the design precedence:
+//   - authorization instance: source pool only; the instance's own pool never
+//     participates and a source without a pool means direct (the retired direct
+//     profile column no longer participates).
+//   - ordinary account: configured pool, otherwise direct.
 type AccountBinding struct {
 	AccountID       string
 	SourceAccountID string
 
-	ConfiguredProfileID string
-	ConfiguredPoolID    string
-	SourceProfileID     string
-	SourcePoolID        string
+	ConfiguredPoolID string
+	SourcePoolID     string
 }
 
 // LeaseKey is the account that owns the pool lease: the source account for an
@@ -86,42 +82,20 @@ func (b AccountBinding) LeaseKey() string {
 // Effective resolves the configured target for this account.
 func (b AccountBinding) Effective() (BindingKind, string) {
 	if b.SourceAccountID != "" {
-		// 授权实例以 source 绑定为准：source 有绑定（pool 或 profile）时，
-		// 实例自身的两列完全不参与，即使实例行是双绑定损坏态也不影响。
-		if b.SourcePoolID != "" && b.SourceProfileID != "" {
-			return BindingConflict, ""
-		}
+		// 授权实例只认 source 池：source 有池时实例自身池不参与；source
+		// 无池（含缺失来源行）即直连，不回落实例自身池。
 		if b.SourcePoolID != "" {
 			return BindingPool, b.SourcePoolID
 		}
-		if b.SourceProfileID != "" {
-			return BindingProfile, b.SourceProfileID
-		}
-		// source 无绑定：回落实例自身 direct profile；实例自身 pool 恒不参与。
-		// 实例行双绑定是数据损坏（DB CHECK 不可达），不静默选边。
-		if b.ConfiguredProfileID != "" && b.ConfiguredPoolID != "" {
-			return BindingConflict, ""
-		}
-		if b.ConfiguredProfileID != "" {
-			return BindingProfile, b.ConfiguredProfileID
-		}
 		return BindingNone, ""
-	}
-	// The DB CHECK forbids both configured columns on one row. A corrupt row
-	// is never silently resolved by precedence.
-	if b.ConfiguredProfileID != "" && b.ConfiguredPoolID != "" {
-		return BindingConflict, ""
 	}
 	if b.ConfiguredPoolID != "" {
 		return BindingPool, b.ConfiguredPoolID
 	}
-	if b.ConfiguredProfileID != "" {
-		return BindingProfile, b.ConfiguredProfileID
-	}
 	return BindingNone, ""
 }
 
-// Profile is a proxy_profiles row needed by the resolver.
+// Profile is a proxy_profiles row needed by the resolver (pool members).
 type Profile struct {
 	ID                string
 	Name              string

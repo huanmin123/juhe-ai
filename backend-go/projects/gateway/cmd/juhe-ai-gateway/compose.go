@@ -102,7 +102,7 @@ const (
 //	/__aisys__/api/usage-records + /my-*           -> statreads.Deps.Mount (X04)
 //	/__aisys__/api/authorization-options + /my-*   -> authz.Deps.MountAuthorizationOptions (X04)
 //	/__aisys__/api/proxies (CRUD/options/test; J3a jobs cutover pending) -> proxyprofiles.Mount (X04)
-//	/__aisys__/api/proxy-pools (CRUD/member-options; 代理池设计 §8.1) -> proxypools.Mount
+//	/__aisys__/api/proxy-pools (CRUD; 代理池设计 §8.1；member-options 已退役) -> proxypools.Mount
 //	/__aisys__/api/ui-bootstrap + /my-*            -> uibootstrap.Deps.Mount (X04)
 //	/__aisys__/help (static help center)           -> helpweb.Deps.Mount (X04; disabled
 //	  unless JUHE_AI_FRONTEND_DIST_PATH points at the frontend dist)

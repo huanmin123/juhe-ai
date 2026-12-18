@@ -787,9 +787,10 @@ type TestDraftAccountInput struct {
 	Priority                *int
 	SuperPriorityEnabled    *bool
 	FallbackEnabled         *bool
-	ProxyProfileID          *string
 	// ProxyPoolID 是草稿测试的代理池绑定（代理池设计 §6.1 草稿测试行 /
-	// §8.3）：与 ProxyProfileID 互斥；执行时临时选成员、不固化租约。
+	// §8.3）：执行时临时选成员、不固化租约。草稿输入池-only，直接代理
+	// proxyProfileId 已退役（解析层显式拒绝）；选定成员仅写入执行快照
+	// TestDraftSnapshot.ProxyProfileID。
 	ProxyPoolID          *string
 	GroupID              string
 	AccountExpiresAt     *string
@@ -868,12 +869,17 @@ func parseTestRequestBody(body map[string]any) (TestRequestBody, string) {
 
 func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, string) {
 	input := &TestDraftAccountInput{}
+	// 草稿输入池-only：已退役的直接代理入参 proxyProfileId（含 null/任意值）
+	// 显式拒绝，不落入通用未知键路径。
+	if _, exists := record["proxyProfileId"]; exists {
+		return nil, "账户测试参数无效"
+	}
 	for key := range record {
 		switch key {
 		case "providerCode", "connectionPresetCode", "protocolFamily", "protocolFace", "protocols", "testProtocol", "baseUrl", "name", "type", "credentials",
 			"supportedModels", "healthCheckModel", "healthCheckEndpointMode", "modelMappings",
 			"concurrencyLimit", "priority", "superPriorityEnabled", "fallbackEnabled",
-			"proxyProfileId", "proxyPoolId", "groupId", "accountExpiresAt", "availabilitySchedule", "notes",
+			"proxyPoolId", "groupId", "accountExpiresAt", "availabilitySchedule", "notes",
 			"capabilityDomain":
 		default:
 			return nil, "账户测试参数无效"
@@ -1056,19 +1062,9 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 		}
 		input.FallbackEnabled = &enabled
 	}
-	if value, exists := record["proxyProfileId"]; exists {
-		if value == nil {
-			input.ProxyProfileID = nil
-		} else if text, ok := value.(string); ok {
-			trimmed := strings.TrimSpace(text)
-			input.ProxyProfileID = &trimmed
-		} else {
-			return nil, "账户测试参数无效"
-		}
-	}
 	// 代理池绑定（代理池设计 §8.3 草稿测试）：草稿信封携带 proxyPoolId；
 	// 执行链临时选成员、不固化租约（prepare 段解析，见 prepareAccountDraft
-	// TestSnapshotWithOwner）。
+	// TestSnapshotWithOwner）。草稿输入池-only，proxyProfileId 已拒绝。
 	if value, exists := record["proxyPoolId"]; exists {
 		if value == nil {
 			input.ProxyPoolID = nil
@@ -1078,10 +1074,6 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 		} else {
 			return nil, "账户测试参数无效"
 		}
-	}
-	if input.ProxyProfileID != nil && strings.TrimSpace(*input.ProxyProfileID) != "" &&
-		input.ProxyPoolID != nil && strings.TrimSpace(*input.ProxyPoolID) != "" {
-		return nil, "账户测试参数无效"
 	}
 	if value, exists := record["accountExpiresAt"]; exists {
 		if value == nil {
@@ -1779,17 +1771,15 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 	}
 	scheduleJSON := scheduleToJSONString(schedule)
 	accountExpiresAt := input.AccountExpiresAt
-	proxyProfileID := input.ProxyProfileID
-	proxyPoolID := input.ProxyPoolID
 	// 代理池草稿测试（代理池设计 §6.1 草稿测试行 / §8.3）：临时选成员、不固
 	// 化——不写 account_proxy_leases；本地解析不可用按显式 400 拒绝（fail-
-	// closed，不直连）。选定成员写进草稿信封的 ProxyProfileID，由既有测试执
-	// 行链解析出站 URL；执行侧不感知池。草稿是诊断，不承诺与保存后出口一致。
+	// closed，不直连）。选定成员写进草稿信封的 TestDraftSnapshot.ProxyProfileID
+	// 作为有效成员执行快照参数，由既有测试执行链解析出站 URL；执行侧不感知池。
+	// 草稿是诊断，不承诺与保存后出口一致。草稿输入池-only（proxyProfileId 已拒）。
+	var proxyProfileID *string
+	proxyPoolID := input.ProxyPoolID
 	if proxyPoolID != nil && strings.TrimSpace(*proxyPoolID) != "" {
 		trimmedPool := strings.TrimSpace(*proxyPoolID)
-		if proxyProfileID != nil && strings.TrimSpace(*proxyProfileID) != "" {
-			return nil, proxyTargetConflictError()
-		}
 		memberID, err := s.selectProxyPoolMemberForWrite(ctx, s.db, trimmedPool)
 		if err != nil {
 			return nil, err

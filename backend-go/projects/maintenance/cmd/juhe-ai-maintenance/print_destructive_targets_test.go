@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/directproxymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 )
 
@@ -80,6 +81,26 @@ func TestPrintDestructiveTargetsIncludesRevision45VendorCode(t *testing.T) {
 	})
 	if !strings.Contains(stdout, "juhe_business accounts vendor_code\n") {
 		t.Fatalf("revision 45 步骤目标 accounts.vendor_code 未出现在输出中:\n%s", stdout)
+	}
+}
+
+// 步骤型 DROP 披露：revision 51 的逐列目标由 directproxymigration 包导出，
+// 步骤注册动态引用该导出值，print 必须合并输出（动态构造期望行，不硬编码
+// 列名；rev50 数据迁移无 DROP 目标）。
+func TestPrintDestructiveTargetsIncludesRevision51Targets(t *testing.T) {
+	stdout, _ := bdCaptureOutput(t, func() {
+		if code := runPrintDestructiveTargetsCommand(nil); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+	})
+	if len(directproxymigration.DestructiveTargets) == 0 {
+		t.Fatal("directproxymigration.DestructiveTargets 不得为空（rev51 应声明直连绑定列目标）")
+	}
+	for _, target := range directproxymigration.DestructiveTargets {
+		want := target.Schema + " " + target.Table + " " + target.Column + "\n"
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("revision 51 步骤目标 %s 未出现在输出中:\n%s", strings.TrimSpace(want), stdout)
+		}
 	}
 }
 

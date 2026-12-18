@@ -118,10 +118,11 @@ func (s *Store) balanceService() *accountsbalance.Service {
 		// 读端行带凭据密文列原文：此处解密提取逻辑身份（base_url + 有效
 		// Key 全池，与 J2 执行核同一 CredentialBalanceIdentity），解密失败
 		// 该账户摘要置空 = 不显示快照（安全方向降级），warn 留痕。
-		// 代理池设计 §10.3：proxyProfileID/proxyPoolID/proxyMemberProfileID
-		// 是子域按 §5.2 有效目标解析后的三段（池绑定 = 池 ID + 当前租约成员，
-		// 实例行按 source 覆盖），本桥只透传。
-		BalanceInputDigest: func(providerCode, credentialFingerprint, configJSON, credentialsEnvelope, proxyProfileID, proxyPoolID, proxyMemberProfileID string) string {
+		// 代理池设计 §10.3：proxyPoolID/proxyMemberProfileID 是子域按 §5.2 有效
+		// 池目标解析后的池与当前租约成员两段（实例存在 source account 只认
+		// source 池、无则直连；普通账户用自身池），本桥只透传。账户仅允许
+		// 绑定代理池或空，摘要不再含直接代理段。
+		BalanceInputDigest: func(providerCode, credentialFingerprint, configJSON, credentialsEnvelope, proxyPoolID, proxyMemberProfileID string) string {
 			identity, err := s.balanceCredentialIdentity(credentialsEnvelope)
 			if err != nil {
 				slog.Warn("账户余额输入凭据身份提取失败，该账户余额显示回退待查询",
@@ -129,7 +130,7 @@ func (s *Store) balanceService() *accountsbalance.Service {
 					"error", err)
 				return ""
 			}
-			return accountbalance.BalanceInputDigest(providerCode, credentialFingerprint, configJSON, identity, proxyProfileID, proxyPoolID, proxyMemberProfileID)
+			return accountbalance.BalanceInputDigest(providerCode, credentialFingerprint, configJSON, identity, proxyPoolID, proxyMemberProfileID)
 		},
 		NewDispatchID: func() string {
 			return newID("dispatch")
@@ -269,12 +270,14 @@ type draftProtocolProfile struct {
 // balanceDraftRow is the draft-test account projection (the strict body
 // account plus the group/owner resolution).
 type balanceDraftRow struct {
-	groupID          string
-	groupName        string
-	ownerID          string
-	providerCode     string
-	providerProfile  *draftProtocolProfile
-	credentials      Credentials
+	groupID         string
+	groupName       string
+	ownerID         string
+	providerCode    string
+	providerProfile *draftProtocolProfile
+	credentials     Credentials
+	// proxyProfileID 是池草稿执行期有效成员快照（临时选定成员写入，不写
+	// 租约），仅作为草稿执行参数；不是账户配置绑定字段（账户只绑 proxyPoolId）。
 	proxyProfileID   *string
 	supportedModels  []string
 	healthCheckModel string
@@ -298,6 +301,11 @@ func (s *Store) prepareBalanceDraft(ctx context.Context, accountInput map[string
 	}
 	if legacyProfileID := strings.TrimSpace(textString(accountInput["providerProtocolProfileId"])); legacyProfileID != "" {
 		return nil, &ValidationError{Message: "草稿链不再接受 providerProtocolProfileId 入参，请改用 connectionPresetCode"}
+	}
+	// 关系反转后草稿池-only：直接代理字段语义退役，显式拒绝（含 null），
+	// 不被静默当作无绑定忽略。
+	if _, exists := accountInput["proxyProfileId"]; exists {
+		return nil, &ValidationError{Message: accountProxyProfileRetiredMessage}
 	}
 	if err := s.assertVendorEnabled(ctx, s.db, providerCode); err != nil {
 		return nil, err
@@ -374,8 +382,26 @@ func (s *Store) prepareBalanceDraft(ctx context.Context, accountInput map[string
 			}
 		}
 	}
-	if text, ok := accountInput["proxyProfileId"].(string); ok && strings.TrimSpace(text) != "" {
-		row.proxyProfileID = &text
+	// 池草稿（代理池设计 §5.2/§8.3）：只读 proxyPoolId，沿用账户测试草稿的
+	// 临时选成员语义（selectProxyPoolMemberForWrite 不写租约）；选定成员进入
+	// 草稿执行快照供执行链解析出站 URL，空池/不可用按显式 400 拒绝（fail-
+	// closed，不直连）。无池绑定=直连。
+	if value, exists := accountInput["proxyPoolId"]; exists && value != nil {
+		text, ok := value.(string)
+		if !ok {
+			return nil, &ValidationError{Message: "代理池参数无效"}
+		}
+		poolID := strings.TrimSpace(text)
+		if poolID != "" {
+			memberID, err := s.selectProxyPoolMemberForWrite(ctx, s.db, poolID)
+			if err != nil {
+				return nil, err
+			}
+			if memberID == "" {
+				return nil, &ValidationError{Message: "代理池当前没有可分配成员，无法执行测试"}
+			}
+			row.proxyProfileID = &memberID
+		}
 	}
 	return row, nil
 }

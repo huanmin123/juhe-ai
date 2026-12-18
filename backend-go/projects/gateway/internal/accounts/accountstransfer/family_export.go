@@ -12,9 +12,10 @@ import (
 
 // 父子账户嵌套导出（v5，AI账户父子账户与多Key容器设计 §10.4）：父行写入
 // families[]，成员嵌套在 members[]；独立账户仍写 accounts[]。v5 shared 使用
-// 导入侧可移植的 proxyRef / proxyPoolRef（父表 canonical 存本地 ID，导出时
-// 再映射），连接身份 providerCode/protocolFamily/capabilityDomain 必带，
-// connectionPresetCode 由导入侧按同一 registry 重新派生。
+// 导入侧可移植的 proxyPoolRef（父表 canonical 存本地池 ID，导出时再映射；
+// 账户直连代理 proxyRef 已退役，不再导出），连接身份
+// providerCode/protocolFamily/capabilityDomain 必带，connectionPresetCode
+// 由导入侧按同一 registry 重新派生。
 
 // ExportFamilyShared 是 v5 families[].shared 的 wire 形状。字段名与父编辑
 // shared 一致；代理引用使用导出可移植 ref，不使用目标环境本地 ID。
@@ -28,7 +29,6 @@ type ExportFamilyShared struct {
 	SupportedModels  []accountscore.SupportedModelInput `json:"supportedModels,omitempty"`
 	HealthCheckModel *string                            `json:"healthCheckModel,omitempty"`
 
-	ProxyRef     *string `json:"proxyRef,omitempty"`
 	ProxyPoolRef *string `json:"proxyPoolRef,omitempty"`
 
 	Tags                                       []string                    `json:"tags,omitempty"`
@@ -191,9 +191,9 @@ func (s *Service) loadExportFamilies(ctx context.Context, ids []string, access a
 }
 
 // buildExportFamily 组装 v5 父容器条目；成员复用普通账户导出投影后裁剪为
-// 成员专属字段。代理/池引用在顶层 proxies/proxyPools 段去重。
+// 成员专属字段。池引用在顶层 proxyPools 段去重（导出恒不产出 proxies[]）。
 func (s *Service) buildExportFamily(ctx context.Context, row *ExportFamilyRow, projection map[string]*ExportAccountRow,
-	proxyRefs map[string]string, poolRefs map[string]bool, proxies *[]ExportProxy, pools *[]ExportProxyPool,
+	poolRefs map[string]bool, pools *[]ExportProxyPool,
 ) (ExportFamily, error) {
 	family := ExportFamily{
 		Ref: row.id, Name: row.name, BaseURL: row.baseURL,
@@ -247,13 +247,6 @@ func (s *Service) buildExportFamily(ctx context.Context, row *ExportFamilyRow, p
 		ErrorHandlingRuleOverrides:                 config.ErrorHandlingRuleOverrides,
 		ResponseInspectionRules:                    config.ResponseInspectionRules,
 	}
-	if config.ProxyProfileID != "" {
-		ref, err := s.exportProxyRef(ctx, config.ProxyProfileID, proxyRefs, proxies)
-		if err != nil {
-			return ExportFamily{}, err
-		}
-		family.Shared.ProxyRef = ref
-	}
 	if config.ProxyPoolID != "" {
 		ref := "proxy-pool-" + config.ProxyPoolID
 		if !poolRefs[config.ProxyPoolID] {
@@ -275,7 +268,7 @@ func (s *Service) buildExportFamily(ctx context.Context, row *ExportFamilyRow, p
 		if projected == nil {
 			continue
 		}
-		member, err := s.buildExportAccount(ctx, projected, proxyRefs, poolRefs, proxies, pools)
+		member, err := s.buildExportAccount(ctx, projected, poolRefs, pools)
 		if err != nil {
 			return ExportFamily{}, err
 		}

@@ -49,7 +49,12 @@ const w9fBrokenSchema = `
 		id TEXT PRIMARY KEY, description TEXT, name TEXT NOT NULL, type TEXT NOT NULL, host TEXT NOT NULL,
 		port TEXT NOT NULL, username TEXT, password_encrypted TEXT, enabled BOOLEAN NOT NULL DEFAULT true,
 		test_status TEXT NOT NULL DEFAULT 'unknown', latency_ms INTEGER,
-		outbound_ip TEXT, outbound_region TEXT, last_test_message TEXT, last_tested_at TIMESTAMPTZ, updated_at TIMESTAMPTZ);
+		outbound_ip TEXT, outbound_region TEXT, last_test_message TEXT, last_tested_at TIMESTAMPTZ, updated_at TIMESTAMPTZ,
+		pool_health_status TEXT, pool_health_failure_streak INTEGER NOT NULL DEFAULT 0);
+	CREATE TABLE juhe_business.proxy_pools (
+		id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT true, updated_at TIMESTAMPTZ);
+	CREATE TABLE juhe_business.proxy_pool_members (
+		pool_id TEXT NOT NULL, proxy_profile_id TEXT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT true);
 `
 
 func newW9FBrokenFixture(t *testing.T) *proxyFixture {
@@ -582,60 +587,80 @@ func TestW9FScanProfileSurfacesScanError(t *testing.T) {
 
 func TestW9FListOptionsClampsLimitAndScans(t *testing.T) {
 	fixture := newProxyFixture(t)
-	for _, name := range []string{"alpha", "beta"} {
-		if _, err := fixture.db.Exec(`INSERT INTO juhe_business.proxy_profiles (id, system_account_id, name, type, host, port, enabled, test_status, created_at, updated_at) VALUES ($1, 'acc', $2, 'http', 'h', 1, true, 'unknown', '2026-09-04T12:00:00.000Z', '2026-09-04T12:00:00.000Z')`, "px_"+name, name); err != nil {
-			t.Fatalf("insert: %v", err)
+	for _, pool := range []struct{ id, name string }{{"pool_alpha", "alpha"}, {"pool_beta", "beta"}} {
+		if _, err := fixture.db.Exec(`INSERT INTO juhe_business.proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at) VALUES ($1, 'acc', $2, 'round_robin', true, '2026-09-04T12:00:00.000Z', '2026-09-04T12:00:00.000Z')`, pool.id, pool.name); err != nil {
+			t.Fatalf("insert pool: %v", err)
 		}
 	}
-	few, err := fixture.store.ListOptions(context.Background(), "", 0, nil)
-	if err != nil || len(few) != 1 {
-		t.Fatalf("limit clamp min (0 -> 1): n=%d err=%v", len(few), err)
+	few, err := fixture.store.ListPoolOptions(context.Background(), "", 0, nil)
+	if err != nil || len(few) != 1 || few[0].ID != "pool_alpha" {
+		t.Fatalf("limit clamp min (0 -> 1): %#v err=%v", few, err)
 	}
-	many, err := fixture.store.ListOptions(context.Background(), "", 100, []string{"px_alpha"})
-	if err != nil || len(many) != 2 {
-		t.Fatalf("limit clamp max + selected merge: n=%d err=%v", len(many), err)
+	many, err := fixture.store.ListPoolOptions(context.Background(), "", 100, []string{"pool_alpha"})
+	if err != nil || len(many) != 2 || many[0].ID != "pool_alpha" || many[1].ID != "pool_beta" {
+		t.Fatalf("limit clamp max + selected merge: %#v err=%v", many, err)
 	}
-	empty, err := fixture.store.ListOptions(context.Background(), "", 10, []string{"missing"})
+	empty, err := fixture.store.ListPoolOptions(context.Background(), "", 10, []string{"missing"})
 	if err != nil || len(empty) != 2 {
-		t.Fatalf("selected miss: n=%d err=%v", len(empty), err)
+		t.Fatalf("selected miss: %#v err=%v", empty, err)
+	}
+	// 停用池回填不过滤 enabled（D3）。
+	if _, err := fixture.db.Exec(`UPDATE juhe_business.proxy_pools SET enabled = false WHERE id = 'pool_beta'`); err != nil {
+		t.Fatalf("disable pool: %v", err)
+	}
+	disabled, err := fixture.store.ListPoolOptions(context.Background(), "", 10, []string{"pool_beta"})
+	if err != nil || len(disabled) != 2 || disabled[0].ID != "pool_alpha" || disabled[1].ID != "pool_beta" || disabled[1].Enabled {
+		t.Fatalf("selected disabled pool backfill: %#v err=%v", disabled, err)
 	}
 }
 
 func TestW9FListOptionsScanErrorOnNullUpdatedAt(t *testing.T) {
 	fixture := newW9FBrokenFixture(t)
 	// 窗口扫描错误：updated_at NULL。
-	if _, err := fixture.db.Exec(`INSERT INTO juhe_business.proxy_profiles (id, name, type, host, port, test_status, updated_at) VALUES ('px1', 'a', 'http', 'h', 1, 'unknown', NULL)`); err != nil {
+	if _, err := fixture.db.Exec(`INSERT INTO juhe_business.proxy_pools (id, name, enabled, updated_at) VALUES ('pool-1', 'alpha', true, NULL)`); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
-	if _, err := fixture.store.ListOptions(context.Background(), "", 10, nil); err == nil {
+	if _, err := fixture.store.ListPoolOptions(context.Background(), "", 10, nil); err == nil {
 		t.Fatal("window scan error expected")
 	}
-	// 选中扫描错误：窗口（按关键字）不命中该行，selectedIds 命中。
-	if _, err := fixture.store.ListOptions(context.Background(), "zzz", 10, []string{"px1"}); err == nil {
+	// 选中扫描错误：窗口（按关键字）不命中该行，selectedPoolIds 命中。
+	if _, err := fixture.store.ListPoolOptions(context.Background(), "zzz", 10, []string{"pool-1"}); err == nil {
 		t.Fatal("selected scan error expected")
 	}
 }
 
 func TestW9FMergeOptionRowsSortsNameThenRevisionThenID(t *testing.T) {
-	out := mergeProxyOptionRows(
-		[]optionRow{{id: "2", name: "b", typeCode: "http", updatedAt: "2026-01-01"}},
-		[]optionRow{{id: "1", name: "a", typeCode: "http", updatedAt: "2026-01-02"}})
+	out := optionSummaries(mergeOptionRows(
+		[]optionRow{{id: "2", name: "b", enabled: true, updatedAt: "2026-01-01", memberCount: 2, assignableMemberCount: 1}},
+		[]optionRow{{id: "1", name: "a", enabled: false, updatedAt: "2026-01-02", memberCount: 1, assignableMemberCount: 0}}))
 	if len(out) != 2 || out[0].ID != "1" || out[1].ID != "2" {
 		t.Fatalf("name order = %+v", out)
 	}
+	if out[0].Kind != OptionKindPool || out[0].Enabled ||
+		out[0].MemberCount == nil || *out[0].MemberCount != 1 ||
+		out[0].AssignableMemberCount == nil || *out[0].AssignableMemberCount != 0 {
+		t.Fatalf("option summary projection = %+v", out[0])
+	}
 	// 同名按 updated_at DESC。
-	out = mergeProxyOptionRows(
-		[]optionRow{{id: "old", name: "a", typeCode: "http", updatedAt: "2026-01-01"}},
-		[]optionRow{{id: "new", name: "a", typeCode: "http", updatedAt: "2026-01-02"}})
+	out = optionSummaries(mergeOptionRows(
+		[]optionRow{{id: "old", name: "a", updatedAt: "2026-01-01"}},
+		[]optionRow{{id: "new", name: "a", updatedAt: "2026-01-02"}}))
 	if out[0].ID != "new" {
 		t.Fatalf("revision order = %+v", out)
 	}
 	// 同名同版本按 id ASC。
-	out = mergeProxyOptionRows(
-		[]optionRow{{id: "z", name: "a", typeCode: "http", updatedAt: "2026-01-01"}},
-		[]optionRow{{id: "y", name: "a", typeCode: "http", updatedAt: "2026-01-01"}})
+	out = optionSummaries(mergeOptionRows(
+		[]optionRow{{id: "z", name: "a", updatedAt: "2026-01-01"}},
+		[]optionRow{{id: "y", name: "a", updatedAt: "2026-01-01"}}))
 	if out[0].ID != "y" {
 		t.Fatalf("id order = %+v", out)
+	}
+	// 相同 id 的窗口/选中重复 → 以选中载荷为准并去重。
+	deduped := optionSummaries(mergeOptionRows(
+		[]optionRow{{id: "x", name: "a", enabled: true, updatedAt: "2026-01-01", memberCount: 2}},
+		[]optionRow{{id: "x", name: "a", enabled: false, updatedAt: "2026-01-02", memberCount: 3}}))
+	if len(deduped) != 1 || deduped[0].Enabled || deduped[0].MemberCount == nil || *deduped[0].MemberCount != 3 {
+		t.Fatalf("dedupe selected payload = %+v", deduped)
 	}
 }
 
@@ -694,18 +719,15 @@ func TestW9FStoreSmallHelpers(t *testing.T) {
 	if !isProxyNameDuplicate(errors.New("idx_proxy_profiles_name_unique failed")) {
 		t.Fatal("index duplicate shape")
 	}
-	// InUseError：lower bound 与 名称截断 后缀。
-	err := &InUseError{AccountCount: 9, AccountNames: []string{"a", "b"}, AccountCountIsLowerBound: true}
-	text := err.Error()
-	if !strings.Contains(text, "至少 9") || !strings.Contains(text, "a、b 等") {
-		t.Fatalf("InUseError = %q", text)
+	// D1 错误类型文案契约（原 InUseError 已随直连账户引用退役）。
+	if (&PoolMemberInvalidError{}).Error() != "代理参数无效" || (&PoolMemberInvalidError{}).ErrorCode() != "proxy_pool_member_invalid" {
+		t.Fatal("PoolMemberInvalidError contract")
 	}
-	err = &InUseError{AccountCount: 5, AccountNames: []string{"a"}}
-	if !strings.Contains(err.Error(), "5 个账户使用") {
-		t.Fatalf("InUseError plain = %q", err.Error())
+	if (&PoolNotFoundError{}).Error() != "所属代理池不存在" || (&PoolNotFoundError{}).ErrorCode() != "proxy_pool_not_found" {
+		t.Fatal("PoolNotFoundError contract")
 	}
-	if (&InUseError{AccountCount: 1}).Error() == "" {
-		t.Fatal("empty names message")
+	if (&PoolMemberLimitError{}).Error() != "代理池成员数量超出上限（最多 50 个）" || (&PoolMemberLimitError{}).ErrorCode() != "proxy_pool_member_limit" {
+		t.Fatal("PoolMemberLimitError contract")
 	}
 }
 
@@ -810,31 +832,38 @@ func TestW9FIntegerQueryValueJSGrammar(t *testing.T) {
 	if got := normalizeSafeValue(strings.Repeat("x", 300)); len(got) != 200 {
 		t.Fatalf("truncate = %d", len(got))
 	}
+	if got := normalizeSafeValue(strings.Repeat("池", 201)); len([]rune(got)) != 200 || strings.ContainsRune(got, '\uFFFD') {
+		t.Fatalf("rune-safe truncate = %d runes, invalid utf8=%v", len([]rune(got)), strings.ContainsRune(got, '\uFFFD'))
+	}
 }
 
-func TestW9FParseSelectedProxyOptionIdsEdges(t *testing.T) {
-	if _, bad := parseSelectedProxyOptionIds(url.Values{"selectedIds[0]": {"x"}}); bad == "" {
+func TestW9FParseSelectedPoolOptionIdsEdges(t *testing.T) {
+	if _, bad := parseSelectedPoolOptionIds(url.Values{"selectedPoolIds[0]": {"x"}}); bad == "" {
 		t.Fatal("indexed key must fail")
 	}
-	ids, bad := parseSelectedProxyOptionIds(url.Values{"selectedIds": {"", " b "}, "selectedIds[]": {"b"}})
+	ids, bad := parseSelectedPoolOptionIds(url.Values{"selectedPoolIds": {"", " b "}, "selectedPoolIds[]": {"b"}})
 	if bad != "" || len(ids) != 1 || ids[0] != "b" {
 		t.Fatalf("ids = %v, bad = %q", ids, bad)
 	}
-	if _, bad = parseSelectedProxyOptionIds(url.Values{"selectedIds": {"a,b"}}); bad == "" {
+	if _, bad = parseSelectedPoolOptionIds(url.Values{"selectedPoolIds": {"a,b"}}); bad == "" {
 		t.Fatal("comma must fail")
 	}
-	if _, bad = parseSelectedProxyOptionIds(url.Values{"selectedIds": {"[x]"}}); bad == "" {
+	if _, bad = parseSelectedPoolOptionIds(url.Values{"selectedPoolIds": {"[x]"}}); bad == "" {
 		t.Fatal("bracket prefix must fail")
 	}
 	many := url.Values{}
-	for i := 0; i < 21; i++ {
-		many.Add("selectedIds", strings.Repeat("x", 1)+string(rune('a'+i)))
+	for i := 0; i < 51; i++ {
+		many.Add("selectedPoolIds", strings.Repeat("x", 1)+string(rune('a'+i%26))+strconv.Itoa(i))
 	}
-	if _, bad = parseSelectedProxyOptionIds(many); bad == "" {
-		t.Fatal(">20 ids must fail")
+	if _, bad = parseSelectedPoolOptionIds(many); bad == "" {
+		t.Fatal(">50 pool ids must fail")
 	}
-	if _, bad = parseSelectedProxyOptionIds(url.Values{"selectedIds": {strings.Repeat("x", 121)}}); bad == "" {
+	if _, bad = parseSelectedPoolOptionIds(url.Values{"selectedPoolIds": {strings.Repeat("x", 121)}}); bad == "" {
 		t.Fatal(">120 chars must fail")
+	}
+	// 退役参数 kinds/selectedIds 不参与解析/校验。
+	if ids, bad = parseSelectedPoolOptionIds(url.Values{"selectedIds": {"a,b"}, "kinds": {"bad"}}); bad != "" || len(ids) != 0 {
+		t.Fatalf("retired params must be ignored: ids=%v bad=%q", ids, bad)
 	}
 }
 

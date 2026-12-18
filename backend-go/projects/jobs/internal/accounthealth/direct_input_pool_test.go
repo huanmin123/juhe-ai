@@ -23,13 +23,20 @@ import (
 func directInputPoolOpenDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db, _ := w9hOpenKitDB(t)
+	directInputPoolEnsureSchema(t, db)
+	return db
+}
+
+// directInputPoolEnsureSchema 在已打开的 w9h 权威 DDL 夹具库上补建池域两表与
+// 租约 generation 序列，供直接使用 w9hOpenKitDB 的池绑定测试复用。
+func directInputPoolEnsureSchema(t *testing.T, db *sql.DB) {
+	t.Helper()
 	poolDDL := w9hExtractTableDDL(t, "../../../../projects/maintenance/internal/schema/pg_schema_business_tables.go",
 		[]string{"proxy_pool_members", "account_proxy_leases"})
 	w9hMustExec(t, db, `CREATE SEQUENCE IF NOT EXISTS juhe_business.account_proxy_lease_generation_seq`)
 	for _, table := range []string{"proxy_pool_members", "account_proxy_leases"} {
 		w9hMustExec(t, db, `SET search_path = juhe_business; `+poolDDL[table])
 	}
-	return db
 }
 
 // directInputPoolSeedProxyPool 写入池/成员/租约夹具。密码封套与 reader secret
@@ -208,19 +215,12 @@ func TestDirectInputPoolInstanceFollowsSourcePool(t *testing.T) {
 	}
 }
 
-// TestDirectInputPoolDirectProfileUnchanged 直接代理候选（配置档案）保持既有
-// 读面：档案行原样冻结为 DirectProxy，不经过池解析路径。
-func TestDirectInputPoolDirectProfileUnchanged(t *testing.T) {
+// TestDirectInputUnboundAccountIsDirect 无池绑定账户 = 直连：不解析任何
+// 代理信封，也不经过池路径（账户只允许绑定代理池或空）。
+func TestDirectInputUnboundAccountIsDirect(t *testing.T) {
 	db := directInputPoolOpenDB(t)
 	ctx := context.Background()
 	w9hSeedBusinessAccount(t, db, "w-pool-direct", "deepseek", "profile_deepseek_openai_v1", "api_key", "active", "chat_json", sql.NullString{}, sql.NullString{})
-	sealed, err := exactkeyprobe.EncryptV1Envelope("w9h-credential-secret", []byte(`{"password":"direct-pass"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	w9hMustExec(t, db, `INSERT INTO juhe_business.proxy_profiles (id, system_account_id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('w-pool-direct-profile', 'sys_admin', 'w-pool-direct-profile', 'http', 'direct.example', 8080, 'direct-user', $1, true, $2, $2)`, sealed, w9hFixtureNow)
-	w9hMustExec(t, db, `UPDATE juhe_business.accounts SET proxy_profile_id = 'w-pool-direct-profile' WHERE id = 'w-pool-direct'`)
 
 	reader, err := NewPostgresDirectInputReader(db, "w9h-credential-secret", time.Hour, func() time.Time { return time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC) })
 	if err != nil {
@@ -228,7 +228,7 @@ func TestDirectInputPoolDirectProfileUnchanged(t *testing.T) {
 	}
 	result, err := reader.LoadDueWithFailures(ctx, 10)
 	if err != nil {
-		t.Fatalf("load 直接代理候选必须成功: %v", err)
+		t.Fatalf("load 无池绑定候选必须成功: %v", err)
 	}
 	var matched *exactkeyprobe.Input
 	for index := range result.Inputs {
@@ -236,11 +236,7 @@ func TestDirectInputPoolDirectProfileUnchanged(t *testing.T) {
 			matched = &result.Inputs[index]
 		}
 	}
-	if matched == nil || matched.Proxy == nil {
-		t.Fatalf("直接代理候选必须保持既有信封: inputs=%#v failures=%#v", result.Inputs, result.Failures)
-	}
-	url := directInputPoolInputProxyURL(t, matched.Proxy)
-	if !strings.Contains(url, "http://direct-user:direct-pass@direct.example:8080") {
-		t.Fatalf("直接代理 URL 必须保持既有语义，得到 %s", url)
+	if matched == nil || matched.Proxy != nil {
+		t.Fatalf("无池绑定候选必须直连且无代理信封: inputs=%#v failures=%#v", result.Inputs, result.Failures)
 	}
 }

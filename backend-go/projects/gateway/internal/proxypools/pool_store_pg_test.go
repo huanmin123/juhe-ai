@@ -514,27 +514,3 @@ func TestPoolListPageKeywordAndCounts(t *testing.T) {
 		t.Fatalf("empty keyword wrong: %#v %v", result, err)
 	}
 }
-
-func TestPoolMemberOptionsViaStore(t *testing.T) {
-	fixture := newPoolFixture(t)
-	fixture.seedProfile(t, "p-1", "Beta", true)
-	fixture.seedProfile(t, "p-2", "Alpha", false)
-	if _, err := fixture.db.Exec(`UPDATE juhe_business.proxy_profiles SET test_status = 'failed' WHERE id = 'p-2'`); err != nil {
-		t.Fatalf("mark failed: %v", err)
-	}
-	// member-options 不过滤 enabled（选择器展示 enabled 字段），不返回
-	// host/凭据；selectedIds 并入。
-	options, err := fixture.store.ListMemberOptions(context.Background(), "", 50, []string{"p-1"})
-	if err != nil {
-		t.Fatalf("member options: %v", err)
-	}
-	if len(options) != 2 || options[0].ID != "p-2" || options[0].Enabled || options[0].TestStatus != "failed" || options[1].ID != "p-1" {
-		t.Fatalf("member options wrong: %#v", options)
-	}
-	encoded, _ := json.Marshal(options)
-	for _, forbidden := range []string{"host", "port", "password", "username", "h.internal"} {
-		if strings.Contains(string(encoded), forbidden) {
-			t.Fatalf("member options leak %s: %s", forbidden, string(encoded))
-		}
-	}
-}

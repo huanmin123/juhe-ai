@@ -18,12 +18,11 @@ func TestW13GPrepareBalanceDraftFullFlow(t *testing.T) {
 	access := AccessScope{ViewerID: adminID}
 
 	// API Key 草稿：唯一连接由 vendor 默认 preset 派生；supportedModels 混合
-	// 数组只保留非空字符串；代理指针原样回传。
+	// 数组只保留非空字符串；草稿池-only，无直接代理指针。
 	row, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
 		"groupId": "grp-default-" + adminID, "providerCode": "gpt",
 		"credentials":     map[string]any{"api_key": "sk-w13g-x", "base_url": "https://api.openai.com/v1"},
 		"supportedModels": []any{"gpt-4o-mini", " ", 1},
-		"proxyProfileId":  " proxy-w13g-x ",
 	}, access)
 	if err != nil || row == nil {
 		t.Fatalf("API Key 草稿：%v %v", row, err)
@@ -34,8 +33,16 @@ func TestW13GPrepareBalanceDraftFullFlow(t *testing.T) {
 	if row.credentials["base_url"] != "https://api.openai.com/v1" {
 		t.Fatalf("草稿 base_url：%v", row.credentials["base_url"])
 	}
-	if row.proxyProfileID == nil {
-		t.Fatal("代理指针应存在")
+	if row.proxyProfileID != nil {
+		t.Fatalf("无池草稿不应有直接代理指针：%v", row.proxyProfileID)
+	}
+	// 已退役的直接代理入参（含 null）显式定制拒绝。
+	if _, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
+		"groupId": "grp-default-" + adminID, "providerCode": "gpt",
+		"credentials":    map[string]any{"api_key": "sk-w13g-x", "base_url": "https://api.openai.com/v1"},
+		"proxyProfileId": "proxy-w13g-x",
+	}, access); err == nil || !strings.Contains(err.Error(), "账户仅支持绑定代理池（proxyPoolId）") {
+		t.Fatalf("proxyProfileId 应被定制拒绝：%v", err)
 	}
 	// api_key 坏凭据传播。
 	if _, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{

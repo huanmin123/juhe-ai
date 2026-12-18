@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-contracts"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/directproxymigration"
 )
 
 // 升级步骤注册表 golden（升级兼容与迁移账本设计 §7.4/§8）：钉死
@@ -59,6 +60,8 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{42, "generic-vendor-seed", 1},
 		{45, "accounts-vendor-code-drop", 1},
 		{49, "model-check-composite-single-profile", 1},
+		{directproxymigration.Revision50, directproxymigration.StepID50, directproxymigration.ImplVersion},
+		{directproxymigration.Revision51, directproxymigration.StepID51, directproxymigration.ImplVersion},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))
@@ -86,7 +89,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 	for _, step := range steps {
 		destructive[step.ID] = step.Destructive
 	}
-	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence", "account-type-dimension-retirement", "account-single-protocol", "accounts-vendor-code-drop", "model-check-composite-single-profile"} {
+	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence", "account-type-dimension-retirement", "account-single-protocol", "accounts-vendor-code-drop", "model-check-composite-single-profile", directproxymigration.StepID50, directproxymigration.StepID51} {
 		if !destructive[id] {
 			t.Fatalf("步骤 %s 应标记 destructive", id)
 		}
@@ -180,6 +183,41 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		}
 		if step.ID == "model-check-composite-single-profile" && !step.RequiredBeforeStartup {
 			t.Fatal("model-check-composite-single-profile 应标记 RequiredBeforeStartup（旧二进制删列后撞 contracts v35 列清单，expand blocked）")
+		}
+		// revision 50/51 代理池关系反转批（2026-12-18 用户裁决）：rev50 是
+		// 不可回滚的数据改写迁移（无 DROP 目标，依赖发布窗全量备份）；rev51
+		// 是直连代理绑定列及其 CHECK/FK/索引的破坏性清理（DestructiveTargets
+		// 由 directproxymigration 包导出，步骤元数据动态引用该包常量）。
+		if step.ID == directproxymigration.StepID50 {
+			if !step.Destructive {
+				t.Fatal("revision 50 数据迁移应标记 destructive（数据改写不可回滚，需停写窗与全量备份）")
+			}
+			if !step.RequiredBeforeStartup {
+				t.Fatal("revision 50 数据迁移应标记 RequiredBeforeStartup（新二进制只消费池绑定，expand blocked）")
+			}
+			if step.Preflight == nil {
+				t.Fatal("revision 50 应注册 Preflight（阻断项 fail-closed、报告项人工复核）")
+			}
+			if len(step.DestructiveTargets) != 0 {
+				t.Fatalf("revision 50 数据迁移无 DROP 目标，got %d", len(step.DestructiveTargets))
+			}
+		}
+		if step.ID == directproxymigration.StepID51 {
+			if !step.Destructive {
+				t.Fatal("revision 51 直连绑定退役应标记 destructive（DROP 列/约束/索引不可回滚）")
+			}
+			if !step.RequiredBeforeStartup {
+				t.Fatal("revision 51 直连绑定退役应标记 RequiredBeforeStartup（旧二进制撞 contracts v36 清单，expand blocked）")
+			}
+			if len(step.DestructiveTargets) != len(directproxymigration.DestructiveTargets) {
+				t.Fatalf("revision 51 DestructiveTargets 数 = %d, want %d（动态引用 directproxymigration 导出值）",
+					len(step.DestructiveTargets), len(directproxymigration.DestructiveTargets))
+			}
+			for i, wantTarget := range directproxymigration.DestructiveTargets {
+				if step.DestructiveTargets[i] != wantTarget {
+					t.Fatalf("revision 51 DestructiveTargets[%d] = %+v, want %+v", i, step.DestructiveTargets[i], wantTarget)
+				}
+			}
 		}
 	}
 	// 约束名必须与 fresh 建表内联 CHECK 的 PG 自动名一致，否则 fresh 与迁移库

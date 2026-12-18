@@ -108,18 +108,25 @@ func TestGatewayChainFallbackSharedProxySkipsSecondDial(t *testing.T) {
 	}
 
 	seed(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
-		VALUES ('proxy_reject', '拒绝隧道代理', 'http', ?, ?, NULL, NULL, 1, ?, ?)`, proxyHost, proxyPort, now, now)
+		VALUES ('proxy_reject', '拒绝隧道代理', 'http', ?, ?, NULL, NULL, TRUE, ?, ?)`, proxyHost, proxyPort, now, now)
+	seed(`INSERT INTO proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
+		VALUES ('pool_reject', ?, '拒绝隧道代理池', 'round_robin', TRUE, ?, ?)`, fixture.systemAccount, now, now)
+	seed(`INSERT INTO proxy_pool_members (pool_id, proxy_profile_id, priority, weight, enabled, created_at, updated_at)
+		VALUES ('pool_reject', 'proxy_reject', 0, 1, TRUE, ?, ?)`, now, now)
 
-	// 主组账户绑定坏代理；CONNECT 在 TLS 之前被拒绝，目标地址不会真实连接。
-	seed(`UPDATE accounts SET proxy_profile_id = 'proxy_reject' WHERE id = ?`, fixture.accountID)
+	// 主组账户绑定坏代理池；CONNECT 在 TLS 之前被拒绝，目标地址不会真实连接。
+	seed(`UPDATE accounts SET proxy_pool_id = 'pool_reject' WHERE id = ?`, fixture.accountID)
 	chainPointAccountAtUpstream(t, fixture.db, fixture.accountID, "https://127.0.0.1:9/v1")
 
-	// fallback 组：同代理账户优先（local_priority 0），直连账户兜底（1）。
+	// fallback 组：同代理池账户优先（local_priority 0），直连账户兜底（1）。
 	seed(`INSERT INTO groups (id, system_account_id, enabled, group_type) VALUES ('group_fb', ?, 1, 'personal')`, fixture.systemAccount)
 	proxyCredentials := mustEncryptCredentials(t, map[string]any{"api_key": "sk-upstream-account-key", "base_url": "https://127.0.0.1:9/v1"})
-	seed(`INSERT INTO accounts (id, system_account_id, name, status, schedulable, credentials_encrypted, proxy_profile_id, deleted_at, health_check_supported_model_id)
-		VALUES ('acc_fb_proxy', ?, 'fallback 同代理账户', 'active', 1, ?, 'proxy_reject', NULL, 'mdl_gpt-test')`,
+	seed(`INSERT INTO accounts (id, system_account_id, name, status, schedulable, credentials_encrypted, proxy_pool_id, deleted_at, health_check_supported_model_id)
+		VALUES ('acc_fb_proxy', ?, 'fallback 同代理账户', 'active', 1, ?, 'pool_reject', NULL, 'mdl_gpt-test')`,
 		fixture.systemAccount, proxyCredentials)
+	seed(`INSERT INTO account_proxy_leases (account_id, pool_id, proxy_profile_id, assignment_reason, assigned_at, updated_at)
+		VALUES (?, 'pool_reject', 'proxy_reject', 'initial', ?, ?), ('acc_fb_proxy', 'pool_reject', 'proxy_reject', 'initial', ?, ?)`,
+		fixture.accountID, now, now, now, now)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, local_priority, created_at)
 		VALUES ('group_fb', ?, 'acc_fb_proxy', 1, 0, ?)`, fixture.systemAccount, now)
 	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc_fb_proxy', 'mdl_gpt-test', 'gpt-test', 'exact', ?)`, now)

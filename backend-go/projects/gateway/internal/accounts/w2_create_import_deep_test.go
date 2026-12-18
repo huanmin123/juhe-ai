@@ -15,7 +15,7 @@ func TestW2CreateFullFieldSuccess(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedImportProxy(t, env, "pp-create", adminID, "创建代理")
+	seedProxyPoolFixture(t, env, adminID, "pp-create", "创建代理", true, "", "pool-create", "创建池", "round_robin", true, true, 0, 1)
 
 	body := `{
 		"providerCode":"gpt","name":"全字段账户",
@@ -23,7 +23,7 @@ func TestW2CreateFullFieldSuccess(t *testing.T) {
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"healthCheckModel":"gpt-4.1",
 		"tags":["全字段","测试"],"status":"active","skipInitialHealthCheck":true,
 		"concurrencyLimit":42,"priority":9,"superPriorityEnabled":true,"fallbackEnabled":false,
-		"proxyProfileId":"pp-create","groupId":"grp-default-` + adminID + `",
+		"proxyPoolId":"pool-create","groupId":"grp-default-` + adminID + `",
 		"accountExpiresAt":"2031-06-30T00:00:00Z",
 		"availabilitySchedule":` + alwaysAllowSchedule + `,
 		"balanceQueryEnabled":true,"balanceQueryConfig":{"adapter":"builtin","intervalMinutes":10},
@@ -46,8 +46,8 @@ func TestW2CreateFullFieldSuccess(t *testing.T) {
 	if concurrency != 42 || priority != 9 || !super || !schedulable {
 		t.Fatalf("调度字段不一致：%d %d %v %v", concurrency, priority, super, schedulable)
 	}
-	if got := env.queryCell(t, `SELECT proxy_profile_id FROM accounts WHERE id = ?`, id); got != "pp-create" {
-		t.Fatalf("代理绑定不一致：%s", got)
+	if got := env.queryCell(t, `SELECT proxy_pool_id FROM accounts WHERE id = ?`, id); got != "pool-create" {
+		t.Fatalf("代理池绑定不一致：%s", got)
 	}
 	// 分组绑定使用显式分组。
 	if env.count(t, `SELECT COUNT(*) FROM group_accounts WHERE account_id = ? AND group_id = ?`, id, "grp-default-"+adminID) != 1 {
@@ -150,13 +150,14 @@ func TestW2ImportDeepValidationBranches(t *testing.T) {
 		}
 	})
 	t.Run("执行输入映射（执行器字段透传）", func(t *testing.T) {
+		seedProxyPoolFixture(t, env, adminID, "prof-deep", "深代理", true, "", "pool-deep", "深池", "round_robin", true, true, 0, 1)
 		doc := w2NativeDoc([]map[string]any{account(map[string]any{
-			"proxyRef":         "p9",
+			"proxyPoolId":      "pool-deep",
 			"concurrencyLimit": float64(33), "priority": float64(4),
 			"superPriorityEnabled": true, "fallbackEnabled": false,
 			"notes":            "导入备注",
 			"accountExpiresAt": "2031-01-01T00:00:00Z",
-		})}, []map[string]any{w2Proxy("p9", "执行代理")})
+		})}, nil)
 		result, err := env.store.ExecuteImport(context.Background(), doc, "", ImportOptions{},
 			AccessScope{ViewerID: adminID, IsAdmin: true})
 		if err != nil {
@@ -176,8 +177,8 @@ func TestW2ImportDeepValidationBranches(t *testing.T) {
 		if got := env.queryCell(t, `SELECT COALESCE(account_expires_at,'') FROM accounts WHERE id = ?`, id); got == "" {
 			t.Fatal("到期时间未透传")
 		}
-		if got := env.queryCell(t, `SELECT proxy_profile_id FROM accounts WHERE id = ?`, id); got == "" {
-			t.Fatal("代理引用未透传")
+		if got := env.queryCell(t, `SELECT COALESCE(proxy_pool_id,'') FROM accounts WHERE id = ?`, id); got != "pool-deep" {
+			t.Fatalf("代理池引用未透传：%q", got)
 		}
 		// active 导入重映射为 pending_test。
 		if got := env.queryCell(t, `SELECT status FROM accounts WHERE id = ?`, id); got != "pending_test" {

@@ -178,13 +178,10 @@ func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time)
 	var revision, dispatch int64
 	var schedulable, enabled sql.NullInt64
 	var next sql.NullString
-	var proxyRequired, proxyID, proxyType, proxyHost, proxyUser, proxyPassword sql.NullString
-	var proxyPort sql.NullInt64
-	var proxyEnabled sql.NullBool
 	var proxyPoolID, leaseMemberID, leaseType, leaseHost, leaseUser, leasePassword, leaseHealth sql.NullString
 	var leasePort, leaseStreak sql.NullInt64
 	var poolEnabled, leaseEnabled, leaseMemberEnabled sql.NullBool
-	if err := rows.Scan(&id, &systemID, &revision, &dispatch, &provider, &status, &schedulable, &enabled, &configJSON, &next, &credentials, &fingerprint, &proxyRequired, &proxyID, &proxyType, &proxyHost, &proxyPort, &proxyUser, &proxyPassword, &proxyEnabled,
+	if err := rows.Scan(&id, &systemID, &revision, &dispatch, &provider, &status, &schedulable, &enabled, &configJSON, &next, &credentials, &fingerprint,
 		&proxyPoolID, &poolEnabled, &leaseMemberID, &leaseType, &leaseHost, &leasePort, &leaseUser, &leasePassword, &leaseEnabled, &leaseHealth, &leaseMemberEnabled, &leaseStreak); err != nil {
 		return Candidate{}, fmt.Errorf("解码 J2 PG 候选失败: %w", err)
 	}
@@ -212,7 +209,7 @@ func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time)
 	} else {
 		config = QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}
 	}
-	candidate := Candidate{AccountID: id.String, SystemAccountID: systemID.String, InputVersion: dispatch, ConfigRevision: revision, Provider: candidateProvider(provider), Status: status.String, Schedulable: schedulable.Valid && schedulable.Int64 == 1, BalanceEnabled: enabled.Valid && enabled.Int64 == 1, FirstProbe: !enabled.Valid || enabled.Int64 == 0, Recovery: !next.Valid && enabled.Valid && enabled.Int64 == 1, APIKeyCount: 1, APIKey: CredentialEnvelope{Kind: "api_key", Ciphertext: credentials.String}, CredentialFingerprint: strings.TrimSpace(fingerprint.String), ConfigJSON: strings.TrimSpace(configJSON.String), ProxyProfileID: strings.TrimSpace(proxyID.String), BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), Config: config, IssuedAt: now, ExpiresAt: now.Add(r.ttl)}
+	candidate := Candidate{AccountID: id.String, SystemAccountID: systemID.String, InputVersion: dispatch, ConfigRevision: revision, Provider: candidateProvider(provider), Status: status.String, Schedulable: schedulable.Valid && schedulable.Int64 == 1, BalanceEnabled: enabled.Valid && enabled.Int64 == 1, FirstProbe: !enabled.Valid || enabled.Int64 == 0, Recovery: !next.Valid && enabled.Valid && enabled.Int64 == 1, APIKeyCount: 1, APIKey: CredentialEnvelope{Kind: "api_key", Ciphertext: credentials.String}, CredentialFingerprint: strings.TrimSpace(fingerprint.String), ConfigJSON: strings.TrimSpace(configJSON.String), BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), Config: config, IssuedAt: now, ExpiresAt: now.Add(r.ttl)}
 	if next.Valid {
 		value, err := time.Parse(time.RFC3339Nano, next.String)
 		if err != nil {
@@ -224,9 +221,6 @@ func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time)
 	if proxyPoolID.Valid && strings.TrimSpace(proxyPoolID.String) != "" {
 		// 池绑定（代理池设计 §7.5/§10.3）：只读任务不补租约；无有效租约、
 		// 池停用或成员不可分配时该候选明确失败，绝不直连或用旧成员。
-		if proxyID.Valid && strings.TrimSpace(proxyID.String) != "" {
-			return Candidate{}, fmt.Errorf("J2 account=%s 代理与代理池同时绑定（数据损坏）", id.String)
-		}
 		if !poolEnabled.Valid || !poolEnabled.Bool {
 			return Candidate{}, fmt.Errorf("J2 account=%s 代理池不存在或已停用", id.String)
 		}
@@ -241,7 +235,6 @@ func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time)
 		}
 		candidate.ProxyPoolID = strings.TrimSpace(proxyPoolID.String)
 		candidate.ProxyMemberProfileID = strings.TrimSpace(leaseMemberID.String)
-		candidate.ProxyProfileID = candidate.ProxyMemberProfileID
 		proxy, err := r.makeProxy(leaseType.String, leaseHost.String, leasePort.Int64, leaseUser.String, leasePassword.String)
 		if err != nil {
 			return Candidate{}, fmt.Errorf("J2 account=%s 池成员代理无效: %w", id.String, err)
@@ -249,22 +242,13 @@ func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time)
 		candidate.Proxy = proxy
 		return candidate, nil
 	}
-	if proxyRequired.Valid && (!proxyID.Valid || !proxyEnabled.Valid || !proxyEnabled.Bool) {
-		return Candidate{}, fmt.Errorf("J2 account=%s 代理配置不存在或已禁用", id.String)
-	}
-	if proxyID.Valid && proxyEnabled.Valid && proxyEnabled.Bool {
-		proxy, err := r.makeProxy(proxyType.String, proxyHost.String, proxyPort.Int64, proxyUser.String, proxyPassword.String)
-		if err != nil {
-			return Candidate{}, fmt.Errorf("J2 account=%s 代理无效: %w", id.String, err)
-		}
-		candidate.Proxy = proxy
-	}
+	// 无池绑定 = 直连：Proxy 保持 nil，摘要池/成员段保持空串。
 	return candidate, nil
 }
 
 func (r *PostgresDirectInputReader) makeProxy(kind, host string, port int64, user, encryptedPassword string) (*CredentialEnvelope, error) {
 	// Node stores legacy socks5 profiles but resolves them through the
-	// socks5h path. Keep direct PG readers on the same remote-DNS contract.
+	// socks5h path. Keep pool-member/direct readers on the same remote-DNS contract.
 	if kind == "socks5" {
 		kind = "socks5h"
 	}
@@ -326,10 +310,9 @@ func j2CandidateSQL(kind candidateReadKind) string {
 	// 供应商解耦读侧（设计 §9.11 目标列集无 provider_code）：身份列为
 	// COALESCE(connection_driver_code,'')（revision 45 起替代 vendor_code，值恒等），
 	// 与 jobs cmd 侧 balanceDetectRuntime 同口径；真实厂商账户恒非空。
-	return `SELECT a.id,a.system_account_id,a.config_revision,a.dispatch_revision,COALESCE(a.connection_driver_code,''),a.status,a.schedulable,a.balance_query_enabled,a.balance_query_config_json,a.balance_query_next_refresh_at,a.credentials_encrypted,a.credential_fingerprint,a.proxy_profile_id,p.id,p.type,p.host,p.port,p.username,p.password_encrypted,p.enabled,
+	return `SELECT a.id,a.system_account_id,a.config_revision,a.dispatch_revision,COALESCE(a.connection_driver_code,''),a.status,a.schedulable,a.balance_query_enabled,a.balance_query_config_json,a.balance_query_next_refresh_at,a.credentials_encrypted,a.credential_fingerprint,
 		COALESCE(a.proxy_pool_id,''),pool.enabled,lease.proxy_profile_id,lease_profile.type,lease_profile.host,lease_profile.port,lease_profile.username,lease_profile.password_encrypted,lease_profile.enabled,COALESCE(lease_profile.pool_health_status,'unknown'),lease_member.enabled,lease_profile.pool_health_failure_streak
 		FROM juhe_business.accounts a
-		LEFT JOIN juhe_business.proxy_profiles p ON p.id=a.proxy_profile_id
 		LEFT JOIN juhe_business.proxy_pools pool ON pool.id=a.proxy_pool_id
 		LEFT JOIN juhe_business.account_proxy_leases lease ON lease.account_id=a.id AND lease.pool_id=a.proxy_pool_id
 		LEFT JOIN juhe_business.proxy_pool_members lease_member ON lease_member.pool_id=lease.pool_id AND lease_member.proxy_profile_id=lease.proxy_profile_id

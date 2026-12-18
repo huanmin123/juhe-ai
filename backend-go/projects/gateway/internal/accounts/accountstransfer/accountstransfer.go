@@ -25,6 +25,13 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
 
+// 账户仅支持绑定代理池：账户写面（批量/家庭等）拒绝已退役直接代理字段
+// proxyProfileId 的统一 400 文案。
+const (
+	accountProxyProfileRetiredMessage       = "账户仅支持绑定代理池（proxyPoolId），请先在代理池中配置成员"
+	accountImportProxyProfileRetiredMessage = "账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）"
+)
+
 // Deps bundles the cross-domain function ports the transfer family needs from
 // the facade (each adapter closes over the live Store, so composition-root
 // tests that clone a Store and swap fields keep observing the clone).

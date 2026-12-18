@@ -221,15 +221,6 @@ func TestW1ChainCandidateResourceProjections(t *testing.T) {
 	if got := row.resourceAccountID(); got != "acc_1" {
 		t.Fatalf("回退 account = %q", got)
 	}
-	proxyID := sql.NullString{String: "proxy_1", Valid: true}
-	row.ProxyProfileID = proxyID
-	if got := row.resourceProxyProfileID(); got != "proxy_1" {
-		t.Fatalf("proxy = %q", got)
-	}
-	row.ResourceProxyProfileID = sql.NullString{String: "res_proxy", Valid: true}
-	if got := row.resourceProxyProfileID(); got != "res_proxy" {
-		t.Fatalf("resource proxy = %q", got)
-	}
 	// B4 W2：chainCandidateRow.ProviderCode/ResourceProviderCode 过渡字段与
 	// resourceProviderCode() 已删除，身份读取统一走 resourceVendorCode。
 	protocolCode := sql.NullString{String: "openai", Valid: true}

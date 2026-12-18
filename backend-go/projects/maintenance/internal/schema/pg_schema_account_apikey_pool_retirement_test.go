@@ -56,7 +56,11 @@ func TestAccountApiKeyPoolRetirementFreshDDLShape(t *testing.T) {
 	if dirtyTriggers == "" {
 		t.Fatalf("fresh 清单缺少 account-list-projection-pg-dirty-triggers 语句")
 	}
-	verbatimArm, rest, found := strings.Cut(dirtyTriggers, dirtyTriggersShapeGuardRev46Head)
+	verbatimArm, rest, found := strings.Cut(dirtyTriggers, DirtyTriggersShapeGuardRev51Head)
+	if !found {
+		t.Fatalf("dirty-triggers DO 块缺少 revision 51 臂判定头")
+	}
+	_, rest, found = strings.Cut(rest, dirtyTriggersShapeGuardRev46Head)
 	if !found {
 		t.Fatalf("dirty-triggers DO 块缺少 revision 46 臂判定头")
 	}

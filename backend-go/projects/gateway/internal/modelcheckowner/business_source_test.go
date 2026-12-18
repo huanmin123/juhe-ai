@@ -253,38 +253,6 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if err != nil || mapped.UpstreamModel != "gpt-5.6-terra" {
 		t.Fatalf("enabled mapping must resolve the configured upstream model: target=%+v err=%v", mapped, err)
 	}
-	if _, err := db.Exec(`UPDATE accounts SET proxy_profile_id='proxy-1' WHERE id='acct-1'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol"}); err == nil || !strings.Contains(err.Error(), "proxy profile") {
-		t.Fatalf("proxy-configured account with missing profile must fail closed, err=%v", err)
-	}
-	if _, err := db.Exec(`INSERT INTO proxy_profiles(id,system_account_id,name,enabled,type,host,port,username,password_encrypted) VALUES ('proxy-1','sys-1','proxy-1', TRUE,'http','127.0.0.1',8080,'',NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	proxied, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol"})
-	if err != nil || proxied.Client == nil {
-		t.Fatalf("valid proxy profile must produce an explicit client: target=%+v err=%v", proxied, err)
-	}
-	if _, err := db.Exec(`UPDATE accounts SET proxy_profile_id='proxy-1' WHERE id='acct-authorized'`); err != nil {
-		t.Fatal(err)
-	}
-	// v27：代理回退段仍按 source 身份解析模型，映射段清空后重建 sol 锚点。
-	seedMappingSupported(t, db, "source-account-1", "gpt-5.6-sol")
-	instanceProxy, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-authorized", Model: "gpt-5.6-sol"})
-	if err != nil || instanceProxy.Client == nil {
-		t.Fatalf("authorized account without source proxy must fall back to instance proxy: target=%+v err=%v", instanceProxy, err)
-	}
-	if _, err := db.Exec(`UPDATE accounts SET proxy_profile_id='missing-instance-proxy' WHERE id='acct-authorized'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE accounts SET proxy_profile_id='proxy-1' WHERE id='source-account-1'`); err != nil {
-		t.Fatal(err)
-	}
-	sourceProxy, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-authorized", Model: "gpt-5.6-sol"})
-	if err != nil || sourceProxy.Client == nil {
-		t.Fatalf("authorized account must prefer a valid source proxy over instance proxy: target=%+v err=%v", sourceProxy, err)
-	}
 }
 
 func TestBusinessTargetSourceCheckContractIsReadOnly(t *testing.T) {

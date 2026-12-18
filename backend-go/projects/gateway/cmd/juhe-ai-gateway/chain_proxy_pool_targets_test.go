@@ -216,7 +216,7 @@ func TestChainProxyPoolTargetResolverKeepsRepairedMemberLocally(t *testing.T) {
 	}
 }
 
-func TestChainCandidateEffectiveProxyBinding(t *testing.T) {
+func TestChainCandidateEffectiveProxyPoolBinding(t *testing.T) {
 	null := func(value string) sql.NullString {
 		if value == "" {
 			return sql.NullString{}
@@ -224,39 +224,23 @@ func TestChainCandidateEffectiveProxyBinding(t *testing.T) {
 		return sql.NullString{String: value, Valid: true}
 	}
 	cases := []struct {
-		name      string
-		row       chainCandidateRow
-		profileID string
-		poolID    string
+		name   string
+		row    chainCandidateRow
+		poolID string
 	}{
 		{
 			name: "source pool wins",
 			row: chainCandidateRow{
 				AuthorizationInstanceSourceAccountID: null("src"), ResourceProxyPoolID: null("pool-src"),
-				ResourceProxyProfileID: null("src-profile"), ProxyProfileID: null("own-profile"), ProxyPoolID: null("own-pool"),
+				ProxyPoolID: null("own-pool"),
 			},
 			poolID: "pool-src",
 		},
 		{
-			name: "source direct profile wins",
-			row: chainCandidateRow{
-				AuthorizationInstanceSourceAccountID: null("src"), ResourceProxyProfileID: null("src-profile"),
-				ProxyProfileID: null("own-profile"), ProxyPoolID: null("ignored-pool"),
-			},
-			profileID: "src-profile",
-		},
-		{
-			name: "instance own pool ignored",
+			name: "instance own pool ignored when source has no pool",
 			row: chainCandidateRow{
 				AuthorizationInstanceSourceAccountID: null("src"), ProxyPoolID: null("own-pool"),
 			},
-		},
-		{
-			name: "instance falls back to own direct profile",
-			row: chainCandidateRow{
-				AuthorizationInstanceSourceAccountID: null("src"), ProxyProfileID: null("own-profile"),
-			},
-			profileID: "own-profile",
 		},
 		{
 			name:   "ordinary pool",
@@ -264,16 +248,14 @@ func TestChainCandidateEffectiveProxyBinding(t *testing.T) {
 			poolID: "pool-own",
 		},
 		{
-			name:      "ordinary direct profile",
-			row:       chainCandidateRow{ProxyProfileID: null("own-profile")},
-			profileID: "own-profile",
+			name: "ordinary unbound direct",
+			row:  chainCandidateRow{},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			profileID, poolID := tc.row.effectiveProxyBinding()
-			if profileID != tc.profileID || poolID != tc.poolID {
-				t.Fatalf("binding = (%q, %q), want (%q, %q)", profileID, poolID, tc.profileID, tc.poolID)
+			if got := tc.row.effectiveProxyPoolID(); got != tc.poolID {
+				t.Fatalf("pool binding = %q, want %q", got, tc.poolID)
 			}
 		})
 	}

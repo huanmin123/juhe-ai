@@ -140,14 +140,19 @@ func TestW13APatchValidationArms(t *testing.T) {
 		`{"expectedConfigRevision":2,"availabilitySchedule":"x"}`); code != http.StatusBadRequest {
 		t.Fatalf("非法时间计划应 400：%d %v", code, payload)
 	}
-	// 代理三态：空白（488-490）与不存在的代理（500-502）。
+	// 代理池三态：空白（配置无效）与不存在的池；已退役 proxyProfileId 定制拒绝。
 	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":2,"proxyProfileId":"   "}`); code != http.StatusBadRequest {
-		t.Fatalf("空白代理应 400：%d %v", code, payload)
+		`{"expectedConfigRevision":2,"proxyPoolId":"   "}`); code != http.StatusBadRequest {
+		t.Fatalf("空白代理池应 400：%d %v", code, payload)
 	}
 	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":2,"proxyProfileId":"pp-w13a-missing"}`); code != http.StatusBadRequest {
-		t.Fatalf("缺失代理应 400：%d %v", code, payload)
+		`{"expectedConfigRevision":2,"proxyPoolId":"pool-w13a-missing"}`); code != http.StatusBadRequest {
+		t.Fatalf("缺失代理池应 400：%d %v", code, payload)
+	}
+	if code, payload := env.do(t, http.MethodPatch, path,
+		`{"expectedConfigRevision":2,"proxyProfileId":"   "}`); code != http.StatusBadRequest ||
+		payload["message"] != accountProxyProfileRetiredMessage {
+		t.Fatalf("proxyProfileId 应定制拒绝：%d %v", code, payload)
 	}
 	// 检查模型不在支持模型集合（567-569）。
 	if code, payload := env.do(t, http.MethodPatch, path,

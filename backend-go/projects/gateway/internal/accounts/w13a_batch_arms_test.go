@@ -144,31 +144,29 @@ func TestW13ABatchUpdateFieldMatrix(t *testing.T) {
 		t.Fatalf("合法时间计划应成功：%v", err)
 	}
 
-	// 代理：不存在/停用拒绝，启用代理生效，null 清除。
+	// 代理池：不存在/停用拒绝，启用池生效，null 清除。
 	refresh()
 	_, err = env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
 		Updates: map[string]BatchUpdateField{
-			"proxyProfileId": field("proxyProfileId", "proxy-w13a-none"),
+			"proxyPoolId": field("proxyPoolId", "pool-w13a-none"),
 		},
 	}, scope)
-	if err == nil || !strings.Contains(err.Error(), "代理不存在或已停用") {
-		t.Fatalf("缺失代理应拒绝：%v", err)
+	if err == nil || !strings.Contains(err.Error(), "代理池不存在") {
+		t.Fatalf("缺失代理池应拒绝：%v", err)
 	}
-	now := "2026-09-17T00:00:00.000Z"
-	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, test_status, created_at, updated_at)
-		VALUES ('proxy-w13a-batch', ?, 'w13a-batch-proxy', 'socks5', 'h', 1080, true, 'unknown', ?, ?)`, adminID, now, now)
+	seedProxyPoolFixture(t, env, adminID, "prof-w13a-batch", "w13a-batch-proxy", true, "", "pool-w13a-batch", "w13a-batch-pool", "round_robin", true, true, 0, 1)
 	refresh()
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
 		Updates: map[string]BatchUpdateField{
-			"proxyProfileId": field("proxyProfileId", "proxy-w13a-batch"),
+			"proxyPoolId": field("proxyPoolId", "pool-w13a-batch"),
 		},
 	}, scope); err != nil {
-		t.Fatalf("启用代理应生效：%v", err)
+		t.Fatalf("启用代理池应生效：%v", err)
 	}
-	if got := env.count(t, `SELECT COUNT(*) FROM accounts WHERE proxy_profile_id = 'proxy-w13a-batch'`); got != 2 {
-		t.Fatalf("代理应批量绑定：%d", got)
+	if got := env.count(t, `SELECT COUNT(*) FROM accounts WHERE proxy_pool_id = 'pool-w13a-batch'`); got != 2 {
+		t.Fatalf("代理池应批量绑定：%d", got)
 	}
 
 	// 模型配置：检查模型越界拒绝（不在最终支持模型集合）。
@@ -402,7 +400,7 @@ func TestW13ABatchUpdateBodyAndValueValidation(t *testing.T) {
 		want  bool
 	}{
 		{"tags", "x", false}, {"tags", []any{}, true},
-		{"proxyProfileId", "", false}, {"proxyProfileId", nil, true},
+		{"proxyPoolId", "", false}, {"proxyPoolId", nil, true},
 		{"concurrencyLimit", float64(0), false}, {"concurrencyLimit", float64(3), true},
 		{"priority", float64(-1), false}, {"priority", float64(1), true},
 		{"superPriorityEnabled", "x", false}, {"superPriorityEnabled", true, true},
@@ -425,6 +423,12 @@ func TestW13ABatchUpdateBodyAndValueValidation(t *testing.T) {
 	for _, testCase := range cases {
 		if got := validateBatchUpdateValue(testCase.field, testCase.value) == ""; got != testCase.want {
 			t.Fatalf("validateBatchUpdateValue(%s, %v)：got %v want %v", testCase.field, testCase.value, got, testCase.want)
+		}
+	}
+	// 已退役的直接代理字段（任意值含 nil）统一返回定制文案。
+	for _, value := range []any{"", nil, 3} {
+		if got := validateBatchUpdateValue("proxyProfileId", value); got != accountProxyProfileRetiredMessage {
+			t.Fatalf("proxyProfileId=%v 应返回定制文案，实际 %q", value, got)
 		}
 	}
 }

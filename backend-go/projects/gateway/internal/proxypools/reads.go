@@ -1,8 +1,8 @@
 package proxypools
 
-// Read half of the pool family (代理池设计 §8.1/§8.2): the paged admin list
-// with member/assignable/lease counts, the pool detail with the ordered
-// member projection, and the admin member picker options.
+// Read half of the pool family (代理池设计 §8.1): the paged admin list with
+// member/assignable/lease counts and the pool detail with the ordered member
+// projection.
 
 import (
 	"context"
@@ -334,141 +334,6 @@ func scanMemberDetail(rows rowScanner) (MemberDetail, error) {
 	member.Assignable = member.MemberEnabled && member.Enabled &&
 		member.PoolHealthStatus != "dead" && member.PoolHealthFailureStreak < 3
 	return member, nil
-}
-
-// MemberOptionSummary mirrors the §8.1 member-options contract:
-// id/name/type/enabled/testStatus only — never host/port/username/password.
-type MemberOptionSummary struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Type       string `json:"type"`
-	Enabled    bool   `json:"enabled"`
-	TestStatus string `json:"testStatus"`
-}
-
-// ListMemberOptions mirrors the member picker: the keyword window over ALL
-// profiles (the picker displays the enabled flag, so disabled profiles stay
-// visible) plus the explicitly selected ids, merged name-ordered. limit
-// clamps to 1..50 (default 50) like the account-form options.
-func (s *Store) ListMemberOptions(ctx context.Context, keyword string, limit int, selectedIds []string) ([]MemberOptionSummary, error) {
-	keyword = strings.TrimSpace(keyword)
-	if limit < 1 {
-		limit = 1
-	}
-	if limit > 50 {
-		limit = 50
-	}
-	keywordClause := ""
-	params := []any{}
-	if keyword != "" {
-		keywordClause = " AND " + s.keywordFilter()
-		params = s.keywordFilterParams(keyword)
-	}
-	windowQuery := `
-		SELECT id, name, type, enabled, test_status,
-			to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
-		FROM ` + s.table("proxy_profiles") + `
-		WHERE true` + keywordClause + `
-		ORDER BY name ASC, updated_at DESC, id ASC
-		LIMIT ?`
-	rows, err := s.db.QueryContext(ctx, s.bind(windowQuery), append(params, limit)...)
-	if err != nil {
-		return nil, err
-	}
-	windowRows, err := scanMemberOptionRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	selectedRows := []memberOptionRow{}
-	if len(selectedIds) > 0 {
-		selectedQuery := `
-			SELECT id, name, type, enabled, test_status,
-				to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
-			FROM ` + s.table("proxy_profiles") + `
-			WHERE id IN (` + placeholders(len(selectedIds)) + `)
-			ORDER BY name ASC, updated_at DESC, id ASC`
-		selectedQueryRows, err := s.db.QueryContext(ctx, s.bind(selectedQuery), idsToAny(selectedIds)...)
-		if err != nil {
-			return nil, err
-		}
-		selectedRows, err = scanMemberOptionRows(selectedQueryRows)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return mergeMemberOptionRows(windowRows, selectedRows), nil
-}
-
-type memberOptionRow struct {
-	id         string
-	name       string
-	typeCode   string
-	enabled    bool
-	testStatus string
-	updatedAt  string
-}
-
-func scanMemberOptionRows(rows rowScanner) ([]memberOptionRow, error) {
-	defer rows.Close()
-	out := []memberOptionRow{}
-	for rows.Next() {
-		var (
-			id, name, typeCode string
-			enabled            any
-			updatedAt          string
-		)
-		row := memberOptionRow{testStatus: "unknown"}
-		if err := rows.Scan(&id, &name, &typeCode, &enabled, &row.testStatus, &updatedAt); err != nil {
-			return nil, err
-		}
-		row.id, row.name, row.typeCode, row.enabled, row.updatedAt = id, name, typeCode, boolFromValue(enabled), updatedAt
-		out = append(out, row)
-	}
-	return out, rows.Err()
-}
-
-// mergeMemberOptionRows dedupes by id and sorts name ASC, updated_at DESC,
-// id ASC (same ordering rule as the account-form options).
-func mergeMemberOptionRows(windowRows, selectedRows []memberOptionRow) []MemberOptionSummary {
-	byID := map[string]memberOptionRow{}
-	order := []string{}
-	for _, row := range append(append([]memberOptionRow{}, windowRows...), selectedRows...) {
-		if _, ok := byID[row.id]; !ok {
-			order = append(order, row.id)
-		}
-		byID[row.id] = row
-	}
-	merged := make([]memberOptionRow, 0, len(order))
-	for _, id := range order {
-		merged = append(merged, byID[id])
-	}
-	for i := 1; i < len(merged); i++ {
-		for j := i; j > 0; j-- {
-			left, right := merged[j-1], merged[j]
-			if left.name != right.name {
-				if left.name > right.name {
-					merged[j-1], merged[j] = merged[j], merged[j-1]
-				}
-				continue
-			}
-			if left.updatedAt != right.updatedAt {
-				if left.updatedAt < right.updatedAt {
-					merged[j-1], merged[j] = merged[j], merged[j-1]
-				}
-				continue
-			}
-			if left.id > right.id {
-				merged[j-1], merged[j] = merged[j], merged[j-1]
-			}
-		}
-	}
-	options := make([]MemberOptionSummary, 0, len(merged))
-	for _, row := range merged {
-		options = append(options, MemberOptionSummary{
-			ID: row.id, Name: row.name, Type: row.typeCode, Enabled: row.enabled, TestStatus: row.testStatus,
-		})
-	}
-	return options
 }
 
 func clampInt(value, minValue, maxValue int) int {

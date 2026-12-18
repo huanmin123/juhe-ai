@@ -2,7 +2,6 @@ package modelcheckowner
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -363,52 +362,14 @@ func TestWBRunRecordValidationAndAppendBranches(t *testing.T) {
 	})
 }
 
-// 代理客户端与 Codex 适配器分支契约。
+// 代理客户端 URL 构建与 Codex 适配器分支契约。
 func TestWBProxyAndAdapterBranches(t *testing.T) {
-	validProxy := buildProxyClientArgs{profile: sql.NullString{String: "proxy-1", Valid: true}, enabled: sql.NullBool{Bool: true, Valid: true}, host: sql.NullString{String: "proxy.example", Valid: true}, port: sql.NullInt64{Int64: 8080, Valid: true}}
-	if client, err := buildProxyClient("secret", validProxy.profile, validProxy.enabled, sql.NullString{String: "http", Valid: true}, validProxy.host, validProxy.port, sql.NullString{}, sql.NullString{}); err != nil || client == nil {
-		t.Fatalf("合法代理必须返回 client: %v", err)
+	if client, err := buildProxyClientURL("http://proxy.example:8080"); err != nil || client == nil {
+		t.Fatalf("合法代理 URL 必须返回 client: %v", err)
 	}
-	cases := []struct {
-		name  string
-		mut   func(*buildProxyClientArgs)
-		proxy sql.NullString
-	}{
-		{name: "disabled", mut: func(a *buildProxyClientArgs) { a.enabled = sql.NullBool{} }},
-		{name: "missing host", mut: func(a *buildProxyClientArgs) { a.host = sql.NullString{} }},
-		{name: "port out of range", mut: func(a *buildProxyClientArgs) { a.port = sql.NullInt64{Int64: 0, Valid: true} }},
-		{name: "unsupported scheme", proxy: sql.NullString{String: "gopher", Valid: true}},
-		{name: "username without password", proxy: sql.NullString{String: "http", Valid: true}, mut: func(a *buildProxyClientArgs) { a.username = sql.NullString{String: "user", Valid: true} }},
+	if _, err := buildProxyClientURL("gopher://proxy.example:8080"); err == nil {
+		t.Fatal("不支持协议必须报错")
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			args := validProxy
-			if tc.mut != nil {
-				tc.mut(&args)
-			}
-			proxyType := tc.proxy
-			if !proxyType.Valid {
-				proxyType = sql.NullString{String: "http", Valid: true}
-			}
-			if _, err := buildProxyClient("secret", args.profile, args.enabled, proxyType, args.host, args.port, args.username, args.password); err == nil {
-				t.Fatalf("%s 必须报错", tc.name)
-			}
-		})
-	}
-	t.Run("no proxy configured", func(t *testing.T) {
-		if client, err := buildProxyClient("secret", sql.NullString{}, sql.NullBool{}, sql.NullString{}, sql.NullString{}, sql.NullInt64{}, sql.NullString{}, sql.NullString{}); err != nil || client != nil {
-			t.Fatalf("未配置代理必须返回 nil client: %v %v", client, err)
-		}
-	})
-}
-
-type buildProxyClientArgs struct {
-	profile  sql.NullString
-	enabled  sql.NullBool
-	host     sql.NullString
-	port     sql.NullInt64
-	username sql.NullString
-	password sql.NullString
 }
 
 // targetSystemAccountID 与 readPolicy 分支契约。

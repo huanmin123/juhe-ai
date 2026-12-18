@@ -70,31 +70,16 @@ type BalanceSnapshotRecord struct {
 	UpdatedAt        string
 }
 
-// effectiveBalanceProxyTarget 计算余额身份摘要的有效代理目标（代理池设计
-// §5.2/§10.3）：授权实例（source 绑定存在）按 source 池 > source 代理 >
-// 实例自身直接代理解析（实例自身的池绑定恒不参与）；普通账户用自身池/代理；
-// 两列同时非空是数据损坏，返回 ok=false（该行摘要为空串 = 不显示快照，
-// 显式暴露为「待查询」而不是静默选边）。租约键 = source account 或账户自身，
-// 由调用方按同键取租约成员。
-func effectiveBalanceProxyTarget(ownProfile, ownPool, sourceProfile, sourcePool string) (profileID, poolID string, ok bool) {
-	ownProfile, ownPool = strings.TrimSpace(ownProfile), strings.TrimSpace(ownPool)
-	sourceProfile, sourcePool = strings.TrimSpace(sourceProfile), strings.TrimSpace(sourcePool)
-	if ownProfile != "" && ownPool != "" {
-		return "", "", false
+// effectiveBalanceProxyPool 计算余额身份摘要的有效池绑定（代理池设计
+// §5.2/§10.3）：授权实例（存在 source account）只取 source 池绑定，无
+// source 池=直连（实例自身池绑定恒不参与）；普通账户取自身池绑定。空串
+// = 无池绑定（直连，摘要池/成员两段均为空）。租约键 = source account 或
+// 账户自身，由调用方按同键取租约成员。
+func effectiveBalanceProxyPool(ownPool, sourceAccountID, sourcePool string) string {
+	if strings.TrimSpace(sourceAccountID) != "" {
+		return strings.TrimSpace(sourcePool)
 	}
-	if sourceProfile != "" || sourcePool != "" {
-		if sourceProfile != "" && sourcePool != "" {
-			return "", "", false
-		}
-		if sourcePool != "" {
-			return "", sourcePool, true
-		}
-		return sourceProfile, "", true
-	}
-	if ownPool != "" {
-		return "", ownPool, true
-	}
-	return ownProfile, "", true
+	return strings.TrimSpace(ownPool)
 }
 
 // LoadBalanceInputDigests 批量现算账户的余额输入身份摘要（BUG-0286）：
@@ -102,13 +87,13 @@ func effectiveBalanceProxyTarget(ownProfile, ownPool, sourceProfile, sourcePool 
 // connection_driver_code 列（vendor_code 列停写退役，CHECK 恒等换轨，digest
 // 输入值不变）/ credential_fingerprint / balance_query_config_json 列原文、
 // credentials_encrypted 密文（实现解密提取 base_url + 有效 Key 全池逻辑
-// 身份）、有效代理目标——代理池设计 §10.3：proxy_profile_id（实例覆盖后）、
-// proxy_pool_id 与 account_proxy_leases 当前租约成员（租约键 = source
-// account 或账户自身），COALESCE 空串），与 J2 周期路径的直读 reader 同源
-// 同列语义。分块大小对齐 LoadRelayBalanceSnapshotRecords 的 900。单行凭据
-// 解密失败不中断批量：该行摘要为空串（读端按缺 digest 处理 = 不显示快照，
-// 安全方向降级）。绑定冲突行同样空摘要（不静默选边）。缺失 id 不出现在
-// 返回值中。
+// 身份）、有效池目标——代理池设计 §10.3：实例存在 source account 只认
+// source.proxy_pool_id（无则直连），普通账户取自身 proxy_pool_id，以及
+// account_proxy_leases 当前租约成员（租约键 = source account 或账户自身，
+// COALESCE 空串），与 J2 周期路径的直读 reader 同源同列语义。分块大小对齐
+// LoadRelayBalanceSnapshotRecords 的 900。单行凭据解密失败不中断批量：该行
+// 摘要为空串（读端按缺 digest 处理 = 不显示快照，安全方向降级）。缺失 id
+// 不出现在返回值中；账户仅允许绑定代理池或空，不再有直接代理列。
 func (s *Service) LoadBalanceInputDigests(ctx context.Context, accountIDs []string) (map[string]string, error) {
 	out := make(map[string]string, len(accountIDs))
 	const chunkSize = 900
@@ -125,9 +110,8 @@ func (s *Service) LoadBalanceInputDigests(ctx context.Context, accountIDs []stri
 			placeholders = append(placeholders, "?")
 		}
 		query := s.store.Bind(`SELECT accounts.id, COALESCE(accounts.connection_driver_code, '') AS provider_code, COALESCE(accounts.credential_fingerprint, ''), COALESCE(accounts.balance_query_config_json, ''), COALESCE(accounts.credentials_encrypted, ''),
-				COALESCE(accounts.proxy_profile_id, ''), COALESCE(accounts.proxy_pool_id, ''),
-				COALESCE(src.proxy_profile_id, ''), COALESCE(src.proxy_pool_id, ''),
-				COALESCE(lease.proxy_profile_id, '')
+				COALESCE(accounts.proxy_pool_id, ''), COALESCE(src.proxy_pool_id, ''),
+				COALESCE(lease.proxy_profile_id, ''), COALESCE(accounts.authorization_instance_source_account_id, '')
 			FROM ` + s.store.Table("accounts") + ` accounts
 			LEFT JOIN ` + s.store.Table("accounts") + ` src ON src.id = accounts.authorization_instance_source_account_id
 				AND src.deleted_at IS NULL
@@ -144,23 +128,18 @@ func (s *Service) LoadBalanceInputDigests(ctx context.Context, accountIDs []stri
 		}
 		for rows.Next() {
 			var id, provider, fingerprint, configJSON, credentialsEnvelope string
-			var ownProfile, ownPool, sourceProfile, sourcePool, leaseMember string
+			var ownPool, sourcePool, leaseMember, sourceAccountID string
 			if err := rows.Scan(&id, &provider, &fingerprint, &configJSON, &credentialsEnvelope,
-				&ownProfile, &ownPool, &sourceProfile, &sourcePool, &leaseMember); err != nil {
+				&ownPool, &sourcePool, &leaseMember, &sourceAccountID); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
-			profileID, poolID, ok := effectiveBalanceProxyTarget(ownProfile, ownPool, sourceProfile, sourcePool)
-			if !ok {
-				// 绑定冲突（数据损坏）：不静默选边，摘要置空 = 该账户余额显示
-				// 回退待查询，与凭据解密失败同一安全方向。
-				continue
-			}
+			poolID := effectiveBalanceProxyPool(ownPool, sourceAccountID, sourcePool)
 			memberID := ""
 			if poolID != "" {
 				memberID = strings.TrimSpace(leaseMember)
 			}
-			out[id] = s.deps.BalanceInputDigest(provider, fingerprint, configJSON, credentialsEnvelope, profileID, poolID, memberID)
+			out[id] = s.deps.BalanceInputDigest(provider, fingerprint, configJSON, credentialsEnvelope, poolID, memberID)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -419,9 +398,8 @@ var (
 // keeps disabled/unavailable accounts eligible (the route re-checks the
 // permissions against the summary row) but stays api_key + enabled-only.
 // ProxyPoolID / SourcePoolID 是池绑定识别列（代理池设计 §10.3）：池绑定
-// （自身或 source）账户的查询出口是租约成员，现有执行端口只会按
-// proxy_profile_id 直读——为执行「池绑定不直连」硬约束，本查询对池绑定
-// 账户显式失败（见 FindBalanceManualRefreshCandidate）。
+// （自身或 source）账户的查询出口是租约成员；现有手动刷新执行端口不支持
+// 池出口，本查询对池绑定账户显式失败（见 FindBalanceManualRefreshCandidate）。
 type BalanceRefreshCandidate struct {
 	ID                  string
 	SystemAccountID     string
@@ -436,7 +414,6 @@ type BalanceRefreshCandidate struct {
 	CredentialFingerprint string
 	ConfigJSON            string
 	NextRefreshAt         sql.NullString
-	ProxyProfileID        sql.NullString
 	ProxyPoolID           sql.NullString
 	SourcePoolID          sql.NullString
 }
@@ -445,17 +422,17 @@ type BalanceRefreshCandidate struct {
 // findAccountBalanceManualRefreshCandidateAsync (the SELECT column set follows
 // the archived Node repository account-balance.repository.ts:315-334, the row
 // mapping :938-971; dispatch_revision is the manual InputVersion fence).
-// 代理池设计 §10.3 硬约束：池绑定（自身 proxy_pool_id 或 source 池绑定）账户
-// 的手动刷新显式失败（不直连、不写回旧成员结果）——现有 ManualBalanceRefresher
-// 执行端口只消费 proxy_profile_id，无法携带池租约成员出口；执行端口升级为
-// 池感知前的过渡门。J2 周期路径（jobs 侧 reader）的对应收口不在本包范围。
+// 代理池设计 §10.3 既有口径（保持不变）：池绑定（自身 proxy_pool_id 或
+// source 池绑定）账户的手动刷新显式失败（不直连、不写回旧成员结果）——
+// 现有 ManualBalanceRefresher 执行端口不支持池出口，池绑定账户手动刷新
+// 池出口支持另行立项。J2 周期路径（jobs 侧 reader）的池分支不在本包范围。
 func (s *Service) FindBalanceManualRefreshCandidate(ctx context.Context, accountID string) (*BalanceRefreshCandidate, error) {
 	ctx = accountscore.EnsureCtx(ctx)
 	var row BalanceRefreshCandidate
 	var schedulable int
 	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.connection_driver_code, '') AS provider_code, accounts.status, accounts.schedulable,
 			accounts.config_revision, accounts.dispatch_revision, accounts.credentials_encrypted, COALESCE(accounts.credential_fingerprint, ''),
-			accounts.balance_query_config_json, accounts.balance_query_next_refresh_at, accounts.proxy_profile_id,
+			accounts.balance_query_config_json, accounts.balance_query_next_refresh_at,
 			accounts.proxy_pool_id, COALESCE(src.proxy_pool_id, '')
 		FROM `+s.store.Table("accounts")+` accounts
 		LEFT JOIN `+s.store.Table("accounts")+` src ON src.id = accounts.authorization_instance_source_account_id
@@ -467,7 +444,7 @@ func (s *Service) FindBalanceManualRefreshCandidate(ctx context.Context, account
 		LIMIT 1`), strings.TrimSpace(accountID)).Scan(
 		&row.ID, &row.SystemAccountID, &row.ProviderCode, &row.Status, &schedulable,
 		&row.ConfigRevision, &row.DispatchRevision, &row.CredentialsEnvelope, &row.CredentialFingerprint,
-		&row.ConfigJSON, &row.NextRefreshAt, &row.ProxyProfileID,
+		&row.ConfigJSON, &row.NextRefreshAt,
 		&row.ProxyPoolID, &row.SourcePoolID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -515,9 +492,11 @@ type ManualBalanceRefresher interface {
 // BalanceDraftProbeInput mirrors the AccountBalanceQueryCandidate shape the
 // draft probe consumes (Node testAccountBalanceCandidate).
 type BalanceDraftProbeInput struct {
-	ID             string
-	Credentials    accountscore.Credentials
-	Config         map[string]any
+	ID          string
+	Credentials accountscore.Credentials
+	Config      map[string]any
+	// ProxyProfileID 是池草稿执行期有效成员快照（网关草稿准备阶段临时选定
+	// 成员写入，不写租约），非账户直连绑定列；空 = 无池绑定直连。
 	ProxyProfileID *string
 }
 
@@ -540,6 +519,7 @@ type ModelCatalogDiscoveryInput struct {
 	// 上下文透传（其目录天然按 vendor 收窄）。
 	CapabilityDomain string
 	Credentials      accountscore.Credentials
+	// ProxyProfileID 是池草稿执行期有效成员快照（同 BalanceDraftProbeInput）。
 	ProxyProfileID   *string
 	HealthCheckModel string
 	SupportedModels  []string

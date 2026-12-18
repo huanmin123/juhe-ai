@@ -49,25 +49,17 @@ func (r *Resolver) ResolveBatch(ctx context.Context, accountIDs []string) (map[s
 		return nil, err
 	}
 
-	directIDs := make([]string, 0, len(ids))
 	poolIDs := make([]string, 0, len(ids))
 	for _, accountID := range ids {
 		binding, ok := bindings[accountID]
 		if !ok {
 			continue
 		}
-		switch kind, targetID := binding.Effective(); kind {
-		case BindingProfile:
-			directIDs = append(directIDs, targetID)
-		case BindingPool:
+		if kind, targetID := binding.Effective(); kind == BindingPool {
 			poolIDs = append(poolIDs, targetID)
 		}
 	}
 
-	profiles, err := r.store.LoadProfiles(ctx, directIDs)
-	if err != nil {
-		return nil, err
-	}
 	pools, err := r.store.LoadPools(ctx, poolIDs)
 	if err != nil {
 		return nil, err
@@ -82,14 +74,9 @@ func (r *Resolver) ResolveBatch(ctx context.Context, accountIDs []string) (map[s
 			memberProfileIDs = append(memberProfileIDs, member.ProfileID)
 		}
 	}
-	memberProfiles, err := r.store.LoadProfiles(ctx, memberProfileIDs)
+	profiles, err := r.store.LoadProfiles(ctx, memberProfileIDs)
 	if err != nil {
 		return nil, err
-	}
-	for id, profile := range memberProfiles {
-		if _, exists := profiles[id]; !exists {
-			profiles[id] = profile
-		}
 	}
 
 	leaseKeys := make([]string, 0, len(ids))
@@ -144,27 +131,11 @@ func (r *Resolver) resolveOne(
 	switch kind {
 	case BindingNone:
 		return Target{Kind: KindDirect}, nil
-	case BindingConflict:
-		return unavailable(CodeProxyTargetConflict, "代理与代理池不能同时选择"), nil
-	case BindingProfile:
-		return r.resolveProfile(ctx, targetID, profiles)
 	case BindingPool:
 		return r.resolvePool(ctx, binding, targetID, profiles, pools, membersByPool, leases, leaseCounts, health)
 	default:
 		return unavailable(CodeProxyUnavailable, "未知的代理绑定"), nil
 	}
-}
-
-func (r *Resolver) resolveProfile(ctx context.Context, profileID string, profiles map[string]Profile) (Target, error) {
-	profile, ok := profiles[profileID]
-	if !ok || !profile.Enabled {
-		return unavailable(CodeProxyUnavailable, "代理不存在或已停用，请选择一个已启用的代理"), nil
-	}
-	url, err := BuildProfileURL(ctx, profile, r.decrypter)
-	if err != nil {
-		return unavailable(CodeProxyUnavailable, "代理凭据不可用，请检查代理配置"), nil
-	}
-	return Target{Kind: KindProfile, ProfileID: profile.ID, URL: url}, nil
 }
 
 func (r *Resolver) resolvePool(

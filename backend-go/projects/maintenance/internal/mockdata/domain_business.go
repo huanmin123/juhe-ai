@@ -999,7 +999,6 @@ type mockAccountSeed struct {
 	// 可调度，只有停调账户显式置位。
 	unschedulable bool
 	schedule      string
-	proxy         string
 	proxyPool     string
 	proxyPoolKey  string
 	tags          []string
@@ -1213,9 +1212,9 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 	seeds := []mockAccountSeed{
 		{id: CleanupIDPrefix + "acc_primary", name: CleanupNamePrefix + "主力 API Key 账户", owner: guard.adminID,
 			group: groups["main"], slug: "primary", status: mockAccountStatusActive,
-			priority: 0, concurrency: 80, super: true, proxy: proxies["http"], schedule: "active",
-			modelSlots: []int{0, 1, 2}, tags: []string{"主力", "超级优先"},
-			notes: "Mockdata 主力账号，超级优先"},
+			priority: 0, concurrency: 80, super: true, proxyPool: proxies["pool_main"], proxyPoolKey: "pool_main",
+			schedule: "active", modelSlots: []int{0, 1, 2}, tags: []string{"主力", "超级优先"},
+			notes: "Mockdata 主力账号，超级优先（池绑定样本）"},
 		{id: CleanupIDPrefix + "acc_proxied", name: CleanupNamePrefix + "带代理 API Key 账户", owner: guard.adminID,
 			group: groups["main"], slug: "proxied", status: mockAccountStatusActive,
 			priority: 10, concurrency: 45, proxyPool: proxies["pool_main"], proxyPoolKey: "pool_main",
@@ -1376,7 +1375,6 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 			"name":                   seed.name,
 			"status":                 seed.status, "credentials_encrypted": credentials,
 			"credential_fingerprint": fingerprint, "credential_mask": mask,
-			"proxy_profile_id":  nullString(seed.proxy),
 			"proxy_pool_id":     nullString(seed.proxyPool),
 			"concurrency_limit": seed.concurrency, "rpm_limit": seed.rpm,
 			"priority":               seed.priority,
