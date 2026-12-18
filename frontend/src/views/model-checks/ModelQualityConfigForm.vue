@@ -9,9 +9,6 @@
       />
     </div>
     <div v-else class="quality-config">
-      <div>
-        <div class="quality-config-title">手动检测质量配置</div>
-      </div>
       <div class="quality-config-row">
         <div class="quality-config-label">手动测试处罚</div>
         <a-switch v-model:checked="form.manualEnforcementEnabled" :disabled="saving" />
@@ -104,8 +101,7 @@ defineExpose({
 /* 隐式 auto 轨道的最小尺寸是内容的 min-content，题库长标题 tag（不可断行）
    会把整个网格撑出抽屉；显式 minmax(0,1fr) 钉死轨道可收缩。 */
 .quality-config { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
-.quality-config-title, .quality-config-label { color: var(--juhe-fg); font-weight: 600; }
-.quality-config-title { font-size: 14px; }
+.quality-config-label { color: var(--juhe-fg); font-weight: 600; }
 .quality-config-help { margin-top: 3px; color: var(--juhe-muted); font-size: 12px; line-height: 1.5; }
 .quality-config-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .quality-config-row > div:first-child { min-width: 0; }
