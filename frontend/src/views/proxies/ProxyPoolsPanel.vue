@@ -180,7 +180,13 @@
                 <!-- 成员启停是操作列按钮（2026-12-18 用户裁决：点启用/点停用，
                      不用单选切换开关）；文案表达动作，状态看「代理启用」列与成员行。 -->
                 <a-space :size="0">
-                  <a-button size="small" type="text" @click="toggleMemberEnabled(record)">{{ record.memberEnabled ? '停用' : '启用' }}</a-button>
+                  <a-button
+                    size="small"
+                    type="text"
+                    :danger="record.memberEnabled"
+                    :class="{ 'pool-member-enable-btn': !record.memberEnabled }"
+                    @click="toggleMemberEnabled(record)"
+                  >{{ record.memberEnabled ? '停用' : '启用' }}</a-button>
                   <a-button danger size="small" type="text" @click="removeMember(record)">移除</a-button>
                 </a-space>
               </template>
@@ -280,7 +286,7 @@ const memberColumns = computed(() => {
       { title: '可分配', key: 'assignable', width: 110 }
     )
   }
-  columns.push({ title: '', key: 'remove', width: 120, fixed: 'right' })
+  columns.push({ title: '操作', key: 'remove', width: 120, fixed: 'right' })
   return columns
 })
 
@@ -597,6 +603,20 @@ function poolRowFromDetail(detail: ProxyPoolDetail): ProxyPoolSummary {
 
 .pool-member-name {
   margin-right: 6px;
+}
+
+/* 成员启停按钮按状态分色（2026-12-18 用户反馈：动作文案同色看不出当前状态）：
+   启用中→danger 红「停用」；停用中→ok 绿「启用」（accent 在深色主题是中性灰白，
+   区分不出状态，故用语义 ok 色）。链式选择器压过 antd text button 默认灰，
+   同账户优先级 trigger 的先例写法。 */
+.pool-member-enable-btn.ant-btn-text:not(:disabled):not(.ant-btn-disabled) {
+  color: var(--juhe-ok);
+}
+
+.pool-member-enable-btn.ant-btn-text:not(:disabled):not(.ant-btn-disabled):hover,
+.pool-member-enable-btn.ant-btn-text:not(:disabled):not(.ant-btn-disabled):focus-visible {
+  color: var(--juhe-ok);
+  background-color: var(--juhe-ok-soft);
 }
 
 .pool-muted {
