@@ -36,6 +36,18 @@
 | `/v1/files`、`/v1/containers`、`/v1/vector_stores` | * | 已退役（2026-11-09 起不再装配；2026-12-04 compat 派发删除） | 404 JSON（网关不做文件/向量库存储） |
 | `/v1/moderations`、`/v1/completions`、`/v1/models/{id}` | — | **缺失** | 协议门不识别 → 404 `{"message":"资源不存在"}` |
 
+#### Responses 非 POST 请求
+
+网关保留所有 Responses POST 路径的既有处理。对 `/v1/responses` 与其子路径（含无版本前缀的入口和尾斜杠），仅按路径匹配，忽略查询串。预认证、用户请求限流、客户端 IP 熔断与 Key 可用性检查优先。通过后，非 POST 请求在选组前本地终止，返回 OpenAI 错误信封。
+
+| 请求 | HTTP 状态与 `error.code` | 客户端行为 |
+| --- | --- | --- |
+| 根路径 GET，`Connection` 包含 `Upgrade` 且 `Upgrade` 包含 `websocket` | 426 `responses_websocket_unsupported` | 供 Codex 回退到 HTTP POST，可用 SSE。网关不升级连接，也不发送 WebSocket 升级头。 |
+| 根路径其余非 POST、`/responses/compact` 的所有非 POST | 405 `responses_method_not_allowed`，附 `Allow: POST` | 改用 POST。 |
+| 其他子路径的非 POST | 404 `responses_resource_unsupported` | 网关不支持 Responses 资源取回、轮询或删除。 |
+
+验收时每次拒绝只记一条失败用量，不推进组选择，不准备账户或调用上游。`request.accepted`、失败 endpoint 和请求快照只保留规范路径，资源子路径统一记为 `/v1/responses/{resource}`，不记录原始资源 ID、查询参数或 User-Agent。客户端画像只允许已知枚举值。模型列表、媒体任务、Realtime 和其他协议维持原有行为。
+
 ### 2.2 问题定义
 
 1. **视频对外形态与国内聚合层习惯不一致**：客户端的视频代码大量按 `POST /v1/video/generations` + `{task_id}` 轮询编写（new-api 生态），我们只给 `/v1/videos`（`{id,object:"video",…}`），对方需要改代码才能接入。**用户裁决（2026-11-19）：不保留两套协议，对外只留一套，`/v1/videos` 整套删除。**
@@ -140,7 +152,7 @@
 
 | 路径 | 我们的现状 | 裁决 | 优先级 |
 | --- | --- | --- | --- |
-| `/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1beta/models/*` | 有 | 保持（不动） | — |
+| `/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1beta/models/*` | 有 | 保持生成行为，Responses 非 POST 按 §2.1 在本地拒绝 | — |
 | `/v1/models` | 有 | 保持 | — |
 | `/v1/models/{model}` | 无 | 采纳（列表同源的单模型投影，供 SDK 探测） | P2 |
 | `/v1beta/openai/models` | 无 | 不采纳（`/v1/models` 已覆盖；仅 Gemini OpenAI 兼容前缀有需求时再加） | — |

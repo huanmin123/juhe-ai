@@ -246,7 +246,7 @@ opaque HTTP、精确客户端协议失败和路由配置截止只允许按端点
 - 其他请求按分组、模型和候选 generation 进入有上限的 FIFO 等待；协调器使用单 timer、支持 AbortSignal 并在结束时清理等待者。
 - 半开请求禁用同账户 / 同 Key 原地重试。完整 HTTP framing 或 SSE 在没有读取中断时正常结束形成 `framing_complete`，按 generation CAS 清理同来源 transport 软阻断；headers、首字节或部分 token 不算 framing 完成，状态码和业务正文不参与。
 - 半开 `transport_failed`、`unknown` 或客户端中断都只释放匹配租约，不能累计后台探针轮次；旧 generation 或旧 leaseId 不能清理新状态。
-- 后备、排队和重新选号共享 `ServerRetryBudget`；默认 270 秒只累计零可派发账号、受控半开和 FIFO / 并发槽等待，fetch、正常上游 attempt 与活跃响应读取期间暂停。请求级候选切换还受 lane-aware 墙钟和 attempt 上限约束；图片使用 600/120/3600 单次时限和默认 3600 秒整请求墙钟，失败且语义未提交时仍继续后备候选。
+- 后备、排队和重新选号共享 `ServerRetryBudget`；默认 270 秒只累计零可派发账号、受控半开和 FIFO / 并发槽等待，fetch、正常上游 attempt 与活跃响应读取期间暂停。请求级候选切换还受 按请求形态确定的[派发预算](网关异常重试与兜底策略.md#普通文本的派发预算)和 attempt 上限约束；图片使用 600/120/3600 单次时限和默认 3600 秒整请求墙钟，失败且语义未提交时仍继续后备候选。
 
 ### 从 `precheck_pending` 到持久状态
 

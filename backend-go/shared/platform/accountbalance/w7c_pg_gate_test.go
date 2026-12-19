@@ -800,3 +800,71 @@ func TestW7CServiceRunReturnsOnLateCancel(t *testing.T) {
 		t.Fatal("successful cycle must mark the service ready")
 	}
 }
+
+// A whole page of unusable accounts must not trap any of the three readers.
+// All scheduled rows share the same timestamp to exercise the ID tie-break.
+func TestJ2CursorRotationPG(t *testing.T) {
+	db, _ := w7cGateDatabase(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	reader, err := NewPostgresDirectInputReader(db, w7cBalanceSecret, time.Minute, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := NewCredentialEnvelope(w7cBalanceSecret, "api_key", map[string]string{"api_key": "sk-test", "base_url": "http://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := now.Add(-time.Minute).Format(time.RFC3339Nano)
+	const config = `{"adapter":"builtin","intervalMinutes":5}`
+	cases := []struct {
+		kind    candidateReadKind
+		prefix  string
+		enabled int
+		config  string
+		next    any
+		load    func(context.Context, int) ([]Candidate, error)
+	}{
+		{candidateReadDue, "d", 1, config, past, reader.LoadDue},
+		{candidateReadFirstProbe, "f", 0, "{}", past, reader.LoadFirstProbe},
+		{candidateReadRecovery, "r", 1, config, nil, reader.LoadRecovery},
+	}
+	for _, tc := range cases {
+		for n := 0; n < 42; n++ {
+			ciphertext := "invalid"
+			if n >= 40 {
+				ciphertext = cred.Ciphertext
+			}
+			w7cSeedCandidate(t, db, fmt.Sprintf("%s%02d", tc.prefix, n), "", ciphertext, tc.config, tc.enabled, tc.next, "")
+		}
+		rows, err := tc.load(ctx, 1)
+		if err != nil || len(rows) != 0 || reader.scans[tc.kind].cursor.id != tc.prefix+"39" {
+			t.Fatalf("%s bad page: len=%d err=%v", tc.prefix, len(rows), err)
+		}
+	}
+	if _, err := reader.LoadAccount(ctx, "d41"); err != nil || reader.scans[candidateReadDue].cursor.id != "d39" {
+		t.Fatalf("by ID affected due scan: %v", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE juhe_business.proxy_profiles RENAME TO profiles_unavailable`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.LoadDue(ctx, 1); err == nil || reader.scans[candidateReadDue].cursor.id != "d39" {
+		t.Fatalf("failed page advanced: %v", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE juhe_business.profiles_unavailable RENAME TO proxy_profiles`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		for _, suffix := range []string{"40", "41"} {
+			rows, err := tc.load(ctx, 1)
+			if err != nil || len(rows) != 1 || rows[0].AccountID != tc.prefix+suffix {
+				t.Fatalf("%s%s partial consumption: len=%d err=%v", tc.prefix, suffix, len(rows), err)
+			}
+		}
+		w7cSeedCandidate(t, db, tc.prefix+"00", "", cred.Ciphertext, tc.config, tc.enabled, tc.next, "")
+		rows, err := tc.load(ctx, 1)
+		if err != nil || len(rows) != 1 || rows[0].AccountID != tc.prefix+"00" {
+			t.Fatalf("%s wrap: len=%d err=%v", tc.prefix, len(rows), err)
+		}
+	}
+}

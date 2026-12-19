@@ -136,6 +136,7 @@ export function canBatchEditAccount(account: AccountListItem): boolean {
 }
 
 export function canSelectAccountForBatch(account: AccountListItem): boolean {
+  if (account.familyId) return false
   if (isFamilyAccount(account)) {
     return canBatchEditAccount(account)
       || canBatchManageAccount(account)

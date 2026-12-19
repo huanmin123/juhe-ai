@@ -55,6 +55,7 @@ type familyListRow struct {
 	rateLimitedCount int
 	isolatedCount    int
 	availableCount   int
+	schedulableCount int
 	concurrencyLimit int
 	rpmLimit         int
 	rpmZeroCount     int
@@ -84,9 +85,9 @@ func (s *Store) listPageWithFamilies(ctx context.Context, access AccessScope, op
 	cte, joins := s.listJoins()
 	accountArgs := []any{}
 	accountWhere := s.listFilters(normalized, scoped, now, authorized, &accountArgs)
-	accountOrder := s.listOrderClause(normalized)
+	columns, accountOrder := listColumnsAndOrder(normalized, now)
 	accountArgs = append(accountArgs, candidateLimit)
-	rows, err := s.db.QueryContext(ctx, s.bind(cte+`SELECT `+strings.Join(listItemColumns("accounts"), ", ")+`
+	rows, err := s.db.QueryContext(ctx, s.bind(cte+`SELECT `+columns+`
 		FROM `+s.table("accounts")+` accounts`+joins+accountWhere+accountOrder+`
 		LIMIT ?`), accountArgs...)
 	if err != nil {
@@ -245,7 +246,8 @@ func (s *Store) listFamilyCandidates(ctx context.Context, options NormalizedList
 		return nil, nil
 	}
 	clauses := []string{"f.deleted_at IS NULL"}
-	args := []any{now, now}
+	args := []any{}
+	effective := ownerEffectiveStatusSQL("child", sqlQuoteISO(now))
 	if scoped != "" {
 		clauses = append(clauses, "f.system_account_id = ?")
 		args = append(args, scoped)
@@ -286,22 +288,15 @@ func (s *Store) listFamilyCandidates(ctx context.Context, options NormalizedList
 			f.system_account_id, COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, f.system_account_id),
 			family_pools.name AS family_pool_name, family_pools.enabled AS family_pool_enabled,
 			COUNT(members.id),
-			COALESCE(SUM(CASE WHEN members.status = 'active'
-				AND COALESCE(members.availability_schedule_gate, 1) <> 0 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN members.status = 'active'
-				AND members.availability_schedule_gate = 0 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN members.status = 'pending_test' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN members.status = 'disabled' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN members.status = 'error' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN members.status = 'temporary_unavailable' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN members.status = 'rate_limited' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN members.status = 'quality_isolated' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN members.status = 'active' AND members.schedulable = 1
-				AND COALESCE(members.availability_schedule_gate, 1) <> 0
-				AND (members.account_expires_at IS NULL OR members.account_expires_at > ?)
-				AND (members.cooldown_until IS NULL OR members.cooldown_until <= ?)
-				AND (members.last_error_code IS NULL OR members.last_error_code <> 'account_expired')
-				THEN 1 ELSE 0 END), 0),
+			COUNT(*) FILTER (WHERE members.status = 'active'),
+			COUNT(*) FILTER (WHERE members.status = 'schedule_out_of_window'),
+			COUNT(*) FILTER (WHERE members.status = 'pending_test'),
+			COUNT(*) FILTER (WHERE members.status = 'disabled'),
+			COUNT(*) FILTER (WHERE members.status = 'error'),
+			COUNT(*) FILTER (WHERE members.status = 'temporary_unavailable'),
+			COUNT(*) FILTER (WHERE members.status = 'rate_limited'),
+			COUNT(*) FILTER (WHERE members.status = 'quality_isolated'),
+			COUNT(*) FILTER (WHERE members.status IN ('active', 'schedule_out_of_window') AND members.schedulable = 1),
 			COALESCE(SUM(members.concurrency_limit), 0),
 			COALESCE(SUM(members.rpm_limit), 0),
 			COALESCE(SUM(CASE WHEN members.rpm_limit = 0 THEN 1 ELSE 0 END), 0),
@@ -309,7 +304,11 @@ func (s *Store) listFamilyCandidates(ctx context.Context, options NormalizedList
 			COALESCE(array_to_string(array_agg(members.id ORDER BY members.created_at, LENGTH(members.name), members.name)
 				FILTER (WHERE members.id IS NOT NULL), ','), '')
 		FROM `+s.table("account_families")+` f
-		LEFT JOIN `+s.table("accounts")+` members ON members.family_id = f.id AND members.deleted_at IS NULL
+		LEFT JOIN (
+			SELECT child.id, child.family_id, child.created_at, child.name, child.last_used_at,
+				child.schedulable, child.concurrency_limit, child.rpm_limit, `+effective+` AS status
+			FROM `+s.table("accounts")+` child WHERE child.deleted_at IS NULL
+		) members ON members.family_id = f.id
 		LEFT JOIN `+s.table("groups")+` groups ON groups.id = f.group_id
 		LEFT JOIN `+s.table("system_accounts")+` system_accounts_ref ON system_accounts_ref.id = f.system_account_id
 		-- 代理池名称投影（T358）：绑定 ID 在 canonical shared_config JSON 里，按
@@ -338,12 +337,14 @@ func (s *Store) listFamilyCandidates(ctx context.Context, options NormalizedList
 			&row.familyPoolName, &row.familyPoolEnabled,
 			&row.memberCount, &row.activeCount, &row.scheduleCount,
 			&row.pendingCount, &row.disabledCount, &row.errorCount, &row.temporaryCount, &row.rateLimitedCount,
-			&row.isolatedCount, &row.availableCount,
+			&row.isolatedCount, &row.schedulableCount,
 			&row.concurrencyLimit, &row.rpmLimit, &row.rpmZeroCount, &row.lastUsedAt,
 			&memberIDText); err != nil {
 			return nil, err
 		}
 		row.memberIDs = splitFamilyMemberIDs(memberIDText)
+		// 有效 active 已排除冷却、到期、人工禁调及非时间段。筛选可调度另计非时间段。
+		row.availableCount = row.activeCount
 		row.aggregateStatus = familyAggregateStatus(&row)
 		if !familyMatchesStatus(&row, options.Status, options.Schedulable) {
 			continue
@@ -356,10 +357,8 @@ func (s *Store) listFamilyCandidates(ctx context.Context, options NormalizedList
 	return out, nil
 }
 
-// familyAggregateStatus 取族内最优状态（父子账户设计 §6.1 与前端夹具规则，
-// 2026-12-13 复审 M1 裁决）：active > pending_test > temporary_unavailable
-// （含 rate_limited / quality_isolated）> error > disabled。质量隔离与限流
-// 归入临时不可用桶，不再静默丢失。
+// familyAggregateStatus 按 statusRankSQL 取族内最优有效状态。
+// 排序和调度筛选保留原始档位，展示时再合并限流和质量隔离。
 func familyAggregateStatus(row *familyListRow) string {
 	if row.activeCount > 0 {
 		return "active"
@@ -367,16 +366,29 @@ func familyAggregateStatus(row *familyListRow) string {
 	if row.scheduleCount > 0 {
 		return "schedule_out_of_window"
 	}
+	if row.temporaryCount > 0 {
+		return "temporary_unavailable"
+	}
+	if row.rateLimitedCount > 0 {
+		return "rate_limited"
+	}
 	if row.pendingCount > 0 {
 		return "pending_test"
 	}
-	if row.temporaryCount+row.rateLimitedCount+row.isolatedCount > 0 {
-		return "temporary_unavailable"
+	if row.isolatedCount > 0 {
+		return "quality_isolated"
 	}
 	if row.errorCount > 0 {
 		return "error"
 	}
 	return "disabled"
+}
+
+func familyDisplayStatus(status string) string {
+	if status == "rate_limited" || status == "quality_isolated" {
+		return "temporary_unavailable"
+	}
+	return status
 }
 
 // familyStatusCounts 把族内状态归并成前端桶：限流与质量隔离并入
@@ -395,10 +407,10 @@ func familyStatusCounts(row *familyListRow) *AccountFamilyStatusCounts {
 func familyMatchesStatus(row *familyListRow, status, schedulable string) bool {
 	// 与账户行的多状态筛选同口径：status 支持逗号分隔的多值，父行按聚合
 	// 状态命中任一选中值（复审 M1：原实现拿原始串做全等比较，多选恒空）。
-	if statuses := accountStatusFilterValues(status); len(statuses) > 0 {
+	if statuses := expandScheduleOutOfWindowStatuses(accountStatusFilterValues(status)); len(statuses) > 0 {
 		matched := false
 		for _, value := range statuses {
-			if value == row.aggregateStatus {
+			if value == row.aggregateStatus || value == familyDisplayStatus(row.aggregateStatus) {
 				matched = true
 				break
 			}
@@ -409,11 +421,12 @@ func familyMatchesStatus(row *familyListRow, status, schedulable string) bool {
 	}
 	switch schedulable {
 	case "enabled":
-		return row.availableCount > 0
+		return row.schedulableCount > 0
 	case "disabled":
-		return row.availableCount == 0
+		return row.aggregateStatus == "disabled" || row.aggregateStatus == "error" ||
+			row.aggregateStatus == "pending_test" || row.aggregateStatus == "quality_isolated"
 	case "cooling":
-		return row.temporaryCount > 0
+		return row.aggregateStatus == "temporary_unavailable" || row.aggregateStatus == "rate_limited"
 	default:
 		return true
 	}
@@ -472,7 +485,7 @@ func buildFamilyListItem(row *familyListRow) ListItem {
 		DriverCode:             row.providerCode, ProviderProtocolProfileID: profileID,
 		ProtocolFamily: row.protocolFamily, ProtocolFace: testProtocol, TestProtocol: testProtocol,
 		Protocols: protocols, CapabilityDomain: row.capabilityDomain,
-		Name: row.name, Status: row.aggregateStatus,
+		Name: row.name, Status: familyDisplayStatus(row.aggregateStatus),
 		ConcurrencyLimit: row.concurrencyLimit, RPMLimit: rpmLimit,
 		SuperPriorityEnabled: row.superPriorityEnabled, FallbackEnabled: row.fallbackEnabled,
 		Tags: tags, HealthCheckModel: shared.HealthCheckModel,
@@ -520,7 +533,7 @@ func familyEffectiveAvailability(row *familyListRow) EffectiveAvailability {
 	if row.availableCount > 0 {
 		return EffectiveAvailability{Available: true, Status: "available", Label: "可调度", Color: "green"}
 	}
-	switch row.aggregateStatus {
+	switch familyDisplayStatus(row.aggregateStatus) {
 	case "disabled":
 		return blockedAvailability("instance_disabled", "账户停用", "default", "account",
 			"父账户下全部子账户已停用，当前不可调度", nil)
@@ -592,34 +605,6 @@ func familyStatusRank(status string) int {
 	}
 }
 
-func accountSortStatus(row *listRow) string {
-	if row == nil {
-		return ""
-	}
-	if row.lastErrorCode.Valid && row.lastErrorCode.String == "account_expired" {
-		return "disabled"
-	}
-	if row.accountExpiresAt.Valid && row.accountExpiresAt.String != "" {
-		// 排序只做近似比较；过期判定由 SQL 过滤/状态投影承担。
-		if row.status != "active" {
-			return row.status
-		}
-	}
-	if row.status != "active" {
-		return row.status
-	}
-	if row.cooldownUntil.Valid && row.cooldownUntil.String != "" {
-		return "temporary_unavailable"
-	}
-	if row.availabilityScheduleGate.Valid && row.availabilityScheduleGate.Int64 == 0 {
-		return "schedule_out_of_window"
-	}
-	if row.schedulable != 1 {
-		return "disabled"
-	}
-	return row.status
-}
-
 func compareCandidates(left, right listMergeCandidate, sorts []ListSort) int {
 	for _, sort := range sorts {
 		leftValue, rightValue := candidateSortValue(left, sort.Field), candidateSortValue(right, sort.Field)
@@ -640,6 +625,9 @@ func compareCandidates(left, right listMergeCandidate, sorts []ListSort) int {
 		}
 		return comparison
 	}
+	if order := strings.Compare(candidateCreatedAt(left), candidateCreatedAt(right)); order != 0 {
+		return order
+	}
 	leftID, rightID := candidateID(left), candidateID(right)
 	switch {
 	case leftID < rightID:
@@ -657,6 +645,13 @@ type sortValue struct {
 	present bool
 }
 
+func candidateCreatedAt(candidate listMergeCandidate) string {
+	if candidate.account != nil {
+		return candidate.account.createdAt
+	}
+	return candidate.family.createdAt
+}
+
 func candidateID(candidate listMergeCandidate) string {
 	if candidate.account != nil {
 		return candidate.account.id
@@ -667,13 +662,19 @@ func candidateID(candidate listMergeCandidate) string {
 func candidateSortValue(candidate listMergeCandidate, field string) sortValue {
 	if candidate.account != nil {
 		row := candidate.account
+		// 与 listSortColumn 同源：绑定优先级允许显式为 0，两个特权位取逻辑或。
 		switch field {
 		case "priority":
+			if row.boundGroupLocalPriority.Valid {
+				return sortValue{number: row.boundGroupLocalPriority.Int64, present: true}
+			}
 			return sortValue{number: int64(row.priority), present: true}
 		case "superPriority":
-			return sortValue{number: int64(row.superPriorityEnabled), present: true}
+			local := row.boundGroupLocalSuperPriorityEnabled
+			return sortValue{number: boolSortValue(row.superPriorityEnabled == 1 || (local.Valid && local.Int64 == 1)), present: true}
 		case "fallback":
-			return sortValue{number: int64(row.fallbackEnabled), present: true}
+			local := row.boundGroupLocalFallbackEnabled
+			return sortValue{number: boolSortValue(row.fallbackEnabled == 1 || (local.Valid && local.Int64 == 1)), present: true}
 		case "name":
 			return sortValue{text: row.name, present: true}
 		case "systemAccount":
@@ -684,7 +685,7 @@ func candidateSortValue(candidate listMergeCandidate, field string) sortValue {
 		case "concurrency":
 			return sortValue{number: int64(row.concurrencyLimit), present: true}
 		case "status":
-			return sortValue{number: int64(familyStatusRank(accountSortStatus(row))), present: true}
+			return sortValue{number: row.statusSortRank, present: true}
 		case "accountExpiresAt":
 			return sortValue{text: row.accountExpiresAt.String, present: row.accountExpiresAt.Valid}
 		case "lastUsedAt":
@@ -729,7 +730,7 @@ func boolSortValue(value bool) int64 {
 }
 
 func compareSortValue(left, right sortValue, field string) int {
-	if field == "lastUsedAt" {
+	if field == "accountExpiresAt" || field == "lastUsedAt" {
 		if !left.present && !right.present {
 			return 0
 		}

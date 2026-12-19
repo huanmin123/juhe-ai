@@ -15,6 +15,8 @@ import {
   modelCheckAuxiliaryScore,
   modelCheckCheckHasScore,
   modelCheckQuizState,
+  quizSkipLabel,
+  quizUnconfigured,
   modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
   modelCheckQuizUnjudgedCount,
@@ -448,6 +450,37 @@ describe('customQuizSkipText 题库未执行原因', () => {
     expect(modelCheckQuizState(mod({ enabled: true, executed: false, items: [{ questionId: 'q1', verdict: 'unavailable' }] }))).toBe('reached_no_verdict')
     expect(modelCheckQuizState(mod({ enabled: true, executed: true, items: [{ questionId: 'q1', verdict: 'passed' }, { questionId: 'q2', verdict: 'unavailable' }] }))).toBe('partial')
     expect(modelCheckQuizState(mod({ enabled: true, executed: true, items: [{ questionId: 'q1', verdict: 'passed' }] }))).toBe('executed')
+  })
+
+  it('保留历史逐题计分证据，缺少 enabled 与明确未启用分开处理', () => {
+    const old = modelCheckQuizSummary({ customQuiz: { executed: true, items: [
+      { verdict: 'passed', familyTerminal: true, excludedFromScoring: true },
+      { verdict: 'unavailable', familyTerminal: true, excludedFromScoring: true }
+    ] } })
+    expect(modelCheckQuizState(old)).toBe('partial')
+    expect(old?.items[0].excludedFromScoring).toBe(true)
+    const unknown = modelCheckQuizSummary({ customQuiz: {} })
+    expect(unknown?.enabled).toBeUndefined()
+    expect(modelCheckQuizSummary({ customQuiz: { enabled: false } })?.enabled).toBe(false)
+    const reached = modelCheckQuizSummary({ customQuiz: { items: [{ verdict: 'unavailable' }] } })
+    expect(modelCheckQuizState(reached)).toBe('reached_no_verdict')
+    expect(quizUnconfigured(reached?.enabled, false)).toBe(false)
+  })
+
+  it('有配置但前序终止或未到达时，不得说明为未配置', () => {
+    for (const [skipReason, expected] of [
+      ['prior_terminal_failure', '题库测试未执行（前序终止）'],
+      ['not_reached', '题库测试未执行（未到达）'],
+      ['quiz_questions_unavailable', '配置的题目已失效']
+    ] as const) {
+      const quiz = mod({ enabled: true, executed: false, skipReason, items: [] })
+      expect(quizUnconfigured(quiz?.enabled, true)).toBe(false)
+      expect(quizSkipLabel(quiz?.skipReason)).toBe(expected)
+    }
+    expect(quizSkipLabel(undefined)).toBe('')
+    expect(quizUnconfigured(false, false)).toBe(true)
+    expect(quizUnconfigured(undefined, true)).toBe(true)
+    expect(quizUnconfigured(undefined, false)).toBe(false)
   })
 
   it('partial 状态解释已判定、未判定与未计分边界，解析 excludedFromScoring', () => {

@@ -192,6 +192,10 @@ func (d *Deps) balanceRefresh(selfOnly bool) http.HandlerFunc {
 			return
 		}
 		result, err := refresher.RefreshManual(r.Context(), *candidate)
+		if errors.Is(err, ErrBalanceProxyUnavailable) {
+			kernel.WriteBadRequest(w, ErrBalanceProxyUnavailable.Error())
+			return
+		}
 		if err != nil {
 			d.writeM11ReadError(w, err)
 			return
@@ -200,6 +204,8 @@ func (d *Deps) balanceRefresh(selfOnly bool) http.HandlerFunc {
 			message := "账户余额配置已变化，请刷新列表后重试"
 			if result.Outcome == "lease_busy" {
 				message = "余额查询正在进行，请稍后刷新"
+			} else if result.Outcome == "proxy_busy" {
+				message = "账户或代理池正在更新，请稍后重试"
 			}
 			kernel.WriteJSON(w, http.StatusConflict, map[string]any{"message": message})
 			return
@@ -208,6 +214,9 @@ func (d *Deps) balanceRefresh(selfOnly bool) http.HandlerFunc {
 		kernel.WriteOK(w, result.Snapshot, "")
 	}
 }
+
+// ErrBalanceProxyUnavailable is a business refusal, distinct from a database or decryption failure.
+var ErrBalanceProxyUnavailable = errors.New("代理池或当前租约不可用，无法刷新余额")
 
 // refreshPermissionsAllow re-checks the Node canEdit guard on the summary
 // (owner rows and admins manage; instance rows never reach here).

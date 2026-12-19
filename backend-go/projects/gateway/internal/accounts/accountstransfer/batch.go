@@ -414,10 +414,7 @@ type batchLockedAccount struct {
 	supportedModelItems []accountscore.SupportedModelInput
 	modelMappings       []accountscore.ModelMapping
 	tags                []string
-	// familyID 非空表示子账户（父子账户设计）：父基线扩展字段（协议、探测开关）
-	// 按单账户同文案拒绝，凭据策略字段在 prepareBatchAccount 凭据块入口拒绝；
-	// 锁死配置与余额查询配置按单账户 §6.2 属子账户可编辑字段放行，子账户能否
-	// 作为批量目标的完整边界见待办 T382（AI账户批量编辑设计 §4.1）。
+	// familyID 非空表示子账户，校验权限和版本后整批拒绝。
 	familyID sql.NullString
 }
 
@@ -946,6 +943,11 @@ func assertLockedAccountsMatchTargets(accounts []batchLockedAccount, targets []B
 	}
 	if len(owners) > 1 {
 		return &BatchAccessError{Message: BatchSameScopeMessage}
+	}
+	for _, account := range accounts {
+		if account.familyID.Valid {
+			return &accountscore.ValidationError{Message: "子账户不支持批量编辑，请单独编辑子账户或通过父账户修改共享配置"}
+		}
 	}
 	return nil
 }

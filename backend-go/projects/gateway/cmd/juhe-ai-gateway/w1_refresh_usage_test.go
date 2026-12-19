@@ -332,8 +332,8 @@ func TestW1ZRefreshManualInputValidationArms(t *testing.T) {
 		{name: "配置 JSON 损坏", candidate: brokenConfigCandidate, wantErr: "查询配置无效"},
 		{name: "配置未知字段", candidate: unknownConfigFieldCandidate, wantErr: "查询配置无效"},
 		{name: "configRevision 非正", candidate: zeroRevisionCandidate, wantErr: "configRevision 必须是正整数"},
-		{name: "账户绑定代理池", candidate: poolBoundCandidate, wantErr: "账户绑定代理池"},
-		{name: "授权实例源账户绑定代理池", candidate: sourcePoolBoundCandidate, wantErr: "账户绑定代理池"},
+		{name: "账户绑定代理池", candidate: poolBoundCandidate, wantErr: "余额代理解析器未装配"},
+		{name: "授权实例源账户绑定代理池", candidate: sourcePoolBoundCandidate, wantErr: "余额代理解析器未装配"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

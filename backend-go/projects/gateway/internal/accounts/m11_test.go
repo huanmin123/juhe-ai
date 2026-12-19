@@ -304,6 +304,13 @@ func TestM11BalanceRefreshContract(t *testing.T) {
 	refresher := &fakeBalanceRefresher{}
 	store.SetManualBalanceRefresher(refresher)
 
+	refresher.err = ErrBalanceProxyUnavailable
+	code, unavailable := env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-refresh/balance/refresh", "")
+	if code != http.StatusBadRequest || unavailable["message"] != ErrBalanceProxyUnavailable.Error() {
+		t.Fatalf("pool unavailable: %d %v", code, unavailable)
+	}
+	refresher.err = nil
+
 	// lease_busy → 409.
 	refresher.outcome = BalanceManualRefreshOutcome{Persisted: false, Outcome: "lease_busy"}
 	code, busy := env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-refresh/balance/refresh", "")

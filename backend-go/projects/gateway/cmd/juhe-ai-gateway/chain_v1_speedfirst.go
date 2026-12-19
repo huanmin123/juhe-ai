@@ -87,7 +87,7 @@ func (l *v1DispatchLoop) beginSpeedFirstCycle() uint64 {
 	for accountID := range l.streamRetryExcludedAccounts {
 		excluded[accountID] = struct{}{}
 	}
-	l.speedFirstCycleExcludedIDs = excluded
+	l.speedFirstCycleExclusions = speedFirstExclusions{ids: excluded, lockedFamilyID: l.familyLockFamilyID}
 	l.speedFirstCycleRetryCount = l.speedFirstByteRetryCount
 	l.speedFirstCycleCommitted = l.speedFirstDownstreamCommittedOf()
 	l.speedFirstCycleTracker = l.budgets.tracker
@@ -105,17 +105,44 @@ func (l *v1DispatchLoop) currentSpeedFirstGeneration() uint64 {
 	return l.speedFirstGeneration
 }
 
+type speedFirstExclusions struct {
+	ids            map[string]struct{}
+	lockedFamilyID string
+}
+
+// 预占会将下一轮收窄到唯一目标。先排除外族，避免它占走同族兄弟的机会。
+// 回调只读轮次快照和本次已派发的账户，首轮引擎尚未返回时也能识别新锁。
+func (e speedFirstExclusions) afterAttempt(slow *gatewaydispatch.AccountCandidate, accounts []gatewaydispatch.AccountCandidate) map[string]struct{} {
+	next := make(map[string]struct{}, len(e.ids)+1)
+	for id := range e.ids {
+		next[id] = struct{}{}
+	}
+	next[slow.ID] = struct{}{}
+	familyID := e.lockedFamilyID
+	if familyID == "" && slow.FamilyLockEnabled {
+		familyID = slow.FamilyID
+	}
+	if familyID != "" {
+		for i := range accounts {
+			if accounts[i].FamilyID != familyID {
+				next[accounts[i].ID] = struct{}{}
+			}
+		}
+	}
+	return next
+}
+
 // speedFirstCycleSnapshot 返回闭包可见的轮次只读快照；generation 必填且只有
 // 该轮已由 beginSpeedFirstCycle 冻结时 ok=true。generation 不匹配（上一轮
 // 迟到回调）或轮次未建立（直接调用且未 begin）时 ok=false，调用方按 Continue
 // 处理；T301 起不再从 loop 字段即时投影兜底，避免闭包读主循环可变状态。
-func (l *v1DispatchLoop) speedFirstCycleSnapshot(generation uint64) (excluded map[string]struct{}, retryCount int, committed bool, tracker *gatewayrouting.GatewayRequestAttemptTracker, ok bool) {
+func (l *v1DispatchLoop) speedFirstCycleSnapshot(generation uint64) (excluded speedFirstExclusions, retryCount int, committed bool, tracker *gatewayrouting.GatewayRequestAttemptTracker, ok bool) {
 	l.speedFirstStateMu.Lock()
 	defer l.speedFirstStateMu.Unlock()
 	if generation != l.speedFirstGeneration || !l.speedFirstCycleActive {
-		return nil, 0, false, nil, false
+		return speedFirstExclusions{}, 0, false, nil, false
 	}
-	return l.speedFirstCycleExcludedIDs, l.speedFirstCycleRetryCount, l.speedFirstCycleCommitted, l.speedFirstCycleTracker, true
+	return l.speedFirstCycleExclusions, l.speedFirstCycleRetryCount, l.speedFirstCycleCommitted, l.speedFirstCycleTracker, true
 }
 
 // speedFirstAttemptCurrent 判定闭包所属派发轮次是否仍是当前轮次。
@@ -217,7 +244,7 @@ func (l *v1DispatchLoop) resetSpeedFirstState() {
 	l.speedFirstStateMu.Lock()
 	l.speedFirstGeneration++
 	l.speedFirstCycleActive = false
-	l.speedFirstCycleExcludedIDs = nil
+	l.speedFirstCycleExclusions = speedFirstExclusions{}
 	l.speedFirstCycleRetryCount = 0
 	l.speedFirstCycleCommitted = false
 	l.speedFirstCycleTracker = nil
@@ -548,7 +575,7 @@ func (l *v1DispatchLoop) speedFirstDeadlineDecision(
 	config *gatewaypreauth.NormalRouteSpeedFirstRuntimeConfig,
 	cycleGeneration uint64,
 ) (speedFirstDeadlineAction, error) {
-	excludedIDs, retryCount, _, cycleTracker, ok := l.speedFirstCycleSnapshot(cycleGeneration)
+	excluded, retryCount, _, cycleTracker, ok := l.speedFirstCycleSnapshot(cycleGeneration)
 	if !ok {
 		return gatewaydispatch.FirstByteDeadlineActionContinue, nil
 	}
@@ -579,11 +606,7 @@ func (l *v1DispatchLoop) speedFirstDeadlineDecision(
 			return gatewaydispatch.FirstByteDeadlineActionContinue, nil
 		}
 	}
-	nextExcluded := make(map[string]struct{}, len(excludedIDs)+1)
-	for id := range excludedIDs {
-		nextExcluded[id] = struct{}{}
-	}
-	nextExcluded[account.ID] = struct{}{}
+	nextExcluded := excluded.afterAttempt(&account, current.Accounts)
 	remainingAccounts, err := l.speedFirstRouteEligibleDispatchAccounts(ctx, current, nextExcluded, scope, decisions, config, cycleTracker)
 	if err != nil {
 		return "", err
@@ -990,7 +1013,7 @@ func (l *v1DispatchLoop) speedFirstTotalTimeDeadlineDecision(
 	cycleGeneration uint64,
 ) (speedFirstDeadlineAction, error) {
 	elapsedMs := input.ElapsedMs
-	excludedIDs, retryCount, downstreamCommitted, cycleTracker, ok := l.speedFirstCycleSnapshot(cycleGeneration)
+	excluded, retryCount, downstreamCommitted, cycleTracker, ok := l.speedFirstCycleSnapshot(cycleGeneration)
 	if !ok {
 		return gatewaydispatch.FirstByteDeadlineActionContinue, nil
 	}
@@ -1032,11 +1055,7 @@ func (l *v1DispatchLoop) speedFirstTotalTimeDeadlineDecision(
 			return gatewaydispatch.FirstByteDeadlineActionContinue, nil
 		}
 	}
-	nextExcluded := make(map[string]struct{}, len(excludedIDs)+1)
-	for id := range excludedIDs {
-		nextExcluded[id] = struct{}{}
-	}
-	nextExcluded[account.ID] = struct{}{}
+	nextExcluded := excluded.afterAttempt(&account, current.Accounts)
 	remainingAccounts, err := l.speedFirstRouteEligibleDispatchAccounts(ctx, current, nextExcluded, scope, decisions, config, cycleTracker)
 	if err != nil {
 		return "", err

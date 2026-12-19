@@ -984,6 +984,17 @@ func parseAccountUpdateBody(body map[string]any) (*accountUpdateBody, string) {
 
 const publicAccountConcurrentChangeMessage = "账号配置已发生并发变更，请重试"
 
+// 仅传入调用者指定的连接字段。CAS 重试时由写事务合并最新凭据。
+func (parsed *accountUpdateBody) connectionPatch() accounts.PatchInput {
+	input := accounts.PatchInput{BaseURL: parsed.BaseURL}
+	if parsed.APIKey != nil {
+		input.Credentials = accounts.Credentials{"api_key": *parsed.APIKey}
+		input.CredentialsPresent = true
+		input.CredentialsPatch = true
+	}
+	return input
+}
+
 func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	if !kernel.DecodeJSON(w, r, &body) {
@@ -1053,35 +1064,10 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteBadRequest(w, groupErr.Error())
 		return
 	}
-	input := accounts.PatchInput{ExpectedConfigRevision: basic.ConfigRevision}
+	input := parsed.connectionPatch()
+	input.ExpectedConfigRevision = basic.ConfigRevision
 	if parsed.HasName && parsed.Name != nil {
 		input.Name = parsed.Name
-	}
-	if parsed.HasAPIKey || parsed.HasBaseURL {
-		credentials := accounts.Credentials{}
-		for key, value := range basic.Credentials {
-			credentials[key] = value
-		}
-		apiKey := valueOrEmpty(parsed.APIKey, credentials["api_key"])
-		baseURL := valueOrEmpty(parsed.BaseURL, credentials["base_url"])
-		if baseURL == "" {
-			kernel.WriteBadRequest(w, "Base URL 不能为空")
-			return
-		}
-		if apiKey == "" {
-			kernel.WriteBadRequest(w, "API Key 不能为空")
-			return
-		}
-		credentials["api_key"] = apiKey
-		credentials["base_url"] = baseURL
-		input.Credentials = credentials
-		input.CredentialsPresent = true
-		// Base URL 是账户唯一连接的拨号事实源（PatchInput.BaseURL）：保持凭据
-		// 与连接同源，协议 preset/端点形态不可经公开面修改。
-		if parsed.HasBaseURL {
-			baseURLValue := baseURL
-			input.BaseURL = &baseURLValue
-		}
 	}
 	if parsed.HasSupportedModels || parsed.HasSupportedPatterns {
 		// 支持项 v27（§11.5 公开兼容形状）：supportedModels 替换 exact 子集、
@@ -1152,6 +1138,17 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 	// 3-attempt CAS retry loop (retryPublicAccountUpdateAfterConfigConflict).
 	var changed *accounts.PatchResult
 	for attempt := 1; attempt <= 3; attempt++ {
+		// 缺失字段仍按最新版本校验，校验用的旧值不进入写入补丁。
+		if parsed.HasAPIKey || parsed.HasBaseURL {
+			if valueOrEmpty(parsed.BaseURL, basic.Credentials["base_url"]) == "" {
+				kernel.WriteBadRequest(w, "Base URL 不能为空")
+				return
+			}
+			if valueOrEmpty(parsed.APIKey, basic.Credentials["api_key"]) == "" {
+				kernel.WriteBadRequest(w, "API Key 不能为空")
+				return
+			}
+		}
 		result, patchErr := d.AiAccounts.Patch(r.Context(), parsed.AccountID, input, access)
 		if patchErr == nil {
 			changed = result

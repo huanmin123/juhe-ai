@@ -45,6 +45,7 @@ var (
 	ErrAccountLeaseLost = errors.New("account-balance account lease 已丢失")
 	ErrAccountLeaseHeld = errors.New("account-balance account lease 被其他活动 owner 持有")
 	ErrOutcomeStale     = errors.New("account-balance outcome CAS 已过期")
+	ErrManualProxyBusy  = errors.New("手动余额刷新复核时账户或代理配置被占用")
 	ErrSnapshotStale    = errors.New("account-balance snapshot CAS 已过期")
 )
 
@@ -550,6 +551,42 @@ func (s *Store) CASSnapshot(ctx context.Context, leaseKey string, owner OwnerLea
 	return s.WriteSnapshotCAS(ctx, leaseKey, owner, account, mutation)
 }
 
+type manualProxyFence struct {
+	pool, member string
+	generation   int64
+}
+
+// 仅处理下方两条 NOWAIT 查询。未匹配表示输入已失效，行锁争用不能当成失效。
+func manualProxyCheckError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrOutcomeStale
+	}
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) && state.SQLState() == "55P03" {
+		return fmt.Errorf("%w: %w", ErrManualProxyBusy, err)
+	}
+	return err
+}
+
+// 父账户编辑可能先锁子账户再改绑池。复核只取立即可用的共享锁，持有至提交。
+func (f *manualProxyFence) verify(ctx context.Context, tx *sql.Tx, outcome Outcome) error {
+	var one int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM juhe_business.proxy_pools WHERE id=$1 AND enabled FOR SHARE NOWAIT`, f.pool).Scan(&one)
+	if err != nil {
+		return manualProxyCheckError(err)
+	}
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM juhe_business.accounts a
+        JOIN juhe_business.account_proxy_leases l ON l.account_id=a.id AND l.pool_id=a.proxy_pool_id
+        JOIN juhe_business.proxy_pool_members m ON m.pool_id=l.pool_id AND m.proxy_profile_id=l.proxy_profile_id
+        JOIN juhe_business.proxy_profiles p ON p.id=m.proxy_profile_id
+        WHERE a.id=$1 AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL
+          AND a.balance_query_enabled=1 AND a.config_revision=$2 AND a.proxy_pool_id=$3
+          AND l.proxy_profile_id=$4 AND l.generation=$5
+          AND m.enabled AND p.enabled AND btrim(COALESCE(p.test_status,''))<>'failed'
+        FOR SHARE OF a,m,p,l NOWAIT`, outcome.AccountID, outcome.ConfigRevision, f.pool, f.member, f.generation).Scan(&one)
+	return manualProxyCheckError(err)
+}
+
 func (s *Store) AppendOutcome(ctx context.Context, leaseKey string, owner OwnerLease, account AccountLease, outcome Outcome) (bool, error) {
 	if strings.TrimSpace(outcome.OutcomeID) == "" || strings.TrimSpace(outcome.RequestID) == "" || strings.TrimSpace(outcome.AccountID) == "" || outcome.InputVersion < 1 || outcome.ConfigRevision < 1 || outcome.ObservedAt.IsZero() {
 		return false, errors.New("account-balance outcome 缺少幂等或 fence 字段")
@@ -570,6 +607,11 @@ func (s *Store) AppendOutcome(ctx context.Context, leaseKey string, owner OwnerL
 	defer tx.Rollback()
 	if err := verifyLeasesTx(ctx, tx, leaseKey, owner, account, time.Now().UTC()); err != nil {
 		return false, err
+	}
+	if outcome.manualProxy != nil {
+		if err := outcome.manualProxy.verify(ctx, tx, outcome); err != nil {
+			return false, err
+		}
 	}
 	inserted, err := insertBalanceOutcome(ctx, tx, outcome, string(payload))
 	if err != nil {

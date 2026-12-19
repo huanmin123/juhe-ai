@@ -104,7 +104,7 @@ groups:
         # oauth-keepalive-token-refresh、openai-oauth-access-token-refresh）：随
         # 2026-11-30 OAuth 账户退场从 jobs 注册表删除、零运行，历史行同样单调增长。
         # 新增 >=24h 周期任务或退役任务时，同步更新本排除清单。
-        expr: juhe_app_job_stall_minutes_since_success{job_name!~"expired-deleted-account-cleanup|upstream-client-version-refresh|chat-retention-cleanup|xai-grok-usage-refresh|oauth-keepalive-token-refresh|openai-oauth-access-token-refresh"} > 120
+        expr: juhe_app_job_stall_minutes_since_success{job_name!~"expired-deleted-account-cleanup|upstream-client-version-refresh|chat-retention-cleanup|xai-grok-usage-refresh|oauth-keepalive-token-refresh|openai-oauth-access-token-refresh|proxy-pool-health"} > 120
         for: 15m
         labels: {severity: critical, alert_family: app}
         annotations:

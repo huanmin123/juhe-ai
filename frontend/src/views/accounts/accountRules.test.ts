@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import type { AccountListItem } from '@/types/domain'
-import { canCloneAccount, canUseAsTrafficMigrationTarget } from './accountRules'
+import { canCloneAccount, canEditAccount, canSelectAccountForBatch, canUseAsTrafficMigrationTarget } from './accountRules'
+import { useAccountSelectionActions } from './useAccountSelectionActions'
 
 function account(overrides: Partial<AccountListItem>): AccountListItem {
   return {
@@ -24,6 +25,18 @@ function account(overrides: Partial<AccountListItem>): AccountListItem {
     ...overrides
   } as AccountListItem
 }
+
+it('本人列表子账户不可参与桌面与移动端批量选择，仍可单独编辑', () => {
+  const child = account({ id: 'child', familyId: 'fam_test' })
+  const parent = account({ id: 'fam_test', rowType: 'family' })
+  const plain = account({})
+  const selection = useAccountSelectionActions({ accounts: [child, parent, plain] })
+  expect(canEditAccount(child)).toBe(true)
+  expect(canSelectAccountForBatch(child)).toBe(false)
+  expect(selection.rowSelection.value.getCheckboxProps(child).disabled).toBe(true)
+  for (const item of [child, parent, plain]) selection.toggleAccountSelection(item)
+  expect(selection.selectedAccounts.value).toEqual([parent, plain])
+})
 
 describe('canCloneAccount', () => {
   it('普通独立账户按既有权限可克隆', () => {

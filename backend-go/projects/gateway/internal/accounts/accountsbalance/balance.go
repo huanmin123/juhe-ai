@@ -26,7 +26,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -397,9 +396,7 @@ var (
 // (findAccountBalanceManualRefreshCandidateAsync): the manual refresh query
 // keeps disabled/unavailable accounts eligible (the route re-checks the
 // permissions against the summary row) but stays api_key + enabled-only.
-// ProxyPoolID / SourcePoolID 是池绑定识别列（代理池设计 §10.3）：池绑定
-// （自身或 source）账户的查询出口是租约成员；现有手动刷新执行端口不支持
-// 池出口，本查询对池绑定账户显式失败（见 FindBalanceManualRefreshCandidate）。
+// 池绑定候选由手动刷新执行端口只读解析既有租约。
 type BalanceRefreshCandidate struct {
 	ID                  string
 	SystemAccountID     string
@@ -422,10 +419,6 @@ type BalanceRefreshCandidate struct {
 // findAccountBalanceManualRefreshCandidateAsync (the SELECT column set follows
 // the archived Node repository account-balance.repository.ts:315-334, the row
 // mapping :938-971; dispatch_revision is the manual InputVersion fence).
-// 代理池设计 §10.3 既有口径（保持不变）：池绑定（自身 proxy_pool_id 或
-// source 池绑定）账户的手动刷新显式失败（不直连、不写回旧成员结果）——
-// 现有 ManualBalanceRefresher 执行端口不支持池出口，池绑定账户手动刷新
-// 池出口支持另行立项。J2 周期路径（jobs 侧 reader）的池分支不在本包范围。
 func (s *Service) FindBalanceManualRefreshCandidate(ctx context.Context, accountID string) (*BalanceRefreshCandidate, error) {
 	ctx = accountscore.EnsureCtx(ctx)
 	var row BalanceRefreshCandidate
@@ -453,15 +446,6 @@ func (s *Service) FindBalanceManualRefreshCandidate(ctx context.Context, account
 		return nil, err
 	}
 	row.Schedulable = schedulable != 0
-	poolID := strings.TrimSpace(row.ProxyPoolID.String)
-	sourcePoolID := strings.TrimSpace(row.SourcePoolID.String)
-	if poolID != "" || sourcePoolID != "" {
-		bound := poolID
-		if bound == "" {
-			bound = sourcePoolID
-		}
-		return nil, fmt.Errorf("账户绑定代理池（池: %s），余额手动刷新暂不支持池出口执行，已拒绝以避免直连", bound)
-	}
 	return &row, nil
 }
 
@@ -480,8 +464,8 @@ type BalanceManualRefreshOutcome struct {
 // Node 500 shape and the draft test renders the failed-snapshot shape.
 type ManualBalanceRefresher interface {
 	// RefreshManual runs the manual refresh: upstream query + snapshot CAS
-	// commit. Persisted=false with Outcome 'lease_busy' or 'stale' mirrors the
-	// Node 409 branches.
+	// commit. A lost CAS, occupied refresh lease or concurrent proxy edit
+	// yields a 409 without returning the uncommitted snapshot.
 	RefreshManual(ctx context.Context, candidate BalanceRefreshCandidate) (BalanceManualRefreshOutcome, error)
 	// TestDraft runs the non-persisted draft probe (Node
 	// testAccountBalanceCandidate): it always resolves to a snapshot

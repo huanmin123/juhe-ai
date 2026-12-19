@@ -652,7 +652,16 @@ func (s *chainAccountLocks) AcquireRetryLeaseAsync(ctx context.Context, accountI
 		return gatewaydispatch.LockLeaseAcquire{}, err
 	}
 	if affected, _ := result.RowsAffected(); affected == 1 {
-		return gatewaydispatch.LockLeaseAcquire{Allowed: true, WaitMs: maxInt64(0, desiredAt-nowMs), LeaseID: leaseID}, nil
+		lease := gatewaydispatch.LockLeaseAcquire{Allowed: true, WaitMs: maxInt64(0, desiredAt-nowMs), LeaseID: leaseID}
+		// 消费成功时写入的首租期最早从 desiredAt 开始。不能用 SQL 返回的时刻
+		// 推算首租期，否则会把数据库等待算进已获保护的时间。
+		earliestExpiry := desiredAt + chainAccountLockDispatchLeaseDurationMs
+		if deadline, ok := chainAccountLockDeadlineMs(current.deadlineAt); ok && deadline > earliestExpiry {
+			lease.StartRenewal = func(ctx context.Context) func() {
+				return s.startRetryLeaseRenewal(ctx, current, leaseID, earliestExpiry, deadline)
+			}
+		}
+		return lease, nil
 	}
 	return gatewaydispatch.LockLeaseAcquire{Allowed: false, WaitMs: maxInt64(1, desiredAt-nowMs)}, nil
 }

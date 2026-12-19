@@ -243,6 +243,12 @@ describe('SFC 源码级断言：ModelCheckRunDetailDrawer.vue', () => {
     expect(drawerSource).toContain("runScoreDisplay === 'score'")
     expect(drawerSource).toContain('未计分')
     expect(drawerSource).not.toContain('0 / 0')
+    expect(drawerSource).not.toContain('已判定题目未参与扣分')
+    expect(drawerSource).not.toContain('已判定题目仍参与计分')
+    expect(drawerSource).toContain('quizItemExcluded(item)')
+    expect(drawerSource).toContain('quizSkipLabel(quizSummary.value?.skipReason)')
+    expect(drawerSource).toContain('quizUnconfigured(quizSummary.value?.enabled')
+    expect(drawerSource).not.toContain("if (quizNotExecuted.value) return '未配置题库")
   })
 
   it('不得再展示退役 Token/基线/差分/Tokenizer/长上下文指标与协议一致性标签', () => {
@@ -297,6 +303,10 @@ describe('SFC 源码级断言：ModelChecksView.vue 与无目录契约', () => {
   it('终端终态行分数经共享展示判定，无题库输出无质量分说明', () => {
     expect(viewSource).toContain('modelCheckRunScoreText(summary)')
     expect(viewSource).toContain('未配置题库，本次无质量分')
+    expect(viewSource).not.toContain('本题未计分')
+    expect(viewSource).toContain('题库未完整评分')
+    expect(viewSource.indexOf('quizSkipLabel(summary.customQuizSkipReason)')).toBeGreaterThan(0)
+    expect(viewSource.indexOf('quizSkipLabel(summary.customQuizSkipReason)')).toBeLessThan(viewSource.indexOf('} else if (unjudged > 0)'))
   })
 
   it('r6 单档检测：无档位/超时处罚/可信对比残留，结束行展示综合质量分', () => {

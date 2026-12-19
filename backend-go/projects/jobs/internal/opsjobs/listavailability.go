@@ -156,6 +156,8 @@ type RuntimeDependencyProbe interface {
 // OverlayEntry 是并发 overlay 的 dirty 事件。
 type OverlayEntry struct {
 	AccountID       string
+	Generation      int64
+	ClaimToken      string
 	NextReconcileAt *string
 }
 
@@ -166,8 +168,30 @@ type OverlaySnapshot struct {
 	NextReconcileAt    *string
 }
 
+// OverlayReconcileGate 只串行同一对账器从读取到确认的整个过程，
+// 防止并行批次反序写回快照。其他投影工作仍可并行。
+type OverlayReconcileGate struct {
+	once sync.Once
+	busy chan struct{}
+}
+
+func (g *OverlayReconcileGate) AcquireReconcile(ctx context.Context) (func(), error) {
+	g.once.Do(func() { g.busy = make(chan struct{}, 1) })
+	select {
+	case g.busy <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-g.busy
+			return nil, err
+		}
+		return func() { <-g.busy }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // OverlayReconciler 是 Redis overlay 对账 port。
 type OverlayReconciler interface {
+	AcquireReconcile(ctx context.Context) (release func(), err error)
 	ListDirtyEntries(ctx context.Context, limit int) ([]OverlayEntry, error)
 	Acknowledge(ctx context.Context, entries []OverlayEntry) error
 	LoadSnapshots(ctx context.Context, accountIDs []string) ([]OverlaySnapshot, error)
@@ -433,6 +457,9 @@ func runListAvailabilityMaintenanceBatch(ctx context.Context, opts ListAvailabil
 		if opts.Overlays != nil {
 			runtimeOverlayReconciled, err = reconcileRuntimeOverlays(ctx, opts.Overlays)
 			if err != nil {
+				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+					return ListAvailabilityMaintenanceResult{}, err
+				}
 				if markErr := repo.MarkRuntimeDependencyUnavailable(ctx, "account_concurrency_overlay_reconcile_failed", updatedAt); markErr != nil {
 					return ListAvailabilityMaintenanceResult{}, errors.Join(err, markErr)
 				}
@@ -703,6 +730,11 @@ func releaseClaimsForReplay(ctx context.Context, repo ListAvailabilityRepo, clai
 // Redis 只被本后台对账读取；lease release 与硬删除竞态时仅确认可安全证明的
 // tombstone。
 func reconcileRuntimeOverlays(ctx context.Context, overlays OverlayReconciler) (int, error) {
+	release, err := overlays.AcquireReconcile(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	entries, err := overlays.ListDirtyEntries(ctx, listAvailabilityMaxOverlayEntries)
 	if err != nil {
 		return 0, err

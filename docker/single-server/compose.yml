@@ -17,6 +17,8 @@ services:
     image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
     container_name: juhe-ai-postgres
     restart: unless-stopped
+    # 为慢盘上的关停检查点留出时间。首次重建仍须显式以 120 秒宽限停旧容器。
+    stop_grace_period: 120s
     # 安全基线（2026-11-06）：禁止进程通过 setuid/setgid 提权。数据库镜像
     # 的入口仍以 root 启动并降权到 postgres，no-new-privileges 不阻断降权。
     security_opt:

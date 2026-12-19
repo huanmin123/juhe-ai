@@ -88,6 +88,7 @@ type v1DispatchLoop struct {
 	auditCapture      gatewaypreauth.AuditCaptureContext
 	requestSnapshot   gatewaypreauth.UsageRequestSnapshot
 	budgets           requestBudgets
+	foregroundBusy    gatewaydispatch.ForegroundBusyWindow
 	serverRetryBudget *gatewaypreauth.ServerRetryBudget
 	startedAt         int64
 	endpoint          string
@@ -207,13 +208,13 @@ type v1DispatchLoop struct {
 	// beginSpeedFirstCycle）。未冻结时快照返回 ok=false，调用方按 Continue
 	// 处理；T301 起不再从 loop 字段即时投影（闭包不得读主循环可变状态）。
 	speedFirstCycleActive bool
-	// speedFirstCycleExcludedIDs / speedFirstCycleRetryCount /
+	// speedFirstCycleExclusions / speedFirstCycleRetryCount /
 	// speedFirstCycleCommitted 是轮次开始时冻结的闭包只读快照：候选排除集、
 	// 已切号次数、是否已向下游写出（闭包不直接读 streamRetryExcludedAccounts
 	// / speedFirstByteRetryCount / waitCommitState 等主循环可变状态）。
-	speedFirstCycleExcludedIDs map[string]struct{}
-	speedFirstCycleRetryCount  int
-	speedFirstCycleCommitted   bool
+	speedFirstCycleExclusions speedFirstExclusions
+	speedFirstCycleRetryCount int
+	speedFirstCycleCommitted  bool
 	// speedFirstCycleTracker 是轮次开始时冻结的请求级 attempt tracker 指针：
 	// timer 回调的候选评估只读该快照，避免与主循环切组换代写
 	// loop.budgets.tracker 竞争（T301 复审 P2-1）。
@@ -238,6 +239,9 @@ type v1DispatchLoop struct {
 	// 调用前刷新）：upstream.dispatch.failed 耗尽埋点的阶段起点口径仍含引擎内
 	// 候选/排队，但远小于整请求 startedAt 口径；0 表示未记录（回落 startedAt）。
 	roundStartedAtMs int64
+	// 每次 Fetch 返回时保存首次进入锁死族的边界；其余协调状态按轮构造。
+	familyLockFamilyID  string
+	familyLockAccountID string
 	// pendingCodexRecovery 携带 BUG-0289 流内加密上下文恢复的一次性同账户
 	// 重放载荷：settleResponseStreamServerRetry 恢复臂写入，下一轮
 	// newRequestCoordination 注入 RequestBodyOverride / SameAccountRetry /
@@ -279,6 +283,60 @@ func (l *v1DispatchLoop) stopWaitHeartbeat() {
 	}
 }
 
+func (l *v1DispatchLoop) rememberFamilyLock(coordination *gatewaydispatch.RequestCoordinationContext) {
+	if l.familyLockFamilyID == "" && coordination.FamilyLockFamilyID != "" {
+		l.familyLockFamilyID = coordination.FamilyLockFamilyID
+		l.familyLockAccountID = coordination.FamilyLockAccountID
+	}
+}
+
+// 已锁族时只把仍可尝试的同族账户交给引擎，并按同一范围判断是否耗尽。
+func (l *v1DispatchLoop) remainingDispatchAccounts() []gatewaydispatch.AccountCandidate {
+	if l.familyLockFamilyID == "" {
+		return streamRetryDispatchAccounts(l.current.Accounts, l.streamRetryExcludedAccounts)
+	}
+	var remaining []gatewaydispatch.AccountCandidate
+	for i := range l.current.Accounts {
+		account := &l.current.Accounts[i]
+		if _, excluded := l.streamRetryExcludedAccounts[account.ID]; !excluded && account.FamilyID == l.familyLockFamilyID {
+			remaining = append(remaining, *account)
+		}
+	}
+	return remaining
+}
+
+// 速度优先切换先试预占目标，目标耗尽后再按原顺序恢复其余候选。
+func (l *v1DispatchLoop) dispatchAccountsForRound() []gatewaydispatch.AccountCandidate {
+	remaining := l.remainingDispatchAccounts()
+	if l.speedFirstRetryCandidateAccountIds == nil {
+		return remaining
+	}
+	narrowed := make([]gatewaydispatch.AccountCandidate, 0, len(l.speedFirstRetryCandidateAccountIds))
+	for _, account := range remaining {
+		if _, reserved := l.speedFirstRetryCandidateAccountIds[account.ID]; reserved {
+			narrowed = append(narrowed, account)
+		}
+	}
+	return narrowed
+}
+
+func (l *v1DispatchLoop) restoreSpeedFirstWindow(failed, recoverable []string) bool {
+	for _, id := range failed {
+		if l.streamRetryExcludedAccounts == nil {
+			l.streamRetryExcludedAccounts = map[string]struct{}{}
+		}
+		l.streamRetryExcludedAccounts[id] = struct{}{}
+	}
+	l.speedFirstRetryCandidateAccountIds = nil
+	remaining := l.remainingDispatchAccounts()
+	l.auditCapture.AddGatewayMetadata("normal_route_speed_first_reserved_target_exhausted", map[string]any{
+		"failedAccountIds":             failed,
+		"recoverableAccountIds":        recoverable,
+		"remainingCandidateAccountIds": chainAccountIDsOf(remaining),
+	})
+	return len(remaining) > 0
+}
+
 // newRequestCoordination 构造每轮派发的引擎协调上下文（Node routes.ts 主循环
 // 顶部的 coordination 装配）。超时豁免与总时间档位是链面预算好的参数（调度
 // 内核通用化设计 5.2 三轨合一）：压缩豁免以 preflight 单点判定经 wall budget
@@ -292,6 +350,9 @@ func (l *v1DispatchLoop) newRequestCoordination() *gatewaydispatch.RequestCoordi
 		GatewayRequestWallBudget: l.budgets.wall,
 		RouteCoordinationBudget:  l.budgets.coordination,
 		RequestAttemptTracker:    l.budgets.tracker,
+		ForegroundBusy:           &l.foregroundBusy,
+		FamilyLockFamilyID:       l.familyLockFamilyID,
+		FamilyLockAccountID:      l.familyLockAccountID,
 	}
 	coordination.TimeoutsDisabled = l.budgets.wall != nil && l.budgets.wall.Unbounded
 	coordination.TotalTimeLane = speedFirstTotalTimeLaneOf(l.budgets.wall, l.req)
@@ -364,50 +425,13 @@ func (l *v1DispatchLoop) rememberUpstreamAttemptStarted(account gatewaydispatch.
 	}
 }
 
-// regularCompactionWallBudgetOf 把 Unbounded 墙钟预算实例值克隆为常规文本档
-// 墙钟预算（gatewayrouting.DefaultGatewayRequestWallBudgetMs，与 preflight
-// 未豁免文本请求 BudgetMs 缺省同源），从原请求起点起算（已流逝时间照常计入
-// 剩余预算）。Unbounded 是单向置位（gatewayrouting.WithoutLimit 无逆操作，
-// 预算实例无法在链面收回），恢复常规预算只能按 WithoutLimit 的同款值克隆反
-// 向构造；未导出的 now 时钟与观察器随值克隆保留。压缩请求恒为文本 lane，
-// 不涉及 image 档最小预算回填。
-func regularCompactionWallBudgetOf(unbounded *gatewayrouting.GatewayRequestWallBudget) *gatewayrouting.GatewayRequestWallBudget {
-	regular := *unbounded
-	regular.Unbounded = false
-	regular.BudgetMs = gatewayrouting.DefaultGatewayRequestWallBudgetMs
-	regular.DeadlineAtMs = unbounded.RequestAcceptedAtMs + regular.BudgetMs
-	return &regular
-}
-
-// applyCompactionExemptionAccountGate 是预算豁免的服务端账户锚闸（DD2-A1）：
-// 压缩豁免锚从「客户端自述 codexTurn 身份」收窄为「服务端认定的真实上游账
-// 户」。preflight 仍在识别谓词（gatewaycodex compactioncontract path+trigger）
-// 与 codexTurn 辅助条件下授予 Unbounded wall budget（全局唯一授予点，
-// preflight.go compactionTimeoutsDisabled 分支），本闸在 attempt 装配点（每轮
-// coordination 构造并完成候选窗口过滤后、引擎调用前）按本轮有效候选窗口复
-// 核：窗口存在非「真实 codex OAuth 档案」账户时，该 attempt 以常规预算覆盖
-// ——coordination 换常规 wall budget 实例（默认 270s，原请求起点起算）并复
-// 位 TimeoutsDisabled，引擎按常规超时档构造 attempt 预算（首响应/空闲/生命周期
-// 恢复计时）、响应层按 dispatched profile 恢复 read plan，到点掐断；引擎与
-// 链面对 wall budget 的耗尽/钳制判定同点恢复常规语义。
-//
-// 不触碰的面：①真 codex OAuth 账户窗口豁免原样保持（实例、TimeoutsDisabled
-// 与 TotalTimeLane 均不动）；②TotalTimeLane 保持豁免 granted 值——链面
-// speedFirstTotalTimeThresholdMsOf 与引擎共用同一档位判定（同一样本只用一把
-// 尺），总时间是速度优先软观察维度，不属墙钟/attempt 预算；③loop.budgets.wall
-// 保持 preflight 授予的 Unbounded 实例——speedFirstCompactionGateOf 首字压缩
-// 守卫与 keepalive 三重门（compactWaitKeepalive）按请求级豁免口径不变；
-// ④T49 用量压缩标记（preflight 冻结）不受影响。非 Unbounded（非压缩请求、
-// 媒体/桥接等一切常规面）零操作。BUG-0289 恢复重放轮的有效窗口是钉住账户
-// （引擎把候选窗塌缩为 SameAccountRetry.Account，upstreamdispatch.go），闸按
-// 钉住账户判定。空窗口不触发覆盖（引擎按无候选结算，预算无关）。
+// OAuth 账户退场后，所有压缩尝试都恢复首次预检时冻结的有界预算。
+// 仅替换本轮 coordination。保活、用量和速度优先观察仍使用原压缩标记与档位。
 func (l *v1DispatchLoop) applyCompactionExemptionAccountGate(coordination *gatewaydispatch.RequestCoordinationContext, dispatchAccounts []gatewaydispatch.AccountCandidate) {
 	if coordination == nil || l.budgets.wall == nil || !l.budgets.wall.Unbounded {
 		return
 	}
-	// OAuth 账户已整体退场：压缩豁免不再有服务端账户锚，任何候选窗都恢复
-	// 常规墙钟预算，避免无账户可豁免时继续沿用 Unbounded。
-	coordination.GatewayRequestWallBudget = regularCompactionWallBudgetOf(l.budgets.wall)
+	coordination.GatewayRequestWallBudget = l.budgets.wall.RestoreLimit()
 	coordination.TimeoutsDisabled = false
 }
 
@@ -663,18 +687,7 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 		// streamServerRetryExcludedAccountIds) (routes.ts:942): the accounts a
 		// previous response-layer RetryUpstream verdict excluded never re-enter
 		// the candidate window of the current group.
-		dispatchAccounts := streamRetryDispatchAccounts(current.Accounts, l.streamRetryExcludedAccounts)
-		// routes.ts:921-923: a speed-first cutover narrows the window to the
-		// reserved target first.
-		if l.speedFirstRetryCandidateAccountIds != nil {
-			narrowed := make([]gatewaydispatch.AccountCandidate, 0, len(l.speedFirstRetryCandidateAccountIds))
-			for _, account := range dispatchAccounts {
-				if _, reserved := l.speedFirstRetryCandidateAccountIds[account.ID]; reserved {
-					narrowed = append(narrowed, account)
-				}
-			}
-			dispatchAccounts = narrowed
-		}
+		dispatchAccounts := l.dispatchAccountsForRound()
 		// SwitchTarget（切号冻结目标）：本请求一旦有账户完成上游请求构造，所有
 		// 重派窗口（流式重试、速度优先切换、调度错误重派、分组回退）在推进前
 		// 按冻结目标后置过滤；首个候选选择（无冻结目标）不受影响。
@@ -731,6 +744,8 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 			// 避让 tracker 构造；tracker 缺席或探针/诊断流量返回 nil（不记账）。
 			RememberUpstreamAttemptFailure: l.clientIPAccountAvoidanceRememberFunc(current),
 			RequestLane:                    string(current.RequestLane),
+			DownstreamProtocol:             current.ClientStrategy.DownstreamProtocol,
+			ForegroundTargetPinned:         current.InteractionResourceAffinity != nil || l.speedFirstRetryCandidateAccountIds != nil,
 			GroupSchedulingPolicy:          current.GroupSchedulingPolicy,
 			AccountStateMutationEnabled:    current.UsageContext.TrafficSource == gatewayTrafficSource,
 			RequestClientCompatibility:     current.ClientStrategy.RequestClientCompatibility,
@@ -749,6 +764,7 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 			PreAcquiredConcurrency:  speedFirstReservationHandleOf(dispatchReservation),
 			FailedProxyDispatchKeys: l.failedProxyDispatchKeys,
 		})
+		l.rememberFamilyLock(coordination)
 		l.stopCompactSseWaitHeartbeat()
 		// 切号预留所有权收口：预留已在目标账户上占了一个并发槽，只有引擎在
 		// 本轮通过 PreAcquiredConcurrency.TakeForAccount 选中该账户时才把槽
@@ -1118,9 +1134,13 @@ func (l *v1DispatchLoop) settleResponseStreamServerRetry(
 			l.streamRetryExcludedAccounts = map[string]struct{}{}
 		}
 		l.streamRetryExcludedAccounts[accountID] = struct{}{}
+		// 已排除预占目标时，下一轮必须恢复其余同族候选。
+		if l.familyLockFamilyID != "" {
+			l.speedFirstRetryCandidateAccountIds = nil
+		}
 	}
 	l.streamServerRetryCount++
-	remaining := streamRetryDispatchAccounts(current.Accounts, l.streamRetryExcludedAccounts)
+	remaining := l.remainingDispatchAccounts()
 	l.auditCapture.AddGatewayMetadata("stream_server_retry_dispatch", map[string]any{
 		"retryReason":                     handling.RetryReason,
 		"retryCount":                      l.streamServerRetryCount,
@@ -1417,21 +1437,14 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 			"errorMessage": lockHold.Error(),
 		})
 	}
-	// 族级锁死失败闭合（父子账户设计 §16.3）：族内已无可用子账户，本请求
-	// 不跨族、不切后备分组，按既有锁死语义交还客户端重试。
+	// 预占目标单独耗尽不代表整族耗尽。排除已试目标，再恢复同族窗口。
 	var familyLockHold *gatewaydispatch.FamilyLockHoldError
 	if errors.As(dispatchErr, &familyLockHold) {
-		return l.renderClientHandoffWithMetadata(streamServerRetryExhaustedInput{
-			message:        "账户所属族已锁死，族内无可用账户，请客户端重试",
-			retryReason:    "family_lock_hold",
-			errorCode:      gatewaypreauth.GatewayStreamClientRetryErrorCode,
-			usageContext:   l.current.UsageContext,
-			clientStrategy: &l.current.ClientStrategy,
-		}, "family_lock_hold_dispatch_denied", map[string]any{
-			"familyId":     familyLockHold.FamilyID,
-			"accountId":    familyLockHold.AccountID,
-			"errorMessage": familyLockHold.Error(),
-		})
+		if l.speedFirstRetryCandidateAccountIds != nil && !familyLockHold.TerminalUpstreamFailure &&
+			l.restoreSpeedFirstWindow(stringSetKeys(l.speedFirstRetryCandidateAccountIds), nil) {
+			return false
+		}
+		return l.renderFamilyLockHold(familyLockHold.FamilyID, familyLockHold.AccountID, familyLockHold.Error())
 	}
 	var attempt *gatewaydispatch.UpstreamAttemptError
 	if errors.As(dispatchErr, &attempt) {
@@ -1451,23 +1464,8 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 			// routes.ts:1432-1452: a narrowed speed-first window whose target
 			// failed falls back to the full candidate window (failed accounts
 			// excluded); an empty window continues to the fallback below.
-			if l.speedFirstRetryCandidateAccountIds != nil {
-				for _, id := range attempt.FailedAccountIDs {
-					if l.streamRetryExcludedAccounts == nil {
-						l.streamRetryExcludedAccounts = map[string]struct{}{}
-					}
-					l.streamRetryExcludedAccounts[id] = struct{}{}
-				}
-				l.speedFirstRetryCandidateAccountIds = nil
-				remainingSpeedFirstAccounts := streamRetryDispatchAccounts(l.current.Accounts, l.streamRetryExcludedAccounts)
-				l.auditCapture.AddGatewayMetadata("normal_route_speed_first_reserved_target_exhausted", map[string]any{
-					"failedAccountIds":             attempt.FailedAccountIDs,
-					"recoverableAccountIds":        attempt.RecoverableAccountIDs,
-					"remainingCandidateAccountIds": chainAccountIDsOf(remainingSpeedFirstAccounts),
-				})
-				if len(remainingSpeedFirstAccounts) > 0 {
-					return false
-				}
+			if l.speedFirstRetryCandidateAccountIds != nil && l.restoreSpeedFirstWindow(attempt.FailedAccountIDs, attempt.RecoverableAccountIDs) {
+				return false
 			}
 			// Node 1469-1478: try the fallback group before the exhaustion
 			// exit. A switched fallback continues the loop; a completed one
@@ -2254,6 +2252,20 @@ func (l *v1DispatchLoop) exhaustDispatchFailedAccounts(attempt *gatewaydispatch.
 	}
 }
 
+func (l *v1DispatchLoop) renderFamilyLockHold(familyID, accountID, reason string) bool {
+	return l.renderClientHandoffWithMetadata(streamServerRetryExhaustedInput{
+		message:        "账户所属族已锁死，族内无可用账户，请客户端重试",
+		retryReason:    "family_lock_hold",
+		errorCode:      gatewaypreauth.GatewayStreamClientRetryErrorCode,
+		usageContext:   l.current.UsageContext,
+		clientStrategy: &l.current.ClientStrategy,
+	}, "family_lock_hold_dispatch_denied", map[string]any{
+		"familyId":     familyID,
+		"accountId":    accountID,
+		"errorMessage": reason,
+	})
+}
+
 // switchToFallbackGroup mirrors switchToFallbackGroup (routes.ts:570-662).
 func (l *v1DispatchLoop) switchToFallbackGroup(ctx context.Context, reason string) (v1FallbackSwitch, error) {
 	return l.switchToFallbackGroupWithClassification(ctx, reason, superTargetClassificationFromReason(reason))
@@ -2299,6 +2311,12 @@ func (l *v1DispatchLoop) switchToFallbackGroupWithClassification(ctx context.Con
 				return v1FallbackLockHold, nil
 			}
 		}
+	}
+	// 流式重试排空本组时不会再次进入引擎。账户锁检查后、后备预检前
+	// 直接交接，避免跨组或将锁死误计为普通目标耗尽。
+	if l.familyLockFamilyID != "" {
+		l.renderFamilyLockHold(l.familyLockFamilyID, l.familyLockAccountID, "账户所属族已锁死，本次请求不切换到后备分组")
+		return v1FallbackCompleted, nil
 	}
 	if classification != "" {
 		l.trackSuperTargetOutcome(current.UsageContext.GroupID, classification, l.currentMemberSkips(classification))

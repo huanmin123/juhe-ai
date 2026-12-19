@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproxyhealth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
@@ -175,7 +176,7 @@ type softConcurrencyCandidate struct {
 }
 
 // orderAccountsBySoftConcurrency applies the ordinary-group soft threshold.
-// Tier keys (model priority/traffic/fallback/super/priority) stay ahead of
+// Model rank, migration preference and family/child tier keys stay ahead of
 // softBusy, so load-shedding never crosses a dispatch tier; within a tier the
 // owner yields when softBusy and healthy peers come first.
 func (s *AffinityService) orderAccountsBySoftConcurrency(accounts []gatewayruntimecache.OpenAIAccountSecret, binding *SessionBinding, policy *SchedulingPolicyValues, trafficMigrationTargetAccountID string, modelPriority *GatewayAccountModelPriority) []gatewayruntimecache.OpenAIAccountSecret {
@@ -236,7 +237,7 @@ func (s *AffinityService) orderAccountsBySoftConcurrency(accounts []gatewayrunti
 	return ordered
 }
 
-// sessionAffinityOwnerFirstInLayer 报告 owner 是否已是其四元调度层内的首个
+// sessionAffinityOwnerFirstInLayer 报告 owner 是否已是其七元调度层内的首个
 // 候选；用于区分“亲和把 owner 留在本层首位”和跨层候选本就排在前面的情况。
 func sessionAffinityOwnerFirstInLayer(accounts []gatewayruntimecache.OpenAIAccountSecret, ownerID string, modelPriority *GatewayAccountModelPriority) bool {
 	ownerIndex := -1
@@ -252,8 +253,7 @@ func sessionAffinityOwnerFirstInLayer(accounts []gatewayruntimecache.OpenAIAccou
 	owner := accounts[ownerIndex]
 	for index := 0; index < ownerIndex; index++ {
 		peer := accounts[index]
-		if canSessionAffinityPromoteOver(owner, peer, modelPriority) &&
-			canSessionAffinityPromoteOver(peer, owner, modelPriority) {
+		if canSessionAffinityPromoteOver(owner, peer, modelPriority) {
 			return false
 		}
 	}
@@ -276,17 +276,8 @@ func compareSoftConcurrencyCandidates(left softConcurrencyCandidate, right softC
 		}
 		return 1
 	}
-	if fallbackDelta := accountFallbackRank(left.account) - accountFallbackRank(right.account); fallbackDelta != 0 {
-		return sign(fallbackDelta)
-	}
-	if left.account.SuperPriorityEnabled != right.account.SuperPriorityEnabled {
-		if left.account.SuperPriorityEnabled {
-			return -1
-		}
-		return 1
-	}
-	if left.account.Priority != right.account.Priority {
-		return sign(left.account.Priority - right.account.Priority)
+	if delta := gatewayproxyhealth.CompareDispatchPriorityWithinModel(&left.account, &right.account); delta != 0 {
+		return delta
 	}
 	// 同层 latch：健康 owner 优先于更空闲/质量更高的 peer；softBusy 已在前，
 	// owner 达到软阈值时让位。affinityAllowed 必须在 load/quality 之前。
@@ -338,30 +329,10 @@ func sign(value int) int {
 	return 0
 }
 
-// canSessionAffinityPromoteOver mirrors canSessionAffinityPromoteOver.
-// canSessionAffinityPromoteOver mirrors canSessionAffinityPromoteOver with the
-// same-layer latch contract: model priority / super / fallback / priority are
-// the dispatch layer; within the same layer the bound account wins regardless
-// of quality rank or load. Quality is only a successor-selection preference
-// (see the account-affinity latch design), not a promotion blocker.
+// 模型已经排好序。亲和只允许在同一模型档位、族级和子级六键全等时前移。
 func canSessionAffinityPromoteOver(boundAccount gatewayruntimecache.OpenAIAccountSecret, currentAccount gatewayruntimecache.OpenAIAccountSecret, modelPriority *GatewayAccountModelPriority) bool {
-	modelPriorityDelta := CompareGatewayAccountModelPriority(boundAccount.ID, currentAccount.ID, modelPriority)
-	if modelPriorityDelta > 0 {
-		return false
-	}
-	if modelPriorityDelta < 0 {
-		return true
-	}
-	if boundAccount.SuperPriorityEnabled != currentAccount.SuperPriorityEnabled {
-		return false
-	}
-	if boundAccount.FallbackEnabled != currentAccount.FallbackEnabled {
-		return false
-	}
-	if boundAccount.Priority != currentAccount.Priority {
-		return false
-	}
-	return true
+	return CompareGatewayAccountModelPriority(boundAccount.ID, currentAccount.ID, modelPriority) == 0 &&
+		gatewayproxyhealth.CompareDispatchPriorityWithinModel(&boundAccount, &currentAccount) == 0
 }
 
 // orderOpenAIAccountsByTrafficMigrationPreference mirrors

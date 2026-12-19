@@ -186,7 +186,8 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 	requestStageCtx := kernel.Context(r)
 	chainRegisterRequestStageRecorder(traceID, requestStageCtx)
 	defer chainUnregisterRequestStageRecorder(traceID, requestStageCtx)
-	endpoint := gatewaypreauth.RequestEndpoint(req)
+	observationReq := gatewaypreauth.RequestForObservation(req)
+	endpoint := gatewaypreauth.RequestEndpoint(observationReq)
 	requestLane := gatewaypreauth.ResolveOpenAIGatewayRequestLane(req)
 
 	// M5b2 realtime WS 升级面（Realtime 设计 §3）：GET /v1/realtime 短路进
@@ -284,8 +285,8 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 	// capture creation see the parsed body (snapshot body state, capture
 	// rawBody — capture.service.ts addClientRequestPayload reads req.rawBody
 	// once the body middleware has attached it).
-	model, _ := gatewaypreauth.RequestModel(req)
-	stream := gatewaypreauth.RequestStream(req)
+	model, _ := gatewaypreauth.RequestModel(observationReq)
+	stream := gatewaypreauth.RequestStream(observationReq)
 	c.observability.LogRequestStage("request.accepted", map[string]any{
 		"traceId":       traceID,
 		"method":        req.MethodUpper(),
@@ -296,7 +297,7 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 		"stream":        stream,
 	}, "success", c.clock.Now())
 
-	requestSnapshot := usageRequestSnapshotOf(req, traceID)
+	requestSnapshot := usageRequestSnapshotOf(observationReq, traceID)
 	// HTTP 完成观测 subject：链入口 defer 处 complete 一次；audit capture
 	// （http_completed_at / http_duration_ms 的 flush 等待源）与 sink 失败
 	// usage（CompletedAtMs）从同一 subject 读取完成时刻。经请求上下文传递
@@ -306,7 +307,7 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 		r = req.HTTP.WithContext(context.WithValue(req.HTTP.Context(), chainHTTPCompletionKey, httpCompletion))
 		req.HTTP = r
 	}
-	auditCapture := c.newAuditCapture(req, traceID, startedAt, httpCompletion)
+	auditCapture := c.newAuditCapture(observationReq, traceID, startedAt, httpCompletion)
 	// Node finally (routes.ts:2645): an un-finalized capture is canceled at
 	// request end so its active-capture slot is recycled. Idempotent; the
 	// failure paths below may cancel earlier.

@@ -249,6 +249,19 @@ func TestPolicyFirstSemanticBudgetIsTerminal(t *testing.T) {
 	}
 }
 
+func TestPolicyNonStreamObserverStopsTimer(t *testing.T) {
+	budget, err := NewTimeoutBudget(testTimeoutPolicy(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer := newAttemptObserver(budget, false, modelcheckprotocol.ProtocolOpenAIResponses, nil)
+	timer := observer.nonStream
+	observer.stop()
+	if timer == nil || timer.Stop() {
+		t.Fatal("non-stream attempt did not retain and stop its budget timer")
+	}
+}
+
 func TestPolicyNonStreamBudgetIsSharedAcrossAttempts(t *testing.T) {
 	var calls atomic.Int32
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {

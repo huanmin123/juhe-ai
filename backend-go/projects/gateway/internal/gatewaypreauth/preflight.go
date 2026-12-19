@@ -21,6 +21,15 @@ import (
 // runtime cache reads, body state and the gemini interaction affinity reuse
 // the existing Go packages directly.
 
+// 非流式文本在首响应配置之外共用这段时间，排队、重试和换组均不补时。
+const nonStreamTextRetryWindowSeconds = 120
+
+// NonStreamForDispatch 兼顾流式标记和协议策略。Gemini 路径、alt=sse
+// 及 Accept 请求头均可在没有 body.stream 的情况下指定流式响应。
+func NonStreamForDispatch(req *GatewayRequest, downstreamProtocol string) bool {
+	return (downstreamProtocol == "" || downstreamProtocol == "json") && !RequestStream(req)
+}
+
 // PreflightOptions mirrors OpenAIGatewayRequestPreflightOptions.
 type PreflightOptions struct {
 	Identity                   *OpenAIGatewayRequestIdentity
@@ -176,6 +185,16 @@ func (r PreflightResult) IsRouteAction() bool { return r.RouteAction != nil }
 // preflight step).
 func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input PreflightInput) (PreflightResult, error) {
 	req, res, auditCapture, options := input.Req, input.Res, input.AuditCapture, input.Options
+	failureReq := req
+	rejectionPath := responsesRejectionPath(req)
+	if rejectionPath != "" {
+		failureReq = redactedResponsesRequest(req, rejectionPath)
+		input.Endpoint = req.MethodUpper() + " " + rejectionPath
+		input.RequestSnapshot = UsageRequestSnapshot{
+			Method: req.MethodUpper(), Path: rejectionPath, OriginalURL: rejectionPath,
+			TraceID: input.TraceID, ClientIP: input.ClientIP,
+		}
+	}
 	var err error
 	var (
 		gatewaySettings                   *gatewayruntimecache.GatewaySettings
@@ -337,11 +356,15 @@ func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input
 		serverRetryBudget = NewServerRetryBudget(activeGatewaySettings.NoAvailableAccountWaitTimeoutSeconds*1000, s.Clock)
 	}
 	options.ServerRetryBudget = serverRetryBudget
+	nonStreamText := trafficSource == TrafficSourceGateway && requestLane == gatewayproto.LaneText &&
+		NonStreamForDispatch(req, initialClientStrategy.DownstreamProtocol)
 	gatewayRequestWallBudget := options.GatewayRequestWallBudget
 	if gatewayRequestWallBudget == nil {
 		var budgetMs *int64
 		if requestLane == gatewayproto.LaneImage {
 			budgetMs = int64Ptr(activeGatewaySettings.ImageRequestWallTimeoutSeconds * 1000)
+		} else if nonStreamText {
+			budgetMs = int64Ptr((activeGatewaySettings.TextNonStreamFirstResponseTimeoutSeconds + nonStreamTextRetryWindowSeconds) * 1000)
 		}
 		// G19 观测接线收尾：budget precommit_clipped 裁剪观察（进程级槽，
 		// 由 cmd/juhe-ai-gateway wireGatewayObservabilityArms 在 chain 装配
@@ -349,7 +372,6 @@ func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input
 		// 执行，读槽即取当前装配值，未装配时 nil 保持无观察语义）。
 		gatewayRequestWallBudget, err = gatewayrouting.NewGatewayRequestWallBudget(gatewayrouting.GatewayRequestWallBudgetOptions{
 			RequestAcceptedAtMs: input.StartedAt,
-			Unbounded:           compactionTimeoutsDisabled,
 			BudgetMs:            budgetMs,
 		}, RoutingWallBudgetObserverOf())
 		if err != nil {
@@ -413,7 +435,7 @@ func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input
 		return PreflightResult{}, err
 	}
 	if s.sendClientIPErrorCircuitGatewayResponse(ctx, clientIPResponseInput{
-		req: req, res: res, auditCapture: auditCapture,
+		req: failureReq, res: res, auditCapture: auditCapture,
 		usageContext: currentGroupUsageContext("", nil), startedAt: input.StartedAt,
 		circuit: clientIPErrorCircuit, systemAccountID: systemAccountID,
 		apiKeyID: apiKeyID, groupID: groupID, clientIP: gatewayClientIP,
@@ -421,10 +443,14 @@ func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input
 		return PreflightResult{}, nil
 	}
 	if s.Responses != nil && s.RejectUnavailableGatewayAPIKey(UnavailableAPIKeyInput{
-		Req: req, Res: res, AuditCapture: auditCapture,
+		Req: failureReq, Res: res, AuditCapture: auditCapture,
 		UsageContext: currentGroupUsageContext("", nil), StartedAt: input.StartedAt,
 		APIKeyUnavailable: apiKeyUnavailable,
 	}) {
+		return PreflightResult{}, nil
+	}
+	if rejectionPath != "" {
+		s.rejectResponsesMethod(input, failureReq, currentGroupUsageContext("", nil), initialClientStrategy.ClientProfile)
 		return PreflightResult{}, nil
 	}
 	if initialBodyState := req.BodyState(); initialBodyState != nil && initialBodyState.JSONParseStatus == gatewaybody.JSONParseStatusInvalidJSON {
@@ -1080,6 +1106,11 @@ func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input
 	}
 	requestLane = gatewayproto.RequestLane(imagePermissionPreflight.RequestLane)
 	if requestLane == gatewayproto.LaneImage {
+		// 候选模型可能把文本升级为图片。恢复原升级基线，避免文本的长
+		// 首响应配置抬高图片预算。直入图片仍按其自身配置计时。
+		if nonStreamText && !gatewayRequestWallBudget.Unbounded {
+			gatewayRequestWallBudget = gatewayRequestWallBudget.WithDefaultBudget()
+		}
 		gatewayRequestWallBudget, err = gatewayRequestWallBudget.WithMinimumBudgetMs(activeGatewaySettings.ImageRequestWallTimeoutSeconds * 1000)
 		if err != nil {
 			return PreflightResult{}, err
@@ -1087,6 +1118,7 @@ func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input
 		options.GatewayRequestWallBudget = gatewayRequestWallBudget
 		updated := *routePlanSnapshot
 		updated.GatewayRequestWallBudgetMs = gatewayRequestWallBudget.BudgetMs
+		updated.GatewayRequestWallDeadlineAtMs = gatewayRequestWallBudget.DeadlineAtMs
 		updated.FirstByteDeadlineMs = nil
 		updated.RequestPrecommitDeadlineAtMs = gatewayRequestWallBudget.DeadlineAtMs
 		routePlanSnapshot = &updated

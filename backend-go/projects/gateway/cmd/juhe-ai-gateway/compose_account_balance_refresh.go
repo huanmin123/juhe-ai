@@ -42,6 +42,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/providers"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountbalance"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamcatalog"
 	sharedupstreamhttp "github.com/huanminabc/juhe-ai/backend-go-platform/upstreamhttp"
 )
@@ -61,12 +62,13 @@ func (p sharedDBPool) Close() error { return nil }
 
 // gatewayManualBalanceRefresher 实现 accounts.ManualBalanceRefresher。
 type gatewayManualBalanceRefresher struct {
-	db     *sql.DB
-	secret string
-	store  *accountbalance.Store
-	runner *accountbalance.Runner
-	guard  *sharedupstreamhttp.DialGuard
-	now    func() time.Time
+	db           *sql.DB
+	secret       string
+	store        *accountbalance.Store
+	runner       *accountbalance.Runner
+	resolveProxy func(context.Context, string) (proxyresolve.Target, error)
+	guard        *sharedupstreamhttp.DialGuard
+	now          func() time.Time
 }
 
 // gatewayModelCatalogRefresher 实现 accounts.ModelCatalogRefresher。
@@ -135,12 +137,13 @@ func wireInProcessBalanceAndCatalogRefresh(composed *composition, cfg runtimeCon
 	}
 	composed.shutdowns = append(composed.shutdowns, func() { _ = store.Close() })
 	accountStore.SetManualBalanceRefresher(&gatewayManualBalanceRefresher{
-		db:     composed.db,
-		secret: cfg.Secret,
-		store:  store,
-		runner: runner,
-		guard:  urlGuard,
-		now:    time.Now,
+		db:           composed.db,
+		secret:       cfg.Secret,
+		store:        store,
+		runner:       runner,
+		resolveProxy: manualProxyResolver(composed.db, cfg.Secret),
+		guard:        urlGuard,
+		now:          time.Now,
 	})
 	return nil
 }
@@ -217,6 +220,49 @@ func resolveProxyURLEnvelope(ctx context.Context, db *sql.DB, secret, memberProf
 	return &envelope, nil
 }
 
+// The read-only resolver normally treats invalid profiles as unavailable.
+// Keep the original password error separate from a missing lease.
+type manualProxyDecrypter struct {
+	chainProxyPasswordDecrypter
+	err error
+}
+
+func (d *manualProxyDecrypter) DecryptProxyPassword(ctx context.Context, encrypted string) (string, error) {
+	password, err := d.chainProxyPasswordDecrypter.DecryptProxyPassword(ctx, encrypted)
+	d.err = err
+	return password, err
+}
+
+func manualProxyResolver(db *sql.DB, secret string) func(context.Context, string) (proxyresolve.Target, error) {
+	return func(ctx context.Context, id string) (proxyresolve.Target, error) {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if err != nil {
+			return proxyresolve.Target{}, err
+		}
+		defer tx.Rollback()
+		store, err := proxyresolve.NewPostgresStore(tx)
+		if err != nil {
+			return proxyresolve.Target{}, err
+		}
+		decrypter := &manualProxyDecrypter{chainProxyPasswordDecrypter: chainProxyPasswordDecrypter{secret: secret}}
+		resolver, err := proxyresolve.New(proxyresolve.Options{Store: store, Decrypter: decrypter})
+		if err != nil {
+			return proxyresolve.Target{}, err
+		}
+		targets, err := resolver.ResolveBatch(ctx, []string{id})
+		if err != nil {
+			return proxyresolve.Target{}, err
+		}
+		if decrypter.err != nil {
+			return proxyresolve.Target{}, decrypter.err
+		}
+		if err := tx.Commit(); err != nil {
+			return proxyresolve.Target{}, err
+		}
+		return targets[id], nil
+	}
+}
+
 // buildManualInput 把候选行映射成共享执行核心的冻结输入（对齐归档 Node
 // prepareAccountBalanceHandoverInput account-balance-handover.ts:220-269 +
 // balanceCandidatesFromRows account-balance.repository.ts:938-971：
@@ -261,17 +307,6 @@ func (r *gatewayManualBalanceRefresher) buildManualInput(ctx context.Context, ca
 	if status == "" {
 		status = "active"
 	}
-	// 池绑定账户的手动刷新在候选查询门禁已拒绝；此处二次守卫确保池绑定候选
-	// 永远不会走无代理直连执行（池出口手动刷新未实现，见计划 D5 例外条款）。
-	ownPool := strings.TrimSpace(candidate.ProxyPoolID.String)
-	sourcePool := strings.TrimSpace(candidate.SourcePoolID.String)
-	if ownPool != "" || sourcePool != "" {
-		bound := ownPool
-		if bound == "" {
-			bound = sourcePool
-		}
-		return accountbalance.Input{}, fmt.Errorf("账户绑定代理池（池: %s），余额手动刷新暂不支持池出口执行，已拒绝以避免直连", bound)
-	}
 	now := r.now().UTC()
 	input := accountbalance.Input{
 		AccountID:       candidate.ID,
@@ -287,7 +322,7 @@ func (r *gatewayManualBalanceRefresher) buildManualInput(ctx context.Context, ca
 		// （同 jobs buildQueryInput 的直用语义，不重复加密）。
 		// CredentialFingerprint / ConfigJSON 原文随候选行携带：执行核据此打
 		// 快照 inputDigest（BUG-0286），与 J2 周期路径同源同列。无池绑定账户为
-		// 直连，Proxy 恒空（代理池出口不在此执行端口支持范围）。
+		// 直连；有绑定时在返回前冻结租约和代理信封。
 		CredentialFingerprint: candidate.CredentialFingerprint,
 		ConfigJSON:            candidate.ConfigJSON,
 		APIKey:                accountbalance.CredentialEnvelope{Kind: "api_key", Ciphertext: candidate.CredentialsEnvelope},
@@ -297,12 +332,36 @@ func (r *gatewayManualBalanceRefresher) buildManualInput(ctx context.Context, ca
 		// 手动刷新没有 due fence（Node business fence 只约束周期恢复）。
 		NextRefreshAt: nil,
 	}
+	poolID := strings.TrimSpace(candidate.SourcePoolID.String)
+	if poolID == "" {
+		poolID = strings.TrimSpace(candidate.ProxyPoolID.String)
+	}
+	if poolID != "" {
+		if r.resolveProxy == nil {
+			return accountbalance.Input{}, errors.New("余额代理解析器未装配")
+		}
+		target, err := r.resolveProxy(ctx, candidate.ID)
+		if err != nil {
+			return accountbalance.Input{}, err
+		}
+		if !target.Available() || target.Kind != proxyresolve.KindPoolMember || target.PoolID != poolID || target.MemberProfileID == "" || target.Generation < 1 {
+			return accountbalance.Input{}, accounts.ErrBalanceProxyUnavailable
+		}
+		envelope, err := accountbalance.NewCredentialEnvelope(r.secret, "proxy_url", map[string]string{"url": target.URL})
+		if err != nil {
+			return accountbalance.Input{}, err
+		}
+		input.Proxy = &envelope
+		input.ProxyPoolID = target.PoolID
+		input.ProxyMemberProfileID = target.MemberProfileID
+		input.ProxyLeaseGeneration = target.Generation
+	}
 	return input, nil
 }
 
 // RefreshManual 执行一次冻结手动输入并回读该输入的不可变 outcome
 // （Service.RunManual 的进程内等价物，共享核心 accountbalance.Service 的
-// outcome 解析语义：Errors→原样错误、Stale→stale、Skipped→lease_busy）。
+// outcome 解析语义：复核占锁→proxy_busy、其他 Errors→原样错误、Stale→stale、Skipped→lease_busy）。
 func (r *gatewayManualBalanceRefresher) RefreshManual(ctx context.Context, candidate accounts.BalanceRefreshCandidate) (accounts.BalanceManualRefreshOutcome, error) {
 	input, err := r.buildManualInput(ctx, candidate)
 	if err != nil {
@@ -313,6 +372,9 @@ func (r *gatewayManualBalanceRefresher) RefreshManual(ctx context.Context, candi
 		return accounts.BalanceManualRefreshOutcome{}, err
 	}
 	if itemErr, ok := report.Errors[input.AccountID]; ok {
+		if errors.Is(itemErr, accountbalance.ErrManualProxyBusy) {
+			return accounts.BalanceManualRefreshOutcome{Outcome: "proxy_busy"}, nil
+		}
 		return accounts.BalanceManualRefreshOutcome{}, itemErr
 	}
 	if report.Stale > 0 {

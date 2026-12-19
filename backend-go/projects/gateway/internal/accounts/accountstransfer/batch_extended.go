@@ -128,10 +128,8 @@ func buildBatchExtendedUpdate(updates map[string]BatchUpdateField) *ExtendedAcco
 
 // batchFamilyBaselineRejection 返回子账户命中父基线扩展字段的第一条提示
 // （空串 = 无基线字段或非子账户）。文案与单账户 PATCH
-// familyChildBaselineFieldMessage 同源（协议 / 探测开关两类；锁死配置与余额
-// 查询配置按单账户 §6.2 属子账户可编辑字段放行，子账户批量目标边界见待办
-// T382）。错误处理规则覆盖等凭据策略字段的子账户拒绝在批量原生凭据写链入口
-// 执行（batch.go）。
+// familyChildBaselineFieldMessage 同源（协议 / 探测开关两类）。
+// 批量目标准入由 assertLockedAccountsMatchTargets 在进入字段校验前统一处理。
 func batchFamilyBaselineRejection(familyID sql.NullString, extended *ExtendedAccountUpdate) string {
 	if extended == nil {
 		return ""

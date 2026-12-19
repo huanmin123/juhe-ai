@@ -24,6 +24,10 @@ import (
 
 // dispatchSingleAccountInput bundles the mutable engine state.
 type dispatchSingleAccountInput struct {
+	foregroundBusy                       *ForegroundBusyWindow
+	foregroundSuppression                *foregroundSuppressionRound
+	foregroundRecheck                    bool
+	familyLocked                         bool
 	args                                 *FetchFirstAvailableUpstreamArgs
 	coordination                         *RequestCoordinationContext
 	originalAccount                      AccountCandidate
@@ -179,6 +183,9 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		}
 	}
 	if localSuppression.AllSuppressed {
+		if in.foregroundBusy != nil {
+			in.foregroundSuppression.observe(originalAccount.ID, localSuppression.NextRetryAfterMs)
+		}
 		*in.lastAttempt = locallySuppressedAttempt(originalAccount, localSuppression.NextRetryAfterMs)
 		return dispatchResultContinue, nil, nil
 	}
@@ -262,6 +269,9 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		// remainingWaitBudgetMs 原样携带 concurrencyRetryWaitBudgetMs）。
 	} else {
 		requestWaitBudgetMs := *in.concurrencyRetryWaitBudgetMs
+		if in.foregroundRecheck {
+			requestWaitBudgetMs = 0
+		}
 		ownerWaitBudgetMs := int64(0)
 		ownerFixedPollMs := int64(0)
 		if in.args.SessionAffinityOwnerAccountID != "" && originalAccount.ID == in.args.SessionAffinityOwnerAccountID {
@@ -306,7 +316,7 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 				consumeSessionAffinityOwnerWaitBudget(in.sessionAffinityOwnerWaitBudgetMs, waitedMs)
 			}
 			*in.concurrencyRetryWaitBudgetMs = remainingAfterAffinityOwnerWait(*in.concurrencyRetryWaitBudgetMs, waitedMs, in.coordination.ServerRetryBudget)
-		} else {
+		} else if !in.foregroundRecheck {
 			*in.concurrencyRetryWaitBudgetMs = remainingWaitBudgetMs
 		}
 	}
@@ -584,8 +594,8 @@ candidatePass:
 // 4），1.2s 窗追不上槽位周转，
 // 落选请求全部 503 形成持续到积压排空的自持风暴；10s 窗让等待者跨过槽位
 // 周转周期被准入，以排队消化突发（仍受请求墙钟预算扣最终响应预留收口，
-// 非无界队列）。多 key 退役（2026-12-10）收口后等待窗只在
-// runUpstreamAttemptLoop 的 busy 分支消费，注入点从 EngineConfig 字段收口
+// 非无界队列）。普通非流式文本可让位首发按请求共享，其余在候选内消费。
+// 注入点从 EngineConfig 字段收口
 // 为本包级变量（测试直接赋值缩短等待，与原 EngineConfig 字段注入形态等价；
 // Deliberately not env-backed，运维无理由移动生产的 busy 等待节奏）。
 var (
@@ -754,6 +764,11 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 						return attemptLoopExhausted, attemptStopCandidateSkip, nil
 					}
 					preparation = prepared
+					if prepared.Status == gatewayaccounteffects.AttemptPreparationBusy && e.deferForegroundBusy(ctx, &c, *route, prepared) {
+						// 与其他预备期退出共用 RPM 冲正、槽位释放、最终锁门和电路结算。
+						*in.lastAttempt = keyModelUnavailableAttempt(c.account, string(prepared.Status))
+						return attemptLoopExhausted, attemptStopCandidateSkip, nil
+					}
 				}
 				if preparation.Status == gatewayaccounteffects.AttemptPreparationBusy ||
 					preparation.Status == gatewayaccounteffects.AttemptPreparationBlocked {

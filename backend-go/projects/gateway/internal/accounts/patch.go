@@ -172,10 +172,11 @@ type PatchInput struct {
 // familyChildBaselineFieldMessage 返回子账户普通 PATCH 中命中父基线字段的
 // 第一条提示（空串 = 只改子账户专属字段）。
 func familyChildBaselineFieldMessage(input PatchInput) string {
+	_, credentialBaseURL := input.Credentials["base_url"]
 	switch {
 	case input.Name != nil:
 		return "子账户名称由父账户统一生成，不支持修改"
-	case input.BaseURL != nil:
+	case input.BaseURL != nil || (input.CredentialsPresent && credentialBaseURL):
 		return "子账户 Base URL 由父账户统一维护，请编辑父账户"
 	case input.ProtocolsPresent || input.TestProtocol != nil:
 		return "子账户协议配置由父账户统一维护，请编辑父账户"
@@ -567,6 +568,12 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 	if row.familyID.Valid && !allowFamilyBaseline {
 		if message := familyChildBaselineFieldMessage(input); message != "" {
 			return nil, &ValidationError{Message: message, Code: "family_baseline_field_rejected"}
+		}
+		// 在任何成员写入之前锁父行，与新增成员、父编辑保持同一锁序。
+		if _, hasKey := input.Credentials["api_key"]; input.CredentialsPresent && hasKey {
+			if _, _, err := s.loadFamilyForMemberWrite(ctx, tx, row.familyID.String, access); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// 归档 patchAccountFailureStateInTransaction（account-management-patch
@@ -1393,6 +1400,11 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 				return nil, err
 			}
 			fingerprint := accountCredentialFingerprint(source)
+			if row.familyID.Valid && apiKeyMembershipChanged {
+				if err := s.checkFamilyMemberKey(ctx, tx, row.familyID.String, row.id, fingerprint); err != nil {
+					return nil, err
+				}
+			}
 			addChange("credentials", "已设置", "已变更")
 			sets = append(sets, "credentials_encrypted = ?", "credential_fingerprint = ?", "credential_mask = ?")
 			setArgs = append(setArgs, sealed, fingerprint, MaskSecret(source))

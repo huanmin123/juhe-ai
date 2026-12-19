@@ -32,6 +32,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaysession"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/advisorylock"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
 
 // degradedPortWarns dedupes the once-per-port degradation logs.
@@ -194,20 +195,12 @@ type accountConcurrencyTracker interface {
 	ConsumeRPM(ctx context.Context, accountID string, rpmLimit int) (bool, int, int64, error)
 }
 
-// redisAccountConcurrencySlotTTL 是 Redis 并发槽的租约时长（槽集合中成员的
-// score = 到期时刻）。正常请求结束时 Release 立即 ZREM；进程崩溃、release
-// RPC 超时、acquire EVAL at-most-once 等异常窗口由租约到期自动回收，不再依赖
-// 6h 键级泄漏兜底。取值覆盖单请求墙钟上限（默认 270s，媒体/长流留足余量）；
-// realtime 长连接在 WS ping 周期调用 slot.Refresh 续租。
-const redisAccountConcurrencySlotTTL = 30 * time.Minute
-
-// redisAccountConcurrencyAutoRefreshInterval / Max 是普通 HTTP 请求的槽自动
-// 续租节奏：租约 30m，每 20m 续一次，最多 12 次（约 4h）；覆盖图片 attempt
-// 默认 1h 上限与常规长流。超过该时长的已提交 SSE 不再由后台续租（realtime
-// 由 WS ping 单独续租），槽到期后少计并发，作为已知边界登记。
+// 每个在途槽代表所属实例的一份心跳。失联后由 Redis 租约收回，不扫描或删除
+// 其他实例的槽。普通 HTTP 继续覆盖旧版的 4h30m 长流，Realtime 另有 WS ping。
 const (
-	redisAccountConcurrencyAutoRefreshInterval = 20 * time.Minute
-	redisAccountConcurrencyAutoRefreshMax      = 12
+	redisAccountConcurrencySlotTTL             = 90 * time.Second
+	redisAccountConcurrencyAutoRefreshInterval = 20 * time.Second
+	redisAccountConcurrencyAutoRefreshMax      = int((4*time.Hour + 30*time.Minute) / redisAccountConcurrencyAutoRefreshInterval)
 )
 
 // chainConcurrencyStore adapts the account concurrency tracker onto the
@@ -215,14 +208,36 @@ const (
 // total/lane/RPM counters are shared across gateway replicas; tests and
 // chain-disabled compositions keep the memory driver.
 type chainConcurrencyStore struct {
-	tracker accountConcurrencyTracker
+	tracker        accountConcurrencyTracker
+	lifetime       context.Context
+	stopHeartbeats context.CancelFunc
 }
 
 // T161：组合根必须同时实现 RPM 逐次消费端口，避免同一并发槽内的重试少计。
 var _ gatewaydispatch.AccountRPMConsumer = (*chainConcurrencyStore)(nil)
 
 func newChainConcurrencyStore(tracker accountConcurrencyTracker) *chainConcurrencyStore {
-	return &chainConcurrencyStore{tracker: tracker}
+	lifetime, cancel := context.WithCancel(context.Background())
+	return &chainConcurrencyStore{tracker: tracker, lifetime: lifetime, stopHeartbeats: cancel}
+}
+
+// 不能绑定到派发尝试的 ctx：预占和响应接管可能比一次派发活得更久。
+func (s *chainConcurrencyStore) heartbeat(stop <-chan struct{}, refresh func() bool) {
+	defer safego.Recover("juhe-ai-gateway.accountConcurrencyHeartbeat")
+	ticker := time.NewTicker(redisAccountConcurrencyAutoRefreshInterval)
+	defer ticker.Stop()
+	for range redisAccountConcurrencyAutoRefreshMax {
+		select {
+		case <-ticker.C:
+			if !refresh() {
+				return
+			}
+		case <-stop:
+			return
+		case <-s.lifetime.Done():
+			return
+		}
+	}
 }
 
 // chainAccountConcurrencyReader adapts the same tracker onto the management-list
@@ -297,7 +312,7 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 		if err != nil {
 			// EVAL 单次往返的 at-most-once 窗口：脚本可能已在 Redis 生效而
 			// 客户端只拿到超时/断连错误，此槽没有 Release 闭包可归还；槽集合
-			// 的 30m 租约会在到期后自动回收，无需对账。记录 WARN 以便定位。
+			// 的 90s 租约会在到期后自动回收，无需对账。记录 WARN 以便定位。
 			slog.Warn("account concurrency Redis acquire failed; slot lease will recover",
 				"accountId", accountID, "lane", options.Lane, "error", err)
 			return gatewaydispatch.ConcurrencySlot{}, err
@@ -327,18 +342,27 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 
 	// refreshSlot 续租当前槽：realtime WS ping 与普通 HTTP 长请求自动续租
 	// 共用。槽已被释放或租约过期时 Refresh 返回 false，不复活。
-	refreshSlot := func() {
-		if !isRedis || tokenCopy == "" {
-			return
+	stopAutoRefresh := make(chan struct{})
+	refreshSlot := func() bool {
+		if !isRedis || tokenCopy == "" || s.lifetime.Err() != nil {
+			return false
 		}
-		refreshCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		select {
+		case <-stopAutoRefresh:
+			return false
+		default:
+		}
+		refreshCtx, cancel := context.WithTimeout(s.lifetime, 3*time.Second)
 		defer cancel()
 		refreshed, err := redisTracker.RefreshAccountConcurrency(refreshCtx, accountIDCopy, laneCopy, tokenCopy,
 			redisAccountConcurrencySlotTTL.Milliseconds())
 		if err != nil {
+			if s.lifetime.Err() != nil {
+				return false
+			}
 			slog.Warn("account concurrency Redis refresh failed; slot lease will recover",
 				"accountId", accountIDCopy, "lane", laneCopy, "error", err)
-			return
+			return true // Redis 短暂不可用时仍按原节拍重试，过期判断在脚本内。
 		}
 		if !refreshed {
 			// Redis 重启/槽被清理；会话仍在跑但不再计入并发（宁可少计，
@@ -346,26 +370,11 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 			slog.Warn("account concurrency Redis slot missing on refresh",
 				"accountId", accountIDCopy, "lane", laneCopy)
 		}
+		return refreshed
 	}
-	slot.Refresh = refreshSlot
-
-	stopAutoRefresh := make(chan struct{})
+	slot.Refresh = func() { refreshSlot() }
 	if isRedis {
-		// 普通 HTTP 请求的后台续租：租约 30m，每 20m 续一次，最多 12 次。
-		// release 时关闭；进程崩溃/漏释放时 goroutine 随最大次数自然退出，
-		// 槽租约到期回收，不会无限续命。
-		go func() {
-			ticker := time.NewTicker(redisAccountConcurrencyAutoRefreshInterval)
-			defer ticker.Stop()
-			for tick := 0; tick < redisAccountConcurrencyAutoRefreshMax; tick++ {
-				select {
-				case <-ticker.C:
-					refreshSlot()
-				case <-stopAutoRefresh:
-					return
-				}
-			}
-		}()
+		go s.heartbeat(stopAutoRefresh, refreshSlot)
 	}
 	// 三种释放按槽互斥，并停止自动续租。
 	var stopAutoRefreshOnce sync.Once

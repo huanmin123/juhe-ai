@@ -124,6 +124,7 @@ func (r *w7dFailingListRepo) ReleaseForReplay(ctx context.Context, input ListAva
 
 // w7dBrokenOverlays 全方法可注入错误的 overlay 对账桩。
 type w7dBrokenOverlays struct {
+	OverlayReconcileGate
 	entries        []OverlayEntry
 	existing       map[string]struct{}
 	snapshots      []OverlaySnapshot

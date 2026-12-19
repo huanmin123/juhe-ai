@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestJ2CandidateQueriesPreserveDueRecoveryAndFirstProbeShapes(t *testing.T) {
@@ -120,6 +121,24 @@ func TestJ2DirectInputSupportsNodeProxyTypes(t *testing.T) {
 			if !strings.HasPrefix(string(plain), `{"url":"socks5h://`) {
 				t.Fatalf("legacy socks5 profile must use Node-compatible remote DNS: %s", plain)
 			}
+		}
+	}
+}
+
+func TestJ2CursorKeysetParameters(t *testing.T) {
+	now := time.Now().UTC()
+	cursor := candidateCursor{id: "last", next: "2026-12-19T00:00:00Z"}
+	for _, kind := range []candidateReadKind{candidateReadDue, candidateReadFirstProbe, candidateReadRecovery} {
+		query, args := cursor.page(kind, now, 40)
+		if kind == candidateReadRecovery {
+			if !strings.Contains(query, "AND a.id > $2 ORDER BY a.id ASC LIMIT $1") || len(args) != 2 || args[0] != 40 || args[1] != cursor.id {
+				t.Fatalf("recovery cursor: %s %v", query, args)
+			}
+		} else if !strings.Contains(query, "AND (a.balance_query_next_refresh_at,a.id) > ($3,$4) ORDER BY a.balance_query_next_refresh_at ASC,a.id ASC LIMIT $2") || len(args) != 4 || args[0] != now || args[1] != 40 || args[2] != cursor.next || args[3] != cursor.id {
+			t.Fatalf("scheduled cursor: %s %v", query, args)
+		}
+		if first, _ := (candidateCursor{}).page(kind, now, 40); first != j2CandidateSQL(kind) {
+			t.Fatal("first page changed")
 		}
 	}
 }

@@ -536,6 +536,9 @@ func (r *Runner) persistInput(ctx context.Context, leaseKey string, owner OwnerL
 	next := now.Add(schedulejitter.Delay(time.Duration(intervalMinutes) * time.Minute))
 	outcome := Outcome{OutcomeID: OutcomeIDForInput(input), RequestID: RequestIDForInput(input), AccountID: input.AccountID, InputVersion: input.InputVersion, ConfigRevision: input.ConfigRevision, Trigger: input.Trigger, ObservedAt: now, Snapshot: snapshot, Adapter: query.Adapter, NextRefreshAt: &next, ErrorCode: query.ErrorCode, ErrorMessage: query.ErrorMessage}
 	outcome.SystemAccountID = input.SystemAccountID
+	if input.Trigger == TriggerManual && input.ProxyPoolID != "" {
+		outcome.manualProxy = &manualProxyFence{pool: input.ProxyPoolID, member: input.ProxyMemberProfileID, generation: input.ProxyLeaseGeneration}
+	}
 	if found {
 		outcome.ExpectedSnapshotInput = prior.InputVersion
 		outcome.ExpectedSnapshotConfig = prior.ConfigRevision
@@ -577,7 +580,11 @@ func (r *Runner) persistInput(ctx context.Context, leaseKey string, owner OwnerL
 func OutcomeIDForInput(input Input) string { return newBalanceID("outcome", inputIdentitySeed(input)) }
 func RequestIDForInput(input Input) string { return newBalanceID("request", inputIdentitySeed(input)) }
 func inputIdentitySeed(input Input) string {
-	return fmt.Sprintf("%s\n%d\n%d\n%s\n%s", input.AccountID, input.InputVersion, input.ConfigRevision, input.Trigger, input.IssuedAt.UTC().Format(time.RFC3339Nano))
+	seed := fmt.Sprintf("%s\n%d\n%d\n%s\n%s", input.AccountID, input.InputVersion, input.ConfigRevision, input.Trigger, input.IssuedAt.UTC().Format(time.RFC3339Nano))
+	if input.Trigger == TriggerManual && input.ProxyPoolID != "" {
+		seed += fmt.Sprintf("\n%s\n%s\n%d", input.ProxyPoolID, input.ProxyMemberProfileID, input.ProxyLeaseGeneration)
+	}
+	return seed
 }
 
 // ApplyManualQueryResult maps one direct query result onto the manual-trigger

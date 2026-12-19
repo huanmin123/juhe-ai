@@ -191,6 +191,7 @@ func TestT161RPMCountsSameAccountRetries(t *testing.T) {
 func TestT161RPMBusyRefundDoesNotConsumeRPM(t *testing.T) {
 	server, outbound := countUpstream(t, http.StatusInternalServerError)
 	engine, driver, _ := newTestEngine(t)
+	engine.KeyModelStore = &busyForegroundStore{KeyModelRuntimeStore: engine.KeyModelStore}
 	engine.KeyModel = &fakeKeyModelAdmission{statuses: map[string][]gatewayaccounteffects.AttemptPreparationStatus{
 		"a-1": {gatewayaccounteffects.AttemptPreparationBusy},
 	}}

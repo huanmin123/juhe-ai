@@ -829,6 +829,8 @@ type LockLeaseAcquire struct {
 	Allowed bool
 	LeaseID string
 	WaitMs  int64
+	// 仅在预约已消费并且实际需要长等待时启动，停止责任随发送租约移交。
+	StartRenewal func(context.Context) func()
 }
 
 // AccountLocks mirrors storage/account-lock.repository.ts consumed surface.
@@ -846,8 +848,9 @@ type AccountLocks interface {
 
 // AccountLockRetryLease mirrors { accountId, leaseId }.
 type AccountLockRetryLease struct {
-	AccountID string
-	LeaseID   string
+	AccountID   string
+	LeaseID     string
+	stopRenewal func()
 }
 
 // ReleaseRetryLeaseInput mirrors releaseAccountLockRetryLeaseAsync's input.

@@ -126,10 +126,14 @@ speed-first 切号预留槽在预留（`TryAcquireAsync`）时与其他占槽一
 
 - 键：`juhe-ai:<ns>:gateway-account-concurrency:account-concurrency:<accountID>:slots`（总集合）与 `...:slots:<lane>`（lane 集合），均为 ZSET；member = `<lane>:<token>`，score = 槽租约到期毫秒。
 - 当前并发 = 清理过期成员后的 `ZCARD`；acquire 在同一 Lua 内先 `ZREMRANGEBYSCORE -inf now` 再校验上限并 `ZADD`；release = `ZREM`（幂等，重复释放/超时重试不会产生负计数）。引擎判定「未真实出站」的释放走同一 EVAL 内的 `ZREM` + 窗口校验 + 有界减 1（T303②，§4.3），超时重试的二次 EVAL 因 `ZREM removed = 0` 不重复退还。
-- 槽租约 30 分钟（覆盖单请求墙钟上限并留余量）；普通 HTTP 请求在 acquire 后每 20 分钟自动续租一次（最多 12 次≈4h，覆盖图片 attempt 默认 1h 上限与常规长流）；realtime 长连接在 WS ping（20s）周期调用 `Refresh` 续租。进程崩溃、release 丢失、acquire 结果不确定等窗口均在租约到期后自动回收。超过 4h 的已提交 SSE 不再由后台续租，槽到期后该请求不再计入并发（只少计、不泄漏），作为已知边界。
+- 新 Redis 槽的租约为 90 秒，从 Redis 最后一次接受占槽或心跳起算。每个 Gateway 进程的 tracker 启动时分配随机实例标识，写入不透明槽 token。实例只为自己仍在使用的槽每 20 秒续租，普通 HTTP 自动续租覆盖至少 4.5 小时，Realtime 另保留 WS ping 续租。请求结束即停止心跳并按原规则释放，主监听有界排空后关闭该实例的心跳。重启不扫描、不批删其他槽。已发出的续租可能在进程退出后才执行。
+- 普通心跳与 Realtime 异步槽续租都在各自协程内捕获并记录 panic。异常只结束该次协程，释放和关停不等待它，未再续租的槽按原租约到期。
+- 生产槽的过期检查、占用和续租使用 Redis 脚本执行时的 `TIME`，过期或已释放的槽不能复活，乱序续租不能缩短到期时间。失去心跳的新槽到期后不再占用准入容量。连续断联或进程暂停达到租期、普通请求超出自动续租覆盖时长时，仍在运行的请求可能少计。旧 30 分钟槽按原到期时间退出，不缩短共用总键和车道键的 TTL。RPM 窗口及时钟不变。
 - 空 lane 读语义：`CurrentAccountConcurrency(accountID, "")` 与 `LoadAccountCurrentConcurrencyByID` 返回账户总量；`LoadAccountCurrentConcurrencyByLane` 传具体 lane 时返回该 lane 集合大小。
 - 键级 TTL = 租约 + 5m 宽限，只用于空闲账户整体回收；不再作为泄漏兜底，也不会被持续流量无限续期。
-- jobs 投影读面（`OverlayRedisStore.LoadSnapshots` / `OverlayConcurrencySource`）读同一 ZSET：先清理过期成员再 `ZCARD`，键 PTTL 作为 `next_reconcile_at`。
+- jobs 投影读面（`OverlayRedisStore.LoadSnapshots` / `OverlayConcurrencySource`）使用同一 Redis 时钟清理过期成员后取 `ZCARD`，最早有效槽到期和键 TTL 中的较早者作为下一次对账的排序提示。同代快照在确认前到期也要排队重查，旧代确认不得覆盖新变化。投影沿用批次轮询，90 秒只约束新槽的准入计数。
+- 单活 jobs 的同一对账器将读取 dirty、取快照、写 PG、确认这一段串行执行，等待可取消，异常退出释放占用。其他投影工作仍并行。每条记录携带读取时的代次和认领号，确认时逐账户消费匹配的认领号，再按原代次判断是否可更新或移除 dirty。过期、被替换或重复的确认均不改队列，未确认的记录可立即重新认领。失效账户和活跃账户可分批确认。
+- 对账在 dirty 同一 Redis 命名空间内使用 `account-concurrency-projection-claims` HASH 临时记录各账户的最新认领号，整键空闲 5 分钟后过期。认领号由随机请求前缀和 Lua 每次实际认领时取得的独立序号组成，防止连接重试重放相同的读取和确认，误删已清空后重建的同代记录。`account-concurrency-projection-claim-sequence` 每个域仅有一个常驻整数，空闲时不重置，避免重用序号。它不含账户内容，不作为准入、计费或 PG 业务事实。旧版回滚可忽略这两个键。
 - RPM 仍在同账户 HASH（`rpm_bucket`/`rpm_count`，TTL 120s），acquire 时清理旧实现的 `total/text/image/realtime` 并发字段。
 - 发布/回滚约束：gateway 与 jobs 必须同批发布、同批回滚，禁止新旧二进制混跑（旧 gateway 只写/读旧 HASH `total`，新 gateway 只写/读 ZSET；混跑会各自少计）。回滚窗口内并发计数从头累积（短期可能放宽硬并发），RPM 与调度正确性不受影响。
 
@@ -262,5 +266,5 @@ RPM 耗尽与并发耗尽同属「本地容量不可用」：
 
 - 固定窗口在分钟边界可能出现短时双倍突发（例如 10:59:59 用满 60 次、11:00:00 再用 60 次）；上游仍可能在边界返回 429，走既有错误策略。**2026-12-03 观察窗到期复核（W49）**：近 24h 生产 429 共 131 次，其中 `acc_5d17298e766c8dc3` 83 次（70 次集中在每小时 :55–:04，呈小时边界聚集），其余账户合计 48 次分散；未发现跨账户按分钟边界的系统性双倍突发。裁决：**保持固定窗，不升级双桶加权滑动窗口**；该账户的小时边界聚集按账户自身流量形态跟踪，若后续出现跨账户系统性边界 429 再另行立项。
 - 占槽后未出站的少见跳过路径会消耗 1 次 RPM（保守，不超配额）。
-- 生产已装配 Redis tracker（共享 runtime-state client）；跨实例 acquire/ConsumeRPM/release 由 `chain_concurrency_redis_test.go` 与真实 dev Redis 外部用例覆盖。并发槽为 30m 租约的 ZSET 槽集合（§4.5），release 为幂等 `ZREM`；RPM 的 `ConsumeRPM` 只延长不足 2 个窗口的 TTL，与并发槽租约互不影响。
+- 生产已装配 Redis tracker（共享 runtime-state client）；跨实例 acquire/ConsumeRPM/release 由 `chain_concurrency_redis_test.go` 与真实 dev Redis 外部用例覆盖。并发槽为 90 秒租约的 ZSET 槽集合（§4.5），release 为幂等 `ZREM`；RPM 的 `ConsumeRPM` 只延长不足 2 个窗口的 TTL，与并发槽租约互不影响。
 - 授权实例的列表 `rpmCurrent` 按来源账户读；现有 `currentConcurrency` 叠加仍按行 ID，二者口径差异在本批不改动 `concurrency` 历史行为。

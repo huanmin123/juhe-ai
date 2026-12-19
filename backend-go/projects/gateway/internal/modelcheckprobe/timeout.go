@@ -163,7 +163,7 @@ type attemptObserver struct {
 func newAttemptObserver(budget *TimeoutBudget, stream bool, protocol modelcheckprotocol.Protocol, cancel context.CancelFunc) *attemptObserver {
 	observer := &attemptObserver{budget: budget, stream: stream, protocol: protocol, cancel: cancel}
 	if !stream {
-		observer.addTimer(budget.RemainingNonStream(time.Now()), TimeoutPhaseNonStream)
+		observer.nonStream = observer.addTimer(budget.RemainingNonStream(time.Now()), TimeoutPhaseNonStream)
 		return observer
 	}
 	if !budget.FirstByteSeen() {

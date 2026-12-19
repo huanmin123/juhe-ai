@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,6 +21,34 @@ type PostgresDirectInputReader struct {
 	secret string
 	ttl    time.Duration
 	now    func() time.Time
+	scans  [candidateReadRecovery + 1]struct {
+		sync.Mutex
+		cursor candidateCursor
+	}
+}
+
+type candidateCursor struct {
+	next, id string
+}
+
+// Keep the keyset predicate identical to the existing ORDER BY, including
+// the original text representation of next_refresh_at and the ID tie-break.
+func (cursor candidateCursor) page(kind candidateReadKind, now time.Time, limit int) (string, []any) {
+	query := j2CandidateSQL(kind)
+	args := []any{now, limit}
+	if kind == candidateReadRecovery {
+		args = []any{limit}
+	}
+	if cursor.id == "" {
+		return query, args
+	}
+	after := " AND (a.balance_query_next_refresh_at,a.id) > ($3,$4)"
+	if kind == candidateReadRecovery {
+		after = " AND a.id > $2"
+	} else {
+		args = append(args, cursor.next)
+	}
+	return strings.Replace(query, " ORDER BY ", after+" ORDER BY ", 1), append(args, cursor.id)
 }
 
 func NewPostgresDirectInputReader(db *sql.DB, secret string, ttl time.Duration, now func() time.Time) (*PostgresDirectInputReader, error) {
@@ -95,6 +124,13 @@ func (r *PostgresDirectInputReader) load(ctx context.Context, limit int, kind ca
 	if limit < 1 || limit > 5096 {
 		return nil, errors.New("J2 direct input limit 必须在 1..5096")
 	}
+	var cursor candidateCursor
+	if !byID {
+		scan := &r.scans[kind]
+		scan.Lock()
+		defer scan.Unlock()
+		cursor = scan.cursor
+	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, err
@@ -104,7 +140,6 @@ func (r *PostgresDirectInputReader) load(ctx context.Context, limit int, kind ca
 		return nil, err
 	}
 	now := r.now().UTC()
-	query := j2CandidateSQL(kind)
 	// Keep scanning past malformed rows. The legacy Node reader scans bounded
 	// pages, so a bad credential/config/proxy cannot starve later due work.
 	scanLimit := limit * 4
@@ -114,7 +149,7 @@ func (r *PostgresDirectInputReader) load(ctx context.Context, limit int, kind ca
 	if scanLimit > 5096 {
 		scanLimit = 5096
 	}
-	args := []any{now, scanLimit}
+	query, args := cursor.page(kind, now, scanLimit)
 	if byID {
 		query = j2CandidateByIDSQL(kind)
 		if len(ids) != 1 || strings.TrimSpace(ids[0]) == "" {
@@ -124,33 +159,56 @@ func (r *PostgresDirectInputReader) load(ctx context.Context, limit int, kind ca
 		if kind == candidateReadFirstProbe {
 			args = append(args, now)
 		}
-	} else if kind == candidateReadRecovery {
-		args = []any{scanLimit}
 	}
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("读取 J2 PG 候选失败: %w", err)
-	}
-	defer rows.Close()
 	result := make([]Candidate, 0, limit)
-	for rows.Next() {
-		candidate, err := r.scanCandidate(rows, now)
+	for {
+		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
-			// Keep a malformed account from starving every later due row.  The
-			// rejection is observable and never converted into a direct request.
-			slog.Default().Warn("J2 跳过无效 PG 候选", "error", err)
-			continue
+			return nil, fmt.Errorf("读取 J2 PG 候选失败: %w", err)
 		}
-		result = append(result, candidate)
-		if len(result) >= limit {
+		checked := 0
+		for rows.Next() {
+			checked++
+			candidate, err := r.scanCandidate(rows, now, &cursor)
+			if err != nil {
+				if cursor.id == "" {
+					rows.Close()
+					return nil, err
+				}
+				slog.Default().Warn("J2 跳过无效 PG 候选", "error", err)
+				continue
+			}
+			result = append(result, candidate)
+			if len(result) >= limit {
+				break
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		// Only an empty suffix needs a second query. A short, completely
+		// consumed page wraps on the next call; never skip an unread tail.
+		if byID {
 			break
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+		if checked == 0 && cursor.id != "" {
+			cursor = candidateCursor{}
+			query, args = cursor.page(kind, now, scanLimit)
+			continue
+		}
+		if checked < scanLimit && len(result) < limit {
+			cursor = candidateCursor{}
+		}
+		break
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	if !byID {
+		r.scans[kind].cursor = cursor
 	}
 	return result, nil
 }
@@ -173,7 +231,7 @@ func (r *PostgresDirectInputReader) decodeCandidateCredential(accountID, credent
 	return credential, nil
 }
 
-func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time) (Candidate, error) {
+func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time, cursor *candidateCursor) (Candidate, error) {
 	var id, systemID, provider, status, credentials, configJSON, fingerprint sql.NullString
 	var revision, dispatch int64
 	var schedulable, enabled sql.NullInt64
@@ -181,10 +239,12 @@ func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time)
 	var proxyPoolID, leaseMemberID, leaseType, leaseHost, leaseUser, leasePassword, leaseTestStatus sql.NullString
 	var leasePort sql.NullInt64
 	var poolEnabled, leaseEnabled, leaseMemberEnabled sql.NullBool
+	*cursor = candidateCursor{}
 	if err := rows.Scan(&id, &systemID, &revision, &dispatch, &provider, &status, &schedulable, &enabled, &configJSON, &next, &credentials, &fingerprint,
 		&proxyPoolID, &poolEnabled, &leaseMemberID, &leaseType, &leaseHost, &leasePort, &leaseUser, &leasePassword, &leaseEnabled, &leaseTestStatus, &leaseMemberEnabled); err != nil {
 		return Candidate{}, fmt.Errorf("解码 J2 PG 候选失败: %w", err)
 	}
+	*cursor = candidateCursor{id: id.String, next: next.String}
 	if !id.Valid || !systemID.Valid || !credentials.Valid {
 		return Candidate{}, errors.New("J2 PG 候选缺少账户、system account 或凭据")
 	}

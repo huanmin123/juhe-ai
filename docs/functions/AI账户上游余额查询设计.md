@@ -184,7 +184,7 @@ interface AccountBalanceAdapterDriver {
 
 通用请求约束：
 
-- 使用物理账户现有 Base URL、当前单一 API Key 和有效代理目标：无绑定 = 直连；绑定 `proxyPoolId` 时（代理池设计 §10.3），手动查询（除下述显式拒绝例外）、首次自动探测、上线全量扫描和周期刷新都必须使用共享解析器读取当前固化租约成员并以其 URL 出站；无有效租约、池停用或成员不可分配时该账户查询失败并记录原因，不直连、不使用旧成员结果写回。余额输入身份摘要 v3 包含 `proxyPoolId` + 有效成员档案 ID，租约迁移视为不同输入并重置刷新代次；授权实例按 source 池/租约键解析。账户仅支持绑池或空，直接代理旧分支已清理。
+- 使用物理账户现有 Base URL、当前单一 API Key 和有效代理目标：无绑定 = 直连；绑定 `proxyPoolId` 时（代理池设计 §10.3），手动查询、首次自动探测、上线全量扫描和周期刷新都必须使用共享解析器读取当前固化租约成员并以其 URL 出站；无有效租约、池停用或成员不可分配时该账户查询失败并记录原因，不直连、不使用旧成员结果写回。余额输入身份摘要 v3 包含 `proxyPoolId` + 有效成员档案 ID，租约迁移视为不同输入并重置刷新代次；授权实例按 source 池/租约键解析。账户仅支持绑池或空，直接代理旧分支已清理。
 - 仅发送 `GET`，一次内置适配识别共享最长 15 秒总 deadline，禁止重定向，响应体上限 256 KiB；不能把每个候选适配器各自放大为 15 秒。
 - 15 秒是手动刷新、草稿测试、首次自动探测、上线扫描和周期刷新共用的单账户总预算，不新增用户配置项；后台刷新仍保持单轮最多 100 个、并发 4、同账户 30 秒租约，避免慢上游把任务放大为无界等待。
 - 自定义路径必须是以 `/` 开头的相对路径；解析后必须与账户 Base URL 同源。
@@ -231,6 +231,7 @@ One API、New API、OneHub、DoneHub 和 Veloera 的当前源码将 API Key 不�
 
 1. 按索引读取状态可用、启用余额查询、非授权实例、至少一个 API Key 的到期物理账户，worker 单轮总容量为 12 个，其中包含自愈预留名额。
 2. 每轮固定为自愈保留 4 个名额，再用剩余容量处理正常到期账户。自愈补充“活动、可调度、已开启但刷新时间为空”的账户，包括历史版本留下的 `unsupported` 停止计划；候选扫描使用进程内游标按有界页轮转（历史双方言时期 SQLite 与 PostgreSQL 各自执行，现行为 PostgreSQL 单形态）。扫描页大于本轮返回容量时，游标只推进到本轮最后一个实际检查或消费的账户，不能跳到尚未消费的页末；只有整页消费完成后才允许页末 wrap。
+   周期到期和首次探测分别按刷新时间与账户 ID、恢复按账户 ID 维护三个独立的进程内游标。每次有界读取，坏行同样推进，读至末尾后回绕。只读事务成功提交才更新游标，按 ID 读取不使用或改变游标。
 3. 到期账户按 `next_refresh_after ASC, account_id ASC` 稳定排序。
 4. 以小并发执行查询；自动和手动查询复用现有 `background_job_leases`，以 `account-balance:<accountId>` 为租约 key、30 秒为租期，保证跨进程同一账户同一时刻只有一个查询。
 5. 成功、临时失败、确定性失败和 `unsupported` 都写当前快照并按用户配置周期安排下次刷新；余额结果永远不改变账户状态、可调度性或用户开关。
@@ -239,11 +240,13 @@ One API、New API、OneHub、DoneHub 和 Veloera 的当前源码将 API Key 不�
 
 账户停用或时间计划当前不可用时不领取。重新启用后，若账户表中的 `balance_query_next_refresh_at` 已到期则下一轮立即刷新。worker 重启不丢任务，因为到期时间持久化在账户表中；快照只记录展示状态与最近结果。
 
+J2 周期推进、首次探测意图推进或清除、探测成功开启查询，均在独立的业务库短事务中先取 `AccountListDirty`（7001001），再按各自原有围栏更新 `accounts`，与健康投影保持同一锁序。触发器仍在同一事务内标脏。事务局部 `lock_timeout=2s` 对序列化锁和后续行锁的每次等待都生效。超时回滚并保留 `55P03` 错误，只有正常执行且围栏未命中才返回零行。周期刷新仍先提交 jobs 库 outcome，再推进业务库到期时间。
+
 go-only 形态下，J2 周期余额刷新（jobs 进程 `shared/platform/accountbalance` 服务）在每轮已结算 outcome 后都把该账户的 `balance_query_next_refresh_at` 推进为下一轮刷新时间，与上文第 5 条“成功、临时失败、确定性失败和 `unsupported` 都写当前快照并按用户配置周期安排下次刷新”一致：成功（`fresh`/`unlimited`）与失败（临时失败、连续失败达到阈值后的 `failed`、`unsupported`）结果均按账户余额配置的刷新周期（缺省 5 分钟）加统一的逐轮随机偏移窗口推进，与 `juhe_jobs.account_balance_snapshots.next_refresh_at` 同源同值，失败账户按配置周期等待下一轮而不是按扫描节奏高频重试；上游未返回（transport 失败转为临时诊断）同样结算为 outcome 并推进，仅本地输入/解密错误未产生 outcome 时不推进。写回以 `config_revision` 加候选冻结时的到期值作 fence（自愈账户到期值为 `NULL`，对应 `IS NULL` fence），fence 未命中（期间被手动刷新或配置修改抢先调度）只跳过本次推进，不算失败。更新该列会命中 `accounts` 上的语句级触发器并置可用性 dirty 标记，这是依赖该列做失效检测的设计内行为。首次自动探测的到期推进仍由自动探测使能链负责，手动刷新的到期调度仍由管理端刷新接口负责，两者不走该推进路径。已知排除类：读侧候选扫描只接受 RFC3339 文本（毫秒截断 UTC），历史使能链在 PG 分支曾以原生时间绑定写入 PG 渲染文本，此类非 RFC3339 存量值会被读侧永久跳过——账户不进入"探针→推进"闭环，需按问题-0196 遗留 #4 做格式核查/回填后方可享受周期推进。
 
 go-only 投影与执行落点（2026-09-27；原「多 Key 执行落点」表述已随 2026-12-10 多 key 退役收口为单 Key）：J2 每轮已结算快照落在 `juhe_jobs.account_balance_snapshots`，由 jobs wired job `account-balance-stats-projection`（每分钟、独立 lane、全量 UPSERT、幂等）投影到 `juhe_stats.account_usage_snapshots`（kind='relay_balance'），列集合与冲突键对齐既有 stats 契约，`configRevision` 取 J2 行 `config_revision` 列——第 6 节"账户列表接口按当前页账户 ID 批量加载 relay_balance 快照"与余额明细接口都以该表为读端；gateway 列表投影在 `ListPage` 水合阶段按页批量读取并按 `BalanceSnapshotMatchesConfiguration`（启用 + 余额输入身份摘要匹配，见下段）决定是否携带 `balanceSnapshot`。2026-10-07 起（BUG-0286）判据改为余额输入身份摘要：J2 执行核（`ExecuteAccountBalanceQuery`，周期/首探/自动探测/手动刷新共用入口）在快照负载落 `inputDigest = BalanceInputDigest(provider_code, credential_fingerprint, balance_query_config_json 列原文, 凭据逻辑身份, proxyPoolID, proxyMemberProfileID)`（v3 六参数，规范串 `"v3"` 加 6 段 `\x1f` 连接后取 sha256 前 8 字节 hex）——凭据逻辑身份 = `CredentialBalanceIdentity`（解密凭据提取 `base_url` 与账户唯一 `api_key`；原 `EffectiveAPIKeys` 有效 Key 全池口径随多 key 退役收口），`proxyPoolID` 取账户自身池绑定（授权实例取 source 池，实例自身池不参与），`proxyMemberProfileID` 取当前 `account_proxy_leases` 有效租约成员（租约键 = source account 或账户自身；无池绑定两段均为空串 = 直连）；gateway 读端对账户当前列值现算同一摘要并要求相等（读端 SELECT 扩 `credentials_encrypted`/`proxy_pool_id` 及 source 池与有效租约成员，bridge 闭包解密后同一函数提取，单行解密失败该账户摘要空串 = 不显示快照并留痕）；投影白名单透传该字段。原「configRevision 相等 + `next_refresh_after` 毫秒相等或双空」判据被替换——config_revision 是全账户级版本，任何编辑（改名/备注/状态等非余额字段）都会推进并打断余额显示直到下一轮刷新，next_refresh 毫秒相等则把每个刷新周期边界的投影滞后（≤1 分钟）变成显示空洞；输入身份判据下非余额相关编辑不再打断显示，换 Key /改 base_url/改适配器配置/换绑代理池/租约迁移成员仍立即失效并在下一轮查询（≤5 分钟）自愈（代理档案行内编辑不失效——账户行与租约成员未动，与原判据覆盖面对称），旧形状快照（无 inputDigest 或旧 v2 等旧算法摘要）按不匹配处理随下一轮写入自愈。运行态围栏类 config_revision 用途（派发 CAS、probe fencing、冷却守卫等）不受影响，owner 视图输出 `balanceQueryEnabled/balanceQueryNextRefreshAt/balanceSnapshot`，授权视图不返回（原 `keyBalances` 逐 Key 明细剥离规则随多 key 退役删除）。单 Key 执行面落地在共享核心 `ExecuteAccountBalanceQuery`，周期刷新、首次探测、手动刷新与草稿测试统一经该入口。
 
-J2 租约互斥模型（2026-11-01 手动刷新互斥粒度下沉）：`juhe_jobs.account_balance_owner_leases` 的 `lease_key` 参数化为两个 key 空间——周期/首探批次仍用全局 `account-balance-owner` 行（单批次 writer：一轮只允许一个执行端持锁扫描，fence 世代防止旧批次写回，语义不变）；手动刷新按账户使用独立租约行 `account-balance-owner-manual:<accountId>`（TTL 与 gateway 进程内装配一致为 1 分钟），不同账户的手动刷新互不阻挡；该下沉需同时满足 manual trigger、装配 `ManualOwnerLeaseKeyPrefix` 且恰单 input（runner `runInputs` 的 key 推导条件），任一不满足即回落全局 key——jobs 侧 `Service` 装配未设 prefix，其已无生产调用方的 manual HTTP 端点恒走全局 key。同账户并发手动刷新（双管理员/双端）由 manual owner 行自身互斥（同 key 竞争 `Acquire`，无同 owner 重入分支），到不了账户租约；`juhe_jobs.account_balance_account_leases` 账户级租约承担的是**跨 key 空间**互斥（手动与周期/首探同时查同一账户）：仅该账户的刷新返回 409（`lease_busy`），其他账户不受影响。账户租约接管收窄为「`lease_until` 过期即接管，`fence_token+1`」，删除原「或原持有者全局 owner 行失效即接管」分支：该分支按硬编码全局 key 查原持有者的 owner 行，而手动持有者的 owner 行在其他 key 空间、在该全局行中恒不存在，分支会放行任何调用者在其最长 15 秒上游探测中途立即抢锁——参数化后删除该分支是跨 key 空间公平竞争的必要条件。接管时点此前与此后都是账户租约自身的 `lease_until`（原条件 OR 左臂恒在），删除分支同时保证不再抢走「owner 行已过期或不存在但账户租约仍存活」的合法持有者。fence 世代是唯一的旧持有者拦截机制：每次快照/outcome 写入事务先验调用者自己的 owner lease 再验账户租约，owner/fence 不匹配返回 `ErrOwnerLeaseLost`/`ErrAccountLeaseLost`；`ErrOutcomeStale` 是 outcome `request_id` 幂等冲突语义，不参与租约 fence 拒绝；manual 路径上它经快照 CAS 未命中臂可达（取账户租约之前已有更高代次快照落盘时），`request_id` 幂等臂因 manual 输入 `IssuedAt` 每次刷新新鲜生成、RequestID 随之变化而工程不可达。
+J2 租约互斥模型（2026-11-01 手动刷新互斥粒度下沉）：`juhe_jobs.account_balance_owner_leases` 的 `lease_key` 参数化为两个 key 空间——周期/首探批次仍用全局 `account-balance-owner` 行（单批次 writer：一轮只允许一个执行端持锁扫描，fence 世代防止旧批次写回，语义不变）；手动刷新按账户使用独立租约行 `account-balance-owner-manual:<accountId>`（TTL 与 gateway 进程内装配一致为 1 分钟），不同账户的手动刷新互不阻挡；该下沉需同时满足 manual trigger、装配 `ManualOwnerLeaseKeyPrefix` 且恰单 input（runner `runInputs` 的 key 推导条件），任一不满足即回落全局 key——jobs 侧 `Service` 装配未设 prefix，其已无生产调用方的 manual HTTP 端点恒走全局 key。同账户并发手动刷新（双管理员/双端）由 manual owner 行自身互斥（同 key 竞争 `Acquire`，无同 owner 重入分支），到不了账户租约；`juhe_jobs.account_balance_account_leases` 账户级租约承担的是**跨 key 空间**互斥（手动与周期/首探同时查同一账户）：仅该账户的刷新返回 409（`lease_busy`），其他账户不受影响。账户租约接管收窄为「`lease_until` 过期即接管，`fence_token+1`」，删除原「或原持有者全局 owner 行失效即接管」分支：该分支按硬编码全局 key 查原持有者的 owner 行，而手动持有者的 owner 行在其他 key 空间、在该全局行中恒不存在，分支会放行任何调用者在其最长 15 秒上游探测中途立即抢锁——参数化后删除该分支是跨 key 空间公平竞争的必要条件。接管时点此前与此后都是账户租约自身的 `lease_until`（原条件 OR 左臂恒在），删除分支同时保证不再抢走「owner 行已过期或不存在但账户租约仍存活」的合法持有者。fence 世代是唯一的旧持有者拦截机制：每次快照/outcome 写入事务先验调用者自己的 owner lease 再验账户租约，owner/fence 不匹配返回 `ErrOwnerLeaseLost`/`ErrAccountLeaseLost`；`ErrOutcomeStale` 表示 outcome `request_id` 幂等冲突、快照 CAS 未命中或手动刷新时业务池绑定、成员或租约已失效，与 jobs 执行租约丢失分开处理；manual 路径上它经快照 CAS 未命中臂可达（取账户租约之前已有更高代次快照落盘时），`request_id` 幂等臂因 manual 输入 `IssuedAt` 每次刷新新鲜生成、RequestID 随之变化而工程不可达。
 
 首期不引入 Redis 队列、独立任务表、余额专用租约表或余额历史表，只复用现有后台任务租约。多实例部署不在本计划范围；后续真正启用多节点 worker 时再接入现有用户分片方案。
 
@@ -257,7 +260,7 @@ POST /__aisys__/api/accounts/:id/balance/refresh
 
 - 仅物理账户所有者或管理员可调用。
 - 正式刷新不接收临时配置，账户必须已经保存、启用余额查询且为自有物理账户；人工刷新不受账户状态、可调度性或运行态限制。
-- **已知例外（2026-12-18 关系反转后保持）**：池绑定账户（自身 `proxy_pool_id` 或 source `proxy_pool_id`）调用手动刷新时显式拒绝，错误文案为「账户绑定代理池（池: %s），余额手动刷新暂不支持池出口执行，已拒绝以避免直连」；当前路由按内部错误返回 500「服务器内部错误」，不直连、不写快照。后台 J2 周期查询的池出口分支保留；该缺口已登记为 [待办与阻塞事项](../待办与阻塞事项.md) T404（池绑定账户余额手动刷新池出口执行支持），另行立项补齐。
+- **池绑定账户手动刷新**沿用权限、账户级互斥和草稿边界，只读解析既有租约，不补租约。写回复核在同一事务中以 `FOR SHARE NOWAIT` 锁住池及账户、租约、成员和档案至提交。并发编辑占锁时返回 409 提示稍后重试，不判定租约失效，也不写入或回显结果。池或租约不可用时返回 400 业务错误，不发请求。数据库与解密异常按内部错误处理。出站后在写入结果的同一事务中锁定并复核池、账户、成员、档案和租约（含 generation），失效或迁移返回 409 stale，不写结果或快照、不回显旧结果。无绑定账户沿用直连。
 - 请求同步等待外部查询，服务器超时 15 秒；前端图标在请求期间旋转。
 - 同一账户已有查询时返回当前 `refreshing` 状态，不重复发起上游请求。
 - 成功、无限和失败都返回本次查询结果 DTO；只有本地权限或参数错误使用 4xx。
@@ -368,6 +371,7 @@ go-only 补偿路径（jobs `worker_balance_detect`）的意图推进与清除�
 - 新建账户即使请求携带余额开启状态也能正常保存，最终保留 `balanceQueryEnabled=true` 和余额刷新时间，并按账户唯一 Key 查询。
 - 草稿点击“测试查询”时按账户唯一 Key 请求；结果按快照口径展示，口径未知时不伪造总额（原多 Key 草稿逐 Key 请求验收随多 key 退役删除）。
 - 前端隐藏、基础编辑、完整编辑、管理端和直接 API 写入都不能绕过后端的 Key scope、权限和代次校验。
+- 上述三处业务库写入等待 7001001 时，另一事务能以 `FOR UPDATE NOWAIT` 获取目标账户行。超时或围栏冲突均不修改账户和脏标记，成功后账户变更与脏标记一同可见。
 
 ## 12. 非目标
 

@@ -132,15 +132,8 @@ func (s *Store) AddFamilyMember(ctx context.Context, access AccessScope, familyI
 			return struct{}{}, &ValidationError{Message: "一个父账户最多包含 20 个子账户"}
 		}
 		fingerprint := accountCredentialFingerprint(strings.TrimSpace(input.APIKey))
-		var duplicateID string
-		err := tx.QueryRowContext(ctx, s.bind(`SELECT id FROM `+s.table("accounts")+`
-			WHERE family_id = ? AND deleted_at IS NULL AND credential_fingerprint = ?
-			LIMIT 1`), familyID, fingerprint).Scan(&duplicateID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if err := s.checkFamilyMemberKey(ctx, tx, familyID, "", fingerprint); err != nil {
 			return struct{}{}, err
-		}
-		if err == nil {
-			return struct{}{}, &ValidationError{Message: "同一族内 API Key 不能重复"}
 		}
 		childName, nameErr := s.nextFamilyMemberName(ctx, tx, owner, parent.name, memberCount+1)
 		if nameErr != nil {
@@ -181,6 +174,20 @@ func (s *Store) AddFamilyMember(ctx context.Context, access AccessScope, familyI
 		}
 	}
 	return result, nextRevision, nil
+}
+
+// checkFamilyMemberKey 在持有父行锁的事务中执行。新增成员时 excludeID 为空。
+func (s *Store) checkFamilyMemberKey(ctx context.Context, tx *sql.Tx, familyID, excludeID, fingerprint string) error {
+	var duplicate bool
+	if err := tx.QueryRowContext(ctx, s.bind(`SELECT EXISTS (SELECT 1 FROM `+s.table("accounts")+`
+		WHERE family_id = ? AND deleted_at IS NULL AND credential_fingerprint = ? AND id <> ?)`),
+		familyID, fingerprint, excludeID).Scan(&duplicate); err != nil {
+		return err
+	}
+	if duplicate {
+		return &ValidationError{Message: "同一族内 API Key 不能重复"}
+	}
+	return nil
 }
 
 type familyWriteParent struct {

@@ -146,7 +146,7 @@ func TestW14BExportFiltersAndProxyRef(t *testing.T) {
 
 	// 过滤收集：keyword 命中前两个；模型系列前缀（gpt，替代退役 providerCode）
 	// 命中全部 gpt-4o-mini 支持项行；共享池只导出一份池明细，直连代理段恒空。
-	ids, err := env.store.CollectExportIDs(ctx, map[string]any{"keyword": "w14b-e", "modelPrefix": "gpt", "type": "api_key", "status": "active"}, scope)
+	ids, err := env.store.CollectExportIDs(ctx, map[string]any{"keyword": "w14b-e", "modelPrefix": "gpt", "type": "api_key", "status": "active"}, scope, false)
 	if err != nil {
 		t.Fatalf("导出收集应成功：%v", err)
 	}

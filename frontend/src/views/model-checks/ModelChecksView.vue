@@ -173,6 +173,8 @@ import {
   modelCheckQuizJudgedCount,
   modelCheckQuizPassedCount,
   modelCheckQuizState,
+  quizSkipLabel,
+  quizUnconfigured,
   modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
   modelCheckQuizUnjudgedCount,
@@ -1223,19 +1225,17 @@ function modelCheckFinalLine(summary: ModelCheckFinalSummary): { level: ModelChe
           ? `题库测试已执行（${passed}/${judged} 题通过，${summary.score} 分）`
           : '题库测试已执行')
       }
+    } else if (summary.customQuizSkipReason) {
+      parts.push(quizSkipLabel(summary.customQuizSkipReason))
     } else if (unjudged > 0) {
       parts.push(penalized > 0
         ? `题库测试未获得判定（${unjudged} 题未判定：题目失效或请求失败；其中 ${penalized} 题按超时处罚计入未通过）`
         : `题库测试未获得判定（${unjudged} 题未判定：题目失效或请求失败）`)
-    } else if (summary.customQuizSkipReason === 'prior_terminal_failure') {
-      parts.push('题库测试未执行（前序终止）')
-    } else if (summary.customQuizSkipReason === 'not_reached') {
-      parts.push('题库测试未执行（未到达）')
     } else {
       // 旧后端不区分“已到达但未判定”和“未到达”，不得二选一写成确定事实。
       parts.push('题库测试未获得判定（已到达但题目失效/请求失败，或未到达）')
     }
-  } else if (summary.customQuizEnabled === false) {
+  } else if (hasResult && !modelCheckRunScoreAvailable(summary) && quizUnconfigured(summary.customQuizEnabled, composite)) {
     parts.push('未配置题库，本次无质量分')
   }
   const message = runConclusionMessage(summary.message, '', incomplete, summary.level)
@@ -1265,7 +1265,7 @@ function appendModelCheckRunResult(detail: ModelCheckRunDetail): void {
     scoreBasis: composite ? 'composite' : meta.scoreBasis,
     message: detail.message || detail.errorMessage,
     modelCheckUnverified: runModelCheckUnverified(detail.resultSummary, visibleModelCheckChecks(detail.checks ?? [])),
-    customQuizEnabled: quiz?.enabled,
+    customQuizEnabled: quiz?.enabled ?? (modelCheckAuxiliaryScore(detail.resultSummary) ? false : undefined),
     customQuizExecuted: quiz?.executed,
     customQuizJudgedCount: quiz ? modelCheckQuizJudgedCount(quiz) : undefined,
     customQuizPassedCount: quiz ? modelCheckQuizPassedCount(quiz) : undefined,
@@ -1335,7 +1335,7 @@ function handleModelCheckProgress(event: ModelCheckProgressEvent) {
     const terminal = terminalStops
       ? '，检测在此终止'
       : event.terminalFailure === true ? '，该项未完成（检测继续）' : ''
-    const family = event.familyTerminal === true && !event.terminalFailure ? '，题库家族未完整评分（本题未计分）' : ''
+    const family = event.familyTerminal === true && !event.terminalFailure ? '，题库未完整评分' : ''
     const message = translateProbeMessage(event.message)
     const title = event.questionTitle
       ? `${progressItemTitle(event.itemKey, event.itemType)}（${event.questionTitle}）`

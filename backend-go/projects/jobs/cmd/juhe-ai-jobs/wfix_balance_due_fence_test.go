@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/opsjobs"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/advisorylock"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/sqldialect"
 )
 
@@ -218,7 +219,18 @@ func (c *fenceRecorderConn) Prepare(string) (driver.Stmt, error) {
 func (c *fenceRecorderConn) Close() error { return nil }
 
 func (c *fenceRecorderConn) Begin() (driver.Tx, error) {
-	return nil, errors.New("recorder: Begin 不应被调用")
+	c.rec.capture("BEGIN", nil)
+	return c, nil
+}
+
+func (c *fenceRecorderConn) Commit() error {
+	c.rec.capture("COMMIT", nil)
+	return nil
+}
+
+func (c *fenceRecorderConn) Rollback() error {
+	c.rec.capture("ROLLBACK", nil)
+	return nil
 }
 
 func (c *fenceRecorderConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -284,6 +296,21 @@ func fenceRequireText(t *testing.T, haystack, needle, label string) {
 func TestBalancePGDueSQLContract(t *testing.T) {
 	ctx := context.Background()
 	runtime, recorder := newFencePGRuntime(t)
+	offset := 0
+	nextUpdate := func() fenceStatement {
+		t.Helper()
+		steps := recorder.all()[offset:]
+		if len(steps) != 5 || steps[0].query != "BEGIN" || steps[4].query != "COMMIT" {
+			t.Fatalf("余额写回应在独立事务内完成: %+v", steps)
+		}
+		fenceRequireText(t, steps[1].query, "set_config('lock_timeout', '2s', true)", "事务级等待上限")
+		fenceRequireText(t, steps[2].query, "pg_advisory_xact_lock", "更新前首取 dirty 锁")
+		if len(steps[2].args) != 1 || steps[2].args[0] != advisorylock.AccountListDirty {
+			t.Fatalf("dirty 锁键错误: %v", steps[2].args)
+		}
+		offset += len(steps)
+		return steps[3]
+	}
 
 	// CommitDetectionDue：收口（next=nil）。
 	nanoDue := "2026-09-26T15:26:25.690411968Z"
@@ -292,7 +319,7 @@ func TestBalancePGDueSQLContract(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("录制 Commit 失败: %v", err)
 	}
-	statement := recorder.all()[0]
+	statement := nextUpdate()
 	fenceRequireText(t, statement.query, "SET balance_query_next_refresh_at = ?", "Commit SET 子句")
 	fenceRequireText(t, statement.query, "updated_at = ?", "Commit updated_at 写入")
 	fenceRequireText(t, statement.query, "AND balance_query_next_refresh_at::timestamptz = ?::timestamptz", "Commit fence cast")
@@ -317,7 +344,7 @@ func TestBalancePGDueSQLContract(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("录制推进 Commit 失败: %v", err)
 	}
-	statement = recorder.all()[1]
+	statement = nextUpdate()
 	if text, ok := statement.args[0].(string); !ok || text != milliNext {
 		t.Fatalf("推进写入参数必须是预格式化文本 %s，得到 %v", milliNext, statement.args[0])
 	}
@@ -329,7 +356,7 @@ func TestBalancePGDueSQLContract(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("录制 Enable 失败: %v", err)
 	}
-	statement = recorder.all()[2]
+	statement = nextUpdate()
 	fenceRequireText(t, statement.query, " AND balance_query_next_refresh_at::timestamptz = ?::timestamptz", "Enable fence cast")
 	if fenceText, ok := statement.args[5].(string); !ok || fenceText != nanoDue {
 		t.Fatalf("Enable fence 参数必须是围栏原文文本 %s，得到 %v", nanoDue, statement.args[5])
@@ -343,7 +370,7 @@ func TestBalancePGDueSQLContract(t *testing.T) {
 	if _, err := runtime.ListDueCandidates(ctx, 10); err != nil {
 		t.Fatalf("录制候选扫描失败: %v", err)
 	}
-	statement = recorder.all()[3]
+	statement = recorder.all()[offset]
 	fenceRequireText(t, statement.query, "AND balance_query_next_refresh_at::timestamptz <= ?", "List due 过滤 cast")
 	fenceRequireText(t, statement.query, "OR balance_query_next_refresh_at::timestamptz > ?::timestamptz OR (balance_query_next_refresh_at::timestamptz = ?::timestamptz AND id > ?)", "List 游标比较 cast")
 	boundList := sqldialect.BindSQL(statement.query)

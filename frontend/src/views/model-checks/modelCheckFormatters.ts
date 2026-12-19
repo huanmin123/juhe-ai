@@ -234,18 +234,21 @@ export function modelCheckQuizSummary(resultSummary: Record<string, unknown> | u
         }]
       })
     : []
+  const skipReason = modelCheckQuizSkipReason(value)
+  const configuredCount = numberValue(value.configuredCount)
+  const hasQuestions = items.length > 0 || skipReason !== undefined || (configuredCount ?? 0) > 0
   return {
-    enabled: value.enabled === true,
+    enabled: typeof value.enabled === 'boolean' ? value.enabled : hasQuestions ? true : undefined,
     executed: modelCheckQuizExecuted(value, items),
     scoreAvailable: typeof value.scoreAvailable === 'boolean' ? value.scoreAvailable : undefined,
     scoreComplete: typeof value.scoreComplete === 'boolean' ? value.scoreComplete : undefined,
-    configuredCount: numberValue(value.configuredCount),
+    configuredCount,
     judgedCount: numberValue(value.judgedCount),
     passedCount: numberValue(value.passedCount),
     failedCount: numberValue(value.failedCount),
     unjudgedCount: numberValue(value.unjudgedCount) ?? items.filter((item) => item.verdict === 'unavailable').length,
     timeoutPenalizedUnjudgedCount: numberValue(value.timeoutPenalizedUnjudgedCount),
-    skipReason: modelCheckQuizSkipReason(value),
+    skipReason,
     score: value.score === null ? null : numberValue(value.score) ?? null,
     maxScore: numberValue(value.maxScore),
     deduction: numberValue(value.deduction),
@@ -656,6 +659,18 @@ export function modelCheckQuizState(summary: ModelCheckQuizSummary | undefined):
   if (!summary || summary.enabled !== true) return undefined
   if (summary.executed !== true) return summary.items.length ? 'reached_no_verdict' : 'not_reached'
   return modelCheckQuizUnjudgedCount(summary) > 0 ? 'partial' : 'executed'
+}
+
+// 当前综合计分运行只在配置了题库时写题库摘要。旧记录缺键时保留未知。
+export function quizUnconfigured(enabled: boolean | undefined, hasCompositeEvidence: boolean): boolean {
+  return enabled === false || (enabled === undefined && hasCompositeEvidence)
+}
+
+export function quizSkipLabel(reason: ModelCheckQuizSkipReason | undefined): string {
+  if (reason === 'prior_terminal_failure') return '题库测试未执行（前序终止）'
+  if (reason === 'not_reached') return '题库测试未执行（未到达）'
+  if (reason === 'quiz_questions_unavailable') return '配置的题目已失效'
+  return ''
 }
 
 export function modelCheckQuizUnjudgedCount(summary: ModelCheckQuizSummary): number {

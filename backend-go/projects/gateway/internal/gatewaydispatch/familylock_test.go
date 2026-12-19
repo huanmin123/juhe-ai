@@ -62,6 +62,39 @@ func TestFamilyLockAllowsSameFamilySwitch(t *testing.T) {
 	}
 }
 
+// 引擎先返回 HTTP 200，响应层随后判定需要重派。下一轮只能命中同族兄弟，
+// 最终交接的锁定账户仍应是首轮账户。
+func TestFamilyLockAfterResponseHeaders(t *testing.T) {
+	engine, _, firstHits, siblingHits := newLockHoldEngine(t, http.StatusOK)
+	req := newTestRequest(t, `{"model":"gpt-test","stream":true}`)
+	accounts := familyLockAccounts("locked", "locked")
+	first := fastDispatchArgs(t, req, accounts)
+	result, err := engine.FetchFirstAvailableUpstream(context.Background(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = result.Response.Body.Close()
+	result.ReleaseConcurrency()
+	if result.Account.ID != "a-1" || first.RequestCoordination.FamilyLockAccountID != "a-1" || first.RequestCoordination.FamilyLockFamilyID != "locked" {
+		t.Fatal("首轮 200 必须带出原族和首账户")
+	}
+
+	second := fastDispatchArgs(t, req, accounts[1:])
+	second.RequestCoordination.FamilyLockFamilyID = first.RequestCoordination.FamilyLockFamilyID
+	second.RequestCoordination.FamilyLockAccountID = first.RequestCoordination.FamilyLockAccountID
+	result, err = engine.FetchFirstAvailableUpstream(context.Background(), second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = result.Response.Body.Close()
+	result.ReleaseConcurrency()
+	if result.Account.ID != "a-2" || firstHits.Load() != 1 || siblingHits.Load() != 1 ||
+		second.RequestCoordination.FamilyLockAccountID != "a-1" || second.RequestCoordination.FamilyLockFamilyID != "locked" {
+		t.Fatalf("同族重派错误：account=%q firstHits=%d siblingHits=%d lock=%q/%q", result.Account.ID,
+			firstHits.Load(), siblingHits.Load(), second.RequestCoordination.FamilyLockFamilyID, second.RequestCoordination.FamilyLockAccountID)
+	}
+}
+
 // TestFamilyLockSurvivesEngineReentry：族级锁死边界跟随请求 coordination，
 // 同一请求的后续引擎调用不得重新选族；第二次调用只剩其他族候选时必须继续
 // 返回原族 hold，而不是尝试其他族。
@@ -79,12 +112,13 @@ func TestFamilyLockSurvivesEngineReentry(t *testing.T) {
 
 	// 同一请求的第二次引擎调用：候选只剩其他族，仍必须拒绝跨族。
 	secondArgs := fastDispatchArgs(t, req, []AccountCandidate{accounts[1]})
-	secondArgs.RequestCoordination = firstArgs.RequestCoordination
+	secondArgs.RequestCoordination.FamilyLockFamilyID = firstArgs.RequestCoordination.FamilyLockFamilyID
+	secondArgs.RequestCoordination.FamilyLockAccountID = firstArgs.RequestCoordination.FamilyLockAccountID
 	_, err = engine.FetchFirstAvailableUpstream(context.Background(), secondArgs)
 	if !errorsAs(err, &familyHold) {
 		t.Fatalf("重入后仍应返回 FamilyLockHoldError, got %v", err)
 	}
-	if familyHold.FamilyID != "fam_locked" {
+	if familyHold.FamilyID != "fam_locked" || familyHold.AccountID != "a-1" {
 		t.Fatalf("重入后锁死族漂移: %+v", familyHold)
 	}
 	if hits := a2Hits.Load(); hits != 0 {

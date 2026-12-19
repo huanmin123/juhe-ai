@@ -168,10 +168,3 @@ func accountHardConcurrencyLimit(account gatewayruntimecache.OpenAIAccountSecret
 	}
 	return 1
 }
-
-func accountFallbackRank(account gatewayruntimecache.OpenAIAccountSecret) int {
-	if account.FallbackEnabled {
-		return 1
-	}
-	return 0
-}

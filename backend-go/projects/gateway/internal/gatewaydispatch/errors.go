@@ -93,14 +93,14 @@ type AccountLockHoldError struct {
 
 func (e *AccountLockHoldError) Error() string { return e.Message }
 
-// FamilyLockHoldError 表示族级锁死开启且族内已无可用候选：本次请求只允许在
-// 该族子账户之间切换，族内耗尽时失败闭合，不切出该族、也不进入后备分组
-// （父子账户设计 §16.3）。FamilyID 是锁定的族容器，AccountID 是最近一次
-// 尝试的族内账户。
+// FamilyLockHoldError 表示本轮窗口内已无可用的同族候选。AccountID 是首次
+// 锁定的账户。若本轮只试了速度优先预占目标，只有可重放失败才允许恢复
+// 剩余同族窗口；任何情况下都不得跨族、跨组。
 type FamilyLockHoldError struct {
-	FamilyID  string
-	AccountID string
-	Message   string
+	FamilyID                string
+	AccountID               string
+	Message                 string
+	TerminalUpstreamFailure bool
 }
 
 func (e *FamilyLockHoldError) Error() string { return e.Message }

@@ -637,7 +637,8 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 		// ConcurrencyTracker（engine 并发槽与容量忙判定共用同一事实源）。
 		deps.ConcurrencyTracker = gatewayclientip.NewMemoryAccountConcurrency(nil)
 	}
-	engine.Concurrency = newChainConcurrencyStore(deps.ConcurrencyTracker)
+	concurrencyStore := newChainConcurrencyStore(deps.ConcurrencyTracker)
+	engine.Concurrency = concurrencyStore
 	engine.Cache = newChainRuntimeCachePort(deps.Cache)
 	// W4-B（BUG-0175）D-111 API Key 瞬态加载守卫与效果链端口已随多 key
 	// 机制退役删除。
@@ -759,6 +760,8 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	}
 
 	shutdown := func() {
+		// HTTP 已完成有界排空；仅停止本实例的续租，未结束的槽仍按租约到期。
+		concurrencyStore.stopHeartbeats()
 		// 收尾队列先排空再关 recorder（顺序不可换）：recorder 关闭后仍到达的
 		// EnqueueUsageRecord 会走 persistOverflow 直投（chain_usage.go），把
 		// 写盘/落库推迟到停机返回之后——测试侧表现为 t.TempDir 清理与 spool

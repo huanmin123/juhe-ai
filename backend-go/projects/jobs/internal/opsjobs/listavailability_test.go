@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -230,6 +231,7 @@ func (s staticRuntimeProbe) Probe(context.Context) (bool, bool, error) {
 }
 
 type fakeOverlayReconciler struct {
+	OverlayReconcileGate
 	entries             []OverlayEntry
 	existing            map[string]struct{}
 	upserts             []OverlayUpsert
@@ -465,4 +467,96 @@ func TestListAvailabilityOverlayReconcile(t *testing.T) {
 	if repo.markUnavailable[len(repo.markUnavailable)-1] != "account_concurrency_overlay_reconcile_failed" {
 		t.Fatalf("应标记 overlay 对账失败: %+v", repo.markUnavailable)
 	}
+}
+
+type pausedOverlayReconciler struct {
+	fakeOverlayReconciler
+	entered chan struct{}
+	resume  chan struct{}
+	lists   int
+}
+
+func (o *pausedOverlayReconciler) ListDirtyEntries(context.Context, int) ([]OverlayEntry, error) {
+	o.lists++
+	return []OverlayEntry{{AccountID: "live"}}, nil
+}
+
+func (o *pausedOverlayReconciler) UpsertOverlays(ctx context.Context, rows []OverlayUpsert) error {
+	if o.lists == 1 {
+		close(o.entered)
+		<-o.resume
+	}
+	return o.fakeOverlayReconciler.UpsertOverlays(ctx, rows)
+}
+
+func TestOverlayReconcileGate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := &pausedOverlayReconciler{
+			fakeOverlayReconciler: fakeOverlayReconciler{existing: map[string]struct{}{"live": {}}},
+			entered:               make(chan struct{}), resume: make(chan struct{}),
+		}
+		results := make(chan error, 3)
+		run := func(ctx context.Context) {
+			_, err := reconcileRuntimeOverlays(ctx, o)
+			results <- err
+		}
+		go run(t.Context())
+		<-o.entered
+		go run(t.Context())
+		synctest.Wait()
+		waiting, cancel := context.WithCancel(t.Context())
+		go run(waiting)
+		synctest.Wait()
+		cancel()
+		if err := <-results; !errors.Is(err, context.Canceled) {
+			t.Errorf("blocked batch did not respect cancellation: %v", err)
+		}
+		if o.lists != 1 || o.acked != 0 {
+			t.Errorf("batch overtook pending write: lists=%d acks=%d", o.lists, o.acked)
+		}
+		close(o.resume)
+		for range 2 {
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if o.lists != 2 || o.acked != 2 || len(o.upserts) != 2 {
+			t.Fatalf("lists=%d acks=%d writes=%d", o.lists, o.acked, len(o.upserts))
+		}
+	})
+}
+
+type failingOverlayReconciler struct {
+	fakeOverlayReconciler
+	panicOnList bool
+}
+
+func (o *failingOverlayReconciler) ListDirtyEntries(context.Context, int) ([]OverlayEntry, error) {
+	if o.panicOnList {
+		panic("list failure")
+	}
+	return nil, errors.New("list unavailable")
+}
+
+func TestOverlayReconcileGateReleasedAfterFailure(t *testing.T) {
+	o := &failingOverlayReconciler{}
+	if _, err := reconcileRuntimeOverlays(t.Context(), o); err == nil || err.Error() != "list unavailable" {
+		t.Fatalf("missing original error: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	o.panicOnList = true
+	func() {
+		defer func() {
+			if p := recover(); p != "list failure" {
+				t.Fatalf("unexpected panic: %v", p)
+			}
+		}()
+		_, _ = reconcileRuntimeOverlays(ctx, o)
+	}()
+	release, err := o.AcquireReconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
 }

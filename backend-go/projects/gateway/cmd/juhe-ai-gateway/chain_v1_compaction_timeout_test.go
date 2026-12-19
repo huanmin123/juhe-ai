@@ -47,6 +47,41 @@ func unboundedTestWallBudget(t *testing.T) *gatewayrouting.GatewayRequestWallBud
 	return budget
 }
 
+func TestCompactionRestoresFrozenNonStreamWall(t *testing.T) {
+	loop := dd2a1PlainLoop(t, "nonstream_compact")
+	budgetMs := int64(720_000)
+	wall, err := gatewayrouting.NewGatewayRequestWallBudget(gatewayrouting.GatewayRequestWallBudgetOptions{
+		RequestAcceptedAtMs: loop.startedAt, BudgetMs: &budgetMs,
+		Now: func() int64 { return loop.startedAt + 600_000 },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop.budgets.wall = wall.WithoutLimit()
+	coord := loop.newRequestCoordination()
+	loop.applyCompactionExemptionAccountGate(coord, nil)
+	got := coord.GatewayRequestWallBudget
+	if coord.TimeoutsDisabled || got.Unbounded || got.BudgetMs != budgetMs ||
+		got.DeadlineAtMs != wall.DeadlineAtMs || got.RemainingMs(got.Now()) != 120_000 {
+		t.Fatalf("压缩请求必须按受理时刻恢复非流式预算，实际 %+v", got)
+	}
+	if !loop.budgets.wall.Unbounded || coord.TotalTimeLane != gatewaydispatch.TotalTimeLaneExtended {
+		t.Fatal("压缩观察档位必须保持不变")
+	}
+}
+
+func TestV1LoopSharesForegroundBusyWindow(t *testing.T) {
+	loop := newV1TestLoop(t, &recordingFailureSink{})
+	first, next := loop.newRequestCoordination(), loop.newRequestCoordination()
+	if first.ForegroundBusy == nil || first.ForegroundBusy != next.ForegroundBusy {
+		t.Fatal("同一请求重建派发上下文不能重置模型繁忙窗口")
+	}
+	other := newV1TestLoop(t, &recordingFailureSink{})
+	if other.newRequestCoordination().ForegroundBusy == first.ForegroundBusy {
+		t.Fatal("不同请求不应共用模型繁忙窗口")
+	}
+}
+
 // TestV1LoopCoordinationTimeoutsDisabledMirrorsWallBudget：断点 A2——wall budget
 // Unbounded（压缩请求经 preflight WithoutLimit 的实例）→ coordination 的
 // TimeoutsDisabled 置位（设计 5.2 三轨合一后的参数化入参）；有界 / nil wall

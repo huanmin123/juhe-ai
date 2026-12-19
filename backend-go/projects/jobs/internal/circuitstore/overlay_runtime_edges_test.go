@@ -111,8 +111,8 @@ func TestOverlayListDirtyAndAcknowledge(t *testing.T) {
 	if len(entries) != 2 || entries[0].AccountID != "acc-1" || entries[1].AccountID != "acc-2" {
 		t.Fatalf("认领结果不符: %+v", entries)
 	}
-	if store.trackedGeneration("acc-1") != 3 || store.trackedGeneration("acc-2") != 9 {
-		t.Fatalf("认领应暂存 generation: %d %d", store.trackedGeneration("acc-1"), store.trackedGeneration("acc-2"))
+	if entries[0].Generation != 3 || entries[1].Generation != 9 || entries[0].ClaimToken == "" || entries[0].ClaimToken != entries[1].ClaimToken {
+		t.Fatalf("认领应返回各自的代次和本批认领号: %+v", entries)
 	}
 	remaining, _ := server.ZMembers(store.dirtyKey())
 	if len(remaining) != 3 {
@@ -174,11 +174,12 @@ func TestOverlayAcknowledgeKeepsFutureReconcile(t *testing.T) {
 	if _, err := server.ZAdd(store.dirtyKey(), 2, "acc-stale"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ListDirtyEntries(ctx, 10); err != nil {
-		t.Fatal(err)
+	stale, err := store.ListDirtyEntries(ctx, 1)
+	if err != nil || len(stale) != 1 || stale[0].AccountID != "acc-stale" || stale[0].Generation != 20 {
+		t.Fatalf("stale list: %+v %v", stale, err)
 	}
 	server.HSet(store.generationKey(), "acc-stale", "21") // 模拟认领后代次被别处推进
-	if err := store.Acknowledge(ctx, []opsjobs.OverlayEntry{{AccountID: "acc-stale"}}); err != nil {
+	if err := store.Acknowledge(ctx, stale); err != nil {
 		t.Fatal(err)
 	}
 	if remaining, _ := server.ZMembers(store.dirtyKey()); len(remaining) != 2 {
@@ -187,7 +188,7 @@ func TestOverlayAcknowledgeKeepsFutureReconcile(t *testing.T) {
 }
 
 // TestOverlayLoadSnapshots 覆盖 gateway 并发槽集合快照：ZCARD 为当前并发，
-// key PTTL 作为下次对账时间；缺失 key 为零值。
+// 键 TTL 与最早槽到期取早对账；缺失 key 为零值。
 func TestOverlayLoadSnapshots(t *testing.T) {
 	server := miniredis.RunT(t)
 	t.Cleanup(func() { server.Close() })
@@ -197,7 +198,7 @@ func TestOverlayLoadSnapshots(t *testing.T) {
 	ctx := context.Background()
 
 	concurrencyKey := store.concurrencyKey("acc-1")
-	expiry := time.Now().Add(time.Hour).UnixMilli()
+	expiry := base.Add(time.Hour).UnixMilli()
 	if err := store.client.ZAdd(ctx, concurrencyKey, redis.Z{Score: float64(expiry), Member: "text:test"}).Err(); err != nil {
 		t.Fatalf("预置并发槽: %v", err)
 	}
@@ -634,14 +635,14 @@ func TestUniqueRuntimeKeys(t *testing.T) {
 
 // TestOverlayConcurrencySource 覆盖并发读源适配：读 gateway 并发槽集合
 // （DomainConcurrency 域，键名与 gatewayclientip 写面一致），ZCARD 为当前
-// 并发，PTTL 作为下次对账时间。
+// 并发，按最早到期安排下次对账。
 func TestOverlayConcurrencySource(t *testing.T) {
 	server := miniredis.RunT(t)
 	t.Cleanup(func() { server.Close() })
 	base := time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)
 	server.SetTime(base)
 	store := newOverlayStore(t, server)
-	expiry := time.Now().Add(time.Hour).UnixMilli()
+	expiry := base.Add(time.Hour).UnixMilli()
 	for accountID, total := range map[string]int{"acc-1": 1, "acc-2": 2} {
 		key := store.concurrencyKey(accountID)
 		for index := 0; index < total; index++ {
@@ -856,4 +857,112 @@ func TestProbeStateHelpers(t *testing.T) {
 	if ValidProbeOutcome("other") {
 		t.Fatal("未知 outcome 必须拒绝")
 	}
+}
+
+func TestOverlayEarliestLeaseAndOverdueAck(t *testing.T) {
+	server := miniredis.RunT(t)
+	store := newOverlayStore(t, server)
+	ctx := context.Background()
+	const id = "acc-lease"
+	key := store.concurrencyKey(id)
+	now := time.Now().Truncate(time.Millisecond)
+	server.SetTime(now)
+	if err := store.client.ZAdd(ctx, key, redis.Z{Score: float64(now.Add(90 * time.Second).UnixMilli()), Member: "text:short"}, redis.Z{Score: float64(now.Add(30 * time.Minute).UnixMilli()), Member: "text:old"}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	server.SetTTL(key, 35*time.Minute)
+	snapshot := func(count int, wait time.Duration) {
+		t.Helper()
+		items, err := store.LoadSnapshots(ctx, []string{id})
+		if err != nil || len(items) != 1 || items[0].CurrentConcurrency != count || items[0].NextReconcileAt == nil {
+			t.Fatalf("snapshot: %+v %v", items, err)
+		}
+		at, err := time.Parse(time.RFC3339Nano, *items[0].NextReconcileAt)
+		if err != nil || (time.Until(at)-wait).Abs() > 2*time.Second {
+			t.Errorf("recheck in %v want %v (%v)", time.Until(at), wait, err)
+		}
+	}
+	snapshot(2, 90*time.Second)
+	server.SetTime(now.Add(91 * time.Second))
+	server.SetTTL(key, 15*time.Second)
+	snapshot(1, 15*time.Second)
+	server.HSet(store.generationKey(), id, "5")
+	if _, err := server.ZAdd(store.dirtyKey(), 1, id); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := store.ListDirtyEntries(ctx, 1)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("list: %+v %v", entries, err)
+	}
+	past := now.Add(-time.Second).Format(time.RFC3339Nano)
+	entries[0].NextReconcileAt = &past
+	if err := store.Acknowledge(ctx, entries); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := store.ListDirtyEntries(ctx, 1); err != nil || len(next) != 1 || next[0].AccountID != id {
+		t.Fatalf("missed expired lease at ack: %+v %v", next, err)
+	}
+}
+
+func TestOverlayBatchAcknowledgeIsolation(t *testing.T) {
+	server := miniredis.RunT(t)
+	store := newOverlayStore(t, server)
+	ctx := context.Background()
+	const id = "moving"
+	mark := func(generation string) {
+		t.Helper()
+		server.HSet(store.generationKey(), id, generation)
+		if _, err := server.ZAdd(store.dirtyKey(), 1, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func() []opsjobs.OverlayEntry {
+		t.Helper()
+		batch, err := store.ListDirtyEntries(ctx, 10)
+		if err != nil || len(batch) != 1 {
+			t.Fatalf("list: %+v %v", batch, err)
+		}
+		return batch
+	}
+	ack := func(batch []opsjobs.OverlayEntry) {
+		t.Helper()
+		if err := store.Acknowledge(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		if got := server.HGet(store.generationKey(), id); got != want {
+			t.Errorf("generation after ACK = %q, want %q", got, want)
+		}
+		if _, err := server.ZScore(store.dirtyKey(), id); (err == nil) != (want != "") {
+			t.Errorf("dirty membership inconsistent with generation %q: %v", want, err)
+		}
+	}
+	mark("1")
+	old := list()
+	mark("2")
+	current := list()
+	ack(old)
+	check("2")
+	ack(current)
+	check("")
+
+	// ACK 已执行但回包丢失，新槽从同一代次开始后收到了旧 ACK 重试。
+	mark("1")
+	completed := list()
+	ack(completed)
+	check("")
+	mark("1")
+	ack(completed)
+	check("1")
+
+	mark("1")
+	expired := list()
+	server.FastForward(5 * time.Minute)
+	ack(expired)
+	check("1")
+	mark("1")
+	ack(list())
+	check("")
 }

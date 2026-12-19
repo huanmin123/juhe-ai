@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/advisorylock"
 )
 
 // BusinessDueAdvancer 是周期余额刷新已结算 outcome（成功、失败、unsupported）
@@ -81,12 +83,30 @@ WHERE id = $3 AND config_revision = $4
   AND balance_query_enabled = 1
   AND deleted_at IS NULL AND authorization_instance_authorization_id IS NULL
   ` + fence
-	result, err := s.db.ExecContext(ctx, query, args...)
+	return ExecBusinessDueCAS(ctx, s.db, query, args...)
+}
+
+// ExecBusinessDueCAS 为周期推进和首次探测共用一次业务库短事务。
+// accounts 的 UPDATE 触发器也会取 AccountListDirty，必须在行锁前先取该锁，
+// 与健康投影保持同序。锁等待超时按错误返回，只有围栏未命中才返回 false, nil。
+func ExecBusinessDueCAS(ctx context.Context, db *sql.DB, query string, args ...any) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := advisorylock.LockAccountListDirty(ctx, tx); err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return false, err
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	return changed > 0, nil

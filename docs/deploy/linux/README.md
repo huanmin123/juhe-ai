@@ -13,6 +13,7 @@
 ## 1. 适用与边界
 
 - 适用：单机 systemd / 裸进程部署，自备 PostgreSQL 与 Redis。
+- Compose 为 PostgreSQL 配置的 120 秒停止宽限不作用于直跑。自管数据库时在服务管理器核对等效停机预算，维护前备份并导出日志、停写，等待旧实例干净退出，启动后确认数据库健康再恢复写入。强杀或异常退出时中止升级，详见[部署指南 §9](../部署指南.md#9-日常更新与升级)。
 - 不适用：Windows/macOS 直跑（发布包支持，但本文只写 Linux systemd 形态）。
 - 不再支持 SQLite / 内存模式：`--dsn` 是 maintenance 的唯一存储形态，`--driver` / `--paths` 已删除。
 
@@ -194,6 +195,8 @@ systemctl start juhe-ai-gateway juhe-ai-jobs
 - 若 health 监听需要绑 `0.0.0.0`（跨机抓取），gateway 必须设 `JUHE_AI_GATEWAY_HEALTH_ALLOW_NON_LOOPBACK=true`，公网地址仍会被拒绝。
 
 ## 7. 升级门禁与回滚
+
+直跑不经过 `deploy.sh` 的定向备份分支，手工核对目标时也必须先确认 `print-destructive-targets` 成功。历史独立命令 `migrate-account-apikey-split` 在旧列仍存在时继承直绑代理，删列后仅沿用池绑定，不要求额外迁移。
 
 直跑环境的主探测确认协议也要求 gateway 与 jobs 同批切换。先停止旧 gateway 的新请求，确认新版 jobs 已能消费新旧两种格式，再开放新版 gateway 流量。回滚时先停止新版 gateway 投递，保留新版 jobs，确认 `account_health_probe_request_outbox.source_fence` 中含 `key_model_fence` 的待处理行已排空后再切回旧版本。无需新增表列。见[主探测确认约定](../../functions/AI账户主探测与Key模型短屏蔽修复设计.md)。
 

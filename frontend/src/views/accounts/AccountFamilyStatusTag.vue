@@ -1,12 +1,18 @@
 <template>
   <div class="family-status-cell">
-    <a-tooltip :title="tooltip">
+    <a-tooltip :title="presentation.tooltip">
       <StatusTag
         class="family-status-tag"
         :color="availableTone"
         :label="`${availableCount}/${memberCount} 可用`"
       />
     </a-tooltip>
+    <StatusTag
+      v-if="presentation.scheduleLabel"
+      class="family-status-tag"
+      color="blue"
+      :label="presentation.scheduleLabel"
+    />
     <!-- 族级特权带「整族」前缀点名作用维度，与父行“更多”菜单、父编辑“特权”下拉一致。 -->
     <a-tooltip v-if="account.superPriorityEnabled" title="整族超级优先：整族优先于普通族与独立账户">
       <StatusTag class="family-status-tag" color="gold" label="整族超级优先" />
@@ -25,6 +31,7 @@ import { computed } from 'vue'
 
 import StatusTag from '@/components/StatusTag.vue'
 import type { AccountListItem } from '@/types/domain'
+import { accountFamilyStatusPresentation } from './accountStatusPresentation'
 
 const props = defineProps<{
   account: AccountListItem
@@ -37,18 +44,7 @@ const availableTone = computed(() => {
   if (availableCount.value >= memberCount.value) return 'green'
   return 'orange'
 })
-const tooltip = computed(() => {
-  const counts = props.account.statusCounts
-  const base = [`父容器共 ${memberCount.value} 个子账户，当前 ${availableCount.value} 个可调度。`]
-  if (counts) {
-    base.push(
-      `正常 ${counts.active} · 待检查 ${counts.pendingTest} · 临时不可用 ${counts.temporaryUnavailable}`,
-      `异常 ${counts.error} · 停用 ${counts.disabled}`
-    )
-  }
-  base.push('父账户不是调度候选；请求由现有账户级调度直接命中子账户。')
-  return base.join('\n')
-})
+const presentation = computed(() => accountFamilyStatusPresentation(props.account))
 </script>
 
 <style scoped>

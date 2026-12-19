@@ -329,7 +329,7 @@ export interface ModelCheckQuizItem {
   excludedFromScoring?: boolean
   /** 历史只读（r6 起超时处罚退役，新运行不再产出）：超时处罚开启时该题为超时终态、按失败计入已判定题 */
   timeoutPenalized?: boolean
-  /** 题库家族不完整（该题已判定但家族后续终止，未参与质量分） */
+  /** 题库未完整执行，本题的计分状态由 excludedFromScoring 表示 */
   familyTerminal?: boolean
   /** 家族在前序题终止后本题未尝试执行 */
   unattempted?: boolean
@@ -339,7 +339,8 @@ export interface ModelCheckQuizItem {
 // 旧记录（31 分池）保留历史 maxScore/deduction 原值，前端只读兼容展示，不按
 // 新形状伪造缺失字段。
 export interface ModelCheckQuizSummary {
-  enabled: boolean
+  /** 历史缺键且无题目信息时配置状态未知。 */
+  enabled?: boolean
   /** 至少一题获得判定（超时按失败计入的题也算已判定）；旧记录缺失时由 items 派生 */
   executed?: boolean
   /** 是否存在题库质量分（judgedCount>0） */
@@ -541,7 +542,7 @@ export type ModelCheckProgressEvent = {
   terminalFailure?: boolean
   /** terminalFailure 是否真正终止目标套件；token/可信对照项可能为 false */
   terminalStopsRun?: boolean
-  /** 题库家族不完整（该题已判定但家族后续终止，未参与评分）；旧后端缺失 */
+  /** 题库未完整执行，不能据此判断单题是否计分，旧后端缺失 */
   familyTerminal?: boolean
   /** 题库题目标题；itemKey 里的 questionId 不可读时终端用此显示 */
   questionTitle?: string

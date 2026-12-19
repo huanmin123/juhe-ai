@@ -469,6 +469,43 @@ func TestProxyPatchPoolIdsConcurrentWithPoolPatchPG(t *testing.T) {
 	if count := countInt(t, fixture.db, `SELECT COUNT(*) FROM juhe_business.proxy_pool_members WHERE pool_id = 'pool-conc' AND proxy_profile_id = 'target'`); count != 1 {
 		t.Fatalf("profile member missing after pool/profile race: %d", count)
 	}
+
+	// A newly opened profile editor sees the membership. Removing the
+	// member from the pool page must invalidate that editor's full poolIds.
+	var profileRev, poolRev string
+	if err := fixture.db.QueryRow(`SELECT to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM juhe_business.proxy_profiles WHERE id='target'`).Scan(&profileRev); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.db.QueryRow(`SELECT to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM juhe_business.proxy_pools WHERE id='pool-conc'`).Scan(&poolRev); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPatch, server.URL+"/__aisys__/api/proxy-pools/pool-conc", strings.NewReader(`{"expectedUpdatedAt":"`+poolRev+`","members":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("remove member: %d", resp.StatusCode)
+	}
+	stale := proxyInput{HasPoolIDs: true, PoolIDs: []string{"pool-conc"}, ExpectedUpdatedAt: profileRev}
+	if _, err := store.Patch(context.Background(), "target", stale); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale profile: %v", err)
+	}
+	if count := countInt(t, fixture.db, `SELECT count(*) FROM juhe_business.proxy_pool_members WHERE pool_id='pool-conc'`); count != 0 {
+		t.Fatal("stale form restored removed membership")
+	}
+	if _, _, err := poolStore.Delete(context.Background(), "pool-conc"); err != nil {
+		t.Fatal(err)
+	}
+	var missing *PoolNotFoundError
+	if _, err := store.Patch(context.Background(), "target", stale); !errors.As(err, &missing) {
+		t.Fatalf("missing pool must precede CAS: %v", err)
+	}
 }
 
 func TestProxyPatchPoolIdsConcurrentRemoveSamePoolPG(t *testing.T) {

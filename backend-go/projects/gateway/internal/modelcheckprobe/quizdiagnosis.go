@@ -106,6 +106,12 @@ func RunQuizDiagnosis(ctx context.Context, input Suite, timeout time.Duration) (
 	if familyTerminal() {
 		return quizDiagnosisRequestFailed(gradeResult, latencyMs), nil
 	}
+	if !quizJudgeHopUsable(gradeResult) {
+		if strings.TrimSpace(gradeResult.ErrorMessage) == "" {
+			gradeResult.ErrorMessage = "J3b quiz judge hop produced no usable output"
+		}
+		return quizDiagnosisRequestFailed(gradeResult, latencyMs), nil
+	}
 	return parseQuizDiagnosis(question, answerResult.Output, gradeResult, latencyMs), nil
 }
 

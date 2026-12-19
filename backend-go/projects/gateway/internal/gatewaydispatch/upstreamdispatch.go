@@ -183,6 +183,7 @@ type RequestCoordinationContext struct {
 	GatewayRequestWallBudget *gatewayrouting.GatewayRequestWallBudget
 	RouteCoordinationBudget  *gatewayrouting.RouteCoordinationBudget
 	RequestAttemptTracker    *gatewayrouting.GatewayRequestAttemptTracker
+	ForegroundBusy           *ForegroundBusyWindow
 	SameAccountRetry         *SameAccountRetry
 	AccountLockRetryLease    *AccountLockRetryLease
 	// FamilyLockFamilyID / FamilyLockAccountID 是请求级族级锁死边界（父子账户
@@ -521,6 +522,8 @@ type FetchFirstAvailableUpstreamArgs struct {
 	// downstream_closed 不记。
 	RememberUpstreamAttemptFailure func(accountID string, failure gatewayclientip.AccountFailure)
 	RequestLane                    string // default 'text'
+	DownstreamProtocol             string
+	ForegroundTargetPinned         bool // 资源亲和或速度优先锁定的目标
 	GroupSchedulingPolicy          *gatewayruntimecache.GroupSchedulingPolicy
 	AccountStateMutationEnabled    bool
 	RequestClientCompatibility     string
@@ -616,6 +619,9 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 	accountCircuitFailureEvidenceKey := e.gatewayForegroundAccountCircuitFailureEvidenceKey(args.Req, usageContext)
 	automaticAccountStateMutationAllowed := args.AccountStateMutationEnabled && isAccountProbeTrafficSource(usageContext.TrafficSource)
 	accountLockTrafficEnabled := args.AccountStateMutationEnabled && usageContext.TrafficSource == "gateway"
+	busy := e.foregroundWindow(&args, requestLane)
+	var foregroundRetryID string
+	var retryOnlyForeground bool
 
 	var lastAttempt *UpstreamAttempt
 	terminalUpstreamFailure := false
@@ -755,12 +761,22 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 	}
 	var activeAccountLockObservation *AccountLockObservation
 	maxSameAccountRetries := int(minInt64(2, settings.TemporaryUnschedulableRetryAttempts))
+	trackConsumedLease := func(accountID string, acquired LockLeaseAcquire) {
+		lease := &AccountLockRetryLease{AccountID: accountID, LeaseID: acquired.LeaseID}
+		if acquired.StartRenewal != nil && requestLane == "text" && gatewaypreauth.NonStreamForDispatch(args.Req, args.DownstreamProtocol) {
+			lease.stopRenewal = acquired.StartRenewal(signal)
+		}
+		activeAccountLockRetryLease = lease
+	}
 	releaseActiveAccountLockLease := func(scheduleNextRetry bool) error {
 		lease := activeAccountLockRetryLease
 		if lease == nil {
 			return nil
 		}
 		activeAccountLockRetryLease = nil
+		if lease.stopRenewal != nil {
+			lease.stopRenewal()
+		}
 		// 租约释放是清理 IO，不能随请求取消而失效（与 createAccountLockLeaseRelease
 		// 的 WithoutCancel 口径一致；T302 复审 P2-7）。
 		_, err := e.Locks.ReleaseRetryLeaseAsync(context.WithoutCancel(ctx), ReleaseRetryLeaseInput{
@@ -782,6 +798,9 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 		if activeAccountLockRetryLease != nil && activeAccountLockRetryLease.LeaseID == lease.LeaseID {
 			activeAccountLockRetryLease = nil
 		}
+		if lease.stopRenewal != nil {
+			lease.stopRenewal()
+		}
 		return e.Locks.AbandonRetryReservationAsync(ctx, *lease)
 	}
 	createAccountLockLeaseRelease := func() func(scheduleNextRetry bool) bool {
@@ -793,6 +812,9 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 			releaseOnce.Do(func() {
 				if lease == nil {
 					return
+				}
+				if lease.stopRenewal != nil {
+					lease.stopRenewal()
 				}
 				// BUG-0376：释放闭包在链面响应轮出口消费（BUG-0247 统一终态释放
 				// 点；BUG-0377 后上移至响应轮出口——成功路径在租约相关确认
@@ -922,7 +944,7 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 				}
 				lockRetryScheduled = true
 				if lockLease.LeaseID != "" {
-					activeAccountLockRetryLease = &AccountLockRetryLease{AccountID: accountID, LeaseID: lockLease.LeaseID}
+					trackConsumedLease(accountID, lockLease)
 				}
 			}
 			if !lockRetryScheduled {
@@ -984,7 +1006,7 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 						return "", nil
 					}
 					lockRetryScheduled = true
-					activeAccountLockRetryLease = &AccountLockRetryLease{AccountID: accountID, LeaseID: lockLease.LeaseID}
+					trackConsumedLease(accountID, lockLease)
 				}
 			}
 		}
@@ -1069,6 +1091,7 @@ wholePoolRound:
 		//（T317：单一集合，不再维护周期镜像）。
 		capacityLimitFailures = nil
 		rescanSkippedAccountIDs = nil
+		var foregroundSuppression foregroundSuppressionRound
 	segmentLoop:
 		for segIdx := range activeSegments {
 			seg := &activeSegments[segIdx]
@@ -1109,6 +1132,13 @@ wholePoolRound:
 				for _, originalAccount := range roundQueue {
 					if err := throwIfRequestAborted(signal); err != nil {
 						return UpstreamDispatchResult{}, err
+					}
+					if retryOnlyForeground && originalAccount.ID != foregroundRetryID {
+						continue
+					}
+					if busy != nil && busy.contains(originalAccount.ID) {
+						// 未轮到或只读复查仍满，不能在容量重扫中反复取槽。
+						continue
 					}
 					if switchTargetGate != nil && switchTargetGate.Frozen() {
 						if len(switchTargetGate.FilterAccounts([]AccountCandidate{originalAccount})) == 0 {
@@ -1200,6 +1230,10 @@ wholePoolRound:
 					}
 					kind, singleResult, loopErr := e.dispatchSingleAccount(ctx, dispatchSingleAccountInput{
 						args:                                 &args,
+						foregroundBusy:                       busy,
+						foregroundSuppression:                &foregroundSuppression,
+						foregroundRecheck:                    foregroundRetryID == originalAccount.ID,
+						familyLocked:                         lockedFamilyID != "",
 						coordination:                         coordination,
 						originalAccount:                      originalAccount,
 						usageContext:                         &usageContext,
@@ -1328,7 +1362,17 @@ wholePoolRound:
 				"accountIds": rescanSkippedAccountIDs,
 			})
 		}
-		if len(capacityLimitFailures) > 0 {
+		foregroundRetryID, retryOnlyForeground = "", false
+		hasBusy := false
+		if busy != nil && len(busy.pending) > 0 && lockedFamilyID == "" && requestAttemptTracker.RealOutboundAttempts() == 0 {
+			// 切组未成时本轮可能没有新候选，保留原暂忙归因。
+			candidate, index := busy.next(pool)
+			hasBusy = index >= 0 && busy.remaining(&args) > 0
+			if index >= 0 && lastAttempt == nil {
+				lastAttempt = keyModelUnavailableAttempt(candidate, "busy")
+			}
+		}
+		if len(capacityLimitFailures) > 0 || hasBusy {
 			// 请求级真实出站预算在容量等待期间已满（T302 复审 P2-2）：本块在
 			// 候选循环头之外，最后几次候选可能先以容量拒绝/本地跳过收尾而不再
 			// 经过循环头预算检查。预算已满时任何等待都不可能再有出站，直接按
@@ -1385,9 +1429,10 @@ wholePoolRound:
 					// 退避后交链面切组，不能先等完整的重置窗口。并发或混合失败
 					// 始终短退避：并发槽可能随时释放，不盲目长等。
 					retryDelayMs = minInt64(upstreamRetryBackoffCap(e.Config.UpstreamRetryBackoffDelaysMs, 1, 500), serverRetryBudget.RemainingMs(nil))
-					if !args.CapacityWaitSingleRound && allCapacityLimitFailuresAreRPM(capacityLimitFailures) {
+					if !args.CapacityWaitSingleRound && len(capacityLimitFailures) > 0 && allCapacityLimitFailuresAreRPM(capacityLimitFailures) {
 						if earliestResetMs := earliestRPMResetWaitMs(capacityLimitFailures); earliestResetMs > 0 {
-							if earliestResetMs+settings.GatewayAttemptStartMinWindowMs >= wallDecisionRemainingMs {
+							// 模型许可可能更早释放。此时不能仅凭较晚的 RPM 重置点结束等待。
+							if !hasBusy && earliestResetMs+settings.GatewayAttemptStartMinWindowMs >= wallDecisionRemainingMs {
 								// 重置点加启动门槛晚于墙钟可决策窗口：等待后即使容量
 								// 恢复也没有足够窗口发起尝试，直接按容量终态返回
 								// （T302 复审 N-2：只比较重置点会白等到墙钟耗尽）。
@@ -1432,15 +1477,24 @@ wholePoolRound:
 					// 整池，由链面 switchToFallbackGroup 先切后备分组，避免主组
 					// 饱和把墙钟耗尽、健康后备组用不上（设计 §5.2）。媒体创建域
 					// 不置位，容量等待仍按既有预算语义进行。
-					serverRetryBudget.BeginNoAvailableWait(nil)
-					if err := waitForDelayMs(signal, retryDelayMs); err != nil {
-						serverRetryBudget.PauseNoAvailableWait(nil)
-						if err == context.Canceled {
-							return UpstreamDispatchResult{}, &UpstreamRequestAbortedError{Message: "请求已取消"}
-						}
+					if hasBusy {
+						retryDelayMs = min(foregroundSuppression.clip(retryDelayMs), busy.remaining(&args))
+					}
+					if err := waitCapacityDelay(signal, serverRetryBudget, retryDelayMs); err != nil {
 						return UpstreamDispatchResult{}, err
 					}
-					serverRetryBudget.PauseNoAvailableWait(nil)
+					if hasBusy {
+						for _, id := range foregroundSuppression.ids {
+							registerRecoverableAccountFailure(recoverableFailedAccountIDs, id, accountFailureLocalSuppression)
+						}
+					}
+					if hasBusy && busy.remaining(&args) > 0 {
+						for _, candidate := range pool {
+							if busy.contains(candidate.ID) {
+								registerRecoverableAccountFailure(recoverableFailedAccountIDs, candidate.ID, accountFailureCapacity)
+							}
+						}
+					}
 					// T302 复审 N-1/P1：多分组单轮出口先把容量失败账户导出；
 					// 链面切组未成（下一分组无候选）时可强制回到本组按完整
 					// 等待语义恢复，而不是直接 429/503。切组成功时链面不复用
@@ -1458,18 +1512,34 @@ wholePoolRound:
 					gatewayusage.RecordGatewayCapacityWaitExitMetric("single_round")
 					break wholePoolRound
 				}
-				serverRetryBudget.BeginNoAvailableWait(nil)
-				if err := waitForDelayMs(signal, retryDelayMs); err != nil {
-					serverRetryBudget.PauseNoAvailableWait(nil)
-					if err == context.Canceled {
-						return UpstreamDispatchResult{}, &UpstreamRequestAbortedError{Message: "请求已取消"}
+				if hasBusy {
+					retryOnlyForeground = len(capacityLimitFailures) == 0 && len(foregroundSuppression.ids) == 0
+					switch {
+					case retryOnlyForeground:
+						retryDelayMs = 0
+					case len(capacityLimitFailures) == 0 && foregroundSuppression.retryAt != 0:
+						retryDelayMs = foregroundSuppression.clip(max(1, busy.remaining(&args)))
+					default:
+						retryDelayMs = foregroundSuppression.clip(retryDelayMs)
 					}
-					return UpstreamDispatchResult{}, err
+					id, err := busy.wait(signal, &args, pool, e.KeyModelStore.(foregroundPeeker), retryDelayMs, &lastAttempt)
+					if err != nil {
+						return UpstreamDispatchResult{}, err
+					}
+					if id != "" || !retryOnlyForeground {
+						foregroundRetryID = id
+						continue wholePoolRound
+					}
+					// 结束模型等待，保留其他可恢复屏蔽的既有收尾。
+					retryOnlyForeground = false
+				} else {
+					if err := waitCapacityDelay(signal, serverRetryBudget, retryDelayMs); err != nil {
+						return UpstreamDispatchResult{}, err
+					}
+					// BUG-0247 项 2：外环容量等待重试刷新预算（Node :1926）。
+					concurrencyRetryWaitBudgetMs = e.Config.AccountConcurrencyRetryBudgetMs
+					continue wholePoolRound
 				}
-				serverRetryBudget.PauseNoAvailableWait(nil)
-				// BUG-0247 项 2：外环容量等待重试刷新预算（Node :1926）。
-				concurrencyRetryWaitBudgetMs = e.Config.AccountConcurrencyRetryBudgetMs
-				continue wholePoolRound
 			}
 			if failure := lastCapacityLimitFailure(capacityLimitFailures); failure != nil {
 				lastAttempt = capacityLimitFailureAttempt(*failure)
@@ -1482,8 +1552,10 @@ wholePoolRound:
 			// （容量拒绝 + 本地抑制）下 all-suppressed 出口会把 lastAttempt 改写
 			// 成 account:locally_suppressed，把 RPM 429 误渲染成 503（T302 复审
 			// P2-4）。
-			gatewayusage.RecordGatewayCapacityWaitExitMetric("handoff")
-			break wholePoolRound
+			if len(capacityLimitFailures) > 0 {
+				gatewayusage.RecordGatewayCapacityWaitExitMetric("handoff")
+				break wholePoolRound
+			}
 		}
 
 		// Post-cycle suppression re-check + recoverable wait (Node
@@ -1693,14 +1765,15 @@ wholePoolRound:
 	//   - 整池 break（无可恢复失败、等待预算移交、本地抑制耗尽）→ 走既有
 	//     UpstreamAttemptError 最终失败路径。
 
-	// 族级锁死失败闭合（父子账户设计 §16.3）：本请求已进入锁死族且整池无
-	// 成功，禁止落到普通 UpstreamAttemptError（链面会切后备分组），交还客户端
-	// 重试；同族子账户已在候选循环内全部尝试过。
+	// 速度优先可能只传入预占目标。锁死族与普通耗尽共用不可重放判定，
+	// 避免在语义提交后恢复本轮窗口外的同族候选。
+	terminalUpstreamFailure = terminalUpstreamFailure || (lastAttempt != nil && lastAttempt.SemanticCommitted)
 	if lockedFamilyID != "" {
 		return UpstreamDispatchResult{}, &FamilyLockHoldError{
-			FamilyID:  lockedFamilyID,
-			AccountID: lockedFamilyAccountID,
-			Message:   "账户所属族已锁死，族内无可用账户，本次请求不切换到其他族",
+			FamilyID:                lockedFamilyID,
+			AccountID:               lockedFamilyAccountID,
+			Message:                 "账户所属族已锁死，族内无可用账户，本次请求不切换到其他族",
+			TerminalUpstreamFailure: terminalUpstreamFailure,
 		}
 	}
 
@@ -1709,7 +1782,7 @@ wholePoolRound:
 		LastAttempt:             lastAttempt,
 		FailedAccountIDs:        setToSlice(failedAccountIDs),
 		RecoverableAccountIDs:   setToSlice(recoverableFailedAccountIDs),
-		TerminalUpstreamFailure: terminalUpstreamFailure || (lastAttempt != nil && lastAttempt.SemanticCommitted),
+		TerminalUpstreamFailure: terminalUpstreamFailure,
 	}
 }
 

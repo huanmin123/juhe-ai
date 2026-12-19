@@ -27,12 +27,13 @@ type quizJSONRecord struct {
 }
 
 type quizJSONTransport struct {
-	mu             sync.Mutex
-	records        []quizJSONRecord
-	answerOutput   string
-	gradeOutput    string
-	answerRequests int
-	gradeRequests  int
+	mu              sync.Mutex
+	records         []quizJSONRecord
+	answerOutput    string
+	gradeOutput     string
+	incompleteGrade bool
+	answerRequests  int
+	gradeRequests   int
 }
 
 func (t *quizJSONTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -74,6 +75,9 @@ func (t *quizJSONTransport) RoundTrip(request *http.Request) (*http.Response, er
 	switch {
 	case strings.HasSuffix(path, "/responses"):
 		responseBody = `{"model":` + string(model) + `,"output_text":` + string(encoded) + `,"status":"completed","usage":{"total_tokens":2}}`
+		if t.incompleteGrade && strings.Contains(raw, "Reference answer:") {
+			responseBody = strings.Replace(responseBody, `"status":"completed"`, `"status":"incomplete"`, 1)
+		}
 	case strings.HasSuffix(path, "/chat/completions"):
 		responseBody = `{"model":` + string(model) + `,"choices":[{"message":{"role":"assistant","content":` + string(encoded) + `},"finish_reason":"stop"}],"usage":{"total_tokens":2}}`
 	case strings.HasSuffix(path, "/messages"):
@@ -157,6 +161,21 @@ func TestRunQuizFamilyUsesDerivedJSONForAllProtocols(t *testing.T) {
 				t.Fatalf("hop order must be answer then grade")
 			}
 		})
+	}
+}
+
+func TestRunQuizDiagnosisRejectsIncompleteJudgeWithPass(t *testing.T) {
+	transport := &quizJSONTransport{gradeOutput: `{"verdict":"pass"}`, incompleteGrade: true}
+	suite := quizJSONSuite(modelcheckprotocol.ProtocolOpenAIResponses, transport, quizTestQuestions()[:1])
+	diagnosis, err := RunQuizDiagnosis(context.Background(), suite, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diagnosis.Verdict != "request_failed" || diagnosis.HTTPStatus != 200 || diagnosis.ErrorMessage == "" {
+		t.Fatalf("incomplete judge response must not pass: %+v", diagnosis)
+	}
+	if answer, grade := transport.counts(); answer != 1 || grade != 1 {
+		t.Fatalf("answer=%d grade=%d", answer, grade)
 	}
 }
 

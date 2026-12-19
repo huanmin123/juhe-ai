@@ -611,8 +611,8 @@ func TestW1TManualBuildInputDefaultsAndProxyError(t *testing.T) {
 		candidate := base
 		candidate.ProxyPoolID = sql.NullString{String: "pool-w1t", Valid: true}
 		if _, err := refresher.buildManualInput(context.Background(), candidate); err == nil ||
-			!strings.Contains(err.Error(), "账户绑定代理池") {
-			t.Fatalf("err = %v, want 账户绑定代理池", err)
+			!strings.Contains(err.Error(), "余额代理解析器未装配") {
+			t.Fatalf("err = %v, want 余额代理解析器未装配", err)
 		}
 	})
 }

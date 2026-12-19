@@ -194,7 +194,7 @@ func Apply(ctx context.Context, db *sql.DB, options Options) (Manifest, error) {
 	for index := range plans.splits {
 		plan := plans.splits[index]
 		if err := applySplitAccount(ctx, tx, plan, plans.payloads[plan.AccountID],
-			plans.secret, nowText, options.now()); err != nil {
+			plans.secret, nowText, options.now(), plans.hasLegacyProxy); err != nil {
 			return manifest, fmt.Errorf("拆分账户 %s（%s）失败: %w", plan.Name, plan.AccountID, err)
 		}
 		manifest.Splits[index].Applied = true
@@ -236,10 +236,11 @@ func Apply(ctx context.Context, db *sql.DB, options Options) (Manifest, error) {
 
 // planData 是 Apply 的内存写入计划（planWith 第二返回值）。
 type planData struct {
-	secret   string
-	payloads map[string]map[string]any
-	splits   []SplitPlan
-	strips   []StripPlan
+	secret         string
+	payloads       map[string]map[string]any
+	splits         []SplitPlan
+	strips         []StripPlan
+	hasLegacyProxy bool
 }
 
 // planWith 只读盘点；返回报告与 Apply 所需的内存计划（payloads 保留解密后
@@ -446,6 +447,10 @@ func planWith(ctx context.Context, q querier, options Options) (Manifest, planDa
 	manifest.KeyCircuitIncidents = keyIncidents
 
 	if len(manifest.Splits) > 0 {
+		data.hasLegacyProxy, err = hasLegacyProxyColumn(ctx, q)
+		if err != nil {
+			return Manifest{}, planData{}, err
+		}
 		manifest.Notes = append(manifest.Notes, AuthzFollowNote)
 	}
 	if len(manifest.Aborts) > 0 {
@@ -454,10 +459,25 @@ func planWith(ctx context.Context, q querier, options Options) (Manifest, planDa
 	return manifest, data, nil
 }
 
+// 仅旧库独立拆分命令需要保留直绑代理，rev51 之后不得再引用已删除的列。
+func hasLegacyProxyColumn(ctx context.Context, q querier) (bool, error) {
+	var present bool
+	err := q.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_attribute
+			 WHERE attrelid = 'juhe_business.accounts'::regclass
+			   AND attname = 'proxy_profile_id' AND attnum > 0 AND NOT attisdropped
+		)`).Scan(&present)
+	if err != nil {
+		return false, fmt.Errorf("检查旧库账户代理列失败: %w", err)
+	}
+	return present, nil
+}
+
 // applySplitAccount 在事务内执行单账户拆分写入：原账户就地转首把 key、
 // 新建 N-1 账户并复制子资源。任一语句失败由调用方整批回滚。
 func applySplitAccount(ctx context.Context, tx *sql.Tx, plan SplitPlan,
-	payload map[string]any, secret, nowText string, now time.Time) error {
+	payload map[string]any, secret, nowText string, now time.Time, hasLegacyProxy bool) error {
 	source, err := scanAccountForSplit(ctx, tx, plan.AccountID)
 	if err != nil {
 		return err
@@ -494,7 +514,7 @@ func applySplitAccount(ctx context.Context, tx *sql.Tx, plan SplitPlan,
 		if err != nil {
 			return fmt.Errorf("加密新账户 %s 凭据失败: %w", name, err)
 		}
-		if err := copyAccountRow(ctx, tx, source, newID, name, key, envelope, nowText); err != nil {
+		if err := copyAccountRow(ctx, tx, source, newID, name, key, envelope, nowText, hasLegacyProxy); err != nil {
 			return err
 		}
 		if err := copyAccountSubresources(ctx, tx, source, newID, nowText); err != nil {
@@ -504,10 +524,12 @@ func applySplitAccount(ctx context.Context, tx *sql.Tx, plan SplitPlan,
 	return nil
 }
 
-// copyAccountRow 插入新账户行（继承矩阵见函数内注释；健康检查连接/支持项
-// 外键在子资源复制后回填，与 gateway 创建事务「先 NULL 后 UPDATE」同序）。
-func copyAccountRow(ctx context.Context, tx *sql.Tx, source splitSourceRow,
-	newID, name, key, envelope, nowText string) error {
+// 代理列按源行原值复制，包含 NULL。投影和目标共用同一份固定列清单。
+func splitAccountInsertSQL(hasLegacyProxy bool) string {
+	proxyColumns := "proxy_pool_id"
+	if hasLegacyProxy {
+		proxyColumns += ", proxy_profile_id"
+	}
 	// 继承矩阵（任务 2.c，以 shared/contracts/business_schema.go accounts 列
 	// 清单为准逐列核对）：业务配置列逐列继承（status/schedulable/探针与恢复
 	// 开关/余额配置/并发与 RPM/优先级/时间计划与闸门/备注/到期/
@@ -518,11 +540,11 @@ func copyAccountRow(ctx context.Context, tx *sql.Tx, source splitSourceRow,
 	// 默认；authorization_instance_* 置 NULL（新账户不进入授权实例）；
 	// deleted_at/deleted_by 置 NULL；account_type/oauth_* 为 bootstrap 形状列
 	// 不引用（DB 默认值兜底，rev39 后存量库无此列，引用会 42703）。
-	if _, err := tx.ExecContext(ctx, `
+	return `
 		INSERT INTO juhe_business.accounts (
 		  id, system_account_id, connection_driver_code, name, status,
 		  credentials_encrypted, credential_fingerprint, credential_mask,
-		  proxy_pool_id,
+		  ` + proxyColumns + `,
 		  concurrency_limit, rpm_limit, priority, super_priority_enabled, fallback_enabled,
 		  schedulable, availability_schedule_json, availability_schedule_gate,
 		  notes, account_expires_at,
@@ -531,10 +553,10 @@ func copyAccountRow(ctx context.Context, tx *sql.Tx, source splitSourceRow,
 		  health_check_endpoint_mode,
 		  balance_query_enabled, balance_query_config_json,
 		  created_at, updated_at
-		) VALUES (
+		) SELECT
 		  $1, $2, $3, $4, $5,
 		  $6, $7, $8,
-		  $9,
+		  ` + proxyColumns + `,
 		  $10, $11, $12, $13, $14,
 		  $15, $16, $17,
 		  $18, $19,
@@ -543,10 +565,16 @@ func copyAccountRow(ctx context.Context, tx *sql.Tx, source splitSourceRow,
 		  $25,
 		  $26, $27,
 		  $28, $28
-		)`,
+		FROM juhe_business.accounts WHERE id = $9`
+}
+
+// 健康检查连接/支持项外键在子资源复制后回填，与 gateway 创建事务同序。
+func copyAccountRow(ctx context.Context, tx *sql.Tx, source splitSourceRow,
+	newID, name, key, envelope, nowText string, hasLegacyProxy bool) error {
+	result, err := tx.ExecContext(ctx, splitAccountInsertSQL(hasLegacyProxy),
 		newID, source.systemAccountID, source.connectionDriverCode, name, source.status,
 		envelope, credentialFingerprint(key), maskSecret(key),
-		nullText(source.proxyPoolID),
+		source.id,
 		source.concurrencyLimit, source.rpmLimit, source.priority,
 		source.superPriorityEnabled, source.fallbackEnabled,
 		source.schedulable, nullText(source.availabilityScheduleJSON), nullInt(source.availabilityScheduleGate),
@@ -556,8 +584,16 @@ func copyAccountRow(ctx context.Context, tx *sql.Tx, source splitSourceRow,
 		nullText(source.healthCheckEndpointMode),
 		source.balanceQueryEnabled, source.balanceQueryConfigJSON,
 		nowText,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("插入新账户行失败: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("读取拆分账户写入行数失败: %w", err)
+	}
+	if count != 1 {
+		return fmt.Errorf("源账户 %s 拆分写入 %d 行，期望 1 行", source.id, count)
 	}
 	return nil
 }
@@ -773,7 +809,6 @@ type splitSourceRow struct {
 	systemAccountID                            string
 	connectionDriverCode                       string
 	status                                     string
-	proxyPoolID                                sql.NullString
 	concurrencyLimit                           int
 	rpmLimit                                   int
 	priority                                   int
@@ -802,7 +837,6 @@ func scanAccountForSplit(ctx context.Context, q querier, accountID string) (spli
 	var source splitSourceRow
 	err := q.QueryRowContext(ctx, `
 		SELECT id, system_account_id, connection_driver_code, status,
-		       proxy_pool_id,
 		       concurrency_limit, rpm_limit, priority, super_priority_enabled, fallback_enabled,
 		       schedulable, availability_schedule_json, availability_schedule_gate,
 		       notes, account_expires_at,
@@ -812,7 +846,6 @@ func scanAccountForSplit(ctx context.Context, q querier, accountID string) (spli
 		       balance_query_enabled, balance_query_config_json
 		FROM juhe_business.accounts WHERE id = $1`, accountID).Scan(
 		&source.id, &source.systemAccountID, &source.connectionDriverCode, &source.status,
-		&source.proxyPoolID,
 		&source.concurrencyLimit, &source.rpmLimit, &source.priority, &source.superPriorityEnabled,
 		&source.fallbackEnabled,
 		&source.schedulable, &source.availabilityScheduleJSON, &source.availabilityScheduleGate,

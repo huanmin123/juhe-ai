@@ -3,6 +3,9 @@ package gatewayproxyhealth
 import (
 	"fmt"
 	"math"
+	"slices"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
 // Ports runtime/account-dispatch-priority-order.ts.
@@ -28,6 +31,28 @@ type DispatchPriorityAccountView struct {
 	ChildPriority              *float64
 }
 
+// DispatchPriorityViewOf 将运行态账户投影为派发和会话亲和共用的层键。
+// 独立账户用自身三键作为族级键，子级取默认值。
+func DispatchPriorityViewOf(account *gatewayruntimecache.OpenAIAccountSecret) DispatchPriorityAccountView {
+	priority := float64(account.Priority)
+	view := DispatchPriorityAccountView{
+		ID:                   account.ID,
+		Priority:             &priority,
+		SuperPriorityEnabled: &account.SuperPriorityEnabled,
+		FallbackEnabled:      &account.FallbackEnabled,
+	}
+	if account.FamilyID != "" {
+		tier := float64(account.FamilyTier)
+		view.FamilyFallbackEnabled = &account.FamilyFallbackEnabled
+		view.FamilySuperPriorityEnabled = &account.FamilySuperPriorityEnabled
+		view.FamilyTier = &tier
+		view.ChildFallbackEnabled = &account.FallbackEnabled
+		view.ChildSuperPriorityEnabled = &account.SuperPriorityEnabled
+		view.ChildPriority = &priority
+	}
+	return view
+}
+
 // DispatchPriorityOrderOptions mirrors GatewayDispatchPriorityOrderOptions; a
 // nil modelRankByAccountID keeps every rank at 0 (Node: no map → rank 0).
 type DispatchPriorityOrderOptions struct {
@@ -38,6 +63,19 @@ type DispatchPriorityOrderOptions struct {
 // 键顺序：模型档位 → 族级 fallback/super/tier → 子账户 fallback/super/priority。
 func GatewayAccountDispatchPriorityTier(account DispatchPriorityAccountView, options DispatchPriorityOrderOptions) string {
 	modelRank := gatewayAccountDispatchModelRank(account.ID, options)
+	ranks := dispatchPriorityRanks(account)
+	return fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d",
+		modelRank, ranks[0], ranks[1], ranks[2], ranks[3], ranks[4], ranks[5])
+}
+
+// CompareDispatchPriorityWithinModel 比较同一模型档位内的六个数值键。
+func CompareDispatchPriorityWithinModel(left, right *gatewayruntimecache.OpenAIAccountSecret) int {
+	l := dispatchPriorityRanks(DispatchPriorityViewOf(left))
+	r := dispatchPriorityRanks(DispatchPriorityViewOf(right))
+	return slices.Compare(l[:], r[:])
+}
+
+func dispatchPriorityRanks(account DispatchPriorityAccountView) [6]int64 {
 	familyFallback := optionalDispatchBool(account.FamilyFallbackEnabled, optionalDispatchBool(account.FallbackEnabled, false))
 	familySuper := optionalDispatchBool(account.FamilySuperPriorityEnabled, optionalDispatchBool(account.SuperPriorityEnabled, false))
 	familyTier := optionalDispatchNumber(account.FamilyTier, optionalDispatchNumber(account.Priority, 0))
@@ -60,9 +98,8 @@ func GatewayAccountDispatchPriorityTier(account DispatchPriorityAccountView, opt
 	if childSuper {
 		childSuperRank = 0
 	}
-	return fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d",
-		modelRank, fallbackRank, superRank, int64(familyTier),
-		childFallbackRank, childSuperRank, int64(childPriority))
+	return [6]int64{int64(fallbackRank), int64(superRank), int64(familyTier),
+		int64(childFallbackRank), int64(childSuperRank), int64(childPriority)}
 }
 
 func optionalDispatchBool(value *bool, fallback bool) bool {

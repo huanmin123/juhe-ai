@@ -406,7 +406,69 @@ func assertNoPoolKeys(t *testing.T, payload map[string]any, accountID, wantAPIKe
 	}
 }
 
+func TestSplitAccountInsertProxyColumns(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		query := strings.Join(strings.Fields(splitAccountInsertSQL(legacy)), " ")
+		columns := "proxy_pool_id"
+		if legacy {
+			columns += ", proxy_profile_id"
+		}
+		if !strings.Contains(query, "credential_mask, "+columns+", concurrency_limit") ||
+			!strings.Contains(query, "$8, "+columns+", $10") ||
+			!strings.HasSuffix(query, "FROM juhe_business.accounts WHERE id = $9") ||
+			strings.Contains(query, "proxy_profile_id") != legacy {
+			t.Fatalf("wrong proxy projection (legacy=%v): %s", legacy, query)
+		}
+	}
+}
+
+func TestLegacyProxyProbeFailureIsNotMissingColumn(t *testing.T) {
+	db, err := sql.Open("pgx", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hasLegacyProxyColumn(context.Background(), db); err == nil || !strings.Contains(err.Error(), "database is closed") {
+		t.Fatalf("expected original probe error, got %v", err)
+	}
+}
+
 // ---------- PG 用例 ----------
+
+func TestMigrateSplitLegacyProxyBindings(t *testing.T) {
+	db := openFixture(t)
+	execFixture(t, db, "ALTER TABLE juhe_business.accounts ADD COLUMN proxy_profile_id TEXT")
+	options := Options{Secret: testSecret, Now: testNow}
+	for _, name := range []string{"legacy", "pool", "direct"} {
+		var binding []seedColumn
+		switch name {
+		case "legacy":
+			binding = []seedColumn{{"proxy_profile_id", "proxy-1"}}
+		case "pool":
+			binding = []seedColumn{{"proxy_pool_id", "pool-1"}}
+		}
+		seedAccount(t, db, name, "sys-1", name, map[string]any{
+			"api_keys": []any{"sk-" + name + "-a", "sk-" + name + "-b"},
+		}, binding...)
+	}
+	manifest, err := Apply(context.Background(), db, options)
+	if err != nil || len(manifest.Splits) != 3 {
+		t.Fatalf("split count=%d err=%v", len(manifest.Splits), err)
+	}
+	for _, name := range []string{"legacy", "pool", "direct"} {
+		if got := queryInt(t, db, `SELECT count(*) FROM juhe_business.accounts src
+			JOIN juhe_business.accounts dst ON dst.name = src.id || '-2'
+			WHERE src.id = $1 AND dst.proxy_profile_id IS NOT DISTINCT FROM src.proxy_profile_id
+			  AND dst.proxy_pool_id IS NOT DISTINCT FROM src.proxy_pool_id`, name); got != 1 {
+			t.Fatalf("%s proxy binding not inherited", name)
+		}
+	}
+	if rerun, err := Apply(context.Background(), db, options); err != nil || len(rerun.Splits) != 0 {
+		t.Fatalf("rerun split count=%d err=%v", len(rerun.Splits), err)
+	}
+}
 
 // TestMigrateSplitApplyAndIdempotentRerun 主链路：多 key 账户解密拆分（原账户转
 // 首把 + 新建 N-1 继承列与子资源）、单把池键/已删除剥键补齐、key incident 删除，

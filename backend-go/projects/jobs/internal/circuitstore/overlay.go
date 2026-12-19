@@ -2,12 +2,12 @@ package circuitstore
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	redis "github.com/redis/go-redis/v9"
@@ -17,11 +17,7 @@ import (
 )
 
 // 账户并发 overlay 对账（opsjobs.OverlayReconciler 完整实现）：
-//   - Redis 半边移植 shared/account-concurrency.ts 的投影 dirty 队列与
-//     快照读取（键与 Lua 逐字节一致，jobs 只读不写并发计数）：
-//       juhe-ai:{ns}:account-concurrency-v2:{accountId}:{total|text|image|metadata}
-//       juhe-ai:{ns}:account-concurrency-projection-dirty       （ZSET）
-//       juhe-ai:{ns}:account-concurrency-projection-generation  （HASH）
+//   - Redis 侧读取网关槽集合，维护 dirty 队列、代次及一次性认领号。
 //   - PG 半边复用 ListAvailabilityRepo（tombstone 存在性 + overlay upsert）。
 
 // OverlayRedisConfig 是 overlay 对账的 Redis 连接约定。
@@ -29,24 +25,16 @@ type OverlayRedisConfig struct {
 	URL       string
 	Namespace string
 	// ConcurrencyNamespace 是 gateway 并发计数键的命名空间（DomainConcurrency
-	// 域）：jobs 快照读 gateway live HASH，不再读 Node 时代
+	// 域）：jobs 快照读 gateway live ZSET，不再读 Node 时代
 	// account-concurrency-v2 槽位键。空值回落 Namespace（兼容旧调用/测试）。
 	ConcurrencyNamespace string
 }
 
-// OverlayRedisStore 是 account-concurrency 投影 dirty/快照的只读 Redis 面。
-// pendingGenerations 暂存 ListDirtyEntries 认领到的代次：Node 在 entries 里
-// 直接携带 generation（Redis 成对返回值），而 opsjobs.OverlayEntry 只有
-// AccountID/NextReconcileAt 两个出口字段；为不改 port 契约，本 store 以实例
-// 内 map 保存（对账在单 goroutine 内顺序调用 ListDirtyEntries → Acknowledge）。
+// OverlayRedisStore 读并发快照、认领并确认投影事件。每条事件自带认领凭证。
 type OverlayRedisStore struct {
 	client               redis.Cmdable
 	namespace            string
 	concurrencyNamespace string
-
-	generationsMu sync.Mutex
-	// generationsMu 保护 generations。
-	generations map[string]int64
 }
 
 // NewOverlayRedisStore 建立连接（Client 注入供测试）。
@@ -73,7 +61,6 @@ func NewOverlayRedisStore(config OverlayRedisConfig, client redis.Cmdable) (*Ove
 		client:               cmdable,
 		namespace:            config.Namespace,
 		concurrencyNamespace: config.ConcurrencyNamespace,
-		generations:          map[string]int64{},
 	}, nil
 }
 
@@ -105,60 +92,88 @@ func (s *OverlayRedisStore) generationKey() string {
 	return s.namespaced("juhe-ai:account-concurrency-projection-generation")
 }
 
-// listDirtyScript 对齐 redisListAccountConcurrencyProjectionDirtyScript。
+func (s *OverlayRedisStore) claimsKey() string {
+	return s.namespaced("juhe-ai:account-concurrency-projection-claims")
+}
+
+func (s *OverlayRedisStore) claimSequenceKey() string {
+	return s.namespaced("juhe-ai:account-concurrency-projection-claim-sequence")
+}
+
+// 同一 List 命令可能被透明重发。每次实际认领时分配独立序号，
+// 即使账户已删除再从代次 1 开始，旧 ACK 也不能消费新的认领号。
 const listDirtyScript = `
 local limit = tonumber(ARGV[1])
 local entries = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', '+inf', 'LIMIT', 0, limit)
 local results = {}
+local claim = nil
 for _, account_id in ipairs(entries) do
   local generation = redis.call('HGET', KEYS[2], account_id)
   if generation ~= false then
+    if not claim then
+      redis.call('INCR', KEYS[4])
+      claim = ARGV[2] .. ':' .. redis.call('GET', KEYS[4])
+    end
+    redis.call('HSET', KEYS[3], account_id, claim)
     table.insert(results, account_id)
     table.insert(results, generation)
+    table.insert(results, claim)
   else
     redis.call('ZREM', KEYS[1], account_id)
+    redis.call('HDEL', KEYS[3], account_id)
   end
 end
+if claim then redis.call('EXPIRE', KEYS[3], 300) end
 return results
 `
 
 // gatewayConcurrencySnapshotScript 读 gateway 并发槽集合：每个 key 先清理
-// 过期租约，再返回 [ZCARD, PTTL 毫秒]。PTTL 作为 next_reconcile_at（键级
-// 回收兜底；槽租约到期即不再计入）；key 不存在时 total=0、PTTL=-2。
+// 过期租约，再返回 [ZCARD, 最早重查间隔毫秒]。租约与网关写面统一用 Redis 时钟。
 const gatewayConcurrencySnapshotScript = `
-local now_ms = tonumber(ARGV[1])
+local t = redis.call('TIME')
+local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local results = {}
 for i = 1, #KEYS do
   redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now_ms)
   local total = redis.call('ZCARD', KEYS[i])
   local ttl = redis.call('PTTL', KEYS[i])
+  if total > 0 then
+    local first = redis.call('ZRANGE', KEYS[i], 0, 0, 'WITHSCORES')
+    local remaining = tonumber(first[2]) - now_ms
+    if ttl < 0 or remaining < ttl then ttl = remaining end
+    ttl = math.max(1, ttl)
+  end
   table.insert(results, total)
   table.insert(results, ttl)
 end
 return results
 `
 
-// acknowledgeScript 对齐 redisAcknowledgeAccountConcurrencyProjectionDirtyScript。
+// 同一批的 tombstone 和活动账户分别确认，只消费对应账户的凭证。
 const acknowledgeScript = `
 local now_ms = tonumber(ARGV[1])
-for arg_index = 2, #ARGV, 3 do
+for arg_index = 2, #ARGV, 4 do
   local account_id = ARGV[arg_index]
   local expected_generation = ARGV[arg_index + 1]
   local next_reconcile_at_ms = tonumber(ARGV[arg_index + 2]) or 0
-  local current_generation = redis.call('HGET', KEYS[2], account_id)
-  if current_generation ~= false and current_generation == expected_generation then
-    if next_reconcile_at_ms > now_ms then
-      redis.call('ZADD', KEYS[1], next_reconcile_at_ms, account_id)
-    else
-      redis.call('ZREM', KEYS[1], account_id)
-      redis.call('HDEL', KEYS[2], account_id)
+  local claim = ARGV[arg_index + 3]
+  if redis.call('HGET', KEYS[3], account_id) == claim then
+    redis.call('HDEL', KEYS[3], account_id)
+    if redis.call('HGET', KEYS[2], account_id) == expected_generation then
+      -- 读取和确认之间到期的同代快照仍要重查，只有空快照可以移出。
+      if next_reconcile_at_ms > 0 then
+        redis.call('ZADD', KEYS[1], math.max(now_ms, next_reconcile_at_ms), account_id)
+      else
+        redis.call('ZREM', KEYS[1], account_id)
+        redis.call('HDEL', KEYS[2], account_id)
+      end
     end
   end
 end
 return 1
 `
 
-// ListDirtyEntries 对齐 listAccountConcurrencyProjectionDirtyEntriesAsync。
+// ListDirtyEntries 认领一批 dirty，失败后可直接重新认领。
 func (s *OverlayRedisStore) ListDirtyEntries(ctx context.Context, limit int) ([]opsjobs.OverlayEntry, error) {
 	normalized := limit
 	if normalized < 1 {
@@ -167,7 +182,12 @@ func (s *OverlayRedisStore) ListDirtyEntries(ctx context.Context, limit int) ([]
 	if normalized > 1000 {
 		normalized = 1000
 	}
-	values, err := s.client.Eval(ctx, listDirtyScript, []string{s.dirtyKey(), s.generationKey()}, normalized).Slice()
+	return s.listDirtyEntries(ctx, normalized, rand.Text())
+}
+
+func (s *OverlayRedisStore) listDirtyEntries(ctx context.Context, limit int, requestID string) ([]opsjobs.OverlayEntry, error) {
+	keys := []string{s.dirtyKey(), s.generationKey(), s.claimsKey(), s.claimSequenceKey()}
+	values, err := s.client.Eval(ctx, listDirtyScript, keys, limit, requestID).Slice()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			return nil, nil
@@ -175,8 +195,7 @@ func (s *OverlayRedisStore) ListDirtyEntries(ctx context.Context, limit int) ([]
 		return nil, err
 	}
 	entries := []opsjobs.OverlayEntry{}
-	generations := map[string]int64{}
-	for index := 0; index+1 < len(values); index += 2 {
+	for index := 0; index+2 < len(values); index += 3 {
 		accountID := strings.TrimSpace(fmt.Sprintf("%v", values[index]))
 		generation, parseErr := strconv.ParseInt(strings.TrimSpace(fmt.Sprintf("%v", values[index+1])), 10, 64)
 		if parseErr != nil {
@@ -185,23 +204,15 @@ func (s *OverlayRedisStore) ListDirtyEntries(ctx context.Context, limit int) ([]
 		if accountID == "" || generation < 1 {
 			continue
 		}
-		entries = append(entries, opsjobs.OverlayEntry{AccountID: accountID})
-		generations[accountID] = generation
+		entries = append(entries, opsjobs.OverlayEntry{
+			AccountID: accountID, Generation: generation, ClaimToken: fmt.Sprint(values[index+2]),
+		})
 	}
-	s.generationsMu.Lock()
-	s.generations = generations
-	s.generationsMu.Unlock()
 	return entries, nil
 }
 
-func (s *OverlayRedisStore) trackedGeneration(accountID string) int64 {
-	s.generationsMu.Lock()
-	defer s.generationsMu.Unlock()
-	return s.generations[accountID]
-}
-
 // Acknowledge 对齐 acknowledgeAccountConcurrencyProjectionDirtyEntriesAsync：
-// 仅当 generation 未变化时确认（future expiry 保留为重对账计划）。
+// 仅当 generation 未变化时确认，有到期时间的快照保留重对账计划。
 func (s *OverlayRedisStore) Acknowledge(ctx context.Context, entries []opsjobs.OverlayEntry) error {
 	if len(entries) == 0 {
 		return nil
@@ -216,13 +227,13 @@ func (s *OverlayRedisStore) Acknowledge(ctx context.Context, entries []opsjobs.O
 			}
 			nextReconcileAtMS = parsed.UnixMilli()
 		}
-		args = append(args, entry.AccountID, s.trackedGeneration(entry.AccountID), nextReconcileAtMS)
+		args = append(args, entry.AccountID, entry.Generation, nextReconcileAtMS, entry.ClaimToken)
 	}
-	return s.client.Eval(ctx, acknowledgeScript, []string{s.dirtyKey(), s.generationKey()}, args...).Err()
+	return s.client.Eval(ctx, acknowledgeScript, []string{s.dirtyKey(), s.generationKey(), s.claimsKey()}, args...).Err()
 }
 
 // LoadSnapshots 读 gateway 并发槽集合（DomainConcurrency 域，ZSET）：先清理
-// 过期租约成员再返回 ZCARD 与 key 剩余 TTL（作为 nextReconcileAt）。分批
+// 过期租约成员再返回 ZCARD 与最早到期的剩余时间（作为 nextReconcileAt）。分批
 // 100，与 jobs 投影批量一致。
 func (s *OverlayRedisStore) LoadSnapshots(ctx context.Context, accountIDs []string) ([]opsjobs.OverlaySnapshot, error) {
 	ids, err := normalizedIDList(accountIDs)
@@ -240,7 +251,8 @@ func (s *OverlayRedisStore) LoadSnapshots(ctx context.Context, accountIDs []stri
 		for _, accountID := range chunk {
 			keys = append(keys, s.concurrencyKey(accountID))
 		}
-		raw, err := s.client.Eval(ctx, gatewayConcurrencySnapshotScript, keys, time.Now().UnixMilli()).Result()
+		nowMS := time.Now().UnixMilli()
+		raw, err := s.client.Eval(ctx, gatewayConcurrencySnapshotScript, keys).Result()
 		if err != nil {
 			return nil, err
 		}
@@ -248,7 +260,6 @@ func (s *OverlayRedisStore) LoadSnapshots(ctx context.Context, accountIDs []stri
 		if err != nil {
 			return nil, err
 		}
-		nowMS := time.Now().UnixMilli()
 		for chunkIndex, accountID := range chunk {
 			valueOffset := chunkIndex * 2
 			current := int64(0)
@@ -298,11 +309,12 @@ func redisInt64Slice(raw any) ([]int64, error) {
 
 // OverlayReconciler 组合实现 opsjobs.OverlayReconciler。
 type OverlayReconciler struct {
+	opsjobs.OverlayReconcileGate
 	redis *OverlayRedisStore
 	repo  *ListAvailabilityRepo
 }
 
-// NewOverlayReconciler 组合 Redis 只读半边与 PG 持久化半边。
+// NewOverlayReconciler 组合 Redis 对账队列与 PG 持久化半边。
 func NewOverlayReconciler(overlay *OverlayRedisStore, repo *ListAvailabilityRepo) *OverlayReconciler {
 	if overlay == nil || repo == nil {
 		return nil

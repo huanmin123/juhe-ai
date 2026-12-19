@@ -244,7 +244,7 @@ type ListItem struct {
 	ID string `json:"id"`
 	// RowType 区分主列表行类型：account（普通/授权账户）或 family（父容器）。
 	RowType string `json:"rowType,omitempty"`
-	// FamilyID/APIKeyPreview 只在子账户成员端点返回：成员页用 Key 掩码替代名称。
+	// FamilyID 在成员页与本人平铺列表标记子账户。APIKeyPreview 仅用于成员页。
 	FamilyID      *string `json:"familyId,omitempty"`
 	APIKeyPreview string  `json:"apiKeyPreview,omitempty"`
 	// 父行聚合字段（rowType=family）：成员数、有效可调度数、状态计数、族档位、
@@ -581,6 +581,9 @@ func (s *Store) hydrateExpeditedOverLimit(ctx context.Context, items []ListItem)
 // listRow is the shared scan target for the management list rows.
 type listRow struct {
 	id                        string
+	familyID                  sql.NullString
+	createdAt                 string
+	statusSortRank            int64
 	configRevision            int64
 	systemAccountID           string
 	systemAccountName         sql.NullString
@@ -694,6 +697,8 @@ func listItemColumns(alias string) []string {
 	}
 	return []string{
 		alias + ".id",
+		alias + ".family_id",
+		alias + ".created_at",
 		alias + ".config_revision",
 		alias + ".system_account_id",
 		"COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, " + alias + ".system_account_id) AS system_account_name",
@@ -908,7 +913,7 @@ func (s *Store) listJoins() (cte, joins string) {
 func scanListRow(scan func(...any) error) (listRow, error) {
 	var row listRow
 	err := scan(
-		&row.id, &row.configRevision, &row.systemAccountID, &row.systemAccountName,
+		&row.id, &row.familyID, &row.createdAt, &row.configRevision, &row.systemAccountID, &row.systemAccountName,
 		&row.driverCode, &row.providerProtocolProfileID,
 		&row.protocolCode, &row.protocolVersion, &row.name, &row.notes,
 		&row.capabilityDomain, &row.protocolFace, &row.status, &row.concurrencyLimit, &row.rpmLimit,
@@ -943,6 +948,7 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 		&row.sourceBackgroundProbeEnabled,
 		&row.endpointModesRaw,
 		&row.currentHealthCheckPreset,
+		&row.statusSortRank,
 	)
 	if err != nil {
 		return row, err
@@ -1126,24 +1132,30 @@ func (s *Store) listFilters(options NormalizedListOptions, scoped, now string, a
 	return " WHERE " + strings.Join(clauses, " AND ")
 }
 
-// listOrderClause mirrors accountManagementListOrderClause +
-// accountManagementSortColumn (owner mode).
-func (s *Store) listOrderClause(options NormalizedListOptions) string {
-	now := sqlQuoteISO(isoMillis(s.now()))
+// listColumnsAndOrder 让 SQL 排序和父行归并读取同一个状态排序键。
+// 未按状态排序时只投影常量，避免额外计算有效状态。
+func listColumnsAndOrder(options NormalizedListOptions, now string) (string, string) {
+	nowLiteral := sqlQuoteISO(now)
+	statusRank := "0"
 	parts := []string{}
 	for _, sort := range options.Sorts {
 		direction := "ASC"
 		if sort.Order == "desc" {
 			direction = "DESC"
 		}
-		column := listSortColumn(sort.Field, now)
+		column := listSortColumn(sort.Field, nowLiteral)
+		if sort.Field == "status" {
+			statusRank = column
+			column = "status_sort_rank"
+		}
 		if sort.Field == "lastUsedAt" {
 			parts = append(parts, "CASE WHEN "+column+" IS NULL THEN 1 ELSE 0 END ASC", column+" "+direction)
 			continue
 		}
 		parts = append(parts, column+" "+direction)
 	}
-	return " ORDER BY " + strings.Join(append(parts, "accounts.created_at ASC", "accounts.id ASC"), ", ")
+	columns := append(listItemColumns("accounts"), statusRank+" AS status_sort_rank")
+	return strings.Join(columns, ", "), " ORDER BY " + strings.Join(append(parts, "accounts.created_at ASC", "accounts.id ASC"), ", ")
 }
 
 func listSortColumn(field, nowLiteral string) string {
@@ -1202,9 +1214,9 @@ func (s *Store) listPageAccounts(ctx context.Context, access AccessScope, option
 	cte, joins := s.listJoins()
 	args := []any{}
 	where := s.listFilters(normalized, scoped, now, authorized, &args)
-	order := s.listOrderClause(normalized)
+	columns, order := listColumnsAndOrder(normalized, now)
 	args = append(args, normalized.PageSize+1, (normalized.Page-1)*normalized.PageSize)
-	rows, err := s.db.QueryContext(ctx, s.bind(cte+`SELECT `+strings.Join(listItemColumns("accounts"), ", ")+`
+	rows, err := s.db.QueryContext(ctx, s.bind(cte+`SELECT `+columns+`
 		FROM `+s.table("accounts")+` accounts`+joins+where+order+`
 		LIMIT ? OFFSET ?`), args...)
 	if err != nil {
@@ -1232,6 +1244,9 @@ func (s *Store) listPageAccounts(ctx context.Context, access AccessScope, option
 		item, itemErr := s.newListItem(row, access, authorized[row.id])
 		if itemErr != nil {
 			return nil, itemErr
+		}
+		if normalized.FlatFamilyView {
+			item.FamilyID = sqlNullStringPtr(row.familyID)
 		}
 		items = append(items, item)
 		ids = append(ids, row.id)

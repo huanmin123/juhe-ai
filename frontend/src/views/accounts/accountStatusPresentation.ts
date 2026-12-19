@@ -50,6 +50,27 @@ export function accountManualModeStatusColor(status: AccountStatus): string {
   return 'red'
 }
 
+/** 父行可直接返回非时间段聚合状态。混合成员只在提示中分列计数。 */
+export function accountFamilyStatusPresentation(
+  account: Pick<AccountListItem, 'memberCount' | 'availableCount' | 'statusCounts'> & {
+    status: AccountStatus | 'schedule_out_of_window'
+  }
+) {
+  const counts = account.statusCounts
+  const lines = [`父容器共 ${account.memberCount ?? 0} 个子账户，当前 ${account.availableCount ?? 0} 个可调度。`]
+  if (counts) {
+    lines.push(
+      `正常 ${counts.active} · 非时间段 ${counts.scheduleOutOfWindow} · 待检查 ${counts.pendingTest}`,
+      `临时不可用 ${counts.temporaryUnavailable} · 异常 ${counts.error} · 停用 ${counts.disabled}`
+    )
+  }
+  lines.push('请求由账户级调度直接分配给子账户。')
+  return {
+    scheduleLabel: account.status === 'schedule_out_of_window' ? '非时间段' : undefined,
+    tooltip: lines.join('\n')
+  }
+}
+
 export function accountStatusTooltipLines(account: AccountListItem): string[] {
   const manualMode = accountBackgroundProbeDisabled(account)
   const presentation = account.availabilityPresentation

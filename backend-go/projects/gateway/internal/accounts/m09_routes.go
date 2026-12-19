@@ -51,7 +51,7 @@ func (d *Deps) importConfirmHandler(selfOnly bool) http.HandlerFunc {
 
 func (d *Deps) exportHandler(selfOnly bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		d.runExportAccounts(w, r, requestScopeFor(r, selfOnly))
+		d.runExportAccounts(w, r, requestScopeFor(r, selfOnly), selfOnly)
 	}
 }
 
@@ -223,7 +223,7 @@ func (d *Deps) runImportConfirm(w http.ResponseWriter, r *http.Request, access A
 	kernel.WriteOK(w, result, "")
 }
 
-func (d *Deps) runExportAccounts(w http.ResponseWriter, r *http.Request, access AccessScope) {
+func (d *Deps) runExportAccounts(w http.ResponseWriter, r *http.Request, access AccessScope, selfOnly bool) {
 	if !scopeQueryOK(r) {
 		kernel.WriteBadRequest(w, "系统账号 ID 不能为空")
 		return
@@ -250,18 +250,16 @@ func (d *Deps) runExportAccounts(w http.ResponseWriter, r *http.Request, access 
 		}, access)
 	} else {
 		var accountIDs []string
-		accountIDs, err = d.Store.CollectExportIDs(r.Context(), parsed.Filters, access)
+		accountIDs, err = d.Store.CollectExportIDs(r.Context(), parsed.Filters, access, selfOnly)
 		if err == nil && len(accountIDs) == 0 {
 			err = &ValidationError{Message: "当前筛选条件下没有匹配的 AI 账户"}
 		}
 		if err == nil {
-			// 筛选导出按主列表口径命中父行（rowType=family，ID 前缀 afam_）：
-			// 父行必须转入 FamilyIDs 走嵌套导出，不能当账户 ID 平铺（父子账户
-			// 设计 §10.4）。子账户不会出现在筛选结果里。
+			// 只有管理面会命中父行。本人列表平铺，子账户按普通 ID 交由导出器跳过。
 			plainAccountIDs := make([]string, 0, len(accountIDs))
 			familyIDs := make([]string, 0, len(accountIDs))
 			for _, id := range accountIDs {
-				if strings.HasPrefix(id, "afam_") {
+				if !selfOnly && strings.HasPrefix(id, "afam_") {
 					familyIDs = append(familyIDs, id)
 					continue
 				}

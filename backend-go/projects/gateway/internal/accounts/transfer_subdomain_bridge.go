@@ -355,8 +355,8 @@ func (s *Store) ExportAccounts(ctx context.Context, options ExportOptions, acces
 }
 
 // CollectExportIDs mirrors Store.CollectExportIDs (filter-driven export ids).
-func (s *Store) CollectExportIDs(ctx context.Context, filters map[string]any, access AccessScope) ([]string, error) {
-	return s.transferService().CollectExportIDs(ctx, filters, access)
+func (s *Store) CollectExportIDs(ctx context.Context, filters map[string]any, access AccessScope, flatFamilyView bool) ([]string, error) {
+	return s.transferService().CollectExportIDs(ctx, filters, access, flatFamilyView)
 }
 
 // BatchUpdate mirrors Store.BatchUpdate (M09 batch edit executor).

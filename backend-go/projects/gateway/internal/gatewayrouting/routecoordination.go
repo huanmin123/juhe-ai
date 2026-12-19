@@ -213,8 +213,10 @@ type GatewayRequestWallBudget struct {
 	DeadlineAtMs        int64
 	Unbounded           bool
 
-	now      func() int64
-	observer RoutingObserver
+	// WithoutLimit 只改变观察口径。实际派发恢复首次预检冻结的时长。
+	boundedBudgetMs int64
+	now             func() int64
+	observer        RoutingObserver
 }
 
 // NewGatewayRequestWallBudget mirrors the constructor; normalization errors
@@ -268,13 +270,32 @@ func (b *GatewayRequestWallBudget) WithMinimumBudgetMs(minimumBudgetMs int64) (*
 	if minimumBudgetMs <= b.BudgetMs {
 		return b, nil
 	}
-	return &GatewayRequestWallBudget{
-		RequestAcceptedAtMs: b.RequestAcceptedAtMs,
-		BudgetMs:            minimumBudgetMs,
-		DeadlineAtMs:        b.RequestAcceptedAtMs + minimumBudgetMs,
-		now:                 b.now,
-		observer:            b.observer,
-	}, nil
+	return b.withBudgetMs(minimumBudgetMs), nil
+}
+
+func (b *GatewayRequestWallBudget) withBudgetMs(ms int64) *GatewayRequestWallBudget {
+	clone := *b
+	clone.Unbounded = false
+	clone.boundedBudgetMs = 0
+	clone.BudgetMs = ms
+	clone.DeadlineAtMs = b.RequestAcceptedAtMs + ms
+	return &clone
+}
+
+// WithDefaultBudget 保留请求起点、时钟和观察器，切回默认有界时长。
+func (b *GatewayRequestWallBudget) WithDefaultBudget() *GatewayRequestWallBudget {
+	return b.withBudgetMs(DefaultGatewayRequestWallBudgetMs)
+}
+
+// RestoreLimit 恢复临时解除前的预算。直接创建的无界实例沿用默认时长。
+func (b *GatewayRequestWallBudget) RestoreLimit() *GatewayRequestWallBudget {
+	if !b.Unbounded {
+		return b
+	}
+	if b.boundedBudgetMs == 0 {
+		return b.WithDefaultBudget()
+	}
+	return b.withBudgetMs(b.boundedBudgetMs)
 }
 
 // WithoutLimit mirrors withoutLimit.
@@ -283,6 +304,7 @@ func (b *GatewayRequestWallBudget) WithoutLimit() *GatewayRequestWallBudget {
 		return b
 	}
 	clone := *b
+	clone.boundedBudgetMs = b.BudgetMs
 	clone.Unbounded = true
 	if b.RequestAcceptedAtMs <= 0 {
 		clone.BudgetMs = math.MaxInt64

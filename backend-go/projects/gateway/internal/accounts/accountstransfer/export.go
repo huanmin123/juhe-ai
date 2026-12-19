@@ -954,11 +954,13 @@ func TextListOrSingle(value any) []string {
 
 // CollectExportIDs mirrors collectAccountExportIdsAsync: page the filtered
 // list until exhausted, enforcing the 500-account export ceiling.
-func (s *Service) CollectExportIDs(ctx context.Context, filters map[string]any, access accountscore.AccessScope) ([]string, error) {
+func (s *Service) CollectExportIDs(ctx context.Context, filters map[string]any, access accountscore.AccessScope, flatFamilyView bool) ([]string, error) {
 	accountIDs := []string{}
 	page := 1
 	for {
-		pageIDs, hasMore, err := s.deps.ListExportPage(ctx, access, s.ExportFiltersOptions(filters, page))
+		options := s.ExportFiltersOptions(filters, page)
+		options.FlatFamilyView = flatFamilyView
+		pageIDs, hasMore, err := s.deps.ListExportPage(ctx, access, options)
 		if err != nil {
 			return nil, err
 		}

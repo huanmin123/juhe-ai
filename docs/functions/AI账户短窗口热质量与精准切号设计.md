@@ -35,7 +35,7 @@
 - performance 模式使用 Redis、standalone 模式使用进程内存保存热状态，不把热质量写入业务库或统计结果库。
 - 一个账号出现网关本地可验证的 transport、timeout、读取中断或未完成响应后，只允许一个请求持有确认租约继续验证；其他请求立即排除该账号并重新选号。
 - 高优先级账号异常时允许当前请求有界逃逸到下一优先级层，避免客户端被异常主账号长期卡住。
-- 为所有请求恢复 lane-aware 整请求墙钟预算：文本固定默认 270 秒，图片由 `imageRequestWallTimeoutSeconds` 控制且默认 3600 秒。服务端切号不得无限消耗客户端时间；到期 handoff 客户端重试重选。图片和其他长耗时请求的单次 in-flight attempt 使用 lane 专用时限，未交付结果后的候选切换仍受对应墙钟与 attempt 预算约束。
+- 为所有请求恢复 lane-aware 整请求墙钟预算：流式文本 270 秒，非流式文本默认 720 秒，图片由 `imageRequestWallTimeoutSeconds` 控制且默认 3600 秒。服务端切号不得无限消耗客户端时间；到期 handoff 客户端重试重选。图片和其他长耗时请求的单次 in-flight attempt 使用 lane 专用时限，未交付结果后的候选切换仍受对应墙钟与 attempt 预算约束。
 - 保持用户配置的超级优先、账号优先级、备用和分组边界；禁止跨优先级 / 备用层探索，只允许同配置层受控观测。
 - 同层受控探索只重分配真实用户请求的一小部分，不制造合成业务流量，也不让冷账号因无样本永远进不了同层排序。
 - 明确路由策略是最高业务调度层；账户电路、热质量和切号只能在路由选定的分组与候选范围内工作，保证速度优先继续作为路由层目标覆盖账户偏好。
@@ -231,14 +231,14 @@ weightedDecisionToken
 
 | 预算 | 默认 | 是否暂停 | 计什么 | 到期动作 |
 | --- | --- | --- | --- | --- |
-| `GatewayRequestWallBudget` | 文本固定默认 270 秒；图片由 `imageRequestWallTimeoutSeconds` 控制，默认 3600 秒 | **不暂停** | 所有请求从接收到候选切换决策点的绝对墙钟；贯穿 Key、账户、分组、排队、attempt、confirmation、探索和 rescue | 决策点到期则停止服务端继续切号，把稳定可重试错误交还客户端；不机械中断仍在其 lane 专用时限内执行的在途 attempt |
+| `GatewayRequestWallBudget` | 流式文本 270 秒，非流式文本默认 720 秒；图片由 `imageRequestWallTimeoutSeconds` 控制，默认 3600 秒 | **不暂停** | 所有请求从接收到候选切换决策点的绝对墙钟；贯穿 Key、账户、分组、排队、attempt、confirmation、探索和 rescue | 决策点到期则停止服务端继续切号，把稳定可重试错误交还客户端；不机械中断仍在其 lane 专用时限内执行的在途 attempt |
 | `ServerRetryBudget` | 270 秒累计 | attempt/读取期间暂停 | 仅零可派发、半开等待、并发槽/FIFO 等待 | 可恢复等待交还客户端；不等于硬无号 |
 | `routeCoordinationBudget` | 3 秒累计 | fetch/首字/读取期间暂停 | 故障后重新选号、层切换、短等待 | 返回 `temporarily_blocked` 或 `request_exhausted`，由路由协调器解释 |
 
 `GatewayRequestWallBudget` 规则：
 
-1. `gatewayRequestWallDeadlineAtMs = requestAcceptedAtMs + gatewayRequestWallBudgetMs`。文本 `gatewayRequestWallBudgetMs` 固定默认 270 秒，图片读取 `imageRequestWallTimeoutSeconds`（默认 3600 秒），二者都不从 `noAvailableAccountWaitTimeoutSeconds` 派生；请求开始只解析一次，跨 Key、账户、分组、主备、轮询和合并均不重置。账户模型映射把文本 lane 升级为图片时，只扩展原墙钟并保留原 `requestAcceptedAtMs`，不得缩短或重新计时。
-2. 只在**决策点**强制检查：启动下一个账号 attempt、confirmation、half-open、同层探索、快速模式 rescue、进入可恢复等待、跨分组 fallback。
+1. `gatewayRequestWallDeadlineAtMs = requestAcceptedAtMs + gatewayRequestWallBudgetMs`。流式文本取 270 秒，非流式文本取首响应配置加 120 秒，详见[普通文本的派发预算](网关异常重试与兜底策略.md#普通文本的派发预算)。该值独立于 `noAvailableAccountWaitTimeoutSeconds`，在首轮冻结，跨账户、分组、主备、轮询和合并均不重置。直入图片取 `imageRequestWallTimeoutSeconds`（默认 3600 秒）。文本经账户模型映射升级为图片时，沿用原图片升级规则，在 270 秒和图片配置中取较大值，保留请求起点，不沿用非流式文本的时长。
+2. 在**决策点**强制检查：启动下一个账号 attempt、confirmation、half-open、同层探索、快速模式 rescue、进入可恢复等待、跨分组 fallback。
 3. 决策点若 `now + finalResponseReserveMs >= gatewayRequestWallDeadlineAtMs`，或剩余时间不够一次有意义 attempt，则不得再启动新 attempt；路由协调器返回客户端可重试的服务端接管结束（handoff），**不**把账号写成共享硬耗尽。
 4. 下游**已提交**可见语义内容后，墙钟预算不再为了“再切一个号”而中断当前流；当前流继续受 lane timeout / idle timeout 约束。墙钟预算的职责是防止把客户端时间烧在切换上，不是截断已经对客户端可见的成功响应。
 5. 下游未提交时墙钟到期可以结束当前无首字/未提交 attempt 并 handoff；不得为了“再试更多号”越过 deadline。正文中断、完整非 `2xx` 和其他未交付结果仍按统一候选规则处理，但必须在对应 lane 墙钟内。
@@ -828,7 +828,7 @@ routeCoordinationBudget
 | 同优先级层本地可验证失败 | 同层所有唯一候选最多一轮；不设固定 2 账号上限 |
 | 路由首字观测 | `normalRoutingConfig.firstByteDeadlineMs`，仅快速模式使用；默认 30 秒，范围 10–60 秒；到期只形成中性调度结果，不等于 lane hard timeout |
 | 路由协调等待 | 一个 `routeCoordinationBudget`，初始最多 3 秒 |
-| 整请求墙钟总预算 | `GatewayRequestWallBudget` 不暂停；文本默认 270 秒，图片由 `imageRequestWallTimeoutSeconds` 控制且默认 3600 秒。决策点到期 handoff 客户端重试重选；在途 attempt 不被另一 lane 的短时限机械取消 |
+| 整请求墙钟总预算 | `GatewayRequestWallBudget` 不暂停；流式文本 270 秒，非流式文本默认 720 秒，图片由 `imageRequestWallTimeoutSeconds` 控制且默认 3600 秒。决策点到期 handoff 客户端重试重选；在途 attempt 不被另一 lane 的短时限机械取消 |
 | 零可派发等待预算 | `ServerRetryBudget`，默认 270 秒累计，attempt/读取暂停 |
 
 同层规则：当前层内每个唯一 `accountRuntimeKey + protocolProfile + requestLane + modelFamily` 在本请求最多真实 attempt 一次（confirmation / half-open lease 例外一次）。同层唯一候选全部尝试过或均不可执行后，才允许进入下一账户配置层。该行为只影响当前请求，不重写账户优先级。已经 `SUSPECT / OPEN / HALF_OPEN` 的账号不计为本请求真实失败，也不消耗上游 attempt；它们直接从普通候选中移除。
@@ -1099,7 +1099,7 @@ gateway_request_wall_handoff_total
 
 - 同层所有唯一候选最多一轮，不设固定 2 账号上限；
 - 可重放文本只有快速模式使用中性的 `normalRoutingConfig.firstByteDeadlineMs`，默认 30 秒、范围 10–60 秒，只在请求开始时解析一次；普通模式不创建该截止，lane hard timeout 才是传输失败；图片和其他副作用请求永久排除；
-- 所有请求使用 lane-aware `GatewayRequestWallBudget`（决策点 handoff 客户端），文本默认 270 秒，图片由 `imageRequestWallTimeoutSeconds` 控制且默认 3600 秒；二者都不从 `noAvailableAccountWaitTimeoutSeconds` 派生。`ServerRetryBudget` 只累计零可派发、FIFO / 并发槽和半开等待；图片另用 600/120/3600 单次时限，失败后的候选切换仍服从图片墙钟与 attempt 上限；
+- 所有请求使用 lane-aware `GatewayRequestWallBudget`（决策点 handoff 客户端），流式文本 270 秒，非流式文本默认 720 秒，图片由 `imageRequestWallTimeoutSeconds` 控制且默认 3600 秒；二者都不从 `noAvailableAccountWaitTimeoutSeconds` 派生。`ServerRetryBudget` 只累计零可派发、FIFO / 并发槽和半开等待；图片另用 600/120/3600 单次时限，失败后的候选切换仍服从图片墙钟与 attempt 上限；
 - 单次请求最多取得一次 confirmation，首次失败后需两个独立 confirmation 失败才 `OPEN`；confirmation 不另设 5 秒 timer，也不把路由配置截止当失败，使用 lane hard timeout；租约本身覆盖 attempt hard lifetime；
 - 故障切号、重新选号和零可派发等待共用一个 3 秒 `routeCoordinationBudget`；
 - 退避从 `3s -> 5s -> 10s -> 30s -> 60s` 起步，长期故障延伸到 15 分钟基线并按全局被动策略每轮重新偏移；

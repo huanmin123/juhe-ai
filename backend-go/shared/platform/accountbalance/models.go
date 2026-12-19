@@ -79,8 +79,10 @@ type Input struct {
 	// ProxyPoolID / ProxyMemberProfileID 是池绑定余额身份的池段与有效租约
 	// 成员段（代理池设计 §10.3）：读端摘要与写端快照同段同值，租约迁移成员
 	// 即摘要变化、旧快照失效；无池绑定两段为空串（直连）。
-	ProxyPoolID          string              `json:"proxy_pool_id"`
-	ProxyMemberProfileID string              `json:"proxy_member_profile_id"`
+	ProxyPoolID          string `json:"proxy_pool_id"`
+	ProxyMemberProfileID string `json:"proxy_member_profile_id"`
+	// In-process manual refresh only. Never part of the snapshot digest or wire contract.
+	ProxyLeaseGeneration int64               `json:"-"`
 	Schedulable          bool                `json:"schedulable"`
 	BaseURL              string              `json:"base_url"`
 	Config               QueryConfig         `json:"config"`
@@ -262,6 +264,7 @@ func cloneTime(value *time.Time) *time.Time {
 // Outcome is the jobs-owned terminal record.  Snapshot is copied into the
 // same transaction by Store.AppendOutcome, making request IDs idempotent.
 type Outcome struct {
+	manualProxy           *manualProxyFence
 	OutcomeID             string     `json:"outcome_id"`
 	RequestID             string     `json:"request_id"`
 	AccountID             string     `json:"account_id"`

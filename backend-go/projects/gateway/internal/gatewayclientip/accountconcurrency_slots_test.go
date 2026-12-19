@@ -2,6 +2,7 @@ package gatewayclientip
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,5 +142,66 @@ func TestRedisAccountConcurrencyDefaultClockAdvances(t *testing.T) {
 	}
 	if drift := time.Now().UnixMilli() - after; drift < -50 || drift > 5_000 {
 		t.Fatalf("默认时钟偏离真实时刻 %dms：after=%d", drift, after)
+	}
+}
+
+func TestRedisAccountConcurrencyServerClockAndMixedLeases(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer client.Close()
+	newTracker := func() *RedisAccountConcurrency {
+		tracker, err := NewRedisAccountConcurrency(RedisAccountConcurrencyOptions{Client: client, Namespace: "mixed-slots"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tracker
+	}
+	older, newer := newTracker(), newTracker()
+	ctx := context.Background()
+	const account, lane = "account", "text"
+	start := time.Unix(1800000000, 0)
+	server.SetTime(start)
+	acquire := func(tracker *RedisAccountConcurrency, ttl time.Duration) string {
+		out, err := tracker.AcquireAccountConcurrency(ctx, account, lane, ttl.Milliseconds(), 2, 2, 0)
+		if err != nil || !out.Acquired {
+			t.Fatalf("acquire: %+v %v", out, err)
+		}
+		return out.Token
+	}
+	longToken := acquire(older, 30*time.Minute)
+	shortToken := acquire(newer, 90*time.Second)
+	if older.instanceID == "" || older.instanceID == newer.instanceID || !strings.Contains(longToken, older.instanceID) || !strings.Contains(shortToken, newer.instanceID) {
+		t.Fatal("slot missing instance identity")
+	}
+	for _, key := range []string{older.slotsKey(account), older.laneSlotsKey(account, lane)} {
+		if ttl := server.TTL(key); ttl < 30*time.Minute {
+			t.Errorf("mixed leases shortened TTL to %v", ttl)
+		}
+	}
+	server.SetTime(start.Add(10 * time.Second))
+	if ok, err := newer.RefreshAccountConcurrency(ctx, account, lane, shortToken, 1000); err != nil || !ok {
+		t.Fatalf("refresh: %v %v", ok, err)
+	}
+	for _, key := range []string{older.slotsKey(account), older.laneSlotsKey(account, lane)} {
+		if ttl := server.TTL(key); ttl < 30*time.Minute {
+			t.Errorf("refresh shortened TTL to %v", ttl)
+		}
+		score, err := client.ZScore(ctx, key, accountConcurrencySlotMember(lane, shortToken)).Result()
+		if err != nil || int64(score) != start.Add(90*time.Second).UnixMilli() {
+			t.Errorf("shortened or wrong clock: %v %v", score, err)
+		}
+	}
+	// 不先读面清理，直接让一个延误的心跳在租约截止后执行。
+	server.SetTime(start.Add(91 * time.Second))
+	if ok, err := newer.RefreshAccountConcurrency(ctx, account, lane, shortToken, 90000); err != nil || ok {
+		t.Fatalf("late heartbeat: %v %v", ok, err)
+	}
+	for _, l := range []string{"", lane} {
+		if count := older.CurrentAccountConcurrency(account, l); count != 1 {
+			t.Fatalf("lane %q: %d", l, count)
+		}
+	}
+	if err := older.ReleaseAccountConcurrency(ctx, account, lane, longToken); err != nil {
+		t.Fatal(err)
 	}
 }

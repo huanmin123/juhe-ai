@@ -68,6 +68,17 @@ type w13g3Admission struct {
 	calls  int
 }
 
+// 恒忙的准入替身需要一致的只读视图，空内存库会错误提示已出现空位。
+type busyForegroundStore struct {
+	gatewayaccounteffects.KeyModelRuntimeStore
+	peeks int
+}
+
+func (s *busyForegroundStore) PeekForeground(context.Context, gatewayaccounteffects.GatewayKeyModelCapability) (gatewayaccounteffects.KeyModelForegroundDecision, error) {
+	s.peeks++
+	return gatewayaccounteffects.ForegroundBusy, nil
+}
+
 func (a *w13g3Admission) Prepare(ctx context.Context, store gatewayaccounteffects.KeyModelRuntimeStore, input gatewayaccounteffects.PrepareGatewayKeyModelAttemptInput) (gatewayaccounteffects.GatewayKeyModelAttemptPreparation, error) {
 	a.calls++
 	return gatewayaccounteffects.GatewayKeyModelAttemptPreparation{Status: a.status}, nil
@@ -117,7 +128,9 @@ func TestW13g3KeyModelBusySkipsAccount(t *testing.T) {
 	driver := &w13g3Driver{fakeDriver: h.driver}
 	h.engine.Driver = driver
 	h.engine.KeyModel = &w13g3Admission{status: gatewayaccounteffects.AttemptPreparationBusy}
-	// 注入短窗短 poll（生产 10_000 / 25）：busy → 分段等待窗耗尽 → 仍 busy。
+	store := &busyForegroundStore{KeyModelRuntimeStore: h.engine.KeyModelStore}
+	h.engine.KeyModelStore = store
+	// 注入短窗：busy → 只读复查 → 窗耗尽仍 busy。
 	setKeyModelForegroundQueue(t, 30, 10)
 	accounts := []AccountCandidate{w13g3PoolAccount("a-1")}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
@@ -129,11 +142,9 @@ func TestW13g3KeyModelBusySkipsAccount(t *testing.T) {
 	if !errorsAs(err, &attemptErr) {
 		t.Fatalf("expected attempt error after busy skip, got %v", err)
 	}
-	// 等待窗内发生了准入重查（首次 + 窗内至少一次重查；上界防窗失控），
-	// 窗耗尽后不再重查（跳过出口）。旧行为（busy 立即跳过）= 1 次准入调用；
-	// 候选级驱动准备（w13g3Driver.prepareCalls）收口后恒 1 次、不随重查增长。
-	if calls := h.engine.KeyModel.(*w13g3Admission).calls; calls < 2 || calls > 6 {
-		t.Fatalf("admission calls = %d, want in [2, 6] (busy wait + rechecks)", calls)
+	// 首次原子准入一次，等待窗内至少一次只读复查，上界防窗失控。
+	if calls := h.engine.KeyModel.(*w13g3Admission).calls; calls != 1 || store.peeks < 1 || store.peeks > 5 {
+		t.Fatalf("admission calls = %d, readonly checks = %d", calls, store.peeks)
 	}
 	if driver.prepareCalls != 1 {
 		t.Fatalf("candidate prepare calls = %d, want 1 (no key-rotation re-entry)", driver.prepareCalls)

@@ -17,9 +17,14 @@ DEPLOY_SH="$SCRIPT_DIR/deploy.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-# ---------- 同源抽取 CMD 定义（去前导缩进，SERVER_DIR/REMOTE_COMPOSE_ENV 本地预置） ----------
+# ---------- 同源抽取 CMD 定义（去前导缩进，SERVER_DIR/BUILD_VERSION 本地预置） ----------
 SERVER_DIR="$WORK/opt/juhe-ai"
-REMOTE_COMPOSE_ENV=""
+BUILD_VERSION=mock-upgrade-version
+eval "$(sed -n '/^REMOTE_COMPOSE_ENV=/p' "$DEPLOY_SH")"
+[ -n "${REMOTE_COMPOSE_ENV:-}" ] || { echo "[FAIL] 未抽到镜像版本前缀"; exit 1; }
+export DEPLOY_MOCK_VERSION="$BUILD_VERSION"
+export DEPLOY_MOCK_CONTAINER="$WORK/container"
+mkdir -p "$DEPLOY_MOCK_CONTAINER/tmp"
 eval "$(sed -n 's/^ *BACKUP_VERIFY_CMD="/BACKUP_VERIFY_CMD="/p' "$DEPLOY_SH")"
 eval "$(sed -n 's/^ *STOP_CMD="/STOP_CMD="/p' "$DEPLOY_SH")"
 eval "$(sed -n 's/^ *TARGETED_BACKUP_CMD="/TARGETED_BACKUP_CMD="/p' "$DEPLOY_SH")"
@@ -52,7 +57,7 @@ case "$1" in
     src="$2"; dst="$3"
     # 容器 cp 语义：dst 形如 container:/path，stub 剥掉前缀落到本地路径
     dst="${dst#*:}"
-    cp "$src" "$dst" && exit 0
+    cp "$src" "$DEPLOY_MOCK_CONTAINER$dst" && exit 0
     exit 1 ;;
   exec)
     # 形态：exec juhe-ai-postgres psql|pg_dump|pg_restore|rm ...
@@ -76,13 +81,14 @@ case "$1" in
       pg_restore)
         f=""
         for a in "$@"; do case "$a" in /tmp/*) f="$a";; esac; done
+        f="$DEPLOY_MOCK_CONTAINER$f"
         [ -s "$f" ] || exit 4
         head -c 5 "$f" | grep -q "PGDMP" || exit 5
         exit 0 ;;
       rm)
         f=""
         for a in "$@"; do case "$a" in /tmp/*) f="$a";; esac; done
-        rm -f "$f"; exit 0 ;;
+        rm -f "$DEPLOY_MOCK_CONTAINER$f"; exit 0 ;;
     esac
     exit 0 ;;
   compose)
@@ -95,6 +101,7 @@ case "$1" in
       exit 1
     fi
     if [ "$mode" = "run" ]; then
+      [ "${JUHE_AI_IMAGE_TAG:-}" = "$DEPLOY_MOCK_VERSION" ] || exit 7
       # 形态：--profile tool run --rm -T maintenance print-destructive-targets
       if [ "${DEPLOY_MOCK_FAIL_TARGETS:-0}" = "1" ]; then
         echo "mock: compose run maintenance failed" >&2
@@ -177,8 +184,20 @@ if ! (cd "$WORK" && remote "$TARGETED_BACKUP_CMD" >/dev/null 2>&1); then
 fi
 ls "$SERVER_DIR"/backup/juhe_ai-pre-upgrade-targeted-*.dump >/dev/null 2>&1 \
   && fail "零现存目标不应产出定向 dump"
+grep -q "maintenance print-destructive-targets --dsn postgres://fake" "$DEPLOY_MOCK_LOG" || fail "未查询目标"
 grep -q "pg_dump" "$DEPLOY_MOCK_LOG" && fail "零现存目标不应调用 pg_dump"
 pass "定向备份：无现存待销毁目标 → 零备份放行"
+
+# 载入环境或创建目标文件失败，均不得开始查询或按零目标放行。
+: > "$DEPLOY_MOCK_LOG"
+if (cd "$WORK" && remote "${TARGETED_BACKUP_CMD/.\/.env/.\/.missing-env}" >/dev/null 2>&1); then
+  fail "环境加载失败时不应放行"
+fi
+if (cd "$WORK" && remote "mktemp() { return 1; }; $TARGETED_BACKUP_CMD" >/dev/null 2>&1); then
+  fail "临时文件创建失败时不应放行"
+fi
+[ ! -s "$DEPLOY_MOCK_LOG" ] || fail "准备失败不应调用 docker"
+pass "定向备份：环境或临时文件准备失败立即中止"
 
 # ---------- 用例 6：两张现存目标 → 定向 dump 全链 ----------
 export DEPLOY_MOCK_TARGETS=$'juhe_stats usage_scope_range_windows\njuhe_stats usage_range_window_requests'

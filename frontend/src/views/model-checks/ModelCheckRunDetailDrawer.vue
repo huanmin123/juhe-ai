@@ -222,6 +222,8 @@ import {
   modelCheckQuizJudgedCount,
   modelCheckQuizPassedCount,
   modelCheckQuizState,
+  quizSkipLabel,
+  quizUnconfigured,
   modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
   modelCheckRunScoreMeta,
@@ -389,7 +391,7 @@ const verdictLines = computed(() => {
     const title = checkTitle(terminalCheck.value)
     if (terminalIsQuiz.value) {
       const after = quizSummary.value?.executed
-        ? '题库未完整评分，已判定题目未参与扣分'
+        ? '题库未完整评分'
         : '题库未获得任何题目判定'
       const penalty = quizPenalizedUnjudgedCount.value > 0
         ? `；未判定题中 ${quizPenalizedUnjudgedCount.value} 题按超时处罚扣分`
@@ -430,9 +432,8 @@ const verdictLines = computed(() => {
     lines.push(`题库未获得判定；${penalty}本轮质量判定仅覆盖已执行探针。`)
   }
   if (!terminalCheck.value && quizNotExecuted.value) {
-    lines.push(quizSummary.value?.skipReason
-      ? '题库测试未执行（未到达题库环节）。'
-      : '题库测试未执行（该记录未保存跳过原因）。')
+    const reason = quizSkipLabel(quizSummary.value?.skipReason)
+    lines.push(reason ? `${reason}。` : '题库测试未执行（该记录未保存跳过原因）。')
   }
   if (!terminalCheck.value && quizPartial.value && quizSummary.value) {
     lines.push(customQuizPartialText(quizSummary.value))
@@ -448,7 +449,12 @@ const verdictFoot = computed(() => {
   // 无分（未配置题库/题目失效/全部未判定）：不显示数字分数，脚注说明无分原因，
   // 不再写“分数覆盖…”这类有分语义。
   if (runScoreDisplay.value === 'unscored') {
-    if (quizNotExecuted.value) return '未配置题库，本次无质量分。'
+    const reason = quizSkipLabel(quizSummary.value?.skipReason)
+    if (reason) return `${reason}，本次无质量分。`
+    if (quizNotExecuted.value) return '题库测试未执行，本次无质量分。'
+    if (quizUnconfigured(quizSummary.value?.enabled, compositeRun.value || !!auxiliaryScore.value)) {
+      return '未配置题库，本次无质量分。'
+    }
     if (quizNoVerdict.value) return '题库未形成质量分（已到达但题目失效或请求失败）。'
     if (terminalIsQuiz.value) return '题库未完整评分，未形成质量分。'
     return '本轮未形成题库质量分。'

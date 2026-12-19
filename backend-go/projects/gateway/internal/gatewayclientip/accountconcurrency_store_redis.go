@@ -2,6 +2,7 @@ package gatewayclientip
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"strconv"
 	"strings"
@@ -33,7 +34,7 @@ type RedisAccountConcurrencyOptions struct {
 //     score = 该槽的绝对到期时间（租约）；
 //   - 当前并发 = 清理过期成员后的 ZCARD，天然等于真实槽数；释放是 ZREM
 //     （幂等），不存在「先 +1 后 -1」的计数器漂移；
-//   - 槽租约由调用方传入（生产 30m，覆盖墙钟上限），过期成员在 acquire /
+//   - 槽租约由调用方传入（生产 90s，按实例心跳续租），过期成员在 acquire /
 //     读面按 now 惰性清理；进程崩溃、release RPC 超时、acquire EVAL
 //     at-most-once 等所有异常窗口都收敛为「租约到期自动消失」；
 //   - 键级 TTL 只作空闲账户的整体回收（槽租约 + 5m 宽限），不再作为
@@ -42,10 +43,12 @@ type RedisAccountConcurrencyOptions struct {
 // RPM 仍在旧 HASH 键（rpm_bucket/rpm_count）：RPM 是窗口累计计数，语义与
 // 槽集合无关；旧 HASH 的 total/text/image/realtime 并发字段在 acquire 时清理。
 type RedisAccountConcurrency struct {
-	client redis.UniversalClient
-	keys   redisAccountConcurrencyKeys
-	clock  func() int64
-	logger Logger
+	client       redis.UniversalClient
+	keys         redisAccountConcurrencyKeys
+	instanceID   string
+	useRedisTime bool
+	clock        func() int64
+	logger       Logger
 }
 
 type redisAccountConcurrencyKeys struct {
@@ -98,10 +101,12 @@ func NewRedisAccountConcurrency(opts RedisAccountConcurrencyOptions) (*RedisAcco
 	}
 	namespace := opts.Namespace
 	return &RedisAccountConcurrency{
-		client: client,
-		keys:   redisAccountConcurrencyStoreKeys(name, namespace, opts.ProjectionNamespace),
-		clock:  clock,
-		logger: opts.Logger,
+		client:       client,
+		keys:         redisAccountConcurrencyStoreKeys(name, namespace, opts.ProjectionNamespace),
+		clock:        clock,
+		instanceID:   rand.Text(),
+		useRedisTime: opts.Clock == nil,
+		logger:       opts.Logger,
 	}, nil
 }
 
@@ -141,10 +146,17 @@ func accountConcurrencySlotMember(lane, token string) string {
 	return normalizeAccountConcurrencyLane(lane) + ":" + token
 }
 
-// newAccountConcurrencySlotToken 生成进程内全局唯一的槽标识（release/refresh
-// 凭它定位 ZSET 成员）。token 不含冒号，避免与 member 的 "<lane>:" 前缀歧义。
-func newAccountConcurrencySlotToken() string {
-	return strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + randomHex8()
+// token 仍是不含冒号的不透明标识。实例重启后即使账户和车道相同，心跳也只命中原槽。
+func (r *RedisAccountConcurrency) newSlotToken() string {
+	return strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + r.instanceID + "-" + randomHex8()
+}
+
+// 只有显式注入 Clock 的调用方覆盖 Redis 的执行时钟，RPM 仍用原应用时钟。
+func (r *RedisAccountConcurrency) slotTimeArg(now int64) string {
+	if r.useRedisTime {
+		return ""
+	}
+	return strconv.FormatInt(now, 10)
 }
 
 // LoadAccountCurrentConcurrencyByID implements AccountConcurrencySource.
@@ -191,7 +203,7 @@ func (r *RedisAccountConcurrency) countSlots(ctx context.Context, accountID stri
 	if strings.TrimSpace(lane) != "" {
 		key = r.laneSlotsKey(accountID, lane)
 	}
-	raw, err := r.client.Eval(ctx, redisAccountConcurrencyCountScript, []string{key}, r.clock()).Result()
+	raw, err := r.client.Eval(ctx, redisAccountConcurrencyCountScript, []string{key}, r.slotTimeArg(r.clock())).Result()
 	if err != nil {
 		return 0, err
 	}
@@ -297,7 +309,25 @@ func (r *RedisAccountConcurrency) SubscribeAccountConcurrencyRelease(listener fu
 
 // --- Redis Lua scripts for atomic operations ---
 
-const redisAccountConcurrencyAcquireScript = `
+// 以脚本实际执行时间判定过期，避免客户端排队中的旧心跳复活死槽。
+const slotClockScript = `
+local function slot_now(override)
+  if override ~= '' then return tonumber(override) end
+  local t = redis.call('TIME')
+  return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+end
+`
+
+// 同一账户的总键和车道键可能仍包含旧版长租约，短租约只能延长键寿命。
+const slotTTLScript = `
+local function extend_ttl(key, ttl)
+  if redis.call('PTTL', key) < ttl then
+    redis.call('PEXPIRE', key, ttl)
+  end
+end
+`
+
+const redisAccountConcurrencyAcquireScript = slotClockScript + slotTTLScript + `
 local slots_key = KEYS[1]
 local lane_key = KEYS[2]
 local rpm_key = KEYS[3]
@@ -314,8 +344,9 @@ local projection = ARGV[8]
 local account_id = ARGV[9]
 
 -- 槽集合：先清理过期租约，再以 ZCARD 作为当前并发（计数即槽集合大小）。
-redis.call('ZREMRANGEBYSCORE', slots_key, '-inf', now_ms)
-redis.call('ZREMRANGEBYSCORE', lane_key, '-inf', now_ms)
+local slot_ms = slot_now(ARGV[10])
+redis.call('ZREMRANGEBYSCORE', slots_key, '-inf', slot_ms)
+redis.call('ZREMRANGEBYSCORE', lane_key, '-inf', slot_ms)
 local total = redis.call('ZCARD', slots_key)
 local lane_current = redis.call('ZCARD', lane_key)
 
@@ -353,13 +384,13 @@ if rpm_limit > 0 and rpm_count >= rpm_limit then
 end
 
 local member = lane .. ':' .. token
-local expiry = now_ms + ttl_ms
+local expiry = slot_ms + ttl_ms
 redis.call('ZADD', slots_key, expiry, member)
 redis.call('ZADD', lane_key, expiry, member)
 -- 键级 TTL 只作空闲账户整体回收：槽租约 + 5m 宽限。
 local key_ttl = ttl_ms + 300000
-redis.call('PEXPIRE', slots_key, key_ttl)
-redis.call('PEXPIRE', lane_key, key_ttl)
+extend_ttl(slots_key, key_ttl)
+extend_ttl(lane_key, key_ttl)
 if rpm_limit > 0 then
   rpm_count = redis.call('HINCRBY', rpm_key, 'rpm_count', 1)
   redis.call('HSET', rpm_key, 'rpm_bucket', bucket)
@@ -411,28 +442,29 @@ end
 return 1
 `
 
-const redisAccountConcurrencyRefreshScript = `
+const redisAccountConcurrencyRefreshScript = slotClockScript + slotTTLScript + `
 local slots_key = KEYS[1]
 local lane_key = KEYS[2]
 local member = ARGV[1]
-local expiry = tonumber(ARGV[2])
-local key_ttl = tonumber(ARGV[3])
-local now_ms = tonumber(ARGV[4])
+local ttl_ms = tonumber(ARGV[2])
+local now_ms = slot_now(ARGV[3])
 -- 槽已被释放、或租约已过期但尚未被清理时不再复活（返回 0）。
 local existing = redis.call('ZSCORE', slots_key, member)
 if not existing or tonumber(existing) <= now_ms then
   return 0
 end
+local expiry = math.max(tonumber(existing), now_ms + ttl_ms)
 redis.call('ZADD', slots_key, expiry, member)
 redis.call('ZADD', lane_key, expiry, member)
-redis.call('PEXPIRE', slots_key, key_ttl)
-redis.call('PEXPIRE', lane_key, key_ttl)
+local key_ttl = expiry - now_ms + 300000
+extend_ttl(slots_key, key_ttl)
+extend_ttl(lane_key, key_ttl)
 return 1
 `
 
-const redisAccountConcurrencyCountScript = `
+const redisAccountConcurrencyCountScript = slotClockScript + `
 local key = KEYS[1]
-local now_ms = tonumber(ARGV[1])
+local now_ms = slot_now(ARGV[1])
 redis.call('ZREMRANGEBYSCORE', key, '-inf', now_ms)
 return redis.call('ZCARD', key)
 `
@@ -476,7 +508,7 @@ const redisAccountConcurrencyRPMTTLMs = 120_000
 // refresh 凭它定位 ZSET 成员）与尝试时刻的计数观测。
 func (r *RedisAccountConcurrency) AcquireAccountConcurrency(ctx context.Context, accountID string, lane string, ttlMs int64, totalLimit int, laneLimit int, rpmLimit int) (AccountConcurrencyAcquireOutcome, error) {
 	normalizedLane := normalizeAccountConcurrencyLane(lane)
-	token := newAccountConcurrencySlotToken()
+	token := r.newSlotToken()
 	nowMs := r.clock()
 	projection := "0"
 	projectionKeys := []string{
@@ -490,7 +522,7 @@ func (r *RedisAccountConcurrency) AcquireAccountConcurrency(ctx context.Context,
 	}
 	values, err := r.client.Eval(ctx, redisAccountConcurrencyAcquireScript, projectionKeys,
 		normalizedLane, token, strconv.Itoa(int(ttlMs)), strconv.Itoa(totalLimit), strconv.Itoa(laneLimit),
-		strconv.Itoa(rpmLimit), strconv.FormatInt(nowMs, 10), projection, accountID).Result()
+		strconv.Itoa(rpmLimit), strconv.FormatInt(nowMs, 10), projection, accountID, r.slotTimeArg(nowMs)).Result()
 	if err != nil {
 		return AccountConcurrencyAcquireOutcome{}, err
 	}
@@ -520,12 +552,9 @@ func (r *RedisAccountConcurrency) RefreshAccountConcurrency(ctx context.Context,
 	}
 	normalizedLane := normalizeAccountConcurrencyLane(lane)
 	member := accountConcurrencySlotMember(normalizedLane, token)
-	expiry := r.clock() + ttlMs
-	keyTTL := ttlMs + 300000
 	raw, err := r.client.Eval(ctx, redisAccountConcurrencyRefreshScript,
 		[]string{r.slotsKey(accountID), r.laneSlotsKey(accountID, normalizedLane)},
-		member, strconv.FormatInt(expiry, 10), strconv.FormatInt(keyTTL, 10),
-		strconv.FormatInt(r.clock(), 10)).Result()
+		member, ttlMs, r.slotTimeArg(r.clock())).Result()
 	if err != nil {
 		return false, err
 	}

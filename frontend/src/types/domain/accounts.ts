@@ -440,7 +440,7 @@ export interface AccountListItem {
   id: string
   /** 行类型（父子账户一期）：缺省/account = 普通账户，family = 父容器聚合行。 */
   rowType?: 'account' | 'family'
-  /** 所属父容器 ID（子账户管理子页面的成员行带；设计 §6.2）：子账户编辑据此把父基线字段渲染为只读。 */
+  /** 所属父容器 ID，成员页与本人平铺列表的子账户均返回。 */
   familyId?: string
   /** 子账户 Key 掩码预览（仅成员行）：首 8 位 + `...` + 末 8 位；子账户不展示内部名称。 */
   apiKeyPreview?: string
@@ -884,6 +884,7 @@ export interface AccountBatchCreateResult {
 /** 父子账户一期：父行子账户基础状态计数。 */
 export interface AccountFamilyStatusCounts {
   active: number
+  scheduleOutOfWindow: number
   pendingTest: number
   disabled: number
   error: number

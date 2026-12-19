@@ -61,6 +61,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/realtimetoken"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 	sharedupstreamhttp "github.com/huanminabc/juhe-ai/backend-go-platform/upstreamhttp"
 )
 
@@ -860,10 +861,10 @@ func (b *realtimeBridge) run() {
 			if s.connections != nil {
 				go s.connections.refresh(s.apiKeyID, s.connectionToken)
 			}
-			// 账户并发槽是租约模型（30m），长连接随 ping 周期续租；断开/进程
+			// 账户并发槽是租约模型（90s），长连接随 ping 周期续租；断开/进程
 			// 退出后槽在租约到期时自动回收。
 			if s.concurrencySlot != nil && s.concurrencySlot.Refresh != nil {
-				go s.concurrencySlot.Refresh()
+				safego.Go("juhe-ai-gateway.realtimeSlotRefresh", s.concurrencySlot.Refresh)
 			}
 		case result := <-clientReads:
 			if result.err != nil {

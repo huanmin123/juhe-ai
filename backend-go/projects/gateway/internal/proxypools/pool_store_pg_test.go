@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/advisorylock"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
@@ -488,5 +490,231 @@ func TestPoolListPageKeywordAndCounts(t *testing.T) {
 	result, err = fixture.store.ListPage(context.Background(), 1, 20, "不存在")
 	if err != nil || result.Total != 0 || len(result.Items) != 0 {
 		t.Fatalf("empty keyword wrong: %#v %v", result, err)
+	}
+}
+
+// 按生产 member dirty 触发器的锁序模拟已有绑定的空池、移除最后一个成员。
+// 池 X 在接手 Y 的原名时，不能占用 J3a 需要的档案行；若 X 已有
+// 绑定，不能持脏标记锁阻塞 Y。用未提交的改名制造真实唯一索引等待。
+func testPoolRenameLockOrder(t *testing.T, bound bool) {
+	f := newPoolFixture(t)
+	f.seedProfile(t, "p", "proxy", true)
+	revision := f.seedPoolWithMembers(t, "x", "x", []string{"p"})
+	f.seedPoolWithMembers(t, "y", "taken", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	holder, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	var pid int
+	if err := holder.QueryRowContext(ctx, "UPDATE juhe_business.proxy_pools SET name='free' WHERE id='y' RETURNING pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	name := "taken"
+	patch := patchInput{Name: &name, HasMembers: true, ExpectedUpdatedAt: revision}
+	if bound {
+		if _, err := f.db.ExecContext(ctx, "INSERT INTO juhe_business.accounts(id,name,proxy_pool_id) VALUES ('a','account','x')"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.Patch(ctx, "x", patch); !errors.Is(err, ErrRevisionConflict) {
+			t.Fatalf("bound pool waiting for a name must yield the dirty lock: %v", err)
+		}
+		if err := holder.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.Patch(ctx, "x", patch); err != nil {
+			t.Fatalf("retry bound rename and remove: %v", err)
+		}
+		return
+	}
+	if err := advisorylock.LockAccountListDirty(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.store.Patch(ctx, "x", patch)
+		done <- err
+	}()
+	for {
+		var waiting bool
+		if err := holder.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_locks WHERE NOT granted AND locktype='transactionid'
+			AND $1 = ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("unbound patch did not wait for the name: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if _, err := holder.ExecContext(ctx, "SELECT id FROM juhe_business.proxy_profiles WHERE id='p' FOR UPDATE NOWAIT"); err != nil {
+		t.Fatalf("name waiter has already locked profile: %v", err)
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || len(f.memberPriorities(t, "x")) != 0 {
+		t.Fatalf("rename and remove after name release: %v", err)
+	}
+}
+
+func testBoundPoolLockOrder(t *testing.T) {
+	f := newPoolFixture(t)
+	f.seedProfile(t, "p", "proxy", true)
+	revision := f.seedPoolWithMembers(t, "pool", "pool", nil)
+	if _, err := f.db.Exec(`
+		INSERT INTO juhe_business.accounts(id,name,proxy_pool_id) VALUES ('a','account','pool');
+		CREATE FUNCTION juhe_business.test_member_dirty() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF EXISTS (SELECT 1 FROM juhe_business.accounts WHERE proxy_pool_id=COALESCE(NEW.pool_id,OLD.pool_id)) THEN
+				PERFORM set_config('lock_timeout','2s',true);
+				PERFORM pg_advisory_xact_lock(7001001);
+			END IF;
+			RETURN NULL;
+		END $$;
+		CREATE TRIGGER member_dirty AFTER INSERT OR UPDATE OR DELETE ON juhe_business.proxy_pool_members
+			FOR EACH ROW EXECUTE FUNCTION juhe_business.test_member_dirty();
+		CREATE FUNCTION juhe_business.test_pool_dirty() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF EXISTS (SELECT 1 FROM juhe_business.accounts WHERE proxy_pool_id=NEW.id) THEN
+				PERFORM set_config('lock_timeout','2s',true);
+				PERFORM pg_advisory_xact_lock(7001001);
+			END IF;
+			RETURN NULL;
+		END $$;
+		CREATE TRIGGER pool_dirty AFTER UPDATE OF name, enabled, strategy ON juhe_business.proxy_pools
+			FOR EACH ROW EXECUTE FUNCTION juhe_business.test_pool_dirty()`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	patch := patchInput{HasMembers: true, ExpectedUpdatedAt: revision, Members: []memberInput{{"p", 1, true}}}
+	state := func() string {
+		var result string
+		if err := f.db.QueryRowContext(ctx, `SELECT json_build_array(
+			(SELECT updated_at FROM juhe_business.proxy_profiles WHERE id='p'),
+			(SELECT updated_at FROM juhe_business.proxy_pools WHERE id='pool'),
+			(SELECT name FROM juhe_business.proxy_pools WHERE id='pool'),
+			(SELECT count(*) FROM juhe_business.proxy_pool_members),
+			(SELECT count(*) FROM juhe_business.account_proxy_leases))::text`).Scan(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	conflict := func(lock string) {
+		t.Helper()
+		before := state()
+		holder, err := f.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Rollback()
+		if lock == "projector" {
+			if err := advisorylock.LockAccountListDirty(ctx, holder); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := holder.ExecContext(ctx, lock); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.Patch(ctx, "pool", patch); !errors.Is(err, ErrRevisionConflict) {
+			t.Fatalf("lock %s: expected revision conflict, got %v", lock, err)
+		}
+		if lock == "projector" {
+			// J3a 在拿着 7001001 时还应能锁住同一档案。
+			if _, err := holder.ExecContext(ctx, "SELECT id FROM juhe_business.proxy_profiles WHERE id='p' FOR UPDATE NOWAIT"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if state() != before {
+			t.Fatal("conflict changed pool, profile or lease")
+		}
+	}
+	conflict("projector")
+	renamed := "renamed"
+	patch.Name = &renamed
+	conflict("projector")
+	conflict("SELECT id FROM juhe_business.proxy_profiles WHERE id='p' FOR UPDATE")
+	added, err := f.store.Patch(ctx, "pool", patch)
+	if err != nil || !added.Changed {
+		t.Fatalf("retry add: %v", err)
+	}
+	f.seedLease(t, "a", "pool", "p")
+	patch.ExpectedUpdatedAt = added.UpdatedAt
+	patch.Name = nil
+	patch.Members = nil
+	conflict("projector")
+	conflict("SELECT account_id FROM juhe_business.account_proxy_leases WHERE account_id='a' FOR UPDATE")
+	conflict("SELECT pool_id FROM juhe_business.proxy_pool_members WHERE pool_id='pool' FOR UPDATE")
+	if removed, err := f.store.Patch(ctx, "pool", patch); err != nil || !removed.Changed || len(f.memberPriorities(t, "pool")) != 0 {
+		t.Fatalf("retry removal: %v", err)
+	}
+}
+
+func TestPoolMembershipAdvancesOnlyAffectedProfilesPG(t *testing.T) {
+	t.Run("bound_pool_lock_order", testBoundPoolLockOrder)
+	t.Run("rename_lock_order", func(t *testing.T) { testPoolRenameLockOrder(t, false) })
+	t.Run("bound_rename_lock_order", func(t *testing.T) { testPoolRenameLockOrder(t, true) })
+	f := newPoolFixture(t)
+	ctx := context.Background()
+	for _, id := range []string{"a", "b", "c"} {
+		f.seedProfile(t, id, id, true)
+	}
+	revisions := func() [3]time.Time {
+		var out [3]time.Time
+		for idx, id := range []string{"a", "b", "c"} {
+			if err := f.db.QueryRow("SELECT updated_at FROM juhe_business.proxy_profiles WHERE id=$1", id).Scan(&out[idx]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	before := revisions()
+	members := []memberInput{{"a", 1, true}, {"b", 1, true}}
+	pool, err := f.store.Create(ctx, createInput{Name: "pool", Strategy: StrategyRoundRobin, Enabled: true, Members: members}, "sa-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := revisions()
+	if !created[0].After(before[0]) || !created[1].After(before[1]) || created[2] != before[2] {
+		t.Fatal("incorrect creation revisions")
+	}
+	patch := patchInput{ExpectedUpdatedAt: pool.UpdatedAt, HasMembers: true, Members: members}
+	noop, err := f.store.Patch(ctx, pool.ID, patch)
+	if err != nil || noop.Changed || revisions() != created {
+		t.Fatalf("noop: %v", err)
+	}
+	patch.Members = []memberInput{{"b", 1, true}, {"a", 1, true}}
+	reordered, err := f.store.Patch(ctx, pool.ID, patch)
+	if err != nil || !reordered.Changed || revisions() != created {
+		t.Fatalf("reorder: %v", err)
+	}
+	patch.ExpectedUpdatedAt = reordered.UpdatedAt
+	patch.Members = []memberInput{{"a", 5, false}, {"c", 1, true}}
+	duplicate := "other"
+	f.seedPoolWithMembers(t, "other", duplicate, nil)
+	patch.Name = &duplicate
+	if _, err := f.store.Patch(ctx, pool.ID, patch); err == nil || revisions() != created {
+		t.Fatalf("duplicate must roll back: %v", err)
+	}
+	patch.Name = nil
+	if _, err := f.store.Patch(ctx, pool.ID, patch); err != nil {
+		t.Fatal(err)
+	}
+	changed := revisions()
+	if changed[0] != created[0] || !changed[1].After(created[1]) || !changed[2].After(created[2]) {
+		t.Fatal("incorrect replacement revisions")
+	}
+	if _, _, err := f.store.Delete(ctx, pool.ID); err != nil {
+		t.Fatal(err)
+	}
+	deleted := revisions()
+	if !deleted[0].After(changed[0]) || deleted[1] != changed[1] || !deleted[2].After(changed[2]) {
+		t.Fatal("incorrect deletion revisions")
 	}
 }

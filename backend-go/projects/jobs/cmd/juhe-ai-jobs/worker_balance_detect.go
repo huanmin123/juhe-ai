@@ -513,17 +513,9 @@ func (r *balanceDetectRuntime) CommitDetectionDue(ctx context.Context, input ops
       AND %s
       AND %s
   `, r.business.table("accounts"), fenceSQL, balanceDetectionCandidateWhere())
-	result, err := r.business.db.ExecContext(ctx, query,
+	return accountbalance.ExecBusinessDueCAS(ctx, r.business.db, query,
 		next, balanceDueText(r.nowFunc()), textParam(input.AccountID),
 		input.ExpectedConfigRevision, fenceArg)
-	if err != nil {
-		return false, err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return changed > 0, nil
 }
 
 // EnableDetectedQuery 对齐 enableDetectedAccountBalanceQueryAsync：
@@ -562,15 +554,7 @@ func (r *balanceDetectRuntime) EnableDetectedQuery(ctx context.Context, input op
       AND config_revision = ?
       AND %s%s
   `, r.business.table("accounts"), boolLit(true), balanceDetectionCandidateWhere(), fence)
-	result, err := r.business.db.ExecContext(ctx, query, args...)
-	if err != nil {
-		return false, err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return changed > 0, nil
+	return accountbalance.ExecBusinessDueCAS(ctx, r.business.db, query, args...)
 }
 
 // balanceSnapshotPersist 是 account_usage_snapshots.snapshot_json 的持久化
