@@ -4,7 +4,7 @@
 
 ## 1. 迁移前确认
 
-- 新机已按[主机初始化](../host/README.md)完成 Docker、swap/sysctl、防火墙与目录创建。
+- 新机已按[主机初始化](../host/README.md)完成 Docker、swap/sysctl、Docker 容器日志轮转、时钟同步（`host-init.sh` 五项全部收敛）、防火墙与目录创建。
 - 新机规格不低于旧机（4C8G / 60G 起），出站代理已能访问 AI 上游。
 - 已确认停写窗口；迁移期间不要同时向新旧两套写数据。
 - 旧机完成一次可恢复备份并验证 `pg_restore -l` 可读。

@@ -241,7 +241,7 @@ scrape_configs:
 - `AppJobStalled` 的排除清单里已有 `expired-deleted-account-cleanup`、`upstream-client-version-refresh`（24h 日频）与已退役的 `chat-retention-cleanup`、`xai-grok-usage-refresh`、`oauth-keepalive-token-refresh`、`openai-oauth-access-token-refresh`（后三个随 2026-11-30 OAuth 账户退场从 jobs 注册表删除，2026-12-03 补入）。新增 24h 任务或退役任务时必须同步，否则会每天约 22h 误报或永久误报；修改后需同步仓库基线、监控机规则文件与 `F:\服务部署\alert-rules\` 权威副本三处。
 - 存储延迟停顿窗口内的 jobs 逐轮 WARN（`jobsched_run_failed` / `jobsched_run_timeout`，带 `job`、`error`、`durationMs`、`consecFail`；`jobsched_run_partial`，带 `job`、`warning`）是已知伴生现象，不逐条追查，也不为此放宽任务超时或取锁等待。判定为「停顿伴生」须同时满足：全部落在 PG 慢语句窗口内（每日固定时段，根因是存储层延迟停顿，取证见 `docs/待办与阻塞事项.md` T352）；窗口结束后该任务不再出现失败轮（成功轮是 Debug 级，不进生产日志，自愈以停摆告警不触发为准）；同窗口没有 ERROR 级的 `jobsched_run_stuck` 或 `jobsched_run_panicked`；`AppJobStalled`、`AppStatsCursorStalled` 未触发。任一条不满足就按真正的任务失败处理，读该轮的 `error`。任务均幂等、下一轮自愈，所以告警按「距上次成功的时间」设阈，不按失败日志行数。取锁等待受 BUG-0313 裁决的事务级 `lock_timeout`（2 秒）约束，是全系统的快失败界，不为停顿调大。
 
-**revision 52（独立池健康探测退役，2026-12-19）发布窗口观察（24–72h，对照发布前 7 日同时段）**：三项基线指标——池绑定请求 `proxy_pool_unavailable` 占比、preflight 阶段 p95/p99 耗时、每次尝试进入完整解析次数（按池绑定尝试日志/计数）。阈值口径：以 rev52 Preflight 只读统计的 `test_status='failed'` 成员所在启用池与全成员不可分配启用池的发布前 7 日池绑定请求量占比折算预期增量（详见[计划-20261219T020000Z](../../docs/plans/计划-20261219T020000Z-独立池健康探测退役.md) §5 与[代理池设计](../../functions/代理池设计.md) §10.5）；`proxy_pool_unavailable` 占比超出「发布前基线 + 折算预期增量 +0.5pp」、preflight p95/p99 劣化 >10%、或完整解析次数超过「发布前基线 + 折算预期增量」的 20% 相对余量时暂停观察并回查/回滚。同时观察 AccountListDirty 2s 放弃量（W67）与 PG 55P03 是否因 `test_status` failed 跃迁标脏异常上升。另：jobs `proxy-pool-health` 任务已随该批退役，须同步 `AppJobStalled` 退役任务排除清单（同下条规则：修改后同步仓库基线、监控机规则文件与 `F:\服务部署\alert-rules\` 权威副本三处）。
+**revision 52（独立池健康探测退役，2026-12-19）发布窗口观察（24–72h，对照发布前 72 小时同时段；生产 infra 实例的 Prometheus 自 2026-12-19 起留存 15 天 / 8GB，仓库 `stack/` 基线值见下文）**：三项基线指标——池绑定请求 `proxy_pool_unavailable` 占比、preflight 阶段 p95/p99 耗时、每次尝试进入完整解析次数（按池绑定尝试日志/计数）。阈值口径：以 rev52 Preflight 只读统计的 `test_status='failed'` 成员所在启用池与全成员不可分配启用池的发布前 72 小时池绑定请求量占比折算预期增量（详见[计划-20261219T020000Z](../../docs/plans/计划-20261219T020000Z-独立池健康探测退役.md) §5 与[代理池设计](../../functions/代理池设计.md) §10.5）；`proxy_pool_unavailable` 占比超出「发布前基线 + 折算预期增量 +0.5pp」、preflight p95/p99 劣化 >10%、或完整解析次数超过「发布前基线 + 折算预期增量」的 20% 相对余量时暂停观察并回查/回滚。同时观察 AccountListDirty 2s 放弃量（W67）与 PG 55P03 是否因 `test_status` failed 跃迁标脏异常上升。另：jobs `proxy-pool-health` 任务已随该批退役，须同步 `AppJobStalled` 退役任务排除清单（同下条规则：修改后同步仓库基线、监控机规则文件与 `F:\服务部署\alert-rules\` 权威副本三处）。
 
 落地流程：`promtool check rules <file>` → 同步到监控机 `prometheus/rules/` → `curl -X POST http://127.0.0.1:19091/-/reload` → 在 Prometheus/Grafana Alerting 页确认规则加载且无 pending 误报。是否接 Alertmanager、邮件、IM 通知由部署方决定。
 
@@ -285,7 +285,7 @@ scrape_configs:
 - SSH 隧道用专用密钥/账号，监控机侧转发口只监听 `127.0.0.1`；隧道账号只需 SSH 权限。
 - 面板 JSON 不含凭据；Grafana 数据源指向只读 Prometheus。postgres_exporter 用只读角色，禁止复用应用写账号。
 - 采集端 `.env` 与监控栈 `.env` 都 600 权限、不入库；`MONITORING_PG_PASSWORD` 与 `REDIS_PASSWORD` 不要写进任何文档。
-- Prometheus 数据保留 30 天、Loki 72 小时（`stack/` 默认值）；备份与卷清理按各环境规范执行。
+- Prometheus 数据保留 30 天、Loki 72 小时（`stack/` 默认值）；备份与卷清理按各环境规范执行。Prometheus 留存有两个入口：`prometheus.yml` 的 `storage.tsdb.retention.{time,size}` 字段，以及 compose `command` 里的同名命令行参数——新版 Prometheus 已把命令行参数标为弃用，配置文件里写了该字段时以文件为准（`stack/` 的 30d 走命令行参数，配置文件未写该字段，仍生效）。留存改动不随热重载生效，须重启 Prometheus，再用 `/api/v1/status/runtimeinfo` 的 `storageRetention` 核对实际值。
 - 面板与抓取配置变更后先在测试环境验证；告警规则变更按“`promtool check` → reload → 观察 10 分钟无 pending 误报”执行。
 
 ## 12. 关联文档

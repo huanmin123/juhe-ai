@@ -61,7 +61,7 @@ PostgreSQL + Redis 形态最初为高用户量、高请求量部署引入，用�
 
 | 服务 | 职责 | 说明 |
 | --- | --- | --- |
-| `postgres` | 主事实库 | `postgres:18-alpine`，单库 `juhe_ai` 多 schema，应用直连、无 PgBouncer；compose 预置 `shared_buffers=2GB`、`effective_cache_size=4GB`。 |
+| `postgres` | 主事实库 | `postgres:18-alpine`，单库 `juhe_ai` 多 schema，应用直连、无 PgBouncer；compose 预置 `shared_buffers=2GB`、`effective_cache_size=4GB`、`wal_buffers=64MB`。 |
 | `redis` | 缓存 + 运行态 + J3b 电路 | 单 `redis:7.4-alpine` 容器，`appendonly yes`、`maxmemory-policy=noeviction`；cache / state / J3b circuit 以 DB 编号分离，state 与 J3b 电路键空间强制分离（见配置模型）。 |
 | `gateway` | 管理面、公开面与 `/v1` 网关链 | 进程内装配 F3 审计、F4 操作日志 owner 包与 usage 直投 PG 写侧。 |
 | `jobs` | 后台任务族 | jobregistry 注册的统计聚合、保留清理、探针等任务族；OAuth 刷新/保活任务已随 2026-11-30 账户退场删除。 |
@@ -235,7 +235,9 @@ Go 三项目没有 Redis 任务队列（Node 时代的 Redis Streams consumer gr
 
 具体数值按目标机器 CPU / 内存 / 磁盘压测后调整；现行生产基线已固化进 `docker/single-server/compose.yml`。默认基线：
 
-- 现行生产为单机容器直连 PostgreSQL（无 PgBouncer）；compose 预置 `shared_buffers=2GB`、`effective_cache_size=4GB`（`docs/deploy/部署指南.md`），新建 / 更新实例不得回退到镜像默认 `shared_buffers=128MB`。
+- 现行生产为单机容器直连 PostgreSQL（无 PgBouncer）；compose 预置 `shared_buffers=2GB`、`effective_cache_size=4GB`、`wal_buffers=64MB`（`docs/deploy/部署指南.md`），新建 / 更新实例不得回退到镜像默认 `shared_buffers=128MB`。
+- `wal_buffers=64MB`（2026-12-19 起）等于 `shared_buffers` 的 1/32，高于 PG 18 自动取值上限 16MB；它只在 fsync 停顿期多吸收 WAL、缓解 `WALInsert` 排队，不改持久化语义，也不消除 commit 的 `WALWrite` 等待。该值是经评估后保留的试验性调优，回退默认需重建 postgres 容器。
+- WAL 减量两参数（2026-12-19 起，原 2026-10-17 批准待执行项随重建窗口落地）：compose `command` 预置 `wal_compression=on`（压缩全页镜像，生产实测 `wal_fpi` 约占 WAL 总量 77%，代价少量 CPU）与 `max_wal_size=2GB`（放宽检查点间隔；现网检查点 99.7% 由 300 秒超时触发，本项主要为余量）。两参数 context 为 `sighup` 本可 reload 生效，为让新实例开箱即得随 `command` 固化，调整须重建 postgres 容器。
 - `shared_buffers` 按机器内存约 25% 估算，`effective_cache_size` 按 50% 到 75% 估算（为优化器估值，不占内存）。
 - `work_mem` 保守设置，避免高并发下排序 / hash 聚合放大内存。
 - 打开 `pg_stat_statements`，记录慢 SQL、平均耗时、调用次数和 rows。

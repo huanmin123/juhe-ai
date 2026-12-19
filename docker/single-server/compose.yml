@@ -25,12 +25,22 @@ services:
     # 是 8GB 机器上的隐性瓶颈：两库 juhe_ai 3.3GB + juhe_public 222MB 共享 128MB 缓存，
     # 实测缓存命中率 0.85~0.95、iowait ~9%、checkpoint 5 分钟一轮刷 2-3k 缓冲区）。
     # shared_buffers=2GB（物理内存 25% 标准值）；effective_cache_size=4GB 是优化器估值
-    # 不占内存。其余参数维持默认，按需再调。
+    # 不占内存。下文未列出的参数维持镜像默认。
     # shared_preload_libraries=pg_stat_statements（2026-10-08 起，慢 SQL 可追溯契约）：
     # 预加载语句统计扩展，随发布重建后执行 CREATE EXTENSION pg_stat_statements 即可
-    # 查询累计慢/热语句（Top-N 采样口径见 .local 运维手册《监控与告警运维.md》）；
-    # 逐条慢语句留痕由 ALTER SYSTEM log_min_duration_statement=500ms 负责（reload
-    # 级参数，首启后已在实例 postgresql.auto.conf 固化，随数据卷持久）。
+    # 查询累计慢/热语句（Top-N 采样口径见 .local 运维手册《监控与告警运维.md》）。
+    # 慢语句与锁等待留痕四参数（2026-12-19 起由实例级 ALTER SYSTEM 挪入本 command，
+    # 新实例不再依赖手工重放；取值与原 postgresql.auto.conf 相同，对现网无行为变化）：
+    # log_min_duration_statement / log_line_prefix / log_connections / log_lock_waits。
+    # command 行的优先级高于 ALTER SYSTEM：要调整这四项须改本文件并重建 postgres 容器，
+    # 此后再对它们执行 ALTER SYSTEM 不会生效。
+    # wal_buffers=64MB（2026-12-19 起，T352 可选 DB 减负项 A；PG 18 自动取值上限 16MB）：
+    # 只为在 fsync 停顿期多吸收 WAL、缓解 WALInsert 排队，不改持久化语义，也不消除 commit
+    # 的 WALWrite 等待（停顿期主等待）。postmaster 级参数，改动须重建 postgres 容器。
+    # WAL 减量两参数（2026-12-19 起，原 2026-10-17 批准待执行项随重建窗口落地）：
+    # wal_compression=on 压缩全页镜像（WAL 大头，wal_fpi 实测占比约 77%），代价少量 CPU；
+    # max_wal_size=2GB 放宽检查点间隔（现网检查点 99.7% 由 300s 超时触发，此项为余量）。
+    # 两参数本为 reload 级，但为让新实例开箱即得，随本 command 固化；改它们同样须重建容器。
     command:
       - postgres
       - -c
@@ -39,6 +49,20 @@ services:
       - effective_cache_size=4GB
       - -c
       - shared_preload_libraries=pg_stat_statements
+      - -c
+      - wal_buffers=64MB
+      - -c
+      - wal_compression=on
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - log_min_duration_statement=500ms
+      - -c
+      - "log_line_prefix=%m [%p] app=%a "
+      - -c
+      - log_connections=on
+      - -c
+      - log_lock_waits=on
     environment:
       POSTGRES_DB: juhe_ai
       POSTGRES_USER: juhe_ai

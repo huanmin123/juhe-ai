@@ -228,7 +228,10 @@ async function makeHostInitFixture(name) {
     sysctlConf: path.join(stateDir, '99-juhe-ai.conf'),
     sysctlState: path.join(stateDir, 'sysctl-state'),
     swaponState: path.join(stateDir, 'swapon-state'),
-    journaldConf: path.join(stateDir, 'journald.conf')
+    journaldConf: path.join(stateDir, 'journald.conf'),
+    dockerDaemonJson: path.join(stateDir, 'docker-daemon.json'),
+    timesyncdConf: path.join(stateDir, 'timesyncd.d', '50-juhe-ai.conf'),
+    systemctlState: path.join(stateDir, 'systemctl-state')
   }
   await writeFile(paths.fstab, '', { mode: 0o644 })
 
@@ -282,7 +285,31 @@ async function makeHostInitFixture(name) {
       '  *) exit 0 ;;',
       'esac'
     ].join('\n'),
-    systemctl: ['#!/usr/bin/env bash', 'exit 0'].join('\n'),
+    // systemctl 把调用记录到 MOCK_SYSTEMCTL_STATE（若设置），恒成功——用于断言没有自动重启 docker。
+    systemctl: [
+      '#!/usr/bin/env bash',
+      '[ -n "${MOCK_SYSTEMCTL_STATE:-}" ] && printf "%s\\n" "$*" >> "$MOCK_SYSTEMCTL_STATE"',
+      'exit 0'
+    ].join('\n'),
+    // 2026-12-19 新增两项检查的桩：timedatectl 按 MOCK_NTP_SYNCED 报告同步状态，
+    // docker ps -q 按 MOCK_DOCKER_CONTAINERS 报告运行中的容器（MOCK_DOCKER_PS_STATUS 控制退出码），dockerd --validate 恒通过。
+    timedatectl: [
+      '#!/usr/bin/env bash',
+      'case "${MOCK_NTP_SYNCED:-yes}" in __none__) exit 0 ;; esac',
+      'printf "%s\\n" "${MOCK_NTP_SYNCED:-yes}"',
+      'exit 0'
+    ].join('\n'),
+    // dockerd --validate 按 MOCK_DOCKERD_VALIDATE_STATUS 返回（默认通过）。
+    dockerd: [
+      '#!/usr/bin/env bash',
+      'case "${1:-}" in --validate) exit "${MOCK_DOCKERD_VALIDATE_STATUS:-0}" ;; esac',
+      'exit 0'
+    ].join('\n'),
+    docker: [
+      '#!/usr/bin/env bash',
+      'printf "%s" "${MOCK_DOCKER_CONTAINERS:-}"',
+      'exit "${MOCK_DOCKER_PS_STATUS:-0}"'
+    ].join('\n'),
     df: [
       '#!/usr/bin/env bash',
       '# 仿 `df -m /`：第 2 行第 4 列 = 根分区可用 MB',
@@ -319,6 +346,9 @@ function runHostInit(fixture, overrides = {}) {
     JUHE_AI_FSTAB_FILE: toPosix(fixture.fstab),
     JUHE_AI_SYSCTL_CONF: toPosix(fixture.sysctlConf),
     JUHE_AI_JOURNALD_CONF: toPosix(fixture.journaldConf),
+    JUHE_AI_DOCKER_DAEMON_JSON: toPosix(fixture.dockerDaemonJson),
+    JUHE_AI_TIMESYNCD_CONF: toPosix(fixture.timesyncdConf),
+    MOCK_SYSTEMCTL_STATE: toPosix(fixture.systemctlState),
     MOCK_SYSCTL_STATE: toPosix(fixture.sysctlState),
     MOCK_SWAPON_STATE: toPosix(fixture.swaponState),
     MOCK_SWAP_FILE: toPosix(fixture.swapFile),
@@ -502,7 +532,92 @@ try {
   assert.match(diskShortageResult.stdout, /根分区仅剩 900MB/u)
   assert.match(diskShortageResult.stdout, /存在未收敛项/u)
 
-  process.stdout.write('deploy maintenance mock regression passed (maintenance: success, md5 mismatch, image command failures, build failure; jobs: success + config sync + gate failures; host-init: first-create/idempotent, swap-active fstab backfill, sysctl drift convergence, disk shortage).\n')
+  // 5) Docker 容器日志轮转：daemon.json 缺失且无运行中容器 → 写入 20m×3 并重启 dockerd，exit 0。
+  const dockerLogRotate = await makeHostInitFixture('docker-log-rotate')
+  const dockerLogRotateResult = runHostInit(dockerLogRotate)
+  await assertHostInitSuccess(dockerLogRotateResult)
+  assert.match(dockerLogRotateResult.stdout, /\[FIX\] 已写入容器日志轮转/u)
+  assert.match(dockerLogRotateResult.stdout, /重启 dockerd 生效/u)
+  const daemonJsonAfterRotate = await readFile(dockerLogRotate.dockerDaemonJson, 'utf8')
+  assert(daemonJsonAfterRotate.includes('"max-size": "20m"') && daemonJsonAfterRotate.includes('"max-file": "3"'), daemonJsonAfterRotate)
+
+  // 5b) 已有容器在跑：写入但不重启 dockerd，计未收敛，exit 非 0。
+  const dockerLogRotateBusy = await makeHostInitFixture('docker-log-rotate-busy')
+  const dockerLogRotateBusyResult = runHostInit(dockerLogRotateBusy, { MOCK_DOCKER_CONTAINERS: 'abc123\n' })
+  assert.notEqual(dockerLogRotateBusyResult.status, 0, `有运行中容器时不得自动重启 dockerd，且须计未收敛\nstdout:\n${dockerLogRotateBusyResult.stdout}`)
+  assert.match(dockerLogRotateBusyResult.stdout, /未重启 dockerd，配置尚未生效/u)
+  const systemctlCallsBusy = await readFile(dockerLogRotateBusy.systemctlState, 'utf8')
+  assert(!systemctlCallsBusy.includes('restart docker'), `有运行中容器时不得调用 systemctl restart docker：\n${systemctlCallsBusy}`)
+
+  // 5g) docker ps 失败（守护进程不可达）：状态未知，不得重启 dockerd，exit 非 0。
+  const dockerPsBroken = await makeHostInitFixture('docker-ps-broken')
+  const dockerPsBrokenResult = runHostInit(dockerPsBroken, { MOCK_DOCKER_PS_STATUS: '1' })
+  assert.notEqual(dockerPsBrokenResult.status, 0, `docker ps 失败时须计未收敛
+stdout:
+${dockerPsBrokenResult.stdout}`)
+  assert.match(dockerPsBrokenResult.stdout, /docker ps 失败、无法确认是否有运行中容器：未重启 dockerd/u)
+  const systemctlCallsPsBroken = await readFile(dockerPsBroken.systemctlState, 'utf8').catch(() => '')
+  assert(!systemctlCallsPsBroken.includes('restart docker'), `docker ps 失败时不得调用 systemctl restart docker：
+${systemctlCallsPsBroken}`)
+
+  // 5c) daemon.json 已存在但缺轮转项：只告警不改写，exit 非 0。
+  const daemonNoRotate = await makeHostInitFixture('daemon-no-rotate')
+  await writeFile(daemonNoRotate.dockerDaemonJson, '{ "registry-mirrors": ["https://mirror.example"] }\n')
+  const daemonNoRotateResult = runHostInit(daemonNoRotate)
+  assert.notEqual(daemonNoRotateResult.status, 0, `缺轮转项须计未收敛\nstdout:\n${daemonNoRotateResult.stdout}`)
+  assert.match(daemonNoRotateResult.stdout, /缺少 log-opts 轮转项/u)
+  const daemonJsonNoRotate = await readFile(daemonNoRotate.dockerDaemonJson, 'utf8')
+  assert(daemonJsonNoRotate.includes('registry-mirrors') && !daemonJsonNoRotate.includes('max-size'), daemonJsonNoRotate)
+
+  // 5d) 已配置轮转：SKIP，exit 0。
+  const daemonRotated = await makeHostInitFixture('daemon-rotated')
+  await writeFile(daemonRotated.dockerDaemonJson, '{ "log-opts": { "max-size": "20m", "max-file": "3" } }\n')
+  const daemonRotatedResult = runHostInit(daemonRotated)
+  await assertHostInitSuccess(daemonRotatedResult)
+  assert.match(daemonRotatedResult.stdout, /\[SKIP\] Docker 容器日志轮转已配置/u)
+
+  // 5e) Docker 已安装但 /etc/docker 目录不存在：创建目录并写入，exit 0（不得静默跳过）。
+  const dockerDirMissing = await makeHostInitFixture('docker-dir-missing')
+  const daemonJsonInMissingDir = path.join(dockerDirMissing.root, 'state', 'no-such-dir', 'daemon.json')
+  const dockerDirMissingResult = runHostInit(dockerDirMissing, { JUHE_AI_DOCKER_DAEMON_JSON: toPosix(daemonJsonInMissingDir) })
+  await assertHostInitSuccess(dockerDirMissingResult)
+  assert.match(dockerDirMissingResult.stdout, /\[FIX\] 已写入容器日志轮转/u)
+  assert.doesNotMatch(dockerDirMissingResult.stdout, /跳过容器日志轮转检查/u)
+  const daemonJsonInMissingDirAfter = await readFile(daemonJsonInMissingDir, 'utf8')
+  assert(daemonJsonInMissingDirAfter.includes('"max-size": "20m"'), daemonJsonInMissingDirAfter)
+
+  // 5f) 写入后 dockerd --validate 不通过：撤回刚写入的文件并计未收敛，exit 非 0。
+  const daemonValidateFail = await makeHostInitFixture('daemon-validate-fail')
+  const daemonValidateFailResult = runHostInit(daemonValidateFail, { MOCK_DOCKERD_VALIDATE_STATUS: '1' })
+  assert.notEqual(daemonValidateFailResult.status, 0, `validate 失败须计未收敛\nstdout:\n${daemonValidateFailResult.stdout}`)
+  assert.match(daemonValidateFailResult.stdout, /未通过 dockerd --validate，已撤回/u)
+  await assert.rejects(readFile(daemonValidateFail.dockerDaemonJson, 'utf8'), 'validate 失败后不得残留刚写入的 daemon.json')
+
+  // 6) 时钟未同步：写入国内 NTP drop-in 并告警，exit 非 0；重复运行不重复写；同步后 SKIP、exit 0。
+  const clockUnsynced = await makeHostInitFixture('clock-unsynced')
+  const clockUnsyncedResult = runHostInit(clockUnsynced, { MOCK_NTP_SYNCED: 'no' })
+  assert.notEqual(clockUnsyncedResult.status, 0, `时钟未同步须计未收敛\nstdout:\n${clockUnsyncedResult.stdout}`)
+  assert.match(clockUnsyncedResult.stdout, /\[FIX\] 已写入 NTP 服务器配置/u)
+  assert.match(clockUnsyncedResult.stdout, /系统时钟未同步/u)
+  const timesyncdAfterWrite = await readFile(clockUnsynced.timesyncdConf, 'utf8')
+  assert(timesyncdAfterWrite.includes('[Time]') && timesyncdAfterWrite.includes('NTP=ntp.aliyun.com ntp.tencent.com'), timesyncdAfterWrite)
+  const clockUnsyncedAgain = runHostInit(clockUnsynced, { MOCK_NTP_SYNCED: 'no' })
+  assert.notEqual(clockUnsyncedAgain.status, 0, '未重启 timesyncd 前时钟仍未同步，须继续计未收敛')
+  assert.match(clockUnsyncedAgain.stdout, /\[SKIP\] NTP 服务器配置已存在/u)
+  assert.doesNotMatch(clockUnsyncedAgain.stdout, /\[FIX\] 已写入 NTP/u)
+  const clockSyncedResult = runHostInit(clockUnsynced, { MOCK_NTP_SYNCED: 'yes' })
+  await assertHostInitSuccess(clockSyncedResult)
+  assert.match(clockSyncedResult.stdout, /\[SKIP\] 系统时钟已同步/u)
+
+  // 6b) 读不到同步状态（timedatectl 无输出）：告警并计未收敛，不得当成「未同步」去写配置。
+  const clockUnknown = await makeHostInitFixture('clock-unknown')
+  const clockUnknownResult = runHostInit(clockUnknown, { MOCK_NTP_SYNCED: '__none__' })
+  assert.notEqual(clockUnknownResult.status, 0, '读不到同步状态须计未收敛')
+  assert.match(clockUnknownResult.stdout, /无法读取时钟同步状态/u)
+  assert.doesNotMatch(clockUnknownResult.stdout, /已写入 NTP 服务器配置/u)
+  await assert.rejects(readFile(clockUnknown.timesyncdConf, 'utf8'), '状态未知时不得写 drop-in')
+
+  process.stdout.write('deploy maintenance mock regression passed (maintenance: success, md5 mismatch, image command failures, build failure; jobs: success + config sync + gate failures; host-init: first-create/idempotent, swap-active fstab backfill, sysctl drift convergence, disk shortage, docker log rotation x6, clock sync x2).\n')
 } finally {
   const resolvedFixture = path.resolve(fixtureRoot)
   assert(path.isAbsolute(resolvedFixture), '临时 fixture 必须使用绝对路径清理')
