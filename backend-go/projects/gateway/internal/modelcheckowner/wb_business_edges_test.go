@@ -43,7 +43,7 @@ func TestWBResolveAuthorizedTargetRevisionFences(t *testing.T) {
 func wbAuthorizedFixture(t *testing.T) (*sql.DB, *BusinessTargetSource) {
 	t.Helper()
 	db := wbOpenPGDB(t, businessSourceContractDDL())
-	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"source-key","supported_endpoint_modes":["responses_sse"]}`)
+	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"source-key","supported_endpoint_modes":["responses_sse","responses_json"]}`)
 	statements := []string{
 		`INSERT INTO account_connections(id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-source','acct-source','gpt_openai_v1','https://example.invalid/v1',1),('conn-virtual','acct-virtual','gpt_openai_v1','https://example.invalid/v1',1)`,
 		`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1)`,

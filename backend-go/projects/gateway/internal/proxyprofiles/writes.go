@@ -549,36 +549,6 @@ func (s *Store) patchOnce(ctx context.Context, id string, input proxyInput, pool
 		values["outboundRegion"] = nil
 		values["lastTestMessage"] = nil
 		values["lastTestedAt"] = nil
-		// 代理池设计 §6.2：连接变更重置池健康投影，旧连接的检测结果不得
-		// 继续决定新连接的分配状态；Redis 成员健康键在提交后 best-effort
-		// 删除（见下方提交成功路径）。
-		assignments = append(assignments,
-			struct {
-				column string
-				value  any
-			}{"pool_health_status", poolHealthResetStatus},
-			struct {
-				column string
-				value  any
-			}{"pool_health_failure_streak", poolHealthResetStreak},
-			struct {
-				column string
-				value  any
-			}{"pool_health_checked_at", nil},
-		)
-		values["poolHealthStatus"] = poolHealthResetStatus
-		values["poolHealthFailureStreak"] = poolHealthResetStreak
-		values["poolHealthCheckedAt"] = nil
-	} else if input.Enabled != nil && *input.Enabled && !current.enabled {
-		// 代理池设计 §6.2/§7.2：停用代理不探测；重新启用时把检测时间清空，
-		// 让下一轮池健康任务立即调度（状态与 streak 保留既有检测事实）。
-		assignments = append(assignments,
-			struct {
-				column string
-				value  any
-			}{"pool_health_checked_at", nil},
-		)
-		values["poolHealthCheckedAt"] = nil
 	}
 
 	// 微秒形态与 revisionSelectExpression 的 to_char US 读回逐字一致。
@@ -669,13 +639,10 @@ func (s *Store) patchOnce(ctx context.Context, id string, input proxyInput, pool
 		return nil, false, err
 	}
 	// 代理池设计 §10.2 / D1：档案写入提交后补 gateway runtime 失效；触碰池
-	// 时同时发布 pool 失效；移除成员后 best-effort 清理成员健康键。
+	// 时同时发布 pool 失效。
 	s.notifyRuntimeUpdated()
 	if len(touchedPools) > 0 {
 		s.notifyPoolRuntimeUpdated()
-	}
-	if connectionChanged || len(removes) > 0 {
-		s.resetMemberHealth(id)
 	}
 	return &patchOutcome{
 		Mutation: ProfileMutationResult{
@@ -741,10 +708,8 @@ func (s *Store) Delete(ctx context.Context, id string) (string, error) {
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
-	// 代理池设计 §10.2：档案删除后补上 gateway runtime 失效；§7.4 成员
-	// 删除清理成员健康键（best-effort，失败靠 TTL）。
+	// 代理池设计 §10.2：档案删除后补上 gateway runtime 失效。
 	s.notifyRuntimeUpdated()
-	s.resetMemberHealth(id)
 	return current.name, nil
 }
 

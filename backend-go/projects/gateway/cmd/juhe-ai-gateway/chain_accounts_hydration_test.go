@@ -106,6 +106,9 @@ func TestChainAccountsSelectorHydratesFullSecret(t *testing.T) {
 	if pool.ProxyProfileUnavailable != nil {
 		t.Fatalf("proxyProfileUnavailable = %v", pool.ProxyProfileUnavailable)
 	}
+	if !pool.ProxyMemberAssignable {
+		t.Fatal("proxyMemberAssignable = false, want true for resolved available member")
+	}
 
 	// Fresh quality score from the stats database.
 	if pool.QualityScore == nil || *pool.QualityScore != 12.5 {

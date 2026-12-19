@@ -631,12 +631,19 @@ for (const [mappingFormSource, label] of [
 }
 for (const [start, end, label] of [
   ['function handleMappingModelOptionsOpen', 'function handleMappingModelOptionsSearch', '映射下拉'],
-  ['function scheduleModelOptionsSearch', 'function clearModelOptionsSearchTimer', '模型搜索'],
-  ['() => [form.enabled.serviceTierOverride', 'async function save', '请求覆盖字段']
+  ['function scheduleModelOptionsSearch', 'function clearModelOptionsSearchTimer', '模型搜索']
 ] as const) {
   const asynchronousModelLoadSource = modalSource.slice(modalSource.indexOf(start), modalSource.indexOf(end, modalSource.indexOf(start)))
   assert.match(asynchronousModelLoadSource, /const token = loadToken[\s\S]*token === loadToken && open\.value[\s\S]*loadModelOptions\(token/, `${label}等待上下文期间关闭或重开后不得替新弹窗加载模型目录`)
 }
+const overrideToggleWatcherSource = modalSource.slice(
+  modalSource.indexOf('() => [form.enabled.serviceTierOverride'),
+  modalSource.indexOf('async function save', modalSource.indexOf('() => [form.enabled.serviceTierOverride'))
+)
+assert.match(overrideToggleWatcherSource, /void ensureModelContext\(modelContextFieldsForEnabledForm\(\)\)/, '勾选请求覆盖字段只补取 Gemini Interactions-only 守卫所需上下文')
+assert.doesNotMatch(overrideToggleWatcherSource, /loadModelOptions\(/, '勾选请求覆盖字段不得触发模型目录加载，避免另一侧字段因目录懒加载完成而突然消失')
+assert.match(modalSource, /modelOptions: providerCapabilityModelOptions\.value/, '请求覆盖字段显隐必须读取独立的供应商级能力快照')
+assert.match(modalSource, /if \(!keyword\.trim\(\)\) \{[\s\S]*providerCapabilityModelOptions\.value = resolvedOptions[\s\S]*modelOptionsLoaded\.value = true/, '供应商级能力快照只能由无关键词完整目录浏览更新，搜索筛选子集不得覆盖')
 const saveSource = modalSource.slice(
   modalSource.indexOf('async function save'),
   modalSource.indexOf('function close')

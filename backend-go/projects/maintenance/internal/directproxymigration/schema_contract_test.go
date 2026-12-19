@@ -92,6 +92,22 @@ func TestRev51GuardArmOrderAndTriggerText(t *testing.T) {
 	if !strings.Contains(proxyPoolSQL, "proxy_pool_members.pool_id = accounts.proxy_pool_id") {
 		t.Fatal("proxy-pool-dirty-triggers 缺少池成员分支 accounts.proxy_pool_id JOIN")
 	}
+	// rev52 同批收敛（独立池健康探测退役）：fresh proxy-pool 文本改写为
+	// test_status failed 布尔跃迁门后，rev51 Apply 单源装入的就是 rev52 目标
+	// 文本——rev51 Verify 的逐函数断言（不含 accounts 直连分支、含池成员分支）
+	// 对新文本必须仍成立（上面两条断言覆盖），此处额外钉住：文本不再引用池
+	// 健康列（rev51 形状库删列前重装后，旧 dead 分支不得残留）。
+	for _, poolHealthToken := range []string{"pool_health_status", "pool_health_failure_streak", "pool_health_checked_at"} {
+		if strings.Contains(proxyPoolSQL, poolHealthToken) {
+			t.Fatalf("proxy-pool-dirty-triggers fresh 文本仍含池健康标识 %q（rev52 退役）", poolHealthToken)
+		}
+	}
+	if !strings.Contains(proxyPoolSQL, "((OLD.test_status = 'failed') IS NOT DISTINCT FROM (NEW.test_status = 'failed'))") {
+		t.Fatal("proxy-pool-dirty-triggers fresh 文本缺 test_status failed 布尔跃迁判定（rev52 目标门）")
+	}
+	if !strings.Contains(proxyPoolSQL, "AFTER UPDATE OF name, type, enabled, test_status ON proxy_profiles") {
+		t.Fatal("proxy-pool-dirty-triggers fresh 触发器未按 UPDATE OF name/type/enabled/test_status 监听（rev52 目标门）")
+	}
 }
 
 // TestFreshAccountsDDLRetiresLegacyBinding 钉住 fresh DDL 收敛：

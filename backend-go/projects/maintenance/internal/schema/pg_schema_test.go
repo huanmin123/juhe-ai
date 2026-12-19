@@ -250,7 +250,12 @@ import (
 // 686→685：2026-12-18 账户直连代理绑定列退役批——juhe_business -1（
 // idx_accounts_proxy_profile 索引语句撤除；建表 DDL、约束与 dirty-triggers
 // 语句原位收敛不另计语句）。
-const goldenPostgresSchemaStatementCount = 685
+// 685→681：2026-12-19 独立池健康探测退役批（revision 52）——juhe_business -4
+//（proxy_profiles 三条池健康列幂等 ALTER 与 idx_proxy_profiles_pool_health_due
+// 索引语句撤除；建表 DDL 与 proxy-pool-dirty-triggers 语句原位收敛为
+// test_status failed 跃迁门不另计语句；三列由步骤
+// proxy-pool-health-retirement 的 DROP 目标声明承载）。
+const goldenPostgresSchemaStatementCount = 681
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -356,7 +361,10 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// 计语句）。686→685 / 403→402：2026-12-18 账户直连代理绑定列退役批 -
 	// 1（idx_accounts_proxy_profile 索引语句撤除；建表 DDL / 约束 / 触发器
 	// 文本原位收敛不另计语句）。
-	"juhe_business": 402,
+	// 402→398：2026-12-19 独立池健康探测退役批（revision 52）-4（proxy_profiles
+	// 三条池健康列幂等 ALTER 与 idx_proxy_profiles_pool_health_due 索引语句
+	// 撤除；建表 DDL / 触发器文本原位收敛不另计语句）。
+	"juhe_business": 398,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -543,8 +551,11 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 127→125：revision 49 模型检测综合计分与单档检测批 -2（超时处罚开关退役，
 	// model-quality-policies / model_quality_schedules 两条 timeout_penalty_enabled
 	// 幂等 ALTER 撤销；两表 profile 列为建表内联列原位删除，不占本计数）。
-	if alterColumns != 125 {
-		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 125", alterColumns)
+	// 125→122：2026-12-19 独立池健康探测退役批（revision 52）-3（proxy_profiles
+	// 三条池健康列幂等 ADD COLUMN 撤销；三列为建表内联历史列原位删除，不占本
+	// 计数，DROP 由步骤 proxy-pool-health-retirement 承载）。
+	if alterColumns != 122 {
+		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 122", alterColumns)
 	}
 	// B08（2026-10-30）撤除 12 条幂等收列语句后为 0；保留计数断言以防新增
 	// DROP COLUMN 绕过 golden 评审。

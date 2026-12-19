@@ -154,9 +154,7 @@ CREATE TABLE IF NOT EXISTS juhe_business.proxy_profiles (
   port INTEGER NOT NULL DEFAULT 0,
   username TEXT,
   password_encrypted TEXT,
-  pool_health_status TEXT NOT NULL DEFAULT 'healthy',
-  pool_health_failure_streak INTEGER NOT NULL DEFAULT 0,
-  pool_health_checked_at TEXT
+  test_status TEXT NOT NULL DEFAULT 'unknown'
 );
 CREATE TABLE IF NOT EXISTS juhe_business.proxy_pools (
   id TEXT PRIMARY KEY,

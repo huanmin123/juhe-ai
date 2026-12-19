@@ -2,8 +2,8 @@ package proxyprofiles
 
 // 代理池接入测试（代理池设计 §8.2/§4.5/§6.2/§7.4）：D3 pool-only options
 // 契约（kinds/selectedIds 退役、selectedPoolIds 上限 50、停用池回填）、池
-// 选项 SQL 投影、代理删除的池引用守卫、连接变更与重新启用的池健康投影
-// 重置、提交后失效。PG 部分走 pgtestkit 授权门（缺 JUHE_AI_TEST_EXTERNAL=1
+// 选项 SQL 投影、代理删除的池引用守卫、连接变更检测重置与提交后失效。
+// PG 部分走 pgtestkit 授权门（缺 JUHE_AI_TEST_EXTERNAL=1
 // 跳过）；选项解析为纯逻辑，离线可跑。
 
 import (
@@ -62,9 +62,6 @@ const poolTestSchema = `
 		password_encrypted TEXT, enabled BOOLEAN NOT NULL DEFAULT true, test_status TEXT NOT NULL DEFAULT 'unknown',
 		latency_ms INTEGER, outbound_ip TEXT, outbound_region TEXT, last_test_message TEXT,
 		last_tested_at TIMESTAMPTZ,
-		pool_health_status TEXT CHECK (pool_health_status IS NULL OR pool_health_status IN ('healthy','degraded','dead','unknown')),
-		pool_health_failure_streak INTEGER NOT NULL DEFAULT 0,
-		pool_health_checked_at TIMESTAMPTZ,
 		created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL);
 	CREATE UNIQUE INDEX idx_proxy_profiles_name_unique ON juhe_business.proxy_profiles(name);
 	CREATE TABLE juhe_business.proxy_pools (
@@ -97,11 +94,10 @@ const poolTestSchema = `
 `
 
 type poolProfileFixture struct {
-	store  *Store
-	db     *sql.DB
-	inval  *recordingInvalidator
-	health *recordingHealthResetter
-	now    time.Time
+	store *Store
+	db    *sql.DB
+	inval *recordingInvalidator
+	now   time.Time
 }
 
 type recordingInvalidator struct {
@@ -112,14 +108,6 @@ func (r *recordingInvalidator) Invalidate(topic, reason string) {
 	r.reasons = append(r.reasons, reason)
 }
 
-type recordingHealthResetter struct {
-	ids []string
-}
-
-func (r *recordingHealthResetter) ResetMemberHealth(profileID string) {
-	r.ids = append(r.ids, profileID)
-}
-
 func newPoolProfileFixture(t *testing.T) *poolProfileFixture {
 	t.Helper()
 	db := pgtestkit.New(t, func(ctx context.Context, db *sql.DB) error {
@@ -127,7 +115,7 @@ func newPoolProfileFixture(t *testing.T) *poolProfileFixture {
 		return err
 	})
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-	fixture := &poolProfileFixture{db: db, inval: &recordingInvalidator{}, health: &recordingHealthResetter{}, now: now}
+	fixture := &poolProfileFixture{db: db, inval: &recordingInvalidator{}, now: now}
 	sequence := 0
 	store, err := NewStore(Deps{
 		DB:     db,
@@ -137,8 +125,7 @@ func newPoolProfileFixture(t *testing.T) *poolProfileFixture {
 			sequence++
 			return prefix + "_test_" + strconv.Itoa(sequence)
 		},
-		Inval:        fixture.inval,
-		MemberHealth: fixture.health,
+		Inval: fixture.inval,
 	})
 	if err != nil {
 		t.Fatalf("store: %v", err)
@@ -318,9 +305,6 @@ func TestProxyDeleteBlockedByPoolMembership(t *testing.T) {
 	if len(fixture.inval.reasons) != 1 || fixture.inval.reasons[0] != "proxy_profile_updated" {
 		t.Fatalf("delete invalidation wrong: %#v", fixture.inval.reasons)
 	}
-	if len(fixture.health.ids) != 1 || fixture.health.ids[0] != "p-1" {
-		t.Fatalf("delete health reset wrong: %#v", fixture.health.ids)
-	}
 }
 
 func asPoolReferenceError(err error, target **PoolMemberReferenceError) bool {
@@ -331,62 +315,51 @@ func asPoolReferenceError(err error, target **PoolMemberReferenceError) bool {
 	return ok
 }
 
-func TestProxyPatchResetsPoolHealthOnConnectionChange(t *testing.T) {
+func TestProxyPatchResetsTestStatusOnConnectionChange(t *testing.T) {
 	fixture := newPoolProfileFixture(t)
 	fixture.seedProfile(t, "p-1", "代理一", true)
 	if _, err := fixture.db.Exec(`UPDATE juhe_business.proxy_profiles
-		SET pool_health_status = 'dead', pool_health_failure_streak = 3, pool_health_checked_at = '2026-11-02', test_status = 'passed' WHERE id = 'p-1'`); err != nil {
-		t.Fatalf("seed health: %v", err)
+		SET test_status = 'failed', latency_ms = 120, last_tested_at = '2026-11-02' WHERE id = 'p-1'`); err != nil {
+		t.Fatalf("seed status: %v", err)
 	}
-	// 连接字段变更：test 状态与池健康投影同时重置（§6.2）。
 	host := "new.internal"
 	outcome, err := fixture.store.Patch(context.Background(), "p-1", proxyInput{Host: &host, ExpectedUpdatedAt: "2026-11-01T00:00:00.000000Z"})
 	if err != nil || outcome == nil || !outcome.Mutation.Changed {
 		t.Fatalf("connection patch failed: %v %#v", err, outcome)
 	}
-	var status sql.NullString
-	var streak int
-	var checkedAt sql.NullString
-	if err := fixture.db.QueryRow(`SELECT pool_health_status, pool_health_failure_streak, to_char(pool_health_checked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-		FROM juhe_business.proxy_profiles WHERE id = 'p-1'`).Scan(&status, &streak, &checkedAt); err != nil {
-		t.Fatalf("read health: %v", err)
+	var status string
+	var latency sql.NullInt64
+	var testedAt sql.NullString
+	if err := fixture.db.QueryRow(`SELECT test_status, latency_ms, last_tested_at
+		FROM juhe_business.proxy_profiles WHERE id = 'p-1'`).Scan(&status, &latency, &testedAt); err != nil {
+		t.Fatalf("read status: %v", err)
 	}
-	if !status.Valid || status.String != "unknown" || streak != 0 || checkedAt.Valid {
-		t.Fatalf("connection change did not reset pool health: %s %d %s", status.String, streak, checkedAt.String)
-	}
-	if len(fixture.health.ids) != 1 || fixture.health.ids[0] != "p-1" {
-		t.Fatalf("member health key not reset: %#v", fixture.health.ids)
+	if status != "unknown" || latency.Valid || testedAt.Valid {
+		t.Fatalf("connection change did not reset test state: %s %v %v", status, latency, testedAt)
 	}
 	if len(fixture.inval.reasons) != 1 || fixture.inval.reasons[0] != "proxy_profile_updated" {
 		t.Fatalf("patch invalidation wrong: %#v", fixture.inval.reasons)
 	}
 }
 
-func TestProxyPatchResetsCheckedAtOnReEnable(t *testing.T) {
+func TestProxyPatchReEnableKeepsTestStatus(t *testing.T) {
 	fixture := newPoolProfileFixture(t)
 	fixture.seedProfile(t, "p-1", "代理一", false)
 	if _, err := fixture.db.Exec(`UPDATE juhe_business.proxy_profiles
-		SET pool_health_status = 'degraded', pool_health_failure_streak = 1, pool_health_checked_at = '2026-11-02' WHERE id = 'p-1'`); err != nil {
-		t.Fatalf("seed health: %v", err)
+		SET test_status = 'failed' WHERE id = 'p-1'`); err != nil {
+		t.Fatalf("seed status: %v", err)
 	}
-	// 重新启用：只清 pool_health_checked_at，状态/streak 保留既有检测事实。
 	enabled := true
 	outcome, err := fixture.store.Patch(context.Background(), "p-1", proxyInput{Enabled: &enabled, ExpectedUpdatedAt: "2026-11-01T00:00:00.000000Z"})
 	if err != nil || outcome == nil || !outcome.Mutation.Changed {
 		t.Fatalf("re-enable patch failed: %v %#v", err, outcome)
 	}
-	var status sql.NullString
-	var streak int
-	var checkedAt sql.NullString
-	if err := fixture.db.QueryRow(`SELECT pool_health_status, pool_health_failure_streak, to_char(pool_health_checked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-		FROM juhe_business.proxy_profiles WHERE id = 'p-1'`).Scan(&status, &streak, &checkedAt); err != nil {
-		t.Fatalf("read health: %v", err)
+	var status string
+	if err := fixture.db.QueryRow(`SELECT test_status FROM juhe_business.proxy_profiles WHERE id = 'p-1'`).Scan(&status); err != nil {
+		t.Fatalf("read status: %v", err)
 	}
-	if !status.Valid || status.String != "degraded" || streak != 1 || checkedAt.Valid {
-		t.Fatalf("re-enable reset wrong: %s %d %s", status.String, streak, checkedAt.String)
-	}
-	if len(fixture.health.ids) != 0 {
-		t.Fatalf("re-enable should not delete health keys: %#v", fixture.health.ids)
+	if status != "failed" {
+		t.Fatalf("re-enable must keep previous test_status until next J3a round: %q", status)
 	}
 }
 

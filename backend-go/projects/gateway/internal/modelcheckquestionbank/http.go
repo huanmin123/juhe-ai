@@ -449,10 +449,11 @@ func (h *HTTPHandlers) ServeByIds(w http.ResponseWriter, r *http.Request) {
 // runner 未接线返回 503。testId 凭据仅在 Create/Update 提交时消费
 // （FindUsableTest），测试端点本身不限频次。
 //
-// 不设额外 HTTP 层总超时：每跳按模型检测 §1.2 阶段预算执行，流式语义输出
-// 后不设总时限，因此单题可能合法超过 1200 秒。gateway HTTP server 无
-// WriteTimeout、ReadTimeout 只约束请求体读取，Caddyfile 未配 timeouts，
-// 前端 axios 不设超时。
+// 不设额外 HTTP 层总超时：两跳均以派生非流式 JSON 形态按模型检测 §1.2 非流式
+// 总预算（默认 600 秒，取自 textNonStreamFirstResponseTimeoutSeconds）执行，
+// 不启动流式首响应/空闲/首语义计时，单题最坏合法耗时约 1200 秒。gateway HTTP
+// server 无 WriteTimeout、ReadTimeout 只约束请求体读取，Caddyfile 未配
+// timeouts，前端 axios 不设超时。
 func (h *HTTPHandlers) ServeTest(w http.ResponseWriter, r *http.Request) {
 	actor, auth, ok := h.requireActor(w, r)
 	if !ok {

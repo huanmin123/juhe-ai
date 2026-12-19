@@ -1281,10 +1281,7 @@ func (m *mediaJobsRuntime) resolveMediaJobAccountProxyURL(ctx context.Context, a
 
 // resolveMediaJobPoolMemberProxyURL 解析池绑定账户的当前租约成员出站 URL：
 // 租约（键 = source account 或账户自身）→ 池（enabled）→ 成员行（enabled 且
-// 在池内）→ 代理档案（enabled、健康非 dead 且 streak < 3）。健康读 PG
-// pool_health_status/pool_health_failure_streak
-// 投影（§5.3 规则 4 回退语义；任务面无 Redis 读取器，Redis dead 投影由
-// gateway 请求解析路径与 60s 探测消费）。租约缺失/成员不可用一律
+// 在池内）→ 代理档案（enabled 且 test_status 不是 failed）。租约缺失/成员不可用一律
 // *mediaJobProxyUnavailableError：池绑定账户不直连、不退回旧成员、不在任务
 // 面重分配（§7.5 后台/任务面失败语义）。
 func (m *mediaJobsRuntime) resolveMediaJobPoolMemberProxyURL(ctx context.Context, leaseKey, poolID string) (string, error) {
@@ -1297,11 +1294,10 @@ func (m *mediaJobsRuntime) resolveMediaJobPoolMemberProxyURL(ctx context.Context
 		proxyType, host, username, passwordEncrypted sql.NullString
 		port                                         sql.NullInt64
 		poolEnabled, memberEnabled, profileEnabled   sql.NullBool
-		health                                       sql.NullString
-		streak                                       sql.NullInt64
+		testStatus                                   sql.NullString
 	)
 	query := `SELECT pool.enabled, member.enabled, profile.enabled,
-		COALESCE(profile.pool_health_status, 'unknown'), profile.pool_health_failure_streak,
+		COALESCE(profile.test_status, 'unknown'),
 		profile.type, profile.host, profile.port, profile.username, profile.password_encrypted
 		FROM juhe_business.account_proxy_leases lease
 		JOIN juhe_business.proxy_pools pool ON pool.id = lease.pool_id AND pool.id = ?
@@ -1311,7 +1307,7 @@ func (m *mediaJobsRuntime) resolveMediaJobPoolMemberProxyURL(ctx context.Context
 		WHERE lease.account_id = ?
 		LIMIT 1`
 	err := m.db.QueryRowContext(ctx, query, poolID, leaseKey).
-		Scan(&poolEnabled, &memberEnabled, &profileEnabled, &health, &streak,
+		Scan(&poolEnabled, &memberEnabled, &profileEnabled, &testStatus,
 			&proxyType, &host, &port, &username, &passwordEncrypted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", &mediaJobProxyUnavailableError{message: "代理不可用（代理池当前不可用：租约缺失或成员已移除，池: " + poolID + "）"}
@@ -1325,8 +1321,8 @@ func (m *mediaJobsRuntime) resolveMediaJobPoolMemberProxyURL(ctx context.Context
 	if !memberEnabled.Valid || !memberEnabled.Bool || !profileEnabled.Valid || !profileEnabled.Bool {
 		return "", &mediaJobProxyUnavailableError{message: "代理不可用（代理池成员已停用，池: " + poolID + "）"}
 	}
-	if !streak.Valid || streak.Int64 >= 3 || strings.EqualFold(strings.TrimSpace(health.String), "dead") {
-		return "", &mediaJobProxyUnavailableError{message: "代理不可用（代理池成员健康不可用，池: " + poolID + "）"}
+	if strings.EqualFold(strings.TrimSpace(testStatus.String), "failed") {
+		return "", &mediaJobProxyUnavailableError{message: "代理不可用（代理池成员代理检测失败，池: " + poolID + "）"}
 	}
 	proxyURL, urlErr := chainProxyURLFromRow(m.secret, proxyType.String, host.String, int(port.Int64), username.String, passwordEncrypted.String)
 	if urlErr != nil {

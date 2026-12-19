@@ -18,21 +18,18 @@ import (
 // seedProxyPoolFixture 落一个代理档案 + 池 + 成员的最小事实集（enabled=false
 // 的成员行可显式关闭；health 传空串 = NULL → unknown）。
 func seedProxyPoolFixture(t *testing.T, env *testEnv, ownerID, profileID, profileName string,
-	profileEnabled bool, health string, poolID, poolName, strategy string, poolEnabled bool,
+	profileEnabled bool, testStatus string, poolID, poolName, strategy string, poolEnabled bool,
 	memberEnabled bool, priority, weight int) {
 	t.Helper()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	var healthArg any
-	if health == "" {
-		healthArg = nil
-	} else {
-		healthArg = health
+	if testStatus == "" {
+		testStatus = "unknown"
 	}
 	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled,
-		test_status, pool_health_status, pool_health_failure_streak, created_at, updated_at)
-		VALUES (?, ?, ?, 'socks5', '127.0.0.1', 1080, ?, 'unknown', ?, 0, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled, pool_health_status = EXCLUDED.pool_health_status`,
-		profileID, ownerID, profileName, profileEnabled, healthArg, now, now)
+		test_status, created_at, updated_at)
+		VALUES (?, ?, ?, 'socks5', '127.0.0.1', 1080, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled, test_status = EXCLUDED.test_status`,
+		profileID, ownerID, profileName, profileEnabled, testStatus, now, now)
 	env.exec(t, `INSERT INTO proxy_pools (id, system_account_id, name, strategy, enabled, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled, strategy = EXCLUDED.strategy`,
@@ -197,13 +194,13 @@ func TestProxyPoolCreateWritesInitialLeaseAndListFields(t *testing.T) {
 	}
 }
 
-// TestProxyPoolCreateWithDeadHealthCreatesWithoutLease 覆盖 §6.1：健康全 dead
-// 允许创建但无租约（列表「待分配」不标红）。
+// TestProxyPoolCreateWithDeadHealthCreatesWithoutLease 覆盖 §6.1：成员全部
+// 代理检测失败允许创建但无租约。
 func TestProxyPoolCreateWithDeadHealthCreatesWithoutLease(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedProxyPoolFixture(t, env, adminID, "prof-dead", "死代理", true, "dead", "pool-dead", "死池", "round_robin", true, true, 0, 1)
+	seedProxyPoolFixture(t, env, adminID, "prof-dead", "死代理", true, "failed", "pool-dead", "死池", "round_robin", true, true, 0, 1)
 
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", poolCreatePayload("dead-health-account", "pool-dead"))
 	if code != http.StatusCreated {

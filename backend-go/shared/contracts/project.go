@@ -239,7 +239,18 @@ const ArchitectureVersion = "go-projects-v1"
 // 家庭共享配置），revision 51 删除账户直连代理绑定列及其约束、索引与可用性
 // dirty 触发器直连分支。两步均为 Destructive+RequiredBeforeStartup，必须停写
 // 窗口执行并先完成全量备份；旧二进制删列后撞 contracts v36 列清单 fail-fast。
-const SchemaRevision int64 = 51
+//
+// v37 (revision 52)：独立池健康探测退役（计划-20261219T020000Z，2026-12-19
+// 用户裁决「代理池不应该有自己的检查，有代理检查就够了」）——proxy_profiles
+// 删除 pool_health_status / pool_health_failure_streak / pool_health_checked_at
+// 三列与 idx_proxy_profiles_pool_health_due 到期索引；proxy-pool-dirty-triggers
+// fresh 文本改为 AFTER UPDATE OF name, type, enabled, test_status，函数在
+// ROW(name,type,enabled) 变化或 OLD/NEW test_status 的 failed 布尔跃迁时按
+// proxy_pool_members 关联账户标脏（池成员可分配门统一消费 test_status，J3a
+// 任一 vendor 目标失败即整体 failed、跨池排除——用户已确认该语义）。
+// Destructive+RequiredBeforeStartup，必须停写窗口执行并先完成全量备份；旧
+// 二进制删列后撞 contracts v37 列清单 fail-fast。
+const SchemaRevision int64 = 52
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

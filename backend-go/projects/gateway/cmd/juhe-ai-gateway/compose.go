@@ -51,11 +51,9 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/statreads"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/systemteams"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/uibootstrap"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 	sharedsqlpool "github.com/huanminabc/juhe-ai/backend-go-platform/sqlpool"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamidentity"
-	redis "github.com/redis/go-redis/v9"
 )
 
 // 系统组合根 PG 池默认规格（system-api / chat 两池共用）：
@@ -773,41 +771,23 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	authzDeps.Mount(kern)
 	authzDeps.MountAuthorizationOptions(kern)
 	// 代理池管理面（代理池设计 §8.1/§10.2）：池 CRUD 与代理档案写入共用
-	// K5 bus 失效（proxy_pool_updated / proxy_profile_updated）与 Redis
-	// 成员健康键 best-effort 清理（§6.2/§7.4，根 namespace 与 jobs 写入、
-	// gateway 解析读取同源）。Redis 是唯一运行态形态（登录守卫已强制），
-	// 清理失败只告警、靠 TTL 过期兜底。
-	memberHealthClient, err := rediscfg.NewUniversalClient(rediscfg.Config{
-		URL: cfg.RedisURL, Mode: cfg.RedisMode, Password: cfg.RedisPassword,
-		ContextTimeoutEnabled: true,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create proxy member health redis client: %w", err)
-	}
-	composed.shutdowns = append(composed.shutdowns, func() { _ = memberHealthClient.Close() })
-	memberHealthResetter := proxyMemberHealthResetter{
-		client:    memberHealthClient,
-		namespace: cfg.RedisNamespace,
-		logger:    slog.Default(),
-	}
+	// K5 bus 失效（proxy_pool_updated / proxy_profile_updated）。
 	proxyStore, err := proxyprofiles.NewStore(proxyprofiles.Deps{
-		DB:           composed.db,
-		Secret:       cfg.Secret,
-		Now:          time.Now,
-		NewID:        newCompositionID,
-		Inval:        bus,
-		MemberHealth: memberHealthResetter,
+		DB:     composed.db,
+		Secret: cfg.Secret,
+		Now:    time.Now,
+		NewID:  newCompositionID,
+		Inval:  bus,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create proxy store: %w", err)
 	}
 	proxyprofiles.Mount(kern, authDeps, proxyStore, sink)
 	poolStore, err := proxypools.NewStore(proxypools.Deps{
-		DB:     composed.db,
-		Now:    time.Now,
-		NewID:  newCompositionID,
-		Inval:  bus,
-		Health: memberHealthResetter,
+		DB:    composed.db,
+		Now:   time.Now,
+		NewID: newCompositionID,
+		Inval: bus,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create proxy pool store: %w", err)
@@ -1269,35 +1249,6 @@ type producerLogger struct{}
 
 func (producerLogger) Warn(msg string, args ...any)  { slog.Warn(msg, args...) }
 func (producerLogger) Error(msg string, args ...any) { slog.Error(msg, args...) }
-
-// proxyMemberHealthResetter 删除共享 Redis 成员健康投影键
-// （juhe-ai:{<namespace>}:proxy-pool:member-health:<id>，代理池设计
-// §6.2/§7.4）：代理连接变更、成员移除与池删除后，gateway 回退 PG
-// pool_health_* 事实源，直到下一轮 jobs 池健康探测重新写键。删除失败只
-// 告警不回滚，键最多保留到 TTL 过期；namespace 用根 namespace（与 jobs
-// poolhealth 写入、gateway proxyresolve 读取同源）。
-type proxyMemberHealthResetter struct {
-	client    redis.UniversalClient
-	namespace string
-	logger    *slog.Logger
-}
-
-func (r proxyMemberHealthResetter) ResetMemberHealth(profileID string) {
-	key := proxyresolve.MemberHealthKey(r.namespace, profileID)
-	if key == "" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := r.client.Del(ctx, key).Err(); err != nil {
-		logger := r.logger
-		if logger == nil {
-			logger = slog.Default()
-		}
-		logger.Warn("删除代理池成员健康键失败，等待 TTL 过期",
-			"event", "proxy_pool_member_health_key_delete_failed", "error", err.Error())
-	}
-}
 
 // authsysBusInvalidator adapts the K5 invalidation bus to the authsys
 // post-commit account invalidation channels (BUG-0170.5): runtime cache and

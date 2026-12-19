@@ -248,9 +248,6 @@ func (a *workerAssembly) wireFamilies(ctx context.Context) error {
 	if err := a.wireProbeFamily(ctx); err != nil {
 		return err
 	}
-	if err := a.wirePoolHealthFamily(ctx); err != nil {
-		return err
-	}
 	registerDisabledJobsStartup(a, a.logger)
 	return nil
 }

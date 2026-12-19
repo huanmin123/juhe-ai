@@ -371,6 +371,7 @@ type OpenAIAccountSecret struct {
 	ProxyPoolID                  *string        `json:"proxyPoolId,omitempty"`
 	ProxyMemberProfileID         *string        `json:"proxyMemberProfileId,omitempty"`
 	ProxyURL                     *string        `json:"proxyUrl,omitempty"`
+	ProxyMemberAssignable        bool           `json:"proxyMemberAssignable,omitempty"`
 	ProxyProfileUnavailable      *bool          `json:"proxyProfileUnavailable,omitempty"`
 	ProxyProfileErrorMessage     *string        `json:"proxyProfileErrorMessage,omitempty"`
 	CooldownUntil                *string        `json:"cooldownUntil,omitempty"`

@@ -48,7 +48,7 @@
               <strong :class="record.assignableMemberCount > 0 ? '' : 'pool-count-zero'">{{ record.assignableMemberCount }}</strong>
             </div>
             <div class="mobile-list-meta-item">
-              <span>租约总数</span>
+              <span>使用账户数</span>
               <strong>{{ record.leaseCount }}</strong>
             </div>
             <div class="mobile-list-meta-item">
@@ -106,11 +106,16 @@
           >
             <template #bodyCell="{ column, record, index }">
               <template v-if="column.key === 'name'">
-                <span class="pool-member-name">{{ record.name }}</span>
-                <a-tag class="pool-member-type-tag" :color="proxyTypeColor(record.type)">{{ record.type.toUpperCase() }}</a-tag>
+                <div class="pool-member-identity">
+                  <span class="pool-member-name" :title="record.name">{{ record.name }}</span>
+                  <a-tag class="pool-member-type-tag" :color="proxyTypeColor(record.type)">{{ record.type.toUpperCase() }}</a-tag>
+                </div>
               </template>
-              <template v-else-if="column.key === 'enabled'">
-                <a-tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? '启用' : '停用' }}</a-tag>
+              <template v-else-if="column.key === 'memberStatus'">
+                <a-space :size="4" wrap>
+                  <a-tag :color="record.memberEnabled ? 'green' : 'default'">{{ record.memberEnabled ? '启用' : '停用' }}</a-tag>
+                  <a-tag v-if="!record.enabled" color="default">代理停用</a-tag>
+                </a-space>
               </template>
               <template v-else-if="column.key === 'weight'">
                 <!-- 权重/顺序复用账户优先级编辑器形态（2026-12-18 用户裁决：参考 AI 账户
@@ -136,22 +141,8 @@
                   @start-edit="startCellEdit(record, 'order')"
                 />
               </template>
-              <template v-else-if="column.key === 'poolHealth'">
-                <a-tooltip :title="proxyPoolHealthTooltip(record)">
-                  <a-space :size="6">
-                    <a-tag :color="proxyPoolHealthColor(record.poolHealthStatus)">{{ proxyPoolHealthText(record.poolHealthStatus) }}</a-tag>
-                    <span :class="record.poolHealthFailureStreak > 0 ? 'pool-streak-warn' : 'pool-muted'">{{ record.poolHealthFailureStreak }}/3</span>
-                  </a-space>
-                </a-tooltip>
-              </template>
-              <template v-else-if="column.key === 'poolHealthCheckedAt'">
-                <span class="pool-muted">{{ formatDateTime(record.poolHealthCheckedAt) }}</span>
-              </template>
               <template v-else-if="column.key === 'testStatus'">
-                <a-space :size="6">
-                  <a-tag :color="testStatusColor(record.testStatus)">{{ testStatusText(record.testStatus) }}</a-tag>
-                  <span v-if="record.lastTestedAt" class="pool-muted">{{ formatDateTime(record.lastTestedAt) }}</span>
-                </a-space>
+                <a-tag :color="testStatusColor(record.testStatus)">{{ testStatusText(record.testStatus) }}</a-tag>
               </template>
               <template v-else-if="column.key === 'latency'">
                 <span :class="record.latencyMs === undefined ? 'pool-muted' : 'latency-value'">{{ formatLatency(record.latencyMs) }}</span>
@@ -159,27 +150,34 @@
               <template v-else-if="column.key === 'leaseCount'">
                 <span>{{ record.leaseCount }}</span>
               </template>
-              <template v-else-if="column.key === 'assignable'">
-                <a-tag :color="poolMemberAssignableColor(record)">{{ poolMemberAssignableText(record) }}</a-tag>
-              </template>
               <template v-else-if="column.key === 'remove'">
-                <!-- 成员启停是操作列按钮（2026-12-18 用户裁决：点启用/点停用，
-                     不用单选切换开关）；文案表达动作，状态看「代理启用」列与成员行。 -->
+                <!-- 成员启停/移除为图标按钮（2026-12-19 用户裁决）：图标随当前状态
+                     切换（启用中→停用图标，已停用→启用图标），颜色区分；当前成员
+                     状态看「成员状态」列。 -->
                 <a-space :size="0">
-                  <a-button
-                    size="small"
-                    type="text"
-                    :danger="record.memberEnabled"
-                    :class="{ 'pool-member-enable-btn': !record.memberEnabled }"
-                    @click="toggleMemberEnabled(record)"
-                  >{{ record.memberEnabled ? '停用' : '启用' }}</a-button>
-                  <a-button danger size="small" type="text" @click="removeMember(record)">移除</a-button>
+                  <a-tooltip :title="record.memberEnabled ? '停用' : '启用'">
+                    <a-button
+                      size="small"
+                      type="text"
+                      :danger="record.memberEnabled"
+                      :class="{ 'pool-member-enable-btn': !record.memberEnabled }"
+                      :aria-label="record.memberEnabled ? '停用' : '启用'"
+                      @click="toggleMemberEnabled(record)"
+                    >
+                      <PauseCircleOutlined v-if="record.memberEnabled" />
+                      <PlayCircleOutlined v-else />
+                    </a-button>
+                  </a-tooltip>
+                  <a-tooltip title="移除">
+                    <a-button danger size="small" type="text" aria-label="移除" @click="removeMember(record)">
+                      <DeleteOutlined />
+                    </a-button>
+                  </a-tooltip>
                 </a-space>
               </template>
             </template>
           </a-table>
           <div v-else class="pool-members-empty">尚未绑定成员。请到「代理」标签页的代理档案表单中，为代理选择所属代理池并绑定。</div>
-          <div v-if="form.strategy === 'weighted'" class="pool-weight-hint">权重策略按成员权重分配新绑定；调整权重不影响已有租约。</div>
         </div>
       </a-form>
     </a-modal>
@@ -187,6 +185,7 @@
 </template>
 
 <script setup lang="ts">
+import { PauseCircleOutlined, PlayCircleOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import { message } from '@/lib/antd'
 import { computed, onMounted, reactive, ref } from 'vue'
 
@@ -203,11 +202,6 @@ import type { ProxyPoolDetail, ProxyPoolSummary } from '@/types/domain'
 import AccountPriorityEditor from '@/views/accounts/AccountPriorityEditor.vue'
 import {
   formatLatency,
-  poolMemberAssignableColor,
-  poolMemberAssignableText,
-  proxyPoolHealthColor,
-  proxyPoolHealthText,
-  proxyPoolHealthTooltip,
   proxyPoolStrategyColor,
   proxyPoolStrategyOptions,
   proxyPoolStrategyText,
@@ -242,43 +236,41 @@ const poolColumns = [
   { title: '启用', key: 'enabled', width: 80 },
   { title: '成员数', dataIndex: 'memberCount', key: 'memberCount', width: 90 },
   { title: '可分配成员', key: 'assignableMemberCount', width: 110 },
-  { title: '租约总数', dataIndex: 'leaseCount', key: 'leaseCount', width: 100 },
+  { title: '使用账户数', dataIndex: 'leaseCount', key: 'leaseCount', width: 100 },
   { title: '更新时间', key: 'updatedAt', width: 170 },
   { title: '说明', dataIndex: 'description', key: 'description', width: 200 },
   { title: '操作', key: 'actions', fixed: 'right', customRender: () => '' }
 ]
 
-// 成员表列集按弹层形态区分（§9.1）：配置列常驻；池健康/池检测时间/延迟/
-// 租约数/可分配是池保存后的运行态，新建弹层（尚未落库）只留占位噪音，
-// 不展示。「检测状态」列头文案为「代理检测」——它是代理自身的探针状态，
-// 与池内健康（池健康列）是两套探测，避免同 row 并排时误读为同一次检测。
+// 成员表列集按弹层形态区分（§9.1）：配置列常驻；延迟/使用账户数是池保存
+// 后的运行态，新建弹层（尚未落库）只留占位噪音，不展示。「代理检测」列即代理
+// 自身的探针状态，test_status 未 failed 即可分配（分配门与展示同一字段）。
 const memberColumns = computed(() => {
   const columns: Array<{ title?: string; key?: string; dataIndex?: string; width: number; fixed?: string }> = [
-    { title: '成员代理', key: 'name', width: 200, fixed: 'left' },
-    { title: '代理启用', key: 'enabled', width: 90 },
-    { title: '权重', key: 'weight', width: 90 },
-    { title: '顺序', key: 'order', width: 90 },
-    { title: '代理检测', key: 'testStatus', width: 200 }
+    { title: '成员代理', key: 'name', width: 190, fixed: 'left' },
+    { title: '成员状态', key: 'memberStatus', width: 140 },
+    { title: '权重', key: 'weight', width: 80 },
+    { title: '顺序', key: 'order', width: 80 },
+    { title: '代理检测', key: 'testStatus', width: 110 }
   ]
   if (editingId.value) {
     columns.push(
-      { title: '池健康', key: 'poolHealth', width: 140 },
-      { title: '池检测时间', key: 'poolHealthCheckedAt', width: 160 },
-      { title: '延迟', key: 'latency', width: 90 },
-      { title: '租约数', dataIndex: 'leaseCount', key: 'leaseCount', width: 80 },
-      { title: '可分配', key: 'assignable', width: 110 }
+      { title: '延迟', key: 'latency', width: 80 },
+      { title: '使用账户数', dataIndex: 'leaseCount', key: 'leaseCount', width: 110 }
     )
   }
-  columns.push({ title: '操作', key: 'remove', width: 120, fixed: 'right' })
+  columns.push({ title: '操作', key: 'remove', width: 90, fixed: 'right' })
   return columns
 })
 
-// 横向滚动跟随列集（列宽合计）：编辑态全列 1360；新建态配置列 790。
+// 横向滚动跟随列宽合计（编辑态 880；新建态 580），避免 scroll.x 与列宽和漂移。
 // 两态都保留 scroll.x（复审据 antdv 4.2.6 源码核实）：fixed 列的 sticky 内联
 // 样式恒在，但只有 scroll.x 提供表格自身滚动容器与 table-layout:fixed 作为
 // sticky 的参照；去掉后 sticky 相对外层滚动祖先（页面/.ant-modal-wrap）生效，
 // 且表格退回 table-layout:auto、无自身横滚容器，溢出行为不可预期。
-const memberTableScroll = computed(() => ({ x: editingId.value ? 1360 : 790 }))
+const memberTableScroll = computed(() => ({
+  x: memberColumns.value.reduce((total, column) => total + column.width, 0)
+}))
 
 // 删除前展示影响面（§9.1）：列表行携带租约总数；绑定账户数由删除被拒时的 409 文案给出。
 function poolActionsFor(pool: ProxyPoolSummary): RowActionItem[] {
@@ -289,7 +281,7 @@ function poolActionsFor(pool: ProxyPoolSummary): RowActionItem[] {
       label: '删除',
       icon: 'delete',
       tone: 'danger',
-      confirmTitle: `确认删除代理池「${pool.name}」？当前租约总数 ${pool.leaseCount}；仍被账户绑定或存在租约时删除会被拒绝，需先解除绑定。`,
+      confirmTitle: `确认删除代理池「${pool.name}」？当前有 ${pool.leaseCount} 个账户在使用；仍有账户绑定时删除会被拒绝，需先解除绑定。`,
       confirmOkText: '删除'
     }
   ]
@@ -528,11 +520,31 @@ onMounted(loadData)
 }
 
 .pool-member-table :deep(.ant-table-cell) {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.pool-member-table :deep(.ant-tag) {
+  margin-inline-end: 0;
+}
+
+.pool-member-identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .pool-member-name {
-  margin-right: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pool-member-type-tag {
+  flex: none;
 }
 
 /* 成员启停按钮按状态分色（2026-12-18 用户反馈：动作文案同色看不出当前状态）：
@@ -553,22 +565,12 @@ onMounted(loadData)
   color: var(--juhe-muted);
 }
 
-.pool-streak-warn {
-  color: var(--juhe-warn);
-  font-variant-numeric: tabular-nums;
-}
-
 .pool-members-empty {
   padding: 16px;
   color: var(--juhe-muted);
   border: 1px dashed var(--juhe-border);
   border-radius: 8px;
   text-align: center;
-}
-
-.pool-weight-hint {
-  color: var(--juhe-muted);
-  font-size: 12px;
 }
 
 .latency-value {

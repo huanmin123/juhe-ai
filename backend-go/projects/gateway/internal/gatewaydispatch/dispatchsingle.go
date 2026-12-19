@@ -183,10 +183,10 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		return dispatchResultContinue, nil, nil
 	}
 
-	// Request-time pool target gate (proxy design §10.1/§7.4): the cached
-	// candidate's member URL is not the health authority. Resolve the current
-	// lease against Redis/PG health before the proxy-unavailable and failed-proxy
-	// skip checks; a dead/missing lease is repaired inside this request.
+	// Request-time pool target gate (proxy design §10.1/§7.4): the hydrated
+	// candidate is reusable only when marked assignable. Otherwise resolve the
+	// current lease before the proxy-unavailable and failed-proxy skip checks; a
+	// missing or unassignable member lease is repaired inside this request.
 	if e.ProxyTargets != nil {
 		resolvedAccount, resolveErr := e.ProxyTargets.ResolveAccountProxyTarget(ctx, originalAccount)
 		if resolveErr != nil {

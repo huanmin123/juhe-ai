@@ -1,7 +1,7 @@
 // Package proxyresolve is the shared account proxy-target resolver for the
 // proxy-pool design (docs/functions/代理池设计.md §5.3/§6). It owns the
 // pool-member / no-proxy (direct) decision, member allocation, and the
-// request-time lease-repair contract. Storage, Redis health, and password
+// request-time lease-repair contract. Storage and password
 // decryption are injected so gateway, jobs, OAuth, balance, and probe callers
 // can share the same semantics without importing each other.
 package proxyresolve
@@ -34,12 +34,11 @@ type Target struct {
 	UnavailableCode    string
 	UnavailableMessage string
 	// Diagnostics for the gateway request log (proxy design §10.5). Zero values
-	// mean the target was not assigned in this request / health came from PG.
+	// mean the target was not assigned in this request.
 	Assigned          bool
 	PreviousProfileID string
 	AssignmentReason  string
 	Generation        int64
-	HealthSource      string // "redis" | "pg"
 }
 
 func (t Target) Available() bool {
@@ -105,11 +104,7 @@ type Profile struct {
 	Username          string
 	PasswordEncrypted string
 	Enabled           bool
-	HealthStatus      HealthState
-	// HealthFailureStreak is the PG consecutive pool-probe failure count.
-	// §6.2 requires both status != dead and streak < 3; the Redis projection
-	// only carries the status, so streak is applied only on the PG fallback.
-	HealthFailureStreak int
+	TestStatus        string
 }
 
 // Pool is a proxy_pools row.
@@ -144,22 +139,6 @@ const (
 	AssignmentMemberRemoved     = "member_removed"
 	AssignmentPoolReassigned    = "pool_reassigned"
 )
-
-// HealthState is the pool member availability projection.
-type HealthState string
-
-const (
-	HealthHealthy  HealthState = "healthy"
-	HealthDegraded HealthState = "degraded"
-	HealthDead     HealthState = "dead"
-	HealthUnknown  HealthState = "unknown"
-)
-
-// HealthReader is the Redis member-health fast projection (C7-R). A missing
-// key is not an error; callers fall back to the PG profile health.
-type HealthReader interface {
-	ReadMemberHealth(ctx context.Context, profileIDs []string) (map[string]HealthState, error)
-}
 
 // PasswordDecrypter decrypts a proxy_profiles.password_encrypted envelope.
 type PasswordDecrypter interface {

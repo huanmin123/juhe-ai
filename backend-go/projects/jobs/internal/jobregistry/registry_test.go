@@ -70,14 +70,6 @@ var goAddedAfterRetentionJobNames = []string{
 	"playground-images-retention",
 }
 
-// goAddedBeforeAccountListAvailabilityProjectionJobNames 是插在
-// account-list-availability-projection-maintenance 之前的 Go 附加条目：
-// 代理池可用性探测是独立 jobs 任务（代理池设计 §7.2），不与 J3a vendor
-// 矩阵共享状态/预算。
-var goAddedBeforeAccountListAvailabilityProjectionJobNames = []string{
-	"proxy-pool-health",
-}
-
 // goAddedAfterAccountQualityJobNames 是插在 account-quality-refresh 登记
 // 位置之后的 Go 附加条目：非对话账户连通性健康检查是独立 jobs 任务
 // （《AI账户检查模型与人工测试设计》测试方式分层），不与 J1 模型检查共享通道。
@@ -91,12 +83,9 @@ var goAddedAfterAccountQualityJobNames = []string{
 // account-balance-auto-detect-recovery 之后，与 ScheduledEntries 的登记位置
 // 一致。
 func expectedScheduledOrder() []string {
-	result := make([]string, 0, len(nodeScheduledJobNames)+len(goAddedScheduledJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedBeforeAccountListAvailabilityProjectionJobNames)+len(goAddedAfterAccountQualityJobNames))
+	result := make([]string, 0, len(nodeScheduledJobNames)+len(goAddedScheduledJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedAfterAccountQualityJobNames))
 	for _, name := range nodeScheduledJobNames {
 		result = append(result, name)
-		if name == "account-circuit-control-plane-maintenance" {
-			result = append(result, goAddedBeforeAccountListAvailabilityProjectionJobNames...)
-		}
 		if name == "usage-overview-windows-refresh" {
 			result = append(result, goAddedScheduledJobNames...)
 		}
@@ -119,7 +108,7 @@ func TestScheduledRegistryCoversAllNodeJobs(t *testing.T) {
 	if len(entries) != len(want) {
 		t.Fatalf("scheduled entries=%d want=%d（Node %d 项 + Go 附加 %d 项）",
 			len(entries), len(want), len(nodeScheduledJobNames),
-			len(goAddedScheduledJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedBeforeAccountListAvailabilityProjectionJobNames)+len(goAddedAfterAccountQualityJobNames))
+			len(goAddedScheduledJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedAfterAccountQualityJobNames))
 	}
 	for index, name := range want {
 		if entries[index].JobName != name {

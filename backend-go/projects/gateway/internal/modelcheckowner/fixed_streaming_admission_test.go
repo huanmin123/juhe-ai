@@ -10,7 +10,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
-// ---- AC-17（设计 §4.1 固定流式准入）：三条件、两分支文案、停用/启用豁免 ----
+// ---- AC-17（设计 §4.1 双形态准入）：三条件、三分支文案、停用/启用豁免 ----
 
 // requireAdmissionRequestError 钉住准入拒绝的 4xx 映射（T405）：手动发起的
 // 状态/调度/形态/模型拒绝必须是 RequestError，经 writeOwnerFailure 直达状态
@@ -33,27 +33,34 @@ func requireAdmissionRequestError(t *testing.T, err error, wantStatus int, wantS
 }
 
 // TestFixedStreamingAdmissionCredentialMessages 锁定凭据声明门（条件③）的
-// 两分支文案：未声明 supported_endpoint_modes 与已声明但不含派生流式形态，
-// 文案逐字保持（设计 §4.1）。
+// 双形态文案：未声明 supported_endpoint_modes、缺派生流式形态与缺派生非流式
+// JSON 形态三分支逐字保持（设计 §4.1）。
 func TestFixedStreamingAdmissionCredentialMessages(t *testing.T) {
 	responses := "responses_sse"
 	// 未声明键。
 	undeclared := accountCredentialMaterial{Token: "k"}
 	err := validateCredentialEndpointMode(responses, "openai_responses", undeclared)
-	if err == nil || err.Error() != "模型检测只支持流式（SSE）请求形态：账户凭据未声明 supported_endpoint_modes，无法确认 responses_sse 可用，请编辑并重新保存该账户凭据以刷新声明后再检测" {
+	if err == nil || err.Error() != "模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：账户凭据未声明 supported_endpoint_modes，无法确认 responses_sse 与 responses_json 可用，请编辑并重新保存该账户凭据以刷新声明后再检测" {
 		t.Fatalf("未声明分支文案不符: %v", err)
 	}
 	requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "未声明 supported_endpoint_modes")
 	// 已声明但不含派生流式形态。
 	jsonOnly := accountCredentialMaterial{Token: "k", EndpointModesPresent: true, SupportedEndpointModes: []string{"responses_json"}}
 	err = validateCredentialEndpointMode(responses, "openai_responses", jsonOnly)
-	if err == nil || err.Error() != "模型检测只支持流式（SSE）请求形态：当前账户未启用 responses_sse，请编辑并重新保存该账户凭据以刷新声明的请求形态后再检测" {
-		t.Fatalf("未启用分支文案不符: %v", err)
+	if err == nil || err.Error() != "模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：当前账户未启用流式（SSE）形态 responses_sse，请编辑并重新保存该账户凭据以刷新声明的请求形态后再检测" {
+		t.Fatalf("缺流式分支文案不符: %v", err)
 	}
-	requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "当前账户未启用 responses_sse")
-	// 已声明且含派生流式形态 → 放行。
+	requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "当前账户未启用流式（SSE）形态 responses_sse")
+	// 已声明但不含派生非流式 JSON 形态。
+	streamOnly := accountCredentialMaterial{Token: "k", EndpointModesPresent: true, SupportedEndpointModes: []string{"responses_sse"}}
+	err = validateCredentialEndpointMode(responses, "openai_responses", streamOnly)
+	if err == nil || err.Error() != "模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：当前账户未启用非流式（JSON）形态 responses_json，请编辑并重新保存该账户凭据以刷新声明的请求形态后再检测" {
+		t.Fatalf("缺 JSON 分支文案不符: %v", err)
+	}
+	requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "当前账户未启用非流式（JSON）形态 responses_json")
+	// 已声明且同时含派生流式与非流式形态 → 放行。
 	if err := validateCredentialEndpointMode(responses, "openai_responses", accountCredentialMaterial{Token: "k", EndpointModesPresent: true, SupportedEndpointModes: []string{"responses_json", "responses_sse"}}); err != nil {
-		t.Fatalf("已声明流式形态必须放行: %v", err)
+		t.Fatalf("已声明双形态必须放行: %v", err)
 	}
 }
 
@@ -98,12 +105,12 @@ func TestFixedStreamingAdmissionRunBuildRequest(t *testing.T) {
 	source := w11eNewSource(t, db)
 	command := RunCommand{TargetType: "account", TargetID: "acct-json", Model: "gpt-5.6-sol"}
 	// 条件③未满足：凭据只声明 responses_json，派生流式形态 responses_sse
-	// 未启用 → 两分支文案之「当前账户未启用」。
+	// 未启用 → 三分支文案之「缺流式形态」。
 	_, err := source.BuildRequest(context.Background(), "sys-1", command)
-	if err == nil || !strings.Contains(err.Error(), "模型检测只支持流式（SSE）请求形态：当前账户未启用 responses_sse") {
+	if err == nil || !strings.Contains(err.Error(), "模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：当前账户未启用流式（SSE）形态 responses_sse") {
 		t.Fatalf("JSON 形态凭据未声明流式形态必须拒绝: %v", err)
 	}
-	requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "当前账户未启用 responses_sse")
+	requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "当前账户未启用流式（SSE）形态 responses_sse")
 	// 用户编辑并重新保存凭据（声明补上流式形态）后同一请求放行，执行形态
 	// 恒为流式（EndpointMode/UpstreamEndpointMode 均冻结为 responses_sse）。
 	refreshed := testCredentialEnvelope(t, "secret", `{"api_key":"key-json","supported_endpoint_modes":["responses_json","responses_sse"]}`)
@@ -177,9 +184,9 @@ func TestFixedStreamingAdmissionScheduleAndEnabledOnlyExemption(t *testing.T) {
 	m.SetCredentialSecret("secret")
 	ctx := context.Background()
 	input := QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}
-	// 条件③未满足：派生流式形态未声明 → 建计划拒绝（两分支文案之「当前账
-	// 户未启用」）。
-	if _, err := m.CreateSchedule(ctx, "sys", input); err == nil || !strings.Contains(err.Error(), "模型检测只支持流式（SSE）请求形态：当前账户未启用 responses_sse") {
+	// 条件③未满足：派生流式形态未声明 → 建计划拒绝（双形态文案之「缺流式
+	// 形态」）。
+	if _, err := m.CreateSchedule(ctx, "sys", input); err == nil || !strings.Contains(err.Error(), "模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：当前账户未启用流式（SSE）形态 responses_sse") {
 		t.Fatalf("凭据未声明流式形态建计划必须拒绝: %v", err)
 	}
 	// 凭据刷新声明后可建（JSON 形态账户固定以流式执行）。
@@ -210,12 +217,12 @@ func TestFixedStreamingAdmissionScheduleAndEnabledOnlyExemption(t *testing.T) {
 	}
 	// 非 enabled-only patch（改间隔）不豁免：凭据仍只声明 JSON → 准入门拒绝。
 	interval := 120
-	if _, err := m.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: reEnabled.Revision, IntervalMinutes: &interval}); err == nil || !strings.Contains(err.Error(), "模型检测只支持流式（SSE）请求形态") {
+	if _, err := m.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: reEnabled.Revision, IntervalMinutes: &interval}); err == nil || !strings.Contains(err.Error(), "模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态") {
 		t.Fatalf("字段级 patch 必须重新过流式准入门: %v", err)
 	}
 	// 换模型 patch 同样不豁免。
 	model := "gpt-5.6-terra"
-	if _, err := m.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: reEnabled.Revision, Model: &model}); err == nil || !strings.Contains(err.Error(), "模型检测只支持流式（SSE）请求形态") {
+	if _, err := m.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: reEnabled.Revision, Model: &model}); err == nil || !strings.Contains(err.Error(), "模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态") {
 		t.Fatalf("换模型 patch 必须重新过流式准入门: %v", err)
 	}
 }
@@ -278,5 +285,56 @@ func TestHealthSyncRetrySkipsTrustReplayForHistoricalQuickRuns(t *testing.T) {
 	}
 	if err := db.QueryRow(j3bQ(`SELECT quality_health_sync_status FROM model_check_runs WHERE id='run-full-plain'`)).Scan(&state); err != nil || state != "applied" {
 		t.Fatalf("full plain retry health sync state=%q err=%v, want applied", state, err)
+	}
+}
+
+// TestValidateCredentialEndpointModeDualModeAllProtocols 覆盖四协议双形态准入：
+// 未声明、缺流式、缺非流式三个拒绝分支均为 422 中文 RequestError，双形态
+// 声明齐备时放行；结构异常（传入非流式形态或跨协议形态）同样 422 拒绝。
+func TestValidateCredentialEndpointModeDualModeAllProtocols(t *testing.T) {
+	tests := []struct {
+		name       string
+		protocol   modelcheckprotocol.Protocol
+		streamMode string
+		jsonMode   string
+	}{
+		{"responses", modelcheckprotocol.ProtocolOpenAIResponses, modelcheckprotocol.EndpointModeResponsesSSE, modelcheckprotocol.EndpointModeResponsesJSON},
+		{"chat", modelcheckprotocol.ProtocolOpenAIChat, modelcheckprotocol.EndpointModeChatSSE, modelcheckprotocol.EndpointModeChatJSON},
+		{"anthropic", modelcheckprotocol.ProtocolAnthropic, modelcheckprotocol.EndpointModeMessagesSSE, modelcheckprotocol.EndpointModeMessagesJSON},
+		{"gemini", modelcheckprotocol.ProtocolGeminiNative, modelcheckprotocol.EndpointModeGenerateContentSSE, modelcheckprotocol.EndpointModeGenerateContentJSON},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			undeclared := accountCredentialMaterial{Token: "k"}
+			err := validateCredentialEndpointMode(test.streamMode, test.protocol, undeclared)
+			requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "未声明 supported_endpoint_modes")
+			if !strings.Contains(err.Error(), test.streamMode) || !strings.Contains(err.Error(), test.jsonMode) {
+				t.Fatalf("未声明分支必须同时列出双形态: %v", err)
+			}
+
+			streamOnly := accountCredentialMaterial{Token: "k", EndpointModesPresent: true, SupportedEndpointModes: []string{test.streamMode}}
+			err = validateCredentialEndpointMode(test.streamMode, test.protocol, streamOnly)
+			requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "当前账户未启用非流式（JSON）形态 "+test.jsonMode)
+
+			jsonOnly := accountCredentialMaterial{Token: "k", EndpointModesPresent: true, SupportedEndpointModes: []string{test.jsonMode}}
+			err = validateCredentialEndpointMode(test.streamMode, test.protocol, jsonOnly)
+			requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "当前账户未启用流式（SSE）形态 "+test.streamMode)
+
+			both := accountCredentialMaterial{Token: "k", EndpointModesPresent: true, SupportedEndpointModes: []string{test.streamMode, test.jsonMode}}
+			if err := validateCredentialEndpointMode(test.streamMode, test.protocol, both); err != nil {
+				t.Fatalf("双形态声明齐备必须放行: %v", err)
+			}
+
+			// 结构复检：传入非流式形态或跨协议流式形态不是合法基准执行形态。
+			err = validateCredentialEndpointMode(test.jsonMode, test.protocol, both)
+			requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "不是有效的流式执行形态")
+			other := modelcheckprotocol.ProtocolOpenAIChat
+			if test.protocol == other {
+				other = modelcheckprotocol.ProtocolOpenAIResponses
+			}
+			wrongMode := modelcheckprotocol.EndpointModeForProtocol(other, true)
+			err = validateCredentialEndpointMode(wrongMode, test.protocol, both)
+			requireAdmissionRequestError(t, err, http.StatusUnprocessableEntity, "不是有效的流式执行形态")
+		})
 	}
 }

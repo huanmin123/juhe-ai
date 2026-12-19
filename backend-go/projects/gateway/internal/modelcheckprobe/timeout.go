@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
@@ -509,6 +510,20 @@ func classifySSEEvent(protocol modelcheckprotocol.Protocol, event sseResponseEve
 	return semantic, terminal
 }
 
+// hasVisibleText reports whether value contains at least one character that is
+// not Unicode whitespace, a control character, or a format character (Cf).
+// strings.TrimSpace only strips Unicode White_Space, so zero-width characters
+// such as U+200B (Cf) survive and must not count as model output.
+func hasVisibleText(value string) bool {
+	for _, r := range value {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func nonEmptyString(value any) bool {
-	return strings.TrimSpace(asString(value)) != ""
+	return hasVisibleText(asString(value))
 }

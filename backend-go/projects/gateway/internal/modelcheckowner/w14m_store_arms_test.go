@@ -225,7 +225,7 @@ func TestW14MAccountOptionsQueryArms(t *testing.T) {
 
 	t.Run("authorizedDedup", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
-		envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`)
+		envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json"]}`)
 		w14mSeedAuthorizedFixture(t, db, envelope)
 		// 业务契约 DDL 已含 account_type 与 name；此处仅补齐非空值。
 		if _, err := db.Exec(`UPDATE accounts SET name=id, account_type='api_key' WHERE name IS NULL OR account_type IS NULL`); err != nil {

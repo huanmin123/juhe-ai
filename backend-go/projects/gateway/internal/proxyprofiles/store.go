@@ -19,9 +19,6 @@ import (
 // Test statuses mirror proxyTestStatusValues.
 const (
 	testStatusUnknown = "unknown"
-	// 池健康投影重置值（代理池设计 §6.2）：连接变更后旧检测事实作废。
-	poolHealthResetStatus = "unknown"
-	poolHealthResetStreak = 0
 )
 
 // Typed failures rendered by the route layer.
@@ -98,15 +95,6 @@ type RuntimeInvalidator interface {
 	Invalidate(topic, reason string)
 }
 
-// MemberHealthResetter is the best-effort Redis member-health projection
-// reset port (代理池设计 §6.2/§7.4)：连接变更或档案删除后删除
-// juhe-ai:{<namespace>}:proxy-pool:member-health:<id>，让 gateway 回退 PG
-// pool_health_*，直到下一轮池健康探测重新写入。删除失败由实现方告警并靠
-// TTL 过期兜底；nil keeps the reset off.
-type MemberHealthResetter interface {
-	ResetMemberHealth(profileID string)
-}
-
 // Deps bundles the proxy family collaborators.
 type Deps struct {
 	DB     *sql.DB
@@ -115,18 +103,15 @@ type Deps struct {
 	NewID  func(prefix string) string
 	// Inval publishes the committed-write runtime invalidation; nil tolerated.
 	Inval RuntimeInvalidator
-	// MemberHealth resets the shared Redis member-health key; nil tolerated.
-	MemberHealth MemberHealthResetter
 }
 
 // Store is the proxy persistence half.
 type Store struct {
-	db           *sql.DB
-	secret       string
-	now          func() time.Time
-	newID        func(string) string
-	inval        RuntimeInvalidator
-	memberHealth MemberHealthResetter
+	db     *sql.DB
+	secret string
+	now    func() time.Time
+	newID  func(string) string
+	inval  RuntimeInvalidator
 }
 
 // NewStore builds the proxy store.
@@ -141,7 +126,7 @@ func NewStore(deps Deps) (*Store, error) {
 		return nil, errors.New("proxy store requires an id generator")
 	}
 	return &Store{db: deps.DB, secret: deps.Secret, now: deps.Now, newID: deps.NewID,
-		inval: deps.Inval, memberHealth: deps.MemberHealth}, nil
+		inval: deps.Inval}, nil
 }
 
 // notifyRuntimeUpdated mirrors notifyCommittedModelCacheInvalidation: call
@@ -161,16 +146,6 @@ func (s *Store) notifyPoolRuntimeUpdated() {
 		return
 	}
 	s.inval.Invalidate(inval.TopicGatewayRuntime, "proxy_pool_updated")
-}
-
-// resetMemberHealth deletes the shared Redis member-health key best-effort
-// (§6.2)：失败只告警（实现方负责），键最多保留到 TTL 过期，gateway 期间回退
-// PG pool_health_* 事实源。
-func (s *Store) resetMemberHealth(profileID string) {
-	if s.memberHealth == nil {
-		return
-	}
-	s.memberHealth.ResetMemberHealth(profileID)
 }
 
 func (s *Store) table(name string) string {

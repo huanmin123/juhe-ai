@@ -76,9 +76,6 @@ CREATE TABLE IF NOT EXISTS juhe_business.proxy_profiles (
   outbound_region text,
   last_test_message text,
   last_tested_at timestamptz,
-  pool_health_status text,
-  pool_health_failure_streak integer NOT NULL DEFAULT 0,
-  pool_health_checked_at timestamptz,
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL
 );

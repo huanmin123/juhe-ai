@@ -1033,11 +1033,6 @@ $do$`,
 	{
 		SchemaName: "juhe_business",
 		Source:     "business",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_proxy_profiles_pool_health_due ON proxy_profiles(pool_health_checked_at NULLS FIRST, id)`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "business",
 		SQL:        `CREATE UNIQUE INDEX IF NOT EXISTS idx_proxy_pools_name_unique ON proxy_pools(name)`,
 	},
 	{

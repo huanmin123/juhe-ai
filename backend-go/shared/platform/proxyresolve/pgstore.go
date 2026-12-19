@@ -71,7 +71,7 @@ func (s *PostgresStore) LoadProfiles(ctx context.Context, profileIDs []string) (
 	}
 	query := `SELECT id, name, type, host, port,
        COALESCE(username, ''), COALESCE(password_encrypted, ''),
-       enabled, COALESCE(pool_health_status, 'unknown'), pool_health_failure_streak
+       enabled, COALESCE(test_status, 'unknown')
 FROM juhe_business.proxy_profiles
 WHERE id IN (` + placeholders(len(ids)) + `)`
 	rows, err := s.db.QueryContext(ctx, query, stringArgs(ids)...)
@@ -81,7 +81,7 @@ WHERE id IN (` + placeholders(len(ids)) + `)`
 	defer rows.Close()
 	for rows.Next() {
 		var profile Profile
-		var health string
+		var testStatus string
 		if err := rows.Scan(
 			&profile.ID,
 			&profile.Name,
@@ -91,12 +91,11 @@ WHERE id IN (` + placeholders(len(ids)) + `)`
 			&profile.Username,
 			&profile.PasswordEncrypted,
 			&profile.Enabled,
-			&health,
-			&profile.HealthFailureStreak,
+			&testStatus,
 		); err != nil {
 			return nil, fmt.Errorf("scan proxy profile: %w", err)
 		}
-		profile.HealthStatus = HealthState(health)
+		profile.TestStatus = strings.TrimSpace(testStatus)
 		out[profile.ID] = profile
 	}
 	if err := rows.Err(); err != nil {

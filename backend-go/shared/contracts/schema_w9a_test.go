@@ -75,7 +75,7 @@ func TestW9ABusinessSchemaContract(t *testing.T) {
 // TestW9ABusinessSchemaFrozenEntries freezes the contract version and a
 // set of load-bearing table entries that Gateway owners depend on.
 func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
-	if BusinessSchemaVersion != "business-postgres-gateway-v36" {
+	if BusinessSchemaVersion != "business-postgres-gateway-v37" {
 		t.Fatalf("schema version drifted: %q", BusinessSchemaVersion)
 	}
 	for _, table := range []string{
@@ -223,8 +223,10 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 	if !compositeHealthCheckFK {
 		t.Fatalf("accounts composite health-check connection foreign key drifted: %+v", accounts.ForeignKeys)
 	}
-	// v23 冻结：代理池目标形态（accounts.proxy_pool_id 二选一、代理池三表、
-	// proxy_profiles 池健康投影列）。这些对象是 Gateway 请求解析的启动依赖。
+	// v23 冻结：代理池目标形态（accounts.proxy_pool_id 二选一、代理池三表）；
+	// v37 冻结（revision 52）：proxy_profiles 池健康投影三列与到期索引退役，
+	// 池成员可分配门统一消费代理检测 test_status。这些对象是 Gateway 请求解析
+	// 的启动依赖。
 	if !containsString(accounts.Columns, "proxy_pool_id") {
 		t.Fatal("accounts column proxy_pool_id missing from contract")
 	}
@@ -239,9 +241,17 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 		t.Fatalf("accounts proxy_pool_id foreign key drifted: %+v", accounts.ForeignKeys)
 	}
 	proxyProfiles := BusinessSchema["proxy_profiles"]
-	for _, required := range []string{"pool_health_status", "pool_health_failure_streak", "pool_health_checked_at"} {
-		if !containsString(proxyProfiles.Columns, required) {
-			t.Fatalf("proxy_profiles column %s missing from contract", required)
+	for _, retired := range []string{"pool_health_status", "pool_health_failure_streak", "pool_health_checked_at"} {
+		if containsString(proxyProfiles.Columns, retired) {
+			t.Fatalf("proxy_profiles retired column %s must not stay in contract", retired)
+		}
+	}
+	if !containsString(proxyProfiles.Columns, "test_status") {
+		t.Fatal("proxy_profiles column test_status missing from contract")
+	}
+	for _, retiredIndex := range proxyProfiles.Indexes {
+		if retiredIndex == "idx_proxy_profiles_pool_health_due" {
+			t.Fatal("proxy_profiles retired index idx_proxy_profiles_pool_health_due must not stay in contract")
 		}
 	}
 	proxyPools := BusinessSchema["proxy_pools"]

@@ -21,8 +21,8 @@ import (
 type AccountCandidate = gatewayruntimecache.OpenAIAccountSecret
 
 // AccountProxyTargetResolver is the request-time pool target gate (proxy design
-// §10.1/§7.4): resolve the current lease member against the fresh Redis/PG
-// health, repair an invalid lease inside this request, and return the candidate
+// §10.1/§7.4): reuse an assignable hydrated member or run the full pool
+// resolution to repair an invalid lease inside this request, and return the candidate
 // with effective member fields ProxyProfileID/ProxyURL/ProxyPoolID/
 // ProxyMemberProfileID overridden. Unbound (direct) candidates are returned
 // unchanged. Nil = not wired (tests and pre-proxy-pool compositions).

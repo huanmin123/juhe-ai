@@ -349,18 +349,16 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 	selector.SetGlobalConcurrencyMax(cfg.ConcurrencyGlobalMax)
 	services.Accounts = selector
 	// 代理池（代理池设计 §10.1）：候选 hydration 用只读解析器（不写租约）；
-	// dispatch 准备阶段用带 PG 租约写入器的解析器，在本次请求内执行健康门与
-	// CAS 重分配。健康读 Redis 共享领域键（C7-R），缺失/失败回退 PG。
+	// dispatch 准备阶段用带 PG 租约写入器的解析器，在本次请求内执行分配门与
+	// CAS 重分配。分配门读取 proxy_profiles.test_status。
 	proxyStore, proxyStoreErr := proxyresolve.NewPostgresStore(composed.db)
 	if proxyStoreErr != nil {
 		services.Close()
 		return nil, fmt.Errorf("create proxy pool store: %w", proxyStoreErr)
 	}
-	proxyHealthReader := proxyresolve.NewRedisHealthReader(oauthStateClient, cfg.RedisNamespace).
-		WithTimeout(100 * time.Millisecond)
 	proxyDecrypter := chainProxyPasswordDecrypter{secret: cfg.Secret}
 	proxyReadResolver, proxyReadErr := proxyresolve.New(proxyresolve.Options{
-		Store: proxyStore, Health: proxyHealthReader, Decrypter: proxyDecrypter,
+		Store: proxyStore, Decrypter: proxyDecrypter,
 	})
 	if proxyReadErr != nil {
 		services.Close()
@@ -373,7 +371,7 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 		return nil, fmt.Errorf("create proxy pool lease writer: %w", proxyLeaseErr)
 	}
 	proxyRequestResolver, proxyRequestErr := proxyresolve.New(proxyresolve.Options{
-		Store: proxyStore, Health: proxyHealthReader, Decrypter: proxyDecrypter, Writer: proxyLeaseWriter,
+		Store: proxyStore, Decrypter: proxyDecrypter, Writer: proxyLeaseWriter,
 	})
 	if proxyRequestErr != nil {
 		services.Close()

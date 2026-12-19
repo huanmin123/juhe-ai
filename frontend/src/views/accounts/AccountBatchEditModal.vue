@@ -615,6 +615,9 @@ const modelContextError = ref('')
 const accountDetails = ref<AccountBatchEditContextItem[]>([])
 const currentProviderModelOptions = ref<AccountModelSelectOption[]>([])
 const modelOptions = ref<AccountModelSelectOption[]>([])
+// 请求覆盖字段的供应商级声明能力快照：只由无关键词的完整目录浏览取数更新，
+// 不被下拉搜索的筛选结果覆盖（否则搜索会丢失未命中模型的声明而隐藏字段）。
+const providerCapabilityModelOptions = ref<AccountModelSelectOption[]>([])
 // 支持模型下拉的目录截断提示：与账户编辑表单同口径（仅浏览取数参与判定）。
 const modelOptionsTruncated = ref(false)
 const form = reactive<AccountBatchEditForm>(createAccountBatchEditForm())
@@ -708,18 +711,23 @@ const requestOverrideGuardModes = computed(() => (
 const gptCapabilities = computed(() => accountGptRequestOverrideCapabilities({
   providerCode: homogeneousAccount.value?.driverCode,
   protocolCode: homogeneousAccount.value?.protocolCode,
-  modelOptions: modelOptions.value,
+  modelOptions: providerCapabilityModelOptions.value,
   supportedEndpointModes: requestOverrideGuardModes.value
 }))
 const modelConfigurationLoading = computed(() => modelContextLoading.value || modelsLoading.value)
+// 供应商级声明能力未知的窗口（首次目录浏览/上下文加载）才按「可能存在」显示；
+// 下拉搜索进行中不改写能力快照，不得因此改变字段显隐。
+const overrideCapabilityLoading = computed(() => (
+  modelContextLoading.value || (!modelOptionsLoaded.value && modelsLoading.value)
+))
 const contextErrorMessage = computed(() => contextError.value || modelContextError.value)
-// 批量编辑模型目录是懒加载：本会话尚未完成过一次加载时，供应商级声明能力未知，
-// 字段按「可能存在」显示（与 v8-D「未加载 ≠ 确认为空」同语义）；加载完成后才按
-// 目录声明结果决定显示。已勾选字段始终保留入口供用户取消。
+// 批量编辑模型目录是懒加载：本会话尚未完成过一次目录浏览取数时，供应商级声明
+// 能力未知，字段按「可能存在」显示（与 v8-D「未加载 ≠ 确认为空」同语义）；完成
+// 无关键词目录浏览后才按声明结果决定显示。已勾选字段始终保留入口供用户取消。
 const serviceTierOverrideFieldVisible = computed(() => Boolean(
   homogeneousAccount.value
   && gptCapabilities.value.serviceTiers.length
-  && (modelConfigurationLoading.value
+  && (overrideCapabilityLoading.value
     || !modelOptionsLoaded.value
     || gptCapabilities.value.declaredServiceTiers
     || form.enabled.serviceTierOverride)
@@ -727,7 +735,7 @@ const serviceTierOverrideFieldVisible = computed(() => Boolean(
 const reasoningEffortOverrideFieldVisible = computed(() => Boolean(
   homogeneousAccount.value
   && gptCapabilities.value.reasoningEfforts.length
-  && (modelConfigurationLoading.value
+  && (overrideCapabilityLoading.value
     || !modelOptionsLoaded.value
     || gptCapabilities.value.declaredReasoningEfforts
     || form.enabled.reasoningEffortOverride)
@@ -892,6 +900,7 @@ async function loadContext(): Promise<void> {
   accountDetails.value = props.accounts.map(accountBatchEditContextFromListItem)
   currentProviderModelOptions.value = []
   modelOptions.value = []
+  providerCapabilityModelOptions.value = []
   modelOptionsTruncated.value = false
   modelOptionsLoaded.value = false
   modelOptionsRequestId += 1
@@ -998,16 +1007,21 @@ async function loadModelOptions(token: number, keyword = ''): Promise<void> {
     })
     if (token !== loadToken || requestId !== modelOptionsRequestId || !open.value) return
     currentProviderModelOptions.value = models.data
-    modelOptions.value = genericAccount
+    const resolvedOptions = genericAccount
       ? models.data
       : providerModelsForProtocolProfile(models.data, selectedProtocolProfile.value, props.capabilityDomain)
+    modelOptions.value = resolvedOptions
     // 截断判定与账户编辑表单同口径（T25）：以服务端 hasMore 元数据为准——
     // 非搜索取数（浏览或纯 selectedIds 单批次补拉）都判定，编辑态恒带
     // selectedIds 的取数也能正确提示；带 keyword 的搜索与多批次补拉不改写。
-    if (!keyword.trim() && models.hasMore !== undefined) {
-      modelOptionsTruncated.value = models.hasMore
+    if (!keyword.trim()) {
+      // 供应商级能力快照只取无关键词的完整浏览结果；搜索的筛选子集不得覆盖快照。
+      providerCapabilityModelOptions.value = resolvedOptions
+      if (models.hasMore !== undefined) {
+        modelOptionsTruncated.value = models.hasMore
+      }
+      modelOptionsLoaded.value = true
     }
-    modelOptionsLoaded.value = true
   } finally {
     if (token === loadToken && requestId === modelOptionsRequestId) modelsLoading.value = false
   }
@@ -1087,15 +1101,14 @@ watch(
   }
 )
 
+// 请求覆盖字段的值域来自协议族全集，不依赖模型目录；勾选只补取 Gemini
+// Interactions-only 守卫所需的接口能力上下文，不能触发模型目录加载，否则目录
+// 懒加载完成会反过来重算字段显隐，造成勾选一侧字段后另一侧突然消失。
 watch(
   () => [form.enabled.serviceTierOverride, form.enabled.reasoningEffortOverride] as const,
   ([serviceTierEnabled, reasoningEffortEnabled], [previousServiceTierEnabled, previousReasoningEffortEnabled]) => {
     if ((serviceTierEnabled && !previousServiceTierEnabled) || (reasoningEffortEnabled && !previousReasoningEffortEnabled)) {
-      const token = loadToken
-      void (async () => {
-        await ensureModelContext(modelContextFieldsForEnabledForm())
-        if (token === loadToken && open.value && !contextErrorMessage.value) await loadModelOptions(token)
-      })()
+      void ensureModelContext(modelContextFieldsForEnabledForm())
     }
   }
 )

@@ -186,8 +186,8 @@ type balanceDetectRuntime struct {
 	logger *slog.Logger
 
 	// proxyResolver 是池绑定候选的只读解析器（代理池设计 §5.2/§5.3/
-	// §10.3）：Writer=nil 不补租约，Health=nil（PG pool_health_status 为事实
-	// 源）。惰性构造，见 proxyResolveTargets。
+	// §10.3）：Writer=nil 不补租约，PG proxy_profiles.test_status 为事实
+	// 源。惰性构造，见 proxyResolveTargets。
 	proxyResolver *proxyresolve.Resolver
 
 	mu sync.Mutex
@@ -255,7 +255,7 @@ type balanceDetectionRow struct {
 }
 
 // proxyResolveTargets 惰性构造只读解析器并批量解析池绑定候选（Writer=nil，
-// 不补租约；Health=nil，PG pool_health_status 为事实源）。business 句柄缺失
+// 不补租约；PG proxy_profiles.test_status 为事实源）。business 句柄缺失
 // （未接 DB 的纯单测运行态）返回错误，不得静默回退直连。
 func (r *balanceDetectRuntime) proxyResolveTargets(ctx context.Context, accountIDs []string) (map[string]proxyresolve.Target, error) {
 	if r.proxyResolver == nil {

@@ -32,9 +32,6 @@ const poolSchema = `
 		password_encrypted TEXT, enabled BOOLEAN NOT NULL DEFAULT true, test_status TEXT NOT NULL DEFAULT 'unknown',
 		latency_ms INTEGER, outbound_ip TEXT, outbound_region TEXT, last_test_message TEXT,
 		last_tested_at TIMESTAMPTZ,
-		pool_health_status TEXT CHECK (pool_health_status IS NULL OR pool_health_status IN ('healthy','degraded','dead','unknown')),
-		pool_health_failure_streak INTEGER NOT NULL DEFAULT 0,
-		pool_health_checked_at TIMESTAMPTZ,
 		created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL);
 	CREATE UNIQUE INDEX idx_proxy_profiles_name_unique ON juhe_business.proxy_profiles(name);
 	CREATE TABLE juhe_business.proxy_pools (
@@ -81,21 +78,12 @@ func (r *recordingInvalidator) reasons() []string {
 	return out
 }
 
-type recordingHealth struct {
-	ids []string
-}
-
-func (r *recordingHealth) ResetMemberHealth(profileID string) {
-	r.ids = append(r.ids, profileID)
-}
-
 type poolFixture struct {
-	store  *Store
-	db     *sql.DB
-	sink   *recordingLogSink
-	inval  *recordingInvalidator
-	health *recordingHealth
-	now    time.Time
+	store *Store
+	db    *sql.DB
+	sink  *recordingLogSink
+	inval *recordingInvalidator
+	now   time.Time
 }
 
 type recordingLogSink struct {
@@ -114,11 +102,10 @@ func newPoolFixture(t *testing.T) *poolFixture {
 	})
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	fixture := &poolFixture{
-		db:     db,
-		sink:   &recordingLogSink{},
-		inval:  &recordingInvalidator{},
-		health: &recordingHealth{},
-		now:    now,
+		db:    db,
+		sink:  &recordingLogSink{},
+		inval: &recordingInvalidator{},
+		now:   now,
 	}
 	sequence := 0
 	store, err := NewStore(Deps{
@@ -128,8 +115,7 @@ func newPoolFixture(t *testing.T) *poolFixture {
 			sequence++
 			return prefix + "_test_" + strconv.Itoa(sequence)
 		},
-		Inval:  fixture.inval,
-		Health: fixture.health,
+		Inval: fixture.inval,
 	})
 	if err != nil {
 		t.Fatalf("store: %v", err)
@@ -218,12 +204,9 @@ func TestPoolCreateRouteNormalizesAndInvalidates(t *testing.T) {
 	if priorities["p-2"] != 0 || priorities["p-1"] != 1 {
 		t.Fatalf("priorities wrong: %#v", priorities)
 	}
-	// 提交后失效与健康键语义：创建不删除健康键，只发 proxy_pool_updated。
+	// 提交后失效语义：只发 proxy_pool_updated。
 	if len(fixture.inval.calls) != 1 || fixture.inval.calls[0] != "topic:gateway_runtime_cache|proxy_pool_updated" {
 		t.Fatalf("invalidation wrong: %#v", fixture.inval.calls)
-	}
-	if len(fixture.health.ids) != 0 {
-		t.Fatalf("create should not reset member health: %#v", fixture.health.ids)
 	}
 	if len(fixture.sink.entries) != 1 || fixture.sink.entries[0].Module != "proxy-pools" || fixture.sink.entries[0].Action != "create" {
 		t.Fatalf("operation log wrong: %#v", fixture.sink.entries)
@@ -330,10 +313,6 @@ func TestPoolPatchTwoPhaseReplaceKeepsLeases(t *testing.T) {
 	if err := fixture.db.QueryRow(`SELECT account_id FROM juhe_business.account_proxy_leases WHERE pool_id = 'pool-1'`).Scan(&keptLease); err != nil || keptLease != "acc-1" {
 		t.Fatalf("kept lease wrong: %q %v", keptLease, err)
 	}
-	// 被移除成员的健康键 best-effort 清理（§7.4）。
-	if len(fixture.health.ids) != 1 || fixture.health.ids[0] != "p-b" {
-		t.Fatalf("health reset wrong: %#v", fixture.health.ids)
-	}
 	if len(fixture.inval.reasons()) != 1 || fixture.inval.reasons()[0] != "proxy_pool_updated" {
 		t.Fatalf("invalidation reasons wrong: %#v", fixture.inval.reasons())
 	}
@@ -439,9 +418,6 @@ func TestPoolDeleteBoundAccountsGuard(t *testing.T) {
 	if poolCount != 0 || memberCount != 0 || leaseCount != 0 || boundCount != 0 {
 		t.Fatalf("delete residue: pools=%d members=%d leases=%d bound=%d", poolCount, memberCount, leaseCount, boundCount)
 	}
-	if len(fixture.health.ids) != 1 || fixture.health.ids[0] != "p-a" {
-		t.Fatalf("pool delete health reset wrong: %#v", fixture.health.ids)
-	}
 	if len(fixture.inval.reasons()) != 1 || fixture.inval.reasons()[0] != "proxy_pool_updated" {
 		t.Fatalf("pool delete invalidation wrong: %#v", fixture.inval.reasons())
 	}
@@ -456,7 +432,7 @@ func TestPoolDetailAssignableProjection(t *testing.T) {
 	fixture.seedProfile(t, "p-b", "代理B", false) // 代理停用 → 不可分配
 	fixture.seedProfile(t, "p-c", "代理C", true)
 	fixture.seedProfile(t, "p-d", "代理D", true)
-	if _, err := fixture.db.Exec(`UPDATE juhe_business.proxy_profiles SET pool_health_status = 'dead', pool_health_failure_streak = 3 WHERE id = 'p-c'`); err != nil {
+	if _, err := fixture.db.Exec(`UPDATE juhe_business.proxy_profiles SET test_status = 'failed' WHERE id = 'p-c'`); err != nil {
 		t.Fatalf("mark dead: %v", err)
 	}
 	fixture.seedPoolWithMembers(t, "pool-1", "池一", []string{"p-a", "p-b", "p-c", "p-d"})
@@ -471,11 +447,11 @@ func TestPoolDetailAssignableProjection(t *testing.T) {
 	assignable := map[string]bool{}
 	for _, member := range detail.Members {
 		assignable[member.ProxyProfileID] = member.Assignable
-		if member.ProxyProfileID == "p-c" && (member.PoolHealthStatus != "dead" || member.PoolHealthFailureStreak != 3) {
-			t.Fatalf("dead member projection wrong: %#v", member)
+		if member.ProxyProfileID == "p-c" && member.TestStatus != "failed" {
+			t.Fatalf("failed member projection wrong: %#v", member)
 		}
-		if member.ProxyProfileID == "p-d" && member.PoolHealthStatus != "unknown" {
-			t.Fatalf("NULL health should project unknown: %#v", member)
+		if member.ProxyProfileID == "p-d" && member.TestStatus != "unknown" {
+			t.Fatalf("default test status should project unknown: %#v", member)
 		}
 	}
 	if !assignable["p-a"] || assignable["p-b"] || assignable["p-c"] || !assignable["p-d"] {

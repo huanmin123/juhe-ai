@@ -131,6 +131,21 @@
         <a-form-item label="Host" required>
           <a-input v-model:value="form.host" placeholder="127.0.0.1" />
         </a-form-item>
+        <a-form-item label="所属代理池" required>
+          <a-select
+            v-model:value="form.poolIds"
+            mode="multiple"
+            show-search
+            allow-clear
+            :filter-option="false"
+            :loading="poolOptionsLoading"
+            :options="poolSelectOptions"
+            placeholder="选择所属代理池（可多选，按名称搜索）"
+            style="width: 100%"
+            @dropdown-visible-change="handlePoolOptionsDropdown"
+            @search="handlePoolOptionsSearch"
+          />
+        </a-form-item>
         <a-form-item label="说明">
           <a-textarea v-model:value="form.description" :rows="3" placeholder="可选，填写用途或绑定场景" />
         </a-form-item>
@@ -146,23 +161,8 @@
             </a-form-item>
           </a-col>
         </a-row>
-        <a-form-item label="状态">
+        <a-form-item class="proxy-status-form-item" label="状态">
           <a-switch v-model:checked="form.enabled" checked-children="启用" un-checked-children="停用" />
-        </a-form-item>
-        <a-form-item label="所属代理池">
-          <a-select
-            v-model:value="form.poolIds"
-            mode="multiple"
-            show-search
-            allow-clear
-            :filter-option="false"
-            :loading="poolOptionsLoading"
-            :options="poolSelectOptions"
-            placeholder="选择所属代理池（可多选，按名称搜索）"
-            style="width: 100%"
-            @dropdown-visible-change="handlePoolOptionsDropdown"
-            @search="handlePoolOptionsSearch"
-          />
         </a-form-item>
       </a-form>
     </a-modal>
@@ -325,6 +325,10 @@ function handleProxyAction(key: string, proxy: ProxyProfileSummary) {
 const saveProxy = submitAction('proxies.save', async () => {
   if (!form.name.trim() || !form.host.trim() || !form.port) {
     message.warning('请填写代理名称、Host 和端口')
+    return
+  }
+  if (!form.poolIds.length) {
+    message.warning('请选择所属代理池')
     return
   }
   try {
@@ -502,6 +506,27 @@ onMounted(loadData)
 <style scoped>
 .proxy-table :deep(.ant-table-cell) {
   white-space: nowrap;
+}
+
+/* 状态放在表单最后，标签与开关同一行，开关靠最右侧（2026-12-19 用户反馈）。 */
+.proxy-status-form-item :deep(.ant-form-item-row) {
+  flex-flow: row nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.proxy-status-form-item :deep(.ant-form-item-label),
+.proxy-status-form-item :deep(.ant-form-item-control) {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  padding: 0;
+}
+
+.proxy-status-form-item :deep(.ant-form-item-label > label) {
+  height: auto;
 }
 
 .proxy-table :deep(.ant-empty) {

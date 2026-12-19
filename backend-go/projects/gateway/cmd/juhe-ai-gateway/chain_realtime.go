@@ -572,9 +572,9 @@ func (c *gatewayChain) dialRealtimeUpstream(ctx context.Context, req *gatewaypre
 		if ctx.Err() != nil {
 			break
 		}
-		// T329：池绑定账户与 /v1 主链同一请求时健康门/租约修复（代理池设计
-		// §7.4/§10.1）。runtime 水合时的成员 URL 不是健康权威：dead/缺失租约
-		// 在本请求内重新解析，解析失败按池不可用 fail-closed（禁止静默直连）。
+		// T329：池绑定账户与 /v1 主链同一分配门/租约修复（代理池设计
+		// §7.4/§10.1）。水合候选仅可分配时直接复用；不可用/缺字段时在本请求内
+		// 重新解析，解析失败按池不可用 fail-closed（禁止静默直连）。
 		if c.engine.ProxyTargets != nil {
 			resolvedAccount, resolveErr := c.engine.ProxyTargets.ResolveAccountProxyTarget(ctx, account)
 			if resolveErr != nil {

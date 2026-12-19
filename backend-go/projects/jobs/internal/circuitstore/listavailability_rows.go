@@ -98,7 +98,8 @@ type managementRow struct {
 	// 解析；pool/lease/member/lease_profile 来自外层 LEFT JOIN，非池绑定时为
 	// NULL。leaseMemberEnabled（proxy_pool_members.enabled）与
 	// leaseMemberProfileEnabled（proxy_profiles.enabled）分开保留：成员不可分
-	// 配判定需要两者加 pool_health_status（§6.2）。
+	// 配判定需要两者加 test_status（§6.2，代理检测 failed 不可分配；独立池健
+	// 康探测已退役）。
 	effectiveProxyPoolID           sql.NullString
 	proxyPoolName                  sql.NullString
 	proxyPoolEnabled               any
@@ -108,8 +109,7 @@ type managementRow struct {
 	leaseMemberProfileType         sql.NullString
 	leaseMemberProfileEnabled      any
 	leaseMemberEnabled             any
-	leaseMemberPoolHealthStatus    sql.NullString
-	leaseMemberPoolHealthStreak    sql.NullInt64
+	leaseMemberTestStatus          sql.NullString
 }
 
 type managementPage struct {
@@ -333,8 +333,9 @@ func managementAccountRowsCTE(table func(string) string) string {
 }
 
 // proxyPoolAssignableMemberCountSQL 是池当前可分配成员数子查询（代理池设计
-// §6.2/§8.5）：成员行、代理档案、池三者均 enabled 且健康不是 dead；健康 NULL
-// 按 unknown 处理（可分配），不消费旧整体 test_status。
+// §6.2/§8.5）：成员行、代理档案、池三者均 enabled 且代理检测 test_status 不
+// 是 failed；独立池健康探测已退役，test_status NULL（列 NOT NULL DEFAULT
+// 'unknown'，理论不可达）按可分配处理。
 func proxyPoolAssignableMemberCountSQL(table func(string) string) string {
 	return `(
         SELECT COUNT(*)
@@ -347,8 +348,7 @@ func proxyPoolAssignableMemberCountSQL(table func(string) string) string {
           AND assignable_members.enabled = TRUE
           AND assignable_profiles.enabled = TRUE
           AND assignable_pools.enabled = TRUE
-          AND COALESCE(assignable_profiles.pool_health_status, 'unknown') <> 'dead'
-          AND assignable_profiles.pool_health_failure_streak < 3
+          AND COALESCE(assignable_profiles.test_status, 'unknown') <> 'failed'
       )`
 }
 
@@ -386,8 +386,7 @@ func (l *ProjectionItemLoader) managementPageSQL(idCount int) string {
       lease_profile.type AS lease_member_profile_type,
       lease_profile.enabled AS lease_member_profile_enabled,
       lease_member.enabled AS lease_member_enabled,
-      lease_profile.pool_health_status AS lease_member_pool_health_status,
-      lease_profile.pool_health_failure_streak AS lease_member_pool_health_streak
+      lease_profile.test_status AS lease_member_test_status
     FROM account_rows
     ` + groupBindingsJoin + `
     LEFT JOIN ` + table("groups") + ` bound_groups
@@ -536,8 +535,7 @@ func scanManagementRow(rows *sql.Rows) (managementRow, error) {
 		&row.leaseMemberProfileType,
 		&row.leaseMemberProfileEnabled,
 		&row.leaseMemberEnabled,
-		&row.leaseMemberPoolHealthStatus,
-		&row.leaseMemberPoolHealthStreak,
+		&row.leaseMemberTestStatus,
 	)
 	if err != nil {
 		return row, err
@@ -738,8 +736,8 @@ type proxyPoolAvailabilityStatus struct {
 
 // proxyPoolAvailability 按代理池设计 §8.5 区分池级不可用状态并给出对应文案：
 // 池停用 → “已停用”；无任何可分配成员 → “无可用成员”；已有租约但成员不可分配
-// （成员行/代理档案停用或健康 dead，§6.2）→ “当前成员不可用，将在下次请求
-// 重新分配”。无租约且存在可分配成员时为待分配，不可用为 false。
+// （成员行/代理档案停用或代理检测 failed，§6.2）→ “当前成员不可用，将在下次
+// 请求重新分配”。无租约且存在可分配成员时为待分配，不可用为 false。
 func proxyPoolAvailability(row managementRow) proxyPoolAvailabilityStatus {
 	poolEnabled := row.proxyPoolEnabled != nil && booleanValue(row.proxyPoolEnabled)
 	assignableCount := int(nullInt64Number(row.proxyPoolAssignableMemberCount, 0))
@@ -747,8 +745,7 @@ func proxyPoolAvailability(row managementRow) proxyPoolAvailabilityStatus {
 	memberUnavailable := hasLease &&
 		(row.leaseMemberEnabled == nil || !booleanValue(row.leaseMemberEnabled) ||
 			row.leaseMemberProfileEnabled == nil || !booleanValue(row.leaseMemberProfileEnabled) ||
-			row.leaseMemberPoolHealthStreak.Valid && row.leaseMemberPoolHealthStreak.Int64 >= 3 ||
-			strings.TrimSpace(row.leaseMemberPoolHealthStatus.String) == "dead")
+			strings.TrimSpace(row.leaseMemberTestStatus.String) == "failed")
 	label := "代理池"
 	if row.proxyPoolName.Valid && strings.TrimSpace(row.proxyPoolName.String) != "" {
 		label = "代理池「" + strings.TrimSpace(row.proxyPoolName.String) + "」"

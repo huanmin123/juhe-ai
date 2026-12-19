@@ -1481,7 +1481,7 @@ func wbRestoreProbeSourceFixture(t *testing.T) (*BusinessTargetSource, *sql.DB) 
 			t.Fatal(err)
 		}
 	}
-	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key-1","supported_endpoint_modes":["responses_sse"]}`)
+	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key-1","supported_endpoint_modes":["responses_sse","responses_json"]}`)
 	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys',1)`); err != nil {
 		t.Fatal(err)
 	}

@@ -31,10 +31,7 @@ const PROXY_RUNTIME_COLUMNS = Object.freeze([
   'outbound_ip',
   'outbound_region',
   'last_test_message',
-  'last_tested_at',
-  'pool_health_status',
-  'pool_health_failure_streak',
-  'pool_health_checked_at'
+  'last_tested_at'
 ])
 const API_KEY_DERIVED_COLUMNS = Object.freeze([
   'key_hash',

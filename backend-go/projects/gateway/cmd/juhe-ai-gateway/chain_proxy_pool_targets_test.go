@@ -16,25 +16,12 @@ type fakeProxyBatchResolver struct {
 	err     error
 	calls   int
 	ids     []string
-
-	health       proxyresolve.HealthState
-	healthSource string
-	healthErr    error
-	healthCalls  int
 }
 
 func (f *fakeProxyBatchResolver) ResolveBatch(_ context.Context, accountIDs []string) (map[string]proxyresolve.Target, error) {
 	f.calls++
 	f.ids = append([]string{}, accountIDs...)
 	return f.targets, f.err
-}
-
-func (f *fakeProxyBatchResolver) CheckMemberHealth(_ context.Context, _ string) (proxyresolve.HealthState, string, error) {
-	f.healthCalls++
-	if f.health == "" {
-		return proxyresolve.HealthDead, "redis", f.healthErr
-	}
-	return f.health, f.healthSource, f.healthErr
 }
 
 func poolCandidate() gatewaydispatch.AccountCandidate {
@@ -139,80 +126,42 @@ func TestChainProxyPoolTargetResolverUnavailableAndError(t *testing.T) {
 	}
 }
 
-func TestChainProxyPoolTargetResolverHealthyCacheFastPath(t *testing.T) {
-	batch := &fakeProxyBatchResolver{health: proxyresolve.HealthDegraded, healthSource: "redis"}
+func TestChainProxyPoolTargetResolverReusesAssignableHydration(t *testing.T) {
+	batch := &fakeProxyBatchResolver{}
 	resolver := newChainProxyPoolTargetResolver(batch, nil)
 	account := poolCandidate()
+	account.ProxyMemberAssignable = true
 	got, err := resolver.ResolveAccountProxyTarget(context.Background(), account)
 	if err != nil {
 		t.Fatalf("fast path error: %v", err)
 	}
-	if batch.healthCalls != 1 || batch.calls != 0 {
-		t.Fatalf("healthy cached member must only MGET health: health=%d full=%d", batch.healthCalls, batch.calls)
+	if batch.calls != 0 {
+		t.Fatalf("assignable hydration must not enter full resolution: %d", batch.calls)
 	}
 	if got.ProxyURL == nil || *got.ProxyURL != "http://old.example:8080" ||
 		got.ProxyProfileID == nil || *got.ProxyProfileID != "old-member" {
-		t.Fatalf("fast path must keep cached member: %+v", got)
+		t.Fatalf("fast path must keep hydration member: %+v", got)
 	}
 }
 
-func TestChainProxyPoolTargetResolverHealthErrorFailsClosed(t *testing.T) {
-	batch := &fakeProxyBatchResolver{healthErr: errors.New("pg down")}
+func TestChainProxyPoolTargetResolverUnavailableHydrationFullResolves(t *testing.T) {
+	batch := &fakeProxyBatchResolver{targets: map[string]proxyresolve.Target{
+		"acc-1": {Kind: proxyresolve.KindPoolMember, ProfileID: "member-2", PoolID: "pool-1",
+			MemberProfileID: "member-2", URL: "http://new.example:8080", Assigned: true},
+	}}
 	resolver := newChainProxyPoolTargetResolver(batch, nil)
-	got, err := resolver.ResolveAccountProxyTarget(context.Background(), poolCandidate())
+	account := poolCandidate()
+	account.ProxyMemberAssignable = false
+	got, err := resolver.ResolveAccountProxyTarget(context.Background(), account)
 	if err != nil {
-		t.Fatalf("health error must fail closed, not error the request: %v", err)
-	}
-	if got.ProxyProfileUnavailable == nil || !*got.ProxyProfileUnavailable || got.ProxyURL != nil {
-		t.Fatalf("health error must mark unavailable: %+v", got)
-	}
-	if batch.calls != 0 {
-		t.Fatalf("must not full-resolve after health read failure: %d", batch.calls)
-	}
-}
-
-func TestChainProxyPoolTargetResolverKeepsRepairedMemberLocally(t *testing.T) {
-	batch := &fakeProxyBatchResolver{
-		health: proxyresolve.HealthDead,
-		targets: map[string]proxyresolve.Target{
-			"acc-1": {Kind: proxyresolve.KindPoolMember, ProfileID: "member-2", PoolID: "pool-1",
-				MemberProfileID: "member-2", URL: "http://new.example:8080", Assigned: true},
-		},
-	}
-	resolver := newChainProxyPoolTargetResolver(batch, nil)
-	first, err := resolver.ResolveAccountProxyTarget(context.Background(), poolCandidate())
-	if err != nil || first.ProxyMemberProfileID == nil || *first.ProxyMemberProfileID != "member-2" {
-		t.Fatalf("first resolution = %+v, %v", first, err)
-	}
-	// The cache still holds the old member (stale). Even if that old member
-	// looks healthy again, the local override must keep the repaired member.
-	batch.health = proxyresolve.HealthHealthy
-	batch.calls = 0
-	batch.healthCalls = 0
-	second, err := resolver.ResolveAccountProxyTarget(context.Background(), poolCandidate())
-	if err != nil {
-		t.Fatalf("second resolution: %v", err)
-	}
-	if second.ProxyMemberProfileID == nil || *second.ProxyMemberProfileID != "member-2" {
-		t.Fatalf("override member mismatch: %+v", second)
-	}
-	if batch.calls != 0 {
-		t.Fatalf("override must avoid full resolve: %d", batch.calls)
-	}
-	// A refreshed cache with a different member is authoritative.
-	refreshed := poolCandidate()
-	newMember := "member-2"
-	refreshed.ProxyMemberProfileID = &newMember
-	batch.health = proxyresolve.HealthDead
-	third, err := resolver.ResolveAccountProxyTarget(context.Background(), refreshed)
-	if err != nil {
-		t.Fatalf("third resolution: %v", err)
+		t.Fatalf("resolve: %v", err)
 	}
 	if batch.calls != 1 {
-		t.Fatalf("refreshed cache must full-resolve once: %d", batch.calls)
+		t.Fatalf("unassignable hydration must full-resolve once: %d", batch.calls)
 	}
-	if third.ProxyMemberProfileID == nil || *third.ProxyMemberProfileID != "member-2" {
-		t.Fatalf("refreshed resolution = %+v", third)
+	if got.ProxyMemberProfileID == nil || *got.ProxyMemberProfileID != "member-2" ||
+		!got.ProxyMemberAssignable || got.ProxyURL == nil || *got.ProxyURL != "http://new.example:8080" {
+		t.Fatalf("repaired target mismatch: %+v", got)
 	}
 }
 

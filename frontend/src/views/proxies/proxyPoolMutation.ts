@@ -17,9 +17,6 @@ export interface ProxyPoolMemberFormRow {
   testStatus: string
   lastTestedAt?: string
   latencyMs?: number
-  poolHealthStatus: string
-  poolHealthFailureStreak: number
-  poolHealthCheckedAt?: string
   weight: number
   memberEnabled: boolean
   leaseCount: number
@@ -63,9 +60,6 @@ export function memberRowFromDetail(member: ProxyPoolMemberDetail): ProxyPoolMem
     testStatus: member.testStatus,
     lastTestedAt: member.lastTestedAt,
     latencyMs: member.latencyMs,
-    poolHealthStatus: member.poolHealthStatus,
-    poolHealthFailureStreak: member.poolHealthFailureStreak,
-    poolHealthCheckedAt: member.poolHealthCheckedAt,
     weight: clampMemberWeight(member.weight),
     memberEnabled: member.memberEnabled,
     leaseCount: member.leaseCount,

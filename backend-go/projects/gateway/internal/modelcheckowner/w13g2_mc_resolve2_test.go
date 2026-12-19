@@ -15,7 +15,7 @@ func w13g2McResolveBase(t *testing.T, db *sql.DB) *BusinessTargetSource {
 			t.Fatal(err)
 		}
 	}
-	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key-1","supported_endpoint_modes":["responses_sse"]}`)
+	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key-1","supported_endpoint_modes":["responses_sse","responses_json"]}`)
 	for _, stmt := range []string{
 		// v16 契约：探针身份 = (connection_driver_code, 健康检查连接 preset)。
 		`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1)`,

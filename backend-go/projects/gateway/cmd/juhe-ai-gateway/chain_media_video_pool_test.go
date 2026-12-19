@@ -6,9 +6,9 @@ package main
 //   - mediaJobEffectiveProxyBinding 纯函数表：实例行 source 池优先，实例自身池
 //     恒不参与；source 无池=直连；普通账户自身池或无绑定直连。
 //   - resolveMediaJobAccountProxyURL PG 面：池绑定走当前租约成员 URL（只读，
-//     不重分配）；租约缺失/成员停用/健康 dead 明确不可用，不直连；无绑定直连。
+//     不重分配）；租约缺失/成员停用/代理检测 failed 明确不可用，不直连；无绑定直连。
 //
-// 夹具在 chain_test.go 业务 schema 之上补池三表与 pool_health_status 列
+// 夹具在 chain_test.go 业务 schema 之上补池三表
 // （生产 P0 schema 已有；此处按生产 DDL 同构补建，加法不影响既有用例）。
 
 import (
@@ -21,11 +21,12 @@ import (
 
 const mediaPoolTestSecret = "chain-test-secret"
 
-// seedMediaPoolSchema 在链级夹具库上补代理池三表与成员健康投影列（生产 DDL
+// seedMediaPoolSchema 在链级夹具库上补代理池三表与 test_status 列（生产 DDL
 // 同构；幂等）。
 func seedMediaPoolSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
 	statements := []string{
+		`ALTER TABLE juhe_business.proxy_profiles ADD COLUMN IF NOT EXISTS test_status TEXT NOT NULL DEFAULT 'unknown'`,
 		`CREATE SEQUENCE IF NOT EXISTS juhe_business.account_proxy_lease_generation_seq`,
 		`CREATE TABLE IF NOT EXISTS juhe_business.proxy_pools (
 			id TEXT PRIMARY KEY,
@@ -53,8 +54,6 @@ func seedMediaPoolSchema(t *testing.T, db *sql.DB) {
 			assigned_at TEXT NOT NULL DEFAULT '',
 			updated_at TEXT NOT NULL DEFAULT '',
 			FOREIGN KEY (pool_id, proxy_profile_id) REFERENCES juhe_business.proxy_pool_members(pool_id, proxy_profile_id) ON DELETE RESTRICT)`,
-		`ALTER TABLE juhe_business.proxy_profiles ADD COLUMN IF NOT EXISTS pool_health_status TEXT`,
-		`ALTER TABLE juhe_business.proxy_profiles ADD COLUMN IF NOT EXISTS pool_health_failure_streak INTEGER NOT NULL DEFAULT 0`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {
@@ -211,15 +210,15 @@ func TestMediaJobPoolMemberProxyURL(t *testing.T) {
 		t.Fatalf("re-enable pool: %v", err)
 	}
 
-	// 租约成员健康 dead → 明确不可用（PG 投影；Redis 缺席走回退语义）。
-	if _, err := fixtureDB.Exec(fixtureBind(`UPDATE proxy_profiles SET pool_health_status = 'dead' WHERE id = 'm-member-a'`)); err != nil {
-		t.Fatalf("mark member dead: %v", err)
+	// 租约成员代理检测 failed → 明确不可用。
+	if _, err := fixtureDB.Exec(fixtureBind(`UPDATE proxy_profiles SET test_status = 'failed' WHERE id = 'm-member-a'`)); err != nil {
+		t.Fatalf("mark member failed: %v", err)
 	}
 	if _, err := runtime.resolveMediaJobAccountProxyURL(ctx, &chainMediaJobAccount{ID: "acc-m3", ProxyPoolID: "m-pool"}); err == nil {
-		t.Fatal("dead member: want unavailable error")
+		t.Fatal("failed member: want unavailable error")
 	}
-	if _, err := fixtureDB.Exec(fixtureBind(`UPDATE proxy_profiles SET pool_health_status = NULL WHERE id = 'm-member-a'`)); err != nil {
-		t.Fatalf("reset member health: %v", err)
+	if _, err := fixtureDB.Exec(fixtureBind(`UPDATE proxy_profiles SET test_status = 'passed' WHERE id = 'm-member-a'`)); err != nil {
+		t.Fatalf("reset member test status: %v", err)
 	}
 
 	// 实例行 source 覆盖（C10 端到端）：实例行带自身池绑定诱饵（实例自身池

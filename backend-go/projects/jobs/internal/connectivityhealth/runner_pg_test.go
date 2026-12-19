@@ -164,8 +164,7 @@ CREATE TABLE IF NOT EXISTS juhe_business.account_entry_mappings (
 CREATE TABLE IF NOT EXISTS juhe_business.proxy_profiles (
   id text PRIMARY KEY,
   enabled boolean NOT NULL DEFAULT true,
-  pool_health_status text,
-  pool_health_failure_streak integer NOT NULL DEFAULT 0
+  test_status text NOT NULL DEFAULT 'unknown'
 );
 CREATE TABLE IF NOT EXISTS juhe_business.proxy_pools (
   id text PRIMARY KEY,

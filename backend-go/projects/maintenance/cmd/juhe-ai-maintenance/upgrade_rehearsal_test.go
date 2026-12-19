@@ -91,7 +91,7 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 	// len(registeredSteps)，空库上目标态判据式步骤（违规计数类）空真满足归
 	// adopt，其余 pending；两列表必须恰好不重不漏覆盖全部步骤 ID。
 	total := len(dryReport.Plan.Pending) + len(dryReport.Plan.Adopt)
-	if total != 32 {
+	if total != 33 {
 		t.Fatalf("fresh dry-run 步骤总数不符: pending=%d adopt=%d 合计=%d destructive=%d",
 			len(dryReport.Plan.Pending), len(dryReport.Plan.Adopt), total, dryReport.Plan.DestructiveDDLStatements)
 	}
@@ -107,8 +107,8 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 			t.Fatalf("步骤 %s 在 pending/adopt 出现 %d 次（应恰好一次）", stepID, count)
 		}
 	}
-	if len(seen) != 32 {
-		t.Fatalf("步骤 ID 去重后 %d 个，want 32（rev7 已随 AI 问答退役删除；rev13 为 T91-3 schedulable 归一；rev20 为跨协议入口映射退役；rev22 为高并发分组退役；rev23 为 usage shard 目录退役；rev25 为单 IP 并发限制迁移；rev28 为授权接收方确认与来源治理迁移；rev29 为向量/重排拆分升级；rev30 为五域声明退役清洗；rev31 为授权治理简化；rev32 为团队历史成员退役；rev33 为授权归还退役；rev37/38 为连接器自由模型名与账户 schema 收敛；rev39 为账户类型维度与 OAuth 列退役；rev40 为账户协议面锁定加法列；rev41 为账户协议单选；rev42 为通用中转 vendor 幂等种子；rev45 为账户 vendor 列退役；rev49 为模型检测单档与超时开关 8 列退役；rev50/51 为代理池关系反转批的数据迁移与直连绑定退役）", len(seen))
+	if len(seen) != 33 {
+		t.Fatalf("步骤 ID 去重后 %d 个，want 33（rev7 已随 AI 问答退役删除；rev13 为 T91-3 schedulable 归一；rev20 为跨协议入口映射退役；rev22 为高并发分组退役；rev23 为 usage shard 目录退役；rev25 为单 IP 并发限制迁移；rev28 为授权接收方确认与来源治理迁移；rev29 为向量/重排拆分升级；rev30 为五域声明退役清洗；rev31 为授权治理简化；rev32 为团队历史成员退役；rev33 为授权归还退役；rev37/38 为连接器自由模型名与账户 schema 收敛；rev39 为账户类型维度与 OAuth 列退役；rev40 为账户协议面锁定加法列；rev41 为账户协议单选；rev42 为通用中转 vendor 幂等种子；rev45 为账户 vendor 列退役；rev49 为模型检测单档与超时开关 8 列退役；rev50/51 为代理池关系反转批的数据迁移与直连绑定退役；rev52 为独立池健康探测退役）", len(seen))
 	}
 	for _, item := range dryReport.Plan.Pending {
 		t.Logf("pending rev=%d %s", item.Revision, item.StepID)
@@ -138,7 +138,8 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 	if upgradeReport.Rollback != upgradepipeline.RollbackBackupRequired {
 		t.Fatalf("升级后 rollback = %s, want backup-required（破坏相已执行）", upgradeReport.Rollback)
 	}
-	// 3.4) 代理池 revision 18 的真实 schema 落地：升级后表/列必须存在。
+	// 3.4) 代理池 revision 18/52 的真实 schema 落地：升级后表/列必须存在，
+	// 池健康三列与到期索引必须已随 rev52 退役删除。
 	for _, table := range []string{"proxy_pools", "proxy_pool_members", "account_proxy_leases"} {
 		var count int
 		if err := td.DB.QueryRowContext(context.Background(),
@@ -152,9 +153,7 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 	}
 	for _, column := range []struct{ table, name string }{
 		{"accounts", "proxy_pool_id"},
-		{"proxy_profiles", "pool_health_status"},
-		{"proxy_profiles", "pool_health_failure_streak"},
-		{"proxy_profiles", "pool_health_checked_at"},
+		{"proxy_profiles", "test_status"},
 	} {
 		var count int
 		if err := td.DB.QueryRowContext(context.Background(),
@@ -165,6 +164,34 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 		}
 		if count != 1 {
 			t.Fatalf("升级后缺少代理池列 %s.%s", column.table, column.name)
+		}
+	}
+	for _, retired := range []struct{ table, name string }{
+		{"proxy_profiles", "pool_health_status"},
+		{"proxy_profiles", "pool_health_failure_streak"},
+		{"proxy_profiles", "pool_health_checked_at"},
+	} {
+		var count int
+		if err := td.DB.QueryRowContext(context.Background(),
+			`SELECT COUNT(*) FROM information_schema.columns
+			 WHERE table_schema = 'juhe_business' AND table_name = $1 AND column_name = $2`,
+			retired.table, retired.name).Scan(&count); err != nil {
+			t.Fatalf("查询退役列 %s.%s 失败: %v", retired.table, retired.name, err)
+		}
+		if count != 0 {
+			t.Fatalf("升级后退役列 %s.%s 仍在位（rev52 应已删除）", retired.table, retired.name)
+		}
+	}
+	{
+		var indexCount int
+		if err := td.DB.QueryRowContext(context.Background(),
+			`SELECT COUNT(*) FROM pg_class AS relation
+			 JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+			 WHERE namespace.nspname = 'juhe_business' AND relation.relname = 'idx_proxy_profiles_pool_health_due'`).Scan(&indexCount); err != nil {
+			t.Fatalf("查询退役索引失败: %v", err)
+		}
+		if indexCount != 0 {
+			t.Fatal("升级后 idx_proxy_profiles_pool_health_due 仍在位（rev52 应已删除）")
 		}
 	}
 

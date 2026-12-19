@@ -7,11 +7,12 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprotocol"
 )
 
-// TestBusinessCheckStreamingProtocolForDriverFaces 锁定固定流式准入的纯协议
+// TestBusinessCheckStreamingProtocolForDriverFaces 锁定双形态准入的纯协议
 // 解析（设计 §4.1 条件①②）：同一 preset 可声明 Chat Completions 与 Responses
-// 两个面，账户健康检查 endpoint mode 唯一决定检测协议；执行形态恒为该协议的
-// 流式变体——JSON 形态账户派生 SSE 执行形态（改走流式执行），SSE 形态恒等
-// 自身。profile ID 只作为连接身份（认证策略入参），不再携带任何模型清单语义。
+// 两个面，账户健康检查 endpoint mode 唯一决定检测协议；辅助探针执行形态恒为
+// 该协议的流式变体，题库两跳形态为同协议派生非流式 JSON 变体，preset 词表
+// 必须同时允许这两种形态。profile ID 只作为连接身份（认证策略入参），不再
+// 携带任何模型清单语义。
 func TestBusinessCheckStreamingProtocolForDriverFaces(t *testing.T) {
 	cases := []struct {
 		driver        string
@@ -42,6 +43,10 @@ func TestBusinessCheckStreamingProtocolForDriverFaces(t *testing.T) {
 		}
 		if !modelcheckprotocol.EndpointModeIsStreaming(streamingMode) {
 			t.Fatalf("execution mode %q must be streaming", streamingMode)
+		}
+		jsonMode := modelcheckprotocol.EndpointModeForProtocol(tc.protocol, false)
+		if jsonMode == "" || !presetAllowsEndpointMode(tc.preset, jsonMode) {
+			t.Fatalf("%s/%s %s: preset must also allow derived JSON mode %q", tc.driver, tc.preset, tc.accountMode, jsonMode)
 		}
 	}
 }

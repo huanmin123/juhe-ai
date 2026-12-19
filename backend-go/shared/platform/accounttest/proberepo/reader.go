@@ -605,8 +605,8 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 	      src.credentials_encrypted AS resource_credentials_encrypted,
 	      COALESCE(a.proxy_pool_id, ''), COALESCE(src.proxy_pool_id, ''),
 	      pool.enabled, lease.proxy_profile_id,
-	      lease_profile.enabled, COALESCE(lease_profile.pool_health_status, 'unknown'),
-	      lease_member.enabled, lease_profile.pool_health_failure_streak
+	      lease_profile.enabled, lease_profile.test_status,
+	      lease_member.enabled
     FROM %s a
     LEFT JOIN %s src ON src.id = a.authorization_instance_source_account_id AND src.deleted_at IS NULL
     LEFT JOIN %s pool ON pool.id = CASE
@@ -634,10 +634,9 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		resourceCredentials                       sql.NullString
 		proxyPoolID, resourceProxyPoolID          sql.NullString
 		leaseMemberProfileID                      sql.NullString
-		leaseProxyHealth                          sql.NullString
+		leaseProxyTestStatus                      sql.NullString
 		proxyPoolEnabled, leaseProxyEnabled       sql.NullBool
 		leaseMemberEnabled                        sql.NullBool
-		leaseProxyStreak                          sql.NullInt64
 		configRevision, dispatchRevision          sql.NullInt64
 	)
 	row := s.db.QueryRowContext(ctx, s.bind(query), accountID)
@@ -650,7 +649,7 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		&resourceStatus,
 		&resourceCredentials,
 		&proxyPoolID, &resourceProxyPoolID, &proxyPoolEnabled, &leaseMemberProfileID,
-		&leaseProxyEnabled, &leaseProxyHealth, &leaseMemberEnabled, &leaseProxyStreak); err != nil {
+		&leaseProxyEnabled, &leaseProxyTestStatus, &leaseMemberEnabled); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -713,8 +712,7 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		}
 		if !leaseProxyEnabled.Valid || !leaseProxyEnabled.Bool ||
 			!leaseMemberEnabled.Valid || !leaseMemberEnabled.Bool ||
-			!leaseProxyStreak.Valid || leaseProxyStreak.Int64 >= 3 ||
-			strings.EqualFold(strings.TrimSpace(leaseProxyHealth.String), "dead") {
+			strings.EqualFold(strings.TrimSpace(leaseProxyTestStatus.String), "failed") {
 			return nil, fmt.Errorf("账户 %s 代理池成员不可分配，探针不直连", id.String)
 		}
 		effectiveMemberProfileID = strings.TrimSpace(leaseMemberProfileID.String)

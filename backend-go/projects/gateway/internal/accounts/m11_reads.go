@@ -460,15 +460,14 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 			detail.ProxyPoolName = &poolName
 			detail.ProxyPoolStrategy = &poolStrategy
 			var totalMembers, assignableMembers int
-			// proxy_profiles.enabled/pool_health_status 为 boolean/text 列：
-			// 成员可分配 = member.enabled && profile.enabled && 健康非 dead 且
-			// streak < 3（NULL 按 unknown，§6.2）。
+			// proxy_profiles.enabled/test_status 为 boolean/text 列：
+			// 成员可分配 = member.enabled && profile.enabled && test_status 非 failed
+			// （NULL 按 unknown）。
 			if err := s.db.QueryRowContext(ctx, s.bind(`SELECT COUNT(*),
 					COUNT(*) FILTER (
 						WHERE pool_members.enabled = TRUE
 							AND pool_profiles.enabled = TRUE
-							AND COALESCE(pool_profiles.pool_health_status, 'unknown') <> 'dead'
-							AND pool_profiles.pool_health_failure_streak < 3)
+							AND COALESCE(pool_profiles.test_status, 'unknown') <> 'failed')
 				FROM `+s.table("proxy_pool_members")+` pool_members
 				INNER JOIN `+s.table("proxy_profiles")+` pool_profiles
 					ON pool_profiles.id = pool_members.proxy_profile_id

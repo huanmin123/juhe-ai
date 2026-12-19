@@ -17,8 +17,8 @@ func seedJ3BProxyProfile(t *testing.T, db *sql.DB, id string, enabled bool) {
 	t.Helper()
 	envelope := testCredentialEnvelope(t, "secret", `{"password":"proxypass"}`)
 	if _, err := db.Exec(`INSERT INTO proxy_profiles
-		(id,system_account_id,name,type,host,port,username,password_encrypted,enabled,pool_health_status,pool_health_failure_streak)
-		VALUES (?, 'sys-1', ?, 'http', '127.0.0.1', 18080, 'proxyuser', ?, ?, 'healthy', 0)`,
+		(id,system_account_id,name,type,host,port,username,password_encrypted,enabled,test_status)
+		VALUES (?, 'sys-1', ?, 'http', '127.0.0.1', 18080, 'proxyuser', ?, ?, 'passed')`,
 		id, id, envelope, enabled); err != nil {
 		t.Fatalf("seed proxy profile: %v", err)
 	}

@@ -31,8 +31,8 @@ func wgBalanceSeedPool(t *testing.T, rt *balanceDetectRuntime, poolID, memberID 
 		query string
 		args  []any
 	}{
-		{`INSERT INTO juhe_business.proxy_profiles (id, type, host, port, username, password_encrypted, enabled, pool_health_status)
-		  VALUES (?, 'socks5', 'member.example', 1080, 'pool-user', ?, ?, 'healthy')
+		{`INSERT INTO juhe_business.proxy_profiles (id, type, host, port, username, password_encrypted, enabled, test_status)
+		  VALUES (?, 'socks5', 'member.example', 1080, 'pool-user', ?, ?, 'passed')
 		  ON CONFLICT (id) DO UPDATE SET enabled = excluded.enabled, password_encrypted = excluded.password_encrypted`,
 			[]any{memberID, sealed, memberEnabledArg}},
 		{`INSERT INTO juhe_business.proxy_pools (id, name, strategy, enabled) VALUES (?, ?, 'round_robin', ?)

@@ -640,17 +640,17 @@ type listRow struct {
 	sourceProxyPoolName    sql.NullString
 	sourceProxyPoolEnabled sql.NullBool
 	// 代理池租约成员行（§8.5）：租约键 = source account（授权实例）或账户
-	// 自身；成员可用性 = member.enabled && profile.enabled && 健康非 dead
-	// 且 pool_health_failure_streak < 3。
+	// 自身；成员可用性 = member.enabled && profile.enabled && 代理检测
+	// test_status 不是 failed。
 	leasePoolID               sql.NullString
 	leaseProfileID            sql.NullString
 	leaseMemberEnabled        sql.NullBool
 	leaseMemberName           sql.NullString
 	leaseMemberType           sql.NullString
 	leaseMemberProfileEnabled sql.NullBool
-	leaseMemberPoolHealth     sql.NullString
-	// 有效池的可分配成员数（§8.5）：member.enabled && proxy.enabled 且健康
-	// 非 dead 的成员计数；无有效池时为 0/NULL。
+	leaseMemberTestStatus     sql.NullString
+	// 有效池的可分配成员数（§8.5）：member.enabled && proxy.enabled 且代理检测
+	// 非 failed 的成员计数；无有效池时为 0/NULL。
 	effectivePoolID           sql.NullString
 	poolAssignableMemberCount sql.NullInt64
 	bindingSystemAccountID    sql.NullString
@@ -766,7 +766,7 @@ func listItemColumns(alias string) []string {
 		"lease_profiles.name AS lease_member_name",
 		"lease_profiles.type AS lease_member_type",
 		"lease_profiles.enabled AS lease_member_profile_enabled",
-		"COALESCE(lease_profiles.pool_health_status, 'unknown') AS lease_member_pool_health",
+		"COALESCE(lease_profiles.test_status, 'unknown') AS lease_member_test_status",
 		"pool_member_counts.effective_pool_id AS effective_proxy_pool_id",
 		"pool_member_counts.assignable_member_count AS proxy_pool_assignable_member_count",
 		"group_bindings.system_account_id AS binding_system_account_id",
@@ -883,7 +883,6 @@ func (s *Store) listJoins() (cte, joins string) {
 			AND lease_members.proxy_profile_id = account_leases.proxy_profile_id
 		LEFT JOIN ` + s.table("proxy_profiles") + ` lease_profiles
 			ON lease_profiles.id = account_leases.proxy_profile_id
-			AND lease_profiles.pool_health_failure_streak < 3
 		LEFT JOIN LATERAL (
 			SELECT CASE
 					WHEN accounts.authorization_instance_source_account_id IS NOT NULL
@@ -901,8 +900,7 @@ func (s *Store) listJoins() (cte, joins string) {
 				END
 				AND pool_member_rows.enabled = TRUE
 				AND pool_member_profiles.enabled = TRUE
-				AND COALESCE(pool_member_profiles.pool_health_status, 'unknown') <> 'dead'
-				AND pool_member_profiles.pool_health_failure_streak < 3
+				AND COALESCE(pool_member_profiles.test_status, 'unknown') <> 'failed'
 		) pool_member_counts ON TRUE`
 	return cte, joins
 }
@@ -929,7 +927,7 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 		&row.sourceProxyPoolID, &row.sourceProxyPoolName, &row.sourceProxyPoolEnabled,
 		&row.leasePoolID, &row.leaseProfileID, &row.leaseMemberEnabled,
 		&row.leaseMemberName, &row.leaseMemberType, &row.leaseMemberProfileEnabled,
-		&row.leaseMemberPoolHealth,
+		&row.leaseMemberTestStatus,
 		&row.effectivePoolID, &row.poolAssignableMemberCount,
 		&row.bindingSystemAccountID, &row.boundGroupID, &row.boundGroupName,
 		&row.authorizationID, &row.sourceAccountID, &row.authorizationEffectiveSourceType,
@@ -1485,23 +1483,22 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		assignable := int(row.poolAssignableMemberCount.Int64)
 		item.ProxyPoolAssignableMemberCount = &assignable
 		// 有效成员（粘性租约，§8.5）：租约必须指向当前有效池，且成员可用
-		//（member.enabled && profile.enabled && 健康非 dead；NULL 按 unknown）。
+		//（member.enabled && profile.enabled && test_status 非 failed；NULL 按 unknown）。
 		hasLease := row.leaseProfileID.Valid && row.leaseProfileID.String != ""
 		memberUsable := false
-		if hasLease && row.leasePoolID.Valid && row.leasePoolID.String == effectivePoolID {
-			if row.leaseMemberEnabled.Valid && row.leaseMemberEnabled.Bool &&
-				row.leaseMemberProfileEnabled.Valid && row.leaseMemberProfileEnabled.Bool &&
-				!strings.EqualFold(strings.TrimSpace(row.leaseMemberPoolHealth.String), "dead") {
-				memberUsable = true
-				memberID := row.leaseProfileID.String
-				item.ProxyMemberProfileID = &memberID
-				item.ProxyMemberProfileName = nullPtrString(row.leaseMemberName)
-				if memberType := normalizedProxyType(row.leaseMemberType); memberType != nil {
-					item.ProxyMemberProfileType = memberType
-				}
-				memberEnabled := row.leaseMemberProfileEnabled.Bool
-				item.ProxyMemberProfileEnabled = &memberEnabled
+		if hasLease && row.leasePoolID.Valid && row.leasePoolID.String == effectivePoolID &&
+			row.leaseMemberEnabled.Valid && row.leaseMemberEnabled.Bool &&
+			row.leaseMemberProfileEnabled.Valid && row.leaseMemberProfileEnabled.Bool &&
+			!strings.EqualFold(strings.TrimSpace(row.leaseMemberTestStatus.String), "failed") {
+			memberUsable = true
+			memberID := row.leaseProfileID.String
+			item.ProxyMemberProfileID = &memberID
+			item.ProxyMemberProfileName = nullPtrString(row.leaseMemberName)
+			if memberType := normalizedProxyType(row.leaseMemberType); memberType != nil {
+				item.ProxyMemberProfileType = memberType
 			}
+			memberEnabled := row.leaseMemberProfileEnabled.Bool
+			item.ProxyMemberProfileEnabled = &memberEnabled
 		}
 		// 不可用决策（§8.5）：池停用/缺失与池无可分配成员是池级不可用；有
 		// 租约但成员不可用且池内仍有可分配成员是「待切换」；无租约且有可分

@@ -125,7 +125,7 @@ func (s *BusinessTargetSource) CheckContract(ctx context.Context) error {
 	// (upstream_model, match_mode)，映射 target 全 ID 化（target_supported_
 	// model_id 复合外键），账户健康检查模型改 health_check_supported_model_id；
 	// models 目录仅余 catalog_model_id 展示元数据引用，读路径不再 JOIN models。
-	contracts := map[string]string{"accounts": "id,name,system_account_id,connection_driver_code,config_revision,dispatch_revision,status,schedulable,health_check_supported_model_id,health_check_endpoint_mode,health_check_connection_id,account_expires_at,cooldown_until,last_error_code,credentials_encrypted,proxy_pool_id,availability_schedule_json,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at", "proxy_pools": "id,enabled,strategy", "proxy_pool_members": "pool_id,proxy_profile_id,enabled", "account_proxy_leases": "account_id,pool_id,proxy_profile_id,generation", "vendors": "id,code,enabled", "models": "id,vendor_code,public_model,upstream_model,scope,status,catalog_visible", "account_connections": "id,account_id,connection_preset_code,base_url,enabled", "account_entry_mappings": "id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled", "proxy_profiles": "id,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak", "group_accounts": "account_id,system_account_id,group_id,account_authorization_id,enabled", "groups": "id,system_account_id,enabled", "resource_authorizations": "id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at", "model_quality_policies": "system_account_id,revision,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids", "account_supported_models": "account_id,id,upstream_model,match_mode,catalog_model_id"}
+	contracts := map[string]string{"accounts": "id,name,system_account_id,connection_driver_code,config_revision,dispatch_revision,status,schedulable,health_check_supported_model_id,health_check_endpoint_mode,health_check_connection_id,account_expires_at,cooldown_until,last_error_code,credentials_encrypted,proxy_pool_id,availability_schedule_json,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at", "proxy_pools": "id,enabled,strategy", "proxy_pool_members": "pool_id,proxy_profile_id,enabled", "account_proxy_leases": "account_id,pool_id,proxy_profile_id,generation", "vendors": "id,code,enabled", "models": "id,vendor_code,public_model,upstream_model,scope,status,catalog_visible", "account_connections": "id,account_id,connection_preset_code,base_url,enabled", "account_entry_mappings": "id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled", "proxy_profiles": "id,enabled,type,host,port,username,password_encrypted,test_status", "group_accounts": "account_id,system_account_id,group_id,account_authorization_id,enabled", "groups": "id,system_account_id,enabled", "resource_authorizations": "id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at", "model_quality_policies": "system_account_id,revision,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids", "account_supported_models": "account_id,id,upstream_model,match_mode,catalog_model_id"}
 	for table, columns := range contracts {
 		if _, err := tx.ExecContext(ctx, "SELECT "+columns+" FROM "+s.table(table)+" LIMIT 0"); err != nil {
 			return fmt.Errorf("verify J3b Business source table %s: %w", table, err)
@@ -232,12 +232,13 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 		}
 		return Target{}, &RequestError{StatusCode: http.StatusConflict, Message: "目标账户当前不在可用时段内（availability schedule），暂无法发起检测"}
 	}
-	// 固定流式契约（设计 §4.1，AC-17）：检测协议仍由账户健康检查形态派生
-	// （准入条件①），执行形态恒为该协议的流式变体；preset 词表与连接组合
-	// 校验均针对派生的流式形态（条件②），不回退 JSON。
+	// 双形态契约（设计 §4.1，AC-17）：检测协议仍由账户健康检查形态派生
+	// （准入条件①），辅助探针基准形态为该协议的流式变体、题库两跳为同协议
+	// 派生非流式 JSON 形态；preset 词表与连接组合校验必须同时允许两种派生
+	// 形态（条件②），不向账户检查形态回退。
 	protocol, profileID, streamingMode, ok := businessCheckStreamingProtocolForDriver(vendor, preset, endpointMode)
 	if !ok {
-		return Target{}, &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: "当前账户健康检查请求形态不支持模型检测：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测固定以流式（SSE）形态执行，派生的流式形态必须由账户健康检查连接 preset 与连接驱动允许"}
+		return Target{}, &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: "当前账户健康检查请求形态不支持模型检测：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测要求辅助探针以流式（SSE）形态、题库两跳以非流式（JSON）形态执行，派生的流式与非流式形态必须由账户健康检查连接 preset 与连接驱动允许"}
 	}
 	mapping, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, request.TargetID, protocol, request.Model)
 	if err != nil {
@@ -251,10 +252,11 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 		return Target{}, err
 	}
 	// 协议链唯一来源 = 账户健康检查 endpoint mode 派生的检测协议（businessCheck
-	// StreamingProtocolForDriver 已校验 8 标准文本模式 + preset 流式词表 + 连接
+	// StreamingProtocolForDriver 已校验 8 标准文本模式 + preset 双形态词表 + 连接
 	// 组合）。跨协议映射已退役，映射族对同族收敛（含 Gemini
 	// stream_generate_content→generate_content 归一），上游协议与目标协议一致；
-	// 执行与上游请求形态恒为派生的流式形态（Target 两形态字段同值）。
+	// Target 两形态字段保留辅助探针派生流式基准形态，题库两跳由套件按
+	// upstreamProtocol 另行派生非流式 JSON 形态。
 	targetProtocol := protocol
 	upstreamProtocol := targetProtocol
 	material, err := decryptAccountCredentialMaterial(s.credentialSecret, encrypted)
@@ -330,11 +332,12 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 			return Target{}, &RequestError{StatusCode: http.StatusConflict, Message: fmt.Sprintf("授权链 %s 账户当前不在可用时段内（availability schedule），暂无法发起检测", label)}
 		}
 	}
-	// 与 owner 分支同源的固定流式契约（设计 §4.1，AC-17）：模式门取实例账户
-	// 本身，支持项取物理 source 账户；执行形态恒为派生流式形态。
+	// 与 owner 分支同源的双形态契约（设计 §4.1，AC-17）：模式门取实例账户
+	// 本身，支持项取物理 source 账户；Target 两形态字段保留辅助探针派生
+	// 流式基准形态，题库两跳由套件按 upstreamProtocol 派生非流式 JSON。
 	protocol, profileID, streamingMode, ok := businessCheckStreamingProtocolForDriver(vendor, preset, endpointMode)
 	if !ok {
-		return Target{}, &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: "当前账户健康检查请求形态不支持模型检测：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测固定以流式（SSE）形态执行，派生的流式形态必须由来源账户健康检查连接 preset 与连接驱动允许"}
+		return Target{}, &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: "当前账户健康检查请求形态不支持模型检测：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测要求辅助探针以流式（SSE）形态、题库两跳以非流式（JSON）形态执行，派生的流式与非流式形态必须由来源账户健康检查连接 preset 与连接驱动允许"}
 	}
 	mapping, err := resolveConfiguredUpstreamModelMapping(ctx, s.db, sourceID, protocol, request.Model)
 	if err != nil {
@@ -890,29 +893,43 @@ func parseCredentialEndpointModes(raw any) ([]string, error) {
 }
 
 // validateCredentialEndpointMode 校验执行形态与凭据声明的匹配（设计 §4.1
-// 准入条件③）：固定流式契约下执行形态恒为派生流式形态，凭据
-// supported_endpoint_modes 若声明则必须包含该形态；未声明与已声明不含两个
-// 失败分支分别返回设计指定的中文文案（指引「编辑并重新保存该账户凭据以
-// 刷新声明」，与凭据全量保存按连接 preset 派生完整声明集的写侧语义对齐，
-// 仅更新 API Key 的路径不刷新声明）。协议派生与流式形态由
-// businessCheckStreamingProtocolForDriver 保证（8 标准文本模式 → 流式变体），
-// 这里保留形态/协议一致性的结构性复检。
-// validateCredentialEndpointMode 的三条拒绝均为手动发起可直接修复的准入拒绝：
-// 包装 RequestError 422 直达文案（T405）；文案原文保留（含调度路径失败行）。
+// 准入条件③）：双形态契约下辅助探针形态恒为派生流式形态、题库两跳形态恒为
+// 同协议派生非流式 JSON 形态，凭据 supported_endpoint_modes 若声明则必须同时
+// 包含两种形态；未声明、缺流式、缺非流式三个失败分支分别返回设计指定的中文
+// 文案（指引「编辑并重新保存该账户凭据以刷新声明」，与凭据保存按连接 preset
+// 派生完整声明集的写侧语义对齐）。协议派生与双形态由
+// businessCheckStreamingProtocolForDriver 保证（8 标准文本模式 → 流式 + 非流式
+// 变体），这里保留形态/协议一致性的结构性复检。
+// validateCredentialEndpointMode 的拒绝均为可直接修复的准入拒绝：
+// 返回 RequestError 422，发起检测入口经 writeOwnerFailure 保留状态码与文案；
+// 定时计划创建/修改经 writeQualityError 默认以 400 返回同一文案（文案原文保留）。
 func validateCredentialEndpointMode(endpointMode string, protocol modelcheckprotocol.Protocol, material accountCredentialMaterial) error {
 	mode := strings.TrimSpace(endpointMode)
-	if mode == "" || endpointMode != mode || !modelcheckprotocol.EndpointModeMatchesProtocol(protocol, mode) {
-		return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测只支持流式（SSE）请求形态：执行形态必须与派生的检测协议一致，%q 不是有效的流式执行形态", endpointMode)}
+	if mode == "" || endpointMode != mode || !modelcheckprotocol.EndpointModeIsStreaming(mode) || !modelcheckprotocol.EndpointModeMatchesProtocol(protocol, mode) {
+		return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：执行形态必须与派生的检测协议一致，%q 不是有效的流式执行形态", endpointMode)}
+	}
+	jsonMode := modelcheckprotocol.EndpointModeForProtocol(protocol, false)
+	if jsonMode == "" || !modelcheckprotocol.EndpointModeMatchesProtocol(protocol, jsonMode) {
+		return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：无法为检测协议 %q 派生非流式执行形态", protocol)}
 	}
 	if !material.EndpointModesPresent {
-		return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测只支持流式（SSE）请求形态：账户凭据未声明 supported_endpoint_modes，无法确认 %s 可用，请编辑并重新保存该账户凭据以刷新声明后再检测", mode)}
+		return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：账户凭据未声明 supported_endpoint_modes，无法确认 %s 与 %s 可用，请编辑并重新保存该账户凭据以刷新声明后再检测", mode, jsonMode)}
 	}
-	for _, candidate := range material.SupportedEndpointModes {
-		if candidate == mode {
-			return nil
+	hasMode := func(target string) bool {
+		for _, candidate := range material.SupportedEndpointModes {
+			if candidate == target {
+				return true
+			}
 		}
+		return false
 	}
-	return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测只支持流式（SSE）请求形态：当前账户未启用 %s，请编辑并重新保存该账户凭据以刷新声明的请求形态后再检测", mode)}
+	if !hasMode(mode) {
+		return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：当前账户未启用流式（SSE）形态 %s，请编辑并重新保存该账户凭据以刷新声明的请求形态后再检测", mode)}
+	}
+	if !hasMode(jsonMode) {
+		return &RequestError{StatusCode: http.StatusUnprocessableEntity, Message: fmt.Sprintf("模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：当前账户未启用非流式（JSON）形态 %s，请编辑并重新保存该账户凭据以刷新声明的请求形态后再检测", jsonMode)}
+	}
+	return nil
 }
 
 func decryptCredentialBaseURL(secret, envelope string) (string, error) {

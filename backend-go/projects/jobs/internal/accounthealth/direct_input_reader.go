@@ -411,7 +411,7 @@ func directCandidateEffectivePoolID(candidate directCandidate) string {
 
 // resolvePoolMemberProxies 解析池绑定候选的有效代理目标（代理池设计 §5.2/
 // §5.3/§6.6 只读入口）：在当前只读事务内经共享 proxyresolve 解析器读取当前
-// 租约成员（Writer=nil，不补租约；Health=nil，PG pool_health_status 为事实
+// 租约成员（Writer=nil，不补租约；PG proxy_profiles.test_status 为事实
 // 源）。可用成员映射为冻结进探测输入的 DirectProxy；无有效租约/池不可用以
 // 明确原因隔离为该输入失败（保留 suppression 重试机制），绝不直连、绝不写
 // 账户状态。

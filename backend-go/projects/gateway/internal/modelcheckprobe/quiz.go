@@ -45,7 +45,7 @@ func RunQuizFamily(ctx context.Context, input Suite, timeout time.Duration) ([]E
 	if len(input.QuizQuestions) == 0 {
 		return []Evaluation{quizUnavailableEvaluation()}, nil
 	}
-	_, stream, err := input.probeMode()
+	quizMode, err := input.quizMode()
 	if err != nil {
 		return nil, err
 	}
@@ -53,14 +53,10 @@ func RunQuizFamily(ctx context.Context, input Suite, timeout time.Duration) ([]E
 	if upstreamProtocol == "" {
 		upstreamProtocol = input.Protocol
 	}
-	upstreamMode := strings.TrimSpace(input.UpstreamEndpointMode)
-	if upstreamMode == "" {
-		upstreamMode = modelcheckprotocol.EndpointModeForProtocol(upstreamProtocol, stream)
-	}
 	run, familyTerminal := input.familyRunner(timeout)
 	items := make([]Evaluation, 0, len(input.QuizQuestions))
 	for index, question := range input.QuizQuestions {
-		answerRequest, answerErr := input.tunedBasic(input.Model, question.Question, upstreamMode, stream, quizMaxOutputTokens, 0)
+		answerRequest, answerErr := input.tunedBasic(input.Model, question.Question, quizMode, false, quizMaxOutputTokens, 0)
 		if answerErr != nil {
 			return nil, answerErr
 		}
@@ -82,7 +78,7 @@ func RunQuizFamily(ctx context.Context, input Suite, timeout time.Duration) ([]E
 			items = append(items, quizRequestFailureEvaluation(question, answerResult))
 			continue
 		}
-		gradeRequest, gradeErr := input.quizGradingRequest(question, answerResult.Output, upstreamProtocol, upstreamMode, stream)
+		gradeRequest, gradeErr := input.quizGradingRequest(question, answerResult.Output, upstreamProtocol, quizMode, false)
 		if gradeErr != nil {
 			return nil, gradeErr
 		}
@@ -292,7 +288,7 @@ func quizEvaluation(question QuizQuestion, answer, verdict, judgeReason string, 
 // 处理，不得把错误信封或空文本冒充模型作答进入裁判（家族终态由调用方的
 // familyTerminal 门先行拦截，此处只收窄非终态失败）。
 func quizAnswerHopUsable(result Result) bool {
-	return result.Success && !result.Incomplete && strings.TrimSpace(result.Output) != ""
+	return result.Success && !result.Incomplete && hasVisibleText(result.Output)
 }
 
 // quizJudgeHopUsable 判断裁判跳结果是否具备判定语义：完整读取的成功响应，
@@ -323,7 +319,7 @@ func quizRequestFailureEvaluation(question QuizQuestion, result Result) Evaluati
 	// BUG-0292：截断已读的部分作答文本只作证据留存（对齐 BUG-0287 部分体
 	// 保留精神），不参与判分，也绝不冒充完整答案进入裁判。本函数两跳共用：
 	// 裁判跳截断时摘录的是裁判输出的 JSON 碎片，并非模型作答文本。
-	if strings.TrimSpace(result.Output) != "" {
+	if hasVisibleText(result.Output) {
 		evidence["answerExcerpt"] = answerExcerpt(result.Output)
 	}
 	return withRetryEvidence(Evaluation{Kind: "custom_quiz", Status: "skipped", Evidence: evidence}, result)

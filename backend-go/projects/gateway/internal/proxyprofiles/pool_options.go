@@ -16,16 +16,15 @@ import (
 
 // poolOptionCountColumns renders the per-pool member counts:
 //   - memberCount: every proxy_pool_members row;
-//   - assignableMemberCount: §6.2 可分配成员的 SQL 近似（成员行 enabled、
-//     代理档案 enabled、pool_health_status NULL 按 unknown 且不得为 dead、
-//     连续失败未达 3）；解密/协议合法性只能在解析期校验，不在 SQL 内。
+//   - assignableMemberCount: 可分配成员的 SQL 近似（成员行 enabled、
+//     代理档案 enabled、代理检测 test_status 不是 failed）；解密/协议合法性
+//     只能在解析期校验，不在 SQL 内。
 const poolOptionCountColumns = `
 		(SELECT COUNT(*) FROM juhe_business.proxy_pool_members m WHERE m.pool_id = p.id) AS member_count,
 		(SELECT COUNT(*) FROM juhe_business.proxy_pool_members m
 			JOIN juhe_business.proxy_profiles pr ON pr.id = m.proxy_profile_id
 			WHERE m.pool_id = p.id AND m.enabled = true AND pr.enabled = true
-				AND (pr.pool_health_status IS NULL OR pr.pool_health_status <> 'dead')
-				AND pr.pool_health_failure_streak < 3) AS assignable_member_count`
+				AND (pr.test_status IS NULL OR pr.test_status <> 'failed')) AS assignable_member_count`
 
 // ListPoolOptions returns pool summaries for the dropdown: the enabled-pool
 // keyword window plus the explicitly selected ids (selected backfill keeps

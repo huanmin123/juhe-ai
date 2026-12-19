@@ -525,7 +525,7 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 
 	t.Run("mappingQueryError", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
-		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
+		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json"]}`))
 		source := w11eNewSource(t, db)
 		fp.arm("sm.id=aem.target_supported_model_id")
 		defer fp.disarm()
@@ -536,7 +536,7 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 
 	t.Run("modelRestriction", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
-		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
+		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json"]}`))
 		// v27：摘除 sol 锚点换成其它支持项，请求名未声明 → restriction
 		// fail closed（支持项自持 upstream_model，不再经 model_id 外键）。
 		for _, statement := range []string{
@@ -556,7 +556,7 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 
 	t.Run("supportedModelsError", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
-		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
+		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json"]}`))
 		source := w11eNewSource(t, db)
 		fp.arm("ORDER BY upstream_model")
 		defer fp.disarm()
@@ -570,14 +570,14 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["chat_json"]}`))
 		source := w11eNewSource(t, db)
 		defer fp.disarm()
-		if _, err := source.Resolve(ctx, request); err == nil || !strings.Contains(err.Error(), "当前账户未启用 responses_sse") {
+		if _, err := source.Resolve(ctx, request); err == nil || !strings.Contains(err.Error(), "当前账户未启用流式（SSE）形态 responses_sse") {
 			t.Fatalf("err = %v", err)
 		}
 	})
 
 	t.Run("credentialBaseURL", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
-		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"],"base_url":"https://cred.example.invalid/v1"}`))
+		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json"],"base_url":"https://cred.example.invalid/v1"}`))
 		source := w11eNewSource(t, db)
 		defer fp.disarm()
 		target, err := source.Resolve(ctx, request)
@@ -588,8 +588,8 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 
 	t.Run("proxyPoolUnavailable", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
-		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
-		if _, err := db.Exec(`INSERT INTO proxy_profiles(id,system_account_id,name,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak) VALUES ('proxy-broken','sys-1','proxy-broken', FALSE,'http','127.0.0.1',1,'','','unknown',0)`); err != nil {
+		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json"]}`))
+		if _, err := db.Exec(`INSERT INTO proxy_profiles(id,system_account_id,name,enabled,type,host,port,username,password_encrypted,test_status) VALUES ('proxy-broken','sys-1','proxy-broken', FALSE,'http','127.0.0.1',1,'','','unknown')`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`INSERT INTO proxy_pools(id,system_account_id,name,strategy,enabled,created_at,updated_at) VALUES ('pool-broken','sys-1','pool-broken','round_robin', FALSE, now(), now())`); err != nil {
@@ -610,8 +610,8 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 
 	t.Run("proxyUnsupportedProtocol", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
-		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
-		if _, err := db.Exec(`INSERT INTO proxy_profiles(id,system_account_id,name,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak) VALUES ('proxy-socks6','sys-1','proxy-socks6', TRUE,'socks6','127.0.0.1',1,'','','healthy',0)`); err != nil {
+		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json"]}`))
+		if _, err := db.Exec(`INSERT INTO proxy_profiles(id,system_account_id,name,enabled,type,host,port,username,password_encrypted,test_status) VALUES ('proxy-socks6','sys-1','proxy-socks6', TRUE,'socks6','127.0.0.1',1,'','','passed')`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`INSERT INTO proxy_pools(id,system_account_id,name,strategy,enabled,created_at,updated_at) VALUES ('pool-socks6','sys-1','pool-socks6','round_robin', TRUE, now(), now())`); err != nil {
@@ -638,7 +638,7 @@ func TestW14MPlainCredentialBaseURLOverride(t *testing.T) {
 	db, fp := w14mBusinessDB(t)
 	w14mSeedPlainAccount(t, db, "acct-1")
 	if _, err := db.Exec(`UPDATE accounts SET credentials_encrypted=? WHERE id='acct-1'`,
-		testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"],"base_url":"https://plain.example.invalid/v1"}`)); err != nil {
+		testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json"],"base_url":"https://plain.example.invalid/v1"}`)); err != nil {
 		t.Fatal(err)
 	}
 	source := w11eNewSource(t, db)

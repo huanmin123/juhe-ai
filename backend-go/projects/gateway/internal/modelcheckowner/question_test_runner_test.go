@@ -156,8 +156,9 @@ func TestQuestionTestRunnerSuiteAssembly(t *testing.T) {
 	if explicitCapability.ClientEndpointFamily != "openai_responses" {
 		t.Fatalf("端点族必须取 SourceEndpointFamily: %+v", explicitCapability)
 	}
-	// 固定流式契约：UpstreamEndpointMode 空缺原样透传，实际请求形态由
-	// probe 套件按 UpstreamProtocol 派生流式形态（suiteFor 不再回落）。
+	// 双形态契约：Suite.Capability 保留解析到的基准流式形态（空缺原样透传），
+	// 每次派发由 Suite.execute 按实际请求 EndpointMode 覆写（辅助探针流式、
+	// 题库两跳派生非流式 JSON）。
 	if explicitCapability.UpstreamEndpointMode != "" {
 		t.Fatalf("UpstreamEndpointMode 空缺必须原样透传: %+v", explicitCapability)
 	}
@@ -201,6 +202,9 @@ func TestQuestionTestRunnerEndToEnd(t *testing.T) {
 	for _, body := range transport.bodies {
 		if !strings.Contains(body, `"model":"upstream-mapped-model"`) {
 			t.Fatalf("上游请求必须使用映射后模型: %s", body)
+		}
+		if !strings.Contains(body, `"stream":false`) || strings.Contains(body, `"stream":true`) {
+			t.Fatalf("题库诊断两跳必须走非流式 JSON: %s", body)
 		}
 	}
 	if !strings.Contains(transport.bodies[0], "题面。") || !strings.Contains(transport.bodies[1], "Reference answer:") {
@@ -270,6 +274,9 @@ func TestQuestionTestRunnerDispatchCapabilityContract(t *testing.T) {
 	for i, capability := range dispatcher.capabilities {
 		if capability.CredentialSourceAccountID != "acct-9" || capability.KeyFingerprint != "acct-9" {
 			t.Fatalf("第 %d 跳 capability 账户准入键缺失: %+v", i+1, capability)
+		}
+		if capability.UpstreamEndpointMode != "chat_json" {
+			t.Fatalf("第 %d 跳 Capability 必须对齐实际 JSON 请求形态: %+v", i+1, capability)
 		}
 	}
 }

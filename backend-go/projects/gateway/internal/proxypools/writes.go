@@ -5,7 +5,7 @@ package proxypools
 // normalization) and the guarded delete. All member/pool mutations run in ONE
 // transaction; removed members lose their leases in the same transaction
 // while kept members keep theirs untouched; the committed-write runtime
-// invalidation and the Redis member-health cleanup run strictly after commit.
+// invalidation runs strictly after commit.
 
 import (
 	"context"
@@ -546,10 +546,8 @@ func (s *Store) Patch(ctx context.Context, id string, input patchInput) (*patchO
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	// §10.2：池/成员写入提交后发布 proxy_pool_updated；§7.4 被移除成员的
-	// 健康键 best-effort 清理（失败告警靠 TTL）。
+	// §10.2：池/成员写入提交后发布 proxy_pool_updated。
 	s.notifyRuntimeUpdated()
-	s.resetMemberHealth(removedProfileIDs)
 	return &patchOutcome{
 		ID:                id,
 		UpdatedAt:         normalizeRevision(updated.updatedAt),
@@ -567,7 +565,7 @@ func (s *Store) Patch(ctx context.Context, id string, input patchInput) (*patchO
 // live account bindings (409 proxy_pool_bound_accounts), clears soft-deleted
 // accounts' proxy_pool_id (FK RESTRICT would otherwise block), then deletes
 // leases, member rows and finally the pool. Committed-write invalidation and
-// the member-health key cleanup run strictly after the commit succeeded.
+// runs strictly after the commit succeeded.
 func (s *Store) Delete(ctx context.Context, id string) (string, []string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -657,9 +655,8 @@ func (s *Store) Delete(ctx context.Context, id string) (string, []string, error)
 	if err := tx.Commit(); err != nil {
 		return "", nil, err
 	}
-	// §10.2 池删除失效；§7.4 成员/池删除清理成员健康键（best-effort）。
+	// §10.2 池删除失效。
 	s.notifyRuntimeUpdated()
-	s.resetMemberHealth(memberProfileIDs)
 	return current.name, memberProfileIDs, nil
 }
 

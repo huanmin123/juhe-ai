@@ -6,19 +6,17 @@ import (
 	"strings"
 )
 
-// Resolver applies the shared account proxy-target contract. Store, health,
+// Resolver applies the shared account proxy-target contract. Store,
 // decrypter, and the optional gateway lease writer are injected so the same
 // logic is used by gateway and read-only jobs/OAuth/balance callers.
 type Resolver struct {
 	store     Store
-	health    HealthReader
 	decrypter PasswordDecrypter
 	writer    LeaseWriter
 }
 
 type Options struct {
 	Store     Store
-	Health    HealthReader
 	Decrypter PasswordDecrypter
 	// Writer is nil for read-only processes. Only the gateway supplies it.
 	Writer LeaseWriter
@@ -30,7 +28,6 @@ func New(options Options) (*Resolver, error) {
 	}
 	return &Resolver{
 		store:     options.Store,
-		health:    options.Health,
 		decrypter: options.Decrypter,
 		writer:    options.Writer,
 	}, nil
@@ -96,19 +93,13 @@ func (r *Resolver) ResolveBatch(ctx context.Context, accountIDs []string) (map[s
 		return nil, err
 	}
 
-	health, healthErr := r.readHealth(ctx, uniqueNonEmpty(memberProfileIDs))
-	if healthErr != nil {
-		// Redis is a fast projection; PG profile health remains the fallback.
-		health = nil
-	}
-
 	for _, accountID := range ids {
 		binding, ok := bindings[accountID]
 		if !ok {
 			out[accountID] = unavailable(CodeProxyUnavailable, "账户代理绑定不存在")
 			continue
 		}
-		target, resolveErr := r.resolveOne(ctx, binding, profiles, pools, membersByPool, leases, leaseCounts, health)
+		target, resolveErr := r.resolveOne(ctx, binding, profiles, pools, membersByPool, leases, leaseCounts)
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
@@ -125,14 +116,13 @@ func (r *Resolver) resolveOne(
 	membersByPool map[string][]Member,
 	leases map[string]Lease,
 	leaseCounts map[string]map[string]int,
-	health map[string]HealthState,
 ) (Target, error) {
 	kind, targetID := binding.Effective()
 	switch kind {
 	case BindingNone:
 		return Target{Kind: KindDirect}, nil
 	case BindingPool:
-		return r.resolvePool(ctx, binding, targetID, profiles, pools, membersByPool, leases, leaseCounts, health)
+		return r.resolvePool(ctx, binding, targetID, profiles, pools, membersByPool, leases, leaseCounts)
 	default:
 		return unavailable(CodeProxyUnavailable, "未知的代理绑定"), nil
 	}
@@ -147,7 +137,6 @@ func (r *Resolver) resolvePool(
 	membersByPool map[string][]Member,
 	leases map[string]Lease,
 	leaseCounts map[string]map[string]int,
-	health map[string]HealthState,
 ) (Target, error) {
 	pool, ok := pools[poolID]
 	if !ok {
@@ -164,7 +153,7 @@ func (r *Resolver) resolvePool(
 	lease, hasLease := leases[leaseKey]
 	if hasLease && lease.PoolID == poolID {
 		if member, ok := findMember(members, lease.ProxyProfileID); ok && member.Enabled {
-			if target, ok := r.resolveExistingLease(ctx, lease, profiles, health); ok {
+			if target, ok := r.resolveExistingLease(ctx, lease, profiles); ok {
 				return target, nil
 			}
 		}
@@ -172,17 +161,16 @@ func (r *Resolver) resolvePool(
 	if r.writer == nil {
 		return unavailable(CodeProxyPoolUnavailable, "池租约不可用，将在下一次 gateway 请求时修复"), nil
 	}
-	return r.assignMember(ctx, binding, pool, members, profiles, lease, hasLease, leaseCounts[poolID], health)
+	return r.assignMember(ctx, binding, pool, members, profiles, lease, hasLease, leaseCounts[poolID])
 }
 
 func (r *Resolver) resolveExistingLease(
 	ctx context.Context,
 	lease Lease,
 	profiles map[string]Profile,
-	health map[string]HealthState,
 ) (Target, bool) {
 	profile, ok := profiles[lease.ProxyProfileID]
-	if !ok || !profileAssignable(profile, health) {
+	if !ok || !profileAssignable(profile) {
 		return Target{}, false
 	}
 	url, err := BuildProfileURL(ctx, profile, r.decrypter)
@@ -196,7 +184,6 @@ func (r *Resolver) resolveExistingLease(
 		MemberProfileID: profile.ID,
 		URL:             url,
 		Generation:      lease.Generation,
-		HealthSource:    healthSourceOf(profile, health),
 	}, true
 }
 
@@ -209,7 +196,6 @@ func (r *Resolver) assignMember(
 	lease Lease,
 	hasLease bool,
 	leaseCounts map[string]int,
-	health map[string]HealthState,
 ) (Target, error) {
 	candidates := make([]Candidate, 0, len(members))
 	for _, member := range members {
@@ -219,7 +205,7 @@ func (r *Resolver) assignMember(
 		}
 		candidates = append(candidates, Candidate{Member: member, Profile: profile})
 	}
-	selected, ok := SelectMember(pool.Strategy, candidates, leaseCounts, health)
+	selected, ok := SelectMember(pool.Strategy, candidates, leaseCounts)
 	if !ok {
 		return unavailable(CodeProxyPoolUnavailable, "代理池没有可分配成员"), nil
 	}
@@ -264,60 +250,12 @@ func (r *Resolver) assignMember(
 		PreviousProfileID: previousProfileID,
 		AssignmentReason:  assigned.AssignmentReason,
 		Generation:        assigned.Generation,
-		HealthSource:      healthSourceOf(profile, health),
 	}, nil
-}
-
-// healthSourceOf reports whether the effective health came from the Redis
-// projection or the PG profile row. The resolver only consults Redis for pool
-// member profiles.
-func healthSourceOf(profile Profile, health map[string]HealthState) string {
-	if state, ok := health[profile.ID]; ok && state != "" && state != HealthUnknown {
-		return "redis"
-	}
-	return "pg"
-}
-
-// CheckMemberHealth returns the effective health of one pool member without
-// loading bindings/pools/leases. It reads the Redis projection first; only when
-// the key is missing/errors does it read the PG profile health (proxy design
-// §7.4). Callers use this on the hot path to decide whether the cached member
-// URL can be used as-is.
-func (r *Resolver) CheckMemberHealth(ctx context.Context, profileID string) (HealthState, string, error) {
-	profileID = strings.TrimSpace(profileID)
-	if profileID == "" {
-		return "", "", errors.New("代理成员 ID 为空")
-	}
-	if r.health != nil {
-		states, err := r.health.ReadMemberHealth(ctx, []string{profileID})
-		if err == nil {
-			if state, ok := states[profileID]; ok && state != "" && state != HealthUnknown {
-				return state, "redis", nil
-			}
-		}
-	}
-	profiles, err := r.store.LoadProfiles(ctx, []string{profileID})
-	if err != nil {
-		return "", "pg", err
-	}
-	profile, ok := profiles[profileID]
-	if !ok {
-		// A deleted profile is dead for assignment purposes (the caller then
-		// runs the full resolver and fails closed / repairs).
-		return HealthDead, "pg", nil
-	}
-	if profile.HealthFailureStreak >= deadFailureStreak {
-		return HealthDead, "pg", nil
-	}
-	if profile.HealthStatus == "" {
-		return HealthUnknown, "pg", nil
-	}
-	return profile.HealthStatus, "pg", nil
 }
 
 // ErrPoolUnavailable / ErrPoolEmpty are the write-path structural failures
 // (proxy design §8.3/§6.1). A pool that has enabled members but none currently
-// assignable by health is not an error: the account may be created without a
+// assignable by proxy detection status is not an error: the account may be created without a
 // lease and the first gateway request repairs it.
 var (
 	ErrPoolUnavailable = errors.New("proxy pool not found or disabled")
@@ -367,30 +305,17 @@ func (r *Resolver) SelectPoolMember(ctx context.Context, poolID string) (string,
 	if err != nil {
 		return "", err
 	}
-	var health map[string]HealthState
-	if r.health != nil && len(profileIDs) > 0 {
-		if states, healthErr := r.health.ReadMemberHealth(ctx, profileIDs); healthErr == nil {
-			health = states
-		}
-	}
 	candidates := make([]Candidate, 0, len(members[poolID]))
 	for _, member := range members[poolID] {
 		if profile, ok := profiles[member.ProfileID]; ok {
 			candidates = append(candidates, Candidate{Member: member, Profile: profile})
 		}
 	}
-	selected, ok := SelectMember(pool.Strategy, candidates, counts[poolID], health)
+	selected, ok := SelectMember(pool.Strategy, candidates, counts[poolID])
 	if !ok {
 		return "", nil
 	}
 	return selected.Profile.ID, nil
-}
-
-func (r *Resolver) readHealth(ctx context.Context, profileIDs []string) (map[string]HealthState, error) {
-	if r.health == nil || len(profileIDs) == 0 {
-		return nil, nil
-	}
-	return r.health.ReadMemberHealth(ctx, profileIDs)
 }
 
 func unavailable(code, message string) Target {

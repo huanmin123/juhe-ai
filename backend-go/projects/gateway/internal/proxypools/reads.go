@@ -10,13 +10,11 @@ import (
 	"strings"
 )
 
-// assignablePredicate is the §6.2 assignable-member SQL approximation:
-// member enabled && profile enabled && pool_health_status (NULL -> unknown)
-// is not dead && failure streak below the dead threshold (3). Decryption and
-// protocol legality can only be validated at resolve time.
+// assignablePredicate is the shared assignable-member SQL approximation:
+// member enabled && profile enabled && proxy detection status is not failed.
+// Decryption and protocol legality can only be validated at resolve time.
 const assignablePredicate = `m.enabled = true AND pr.enabled = true
-				AND (pr.pool_health_status IS NULL OR pr.pool_health_status <> 'dead')
-				AND pr.pool_health_failure_streak < 3`
+				AND (pr.test_status IS NULL OR pr.test_status <> 'failed')`
 
 // PoolSummary mirrors the §8.1 list item contract.
 type PoolSummary struct {
@@ -45,21 +43,18 @@ type ListResult struct {
 // MemberDetail mirrors the §8.1 detail member projection: the display fields
 // only — never host/port/username/password.
 type MemberDetail struct {
-	ProxyProfileID          string  `json:"proxyProfileId"`
-	Name                    string  `json:"name"`
-	Type                    string  `json:"type"`
-	Enabled                 bool    `json:"enabled"`
-	TestStatus              string  `json:"testStatus"`
-	LastTestedAt            *string `json:"lastTestedAt,omitempty"`
-	LatencyMs               *int64  `json:"latencyMs,omitempty"`
-	PoolHealthStatus        string  `json:"poolHealthStatus"`
-	PoolHealthFailureStreak int     `json:"poolHealthFailureStreak"`
-	PoolHealthCheckedAt     *string `json:"poolHealthCheckedAt,omitempty"`
-	Priority                int     `json:"priority"`
-	Weight                  int     `json:"weight"`
-	MemberEnabled           bool    `json:"memberEnabled"`
-	LeaseCount              int     `json:"leaseCount"`
-	Assignable              bool    `json:"assignable"`
+	ProxyProfileID string  `json:"proxyProfileId"`
+	Name           string  `json:"name"`
+	Type           string  `json:"type"`
+	Enabled        bool    `json:"enabled"`
+	TestStatus     string  `json:"testStatus"`
+	LastTestedAt   *string `json:"lastTestedAt,omitempty"`
+	LatencyMs      *int64  `json:"latencyMs,omitempty"`
+	Priority       int     `json:"priority"`
+	Weight         int     `json:"weight"`
+	MemberEnabled  bool    `json:"memberEnabled"`
+	LeaseCount     int     `json:"leaseCount"`
+	Assignable     bool    `json:"assignable"`
 }
 
 // PoolDetail mirrors the §8.1 detail contract: pool fields plus the ordered
@@ -236,8 +231,6 @@ func (s *Store) loadMembers(ctx context.Context, querier rowQuerier, poolID stri
 		SELECT m.proxy_profile_id, pr.name, pr.type, pr.enabled, pr.test_status,
 			to_char(pr.last_tested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS last_tested_at,
 			pr.latency_ms,
-			pr.pool_health_status, pr.pool_health_failure_streak,
-			to_char(pr.pool_health_checked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS pool_health_checked_at,
 			m.priority, m.weight, m.enabled,
 			(SELECT COUNT(*) FROM juhe_business.account_proxy_leases l
 				WHERE l.pool_id = m.pool_id AND l.proxy_profile_id = m.proxy_profile_id) AS lease_count
@@ -284,23 +277,18 @@ func (s *Store) loadMembers(ctx context.Context, querier rowQuerier, poolID stri
 
 func scanMemberDetail(rows rowScanner) (MemberDetail, error) {
 	var (
-		member               MemberDetail
-		lastTestedAt         sql.NullString
-		latencyMs            sql.NullInt64
-		poolHealthStatus     sql.NullString
-		poolHealthCheckedAt  sql.NullString
-		poolHealthFailureAny any
-		profileEnabled       any
-		memberEnabled        any
-		priorityAny          any
-		weightAny            any
-		lastTestedPtr        *string
-		latencyPtr           *int64
-		poolHealthCheckedPtr *string
+		member         MemberDetail
+		lastTestedAt   sql.NullString
+		latencyMs      sql.NullInt64
+		profileEnabled any
+		memberEnabled  any
+		priorityAny    any
+		weightAny      any
+		lastTestedPtr  *string
+		latencyPtr     *int64
 	)
 	if err := rows.Scan(&member.ProxyProfileID, &member.Name, &member.Type, &profileEnabled, &member.TestStatus,
 		&lastTestedAt, &latencyMs,
-		&poolHealthStatus, &poolHealthFailureAny, &poolHealthCheckedAt,
 		&priorityAny, &weightAny, &memberEnabled,
 		&member.LeaseCount); err != nil {
 		return MemberDetail{}, err
@@ -317,22 +305,10 @@ func scanMemberDetail(rows rowScanner) (MemberDetail, error) {
 		latencyPtr = &value
 	}
 	member.LatencyMs = latencyPtr
-	// NULL 按 unknown 处理（§6.2），展示层不再判空。
-	member.PoolHealthStatus = "unknown"
-	if poolHealthStatus.Valid && poolHealthStatus.String != "" {
-		member.PoolHealthStatus = poolHealthStatus.String
-	}
-	member.PoolHealthFailureStreak = intFromValue(poolHealthFailureAny)
-	if poolHealthCheckedAt.Valid {
-		value := poolHealthCheckedAt.String
-		poolHealthCheckedPtr = &value
-	}
-	member.PoolHealthCheckedAt = poolHealthCheckedPtr
 	member.Priority = intFromValue(priorityAny)
 	member.Weight = intFromValue(weightAny)
-	// §7.1 可用性公式：成员行/代理启用 + 健康不是 dead + streak 未达 3。
-	member.Assignable = member.MemberEnabled && member.Enabled &&
-		member.PoolHealthStatus != "dead" && member.PoolHealthFailureStreak < 3
+	// 可用性公式：成员行/代理启用 + 代理检测状态不是 failed。
+	member.Assignable = member.MemberEnabled && member.Enabled && member.TestStatus != "failed"
 	return member, nil
 }
 

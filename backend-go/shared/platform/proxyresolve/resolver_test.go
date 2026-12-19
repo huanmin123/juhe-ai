@@ -75,15 +75,6 @@ func (s *fakeStore) CountLeases(_ context.Context, poolIDs []string) (map[string
 	return out, nil
 }
 
-type fakeHealth struct {
-	states map[string]HealthState
-	err    error
-}
-
-func (h *fakeHealth) ReadMemberHealth(_ context.Context, _ []string) (map[string]HealthState, error) {
-	return h.states, h.err
-}
-
 type fakeDecrypter struct{}
 
 func (fakeDecrypter) DecryptProxyPassword(_ context.Context, encrypted string) (string, error) {
@@ -119,13 +110,13 @@ func (w *fakeWriter) AssignLease(_ context.Context, leaseKey, poolID, profileID,
 	}, nil
 }
 
-func testProfile(id string, enabled bool, health HealthState) Profile {
-	return Profile{ID: id, Type: "http", Host: "127.0.0.1", Port: 8080, Enabled: enabled, HealthStatus: health}
+func testProfile(id string, enabled bool, testStatus string) Profile {
+	return Profile{ID: id, Type: "http", Host: "127.0.0.1", Port: 8080, Enabled: enabled, TestStatus: testStatus}
 }
 
-func testResolver(t *testing.T, store Store, health HealthReader, writer LeaseWriter) *Resolver {
+func testResolver(t *testing.T, store Store, writer LeaseWriter) *Resolver {
 	t.Helper()
-	resolver, err := New(Options{Store: store, Health: health, Decrypter: fakeDecrypter{}, Writer: writer})
+	resolver, err := New(Options{Store: store, Decrypter: fakeDecrypter{}, Writer: writer})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -149,14 +140,14 @@ func TestResolveNoBindingDirect(t *testing.T) {
 	store := &fakeStore{
 		bindings: map[string]AccountBinding{"a": {AccountID: "a"}},
 	}
-	target := resolveTarget(t, testResolver(t, store, nil, nil), "a")
+	target := resolveTarget(t, testResolver(t, store, nil), "a")
 	if target.Kind != KindDirect || target.ProfileID != "" || target.URL != "" || !target.Available() {
 		t.Fatalf("unexpected target: %+v", target)
 	}
 }
 
 func TestResolvePoolMemberSocks5Auth(t *testing.T) {
-	profile := testProfile("p1", true, HealthHealthy)
+	profile := testProfile("p1", true, "passed")
 	profile.Type = "socks5"
 	profile.Port = 1080
 	profile.Username = "u"
@@ -170,7 +161,7 @@ func TestResolvePoolMemberSocks5Auth(t *testing.T) {
 		profiles: map[string]Profile{"p1": profile},
 		leases:   map[string]Lease{"a": {AccountID: "a", PoolID: "pool1", ProxyProfileID: "p1"}},
 	}
-	target := resolveTarget(t, testResolver(t, store, nil, nil), "a")
+	target := resolveTarget(t, testResolver(t, store, nil), "a")
 	if target.URL != "socks5h://u:pw-enc@127.0.0.1:1080" {
 		t.Fatalf("unexpected URL: %q", target.URL)
 	}
@@ -185,12 +176,12 @@ func TestResolvePoolExistingLease(t *testing.T) {
 			{PoolID: "pool1", ProfileID: "m2", Priority: 1, Weight: 1, Enabled: true},
 		}},
 		profiles: map[string]Profile{
-			"m1": testProfile("m1", true, HealthHealthy),
-			"m2": testProfile("m2", true, HealthHealthy),
+			"m1": testProfile("m1", true, "passed"),
+			"m2": testProfile("m2", true, "passed"),
 		},
 		leases: map[string]Lease{"a": {AccountID: "a", PoolID: "pool1", ProxyProfileID: "m1"}},
 	}
-	target := resolveTarget(t, testResolver(t, store, nil, nil), "a")
+	target := resolveTarget(t, testResolver(t, store, nil), "a")
 	if target.Kind != KindPoolMember || target.PoolID != "pool1" || target.MemberProfileID != "m1" {
 		t.Fatalf("unexpected target: %+v", target)
 	}
@@ -206,14 +197,13 @@ func TestResolvePoolDeadLeaseReassigns(t *testing.T) {
 			{PoolID: "pool1", ProfileID: "m2", Priority: 1, Weight: 1, Enabled: true},
 		}},
 		profiles: map[string]Profile{
-			"m1": testProfile("m1", true, HealthHealthy),
-			"m2": testProfile("m2", true, HealthHealthy),
+			"m1": testProfile("m1", true, "failed"),
+			"m2": testProfile("m2", true, "passed"),
 		},
 		leases: map[string]Lease{"a": {AccountID: "a", PoolID: "pool1", ProxyProfileID: "m1", Generation: 3}},
 		counts: map[string]map[string]int{"pool1": map[string]int{"m1": 1, "m2": 0}},
 	}
-	health := &fakeHealth{states: map[string]HealthState{"m1": HealthDead, "m2": HealthHealthy}}
-	target := resolveTarget(t, testResolver(t, store, health, writer), "a")
+	target := resolveTarget(t, testResolver(t, store, writer), "a")
 	if target.Kind != KindPoolMember || target.MemberProfileID != "m2" {
 		t.Fatalf("unexpected target: %+v", target)
 	}
@@ -229,11 +219,10 @@ func TestResolvePoolReadOnlyDeadLeaseUnavailable(t *testing.T) {
 		members: map[string][]Member{"pool1": {
 			{PoolID: "pool1", ProfileID: "m1", Priority: 0, Weight: 1, Enabled: true},
 		}},
-		profiles: map[string]Profile{"m1": testProfile("m1", true, HealthHealthy)},
+		profiles: map[string]Profile{"m1": testProfile("m1", true, "failed")},
 		leases:   map[string]Lease{"a": {AccountID: "a", PoolID: "pool1", ProxyProfileID: "m1"}},
 	}
-	health := &fakeHealth{states: map[string]HealthState{"m1": HealthDead}}
-	target := resolveTarget(t, testResolver(t, store, health, nil), "a")
+	target := resolveTarget(t, testResolver(t, store, nil), "a")
 	if target.UnavailableCode != CodeProxyPoolUnavailable {
 		t.Fatalf("unexpected target: %+v", target)
 	}
@@ -249,12 +238,12 @@ func TestResolvePoolNoLeaseWriterInitial(t *testing.T) {
 			{PoolID: "pool1", ProfileID: "m2", Priority: 1, Weight: 1, Enabled: true},
 		}},
 		profiles: map[string]Profile{
-			"m1": testProfile("m1", true, HealthHealthy),
-			"m2": testProfile("m2", true, HealthHealthy),
+			"m1": testProfile("m1", true, "passed"),
+			"m2": testProfile("m2", true, "passed"),
 		},
 		counts: map[string]map[string]int{"pool1": map[string]int{"m1": 1, "m2": 0}},
 	}
-	target := resolveTarget(t, testResolver(t, store, nil, writer), "a")
+	target := resolveTarget(t, testResolver(t, store, writer), "a")
 	if target.Kind != KindPoolMember || target.MemberProfileID != "m2" {
 		t.Fatalf("unexpected target: %+v", target)
 	}
@@ -272,10 +261,10 @@ func TestResolvePoolNoAssignable(t *testing.T) {
 			{PoolID: "pool1", ProfileID: "m1", Priority: 0, Weight: 1, Enabled: true},
 		}},
 		profiles: map[string]Profile{
-			"m1": testProfile("m1", true, HealthDead),
+			"m1": testProfile("m1", true, "failed"),
 		},
 	}
-	target := resolveTarget(t, testResolver(t, store, nil, writer), "a")
+	target := resolveTarget(t, testResolver(t, store, writer), "a")
 	if target.UnavailableCode != CodeProxyPoolUnavailable {
 		t.Fatalf("unexpected target: %+v", target)
 	}
@@ -297,11 +286,11 @@ func TestResolveSourcePoolOverridesInstancePool(t *testing.T) {
 			{PoolID: "pool1", ProfileID: "m1", Priority: 0, Weight: 1, Enabled: true},
 		}},
 		profiles: map[string]Profile{
-			"m1": testProfile("m1", true, HealthHealthy),
+			"m1": testProfile("m1", true, "passed"),
 		},
 		leases: map[string]Lease{"src": {AccountID: "src", PoolID: "pool1", ProxyProfileID: "m1"}},
 	}
-	target := resolveTarget(t, testResolver(t, store, nil, nil), "inst")
+	target := resolveTarget(t, testResolver(t, store, nil), "inst")
 	if target.Kind != KindPoolMember || target.PoolID != "pool1" || target.MemberProfileID != "m1" {
 		t.Fatalf("unexpected target: %+v", target)
 	}
@@ -316,82 +305,12 @@ func TestResolveInstancePoolIgnored(t *testing.T) {
 		members: map[string][]Member{"pool1": {
 			{PoolID: "pool1", ProfileID: "m1", Priority: 0, Weight: 1, Enabled: true},
 		}},
-		profiles: map[string]Profile{"m1": testProfile("m1", true, HealthHealthy)},
+		profiles: map[string]Profile{"m1": testProfile("m1", true, "passed")},
 		leases:   map[string]Lease{"src": {AccountID: "src", PoolID: "pool1", ProxyProfileID: "m1"}},
 	}
-	target := resolveTarget(t, testResolver(t, store, nil, nil), "inst")
+	target := resolveTarget(t, testResolver(t, store, nil), "inst")
 	if target.Kind != KindDirect || target.URL != "" || !target.Available() {
 		t.Fatalf("unexpected target: %+v", target)
-	}
-}
-
-func TestResolveRedisHealthWinsOverPG(t *testing.T) {
-	store := &fakeStore{
-		bindings: map[string]AccountBinding{"a": {AccountID: "a", ConfiguredPoolID: "pool1"}},
-		pools:    map[string]Pool{"pool1": {ID: "pool1", Enabled: true, Strategy: "round_robin"}},
-		members: map[string][]Member{"pool1": {
-			{PoolID: "pool1", ProfileID: "m1", Priority: 0, Weight: 1, Enabled: true},
-		}},
-		profiles: map[string]Profile{"m1": testProfile("m1", true, HealthDead)},
-		leases:   map[string]Lease{"a": {AccountID: "a", PoolID: "pool1", ProxyProfileID: "m1"}},
-	}
-	health := &fakeHealth{states: map[string]HealthState{"m1": HealthHealthy}}
-	target := resolveTarget(t, testResolver(t, store, health, nil), "a")
-	if target.Kind != KindPoolMember || target.MemberProfileID != "m1" {
-		t.Fatalf("unexpected target: %+v", target)
-	}
-}
-
-func TestResolveHealthReadErrorFallsBackPG(t *testing.T) {
-	writer := &fakeWriter{next: "m2"}
-	store := &fakeStore{
-		bindings: map[string]AccountBinding{"a": {AccountID: "a", ConfiguredPoolID: "pool1"}},
-		pools:    map[string]Pool{"pool1": {ID: "pool1", Enabled: true, Strategy: "round_robin"}},
-		members: map[string][]Member{"pool1": {
-			{PoolID: "pool1", ProfileID: "m1", Priority: 0, Weight: 1, Enabled: true},
-			{PoolID: "pool1", ProfileID: "m2", Priority: 1, Weight: 1, Enabled: true},
-		}},
-		profiles: map[string]Profile{
-			"m1": testProfile("m1", true, HealthDead),
-			"m2": testProfile("m2", true, HealthHealthy),
-		},
-		leases: map[string]Lease{"a": {AccountID: "a", PoolID: "pool1", ProxyProfileID: "m1"}},
-	}
-	health := &fakeHealth{err: errors.New("redis down")}
-	target := resolveTarget(t, testResolver(t, store, health, writer), "a")
-	if target.Kind != KindPoolMember || target.MemberProfileID != "m2" {
-		t.Fatalf("unexpected target: %+v", target)
-	}
-}
-
-func TestCheckMemberHealthFastPath(t *testing.T) {
-	store := &fakeStore{profiles: map[string]Profile{
-		"m1": testProfile("m1", true, HealthDegraded),
-		"m2": testProfile("m2", true, HealthDead),
-	}}
-	resolver := testResolver(t, store, &fakeHealth{states: map[string]HealthState{"m1": HealthHealthy}}, nil)
-	state, source, err := resolver.CheckMemberHealth(context.Background(), "m1")
-	if err != nil || state != HealthHealthy || source != "redis" {
-		t.Fatalf("redis health = (%v, %q, %v)", state, source, err)
-	}
-	// Missing Redis key falls back to the PG profile row.
-	state, source, err = resolver.CheckMemberHealth(context.Background(), "m2")
-	if err != nil || state != HealthDead || source != "pg" {
-		t.Fatalf("pg fallback = (%v, %q, %v)", state, source, err)
-	}
-	// Deleted profile is dead (the full resolver then fail-closes).
-	state, source, err = resolver.CheckMemberHealth(context.Background(), "missing")
-	if err != nil || state != HealthDead || source != "pg" {
-		t.Fatalf("missing profile = (%v, %q, %v)", state, source, err)
-	}
-}
-
-func TestCheckMemberHealthRedisErrorFallsBackPG(t *testing.T) {
-	store := &fakeStore{profiles: map[string]Profile{"m1": testProfile("m1", true, HealthHealthy)}}
-	resolver := testResolver(t, store, &fakeHealth{err: errors.New("redis down")}, nil)
-	state, source, err := resolver.CheckMemberHealth(context.Background(), "m1")
-	if err != nil || state != HealthHealthy || source != "pg" {
-		t.Fatalf("fallback = (%v, %q, %v)", state, source, err)
 	}
 }
 
@@ -409,12 +328,12 @@ func TestSelectPoolMemberForWritePath(t *testing.T) {
 			"off": {{PoolID: "off", ProfileID: "m1", Priority: 0, Weight: 1, Enabled: true}},
 		},
 		profiles: map[string]Profile{
-			"m1": testProfile("m1", true, HealthDead),
-			"m2": testProfile("m2", true, HealthHealthy),
+			"m1": testProfile("m1", true, "failed"),
+			"m2": testProfile("m2", true, "passed"),
 		},
 		counts: map[string]map[string]int{"pool1": {"m2": 3}},
 	}
-	resolver := testResolver(t, store, nil, nil)
+	resolver := testResolver(t, store, nil)
 	selected, err := resolver.SelectPoolMember(context.Background(), "pool1")
 	if err != nil || selected != "m2" {
 		t.Fatalf("selected = (%q, %v), want m2", selected, err)
@@ -425,18 +344,18 @@ func TestSelectPoolMemberForWritePath(t *testing.T) {
 	emptyStore := &fakeStore{
 		pools:    map[string]Pool{"empty": {ID: "empty", Enabled: true}},
 		members:  map[string][]Member{"empty": {{PoolID: "empty", ProfileID: "m1", Enabled: true}}},
-		profiles: map[string]Profile{"m1": testProfile("m1", false, HealthHealthy)},
+		profiles: map[string]Profile{"m1": testProfile("m1", false, "passed")},
 	}
-	emptyResolver := testResolver(t, emptyStore, nil, nil)
+	emptyResolver := testResolver(t, emptyStore, nil)
 	if _, err := emptyResolver.SelectPoolMember(context.Background(), "empty"); !errors.Is(err, ErrPoolEmpty) {
 		t.Fatalf("structural empty error = %v", err)
 	}
 	allDeadStore := &fakeStore{
 		pools:    map[string]Pool{"dead": {ID: "dead", Enabled: true}},
 		members:  map[string][]Member{"dead": {{PoolID: "dead", ProfileID: "m1", Enabled: true}}},
-		profiles: map[string]Profile{"m1": testProfile("m1", true, HealthDead)},
+		profiles: map[string]Profile{"m1": testProfile("m1", true, "failed")},
 	}
-	allDeadResolver := testResolver(t, allDeadStore, nil, nil)
+	allDeadResolver := testResolver(t, allDeadStore, nil)
 	selected, err = allDeadResolver.SelectPoolMember(context.Background(), "dead")
 	if err != nil || selected != "" {
 		t.Fatalf("all-dead selection = (%q, %v), want empty/no error (create without lease)", selected, err)

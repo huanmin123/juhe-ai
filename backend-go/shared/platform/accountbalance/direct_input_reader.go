@@ -178,11 +178,11 @@ func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time)
 	var revision, dispatch int64
 	var schedulable, enabled sql.NullInt64
 	var next sql.NullString
-	var proxyPoolID, leaseMemberID, leaseType, leaseHost, leaseUser, leasePassword, leaseHealth sql.NullString
-	var leasePort, leaseStreak sql.NullInt64
+	var proxyPoolID, leaseMemberID, leaseType, leaseHost, leaseUser, leasePassword, leaseTestStatus sql.NullString
+	var leasePort sql.NullInt64
 	var poolEnabled, leaseEnabled, leaseMemberEnabled sql.NullBool
 	if err := rows.Scan(&id, &systemID, &revision, &dispatch, &provider, &status, &schedulable, &enabled, &configJSON, &next, &credentials, &fingerprint,
-		&proxyPoolID, &poolEnabled, &leaseMemberID, &leaseType, &leaseHost, &leasePort, &leaseUser, &leasePassword, &leaseEnabled, &leaseHealth, &leaseMemberEnabled, &leaseStreak); err != nil {
+		&proxyPoolID, &poolEnabled, &leaseMemberID, &leaseType, &leaseHost, &leasePort, &leaseUser, &leasePassword, &leaseEnabled, &leaseTestStatus, &leaseMemberEnabled); err != nil {
 		return Candidate{}, fmt.Errorf("解码 J2 PG 候选失败: %w", err)
 	}
 	if !id.Valid || !systemID.Valid || !credentials.Valid {
@@ -229,8 +229,7 @@ func (r *PostgresDirectInputReader) scanCandidate(rows *sql.Rows, now time.Time)
 		}
 		if !leaseEnabled.Valid || !leaseEnabled.Bool ||
 			!leaseMemberEnabled.Valid || !leaseMemberEnabled.Bool ||
-			!leaseStreak.Valid || leaseStreak.Int64 >= 3 ||
-			strings.EqualFold(strings.TrimSpace(leaseHealth.String), "dead") {
+			strings.EqualFold(strings.TrimSpace(leaseTestStatus.String), "failed") {
 			return Candidate{}, fmt.Errorf("J2 account=%s 代理池成员不可分配", id.String)
 		}
 		candidate.ProxyPoolID = strings.TrimSpace(proxyPoolID.String)
@@ -311,7 +310,7 @@ func j2CandidateSQL(kind candidateReadKind) string {
 	// COALESCE(connection_driver_code,'')（revision 45 起替代 vendor_code，值恒等），
 	// 与 jobs cmd 侧 balanceDetectRuntime 同口径；真实厂商账户恒非空。
 	return `SELECT a.id,a.system_account_id,a.config_revision,a.dispatch_revision,COALESCE(a.connection_driver_code,''),a.status,a.schedulable,a.balance_query_enabled,a.balance_query_config_json,a.balance_query_next_refresh_at,a.credentials_encrypted,a.credential_fingerprint,
-		COALESCE(a.proxy_pool_id,''),pool.enabled,lease.proxy_profile_id,lease_profile.type,lease_profile.host,lease_profile.port,lease_profile.username,lease_profile.password_encrypted,lease_profile.enabled,COALESCE(lease_profile.pool_health_status,'unknown'),lease_member.enabled,lease_profile.pool_health_failure_streak
+		COALESCE(a.proxy_pool_id,''),pool.enabled,lease.proxy_profile_id,lease_profile.type,lease_profile.host,lease_profile.port,lease_profile.username,lease_profile.password_encrypted,lease_profile.enabled,lease_profile.test_status,lease_member.enabled
 		FROM juhe_business.accounts a
 		LEFT JOIN juhe_business.proxy_pools pool ON pool.id=a.proxy_pool_id
 		LEFT JOIN juhe_business.account_proxy_leases lease ON lease.account_id=a.id AND lease.pool_id=a.proxy_pool_id

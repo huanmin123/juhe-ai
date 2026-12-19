@@ -61,7 +61,7 @@ func RunQuizDiagnosis(ctx context.Context, input Suite, timeout time.Duration) (
 		return QuizDiagnosis{}, errors.New("J3b quiz diagnosis requires exactly one question")
 	}
 	question := input.QuizQuestions[0]
-	_, stream, err := input.probeMode()
+	quizMode, err := input.quizMode()
 	if err != nil {
 		return QuizDiagnosis{}, err
 	}
@@ -69,13 +69,9 @@ func RunQuizDiagnosis(ctx context.Context, input Suite, timeout time.Duration) (
 	if upstreamProtocol == "" {
 		upstreamProtocol = input.Protocol
 	}
-	upstreamMode := strings.TrimSpace(input.UpstreamEndpointMode)
-	if upstreamMode == "" {
-		upstreamMode = modelcheckprotocol.EndpointModeForProtocol(upstreamProtocol, stream)
-	}
 	run, familyTerminal := input.familyRunner(timeout)
 	var latencyMs int64
-	answerRequest, answerErr := input.tunedBasic(input.Model, question.Question, upstreamMode, stream, quizMaxOutputTokens, 0)
+	answerRequest, answerErr := input.tunedBasic(input.Model, question.Question, quizMode, false, quizMaxOutputTokens, 0)
 	if answerErr != nil {
 		return QuizDiagnosis{}, answerErr
 	}
@@ -97,7 +93,7 @@ func RunQuizDiagnosis(ctx context.Context, input Suite, timeout time.Duration) (
 		}
 		return quizDiagnosisRequestFailed(answerResult, latencyMs), nil
 	}
-	gradeRequest, gradeErr := input.quizDiagnosisRequest(question, answerResult.Output, upstreamProtocol, upstreamMode, stream)
+	gradeRequest, gradeErr := input.quizDiagnosisRequest(question, answerResult.Output, upstreamProtocol, quizMode, false)
 	if gradeErr != nil {
 		return QuizDiagnosis{}, gradeErr
 	}

@@ -528,8 +528,6 @@ export interface ProxyProfileMutationResult {
 // 代理池（代理池设计 §4.1/§8.1）：管理面列表项与详情成员契约。
 export type ProxyPoolStrategy = 'round_robin' | 'weighted'
 
-export type ProxyPoolHealthStatus = 'healthy' | 'degraded' | 'dead' | 'unknown' | string
-
 export interface ProxyPoolSummary {
   id: string
   name: string
@@ -558,9 +556,6 @@ export interface ProxyPoolMemberDetail {
   testStatus: string
   lastTestedAt?: string
   latencyMs?: number
-  poolHealthStatus: ProxyPoolHealthStatus
-  poolHealthFailureStreak: number
-  poolHealthCheckedAt?: string
   priority: number
   weight: number
   memberEnabled: boolean

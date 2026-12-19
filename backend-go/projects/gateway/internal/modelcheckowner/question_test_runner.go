@@ -108,8 +108,10 @@ func (r *questionTestRunner) loadTimeoutPolicy(ctx context.Context) (modelcheckp
 // Prepare 直接拦截（"account id is required"），故回退链与运行链逐字段对齐。
 func (r *questionTestRunner) suiteFor(target Target, input modelcheckquestionbank.TestQuestionInput, policy modelcheckprobe.TimeoutPolicy) modelcheckprobe.Suite {
 	probeModel := target.UpstreamModel
-	// 固定流式契约（设计 §4.1）：Target.EndpointMode 恒为派生流式形态，
-	// 非流式回落删除；UpstreamEndpointMode 空值由套件按上游协议派生流式形态。
+	// 双形态契约（设计 §4.1）：Target.EndpointMode 保留派生流式基准形态，
+	// UpstreamEndpointMode 空值由套件按上游协议派生流式形态；题库两跳由套件
+	// 按 upstreamProtocol 派生非流式 JSON 形态，并在每次派发时用实际请求
+	// EndpointMode 覆写 Capability.UpstreamEndpointMode（见 Suite.execute）。
 	upstreamEndpointMode := target.UpstreamEndpointMode
 	credentialSourceID := target.CredentialSourceAccountID
 	if credentialSourceID == "" {

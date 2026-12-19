@@ -49,8 +49,7 @@ const w9fBrokenSchema = `
 		id TEXT PRIMARY KEY, description TEXT, name TEXT NOT NULL, type TEXT NOT NULL, host TEXT NOT NULL,
 		port TEXT NOT NULL, username TEXT, password_encrypted TEXT, enabled BOOLEAN NOT NULL DEFAULT true,
 		test_status TEXT NOT NULL DEFAULT 'unknown', latency_ms INTEGER,
-		outbound_ip TEXT, outbound_region TEXT, last_test_message TEXT, last_tested_at TIMESTAMPTZ, updated_at TIMESTAMPTZ,
-		pool_health_status TEXT, pool_health_failure_streak INTEGER NOT NULL DEFAULT 0);
+		outbound_ip TEXT, outbound_region TEXT, last_test_message TEXT, last_tested_at TIMESTAMPTZ, updated_at TIMESTAMPTZ);
 	CREATE TABLE juhe_business.proxy_pools (
 		id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT true, updated_at TIMESTAMPTZ);
 	CREATE TABLE juhe_business.proxy_pool_members (

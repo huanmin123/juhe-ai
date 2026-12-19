@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/directproxymigration"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/poolhealthretirement"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 )
 
@@ -100,6 +101,26 @@ func TestPrintDestructiveTargetsIncludesRevision51Targets(t *testing.T) {
 		want := target.Schema + " " + target.Table + " " + target.Column + "\n"
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("revision 51 步骤目标 %s 未出现在输出中:\n%s", strings.TrimSpace(want), stdout)
+		}
+	}
+}
+
+// 步骤型 DROP 披露：revision 52 的逐列目标由 poolhealthretirement 包导出
+//（proxy_profiles 三条池健康投影列），步骤注册动态引用该导出值，print 必须
+// 合并输出（否则发布窗定向备份枚举不到池健康列而零备份放行）。
+func TestPrintDestructiveTargetsIncludesRevision52Targets(t *testing.T) {
+	stdout, _ := bdCaptureOutput(t, func() {
+		if code := runPrintDestructiveTargetsCommand(nil); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+	})
+	if len(poolhealthretirement.DestructiveTargets) != 3 {
+		t.Fatalf("poolhealthretirement.DestructiveTargets 数 = %d, want 3", len(poolhealthretirement.DestructiveTargets))
+	}
+	for _, target := range poolhealthretirement.DestructiveTargets {
+		want := target.Schema + " " + target.Table + " " + target.Column + "\n"
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("revision 52 步骤目标 %s 未出现在输出中:\n%s", strings.TrimSpace(want), stdout)
 		}
 	}
 }

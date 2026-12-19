@@ -121,6 +121,7 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	// 请求时健康门/租约修复。无池绑定（直连）账户的代理字段恒空。
 	effectiveProxyPoolID := row.effectiveProxyPoolID()
 	proxyProfileID := ""
+	proxyMemberAssignable := false
 	var proxyPoolID, proxyMemberProfileID *string
 	var proxyProfile chainProxyProfileResolution
 	if effectiveProxyPoolID != "" {
@@ -143,6 +144,7 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 				memberID = target.ProfileID
 			}
 			proxyMemberProfileID = &memberID
+			proxyMemberAssignable = true
 			proxyURL := target.URL
 			proxyProfile = chainProxyProfileResolution{proxyURL: &proxyURL}
 		}
@@ -272,6 +274,7 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		ProxyPoolID:                      proxyPoolID,
 		ProxyMemberProfileID:             proxyMemberProfileID,
 		ProxyURL:                         proxyProfile.proxyURL,
+		ProxyMemberAssignable:            proxyMemberAssignable,
 		ProxyProfileUnavailable:          proxyProfile.unavailable,
 		ProxyProfileErrorMessage:         proxyProfile.errorMessage,
 		CooldownUntil:                    cooldownUntil,

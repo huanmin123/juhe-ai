@@ -18,7 +18,7 @@ func w13g2McResolveFixture(t *testing.T, db *sql.DB, secret string) *BusinessTar
 			t.Fatal(err)
 		}
 	}
-	envelope := testCredentialEnvelope(t, secret, `{"api_key":"key-1","supported_endpoint_modes":["responses_sse"]}`)
+	envelope := testCredentialEnvelope(t, secret, `{"api_key":"key-1","supported_endpoint_modes":["responses_sse","responses_json"]}`)
 	for _, stmt := range []string{
 		// v16 契约：探针身份 = (connection_driver_code, 健康检查连接 preset)，base_url/
 		// 启停在 account_connections。

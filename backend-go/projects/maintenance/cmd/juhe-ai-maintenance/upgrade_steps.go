@@ -1,4 +1,4 @@
-// `maintenance upgrade` 的 32 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
+// `maintenance upgrade` 的 33 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
 // 每个步骤的 Apply 复用既有一次性命令的内部函数（单一实现），stdout/stderr
 // 经 CaptureOutput 捕获后进 detail_json；Check 与 Verify 同源（本文件每个
 // 步骤的 check 闭包同时作为 Satisfied 与 Verify 的实现）。
@@ -61,6 +61,15 @@
 // trusted_comparison_enabled / trusted_comparison_available（内联列 CHECK 随列
 // 删）；model_check_runs.profile 保留作历史判别列（新运行写 'standard'）。
 // 无数据迁移（历史 JSON 原样保留）；DROP 不可回滚，执行前必须完成可恢复备份。
+// revision 52（proxy-pool-health-retirement，2026-12-19 独立池健康探测退役
+// 裁决）是独立池健康探测退役收口：单事务先重装 fresh 单源文本
+// proxy-pool-dirty-triggers（触发器改 AFTER UPDATE OF name, type, enabled,
+// test_status，函数在 ROW(name,type,enabled) 变化或 OLD/NEW test_status 的
+// failed 布尔跃迁时按 proxy_pool_members 关联账户标脏），随后 DROP
+// idx_proxy_profiles_pool_health_due 与 proxy_profiles 三条池健康投影列；
+// Preflight 只读统计 failed 档案/涉及池数与全成员不可分配启用池及其绑定账户
+// 数（统计不阻断、查询错误 fail-closed）。DROP 不可回滚，执行前必须完成
+// 定向/全量备份。
 package main
 
 import (
@@ -86,6 +95,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/directproxymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/groupspolicymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/keyipmigration"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/poolhealthretirement"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/upgradepipeline"
 )
@@ -4460,6 +4470,68 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 				}
 				defer db.Close()
 				return directproxymigration.Rev51Verify(ctx, db)
+			},
+		},
+		{
+			// 独立池健康探测退役（2026-12-19 用户裁决「代理池不应该有自己的
+			// 检查，有代理检查就够了」）：删除 proxy_profiles 三条池健康投影列
+			// 与到期索引，代理检测统一门（可分配 = 成员启用 + 代理启用 +
+			// test_status IS DISTINCT FROM 'failed'）。Destructive=true +
+			// RequiredBeforeStartup=true：DROP COLUMN 不可回滚，且新二进制按
+			// 新谓词消费 test_status、旧二进制删列后因 contracts v37 列清单
+			// fail-fast——两向都强制先 upgrade 后换二进制（停写窗口 + 定向/
+			// 全量备份）。单事务先重装 fresh 单源文本 proxy-pool-dirty-triggers
+			// 再 DROP（删除列时旧触发器不再引用待删列），失败整体回滚。
+			// Preflight 只读统计 failed 档案/涉及池数与全成员不可分配启用池及
+			// 其绑定账户数：统计不阻断（failed 不可分配为用户已确认语义），
+			// 查询错误 fail-closed。
+			Revision: poolhealthretirement.Revision52, ID: poolhealthretirement.StepID52,
+			Title:                 poolhealthretirement.StepTitle52,
+			Target:                upgradepipeline.TargetPrimary,
+			Destructive:           true,
+			RequiredBeforeStartup: true,
+			ImplVersion:           poolhealthretirement.ImplVersion,
+			DestructiveTargets:    poolhealthretirement.DestructiveTargets,
+			Preflight: func(ctx context.Context, _ upgradepipeline.Env) error {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				report, preflightErr := poolhealthretirement.Rev52Preflight(ctx, db)
+				fmt.Fprintf(os.Stderr, "%s\n", report.FormatReport())
+				return preflightErr
+			},
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return false, err
+				}
+				defer db.Close()
+				return poolhealthretirement.Rev52Satisfied(ctx, db)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return nil, err
+				}
+				defer db.Close()
+				result, applyErr := poolhealthretirement.Rev52Apply(ctx, db)
+				detail := upgradepipeline.Detail(result.Detail())
+				if applyErr != nil {
+					return detail, applyErr
+				}
+				fmt.Fprintf(os.Stderr, "revision 52 代理池健康探测退役：到期索引与池健康三列已清理（DROP 语句执行 %d 条），dirty 触发器已重装\n",
+					result.ColumnsDropped)
+				return detail, nil
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				return poolhealthretirement.Rev52Verify(ctx, db)
 			},
 		},
 	}

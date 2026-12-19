@@ -61,8 +61,8 @@ func TestBuildBasePayloadPoolPendingAssignment(t *testing.T) {
 	}
 }
 
-// TestBuildBasePayloadPoolWithHealthyLease 覆盖健康租约：member 字段族齐写且
-// 不标记不可用。
+// TestBuildBasePayloadPoolWithHealthyLease 覆盖可分配租约（代理检测非
+// failed）：member 字段族齐写且不标记不可用。
 func TestBuildBasePayloadPoolWithHealthyLease(t *testing.T) {
 	row := poolBoundRow()
 	row.leaseMemberProfileID = mustNullString("member-9")
@@ -70,7 +70,7 @@ func TestBuildBasePayloadPoolWithHealthyLease(t *testing.T) {
 	row.leaseMemberProfileType = mustNullString("socks5")
 	row.leaseMemberProfileEnabled = true
 	row.leaseMemberEnabled = true
-	row.leaseMemberPoolHealthStatus = mustNullString("healthy")
+	row.leaseMemberTestStatus = mustNullString("passed")
 	payload := buildBasePayload(row, nil, nil)
 	if payload["proxyMemberProfileId"] != "member-9" || payload["proxyMemberProfileName"] != "成员代理9" ||
 		payload["proxyMemberProfileType"] != "socks5" || payload["proxyMemberProfileEnabled"] != true {
@@ -106,7 +106,7 @@ func TestBuildBasePayloadPoolUnavailableStates(t *testing.T) {
 			mutate: func(row managementRow) managementRow {
 				row = memberUnavailableRow()
 				row.proxyPoolEnabled = false
-				row.leaseMemberPoolHealthStatus = mustNullString("dead")
+				row.leaseMemberTestStatus = mustNullString("failed")
 				return row
 			},
 			wantMessage: "代理池「出口池A」已停用",
@@ -124,16 +124,16 @@ func TestBuildBasePayloadPoolUnavailableStates(t *testing.T) {
 			mutate: func(row managementRow) managementRow {
 				row = memberUnavailableRow()
 				row.proxyPoolAssignableMemberCount = mustNullInt64(0)
-				row.leaseMemberPoolHealthStatus = mustNullString("dead")
+				row.leaseMemberTestStatus = mustNullString("failed")
 				return row
 			},
 			wantMessage: "代理池「出口池A」无可用成员",
 		},
 		{
-			name: "健康 dead 成员",
+			name: "代理检测 failed 成员",
 			mutate: func(row managementRow) managementRow {
 				row = memberUnavailableRow()
-				row.leaseMemberPoolHealthStatus = mustNullString("dead")
+				row.leaseMemberTestStatus = mustNullString("failed")
 				return row
 			},
 			wantMessage: "代理池「出口池A」当前成员不可用，将在下次请求重新分配",
@@ -157,20 +157,19 @@ func TestBuildBasePayloadPoolUnavailableStates(t *testing.T) {
 			wantMessage: "代理池「出口池A」当前成员不可用，将在下次请求重新分配",
 		},
 		{
-			name: "连续失败 streak 达阈值",
+			name: "代理检测 warning 仍可分配",
 			mutate: func(row managementRow) managementRow {
 				row = memberUnavailableRow()
-				row.leaseMemberPoolHealthStatus = mustNullString("healthy")
-				row.leaseMemberPoolHealthStreak = mustNullInt64(3)
+				row.leaseMemberTestStatus = mustNullString("warning")
 				return row
 			},
-			wantMessage: "代理池「出口池A」当前成员不可用，将在下次请求重新分配",
+			wantMessage: "",
 		},
 		{
-			name: "健康 NULL 按 unknown（可分配）",
+			name: "test_status NULL 按可分配",
 			mutate: func(row managementRow) managementRow {
 				row = memberUnavailableRow()
-				row.leaseMemberPoolHealthStatus = sql.NullString{}
+				row.leaseMemberTestStatus = sql.NullString{}
 				return row
 			},
 			wantMessage: "",
@@ -182,7 +181,7 @@ func TestBuildBasePayloadPoolUnavailableStates(t *testing.T) {
 			unavailable, exists := payload["proxyProfileUnavailable"]
 			if tc.wantMessage == "" {
 				if exists {
-					t.Fatalf("健康 NULL 按 unknown 不得标记不可用: %v", payload)
+					t.Fatalf("test_status NULL/非 failed 不得标记不可用: %v", payload)
 				}
 				return
 			}
@@ -246,11 +245,11 @@ func TestManagementPageSQLProxyPoolConstruction(t *testing.T) {
 		"AS lease_member_profile_type",
 		"AS lease_member_profile_enabled",
 		"AS lease_member_enabled",
-		"AS lease_member_pool_health_status",
+		"AS lease_member_test_status",
 		"assignable_members.enabled = TRUE",
 		"assignable_profiles.enabled = TRUE",
 		"assignable_pools.enabled = TRUE",
-		"COALESCE(assignable_profiles.pool_health_status, 'unknown') <> 'dead'",
+		"COALESCE(assignable_profiles.test_status, 'unknown') <> 'failed'",
 	}
 	for _, needle := range needles {
 		if !strings.Contains(sql, needle) {

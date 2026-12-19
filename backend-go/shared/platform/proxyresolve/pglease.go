@@ -122,23 +122,21 @@ FOR UPDATE`, accountID).Scan(&id, &currentPoolID)
 
 func ensureMemberAssignable(ctx context.Context, tx *sql.Tx, poolID, profileID string) error {
 	var memberEnabled, profileEnabled bool
-	var health string
-	var streak int
+	var testStatus string
 	err := tx.QueryRowContext(ctx, `SELECT member.enabled, profile.enabled,
-       COALESCE(profile.pool_health_status, 'unknown'), profile.pool_health_failure_streak
+       COALESCE(profile.test_status, 'unknown')
 FROM juhe_business.proxy_pool_members member
 JOIN juhe_business.proxy_profiles profile ON profile.id = member.proxy_profile_id
 WHERE member.pool_id = $1 AND member.proxy_profile_id = $2
-FOR UPDATE OF member, profile`, poolID, profileID).Scan(&memberEnabled, &profileEnabled, &health, &streak)
+FOR UPDATE OF member, profile`, poolID, profileID).Scan(&memberEnabled, &profileEnabled, &testStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: 池成员不存在", ErrMemberUnavailable)
 	}
 	if err != nil {
 		return fmt.Errorf("lock proxy pool member: %w", err)
 	}
-	if !memberEnabled || !profileEnabled || HealthState(strings.TrimSpace(health)) == HealthDead ||
-		streak >= deadFailureStreak {
-		return fmt.Errorf("%w: 池成员已停用或健康不可用", ErrMemberUnavailable)
+	if !memberEnabled || !profileEnabled || strings.TrimSpace(testStatus) == "failed" {
+		return fmt.Errorf("%w: 池成员已停用或代理检测失败", ErrMemberUnavailable)
 	}
 	return nil
 }

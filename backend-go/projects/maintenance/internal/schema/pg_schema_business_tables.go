@@ -188,9 +188,6 @@ var postgresSchemaBusinessTables = []PGStatement{
       outbound_region text,
       last_test_message text,
       last_tested_at timestamptz,
-      pool_health_status text CHECK (pool_health_status IS NULL OR pool_health_status IN ('healthy','degraded','dead','unknown')),
-      pool_health_failure_streak integer NOT NULL DEFAULT 0,
-      pool_health_checked_at timestamptz,
       created_at timestamptz NOT NULL,
       updated_at timestamptz NOT NULL
     )`,
@@ -1943,23 +1940,6 @@ $$`,
 		SQL:        `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS proxy_pool_id text REFERENCES proxy_pools(id) ON DELETE RESTRICT`,
 	},
 	{
-		// 池健康投影列（代理池设计 §7.2）：PG 是持久事实源，Redis 成员健康键
-		// 是请求时快速投影。三列均为加法列，存量行取 NULL/0。
-		SchemaName: "juhe_business",
-		Source:     "proxy-profile-pool-health-status-pg-column",
-		SQL:        `ALTER TABLE proxy_profiles ADD COLUMN IF NOT EXISTS pool_health_status text CHECK (pool_health_status IS NULL OR pool_health_status IN ('healthy', 'degraded', 'dead', 'unknown'))`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "proxy-profile-pool-health-streak-pg-column",
-		SQL:        `ALTER TABLE proxy_profiles ADD COLUMN IF NOT EXISTS pool_health_failure_streak integer NOT NULL DEFAULT 0`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "proxy-profile-pool-health-checked-at-pg-column",
-		SQL:        `ALTER TABLE proxy_profiles ADD COLUMN IF NOT EXISTS pool_health_checked_at timestamptz`,
-	},
-	{
 		// 时间计划闸门（时间计划闸门与账户状态解耦设计 §3.1）：accounts
 		// availability_schedule_gate 列的存量库守卫，模式同上。三态
 		// NULL=无计划 / 1=时段内 / 0=时段外；存量行保持 NULL（等价「无计划」），
@@ -2611,10 +2591,12 @@ DROP FUNCTION IF EXISTS juhe_business.account_list_availability_mark_dirty_proxy
 			dirtyTriggersShapeGuardTail,
 	},
 	{
-		// 代理池投影 dirty 扇出（代理池设计 §4.5）：池/成员/租约/代理展示列
-		// 变化按绑定账户标脏；pool_health_status 只在进入/离开 dead 时标脏，
-		// 不按 test_status/latency/last_tested_at/pool_health_checked_at 高频
-		// churn。所有函数都汇聚到 account_list_availability_mark_dirty_accounts，
+		// 代理池投影 dirty 扇出（代理池设计 §4.5；独立池健康探测退役后统一
+		// 消费代理检测 test_status）：池/成员/租约/代理配置列变化按绑定账户
+		// 标脏；test_status 只在进入/离开 failed 的布尔跃迁时标脏（J3a 任一
+		// vendor 目标失败即整体 failed、跨池排除），不按
+		// latency/last_tested_at 或 passed↔warning↔unknown 高频 churn。
+		// 所有函数都汇聚到 account_list_availability_mark_dirty_accounts，
 		// 共用 advisory 锁与有界等待。
 		SchemaName: "juhe_business",
 		Source:     "proxy-pool-dirty-triggers",
@@ -2698,7 +2680,7 @@ BEGIN
     RETURN NULL;
   END IF;
   IF ROW(NEW.name, NEW.type, NEW.enabled) IS NOT DISTINCT FROM ROW(OLD.name, OLD.type, OLD.enabled)
-     AND ((OLD.pool_health_status IS NOT DISTINCT FROM 'dead') IS NOT DISTINCT FROM (NEW.pool_health_status IS NOT DISTINCT FROM 'dead')) THEN
+     AND ((OLD.test_status = 'failed') IS NOT DISTINCT FROM (NEW.test_status = 'failed')) THEN
     RETURN NULL;
   END IF;
   PERFORM juhe_business.account_list_availability_mark_dirty_accounts(ARRAY(
@@ -2724,7 +2706,7 @@ AFTER INSERT OR UPDATE OR DELETE ON account_proxy_leases
 FOR EACH ROW EXECUTE FUNCTION account_list_availability_account_proxy_lease_dirty_trigger();
 DROP TRIGGER IF EXISTS account_list_availability_proxy_profiles ON proxy_profiles;
 CREATE TRIGGER account_list_availability_proxy_profiles
-AFTER UPDATE OF name, type, enabled, pool_health_status ON proxy_profiles
+AFTER UPDATE OF name, type, enabled, test_status ON proxy_profiles
 FOR EACH ROW EXECUTE FUNCTION account_list_availability_proxy_profile_dirty_trigger();
 `,
 	},

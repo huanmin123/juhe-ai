@@ -23,8 +23,6 @@ function formWithMember(): ProxyPoolFormState {
     testStatus: 'passed',
     weight: 1,
     memberEnabled: true,
-    poolHealthStatus: 'unknown',
-    poolHealthFailureStreak: 0,
     leaseCount: 0,
     assignable: true
   })

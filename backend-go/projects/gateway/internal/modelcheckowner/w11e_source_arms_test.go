@@ -39,7 +39,7 @@ func w11eOpenBusinessDB(t *testing.T) *sql.DB {
 // exact 锚点。
 func w11eSeedAccount(t *testing.T, db *sql.DB, id string) string {
 	t.Helper()
-	envelope := testCredentialEnvelope(t, "secret", fmt.Sprintf(`{"api_key":"key-%s","supported_endpoint_modes":["responses_sse"]}`, id))
+	envelope := testCredentialEnvelope(t, "secret", fmt.Sprintf(`{"api_key":"key-%s","supported_endpoint_modes":["responses_sse","responses_json"]}`, id))
 	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1) ON CONFLICT DO NOTHING`); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func w11eAccountField(t *testing.T, db *sql.DB, column string) any {
 func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 	db := w11eOpenBusinessDB(t)
 	envelope := w11eSeedAccount(t, db, "seed-acct")
-	sourceEnvelope := testCredentialEnvelope(t, "secret", `{"api_key":"source-key","supported_endpoint_modes":["responses_sse"]}`)
+	sourceEnvelope := testCredentialEnvelope(t, "secret", `{"api_key":"source-key","supported_endpoint_modes":["responses_sse","responses_json"]}`)
 	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,authorization_instance_source_account_id,name) VALUES ('acct-auth','sys-1','gpt','api_key',3,6,'active', 1,'responses_sse','conn-acct-auth',?,'grant-1','source-1','Authorized')`, envelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-auth','acct-auth','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	w11eExec(t, db, `INSERT INTO group_accounts(account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('acct-auth','sys-1','group-1','grant-1', 1)`)

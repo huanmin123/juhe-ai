@@ -36,8 +36,8 @@ const modelCheckStageConcurrency = 4
 //	停止派发未开始的族，已派发项跑完并保留证据，题库（阶段 3）不派发。
 //	阶段 3：题库（若配置）。
 //
-// 项记录按 kind 稳定排序返回，与执行顺序解耦。检测固定以账户协议的流式
-// （SSE）形态执行（EndpointMode 必须是流式形态），不再有任何 JSON 执行路径。
+// 项记录按 kind 稳定排序返回，与执行顺序解耦。题库两跳以同协议派生非流式
+// （JSON）形态执行，核心/辅助探针固定以派生流式（SSE）形态执行（设计 §4.1/§5.7）。
 type Suite struct {
 	Endpoint     string
 	ProviderCode string
@@ -54,11 +54,13 @@ type Suite struct {
 	ModelMappingApplied bool
 	Protocol            modelcheckprotocol.Protocol
 	UpstreamProtocol    modelcheckprotocol.Protocol
-	// EndpointMode 必须是 Protocol 的流式（SSE）形态（EndpointModeIsStreaming
-	// 为真），非法输入在构造任何请求前直接报错（设计 §4.1 固定流式）。
+	// EndpointMode 必须是 Protocol 的流式（SSE）基础形态（EndpointModeIsStreaming
+	// 为真），非法输入在构造任何请求前直接报错（设计 §4.1）；题库两跳由
+	// quizMode() 另行派生同协议的非流式（JSON）形态。
 	EndpointMode string
-	// UpstreamEndpointMode 决定实际请求形态：为空时按 UpstreamProtocol 派生
-	// 流式形态；非空时必须等于 EndpointMode 的流式形态，否则报错。
+	// UpstreamEndpointMode 基础流式形态：为空时按 UpstreamProtocol 派生流式
+	// 形态；非空时必须等于 EndpointMode 的流式形态，否则报错；题库两跳不沿用
+	// 该字段，固定按 UpstreamProtocol 派生非流式形态。
 	UpstreamEndpointMode   string
 	SupportedEndpointModes []string
 	// SupportedModels restricts family-wide diagnostic requests to models the
@@ -302,13 +304,25 @@ func (s Suite) execute(ctx context.Context, request Request, timeout time.Durati
 		request.RequestModel = s.RequestModel
 		request.ModelMappingApplied = s.ModelMappingApplied
 	}
-	_, stream, err := s.probeMode()
+	_, defaultStream, err := s.probeMode()
 	if err != nil {
 		return Result{}, err
+	}
+	requestMode := strings.TrimSpace(request.EndpointMode)
+	// Each request drives its own non-streaming/streaming execution shape:
+	// auxiliary probes carry the derived streaming mode, question-bank hops carry
+	// the derived JSON mode. Capability.UpstreamEndpointMode follows the actual
+	// request shape so key-model hashing/circuit keys match what is sent.
+	stream := defaultStream
+	if requestMode != "" {
+		stream = modelcheckprotocol.EndpointModeIsStreaming(requestMode)
 	}
 	options := s.options(s.Endpoint, s.Headers, timeout)
 	options.Client = s.Client
 	options.Stream = stream
+	if requestMode != "" {
+		options.Capability.UpstreamEndpointMode = requestMode
+	}
 	itemKey := request.ItemKey
 	hooksEnabled := itemKey != "" && (s.OnProbeStarted != nil || s.OnProbeCompleted != nil)
 	var hook ProbeHook
@@ -417,9 +431,40 @@ func (s Suite) probeMode() (string, bool, error) {
 	return mode, true, nil
 }
 
-// upstreamRequestMode 返回辅助族与题库的实际请求形态：UpstreamEndpointMode
-// 优先（probeMode 已保证它为空或等于流式形态），为空时按上游协议派生流式
-// 形态（上游协议与套件协议不同族时由此对齐）。
+// quizMode validates the suite's streaming base shape and returns the derived
+// non-streaming (JSON) endpoint mode used by question-bank answer/judge hops
+// and the single-question diagnosis runner (设计 §4.1/§5.7). The account's
+// SupportedEndpointModes must include the derived JSON mode when declared.
+func (s Suite) quizMode() (string, error) {
+	if _, _, err := s.probeMode(); err != nil {
+		return "", err
+	}
+	protocol := s.UpstreamProtocol
+	if protocol == "" {
+		protocol = s.Protocol
+	}
+	mode := modelcheckprotocol.EndpointModeForProtocol(protocol, false)
+	if mode == "" || !modelcheckprotocol.EndpointModeMatchesProtocol(protocol, mode) {
+		return "", fmt.Errorf("J3b suite quiz endpoint mode is unavailable for protocol %q", protocol)
+	}
+	if len(s.SupportedEndpointModes) > 0 {
+		found := false
+		for _, candidate := range s.SupportedEndpointModes {
+			if strings.TrimSpace(candidate) == mode {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", fmt.Errorf("J3b suite quiz endpoint mode %q is not enabled by account", mode)
+		}
+	}
+	return mode, nil
+}
+
+// upstreamRequestMode 返回辅助族的实际请求形态：UpstreamEndpointMode 优先
+// （probeMode 已保证它为空或等于流式形态），为空时按上游协议派生流式形态
+// （上游协议与套件协议不同族时由此对齐）。
 func (s Suite) upstreamRequestMode() (string, bool, error) {
 	_, stream, err := s.probeMode()
 	if err != nil {

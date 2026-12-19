@@ -57,8 +57,7 @@ CREATE TABLE IF NOT EXISTS juhe_business.proxy_profiles (
   username TEXT,
   password_encrypted TEXT,
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
-  pool_health_status TEXT,
-  pool_health_failure_streak INTEGER NOT NULL DEFAULT 0
+  test_status TEXT NOT NULL DEFAULT 'unknown'
 );
 CREATE TABLE IF NOT EXISTS juhe_business.proxy_pools (
   id TEXT PRIMARY KEY,

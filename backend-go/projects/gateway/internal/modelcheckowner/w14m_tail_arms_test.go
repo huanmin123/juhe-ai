@@ -578,7 +578,7 @@ func w14mSchedulerBusinessDDL(t *testing.T) []string {
 func TestW14MBusinessSchedulerArms(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`)
+	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json"]}`)
 
 	t.Run("healthRetryEnsureError", func(t *testing.T) {
 		business, fp := w14mFailDB(t, w14mSchedulerBusinessDDL(t))

@@ -54,8 +54,9 @@ func standardOutputForProbe(body []byte) string {
 	return "OK-MODEL-CHECK"
 }
 
-// standardSuiteServer 返回按出站协议形态（SSE）回放正确输出的目标服务器：
-// responses/chat/messages/gemini 四个流式形态各按其终态事件契约封装输出。
+// standardSuiteServer 返回按出站协议形态回放正确输出的目标服务器：辅助探针
+// 走 responses/chat/messages/gemini 四个流式形态（SSE 终态事件契约），题库
+// 两跳走同协议非流式 JSON 形态（stream=false / Gemini :generateContent）。
 func standardSuiteServer(t *testing.T, model string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,17 +66,38 @@ func standardSuiteServer(t *testing.T, model string) *httptest.Server {
 			return
 		}
 		output := standardOutputForProbe(body)
-		w.Header().Set("Content-Type", "text/event-stream")
+		streaming := strings.Contains(string(body), `"stream":true`) || strings.Contains(r.URL.Path, "streamGenerateContent")
+		if streaming {
+			w.Header().Set("Content-Type", "text/event-stream")
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		encodedOutput := mustJSONText(t, output)
+		encodedModel := mustJSONText(t, model)
 		switch {
 		case strings.Contains(r.URL.Path, "responses"):
-			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"model\":\"" + model + "\",\"output_text\":" + mustJSONText(t, output) + ",\"usage\":{\"total_tokens\":2}}}\n\ndata: [DONE]\n"))
+			if streaming {
+				_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"model\":\"" + model + "\",\"output_text\":" + encodedOutput + ",\"usage\":{\"total_tokens\":2}}}\n\ndata: [DONE]\n"))
+			} else {
+				_, _ = w.Write([]byte(`{"model":` + encodedModel + `,"output_text":` + encodedOutput + `,"status":"completed","usage":{"total_tokens":2}}`))
+			}
 		case strings.Contains(r.URL.Path, "chat/completions"):
-			_, _ = w.Write([]byte("data: {\"model\":\"" + model + "\",\"choices\":[{\"delta\":{\"content\":" + mustJSONText(t, output) + "}}]}\n\ndata: [DONE]\n"))
+			if streaming {
+				_, _ = w.Write([]byte("data: {\"model\":\"" + model + "\",\"choices\":[{\"delta\":{\"content\":" + encodedOutput + "}}]}\n\ndata: [DONE]\n"))
+			} else {
+				_, _ = w.Write([]byte(`{"model":` + encodedModel + `,"choices":[{"message":{"role":"assistant","content":` + encodedOutput + `},"finish_reason":"stop"}]}`))
+			}
 		case strings.Contains(r.URL.Path, "messages"):
-			_, _ = w.Write([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":" + mustJSONText(t, model) + "}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":" + mustJSONText(t, output) + "}}\n\nevent: message_stop\n\n"))
+			if streaming {
+				_, _ = w.Write([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":" + encodedModel + "}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":" + encodedOutput + "}}\n\nevent: message_stop\n\n"))
+			} else {
+				_, _ = w.Write([]byte(`{"model":` + encodedModel + `,"content":[{"type":"text","text":` + encodedOutput + `}],"stop_reason":"end_turn"}`))
+			}
 		case strings.Contains(r.URL.Path, "streamGenerateContent"):
 			// Gemini 协议的模型字段是顶层 modelVersion（解析器按协议读取）。
-			_, _ = w.Write([]byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":" + mustJSONText(t, output) + "}],\"role\":\"model\"}}],\"modelVersion\":\"" + model + "\"}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"modelVersion\":\"" + model + "\",\"usageMetadata\":{\"totalTokenCount\":2}}\n\n"))
+			_, _ = w.Write([]byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":" + encodedOutput + "}],\"role\":\"model\"}}],\"modelVersion\":\"" + model + "\"}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"modelVersion\":\"" + model + "\",\"usageMetadata\":{\"totalTokenCount\":2}}\n\n"))
+		case strings.Contains(r.URL.Path, "generateContent"):
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":` + encodedOutput + `}],"role":"model"},"finishReason":"STOP"}],"modelVersion":` + encodedModel + `,"usageMetadata":{"totalTokenCount":2}}`))
 		default:
 			t.Errorf("unexpected probe path %q", r.URL.Path)
 		}
@@ -201,7 +223,8 @@ func TestStandardRunSuiteRequestCountWithQuiz3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if transport.countedRequests() != 17 || transport.nonStreamingCount() != 0 {
+	// 辅助 11 跳全流式，题库 3 题 6 跳改派生非流式 JSON（stream=false）。
+	if transport.countedRequests() != 17 || transport.nonStreamingCount() != 6 {
 		t.Fatalf("requests=%d nonStreaming=%d", transport.countedRequests(), transport.nonStreamingCount())
 	}
 	// 上游请求顺序：题库 6 跳最后派发（阶段 3）。
@@ -211,8 +234,14 @@ func TestStandardRunSuiteRequestCountWithQuiz3(t *testing.T) {
 		if index < 11 && isQuizHop {
 			t.Fatalf("题库请求不得先于辅助族派发: body[%d]=%s", index, body)
 		}
+		if index < 11 && (!strings.Contains(body, `"stream":true`) || strings.Contains(body, "Reference answer:")) {
+			t.Fatalf("辅助探针必须流式: body[%d]=%s", index, body)
+		}
 		if isQuizHop {
 			quizCount++
+			if !strings.Contains(body, `"stream":false`) {
+				t.Fatalf("题库跳必须非流式 JSON: body[%d]=%s", index, body)
+			}
 		}
 	}
 	if quizCount != 6 {
@@ -236,9 +265,9 @@ func TestStandardRunSuiteRequestCountWithQuiz3(t *testing.T) {
 	}
 }
 
-// TestStandardRunSuiteGeminiSSEFullSuite：Gemini 原生账户以 generate_content_sse
-// 整轮流式执行（设计 §7 首次整轮流式门）：基础、流式、身份三族、行为 4 题与
-// 题库两跳全部走 streamGenerateContent?alt=sse。
+// TestStandardRunSuiteGeminiSSEFullSuite：Gemini 原生账户基础、流式、身份三族、
+// 行为 4 题（11 跳）仍走 streamGenerateContent?alt=sse；题库两跳改走派生非流式
+// :generateContent（2026-12-19 修订）。
 func TestStandardRunSuiteGeminiSSEFullSuite(t *testing.T) {
 	transport := &pathRecordingTransport{}
 	server := standardSuiteServer(t, "gemini-3.5-flash")
@@ -253,8 +282,8 @@ func TestStandardRunSuiteGeminiSSEFullSuite(t *testing.T) {
 	if transport.countedRequests() != 13 {
 		t.Fatalf("requests=%d want 13（11+2）", transport.countedRequests())
 	}
-	if transport.nonStreamGenerateCount() != 0 {
-		t.Fatalf("Gemini 整轮必须全部流式: %v", transport.paths)
+	if transport.nonStreamGenerateCount() != 2 {
+		t.Fatalf("Gemini 题库两跳必须非流式 generateContent: %v", transport.paths)
 	}
 	kinds := map[string]int{}
 	for _, item := range items {
@@ -766,10 +795,15 @@ func (t *wrongOutputTransport) RoundTrip(request *http.Request) (*http.Response,
 		output = standardOutputForProbe(body)
 	}
 	encoded, _ := json.Marshal(output)
-	// Anthropic SSE：message_start 携带 model，content_block_delta 携带文本，
-	// message_stop 收尾。
-	payload := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":" + string(encoded) + "}}\n\nevent: message_stop\n\n"
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(payload)), Request: request}, nil
+	if streaming := strings.Contains(text, `"stream":true`); streaming {
+		// Anthropic SSE：message_start 携带 model，content_block_delta 携带文本，
+		// message_stop 收尾。
+		payload := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":" + string(encoded) + "}}\n\nevent: message_stop\n\n"
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(payload)), Request: request}, nil
+	}
+	// 题库非流式 JSON 形态（Anthropic Messages）。
+	payload := `{"model":"claude-opus-5","content":[{"type":"text","text":` + string(encoded) + `}],"stop_reason":"end_turn"}`
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(payload)), Request: request}, nil
 }
 
 type mismatchQuizTransport struct {
@@ -787,8 +821,13 @@ func (t *mismatchQuizTransport) RoundTrip(request *http.Request) (*http.Response
 	}
 	output := standardOutputForProbe(body)
 	encoded, _ := json.Marshal(output)
-	// 响应 model 恒为第三模型 → basic/model 族产出 modelMismatch 证据。
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-6-luna\",\"output_text\":" + string(encoded) + ",\"usage\":{\"total_tokens\":2}}}\n\ndata: [DONE]\n")), Request: request}, nil
+	if streaming := strings.Contains(string(body), `"stream":true`); streaming {
+		// 响应 model 恒为第三模型 → basic/model 族产出 modelMismatch 证据。
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-6-luna\",\"output_text\":" + string(encoded) + ",\"usage\":{\"total_tokens\":2}}}\n\ndata: [DONE]\n")), Request: request}, nil
+	}
+	// 题库非流式 JSON 形态（Responses），响应 model 仍为第三模型。
+	payload := `{"model":"gpt-6-luna","output_text":` + string(encoded) + `,"status":"completed","usage":{"total_tokens":2}}`
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(payload)), Request: request}, nil
 }
 
 func mustJSONText(t *testing.T, value string) string {

@@ -101,7 +101,7 @@ func TestW11EQualityManagerPolicyArms(t *testing.T) {
 func TestW11EQualityManagerScheduleArms(t *testing.T) {
 	manager, db := w11eQualityManager(t)
 	ctx := context.Background()
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,deleted_at,status) VALUES ('acct-1','sys-1','Account','gpt','conn-acct-1','responses_sse',?,NULL,'active')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,health_check_endpoint_mode,credentials_encrypted,deleted_at,status) VALUES ('acct-1','sys-1','Account','gpt','conn-acct-1','responses_sse',?,NULL,'active')`, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json"]}`))
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://w11e.invalid/v1',1)`)
 	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`)
 	// 非法输入。

@@ -9,7 +9,7 @@ export interface ProxyFormState {
   username: string
   password: string
   enabled: boolean
-  /** 所属代理池 id 集合（代理侧绑定入口；0..N 个池）。 */
+  /** 所属代理池 id 集合（代理侧绑定入口；API 支持 0..N，前端表单新建/编辑要求至少选 1 个池）。 */
   poolIds: string[]
 }
 

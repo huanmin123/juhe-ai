@@ -18,7 +18,7 @@ CREATE TABLE juhe_business.accounts (
   id text PRIMARY KEY, proxy_pool_id text, deleted_at timestamptz);
 CREATE TABLE juhe_business.proxy_profiles (
   id text PRIMARY KEY, enabled boolean NOT NULL,
-  pool_health_status text, pool_health_failure_streak integer NOT NULL DEFAULT 0);
+  test_status text NOT NULL DEFAULT 'unknown');
 CREATE TABLE juhe_business.proxy_pools (id text PRIMARY KEY, enabled boolean NOT NULL);
 CREATE TABLE juhe_business.proxy_pool_members (
   pool_id text NOT NULL, proxy_profile_id text NOT NULL, priority integer NOT NULL,
@@ -39,7 +39,7 @@ func leaseWriterDB(t *testing.T) *sql.DB {
 	for _, statement := range []string{
 		`INSERT INTO juhe_business.accounts (id, proxy_pool_id) VALUES ('acc-1','pool-1')`,
 		`INSERT INTO juhe_business.proxy_pools (id, enabled) VALUES ('pool-1', TRUE), ('pool-off', FALSE)`,
-		`INSERT INTO juhe_business.proxy_profiles (id, enabled) VALUES ('p-1', TRUE), ('p-2', TRUE), ('p-off', FALSE)`,
+		`INSERT INTO juhe_business.proxy_profiles (id, enabled, test_status) VALUES ('p-1', TRUE, 'passed'), ('p-2', TRUE, 'passed'), ('p-off', FALSE, 'passed')`,
 		`INSERT INTO juhe_business.proxy_pool_members (pool_id, proxy_profile_id, priority, enabled) VALUES
 		 ('pool-1','p-1',0,TRUE), ('pool-1','p-2',1,TRUE), ('pool-1','p-off',2,FALSE)`,
 	} {

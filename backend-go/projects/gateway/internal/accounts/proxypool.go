@@ -6,8 +6,8 @@ package accounts
 //     proxyresolve.PGLeaseWriter 请求时重分配同一锁序 池→账户→租约，
 //     2026-11-06 并发约束：禁止先锁账户再锁池）；
 //   - selectProxyPoolMemberForWrite：同一事务内经共享 proxyresolve 选成员
-//     （健康读取器传 nil，PG pool_health_status 参与判定；健康全 dead 允许
-//     绑定但无租约）；
+//     （按 proxy_profiles.test_status 非 failed 判定；全部不可分配允许绑定
+//     但无租约）；
 //   - assignAccountProxyPoolLease / clearAccountProxyPoolLease：租约行
 //     INSERT/upsert 与删除，generation 一律取
 //     juhe_business.account_proxy_lease_generation_seq（禁止自行 +1）。
@@ -69,10 +69,10 @@ func (s *Store) lockProxyPoolForWrite(ctx context.Context, q queryer, poolID str
 }
 
 // selectProxyPoolMemberForWrite 为新绑定/改绑解析租约成员（§6.1）：同一事务
-// 内经共享 proxyresolve 选成员（健康 nil → PG pool_health_status）。返回：
+// 内经共享 proxyresolve 选成员（按 test_status 非 failed）。返回：
 //   - (memberID, nil)：已选成员，调用方同事务写租约；
-//   - ("", nil)：池有 enabled 成员但健康全 dead 不可分配——允许绑定但无租约
-//     （§6.1 健康不可分配不阻止绑定），首次 gateway 请求解析时补租约；
+//   - ("", nil)：池有 enabled 成员但全部不可分配（failed）——允许绑定但无租约
+//     （§6.1 不可分配不阻止绑定），首次 gateway 请求解析时补租约；
 //   - ("", err)：池不存在/停用（ErrPoolUnavailable → §8.6 池错误）或池无
 //     enabled 成员（ErrPoolEmpty → proxy_pool_empty）。
 func (s *Store) selectProxyPoolMemberForWrite(ctx context.Context, q queryer, poolID string) (string, error) {

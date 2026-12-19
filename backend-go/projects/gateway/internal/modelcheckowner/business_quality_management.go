@@ -385,7 +385,7 @@ func (m *BusinessQualityManager) PatchSchedule(ctx context.Context, systemID, id
 		return current, nil
 	}
 	// 仅停用/启用豁免（设计 §4.1/S18）：diff 只在 enabled 字段上变化时不执行
-	// 账户准入校验——固定流式后，未声明流式形态的被拒账户的存量计划必须仍
+	// 账户准入校验——双形态准入后，缺少派生流式或非流式形态的被拒账户的存量计划必须仍
 	// 可停用/启用，否则停用只能删除（D5 引入的陷阱）。创建与其它字段修改仍
 	// 校验；删除路径本就无校验。
 	enabledOnlyChange := next.Model == current.Model && next.IntervalMinutes == current.IntervalMinutes && next.PenaltyThreshold == current.PenaltyThreshold && next.PenaltyAction == current.PenaltyAction && next.RecoveryIntervalMinutes == current.RecoveryIntervalMinutes && sameQualityQuestionIds(next.CustomQuestionIds, current.CustomQuestionIds) && next.Enabled != current.Enabled
@@ -478,11 +478,11 @@ func (m *BusinessQualityManager) checkScheduleAccount(ctx context.Context, syste
 	// 设计 §8 去供应商化：探针身份取 (连接驱动, 健康检查连接 preset)——
 	// revision 45 起 vendor_code 列已删，连接身份唯一载体为
 	// connection_driver_code（CHECK 曾强制两者恒等，vendor 变量名保留）。
-	// 通用化准入（与发起运行/题库测试同一套，2026-12-18 固定流式契约 §4.1）：
-	// 账户健康检查形态属 8 个标准文本模式（条件①）+ 派生流式形态被 preset/
-	// 连接组合允许（条件②）+ 凭据 supported_endpoint_modes 允许（条件③）+
-	// 模型为 exact 支持项且映射可解析；缺健康检查连接行的账户无执行面，
-	// 同样按不支持拒绝。
+	// 通用化双形态准入（与发起运行/题库测试同一套，2026-12-19 修订 §4.1）：
+	// 账户健康检查形态属 8 个标准文本模式（条件①）+ 派生流式与非流式 JSON
+	// 形态均被 preset/连接组合允许（条件②）+ 凭据 supported_endpoint_modes
+	// 同时声明两种形态（条件③）+ 模型为 exact 支持项且映射可解析；缺健康
+	// 检查连接行的账户无执行面，同样按不支持拒绝。
 	var driverCode, preset, endpointMode, encrypted string
 	err := m.db.QueryRowContext(ctx, m.bind(`SELECT COALESCE(a.connection_driver_code,''),hc.connection_preset_code,COALESCE(a.health_check_endpoint_mode,''),a.credentials_encrypted FROM `+m.table("accounts")+` a JOIN `+m.table("account_connections")+` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id WHERE a.id=? AND a.system_account_id=? AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL`), accountID, systemID).Scan(&driverCode, &preset, &endpointMode, &encrypted)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -493,7 +493,7 @@ func (m *BusinessQualityManager) checkScheduleAccount(ctx context.Context, syste
 	}
 	protocol, _, streamingMode, ok := businessCheckStreamingProtocolForDriver(driverCode, preset, endpointMode)
 	if !ok {
-		return errors.New("当前账户健康检查请求形态不支持定时检查模型：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测固定以流式（SSE）形态执行，派生的流式形态必须由账户健康检查连接 preset 与连接驱动允许")
+		return errors.New("当前账户健康检查请求形态不支持定时检查模型：账户健康检查形态必须属于 8 个标准文本模式（responses/chat/messages/generate_content），且模型检测要求辅助探针以流式（SSE）形态、题库两跳以非流式（JSON）形态执行，派生的流式与非流式形态必须由账户健康检查连接 preset 与连接驱动允许")
 	}
 	if strings.TrimSpace(m.credentialSecret) == "" {
 		return errors.New("模型检测凭据校验未装配，无法保存定时检查配置")

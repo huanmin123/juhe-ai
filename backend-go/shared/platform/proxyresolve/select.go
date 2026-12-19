@@ -9,7 +9,7 @@ type Candidate struct {
 }
 
 // SelectMember chooses a member by the pool strategy. It filters disabled
-// members/profiles and dead health; degraded/unknown remain assignable.
+// members/profiles and profiles whose proxy detection status is failed.
 //
 // round_robin: minimum current lease count, tie by priority then profile ID.
 // weighted: minimum leases/weight (integer cross multiplication), tie by
@@ -19,11 +19,10 @@ func SelectMember(
 	strategy string,
 	candidates []Candidate,
 	leaseCounts map[string]int,
-	health map[string]HealthState,
 ) (Candidate, bool) {
 	assignable := make([]Candidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		if !memberAssignable(candidate.Member, candidate.Profile, health) {
+		if !memberAssignable(candidate.Member, candidate.Profile) {
 			continue
 		}
 		assignable = append(assignable, candidate)
@@ -93,41 +92,16 @@ func normalizedWeight(weight int) int {
 	return weight
 }
 
-// redisHealth returns a usable Redis projection entry. Missing / empty /
-// unknown entries fall back to PG.
-func redisHealth(profileID string, health map[string]HealthState) (HealthState, bool) {
-	if health == nil {
-		return "", false
-	}
-	state, ok := health[profileID]
-	if !ok || state == "" || state == HealthUnknown {
-		return "", false
-	}
-	return state, true
+// memberAssignable is the single shared assignability gate used by selection
+// and the resolver: member and profile enabled, and proxy detection status is
+// not failed (unknown/warning/passed remain assignable).
+func memberAssignable(member Member, profile Profile) bool {
+	return member.Enabled && profileAssignable(profile)
 }
 
-// deadFailureStreak is the §6.2 streak threshold.
-const deadFailureStreak = 3
-
-// memberAssignable is the single §6.2 gate shared by selection and the
-// resolver: member+profile enabled, health not dead, and failure streak below
-// 3. Redis carries only the state and is newer than the PG row, so when a Redis
-// entry exists it supersedes the PG status/streak pair; the streak check only
-// applies on the PG fallback (a stale PG streak must not veto a newer Redis
-// success).
-func memberAssignable(member Member, profile Profile, health map[string]HealthState) bool {
-	return member.Enabled && profileAssignable(profile, health)
-}
-
-func profileAssignable(profile Profile, health map[string]HealthState) bool {
+func profileAssignable(profile Profile) bool {
 	if !profile.Enabled {
 		return false
 	}
-	if state, ok := redisHealth(profile.ID, health); ok {
-		return state != HealthDead
-	}
-	if profile.HealthStatus == HealthDead {
-		return false
-	}
-	return profile.HealthFailureStreak < deadFailureStreak
+	return strings.TrimSpace(profile.TestStatus) != "failed"
 }

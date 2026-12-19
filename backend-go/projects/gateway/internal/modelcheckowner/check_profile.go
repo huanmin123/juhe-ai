@@ -29,9 +29,10 @@ func businessCheckPresetForProfileID(profileID string) (string, bool) {
 //  2. endpointMode 必须属于 8 个标准文本模式（responses/chat/messages/
 //     generate_content × json/sse）；媒体、工具、附属能力模式一律拒绝；
 //  3. checkMode 必须被该 preset 在 chat 域的词表允许（contracts.AllowedModes）。
-//     2026-12-18 固定流式契约（设计 §4.1 条件②）：endpointMode 只用于解析
-//     协议，preset 词表校验对象由调用方指定——生产路径恒传派生的流式执行
-//     形态（businessCheckStreamingProtocolForDriver），不再校验账户形态本身。
+//     2026-12-19 双形态契约（设计 §4.1 条件②）：endpointMode 只用于解析
+//     协议，preset 词表校验对象由调用方指定——生产路径恒同时校验派生的流式
+//     执行形态与非流式（JSON）形态（businessCheckStreamingProtocolForDriver），
+//     不再校验账户形态本身。
 //
 // driver 非空时追加完整连接组合校验：IsAllowedConnectorCombo(driver, preset,
 // chat)。driver 为空时跳过组合校验（由调用方另行校验 connection_driver_code）。
@@ -59,12 +60,13 @@ func businessCheckProtocolForDriver(driver, preset, endpointMode, checkMode stri
 	return protocol, profileID, true
 }
 
-// businessCheckStreamingProtocolForDriver 解析固定流式契约下的检测协议与执行
-// 形态（设计 §4.1 准入条件①②）：endpointMode 仅用于派生检测协议（条件①，
-// 8 个标准文本模式均可解析），执行形态恒为该协议的流式变体
-// EndpointModeForProtocol(protocol, true)；preset 词表与连接组合校验均针对
-// 该派生流式形态（条件②），不回退 JSON。返回 (协议, 连接 profile ID, 流式
-// 执行形态, ok)。
+// businessCheckStreamingProtocolForDriver 解析模型检测双形态契约下的检测协议
+// 与辅助流式执行形态（设计 §4.1 准入条件①②）：endpointMode 仅用于派生检测
+// 协议（条件①，8 个标准文本模式均可解析），辅助探针执行形态为派生流式变体
+// EndpointModeForProtocol(protocol, true)、题库两跳形态为同协议派生非流式变体
+// EndpointModeForProtocol(protocol, false)；preset 词表与连接组合校验必须
+// 同时允许这两种形态（条件②）。函数名保留历史 Streaming 名称以减少调用点
+// 扩散，注释即权威语义。返回 (协议, 连接 profile ID, 流式执行形态, ok)。
 func businessCheckStreamingProtocolForDriver(driver, preset, endpointMode string) (modelcheckprotocol.Protocol, string, string, bool) {
 	protocol, ok := modelcheckprotocol.ProtocolForEndpointMode(endpointMode)
 	if !ok {
@@ -77,8 +79,12 @@ func businessCheckStreamingProtocolForDriver(driver, preset, endpointMode string
 		return "", "", "", false
 	}
 	streamingMode := modelcheckprotocol.EndpointModeForProtocol(protocol, true)
+	jsonMode := modelcheckprotocol.EndpointModeForProtocol(protocol, false)
 	_, profileID, ok := businessCheckProtocolForDriver(driver, preset, endpointMode, streamingMode)
 	if !ok {
+		return "", "", "", false
+	}
+	if _, _, ok := businessCheckProtocolForDriver(driver, preset, endpointMode, jsonMode); !ok {
 		return "", "", "", false
 	}
 	return protocol, profileID, streamingMode, true

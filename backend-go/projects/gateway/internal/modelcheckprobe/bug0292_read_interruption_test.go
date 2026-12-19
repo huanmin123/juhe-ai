@@ -271,8 +271,8 @@ func (t *bug0292QuizTransport) hopCounts() (answer int, grade int) {
 }
 
 // bug0292QuizSuite 镜像 quizTestSuite 的隔离套件夹具，接受任意 RoundTripper。
-// 流式预算（StreamIdle 50ms）与旧非流式总预算同量级：预算截断夹具在到点后
-// 立即结束，测试不真等秒级窗口。
+// 题库两跳改走派生非流式 JSON 后使用 NonStream 总预算（50ms）：预算截断
+// 夹具在到点后立即结束，测试不真等秒级窗口。
 func bug0292QuizSuite(transport http.RoundTripper) Suite {
 	suite := Suite{
 		Endpoint:     "https://quiz.example",
@@ -318,6 +318,10 @@ func TestBug0292QuizAnswerHopTruncationIsTerminalWithoutDeduction(t *testing.T) 
 	if item.Evidence["httpStatus"] != http.StatusOK || item.Evidence["error"] != "J3b probe timed out" {
 		t.Fatalf("truncation evidence=%+v", item.Evidence)
 	}
+	attempts, _ := item.Evidence["attempts"].([]map[string]any)
+	if len(attempts) != 1 || attempts[0]["timeoutPhase"] != string(TimeoutPhaseNonStream) || attempts[0]["semanticResultSeen"] != false {
+		t.Fatalf("非流式超时必须落 non_stream 单次证据: %+v", item.Evidence)
+	}
 	excerpt, _ := item.Evidence["answerExcerpt"].(string)
 	if !strings.Contains(excerpt, quizTestAnswerText) {
 		t.Fatalf("部分作答文本必须留存为证据: %+v", item.Evidence)
@@ -326,10 +330,10 @@ func TestBug0292QuizAnswerHopTruncationIsTerminalWithoutDeduction(t *testing.T) 
 	if grade != 0 {
 		t.Fatalf("截断的部分作答不得进入裁判: grade=%d", grade)
 	}
-	// 套件固定流式后，停顿发生在首个语义结果之前 → stream_idle 预算（可重试）；
-	// 3 次尝试全部停顿后按尝试边界耗尽判家族终态（isTerminalProbeFailure）。
-	if answer != 3 {
-		t.Fatalf("流内停顿在阶梯内重试后耗尽终态: attempts=%d", answer)
+	// 题库非流式后，停顿发生在 non_stream 总预算内 → non_stream 到点直接终态
+	// （Terminal=true、不重试），首次尝试即终止家族。
+	if answer != 1 {
+		t.Fatalf("非流式总预算到点必须单次终态不重试: attempts=%d", answer)
 	}
 	// 超时固定口径：终止题不进分母，无法形成质量分（ScoreAvailable=false），
 	// 且 terminalFailure 置 modelCheckUnverified 抑制处罚与恢复。
@@ -376,10 +380,14 @@ func TestBug0292QuizGradeHopTruncationIsTerminalWithoutDeduction(t *testing.T) {
 	if item.Evidence["terminalFailure"] != true || item.Evidence["excludedFromScoring"] != true || item.Evidence["error"] != "J3b probe timed out" {
 		t.Fatalf("grade hop truncation evidence=%+v", item.Evidence)
 	}
-	// 作答跳 1 次（完整成功）；裁判跳停顿属 stream_idle 预算，3 次耗尽终态。
+	gradeAttempts, _ := item.Evidence["attempts"].([]map[string]any)
+	if len(gradeAttempts) != 1 || gradeAttempts[0]["timeoutPhase"] != string(TimeoutPhaseNonStream) || gradeAttempts[0]["semanticResultSeen"] != false {
+		t.Fatalf("裁判跳非流式超时必须落 non_stream 单次证据: %+v", item.Evidence)
+	}
+	// 作答跳 1 次（完整成功）；裁判跳非流式总预算到点直接终态（不重试）。
 	answer, grade := transport.hopCounts()
-	if answer != 1 || grade != 3 {
-		t.Fatalf("裁判跳停顿阶梯耗尽终态: answer=%d grade=%d", answer, grade)
+	if answer != 1 || grade != 1 {
+		t.Fatalf("裁判跳非流式预算到点必须单次终态不重试: answer=%d grade=%d", answer, grade)
 	}
 	if summary := SummarizeChecksWithQuizConfigured(append(quizBaseChecks(), item), 0); summary.ScoreAvailable || summary.Level != "uncertain" || !summary.ModelCheckUnverified {
 		t.Fatalf("截断终态不得计入题库分且必须 unverified: %+v", summary)

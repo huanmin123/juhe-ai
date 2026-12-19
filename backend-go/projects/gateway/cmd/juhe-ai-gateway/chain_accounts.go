@@ -77,7 +77,6 @@ type chainAccountsSelector struct {
 // accounts outside the current request (proxy design §10.1).
 type chainProxyTargetResolver interface {
 	ResolveBatch(ctx context.Context, accountIDs []string) (map[string]proxyresolve.Target, error)
-	CheckMemberHealth(ctx context.Context, profileID string) (proxyresolve.HealthState, string, error)
 }
 
 func (s *chainAccountsSelector) SetProxyTargets(resolver chainProxyTargetResolver) {
@@ -644,7 +643,7 @@ func (s *chainAccountsSelector) assembleOpenAIAccountsForGroupResult(ctx context
 			}
 		}
 		// 池绑定候选的只读解析（代理池设计 §10.1）：这里只解析当前租约与 URL，
-		// 不写租约；请求时健康门与重分配由 dispatch 准备阶段完成。
+		// 不写租约；请求时分配门与重分配由 dispatch 准备阶段完成。
 		var proxyTargets map[string]proxyresolve.Target
 		if s.proxyTargets != nil && len(proxyPoolAccountIDs) > 0 {
 			proxyTargets, err = s.proxyTargets.ResolveBatch(ctx, proxyPoolAccountIDs)

@@ -330,9 +330,10 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 		}
 		if options.AccountID != "" {
 			// 支持模型读物理 source 账户；检测协议读授权实例账户的
-			// health_check_endpoint_mode（固定流式契约下协议派生与 JSON/SSE
-			// 形态无关），与 run 门的 validateCredentialEndpointMode
-			// （business_source.go Resolve）同源，避免 options 与执行两侧判定分歧。
+			// health_check_endpoint_mode（双形态契约下协议派生与 JSON/SSE
+			// 形态无关，派生流式与非流式均须声明），与 run 门的
+			// validateCredentialEndpointMode（business_source.go Resolve）同源，
+			// 避免 options 与执行两侧判定分歧。
 			models, err := s.configuredModelCheckModels(ctx, candidate.sourceID, option.ID)
 			if err != nil {
 				return nil, err

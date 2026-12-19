@@ -167,9 +167,6 @@ func TestProxyCreateWithPoolIdsBindsSortedPoolsAndMembers(t *testing.T) {
 	if len(fixture.inval.reasons) != 2 || fixture.inval.reasons[0] != "proxy_profile_updated" || fixture.inval.reasons[1] != "proxy_pool_updated" {
 		t.Fatalf("create invalidation reasons wrong: %#v", fixture.inval.reasons)
 	}
-	if len(fixture.health.ids) != 0 {
-		t.Fatalf("create must not reset member health: %#v", fixture.health.ids)
-	}
 }
 
 func TestProxyCreatePoolIdsValidationAndLimit(t *testing.T) {
@@ -322,9 +319,6 @@ func TestProxyPatchPoolIdsDifferentialMembership(t *testing.T) {
 	if len(fixture.inval.reasons) != 2 || fixture.inval.reasons[0] != "proxy_profile_updated" || fixture.inval.reasons[1] != "proxy_pool_updated" {
 		t.Fatalf("patch invalidation wrong: %#v", fixture.inval.reasons)
 	}
-	if len(fixture.health.ids) != 1 || fixture.health.ids[0] != "target" {
-		t.Fatalf("removal must reset member health: %#v", fixture.health.ids)
-	}
 	if got := outcome.Before["pools"]; got != "Alpha（pool-p）、Beta（pool-q）" {
 		t.Fatalf("before pools summary wrong: %#v", got)
 	}
@@ -333,9 +327,8 @@ func TestProxyPatchPoolIdsDifferentialMembership(t *testing.T) {
 	}
 
 	// 相同 poolIds（不同顺序）且无字段变化 → changed=false，带 pools/updatedAt，
-	// 不推进版本、不失效、不重置健康。
+	// 不推进版本、不失效。
 	invalBefore := len(fixture.inval.reasons)
-	healthBefore := len(fixture.health.ids)
 	revisionAfterFirst := outcome.Mutation.UpdatedAt
 	noop, err := fixture.store.Patch(ctx, "target", proxyInput{
 		HasPoolIDs: true, PoolIDs: []string{"pool-p", "pool-r"}, ExpectedUpdatedAt: revisionAfterFirst,
@@ -350,8 +343,8 @@ func TestProxyPatchPoolIdsDifferentialMembership(t *testing.T) {
 	if got := readProfileRevision(t, fixture.db, "target"); got != revisionAfterFirst {
 		t.Fatalf("no-op must not advance profile revision: %q != %q", got, revisionAfterFirst)
 	}
-	if len(fixture.inval.reasons) != invalBefore || len(fixture.health.ids) != healthBefore {
-		t.Fatalf("no-op must not invalidate/reset health: %#v %#v", fixture.inval.reasons, fixture.health.ids)
+	if len(fixture.inval.reasons) != invalBefore {
+		t.Fatalf("no-op must not invalidate: %#v", fixture.inval.reasons)
 	}
 
 	// 仅 poolIds 变为 []（清空）→ changed=true 且 profile updated_at 经 GREATEST 推进。
@@ -396,9 +389,6 @@ func TestProxyPatchPoolIdsDifferentialMembership(t *testing.T) {
 	}
 	if len(fixture.inval.reasons) != invalBefore+2 {
 		t.Fatalf("clear must publish profile+pool invalidation: %#v", fixture.inval.reasons)
-	}
-	if len(fixture.health.ids) != healthBefore+1 || fixture.health.ids[len(fixture.health.ids)-1] != "target" {
-		t.Fatalf("clear must reset member health: %#v", fixture.health.ids)
 	}
 }
 

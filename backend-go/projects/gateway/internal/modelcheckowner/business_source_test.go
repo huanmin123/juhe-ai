@@ -39,8 +39,8 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key-1","supported_endpoint_modes":["responses_sse"]}`)
-	sourceEnvelope := testCredentialEnvelope(t, "secret", `{"api_key":"source-key","supported_endpoint_modes":["responses_sse","interactions_json"]}`)
+	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key-1","supported_endpoint_modes":["responses_sse","responses_json"]}`)
+	sourceEnvelope := testCredentialEnvelope(t, "secret", `{"api_key":"source-key","supported_endpoint_modes":["responses_sse","responses_json","interactions_json"]}`)
 	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1)`); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target.Endpoint != "https://example.invalid/v1" || target.TargetName != "Account 1" || target.TargetOwnerSystemAccountID != "sys-1" || target.GroupID != "group-1" || target.DispatchRevision != 7 || target.Headers.Get("Authorization") != "Bearer key-1" || target.EndpointMode != "responses_sse" || !sameStringSet(target.SupportedEndpointModes, []string{"responses_sse"}) {
+	if target.Endpoint != "https://example.invalid/v1" || target.TargetName != "Account 1" || target.TargetOwnerSystemAccountID != "sys-1" || target.GroupID != "group-1" || target.DispatchRevision != 7 || target.Headers.Get("Authorization") != "Bearer key-1" || target.EndpointMode != "responses_sse" || !sameStringSet(target.SupportedEndpointModes, []string{"responses_sse", "responses_json"}) {
 		t.Fatalf("target=%+v headers=%v", target, target.Headers)
 	}
 	if !target.OwnPhysicalAccount {
@@ -178,7 +178,7 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if nowCalls != 1 {
 		t.Fatalf("authorized target availability must use one frozen clock value, calls=%d", nowCalls)
 	}
-	if err != nil || authorizedTarget.TargetName != "Authorized Account" || authorizedTarget.TargetOwnerSystemAccountID != "sys-1" || authorizedTarget.GroupID != "group-1" || authorizedTarget.ProviderCode != "gpt" || authorizedTarget.Headers.Get("Authorization") != "Bearer source-key" || authorizedTarget.OwnPhysicalAccount || authorizedTarget.ConfigRevision != "3" || authorizedTarget.SourceConfigRevision != "3" || authorizedTarget.DispatchRevision != 6 || authorizedTarget.SourceDispatchRevision != 8 || authorizedTarget.CredentialSourceAccountID != "source-account-1" || authorizedTarget.EndpointMode != "responses_sse" || !sameStringSet(authorizedTarget.SupportedEndpointModes, []string{"responses_sse", "interactions_json"}) {
+	if err != nil || authorizedTarget.TargetName != "Authorized Account" || authorizedTarget.TargetOwnerSystemAccountID != "sys-1" || authorizedTarget.GroupID != "group-1" || authorizedTarget.ProviderCode != "gpt" || authorizedTarget.Headers.Get("Authorization") != "Bearer source-key" || authorizedTarget.OwnPhysicalAccount || authorizedTarget.ConfigRevision != "3" || authorizedTarget.SourceConfigRevision != "3" || authorizedTarget.DispatchRevision != 6 || authorizedTarget.SourceDispatchRevision != 8 || authorizedTarget.CredentialSourceAccountID != "source-account-1" || authorizedTarget.EndpointMode != "responses_sse" || !sameStringSet(authorizedTarget.SupportedEndpointModes, []string{"responses_sse", "responses_json", "interactions_json"}) {
 		t.Fatalf("authorized target must use source credentials: target=%+v err=%v", authorizedTarget, err)
 	}
 	// v27：authorized 映射段——摘除 source 的 sol 直连锚点，改用映射
@@ -343,7 +343,7 @@ func TestBusinessTargetSourceRejectsInvalidEndpointModeConfiguration(t *testing.
 		t.Fatal(err)
 	}
 	credential := func(plaintext string) string { return testCredentialEnvelope(t, "secret", plaintext) }
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('acct-1','sys-1','gpt','api_key',1,1,'active', 1,'responses_sse','conn-acct-1',?)`, credential(`{"api_key":"key","supported_endpoint_modes":["responses_sse","images_json"]}`))
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('acct-1','sys-1','gpt','api_key',1,1,'active', 1,'responses_sse','conn-acct-1',?)`, credential(`{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json","images_json"]}`))
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	source, err := NewBusinessTargetSource(db, "secret")
@@ -352,7 +352,7 @@ func TestBusinessTargetSourceRejectsInvalidEndpointModeConfiguration(t *testing.
 	}
 	request := RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol"}
 	target, err := source.Resolve(context.Background(), request)
-	if err != nil || target.EndpointMode != "responses_sse" || !sameStringSet(target.SupportedEndpointModes, []string{"responses_sse", "images_json"}) {
+	if err != nil || target.EndpointMode != "responses_sse" || !sameStringSet(target.SupportedEndpointModes, []string{"responses_sse", "responses_json", "images_json"}) {
 		t.Fatalf("selected executable mode and Node-only capabilities must remain explicit: target=%+v err=%v", target, err)
 	}
 	for _, tc := range []struct {
@@ -389,8 +389,8 @@ func TestBusinessTargetFenceDetectsMappingAndCredentialDrift(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key-1","supported_endpoint_modes":["responses_sse"]}`)
-	rotatedEnvelope := testCredentialEnvelope(t, "secret", `{"api_key":"key-2","supported_endpoint_modes":["responses_sse"]}`)
+	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key-1","supported_endpoint_modes":["responses_sse","responses_json"]}`)
+	rotatedEnvelope := testCredentialEnvelope(t, "secret", `{"api_key":"key-2","supported_endpoint_modes":["responses_sse","responses_json"]}`)
 	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1)`); err != nil {
 		t.Fatal(err)
 	}

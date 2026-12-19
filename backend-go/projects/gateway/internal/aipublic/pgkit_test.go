@@ -166,8 +166,6 @@ const aipublicPGFixtureSchema = `
       outbound_region text,
       last_test_message text,
       last_tested_at timestamptz,
-      pool_health_status text NOT NULL DEFAULT 'unknown',
-      pool_health_failure_streak integer NOT NULL DEFAULT 0,
       created_at timestamptz NOT NULL,
       updated_at timestamptz NOT NULL
     );

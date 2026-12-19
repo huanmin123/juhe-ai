@@ -127,30 +127,20 @@ type RuntimeInvalidator interface {
 	Invalidate(topic, reason string)
 }
 
-// MemberHealthResetter is the best-effort Redis member-health key reset port
-// (代理池设计 §7.4：成员/池删除时清理
-// juhe-ai:{<namespace>}:proxy-pool:member-health:<id>，失败告警靠 TTL)。
-// nil tolerated.
-type MemberHealthResetter interface {
-	ResetMemberHealth(profileID string)
-}
-
 // Deps bundles the pool family collaborators.
 type Deps struct {
-	DB     *sql.DB
-	Now    func() time.Time
-	NewID  func(prefix string) string
-	Inval  RuntimeInvalidator
-	Health MemberHealthResetter
+	DB    *sql.DB
+	Now   func() time.Time
+	NewID func(prefix string) string
+	Inval RuntimeInvalidator
 }
 
 // Store is the pool persistence half.
 type Store struct {
-	db     *sql.DB
-	now    func() time.Time
-	newID  func(string) string
-	inval  RuntimeInvalidator
-	health MemberHealthResetter
+	db    *sql.DB
+	now   func() time.Time
+	newID func(string) string
+	inval RuntimeInvalidator
 }
 
 // NewStore builds the pool store.
@@ -164,7 +154,7 @@ func NewStore(deps Deps) (*Store, error) {
 	if deps.NewID == nil {
 		return nil, errors.New("proxy pool store requires an id generator")
 	}
-	return &Store{db: deps.DB, now: deps.Now, newID: deps.NewID, inval: deps.Inval, health: deps.Health}, nil
+	return &Store{db: deps.DB, now: deps.Now, newID: deps.NewID, inval: deps.Inval}, nil
 }
 
 // notifyRuntimeUpdated sits strictly on commit-success paths (§10.2).
@@ -173,23 +163,6 @@ func (s *Store) notifyRuntimeUpdated() {
 		return
 	}
 	s.inval.Invalidate(inval.TopicGatewayRuntime, "proxy_pool_updated")
-}
-
-// resetMemberHealth deletes the shared Redis member-health keys best-effort;
-// failures are logged by the adapter and the keys age out via TTL.
-func (s *Store) resetMemberHealth(profileIDs []string) {
-	if s.health == nil {
-		return
-	}
-	seen := map[string]bool{}
-	for _, id := range profileIDs {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		s.health.ResetMemberHealth(id)
-	}
 }
 
 func (s *Store) table(name string) string {
