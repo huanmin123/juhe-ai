@@ -8,24 +8,44 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
-func strPtr(value string) *string { return &value }
+func TestInspectionProtocolErrorCodes(t *testing.T) {
+	input := HandleUpstreamResponseInput{
+		ClientStrategy: &ClientStrategyView{InterpretSemantics: true},
+		ResponseInspectionPolicies: []gatewayruntimecache.ResponseInspectionPolicySummary{
+			{ID: "default_gpt_cyber_policy", DefaultRule: true, Enabled: true, Priority: 6, ProtocolCode: "openai",
+				Match: gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"cyber_policy"}}, Action: "retry_no_avoidance"},
+			{ID: "custom", Enabled: true, Priority: 99, ProtocolCode: "openai",
+				Match: gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"custom_error"}}, Action: "retry_next_account"},
+		},
+	}
+	for _, vendor := range []string{"generic", "gpt", "deepseek", ""} {
+		input.Account = OpenAIAccountView{Account: gatewayruntimecache.OpenAIAccountSecret{ProtocolCode: "openai", VendorCode: vendor}}
+		policies := input.effectiveInspectionPolicies()
+		for code, want := range map[string]string{"custom_error": "custom", "cyber_policy": "default_gpt_cyber_policy", "other_cyber_policy": ""} {
+			match := MatchRuntimeResponseInspectionPolicy(gatewayproto.SemanticFrame{FrameType: gatewayproto.FrameTypeError, ErrorCode: code}, policies, nil)
+			if (want == "" && match != nil) || (want != "" && (match == nil || match.Policy.ID != want)) {
+				t.Fatalf("vendor=%q code=%q want=%q match=%+v", vendor, code, want, match)
+			}
+		}
+	}
+}
 
 func TestResolveRuntimeResponseInspectionPoliciesOrdering(t *testing.T) {
-	policies := ResolveRuntimeResponseInspectionPolicies("openai", "p1",
+	policies := ResolveRuntimeResponseInspectionPolicies("openai",
 		[]AccountResponseInspectionRule{
 			{Name: "account-rule", Enabled: true, Priority: 5, Action: "retry_next_account"},
 		},
 		[]gatewayruntimecache.ResponseInspectionPolicySummary{
-			{ID: "mgmt_provider", Enabled: true, Priority: 1, ScopeType: "provider", ProtocolCode: "openai", ProviderCode: strPtr("p1"), Action: "retry_next_account"},
-			{ID: "mgmt_protocol", Enabled: true, Priority: 1, ScopeType: "protocol", ProtocolCode: "openai", Action: "retry_next_account"},
-			{ID: "mgmt_other_provider", Enabled: true, ScopeType: "provider", ProtocolCode: "openai", ProviderCode: strPtr("other"), Action: "retry_next_account"},
+			{ID: "mgmt_b", Enabled: true, Priority: 1, ProtocolCode: "openai", Action: "retry_next_account"},
+			{ID: "mgmt_a", Enabled: true, Priority: 1, ProtocolCode: "openai", Action: "retry_next_account"},
+			{ID: "mgmt_other_protocol", Enabled: true, ProtocolCode: "anthropic", Action: "retry_next_account"},
 		},
 	)
 	if len(policies) != 3 {
 		t.Fatalf("policies = %+v", policies)
 	}
-	// 账户规则优先，其次 provider 作用域管理策略，再次 protocol 作用域。
-	if policies[0].ID != "account_rule_1" || policies[1].ID != "mgmt_provider" || policies[2].ID != "mgmt_protocol" {
+	// 账户规则优先，同优先级管理策略按 ID 升序。
+	if policies[0].ID != "account_rule_1" || policies[1].ID != "mgmt_a" || policies[2].ID != "mgmt_b" {
 		t.Fatalf("order = %v %v %v", policies[0].ID, policies[1].ID, policies[2].ID)
 	}
 	if policies[0].Source != PolicySourceAccount || policies[1].Source != PolicySourceManagement {
@@ -67,13 +87,13 @@ func TestResolvePolicyRuntimeActions(t *testing.T) {
 // TestResolveRuntimeResponseInspectionPoliciesNewActions 验证 drop_event /
 // retry_no_avoidance 经账户规则与管理策略两个调用点展开为新运行时字段。
 func TestResolveRuntimeResponseInspectionPoliciesNewActions(t *testing.T) {
-	policies := ResolveRuntimeResponseInspectionPolicies("openai", "p1",
+	policies := ResolveRuntimeResponseInspectionPolicies("openai",
 		[]AccountResponseInspectionRule{
 			{Name: "丢弃事件", Enabled: true, Priority: 1, Action: "drop_event"},
 			{Name: "仅重试不规避", Enabled: true, Priority: 2, Action: "retry_no_avoidance"},
 		},
 		[]gatewayruntimecache.ResponseInspectionPolicySummary{
-			{ID: "mgmt_drop", Enabled: true, Priority: 1, ScopeType: "provider", ProtocolCode: "openai", ProviderCode: strPtr("p1"), Action: "drop_event"},
+			{ID: "mgmt_drop", Enabled: true, Priority: 1, ProtocolCode: "openai", Action: "drop_event"},
 		},
 	)
 	if len(policies) != 3 {
@@ -162,8 +182,8 @@ func TestInspectResponseSemanticFramesErrorMatch(t *testing.T) {
 	policy := RuntimeResponseInspectionPolicy{
 		ID: "default_openai_context_window_error", Source: PolicySourceSystemDefault, Name: "上下文超限",
 		Enabled: true, ExecutionMode: "enforce", DataHandling: "replace_with_failure", RetryEnabled: true,
-		ScopeType: "provider", ProviderCode: "openai", AccountSwitch: "request_next_account",
-		Match: gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"context_length_exceeded"}},
+		AccountSwitch: "request_next_account",
+		Match:         gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"context_length_exceeded"}},
 	}
 	frames := []gatewayproto.SemanticFrame{
 		{FrameType: gatewayproto.FrameTypeError, Transport: gatewayproto.TransportJSON,
@@ -196,7 +216,6 @@ func TestMatchRuntimeResponseInspectionPolicyCodexContractProvenance(t *testing.
 	policy := RuntimeResponseInspectionPolicy{
 		ID: CodexCompactionContractPolicyID, Source: PolicySourceSystemDefault, Enabled: true,
 		ExecutionMode: "enforce", DataHandling: "replace_with_failure",
-		ScopeType: "provider", ProviderCode: "openai",
 		Match: gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{CodexCompactionContractMismatchErrorCode}},
 	}
 	contractFrame := gatewayproto.SemanticFrame{
@@ -252,10 +271,7 @@ func TestSnippetAround(t *testing.T) {
 	}
 }
 
-// TestGptUpstreamErrorTypeRule 端到端钉住供应商级 gpt 上游错误规则
-// (default_gpt_upstream_error，超出 Node 基线的运营规则)：type=upstream_error
-// 无 code 的错误帧在 gpt 账户上先于通用 error 对象兜底命中，且决策进入瞬态
-// 白名单（原地有界重试资格）；非 gpt 供应商不命中。
+// OpenAI 过载规则保留原 ID 和瞬态重试资格，其他协议不能命中。
 func TestGptUpstreamErrorTypeRule(t *testing.T) {
 	// 系统默认规则经运行时缓存合并后由 managementPolicies 传入；构造与本规则
 	// 同上下文的清单（含通用 error 对象兜底，priority 2 靠后）。
@@ -263,23 +279,23 @@ func TestGptUpstreamErrorTypeRule(t *testing.T) {
 	priority2 := 2
 	management := []gatewayruntimecache.ResponseInspectionPolicySummary{
 		{ID: "default_gpt_upstream_error", DefaultRule: true, Enabled: true, Priority: priority,
-			ScopeType: "provider", ProtocolCode: "openai", ProviderCode: strPtr("gpt"),
+			ProtocolCode: "openai",
 			Match: gatewayruntimecache.ResponseInspectionPolicyMatch{
 				ErrorTypes:            []string{"upstream_error", "server_error"},
 				ErrorMessagesIncludes: []string{"overloaded"},
 			},
 			Action: "retry_no_avoidance"},
 		{ID: "default_openai_error_object", DefaultRule: true, Enabled: true, Priority: priority2,
-			ScopeType: "protocol", ProtocolCode: "openai",
-			Match:  gatewayruntimecache.ResponseInspectionPolicyMatch{JSONPathsExists: []string{"error"}},
-			Action: "retry_no_avoidance"},
+			ProtocolCode: "openai",
+			Match:        gatewayruntimecache.ResponseInspectionPolicyMatch{JSONPathsExists: []string{"error"}},
+			Action:       "retry_no_avoidance"},
 	}
 	frame := gatewayproto.SemanticFrame{
 		FrameType:    gatewayproto.FrameTypeError,
 		ErrorType:    "upstream_error",
 		ErrorMessage: "Our servers are currently overloaded. Please try again later.",
 	}
-	policies := ResolveRuntimeResponseInspectionPolicies("openai", "gpt", nil, management)
+	policies := ResolveRuntimeResponseInspectionPolicies("openai", nil, management)
 	matched := MatchRuntimeResponseInspectionPolicy(frame, policies, nil)
 	if matched == nil || matched.Policy.ID != "default_gpt_upstream_error" {
 		t.Fatalf("expected default_gpt_upstream_error, got %+v", matched)
@@ -319,32 +335,30 @@ func TestGptUpstreamErrorTypeRule(t *testing.T) {
 	// 官方原生形态（直连官方账户）：type=server_error 无 code，命中 protocol
 	// 级 errorTypes 瞬态规则（default_openai_transient_precommit_error_type）。
 	officialFrame := gatewayproto.SemanticFrame{FrameType: gatewayproto.FrameTypeError, ErrorType: "server_error"}
-	officialPolicies := ResolveRuntimeResponseInspectionPolicies("openai", "other-vendor", nil, []gatewayruntimecache.ResponseInspectionPolicySummary{
+	officialPolicies := ResolveRuntimeResponseInspectionPolicies("openai", nil, []gatewayruntimecache.ResponseInspectionPolicySummary{
 		{ID: "default_openai_transient_precommit_error_type", DefaultRule: true, Enabled: true, Priority: priority,
-			ScopeType: "protocol", ProtocolCode: "openai",
-			Match:  gatewayruntimecache.ResponseInspectionPolicyMatch{ClientProfiles: []string{"generic_openai"}, ErrorTypes: []string{"server_error"}},
-			Action: "retry_next_account"},
+			ProtocolCode: "openai",
+			Match:        gatewayruntimecache.ResponseInspectionPolicyMatch{ClientProfiles: []string{"generic_openai"}, ErrorTypes: []string{"server_error"}},
+			Action:       "retry_next_account"},
 	})
 	openAIProfileContext := &ResponseInspectionRuntimeContext{ClientProfile: "generic_openai"}
 	officialMatched := MatchRuntimeResponseInspectionPolicy(officialFrame, officialPolicies, openAIProfileContext)
 	if officialMatched == nil || officialMatched.Policy.ID != "default_openai_transient_precommit_error_type" {
 		t.Fatalf("官方原生 server_error 应命中 errorTypes 瞬态规则: %+v", officialMatched)
 	}
-	// gpt 账户 + 过载帧：provider 级过载规则（原地重试）必须先于 protocol 级
-	// server_error 规则命中（scopeOrder provider=0 < protocol=1），不被截胡。
-	gptMixed := ResolveRuntimeResponseInspectionPolicies("openai", "gpt", nil, append(management, gatewayruntimecache.ResponseInspectionPolicySummary{
+	// 两条规则同优先级，过载规则的 ID 排在通用 server_error 之前。
+	gptMixed := ResolveRuntimeResponseInspectionPolicies("openai", nil, append(management, gatewayruntimecache.ResponseInspectionPolicySummary{
 		ID: "default_openai_transient_precommit_error_type", DefaultRule: true, Enabled: true, Priority: priority,
-		ScopeType: "protocol", ProtocolCode: "openai",
-		Match:  gatewayruntimecache.ResponseInspectionPolicyMatch{ClientProfiles: []string{"generic_openai"}, ErrorTypes: []string{"server_error"}},
-		Action: "retry_next_account"}))
-	gptMixedMatched := MatchRuntimeResponseInspectionPolicy(frame, gptMixed, openAIProfileContext)
+		ProtocolCode: "openai",
+		Match:        gatewayruntimecache.ResponseInspectionPolicyMatch{ClientProfiles: []string{"generic_openai"}, ErrorTypes: []string{"server_error"}},
+		Action:       "retry_next_account"}))
+	gptMixedMatched := MatchRuntimeResponseInspectionPolicy(official, gptMixed, openAIProfileContext)
 	if gptMixedMatched == nil || gptMixedMatched.Policy.ID != "default_gpt_upstream_error" {
-		t.Fatalf("gpt 过载帧应继续命中 provider 级规则（原地重试）: %+v", gptMixedMatched)
+		t.Fatalf("OpenAI 过载帧应继续命中过载规则（原地重试）: %+v", gptMixedMatched)
 	}
-	// 非 gpt 供应商：同帧不命中该规则（被 scope 过滤，落通用 error 对象兜底）。
-	otherPolicies := ResolveRuntimeResponseInspectionPolicies("openai", "other-vendor", nil, management)
+	otherPolicies := ResolveRuntimeResponseInspectionPolicies("anthropic", nil, management)
 	otherMatched := MatchRuntimeResponseInspectionPolicy(frame, otherPolicies, nil)
 	if otherMatched != nil && otherMatched.Policy.ID == "default_gpt_upstream_error" {
-		t.Fatalf("非 gpt 供应商不应命中 gpt 规则: %+v", otherMatched)
+		t.Fatalf("其他协议不应命中 OpenAI 规则: %+v", otherMatched)
 	}
 }

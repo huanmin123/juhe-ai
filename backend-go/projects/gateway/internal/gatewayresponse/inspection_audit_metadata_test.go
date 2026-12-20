@@ -3,7 +3,7 @@ package gatewayresponse
 import "testing"
 
 // D-88 (BUG-0175 wave 4 W4-E): inspectionAuditMetadata carries the full
-// 32-field responseInspectionAuditMetadata contract (audit/metadata.ts),
+// protocol-only responseInspectionAuditMetadata contract,
 // not the previous 16-field subset.
 
 func TestInspectionAuditMetadataFullFieldContract(t *testing.T) {
@@ -27,9 +27,7 @@ func TestInspectionAuditMetadataFullFieldContract(t *testing.T) {
 		PolicyID:                "policy-1",
 		PolicyName:              "quota guard",
 		PolicySource:            "system_default",
-		PolicyScopeType:         "global",
 		PolicyProtocolCode:      "openai",
-		PolicyProviderCode:      "gpt",
 		ExecutionMode:           "enforce",
 		DataHandling:            "buffered",
 		RetryEnabled:            true,
@@ -47,8 +45,8 @@ func TestInspectionAuditMetadataFullFieldContract(t *testing.T) {
 		"triggerPhase", "upstreamEventType", "upstreamErrorCode", "upstreamErrorType",
 		"upstreamErrorMessage", "finishReason", "clientProfile", "codexCompactionExpected",
 		"rewriteErrorCode", "rewriteMessage", "downstreamWritten", "policyId",
-		"policyName", "policySource", "policyScopeType", "policyProtocolCode",
-		"policyProviderCode", "executionMode", "dataHandling", "retryEnabled",
+		"policyName", "policySource", "policyProtocolCode",
+		"executionMode", "dataHandling", "retryEnabled",
 		"accountSwitch", "accountState", "matchedField", "matchedValue", "matchedSnippet",
 	}
 	if len(metadata) != len(want) {

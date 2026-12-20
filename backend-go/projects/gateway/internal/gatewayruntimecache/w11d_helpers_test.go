@@ -206,7 +206,7 @@ func TestW11DCacheKeyHelpers(t *testing.T) {
 	if got := gatewayCacheKey("g", "s"); got != "g:s" {
 		t.Fatalf("基础键 = %q", got)
 	}
-	if got := responseInspectionPolicyCacheKey("openai", "gpt"); got != "openai:gpt" {
+	if got := responseInspectionPolicyCacheKey("openai"); got != "v2/openai" {
 		t.Fatalf("检查策略键 = %q", got)
 	}
 	values := []string{"c", "a", "b", "a"}

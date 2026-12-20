@@ -1,5 +1,5 @@
 // inspection_normalize.go owns the response inspection policy normalizers:
-// scope/action/match validation and the merged-input projection shared by
+// protocol/action/match validation and the merged-input projection shared by
 // create and patch.
 package policyreads
 
@@ -9,13 +9,6 @@ import (
 	"strconv"
 	"strings"
 )
-
-func normalizeScopeType(value string) (string, error) {
-	if value == "protocol" || value == "provider" {
-		return value, nil
-	}
-	return "", &ValidationError{Message: "响应检查策略作用层级无效"}
-}
 
 func normalizeInspectionAction(value string) (string, error) {
 	for _, action := range inspectionPolicyActions {
@@ -140,23 +133,21 @@ type inspectionNormalized struct {
 	Name         string
 	Enabled      bool
 	Priority     int
-	ScopeType    string
 	ProtocolCode string
-	ProviderCode *string // nil = undefined
 	Match        InspectionMatch
 	Action       string
 	Notes        *string // nil = undefined
 	UpdatedAt    string
 }
 
-func (n *inspectionNormalized) detail() *InspectionDetail {
+func (n *inspectionNormalized) detail(id string) *InspectionDetail {
 	match := InspectionMatch{}
 	for key, values := range n.Match {
 		match[key] = append([]string{}, values...)
 	}
 	return &InspectionDetail{
-		Name: n.Name, Enabled: n.Enabled, Priority: n.Priority, ScopeType: n.ScopeType,
-		ProtocolCode: n.ProtocolCode, ProviderCode: ptrDeref(n.ProviderCode), Match: match,
+		ID: id, Name: n.Name, Enabled: n.Enabled, Priority: n.Priority,
+		ProtocolCode: n.ProtocolCode, Match: match,
 		Action: n.Action, Notes: ptrDeref(n.Notes), UpdatedAt: ptrString(n.UpdatedAt),
 	}
 }
@@ -175,48 +166,16 @@ type inspectionMergedInput struct {
 	Name         string
 	Enabled      bool
 	Priority     int
-	ScopeType    string
 	ProtocolCode string
-	ProviderCode any // string | nil (null/undefined)
 	Match        any
 	Action       string
 	Notes        any // string | nil (null/undefined)
 }
 
-func providerCodeTruthy(value any) bool {
-	text, isString := value.(string)
-	return isString && text != ""
-}
-
-// normalizeMerged mirrors normalizePolicyInput.
-func (s *InspectionStore) normalizeMerged(ctx context.Context, q queryer, input inspectionMergedInput, validateMembership bool) (*inspectionNormalized, error) {
-	scopeType, err := normalizeScopeType(input.ScopeType)
-	if err != nil {
-		return nil, err
-	}
+func normalizeInspectionInput(input inspectionMergedInput) (*inspectionNormalized, error) {
 	protocolCode, err := normalizeInspectionProtocolCode(input.ProtocolCode)
 	if err != nil {
 		return nil, err
-	}
-	var providerCode *string
-	if scopeType == "provider" {
-		text, err := requiredTextField(input.ProviderCode, "供应商编码", 80)
-		if err != nil {
-			return nil, err
-		}
-		providerCode = &text
-	}
-	if providerCode != nil && validateMembership {
-		available, err := s.isProtocolProviderCode(ctx, q, *providerCode, protocolCode)
-		if err != nil {
-			return nil, err
-		}
-		if !available {
-			return nil, &ValidationError{Message: "响应检查策略供应商必须使用同协议启用档案"}
-		}
-	}
-	if scopeType == "protocol" && providerCodeTruthy(input.ProviderCode) {
-		return nil, &ValidationError{Message: "协议层响应检查策略不能绑定供应商"}
 	}
 	name, err := requiredTextField(input.Name, "规则名称", 100)
 	if err != nil {
@@ -243,8 +202,8 @@ func (s *InspectionStore) normalizeMerged(ctx context.Context, q queryer, input 
 		notes = &value
 	}
 	return &inspectionNormalized{
-		Name: name, Enabled: input.Enabled, Priority: priority, ScopeType: scopeType,
-		ProtocolCode: protocolCode, ProviderCode: providerCode, Match: match,
+		Name: name, Enabled: input.Enabled, Priority: priority,
+		ProtocolCode: protocolCode, Match: match,
 		Action: action, Notes: notes,
 	}, nil
 }
@@ -267,11 +226,7 @@ func normalizeInspectionProtocolCode(value any) (string, error) {
 	return text, nil
 }
 
-func (s *InspectionStore) normalizedFromPatchRow(ctx context.Context, row inspectionPatchRow) (*inspectionNormalized, error) {
-	scopeType, err := normalizeScopeType(row.scopeType)
-	if err != nil {
-		return nil, err
-	}
+func normalizedFromPatchRow(row inspectionPatchRow) (*inspectionNormalized, error) {
 	action, err := normalizeInspectionAction(row.action)
 	if err != nil {
 		return nil, err
@@ -284,19 +239,14 @@ func (s *InspectionStore) normalizedFromPatchRow(ctx context.Context, row inspec
 	if err != nil {
 		return nil, err
 	}
-	var providerCode *string
-	if row.providerCode.Valid && row.providerCode.String != "" {
-		value := row.providerCode.String
-		providerCode = &value
-	}
 	var notes *string
 	if row.notes.Valid && row.notes.String != "" {
 		value := row.notes.String
 		notes = &value
 	}
 	return &inspectionNormalized{
-		Name: row.name, Enabled: row.enabled, Priority: row.priority, ScopeType: scopeType,
-		ProtocolCode: row.protocolCode, ProviderCode: providerCode, Match: match,
+		Name: row.name, Enabled: row.enabled, Priority: row.priority,
+		ProtocolCode: row.protocolCode, Match: match,
 		Action: action, Notes: notes, UpdatedAt: row.updatedAt,
 	}, nil
 }

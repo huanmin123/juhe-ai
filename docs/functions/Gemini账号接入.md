@@ -1,24 +1,19 @@
 # Gemini 账号接入
 
-> **2026-11-07 退役标注：** 跨协议模型映射已整体退役（见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §5.2）。Gemini OpenAI Chat 账号的显式 `responses -> chat_completions` 模型别名桥接已随退役全链删除：Gemini OpenAI Chat 账户只承接 OpenAI Chat Completions 直连，不再承接 Codex / OpenAI Responses 入站（无候选时被跳过）；Responses 客户端只能落到原生 Responses 账户（gpt、xai、deepseek）。混合供应商账户已随 2026-11-05 供应商退役消失，本文中“混合供应商账户承接跨协议转换”的段落为双重过期历史截面；Gemini native 同族归一 `stream_generate_content → generate_content` 映射仍然现行。
-> 2026-06-27 路由分层更新（历史）：本文旧段落里提到的 API Key 显式桥接配置只作为历史背景；当时目标是 API Key 只绑定策略路由，策略路由负责分组和模型调度，Gemini OpenAI Chat 可由普通账号模型别名显式承接 Responses -> Chat，Gemini native 等其他跨协议转换落到混合供应商账户。
-> 当前代码已移除 API Key / 策略路由层的显式跨协议桥接入口；本文后续如果仍出现“API Key 显式混合路由”，均表示待迁移历史设计，不得作为新增实现、测试断言或页面配置依据。
-
 ## 范围
 
 > 目录同步边界：Gemini native / OpenAI Chat 只在用户手动刷新账户草稿时，通过内部标记的受控请求读取上游目录。账户弹框打开、字段变更、取消以及测试或确认均不自动同步；测试或确认遇到缺少支持模型或检查模型时只提示并中止。生成、Interactions、测试、激活、健康、恢复和调度都不依赖目录；目录 `404` 或未开放不影响已配置完整模型账户的实际 endpoint 验证，客户端模型目录继续本地响应。
 
-本文记录 Google Gemini 供应商的接入设计、协议族、API Key 账户创建、AI Studio / Code Assist runtime 历史边界、`gemini-cli` 兼容方式、Interactions API、模型目录、usage 统计和后续验证要求。后端和前端 mock 阶段实现已落地；后续真实联调以本文和 [Gemini 协议兼容设计](Gemini协议兼容设计.md) 为长期功能事实。OAuth / Google OAuth 账户与三种托管授权模式已于 2026-11-30 全量退场，`account_type` / `oauth_type` / `oauth_*` 列由 schema revision 39 删除。
+本页说明 Gemini API Key 账户、协议选择、模型目录、usage 统计和验证要求。客户端行为见 [Gemini 协议兼容设计](Gemini协议兼容设计.md)。
 
-本次目标包含两个 Gemini 协议族和三个请求面：Gemini 原生 GenerateContent / Interactions 直连共用 native preset，另有 Gemini 官方 OpenAI Chat 兼容直连 preset。Gemini 官方 OpenAI compatibility 只承接 OpenAI Chat Completions 客户端（原“模型别名显式承接 Responses -> Chat”已随 2026-11-07 跨协议映射退役删除），因此本项目不把 Gemini native 或 Interactions 伪装成 OpenAI Responses；跨协议桥接不再由任何账户承接（混合供应商账户已退役）。客户端发送什么协议，网关就按对应协议族直连对应上游：
+Gemini 提供两个协议族和三个请求面。GenerateContent 与 Interactions 共用 native preset，OpenAI Chat 使用独立的兼容 preset。
 
 - Gemini native 客户端：走 `gemini/v1beta` 原生协议族。
 - OpenAI Chat 客户端：走 Gemini 供应商下的 `gemini_openai_chat_v1beta` preset，上游为 Gemini 官方 OpenAI compatibility endpoint。
 - Interactions 客户端：走 `gemini_native_v1beta` 的 `/v1beta/interactions` 资源族；创建流式 Interaction 时在 POST body 发送 `stream: true` 并使用 `Accept: text/event-stream`，读取既有 Interaction 的流时使用 `GET /v1beta/interactions/{id}?stream=true`，SSE 事件类型来自 JSON `event_type`。
-- （已随 2026-11-07 退役）Codex / OpenAI Responses 客户端不再承接 Gemini 账户：原“命中显式配置 `responses -> chat_completions` 的普通 Gemini OpenAI Chat 账户”与“混合供应商账户转换”两条路径均已删除，Responses 请求只能落到原生 Responses 账户。不允许走 Gemini native 自动转换，也不允许 Anthropic Messages 自动转到 Gemini。
-- （混合供应商账户已随 2026-11-05 退役）Gemini CLI / Gemini SDK 只能调用各自协议原生账户；不做基于模型名或客户端画像的自动转换。
+- Gemini 账户不承接 Responses 或 Anthropic Messages，不根据模型名或客户端画像转换协议。
 
-本次参考：
+参考资料：
 
 - 本地 `gemini-cli` 源码：`F:\temp-project\agent\gemini-cli`
 - Gemini CLI 版本：`@google/gemini-cli` `0.49.0-nightly.20260617.g4d3dcdce1`
@@ -29,27 +24,16 @@
 
 - 新增供应商：`gemini`。
 - 新增原生协议：`gemini/v1beta`，优先支持 Gemini API Developer API 的 REST / SSE 形态。
-- 账户唯一形态：Gemini API Key。OAuth / Google OAuth 账户与 `code_assist` / `google_one` / `ai_studio` 授权模式已于 2026-11-30 全量退场，`account_type` / `oauth_type` / `oauth_*` 列已由 schema revision 39 删除。
+- 账户只使用 Gemini API Key。
 - 协议族单选：`gemini`（`gemini_native_v1beta`）或 `openai`（`gemini_openai_chat_v1beta`），由 `(providerCode=gemini, capabilityDomain, protocolFamily)` 唯一解析 preset。
 - API Key 默认 Base URL 为 `https://generativelanguage.googleapis.com`；OpenAI Chat preset 默认 `https://generativelanguage.googleapis.com/v1beta/openai`。
 - 默认本地调用路径支持 `/v1beta/models/{model}:generateContent`、`/v1beta/models/{model}:streamGenerateContent`、`/v1beta/models/{model}:countTokens`、`/v1beta/models/{model}:embedContent`、`/v1beta/interactions`、`/v1beta/interactions/{id}`、`/v1beta/interactions/{id}/cancel`、`/v1beta/models`。
 - Files、Cached Contents、Batch / long-running operations、Live API 等能力按 Gemini native endpoint family 预留；Interactions 已落地，但仍按独立 endpoint mode 管理，不能与 GenerateContent 的 JSON / SSE 语义混用。
-- `gemini-cli` 既可继续用 `GOOGLE_GEMINI_BASE_URL` + 本地 API Key 访问本项目；上游账户统一为 Gemini API Key，客户端登录态与上游账户授权仍是两层独立身份。OAuth 托管 runtime 已于 2026-11-30 删除。
+- `gemini-cli` 可用 `GOOGLE_GEMINI_BASE_URL` + 本地 API Key 访问本项目；上游账户统一为 Gemini API Key，客户端登录态与上游账户授权仍是两层独立身份。
 
-## 当前落地状态
+## 验证范围
 
-截至 `2026-07-28`：
-
-- 已完成设计文档、计划文档、后端 Gemini native 协议 / 供应商驱动、Gemini OpenAI Chat 兼容档案、默认种子、模型目录、usage / error / SSE 解析和 mockai 回归。
-- 已完成前端 Gemini fallback provider、协议识别、endpoint mode 默认值与校验。
-- 已完成 Gemini OpenAI Chat mockai 覆盖：OpenAI Chat 直连；普通 Gemini OpenAI Chat 账号通过显式 `responses -> chat_completions` 承接 Codex / Responses 属于历史能力，已随 2026-11-07 跨协议映射退役删除；Anthropic Messages 映射禁用。
-- 已完成 Gemini native mockai 覆盖：`generateContent` / `streamGenerateContent` / `Interactions` 原生直连、普通 Gemini native / OpenAI-compatible / Anthropic 账号不再通过旧显式混合映射承接跨协议请求。
-- （历史，2026-11-30 已退场）Gemini 托管 OAuth 曾支持三种模式：PKCE 浏览器授权、Refresh Token 创建、直接 Access Token、手动刷新和重新授权；管理端与个人端通过 capabilities 返回模式、回调地址、scope 和可用 endpoint modes。相关路由、凭据列和设置键已删除。
-- （历史，2026-11-30 已退场）Code Assist runtime 曾把 `code_assist` / `google_one` 的 GenerateContent 请求包装为 Cloud Code 内部请求；OAuth 账户退场后不再存在该 runtime 分支。
-- 已按 Google 官方 Gemini API Models / Pricing 页面核对内置 Gemini 模型目录；内置目录只收录 Google 官方模型 ID，不收录 `vsllm.com` 等中转商自定义的 `*-antigravity*` 型号。
-- 已安装本机 `gemini` CLI `0.47.0`。
-- 已使用真实 `vsllm.com` 账号执行 Gemini OpenAI Chat E2E，覆盖 `/v1/models`、Chat JSON 和 Chat SSE；Responses -> Chat bridge 当次验收属于历史能力，该桥接已随 2026-11-07 跨协议映射退役。
-- 已使用真实 `vsllm.com` 账号执行 `gemini-cli` E2E，CLI 通过本地 `/v1beta` 网关命中 `:streamGenerateContent?alt=sse` 并返回固定标记。
+本地 mock 覆盖 Gemini native 的 `generateContent`、`streamGenerateContent`、Interactions 和 OpenAI Chat 直连。第三方中转的实测范围包括 `/v1/models`、Chat JSON / SSE 和 `gemini-cli` 通过 `/v1beta` 请求 `:streamGenerateContent?alt=sse`。目录只收录官方模型 ID，不收录中转商自定义的 `*-antigravity*` 型号。
 
 ## 供应商与协议族
 
@@ -113,9 +97,8 @@ type ProviderProtocolProfileId = 'profile_gemini_native_v1beta' | 'profile_gemin
 - 账户凭据中的 `service_tier_override` / `reasoning_effort_override` 按协议族全集校验，当前只在 GenerateContent 请求体中按 Gemini 原生字段应用；Interactions 是独立原生资源协议，透明转发并保留上游返回的 `service_tier` / usage。Interactions-only 账户不显示请求覆盖区块。
 - 新建账户默认写入 `pending_test`，测试通过后才允许调度。
 - Gemini 账户不展示 OpenAI Organization、OpenAI Project、Anthropic Version、Anthropic Beta、Codex Responses、Claude Code 客户端兼容或任何 OAuth 字段。
-- Gemini OpenAI Chat preset 只承接 Chat Completions 直连（原 Responses -> Chat 显式映射已随 2026-11-07 跨协议映射退役删除）。
+- Gemini OpenAI Chat preset 只承接 Chat Completions 直连。
 - 同一上游 Gemini Key 如需同时给 Gemini native 直连和 OpenAI-compatible 客户端使用，建议创建两个本地账户：一个 `protocolFamily=gemini`，另一个 `protocolFamily=openai`。跨协议桥接不再由任何账户承接。
-- `code_assist` / `google_one` / `ai_studio` OAuth 模式、Cloud Code runtime、Google OAuth 回调与 token 刷新链已于 2026-11-30 删除，不再有对应凭据字段、路由或后台任务。
 
 ## 本地网关入口
 
@@ -144,13 +127,13 @@ Gemini native 入口使用 Google Gemini API 路径，不复用 OpenAI Chat / Re
 - 同时支持 Gemini SDK 常见的 `x-goog-api-key: <本地 API Key>`。
 - 兼容官方 curl 示例中的 `?key=<本地 API Key>`，但进入上游前必须移除本地 query key。
 - 如果多种凭据同时存在，优先级为 `Authorization` -> `x-goog-api-key` -> query `key`，并在审计摘要记录本地认证来源。
-- API Key 账户的上游请求必须替换为账户 Gemini API Key，优先写 `x-goog-api-key`；OpenAI Chat preset 使用 `Authorization: Bearer <api_key>`（由 driver 按 registry 规格选择）。任何账户都不能把本地 API Key 或本地 query `key` 透传上游。OAuth Access Token、Cloud Code wrapper 与 `x-goog-user-project` 分支已于 2026-11-30 随 OAuth 账户删除。
+- API Key 账户的上游请求必须替换为账户 Gemini API Key，优先写 `x-goog-api-key`；OpenAI Chat preset 使用 `Authorization: Bearer <api_key>`（由 driver 按 registry 规格选择）。任何账户都不能把本地 API Key 或本地 query `key` 透传上游。
 
 请求体：
 
 - 原生 Gemini 请求体尽量 raw passthrough，支持 `contents`、`systemInstruction`、`tools`、`toolConfig`、`safetySettings`、`generationConfig`、`cachedContent`、`labels` 等字段。
 - 模型来自路径 `{model}`，不是请求体 `model`。
-- Gemini native 直连账号不在账号 `modelMappings` 中承接跨协议桥接。Gemini native 下游只有 `generateContent` / `streamGenerateContent` 两个生成入口可以作为混合供应商账户允许的下游来源；`countTokens`、`embedContent`、Files、Cached Contents 和 Live 不参与桥接。
+- Gemini native 账户的 `modelMappings` 不承接跨协议请求。
 - JSON body 小请求可按现有网关解析阈值读取元数据；文件上传、二进制和大 payload 必须按 stream / 分块处理，不能完整读入内存再分页或解析。
 
 响应体：
@@ -228,7 +211,7 @@ Remove-Item Env:\JUHE_REAL_GEMINI_OPENAI_CHAT_API_KEY, Env:\JUHE_REAL_GEMINI_OPE
 - 流式输出能被 `gemini-cli --output-format stream-json` 正常解析。
 - `gemini_cli` 专属响应策略只影响 CLI 客户端画像，普通 Gemini 请求不触发换账号。
 - 工具调用、function call、图片 / 文件输入不被 OpenAI adapter 改写。
-- Gemini native 到 Chat bridge 只在混合供应商账户命中时改写请求体；未命中混合供应商账户的 Gemini native 请求仍走 Gemini 原生上游，不按模型名猜测 Chat 上游。
+- Gemini native 请求只访问原生上游，不按模型名猜测 Chat 上游。
 - 使用记录和审计保存 Gemini native protocol / endpoint / downstream model / upstream model / usage。
 
 ## 模型目录
@@ -258,8 +241,8 @@ Gemini 模型目录必须单独维护在 `providerCode = gemini` 下。
 - Embedding 模型按能力填 `embed_content`。
 - `contextWindowTokens`、`maxOutputTokens`、`releaseDate`、`shutdownDate` 以官方模型文档或 Models API 为准；不确定时留空，不编造。
 - 官方价格按 Google Pricing 页 Standard / Priority / Flex 分档记录；Gemini Pro 的 `<=200k` / `>200k` 输入分档通过长上下文阈值和倍率计费。Interactions 的 token usage 复用 Gemini 语义，但远端步骤 / 工具执行费用若有单独价格，当前 schema 不能单独落账。
-- Gemini native 模型不进入官方 Anthropic 目录；Gemini OpenAI Chat 档案作为 `protocolCode = openai` 的直连档案，会进入 OpenAI-compatible 协议模型池，供普通 Chat 直连和后续混合供应商账户选择真实上游模型。
-- `GET /v1beta/models` 默认由本地目录返回，不在网关热路径请求上游。用户手动刷新账户草稿时，服务端受控请求会携带内部标记并转发到账户自身 Gemini API Key 对应的上游 `/v1beta/models`；OAuth / Cloud Code runtime 账户已随 2026-11-30 退场，不再存在对应分支。
+- Gemini native 模型不进入官方 Anthropic 目录；Gemini OpenAI Chat 档案作为 `protocolCode = openai` 的直连档案，会进入 OpenAI-compatible 协议模型池，供普通 Chat 直连。
+- `GET /v1beta/models` 默认由本地目录返回，不在网关热路径请求上游。用户手动刷新账户草稿时，服务端受控请求会携带内部标记并转发到账户自身 Gemini API Key 对应的上游 `/v1beta/models`
 
 ## usage 与计费
 
@@ -298,10 +281,9 @@ Gemini native usage 语义不能按 OpenAI `prompt_tokens/completion_tokens` 或
 - Gemini OpenAI Chat 账户真实能力仍是 Chat Completions，由账户协议族和 endpoint mode 过滤。
 - API Key 可以选择绑定多个分组的路由策略（分组可按供应商命名，但本身不绑定供应商）。
 - Gemini native 请求通过路径协议和路径模型定位 Gemini 供应商，再在当前本地 API Key 所选路由策略已绑定的分组内按账户连接预设、endpoint mode、支持模型和模型映射调度。
-- Gemini native `generateContent` / `streamGenerateContent` 请求只按 Gemini native 账户直连调度；混合供应商账户已随 2026-11-05 退役，不再存在由其承接 Chat / Anthropic 上游的路径。
+- Gemini native `generateContent` / `streamGenerateContent` 请求只按 Gemini native 账户直连调度
 - OpenAI Chat 请求不会因为模型名是 `gemini-*` 就自动进入 Gemini native 账户；如要用 Gemini 官方 OpenAI compatibility，必须命中 Gemini OpenAI Chat 账户。
-- （已随 2026-11-07 退役）Codex / Responses 请求不再承接 Gemini Chat 上游（原“普通 Gemini OpenAI Chat 账户声明 `responses -> chat_completions`”路径已删除）；API Key 只绑定能调度到账户所在分组的策略路由。
-- 跨协议映射已整体退役：Anthropic Messages 不桥接到 Gemini OpenAI Chat，Gemini native 不桥接到 Responses / Chat Completions / Anthropic Messages；仅保留 Gemini native 同族归一 `stream_generate_content → generate_content`。
+- Anthropic Messages 不桥接到 Gemini OpenAI Chat，Gemini native 不桥接到 Responses / Chat Completions / Anthropic Messages；仅保留 Gemini native 同族归一 `stream_generate_content → generate_content`。
 - 模型不匹配、端点不支持、本地认证失败、额度不足和分组无账号都不写 Gemini 账号状态。
 
 ## 账号测试
@@ -362,10 +344,10 @@ Gemini 账户测试必须复用真实网关链路。
 - 新增 Gemini Interactions response semantic：JSON `interaction/steps`、SSE JSON `event_type`、`interaction.completed` / `interaction.failed` 和 `metadata.total_usage` 累计 usage。
 - 新增 Gemini 模型目录和价格目录。
 - 新增 `usage_semantic = gemini`。
-- Gemini OpenAI Chat preset 使用 OpenAI usage semantic；（已随 2026-11-07 退役）原“显式 `responses -> chat_completions` 模型别名启用 Responses-to-Chat bridge”已删除。Gemini native 到 Chat bridge 仅在后续混合供应商账户命中时生效的设计已随 Hybrid 退役失效，并在下游还原 Gemini JSON / SSE 的行为只保留于历史截面。
+- Gemini OpenAI Chat preset 使用 OpenAI usage semantic。
 - mockai 覆盖 JSON、SSE、countTokens、模型列表、Gemini error object、流内坏 chunk、usage。
-- 新增 Interactions 定向回归，以及真实 Gemini OpenAI Chat E2E 和真实 `gemini-cli` E2E；真实 E2E 仍需用户提供可用账号和网络条件，不能用 mock 结果替代。OAuth / Code Assist / token refresh 专项测试已随功能退场删除。
-- 更新导入协议、接口契约、[PostgreSQL 与 Redis 高性能模式设计](PostgreSQL与Redis高性能模式设计.md)（原 SQLite 存储说明，已随 2026-10-25 存储收口退役）、模型目录清洗、模型价格和测试说明。
+- 新增 Interactions 定向回归，以及真实 Gemini OpenAI Chat E2E 和真实 `gemini-cli` E2E；真实 E2E 仍需用户提供可用账号和网络条件，不能用 mock 结果替代。
+- 更新导入协议、接口契约、[PostgreSQL 与 Redis 高性能模式设计](PostgreSQL与Redis高性能模式设计.md)、模型目录清洗、模型价格和测试说明。
 
 ## 验证要求
 
@@ -375,7 +357,7 @@ Gemini 账户测试必须复用真实网关链路。
 - 新 Gemini native 账户端点形态按 registry 允许集自动播种；新 Gemini OpenAI Chat 账户固定 `chat_json/chat_sse`。
 - Gemini 账户可加入任意普通分组（分组不绑定供应商），协议族由创建时单选决定。
 - 本地 `x-goog-api-key`、`Authorization` 和 query `key` 都可作为本地 API Key 认证来源。
-- API Key 账户上游请求只使用账户 API Key，不泄漏本地 Key；OAuth Access Token、Refresh Token 与 Cloud Code runtime 分支已随 2026-11-30 退场删除。
+- API Key 账户上游请求只使用账户 API Key，不泄漏本地 Key
 - `POST /v1beta/models/gemini-3.5-flash:generateContent` JSON 返回 Gemini 原生 response。
 - `POST /v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse` 能增量转发 SSE。
 - `POST /v1beta/models/gemini-3.5-flash:countTokens` 返回 Gemini token count shape。
@@ -383,7 +365,7 @@ Gemini 账户测试必须复用真实网关链路。
 - `GET /v1beta/models` 返回本地 Gemini 模型目录。
 - Function calling、thought、inlineData、fileData、safetyRatings、promptFeedback、usageMetadata 不被 OpenAI / Anthropic 适配器破坏。
 - OpenAI Chat 请求不会自动路由到 Gemini native。
-- （已随 2026-11-07 退役）Codex / Responses 使用 Gemini OpenAI Chat 的显式 `responses -> chat_completions` 模型别名路径已删除；Anthropic Messages 不允许映射到普通 Gemini OpenAI Chat 账号。
+- Codex / Responses 不命中 Gemini OpenAI Chat 账户。
 - `gemini-cli` 通过 `GOOGLE_GEMINI_BASE_URL` 真实调用本项目成功。
 
 ## 官方资料

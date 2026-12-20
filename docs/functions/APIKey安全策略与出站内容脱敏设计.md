@@ -1,7 +1,7 @@
 # API Key 安全策略与出站内容脱敏设计
 
-> 状态：**已实施（2026-11-07，批A-F 全量落地：schema revision 19、实体与绑定、请求侧脱敏+注入、响应侧流式还原、usage 两列、前端页面）；待发布与真机验收。** 批次交付注记：批A 存储面与实体 CRUD（`internal/securitypolicies`、`internal/apikeys` 绑定、`internal/gatewaysecpol` 核心）、批B2 运行链接入（`chain_security_policy.go` 单点出站脱敏、编译缓存 `gatewayruntimecache`、usage 请求事实透传）、批C 响应侧占位符还原（`gatewayresponse` 统一响应管道字节面挂载，见 §7.4 实施注记；顺带修复 gatewayresponse ParseError 隔离器跨 push 持有字节丢失缺陷）；jobs `usagewriter` 落列镜像、媒体域接入（`chain_security_policy.go` 按 `gatewaymedia.RequestLaneForPath` 词表统一映射 `gatewaysecpol.FamilyMedia`）与前端页面（策略双页面 + API Key 表单/列表 + usage 命中徽标）均已随批次落地。接口契约权威表述见 [接口契约与权限矩阵](接口契约与权限矩阵.md)「安全策略」章。2026-11-07 同日增补：**防护次数（写后缓存，§4.3.1）**——请求终态 INCRBY Redis + gateway 5 分钟 GETDEL 合并 `security_policies.protection_count`（revision 21 纯 DDL 空号）+ 读侧 PG 列投影 + 前端「防护次数」列，已随批实施，真机验收以对应版本发布记录为准（原待办 #T180 编号已失效）。
-> 一期范围（2026-11-06 用户裁决）：动作只做 **mask + placeholder**（不做 block）；扫描范围 = **凡可能把用户内容带给上游的字段都扫**（对话文本 + 工具调用参数）；规则归属 = **策略实体，API Key 绑定**（同调度偏好范式）。
+> 状态：已实施，待发布与真机验收，验收以对应版本发布记录为准。接口见 [接口契约与权限矩阵](接口契约与权限矩阵.md)「安全策略」章。策略与绑定对应 schema revision 19，防护次数对应 revision 21（§4.3.1）。
+> 适用范围：动作只做 **mask + placeholder**（不做 block）；扫描范围 = **凡可能把用户内容带给上游的字段都扫**（对话文本 + 工具调用参数）；规则归属 = **策略实体，API Key 绑定**（同调度偏好范式）。
 > 关联：[接口契约与权限矩阵](接口契约与权限矩阵.md)（安全策略章）、[安全与日志策略](安全与日志策略.md)、[请求处理分层设计](请求处理分层设计.md)、[响应语义检查管线设计](响应语义检查管线设计.md)、[内容指纹会话身份设计](内容指纹会话身份设计.md)、[计划-20261012T033000000Z-调度偏好独立实体与APIKey绑定](../plans/计划-20261012T033000000Z-调度偏好独立实体与APIKey绑定.md)（实体/绑定/菜单范式）。
 
 ## 1. 问题与目标
@@ -39,7 +39,7 @@
       产出：sanitized body + 映射表（per request，进程内存）
       含 placeholder 规则的策略同时注入固定系统提示（§6）
   → 内容指纹（保持现状：preflight 阶段按原始 body 计算，不消费 sanitized）
-  → 调度、上游准备、协议桥接、重试
+  → 调度、上游准备、重试
       （全部消费 sanitized body；同一请求所有上游尝试共用同一映射）
   → 审计：client_request 记客户端原文（现行策略照存），
       upstream_request 记实际发送的 sanitized body
@@ -49,7 +49,7 @@
   → 请求终态：映射表销毁
 ```
 
-- **脱敏执行一次，在入口 body 定型后**：多账户重试、协议桥接（chat→responses、messages→chat 等）都从 sanitized body 派生，占位符全链路一致。
+- **脱敏执行一次，在入口 body 定型后**：多账户重试都从 sanitized body 派生，占位符全链路一致。
 - **映射表**：请求级数据结构，随请求上下文传播，终态销毁。不落库、不进 spool、不进 Redis、不写日志。
 - **编号稳定性**：占位符编号 = 同标签在请求内首次出现顺序从 1 递增；同一原文片段在同请求内复用同一编号（同一手机号全文只占一个编号）。多轮会话客户端重发历史时，历史文本相同 → 编号相同 → 上游 prompt cache 命中不受影响。
 - **前缀缓存保持契约（硬性）**：替换必须是确定性的纯函数——同一原文在同一策略版本下永远得到同一替换结果，且遍历顺序确定。满足此契约时，脱敏不破坏上游前缀缓存：多轮会话的历史前缀字节一致，KV cache 照常命中；上游 usage 的 `cache_read_tokens` 可直接观测验证。破坏确定性的实现（随机占位符成分、无序遍历）一律不允许。已知的一次性 miss 属预期：策略首次绑定到 Key、策略规则修改；均只影响变更后的第一轮，之后恢复命中。
@@ -153,7 +153,7 @@ ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS security_policy_id text
 - PATCH 白名单：`name` / `description` / `rules` / `expectedUpdatedAt`；`rules` 变更触发绑定 Key 的运行态失效（同调度偏好 topic 机制）。
 - 运行时失效：`rules_json` 变更或绑定变更后，绑定 Key 下次加载重建快照；不做逐 Key N+1 失效。
 
-#### 4.3.1 防护次数（写后缓存，2026-11-07 增补）
+#### 4.3.1 防护次数（写后缓存）
 
 策略列表/详情展示的「防护次数」（`protectionCount`）是运行态累计的**原始命中数**：按请求终态把该请求的命中总数累加到策略行，**不去重**（同请求同值出现 N 次计 N 次），mask 与 placeholder 都计入，fail-open 跳过不计。计数是展示用途，不承诺一致性与准确，绝不影响业务主链路。链路三段：
 
@@ -165,7 +165,7 @@ ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS security_policy_id text
 
 - 个人面 `/my-security-policies`「我的安全策略」、管理面 `/security-policies`「安全策略」，菜单组「密钥与调度」。
 - API Key 编辑弹窗新增「安全策略」选择器（默认「默认安全策略」）；API Key 列表新增「安全策略」列。
-- 策略编辑器（2026-11-07 预设矩阵改版）：「内置敏感信息」6 行固定（手机号/邮箱/身份证号/银行卡号/IPv4 地址/密钥形态；每行选 不处理/打码/占位符，占位符必填 label 且按词表预填默认，打码可选保留位数；同 type 唯一由矩阵结构保证）+「自定义规则」增删列表（自定义正则/关键词、动作二选一、label、总数 ≤50）+「试扫」输入框（本地试扫样例文本，展示命中与替换结果，不发请求、不落库）。数据面零改动：前端仍以 rules 数组为唯一数据源，保存 payload 契约不变；读入时同内置 type 重复行与未知 type 兜底进自定义区保真展示。
+- 策略编辑器：「内置敏感信息」6 行固定（手机号/邮箱/身份证号/银行卡号/IPv4 地址/密钥形态；每行选 不处理/打码/占位符，占位符必填 label 且按词表预填默认，打码可选保留位数；同 type 唯一由矩阵结构保证）+「自定义规则」增删列表（自定义正则/关键词、动作二选一、label、总数 ≤50）+「试扫」输入框（本地试扫样例文本，展示命中与替换结果，不发请求、不落库）。数据面零改动：前端仍以 rules 数组为唯一数据源，保存 payload 契约不变；读入时同内置 type 重复行与未知 type 兜底进自定义区保真展示。
 
 ## 5. 请求侧扫描点（文本节点清单）
 
@@ -178,8 +178,8 @@ ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS security_policy_id text
 | Anthropic Messages | `system`（字符串与 text 块）；`messages[].content`（字符串与 text 块）；`tool_use.input`（JSON 字符串叶子值）；`tool_result.content`（字符串与 text 块） | `image` source、`model` |
 | Gemini | `systemInstruction.parts[].text`；`contents[].parts[].text`；`functionCall.args`（JSON 叶子值）；`functionResponse.response`（JSON 字符串叶子值） | `inlineData`、`fileData` |
 | 媒体域（`gatewaymedia` 各 adapter） | 视频/音频/图像生成的 prompt、script、text 类请求字段（glm_video / minimax_video / minimax_tts / qwen_video / qwen_asr / gemini_tts 等按 adapter 实际字段逐点接入） | 音频/图像二进制与参考资源 |
-| OpenAI Embeddings（2026-11-20 协议补齐批） | `input`（字符串）；`input[]` 中的字符串与多模态 `{text}`；`/v1/embeddings/multimodal` 私有透传体同样覆盖 | token ID 数组（`[number[]]`/`number[]`）、`model`、`encoding_format`、`dimensions`、图像/二进制引用 |
-| Rerank（2026-11-20 协议补齐批） | Cohere/Jina 顶层 `query`、`documents[]`（字符串或 `{text}`）；qwen DashScope 转换形态 `input.{query,documents[]}` | `model`、`top_n`、`return_documents`、`max_chunk_per_doc`、`overlap_tokens` 等控制字段 |
+| OpenAI Embeddings | `input`（字符串）；`input[]` 中的字符串与多模态 `{text}`；`/v1/embeddings/multimodal` 私有透传体同样覆盖 | token ID 数组（`[number[]]`/`number[]`）、`model`、`encoding_format`、`dimensions`、图像/二进制引用 |
+| Rerank | Cohere/Jina 顶层 `query`、`documents[]`（字符串或 `{text}`）；qwen DashScope 转换形态 `input.{query,documents[]}` | `model`、`top_n`、`return_documents`、`max_chunk_per_doc`、`overlap_tokens` 等控制字段 |
 
 实现约束：
 
@@ -200,7 +200,7 @@ ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS security_policy_id text
 ### 6.2 触发与注入位置
 
 - 触发：策略含任意 `placeholder` 规则即注入（静态判断，构建出站 body 时已知）；纯 `mask` 策略不注入。**不按"本请求是否命中"动态判断**——注入文本必须逐请求稳定，否则破坏 §2 前缀缓存契约。
-- 注入点与脱敏同点（入口 body 定型后、调度与上游准备之前）；协议桥接从注入后的 body 派生，自然继承，**上游侧不二次注入**。向量/重排请求没有对话 system/messages 载体，`placeholder` 规则只做替换与响应还原、**不注入**系统提示（`gatewaysecpol` 的两族注入分支显式 no-op）；该两族的响应若无文本回显，占位符映射按请求生命周期自然丢弃。
+- 注入点与脱敏同点（入口 body 定型后、调度与上游准备之前）；**上游侧不二次注入**。向量/重排请求没有对话 system/messages 载体，`placeholder` 规则只做替换与响应还原、**不注入**系统提示（`gatewaysecpol` 的两族注入分支显式 no-op）；该两族的响应若无文本回显，占位符映射按请求生命周期自然丢弃。
 - 各协议追加位置：
   - OpenAI Chat：无 system 消息则首位插入一条 system；有则把文案追加到首个 system 文本末尾（`\n\n` 连接；content 为数组时追加 text part）；
   - OpenAI Responses：追加到 `instructions` 末尾（无则创建）；
@@ -265,9 +265,9 @@ ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS security_policy_id text
 - 客户端正文本身含 `[[PHONE_1]]` 字面（非本请求映射产物）时，响应侧白名单还原无法区分字面与替换产物——若该编号恰在本轮映射表内，字面也会被还原成真实值。概率极低，一期接受。
 - 还原把真实值写回客户端可见文本；审计 `gateway_response` 记录的是还原后内容——与现状（记录返回内容）一致，不新增暴露面。
 
-### 7.4 实施注记（批C，2026-11-07）
+### 7.4 响应管道挂载
 
-挂载面在 `gatewayresponse` 管道（OpenAI 直通与跨协议桥接共用同一 `PipeUpstreamStream`，桥接流经 `bridgeStreamPipedResponse` 回灌同一管道自动覆盖）：
+挂载面为 `gatewayresponse` 的 `PipeUpstreamStream` 管道。
 
 - **挂载点**：既有 `TransformUpstreamChunk`（per-chunk 字节变换）+ `FlushTransformedUpstreamChunks`（上游 EOF 段冲刷）管道通道，由 `HandleStreamUpstreamResponse` 在 `StreamPipeOptions` 装配（`gatewayresponse/securitypolicy.go`）。位置在 `upstreamCapture.Push`（`upstream_response` 审计原文）之后、写下游之前——还原后字节经 `writeDownstreamChunk` 写出并被 `gateway_response` 审计捕获（§8 两态如实）。与 §7.1「还原在 inspector 之后」的排序差异：本实现中 inspector / 响应检查消费的是还原后字节（字节级还原不破坏 SSE 帧结构，usage / 终态 / 事件计数语义不变；响应检查策略因此扫描还原后文本）。非流式在完整缓冲 JSON 发送前整体 `RewriteFull`（仅 2xx + 有效 JSON；错误体不还原），inspector / 协议校验仍按上游原文执行。
 - **挂载条件**：`req.SecurityPolicy.Mapping` 非空才装配（映射表由出站脱敏点按 placeholder 命中创建；mask-only / 未命中 / 未绑定 Key 恒 nil，零响应侧成本）。
@@ -303,12 +303,12 @@ ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS security_policy_id text
 | schema | `juhe_business` 新表 + `api_keys` 加列；`juhe_usage.usage_records` 加两列；revision 由升级账本分配 |
 | 前端 | 策略双页面 + API Key 表单/列表 + usage 命中徽标 |
 
-## 11. 待决（已全部落定，2026-11-07 随批A-F 实施）
+## 11. 规则与试扫约束
 
-1. ~~占位符格式 `[[LABEL_N]]` 与 label 默认词表确认~~ —— **已落定**：占位符形态 `[[LABEL_N]]`（`gatewaysecpol` `placeholderToken`），label 默认词表按 §3.3（空 label 编译期按 type 补默认）。
-2. ~~各内置类型 mask 保留位数（§3.2 默认值）确认~~ —— **已落定**：按 §3.2 类型默认实现（`makeMaskFn`：phone 前3后4、id_card 前6后4、bank_card 前4后4、email 首字符+`***`+`@域名`、ipv4 首段 `.*.*.*`、secret 前4后4、自定义整体 `****`）；显式 `maskKeep`（0..8）覆盖类型默认，保留末端 N 字符、前段固定 `****`。
-3. ~~试扫功能是否随一期交付~~ —— **已落定**：随一期交付，形态为**纯前端本地演示**（`securityPoliciesTrialScan.ts`，不发请求、不落库、无后端试扫接口；内置类型用与后端同语义的简化正则近似，结果仅供配置参考，实际命中与替换以服务端规则为准）。
-4. ~~§6.3 注入文案定稿冻结~~ —— **已落定**：按 §6.3 原文冻结为 `gatewaysecpol.PlaceholderGuidance` 代码常量；任何改动 = 一次缓存失效 + 版本注释（真机行为验证并入发布后的生产真机验收）。
+1. 占位符形态 `[[LABEL_N]]`（`gatewaysecpol` `placeholderToken`），label 默认词表按 §3.3（空 label 编译期按 type 补默认）。
+2. 按 §3.2 类型默认实现（`makeMaskFn`：phone 前3后4、id_card 前6后4、bank_card 前4后4、email 首字符+`***`+`@域名`、ipv4 首段 `.*.*.*`、secret 前4后4、自定义整体 `****`）；显式 `maskKeep`（0..8）覆盖类型默认，保留末端 N 字符、前段固定 `****`。
+3. 策略试扫采用**纯前端本地演示**（`securityPoliciesTrialScan.ts`，不发请求、不落库、无后端试扫接口；内置类型用与后端同语义的简化正则近似，结果仅供配置参考，实际命中与替换以服务端规则为准）。
+4. 按 §6.3 原文冻结为 `gatewaysecpol.PlaceholderGuidance` 代码常量；任何改动 = 一次缓存失效 + 版本注释（真机行为验证并入发布后的生产真机验收）。
 
 ## 12. 验收
 
@@ -319,9 +319,9 @@ ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS security_policy_id text
 5. 内置规则误报防线：非身份证 18 位数字不命中；Luhn 不过的卡号不命中；正文含 `[[PHONE_99]]`（不在映射表）原样透传。
 6. 审计四态正确：client 原文 / upstream 脱敏 / gateway 还原；`pii_hits_json` 计数与实际命中一致且无原文。
 7. 五写入口矩阵、内置行 403、删除解绑、运行态失效同调度偏好验收口径。
-8. 桥接链路（chat→responses 等）与多账户重试：同一请求映射一致，重试后编号不漂移。
+8. 多账户重试：同一请求映射一致，重试后编号不漂移。
 9. **前缀缓存保持**：同一会话连续两轮相同历史的请求，第二轮上游 usage 的 `cache_read_tokens` 与未绑定策略的基线一致（不因脱敏产生额外 miss）；工具参数内层 JSON 场景（多 key 对象）两轮替换结果逐字节一致（钉住有序遍历契约）。
-10. **系统提示注入**：placeholder 策略下出站请求包含 §6.3 固定文案且多轮逐字节一致（前缀缓存友好）；mask-only 策略不注入；桥接链路注入随桥接继承、上游侧不重复注入；注入后模型的工具参数引用占位符场景（客户端工具收到还原后真实值）端到端通过。
+10. **系统提示注入**：placeholder 策略下出站请求包含 §6.3 固定文案且多轮逐字节一致（前缀缓存友好）；mask-only 策略不注入；上游侧不重复注入；注入后模型的工具参数引用占位符场景（客户端工具收到还原后真实值）端到端通过。
 11. **媒体域**：绑定策略的 Key 发起视频/音频生成请求，出站上游请求中的 prompt 敏感值已被替换，usage 记录命中计数；媒体响应链路行为不变。
 12. **还原出口覆盖**：`reasoning_content` / `thinking_delta` / `function_call_arguments.delta` / `refusal` 等增补出口各一条用例（模型在思考或工具参数中引用占位符，客户端收到还原后真实值）。
 13. **数字叶子**：工具参数 `{"phone":13800138000}` 出站为 `"[[PHONE_1]]"`（number → string）；响应还原时独占叶子值还原为数字字面量、嵌套文本还原为文本；未命中的数字叶子字节不动。

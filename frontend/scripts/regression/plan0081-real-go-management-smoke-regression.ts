@@ -3226,12 +3226,12 @@ function clientIPStatsItemsFixture(): Record<string, unknown>[] {
       aggregateIpKey: '198.51.100.0/24',
       status: 'allowlisted',
       rangeUsage: clientIPUsageFixture({
-        requestCount: 0,
-        successCount: 0,
+        requestCount: 5,
+        successCount: 5,
         errorCount: 0,
         inputTokens: 0,
         outputTokens: 0,
-        activeDays: 0
+        activeDays: 1
       })
     },
     {

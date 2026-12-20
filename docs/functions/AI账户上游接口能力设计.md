@@ -1,12 +1,12 @@
 # AI 账户上游接口能力设计
 
-> **2026-11-21 五域退役修订（用户裁决「非对话域彻底去掉上游接口能力」）：** 「上游接口能力」自本修订起仅对话域（chat）账户持有。图像 / 音频 / 视频 / 向量 / 重排五个非对话域账户彻底去除该配置：前端不再展示、写侧不再校验与落库、`/v1` 派发不再按 endpoint mode 过滤——候选按「账户能力域 = 请求域」圈定，上游不支持时返回的错误原样透传，网关不关心也不限制。本文其余章节已按该口径重写；历史脉络（bridge 退役、向量/重排拆分）见文末修订记录。
+> 只有对话域账户声明上游接口能力。其他五域按请求域选择候选，见 [D-110](../decisions/D-110-非对话能力域.md)。
 >
-> **2026-11-26 目标更新（账户连接器与自由模型名改造，P1-P5 已实施，P6 待切换）：** 账户模型过滤改为支持项 identity（`exact` / `prefix`）+ 一跳映射；映射 family pair 扩为 10 个（7 个文本/媒体协议等价 + `images`/`embeddings`/`rerank` 同域改名），五域映射只做协议族与目标支持项校验，不恢复 endpoint mode 声明门。每个账户至少一个 `exact` 具体支持项作为检查模型锚点，纯通配集合拒绝；检查模型引用具体支持项（允许目录外，禁止通配）。本文“映射右侧协议校验、支持项必须目录内、检查模型来自目录”等表述以[自定义模型与模型映射设计](自定义模型与模型映射设计.md) §5–§6 与[账户模型限制设计](账户模型限制设计.md)为当前口径。
+> 账户模型过滤采用支持项 identity（`exact` / `prefix`）+ 一跳映射；映射 family pair 扩为 10 个（7 个文本/媒体协议等价 + `images`/`embeddings`/`rerank` 同域改名），五域映射只做协议族与目标支持项校验，不恢复 endpoint mode 声明门。每个账户至少一个 `exact` 具体支持项作为检查模型锚点，纯通配集合拒绝；检查模型引用具体支持项（允许目录外，禁止通配）。详见[自定义模型与模型映射设计](自定义模型与模型映射设计.md) §5–§6 与[账户模型限制设计](账户模型限制设计.md)。
 
 ## 1. 目标与非目标
 
-**目标**：固定「上游接口能力」（endpoint mode 声明）在六值能力域中的适用边界——chat 域保留声明、校验与派发过滤；五域退役后域闸门成为唯一的候选域隔离防线；endpoint mode 词表继续作为健康检查 / 连通性探测的执行面词表存在。
+**目标**：固定「上游接口能力」（endpoint mode 声明）在六值能力域中的适用边界——chat 域保留声明、校验与派发过滤；域闸门是唯一的候选域隔离防线；endpoint mode 词表继续作为健康检查 / 连通性探测的执行面词表存在。
 
 **非目标**：
 
@@ -22,9 +22,9 @@
 - 账户级：加密凭据 `credentials.supported_endpoint_modes`（历史字段名，现行配置面为 `account_endpoint_modes` 连接行）。
 - 连接级：`account_endpoint_modes` 表行（endpoint_mode CHECK 27 值），运行时投影连接行优先、回落凭据键。
 
-chat 域可声明集合 = 域 lane（13 值对话锚集）∩ 供应商写侧词表 × 域×供应商矩阵（`accountscore.AllowedEndpointModes` 权威）。2026-11-30 协议单选改造后，创建 / PATCH / 批量编辑 / 导入 v4 都不再接收 `supported_endpoint_modes`、`endpointModes` 或 `healthCheckEndpointMode`；服务端按 `(vendor, capabilityDomain, protocolFamily, protocolFace)` 解析 preset，创建时自动播种 `account_endpoint_modes`；厂商账户协议族与协议面不可变，Base URL 变更时按库中行协议重新派生。**2026-12-02 起通用中转账户（`generic`）例外：对话域支持协议集合多选（`protocols`）与独立测试协议（`testProtocol`），PATCH 整替换支持协议集合会按协议族新增/删除连接并重派生各连接 modes，`protocol_face` = 测试协议；支持协议集合由全部连接 modes 并集派生（见[供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §2.3）。** 内部派生结果仍走 `AllowedEndpointModes` 交集校验，模型映射右侧协议校验保留；批量编辑不提供 modes 覆盖入口。**凭据影子 `credentials.supported_endpoint_modes` 的写法（2026-12-05，[BUG-0378](../bug/问题-0378-升级postflight凭据影子判据窄于多协议写法致发布被拦.md)）**：连接整替换链（创建、克隆、导入、`protocols` / `testProtocol` 编辑、通用中转账户仅改 `baseUrl`）写测试协议所属连接的 mode 集（同族多协议即并集）；不带连接整替换的凭据 / `baseUrl` 变更 PATCH 与批量编辑凭据配置写测试协议面能力集 `ProtocolFaceModes(preset, 测试协议)`。不变量：测试协议面能力集 ⊆ 影子 ⊆ 账户全部连接 mode 并集——影子不是连接 mode 的镜像，多协议账户两者不等；契约与测试见[供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §2「凭据影子写法」。
+chat 域可声明集合 = 域 lane（13 值对话锚集）∩ 供应商写侧词表 × 域×供应商矩阵（`accountscore.AllowedEndpointModes` 权威）。创建 / PATCH / 批量编辑 / 导入 v4 都不再接收 `supported_endpoint_modes`、`endpointModes` 或 `healthCheckEndpointMode`；服务端按 `(vendor, capabilityDomain, protocolFamily, protocolFace)` 解析 preset，创建时自动播种 `account_endpoint_modes`；厂商账户协议族与协议面不可变，Base URL 变更时按库中行协议重新派生。**通用中转账户（`generic`）例外：对话域支持协议集合多选（`protocols`）与独立测试协议（`testProtocol`），PATCH 整替换支持协议集合会按协议族新增/删除连接并重派生各连接 modes，`protocol_face` = 测试协议；支持协议集合由全部连接 modes 并集派生（见[供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §2.3）。** 内部派生结果仍走 `AllowedEndpointModes` 交集校验，模型映射右侧协议校验保留；批量编辑不提供 modes 覆盖入口。**凭据影子 `credentials.supported_endpoint_modes` 的写法（[BUG-0378](../bug/问题-0378-升级postflight凭据影子判据窄于多协议写法致发布被拦.md)）**：连接整替换链（创建、克隆、导入、`protocols` / `testProtocol` 编辑、通用中转账户仅改 `baseUrl`）写测试协议所属连接的 mode 集（同族多协议即并集）；不带连接整替换的凭据 / `baseUrl` 变更 PATCH 与批量编辑凭据配置写测试协议面能力集 `ProtocolFaceModes(preset, 测试协议)`。不变量：测试协议面能力集 ⊆ 影子 ⊆ 账户全部连接 mode 并集——影子不是连接 mode 的镜像，多协议账户两者不等；契约与测试见[供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §2「凭据影子写法」。
 
-## 3. 五域退役（本批核心契约）
+## 3. 非对话域的声明与迁移兼容
 
 图像 / 音频 / 视频 / 向量 / 重排五域账户：
 
@@ -35,9 +35,9 @@ chat 域可声明集合 = 域 lane（13 值对话锚集）∩ 供应商写侧词
 5. **存量清洗**：schema revision 30（`capability-domain-declaration-retirement`，`RequiredBeforeStartup=true`）删除五域账户凭据中的 `supported_endpoint_modes` 键与 `account_endpoint_modes` 中五域账户行，输出清洗报告。回滚安全：旧二进制读空声明 = 不受限，行为与目标一致。
 6. **迁移 / 升级核验兼容（revision 30 清洗的直接推论）**：历史域步骤（revision 4 m2 迁移器、revision 29 v2 升级执行器）的扫描 / 核验按共享包 `capabilitydomain.DeclarationRetired`（gateway `EndpointModesDeclarationRetired` 同源委托，五域清单单一权威）把「落库域属五域 + 凭据缺 `supported_endpoint_modes` 键」识别为合法退役终态——不再判 `modes_missing`，域以 `capability_domain` 列为权威；五域源的授权实例继承源落库域，不再判 `instance_source_failed`。解密损坏仍阻断；键存在但格式错误（空数组 / null / 非数组 / 未知值）仍入失败清单（revision 30 自身核验同判键残留）；**chat 行凭据缺键仍判 `modes_missing`**（chat 声明契约保留，豁免不外溢）。m2/v2 共用判定入口为 maintenance `retiredDeclarationTerminal`。
 
-## 4. 域闸门（新增候选隔离防线）
+## 4. 域闸门
 
-候选池 SQL（`chainCandidateWhere`）按分组圈定、不按域圈定；五域退役后 mode 过滤对五域不再生效，必须补显式域闸门防跨域漏调度：
+候选池 SQL（`chainCandidateWhere`）按分组圈定、不按域圈定；非对话域不按 mode 过滤，必须用显式域闸门防跨域漏调度：
 
 - 请求域由请求形态派生（chat / responses / messages / gemini 族 → chat；images → image；语音 / 转写 / realtime → audio；video 族 → video；embeddings → embedding；rerank → rerank）。
 - 候选 driver 过滤（`gatewayRequestCapabilityMismatchReasonFor` 链）按 `账户 capability_domain` vs 请求域匹配，不匹配拒绝（reason `capability_domain_mismatch`）。账户投影（`AccountCandidate` / `OpenAIAccountSecret`）携带 `capability_domain`。
@@ -51,7 +51,7 @@ chat 域可声明集合 = 域 lane（13 值对话锚集）∩ 供应商写侧词
 - jobs `account-connectivity-health` 候选按域判定（五域恒连接，不看 modes）。
 - 媒体准入 SQL 臂沿用 `health_check_endpoint_mode='video_create'` 域代理，不受本批影响。
 
-## 6. 网关判定顺序（修订后）
+## 6. 网关判定顺序
 
 1. 识别下游请求路径、JSON / SSE、模型和客户端画像；派生请求域。
 2. 按 `sourceModel + sourceEndpointFamily` 查找启用的账号模型映射（chat 域语义不变；五域映射不再按声明校验，见 [AI账户模型映射选择规则](AI账户模型映射选择规则.md)）。
@@ -66,9 +66,4 @@ chat 域可声明集合 = 域 lane（13 值对话锚集）∩ 供应商写侧词
 - 媒体 / 向量 / 重排请求在上游不支持时收到上游原始错误（透传），不产生网关侧 mode 拒绝。
 - 五域连接测试按域默认形态探测成功；健康检查形态列值为域默认。
 
-## 修订记录
-
-- 2026-11-07：跨协议模型映射与 `Responses -> Chat` bridge 退役；接口能力门保留；`credentials.supported_endpoint_modes` 现行配置面为 `account_endpoint_modes`。
-- 2026-11-21（向量/重排拆分）：`embeddings_json` / `rerank_json` 移出对话锚集，落独立 embedding / rerank 域（[AI账户能力域向量重排拆分设计](AI账户能力域向量重排拆分设计.md)）。
-- 2026-11-21（五域退役，本批）：五域彻底去除声明 / 校验 / 过滤；新增域闸门；revision 30 清洗。见 §3/§4。
-- 2026-11-21（dev 演练收口）：m2/v2 迁移核验按 §3.6 兼容五域退役终态（dev 库 postflight 19/19 全绿验证）；mockdata 造数对齐声明契约——chat 域 mock 账户凭据落声明键（首个 chat plan 形态集）、五域 mock 不落键。
+- mock 账户按域生成凭据。chat 域写入首个 chat plan 形态集，其余五域不落声明键。

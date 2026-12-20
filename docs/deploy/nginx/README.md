@@ -133,7 +133,7 @@ server {
     ssl_session_tickets off;
 
     server_tokens off;
-    # HSTS（2026-11-06 安全基线）：与内置 Caddy 同款，不加 includeSubDomains。
+    # HSTS（安全基线）：与内置 Caddy 同款，不加 includeSubDomains。
     add_header Strict-Transport-Security "max-age=31536000" always;
     # 网关原始请求体硬上限：text 16MB、image/audio 64MB、/v1/files 512MB。
     # Nginx 默认 1m 会提前 413；520m 为 512MiB 文件 + multipart 边界/字段留余量。

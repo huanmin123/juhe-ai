@@ -1,6 +1,10 @@
 package gatewayresponse
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,9 +35,7 @@ type RuntimeResponseInspectionPolicy struct {
 	Name         string
 	Enabled      bool
 	Priority     int
-	ScopeType    string
 	ProtocolCode string
-	ProviderCode string
 	Match        gatewayruntimecache.ResponseInspectionPolicyMatch
 	Action       string
 	// ExecutionMode / DataHandling / RetryEnabled / AccountSwitch / AccountState
@@ -74,9 +76,7 @@ type ResponseInspectionDecision struct {
 	PolicyName              string
 	PolicySource            string
 	ReplayAuthority         string // '' | 'explicit_user_policy' | 'system_default_retry_next_account'
-	PolicyScopeType         string
 	PolicyProtocolCode      string
-	PolicyProviderCode      string
 	ExecutionMode           string
 	DataHandling            string
 	RetryEnabled            bool
@@ -145,14 +145,80 @@ type AccountResponseInspectionRule struct {
 	Priority int
 	Match    gatewayruntimecache.ResponseInspectionPolicyMatch
 	Action   string
+	Notes    string
 }
 
-// ResolveRuntimeResponseInspectionPolicies 对齐
-// resolveRuntimeResponseInspectionPolicies。accountProvider/protocol 与
-// responseInspectionRules 由调用方投影；管理策略已含 defaultRule 标记。
-func ResolveRuntimeResponseInspectionPolicies(accountProtocolCode string, accountProviderCode string, accountRules []AccountResponseInspectionRule, managementPolicies []gatewayruntimecache.ResponseInspectionPolicySummary) []RuntimeResponseInspectionPolicy {
+// loadAccountInspectionRules 只解析当前派发账户的规则。凭据由账户写入端归一化，
+// 解密或读缓存后是 JSON 数组。沿用匹配结构的 JSON 字段映射，避免漏掉限定条件。
+func (input *HandleUpstreamResponseInput) loadAccountInspectionRules() error {
+	if input.Account == nil {
+		return nil
+	}
+	raw := input.Account.GetResponseInspectionRules()
+	if raw == nil {
+		return nil
+	}
+	items, ok := raw.([]any)
+	if !ok || len(items) > 20 {
+		return errors.New("账户响应检查规则必须是至多 20 条的数组")
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(items)
+	if err != nil {
+		return errors.New("账户响应检查规则编码失败")
+	}
+	var rules []AccountResponseInspectionRule
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&rules); err != nil {
+		// 解码错误可能包含凭据中的字段或取值，不将其写入管道日志。
+		return errors.New("账户响应检查规则结构无效")
+	}
+	hasEnabled := false
+	for i, rule := range rules {
+		record, _ := items[i].(map[string]any)
+		enabled, ok := record["enabled"].(bool)
+		if !ok {
+			return fmt.Errorf("第 %d 条账户响应检查规则缺少启停状态", i+1)
+		}
+		if !enabled {
+			continue
+		}
+		if strings.TrimSpace(rule.Name) == "" || rule.Priority < 1 || rule.Priority > 9999 || !gatewayruntimecache.IsValidInspectionAction(rule.Action) {
+			return fmt.Errorf("第 %d 条账户响应检查规则无效", i+1)
+		}
+		// JSON null 解码到字符串会变成空串，不能让它成为匹配任意输出的子串。
+		m := rule.Match
+		hasMatcher := false
+		for _, values := range [][]string{m.OutputTextIncludes, m.OutputTextExcludes, m.ErrorCodes, m.ErrorTypes, m.ErrorMessagesIncludes, m.FinishReasons, m.JSONPathsExists, m.RawTextIncludes} {
+			for _, value := range values {
+				if strings.TrimSpace(value) == "" {
+					return fmt.Errorf("第 %d 条账户响应检查规则含空匹配值", i+1)
+				}
+				hasMatcher = true
+			}
+		}
+		if !hasMatcher {
+			return fmt.Errorf("第 %d 条账户响应检查规则缺少匹配条件", i+1)
+		}
+		hasEnabled = true
+	}
+	// 保留停用项占用的序号，全部停用时不需要拦截或缓冲。
+	if hasEnabled {
+		input.accountRules = rules
+	}
+	return nil
+}
+
+// ResolveRuntimeResponseInspectionPolicies 合并账户追加规则和同协议策略，按来源、优先级、ID 排序。
+func ResolveRuntimeResponseInspectionPolicies(accountProtocolCode string, accountRules []AccountResponseInspectionRule, managementPolicies []gatewayruntimecache.ResponseInspectionPolicySummary) []RuntimeResponseInspectionPolicy {
 	policies := make([]RuntimeResponseInspectionPolicy, 0, len(accountRules)+len(managementPolicies))
 	for index, rule := range accountRules {
+		if !rule.Enabled {
+			continue
+		}
 		runtime := ResolvePolicyRuntime(rule.Action)
 		policies = append(policies, RuntimeResponseInspectionPolicy{
 			ID:            "account_rule_" + strconv.Itoa(index+1),
@@ -160,9 +226,7 @@ func ResolveRuntimeResponseInspectionPolicies(accountProtocolCode string, accoun
 			Name:          rule.Name,
 			Enabled:       rule.Enabled,
 			Priority:      rule.Priority,
-			ScopeType:     "provider",
 			ProtocolCode:  orOpenAIProtocol(accountProtocolCode),
-			ProviderCode:  accountProviderCode,
 			Match:         rule.Match,
 			Action:        rule.Action,
 			ExecutionMode: runtime.ExecutionMode,
@@ -173,7 +237,7 @@ func ResolveRuntimeResponseInspectionPolicies(accountProtocolCode string, accoun
 		})
 	}
 	for _, policy := range managementPolicies {
-		if !policyMatchesAccountScope(policy, accountProtocolCode, accountProviderCode) {
+		if !policy.Enabled || policy.ProtocolCode != accountProtocolCode {
 			continue
 		}
 		source := PolicySourceManagement
@@ -181,19 +245,13 @@ func ResolveRuntimeResponseInspectionPolicies(accountProtocolCode string, accoun
 			source = PolicySourceSystemDefault
 		}
 		runtime := ResolvePolicyRuntime(policy.Action)
-		providerCode := ""
-		if policy.ProviderCode != nil {
-			providerCode = *policy.ProviderCode
-		}
 		policies = append(policies, RuntimeResponseInspectionPolicy{
 			ID:            policy.ID,
 			Source:        source,
 			Name:          policy.Name,
 			Enabled:       policy.Enabled,
 			Priority:      policy.Priority,
-			ScopeType:     policy.ScopeType,
 			ProtocolCode:  policy.ProtocolCode,
-			ProviderCode:  providerCode,
 			Match:         policy.Match,
 			Action:        policy.Action,
 			ExecutionMode: runtime.ExecutionMode,
@@ -208,10 +266,6 @@ func ResolveRuntimeResponseInspectionPolicies(accountProtocolCode string, accoun
 		leftOrder, rightOrder := sourceOrder(left.Source), sourceOrder(right.Source)
 		if leftOrder != rightOrder {
 			return leftOrder < rightOrder
-		}
-		leftScope, rightScope := scopeOrder(left), scopeOrder(right)
-		if leftScope != rightScope {
-			return leftScope < rightScope
 		}
 		if left.Priority != right.Priority {
 			return left.Priority < right.Priority
@@ -228,20 +282,6 @@ func orOpenAIProtocol(protocolCode string) string {
 	return protocolCode
 }
 
-func policyMatchesAccountScope(policy gatewayruntimecache.ResponseInspectionPolicySummary, accountProtocolCode string, accountProviderCode string) bool {
-	if !policy.Enabled {
-		return false
-	}
-	providerCode := ""
-	if policy.ProviderCode != nil {
-		providerCode = *policy.ProviderCode
-	}
-	if policy.ScopeType == "protocol" {
-		return policy.ProtocolCode == accountProtocolCode && providerCode == ""
-	}
-	return policy.ProtocolCode == accountProtocolCode && providerCode == accountProviderCode
-}
-
 func sourceOrder(source string) int {
 	switch source {
 	case PolicySourceAccount:
@@ -251,16 +291,6 @@ func sourceOrder(source string) int {
 	default:
 		return 2
 	}
-}
-
-func scopeOrder(policy RuntimeResponseInspectionPolicy) int {
-	if policy.Source == PolicySourceAccount {
-		return 0
-	}
-	if policy.ScopeType == "provider" {
-		return 0
-	}
-	return 1
 }
 
 // InspectResponseSemanticFrames 对齐 inspectResponseSemanticFrames。
@@ -488,9 +518,7 @@ func buildPolicyDecision(match *InspectionMatchResult, downstreamWritten bool, a
 		PolicyID:             policy.ID,
 		PolicyName:           policy.Name,
 		PolicySource:         policy.Source,
-		PolicyScopeType:      policy.ScopeType,
 		PolicyProtocolCode:   policy.ProtocolCode,
-		PolicyProviderCode:   policy.ProviderCode,
 		ExecutionMode:        policy.ExecutionMode,
 		DataHandling:         policy.DataHandling,
 		RetryEnabled:         policy.RetryEnabled,
@@ -523,18 +551,8 @@ func buildPolicyDecision(match *InspectionMatchResult, downstreamWritten bool, a
 }
 
 func policyMatchesRuntimeContext(policy RuntimeResponseInspectionPolicy, context *ResponseInspectionRuntimeContext) bool {
-	hasClientProfileMatcher := len(policy.Match.ClientProfiles) > 0
-	if hasClientProfileMatcher {
-		if context == nil || context.ClientProfile == "" || firstExactMatch(context.ClientProfile, policy.Match.ClientProfiles) == nil {
-			return false
-		}
-	}
-	if !hasClientProfileMatcher &&
-		len(policy.Match.ErrorCodes) > 0 &&
-		(policy.ScopeType != "provider" || policy.ProviderCode == "") {
-		return false
-	}
-	return true
+	profiles := policy.Match.ClientProfiles
+	return len(profiles) == 0 || (context != nil && context.ClientProfile != "" && firstExactMatch(context.ClientProfile, profiles) != nil)
 }
 
 func configuredPolicyReason(policy RuntimeResponseInspectionPolicy) string {

@@ -94,19 +94,13 @@ func TestW11GExternalUniqueMappingAndResolveArms(t *testing.T) {
 
 func TestW11GInspectionListRowArms(t *testing.T) {
 	ctx := context.Background()
-	// 管理行的 enabled/priority 必须是 int；scope/action 解码错误。
-	overviewRow := makeRowStrings(10)
+	// 管理行的 enabled/priority 必须是 int，非法 action 应被拒绝。
+	overviewRow := makeRowStrings(7)
 	overviewRow[2] = int64(1)
 	overviewRow[3] = int64(10)
-	badScope := append([]driver.Value{}, overviewRow...)
-	badScope[4] = "bogus-scope"
-	s := w11gInspectionStore(t, []w11gPStep{{}, {cols: makeCols(10), rows: [][]driver.Value{badScope}}})
-	if _, err := s.ListPage(ctx); err == nil {
-		t.Fatal("bad scope_type must fail list")
-	}
 	badAction := append([]driver.Value{}, overviewRow...)
-	badAction[8] = "bogus-action"
-	s = w11gInspectionStore(t, []w11gPStep{{}, {cols: makeCols(10), rows: [][]driver.Value{badAction}}})
+	badAction[5] = "bogus-action"
+	s := w11gInspectionStore(t, []w11gPStep{{cols: makeCols(7), rows: [][]driver.Value{badAction}}})
 	if _, err := s.ListPage(ctx); err == nil {
 		t.Fatal("bad action must fail list")
 	}

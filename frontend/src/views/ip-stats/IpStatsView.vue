@@ -386,8 +386,15 @@ async function loadData(options: { force?: boolean } = {}): Promise<void> {
     })
     if (didUsageStatsWindowLoadFail('admin')) throw new Error('统计窗口加载失败')
     if (requestSeq !== listRequestSeq) return
-    const result = await api.ipStats.list(buildListParams())
+    const params = buildListParams()
+    let result = await api.ipStats.list(params)
     if (requestSeq !== listRequestSeq) return
+    // 策略列表不依赖统计窗口，窗口未就绪时也能判断是否已缩页。
+    const policyOnly = params.status === 'blacklisted' || params.status === 'allowlisted'
+    if ((result.rangeReady || policyOnly) && result.page > 1 && !result.items.length && !result.hasMore) {
+      result = await api.ipStats.list({ ...params, page: 1 })
+      if (requestSeq !== listRequestSeq) return
+    }
     rows.value = result.items
     pagination.current = result.page
     pagination.pageSize = result.pageSize

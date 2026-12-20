@@ -812,6 +812,7 @@ func (v w1kPlainAccountView) GetProviderCode() string              { return "" }
 func (v w1kPlainAccountView) GetProviderProtocolProfileID() string { return "" }
 func (v w1kPlainAccountView) GetProtocolCode() string              { return "" }
 func (v w1kPlainAccountView) GetProtocolVersion() string           { return "" }
+func (v w1kPlainAccountView) GetResponseInspectionRules() any      { return nil }
 func (v w1kPlainAccountView) GetClientCompatibility() string       { return "" }
 
 func TestW1KResponseAccountEffectsInspectionPolicyArms(t *testing.T) {

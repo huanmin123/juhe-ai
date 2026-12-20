@@ -1,10 +1,9 @@
 # 媒体上游协议契约与 Mock 上游规格
 
-> 状态：M0 契约基线（2026-10-04），随各期接入回填核实。
 > 本文是《[音频视频模型接入与统一媒体网关设计](音频视频模型接入与统一媒体网关设计.md)》§5 媒体 IR/adapter 的**报文级展开**：每家上游厂商的认证、端点、请求/响应报文、任务状态机、usage 抽取、错误形态，以及**Mock 上游的行为规格**。
 > **为什么必须有本文**：媒体链路的验收完全依赖 Mock 上游（不使用真实账户），Mock 的响应报文直接从本文各厂商章节派生；字段写错 Mock 即失真。实现 adapter 前必须先回填核实该厂商章节的"待核实"项。
 >
-> **2026-11-26 目标更新（账户连接器与自由模型名改造，P1-P5 已实施，P6 待切换）。** Volcengine TTS 的 `doubao-tts` ↔ `seed-audio-1.0` 六层派发/计价等价组退役：当前只认账户支持项与显式映射，旧 `doubao-tts` 声明迁移为支持项 `seed-audio-1.0` + 映射 `doubao-tts`（`exact`，`tts`）→ `seed-audio-1.0`；adapter 不再做占位名归一。下文 §9.2 及火山相关段落中的六层等价、adapter 归一与占位名兼容描述属于切换前历史描述，当前实现以[自定义模型与模型映射设计](自定义模型与模型映射设计.md) §6/§12 为准。
+> 火山 TTS 只认账户支持项与显式映射。存量 `doubao-tts` 声明对应支持项 `seed-audio-1.0`，并以 `exact`、`tts` 显式映射 `doubao-tts` → `seed-audio-1.0`。adapter 不归一占位名，见[自定义模型与模型映射设计](自定义模型与模型映射设计.md)。
 
 ## 1. 置信度标注与维护规则
 
@@ -41,7 +40,7 @@
 
 - **L1 核心参数**：跨厂商语义一致（`model`、`prompt`、`input`、`file` 等），网关直接消费。
 - **L2 规范参数**：**网关统一定义名与值域**，由 adapter 映射/换算到厂商字段（§2.7 映射表为唯一事实源）；厂商不支持时按 §2.4 规则处理。L2 是"自建规范"的主体，禁止厂商原生参数名冒充 L2。
-- **L3 metadata**：厂商个例参数（2026-11-19 起唯一扩展通道），请求体 `metadata`（对象或 JSON 字符串）；规范映射完成后**只新增路径**——仅补充报文尚未存在的键（嵌套对象逐层新增），任何既有路径（含嵌套，如 `parameters.size`/`parameters.duration`/`contents`/`generationConfig`）一律拒绝并返回 400 `metadata_conflict`，未知新键原样透传由厂商裁决。该禁令与基础报文是否已写入该键无关（请求未传 size 时也不得补写 `parameters.size`）。唯一例外是火山长转写 `metadata.audio_format`：adapter 显式读取后从合并集中剔除，不属于扩展通道补写（见 §9.2）。原 `provider_options`（按 provider 命名空间）已退役，不保留第二通道。
+- **L3 metadata**：厂商个例参数（唯一扩展通道），请求体 `metadata`（对象或 JSON 字符串）；规范映射完成后**只新增路径**——仅补充报文尚未存在的键（嵌套对象逐层新增），任何既有路径（含嵌套，如 `parameters.size`/`parameters.duration`/`contents`/`generationConfig`）一律拒绝并返回 400 `metadata_conflict`，未知新键原样透传由厂商裁决。该禁令与基础报文是否已写入该键无关（请求未传 size 时也不得补写 `parameters.size`）。唯一例外是火山长转写 `metadata.audio_format`：adapter 显式读取后从合并集中剔除，不属于扩展通道补写（见 §9.2）。不接受 `provider_options`。
 
 ### 2.2 视频创建参数表（`POST /v1/video/generations`，唯一视频面）
 
@@ -52,7 +51,7 @@
 | `duration` / `seconds` | L2 | 同义时长：number 或数字字符串、>0；同时给出须相等；厂商固定档（如 6/10）时取档并回显 `params_applied` 实际值 | 用厂商默认时长并回显 |
 | `size` | L2 | 像素串 `"1280x720"` / `"720x1280"` / `"960x960"`；adapter 换算 `aspectRatio`+`resolution`/档位，无精确档取最近档 | 无尺寸入参（如 minimax）→ 忽略 + 回显 `params_ignored`，且不进入计费快照（不按未生效尺寸冻结分辨率档） |
 | `width` / `height` | L2 | 正整数、必须成对；无 `size` 时合成 size，与 `size` 同时给出须一致 | 同上 |
-| `n` | L2 | int ≥1，默认 1（≈SiliconFlow `batchSize`） | `n>1` → **400**（2026-11-19 裁决：IR 单产物，所有视频 adapter 均不支持多产物；openai adapter 的 `SupportsN` 收紧为 false） |
+| `n` | L2 | int ≥1，默认 1（≈SiliconFlow `batchSize`） | `n>1` → **400**（IR 单产物，所有视频 adapter 均不支持多产物；openai adapter 的 `SupportsN` 收紧为 false） |
 | `image` / `images` / `input_reference` | L2 | 同义图引用：`image_url` 或 base64 data URL（`images` 只接受 1 个）；值不一致 → 400 | 无图生视频 → **400**（能力缺失不静默） |
 | `input_images` | L2 | Seedance 精确型号的有序图片数组。参考图用 `reference_image`，首帧用 `first_frame`，与同义单图字段互斥 | 未声明能力、超量或角色有误 → **400** |
 | `input_audios` | L2 | Seedance 的参考音频数组，每项为 `{role:"reference_audio",url}`，按精确型号校验组合 | 未声明能力或组合不合法 → **400** |
@@ -108,13 +107,13 @@
 
 | 统一 status | 语义 | openai | gemini(veo) | minimax | volcengine | qwen(dashscope) | glm | xai |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `queued` | 已受理未开始 | `queued` | operation 未 `done`（Veo 无进展字段，M3 adapter 归一：未 done 恒 queued） | `Preparing` / `Queueing` | `queued` | `PENDING`（M3 已实施） | （不可达：创建响应即 `PROCESSING`，M3 已实施） | （不可达：创建响应仅 `request_id`，空归一 in_progress，M3 已实施） |
-| `in_progress` | 生成中 | `in_progress`（含 `progress`） | （不可达：无进展字段，见 queued 行） | `Processing` | `running` | `RUNNING`（M3 已实施） | `PROCESSING`（M3 已实施） | （不可达：创建响应仅 `request_id` 无 `status`，M3 已实施空归一 in_progress） |
-| `completed` | 成功 | `completed`（`content` 有下载定位） | `done:true` 且 `response.generateVideoResponse.generatedSamples[].video.uri` 存在（M3 已实施：uri 冻结进 Artifact.ContentURL，直连下载无凭据） | `Success`（`file_id`/`file_download_url`） | `succeeded`（`content.video_url`） | `SUCCEEDED`（`output.video_url`，M3 已实施：url 冻结进 Artifact.ContentURL，直连下载无凭据） | `SUCCESS` 且 `video_result.url` 存在（M3 已实施：url 冻结进 Artifact.ContentURL，直连下载无凭据） | `done` 且 `video.url` 存在（M3 已实施：url 冻结 Artifact.ContentURL 无凭据直连；`video.duration` 秒计量照抽） |
-| `failed` | 失败 | `failed`（`error`） | `done:true` 且 `error` 非空（M3 已实施：error 摘要 code 取 status） | `Fail`（`base_resp`） | `failed`（`error`） | `FAILED`（顶层 `message`/`code`，M3 已实施） | `FAIL`（M3 已实施：错误摘要 code 取 task_status 原值，error 对象在场则优先） | `failed`（`error.code`/`error.message`，M3 已实施） |
-| `cancelled` / `expired` | 本地终态 | （上游删除后查询 404 → 本地收敛） | 同左（`:cancel` 上游 2xx/404/405 均收敛本地 cancelled，M3 裁决） | 同左（minimax 无取消 API：不发上游请求直接本地收敛，M3 裁决，§8.1） | 同左 | 同左（qwen 无取消 API：不发上游请求直接本地收敛，M3 裁决，§10.1） | 同左（glm 无取消 API：不发上游请求直接本地收敛，M3 裁决，§7.1） | `expired` 为上游原生终态直接收敛（M3 已实施，§6.1）；cancelled：无取消 API 不发上游请求本地收敛 |
+| `queued` | 已受理未开始 | `queued` | operation 未 `done`（Veo 无进展字段，adapter 归一：未 done 恒 queued） | `Preparing` / `Queueing` | `queued` | `PENDING`（适配器） | （不可达：创建响应即 `PROCESSING`） | （不可达：创建响应仅 `request_id`，空归一 in_progress） |
+| `in_progress` | 生成中 | `in_progress`（含 `progress`） | （不可达：无进展字段，见 queued 行） | `Processing` | `running` | `RUNNING`（适配器） | `PROCESSING`（适配器） | （不可达：创建响应仅 `request_id` 无 `status`，适配器空归一 in_progress） |
+| `completed` | 成功 | `completed`（`content` 有下载定位） | `done:true` 且 `response.generateVideoResponse.generatedSamples[].video.uri` 存在（uri 冻结进 Artifact.ContentURL，直连下载无凭据） | `Success`（`file_id`/`file_download_url`） | `succeeded`（`content.video_url`） | `SUCCEEDED`（`output.video_url`，url 冻结进 Artifact.ContentURL，直连下载无凭据） | `SUCCESS` 且 `video_result.url` 存在（url 冻结进 Artifact.ContentURL，直连下载无凭据） | `done` 且 `video.url` 存在（url 冻结 Artifact.ContentURL 无凭据直连；`video.duration` 秒计量照抽） |
+| `failed` | 失败 | `failed`（`error`） | `done:true` 且 `error` 非空（error 摘要 code 取 status） | `Fail`（`base_resp`） | `failed`（`error`） | `FAILED`（顶层 `message`/`code`） | `FAIL`（错误摘要 code 取 task_status 原值，error 对象在场则优先） | `failed`（`error.code`/`error.message`） |
+| `cancelled` / `expired` | 本地终态 | （上游删除后查询 404 → 本地收敛） | 同左（`:cancel` 上游 2xx/404/405 均收敛本地 cancelled） | 同左（minimax 无取消 API：不发上游请求直接本地收敛，§8.1） | 同左 | 同左（qwen 无取消 API：不发上游请求直接本地收敛，§10.1） | 同左（glm 无取消 API：不发上游请求直接本地收敛，§7.1） | `expired` 为上游原生终态直接收敛（适配器，§6.1）；cancelled：无取消 API 不发上游请求本地收敛 |
 
-归一规则：未知状态值一律归 `in_progress` 并记录原始值（不猜测失败）；上游 404 查询且本地非终态 → 保持本地状态直至 TTL 过期（不得伪造终态）。volcengine 长转写臂（§9.2，2026-10-17 承接批）：头驱动协议无状态词——`X-Api-Status-Code` `20000001`/`20000002` → `in_progress`、`20000000` → `completed`、`450000xx` → `failed`，未知码归 `in_progress` 记 RawStatus。
+归一规则：未知状态值一律归 `in_progress` 并记录原始值（不猜测失败）；上游 404 查询且本地非终态 → 保持本地状态直至 TTL 过期（不得伪造终态）。volcengine 长转写臂（§9.2）：头驱动协议无状态词——`X-Api-Status-Code` `20000001`/`20000002` → `in_progress`、`20000000` → `completed`、`450000xx` → `failed`，未知码归 `in_progress` 记 RawStatus。
 
 ### 2.7 公共参数 → 厂商字段映射表（L1/L2 的派生事实源）
 
@@ -122,45 +121,45 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `model` | 同名 | URL 路径段（`:generateContent` 前） | `model` | `model` | URL/model 字段 | `model`（同名） | — |
 | `prompt` | 同名 | `contents[].parts[].text` | `prompt` | `content[].text` | `input.prompt` 等 | `prompt`（同名） | — |
-| `seconds` | `seconds`（响应回显 `seconds_length`） | —— | `duration` | `duration`（数值秒直传，2026-10-04 官方核实；M3 已实施） | `parameters.duration`（数值秒直传，2026-10-04 官方核实；M3 已实施——模型级档位由上游裁决） | `duration`（整数秒直传，1–15 区间由上游裁决，M3 已实施） | 无对应者的厂商按其默认时长，不做换算猜测 |
-| `size` | `size`（如 `1280x720`） | `parameters.aspectRatio`（`16:9`/`9:16`） | —— | `resolution` + `ratio` 档（M3 已实施：ratio 约分精确命中官方词表，词表外 400；resolution 短边最近档） | `parameters.size` W\*H 星号形态（M3 已实施：WxH→W\*H 纯格式转换，档位由上游裁决） | `aspect_ratio` + `resolution` 档（M3 已实施：ratio 约分精确命中七值词表，词表外 400；resolution 短边最近档——同 volcengine 形态） | 分辨率→宽高比/档位换算写入 adapter（gemini、volcengine、xai） |
-| `n` | `n` | —— | —— | —— | —— | 2026-11-19 统一裁决：`n>1` 一律 400（IR 单产物），openai adapter `SupportsN=false`；`n=1` 正常 | `——`（请求面无 n 字段） |
-| `input_reference`（图生视频首帧） | `input_reference`（multipart 文件） | `instances[].image.bytesBase64Encoded` | `first_frame_image`（base64） | `content[].image_url`（url/base64 双形态直传，M3 已实施） | `input.img_url`（url/base64 双形态直传，M3 已实施——图生视频形态同端点） | `image`（url/base64 双形态直传，M3 已实施——图生视频首帧） | 网关只透传不解析存储 |
+| `seconds` | `seconds`（响应回显 `seconds_length`） | —— | `duration` | `duration`（数值秒直传，2026-10-04 官方核实） | `parameters.duration`（数值秒直传，2026-10-04 官方核实；模型级档位由上游裁决） | `duration`（整数秒直传，1–15 区间由上游裁决） | 无对应者的厂商按其默认时长，不做换算猜测 |
+| `size` | `size`（如 `1280x720`） | `parameters.aspectRatio`（`16:9`/`9:16`） | —— | `resolution` + `ratio` 档（ratio 约分精确命中官方词表，词表外 400；resolution 短边最近档） | `parameters.size` W\*H 星号形态（WxH→W\*H 纯格式转换，档位由上游裁决） | `aspect_ratio` + `resolution` 档（ratio 约分精确命中七值词表，词表外 400；resolution 短边最近档——同 volcengine 形态） | 分辨率→宽高比/档位换算写入 adapter（gemini、volcengine、xai） |
+| `n` | `n` | —— | —— | —— | —— | `n>1` 一律 400（IR 单产物），openai adapter `SupportsN=false`；`n=1` 正常 | `——`（请求面无 n 字段） |
+| `input_reference`（图生视频首帧） | `input_reference`（multipart 文件） | `instances[].image.bytesBase64Encoded` | `first_frame_image`（base64） | `content[].image_url`（url/base64 双形态直传） | `input.img_url`（url/base64 双形态直传，图生视频形态同端点） | `image`（url/base64 双形态直传，图生视频首帧） | 网关只透传不解析存储 |
 | `voice`（TTS） | `voice` | `generationConfig.speechConfig.prebuiltVoiceConfig.voiceName` | （TTS 章） | （TTS 章） | （TTS 章） | （TTS 章，§6.2 待回填） | — |
 
 ### 2.8 usage / 计量来源表（谁出数字）
 
-> **2026-11-20 P3 已实施**：minimax Hailuo 2.3/2.3-Fast 已从按次改按秒（10s 套餐总价 ÷10 折算，见 [非对话媒体统一计费设计](非对话媒体统一计费设计.md) §9.3），本表「按次 / 不落秒计量」为实施前与历史口径；`doubao-seed3d` 的按次保持。其余厂商的秒/字符计量来源不变。
-> **2026-11-19 P2 同步音频计量已落地**：`models.media_pricing_json` 非空的行按统一模板结算——TTS 取「上游 duration（volcengine 秒 / minimax 毫秒）→ 网关解析产物音频（`gateway_parse`）→ 请求字符 ÷ 4（`estimated`）」，STT 取「上游 duration（`upstream`）→ 请求上传音频解析（`request_media`）」，全失败才 `usage_missing`。本表 TTS/STT 单元格的字符/token/上游 duration 口径对 `media_pricing_json` 为空的 legacy 行继续有效；legacy 行不消费网关解析/估算秒数，避免双重计费。
+> **视频计量**以[非对话媒体统一计费设计](非对话媒体统一计费设计.md)为准。Hailuo 2.3/2.3-Fast 的模板按秒结算，`doubao-seed3d` 按次结算。
+> **同步音频计量**：`models.media_pricing_json` 非空的行按统一模板结算——TTS 取「上游 duration（volcengine 秒 / minimax 毫秒）→ 网关解析产物音频（`gateway_parse`）→ 请求字符 ÷ 4（`estimated`）」，STT 取「上游 duration（`upstream`）→ 请求上传音频解析（`request_media`）」，全失败才 `usage_missing`。本表 TTS/STT 单元格的字符/token/上游 duration 口径对 `media_pricing_json` 为空的 legacy 行继续有效；legacy 行不消费网关解析/估算秒数，避免双重计费。
 
 | 厂商 | TTS | STT | 视频 | 说明 |
 | --- | --- | --- | --- | --- |
-| openai | 双口径（M1 已实施，按厂商真实定价维度）：`gpt-4o-mini-tts` 按 **token 口径**计价（复用既有 `audioInputUsdPer1M`/`audioOutputUsdPer1M` 单价，seed 已填价；二进制响应无 usage 回报，网关亦无 token 自算维度 → 0 计费 + `usage_missing` 标记，不猜测）；`gpt-4o-tts` 未收录（官方无定价，待官方价后补行，不编造）；上游无 usage 回报的 TTS 模型（原 `tts-1`/`tts-1-hd` 已随 2025 前模型清理批移除；现役例 minimax speech 系）**网关自算**按请求 `input` 字符数（行项 `tts_input_chars`） | 双口径：`gpt-4o-transcribe` 系按 **token 口径**（`usage.input_tokens`/`output_tokens`，同一对 audio token 单价）；按 `duration` 秒的 STT 模型（原 `whisper-1` 已随 2025 前模型清理批移除；现役例 minimax asr-1.0；行项 `audio_input_seconds`）；usage 优先 → duration → 0 + `usage_missing` 标记，不猜测 | 轮询 `seconds_length` 回报优先；无回报按生效请求参数 `seconds` 自算（§2.8.2）× 档位秒价；失败任务不虚计 | — |
+| openai | 双口径（按厂商真实定价维度）：`gpt-4o-mini-tts` 按 **token 口径**计价（复用既有 `audioInputUsdPer1M`/`audioOutputUsdPer1M` 单价，seed 已填价；二进制响应无 usage 回报，网关亦无 token 自算维度 → 0 计费 + `usage_missing` 标记，不猜测）；`gpt-4o-tts` 未收录（官方无定价，待官方价后补行，不编造）；上游无 usage 回报的 TTS 模型（例如 minimax speech 系）**网关自算**按请求 `input` 字符数（行项 `tts_input_chars`） | 双口径：`gpt-4o-transcribe` 系按 **token 口径**（`usage.input_tokens`/`output_tokens`，同一对 audio token 单价）；按 `duration` 秒的 STT 模型（例如 minimax asr-1.0；行项 `audio_input_seconds`）；usage 优先 → duration → 0 + `usage_missing` 标记，不猜测 | 轮询 `seconds_length` 回报优先；无回报按生效请求参数 `seconds` 自算（§2.8.2）× 档位秒价；失败任务不虚计 | — |
 | gemini | 对话式 token 计量（`usageMetadata`，已有链路） | 同左（audio token） | 按输出秒（目录价格档）；Veo 系轮询无 usage 回报且 `seconds` 属 ignored 参数、不构成计量基源（§2.8.2）→ 按 adapter 默认 8s（source=default）计费；未声明默认的模型才 `usage_missing`（§5.2） | — |
-| minimax | 按字符（M3 已实施：`extra_info.usage_characters` 回报优先 → `tts_input_chars`，缺失回落请求字符自算；官方口径 ¥2.00/万字符人民币、无官方美元价 → 目录不落字符价，计量照落成本不虚计） | 待回填（长转写未接入） | **按次计费**（§2.8.1，2026-10-05 按次计费批已实施）：目录行 `VideoOutputCostPerCall` 现行按国内站 768P-6s 2.00 元/条 ÷7.0 = $0.2857/条（国际站 $0.28 为历史对照；分档注释登记）；轮询响应不回报时长 → 一次任务 = 一次调用，成本 = 次价 × 1，usage 行不落秒计量 | — |
-| volcengine | 按时长（2026-10-17 维度修正批）：官方计费维度=**生成原始时长**（计费文档明文"按模型生成的原始时长计费，倍速不影响计费时长"，精确至秒）——响应顶层 `duration` 秒回报 → `audio_input_seconds`（音频秒行项，费率 `audioInputUsdPerSecond` 按模型落值），**不再落字符口径**（字符非官方计费维度）；duration 缺失/非正值 → 0 计量 + `usage_missing` 标记，不猜测；单价已落值（2026-10-17 浏览器渲染抓取豆包语音计费页明文）：后付费 1 元/分钟（按时长计费、精确至秒、倍速不影响）÷ 60 ÷ 约定汇率 7.0 → $0.00238095/秒落 audioInputCostPerSecond；落值锚点测试 TestVolcengineCatalogPriceAnchors 钉住 | 长转写按时长（**2026-10-17 承接批已实施**：录音文件识别 2.0 终态 `audio_info.duration` **毫秒** → ÷1000 秒落 `audio_input_seconds`，usage_source=upstream；缺失/非正值 → 0 计量 + `usage_missing` 不猜测；秒价已落值 0.8 元/小时 ÷3600 ÷7.0 = $3.1746031746031745e-05/秒，见 §9.2） | **2026-10-17 实测回填批**：轮询 succeeded 顶层 `duration` 正值 → 秒计量回报优先（`OutputVideoSeconds`，usage_source=upstream）；无秒可抽（缺/0 值）且创建请求 `seconds` 生效时按请求参数自算（§2.8.2）；2026-10-17 国内价口径批：720p 主档 USD 秒价已落值（国内元/秒 ÷ 7.0，与 seedream 图像行同口径——账户为国内方舟账单人民币）：2.5 $0.2157（1.51 元/s）、2.0 $0.1414（0.99 元/s）、fast $0.1143（0.80 元/s）、mini $0.0714（0.50 元/s）；1-0-pro 无官方每秒示例价不落值（token 牌价注记留档：国内 15.00 元/百万 token 在线、7.50 离线）。官方计费=token 单价×usage.completion_tokens（分档随分辨率/是否含输入视频），引擎视频行只消费秒价，分档差价随专门计价批；字段全貌见 §9.1 | — |
-| qwen | CosyVoice 按字符（回填） | paraformer 按时长（回填） | `usage` JSON 字符串字段族（`video_duration`/`output_video_duration`/`duration`）秒计量回报优先；无秒可抽且请求 `seconds` 生效时按请求参数自算（§2.8.2）；目录已落 USD 秒价（2026-10-05 补价：wan2.2-t2v-plus $0.1/s 等）按秒计费 | — |
-| glm | 回填 | 回填 | **按次计费**（§2.8.1，2026-10-05 按次计费批已实施）：目录行 `VideoOutputCostPerCall`——cogvideox-3 $0.2/次（z.ai USD 明文）、cogvideox-2 $0.0714/次（国内 0.5 元 ÷ 7.0 换算）；轮询响应不回报时长（§7.1）→ 一次任务 = 一次调用，成本 = 次价 × 1，usage 行不落秒计量 | — |
-| xai | 待回填（§6.2 语音面未回填） | 待回填（§6.2） | done 的 `video.duration` 秒计量回报优先；无秒可抽且请求 `seconds` 生效时按请求参数自算（§2.8.2）；目录已落 USD 秒价（grok-imagine-video-1.5 三档明文主档取 720p $0.14/s，2026-10-05 核对批回正）按秒计费（§6.1） | — |
+| minimax | 按字符（`extra_info.usage_characters` 回报优先 → `tts_input_chars`，缺失回落请求字符自算；官方口径 ¥2.00/万字符人民币、无官方美元价 → 目录不落字符价，计量照落成本不虚计） | 待回填（长转写未接入） | Hailuo 2.3/2.3-Fast 统一模板按秒，缺模板的 legacy 行按次（§8.1） | — |
+| volcengine | 按时长：官方计费维度=**生成原始时长**（计费文档明文"按模型生成的原始时长计费，倍速不影响计费时长"，精确至秒）——响应顶层 `duration` 秒回报 → `audio_input_seconds`（音频秒行项，费率 `audioInputUsdPerSecond` 按模型落值），**不再落字符口径**（字符非官方计费维度）；duration 缺失/非正值 → 0 计量 + `usage_missing` 标记，不猜测；单价已落值（2026-10-17 浏览器渲染抓取豆包语音计费页明文）：后付费 1 元/分钟（按时长计费、精确至秒、倍速不影响）÷ 60 ÷ 约定汇率 7.0 → $0.00238095/秒落 audioInputCostPerSecond；落值锚点测试 TestVolcengineCatalogPriceAnchors 钉住 | 长转写按时长（录音文件识别 2.0 终态 `audio_info.duration` **毫秒** → ÷1000 秒落 `audio_input_seconds`，usage_source=upstream；缺失/非正值 → 0 计量 + `usage_missing` 不猜测；秒价已落值 0.8 元/小时 ÷3600 ÷7.0 = $3.1746031746031745e-05/秒，见 §9.2） | 轮询 succeeded 顶层 `duration` 正值 → 秒计量回报优先（`OutputVideoSeconds`，usage_source=upstream）；无秒可抽（缺/0 值）且创建请求 `seconds` 生效时按请求参数自算（§2.8.2）；720p 主档 USD 秒价已落值（国内元/秒 ÷ 7.0，与 seedream 图像行同口径——账户为国内方舟账单人民币）：2.5 $0.2157（1.51 元/s）、2.0 $0.1414（0.99 元/s）、fast $0.1143（0.80 元/s）、mini $0.0714（0.50 元/s）；1-0-pro 无官方每秒示例价不落值（token 牌价注记留档：国内 15.00 元/百万 token 在线、7.50 离线）。官方计费=token 单价×usage.completion_tokens（分档随分辨率/是否含输入视频），引擎视频行只消费秒价，分档差价随专门计价批；字段全貌见 §9.1 | — |
+| qwen | CosyVoice 按字符（回填） | paraformer 按时长（回填） | `usage` JSON 字符串字段族（`video_duration`/`output_video_duration`/`duration`）秒计量回报优先；无秒可抽且请求 `seconds` 生效时按请求参数自算（§2.8.2）；目录已落 USD 秒价（wan2.2-t2v-plus $0.1/s 等）按秒计费 | — |
+| glm | 见 §7.2 | 见 §7.2 | CogVideoX 轮询不回报时长，当前内置目录不含该系列的价格行 | — |
+| xai | 待回填（§6.2 语音面未回填） | 待回填（§6.2） | done 的 `video.duration` 秒计量回报优先；无秒可抽且请求 `seconds` 生效时按请求参数自算（§2.8.2）；目录已落 USD 秒价（grok-imagine-video-1.5 三档明文主档取 720p $0.14/s）按秒计费（§6.1） | — |
 
-规则（2026-10-05 按次计费 + 请求参数自算批修订）：
+计量规则如下。
 
 1. 上游回报 usage 优先。
 2. 上游不回报的维度网关按**生效**请求参数自算（见 §2.8.2；ignored 参数不构成计量基源）。
 3. 按次上游按 §2.8.1 计费，一次任务 = 一次调用，不依赖秒计量。
 4. 两者都缺 → 0 计费 + 记录 `usage_missing` 标记，**不猜测**。
 
-#### 2.8.1 视频按次计费（VideoOutputCostPerCall，2026-10-05 用户裁决）
+#### 2.8.1 视频按次计费（VideoOutputCostPerCall）
 
-> **2026-11-20 P3 已实施**：Hailuo 2.3/2.3-Fast 已改按秒（10s 套餐 ÷10，见 [非对话媒体统一计费设计](非对话媒体统一计费设计.md) §9.3）；本节按次规则现只保留 `doubao-seed3d`（以及历史 Hailuo 行的 legacy 结算）。glm `cogvideox` 行已随 2025 前模型清理批移除，不再是当前按次上游。
+> 适用于 `doubao-seed3d` 和未配置统一计价模板的 Hailuo legacy 行。
 
-- **裁决**：无法返回 usage 的上游按官网计费规则、按输入计。cogvideox（已移除）/Hailuo（实施前）等上游不返回时长 usage，但官方按次/按条计费且创建请求携带时长参数（快照已冻结）→ 落按次单价，按任务粒度计费。
+- 上游不回报 usage 且商品按条计价时，使用创建时冻结的按次价。
 - **槽位**：静态目录 `rawModel.VideoOutputCostPerCall` / `PriceSet.VideoOutputUsdPerCall`（USD/次字面量），与 `OutputCostPerImage`（按张=按次语义）同构的按次单槽位；目录表（provider_model_catalog）无按次列，只落 gateway 静态层（同秒价先例，计费真实读取处）。
 - **互斥门禁**：同一目录行 `VideoOutputCostPerSecond` 与 `VideoOutputCostPerCall` 只落其一（按次 ≠ 按秒；门禁测试 `TestVideoCallSecondPriceMutualExclusion` 遍历全部快照行钉住）——同行双价会让秒/次两条结算路径对同一任务重复计费。
 - **结算语义**：任务终态 completed 且目录行有按次价 → 成本 = PerCall × 1（一次任务 = 一次调用），计费行项 `video_output_calls`（unit=call）；usage 行**不落** `outputVideoSeconds`（按次上游无秒计量概念）、不打 `usage_missing`（有计量计费依据）。failed 仍不虚计；cancelled/expired 仍不产生 usage 行。
-- **按次上游清单**：P3 迁移前为 minimax `MiniMax-Hailuo-2.3` / `2.3-Fast`（国内站 768P-6s 主档，分档注释登记）；P3 迁移后只保留 volcengine `doubao-seed3d-2-0-260328`（$0.342857/次，3D 文件按成功输出计费），Hailuo 已改按秒。glm `cogvideox-3` / `cogvideox-2` 行已移除；seedance-1-0-pro 维持无价不动。
+- **按次模型**为 volcengine `doubao-seed3d-2-0-260328`（$0.342857/次，3D 文件按成功输出计费）。`seedance-1-0-pro` 无价。
 
-#### 2.8.2 视频请求参数自算计量（usage_source=request，2026-10-05 用户裁决）
+#### 2.8.2 视频请求参数自算计量（usage_source=request）
 
 - **规则**：任务终态 completed 且上游无 usage 回报（IR `OutputVideoSeconds` 为空）且创建请求时长词（`seconds`/`duration` 同义）**生效**（按用户原始词进 `params_applied`，快照创建时已冻结）→ usage 行 `outputVideoSeconds` 取请求秒数落行，成本按目录秒价 × 自算秒数。上游回报在场时回报优先，请求值不覆盖。
 - **来源标注**：usage_records/IR 无计量来源字段——「计量来源 = 创建请求参数自算（usage_source=request）」以结算链注释与链级测试断言语义钉住，**不加 schema 列**。
@@ -169,29 +168,28 @@
 
 ## 3. Mock 上游规格（测试基建扩展契约）
 
-### 3.1 现状事实（2026-10-04 取证）
+### 3.1 测试组件
 
-- 集中 Mock 引擎：`backend-go/shared/platform/mockupstream`（17 场景、`X-Mock-Scenario`/`?scenario=` 选择、端点白名单含 chat/responses/embeddings/rerank/models 与 qwen 兼容模式/原生服务全路径（`/compatible-mode/v1/embeddings`、`/api/v1/services/rerank/text-rerank/text-rerank`；2026-12-06 反转后账户 base_url 为对应服务根版本根，直拼命中本注册），其余 404）。
+- 集中 Mock 引擎：`backend-go/shared/platform/mockupstream`（`X-Mock-Scenario`/`?scenario=` 选择、端点白名单含 chat/responses/embeddings/rerank/models 与 qwen 兼容模式/原生服务全路径（`/compatible-mode/v1/embeddings`、`/api/v1/services/rerank/text-rerank/text-rerank`；账户 base_url 为对应服务根版本根，直拼命中本注册），其余 404）。
 - E2E：`acceptance` 目录三件套——场景控制器 `fullchainMockUpstream`（按上游 Bearer key 的场景队列）、`createAccount`（凭据 `base_url` 注入 httptest 地址）、`JUHE_AI_ALLOW_PRIVATE_UPSTREAM_BASE_URLS=true` 私网放行。
 - `mockdata` 为 DB 造数体系（非请求 mock）；新页面/列表/用量必须同步扩展对应域（《Mockdata造数设计》强制约定）。
-- **缺口**：mockupstream 无媒体端点、无异步任务多态响应（状态随轮询推进）、无二进制载荷通道；`fullchainMockUpstream` 的 scriptable 判定只认 4 条 POST 路径。
 
 ### 3.2 mockupstream 引擎扩展规格
 
-1. **端点白名单扩展**（`mockupstream.go` `acceptedEndpoints`）：`POST /v1/audio/speech`、`POST /v1/audio/transcriptions`、`POST /v1/audio/translations`、`POST /v1/videos`、`GET /v1/videos`、`GET /v1/videos/{id}`、`GET /v1/videos/{id}/content`、`DELETE /v1/videos/{id}`，以及 `/v1/audio/jobs` 族与 §4-§10 各厂商原生端点（每厂商一章的"Mock 端点"小节为准）。音频三端点 M1 已交付；`/v1/videos` 全 5 端点 M2 已交付（2026-10-04）；`/v1/audio/jobs` 族与厂商原生端点随对应期。
-2. **异步任务场景能力（新增机制）**：按场景脚本驱动任务状态机——创建请求返回该厂商创建响应（含任务 id，id 由 mock 生成并登记内存任务表）；轮询请求按"第 N 次查询返回状态 X"脚本推进（如 `video_poll_twice_then_success`：前两次 `in_progress`，第三次终态）；同一 mock 实例内任务表隔离，支持并发用例。（M2 已交付，2026-10-04：视频任务状态机按场景脚本推进。）
-3. **二进制载荷通道（新增机制）**：场景可声明响应为 `audio/wav`、`audio/mpeg`、`video/mp4` 等二进制（内置小体积合成载荷：合法 WAV 头+静音帧、最小 MP4 box 结构），供 speech/content/下载端点流式返回；断言侧校验 magic bytes 与 content-type。（音频载荷 M1 已交付；`video/mp4` 载荷 M2 增补交付，2026-10-04。）
-4. **场景命名规范**（进 `mockupstream` 内置清单，格式 `media_<域>_<行为>`）。**M1 已交付 8 个同步音频场景与二进制载荷通道（2026-10-04）**：`media_tts_ok`、`media_tts_400_voice_invalid`、`media_tts_429_before_accept`、`media_stt_ok`、`media_stt_ok_verbose`、`media_stt_400_bad_file`、`media_gemini_tts_ok`、`media_gemini_tts_400_format`；**视频场景已随 M2 交付（2026-10-04，共 9 个）**，厂商原生异步任务场景属 M3+：
-   - `media_tts_ok`（二进制音频）、`media_tts_400_voice_invalid`、`media_tts_429_before_accept`——M1 已交付
-   - `media_stt_ok`（JSON `text`）、`media_stt_ok_verbose`（`verbose_json` 含 `duration`/`usage`）、`media_stt_400_bad_file`——M1 已交付
-   - `media_gemini_tts_ok`（inlineData base64 PCM）、`media_gemini_tts_400_format`（`response_format` 非 `pcm` → 400）——M1 已交付
-   - `media_video_ok_poll3`（#1/#2 `in_progress` → #3 `completed`）、`media_video_ok_poll1`（#1 即 `completed`，快路径）、`media_video_fail_after_accept`（受理后轮询 `failed`）、`media_video_429_create`（创建 429，可换账户重试）、`media_video_create_400_bad_size`（`size` 值域外 → 400，参数类不换账户）、`media_video_create_500`（创建 5xx）、`media_video_poll_500`（受理后轮询 5xx，不得换账户）、`media_video_content_expired`（content 404/410 → 网关透出"产物已过期"）、`media_video_cancel_ok`（保持 `queued`，验证 DELETE 流程）——M2 已交付（2026-10-04；其中 `media_video_ok_poll1` 与 `media_video_create_400_bad_size` 为 W1 批次交付、本清单同日补登记）
-   - 厂商原生形态场景：`media_<provider>_create_ok` / `media_<provider>_poll_running` / `media_<provider>_poll_success` / `media_<provider>_poll_fail`（报文按 §4-§10 各章）——M3+（§5.1 的 `media_gemini_tts_*` 已随 M1 交付；**§5.2 的 `media_gemini_video_create_ok` / `_poll_running` / `_poll_done_uri` / `_poll_error` 已随 M3 交付（2026-10-04）**；**§7.1 的 `media_glm_video_*` 已随 M3 交付；§8 的 `media_minimax_create_ok` / `_poll_running` / `_poll_success` / `_poll_fail` 与 §8.2 的 `media_minimax_tts_ok` 已随 M3 第三批交付（2026-10-04）**；**§9.1 的 `media_volcengine_create_ok` / `_poll_running` / `_poll_succeeded_video_url` / `_poll_failed_error` 已随 M3 第四批交付（2026-10-04）；§9.2 长转写臂的 `media_volcengine_asr_create_ok` / `_poll_running` / `_poll_succeeded_text` / `_poll_failed` 已随语音识别承接批交付（2026-10-17，`mockupstream/asr_volcengine.go`，头驱动协议——响应回 `X-Api-Status-Code`/`X-Api-Message` 并回显 `X-Api-Request-Id`，submit 成功 body 空）**；**§9.2 同步转写臂的 `media_volcengine_asr_sync_ok` 已随 2026-11-20 同步 STT 批交付（`mockupstream/asr_volcengine_sync_test.go`，端点 `/api/v3/auc/bigmodel/recognize/flash`，一次性 `20000000` + `audio_info.duration:3996` 载荷）**；**§9.2 流式 TTS 臂的 `media_volcengine_tts_stream_ok` / `_stream_failed` 已随火山流式语音桥接 V1a 交付（2026-10-18，`/api/v3/tts/unidirectional` NDJSON 分块）**；**§10 的 `media_qwen_create_pending` / `_poll_running` / `_poll_succeeded_video_url` / `_poll_failed_error` 已随 M3 第五批交付（2026-10-04）**；**§6.1 的 `media_xai_video_create_request_id` / `_poll_pending` / `_poll_done_url_duration` / `_poll_failed_error` / `_poll_expired` 已随 M3 回填批交付（2026-10-04）**）
+1. **端点白名单扩展**（`mockupstream.go` `acceptedEndpoints`）：`POST /v1/audio/speech`、`POST /v1/audio/transcriptions`、`POST /v1/audio/translations`、`POST /v1/videos`、`GET /v1/videos`、`GET /v1/videos/{id}`、`GET /v1/videos/{id}/content`、`DELETE /v1/videos/{id}`，以及 `/v1/audio/jobs` 族与 §4-§10 各厂商原生端点（每厂商一章的"Mock 端点"小节为准）。
+2. **异步任务场景能力**：按场景脚本驱动任务状态机——创建请求返回该厂商创建响应（含任务 id，id 由 mock 生成并登记内存任务表）；轮询请求按"第 N 次查询返回状态 X"脚本推进（如 `video_poll_twice_then_success`：前两次 `in_progress`，第三次终态）；同一 mock 实例内任务表隔离，支持并发用例。
+3. **二进制载荷通道**：场景可声明响应为 `audio/wav`、`audio/mpeg`、`video/mp4` 等二进制（内置小体积合成载荷：合法 WAV 头+静音帧、最小 MP4 box 结构），供 speech/content/下载端点流式返回；断言侧校验 magic bytes 与 content-type。
+4. **场景命名规范**为 `media_<域>_<行为>`，由 `mockupstream` 维护。
+   - `media_tts_ok`（二进制音频）、`media_tts_400_voice_invalid`、`media_tts_429_before_accept`
+   - `media_stt_ok`（JSON `text`）、`media_stt_ok_verbose`（`verbose_json` 含 `duration`/`usage`）、`media_stt_400_bad_file`
+   - `media_gemini_tts_ok`（inlineData base64 PCM）、`media_gemini_tts_400_format`（`response_format` 非 `pcm` → 400）
+   - `media_video_ok_poll3`（#1/#2 `in_progress` → #3 `completed`）、`media_video_ok_poll1`（#1 即 `completed`，快路径）、`media_video_fail_after_accept`（受理后轮询 `failed`）、`media_video_429_create`（创建 429，可换账户重试）、`media_video_create_400_bad_size`（`size` 值域外 → 400，参数类不换账户）、`media_video_create_500`（创建 5xx）、`media_video_poll_500`（受理后轮询 5xx，不得换账户）、`media_video_content_expired`（content 404/410 → 网关透出"产物已过期"）、`media_video_cancel_ok`（保持 `queued`，验证 DELETE 流程）
+   - 厂商原生形态场景：`media_<provider>_create_ok` / `media_<provider>_poll_running` / `media_<provider>_poll_success` / `media_<provider>_poll_fail`（报文按 §4-§10 各章）（§5.1 的 `media_gemini_tts_*`；§5.2 的 `media_gemini_video_create_ok` / `_poll_running` / `_poll_done_uri` / `_poll_error`；§7.1 的 `media_glm_video_*`；§8 的 `media_minimax_create_ok` / `_poll_running` / `_poll_success` / `_poll_fail` 与 §8.2 的 `media_minimax_tts_ok`；§9.1 的 `media_volcengine_create_ok` / `_poll_running` / `_poll_succeeded_video_url` / `_poll_failed_error`；§9.2 长转写臂的 `media_volcengine_asr_create_ok` / `_poll_running` / `_poll_succeeded_text` / `_poll_failed`（`mockupstream/asr_volcengine.go`，头驱动协议——响应回 `X-Api-Status-Code`/`X-Api-Message` 并回显 `X-Api-Request-Id`，submit 成功 body 空）；§9.2 同步转写臂的 `media_volcengine_asr_sync_ok`（`mockupstream/asr_volcengine_sync_test.go`，端点 `/api/v3/auc/bigmodel/recognize/flash`，一次性 `20000000` + `audio_info.duration:3996` 载荷）；§9.2 流式 TTS 臂的 `media_volcengine_tts_stream_ok` / `_stream_failed`（`/api/v3/tts/unidirectional` NDJSON 分块）；§10 的 `media_qwen_create_pending` / `_poll_running` / `_poll_succeeded_video_url` / `_poll_failed_error`；§6.1 的 `media_xai_video_create_request_id` / `_poll_pending` / `_poll_done_url_duration` / `_poll_failed_error` / `_poll_expired`）
 5. **slow/abort 基建复用**：首字节延迟、分块延迟、中途断连直接复用现有 `slow_first_byte`/`mid_stream_close` 机制，用于受理边界与流中断用例。
 
 ### 3.3 acceptance E2E 扩展规格
 
-1. `fullchainMockUpstream` 的 scriptable 路径判定扩至 §3.2.1 全部端点（含 GET/DELETE 方法）。（已交付，2026-10-04：`fullchainMediaScriptable` 覆盖音频 3 端点 + `/v1/videos` 全 5 端点 + Gemini `:generateContent`，与 mockupstream `acceptsMediaEndpoint` 同一端点清单；视频任务面 GET/DELETE 计入判定但不读场景值，轮询按引擎任务表脚本推进。）
+1. `fullchainMockUpstream` 的 scriptable 路径判定扩至 §3.2.1 全部端点（含 GET/DELETE 方法）。（`fullchainMediaScriptable` 覆盖音频 3 端点 + `/v1/videos` 全 5 端点 + Gemini `:generateContent`，与 mockupstream `acceptsMediaEndpoint` 同一端点清单；视频任务面 GET/DELETE 计入判定但不读场景值，轮询按引擎任务表脚本推进。）
 2. 场景控制器新增"任务型脚本"队列语义：创建请求消耗一个队列条目决定创建结果，后续轮询按任务表脚本推进（与 mockupstream 3.2.2 同一状态机实现，不重复实现两份）。
 3. E2E 断言包：`media_jobs` 行状态推进、终态 usage 落库金额、审计无资源字节（`rg` 级别断言快照字段白名单）、账户亲和（轮询请求打回原 mock key 的请求记录）。
 
@@ -200,7 +198,7 @@
 - `domain_usage`：TTS/STT/视频任务 usage 行样本（新计量列、新行项种类）。
 - `domain_observability`：媒体任务审计/日志样本行。
 - `domain_business`：`media_jobs` 各状态样本行、音频/视频模型目录行、mock 上游账户样本。
-- 以上随 M1/M2 对应管理面能力同批交付（页面有数据的唯一来源）。
+- 以上随 对应管理面能力同批交付（页面有数据的唯一来源）。
 
 ## 4. openai / gpt（置信度 A：官方文档确认）
 
@@ -210,7 +208,7 @@
 
 请求：`{"model":"gpt-4o-mini-tts","input":"...","voice":"alloy","speed":1.0,"response_format":"mp3","instructions":"..."}`。
 响应：音频二进制（content-type 按 `response_format`，如 `audio/mpeg`）；**无 JSON usage**。
-计费（M1 双口径，按厂商真实定价维度）：`tts-1`、`tts-1-hd` 按 `input` 字符数（网关自算，行项 `tts_input_chars`）；`gpt-4o-mini-tts` 按 token 口径（既有 `audioInputUsdPer1M`/`audioOutputUsdPer1M` 单价，seed 已填价；二进制响应无 usage，0 计费 + `usage_missing` 标记，不猜测）；`gpt-4o-tts` 未收录（官方无定价，待官方价后补行，不编造）。
+计费（双口径，按厂商真实定价维度）：`tts-1`、`tts-1-hd` 按 `input` 字符数（网关自算，行项 `tts_input_chars`）；`gpt-4o-mini-tts` 按 token 口径（既有 `audioInputUsdPer1M`/`audioOutputUsdPer1M` 单价，seed 已填价；二进制响应无 usage，0 计费 + `usage_missing` 标记，不猜测）；`gpt-4o-tts` 未收录（官方无定价，待官方价后补行，不编造）。
 Mock：`media_tts_ok` 返回内置合成 WAV/MP3 载荷。
 
 ### 4.2 STT：`POST /v1/audio/transcriptions`（multipart：`file`、`model`、`language`、`prompt`、`response_format`、`timestamp_granularities[]`）
@@ -229,14 +227,14 @@ Mock：`media_stt_ok` / `media_stt_ok_verbose`。
 计费：网关按 `seconds` × 分辨率档自算；失败不虚计。
 Mock：`media_video_*` 全套 + 创建响应必须含 `id`/`status:"queued"`（受理凭据字段，E2E 断言点）。
 
-### 4.4 Realtime（WS 双向流，M5b；置信度 B：官方文档多源确认 2026-10-04）
+### 4.4 Realtime（WS 双向流；置信度 B：官方文档多源确认 2026-10-04）
 
 - 端点：`wss://api.openai.com/v1/realtime?model=gpt-realtime`（另有 WebRTC 变体，网关不做）；上游认证 Bearer（账户凭据）。
-- ephemeral token：`POST /v1/realtime/client_secrets`（2026 年端点；历史文档为 `/v1/realtime/sessions`——网关对外提供 `client_secrets` 形态，接入时以官方页复核）。
+- ephemeral token 使用 `POST /v1/realtime/client_secrets`，接入时核对官方契约。
 - 事件协议（JSON 文本帧双向）：客户端 `session.update`（model/voice/modalities/tools 配置）、`input_audio_buffer.append`、`response.create` 等；服务端 `session.created`、`response.audio_transcript.delta`/`response.audio.delta`、`response.done`（含 `response.usage.input_tokens/output_tokens` 与 `*_token_details.audio_tokens`——网关旁路解析计量点）。注意 2026-09 后的 GPT Live 系模型会话事件与 gpt-realtime 不同——**网关首版目录只收 gpt-realtime 系**，GPT Live 系待其事件语义回填。
 - 计费：audio token 口径（官方 $32/$64 每 1M audio token 量级，接入时以官方定价页为准落价；查不到不编造）；usage 从事件流累计，连接关闭终态落库；空会话 0 计费+usage_missing。
 - 受理凭据：**上游 WS 101 升级成功**（拨号/握手失败或升级拒绝=受理前可换账户）。
-- Mock：`media_realtime_echo` / `media_realtime_reject_upgrade` / `media_realtime_close_after_established` / `media_realtime_idle`（行为规格见《实时语音Realtime网关设计》§7；**基建已交付**（M5b1，2026-10-04）：`mockupstream/realtime.go` 四场景 + gorilla/websocket v1.5.3 依赖落地，echo 支持脚本参数 `usage_events`（逗号分隔帧序号，到达后发 response.done 含 usage）与 `close_after`（N 帧后 close 1000），`realtime_test.go` 真客户端断言；**网关侧消费已随 M5b2 WS 桥接交付**（2026-10-04：`cmd/juhe-ai-gateway/chain_realtime.go`——观测器按本节 usage 字段累计会话汇总、受理边界按本节凭据语义实施；场景经 `?scenario=` 查询参数由网关透传驱动）。
+- Mock：`media_realtime_echo` / `media_realtime_reject_upgrade` / `media_realtime_close_after_established` / `media_realtime_idle`（行为规格见《实时语音Realtime网关设计》§7；`mockupstream/realtime.go` 四场景 + gorilla/websocket v1.5.3 依赖落地，echo 支持脚本参数 `usage_events`（逗号分隔帧序号，到达后发 response.done 含 usage）与 `close_after`（N 帧后 close 1000），`realtime_test.go` 真客户端断言；`cmd/juhe-ai-gateway/chain_realtime.go`——观测器按本节 usage 字段累计会话汇总、受理边界按本节凭据语义实施；场景经 `?scenario=` 查询参数由网关透传驱动）。
 
 ## 5. gemini（置信度 A/B：TTS 官方文档确认；Veo REST 多源确认）
 
@@ -256,13 +254,13 @@ Mock：`media_video_*` 全套 + 创建响应必须含 `id`/`status:"queued"`（�
 
 模型：`gemini-2.5-flash-preview-tts` / `gemini-2.5-pro-preview-tts` 系。voiceName 词表（Kore/Puck/Charon/Fenrir/Aoede 等 30 个）映射公共 `voice`；`speed` 无对应（不支持时忽略+回显，不换算）。`metadata` 扩展包按 §2.1 只新增键并入 `generateContent` 报文（既有路径冲突由 `MergeMetadata` 报错并在请求侧 400 `metadata_conflict`），未知新键交上游裁决。
 响应：`candidates[0].content.parts[0].inlineData.data` = base64 **PCM 24kHz 16bit mono**（`mimeType: audio/L16;rate=24000`），无 WAV 头、无 MP3。
-**`response_format` 裁决（2026-10-04 定稿）**：Gemini TTS 目录元数据标注支持格式 `["pcm"]`，请求其他格式（`mp3`/`wav` 等）→ **400**（零转码：网关不做服务端格式转换）；`pcm` 语义 = 上游原始裸 PCM（24kHz/16bit/mono），与 OpenAI `response_format=pcm`（24kHz/16bit）语义对齐。OpenAI TTS 模型目录标注支持格式 `["mp3","opus","aac","flac","wav","pcm"]`（官方全集）。
+**`response_format`**：Gemini TTS 目录元数据标注支持格式 `["pcm"]`，请求其他格式（`mp3`/`wav` 等）→ **400**（零转码：网关不做服务端格式转换）；`pcm` 语义 = 上游原始裸 PCM（24kHz/16bit/mono），与 OpenAI `response_format=pcm`（24kHz/16bit）语义对齐。OpenAI TTS 模型目录标注支持格式 `["mp3","opus","aac","flac","wav","pcm"]`（官方全集）。
 计费：`usageMetadata` token 计量（既有链路）。
 Mock：`media_gemini_tts_ok`（inlineData base64 PCM 载荷）、`media_gemini_tts_400_format`（`response_format` 非 `pcm` → 400 错误包）。
 
 ### 5.2 视频（Veo）：`POST /v1beta/models/{model}:predictLongRunning`
 
-**M3 已实施 adapter**（`backend-go/projects/gateway/internal/gatewaymedia/veo_video.go`，注册键 `gemini`；API Key 账户使用 `X-Goog-Api-Key`，原 `google_oauth` Bearer 分支已随 2026-11-30 OAuth 退场删除）。参数映射（§2.2/§2.4 裁决）：`size` WxH → `aspectRatio`（宽 ≥ 高 `16:9`、反之 `9:16`）+ `resolution`（短边 ≥1080 → `1080p`，否则 `720p`，两档取最近档）；`negative_prompt` → `parameters.negativePrompt` 原生支持；`input_reference` 仅支持 base64/data URL 直传 `instances[0].image.bytesBase64Encoded`（url 形态 400——网关零存储不代为下载）；`seconds`/`n`/`seed`/`audio` 请求面无对应字段 → 忽略 + 回显 `params_ignored`；但 adapter 默认时长表声明 Veo 3.0/3.1 系 8s，出站 `parameters.durationSeconds=8` 显式携带（2026-11-19 裁决），计费 `source=default`。
+**适配器**（`backend-go/projects/gateway/internal/gatewaymedia/veo_video.go`，注册键 `gemini`；API Key 账户使用 `X-Goog-Api-Key`）。参数映射（§2.2/§2.4）：`size` WxH → `aspectRatio`（宽 ≥ 高 `16:9`、反之 `9:16`）+ `resolution`（短边 ≥1080 → `1080p`，否则 `720p`，两档取最近档）；`negative_prompt` → `parameters.negativePrompt` 原生支持；`input_reference` 仅支持 base64/data URL 直传 `instances[0].image.bytesBase64Encoded`（url 形态 400——网关零存储不代为下载）；`seconds`/`n`/`seed`/`audio` 请求面无对应字段 → 忽略 + 回显 `params_ignored`；但 adapter 默认时长表声明 Veo 3.0/3.1 系 8s，出站 `parameters.durationSeconds=8` 显式携带，计费 `source=default`。
 
 请求：
 
@@ -276,20 +274,20 @@ Mock：`media_gemini_tts_ok`（inlineData base64 PCM 载荷）、`media_gemini_t
 模型：`veo-3.0-generate-preview` / `veo-3.0-fast-generate-preview` / `veo-3.1` 系（以目录 seed 为准）。
 创建响应：`{"name":"models/<model>/operations/<op_id>"}`——**受理凭据 = `name` 字段**。
 轮询：`GET /v1beta/{name}` → `{"done":bool,"response":{"generateVideoResponse":{"generatedSamples":[{"video":{"uri":"<GCS 签名 URL>"}}]}},"error":{...}}`；uri 时效约 2 天。
-下载：直连 uri（经网关流式代理，认证按 GCS 签名内嵌，不需要额外凭据；M3 已实施——uri 冻结进 Artifact.ContentURL，`ContentFromArtifact` 形态不经 base_url 拼接）。
+下载：直连 uri（经网关流式代理，认证按 GCS 签名内嵌，不需要额外凭据；uri 冻结进 Artifact.ContentURL，`ContentFromArtifact` 形态不经 base_url 拼接）。
 取消：`POST /v1beta/{name}:cancel`（上游不支持时网关本地收敛 cancelled）。
-计费：按输出秒（目录档）；usage 不回报，且 `seconds` 属 ignored 参数不构成计量基源——2026-11-19 裁决 Veo 3.0/3.1 系 adapter 默认 8s（source=default）计费，出站显式 `parameters.durationSeconds=8`；未声明默认的模型仍 `usage_missing` 0 计费。
-Mock：`media_gemini_video_create_ok` / `media_gemini_video_poll_running` / `media_gemini_video_poll_done_uri` / `media_gemini_video_poll_error`（M3 已交付，创建场景冻结任务脚本）。
+计费：按输出秒（目录档）；usage 不回报，且 `seconds` 属 ignored 参数不构成计量基源——Veo 3.0/3.1 系 adapter 默认 8s（source=default）计费，出站显式 `parameters.durationSeconds=8`；未声明默认的模型仍 `usage_missing` 0 计费。
+Mock：`media_gemini_video_create_ok` / `media_gemini_video_poll_running` / `media_gemini_video_poll_done_uri` / `media_gemini_video_poll_error`（创建场景冻结任务脚本）。
 
 ### 5.3 Live（实时语音，M6a；置信度 B：多源确认 2026-10-04）
 
-上游端点 `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`（API Key 头；原 `google_oauth` Bearer 分支已随 2026-11-30 OAuth 退场删除）。客户端消息：`setup{model,generationConfig}`（首帧，会话配置 voice/modalities/systemInstruction/tools）、`realtimeInput{audio}`（音频分块 base64）、`clientContent{turns,turnComplete}`（文本/轮次）、`toolResponse`。服务端事件：`setupComplete`、`serverContent`（modelTurn.inlineData 音频、outputTranscription、interrupted、turnComplete）、`toolCall`。**Live 无 usage 事件**（turnComplete 不携带计量）→ 网关终态 usage_missing（不估算）。事件映射矩阵与不映射面见《流式语音跨协议转换设计》§3（M6 实施契约唯一事实源）。Mock：`media_gemini_live_setup_audio_turn`（setup 断言/audio 回吐/turnComplete）等随 M6a 交付。
+上游端点 `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`（API Key 头）。客户端消息：`setup{model,generationConfig}`（首帧，会话配置 voice/modalities/systemInstruction/tools）、`realtimeInput{audio}`（音频分块 base64）、`clientContent{turns,turnComplete}`（文本/轮次）、`toolResponse`。服务端事件：`setupComplete`、`serverContent`（modelTurn.inlineData 音频、outputTranscription、interrupted、turnComplete）、`toolCall`。**Live 无 usage 事件**（turnComplete 不携带计量）→ 网关终态 usage_missing（不估算）。事件映射矩阵与不映射面见《流式语音跨协议转换设计》§3（未实施的备选方案）。Mock：`media_gemini_live_setup_audio_turn`（setup 断言/audio 回吐/turnComplete）等随 M6a 交付。
 
 ## 6. xai（置信度 A：官方文档原文抓取 2026-10-04，经本地代理 web reader）
 
-### 6.1 视频（Grok Imagine Video）——**M3 回填池已实施 adapter**（`backend-go/projects/gateway/internal/gatewaymedia/xai_video.go`，注册键 `xai`，2026-10-04）
+### 6.1 视频（Grok Imagine Video）——**适配器**（`backend-go/projects/gateway/internal/gatewaymedia/xai_video.go`，注册键 `xai`，2026-10-04）
 
-**M3 回填池实施面**（参数映射按 §2.2/§2.4/§2.7 裁决）：`seconds`→`duration`（1–15 整数秒，小数取整直传、区间由上游裁决）；`size` WxH → `aspect_ratio`（gcd 约分精确命中七值词表，词表外本地 400）+ `resolution`（短边最近档 ≥900→1080p / ≥600→720p / 其余→480p）；`input_reference`→`image`（url/base64 字符串直传）；`audio`→`generate_audio` 布尔直传（nil 不传，上游默认 true）；`negative_prompt`/`seed`/`n` 请求面无对应字段 → 忽略 + 回显 `params_ignored`。URL 为版本根直拼：xai base 默认 `https://api.x.ai/v1`（版本根），视频操作路径不含 `/v1` 前缀，经 `JoinUpstreamURL` 直拼（同 minimax 先例）；无取消端点 → `SupportsCancel=false` 本地收敛 `cancelled`。
+**参数**（见 §2.2/§2.4/§2.7）：`seconds`→`duration`（1–15 整数秒，小数取整直传、区间由上游裁决）；`size` WxH → `aspect_ratio`（gcd 约分精确命中七值词表，词表外本地 400）+ `resolution`（短边最近档 ≥900→1080p / ≥600→720p / 其余→480p）；`input_reference`→`image`（url/base64 字符串直传）；`audio`→`generate_audio` 布尔直传（nil 不传，上游默认 true）；`negative_prompt`/`seed`/`n` 请求面无对应字段 → 忽略 + 回显 `params_ignored`。URL 为版本根直拼：xai base 默认 `https://api.x.ai/v1`（版本根），视频操作路径不含 `/v1` 前缀，经 `JoinUpstreamURL` 直拼（同 minimax 先例）；无取消端点 → `SupportsCancel=false` 本地收敛 `cancelled`。
 
 - 创建：`POST https://api.x.ai/v1/videos/generations`，Bearer（版本根直拼同族）。请求：`model`（`grok-imagine-video-1.5` 主推；classic `grok-imagine-video` 仍收 `last_frame` 拒绝限制）、`prompt`（文生视频必填；带帧/引用输入时可选）、`duration`（1–15 秒）、`aspect_ratio`（`1:1/16:9/9:16/4:3/3:4/3:2/2:3`，默认 16:9）、`resolution`（`1080p/720p/480p`，默认 480p；1080p 仅 1.5 的文/图生视频）、`image`（图生视频首帧）、`reference_images`/`reference_audios`（reference-to-video，`reference_audios` 预置 `voice_id` 最多 3）、`last_frame`（首尾帧钉定，1.5）、`generate_audio`（默认 true 音轨）。响应：`{"request_id":"<uuid>"}`——**受理凭据 = `request_id`**。
 - 轮询：`GET /v1/videos/{request_id}` → `status ∈ pending | done | expired | failed`；`done` 返回 `video{url（vidgen.x.ai 临时 URL）, duration（秒——**时长计量基源**）, respect_moderation}`；`failed` 返回 `error{code,message}`（code 词表：`invalid_argument/permission_denied/failed_precondition/service_unavailable/internal_error`；鉴权/限流错误在创建时同步返回，不进任务终态）。状态归一：pending→`in_progress`、done→`completed`、failed→`failed`、**expired→`expired`（上游原生终态，直接收敛）**。
@@ -304,41 +302,41 @@ TTS/STT/STS 能力已确认（2026-10 检索），报文仍待官方页抓取（
 
 ## 7. glm / 智谱（视频 B 级：报文多源确认；语音 C 级：模型确认字段待回填）
 
-### 7.1 视频（CogVideoX / 清影系，2026-10-04 回填；M3 已实施 adapter）
+### 7.1 视频（CogVideoX / 清影系）
 
-**M3 已实施**（`backend-go/projects/gateway/internal/gatewaymedia/glm_video.go`，注册键 `glm`；认证 Bearer API Key，沿链上 openai 族认权分支）。参数映射（§2.2/§2.4/§2.7 裁决）：`negative_prompt` 原生直传；`input_reference`→`image_url`（url/base64 字符串均透传，glm 原生即 URL 形态，网关不代为下载）；`seconds`→`duration`（数值取 5s/10s **最近档**换算，等距取小档）；`audio`→`with_audio`；`size` 原样直传（glm 的 size 即 WxH 像素串形态，档位由上游裁决，网关不硬编码）；`n`/`seed` 请求面无对应字段 → 忽略 + 回显 `params_ignored`。出站操作路径不含版本/服务前缀（`/videos/generations`、`/async-result/{id}`），账户 base_url 为版本根（官方 `https://open.bigmodel.cn/api/paas/v4`），经 `JoinUpstreamURL` 直拼、无服务根去重或 `/v1` 补缀分支（旧 `chainGlmVideoUpstreamURL` 服务根去重条款随版本根语义退役）。
+**适配器**（`backend-go/projects/gateway/internal/gatewaymedia/glm_video.go`，注册键 `glm`；认证 Bearer API Key，沿链上 openai 族认权分支）。参数映射（§2.2/§2.4/§2.7）：`negative_prompt` 原生直传；`input_reference`→`image_url`（url/base64 字符串均透传，glm 原生即 URL 形态，网关不代为下载）；`seconds`→`duration`（数值取 5s/10s **最近档**换算，等距取小档）；`audio`→`with_audio`；`size` 原样直传（glm 的 size 即 WxH 像素串形态，档位由上游裁决，网关不硬编码）；`n`/`seed` 请求面无对应字段 → 忽略 + 回显 `params_ignored`。出站操作路径不含版本/服务前缀（`/videos/generations`、`/async-result/{id}`），账户 base_url 为版本根（官方 `https://open.bigmodel.cn/api/paas/v4`），经 `JoinUpstreamURL` 直拼、无服务根去重或 `/v1` 补缀分支。
 
 - 创建：`POST https://open.bigmodel.cn/api/paas/v4/videos/generations`，`Authorization: Bearer <KEY>`。请求：`model`（cogvideox / cogvideox-2 / cogvideox-3 系）、`prompt`、`negative_prompt`、`image_url`（图生视频，承接公共 `input_reference`）、`size`、`duration`（如 5s/10s）、`fps`、`quality`（speed/quality）、`with_audio`（承接公共 `audio`）。响应含 `id`、`request_id`、`task_status`——**受理凭据 = `id`**。
-- 轮询：`GET https://open.bigmodel.cn/api/paas/v4/async-result/{id}` → `task_status ∈ PROCESSING | SUCCESS | FAIL`；SUCCESS 返回 `video_result{url, cover_image_url}`（url 即产物下载定位；M3 已实施：url 冻结进 Artifact.ContentURL，`ContentFromArtifact` 直连下载无凭据）。
-- 状态归一：PROCESSING→`in_progress`、SUCCESS→`completed`、FAIL→`failed`（§2.6 总表 glm 列以此回填；M3 已实施：FAIL 错误摘要 code 取 task_status 原值，error 对象在场则优先）。
-- 取消：glm 无取消 API（回填面无取消端点，M3 裁决）——`SupportsCancel=false`，链上不发上游请求、直接本地收敛 `cancelled`（§2.6 本地终态语义）。
-- 计费（2026-10-05 按次计费批已实施，§2.8.1）：CogVideoX 官方按次计费——目录行 `VideoOutputCostPerCall`：cogvideox-3 $0.2/次（z.ai docs.z.ai/guides/overview/pricing USD 明文；国内 1 元/次人民币原句留档）、cogvideox-2 $0.0714/次（国内 0.5 元/次 ÷ 7.0 换算）。轮询响应不回报时长（video_result 仅 url/cover_image_url）→ 任务终态 completed 成本 = 次价 × 1（一次任务 = 一次调用，一次任务只产一条视频），usage 行不落秒计量、不打 `usage_missing`；每秒槽位保持空（按次 ≠ 按秒，互斥门禁）。
-- Mock：`media_glm_video_create_ok` / `_poll_processing` / `_poll_success_url` / `_poll_fail`（M3 已交付，端点 `/api/paas/v4/videos/generations`、`/api/paas/v4/async-result/{id}` 与 `/content` 产物通道）。
+- 轮询：`GET https://open.bigmodel.cn/api/paas/v4/async-result/{id}` → `task_status ∈ PROCESSING | SUCCESS | FAIL`；SUCCESS 返回 `video_result{url, cover_image_url}`（url 即产物下载定位；url 冻结进 Artifact.ContentURL，`ContentFromArtifact` 直连下载无凭据）。
+- 状态归一：PROCESSING→`in_progress`、SUCCESS→`completed`、FAIL→`failed`（§2.6 总表 glm 列以此回填；FAIL 错误摘要 code 取 task_status 原值，error 对象在场则优先）。
+- 取消：glm 无取消 API（回填面无取消端点）——`SupportsCancel=false`，链上不发上游请求、直接本地收敛 `cancelled`（§2.6 本地终态语义）。
+- 计量依据：轮询仅返回 url 与 cover_image_url，不回报时长。内置目录不含 `cogvideox-3` 和 `cogvideox-2` 价格行，不可从轮询结果推导秒价。
+- Mock：`media_glm_video_create_ok` / `_poll_processing` / `_poll_success_url` / `_poll_fail`（端点 `/api/paas/v4/videos/generations`、`/api/paas/v4/async-result/{id}` 与 `/content` 产物通道）。
 
-### 7.2 语音（B 级已回填 2026-10-04：OpenAI 兼容端点官方确认；**M6 已实施**）
+### 7.2 语音（B 级，OpenAI 兼容端点官方确认）
 
 - **TTS**：`POST https://open.bigmodel.cn/api/paas/v4/audio/speech`，Bearer——**OpenAI 兼容形态**（官方 api-reference「文本转语音」页 curl 确认）：`{"model":"cogtts","input":"...","voice":"tongtong","response_format":"wav",...}`；厂商扩展 `ref_audio`/`ref_text`（3 秒样本声音复刻）走 `metadata`（`ref_audio`/`ref_text` 等键）；GLM-TTS 模型（`GLM-TTS`/开源权重部署）同面。计费按字符（官方页可查证后落价，查不到不编造）。
 - **ASR**：对应 `audio/transcriptions` 路径（OpenAI 兼容同面；GLM-ASR-2512 系模型）；字段全集以官方页为准（B 级：端点形态官方确认、字段全集多源）。
 - 接入形态：**openai 透传分支**（无独立 adapter 需求）——glm 账户 TTS/STT 走 openai 形态直连（base 携带 glm 版本根 `/api/paas/v4`，操作路径不含版本前缀直拼，同 CogVideo 先例）。
 - Mock：`media_glm_tts_ok`（OpenAI speech 形态回 wav 载荷）。
-- **M6 实施注（2026-10-04）**：glm 账户的 `/v1/audio/speech|transcriptions|translations` 走链上透传分支（`chain_driver.go` glm speech URL 构造 + `metadata`（`ref_audio`/`ref_text` 等键）只新增并入上游 body 顶层、不覆盖既有字段、通道键不透传；URL 直拼复用 glm 版本根语义——base 携带 `/api/paas/v4` 版本根，操作路径不含版本前缀，无服务根去重分支）。端点模式 `audio_speech`/`audio_transcription_json` opt-in（写侧词表 `glmSpeechEndpointModeSet` 放行）。目录行 `cogtts`（mode=audio、协议 audio_speech、不落字符价——计量照落成本不虚计）；GLM-ASR 目录行待官方 API 模型名可查证后补（第三方口径 `glm-asr` 不作数）。`response_format` 词表由上游裁决（透传零转码，无本地门禁）。账号接入见《智谱GLM账号接入.md》语音节。
+- **语音透传**：glm 账户的 `/v1/audio/speech|transcriptions|translations` 走链上透传分支（`chain_driver.go` glm speech URL 构造 + `metadata`（`ref_audio`/`ref_text` 等键）只新增并入上游 body 顶层、不覆盖既有字段、通道键不透传；URL 直拼复用 glm 版本根语义——base 携带 `/api/paas/v4` 版本根，操作路径不含版本前缀，无服务根去重分支）。端点模式 `audio_speech`/`audio_transcription_json` opt-in（写侧词表 `glmSpeechEndpointModeSet` 放行）。目录行 `cogtts`（mode=audio、协议 audio_speech、不落字符价——计量照落成本不虚计）；GLM-ASR 目录行待官方 API 模型名可查证后补（第三方口径 `glm-asr` 不作数）。`response_format` 词表由上游裁决（透传零转码，无本地门禁）。账号接入见《智谱GLM账号接入.md》语音节。
 
 既有 `glm` 供应商档案沿用，仅新增媒体 profile 能力（endpoint families + modes），不新增 provider_code。
 
-## 8. minimax（置信度 B：官方文档多源确认；M3 第三批已实施 adapter，2026-10-04）
+## 8. minimax（置信度 B：官方文档多源确认；视频适配器）
 
-### 8.1 视频：`POST /v1/video_generation`（host `api.minimax.chat` 或 `api.minimaxi.com`，以账户 base_url 为准）——M3 已实施 adapter（`gatewaymedia/minimax_video.go`；账号接入见《MiniMax账号接入.md》）
+### 8.1 视频：`POST /v1/video_generation`（host `api.minimax.chat` 或 `api.minimaxi.com`，以账户 base_url 为准）——适配器（`gatewaymedia/minimax_video.go`；账号接入见《MiniMax账号接入.md》）
 
 请求：`{"model":"MiniMax-Hailuo-2.3","prompt":"...","prompt_optimizer":true,"duration":6,"first_frame_image":"<base64>"}`（`first_frame_image` 承接公共 `input_reference`）。
 创建响应：`{"task_id":"...","base_resp":{"status_code":...,"status_msg":"..."}}`——**受理凭据 = `task_id`**；`base_resp.status_code != 0` 视为失败（受理前错误）。
 轮询：`GET /v1/query/video_generation?task_id=...` → `{"task_id","status":"Preparing|Queueing|Processing|Success|Fail","file_id":"...","file_download_url":"..."}`。
-下载：`GET /v1/files/retrieve?file_id=...`（或 `file_download_url`，以回填为准）。**M3 裁决：取 `file_download_url` 直连**（无凭据，与 Veo uri / glm video_result.url 同族先例；`ContentFromArtifact=true`）。
-计费（2026-10-05 按次计费批已实施，§2.8.1；**2026-11-20 P3 迁移后已改按秒**，以 10s 套餐 ÷10 为主档基准、档位倍率按设计 §9.3，以下为实施前与历史口径）：Hailuo 官方按条/档位计费（分辨率 × 时长）——目录行 `VideoOutputCostPerCall` 现行按国内站 768P-6s 2.00 元/条 ÷7.0 = $0.2857/条（国际站 $0.28 为历史对照；768P-10s 4.00 元、1080P-6s 3.50 元分档注释登记，分档价只在注释、不结构化）。轮询响应不回报时长（仅 status/file_id/file_download_url）→ 任务终态 completed 成本 = 次价 × 1（一次任务 = 一次调用），usage 行不落秒计量、不打 `usage_missing`；按条 → 每秒是推导，禁止折秒（实施前按次口径见 §2.8.1，每秒槽位保持空）。
+下载：`GET /v1/files/retrieve?file_id=...`（或 `file_download_url`，以回填为准）。**取 `file_download_url` 直连**（无凭据，与 Veo uri / glm video_result.url 同族先例；`ContentFromArtifact=true`）。
+计费：轮询只返回 status、file_id 与 file_download_url，没有时长。Hailuo 2.3/2.3-Fast 的统一媒体模板按秒，720p 基准价取 10s 套餐总价 ÷10，分辨率倍率见[统一计费设计](非对话媒体统一计费设计.md) §9.3。无模板的 legacy 行使用 `VideoOutputCostPerCall`，completed 按一次调用结算，不能由按次价推导 legacy 秒价。
 `metadata` 示例：`{"prompt_optimizer":true}`（键为厂商个例参数）。
-取消：无上游取消端点（M3 裁决：`SupportsCancel=false`，不发上游请求直接本地收敛 `cancelled`，沿 glm §7.1 先例）。
-Mock：`media_minimax_create_ok` / `_poll_running` / `_poll_success(file_id)` / `_poll_fail(base_resp)`——M3 已交付（`mockupstream/video_minimax.go`）。
+取消：无上游取消端点（`SupportsCancel=false`，不发上游请求直接本地收敛 `cancelled`，沿 glm §7.1 先例）。
+Mock：`media_minimax_create_ok` / `_poll_running` / `_poll_success(file_id)` / `_poll_fail(base_resp)`（`mockupstream/video_minimax.go`）。
 
-### 8.2 TTS / 长转写（t2a_v2 已回填 B 级；M3 已实施 adapter，2026-10-04；长音频待回填）
+### 8.2 TTS / 长转写（t2a_v2 已回填 B 级；长音频待回填）
 
 **同步 TTS：`POST /v1/t2a_v2`**（host `api.minimax.chat` 或 `api.minimaxi.com`，Bearer 认证）。请求：
 
@@ -354,72 +352,73 @@ Mock：`media_minimax_create_ok` / `_poll_running` / `_poll_success(file_id)` / 
 
 公共参数映射：`input`→`text`、`voice`→`voice_setting.voice_id`、`speed`（厂商区间 0.5–2.0，公共 0.25–4.0 超区间按 §2.4 规则 400）、`response_format`→`audio_setting.format`（mp3/pcm/flac/wav）；厂商个例（`vol`/`pitch`/情感）走 `metadata`（键即厂商字段名）。
 响应：`data.audio`（**hex 编码**音频字符串——adapter 必须 hex→bytes 解码后透传，不得把 hex 字符串当音频下发）、`data.status`、`extra_info`（时长/占用字符数——TTS 字符计量优先来源）、`trace_id`。
-计费：按字符（`extra_info` 回报优先，§2.8）。M3 已实施口径：TTS 字符计量按 `extra_info.usage_characters` 回报优先、缺失回落请求字符自算；官方口径为 ¥2.00/万字符（人民币、无官方美元价），引擎无官方汇率折算链——不落字符价，计量照落、成本不虚计，不编造（依据见 `pricing/data_minimax.go` 注释）。
-Mock：`media_minimax_tts_ok`（data.audio hex 载荷，断言解码后 magic bytes）——M3 已交付（`mockupstream/video_minimax.go`；`usage_characters` 刻意 +1 偏离请求字符数，以证明网关回报优先）。
+计费：按字符（`extra_info` 回报优先，§2.8）。TTS 字符计量按 `extra_info.usage_characters` 回报优先、缺失回落请求字符自算；官方口径为 ¥2.00/万字符（人民币、无官方美元价），引擎无官方汇率折算链——不落字符价，计量照落、成本不虚计，不编造（依据见 `pricing/data_minimax.go` 注释）。
+Mock：`media_minimax_tts_ok`（data.audio hex 载荷，断言解码后 magic bytes）（`mockupstream/video_minimax.go`；`usage_characters` 刻意 +1 偏离请求字符数，以证明网关回报优先）。
 
 异步长音频（长转写）：端点与字段接入前以 platform.minimax.io 回填；`/v1/audio/jobs` 长音频面首个上游以回填结果定（候选：百炼 paraformer / 火山长转写 / MiniMax）。
 
-## 9. volcengine / 火山方舟（置信度 B：官方格式多源确认；M3 第四批已实施视频 adapter，2026-10-04）
+## 9. volcengine / 火山方舟（置信度 B：官方格式多源确认）
 
 host：`ark.cn-beijing.volces.com`；认证 `Authorization: Bearer <ARK_API_KEY>`。
 
-### 9.1 视频（seedance 系）：`POST /api/v3/contents/generations/tasks`——M3 已实施 adapter（`gatewaymedia/volcengine_video.go`；账号接入见《火山方舟账号接入.md》）
+### 9.1 视频（seedance 系）：`POST /api/v3/contents/generations/tasks`——适配器（`gatewaymedia/volcengine_video.go`；账号接入见《火山方舟账号接入.md》）
 
-**M3 已实施**（注册键 `volcengine`；api_key Bearer 认证，沿链上 openai 族认权分支）。参数映射（§2.2/§2.4/§2.7 裁决；`resolution`/`ratio`/`duration`/`seed` 参数名与 `content` 数组的 url/base64 双形态已于 2026-10-04 经官方 API 参考页核实；参考图/音频/视频的 `content[]` 形态于 2026-11-28 按官方 API 参考页核实）：`prompt` → `content[0]`（`{"type":"text"}`）；`input_reference` → `content` 追加 `{"type":"image_url","image_url":{"url":...}}`（公网 URL 与 Base64 data URL 双形态字符串直传，官方由上游拉取，网关不代为下载——与 minimax 仅 base64 不同）；`input_images` 按每项 role 追加 `image_url`，`input_audios` 追加 `audio_url`，`input_videos` 追加 `video_url`（每项 `{"type":"video_url","video_url":{"url":...},"role":"reference_video"}`；URL 只接受公网 `http(s)` 或 `asset://`，Base64 不受支持）；`size` WxH → `resolution` + `ratio` 档位换算（ratio 约分须精确命中官方词表 16:9/9:16/1:1/4:3/3:4/21:9，词表外本地 400 不近似贴合；resolution 官方词表 480p/720p/1080p，按短边取最近档，合法组合由上游裁决）；`seconds` → `duration` 数值秒直传（官方默认 5）；`seed` 整数直传；`camera_fixed`/`audio_format` 等厂商个例键经 `metadata` 只新增（不得覆盖 `resolution`/`ratio`/`duration`/`content` 等规范映射路径，冲突 400 `metadata_conflict`）；`negative_prompt`/`n` 请求面无对应字段 → 忽略 + 回显 `params_ignored`。出站操作路径不含版本/服务前缀（`/contents/generations/tasks` 族），账户 base_url 为版本根（官方 `https://ark.cn-beijing.volces.com/api/v3`），经 `JoinUpstreamURL` 直拼、无服务根去重或 `/v1` 补缀分支（旧 `chainVolcengineVideoUpstreamURL` 服务根归一条款随版本根语义退役——同 glm §7.1 先例）。
+**适配器**（注册键 `volcengine`；api_key Bearer 认证，沿链上 openai 族认权分支）。参数映射（§2.2/§2.4/§2.7；`resolution`/`ratio`/`duration`/`seed` 参数名与 `content` 数组的 url/base64 双形态已于 2026-10-04 经官方 API 参考页核实；参考图/音频/视频的 `content[]` 形态于 2026-11-28 按官方 API 参考页核实）：`prompt` → `content[0]`（`{"type":"text"}`）；`input_reference` → `content` 追加 `{"type":"image_url","image_url":{"url":...}}`（公网 URL 与 Base64 data URL 双形态字符串直传，官方由上游拉取，网关不代为下载——与 minimax 仅 base64 不同）；`input_images` 按每项 role 追加 `image_url`，`input_audios` 追加 `audio_url`，`input_videos` 追加 `video_url`（每项 `{"type":"video_url","video_url":{"url":...},"role":"reference_video"}`；URL 只接受公网 `http(s)` 或 `asset://`，Base64 不受支持）；`size` WxH → `resolution` + `ratio` 档位换算（ratio 约分须精确命中官方词表 16:9/9:16/1:1/4:3/3:4/21:9，词表外本地 400 不近似贴合；resolution 官方词表 480p/720p/1080p，按短边取最近档，合法组合由上游裁决）；`seconds` → `duration` 数值秒直传（官方默认 5）；`seed` 整数直传；`camera_fixed`/`audio_format` 等厂商个例键经 `metadata` 只新增（不得覆盖 `resolution`/`ratio`/`duration`/`content` 等规范映射路径，冲突 400 `metadata_conflict`）；`negative_prompt`/`n` 请求面无对应字段 → 忽略 + 回显 `params_ignored`。出站操作路径不含版本/服务前缀（`/contents/generations/tasks` 族），账户 base_url 为版本根（官方 `https://ark.cn-beijing.volces.com/api/v3`），经 `JoinUpstreamURL` 直拼、无服务根去重或 `/v1` 补缀分支。
 
 - 创建：`POST https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks`，请求 `{"model":"doubao-seedance-1-0-pro-250528" 系,"content":[{"type":"text","text":"..."},{"type":"image_url","image_url":{"url":"..."}}],"resolution":"720p","ratio":"16:9","duration":5,"seed":42,...}`。创建响应：`{"id":"cgt-...","status":"queued",...}`——**受理凭据 = `id`**（任务记录保留 7 天）。
 - Seedance 2.x 参考输入上限（2026-11-28 官方 API 参考页核实）：Seedance 2.5 最多 30 张参考图/10 条参考音频/10 条参考视频，2.5 flash 为 10/5/5，2.0 系列为 9/3/3；2.0 系列使用参考音频时必须至少有一张参考图或一条参考视频。参考视频总时长参与型号总时长上限（2.5 系列总时长 ≤30 秒，2.0 系列 ≤15 秒）。工作台在 adapter 上限之上再收敛为音频/视频各 3 条。
 - Seedance 2.x 工作台使用的原生参数：固定画幅通过 `size` 映射。单独提交 `resolution` 时直传 480p、720p 或 1080p，由方舟按任务选择画幅，计费快照记录本次分辨率。Seedance 2.0 Mini 和 Fast 的可用档位是 480p、720p。已声明支持声音输出的型号把 `audio` 映射为 `generate_audio`，缺省时由方舟采用默认值 `true`。规格见[火山方舟视频生成 API](https://www.volcengine.com/docs/82379/1520757)。
-- 轮询：`GET /api/v3/contents/generations/tasks/{id}` → `status ∈ queued|running|succeeded|failed`；成功 `content.video_url`（时效内下载 URL；M3 已实施：冻结进 Artifact.ContentURL，直连下载无凭据）；失败 `error{code,message}`（M3 已实施：错误摘要 code/message 透传，缺席以 status 原值兜底）；官方回调面另有 `expired` 等终态词，轮询面未回填——未知状态归 `in_progress` 记 RawStatus（§2.6 归一规则）。**usage/duration 字段全貌已回填（2026-10-17 真实上游实测）**：succeeded 响应顶层 `duration`（生成秒数，整数）、`usage.completion_tokens`/`usage.total_tokens`、`resolution`/`ratio`/`framespersecond`/`output_format`/`seed`/`service_tier` 等元数据（实测例：720p 5 秒 mini → `duration:5`、`usage.completion_tokens:108900`）——adapter 抽 `duration` 正值 → `Usage.OutputVideoSeconds`（usage_source=upstream）。
-- 下载：`video_url` 直连流式代理（M3 已实施：`ContentFromArtifact=true`）。
-- 计费：seedance 按秒 × 分辨率档；`usage` 回报优先。**2026-10-17 实测回填批**：轮询 succeeded 顶层 `duration` 正值 → 秒计量照抽（`OutputVideoSeconds`，usage_source=upstream，替换 M3 的请求参数自算/0 兜底）；成本计算维持既有规则（目录计费层秒价落值前成本 0 不虚计，token 口径与按秒×档的人民币/USD 换算待专门计价批），不编造价。failed 仍不虚计。
+- 轮询：`GET /api/v3/contents/generations/tasks/{id}` → `status ∈ queued|running|succeeded|failed`；成功 `content.video_url`（时效内下载 URL；冻结进 Artifact.ContentURL，直连下载无凭据）；失败 `error{code,message}`（错误摘要 code/message 透传，缺席以 status 原值兜底）；官方回调面另有 `expired` 等终态词，轮询面未回填——未知状态归 `in_progress` 记 RawStatus（§2.6 归一规则）。**usage/duration 字段全貌已回填（2026-10-17 真实上游实测）**：succeeded 响应顶层 `duration`（生成秒数，整数）、`usage.completion_tokens`/`usage.total_tokens`、`resolution`/`ratio`/`framespersecond`/`output_format`/`seed`/`service_tier` 等元数据（实测例：720p 5 秒 mini → `duration:5`、`usage.completion_tokens:108900`）——adapter 抽 `duration` 正值 → `Usage.OutputVideoSeconds`（usage_source=upstream）。
+- 下载：`video_url` 直连流式代理（`ContentFromArtifact=true`）。
+- 计费：seedance 按秒 × 分辨率档；`usage` 回报优先。轮询 succeeded 顶层 `duration` 正值 → 秒计量照抽（`OutputVideoSeconds`，usage_source=upstream）；成本计算维持既有规则（目录计费层秒价落值前成本 0 不虚计，token 口径与按秒×档的人民币/USD 换算待专门计价批），不编造价。failed 仍不虚计。
 - `metadata` 示例：`{"camera_fixed":true,"audio_format":"mp3"}`（新增厂商键；`resolution`/`ratio`/`duration`/`content` 由规范参数映射，metadata 不得补写，冲突 400）。
-- 取消：§9.1 回填面无取消端点（M3 裁决：`SupportsCancel=false`，不发上游请求直接本地收敛 `cancelled`，沿 glm/minimax 先例；官方回调文档提及任务存在 cancelled 终态、仅排队中任务可取消，取消端点回填后升级）。
-- Mock：`media_volcengine_create_ok` / `_poll_running` / `_poll_succeeded_video_url` / `_poll_failed_error`——M3 第四批已交付（`mockupstream/video_volcengine.go`，端点 `/api/v3/contents/generations/tasks` 族与 `/content` 产物通道）。
+- 取消：§9.1 回填面无取消端点（`SupportsCancel=false`，不发上游请求直接本地收敛 `cancelled`，沿 glm/minimax 先例；官方回调文档提及任务存在 cancelled 终态、仅排队中任务可取消，取消端点回填后升级）。
+- Mock：`media_volcengine_create_ok` / `_poll_running` / `_poll_succeeded_video_url` / `_poll_failed_error`（`mockupstream/video_volcengine.go`，端点 `/api/v3/contents/generations/tasks` 族与 `/content` 产物通道）。
 
 ### 9.2 TTS / 长转写
 
-**TTS（2026-10-17 迁移批回填并实施；置信度 A：官方文档 + 真实上游实测）**：`POST https://openspeech.bytedance.com/api/v3/tts/create`——**注意 host 为 openspeech.bytedance.com（语音服务域）非 ark**。**迁移事实（2026-10-17 真实上游实测）**：M6 依据的旧端点 `POST /api/v3/tts` 已 404 下线（"Endpoint 'tts' does not exist"），旧版控制台 appid+token 双值凭据与 `Authorization: Bearer;<token>` 分号形态一并废弃；现役面为豆包音频生成（音频生成 HTTP 接口），鉴权 `X-Api-Key: <api-key>` 单头单值（新版语音控制台 API Key，凭据字段沿用 `speech_token` 单值；`speech_appid` 退役为可选遗留键，不再参与出站）。请求：`{"model":"seed-audio-1.0","text_prompt":"...","speaker":"<音色名>","audio_config":{"format":"mp3","speech_rate":1.0}}`——`model` **真实透传**（现役 `seed-audio-1.0`；统一面历史占位名 `doubao-tts` 由 adapter 归一映射为 `seed-audio-1.0` 兼容既有账户；**派发模型匹配同构等价（2026-10-17 实测回填批）**：账户 `supportedModels` 声明两名字之一即可承接任一名字的请求——占位名与现役名视为同一能力，等价在**五层**匹配面同构生效：候选窗口 SQL（preflight 选组的 `direct_models.model` 谓词按等价组展开 `IN`）、路由选组过滤（`gatewayrouting.FilterAccountsByRequestedModel`）、派发候选过滤（`gatewaydispatch.FilterGatewayAccountsByRequestedModel`）、driver 能力判定链（`gatewayRequestCapabilityMismatchReasonFor`——实测断层正是此层以 model_unsupported 拒绝占位声明账户）、切号承接（`switchtarget.go` 冻结目标候选检查）、**计价解析（2026-10-17 实弹取证补第六消费点）**（usage 记账的目录规范名解析按等价组变体回退：gateway `chain_pricing.go findChainCatalogItem` 与 jobs `shared/platform/usagepricing/catalog.go` 镜像同构——占位名 `doubao-tts` 请求的用量此前按目录 miss 落 0 成本，与「计费按归一后 seed-audio-1.0 秒价」的宣称不符，实弹复测 5.9s → $0.014047605 按现役秒价计费），与 adapter 归一共用该等价事实，不再出现"目录现役行可请求、存量占位账户 503"的断层）。**大小写边界**：Go 四层匹配组内 EqualFold，候选窗口 SQL 的 `IN` 为规范名字面量精确匹配（PG 大小写敏感）——大小写变体请求（如 `Seed-Audio-1.0`）经 Go 层但被窗口剔除（与等价前行为一致）；出站 adapter 占位归一为精确比较，等价组命中后模型名原样出站（现役名透传、占位名归一）；`speaker` 上游可选（缺省默认音色）。公共参数映射：`input`→text_prompt、`voice`→speaker、`response_format`→audio_config.format（**实测词表 mp3/wav/ogg_opus/opus**；opus 上游返回 OggS 容器、content-type 按 audio/ogg——**2026-10-17 实测注记：上游对 format=opus 偶发返回 WAV 容器字节（RIFF 头，同请求重试即恢复 OggS，上游内部编码产出不稳定），下游客户端应按字节头识别容器而非信任 content-type，网关零转码不纠正**；pcm 实测上游挂起超时不采纳，词表外按 §2.4 规则 2 本地 400 零转码）、`speed`→audio_config.speech_rate（倍率形态；3.0 实测接受，上游对越界值静默接受不拒绝——网关维持声明区间 [0.2,3.0] 预校验 400，不猜上游真实边界）。响应 200：`{"audio":"<base64>","duration":3.28,"original_duration":3.28,"url":"<签名 CDN 直链，约 2 小时时效>"}`——成功响应**无 code 字段**，`audio` base64 解码后透传（不得把 base64 字符串当音频下发）；HTTP 非 200 错误信封为平铺 `{"code":45000010,"message":"Invalid X-Api-Key"}` 形态（链上按状态码统一错误上抛，同步面无任务受理语义）。**分派语义（2026-10-17 实测回填批）**：volcengine 账户 + speech 路径 + 请求体为 JSON 对象时，`ParseSpeechRequest` 校验失败（`voice` 必填缺失、`model`/`input` 缺失等 L1 面）→ 网关 400 `invalid_gateway_request` 透传校验消息（如"语音合成请求缺少 voice"），**不再静默落 openai 通用透传链**（旧行为会把参数错误送上游 404 后以 503 upstream_retryable_error 伪装，错误语义与可重试性双重错乱）。计费按时长（**2026-10-17 维度修正批**：官方计费维度为生成原始时长、精确至秒——响应顶层 `duration` 秒落 `audio_input_seconds` 音频秒计量（费率 `audioInputUsdPerSecond` 按模型），不再落字符口径 `TtsInputChars`；duration 缺失/非正值 → 0 计量 + `usage_missing`，不猜测；目录秒价已落值（1 元/分钟 ÷ 60 ÷ 7.0 = $0.00238095/秒）——见《火山方舟账号接入.md》计价口径节）。Mock：`media_volcengine_tts_ok`（200 + audio base64 + duration 载荷）+ `media_volcengine_tts_failed`（401 平铺错误信封）。
-**流式 TTS（豆包语音合成模型 2.0 / `seed-tts-2.0`；2026-10-18 火山流式语音桥接 V1a 回填并实施；置信度 A：端点/鉴权/错误形态实弹探测 + 帧名 B 级待实弹回填）**：`POST https://openspeech.bytedance.com/api/v3/tts/unidirectional`（语音服务域同 host；**HTTP chunked NDJSON 流**，非 WS）。鉴权 `X-Api-Key` 单头——**与同步面同一 `speech_token` 实测穿过鉴权层（零新凭据）** + `X-Api-Resource-Id: seed-tts-2.0`（模型名即资源 ID）。请求 `{"user":{"uid"},"req_params":{"text","speaker","audio_params":{"format","speech_rate"}}}`——统一面映射 `input`→req_params.text、`voice`→req_params.speaker、`response_format`→audio_params.format（**2.0 词表 mp3/pcm/ogg_opus/wav：无 opus、pcm 正式支持**，词表外本地 400）、`speed`→audio_params.speech_rate（**换算 `(speed-1)×100`——2026-10-23 官方文档字段表回填（A 级：官方文档字段表明文）：speech_rate 默认 0、取值 [-50,100]、100 代表 2.0 倍速、-50 代表 0.5 倍速**；流式面官方可表达倍速 **[0.5,2.0]**，越界本地 400（§2.4 规则 2）——同步面 `audio_config.speech_rate` 倍率形态 [0.2,3.0] 是另一 API 区间，不适用于流式面；字段名实弹复核可后续补充）。响应 200 `text/plain` **NDJSON**（**2026-10-18 真实 2.0 出音 A 级回填**，16 音频帧 + 句级帧 + 终止帧实测）：音频帧 `{"code":0,"message":"","data":"<base64 分块>"}`——**`data` 是 base64 字符串非对象**，按序解码拼接透传；句级帧 `{"code":0,"data":null,"sentence":{"phonemes","text","words"}}` 丢弃；终止帧 `{"code":20000000,"message":"OK","data":null}`；错误帧 `{"reqid","code","message"}`（**55000000 "resource ID is mismatched with speaker related resource" = 音色未授权 2.0**）→ 网关 502 upstream_error 透传 message。**音色配对规则（A 级实测 + 官方配对表）**：`*_uranus_bigtts`/`saturn_*` 系 2.0 音色 ↔ `seed-tts-2.0`；`*_mars_bigtts`/`*_moon_bigtts`/`ICL_*` 系 1.0 音色 ↔ `seed-tts-1.0`——1.0/2.0 音色与资源错配即 55000000（两库不互通）。**分派与计量**：同一 volcengine adapter 按 model 分支（`IsVolcengineTTSStreamModel`）；计量走**字符口径**（官方计费维度语音合成 2.0 按字符 3 元/万字符 ÷7.0 = $4.2857e-05/字符，目录行 `ttsInputCostPerChar`——与 1.0 同步面的时长口径按 model 分流）。**经典资源对照（实测）**：`volc.service_type.10029` 对该语音账户 403 `45000030 not granted`。Mock：`media_volcengine_tts_stream_ok`（NDJSON 双分块）/ `media_volcengine_tts_stream_failed`（55000000 错误行）。设计：[火山流式语音桥接设计](火山流式语音桥接设计.md)（V1b 字符级流式回流与 WS 基座展望见该文档）。
-**异步长转写（录音文件识别 2.0；2026-10-17 回填并经 `/v1/audio/jobs` 第二上游承接实施；置信度 A：官方文档 + 零计费探测 + 真实转写实测）**：现役资源 `volc.seedasr.auc`（豆包录音文件识别模型 2.0；**1.0 系资源 `volc.bigasr.auc`/`.auc.duration`/`.auc.predict`/`.auc.techo`/`.auc_idle`/`.auc_turbo` 与 sauc 流式系对该语音账户全部 45000030 not granted——未开通不是故障，承接不覆盖**）。通用大模型录音文件识别面（语音服务域，host 恒 `openspeech.bytedance.com`，与 ark base_url 无关——同 TTS URL 构造特例）：`POST /api/v3/auc/bigmodel/submit` 提交 + `POST /api/v3/auc/bigmodel/query` 轮询，**异步两段、无取消端点**（`SupportsCancel=false` 本地收敛 cancelled，沿 qwen/glm/minimax 先例）。鉴权 `X-Api-Key: <api-key>` 单头（凭据沿用 `speech_token` 单值，与 TTS 同一把新版语音控制台 API Key；旧版三头 `X-Api-App-Key`+`X-Api-Access-Key` 实测同通但网关不采用——零新凭据字段）+ `X-Api-Resource-Id: volc.seedasr.auc` + `X-Api-Sequence: "-1"`（官方示例固定值）。**头驱动受理协议（与本网关既有 body 驱动任务面不同构，adapter 按响应头判定）**：submit body `{"user":{"uid":"<网关标识>"},"audio":{"url":"<公网音频直链>","format":"<wav|mp3|ogg>"},"request":{"model_name":"bigmodel"}}`，**成功响应 body 为空 `{}`，成功标志在响应头 `X-Api-Status-Code: 20000000`**；**任务 ID = 网关自定义的请求头 `X-Api-Request-Id`**（非上游返回；query 用同一值轮询，网关落 `upstream_job_id`）。query 空 body `{}`：响应头 `X-Api-Status-Code` `20000001`（处理中）/`20000002`（队列中）→ 统一 `in_progress`；终态 `20000000` → body `{"audio_info":{"duration":<毫秒>},"result":{"text":"<全文>","utterances":[{"text","start_time","end_time","words":[...词级时间戳]}]}}`。状态归一（§2.6 volcengine 长转写臂）：`20000000`→`completed`、`20000001`/`20000002`→`in_progress`、`450000xx`（如 `45000001` 参数无效、`45000006` 未文档化——实测为音频 URL 拉取失败）→`failed`、未知值→`in_progress` 记 RawStatus 不猜测。统一面映射：`model`（目录行 `volc.seedasr.auc`，资源 ID 即 API 真实标识）→ resource id 头恒 `volc.seedasr.auc`、body `request.model_name` 恒 `bigmodel`（官方示例值）；`input_url` → `audio.url`（**只接受公网 URL，multipart 文件输入本地 400——上游只收 URL，与零存储约束对齐**）；`audio.format` 由 URL 后缀（`.wav`/`.mp3`/`.ogg`）推断，可经 `metadata.audio_format` 覆盖，都缺省 `wav`（上游不识别时显式报错回传，不静默）。**计量计费**：终态 `audio_info.duration` **毫秒**→÷1000 秒落 `audio_input_seconds`；缺失/非正值 → 0 计量 + `usage_missing` 不猜测。官方计费（2026-10-17 计费页核实，`getDocDetail` API 直取 MDContent）：后付费 **0.8 元/小时**（按音频时长、精确至秒、折小时计费；资源包折算 0.67~0.77 元/小时）÷3600 ÷7.0 → **$3.1746031746031745e-05/秒** 落目录行 `audioInputCostPerSecond`（模型 `volc.seedasr.auc`，CNY 四件套）。**境外音频源坑（实测）**：上游境内机房自拉 `audio.url`，境外源（upload.wikimedia.org）约 4 分钟 `in_progress` 后终态 `45000006` 失败；境内源即时成功——接入文档必须提示境内可达音频源。content 端点：火山无产物下载 URL（qwen `transcription_url` 同构物不存在），终态转写 JSON 即产物——content 请求 = adapter 产出的同构 query 请求（再查一次上游、响应体直接代理）。Mock：`media_volcengine_asr_create_ok` / `_poll_running` / `_poll_succeeded_text` / `_poll_failed`——随本承接批交付（`mockupstream/asr_volcengine.go`，端点 `/api/v3/auc/bigmodel/submit|query`，响应按头驱动协议回 `X-Api-Status-Code`，submit 成功 body 空）。
-**同步转写（录音文件识别极速版；2026-11-20 真实上游实测承接）**：`POST https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash`——与长转写同域、同 `X-Api-Key: <speech_token>` 单头 + `X-Api-Resource-Id: volc.seedasr.auc` + `X-Api-Request-Id`（同步面每次唯一，`volcsync-*`）+ `X-Api-Sequence: "-1"`。请求体支持公网 `audio.url` 或 `audio.data`（base64）；网关对外 `/v1/audio/transcriptions` 收到的是 multipart 文件，**固定走 `audio.data` base64 直传，不落盘、不引入对象存储**（单文件上限 25MB，超限本地 400 并提示改用 `/v1/audio/jobs`）。响应 HTTP 200 + 头 `X-Api-Status-Code: 20000000`（失败码经 `X-Api-Message` 返回），body `{"audio_info":{"duration":<毫秒>},"result":{"text":"<全文>","utterances":[{"text","start_time","end_time"}]}}`。归一：`json`→`{"text","duration"}`、`verbose_json`→`{"task","duration","text","segments"}`、`text`→纯文本、`srt`/`vtt`→按 utterances 生成字幕；未支持的音频格式/`response_format` 本地 400。计费按上游 `audio_info.duration` 毫秒 ÷1000 落 `audio_input_seconds`（`usage_source=upstream`），与异步长转写同秒价。`/v1/audio/translations` 当前无上游对应能力，火山账户本地 400，不把转写结果冒充翻译。Mock：`media_volcengine_asr_sync_ok` 已随 2026-11-20 同步 STT 批在 `mockupstream/asr_volcengine.go` 交付（端点 `/api/v3/auc/bigmodel/recognize/flash`；校验 `X-Api-Key`/`X-Api-Resource-Id`/`X-Api-Request-Id`/`X-Api-Sequence: -1` 与 `audio.data` base64（或 `audio.url`）/`audio.format`，成功回 200 + `X-Api-Status-Code: 20000000` + `audio_info.duration:3996` / `result.text`）；单测 `asr_volcengine_sync_test.go`，链级用例 `cmd/juhe-ai-gateway/chain_media_audio_sync_test.go`。
-**Agent Plan 语音面未承接（2026-10-17 实测记录；2026-10-18 部分修正）**：Agent Plan 套餐语音走 `wss|https://openspeech.bytedance.com/api/v3/plan/tts/*` 与 `/api/v3/plan/sauc/*` 专属路径族，鉴权为三头形态（`X-Api-App-Key` + `X-Api-Access-Key` + `X-Api-Resource-Id`，豆包语音 2.0 控制台形态）+ 独立凭据体系（实测：ark API Key 作 `Authorization: Bearer` 或三头同值均 401 "grant not found"；通用面 `X-Api-Key` 亦不适用）——**该 plan 路径族仍不承接**。修正：语音合成 2.0 的**标准面**（非 plan）为 HTTP `/api/v3/tts/unidirectional` + `X-Api-Key` 单头（speech_token 可用，见上——"seed-tts-2.0 以 WS 流式为主、需三头"的旧论断仅对 plan 面成立），已随流式语音桥接 V1a 承接。
+**TTS（置信度 A，官方文档与真实上游实测）**：`POST https://openspeech.bytedance.com/api/v3/tts/create`。鉴权使用 `X-Api-Key`，凭据为 `speech_token`，`speech_appid` 不参与出站。
 
-**M6 实施注（2026-10-04，TTS 面；2026-10-17 迁移批更新）**：`gatewaymedia/volcengine_tts.go` adapter 挂 `speechAdapters` 的 `volcengine` 条目；链上 `volcengineSpeechRequest` 分派（沿 minimax 同模式）。落地事实：出站 URL 恒 `https://openspeech.bytedance.com` 语音服务域 + `/api/v3/tts/create` 路径（与账户 ark base_url 无关的固定上游特例——语音域鉴权（`X-Api-Key`）与资源模型独立于 ark OpenAI 兼容根，账户 `base_url` 只承载 ark `/api/v3` 版本根，不经该出站拼接；`JUHE_AI_GATEWAY_VOLCENGINE_SPEECH_BASE_URL` 仅为验收 E2E 的测试 seam，生产不设置）；凭据单值 `speech_token` = 新版语音控制台 API Key（api_key 账户凭据可选键，写侧仅 volcengine 放行，缺失即该账户无 audio_speech 能力——派发时显式失败，不静默回退；`speech_appid` 退役为可选遗留键，不再参与出站报文与鉴权）；统一面 `model` 真实透传（现役 seed-audio-1.0 目录行承载；历史占位名 doubao-tts 由 adapter 归一映射，见上）；`speed` 区间 [0.2,3.0] 词表外/越界本地 400（§2.4 规则 2）；响应转换 audio 缺失/解码失败错误上抛。档案 Capabilities 含 `tts` family；`audio_speech` 端点模式 opt-in（默认集维持 video_get）。计费：上游无字符回报 → 网关按请求字符自算计量照落、成本按字符价照计（§2.8）。账号接入见《火山方舟账号接入.md》TTS 节。
+请求：`{"model":"seed-audio-1.0","text_prompt":"...","speaker":"<音色名>","audio_config":{"format":"mp3","speech_rate":1.0}}`。`model` 透传，支持项和显式别名规则见本文开头。`speaker` 上游可选（缺省默认音色）。公共参数映射：`input`→text_prompt、`voice`→speaker、`response_format`→audio_config.format（**实测词表 mp3/wav/ogg_opus/opus**；opus 上游返回 OggS 容器、content-type 按 audio/ogg——**2026-10-17 实测注记：上游对 format=opus 偶发返回 WAV 容器字节（RIFF 头，同请求重试即恢复 OggS，上游内部编码产出不稳定），下游客户端应按字节头识别容器而非信任 content-type，网关零转码不纠正**；pcm 实测上游挂起超时不采纳，词表外按 §2.4 规则 2 本地 400 零转码）、`speed`→audio_config.speech_rate（倍率形态；3.0 实测接受，上游对越界值静默接受不拒绝——网关维持声明区间 [0.2,3.0] 预校验 400，不猜上游真实边界）。响应 200：`{"audio":"<base64>","duration":3.28,"original_duration":3.28,"url":"<签名 CDN 直链，约 2 小时时效>"}`——成功响应**无 code 字段**，`audio` base64 解码后透传（不得把 base64 字符串当音频下发）；HTTP 非 200 错误信封为平铺 `{"code":45000010,"message":"Invalid X-Api-Key"}` 形态（链上按状态码统一错误上抛，同步面无任务受理语义）。**分派语义**：volcengine 账户 + speech 路径 + 请求体为 JSON 对象时，`ParseSpeechRequest` 校验失败（`voice` 必填缺失、`model`/`input` 缺失等 L1 面）→ 网关 400 `invalid_gateway_request` 透传校验消息（如"语音合成请求缺少 voice"），**不再静默落 openai 通用透传链**。无统一模板时计费按时长（官方计费维度为生成原始时长、精确至秒——响应顶层 `duration` 秒落 `audio_input_seconds` 音频秒计量（费率 `audioInputUsdPerSecond` 按模型），不再落字符口径 `TtsInputChars`；duration 缺失/非正值 → 0 计量 + `usage_missing`，不猜测；目录秒价已落值（1 元/分钟 ÷ 60 ÷ 7.0 = $0.00238095/秒）——见《火山方舟账号接入.md》计价口径节）。Mock：`media_volcengine_tts_ok`（200 + audio base64 + duration 载荷）+ `media_volcengine_tts_failed`（401 平铺错误信封）。
+**流式 TTS（豆包语音合成模型 2.0 / `seed-tts-2.0`；置信度 A：端点/鉴权/错误形态实弹探测 + 帧名 B 级待实弹回填）**：`POST https://openspeech.bytedance.com/api/v3/tts/unidirectional`（语音服务域同 host；**HTTP chunked NDJSON 流**，非 WS）。鉴权 `X-Api-Key` 单头——**与同步面同一 `speech_token` 实测穿过鉴权层（零新凭据）** + `X-Api-Resource-Id: seed-tts-2.0`（模型名即资源 ID）。请求 `{"user":{"uid"},"req_params":{"text","speaker","audio_params":{"format","speech_rate"}}}`——统一面映射 `input`→req_params.text、`voice`→req_params.speaker、`response_format`→audio_params.format（**2.0 词表 mp3/pcm/ogg_opus/wav：无 opus、pcm 正式支持**，词表外本地 400）、`speed`→audio_params.speech_rate（**换算 `(speed-1)×100`——2026-10-23 官方文档字段表回填（A 级：官方文档字段表明文）：speech_rate 默认 0、取值 [-50,100]、100 代表 2.0 倍速、-50 代表 0.5 倍速**；流式面官方可表达倍速 **[0.5,2.0]**，越界本地 400（§2.4 规则 2）——同步面 `audio_config.speech_rate` 倍率形态 [0.2,3.0] 是另一 API 区间，不适用于流式面；字段名实弹复核可后续补充）。响应 200 `text/plain` **NDJSON**（**2026-10-18 真实 2.0 出音 A 级回填**，16 音频帧 + 句级帧 + 终止帧实测）：音频帧 `{"code":0,"message":"","data":"<base64 分块>"}`——**`data` 是 base64 字符串非对象**，按序解码拼接透传；句级帧 `{"code":0,"data":null,"sentence":{"phonemes","text","words"}}` 丢弃；终止帧 `{"code":20000000,"message":"OK","data":null}`；错误帧 `{"reqid","code","message"}`（**55000000 "resource ID is mismatched with speaker related resource" = 音色未授权 2.0**）→ 网关 502 upstream_error 透传 message。**音色配对规则（A 级实测 + 官方配对表）**：`*_uranus_bigtts`/`saturn_*` 系 2.0 音色 ↔ `seed-tts-2.0`；`*_mars_bigtts`/`*_moon_bigtts`/`ICL_*` 系 1.0 音色 ↔ `seed-tts-1.0`——1.0/2.0 音色与资源错配即 55000000（两库不互通）。**分派与计量**：同一 volcengine adapter 按 model 分支（`IsVolcengineTTSStreamModel`）；计量走**字符口径**（官方计费维度语音合成 2.0 按字符 3 元/万字符 ÷7.0 = $4.2857e-05/字符，目录行 `ttsInputCostPerChar`——与 1.0 同步面的时长口径按 model 分流）。**经典资源对照（实测）**：`volc.service_type.10029` 对该语音账户 403 `45000030 not granted`。Mock：`media_volcengine_tts_stream_ok`（NDJSON 双分块）/ `media_volcengine_tts_stream_failed`（55000000 错误行）。设计：[火山流式语音桥接设计](火山流式语音桥接设计.md)（V1b 字符级流式回流与 WS 基座展望见该文档）。
+**异步长转写（录音文件识别 2.0；置信度 A：官方文档 + 零计费探测 + 真实转写实测）**：现役资源 `volc.seedasr.auc`（豆包录音文件识别模型 2.0；**1.0 系资源 `volc.bigasr.auc`/`.auc.duration`/`.auc.predict`/`.auc.techo`/`.auc_idle`/`.auc_turbo` 与 sauc 流式系对该语音账户全部 45000030 not granted——未开通不是故障，承接不覆盖**）。通用大模型录音文件识别面（语音服务域，host 恒 `openspeech.bytedance.com`，与 ark base_url 无关——同 TTS URL 构造特例）：`POST /api/v3/auc/bigmodel/submit` 提交 + `POST /api/v3/auc/bigmodel/query` 轮询，**异步两段、无取消端点**（`SupportsCancel=false` 本地收敛 cancelled，沿 qwen/glm/minimax 先例）。鉴权 `X-Api-Key: <api-key>` 单头（凭据沿用 `speech_token` 单值，与 TTS 同一把新版语音控制台 API Key；旧版三头 `X-Api-App-Key`+`X-Api-Access-Key` 实测同通但网关不采用——零新凭据字段）+ `X-Api-Resource-Id: volc.seedasr.auc` + `X-Api-Sequence: "-1"`（官方示例固定值）。**头驱动受理协议（与本网关既有 body 驱动任务面不同构，adapter 按响应头判定）**：submit body `{"user":{"uid":"<网关标识>"},"audio":{"url":"<公网音频直链>","format":"<wav|mp3|ogg>"},"request":{"model_name":"bigmodel"}}`，**成功响应 body 为空 `{}`，成功标志在响应头 `X-Api-Status-Code: 20000000`**；**任务 ID = 网关自定义的请求头 `X-Api-Request-Id`**（非上游返回；query 用同一值轮询，网关落 `upstream_job_id`）。query 空 body `{}`：响应头 `X-Api-Status-Code` `20000001`（处理中）/`20000002`（队列中）→ 统一 `in_progress`；终态 `20000000` → body `{"audio_info":{"duration":<毫秒>},"result":{"text":"<全文>","utterances":[{"text","start_time","end_time","words":[...词级时间戳]}]}}`。状态归一（§2.6 volcengine 长转写臂）：`20000000`→`completed`、`20000001`/`20000002`→`in_progress`、`450000xx`（如 `45000001` 参数无效、`45000006` 未文档化——实测为音频 URL 拉取失败）→`failed`、未知值→`in_progress` 记 RawStatus 不猜测。统一面映射：`model`（目录行 `volc.seedasr.auc`，资源 ID 即 API 真实标识）→ resource id 头恒 `volc.seedasr.auc`、body `request.model_name` 恒 `bigmodel`（官方示例值）；`input_url` → `audio.url`（**只接受公网 URL，multipart 文件输入本地 400——上游只收 URL，与零存储约束对齐**）；`audio.format` 由 URL 后缀（`.wav`/`.mp3`/`.ogg`）推断，可经 `metadata.audio_format` 覆盖，都缺省 `wav`（上游不识别时显式报错回传，不静默）。**计量计费**：终态 `audio_info.duration` **毫秒**→÷1000 秒落 `audio_input_seconds`；缺失/非正值 → 0 计量 + `usage_missing` 不猜测。官方计费（2026-10-17 计费页核实，`getDocDetail` API 直取 MDContent）：后付费 **0.8 元/小时**（按音频时长、精确至秒、折小时计费；资源包折算 0.67~0.77 元/小时）÷3600 ÷7.0 → **$3.1746031746031745e-05/秒** 落目录行 `audioInputCostPerSecond`（模型 `volc.seedasr.auc`，CNY 四件套）。**境外音频源坑（实测）**：上游境内机房自拉 `audio.url`，境外源（upload.wikimedia.org）约 4 分钟 `in_progress` 后终态 `45000006` 失败；境内源即时成功——接入文档必须提示境内可达音频源。content 端点：火山无产物下载 URL（qwen `transcription_url` 同构物不存在），终态转写 JSON 即产物——content 请求 = adapter 产出的同构 query 请求（再查一次上游、响应体直接代理）。Mock：`media_volcengine_asr_create_ok` / `_poll_running` / `_poll_succeeded_text` / `_poll_failed`（`mockupstream/asr_volcengine.go`，端点 `/api/v3/auc/bigmodel/submit|query`，响应按头驱动协议回 `X-Api-Status-Code`，submit 成功 body 空）。
+**同步转写（录音文件识别极速版；2026-11-20 真实上游实测承接）**：`POST https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash`——与长转写同域、同 `X-Api-Key: <speech_token>` 单头 + `X-Api-Resource-Id: volc.seedasr.auc` + `X-Api-Request-Id`（同步面每次唯一，`volcsync-*`）+ `X-Api-Sequence: "-1"`。请求体支持公网 `audio.url` 或 `audio.data`（base64）；网关对外 `/v1/audio/transcriptions` 收到的是 multipart 文件，**固定走 `audio.data` base64 直传，不落盘、不引入对象存储**（单文件上限 25MB，超限本地 400 并提示改用 `/v1/audio/jobs`）。响应 HTTP 200 + 头 `X-Api-Status-Code: 20000000`（失败码经 `X-Api-Message` 返回），body `{"audio_info":{"duration":<毫秒>},"result":{"text":"<全文>","utterances":[{"text","start_time","end_time"}]}}`。归一：`json`→`{"text","duration"}`、`verbose_json`→`{"task","duration","text","segments"}`、`text`→纯文本、`srt`/`vtt`→按 utterances 生成字幕；未支持的音频格式/`response_format` 本地 400。计费按上游 `audio_info.duration` 毫秒 ÷1000 落 `audio_input_seconds`（`usage_source=upstream`），与异步长转写同秒价。`/v1/audio/translations` 当前无上游对应能力，火山账户本地 400，不把转写结果冒充翻译。Mock：`media_volcengine_asr_sync_ok` 在 `mockupstream/asr_volcengine.go` 交付（端点 `/api/v3/auc/bigmodel/recognize/flash`；校验 `X-Api-Key`/`X-Api-Resource-Id`/`X-Api-Request-Id`/`X-Api-Sequence: -1` 与 `audio.data` base64（或 `audio.url`）/`audio.format`，成功回 200 + `X-Api-Status-Code: 20000000` + `audio_info.duration:3996` / `result.text`）；单测 `asr_volcengine_sync_test.go`，链级用例 `cmd/juhe-ai-gateway/chain_media_audio_sync_test.go`。
+**Agent Plan 语音面未承接**：Agent Plan 套餐语音走 `wss|https://openspeech.bytedance.com/api/v3/plan/tts/*` 与 `/api/v3/plan/sauc/*` 专属路径族，鉴权为三头形态（`X-Api-App-Key` + `X-Api-Access-Key` + `X-Api-Resource-Id`，豆包语音 2.0 控制台形态）+ 独立凭据体系（实测：ark API Key 作 `Authorization: Bearer` 或三头同值均 401 "grant not found"；通用面 `X-Api-Key` 亦不适用）——**该 plan 路径族仍不承接**。标准语音合成 2.0 使用 HTTP `/api/v3/tts/unidirectional` 与 `X-Api-Key` 单头，允许使用 `speech_token`。
+
+**TTS 派发**：`gatewaymedia/volcengine_tts.go` adapter 挂 `speechAdapters` 的 `volcengine` 条目；链上 `volcengineSpeechRequest` 分派（沿 minimax 同模式）。落地事实：出站 URL 恒 `https://openspeech.bytedance.com` 语音服务域 + `/api/v3/tts/create` 路径（与账户 ark base_url 无关的固定上游特例——语音域鉴权（`X-Api-Key`）与资源模型独立于 ark OpenAI 兼容根，账户 `base_url` 只承载 ark `/api/v3` 版本根，不经该出站拼接；`JUHE_AI_GATEWAY_VOLCENGINE_SPEECH_BASE_URL` 仅为验收 E2E 的测试 seam，生产不设置）；凭据单值 `speech_token` = 新版语音控制台 API Key（api_key 账户凭据可选键，写侧仅 volcengine 放行，缺失即该账户无 audio_speech 能力——派发时显式失败，不静默回退；`speech_appid` 为可选遗留键，不参与出站报文与鉴权）；统一面 `model` 真实透传（现役 seed-audio-1.0 目录行承载；别名仅通过显式映射解析）；`speed` 区间 [0.2,3.0] 词表外/越界本地 400（§2.4 规则 2）；响应转换 audio 缺失/解码失败错误上抛。档案 Capabilities 含 `tts` family；`audio_speech` 端点模式 opt-in（默认集维持 video_get）。计费：优先读取上游时长，按有无统一计价模板选择用量来源（§2.8）。账号接入见《火山方舟账号接入.md》TTS 节。
 
 ## 10. qwen / 通义百炼（置信度 B：DashScope 通用任务模式确认；§10.1 端点与参数面已于 2026-10-04 经百炼官方 legacy 万相 API 参考核实并实施）
 
 host：`dashscope.aliyuncs.com`；兼容模式认证 `Authorization: Bearer <DASHSCOPE_API_KEY>`；**异步任务约定：创建请求带 `X-DashScope-Async: enable` 头**（缺失上游报 "current user api does not support synchronous calls"）。
 
-### 10.1 视频（万相 wanx / wan 系）——**M3 第五批已实施 adapter**（`gatewaymedia/qwen_video.go`，2026-10-04）
+### 10.1 视频（万相 wanx / wan 系，`gatewaymedia/qwen_video.go`）
 
 创建：`POST /api/v1/services/aigc/video-generation/video-synthesis`（端点已定稿：百炼 legacy 万相 API 参考，wan2.1～2.6 系走本端点；wan2.7 新版协议同为 `/api/v1/services/aigc/` 前缀，不采用 `/api/v1/videos` 形态）+ `X-DashScope-Async: enable`，body `{model,input:{prompt,negative_prompt?,img_url?},parameters:{size?,duration?,seed?}}` → `{"output":{"task_id":"...","task_status":"PENDING"},"request_id":"..."}`——**受理凭据 = `output.task_id`**（uuid 形态）。
 轮询：`GET /api/v1/tasks/{task_id}` → `{"output":{"task_status":"PENDING|RUNNING|SUCCEEDED|FAILED","video_url":"..."},"usage":"<原始 JSON 字符串>","code","message"}`（DashScope 的 `usage` 为 JSON 字符串形态——字符串内再嵌一层 JSON；官方文档示例亦展示对象形态，adapter 双形态兼容解析）。
 下载：`video_url` 直连（官方为 OSS 签名地址、约 24 小时时效，凭据内嵌）。
-计费：万相按次/时长人民币口径，无可查证 USD 秒价——M3 目录不落秒价；`usage` 计量照抽（wan2.5 及以下字段族 `video_duration`/`video_ratio`、wan2.6 字段族 `duration`/`output_video_duration`/`SR`/`size`/`video_count`，adapter 按 `video_duration` → `output_video_duration` → `duration` 顺序取第一个正值），成本 0 不虚计（§2.8）。
+计费按 §2.8 读取目录秒价。`usage` 计量（wan2.5 及以下字段族 `video_duration`/`video_ratio`、wan2.6 字段族 `duration`/`output_video_duration`/`SR`/`size`/`video_count`，adapter 按 `video_duration` → `output_video_duration` → `duration` 顺序取第一个正值），缺失时按 §2.8.2 判断是否可按请求参数自算。
 
-M3 第五批实施面（保守面，检索核实）：
+参数与端点约束如下。
 - **参数**：`negative_prompt` → `input.negative_prompt`（官方示例章节"所有模型"）；`seed` → `parameters.seed`（可选整数 [0, 2147483647]）；`size` WxH → `parameters.size` "W\*H" 星号形态（档位合法性由上游裁决，不硬编码词表）；`seconds` → `parameters.duration` 数值直传（模型级档位由上游裁决：wan2.2-t2v-plus 固定 5 秒、wan2.5 取 5/10、wan2.6 取 [2,15]）；`input_reference` → `input.img_url`（图生视频形态同端点，公网 URL 与 Base64 data URL 双形态直传）；`n`/`audio` 请求面无对应（`input.audio_url` 是 wan2.6/2.5 的输入素材字段非生成开关，经 L3 metadata 传递）→ `params_ignored` 回显。
 - **取消**：§10.1 面无取消端点（官方词表有 CANCELED 终态词但未回填可调用 API）→ `SupportsCancel=false` 本地收敛 `cancelled`；CANCELED/UNKNOWN 轮询值按 §2.6 归一规则记 `RawStatus` 归 `in_progress`（不猜测失败，同 volcengine `expired` 先例）。
 - **TTS 不承接**：CosyVoice/长转写面（§10.2）未回填，档案与目录不声明 audio 能力。
 
-### 10.2 TTS（CosyVoice 系，待回填）/ 长转写（paraformer 系，B 级已回填 2026-10-04；M3f 已实施）
+### 10.2 TTS（CosyVoice 系，待回填）/ 长转写（paraformer 系，B 级）
 
-**长转写（`/v1/audio/jobs` 首个上游）——M3f 已实施（2026-10-04，`gatewaymedia/qwen_asr.go`，对外端点族与任务面泛化见链上 `chain_media_video.go`/`chain_driver.go`；usage 时长字段钉 `duration` 秒（JSON 字符串/对象双形态兼容解析，沿 §10.1 先例）；创建必须携带 `X-DashScope-Async: enable`（2026-11-20 真实上游实测：缺头 403 "current user api does not support synchronous calls"）；取消面无 API 回填 → SupportsCancel=false 本地收敛 cancelled）**：
+**长转写（`/v1/audio/jobs` 首个上游）（`gatewaymedia/qwen_asr.go`，对外端点族与任务面泛化见链上 `chain_media_video.go`/`chain_driver.go`；usage 时长字段钉 `duration` 秒（JSON 字符串/对象双形态兼容解析，沿 §10.1 先例）；创建必须携带 `X-DashScope-Async: enable`（2026-11-20 真实上游实测：缺头 403 "current user api does not support synchronous calls"）；取消面无 API 回填 → SupportsCancel=false 本地收敛 cancelled）**：
 - 创建：`POST https://dashscope.aliyuncs.com/api/v1/services/audio/asr/transcription`，Bearer + **`X-DashScope-Async: enable`**（2026-11-20 实测：缺头 403，异步开关为上游硬要求）。请求：`{"model":"paraformer-v2","input":{"file_urls":["<公网音频 URL>"]},"parameters":{"language_hints":[...],"disfluency_removal_enabled":true,"diarization_enabled":true,"vocabulary_id":"..."}}`——**只接受公网 URL 数组，不支持文件上传**（与零存储对齐：对外 `/v1/audio/jobs` 首版输入只支持 `input_url`，multipart 文件输入待有文件上传型上游再开）。响应：`{"output":{"task_id":"...","task_status":"PENDING"},"request_id":"..."}`——受理凭据=`output.task_id`。
 - 轮询：`GET /api/v1/tasks/{task_id}`（与万相视频同一 DashScope 任务接口）：`PENDING|RUNNING|SUCCEEDED|FAILED`；SUCCEEDED → `output.results[].transcription_url`（**转写结果 JSON 文件的下载链接**，内容含 `transcripts[].text`/句级时间戳/说话人——content 端点流式代理该 URL，产物为 JSON 非 audio）；FAILED → `output.message`；`usage`（JSON 字符串，时长计量）。
 - 状态归一与万相同表（§2.6 qwen 列）；计费：paraformer 按时长人民币口径——无可查证 USD 不落价（0 计费+usage_missing 不编造），usage 时长计量照抽（`AudioInputSeconds`）。
-- Mock：`media_qwen_asr_create_pending` / `_poll_running` / `_poll_succeeded_transcription_url` / `_poll_failed`——**M3f 已交付**（`mockupstream/asr_qwen.go`，创建端点按契约 §10.2 校验 model + input.file_urls 非空数组（缺失 400，参数错误透传断言点）；轮询/产物通道与万相共用 `/api/v1/tasks/{id}` 族（任务表按 id 分表查询），content 回转写结果 JSON 文件）。
+- Mock：`media_qwen_asr_create_pending` / `_poll_running` / `_poll_succeeded_transcription_url` / `_poll_failed`（`mockupstream/asr_qwen.go`，创建端点按契约 §10.2 校验 model + input.file_urls 非空数组（缺失 400，参数错误透传断言点）；轮询/产物通道与万相共用 `/api/v1/tasks/{id}` 族（任务表按 id 分表查询），content 回转写结果 JSON 文件）。
 
-CosyVoice（**契约事实修正 2026-10-04**）：官方分类为"实时语音合成"，接入协议为 **AOQ（QUIC）/WebSocket 双向事件流**（客户端事件/服务端事件），**非 REST/SSE 同步 TTS**——从同步 TTS 回填池移出，归 M6 流式语音转换池（与 Gemini Live 同类，届时经 Realtime 转换层接入）。
-Mock（视频四场景 **M3 第五批已交付**，`mockupstream/video_qwen.go`——创建端点按契约 §10.1 校验 `X-DashScope-Async` 头，缺失即 400 同步调用拒绝；`_tts_ok` 随 TTS 接入交付）。
+CosyVoice：官方分类为"实时语音合成"，接入协议为 **AOQ（QUIC）/WebSocket 双向事件流**（客户端事件/服务端事件），**非 REST/SSE 同步 TTS**——从同步 TTS 回填池移出，归 M6 流式语音转换池（与 Gemini Live 同类，届时经 Realtime 转换层接入）。
+Mock（视频四场景，`mockupstream/video_qwen.go`——创建端点按契约 §10.1 校验 `X-DashScope-Async` 头，缺失即 400 同步调用拒绝；`_tts_ok` 随 TTS 接入交付）。
 
-## 11. 与设计的衔接及前置裁决项清单
+## 11. 接入约束与待核实报文
 
-1. ~~§5.1 Gemini TTS 对外 `response_format` 约束（PCM 透传 vs 400）——M1 实施首日裁决并回填本节~~ **已裁决（2026-10-04）：pcm 透传、其余 400、零转码，见 §5.1**。
-2. 剩余"待回填"项——§6.2 xai 语音（Grok Voice API 报文）、§7.2 GLM-ASR 模型名、§10.2 CosyVoice（归 M6 流式池）：对应期接入前完成回填，回填前不得实现该 adapter（§6.1 xai 视频、§7.2 glm 语音、§8.2、§9.2 TTS、§9.2 火山长转写、§10.2 长转写均已回填并实施）。
-3. Mock 上游基建扩展（§3.2/§3.3）为 M1 首个交付物（先有 Mock 再写链路）；mockdata 域扩展随管理面能力同批。
-4. 本文与《音频视频模型接入与统一媒体网关设计》冲突时，以设计文档的目标/边界为准、以本文的报文字段为准。
+1. 接入 §6.2 xai 语音、§7.2 GLM-ASR、§10.2 CosyVoice 前须分别补全报文、模型名及事件参考，补全前不得实施相应 adapter。
+2. 先具备 §3.2/§3.3 的 Mock 再写链路，mockdata 域扩展随管理面能力同批。
+3. 本文与《音频视频模型接入与统一媒体网关设计》冲突时，以设计文档的目标/边界为准、以本文的报文字段为准。
 
 ## 12. 来源记录（2026-10-04 检索）
 
@@ -429,6 +428,6 @@ Mock（视频四场景 **M3 第五批已交付**，`mockupstream/video_qwen.go`�
 - MiniMax：`platform.minimax.io` API 参考（video_generation / query/video_generation / files/retrieve，状态词表）。
 - 火山方舟：官方任务接口格式（`/api/v3/contents/generations/tasks` 创建与 `{id}` 查询、`queued|running|succeeded|failed`、`content.video_url`）。
 - 火山豆包语音长转写与计费（2026-10-17 承接批）：豆包语音文档站「录音文件识别标准版 HTTP」（submit/query 协议、资源 ID `volc.seedasr.auc`、响应头状态码语义）与「计费说明」（录音文件识别 2.0 后付费 0.8 元/小时、精确至秒折小时计费；1.0 对照 2.3/极速 4.5/闲时 1.2 元/小时）——SPA 正文 web_reader/WebFetch 均取不到，实际经文档中心 `GET https://docs.volcengine.com/api/doc/getDocDetail?LibraryCode=DoubaoVoice&DocumentCode=<Code>&lang=zh` 直取 `Result.MDContent`（参数名大小写敏感；计费页 `Billinginstructions-21`、概述页 `BillingOverview-15`，响应另带官方 PDFURL 可旁证）；协议与授权状态另经零计费探测（参数错误 vs 45000030）+ 真实转写实测复核，详见《火山方舟账号接入.md》语音识别节。
-- 百炼：DashScope 异步任务约定（`X-DashScope-Async`、`GET /api/v1/tasks/{task_id}`、PENDING/RUNNING/SUCCEEDED/FAILED）。M3 第五批接入时经百炼官方 legacy 万相文生视频/图生视频 API 参考补全并实施：创建端点 `/api/v1/services/aigc/video-generation/video-synthesis`（无异步头时上游报 "current user api does not support synchronous calls"）、`input.prompt/negative_prompt/img_url`（图生视频公网 URL 与 Base64 data URL 双形态）、`parameters.size`（`1920*1080` 星号形态）/`duration`/`seed`、轮询 usage 字符串/对象双形态与 `video_duration`（wan2.5 及以下）/`duration`/`output_video_duration`（wan2.6）字段族、wan2.2-t2v-plus 档位（480P/1080P 全档、duration 固定 5 秒）。
+- 百炼：DashScope 异步任务约定（`X-DashScope-Async`、`GET /api/v1/tasks/{task_id}`、PENDING/RUNNING/SUCCEEDED/FAILED）。经百炼官方 legacy 万相文生视频/图生视频 API 参考补全并实施：创建端点 `/api/v1/services/aigc/video-generation/video-synthesis`（无异步头时上游报 "current user api does not support synchronous calls"）、`input.prompt/negative_prompt/img_url`（图生视频公网 URL 与 Base64 data URL 双形态）、`parameters.size`（`1920*1080` 星号形态）/`duration`/`seed`、轮询 usage 字符串/对象双形态与 `video_duration`（wan2.5 及以下）/`duration`/`output_video_duration`（wan2.6）字段族、wan2.2-t2v-plus 档位（480P/1080P 全档、duration 固定 5 秒）。
 - xAI：Grok API 定价页与评测（Voice API 三能力、grok-imagine 6/10s 480p/720p）。
 - 智谱：社区与聚合层证据（CogVideoX 异步任务、ASR 流式）；官方文档搜索引擎收录有限，列为 C 级回填。

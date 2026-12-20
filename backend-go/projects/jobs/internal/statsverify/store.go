@@ -32,10 +32,6 @@ type Store struct {
 	tzMu        sync.Mutex
 	tzValue     string
 	tzExpiresAt time.Time
-
-	dirtyMu        sync.Mutex
-	dirtyClientIP  map[string]struct{} // mirrors clientIpRangeWindowDirtyIpHashes
-	dirtyAccountIP map[string]struct{} // mirrors clientIpAccountRangeWindowDirtyIpHashes
 }
 
 type StoreConfig struct {
@@ -184,38 +180,6 @@ func (s *Store) LoadUsageStatsLocation(ctx context.Context, now time.Time) (*tim
 		return nil, "", fmt.Errorf("统计时区不存在：%s", timezone)
 	}
 	return location, timezone, nil
-}
-
-// rememberDirtyIPHashes mirrors the in-process dirty sets
-// clientIpRangeWindowDirtyIpHashes/clientIpAccountRangeWindowDirtyIpHashes
-// (client-ip-usage-range-windows.repository.ts). Node keeps module-level
-// Sets; jobs scope them per Store so tests stay isolated.
-func (s *Store) rememberDirtyIPHashes(ipHashes []string) {
-	s.dirtyMu.Lock()
-	defer s.dirtyMu.Unlock()
-	if s.dirtyClientIP == nil {
-		s.dirtyClientIP = make(map[string]struct{})
-		s.dirtyAccountIP = make(map[string]struct{})
-	}
-	for _, ipHash := range ipHashes {
-		s.dirtyClientIP[ipHash] = struct{}{}
-		s.dirtyAccountIP[ipHash] = struct{}{}
-	}
-}
-
-func (s *Store) forgetDirtyIPHashes(ipHashes []string) {
-	s.dirtyMu.Lock()
-	defer s.dirtyMu.Unlock()
-	for _, ipHash := range ipHashes {
-		delete(s.dirtyClientIP, ipHash)
-		delete(s.dirtyAccountIP, ipHash)
-	}
-}
-
-func (s *Store) hasInMemoryDirtyIPHashes() bool {
-	s.dirtyMu.Lock()
-	defer s.dirtyMu.Unlock()
-	return len(s.dirtyClientIP) > 0 || len(s.dirtyAccountIP) > 0
 }
 
 // queryRowContext 统一 stats 库读句柄（PG 与 stats 同池，业务侧

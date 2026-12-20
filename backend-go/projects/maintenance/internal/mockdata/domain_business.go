@@ -558,7 +558,7 @@ func (w *businessWriter) seed(tx *sql.Tx, guard businessGuard) error {
 	if err := w.seedAnnouncements(tx, guard, users); err != nil {
 		return err
 	}
-	if err := w.seedResponseInspectionPolicies(tx, guard, groups); err != nil {
+	if err := w.seedResponseInspectionPolicies(tx); err != nil {
 		return err
 	}
 	if err := w.seedExternalIntegration(tx, guard); err != nil {
@@ -3547,7 +3547,7 @@ func (w *businessWriter) seedAnnouncements(tx *sql.Tx, guard businessGuard, user
 }
 
 // seedResponseInspectionPolicies 写入响应检查策略（两条启用 + 一条停用）。
-func (w *businessWriter) seedResponseInspectionPolicies(tx *sql.Tx, guard businessGuard, groups map[string]string) error {
+func (w *businessWriter) seedResponseInspectionPolicies(tx *sql.Tx) error {
 	now := w.stamp()
 	seeds := []struct {
 		id       string
@@ -3574,7 +3574,7 @@ func (w *businessWriter) seedResponseInspectionPolicies(tx *sql.Tx, guard busine
 				"outputTextIncludes": []any{"policy"},
 			},
 			action: "observe",
-			notes:  "Mockdata 供应商层策略：只观察安全策略命中，不改变响应"},
+			notes:  "Mockdata OpenAI 协议策略：只观察安全策略命中，不改变响应"},
 		{id: CleanupIDPrefix + "inspection_image", name: CleanupNamePrefix + "图像响应异常账号避让",
 			enabled: false, priority: 55,
 			match: map[string]any{
@@ -3592,8 +3592,8 @@ func (w *businessWriter) seedResponseInspectionPolicies(tx *sql.Tx, guard busine
 		}
 		if err := w.put(tx, "response_inspection_policies", map[string]any{
 			"id": seed.id, "name": seed.name, "enabled": boolInt(seed.enabled),
-			"priority": seed.priority, "scope_type": "provider",
-			"protocol_code": "openai", "provider_code": guard.catalog.mainVendor,
+			"priority": seed.priority, "scope_type": "protocol",
+			"protocol_code": "openai", "provider_code": nil,
 			"match_json": matchJSON, "action": seed.action, "notes": seed.notes,
 			"created_at": now, "updated_at": now,
 		}); err != nil {

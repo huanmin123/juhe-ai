@@ -1,5 +1,4 @@
-// inspection_parse.go mirrors the M16a zod schemas: provider options query
-// parsing and the strict create/patch body validators.
+// inspection_parse.go validates response inspection policy writes.
 package policyreads
 
 import (
@@ -10,47 +9,15 @@ import (
 // M16a zod schema mirrors (zod v3 messages).
 // ---------------------------------------------------------------------------
 
-// parseInspectionProviderOptionsQuery mirrors providerOptionsQuerySchema.
-func parseInspectionProviderOptionsQuery(query map[string][]string) (protocolCode, scopeType, keyword, message string) {
-	for key := range query {
-		switch key {
-		case "protocolCode", "scopeType", "keyword":
-		default:
-			return "", "", "", zodUnrecognizedKeys([]string{key})
-		}
+// Accept legacy protocol-only writes without silently widening vendor restrictions.
+func validateLegacyInspectionFields(body map[string]any) string {
+	if scope, ok := body["scopeType"]; ok && scope != "protocol" {
+		return "响应检查策略只支持按协议配置"
 	}
-	rawProtocol, hasProtocol := firstQueryValue(query, "protocolCode")
-	if !hasProtocol {
-		return "", "", "", "请选择响应检查策略协议"
+	if body["providerCode"] != nil {
+		return "响应检查策略不能绑定供应商"
 	}
-	if len(query["protocolCode"]) > 1 {
-		return "", "", "", "响应检查策略协议无效"
-	}
-	if !inspectionSupportedProtocol(rawProtocol) {
-		return "", "", "", zodEnumMessage(inspectionProtocolCodes, rawProtocol)
-	}
-	rawScope, hasScope := firstQueryValue(query, "scopeType")
-	if !hasScope {
-		return "", "", "", zodRequired
-	}
-	if len(query["scopeType"]) > 1 {
-		return "", "", "", zodInvalidType("string", []any{})
-	}
-	if rawScope != "provider" && rawScope != "protocol" {
-		return "", "", "", zodEnumMessage([]string{"provider", "protocol"}, rawScope)
-	}
-	keywordValue, hasKeyword := firstQueryValue(query, "keyword")
-	if hasKeyword {
-		if len(query["keyword"]) > 1 {
-			return "", "", "", zodInvalidType("string", []any{})
-		}
-		trimmed := strings.TrimSpace(keywordValue)
-		if runeLen(trimmed) > 80 {
-			return "", "", "", zodStringMax(80)
-		}
-		keyword = trimmed
-	}
-	return rawProtocol, rawScope, keyword, ""
+	return ""
 }
 
 // parseInspectionCreateBody mirrors policyBodySchema (shape issues in
@@ -99,19 +66,9 @@ func parseInspectionCreateBody(body map[string]any) (*InspectionCreateInput, str
 		}
 		input.Priority = &intValue
 	}
-	// scopeType: z.enum(['protocol','provider'], {required_error, invalid_type_error})
-	raw, present = body["scopeType"]
-	if !present {
-		return nil, "请选择响应检查策略作用层级"
+	if message := validateLegacyInspectionFields(body); message != "" {
+		return nil, message
 	}
-	scopeText, isString := raw.(string)
-	if !isString {
-		return nil, "响应检查策略作用层级无效"
-	}
-	if scopeText != "protocol" && scopeText != "provider" {
-		return nil, zodEnumMessage([]string{"protocol", "provider"}, scopeText)
-	}
-	input.ScopeType = scopeText
 	// protocolCode: z.enum([...], {required_error, invalid_type_error})
 	raw, present = body["protocolCode"]
 	if !present {
@@ -125,21 +82,6 @@ func parseInspectionCreateBody(body map[string]any) (*InspectionCreateInput, str
 		return nil, zodEnumMessage(inspectionProtocolCodes, protocolText)
 	}
 	input.ProtocolCode = protocolText
-	// providerCode: z.string().trim().min(1, ...).max(80, ...).nullable().optional()
-	if value, exists := body["providerCode"]; exists && value != nil {
-		text, isString := value.(string)
-		if !isString {
-			return nil, zodInvalidType("string", value)
-		}
-		trimmed := strings.TrimSpace(text)
-		if trimmed == "" {
-			return nil, "请选择供应商"
-		}
-		if runeLen(trimmed) > 80 {
-			return nil, "供应商编码不能超过 80 个字符"
-		}
-		input.ProviderCode = &trimmed
-	}
 	// match: matchSchema.optional()
 	if value, exists := body["match"]; exists && value != nil {
 		message := validateInspectionMatchSchema(value)
@@ -180,12 +122,6 @@ func parseInspectionCreateBody(body map[string]any) (*InspectionCreateInput, str
 		return nil, message
 	}
 	// superRefine.
-	if input.ScopeType == "protocol" && input.ProviderCode != nil && *input.ProviderCode != "" {
-		return nil, "协议层响应检查策略不能绑定供应商"
-	}
-	if input.ScopeType == "provider" && (input.ProviderCode == nil || *input.ProviderCode == "") {
-		return nil, "供应商层响应检查策略必须选择供应商"
-	}
 	hasMatcher := false
 	matchMap, _ := input.Match.(map[string]any)
 	for _, key := range inspectionPositiveMatchKeys {
@@ -331,19 +267,13 @@ func parseInspectionPatchBody(body map[string]any) (*InspectionPatch, string) {
 		patch.SetFields["priority"] = true
 		hasChange = true
 	}
-	// scopeType: default enum messages on patch
-	if value, exists := body["scopeType"]; exists && value != nil {
-		text, isString := value.(string)
-		if !isString {
-			return nil, zodInvalidType("string", value)
-		}
-		if text != "protocol" && text != "provider" {
-			return nil, zodEnumMessage([]string{"protocol", "provider"}, text)
-		}
-		patch.ScopeType = &text
-		patch.SetFields["scopeType"] = true
-		hasChange = true
+	if message := validateLegacyInspectionFields(body); message != "" {
+		return nil, message
 	}
+	// Legacy requests that only reaffirm protocol scope are successful no-ops.
+	_, hasLegacyScope := body["scopeType"]
+	_, hasLegacyProvider := body["providerCode"]
+	hasChange = hasChange || hasLegacyScope || hasLegacyProvider
 	// protocolCode: default enum messages on patch
 	if value, exists := body["protocolCode"]; exists && value != nil {
 		text, isString := value.(string)
@@ -356,29 +286,6 @@ func parseInspectionPatchBody(body map[string]any) (*InspectionPatch, string) {
 		patch.ProtocolCode = &text
 		patch.SetFields["protocolCode"] = true
 		hasChange = true
-	}
-	// providerCode: nullable optional
-	if value, exists := body["providerCode"]; exists {
-		if value == nil {
-			patch.ProviderCode = nil
-			patch.SetFields["providerCode"] = true
-			hasChange = true
-		} else {
-			text, isString := value.(string)
-			if !isString {
-				return nil, zodInvalidType("string", value)
-			}
-			trimmed := strings.TrimSpace(text)
-			if trimmed == "" {
-				return nil, "请选择供应商"
-			}
-			if runeLen(trimmed) > 80 {
-				return nil, "供应商编码不能超过 80 个字符"
-			}
-			patch.ProviderCode = trimmed
-			patch.SetFields["providerCode"] = true
-			hasChange = true
-		}
 	}
 	// match
 	if value, exists := body["match"]; exists && value != nil {

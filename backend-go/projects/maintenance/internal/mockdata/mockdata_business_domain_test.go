@@ -9,9 +9,34 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcrypto"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 )
+
+func TestSeedResponseInspectionPolicies(t *testing.T) {
+	db := pgtestkit.NewTestDatabase(t).DB
+	ctx := context.Background()
+	if _, err := schema.EnsurePostgres(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	writer := businessWriter{ctx: ctx, now: time.Now(), env: &env{db: db, pkCache: map[string][]string{}}, counts: map[string]int{}}
+	if err := writer.seedResponseInspectionPolicies(tx); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+bt("response_inspection_policies")+" WHERE protocol_code='openai' AND scope_type='protocol' AND provider_code IS NULL").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Fatalf("expected three protocol policies, got %d", n)
+	}
+}
 
 func TestBusinessDomainContent(t *testing.T) {
 	dsn := pgtestkit.NewTestDatabase(t).DSN

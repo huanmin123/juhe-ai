@@ -50,7 +50,7 @@ func TestW11DSQLBindAndTable(t *testing.T) {
 	}
 	// 空存储表下检查策略仍含内置默认规则（默认规则是代码静态集，见
 	// TestSQLInspectionPoliciesForGateway 的 default rules must lead）。
-	policies, err := models.ListActiveResponseInspectionPolicies(ctx, "openai", "gpt")
+	policies, err := models.ListActiveResponseInspectionPolicies(ctx, "openai")
 	if err != nil || len(policies) == 0 {
 		t.Fatalf("空库检查策略 = %v err=%v", policies, err)
 	}
@@ -357,12 +357,12 @@ func TestW11DInspectionScanArms(t *testing.T) {
 		t.Fatal("扫描失败必须报错")
 	}
 	// 造一个通过 scan 的基线参数序列，再逐字段破坏。
-	// scan 列序：id, name, enabled, priority, scopeType, protocolCode,
-	// providerCode(NullString), matchJSON, action, notes(NullString),
+	// scan 列序：id, name, enabled, priority, protocolCode,
+	// matchJSON, action, notes(NullString),
 	// createdAt(NullString), updatedAt(NullString)。
-	baseScan := func(scopeType, action, matchJSON string) func(...any) error {
+	baseScan := func(action, matchJSON string) func(...any) error {
 		return func(dest ...any) error {
-			strings_ := map[int]string{0: "p1", 1: "name", 4: scopeType, 5: "openai", 7: matchJSON, 8: action}
+			strings_ := map[int]string{0: "p1", 1: "name", 4: "openai", 5: matchJSON, 6: action}
 			ints := map[int]int{2: 1, 3: 1}
 			for i := range dest {
 				if s, ok := dest[i].(*string); ok {
@@ -378,16 +378,13 @@ func TestW11DInspectionScanArms(t *testing.T) {
 			return nil
 		}
 	}
-	if _, err := scanInspectionPolicyRow(baseScan("protocol", "observe", `{}`)); err != nil {
+	if _, err := scanInspectionPolicyRow(baseScan("observe", `{}`)); err != nil {
 		t.Fatalf("合法行 = %v", err)
 	}
-	if _, err := scanInspectionPolicyRow(baseScan("weird", "observe", `{}`)); err == nil || !strings.Contains(err.Error(), "作用层级") {
-		t.Fatalf("坏作用层级 = %v", err)
-	}
-	if _, err := scanInspectionPolicyRow(baseScan("protocol", "explode", `{}`)); err == nil || !strings.Contains(err.Error(), "动作") {
+	if _, err := scanInspectionPolicyRow(baseScan("explode", `{}`)); err == nil || !strings.Contains(err.Error(), "动作") {
 		t.Fatalf("坏动作 = %v", err)
 	}
-	if _, err := scanInspectionPolicyRow(baseScan("protocol", "observe", "not-json")); err == nil {
+	if _, err := scanInspectionPolicyRow(baseScan("observe", "not-json")); err == nil {
 		t.Fatal("坏 match JSON 必须报错")
 	}
 	// decodeInspectionMatch：未知键报错、已知键列表收敛、非字符串项剔除。
@@ -424,7 +421,7 @@ func TestW11DInspectionScanArms(t *testing.T) {
 		t.Fatalf("空 hash 跳过 = %v err=%v", hashes, err)
 	}
 	// 空协议策略：不查库直接返回默认空集。
-	policies, err := models.ListActiveResponseInspectionPolicies(context.Background(), "  ", "")
+	policies, err := models.ListActiveResponseInspectionPolicies(context.Background(), "  ")
 	if err != nil || len(policies) != 0 {
 		t.Fatalf("空协议 = %v err=%v", policies, err)
 	}

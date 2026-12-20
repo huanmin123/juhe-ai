@@ -5,21 +5,20 @@
 
 ## 当前状态
 
-- 已实现：`client_ip_registry`、`client_ip_stats_daily`、`client_ip_usage_range_windows`、`client_ip_account_stats_daily`、`client_ip_account_usage_range_windows`、`client_ip_policies`、`client_ip_policy_hits`。
-- 已实现：后台 `client-ip-stats-aggregation` job 按 usage shard 独立游标增量聚合 IP 统计，不在页面或网关请求路径扫描 `usage_records`。
-- 已实现：管理员 `GET /__aisys__/api/ip-stats` 列表、`GET /__aisys__/api/ip-stats/:ipHash/detail` 账号详情、封禁 / 解封和加入 / 移出白名单接口。
-- Go W6 opt-in 当前接管 `GET /__aisys__/api/ip-stats` 与 `allowlist`、`unallowlist`、`blacklist`、`unblock` 四条 POST 灰度路径；详情仍由 Node 提供，且这不表示生产反向代理已经切流。
-- Node 仍是 `client_ip_registry`、IP / IP+账号 daily、列表 / 详情 range window、两张 range dirty 表和 `stats_job_state` 的生产写入 / 刷新方；Go 列表只读 Node worker 生成的预聚合结果。Go migration `000040_w6_management_client_ip_stats_list.sql` 只补列表 range output、两张 dirty 表及索引，不迁移 daily、账号详情或 writer / refresh worker。
-- 已实现：系统运维菜单新增 `IP管理` 页面，展示请求、Token、成本、失败率、活跃天数、速度、最近使用、账号详情、封禁状态和白名单状态。
-- 已实现：网关请求入口按当前部署模式读取 active IP 封禁策略，standalone 模式只读 server 进程内快照，高性能 Redis cache driver 下按单个 `ip_hash` 读取 Redis shared cache，miss 后通过 stats-worker/PG 索引精确回源；请求路径不加载全量 active 策略。命中 active 封禁策略时本地返回 `403 client_ip_blacklisted`。封禁命中异步批量写入 `client_ip_policy_hits`，命中缓冲最多保留 `5000` 个 distinct `ip_hash + policy_id`，单次 flush 最多投递 `1000` 条，超出窗口的新 distinct 命中丢弃并计数，避免多来源封禁流量在主进程形成无界 Map 或大 IPC；管理端封禁 / 解封会触发 server 清理策略缓存。
-- 已实现：IP 管理白名单只放行后台管理 / 内部任务接口的 IP 和登录用户限流，不绕过认证、权限、网关 API Key 校验或网关封禁策略。
+- `client_ip_registry`、`client_ip_stats_daily`、`client_ip_usage_range_windows`、`client_ip_account_stats_daily`、`client_ip_account_usage_range_windows`、`client_ip_policies`、`client_ip_policy_hits`。
+- 后台 `client-ip-stats-aggregation` job 按 usage shard 独立游标增量聚合 IP 统计，不在页面或网关请求路径扫描 `usage_records`。
+- 管理员 `GET /__aisys__/api/ip-stats` 列表、`GET /__aisys__/api/ip-stats/:ipHash/detail` 账号详情、封禁 / 解封和加入 / 移出白名单接口。
+- Go gateway 提供列表、详情和策略操作，Go jobs 从 daily 刷新 IP 与 IP+账号的预聚合窗口。
+- 系统运维菜单新增 `IP管理` 页面，展示请求、Token、成本、失败率、活跃天数、速度、最近使用、账号详情、封禁状态和白名单状态。
+- 网关请求入口按当前部署模式读取 active IP 封禁策略，standalone 模式只读 server 进程内快照，高性能 Redis cache driver 下按单个 `ip_hash` 读取 Redis shared cache，miss 后通过 stats-worker/PG 索引精确回源；请求路径不加载全量 active 策略。命中 active 封禁策略时本地返回 `403 client_ip_blacklisted`。封禁命中异步批量写入 `client_ip_policy_hits`，命中缓冲最多保留 `5000` 个 distinct `ip_hash + policy_id`，单次 flush 最多投递 `1000` 条，超出窗口的新 distinct 命中丢弃并计数，避免多来源封禁流量在主进程形成无界 Map 或大 IPC；管理端封禁 / 解封会触发 server 清理策略缓存。
+- IP 管理白名单只放行后台管理 / 内部任务接口的 IP 和登录用户限流，不绕过认证、权限、网关 API Key 校验或网关封禁策略。
 - 已移除：受保护外部来源 IP 聚合接口和 IP 消耗排行便利视图；`/__aipublic__` 不再提供 IP 维度消费聚合或排行。
 
 ## 设计目标
 
 - 建立独立的 IP 统计事实层，支撑系统管理员在“系统运维 / IP管理”查看来源 IP 的请求次数、Token、成本、失败情况和活跃情况。
 - 后台 job 按 `usage_records` 日分区游标增量处理新记录，不能在页面、接口或普通请求路径按 IP 全量 `GROUP BY usage_records`。
-- 通过 IP 注册表和本进程懒加载分桶 Set 识别当前进程已见过的 IP，避免启动时全量预热造成 worker 长时间阻塞；最终正确性仍由 PostgreSQL 唯一约束兜底（历史双方言时期由 SQLite 唯一约束兜底，该形态已随 2026-10-25 存储收口退役）。
+- 通过 IP 注册表和本进程懒加载分桶 Set 识别当前进程已见过的 IP，避免启动时全量预热造成 worker 长时间阻塞；最终正确性仍由 PostgreSQL 唯一约束兜底。
 - 提供管理员可控的 IP 封禁、临时封禁、解封和后台内部接口白名单能力，作为 `juhe-ai` 自身运维能力。
 - IP 统计只服务后台管理员运维排障，不再作为外部来源系统公开读取能力。
 
@@ -45,12 +44,12 @@
 ## 核心结论
 
 - IP 统计不再支撑公开来源接口；如后续重新评估对外聚合读取，需要重新立项并同步接口契约、鉴权和日志边界。
-- `client_ip_registry` 是 IP 管理列表成员的事实源；页面时间范围只选择每行统计窗口，不能决定 IP 是否出现在列表中。页面和接口不能为了 IP 列表临时扫描 `usage_records`。
-- IP 注册 Set 是懒加载性能优化，不是事实源；启动时不全量读取注册表，最终正确性依赖 PostgreSQL 唯一约束和 `ON CONFLICT DO NOTHING`（历史双方言时期为 SQLite 唯一约束 + `INSERT OR IGNORE`，已随 2026-10-25 存储收口退役）。
+- `client_ip_registry` 长期保存 IP 身份。管理列表按所选统计窗口筛选，不在请求路径扫描 `usage_records`。
+- IP 注册 Set 是懒加载性能优化，不是事实源；启动时不全量读取注册表，最终正确性依赖 PostgreSQL 唯一约束和 `ON CONFLICT DO NOTHING`。
 - 首期只为 IP 写 `daily` 和范围窗口，避免把 IP 维度直接接入全套 `minute / hourly / weekly / monthly / totals` 造成写放大。
-- 统计 scope 使用 `ip_hash`；列表接口从 IP 注册表出发，按 `ip_hash + start_date + end_date` 左连接统计窗口。窗口内无用量的已注册 IP 仍返回，范围统计字段为零。
+- 列表按 `ip_hash + start_date + end_date` 左连接统计窗口。全部状态和正常只返回 `request_count > 0` 的 IP，失败请求也计入。单选已封禁或白名单时保留对应有效策略，无窗口记录时用量为零，仍可解封或移出白名单。
 - 当前 IP 管理只识别 IPv4；非 IPv4 来源不进入 IP 注册、统计和封禁策略。
-- `usage_records.client_ip` 取自 Express 解析后的 `req.ip`。当前生产边界使用 `trust proxy=1`：公网边界代理负责写入唯一可信来源，后续本机性能槽位只能透传该来源，不能再追加一跳回环地址。
+- `usage_records.client_ip` 使用网关解析的来源地址。[kernel.ExtractClientIP](../../backend-go/projects/gateway/internal/kernel/ctx.go) 按可信跳数从 `X-Forwarded-For` 右侧取值。未启用代理信任、来源链不足或目标项无效时，使用连接对端地址。公网边界必须覆盖客户端传入的来源头，中间代理不得追加回环地址。
 - IP 封禁是网关运行前置判断；standalone 请求路径只读 server 内存中的 active 策略快照和来源级运行态缓存，高性能 Redis cache driver 下按当前 `ip_hash` 读取单 IP shared cache，cache miss 只能走 `ip_hash` 索引回源，禁止加载全量 active 策略，也禁止把策略数组塞进 API Key runtime 响应。
 
 ## 数据流
@@ -65,18 +64,18 @@
   -> 写入 client_ip_stats_daily
   -> 有 account_id 时同步写入 client_ip_account_stats_daily
   -> 按 dirty IP 增量刷新 client_ip_usage_range_windows 和 client_ip_account_usage_range_windows
-  -> 管理列表以 client_ip_registry 为成员全集，左连接 IP 维度窗口表
+  -> 管理列表按所选窗口筛选有请求的 IP，单选策略状态时保留对应有效策略
   -> IP 详情只读 IP+账号窗口表
 ```
 
-Node / Go 共存期仍由 Node 的 `client-ip-stats-aggregation` 与 range refresh 生产上述事实；Go `GET /ip-stats` 只读注册表、策略表和 Node worker 生成的列表窗口，不写注册表、daily、range、dirty 或 stats state。窗口未 ready 时仍返回注册表成员与策略状态，但不读取部分窗口统计。
+Go gateway 的 `GET /ip-stats` 只读注册表、策略表和预聚合窗口，不写注册表、daily、range、dirty 或 stats state。
 
 ### 可信反向代理链路
 
-- TLS 入口从边缘 PROXY protocol v2 读取真实对端，并覆盖写入单值 `X-Real-IP` 与 `X-Forwarded-For`；不接受公网请求自带的来源头作为事实。
-- 外层入口 Nginx 与本机性能槽位 Nginx 都原样透传这三个头。性能槽位渲染必须使用 `$http_x_real_ip`、`$http_x_forwarded_for` 和 `$http_x_forwarded_proto`。
-- 性能槽位禁止使用 `$remote_addr`、`$proxy_add_x_forwarded_for` 或 `$scheme` 重建这些头；其 socket 对端是外层本机代理，追加后会形成 `真实IP, 127.0.0.1`，使 `trust proxy=1` 选择错误地址。
-- 回归门禁必须覆盖管理、公开、内部和网关四类 location。代理层级或信任跳数变化时，必须同步审计入口覆盖规则、全部中间代理和 Express 信任配置。
+- 使用 PROXY protocol v2 的 TLS 入口从受信边缘读取真实对端，并覆盖写入单值 `X-Real-IP` 与 `X-Forwarded-For`。
+- 使用外层入口 Nginx 与本机性能槽位 Nginx 时，原样透传 `X-Real-IP`、`X-Forwarded-For` 和 `X-Forwarded-Proto`。性能槽位渲染必须使用 `$http_x_real_ip`、`$http_x_forwarded_for` 和 `$http_x_forwarded_proto`。
+- 性能槽位禁止使用 `$remote_addr`、`$proxy_add_x_forwarded_for` 或 `$scheme` 重建这些头；其 socket 对端是外层本机代理，追加后会形成 `真实IP, 127.0.0.1`，使 信任一跳的网关 选择错误地址。
+- 回归门禁必须覆盖管理、公开、内部和网关四类 location。代理层级或信任跳数变化时，必须同步审计入口覆盖规则、全部中间代理和 网关的可信跳数配置。
 
 封禁流程：
 
@@ -314,7 +313,7 @@ client_ip_policy_hits
 - PRIMARY KEY (ip_hash, stat_date, policy_id)
 ```
 
-命中计数应异步批量写入，网关请求不能等待数据库写入；server 内命中缓冲和单次批量投递都必须有固定窗口（历史双方言时期经 DB service 投递并由 SQLite 承载，DB service 与 SQLite 形态已分别随 Node 清零与 2026-10-25 存储收口退役）。
+命中计数应异步批量写入，网关请求不能等待数据库写入；server 内命中缓冲和单次批量投递都必须有固定窗口。
 
 ## 内存分桶 Set
 
@@ -348,7 +347,7 @@ else:
 
 该 job 可以挂在现有 usage stats 聚合流程之后，也可以独立维护 per-shard cursor。首期建议独立 cursor，便于失败重跑和性能隔离。
 
-当前生产 owner 仍是 Node worker；Go W6 列表迁移没有新增同类 writer，也不与 Node 双写。
+生产写入与窗口刷新由 Go jobs 的 `statsverify` 负责。
 
 任务职责：
 
@@ -371,14 +370,14 @@ else:
 职责：
 
 - 基于 `client_ip_stats_daily` 刷新最近 31 天内常用自然日范围。
-- 常规刷新只处理本轮聚合产生的 dirty IP，不在每轮任务里全量重建所有 IP 窗口。
-- dirty IP 会同时写入 `client_ip_range_window_dirty_ips` 持久小表，刷新成功后再删除；内存 Set 只做当前进程加速，worker 重启后仍能从 dirty 表继续增量刷新。
-- 如果 dirty IP 超过单轮上限，窗口保持 stale；只有 dirty 表和内存 dirty Set 都清空后，才把当前固定窗口标记为 ready。
-- 全量窗口重建只作为维护 / 离线重建动作使用，不能挂在系统 API 请求路径。
+- 按统计时区生成今天、近 7 天和近 31 天三个闭区间。任一窗口缺少初始化标记时（包括跨日、无新请求、旧版已标 ready），jobs 在同一事务从现存 IP 和 IP+账号 daily 重建三个窗口。超出区间的记录自然退出，已清理的 daily 不回补。初始化后常规刷新只重算变动 IP。
+- 聚合事务将待刷新 IP 同时写入 `client_ip_range_window_dirty_ips` 和 `client_ip_account_range_window_dirty_ips`。刷新任务只根据这两张持久表判断是否还有待处理项。
+- 重建与增量刷新均按认领的 generation 清理记录。任一表仍有待处理项（含锁定跳过）时保持 stale，两表清空且刷新成功后列表和详情一起标记 ready。事务回滚后，即使过期清理已移除对应记录，同一进程也能从现存 daily 重建未就绪窗口。
+- 全量重建仅用于初始化、无待处理项的 stale 恢复或显式维护，不挂在系统 API 请求路径。
 - 写入 `client_ip_usage_range_windows`。
 - 同步写入 `client_ip_account_usage_range_windows`；刷新使用同一组 dirty IP，详情窗口和列表窗口必须一起进入 ready。
 - 不维护范围整体汇总；平均值和最大耗时只落在每个 IP 的窗口行上。
-- 窗口 ready/stale 状态记录在 `stats_job_state(scope_type = client_ip_range_window)`，只保存刷新完成标记，不保存数量、成本或范围总量；有新 IP daily 写入时先把当前固定窗口标记为 stale，避免旧窗口行被继续当作新数据展示。
+- `stats_job_state` 的 `client_ip_range_window` 作用域按起止日期记录状态。`cursor_id=full-v1` 表示已从 daily 完整建窗，`last_success_at` 表示就绪。新增 daily 只清空就绪时间，保留初始化标记。
 
 首期可支持：
 
@@ -450,7 +449,7 @@ else:
 - 失败率降序
 - 最近使用时间降序；管理页按注册表全局 `last_seen_at` 排序。
 
-列表成员始终来自全部 `client_ip_registry`。IP 关键词、状态和分页作用于这个全量成员集合；时间范围只改变统计列及其排序值，不过滤窗口内无用量的 IP。列表默认按所选范围请求次数降序，再按 IP hash 稳定排序；状态是否正常通过状态筛选解决，不参与默认排序。
+先按所选范围和状态确定成员，再排序、限制候选数和分页。关键词搜索沿用当前状态的成员规则。切换范围或刷新后，窗口内新增请求的 IP 出现，已无请求的 IP 退出统计列表。默认按请求次数降序，再按 IP hash 稳定排序。
 
 ## 管理 API
 
@@ -465,7 +464,7 @@ POST /__aisys__/api/ip-stats/:ipHash/allowlist
 POST /__aisys__/api/ip-stats/:ipHash/unallowlist
 ```
 
-Node 当前仍保留上述六条完整产品接口作为未切流回退 owner。Go 渐进迁移已将 `GET /ip-stats` 列表与 `allowlist`、`unallowlist`、`blacklist`、`unblock` 四条 admin-only 写接口纳入 `JUHE_AI_MANAGEMENT_API_ENABLED` opt-in；详情继续由 Node 提供。Go 列表使用只读鉴权且不 touch session，从注册表读取全量成员和策略状态，并仅在范围窗口 ready 时消费 Node worker 写入的完整预聚合统计；四条 Go 写路由使用 `256 KiB` strict JSON、写 session touch、两层 write limiter、进程内 mutation guard、PostgreSQL 注册表行锁和提交后 `gateway:client-ip-policy-by-ip` shared cache version 失效。blacklist 支持永久、分钟或按固定 24 小时天数封禁，unallowlist / unblock 在无活动策略时返回 `disabledCount=0` 成功。策略 created / updated / disabled / expires 时间统一写成 Node `Date.toISOString()` 等价的 UTC 三位毫秒文本。详细门禁见 W6 管理端客户端 IP 统计与策略迁移记录。
+Go 列表使用只读鉴权，策略操作独立于统计范围。四条 Go 写路由使用 `256 KiB` strict JSON、写 session touch、两层 write limiter、进程内 mutation guard、PostgreSQL 注册表行锁和提交后 `gateway:client-ip-policy-by-ip` shared cache version 失效。blacklist 支持永久、分钟或按固定 24 小时天数封禁，unallowlist / unblock 在无活动策略时返回 `disabledCount=0` 成功。策略 created / updated / disabled / expires 时间统一写成 Node `Date.toISOString()` 等价的 UTC 三位毫秒文本。详细门禁见 W6 管理端客户端 IP 统计与策略迁移记录。
 
 列表查询参数：
 
@@ -585,7 +584,7 @@ interface ClientIpBlacklistRequest {
 }
 ```
 
-`pageUpperBound` 是当前 offset、已返回行数和 `hasMore` probe 形成的渐进分页上界，不是精确总数。窗口未 ready、两张 dirty 表仍有待处理项或对应 state 尚未成功时，接口继续从注册表返回全量 IP 成员和当前策略状态，使用空窗口连接保证统计字段统一为零，并返回 `rangeReady=false`；页面据此提示统计暂不可用。列表请求不触发同步刷新，也不暴露部分或过期窗口值。
+`pageUpperBound` 是当前 offset、已返回行数和 `hasMore` probe 形成的渐进分页上界，不是精确总数。窗口未就绪时返回 `rangeReady=false`，全部状态和正常返回空列表，单选已封禁或白名单仍显示对应策略，用量置零。页面提示稍后刷新，接口不触发同步刷新。
 
 加入 / 移出白名单请求只允许可选原因：
 
@@ -629,12 +628,11 @@ GET /__aipublic__/access/info
 
 ### 查询影响
 
-- IP 列表从 `client_ip_registry` 出发，按 `ip_hash + start_date + end_date` 左连接 `client_ip_usage_range_windows`；状态与关键词在注册表全集上筛选，统计排序对缺失窗口行按零值处理。查询只读注册表、策略表和预聚合窗口，不扫描或聚合 `usage_records`。管理页按最后使用排序读取注册表全局 `last_seen_at`。
-- 全量成员语义下，按范围统计字段排序可能需要对筛选后的注册表候选集执行排序，范围窗口索引不能直接覆盖缺失窗口行的零值顺序。当前以正确返回全量成员为优先；高基数容量验收必须覆盖该排序成本，后续优化不能重新把窗口表变成列表成员源。
+- 统计列表在 SQL 排序和截断前过滤缺失窗口和零请求行。策略筛选保留左连接无匹配的行。全局最近使用排序仍读取 `client_ip_registry.last_seen_at`。
 - IP 详情按 `client_ip_account_usage_range_windows(ip_hash, start_date, end_date, 排序字段, account_id)` 读取当前页账号用量，再按当前页账号 ID 批量查业务库名称；详情请求不能读取 `usage_records`、不能实时聚合 daily，也不能为了精确总数执行大范围 `COUNT(*)`。
 - IP 管理不展示范围总统计卡片，也不在后端维护范围总聚合。
 - IP 速度指标只读窗口表中已经落表的 `average_first_token_ms`、`average_duration_ms` 和 `duration_ms_max`；`sum/count` 只作为后台刷新单个 IP 窗口行派生字段的输入，不回扫 `usage_records`。
-- 列表请求不触发窗口重建；未命中窗口或窗口已被新 daily 标记为 stale 时仍返回全量 IP 与状态，统计统一为零并标记 `rangeReady=false`，等待后台 worker 生成完整窗口。
+- 列表请求不触发窗口重建。窗口未就绪时返回 `rangeReady=false`，只在单选已封禁或白名单时展示对应策略。
 - `pageUpperBound` 只作为分页器上界，不能作为数量或范围总统计展示，不能为了精确总数额外执行大范围 `COUNT(*)` 或维护范围总聚合。
 - 服务端限制 IP 列表最大页码，避免恶意或误操作的超大 `OFFSET` 在高基数窗口上长时间跳行。
 - IP keyword 只按明文 IP / 聚合 IP 做精确或右侧前缀匹配，不支持 hash 搜索，也不支持任意前导通配符全表扫描。
@@ -649,9 +647,9 @@ GET /__aipublic__/access/info
 ## 数据保留与清理
 
 - `client_ip_stats_daily` 与 `client_ip_policy_hits` 由 jobs `data-retention-cleanup` 按业务时区 `stat_date` 滚动保留 35 天（31 天页面读面 + 4 天余量），最旧优先分批删除。两表都是纯统计 / 审计派生数据，超窗行没有读取路径。
-- `client_ip_registry` **不按时间清理**：它是 IP 管理列表的成员全集（时间范围只切换统计列，不决定 IP 是否出现），且网关封禁执行独立读取 `client_ip_policies`。按时间删除 registry 行会让仍生效的策略从管理页消失但网关继续拦截，运维无法定位和解封。
+- `client_ip_registry` **不按时间清理**：它保存策略管理所需的 IP 身份，且网关封禁执行独立读取 `client_ip_policies`。按时间删除 registry 行会让仍生效的策略从管理页消失但网关继续拦截，运维无法定位和解封。
 - 如未来确需控制 registry 体积，只允许清理「`last_seen_at` 超过 180 天且不存在任何 `client_ip_policies` 行（含 disabled）」的孤儿，并保留可审计的清理计数；不得用单一时长无条件清空注册表。
-- 本能力不使用已退役的 `non_business_data_cleanup` 任务族；清理挂现有 `data-retention-cleanup` 节拍（2026-10-14 表监控退役后该任务族已无生产者）。
+- 清理按 `data-retention-cleanup` 的节拍执行。
 
 ## 安全与隐私
 
@@ -667,8 +665,8 @@ GET /__aipublic__/access/info
 | --- | --- | --- | --- |
 | IP 级账号回避 | 进程内短 TTL | 同一 IP 短期避开刚失败账号 | 保持易失，不变成统计或封禁事实 |
 | IP 级错误熔断 | 进程内短 TTL | 认证前 / 本地高置信错误短期止损 | 保持易失，不写永久黑名单 |
-| IP 统计 | PostgreSQL 预聚合（历史双方言时期为 SQLite，已随 2026-10-25 存储收口退役） | 管理员查看和外部 IP 聚合事实 | 本文新增 |
-| IP 封禁 | PostgreSQL 策略 + 网关缓存（历史双方言时期为 SQLite，已退役） | 管理员明确操作后的拦截 | 本文新增 |
+| IP 统计 | PostgreSQL 预聚合 | 管理员查看和外部 IP 聚合事实 | 本文新增 |
+| IP 封禁 | PostgreSQL 策略 + 网关缓存 | 管理员明确操作后的拦截 | 本文新增 |
 
 ## 实施阶段
 
@@ -711,8 +709,9 @@ GET /__aipublic__/access/info
 - Set 为空或冷 IP 未命中时，数据库唯一约束仍能保证注册正确。
 - 非 IPv4 来源不会进入 IP 注册、统计或封禁策略。
 - IP 列表可以按成本、Token、请求数、失败率和最近使用排序。
-- Node 与 Go 列表都以注册表为全量成员源，状态筛选覆盖窗口内无用量的 IP；时间范围只决定左连接的统计窗口。
-- Go opt-in 列表只读注册表、策略和 Node 生产的预聚合窗口，不写 daily、range、dirty 或 stats state；`000040` 不能被当作 writer / 详情迁移证据。
+- 全部状态和正常仅显示所选窗口请求数为正的 IP，零请求不占分页名额。单选已封禁或白名单时，无请求的有效策略仍可管理。
+- 刷新或恢复缓存页码后，若非首页为空且无下一页，保留筛选、排序和每页条数，重取一次首页。统计窗口未就绪时，全部状态和正常保留原页码。单选已封禁或白名单仍按有效策略判断是否回首页。
+- 列表只读注册表、策略和预聚合窗口，不写 daily、range、dirty 或 stats state。
 - 封禁后网关请求被本地拒绝，解封后恢复。
 - IP 管理策略只表达封禁、解封、加入白名单和移出白名单，不承载 API Key、账户或分组路由配置。
 - 普通用户无法访问 IP 统计接口和页面。

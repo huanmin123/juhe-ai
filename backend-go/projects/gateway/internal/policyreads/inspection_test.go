@@ -226,21 +226,21 @@ func dataMap(t *testing.T, payload map[string]any) map[string]any {
 // localizeSystemErrorMessage, same as Node.
 const localizedBadRequest = "请求参数无效"
 
-func seedInspectionProviders(t *testing.T, e *policyTestEnv) {
+func assertProtocolPolicy(t *testing.T, row map[string]any) {
 	t.Helper()
-	// vendors 只保留注册表允许的真实厂商；协议面支持关系由连接器 registry
-	// 判定（设计 §1/§9.3），不再有 provider_protocol_profiles 可种。
-	e.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at) VALUES
-		('v-gpt', 'gpt', 'GPT 官方', 1, '2026-01-01', '2026-01-01'),
-		('v-deepseek', 'deepseek', 'DeepSeek', 1, '2026-01-01', '2026-01-01'),
-		('v-anthropic', 'anthropic', 'Anthropic', 1, '2026-01-01', '2026-01-01'),
-		('v-qwen', 'qwen', 'Qwen 停用', 0, '2026-01-01', '2026-01-01')`)
+	for _, key := range []string{"scopeType", "providerCode", "providerName"} {
+		if _, ok := row[key]; ok {
+			t.Fatalf("retired field %s in %+v", key, row)
+		}
+	}
+	if row["protocolCode"] == "" || row["protocolCode"] == nil {
+		t.Fatalf("missing protocol: %+v", row)
+	}
 }
 
-func TestInspectionListDefaultsAndProviderOptions(t *testing.T) {
+func TestInspectionListProtocolDefaults(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	code, list, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies", "")
@@ -260,75 +260,85 @@ func TestInspectionListDefaultsAndProviderOptions(t *testing.T) {
 	if _, hasUpdatedAt := first["updatedAt"]; hasUpdatedAt {
 		t.Fatalf("default rule must omit updatedAt: %v", first)
 	}
+	wantNames := map[string]string{"default_gpt_cyber_policy": "OpenAI cyber_policy", "default_gpt_upstream_error": "OpenAI 上游限流/过载错误"}
 	for _, item := range defaults {
 		rule := item.(map[string]any)
-		if rule["id"] == "default_gpt_cyber_policy" && rule["providerName"] != "GPT 官方" {
-			t.Fatalf("default gpt rule provider name: %v", rule)
+		assertProtocolPolicy(t, rule)
+		id := rule["id"].(string)
+		if name, ok := wantNames[id]; ok {
+			if rule["name"] != name || rule["protocolCode"] != "openai" {
+				t.Fatalf("wrong protocol default: %+v", rule)
+			}
+			delete(wantNames, id)
 		}
+	}
+	if len(wantNames) > 0 {
+		t.Fatalf("missing protocol defaults: %+v", wantNames)
 	}
 	if policies, ok := result["policies"].([]any); !ok || len(policies) != 0 {
 		t.Fatalf("policies must start empty: %v", result["policies"])
 	}
 
-	// Provider options: enabled vendors declared by the connector registry for
-	// the requested protocol surface, prefix keyword filter, case-insensitive.
-	code, options, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/provider-options?protocolCode=openai&scopeType=provider", "")
-	if code != 200 {
-		t.Fatalf("provider options status: %d %v", code, options)
+	code, _, _ = env.do(t, http.MethodGet, inspectionPrefix+"/provider-options?protocolCode=openai&scopeType=provider", "")
+	if code != http.StatusNotFound {
+		t.Fatalf("retired provider options status: %d", code)
 	}
-	optionItems := dataSlice(t, options)
-	codes := []string{}
-	for _, item := range optionItems {
-		codes = append(codes, item.(map[string]any)["code"].(string))
+}
+
+func TestInspectionLegacyPolicyProjectionAndEdit(t *testing.T) {
+	env := newPolicyTestEnv(t)
+	env.mountInspection(t)
+	env.login(t, "root", "root-pass", "super_admin")
+	const version = "2026-01-01T00:00:00.000Z"
+	env.exec(t, `INSERT INTO response_inspection_policies
+        (id,name,enabled,priority,scope_type,protocol_code,provider_code,match_json,action,created_at,updated_at)
+        VALUES ('rip_legacy','旧规则',1,13,'provider','openai','gpt','{"errorCodes":["server_error"]}','observe',?,?)`, version, version)
+	code, list, _ := env.do(t, http.MethodGet, inspectionPrefix, "")
+	policies := dataMap(t, list)["policies"].([]any)
+	if code != 200 || len(policies) != 1 {
+		t.Fatalf("legacy list: %d %+v", code, list)
 	}
-	if len(codes) != 2 || codes[0] != "deepseek" || codes[1] != "gpt" {
-		t.Fatalf("provider options: %v", codes)
+	assertProtocolPolicy(t, policies[0].(map[string]any))
+	path := inspectionPrefix + "/rip_legacy"
+	code, detail, _ := env.do(t, http.MethodGet, path, "")
+	row := dataMap(t, detail)
+	assertProtocolPolicy(t, row)
+	if code != 200 || row["id"] != "rip_legacy" || row["protocolCode"] != "openai" || row["updatedAt"] != version || row["match"].(map[string]any)["errorCodes"].([]any)[0] != "server_error" {
+		t.Fatalf("legacy detail: %d %+v", code, detail)
 	}
-	code, keywordOptions, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/provider-options?protocolCode=openai&scopeType=provider&keyword=GPT", "")
-	optionItems = dataSlice(t, keywordOptions)
-	if code != 200 || len(optionItems) != 1 {
-		t.Fatalf("keyword options: %d %v", code, keywordOptions)
+	code, noop, _ := env.do(t, http.MethodPatch, path, `{"name":"旧规则","expectedUpdatedAt":"`+version+`"}`)
+	if code != 200 || dataMap(t, noop)["updatedAt"] != version || env.inval.has("response_inspection_policy_updated") || env.sink.has("response_inspection_policies.update") ||
+		env.count(t, `SELECT COUNT(*) FROM response_inspection_policies WHERE id='rip_legacy' AND scope_type='provider' AND provider_code='gpt'`) != 1 {
+		t.Fatalf("no-op changed legacy row: %d %+v", code, noop)
 	}
-	code, protocolOptions, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/provider-options?protocolCode=anthropic&scopeType=provider", "")
-	if code != 200 || len(dataSlice(t, protocolOptions)) != 2 {
-		t.Fatalf("anthropic options: %d %v", code, protocolOptions)
-	}
-	code, protocolScope, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/provider-options?protocolCode=openai&scopeType=protocol", "")
-	if code != 200 || len(dataSlice(t, protocolScope)) != 0 {
-		t.Fatalf("protocol scope options: %d %v", code, protocolScope)
-	}
-	code, missing, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/provider-options?scopeType=provider", "")
-	if code != http.StatusBadRequest || missing["message"] != "请选择响应检查策略协议" {
-		t.Fatalf("missing protocol: %d %v", code, missing)
-	}
-	code, badScope, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/provider-options?protocolCode=openai&scopeType=elsewhere", "")
-	if code != http.StatusBadRequest || badScope["message"] != localizedBadRequest {
-		t.Fatalf("bad scope: %d %v", code, badScope)
-	}
-	code, extra, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/provider-options?protocolCode=openai&scopeType=provider&page=2", "")
-	if code != http.StatusBadRequest || extra["message"] != localizedBadRequest {
-		t.Fatalf("extra query: %d %v", code, extra)
+	code, updated, _ := env.do(t, http.MethodPatch, path, `{"name":"新规则","expectedUpdatedAt":"`+version+`"}`)
+	saved := dataMap(t, updated)
+	assertProtocolPolicy(t, saved)
+	if code != 200 || saved["id"] != "rip_legacy" || saved["updatedAt"] == version || !env.inval.has("response_inspection_policy_updated") ||
+		env.count(t, `SELECT COUNT(*) FROM response_inspection_policies WHERE id='rip_legacy' AND scope_type='protocol' AND provider_code IS NULL
+        AND priority=13 AND enabled=1 AND name='新规则' AND protocol_code='openai' AND action='observe' AND match_json='{"errorCodes":["server_error"]}'`) != 1 {
+		t.Fatalf("failed to normalize legacy row: %d %+v", code, updated)
 	}
 }
 
 func TestInspectionCreateAndDetail(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
-	body := `{"name":"策略A","scopeType":"provider","protocolCode":"openai","providerCode":"gpt","priority":7,` +
+	body := `{"name":"策略A","protocolCode":"openai","priority":7,` +
 		`"match":{"errorCodes":["server_error","server_error"]},"action":"retry_next_account","notes":"备注"}`
 	code, created, _ := env.do(t, http.MethodPost, "/__aisys__/api/response-inspection-policies", body)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, created)
 	}
 	overview := dataMap(t, created)
+	assertProtocolPolicy(t, overview)
 	policyID := overview["id"].(string)
 	if !strings.HasPrefix(policyID, "rip_") {
 		t.Fatalf("policy id: %v", overview)
 	}
-	if overview["defaultRule"] != false || overview["editable"] != true || overview["providerName"] != "GPT 官方" ||
+	if overview["defaultRule"] != false || overview["editable"] != true || overview["protocolCode"] != "openai" ||
 		overview["priority"] != float64(7) || overview["action"] != "retry_next_account" {
 		t.Fatalf("create overview: %v", overview)
 	}
@@ -348,6 +358,7 @@ func TestInspectionCreateAndDetail(t *testing.T) {
 
 	code, row, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/"+policyID, "")
 	rowDetail := dataMap(t, row)
+	assertProtocolPolicy(t, rowDetail)
 	match := rowDetail["match"].(map[string]any)
 	if code != 200 || rowDetail["name"] != "策略A" || rowDetail["notes"] != "备注" {
 		t.Fatalf("detail: %d %v", code, row)
@@ -374,9 +385,9 @@ func TestInspectionCreateAndDetail(t *testing.T) {
 		{"missing name", `{"scopeType":"protocol","protocolCode":"openai","match":{"errorCodes":["x"]},"action":"observe"}`, 400, localizedBadRequest},
 		{"empty name", `{"name":"  ","scopeType":"protocol","protocolCode":"openai","match":{"errorCodes":["x"]},"action":"observe"}`, 400, "规则名称不能为空"},
 		{"unknown key", `{"name":"ok","scopeType":"protocol","protocolCode":"openai","match":{"errorCodes":["x"]},"action":"observe","bogus":1}`, 400, localizedBadRequest},
-		{"protocol binds provider", `{"name":"ok","scopeType":"protocol","protocolCode":"openai","providerCode":"gpt","match":{"errorCodes":["x"]},"action":"observe"}`, 400, "协议层响应检查策略不能绑定供应商"},
-		{"provider missing provider", `{"name":"ok","scopeType":"provider","protocolCode":"openai","match":{"errorCodes":["x"]},"action":"observe"}`, 400, "供应商层响应检查策略必须选择供应商"},
-		{"membership missing", `{"name":"ok","scopeType":"provider","protocolCode":"anthropic","providerCode":"gpt","match":{"errorCodes":["x"]},"action":"observe"}`, 400, "响应检查策略供应商必须使用同协议启用档案"},
+		{"protocol binds provider", `{"name":"ok","scopeType":"protocol","protocolCode":"openai","providerCode":"gpt","match":{"errorCodes":["x"]},"action":"observe"}`, 400, "响应检查策略不能绑定供应商"},
+		{"provider missing provider", `{"name":"ok","scopeType":"provider","protocolCode":"openai","match":{"errorCodes":["x"]},"action":"observe"}`, 400, "响应检查策略只支持按协议配置"},
+		{"legacy provider restriction", `{"name":"ok","scopeType":"provider","protocolCode":"anthropic","providerCode":"gpt","match":{"errorCodes":["x"]},"action":"observe"}`, 400, "响应检查策略只支持按协议配置"},
 		{"no matcher", `{"name":"ok","scopeType":"protocol","protocolCode":"openai","match":{},"action":"observe"}`, 400, "至少需要填写一个匹配条件"},
 		{"bad protocol", `{"name":"ok","scopeType":"protocol","protocolCode":"ollama","match":{"errorCodes":["x"]},"action":"observe"}`, 400, localizedBadRequest},
 		{"bad action", `{"name":"ok","scopeType":"protocol","protocolCode":"openai","match":{"errorCodes":["x"]},"action":"explode"}`, 400, localizedBadRequest},
@@ -400,7 +411,6 @@ func TestInspectionCreateAndDetail(t *testing.T) {
 func TestInspectionPatchLifecycle(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	store := env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	code, created, _ := env.do(t, http.MethodPost, "/__aisys__/api/response-inspection-policies",
@@ -470,10 +480,10 @@ func TestInspectionPatchLifecycle(t *testing.T) {
 		t.Fatalf("unknown patch: %d %v", code, notFound)
 	}
 
-	// Membership revalidation runs when the patch touches scope fields.
+	// Reject old vendor-restricted writes instead of widening them silently.
 	code, membership, _ := env.do(t, http.MethodPatch, "/__aisys__/api/response-inspection-policies/"+policyID,
 		`{"expectedUpdatedAt":"`+nextUpdatedAt+`","scopeType":"provider","providerCode":"qwen"}`)
-	if code != http.StatusBadRequest || membership["message"] != "响应检查策略供应商必须使用同协议启用档案" {
+	if code != http.StatusBadRequest || membership["message"] != "响应检查策略只支持按协议配置" {
 		t.Fatalf("membership: %d %v", code, membership)
 	}
 	if !env.sink.has("response_inspection_policies.update") {
@@ -501,7 +511,6 @@ func TestInspectionPatchLifecycle(t *testing.T) {
 func TestInspectionDeleteAndPermissions(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	// Non-admin surfaces are refused; do the user checks before switching to
 	// the admin session (the cookie jar keeps a single session).
 	env.login(t, "alice", "alice-pass", "user")

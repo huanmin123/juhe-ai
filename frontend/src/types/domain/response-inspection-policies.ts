@@ -6,7 +6,6 @@ export type ResponseInspectionPolicyAction =
   | 'avoid_account_ttl'
   | 'avoid_upstream_bucket_ttl'
 
-export type ResponseInspectionPolicyScopeType = 'protocol' | 'provider'
 export type ResponseInspectionPolicyClientProfile =
   | 'codex'
   | 'generic_openai'
@@ -36,10 +35,7 @@ export interface ResponseInspectionPolicyOverview {
   name: string
   enabled: boolean
   priority: number
-  scopeType: ResponseInspectionPolicyScopeType
   protocolCode: ResponseInspectionPolicyProtocolCode
-  providerCode?: string
-  providerName?: string
   action: ResponseInspectionPolicyAction
   updatedAt?: string
 }
@@ -49,19 +45,11 @@ export interface ResponseInspectionPolicyDetail {
   name: string
   enabled: boolean
   priority: number
-  scopeType: ResponseInspectionPolicyScopeType
   protocolCode: ResponseInspectionPolicyProtocolCode
-  providerCode?: string
-  providerName?: string
   match: ResponseInspectionPolicyMatch
   action: ResponseInspectionPolicyAction
   notes?: string
   updatedAt?: string
-}
-
-export interface ResponseInspectionPolicyProviderOption {
-  code: string
-  name: string
 }
 
 export interface ResponseInspectionPolicyListResult {

@@ -231,29 +231,17 @@ func TestW13CMatchRuntimePolicyArms(t *testing.T) {
 	}
 }
 
-func TestW13CResolvePoliciesScopeArms(t *testing.T) {
-	provider := "openai"
-	summary := gatewayruntimecache.ResponseInspectionPolicySummary{
-		ID: "mgmt-1", Enabled: true, ScopeType: "provider", ProtocolCode: "openai", ProviderCode: &provider,
-	}
-	if !policyMatchesAccountScope(summary, "openai", "openai") {
-		t.Fatal("matching provider scope must resolve")
-	}
-	if policyMatchesAccountScope(summary, "openai", "anthropic") {
-		t.Fatal("mismatched provider must not resolve")
-	}
-	if policyMatchesAccountScope(gatewayruntimecache.ResponseInspectionPolicySummary{Enabled: false}, "openai", "openai") {
-		t.Fatal("disabled policy must not resolve")
-	}
-	protocolScope := summary
-	protocolScope.ScopeType = "protocol"
-	protocolScope.ProviderCode = nil
-	if !policyMatchesAccountScope(protocolScope, "openai", "anything") {
-		t.Fatal("protocol scope ignores provider")
+func TestW13CResolvePoliciesByProtocol(t *testing.T) {
+	summary := gatewayruntimecache.ResponseInspectionPolicySummary{ID: "mgmt-1", Enabled: true, ProtocolCode: "openai"}
+	disabled := summary
+	disabled.Enabled = false
+	if len(ResolveRuntimeResponseInspectionPolicies("anthropic", nil, []gatewayruntimecache.ResponseInspectionPolicySummary{summary})) != 0 ||
+		len(ResolveRuntimeResponseInspectionPolicies("openai", nil, []gatewayruntimecache.ResponseInspectionPolicySummary{disabled})) != 0 {
+		t.Fatal("disabled or different-protocol policies must not resolve")
 	}
 
 	// 排序：account 在 management 之前。
-	resolved := ResolveRuntimeResponseInspectionPolicies("openai", "openai",
+	resolved := ResolveRuntimeResponseInspectionPolicies("openai",
 		[]AccountResponseInspectionRule{{Name: "rule", Enabled: true, Priority: 5}},
 		[]gatewayruntimecache.ResponseInspectionPolicySummary{summary})
 	if len(resolved) != 2 || resolved[0].Source != PolicySourceAccount || resolved[1].Source != PolicySourceManagement {

@@ -19,7 +19,6 @@ import type {
   ResponseInspectionPolicyAction,
   ResponseInspectionPolicyMatch,
   ResponseInspectionPolicyProtocolCode,
-  ResponseInspectionPolicyScopeType,
   UsageRecordTrafficSource
 } from '@/types/domain'
 import type { AccountCapabilityDomain } from '@/views/accounts/accountCapabilityDomains'
@@ -425,22 +424,13 @@ export interface ResponseInspectionPolicyCreatePayload {
   name: string
   enabled: boolean
   priority: number
-  scopeType: ResponseInspectionPolicyScopeType
   protocolCode: ResponseInspectionPolicyProtocolCode
-  providerCode?: string
   match: ResponseInspectionPolicyMatch
   action: ResponseInspectionPolicyAction
   notes?: string
 }
 
-export interface ResponseInspectionPolicyProviderOptionsParams {
-  protocolCode: ResponseInspectionPolicyProtocolCode
-  scopeType: ResponseInspectionPolicyScopeType
-  keyword?: string
-}
-
-export type ResponseInspectionPolicyPatchChanges = Partial<Omit<ResponseInspectionPolicyCreatePayload, 'providerCode' | 'notes'>> & {
-  providerCode?: string | null
+export type ResponseInspectionPolicyPatchChanges = Partial<Omit<ResponseInspectionPolicyCreatePayload, 'notes'>> & {
   notes?: string | null
 }
 

@@ -264,11 +264,13 @@ func TestIPStatsListRowsFiltersSortPagination(t *testing.T) {
 	env.insertRegistry(t, testHashA, "1.2.3.4", now)
 	env.insertRegistry(t, testHashB, "5.6.7.8", now.Add(-48*time.Hour))
 	env.insertRegistry(t, testHashC, "9.9.9.9", now.Add(-1*time.Hour))
+	env.insertRegistry(t, testHashD, "5.6.7.9", now)
+	env.insertWindow(t, testHashD, today, today, 0) // 仍有 300 Token。
 	env.insertWindow(t, testHashA, today, today, 10)
 	env.insertWindow(t, testHashB, today, today, 5)
 	env.markWindowReady(t, today, today)
 
-	// Default sort requestCount desc; hashC has no window row -> zeroed usage.
+	// 缺少窗口行的 C 和零请求的 D 都不参与排序和分页。
 	code, payload := env.do(t, http.MethodGet, listPath, "")
 	if code != http.StatusOK {
 		t.Fatalf("list: %d %v", code, payload)
@@ -278,8 +280,8 @@ func TestIPStatsListRowsFiltersSortPagination(t *testing.T) {
 		t.Fatalf("expected rangeReady, got %v", data)
 	}
 	items := data["items"].([]any)
-	if len(items) != 3 {
-		t.Fatalf("expected 3 items, got %v", items)
+	if len(items) != 2 || items[1].(map[string]any)["ipHash"] != testHashB {
+		t.Fatalf("expected A and B, got %v", items)
 	}
 	first := items[0].(map[string]any)
 	if first["ipHash"] != testHashA || first["status"] != "normal" {
@@ -290,13 +292,8 @@ func TestIPStatsListRowsFiltersSortPagination(t *testing.T) {
 		usage["totalTokens"] != float64(300) || usage["totalCost"] != float64(0.5) {
 		t.Fatalf("unexpected usage: %v", usage)
 	}
-	third := items[2].(map[string]any)
-	thirdUsage := third["rangeUsage"].(map[string]any)
-	if thirdUsage["requestCount"] != float64(0) || thirdUsage["lastUsedAt"] != nil {
-		t.Fatalf("expected zeroed usage for window-less row: %v", third)
-	}
-	if third["lastSeenAt"] == nil {
-		t.Fatalf("expected registry lastSeenAt on row: %v", third)
+	if first["lastSeenAt"] == nil {
+		t.Fatalf("expected registry lastSeenAt on row: %v", first)
 	}
 
 	// Policy labels: blacklist wins over allowlist.
@@ -316,7 +313,7 @@ func TestIPStatsListRowsFiltersSortPagination(t *testing.T) {
 	}
 	code, payload = env.do(t, http.MethodGet, listPath+"?status=normal", "")
 	items = dataMap(t, payload)["items"].([]any)
-	if code != http.StatusOK || len(items) != 1 || items[0].(map[string]any)["ipHash"] != testHashC {
+	if code != http.StatusOK || len(items) != 0 {
 		t.Fatalf("normal filter: %d %v", code, payload)
 	}
 
@@ -330,30 +327,26 @@ func TestIPStatsListRowsFiltersSortPagination(t *testing.T) {
 	// Ascending request sort.
 	code, payload = env.do(t, http.MethodGet, listPath+"?sortField=requestCount&sortOrder=asc", "")
 	items = dataMap(t, payload)["items"].([]any)
-	if code != http.StatusOK || items[0].(map[string]any)["ipHash"] != testHashC {
+	if code != http.StatusOK || len(items) != 2 || items[0].(map[string]any)["ipHash"] != testHashB {
 		t.Fatalf("requestCount asc: %d %v", code, payload)
 	}
 
 	// lastUsedAt global sort uses registry.last_seen_at.
 	code, payload = env.do(t, http.MethodGet, listPath+"?sortField=lastUsedAt&sortOrder=desc", "")
 	items = dataMap(t, payload)["items"].([]any)
-	got := []string{items[0].(map[string]any)["ipHash"].(string), items[1].(map[string]any)["ipHash"].(string), items[2].(map[string]any)["ipHash"].(string)}
-	if got[0] != testHashA || got[1] != testHashC || got[2] != testHashB {
-		t.Fatalf("lastUsedAt desc order: %v", got)
+	if code != http.StatusOK || len(items) != 2 || items[0].(map[string]any)["ipHash"] != testHashA || items[1].(map[string]any)["ipHash"] != testHashB {
+		t.Fatalf("lastUsedAt desc order: %v", items)
 	}
 
-	// Progressive pagination window.
-	code, payload = env.do(t, http.MethodGet, listPath+"?pageSize=2&page=1", "")
-	data = dataMap(t, payload)
-	items = data["items"].([]any)
-	if len(items) != 2 || data["hasMore"] != true || data["pageUpperBound"] != float64(3) {
-		t.Fatalf("page 1: %v", data)
-	}
-	code, payload = env.do(t, http.MethodGet, listPath+"?pageSize=2&page=2", "")
-	data = dataMap(t, payload)
-	items = data["items"].([]any)
-	if len(items) != 1 || data["hasMore"] != false || data["pageUpperBound"] != float64(3) {
-		t.Fatalf("page 2: %v", data)
+	for i, hash := range []string{testHashB, testHashA} {
+		path := fmt.Sprintf("%s?status=all&sortField=requestCount&sortOrder=asc&pageSize=1&page=%d", listPath, i+1)
+		code, payload = env.do(t, http.MethodGet, path, "")
+		data = dataMap(t, payload)
+		items = data["items"].([]any)
+		if code != http.StatusOK || len(items) != 1 || items[0].(map[string]any)["ipHash"] != hash ||
+			data["hasMore"] != (i == 0) || data["pageUpperBound"] != float64(2) {
+			t.Fatalf("page %d: %v", i+1, data)
+		}
 	}
 
 	// Invalid query contracts.
@@ -369,6 +362,63 @@ func TestIPStatsListRowsFiltersSortPagination(t *testing.T) {
 			t.Fatalf("expected contract message for %s: %v", query, payload)
 		}
 	}
+}
+
+func TestIPStatsListWindowAndPolicyVisibility(t *testing.T) {
+	env := newTestEnv(t)
+	env.login(t, "root", "root-pass", "super_admin")
+	now := time.Now().UTC()
+	today := now.Format("2006-01-02")
+	start := addDateKey(today, -6)
+	env.insertRegistry(t, testHashA, "203.0.113.1", now)
+	env.insertRegistry(t, testHashB, "203.0.113.2", now)
+	env.insertWindow(t, testHashA, start, today, 1)
+	env.exec(t, `UPDATE client_ip_usage_range_windows SET success_count = 0, error_count = 1 WHERE ip_hash = ?`, testHashA)
+	env.markWindowReady(t, today, today)
+	env.markWindowReady(t, start, today)
+
+	check := func(query string, ready bool, hashes ...string) []any {
+		t.Helper()
+		code, payload := env.do(t, http.MethodGet, listPath+"?"+query, "")
+		data := dataMap(t, payload)
+		items, ok := data["items"].([]any)
+		if code != http.StatusOK || !ok || data["rangeReady"] != ready || len(items) != len(hashes) {
+			t.Fatalf("%s: %d %v", query, code, data)
+		}
+		for i, hash := range hashes {
+			if items[i].(map[string]any)["ipHash"] != hash {
+				t.Fatalf("%s: %v", query, items)
+			}
+		}
+		return items
+	}
+	week := "startDate=" + start + "&endDate=" + today + "&"
+	check("status=normal", true)
+	check(week+"status=normal", true, testHashA) // 只有失败请求也应展示。
+	stamp := now.Format(time.RFC3339Nano)
+	env.exec(t, `INSERT INTO client_ip_policies (id, ip_hash, policy_type, status, created_by_system_account_id, created_at, updated_at)
+		VALUES ('p_a', ?, 'blacklist', 'active', 'admin', ?, ?), ('p_b', ?, 'allowlist', 'active', 'admin', ?, ?)`,
+		testHashA, stamp, stamp, testHashB, stamp, stamp)
+	check(week+"status=all", true, testHashA)
+	check(week+"status=normal", true)
+	checkPolicies := func(prefix string, ready bool) {
+		t.Helper()
+		check(prefix+"status=all", ready)
+		check(prefix+"status=normal", ready)
+		for status, hash := range map[string]string{StatusBlacklisted: testHashA, StatusAllowlisted: testHashB} {
+			row := check(prefix+"status="+status, ready, hash)[0].(map[string]any)
+			usage := row["rangeUsage"].(map[string]any)
+			if row["status"] != status || usage["requestCount"] != float64(0) || usage["totalTokens"] != float64(0) || usage["lastUsedAt"] != nil {
+				t.Fatalf("%s: %v", status, row)
+			}
+		}
+	}
+	checkPolicies("", true)
+	env.insertWindow(t, testHashB, today, today, 1)
+	check("status=all", true, testHashB)
+	check("status=allowlisted", true, testHashB)
+	env.exec(t, `INSERT INTO client_ip_range_window_dirty_ips (ip_hash, generation, first_dirty_at, updated_at) VALUES (?, 1, ?, ?)`, testHashA, stamp, stamp)
+	checkPolicies(week, false)
 }
 
 func TestIPStatsPolicyLifecycle(t *testing.T) {
@@ -484,6 +534,7 @@ func TestIPStatsExpiredPolicyAndDefaultSortContract(t *testing.T) {
 	today := todayKey()
 	now := time.Now().UTC()
 	env.insertRegistry(t, testHashA, "1.2.3.4", now)
+	env.insertWindow(t, testHashA, today, today, 1)
 	env.markWindowReady(t, today, today)
 	past := now.Add(-time.Hour).Format(time.RFC3339Nano)
 	env.exec(t, `INSERT INTO client_ip_policies (id, ip_hash, policy_type, status, expires_at, created_by_system_account_id, created_at, updated_at)
@@ -494,6 +545,12 @@ func TestIPStatsExpiredPolicyAndDefaultSortContract(t *testing.T) {
 	items := dataMap(t, payload)["items"].([]any)
 	if code != http.StatusOK || len(items) != 0 {
 		t.Fatalf("expired blacklist should not match the active filter: %d %v", code, payload)
+	}
+
+	code, payload = env.do(t, http.MethodGet, listPath+"?status=normal", "")
+	items = dataMap(t, payload)["items"].([]any)
+	if code != http.StatusOK || len(items) != 1 || items[0].(map[string]any)["status"] != StatusNormal {
+		t.Fatalf("expired blacklist should leave active IP normal: %d %v", code, payload)
 	}
 
 	// unblock still disables the expired active row (Node single UPDATE).

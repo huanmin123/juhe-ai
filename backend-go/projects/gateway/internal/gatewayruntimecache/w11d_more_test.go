@@ -317,8 +317,8 @@ func (m *w11dGroupBlockRefreshModels) ResolveGroupUsageAccessMetadata(ctx contex
 func TestW11DInspectionLocalStaleRefreshArms(t *testing.T) {
 	ctx := context.Background()
 	models := newFakeModels()
-	models.policies["openai:gpt"] = []ResponseInspectionPolicySummary{{
-		ID: "p1", Name: "n", Enabled: true, Priority: 1, ScopeType: "provider",
+	models.policies["openai"] = []ResponseInspectionPolicySummary{{
+		ID: "p1", Name: "n", Enabled: true, Priority: 1,
 		ProtocolCode: "openai", Match: ResponseInspectionPolicyMatch{}, Action: "observe",
 	}}
 	recorder := &w11dPolicyRecorder{fakeModels: models}
@@ -326,13 +326,13 @@ func TestW11DInspectionLocalStaleRefreshArms(t *testing.T) {
 	logger := &whWarnLogger{}
 	svc := newTestService(t, recorder, clock, func(o *Options) { o.Logger = logger })
 	// 首读装载本地缓存。
-	if _, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "gpt"); err != nil {
+	if _, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai"); err != nil {
 		t.Fatal(err)
 	}
 	// 推进 61s：本地 stale → 后台刷新（loader 失败告警）。
 	clock.Advance(61 * time.Second)
 	recorder.fail = true
-	if _, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "gpt"); err != nil {
+	if _, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai"); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.AwaitBackgroundWork(ctx); err != nil {
@@ -349,14 +349,14 @@ func TestW11DInspectionLocalStaleRefreshArms(t *testing.T) {
 	}
 	// loader 失败直接上抛（缓存空时）。
 	svc2 := newTestService(t, recorder, clock, nil)
-	if _, err := svc2.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "other"); err == nil {
+	if _, err := svc2.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai"); err == nil {
 		t.Fatal("检查策略 loader 失败必须上抛")
 	}
 	// 共享命中 + stale：刷新 + 世代失效跳过回填。
 	shared := newFakeSharedFactory()
 	recorder2 := &w11dPolicyRecorder{fakeModels: models}
 	svc3 := newTestService(t, recorder2, newManualClock(), func(o *Options) { o.Shared = shared })
-	if _, err := svc3.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "gpt"); err != nil {
+	if _, err := svc3.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai"); err != nil {
 		t.Fatal(err)
 	}
 	// 冷进程共享命中（无 stale：不触发刷新）。
@@ -365,7 +365,7 @@ func TestW11DInspectionLocalStaleRefreshArms(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cold.Close()
-	if _, err := cold.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "gpt"); err != nil {
+	if _, err := cold.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -376,11 +376,11 @@ type w11dPolicyRecorder struct {
 	fail bool
 }
 
-func (m *w11dPolicyRecorder) ListActiveResponseInspectionPolicies(ctx context.Context, protocolCode, providerCode string) ([]ResponseInspectionPolicySummary, error) {
+func (m *w11dPolicyRecorder) ListActiveResponseInspectionPolicies(ctx context.Context, protocolCode string) ([]ResponseInspectionPolicySummary, error) {
 	if m.fail {
 		return nil, errors.New("w11d policy refresh fail")
 	}
-	return m.fakeModels.ListActiveResponseInspectionPolicies(ctx, protocolCode, providerCode)
+	return m.fakeModels.ListActiveResponseInspectionPolicies(ctx, protocolCode)
 }
 
 // ---------------------------------------------------------------------------
@@ -906,14 +906,19 @@ func TestW11DSQLRuntimeCompositionTailArms(t *testing.T) {
 	if _, err := models.ReadGatewayRuntimeByKeyHash(ctx, HashSecret("sk-w11d-sql4")); err == nil {
 		t.Fatal("检查策略查询失败必须上抛")
 	}
-	// uniqueInspectionScopes 空协议与重复臂。
-	scopes := uniqueInspectionScopes([]OpenAIAccountSecret{
+	// 同协议不同厂商也只加载一次，空协议跳过。
+	calls := []string{}
+	_, err = collectInspectionPolicies(ctx, []OpenAIAccountSecret{
 		{ProtocolCode: " "},
 		{ProtocolCode: "openai", VendorCode: "gpt"},
-		{ProtocolCode: "openai", VendorCode: "gpt"},
+		{ProtocolCode: "openai", VendorCode: "generic"},
+		{ProtocolCode: "gemini"},
+	}, func(_ context.Context, protocol string) ([]ResponseInspectionPolicySummary, error) {
+		calls = append(calls, protocol)
+		return nil, nil
 	})
-	if len(scopes) != 1 {
-		t.Fatalf("scope 去重 = %v", scopes)
+	if err != nil || len(calls) != 2 || calls[0] != "openai" || calls[1] != "gemini" {
+		t.Fatalf("协议读取顺序 = %v err=%v", calls, err)
 	}
 }
 

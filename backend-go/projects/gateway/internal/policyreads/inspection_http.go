@@ -24,7 +24,6 @@ type InspectionDeps struct {
 // Mount wires the response-inspection-policies route family.
 func (d *InspectionDeps) Mount(k *kernel.Kernel) {
 	k.Register("GET "+inspectionPrefix, d.Auth.RequireAdmin(http.HandlerFunc(d.list)))
-	k.Register("GET "+inspectionPrefix+"/provider-options", d.Auth.RequireAdmin(http.HandlerFunc(d.providerOptions)))
 	k.Register("GET "+inspectionPrefix+"/{id}", d.Auth.RequireAdmin(http.HandlerFunc(d.detail)))
 	k.Register("POST "+inspectionPrefix, d.Auth.RequireAdmin(d.guardedCreate()))
 	k.Register("PATCH "+inspectionPrefix+"/{id}", d.Auth.RequireAdmin(d.guardedPatch()))
@@ -38,20 +37,6 @@ func (d *InspectionDeps) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kernel.WriteOK(w, result, "")
-}
-
-func (d *InspectionDeps) providerOptions(w http.ResponseWriter, r *http.Request) {
-	protocolCode, scopeType, keyword, message := parseInspectionProviderOptionsQuery(r.URL.Query())
-	if message != "" {
-		kernel.WriteBadRequest(w, message)
-		return
-	}
-	options, err := d.Store.ProviderOptions(r.Context(), protocolCode, scopeType, keyword)
-	if err != nil {
-		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
-		return
-	}
-	kernel.WriteOK(w, options, "")
 }
 
 func (d *InspectionDeps) detail(w http.ResponseWriter, r *http.Request) {
@@ -93,8 +78,6 @@ func (d *InspectionDeps) guardedCreate() http.Handler {
 		d.recordPolicyOperation(r, "create", policy.ID, policy.Name, []authsys.OperationLogChange{
 			{Field: "name", Label: "规则名称", After: policy.Name},
 			{Field: "protocolCode", Label: "协议", After: policy.ProtocolCode},
-			{Field: "scopeType", Label: "作用层级", After: policy.ScopeType},
-			{Field: "providerCode", Label: "供应商", After: safeChangeText(policy.ProviderCode)},
 			{Field: "enabled", Label: "启用状态", After: safeChangeText(policy.Enabled)},
 			{Field: "priority", Label: "优先级", After: safeChangeText(policy.Priority)},
 		})
@@ -202,8 +185,8 @@ func (d *InspectionDeps) recordPolicyOperation(r *http.Request, action, policyID
 }
 
 var inspectionChangeLabels = map[string]string{
-	"name": "规则名称", "enabled": "启用状态", "priority": "优先级", "scopeType": "作用层级",
-	"protocolCode": "协议", "providerCode": "供应商", "match": "匹配条件", "action": "处置动作", "notes": "备注",
+	"name": "规则名称", "enabled": "启用状态", "priority": "优先级",
+	"protocolCode": "协议", "match": "匹配条件", "action": "处置动作", "notes": "备注",
 }
 
 // inspectionOperationChanges mirrors policyOperationChanges + safeChange.
@@ -229,12 +212,8 @@ func inspectionFieldValue(field string, detail *InspectionDetail) string {
 		return safeChangeText(detail.Enabled)
 	case "priority":
 		return safeChangeText(detail.Priority)
-	case "scopeType":
-		return safeChangeText(detail.ScopeType)
 	case "protocolCode":
 		return safeChangeText(detail.ProtocolCode)
-	case "providerCode":
-		return safeChangeText(detail.ProviderCode)
 	case "match":
 		return safeChangeText(detail.Match)
 	case "action":

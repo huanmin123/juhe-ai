@@ -6,7 +6,7 @@
     row-key="id"
     :loading="loading"
     :pagination="{ pageSize: 20, hideOnSinglePage: true, showSizeChanger: false }"
-    :scroll-x="1280"
+    :scroll-x="1134"
     pull-refresh-enabled
     :refreshing="loading"
     @mobile-refresh="emit('refresh')"
@@ -21,14 +21,8 @@
       <template v-else-if="column.key === 'type'">
         <a-tag :color="record.defaultRule ? 'blue' : 'purple'">{{ record.defaultRule ? '默认' : '自定义' }}</a-tag>
       </template>
-      <template v-else-if="column.key === 'scope'">
-        <a-tag :color="record.scopeType === 'provider' ? 'geekblue' : 'green'">{{ scopeText(record) }}</a-tag>
-      </template>
       <template v-else-if="column.key === 'protocol'">
         <span>{{ protocolText(record.protocolCode) }}</span>
-      </template>
-      <template v-else-if="column.key === 'provider'">
-        <span>{{ record.providerName || record.providerCode || '-' }}</span>
       </template>
       <template v-else-if="column.key === 'priority'">
         <span>{{ record.priority }}</span>
@@ -61,16 +55,8 @@
             <strong>{{ record.defaultRule ? '默认' : '自定义' }}</strong>
           </div>
           <div class="mobile-list-meta-item">
-            <span>层级</span>
-            <strong>{{ scopeText(record) }}</strong>
-          </div>
-          <div class="mobile-list-meta-item">
             <span>协议</span>
             <strong>{{ protocolText(record.protocolCode) }}</strong>
-          </div>
-          <div class="mobile-list-meta-item">
-            <span>供应商</span>
-            <strong>{{ record.providerName || record.providerCode || '-' }}</strong>
           </div>
           <div class="mobile-list-meta-item">
             <span>优先级</span>
@@ -104,8 +90,7 @@ import type { RowActionItem } from '@/components/rowActions'
 import type { ResponseInspectionPolicyOverview } from '@/types/domain'
 import {
   responseInspectionPolicyActionText as actionText,
-  responseInspectionPolicyProtocolText as protocolText,
-  responseInspectionPolicyScopeText as scopeText
+  responseInspectionPolicyProtocolText as protocolText
 } from './responseInspectionPolicyDisplay'
 
 const props = defineProps<{
@@ -124,9 +109,7 @@ const emit = defineEmits<{
 const columns = [
   { title: '策略名称', key: 'name', width: 240, fixed: 'left' },
   { title: '类型', key: 'type', width: 90 },
-  { title: '层级', key: 'scope', width: 110 },
   { title: '协议', key: 'protocol', width: 120 },
-  { title: '供应商', key: 'provider', width: 150 },
   { title: '优先级', key: 'priority', width: 90 },
   { title: '状态', key: 'status', width: 90 },
   { title: '处置模板', key: 'action', width: 220 },

@@ -1,16 +1,12 @@
 # AI 账户短窗口热质量与精准切号设计
 
-> 当前状态：Node 实现与 Mock / SQLite / 隔离 Redis、PostgreSQL 证据已在本计划分层门禁中验证（**历史截面（SQLite 模式，已于 2026-10-25 退役）**：其中 SQLite 分支证据为退役形态留存）；最终代码收口、远端同步和真实账户探针仍待完成。生产部署与生产流量验证不在本次范围内。
->
-> 2026-07-22 多 Agent 复核修订稿：同层受控探索、整请求墙钟总预算（默认 270s handoff）、实例级运行态键与物理凭据去重、同层唯一候选最多一轮、生命周期 saga 闭环。
->
 > 本文定义普通路由下的账户短窗口热质量、故障单飞、受控半开、请求内精准切号和客户端止损目标。账户错误和状态变更的最高约束是 [AI 账户错误语义与状态变更边界](AI账户错误语义与状态变更边界.md)；本专题负责路由、预算与电路实现事实，其他专题出现冲突时必须同步修正，不能反向覆盖该边界。
 
-### 实现状态快照（2026-07-23）
+## 运行边界
 
-当前代码已经包含真实网关 attempt 热质量生命周期、同层探索 credit / cursor、速度优先首字截止与墙钟裁剪、账户电路 memory / Redis adapter、控制面 ledger / bridge、受控恢复和有界路由观测摘要。dispatch revision 对 owner / authorized 实例原子 fan-out，投影保持单调并过滤旧 durable incident；控制面持久化失败使用有界批次、覆盖合并和 fail-closed 重建门禁。
+网关负责真实网关 attempt 热质量生命周期、同层探索 credit / cursor、速度优先首字截止与墙钟裁剪、账户电路 Redis adapter、控制面 ledger / bridge、受控恢复和有界路由观测摘要。dispatch revision 对 owner / authorized 实例原子 fan-out，投影保持单调并过滤旧 durable incident；控制面持久化失败使用有界批次、覆盖合并和 fail-closed 重建门禁。
 
-此前基线已覆盖 Mock 并发与异常矩阵、隔离 Redis 多 adapter、临时 PostgreSQL 和前后端类型检查/构建；后续代码修复与远端同步完成后仍须按 PLAN-0172 在同一最终 SHA 重跑。最小真实账户探针尚未执行，临时 PostgreSQL 测试库清理仍待收口；生产部署、生产流量和 Redis 服务端高可用故障切换不在本次验证范围内。
+> 验证范围见[热质量与精准切号实施计划](../plans/计划-20260722T160050118Z-AI账户热质量与精准切号实施.md)。原验证范围不包含生产发布、生产流量和 Redis 服务端高可用故障切换。最终版本复验、远端同步、最小真实账户探针和临时 PostgreSQL 测试库清理以执行记录为准，不能从本文推定完成。
 
 ## 1. 背景
 
@@ -32,18 +28,18 @@
 ### 2.1 目标
 
 - 使用最近 5、10、30 分钟的真实网关流量判断账号当前可靠性和速度，旧历史快速失效。
-- performance 模式使用 Redis、standalone 模式使用进程内存保存热状态，不把热质量写入业务库或统计结果库。
+- 热状态写入 Redis，不把热质量写入业务库或统计结果库。
 - 一个账号出现网关本地可验证的 transport、timeout、读取中断或未完成响应后，只允许一个请求持有确认租约继续验证；其他请求立即排除该账号并重新选号。
 - 高优先级账号异常时允许当前请求有界逃逸到下一优先级层，避免客户端被异常主账号长期卡住。
 - 为所有请求恢复 lane-aware 整请求墙钟预算：流式文本 270 秒，非流式文本默认 720 秒，图片由 `imageRequestWallTimeoutSeconds` 控制且默认 3600 秒。服务端切号不得无限消耗客户端时间；到期 handoff 客户端重试重选。图片和其他长耗时请求的单次 in-flight attempt 使用 lane 专用时限，未交付结果后的候选切换仍受对应墙钟与 attempt 预算约束。
 - 保持用户配置的超级优先、账号优先级、备用和分组边界；禁止跨优先级 / 备用层探索，只允许同配置层受控观测。
 - 同层受控探索只重分配真实用户请求的一小部分，不制造合成业务流量，也不让冷账号因无样本永远进不了同层排序。
 - 明确路由策略是最高业务调度层；账户电路、热质量和切号只能在路由选定的分组与候选范围内工作，保证速度优先继续作为路由层目标覆盖账户偏好。
-- 保持多 API Key 隔离、显式账户错误策略、响应检查、客户端画像和流式写出安全边界。
+- 保持账户凭据隔离、显式账户错误策略、响应检查、客户端画像和流式写出安全边界。
 
 ### 2.2 非目标
 
-- 不使用日级、周级或完整历史质量直接参与实时选号（C308-3，2026-12-06 起会话亲和也不再例外）。`QualityScore` 只用于展示/统计与独立评估；同层其余键持平时按稳定序决胜。热质量的短窗口样本仍按本设计参与排序。
+- 不使用日级、周级或完整历史质量直接参与实时选号（含会话亲和）。`QualityScore` 只用于展示/统计与独立评估；同层其余键持平时按稳定序决胜。热质量的短窗口样本仍按本设计参与排序。
 - 不为了学习质量向后排、低优先级或备用账号发送任何探索流量；也不为无样本账号制造合成业务请求。
 - 不做同时请求多个上游后取最快结果的并发抢跑。
 - 不用热质量直接修改 `accounts.status`、`schedulable`、`cooldown_until` 或用户配置的优先级。
@@ -81,7 +77,7 @@ API Key
 - `cost_first`：本文简称“普通模式”。优先尊重账户配置、会话亲和和稳定顺序，仅在账号已不可调度或当前请求证明确实失败时切换。
 - `speed_first`：本文简称“快速模式”。在硬约束和账户可用性通过后，路由层首字速度目标高于超级优先、账号优先级、备用、会话亲和与热质量；确认进入 `latency_degraded` 的账号可以被同分组未降级硬可承接账号越过。
 
-两者共用账户故障电路和短窗口可靠性，但只有快速模式使用 `firstByteDeadlineMs`、首字定义和计时起点。该配置截止只产生请求级调度结果，对 transport 电路、Key 状态和共享可靠性保持中性，并启用慢样本累计、`latency_degraded`、确认慢后切号和速度恢复探针。普通模式不创建首字配置截止；连接/读取失败与 lane hard timeout 才进入账户故障电路。
+两者共用账户故障电路和短窗口可靠性，但只有快速模式使用 `firstByteDeadlineMs`、首字定义和计时起点。该配置截止只产生请求级调度结果，对 transport 电路、账户状态和共享可靠性保持中性，并启用慢样本累计、`latency_degraded`、确认慢后切号和速度恢复探针。普通模式不创建首字配置截止；连接/读取失败与 lane hard timeout 才进入账户故障电路。
 
 ### 3.3 路由结果内的三类事实
 
@@ -137,7 +133,6 @@ request_exhausted {
   attemptedProtocolModelKeys
   attemptedAccountRuntimeKeys
   attemptedPhysicalCredentialKeys
-  attemptedKeyFingerprints
   reason
 }
 ```
@@ -156,18 +151,18 @@ client_handoff {
 - `client_handoff.reason` 至少区分 `gateway_request_wall_budget_exhausted`、`precommit_budget_exhausted`、`server_retry_wait_budget_exhausted`。
 - 墙钟到期时**不得**伪装成 `hard_exhausted` 或“号池永久不可用”；`remainingUntriedCandidatesPossible=true` 时明确告诉实现与观测：后续客户端重试仍可重新选号。
 - `request_exhausted` 只表示本请求在当前路由范围内已无未尝试可执行候选；墙钟到期但还有未尝试好号时必须用 `client_handoff`，不能用 `request_exhausted` 糊弄。
-- **传输实现（2026-11-04）**：Go 链面的 `client_handoff` 统一走 `renderClientHandoff`：流式请求先提交 200/`text/event-stream` 头并 flush，再 Hijack 底层连接并 Close；非流式请求先提交 200/`application/json` 头并 flush，再 Hijack+Close（不写完整响应）——两类都让反向代理把「已开始响应但正文截断」透传给客户端，避免 pre-commit 断连被代理合成为 502（Caddy 2.11.7 真机验证：SSE/JSON 截断均透传，未提交响应才合成 502）。Hijack 能力缺失（典型为 HTTP/2 直连）时才回退该出口自己的 503 契约（锁死 hold / 协调预算是 `upstream_retryable_error`，wall 是 `gateway_request_wall_budget_exhausted`，临时隔离保留 `gateway_capacity` 归因）；Hijack 能力存在但运行期失败时 200 头已提交，只能以截断正文收场并在审计记录降级。不能把 503 当成客户端一定会重试的交接——不同客户端重试策略不同；锁死 hold 与响应检查否决共用同一传输实现。等待心跳已提交 SSE 传输头（语义未提交）时仍直接 Hijack+Close；已提交非 SSE 响应才拒绝交接。
-- **终态 / 非终态裁决规则（2026-11-04 用户裁决）**：只有**终态**才可以把失败写给客户端；**非终态一律不得返回客户端失败**，必须断开连接让客户端按网络错误自行重试。
+- **传输实现**：Go 链面的 `client_handoff` 统一走 `renderClientHandoff`：流式请求先提交 200/`text/event-stream` 头并 flush，再 Hijack 底层连接并 Close；非流式请求先提交 200/`application/json` 头并 flush，再 Hijack+Close（不写完整响应）——两类都让反向代理把「已开始响应但正文截断」透传给客户端，避免 pre-commit 断连被代理合成为 502（Caddy 2.11.7 真机验证：SSE/JSON 截断均透传，未提交响应才合成 502）。Hijack 能力缺失（典型为 HTTP/2 直连）时才回退该出口自己的 503 契约（锁死 hold / 协调预算是 `upstream_retryable_error`，wall 是 `gateway_request_wall_budget_exhausted`，临时隔离保留 `gateway_capacity` 归因）；Hijack 能力存在但运行期失败时 200 头已提交，只能以截断正文收场并在审计记录降级。不能把 503 当成客户端一定会重试的交接——不同客户端重试策略不同；锁死 hold 与响应检查否决共用同一传输实现。等待心跳已提交 SSE 传输头（语义未提交）时仍直接 Hijack+Close；已提交非 SSE 响应才拒绝交接。
+- **终态 / 非终态裁决规则**：只有**终态**才可以把失败写给客户端；**非终态一律不得返回客户端失败**，必须断开连接让客户端按网络错误自行重试。
   - 终态 = 网关已完成决策空间：确定性拒绝（认证 / 参数 / 策略 / 配额 / 限流）、没有任何可派发账户、所有候选都已尝试失败或超时、上游明确返回的终态错误（含 `no_available_upstream_account`、`request_exhausted`、RPM 429、超级分组耗尽）。
   - 非终态 = 网关主动提前停止或资源只是暂时不可用：锁死 hold、响应检查换号被锁死门否决、协调预算 / 整请求墙钟预算耗尽、`temporarily_blocked` / `client_handoff`、全部账户处于临时隔离（local suppression 耗尽，503 `upstream_retryable_error`）。
-  - 例外：网关自身未预期内部错误与基础设施故障（DB / 运行时缓存不可用）保留错误响应，用于暴露故障；同签名即停（BUG-0298）按耗尽契约保留错误，因为此时客户端自动重试会重新进入同一失败循环；已提交后的协议内终态事件（SSE `response.failed`）已裁决保留（2026-11-04 真实 Codex CLI 验证其会触发客户端重试，见 [BUG-0351](../bug/问题-0351-client_handoff以503渲染导致客户端不重试.md)「错误帧裁决」）。
+  - 例外：网关自身未预期内部错误与基础设施故障（DB / 运行时缓存不可用）保留错误响应，用于暴露故障；同签名即停（BUG-0298）按耗尽契约保留错误，因为此时客户端自动重试会重新进入同一失败循环；已提交后的协议内终态事件（SSE `response.failed`）保留（见 [BUG-0351](../bug/问题-0351-client_handoff以503渲染导致客户端不重试.md)「错误帧裁决」）。
   - 交接断开成功时仍必须落失败审计与 usage（`gatewaypreauth.GatewayFailureRecorder` / `gatewayresponse.Sink.RecordGatewayFailureWithoutResponse`）：审计 outcome / phase / code 与同源 503 契约一致，`gateway_client_handoff_transport` 记录实际传输结果（含 `stream_headers_committed_hijack_failed` / `response_headers_committed_hijack_failed` 降级）；压缩摘要预检（codex compact）的锁死 hold 走 `gatewaypreauth.InterruptClientConnection` 直连断开，Hijack 不可用才回退 503。零上游 attempt 的 `gateway_failed` 行按既有审计收录规则不落审计主行（只落 usage），wall / 临时隔离出口与改动前的 503 行为一致。
   - 接入清单（Go 链面）：`settleDispatchError` 的协调预算 / wall 预算 / 锁死 hold、`settleResponseStreamServerRetry` 的响应检查锁死门与切组锁死门、`switchToFallbackGroup` 的锁死门（返回 `v1FallbackLockHold`，调用方转交接）、`speed_first` 切号被锁死门否决、`finalizeRouteAction` 的 `client_handoff` 与 `temporarily_blocked`（含 route action 的 503 `upstream_retryable_error` 临时隔离失败）。
   - 交接回退契约与记账同源：各出口自己的 503 契约（wall 的 `gateway_request_wall_budget_exhausted`、临时隔离的 `gateway_failed` / `gateway_capacity` 归因、锁死 hold 的 `upstream_retryable_error`）不会被交接改写成统一的流式重试口径；断开成功时按该契约记账，回退时按该契约写 503。
   - 已提交边界：等待心跳写出的 200/`text/event-stream` 只是传输提交，语义未提交时仍必须 Hijack+Close 真断开；已提交非 SSE 响应或响应已结束才回退/放弃。
 - `temporarily_blocked` 表示当前路由范围内存在对本请求 waitable 的资源：本请求即将合法取得的 confirmation / half-open / capacity lease，或本请求自身持有的在途 confirmation，或可被事件唤醒的容量队列。外国租约与后台探针不得使本请求阻塞。若阻断账号已被本请求尝试且无合法 self-lease 例外，返回 `request_exhausted`。
 - `hard_exhausted` 只表示当前路由范围内已经没有满足能力、授权、状态或其他硬资格的账号，或已经进入确定不可恢复的持久终态；瞬态 attempt 失败、短电路退避和 confirmation 在途不得构成 `hard_exhausted`。
-- `request_exhausted` 表示当前请求已尝试完当前路由范围内所有本来可执行的协议作用域账号，且没有对本请求 waitable 的临时阻断；这些账号对其他新请求仍可能是 `CLOSED`，因此该结果不能写共享账号状态。账户层必须把 `attemptedProtocolModelKeys`、`attemptedAccountRuntimeKeys`、`attemptedPhysicalCredentialKeys` 与 `attemptedKeyFingerprints` 作为候选过滤输入。
+- `request_exhausted` 表示当前请求已尝试完当前路由范围内所有本来可执行的协议作用域账号，且没有对本请求 waitable 的临时阻断；这些账号对其他新请求仍可能是 `CLOSED`，因此该结果不能写共享账号状态。账户层必须把 `attemptedProtocolModelKeys`、`attemptedAccountRuntimeKeys`、`attemptedPhysicalCredentialKeys` 作为候选过滤输入。
 - 所有路由模式都由路由协调器独占“等待、使用后备分组、执行策略 fallback 或返回最终错误”的决定；账户层不得直接调用分组 fallback。
 
 ### 3.5 各路由模式如何消费账户层结果
@@ -194,9 +189,7 @@ client_handoff {
 
 ### 3.5.1 切号时冻结实际上游目标
 
-账户热质量、故障切号和路由 fallback 只能在请求级有效上游目标已经确定后选择后续账号。有效目标由第一次候选完成 mapping、状态恢复和上游 request preparation 后产生，至少包含 `providerCode`、`providerProtocolProfileID`、`upstreamModel`、`upstreamEndpointFamily`、精确 `upstreamEndpointMode`（如 `chat_sse` / `responses_sse`）。（2026-11-07 退役更新：协议 bridge 与跨协议上下文物化已随 bridge 退役删除。）
-
-（已随 2026-11-07 bridge 退役作废）原 `Responses -> Chat` 的切号语义以转换后的 Chat / canonical 上下文为准——只有网关已经消费内部 `previous_response_id`、compact envelope 和必要的 opaque 状态后才允许跨供应商 Chat 切号。bridge 与其状态层删除后不存在该例外；切号目标只来自协议等价映射。
+账户热质量、故障切号和路由 fallback 只能在请求级有效上游目标已经确定后选择后续账号。有效目标由第一次候选完成 mapping、状态恢复和上游 request preparation 后产生，至少包含 `providerCode`、`providerProtocolProfileID`、`upstreamModel`、`upstreamEndpointFamily`、精确 `upstreamEndpointMode`（如 `chat_sse` / `responses_sse`）。切号目标只来自协议等价映射。
 
 切号候选必须按 `supported_endpoint_modes` 和模型映射 RHS 重新硬过滤：直接支持冻结的 `upstreamModel`，或启用映射 RHS 同时命中冻结模型和协议族；不比较 mapping 左侧、客户端协议或客户端画像。冻结目标为 Chat 时才允许跨供应商；Responses 或其他非 Chat 目标保持同供应商。候选请求从同一份已转换上下文重建，不能复用上一账号最终 body，也不能重新按客户端 source 推导协议。完整契约见 [切号时有效上游目标与上下文迁移设计](切号时有效上游目标与上下文迁移设计.md)。
 
@@ -224,8 +217,6 @@ weightedDecisionToken
 ```
 
 ### 3.6 三类预算，互不替代
-
-历史实现曾把 270 秒当成整请求绝对墙钟总预算（PLAN-0130），后为支持长会话/生图被改成只累计零可派发等待（PLAN-0134）。结果是：有多个账号可切时，服务端可能把客户端时间耗尽在连续 attempt 上，客户端反而来不及自己重试重选。
 
 本设计为所有请求提供 lane-aware 的独立整请求墙钟预算，同时保留等待预算语义。三类预算不是 Codex、供应商或请求类型特例；图片使用自己的长墙钟，但与文本共享同一候选切换和预算裁决结构：
 
@@ -309,7 +300,7 @@ spend 1 credit = 1 same_tier_exploration assignment
 - 同一目标探索冷却 60 秒。
 - 重试、confirmation、cutover、探针、低层派发都不增加 credit。
 - 只有目标并发槽和真实上游派发都成功后才真正扣 credit；派发失败归还 credit。
-- performance 模式以 Redis 为共享权威；standalone 用进程内存等价实现。
+- Redis 是跨进程的共享事实源。
 
 ### 4.4 目标选择与冷账号
 
@@ -346,13 +337,12 @@ spend 1 credit = 1 same_tier_exploration assignment
 
 ### 5.1 存储边界
 
-- performance：Redis runtime state 是跨节点事实源。
-- standalone：单 server 进程内存保存等价状态。
-- Redis 不可用时，performance 模式不能静默退回本机内存伪装成共享状态；按运行态基础设施故障处理。
+- Redis runtime state 是跨节点事实源。
+- Redis 不可用时，不能静默退回本机内存伪装成共享状态；按运行态基础设施故障处理。
 - 热质量桶全部带 TTL，可以丢失并从后续真实流量重新建立；活动电路状态也带 TTL，但不得靠自然过期直接恢复为 `CLOSED`，必须满足第 7 节的 TTL 与 due 索引不变量。
 - 现有数据库 `account_quality_scores` 可以继续用于页面、报表和历史排障，但不得成为本设计的实时调度读取依赖（会话亲和后继选择的末位决胜键见 §2.2，不属于本设计的热路径依赖）。
-- standalone 内存实现必须有固定最大条目数和到期清理；建议初始上限 10000 个热质量 key，达到上限时拒绝创建新的细分 key 并退化到已有协议级桶，不能无界增长。
-- performance Redis 必须记录 key 创建拒绝、高基数退化、内存压力和写入失败指标；TTL 不是缺少基数保护的替代品。
+- 测试用内存实现必须有固定最大条目数和到期清理；建议初始上限 10000 个热质量 key，达到上限时拒绝创建新的细分 key 并退化到已有协议级桶，不能无界增长。
+- Redis 必须记录 key 创建拒绝、高基数退化、内存压力和写入失败指标；TTL 不是缺少基数保护的替代品。
 
 ### 5.2 作用域
 
@@ -360,7 +350,6 @@ spend 1 credit = 1 same_tier_exploration assignment
 
 | 作用域 | 典型故障 | 电路范围 |
 | --- | --- | --- |
-| `key` | 本地 Key 解密 / 装配失败，或用户显式高级策略指定 Key 动作 | 当前 `keyFingerprint` |
 | `protocol_model` | 当前请求形态发生 transport、timeout、读取中断或未完成响应 | `accountRuntimeKey + protocolProfile + requestLane + modelFamily` |
 | `account` | 多个独立 `protocol_model` 作用域均发生本地可验证失败，或用户显式高级策略指定账号动作 | `accountRuntimeKey`，跨请求、IP、会话和路由实例共享 |
 | `upstream_bucket` | 多个不同账号在同一 Base URL / provider 出现 transport、timeout 或读取中断 | 复用现有上游桶健康作用域 |
@@ -461,7 +450,7 @@ effectiveReliability = 0.5 + (reliability - 0.5) * confidence
 
 ### 5.6 同层排序键契约（缓存率感知）
 
-同层（tier）内候选先按**统一硬分区**（C308-2，2026-12-06）分组，再在桶内使用排序键；分区优先于任何质量/缓存率/速度比较：
+同层（tier）内候选先按**统一硬分区**分组，再在桶内使用排序键；分区优先于任何质量/缓存率/速度比较：
 
 ```text
 层内桶序：正常 → 单一不良标记（回避或降级）→ 双重不良标记 → 硬忙
@@ -480,8 +469,8 @@ effectiveReliability = 0.5 + (reliability - 0.5) * confidence
 
 - **速度合格集**：以层内最快 EWMA 为基准，速度差在生效窗口 W（`max(k × vBase, floorMs)`，override 毫秒值 > 0 时为 overrideMs）内且 EWMA 不超过模式 ceiling（成本优先 10_000ms / 速度优先 5_000ms）的候选为合格集成员，排在不合格集之前；EWMA 未知的候选恒合格，不因缺速度样本受罚，ceiling 亦不约束 EWMA 未知者。
 - **缓存率档位**：仅当本层存在有效缓存数据（滚动 24 小时**有效分母** ≥ 10 万 token；有效分母按候选协议族归一——OpenAI 系/Gemini 为 `input`，Anthropic 原生 Messages 为 `input + read + write`。已含缓存口径另要求 `cache_read <= input`，Anthropic 口径不判该异常）时启用，按 `floor(缓存率 / 模式档宽)`（成本优先 20pp / 速度优先 10pp，档位上限分别为 5 / 10）量化档降序；无有效数据的候选使用哨兵档位确定性排后，不解释为 0%。本层全无有效数据时该键整体关闭。
-- **物化速度键**：先按信号类型（EWMA 已知 -> 仅 P95 -> 无信号）排序，同类型内只比较同量纲值。**P95 的角色变化**：P95 直方图桶索引只在 EWMA 平局或 P95-only 候选之间做同量纲次级比较，绝不与 EWMA 毫秒互算，也不参与速度合格集的窗口 / ceiling 判定。EWMA 完全平局且仅一方有 P95 桶时，有桶者在前、缺桶排后（总序，2026-12-15 调度旧号 T366），不依赖稳定序兜底。
-- **高并发分组（已退役）**：`HighConcurrencyQueue` 与等待后的 `ReorderOnly` 纯排序已随 2026-11-09 普通分组调度策略收敛删除（[普通分组可选调度策略设计](普通分组可选调度策略设计.md) §3.4）；普通分组只经过一次 `Affinity.OrderAsync` 排序，不再有“排队后重排”路径。
+- **物化速度键**：先按信号类型（EWMA 已知 -> 仅 P95 -> 无信号）排序，同类型内只比较同量纲值。P95 直方图桶索引只在 EWMA 平局或 P95-only 候选之间做同量纲次级比较，绝不与 EWMA 毫秒互算，也不参与速度合格集的窗口 / ceiling 判定。EWMA 完全平局且仅一方有 P95 桶时，有桶者在前、缺桶排后，不依赖稳定序兜底。
+- **普通分组**只经过一次 `Affinity.OrderAsync` 排序，不做排队后重排，见[普通分组可选调度策略设计](普通分组可选调度策略设计.md) §3.4。
 - **媒体 lane 豁免不变**：热质量层对媒体 lane 的豁免继续生效，缓存率维度不作用于音频 / 视频请求。
 
 完整键定义、量化取舍与失效语义见 [缓存率感知调度与用量缓存率展示设计](缓存率感知调度与用量缓存率展示设计.md)。
@@ -506,7 +495,7 @@ effectiveReliability = 0.5 + (reliability - 0.5) * confidence
 完整 framing 只证明传输已经完成，不证明业务成功，也不证明账户、Key、模型或供应商死亡。未命中用户显式高级规则时：
 
 - 通用客户端的完整 `2xx`、JSON `error` 字段、普通事件 `data.error` 和任意完成值保持正文透明，不按字段自动切号；
-- 安全文本推理端点的完整非 `2xx` 可以只按 `response.ok` 作为 opaque 请求级失败，在本请求内唯一轮换 Key / 账户；不得读取状态码或正文决定动作；
+- 安全文本推理端点的完整非 `2xx` 可以只按 `response.ok` 作为 opaque 请求级失败，在本请求内切换到未尝试的账户；不得读取状态码或正文决定动作；
 - 图片、音频、文件、资源创建、后台任务、hosted tool 和其他副作用 POST 与普通文本共用上述候选切换路径；
 - 完整 framing 不写 Key、`protocol_model` 或 account 语义状态；传输电路可以清除本次传输怀疑，但不能清除用户策略状态；
 - 只有协议验证成功才累计正向热质量并恢复 Key；完整非 `2xx`、`2xx-invalid-body` 和 opaque 错误终态对共享热质量保持中性；
@@ -518,22 +507,19 @@ effectiveReliability = 0.5 + (reliability - 0.5) * confidence
 
 只有账户所有者在前端高级设置中显式配置账户错误处理策略或响应检查策略时，状态码、响应头、错误码、正文、JSON 路径、SSE 事件或完成状态才可以作为该规则的输入。
 
-- 系统只执行规则匹配后用户明确选择的 `retry_next`、Key 避让、账号 TTL 避让、`temporary_unavailable`、`rate_limited`、`error` 或其他已声明动作。
-- 规则必须明确适用的客户端画像、协议、账号 / Key 作用域和动作；未配置的响应保持完全不透明。
+- 系统只执行规则匹配后用户明确选择的 `retry_next`、账号 TTL 避让、`temporary_unavailable`、`rate_limited`、`error` 或其他已声明动作。
+- 规则必须明确适用的客户端画像、协议、账号 作用域和动作；未配置的响应保持完全不透明。
 - 用户规则命中产生的短电路事件标记 `source = explicit_policy`，与系统自动 transport 事件分开统计。
 - 用户显式 TTL 和持久状态只能按配置到期、后台复测或人工操作恢复；自动 transport 成功不能提前解除。
 
 统一终态裁决顺序为：客户端取消或结论未知；用户显式高级规则动作；未命中规则的 transport 完整；形成完整响应前的本地失败。系统先以 `attemptId` 原子创建唯一 `attempt-terminal` 记录，选定其中一个分支；热质量、电路和使用记录再以同一 `terminalOutcomeId` 幂等投影，不要求跨多个 Redis key 做脆弱的伪事务。显式失败动作优先于“传输完整”，因此不会先进入 `RECOVERING` 再被同一结果重新打开；未配置规则时则绝不能跳过“完整响应透明”边界。
 
-### 6.4 多 API Key
+### 6.4 账户凭据与失败归因
 
-- 系统自动机制不能因为完整响应中的状态码、错误码、错误类型或正文把当前 Key 写入共享避让；安全文本推理端点可以仅按 opaque 非 `2xx` 在本请求内排除该 Key。
-- selected Key 在本地解密、装配或读取运行态时失败，可以建立 Key 级本地电路并尝试账户内下一个可执行 Key。
+- 每个账户只使用[唯一上游 Key](AI账户多key退役与批量多账户创建设计.md)。未命中显式规则或受控继承策略时，完整非 `2xx` 只在当前请求内排除候选，不因状态码或正文写入共享避让。
 - transport、timeout 或读取中断默认进入当前 `protocol_model` 或 `upstream_bucket` 作用域，不因使用了某个 Key 就自动归咎该 Key。
-- 只有用户显式高级策略指定 Key 动作时，才允许根据上游响应内容建立 Key 电路。
-- 本请求按池顺序唯一尝试全部当前可执行 Key，不以固定两个 Key 截断；跨账户重复物理凭据只发送一次，整个请求最多 64 次真实上游 attempt。真实池穷尽、64 次安全截断和墙钟截断必须区分，均不得推进账户死亡。
-- 所有 Key 都因本地可验证原因不可执行，或用户显式策略指定账号级动作时，才推进账户级电路。
-- Key、`protocol_model` 和账户电路都使用 generation 与租约，旧结果不能覆盖新配置或新凭据状态。
+- 跨账户重复物理凭据只发送一次，整个请求最多 64 次真实上游 attempt。真实候选穷尽、64 次安全截断和墙钟截断必须区分，均不得推进账户死亡。
+- `protocol_model` 和账户电路都使用 generation 与租约，旧结果不能覆盖新配置或新凭据状态。
 
 ## 7. 账户电路状态机
 
@@ -563,11 +549,11 @@ stateDiagram-v2
 
 `framing_complete_neutral` 只证明当前传输 framing 已完成，可按匹配 generation 清理轻量 transport 怀疑；它不是账户或 Key 的业务成功证据。只有探针形成匹配 provenance 的 `complete_success`，或父 account 达到通用协议成功阈值，才算对应账户级业务恢复。仅收到响应头、首字节、部分 token、心跳，或请求被客户端取消，都不能关闭电路。
 
-`OPEN` 到期后的 `HALF_OPEN` 探测不由 jobs 独占（C308-5，2026-12-06）：gateway 派发路径在 `PrepareAttempt` 读到 `OPEN` 且 `retryAt` 已到期时，直接调用与 jobs 相同的 `acquire_canary` CAS 取得 probe lease；只有一个并发请求成为探针，其余请求继续排除并换号。`account-circuit-recovery` 仍是后台主动恢复的主驱动，但它被 disabled 时，真实流量仍能把 `OPEN → HALF_OPEN → RECOVERING` 推进，不会永久冻结；jobs `/health` 同时暴露 `degraded=true` 与 `degradedReasons`，保留 `ready` 的既有编排语义。租约 acquire 与 complete 必须使用不同 `transitionId`（completion 使用 acquisition id 加稳定后缀）：Lua `replayOrder` 按 `transitionId` 去重，复用 acquisition id 会把 completion 当作幂等重放吞掉，租约永远到不了终态；completion 重试仍按同一后缀保持幂等。活动相位（`OPEN/RECOVERING`）的 `retryAt` 按 30 分钟有界窗口自愈：读路径 `normalize` 对缺失 `retryAt/openedAt` 的活动态按 `now` 纠正，对超远 `retryAt` 截断到锚点加窗口；该窗口覆盖正常退避阶梯（gateway 60s、控制面 15min 加 jitter），只防脏数据或时钟漂移把状态永久钉死，不改变正常退避语义。
+`OPEN` 到期后的 `HALF_OPEN` 探测不由 jobs 独占：gateway 派发路径在 `PrepareAttempt` 读到 `OPEN` 且 `retryAt` 已到期时，直接调用与 jobs 相同的 `acquire_canary` CAS 取得 probe lease；只有一个并发请求成为探针，其余请求继续排除并换号。`account-circuit-recovery` 仍是后台主动恢复的主驱动，但它被 disabled 时，真实流量仍能把 `OPEN → HALF_OPEN → RECOVERING` 推进，不会永久冻结；jobs `/health` 同时暴露 `degraded=true` 与 `degradedReasons`，保留 `ready` 的既有编排语义。租约 acquire 与 complete 必须使用不同 `transitionId`（completion 使用 acquisition id 加稳定后缀）：Lua `replayOrder` 按 `transitionId` 去重，复用 acquisition id 会把 completion 当作幂等重放吞掉，租约永远到不了终态；completion 重试仍按同一后缀保持幂等。活动相位（`OPEN/RECOVERING`）的 `retryAt` 按 30 分钟有界窗口自愈：读路径 `normalize` 对缺失 `retryAt/openedAt` 的活动态按 `now` 纠正，对超远 `retryAt` 截断到锚点加窗口；该窗口覆盖正常退避阶梯（gateway 60s、控制面 15min 加 jitter），只防脏数据或时钟漂移把状态永久钉死，不改变正常退避语义。
 
 `RECOVERING` 不允许普通请求无租约进入。每次只能有一个匹配当前 generation 的 recovery canary lease；canary 形成完整 transport framing 后原子递增 `recoveringSuccesses`，等待建议 3 秒恢复间隔后再允许下一个独立 lease。连续 3 个不同 lease 形成完整 framing 才关闭自动 transport circuit。这里的 `CLOSED` 只表示 transport 怀疑解除；若结果只是 `framing_complete_neutral`，仍不得恢复账户 / Key 业务运行态或持久状态，业务恢复继续要求匹配 provenance 的 `complete_success`。任意本地可验证 transport 失败或用户显式策略失败动作立即进入 `OPEN` 并增加退避；取消、没有形成真实 attempt 或旧 generation 结果只释放租约，不计成功或失败。后台恢复探针和受控真实请求都必须先取得该 lease，且恢复探针不进入业务热质量统计。
 
-派发引擎在候选循环经 `PrepareAttempt` 取得的确认句柄（SUSPECT 确认租约；非 `CLOSED` 账户在 `PrepareAttempt` 直接阻断、不产生句柄，`HALF_OPEN` 探测由链面独立 probe lease 管理）未随结果转出时——候选在并发槽拒绝、RPM 槽内拒绝、请求级去重、派发前锁行读失败、请求取消等未真实出站出口被跳过（原枚举中的「Key 池不可用」出口已随 2026-12-10 多 key 退役消失），或单候选处理以错误终态返回——引擎必须在候选处理结束按 `unknown` 中性结算该句柄并立即释放租约（BUG-0379，2026-12-06 补）。结算实现是「首个终态拥有租约」的幂等语义：重复或并发的结算调用只产生一次终态并返回同一结果，不清除失败证据、不推进相位；与既有失败响应臂同语义，`unknown` 结算会推进退避尝试计数并设置 `retryAtMs`（属于租约归还的一部分，不是新的失败证据）。句柄已被准入互斥等既有显式结算点结算时，兜底结算自然退化为幂等回读。已选中候选的句柄所有权随 `UpstreamDispatchResult` 转出，由链面 post-verdict 按实际结局分类结算，引擎不得提前结算。未派发出口不结算会让确认租约悬挂整个租约期（约 30 分钟），期间同 scope 后续请求只能取得 observer 句柄，SUSPECT 无法按真实确认探测升级 `OPEN`。
+派发引擎在候选循环经 `PrepareAttempt` 取得的确认句柄（SUSPECT 确认租约；非 `CLOSED` 账户在 `PrepareAttempt` 直接阻断、不产生句柄，`HALF_OPEN` 探测由链面独立 probe lease 管理）未随结果转出时——候选在并发槽拒绝、RPM 槽内拒绝、请求级去重、派发前锁行读失败、请求取消等未真实出站出口被跳过，或单候选处理以错误终态返回——引擎必须在候选处理结束按 `unknown` 中性结算该句柄并立即释放租约。结算实现是「首个终态拥有租约」的幂等语义：重复或并发的结算调用只产生一次终态并返回同一结果，不清除失败证据、不推进相位；与既有失败响应臂同语义，`unknown` 结算会推进退避尝试计数并设置 `retryAtMs`（属于租约归还的一部分，不是新的失败证据）。句柄已被准入互斥等既有显式结算点结算时，兜底结算自然退化为幂等回读。已选中候选的句柄所有权随 `UpstreamDispatchResult` 转出，由链面 post-verdict 按实际结局分类结算，引擎不得提前结算。未派发出口不结算会让确认租约悬挂整个租约期（约 30 分钟），期间同 scope 后续请求只能取得 observer 句柄，SUSPECT 无法按真实确认探测升级 `OPEN`。
 
 ### 7.2 Redis 状态
 
@@ -575,7 +561,6 @@ stateDiagram-v2
 
 ```text
 gateway-circuit:v1:account:{accountRuntimeKey}
-gateway-circuit:v1:key:{accountRuntimeKey}:{keyFingerprint}
 gateway-circuit:v1:protocol-model:{accountRuntimeKey}:{protocolProfile}:{requestLane}:{modelFamily}
 gateway-policy-block:v1:{policyScope}
 gateway-hot-quality:v1:{qualityScope}
@@ -671,43 +656,31 @@ confirmation、half-open 和 recovery canary 的初始租约必须一次覆盖�
 
 热质量桶可以完全易失；但 `CLOSED` 以外的活动 circuit incident、最新 `dispatchRevision` watermark 与关闭 tombstone 属于可重建控制事实。
 
-- performance：状态转换必须经可靠队列写入最小持久 incident ledger；Redis 启动后按有界分页从 ledger 重建。已完成权威投影的账户立即恢复正常状态判断；尚未确认的账户通过一次按账户权威查询渐进恢复其父 incident、最多 64 个活动/恢复必需子 incident、当前 revision 和 `CLOSED` ledger。只有该账户仍无法确认的作用域返回 `temporarily_blocked(reason=runtime_state_rebuilding)`，不得把未确认伪装成健康，也不得连带阻塞其他已确认账户。
-- readiness 判定（BUG-0359，2026-11-08 补）：`IsRuntimeStateReady` / `EnsureRuntimeStateReady` 只表达“该账户的 circuit 运行态是否已按权威事实完成重建”。运行态已重建的账户不得因持久化写积压（`persistenceFailures`）继续被判为 `runtime_state_rebuilding`；账本写失败按有界重试与告警处理，属于写侧可见性滞后，不参与 readiness 判定，更不得永久阻断派发（交接不变量 7：不能让账户永久死亡）。冷启动全量重建未完成、按账户权威查询失败或查不到可用事实时仍 fail-closed；运行态本身仍是派发决策的事实源。
-- generation 重建（BUG-0359，2026-11-08 补）：Redis 运行态条目过期/丢失后，若控制面仍有该 scope 的 `CLOSED` tombstone 或非终态 incident，新状态转换必须以墓碑 `generation + 1` 作为起点，不得从 1 重计。gateway `Bridge` 在 CAS `cas_conflict` 且墓碑 generation 不低于待写状态时执行 rebase（保留当前 `dispatchRevision`、续用墓碑 ledger revision），成功后把 rebase 后的状态写回运行态。该 rebase 必须由能把新 generation 写回运行态的写方执行；不持有运行态写面的 ledger 消费者（jobs `CircuitIncidentProjector`）不得单独 rebase，避免账本 generation 与运行态漂移——其待重放 mutation 由下一轮运行态扫描产生的新 generation mutation 按 scopeKey 覆盖收敛。控制面 CAS 的 generation 栅栏本身不放宽，旧世代迟到写仍被拒绝。
-- standalone：进程重启同样从业务库 / 本地 ledger 有界重建，并使用相同的按账户渐进恢复与局部阻断语义；全量分页未完成不等于全站不可用。
+- 状态转换必须经可靠队列写入最小持久 incident ledger；Redis 启动后按有界分页从 ledger 重建。已完成权威投影的账户立即恢复正常状态判断；尚未确认的账户通过一次按账户权威查询渐进恢复其父 incident、最多 64 个活动/恢复必需子 incident、当前 revision 和 `CLOSED` ledger。只有该账户仍无法确认的作用域返回 `temporarily_blocked(reason=runtime_state_rebuilding)`，不得把未确认伪装成健康，也不得连带阻塞其他已确认账户。
+- readiness 判定：`IsRuntimeStateReady` / `EnsureRuntimeStateReady` 只表达“该账户的 circuit 运行态是否已按权威事实完成重建”。运行态已重建的账户不得因持久化写积压（`persistenceFailures`）继续被判为 `runtime_state_rebuilding`；账本写失败按有界重试与告警处理，属于写侧可见性滞后，不参与 readiness 判定，更不得永久阻断派发（交接不变量 7：不能让账户永久死亡）。冷启动全量重建未完成、按账户权威查询失败或查不到可用事实时仍 fail-closed；运行态本身仍是派发决策的事实源。
+- generation 重建：Redis 运行态条目过期/丢失后，若控制面仍有该 scope 的 `CLOSED` tombstone 或非终态 incident，新状态转换必须以墓碑 `generation + 1` 作为起点，不得从 1 重计。gateway `Bridge` 在 CAS `cas_conflict` 且墓碑 generation 不低于待写状态时执行 rebase（保留当前 `dispatchRevision`、续用墓碑 ledger revision），成功后把 rebase 后的状态写回运行态。该 rebase 必须由能把新 generation 写回运行态的写方执行；不持有运行态写面的 ledger 消费者（jobs `CircuitIncidentProjector`）不得单独 rebase，避免账本 generation 与运行态漂移——其待重放 mutation 由下一轮运行态扫描产生的新 generation mutation 按 scopeKey 覆盖收敛。控制面 CAS 的 generation 栅栏本身不放宽，旧世代迟到写仍被拒绝。
 - 若产品明确接受 Redis 丢失后 fail-open，必须删除“活动状态不得因过期恢复”的保证，并写入告警与验收；本文默认不接受。
-- Go 装配事实（BUG-0295 修复后，2026-10-08）：主链（gateway）的每次状态转换经 `gatewaycircuit.Bridge` CAS 写 ledger + outbox，`ServiceOptions` 挂 `IsRuntimeStateReady` / `EnsureRuntimeStateReady` 实现按账户渐进恢复（业务库 owner gate 未就绪时不装配，保持恒就绪的既有行为）；jobs 侧 `account-circuit-recovery` 的后台恢复/退避转换经 `CircuitIncidentProjector` 以同契约 CAS 投影回 ledger（冲突回填重试、终态丢弃、pending 随每轮扫描重放），`account-circuit-control-plane-maintenance` 追加孤儿结清扫描——ledger 非终态行在运行态缺键、无活跃租约、非交接态（`PERSISTING`/`SHADOWED_BY_PERSISTENT`）、超宽限期且冲突复查未被复开时才结清为 `CLOSED`（对齐本节"缺失 key 按 CLOSED 处理"守卫）；T183（2026-11-28，BUG-0359 P2）起补第三类滞后结清臂——结清 CAS 返回 `stale_dispatch_revision`（行 DR 落后账户当前世代）时，若落后幅度严格超过 `DefaultOrphanStaleDispatchLagThreshold=2`（lag=1 是「账户行已 bump、携带新 DR 的 incident CAS 在途」的正常瞬时窗口，跨 ≥3 个派发世代仍未对齐叠加缺键与宽限期满才算滞留；生产样本 RECOVERING DR29 vs 账户 DR33），则把行 rebase 到账户当前 dispatch_revision 按 `CLOSED` 结清（事实字段照抄、tombstone 保留窗与正常臂一致、dedupe 幂等键 `orphan-close-stale:` 前缀、结清前与冲突重试均复查运行态复开；结果计数 `staleSettled` 进任务日志），随后由 Cleanup 按既有 CLOSED 臂删除到期墓碑；阈值内或账户行缺失仍按既有 `staleSkipped` 终态丢弃，并执行修复性清理——T87r（2026-11-01）起为 `circuitstore.ControlPlaneRepo.Cleanup` 单事务三臂：`CLOSED` 保留期到期且投影水位覆盖、无未 dispatched outbox 的 incident 行，账户行缺失/软删的孤儿 incident 行（BUG-0295 遗留项②），以及 acknowledged_at_ms 超过 24 小时保留期（`circuitDispatchedOutboxRetentionMS`）的 dispatched outbox 行（不做 event_type 过滤，deep-dive DD6-S4 语义：dispatch 持久事实在 `accounts.dispatch_revision`，同 tid 重试由 CAS stale 臂与 T87 冲突重置吸收）；清理职责同日自 gateway 写侧收归本任务，gateway `circuitcontrolplane.Store.Cleanup` 因自交付起无生产 caller（dispatched 行曾因此永生无界累积）已删除，gateway 侧不得重复建设第二份清理实现。CAS 入参 attempt 时间戳为纯 optional（对齐 Node），不与租约耦合。
-- J3b 独立键空间 GC 契约（BUG-0306，2026-10-11）：`account-circuit` 运行态索引的 `closed`/`due` 是 `states`/`escalation` 的派生投影。**过期 CLOSED 墓碑的 GC 不得以索引一致性校验为删除前置**——索引映射缺失的过期墓碑按不可投影垃圾直接回收（mutation/escalation 两脚本的 `cleanup_closed` 与容量驱逐臂），索引映射存在但内容不一致仍响亮失败；索引重建（`begin`）必须以 `states` 为准清扫 `closed`/`due` 中无来源成员，否则重建留下的孤儿会让 GC 永久失败、所有 mutation 被拒（2026-10-10 生产模型检测全量秒拒事故的根因，档案 docs/bug/问题-0306）。
-- Outbox 投影隔离（DR-33，2026-11-05）：主运行态（gateway/jobs，`projection_key=account_circuit_runtime_v1`）与 J3b 运行态（gateway J3b projector，`projection_key=account_circuit_runtime_j3b_v1`）使用不同 Redis namespace，同一个事件必须按两个 projection_key 各写一行；两侧消费者只认领自己的键，禁止共享同一行 Claim/Ack。所有写侧（gateway control-plane store、实例开通、批量转移、重置栅栏，jobs J1 投影与 incident CAS）成对写两行；主消费者（jobs control-plane）与 J3b 消费者各自 ack。J3b projector 首次运行只把主投影中尚未 dispatched 的行幂等复制为 J3b 行；已 dispatched 的事件由 J3b 启动基线覆盖，不重放历史（2026-11-06 生产验证：复制已 dispatched 的旧 incident 事件会因 ledger 已清理而无限 release/retry）。清理任务删除 dispatched 行的语义不变。
+- Go 装配事实：主链（gateway）的每次状态转换经 `gatewaycircuit.Bridge` CAS 写 ledger + outbox，`ServiceOptions` 挂 `IsRuntimeStateReady` / `EnsureRuntimeStateReady` 实现按账户渐进恢复（业务库 owner gate 未就绪时不装配，保持恒就绪的既有行为）；jobs 侧 `account-circuit-recovery` 的后台恢复/退避转换经 `CircuitIncidentProjector` 以同契约 CAS 投影回 ledger（冲突回填重试、终态丢弃、pending 随每轮扫描重放），`account-circuit-control-plane-maintenance` 追加孤儿结清扫描——ledger 非终态行在运行态缺键、无活跃租约、非交接态（`PERSISTING`/`SHADOWED_BY_PERSISTENT`）、超宽限期且冲突复查未被复开时才结清为 `CLOSED`（对齐本节"缺失 key 按 CLOSED 处理"守卫）。
+- 滞后结清。结清 CAS 返回 `stale_dispatch_revision`（行 DR 落后账户当前世代）时，若落后幅度严格超过 `DefaultOrphanStaleDispatchLagThreshold=2`（lag=1 是「账户行已 bump、携带新 DR 的 incident CAS 在途」的正常瞬时窗口，跨 ≥3 个派发世代仍未对齐叠加缺键与宽限期满才算滞留），则把行 rebase 到账户当前 dispatch_revision 按 `CLOSED` 结清（事实字段照抄、tombstone 保留窗与正常臂一致、dedupe 幂等键 `orphan-close-stale:` 前缀、结清前与冲突重试均复查运行态复开；结果计数 `staleSettled` 进任务日志），随后由 Cleanup 按既有 CLOSED 臂删除到期墓碑；阈值内或账户行缺失仍按既有 `staleSkipped` 终态丢弃，并执行修复性清理—— `circuitstore.ControlPlaneRepo.Cleanup` 单事务三臂：`CLOSED` 保留期到期且投影水位覆盖、无未 dispatched outbox 的 incident 行，账户行缺失/软删的孤儿 incident 行，以及 acknowledged_at_ms 超过 24 小时保留期（`circuitDispatchedOutboxRetentionMS`）的 dispatched outbox 行（不做 event_type 过滤，dispatch 持久事实在 `accounts.dispatch_revision`，同 tid 重试由 CAS stale 臂与 冲突重置吸收）。gateway 不重复清理。CAS 入参 attempt 时间戳为纯 optional，不与租约耦合。
+- J3b 独立键空间 GC 契约：`account-circuit` 运行态索引的 `closed`/`due` 是 `states`/`escalation` 的派生投影。**过期 CLOSED 墓碑的 GC 不得以索引一致性校验为删除前置**——索引映射缺失的过期墓碑按不可投影垃圾直接回收（mutation/escalation 两脚本的 `cleanup_closed` 与容量驱逐臂），索引映射存在但内容不一致仍响亮失败；索引重建（`begin`）必须以 `states` 为准清扫 `closed`/`due` 中无来源成员，否则重建留下的孤儿会让 GC 永久失败、所有 mutation 被拒。
+- Outbox 投影隔离：主运行态（gateway/jobs，`projection_key=account_circuit_runtime_v1`）与 J3b 运行态（gateway J3b projector，`projection_key=account_circuit_runtime_j3b_v1`）使用不同 Redis namespace，同一个事件必须按两个 projection_key 各写一行；两侧消费者只认领自己的键，禁止共享同一行 Claim/Ack。所有写侧（gateway control-plane store、实例开通、批量转移、重置栅栏，jobs J1 投影与 incident CAS）成对写两行；主消费者（jobs control-plane）与 J3b 消费者各自 ack。J3b projector 首次运行只把主投影中尚未 dispatched 的行幂等复制为 J3b 行；已 dispatched 的事件由 J3b 启动基线覆盖，不重放历史。清理任务删除 dispatched 行的语义不变。
 
 jobs 的 `account-circuit-recovery` 以领取请求时确定的 `leaseUntilMs` 为同一次恢复的截止时间；领取和目标解析消耗的时间均计入租期，解析及探针共用剩余租期的截止信号。目标解析结束时租约已到期则不发起上游探测；解析或探针超时均先取消探测工作，再用原任务上下文按 `unknown` 中性结算，租约和结果仍受既有 CAS 围栏约束。任务自身取消继续作为取消错误处理。
 
-### 7.6 本地单机形态恢复驱动（gateway 进程内，2026-10-08）
+### 7.6 后台恢复与派发兜底
 
-§7.4 的生命周期闭环依赖一个后台恢复驱动按期推进到期状态（确认/金丝雀/退避）。在 Redis 共享运行态形态下该职责归 jobs 的 `account-circuit-recovery` 任务族；**历史截面（SQLite 模式，已于 2026-10-25 退役）**：本地单机形态（SQLite + 无 Redis，memory 运行态）下该任务族 fail-closed disabled，而熔断运行态是 gateway 进程内事实——若 gateway 内无替补驱动，账户熔断后永久冻结直到进程重启（PLAN-20261008T113056000Z（已清理，git 历史可溯） 修复的缺口）。现行 Redis 为必填，后台恢复驱动由 jobs 任务族承载；gateway 不装配后台恢复组件，但请求热路径在 `OPEN` 到期时按 §7.1 取得 canary 租约兜底（C308-5），任务被 disabled 时由 `/health` 的 `degraded` 暴露降级。
+Redis 共享运行态下，jobs 的 `account-circuit-recovery` 负责确认、金丝雀探测和退避。gateway 不装配后台恢复组件，但请求热路径在 `OPEN` 到期后可按 §7.1 取得 canary 租约兜底。任务禁用时由 `/health` 的 `degraded` 暴露降级。
 
-形态归属裁决：**谁拥有运行态，谁负责恢复**。运行态在 memory 驱动（`JUHE_AI_RUNTIME_STATE_DRIVER != "redis"`，即 runtime mode 自动推断的 standalone 默认形态）下归 gateway 进程所有，恢复驱动随 gateway 进程装配（supervisor 组件 `account-circuit-recovery`）；redis 驱动下运行态共享，恢复仍归 jobs，gateway 不装配——同进程不会出现双驱动重复探针（store 级 lease/generation/revision CAS 围栏兜底单 winner，但职责单一化）。这是运行态归属决定的依赖门禁，不是功能开关，无任何配置项。
+1. 调度：节拍和初始延迟均为 5s，启用 `PassiveJitter`。
+2. 扫描与围栏：每轮 `ListDue`（batch 200，租约互斥/generation/revision CAS）；相位过滤仅 `SUSPECT/OPEN/RECOVERING`；`SUSPECT` 取确认租约、`OPEN/RECOVERING` 取金丝雀租约，租约 180s；目标 `dispatchRevision` 漂移时 `ReplaceDispatchRevision` 后按 fenced 跳过；探针超出租约 deadline 按 unknown 中性结算。
+3. 探针契约：identity 解析（`id` / `id:authorized:sys:group:authz`）→ `proberepo.LoadAccountForTest` → authorized 取 identity 的 group/system → `LoadAccountForGroup`（ignoreAvailability）→ 候选 `dispatchRevision > 0` 围栏 → limited 诊断（`TrafficSource: "runtime_recovery_probe"`、`Full: false`、protocol_model scope 钉 `modelBucket` 保证"探测模型 == 熔断模型"，解析不到回退账户健康检查模型）→ `TransportProbeOutcomeFromResult` 分类（401/403 → `credential_rejected` 不推进恢复走 transport_failure 臂，防 401 自愈振荡）。
+4. 结算语义：`framing_complete` 确认成功直接 `CLOSED`、金丝雀累计 `RecoverySuccessCount` 到阈值 3 关闭；`transport_incomplete` / `credential_rejected` 走 `transport_failure` 臂（确认失败计证据、金丝雀重新 OPEN + 退避升级）；`unknown` 中性回原相位；fencing 跳过不结算。
 
-契约（gateway 侧 `gatewaycircuit.RecoveryService`，与 jobs `opsjobs.CircuitRecoveryService` 逐段对照成对维护，上游同为 Node `account-circuit-recovery.service.ts`）：
+#### 7.6.1 精确模型能力恢复
 
-1. 调度：节拍 5s + 初始延迟 5s，均带 PassiveJitter（对齐 jobs jobregistry 的 `account-circuit-recovery` 条目；抖动用 shared `schedulejitter`）；每轮 `WithTimeout`（覆盖单轮最坏探针租约 180s），单轮失败仅告警不中断，组件只在进程 ctx 取消时退出。
-2. 扫描与围栏：每轮 `ListDue`（batch 200，租约互斥/generation/revision CAS 与 jobs 完全一致）；相位过滤仅 `SUSPECT/OPEN/RECOVERING`；`SUSPECT` 取确认租约、`OPEN/RECOVERING` 取金丝雀租约，租约 180s；目标 `dispatchRevision` 漂移时 `ReplaceDispatchRevision` 后按 fenced 跳过；探针超出租约 deadline 按 unknown 中性结算。
-3. 探针契约（与 jobs `worker_circuit_jobs.go` 适配层同构）：identity 解析（`id` / `id:authorized:sys:group:authz`）→ `proberepo.LoadAccountForTest` → authorized 取 identity 的 group/system → `LoadAccountForGroup`（ignoreAvailability）→ 候选 `dispatchRevision > 0` 围栏 → limited 诊断（`TrafficSource: "runtime_recovery_probe"`、`Full: false`、protocol_model scope 钉 `modelBucket` 保证"探测模型 == 熔断模型"，解析不到回退账户健康检查模型）→ `TransportProbeOutcomeFromResult` 分类（401/403 → `credential_rejected` 不推进恢复走 transport_failure 臂，防 401 自愈振荡；与 jobs 同一用户裁决）。
-4. 结算语义与 jobs 逐项一致：`framing_complete` 确认成功直接 `CLOSED`、金丝雀累计 `RecoverySuccessCount` 到阈值 3 关闭；`transport_incomplete` / `credential_rejected` 走 `transport_failure` 臂（确认失败计证据、金丝雀重新 OPEN + 退避升级）；`unknown` 中性回原相位；fencing 跳过不结算。
-5. 投影：sweep 的每次 store mutation 以 `MutationEvent` 形状交给主链既有 persist hook（`Bridge.Observe` 包装，§7.5 Go 装配事实段）——恢复转换与请求热路径转换投影同一条 ledger 管道，管理页 circuitSummary 可见推进；owner gate 未就绪（hook 为 nil）时 sweep 照常推进运行态，仅 ledger 展示滞后，不 fail。
-6. 与 BUG-0295 渐进恢复的互补关系：BUG-0295 修的是"进程重启后 ledger → 运行态的重建与懒恢复"（恢复的起点），本节修的是"运行期内到期状态无人推进"（恢复的过程）；两者叠加后本地单机形态的熔断生命周期与 Redis 形态等价闭环。
+jobs `keymodelrecovery` 负责共享的 key-model 状态，独立于账户电路。扫描间隔 1s，探针租约 45s、每 10s 续租，探针超时 30s 按 `unknown` 结算。连续 3 次恢复成功才关闭电路。
 
-#### 7.6.1 key-model 能力熔断记忆恢复驱动（gateway 进程内，PLAN-20261008T113056000Z（已清理，git 历史可溯） 根治阶段，2026-10-08）
-
-key-model 能力熔断记忆（单进程内 `(凭据来源账户, Key 指纹, 客户端模型, 上游模型, 端点形态)` 维度的前台准入短电路，D-133/BUG-0175 引入，状态机契约见 `gatewayaccounteffects` 包注释）在 memory 运行态形态下曾有同族缺口：`KeyModelMemoryRecoveryRunner` 已实现但无装配点，且 dispatch 的 Prepare 调用不登记 `RecoveryTarget`——恢复 runner 扫描到到期状态时因 target 缺失直接跳过（空转）。根治阶段补齐三件事：
-
-1. **Target 登记链**：dispatch Prepare（`gatewaydispatch/dispatchsingle.go`）构造 `RecoveryTarget{AccountID, GroupID, SystemAccountID}` 随失败 intent 写入 memory store 的 `recoveryTargets`（`RecordFailure` → `normalizeRecoveryTarget` 三字段非空强制）。字段语义对照 Node `recoveryTarget(route)`（key-model-attempt.ts:230-237）：`GroupID`/`SystemAccountID` 取**请求上下文**（Go 侧 `GatewayFailureUsageContext.GroupID/SystemAccountID`，即 Node `getRequestContext()` 的请求解析组与系统账户；不是候选账户的 `BoundGroupID`/`SystemAccountID`）；`AccountID` 取路由载体账户 ID（Node `route.accountId` = 候选账户 ID，不是 capability 的 `credentialSourceAccountId`）。任一字段缺失不登记（镜像 Node `undefined`，跳过登记不报错）；登记只发生在非 main-probe、failure budget 可认领的失败结算臂。构造是纯字段读取，热路径无查询。
-2. **恢复驱动装配**：memory 形态（`JUHE_AI_RUNTIME_STATE_DRIVER != "redis"`）装配 supervisor 组件 `key-model-memory-recovery`：节拍 1s（对齐 `KeyModelRecoveryScanIntervalMs`）+ 初始延迟 5s + `schedulejitter` 抖动；每轮 `WithTimeout` 120s（runner 每 Sweep 的选中数受并发上限 32 收敛——batch 128 只约束 ListDue——32 探针并发执行且各受 30s 租约内硬超时，理论最坏约 30s，取 4× 余量覆盖调度毛刺）；单轮失败仅告警，组件只在进程 ctx 取消时退出。runner 内部契约（batch 128 / 并发 32 / 探针租约 45s 每 10s 续 / 探针超时 30s → unknown / 连续 3 次恢复成功 CLOSED）与 Redis 形态共享同一纯状态机。
-3. **探针执行链**（照抄 jobs `internal/keymodelrecovery` 适配契约；探针执行器为下沉共享包 `shared/platform/accounttest/exactkeyprobe`，两侧以包注释互指）：按 `state.CredentialSourceAccountID` 加载窄输入 → 账户行 `dispatch_revision` 与 `state.DispatchRevision` 不匹配（配置已变更）→ unknown 中性；账户加载失败 → unknown 中性；`ProbeExactKeyModel`（钉 `state.KeyFingerprint + state.FinalUpstreamModel + state.UpstreamEndpointMode`，保证"探测路由 == 熔断路由"）outcome 映射与 jobs `defaultProbe` 逐分支一致：`complete_success` → `complete_success`、`probe_task_failure` → `unknown`、其余（framing 中性/上游失败）→ `upstream_not_complete`。凭据密钥与 gateway 进程既有的业务凭据 secret 同源（`JUHE_AI_SECRET`，Key 指纹 HMAC 与 v1 封套同契约）。
-
-窄 InputLoader 职责边界（gateway 自己的单账户窄查询；历史双方言时期为 SQLite/PG 双方言，现行为 PostgreSQL 单形态）：只取账户行凭据（解密 → API Key 重新封套 + HMAC 指纹，经下沉 `DirectInput.ToInput` 原语）+ base_url 解析 + 健康模型映射 + dispatch revision 围栏；**不做 J1 资格守卫**（调度谓词 / `next_health_check_at` / 输入版本 epoch）、**不做配额过滤**——恢复探针场景账户刚在服务流量。账户状态/有效期/冷却 fence/启用绑定由 `ToInput` 固有守卫 fail-closed：输入构造失败 → unknown 中性，不误治愈。已知限制：探针执行器首版仅支持 `api_key` 账户（OAuth 落 `key_model_credential_type_unsupported` → unknown 中性等待自然退避），扩大支持属产品决策另行评估。
-
-双 owner 互斥裁决：redis 驱动下 key-model 运行态经 Redis 共享，恢复职责归 jobs `keymodelrecovery`，gateway 不装配本组件（`RuntimeStateDriver != "redis"` 是运行态归属决定的依赖门禁，非功能开关，无配置项），同进程不会双驱动重复探针。本组件与主链 `account-circuit-recovery`（本节上文）平行，同属 memory 形态的 gateway 进程内恢复族，互不管辖对方的状态面。
+恢复目标按凭据来源账户、上游模型、端点形态和 `dispatchRevision` 校验。账户读取失败或版本不匹配按 `unknown` 处理，不得用其他模型的成功结果恢复。详见 [AI 账户主探测与 Key 模型短屏蔽](AI账户主探测与Key模型短屏蔽修复设计.md)。
 
 `dispatchRevision` 跨 DB 与 Redis 不做伪原子事务，采用 outbox saga：
 
@@ -748,7 +721,7 @@ observedDispatchRevision
 leaseId
 ```
 
-Key circuit 只接受同 Key 的合法共享证据；protocol-model circuit 只接受同协议 / lane / modelFamily 或驱动声明可覆盖该作用域的证据。父 account circuit 关闭不再要求覆盖全部肇事子 scope，而是累计可配置数量的通用协议成功证据，当前默认 3；`requiredRecoveryScopeKeys` 只用于保留有界父子关系、冷重建和子级独立恢复，不能成为“每个子模型必须再次有流量”的关闭门槛。父级关闭后仍 `OPEN / RECOVERING` 的子 scope 继续按自己的 due 主动验证并保持调度阻断。`transportComplete` 只驱动自动短电路；`protocolSuccess` 继续服务父级通用恢复证据、持久健康检查和冷却语义。
+protocol-model circuit 只接受同协议 / lane / modelFamily 或驱动声明可覆盖该作用域的证据。父 account circuit 关闭不再要求覆盖全部肇事子 scope，而是累计可配置数量的通用协议成功证据，当前默认 3；`requiredRecoveryScopeKeys` 只用于保留有界父子关系、冷重建和子级独立恢复，不能成为“每个子模型必须再次有流量”的关闭门槛。父级关闭后仍 `OPEN / RECOVERING` 的子 scope 继续按自己的 due 主动验证并保持调度阻断。`transportComplete` 只驱动自动短电路；`protocolSuccess` 继续服务父级通用恢复证据、持久健康检查和冷却语义。
 
 未知 / 取消 / owner 丢失终态：
 
@@ -778,7 +751,6 @@ Key circuit 只接受同 Key 的合法共享证据；protocol-model circuit 只�
 | --- | --- | --- |
 | 系统自动 transport 失败 | 是，matching-generation 最多一次 | 失败后切号 |
 | 用户显式 `retry_next` | 否 | 直接下一个账号 / Key 范围外切号 |
-| 用户显式 Key 动作 | 否 | 只避让该 Key，尝试同账号未尝试 Key |
 | 用户显式 `cooldown / disable` | 否 | 建立 policy block，立即换号 |
 
 故障响应返回前已经发往该账号的在途请求不能撤回；本设计保证失败被观察后的新请求不再继续灌入。
@@ -812,7 +784,6 @@ modelMatchRank
 attemptedProtocolModelKeys
 attemptedAccountRuntimeKeys
 attemptedPhysicalCredentialKeys
-attemptedKeyFingerprints
 sameAccountRetryTokenBudget
 currentTierKey
 currentTierUniqueAttemptCount
@@ -823,7 +794,7 @@ routeCoordinationBudget
 
 | 预算 | 统一标准 |
 | --- | --- |
-| 普通同账户安全原地重试 | 配置值（默认 3）作为整次请求共享 token；仅限可重放文本请求的主请求已开始、响应头前 transport failure；同账户兄弟 Key 先按请求内池唯一尝试且不消费 token，兄弟 Key 耗尽后才允许重试当前凭据；token 不按账户、Key、分组或 compact 阶段重置 |
+| 普通同账户安全原地重试 | 配置值（默认 3）作为整次请求共享 token；仅限可重放文本请求的主请求已开始、响应头前 transport failure；token 不按账户、Key、分组或 compact 阶段重置 |
 | matching-generation confirmation lease | 每个 incident 同时最多 1 个；与请求级安全原地重试 token 相互独立 |
 | 同优先级层本地可验证失败 | 同层所有唯一候选最多一轮；不设固定 2 账号上限 |
 | 路由首字观测 | `normalRoutingConfig.firstByteDeadlineMs`，仅快速模式使用；默认 30 秒，范围 10–60 秒；到期只形成中性调度结果，不等于 lane hard timeout |
@@ -843,7 +814,7 @@ routeCoordinationBudget
 
 只有快速模式的可重放文本使用首字配置截止：`speed_first` 在截止事件上记录慢样本，是否切号仍由 `slowTriggerCount`、`latency_degraded`、下游提交状态和请求内切号上限裁决。该配置截止不能上报 `timeout_before_complete` transport failure、推进 `SUSPECT/OPEN`、写 Key 失败、降低共享可靠性或投递恢复副作用；只有独立 lane hard timeout 保留这些传输语义。`cost_first`、图片和其他副作用请求不创建该软截止事件。
 
-尝试身份按失败作用域更新：本地 Key 准备失败或用户显式 Key 级动作只加入 `attemptedKeyFingerprints`，允许同一账号尝试另一个未尝试 Key；真实上游 attempt 在派发前登记当前 `attemptedProtocolModelKey / attemptedPhysicalCredentialKey`，保持 model / lane / protocol 隔离并防止重复打入同一凭据；account 电路升级或用户显式 account 级动作加入实例级 `attemptedAccountRuntimeKeys`。完整非 `2xx` 或其他未交付结果会排除本请求当前候选并继续扫描，但不得据此写共享电路、热质量或账户状态。
+尝试身份按失败作用域更新：真实上游 attempt 在派发前登记当前 `attemptedProtocolModelKey / attemptedPhysicalCredentialKey`，保持 model / lane / protocol 隔离并防止重复打入同一凭据；account 电路升级或用户显式 account 级动作加入实例级 `attemptedAccountRuntimeKeys`。完整非 `2xx` 或其他未交付结果会排除本请求当前候选并继续扫描，但不得据此写共享电路、热质量或账户状态。
 
 `routeCoordinationBudget` 是普通模式和快速模式共享的单一账户协调预算，统一累计：故障 attempt 结束后的租约等待、confirmation 结果后的重新选号、优先级层切换和零可派发等待。活跃上游 fetch、快速模式首字观察和响应读取期间暂停；不再存在“故障后切号等待”和“零可派发等待”两套预算。只有快速模式消费首字观测事件，并使用 `slowTriggerCount`、`maxFirstByteRetriesPerRequest` 和未提交安全窗口决定动作；普通模式不创建该事件。账户层或快速模式都不能创建第二个首字或协调等待计时器。
 
@@ -913,7 +884,6 @@ routeCoordinationBudget
 | --- | --- |
 | 显式账户错误策略 | 用户配置优先；可直接 `retry_next / cooldown / disable`，不被自动热质量覆盖 |
 | 响应检查策略 | 只有用户在前端显式配置时才能读取响应语义；其明确 runtime avoidance 高于普通候选排序 |
-| 账户内多 Key 隔离 | （已随 2026-12-10 多 key 退役整体删除，账户凭据恒单 Key）原「仅本地 Key 准备失败或用户显式 Key 动作建立 Key 电路；所有 Key 不可执行才推进账户层」不再适用，Key 级电路随机制消失 |
 | IP 级账号回避 | 继续作为来源局部辅助，不承担全局异常账号保护 |
 | 上游桶健康 | 继续识别 Base URL / provider 公共故障；可独立确认的代理链路建立失败按 T320 归因、不产生上游桶样本，无法证明代理特征的 CONNECT 读写失败/超时等仍按普通 transport 失败识别 |
 | `recovery_wait / precheck_pending` | 继续负责后台确认和持久状态升级；短账户电路先处理秒级止损 |
@@ -925,18 +895,17 @@ routeCoordinationBudget
 
 当前实现把完整非 `2xx` 作为当前候选的 opaque 失败，按 `response.ok=false` 排除当前账户并继续统一调度；禁止从状态码、错误类型、正文或普通事件 payload 推导未配置的共享业务状态。维护时必须同时守住以下边界：
 
-- 未配置用户高级规则时，完整 `2xx` 的 JSON/SSE payload 保持透明；所有端点的完整非 `2xx` 排除当前候选并继续调度，不写账户、IP 避让、热质量失败或上游桶语义状态（原「不写 Key 运行态」随 2026-12-10 多 key 退役失去对象）；候选耗尽后只返回网关统一错误。
+- 未配置用户高级规则时，完整 `2xx` 的 JSON/SSE payload 保持透明；所有端点的完整非 `2xx` 排除当前候选并继续调度，不写账户、IP 避让、热质量失败或上游桶语义状态；候选耗尽后只返回网关统一错误。
 - `system_default` Codex / Gemini CLI 等规则只解释协议声明的结构并渲染客户端结果，不能依据 code/type/message 产生账户状态副作用。
-- （原「同账户多 Key 不因未知错误重试、显式 `retry_next` 兄弟 Key 重放授权」已随 2026-12-10 多 key 退役删除，账户凭据恒单 Key。）
 - 图片与其他副作用 POST 禁止隐式重放；`semanticCommitted=false` 不代表上游未执行或未计费。
 - preparation / dispatch / routes 必须共享显式策略的状态动作与统一切号决策，任何完整非 `2xx` 都不得因为未命中用户策略而停在当前账户。
-- 回归必须同时覆盖“状态码互换不改变共享副作用”“未知 `non-2xx` 排除当前账户并切后备”“用户 `rate_limited/temp_unschedulable/error_disabled` 写状态后仍切后备”“普通 `data.error` 不构成结构失败”“伪造二进制 Content-Type 不跳过 JSON 协议校验”与“语义提交后不拼接第二候选”（原「不轮换兄弟 Key」断言随 2026-12-10 多 key 退役删除）。
+- 回归必须同时覆盖“状态码互换不改变共享副作用”“未知 `non-2xx` 排除当前账户并切后备”“用户 `rate_limited/temp_unschedulable/error_disabled` 写状态后仍切后备”“普通 `data.error` 不构成结构失败”“伪造二进制 Content-Type 不跳过 JSON 协议校验”与“语义提交后不拼接第二候选”。
 
 短账户电路成功恢复不能提前清除用户显式 TTL，也不能直接把持久异常账号改为 `active`。持久状态恢复仍由后台健康检查、冷却复测或人工操作负责。
 
 显式策略与短电路的精确关系：
 
-- `retry_next` 是唯一的同账户兄弟 Key 轮换授权；账户级候选切换不依赖用户规则，完整非 `2xx` 在语义未提交时都按统一路径继续。规则命中后可以按用户显式选择建立易失短电路，避免其他请求继续灌入；已提交响应不得因该动作再次执行，未配置规则的完整响应也不得建立共享短电路。
+- `retry_next` 只切账户；账户级候选切换不依赖用户规则，完整非 `2xx` 在语义未提交时都按统一路径继续。规则命中后可以按用户显式选择建立易失短电路，避免其他请求继续灌入；已提交响应不得因该动作再次执行，未配置规则的完整响应也不得建立共享短电路。
 - `cooldown / disable` 由显式策略推进持久状态，账户短电路只承担状态写回完成前的即时止损，不能覆盖或撤销持久动作。
 - 显式策略 TTL 未到期时，短电路 canary 或普通成功不能提前解除该 TTL。
 - 所有路由模式都可以消费 Key / protocol-model / account 电路给出的账户可执行性，但只能在路由已选目标内过滤候选。weighted、round-robin、failover 和超级分组目标仍由各自协调器解释 `dispatchable / temporarily_blocked / request_exhausted / hard_exhausted`；账户层不改变路由目标顺序，超级分组成员展开也不把成员提升为路由目标。
@@ -997,7 +966,7 @@ gateway_request_wall_budget_exhausted_total
 gateway_request_wall_handoff_total
 ```
 
-### 14.1 终态记账的执行语义（BUG-0384，2026-12-09 补）
+### 14.1 终态记账的执行语义
 
 热质量终态记账（`RecordTerminal`，含 completed_response / client_canceled / 各失败类终态）属交付后记账：入口统一 `context.WithoutCancel`，客户端断开不再使终态写入失败；attempt 记录（`recordAttemptSafely`）既有 `Background` 口径不变。`terminalOnce` memoize 失败不重放（成功才固化，重试即空操作），入口脱离是唯一有效层级。`gateway_hot_quality_terminal_record_failed` WARN 必须携带 `error` 字段。
 
@@ -1014,8 +983,8 @@ gateway_request_wall_handoff_total
 7. 账号好 10 分钟后突然持续超时：首次响应完成前的本地 timeout 立即建立 `SUSPECT`，不等待 5 分钟质量窗口。
 8. 半开偶尔成功一次后再次失败：先进入 `RECOVERING`，失败立即重开，不能一次成功清空历史。
 9. Redis 双 server 同时抢 confirmation / half-open：同一 generation 只有一个租约成功。
-10. 单 Key 本地解密或装配失败但账户内还有可执行 Key：切 Key，不打开账户电路；任意完整 HTTP 响应都不能触发自动 Key 轮换。
-11. 通用客户端收到完整 `2xx` 或普通 `data.error` payload：不按正文自动切号；各类请求的完整非 `2xx` 都可作为 opaque 请求级失败切后续 Key / 账户，但任何完整响应都不得按状态码或正文写共享电路语义。
+10. 账户使用唯一 Key，任意完整 HTTP 响应均不能触发账户内自动轮换。
+11. 通用客户端收到完整 `2xx` 或普通 `data.error` payload：不按正文自动切号；各类请求的完整非 `2xx` 都可作为 opaque 请求级失败切后续账户，但任何完整响应都不得按状态码或正文写共享电路语义。
 12. 普通模式：健康高优先级账号继续优先，质量只重排同层账号。
 13. 快速模式：已确认慢的超级优先账号被未降级低优先级或备用账号越过；热质量和亲和不能拉回慢账号。
 14. 快速模式首次单次慢但未确认：只记录慢样本，不因本设计新增的热速度信号强制切号。
@@ -1027,7 +996,7 @@ gateway_request_wall_handoff_total
 20. 普通模式和快速模式均使用同一个 3 秒 `routeCoordinationBudget`：存在可恢复账号时返回 `temporarily_blocked`，仅本请求无未尝试候选时返回 `request_exhausted`；不覆盖共享 `ServerRetryBudget`，后续分组仍由路由协调器决定。
 21. 10 个 P1 同时 `OPEN` 时不重复扫描 P1；到期后同 generation 只允许一个半开租约。
 22. 大量未知模型名统一进入有界 `unknown` 桶；内存 / Redis 高基数保护和退化指标生效。
-23. Redis 不可用：performance 模式记录基础设施故障并保守处理，不回退本机共享假象。
+23. Redis 不可用：记录基础设施故障并保守处理，不回退本机共享假象。
 24. 同一个 confirmation / half-open 结果被重复提交：CAS 只生效一次，due 索引与状态一致，并增加幂等重放指标。
 25. `normal / failover / round_robin / weighted` 分别收到四类账户结果：路由目标推进、等待和最终错误均由各自路由协调器决定；超级分组成员展开属于已选目标内部，账户层不能跨路由目标或重置 `ServerRetryBudget`。
 26. 用户显式 `retry_next` 依次尝试完多个仍为 `CLOSED` 的账号：返回 `request_exhausted`，不重复扫描已尝试账号，也不把这些账号写成共享硬耗尽；副作用 lane 与文本共用统一候选去重和预算门禁。
@@ -1040,7 +1009,7 @@ gateway_request_wall_handoff_total
 33. 完整 HTTP `401 / 429 / 5xx` 在 confirmation、half-open 与 transport recovery probe 中均判定 `framing_complete`，不得因非 2xx 或正文缺少协议完成证据而打开 / 保持传输电路；它也不是 Key 或账户业务成功证据。
 34. 授权实例 A 失败不影响授权实例 B 的电路与热质量；但同一请求内 `physicalCredentialKey` 去重阻止重复打入同一物理凭据。
 35. 候选窗尾部同层账号可通过 `sameTierExplorationCursor` 被观测，不被 top-256/512 永久饿死。
-36. 同一物理账号以不同授权实例出现在主用和备用分组：实例级电路不共享；本请求用 `attemptedPhysicalCredentialKeys` 阻止重复打入同一物理凭据；显式 Key 级动作仍允许同实例换未尝试 Key。
+36. 同一物理账号以不同授权实例出现在主用和备用分组：实例级电路不共享；本请求用 `attemptedPhysicalCredentialKeys` 阻止重复打入同一物理凭据。
 37. 用户显式失败规则命中一个 framing 完整响应：同一 attempt 只提交 `explicitPolicyFailures` 和对应策略动作，不计 `completedResponses`，不先恢复再重开。
 38. circuit key、due 索引或 policy block 发生孤儿：后台惰性修复保持保守状态；活动 `RECOVERING` 不能因 TTL 到期直接变成 `CLOSED`。
 39. 凭据、代理或协议配置在 confirmation 在途时更新：旧 `dispatchRevision` 结果被拒绝，不能污染新配置状态。
@@ -1050,52 +1019,11 @@ gateway_request_wall_handoff_total
 43. `SUSPECT` 后台 probe 连续返回 unknown：状态和确认计数不变，due 按退避与 jitter 渐进后移，不形成零间隔自旋，也不推进 `OPEN`。
 44. 父 account incident 带 64 个恢复子 scope 冷重建：父子 generation/revision、due 与 CLOSED ledger 一致；第 65 个子 scope 不扩张父 payload，仍保留独立子 incident 且不被误判 `CLOSED`。
 
-## 16. 落地顺序
+## 16. 验证边界
 
-### 第零阶段：统一协调边界并移除旧语义副作用
+普通模式与快速模式必须同时验证，覆盖透明响应、预算裁剪、双节点 Redis 互斥、终态幂等、恢复与可观测性。
 
-- 建立 route-coordinator result contract，由路由协调器统一消费 `dispatchable / temporarily_blocked / request_exhausted / hard_exhausted`，以及请求级 `client_handoff`。
-- 收敛 preparation、dispatch、routes 中分散的直接 fallback、尝试集合和重试预算，确保每请求只有一个 `ServerRetryBudget` 和一个 `GatewayRequestWallBudget`。
-- 移除未获用户显式授权的非 `2xx` / 错误正文语义分类，以及由此产生的共享 Key/账户状态、IP 回避、热质量和上游桶写入；安全文本端点仍可仅按 `response.ok=false` 做 opaque 请求级唯一 Key/账户接管，受全请求 64 次真实 attempt、墙钟和语义提交边界约束。
-- 停用 `system_default` 响应规则的服务端账户调度副作用，并建立透明响应反向回归。
-
-### 第一阶段：止损
-
-- 建立账户 / Key 短电路 Store Port 和 memory / Redis adapter。
-- 把本地 transport 结果分类和用户显式策略动作接入 `SUSPECT / OPEN`，不建立上游响应语义 classifier。
-- 实现 confirmation 单飞和其他请求立即换号。
-- 移除按账户或候选重新发放的无界原地重试；保留请求级安全原地重试 token，仅用于可重放文本请求的主请求已开始、响应头前 transport failure。同账户兄弟 Key 先按请求内池唯一尝试且不消费 token，兄弟 Key 耗尽后才允许重试当前凭据。它不处理完整 HTTP、首字切换截止或副作用请求，也不承担电路 confirmation 和共享状态变更。
-- 覆盖通用完整 `2xx` 响应透明转发、安全文本非 `2xx` 的内容无关请求级接管，以及响应完成前 transport 失败的共享保护；三者的质量和状态终态必须隔离。
-
-### 第二阶段：精准切号
-
-- 引入请求内 `attemptedAccountRuntimeKeys / attemptedPhysicalCredentialKeys / attemptedKeyFingerprints`、同层唯一候选一轮和仅用于可重放文本的公共 `normalRoutingConfig.firstByteDeadlineMs`。
-- 落地 `GatewayRequestWallBudget`、`requestPrecommitDeadlineAtMs / finalResponseReserveMs / uncommittedAttemptDeadlineAtMs` 与 attempt 首字裁剪；明确墙钟预算与 `ServerRetryBudget` 等待预算分离。
-- 明确普通模式与快速模式两套候选裁决顺序。
-- 更新当前禁止异常账号跨优先级的冲突测试，使其只保护健康账户的配置顺序。
-- 保留快速模式确认慢后跨账户偏好的既有行为。
-
-### 第三阶段：热质量
-
-- 建立一分钟环形桶和 5/10/30 分钟计算。
-- 在完整账户配置层相同的候选内应用可靠性与速度排序。
-- 落地同层受控探索 credit、cold/warming/known 与 `sameTierExplorationCursor`。
-- 从热路径移除 `account_quality_scores` 排序依赖，历史质量仅展示。
-- 接入 Redis 原子更新、attemptId 终态幂等、内存容量上限、TTL 和运行指标。
-
-### 第四阶段：恢复与观测
-
-- 完成 `HALF_OPEN / RECOVERING`、后台探针、generation / dispatchRevision fencing、TTL 不变量和孤儿索引修复。
-- 新增独立 `TransportProbeOutcome`，切断对 `AccountTestResult.success` 的恢复判定。
-- 明确短电路与持久 `temporary_unavailable / rate_limited / error`、后台探针确认之间的可重放交接。
-- 补齐账户页运行态摘要，但不把内部失败数、租约和来源 IP 暴露成用户配置。
-- 增加调度摘要、日志节流、指标和真实双节点 Redis 回归。
-
-每个阶段都必须同时验证普通模式和快速模式；不能先实现通用热质量排序，再让快速模式被动适配。
-
-## 17. 评审重点
-
-本文采用以下推荐默认值，评审时重点确认：
+## 17. 默认值与约束
 
 - 同层所有唯一候选最多一轮，不设固定 2 账号上限；
 - 可重放文本只有快速模式使用中性的 `normalRoutingConfig.firstByteDeadlineMs`，默认 30 秒、范围 10–60 秒，只在请求开始时解析一次；普通模式不创建该截止，lane hard timeout 才是传输失败；图片和其他副作用请求永久排除；

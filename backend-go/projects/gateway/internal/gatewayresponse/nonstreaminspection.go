@@ -67,7 +67,7 @@ func (input *HandleUpstreamResponseInput) inspectBufferedGatewayJSONResponse(arg
 		return nil
 	}
 	interpretUpstreamResponseSemantics := input.ClientStrategy != nil && input.ClientStrategy.InterpretSemantics
-	policyCount := len(input.ResponseInspectionPolicies)
+	policyCount := len(input.ResponseInspectionPolicies) + len(input.accountRules)
 	if !interpretUpstreamResponseSemantics && policyCount == 0 {
 		return protocolFailureResult()
 	}
@@ -101,8 +101,7 @@ func (input *HandleUpstreamResponseInput) inspectBufferedGatewayJSONResponse(arg
 	}
 	policies := ResolveRuntimeResponseInspectionPolicies(
 		input.Account.GetProtocolCode(),
-		input.Account.GetProviderCode(),
-		accountRulesFromView(input.Account),
+		input.accountRules,
 		input.ResponseInspectionPolicies,
 	)
 	inspection := InspectResponseSemanticFrames(frames, policies, false, "json", context)

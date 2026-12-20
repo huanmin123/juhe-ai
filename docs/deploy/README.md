@@ -1,6 +1,6 @@
 # 部署文档目录
 
-> 以**当前唯一生产形态**为主线：国内单台云服务器 + Docker Compose（PostgreSQL + Redis + gateway/jobs/maintenance + 入口代理，go-only）。主文档只保留部署流程、门禁与关键细节；主机、配置、入口、监控、备份、排障、迁移等组件内容拆到独立文档。文档已按 2026-11-05 现行状态整理，不保留历史形态的部署说明。
+> 当前生产使用国内单机 Docker Compose，包含 PostgreSQL、Redis、Go gateway、jobs、maintenance 和入口代理。先按[部署指南](部署指南.md)执行，再按需查阅组件文档。单机与集群的适用边界见 [D-005](../decisions/D-005-单机与集群部署边界.md)。
 
 ## 文档索引
 
@@ -19,7 +19,7 @@
 | 非 Docker 直跑 | [linux/README.md](linux/README.md)：systemd/裸进程差异、cwd/数据目录契约、升级等价操作 |
 | 发布包构建（非生产主流程） | [构建指南](构建指南.md)：跨平台构建 Go 三项目 + 前端，生成 go-only 发布包 |
 | 出海网络代理（AI 上游） | [proxy/README.md](proxy/README.md) → [sing-box 指南](proxy/sing-box网络代理部署指南.md) |
-| 多节点部署与不停机发布（dev 验收完成，打底模板） | [functions/多节点部署与不停机发布设计.md](../functions/多节点部署与不停机发布设计.md)：多机 Docker + 外部 LB + expand/contract 滚动发布；P1 门禁/账本/在线 DDL、P2 gateway 无状态、P3 jobs 全局 leader/运行日志按实例拆分/build_info 与按版本指标已落地并通过 dev 演练；部署物隔离在 [`docker/cluster/`](../../docker/cluster/README.md)，**当前生产仍以单机流程为准** |
+| 多节点部署与不停机发布（dev 验收完成，打底模板） | [functions/多节点部署与不停机发布设计.md](../functions/多节点部署与不停机发布设计.md)：多机 Docker + 外部 LB + expand/contract 滚动发布；包括升级门禁与账本、在线 DDL、无状态 gateway、jobs 全局 leader、按实例拆分的运行日志及版本指标；部署物隔离在 [`docker/cluster/`](../../docker/cluster/README.md)，**当前生产仍以单机流程为准** |
 | 集群上线与开发兼容（打底，dev 验收） | [集群上线与开发兼容指南](集群上线与开发兼容指南.md)：集群 expand/switch/contract、单机停写窗口、开发需求评估表与禁止项；滚动命令已对齐 [`docker/cluster/rolling-release.sh`](../../docker/cluster/README.md) |
 
 ## 权威位置
@@ -34,5 +34,5 @@
 
 - 本文档面向“拿到仓库即可部署”的维护者：主文档走流程，组件细节按上表进入对应文档。
 - `docker/cluster/` 是未来多机形态的隔离部署目录（dev 演练验收、生产未启用）；单机生产变更不得修改该目录，集群变更不得修改 `docker/single-server/`。
-- 不覆盖已退役形态：内网生产演练形态（`docker/dev-server`，2026-11-08 用户裁决退役——演练实例从未在可及机器落地且 IP 记录系误记）、K3s/K8s、Harbor/Jenkins、家庭宽带反代、Edge/WireGuard 回源、macOS/Windows 本机部署、SQLite/内存存储模式、Node 后端。看到旧文档或旧命令时以本目录为准。
+- 生产部署以单机文档和配置为准，不恢复内网生产演练变体。
 - 修改部署行为（compose / Caddyfile / Dockerfile / 环境变量契约 / 运行时目录 / 初始化与升级序列）时，必须同批更新本目录、对应组件文档与 `docker/single-server/README.md`。

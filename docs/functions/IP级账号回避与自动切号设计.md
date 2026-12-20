@@ -54,7 +54,7 @@ IP 级回避只能帮助下一次请求更快绕开近期失败账号，不能�
 
 IP 级账号回避不是账号优先级重算器。基础候选已经按模型能力、备用标记、超级优先、`priority`、绑定创建顺序和账号 ID 得到稳定顺序后，IP 回避只允许在相同调度优先级层内移动账号。
 
-同一层的判定以当前候选账号上的调度事实为准：模型直连匹配优先于模型映射匹配，映射匹配优先于不限模型账号；非备用优先于备用，超级优先优先于普通账号，`priority` 数值小的优先于数值大的。命中 IP 回避的账号只能排到同层正常账号之后；如果后面只有更低优先级层账号，则不能因为 IP 回避把低层账号提前。C308-2（2026-12-06）起层内使用统一硬分区：正常 → 单一不良标记（IP/来源/代理回避或运行态降级）→ 双重不良标记 → 硬忙；回避与降级同权，双重标记两者都命中，桶内由热质量/亲和/稳定序决胜。`qualityScore` 不参与实时排序，也不作为 IP 回避、Codex turn 避让、上游桶避让、容量后置和运行态降级的统一硬边界。账号已被本地短暂屏蔽、状态冷却、授权 / 模型 / 并发硬过滤移出候选时，不属于排序后置，而是不可调度过滤。
+同一层的判定以当前候选账号上的调度事实为准：模型直连匹配优先于模型映射匹配，映射匹配优先于不限模型账号；非备用优先于备用，超级优先优先于普通账号，`priority` 数值小的优先于数值大的。命中 IP 回避的账号只能排到同层正常账号之后；如果后面只有更低优先级层账号，则不能因为 IP 回避把低层账号提前。层内使用统一硬分区：正常 → 单一不良标记（IP/来源/代理回避或运行态降级）→ 双重不良标记 → 硬忙；回避与降级同权，双重标记两者都命中，桶内由热质量/亲和/稳定序决胜。`qualityScore` 不参与实时排序，也不作为 IP 回避、Codex turn 避让、上游桶避让、容量后置和运行态降级的统一硬边界。账号已被本地短暂屏蔽、状态冷却、授权 / 模型 / 并发硬过滤移出候选时，不属于排序后置，而是不可调度过滤。
 
 ### 只做局部避让
 
@@ -131,9 +131,9 @@ flowchart TD
 
 流式响应必须等完整终止后才算成功；收到 2xx + SSE 但后续流失败不能提前清理。
 
-已提交的流式响应若发生真实读取中断/超时，该 transport failure 在终态结算记入待提交列表并随最终失败确认（2026-12-15 调度旧号 T362/T363 收口）；该请求不是完整交付，不清理任何成功侧回避状态，也不触发上游桶成功恢复。
+已提交的流式响应若发生真实读取中断/超时，该 transport failure 在终态结算记入待提交列表并随最终失败确认；该请求不是完整交付，不清理任何成功侧回避状态，也不触发上游桶成功恢复。
 
-客户端取消或下游连接断开（含非流式正文阶段的 `downstream_closed`）时，本请求已登记的待提交失败必须显式丢弃而非确认：不写长期/TTL 状态、不推进回避计数，也不补记新失败；派发阶段中止与响应阶段取消采用同一口径。流式 `RetryUpstream` 在 `writableEnded` 早退时同样丢弃刚登记的待提交失败并留痕。正常终态失败（包括响应阶段墙钟 503 已写出、墙钟/协调预算交接断连、完整非 2xx 终态、`ErrorPayload`-only 的 `upstream_protocol_failure` 终端失败，以及请求上下文未取消时派发阶段墙钟/协调预算交接与 503 回退）仍按最终失败确认既有待提交失败；响应阶段终态确认不因请求上下文取消而跳过，派发阶段请求上下文已取消时由已知错误路径按客户端中止丢弃。锁死（lock hold）/family hold 交接按锁死设计不确认本请求待提交失败。合法 2xx 业务错误透传仍按成功路径处理（2026-12-15 T372 收口及复审）。
+客户端取消或下游连接断开（含非流式正文阶段的 `downstream_closed`）时，本请求已登记的待提交失败必须显式丢弃而非确认：不写长期/TTL 状态、不推进回避计数，也不补记新失败；派发阶段中止与响应阶段取消采用同一口径。流式 `RetryUpstream` 在 `writableEnded` 早退时同样丢弃刚登记的待提交失败并留痕。正常终态失败（包括响应阶段墙钟 503 已写出、墙钟/协调预算交接断连、完整非 2xx 终态、`ErrorPayload`-only 的 `upstream_protocol_failure` 终端失败，以及请求上下文未取消时派发阶段墙钟/协调预算交接与 503 回退）仍按最终失败确认既有待提交失败；响应阶段终态确认不因请求上下文取消而跳过，派发阶段请求上下文已取消时由已知错误路径按客户端中止丢弃。锁死（lock hold）/family hold 交接按锁死设计不确认本请求待提交失败。合法 2xx 业务错误透传仍按成功路径处理。
 
 后备组预检在新派发上下文生成前结束时，旧组仍持有的待确认失败由该请求出口结算：正常失败响应确认一次，包括已发送 HTTP 200 心跳后成功写入的协议失败帧。只有心跳、没有失败响应时不据此确认。后备组的本地容量拒绝本身不新增账号失败；跨多跳路由动作只在最终正常失败出口确认一次。切组中客户端取消时释放已取得但未接管的新组槽位，按已有 `downstream_closed` 契约收尾审计，丢弃待确认失败。下游已断开或预检前写入已结束时同样丢弃；锁死 / family hold，以及后备组路由动作的临时阻塞和客户端交接不确认；墙钟 / 协调预算交接仍按上述既有终态口径。成功生成并进入后备组上下文时仍按同来源转移，由后续成功或终态结算，不在切组时提前确认。
 
@@ -196,14 +196,13 @@ Redis 来源回避条目使用 `gateway-client-ip-account-avoidance` 状态域�
 
 ## 实现落点
 
-- 现行 Go 实现（2026-12-06 T305 修正）：`backend-go/projects/gateway/cmd/juhe-ai-gateway/chain_dispatch.go` 的 `chainClientIPAvoidance.OrderAsync` 直接透传完整 `AccountCandidate`（与 `gatewayruntimecache.OpenAIAccountSecret` 为类型别名）给 `gatewayclientip.Avoidance`，不得投影成仅含 ID 的账户——层键需要备用/超级/优先级等字段，只投影 ID 会把层序压平，整层被回避时低优先级层会被提前。回归用例 `TestW1ChainClientIPAvoidanceKeepsPriorityTiersWhenWholeTierAvoided` 锁定整层回避不跨层。
-- 以下为 Node 迁移前落点，保留历史对照：
-- 新增 `backend/src/modules/gateway/runtime/client-ip-account-avoidance.service.ts`：维护短 TTL 状态、候选排序、待提交失败提交和测试辅助清理。
-- `ClientIpAccountAvoidanceTracker`：维护 `pendingFailures` 和 `pendingFailureIndexByAccountId`，保证同请求失败按账号去重、固定上限和 fallback 切组有界转移。
-- `dispatch/preparation.ts`：在全局本地账号屏蔽后、Codex turn 避让前应用 IP 级账号回避排序，并写入审计 metadata。
-- `dispatch/upstream-dispatch.ts` / `response/failure-dispatch.ts`：仅在本地 transport failure 且决定跳账号后登记本请求待提交 IP 失败；同请求形成完整 framing 或 transport 耗尽返回客户端时再确认。
-- `response/finalization.ts` / `routes.ts`：完整 framing 后清理当前账号 transport 回避，并提交前序待确认 transport failure；最终失败返回客户端前也只能确认已经登记的 transport pending，协议/业务失败不能补登记。
-- 回归脚本：新增 `gateway-client-ip-account-avoidance-regression.ts`，覆盖同 IP 自动切号、不同 IP 不互相影响、同一 API Key 不同分组共享回避、不同 API Key 隔离、账号仍 active、模型匹配和账号优先级边界、全部候选回避时旁路。
+- 现行 Go 实现：`backend-go/projects/gateway/cmd/juhe-ai-gateway/chain_dispatch.go` 的 `chainClientIPAvoidance.OrderAsync` 直接透传完整 `AccountCandidate`（与 `gatewayruntimecache.OpenAIAccountSecret` 为类型别名）给 `gatewayclientip.Avoidance`，不得投影成仅含 ID 的账户——层键需要备用/超级/优先级等字段，只投影 ID 会把层序压平，整层被回避时低优先级层会被提前。回归用例 `TestW1ChainClientIPAvoidanceKeepsPriorityTiersWhenWholeTierAvoided` 锁定整层回避不跨层。
+- [gatewayclientip.Avoidance](../../backend-go/projects/gateway/internal/gatewayclientip/avoidance.go) 管理短 TTL 回避状态与候选排序。
+- 本请求待提交的失败按账户去重、限制总数，故障回退切组时只转移有界记录。
+- 候选排序应保留全局本地账户屏蔽、IP 回避与 Codex turn 避让的边界，回避结果写入审计 metadata。
+- 仅按前述传输失败规则登记待确认的回避。成功、最终失败、客户端中止和锁死交接分别按终态规则提交或丢弃待确认记录。
+- 完整交付后清理当前账户的传输回避。协议或业务失败不能补登记传输失败。
+- 回归范围包括同 IP 自动切号、不同 IP 不互相影响、同一 API Key 不同分组共享回避、不同 API Key 隔离、账号仍 active、模型匹配和账号优先级边界、全部候选回避时旁路。
 
 ## 验收标准
 

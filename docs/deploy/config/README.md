@@ -42,11 +42,11 @@
 - `application_name` 不再写进连接串：三个进程启动时由 `pgcfg.PrepareProcessEnv` 设置 `PGAPPNAME`，慢 SQL 与 `pg_stat_activity` 仍可区分来源。
 - maintenance 的 `--apply-j3a-proxy-latency-postgres` / `--apply-j3b-model-check-postgres` / `--apply-account-balance-postgres` / `--postgres-schema-snapshot` 全部改用 `--dsn "$JUHE_AI_POSTGRES_URL"`，不再读取 `JUHE_AI_MAINTENANCE_*` / `JUHE_AI_SCHEMA_SNAPSHOT_POSTGRES_URL`。
 - SQLite/内存模式已退役：`JUHE_AI_RUNTIME_MODE`、`JUHE_AI_DATABASE_DRIVER`、`JUHE_AI_CACHE_DRIVER`、`JUHE_AI_RUNTIME_STATE_DRIVER`、全部 `*_DATABASE_PATH`、`JUHE_AI_USAGE_SHARD_*`、`JUHE_AI_CODEX_CONTEXT_STATE_SHARD_*`、`*_STORE` 等都不要再写；残留只会产生未知变量 WARN。
-- 本次硬切删除的配置（不得回填）：`JUHE_AI_REDIS_CACHE_URL`、`JUHE_AI_REDIS_STATE_URL`、`JUHE_AI_J3B_CIRCUIT_REDIS_URL`、`JUHE_AI_J3B_CIRCUIT_REDIS_NAMESPACE`、`JUHE_AI_BUSINESS_POSTGRES_URL`、`JUHE_AI_AUDIT_LOG_POSTGRES_URL`、`JUHE_AI_OPERATION_LOG_POSTGRES_URL`、`JUHE_AI_J3B_POSTGRES_URL`、`JUHE_AI_ACCOUNT_HEALTH_POSTGRES_URL`、`JUHE_AI_ACCOUNT_BALANCE_POSTGRES_URL`、`JUHE_AI_PROXY_LATENCY_POSTGRES_URL`、`JUHE_AI_MAINTENANCE_*_POSTGRES_URL`、`JUHE_AI_SCHEMA_SNAPSHOT_POSTGRES_URL`、`JUHE_AI_ACCOUNT_HEALTH_JOBS_OUTCOME_POSTGRES_URL`、`JUHE_AI_USAGE_SPOOL_*`（整族，2026-11-09 T188 网关直投 PG 后退役）、`JUHE_AI_COOKIE_SAME_SITE`、`JUHE_AI_BUSINESS_OWNER`、`JUHE_AI_PROCESS_ROLE`、`JUHE_AI_J3B_OWNER`、`JUHE_AI_MODEL_CHECK_ENABLED`、`JUHE_AI_ACCOUNT_BALANCE_STORE`、`JUHE_AI_PROXY_LATENCY_STORE`、`JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE`、`JUHE_AI_GATEWAY_TIMING_DETAIL_SAMPLE_PERMILLE`、`JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE`。
-- J1 签名文件输入通道已退役（2026-11-28 A02）：`JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY`、`JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY`、`JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY_ID` 不再读取，也不要再写；J1 唯一输入是 `JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL` 的 PG 直读。
+- 禁止回填的旧配置：`JUHE_AI_REDIS_CACHE_URL`、`JUHE_AI_REDIS_STATE_URL`、`JUHE_AI_J3B_CIRCUIT_REDIS_URL`、`JUHE_AI_J3B_CIRCUIT_REDIS_NAMESPACE`、`JUHE_AI_BUSINESS_POSTGRES_URL`、`JUHE_AI_AUDIT_LOG_POSTGRES_URL`、`JUHE_AI_OPERATION_LOG_POSTGRES_URL`、`JUHE_AI_J3B_POSTGRES_URL`、`JUHE_AI_ACCOUNT_HEALTH_POSTGRES_URL`、`JUHE_AI_ACCOUNT_BALANCE_POSTGRES_URL`、`JUHE_AI_PROXY_LATENCY_POSTGRES_URL`、`JUHE_AI_MAINTENANCE_*_POSTGRES_URL`、`JUHE_AI_SCHEMA_SNAPSHOT_POSTGRES_URL`、`JUHE_AI_ACCOUNT_HEALTH_JOBS_OUTCOME_POSTGRES_URL`、`JUHE_AI_USAGE_SPOOL_*`（整族，T188 网关直投 PG 后退役）、`JUHE_AI_COOKIE_SAME_SITE`、`JUHE_AI_BUSINESS_OWNER`、`JUHE_AI_PROCESS_ROLE`、`JUHE_AI_J3B_OWNER`、`JUHE_AI_MODEL_CHECK_ENABLED`、`JUHE_AI_ACCOUNT_BALANCE_STORE`、`JUHE_AI_PROXY_LATENCY_STORE`、`JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE`、`JUHE_AI_GATEWAY_TIMING_DETAIL_SAMPLE_PERMILLE`、`JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE`。
+- J1 签名文件输入通道已退役：`JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY`、`JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY`、`JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY_ID` 不再读取，也不要再写；J1 唯一输入是 `JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL` 的 PG 直读。
 - 系统指标/表监控已下线：`JUHE_AI_GO_RUNTIME_METRICS_*`、`JUHE_AI_TABLE_MONITOR_*`、gateway 侧 `JUHE_AI_JOBS_HEALTH_LISTEN_ADDRESS` 不要再写。
-- `JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT`（可选，2026-12-06 起）：整个请求真实上游 attempt 安全上限，默认 `64`、范围 `1..50000`，非法/越界启动失败。计数跨账户与分组共享，只在真实发送前递增；达到上限返回 503 `gateway_request_attempt_limit_exhausted`，不写共享运行态、不再切后备分组。未配置即默认值，生产无需显式写出；完整契约见 [`docker/single-server/README.md`](../../../docker/single-server/README.md) 与 [AI账户多key退役与批量多账户创建设计](../../functions/AI账户多key退役与批量多账户创建设计.md)（64 次请求级 attempt 预算与 Key 池无关，随多 key 退役保留）。
-- AI 问答已退役：`JUHE_AI_CHAT_*` 不要再写。
+- `JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT`（可选）：整个请求真实上游 attempt 安全上限，默认 `64`、范围 `1..50000`，非法/越界启动失败。计数跨账户与分组共享，只在真实发送前递增；达到上限返回 503 `gateway_request_attempt_limit_exhausted`，不写共享运行态、不再切后备分组。未配置即默认值，生产无需显式写出；完整契约见 [`docker/single-server/README.md`](../../../docker/single-server/README.md) 与 [AI账户多key退役与批量多账户创建设计](../../functions/AI账户多key退役与批量多账户创建设计.md)（64 次请求级 attempt 预算与 Key 池无关，随多 key 退役保留）。
+- 请移除不受支持的 `JUHE_AI_CHAT_*` 配置，使用 `check-config` 核对变量登记。
 
 ## 4. `.env` 模板
 
@@ -122,7 +122,7 @@ docker exec juhe-ai-redis-cluster-7001 redis-cli --cluster create <宿主机IP>:
 
 真实集群回归：`JUHE_AI_TEST_REDIS_CLUSTER_ADDRS=<host>:7001,<host>:7002,<host>:7003 go test ./rediscfg -run TestRealClusterRoundTrip`；节点启用密码时另设 `JUHE_AI_TEST_REDIS_CLUSTER_PASSWORD`（显式 opt-in，未设置则 SKIP；SKIP 不作验证证据）。
 
-### 5.3 Cluster 模式对业务的实际影响（2026-11 dev 实测）
+### 5.3 Cluster 模式对业务的实际影响（开发环境实测）
 
 功能面：
 
@@ -147,7 +147,7 @@ docker exec juhe-ai-redis-cluster-7001 redis-cli --cluster create <宿主机IP>:
 ```caddy
 <domain> {
 	encode zstd gzip
-	# HSTS（2026-11-06 安全基线）：只声明本站；不要贸然加 includeSubDomains
+	# HSTS（安全基线）：只声明本站；不要贸然加 includeSubDomains
 	header Strict-Transport-Security "max-age=31536000"
 	redir / /__aisys__/ permanent
 

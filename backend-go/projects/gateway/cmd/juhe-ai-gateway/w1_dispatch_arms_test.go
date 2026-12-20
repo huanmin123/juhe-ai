@@ -98,6 +98,7 @@ func (v w1fAccountView) GetProviderCode() string              { return "" }
 func (v w1fAccountView) GetProviderProtocolProfileID() string { return "" }
 func (v w1fAccountView) GetProtocolCode() string              { return "" }
 func (v w1fAccountView) GetProtocolVersion() string           { return "" }
+func (v w1fAccountView) GetResponseInspectionRules() any      { return nil }
 func (v w1fAccountView) GetClientCompatibility() string       { return "" }
 
 // w1fImagePreflight 装配带 fake ResponseSink 的图像权限预检。

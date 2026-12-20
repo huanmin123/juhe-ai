@@ -515,6 +515,7 @@ func TestW11DListErrorArms(t *testing.T) {
 	env := newTestEnv(t)
 	admin := env.login(t, "root", "root-pass", "super_admin")
 	env.insertRegistry(t, testHashA, "203.0.113.10", time.Now())
+	env.insertWindow(t, testHashA, todayKey(), todayKey(), 1)
 	env.markWindowReady(t, todayKey(), todayKey())
 	ctx := context.Background()
 
@@ -549,10 +550,9 @@ func TestW11DListErrorArms(t *testing.T) {
 	// lastUsed 过滤窗口（有行命中）。
 	lastUsed := time.Now().UTC().Format("2006-01-02")
 	withFilter, err := env.store.List(ctx, ListOptions{LastUsedStartDate: lastUsed, LastUsedEndDate: lastUsed})
-	if err != nil {
-		t.Fatalf("lastUsed 过滤 = %v", err)
+	if err != nil || len(withFilter.Items) != 1 {
+		t.Fatalf("lastUsed 过滤 = %+v err=%v", withFilter, err)
 	}
-	_ = withFilter
 	// 超大页码：空页。
 	far, err := env.store.List(ctx, ListOptions{Page: 500, PageSize: 20})
 	if err != nil || len(far.Items) != 0 || far.PageUpperBound < 0 {

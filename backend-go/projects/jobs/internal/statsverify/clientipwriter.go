@@ -241,7 +241,6 @@ func (s *Store) writeClientIPAggregates(ctx context.Context, tx execer, rows []U
 			return err
 		}
 	}
-	s.rememberDirtyIPHashes(ipHashes)
 
 	return s.markCurrentClientIPUsageRangeWindowsStale(ctx, tx, updatedAt, location, now)
 }

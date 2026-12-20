@@ -1,22 +1,8 @@
 # API Key 单 IP 并发限制设计
 
-> 设计状态：**已实施并上线（2026-11-19 代码与受影响范围测试完成；2026-11-20 随 `v2026.11.20` 生产发布，schema revision 25 已 applied、revision 26 合并上线，见运维手册发布记录）**。本文是「单 IP 并发限制」从分组调度策略迁移到 API Key 的唯一目标契约。2026-11-19 同日修订：「不限制」统一为 `-1`，`0` 非法，与分组阈值语义对齐。
->
-> 关联裁决：2026-11-19 用户确认「单 IP 并发限制」不应在分组里配置，应在 API Key 维度配置；「最大单账户排队阈值」保留在分组。同日追加裁决：「不限制」统一使用 `-1`（与分组 `defaultSoftConcurrency` 一致），`0` 不再是合法配置值。本次只迁移配置归属，**不改变**计数作用域 `(system_account_id, group_id, api_key_id, client_ip)`。
+## 1. 配置归属
 
-## 1. 背景与决策
-
-2026-11-09 高并发分组退役后，普通分组的 `scheduling_policy_json` 保留两个可选键：
-
-- `defaultSoftConcurrency`：最大单账户排队阈值，软排序策略；
-- `clientIpConcurrencyLimit`：单 IP 并发上限，硬拒绝策略。
-
-两者性质不同：
-
-- 软阈值作用于**分组内账户池**的候选排序，让账户使用更平均，不拒绝请求、不占配额；分组是它的自然作用域。
-- IP 并发限制的计数键本来就包含 `api_key_id`，实际效果是「每 Key + 每 IP」的并发上限；配置放在分组上属于历史遗留的位置错配，且该键参与超级分组成员调度指纹，改一个客户端保护参数会触发池一致性校验。
-
-因此本次把 `clientIpConcurrencyLimit` 的**配置归属**迁移到 API Key，分组只保留 `defaultSoftConcurrency`。
+API Key 的 `clientIpConcurrencyLimit` 硬性限制同一来源的并发请求。普通分组的 `defaultSoftConcurrency` 只调整组内账户排序，不拒绝请求、不占配额。配置分离的原因见 [D-121](../decisions/D-121-单IP并发配置归属.md)。
 
 ### 目标
 
@@ -152,7 +138,7 @@ juhe-ai-maintenance migrate-key-client-ip-limit \
 
 映射规则：
 
-1. 可达分组按**配置拓扑全量**解析：`route_strategy_groups` 的全部绑定行（不过滤策略/绑定状态、分组 enabled、授权有效期与绑定数量上限）；超级分组展开全部 `super_group_members`（不过滤成员 enabled）；合并路由按绑定的全部分组。manifest 对每个可达分组标注配置可达性（`runtimeActive` = 绑定 `active` + 分组/成员 `enabled`，不含授权有效期、授权开关与策略状态），供操作者核对差异，但过滤与否不改变迁移取值。迁移语义是搬配置，不丢 disabled 分组上的旧值。**分组 owner 与 Key owner 不同不视为异常**：被授权人可用自己的策略绑定授权分组，绑定行 owner 是 grantee、分组行 owner 是 grantor；只有 Key 与策略/绑定 owner 不一致这类非法拓扑才进入 `needs_review`。
+1. 可达分组按**配置拓扑全量**解析：`route_strategy_groups` 的全部绑定行（不过滤策略/绑定状态、分组 enabled、授权有效期与绑定数量上限）；超级分组展开全部 `super_group_members`（不过滤成员 enabled）。manifest 对每个可达分组标注配置可达性（`runtimeActive` = 绑定 `active` + 分组/成员 `enabled`，不含授权有效期、授权开关与策略状态），供操作者核对差异，但过滤与否不改变迁移取值。迁移语义是搬配置，不丢 disabled 分组上的旧值。**分组 owner 与 Key owner 不同不视为异常**：被授权人可用自己的策略绑定授权分组，绑定行 owner 是 grantee、分组行 owner 是 grantor；只有 Key 与策略/绑定 owner 不一致这类非法拓扑才进入 `needs_review`。
 2. 对每个 API Key，收集可达分组旧 `clientIpConcurrencyLimit` 的正值。
 3. 只对当前 `client_ip_concurrency_limit = -1` 的 Key 写入推导值：唯一正值 → 写入；无正值 → 保持 `-1`（不产生 UPDATE）。revision 25 未发布版本曾使用 `0` 作为临时关闭值，迁移按未设置处理并归一为 `-1`（无观测值时产生一次归一 UPDATE），避免 `0` 残留在新契约。
 4. 当前值已 `>0` 的 Key 视为 `preexisting`，**不覆盖**：若该值等于可达分组观测到的任一正值，视为人工裁决已生效（保留并继续）；若观测集非空且与全部观测值都不同，记 `existing_key_limit_conflict` 进入 `needs_review`，`min` 模式也不改写已有值，只在 manifest 记录冲突；若观测集为空（旧分组本来没有 IP 值，或迁移完成后的幂等重跑），保留当前值且不记冲突。这样人工把冲突 Key 设为某个候选值后重跑可以收敛，既不会被清空也不会再次阻断。当前值小于 `-1` 或大于 `1000000` 属于非法存量，记 `invalid_key_limit_value` 进入 `needs_review`。
@@ -169,7 +155,6 @@ juhe-ai-maintenance migrate-key-client-ip-limit \
 - 新二进制在迁移前可读取旧两键分组策略：解析时忽略 `clientIpConcurrencyLimit`，按单键策略运行；写面从新二进制启动起只接受单键。
 - revision 22 的 `groupspolicymigration` 完成态谓词同步接受单键（`defaultSoftConcurrency` 单键或 NULL）：否则 revision 25 之后的 `upgrade --phase=all` postflight 会把单键判为未完成，独立重跑 `migrate-group-policy` 还会把单键写回两键。
 - `mergesupermigration` 等历史独立迁移命令在 revision 25 之后不得再产出两键策略；要么按单键守卫，要么在文档中约束为升级序列专用。
-- `legacybusinessimport`（旧库回迁）在 revision 25 之前运行时**保留旧两键历史形状**（含 `clientIpConcurrencyLimit`），由回迁后 `upgrade` 链的 revision 25 步骤统一映射到 API Key 并把分组策略单键化；导入命令自身不写 `api_keys.client_ip_concurrency_limit`，也不直接写单键，避免旧 IP 值在迁移前被丢弃。该命令的导入目标是空库，必须随后执行 maintenance upgrade，不做向后兼容承诺。（该回迁命令已于 2026-11-26 停用删除；本段保留为历史迁移约束。）
 - 迁移完成后 postflight 必须确认：
   - `groups.scheduling_policy_json` 不含 `clientIpConcurrencyLimit`；
   - 所有 API Key 的 `client_ip_concurrency_limit` 非空且为 `-1` 或 `1..1000000`；
@@ -199,8 +184,7 @@ juhe-ai-maintenance migrate-key-client-ip-limit \
 
 - [普通分组可选调度策略设计](普通分组可选调度策略设计.md)（软阈值与分组策略单键化）
 - [IP级错误熔断与恶意请求保护设计](IP级错误熔断与恶意请求保护设计.md)（IP 作用域与错误熔断分层）
-- [超级分组设计](超级分组设计.md)（成员调度指纹）
-- [合并路由设计](合并路由设计.md)（窗口组作用域）
+- [超级分组设计](超级分组设计.md)（成员展开与分组调度指纹）
 - [核心功能设计](核心功能设计.md)（分组与 API Key 字段）
 - [接口契约与权限矩阵](接口契约与权限矩阵.md)（API Key 写读契约）
 - [升级兼容与迁移账本设计](升级兼容与迁移账本设计.md)（revision 25 与停写窗口）

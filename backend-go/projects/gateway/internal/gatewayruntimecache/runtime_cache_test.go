@@ -163,12 +163,11 @@ func (f *fakeModels) ListOpenAIAccountsForGroupResult(ctx context.Context, group
 	return result, nil
 }
 
-func (f *fakeModels) ListActiveResponseInspectionPolicies(ctx context.Context, protocolCode string, providerCode string) ([]ResponseInspectionPolicySummary, error) {
+func (f *fakeModels) ListActiveResponseInspectionPolicies(ctx context.Context, protocolCode string) ([]ResponseInspectionPolicySummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	key := protocolCode + ":" + providerCode
-	f.policyCalls[key]++
-	return CloneResponseInspectionPolicies(f.policies[key]), nil
+	f.policyCalls[protocolCode]++
+	return CloneResponseInspectionPolicies(f.policies[protocolCode]), nil
 }
 
 func (f *fakeModels) ListProviderModelCatalog(ctx context.Context, input ModelCatalogListOptions) ([]ProviderModelCatalogItem, error) {
@@ -1115,47 +1114,52 @@ func TestCatalogCacheVersionIgnoresLegacyEntries(t *testing.T) {
 
 func TestInspectionPoliciesLoadCacheAndForAccountsMerge(t *testing.T) {
 	models := newFakeModels()
-	models.policies["openai:"] = []ResponseInspectionPolicySummary{{
+	models.policies["openai"] = []ResponseInspectionPolicySummary{{
 		ID: "p1", DefaultRule: false, Editable: true, Name: "stored", Enabled: true, Priority: 1,
-		ScopeType: "protocol", ProtocolCode: "openai", Action: "observe",
+		ProtocolCode: "openai", Action: "observe",
 		Match: ResponseInspectionPolicyMatch{JSONPathsExists: []string{"error"}},
 	}}
-	models.policies["openai:gpt"] = []ResponseInspectionPolicySummary{{
-		ID: "p2", DefaultRule: false, Editable: true, Name: "provider", Enabled: true, Priority: 2,
-		ScopeType: "provider", ProtocolCode: "openai", ProviderCode: strPtrIfSet("gpt"), Action: "observe",
+	models.policies["gemini"] = []ResponseInspectionPolicySummary{models.policies["openai"][0], {
+		ID: "p2", DefaultRule: false, Editable: true, Name: "other protocol", Enabled: true, Priority: 2,
+		ProtocolCode: "gemini", Action: "observe",
 		Match: ResponseInspectionPolicyMatch{ErrorCodes: []string{"cyber_policy"}},
 	}}
 	clock := newManualClock()
 	svc := newTestService(t, models, clock, nil)
 	ctx := context.Background()
 
-	first, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "")
+	first, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai")
 	if err != nil {
 		t.Fatalf("first inspection read: %v", err)
 	}
 	if len(first) != 1 {
-		t.Fatalf("stored policies only (defaults filtered by scope), got %d", len(first))
+		t.Fatalf("expected one openai policy, got %d", len(first))
 	}
-	if models.policyCalls["openai:"] != 1 {
-		t.Fatalf("first read must load once, got %d", models.policyCalls["openai:"])
+	if models.policyCalls["openai"] != 1 {
+		t.Fatalf("first read must load once, got %d", models.policyCalls["openai"])
 	}
 	// stale 窗口内命中。
-	if _, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", ""); err != nil {
+	if _, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai"); err != nil {
 		t.Fatalf("hit read: %v", err)
 	}
-	if models.policyCalls["openai:"] != 1 {
-		t.Fatalf("hit read must not reload, got %d", models.policyCalls["openai:"])
+	if models.policyCalls["openai"] != 1 {
+		t.Fatalf("hit read must not reload, got %d", models.policyCalls["openai"])
 	}
-	// ForAccounts：账户作用域合并去重（acc1 协议层作用域、acc2 供应商层作用域）。
+	// 同协议复用缓存，跨协议读取保持首次出现顺序并按 ID 去重。
 	acc1 := testAccount("a1", "sys")
-	acc1.VendorCode = ""
+	acc1.VendorCode = "generic"
 	acc2 := testAccount("a2", "sys")
-	merged, err := svc.ListCachedActiveResponseInspectionPoliciesForAccountsAsync(ctx, []OpenAIAccountSecret{acc1, acc2, acc1})
+	acc3 := testAccount("a3", "sys")
+	acc3.ProtocolCode = "gemini"
+	merged, err := svc.ListCachedActiveResponseInspectionPoliciesForAccountsAsync(ctx, []OpenAIAccountSecret{acc1, acc2, acc3, acc1})
 	if err != nil {
 		t.Fatalf("for-accounts read: %v", err)
 	}
-	if len(merged) != 2 {
-		t.Fatalf("merged policies must dedupe by id, got %d", len(merged))
+	if len(models.policyCalls) != 2 || models.policyCalls["openai"] != 1 || models.policyCalls["gemini"] != 1 {
+		t.Fatalf("loads = %v", models.policyCalls)
+	}
+	if len(merged) != 2 || merged[0].ID != "p1" || merged[1].ID != "p2" {
+		t.Fatalf("merged policies must dedupe by id, got %+v", merged)
 	}
 }
 

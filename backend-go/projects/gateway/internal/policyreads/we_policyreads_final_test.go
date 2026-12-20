@@ -90,7 +90,6 @@ func TestWeExternalResetBuiltinErrorBranch(t *testing.T) {
 func TestWeInspectionPatchProviderCodeNullAndCreateMatchNull(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	// match 显式 null：归一为空匹配后由 hasMatcher 拒绝。
@@ -161,15 +160,9 @@ func TestWeHandlersSurfaceErrorsWhenDatabaseClosed(t *testing.T) {
 		return recorder.Code
 	}
 
-	// 检查策略：列表 / 供应商选项 / 详情 的错误分支。
+	// 检查策略：列表 / 详情 的错误分支。
 	if code := get(http.HandlerFunc(inspectionDeps.list), nil); code != http.StatusInternalServerError {
 		t.Fatalf("inspection list = %d", code)
-	}
-	optionsRequest := httptest.NewRequest(http.MethodGet, "/x?protocolCode=openai&scopeType=provider", nil)
-	optionsRecorder := httptest.NewRecorder()
-	inspectionDeps.providerOptions(optionsRecorder, optionsRequest)
-	if optionsRecorder.Code != http.StatusInternalServerError {
-		t.Fatalf("provider options = %d", optionsRecorder.Code)
 	}
 	if code := get(http.HandlerFunc(inspectionDeps.detail), map[string]string{"id": "rip_x"}); code != http.StatusInternalServerError {
 		t.Fatalf("inspection detail = %d", code)

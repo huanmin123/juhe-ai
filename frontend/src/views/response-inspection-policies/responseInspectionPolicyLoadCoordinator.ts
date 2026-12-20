@@ -1,9 +1,6 @@
 import type {
   ResponseInspectionPolicyDetail,
-  ResponseInspectionPolicyListResult,
-  ResponseInspectionPolicyProtocolCode,
-  ResponseInspectionPolicyProviderOption,
-  ResponseInspectionPolicyScopeType
+  ResponseInspectionPolicyListResult
 } from '@/types/domain'
 
 export interface ResponseInspectionPolicyModalIntent {
@@ -11,19 +8,9 @@ export interface ResponseInspectionPolicyModalIntent {
   policyId?: string
 }
 
-export interface ResponseInspectionPolicyProviderOptionsQuery {
-  protocolCode: ResponseInspectionPolicyProtocolCode
-  scopeType: ResponseInspectionPolicyScopeType
-  keyword?: string
-}
-
 interface ResponseInspectionPolicyLoaders {
   list: (signal: AbortSignal) => Promise<ResponseInspectionPolicyListResult>
   detail: (policyId: string, signal: AbortSignal) => Promise<ResponseInspectionPolicyDetail>
-  providerOptions: (
-    query: ResponseInspectionPolicyProviderOptionsQuery,
-    signal: AbortSignal
-  ) => Promise<ResponseInspectionPolicyProviderOption[]>
 }
 
 export function createResponseInspectionPolicyLoadCoordinator(loaders: ResponseInspectionPolicyLoaders) {
@@ -33,13 +20,6 @@ export function createResponseInspectionPolicyLoadCoordinator(loaders: ResponseI
   let detailRevision = 0
   let detailPolicyId = ''
   let detailController: AbortController | undefined
-  let optionsRevision = 0
-  let optionsController: AbortController | undefined
-  let optionsRequest: {
-    key: string
-    promise: Promise<ResponseInspectionPolicyProviderOption[] | undefined>
-  } | undefined
-  const loadedOptions = new Map<string, ResponseInspectionPolicyProviderOption[]>()
   let modalRevision = 0
   let modalPolicyId: string | undefined
 
@@ -86,34 +66,11 @@ export function createResponseInspectionPolicyLoadCoordinator(loaders: ResponseI
     }
   }
 
-  async function loadProviderOptions(
-    intent: ResponseInspectionPolicyModalIntent,
-    input: ResponseInspectionPolicyProviderOptionsQuery
-  ): Promise<ResponseInspectionPolicyProviderOption[] | undefined> {
-    if (!isCurrentModalIntent(intent)) return undefined
-    const query = normalizeProviderOptionsQuery(input)
-    const key = providerOptionsCacheKey(query)
-    const cached = loadedOptions.get(key)
-    if (cached) return cached
-    if (optionsRequest?.key !== key) {
-      cancelProviderOptionsRequest()
-      optionsRequest = { key, promise: requestProviderOptions(intent, query, key) }
-    }
-    try {
-      const result = await optionsRequest.promise
-      return result && isCurrentModalIntent(intent) ? result : undefined
-    } catch (error) {
-      if (!isCurrentModalIntent(intent)) return undefined
-      throw error
-    }
-  }
-
   function beginModalIntent(policyId?: string): ResponseInspectionPolicyModalIntent {
     detailController?.abort()
     detailController = undefined
     detailPolicyId = ''
     detailRevision += 1
-    cancelProviderOptionsRequest()
     modalRevision += 1
     modalPolicyId = policyId
     return { revision: modalRevision, policyId }
@@ -136,48 +93,8 @@ export function createResponseInspectionPolicyLoadCoordinator(loaders: ResponseI
     modalRevision += 1
     listController?.abort()
     detailController?.abort()
-    cancelProviderOptionsRequest()
-    loadedOptions.clear()
     listController = undefined
     detailController = undefined
-  }
-
-  function requestProviderOptions(
-    intent: ResponseInspectionPolicyModalIntent,
-    query: ResponseInspectionPolicyProviderOptionsQuery,
-    key: string
-  ): Promise<ResponseInspectionPolicyProviderOption[] | undefined> {
-    const revision = ++optionsRevision
-    const controller = new AbortController()
-    optionsController = controller
-    const request = (async () => {
-      try {
-        const result = await loaders.providerOptions(query, controller.signal)
-        if (!isCurrentOptionsRequest(revision, controller) || !isCurrentModalIntent(intent)) return undefined
-        loadedOptions.set(key, result)
-        return result
-      } catch (error) {
-        if (
-          isCanceledRequest(error)
-          || !isCurrentOptionsRequest(revision, controller)
-          || !isCurrentModalIntent(intent)
-        ) return undefined
-        throw error
-      } finally {
-        if (isCurrentOptionsRequest(revision, controller)) {
-          optionsController = undefined
-          optionsRequest = undefined
-        }
-      }
-    })()
-    return request
-  }
-
-  function cancelProviderOptionsRequest(): void {
-    optionsRevision += 1
-    optionsController?.abort()
-    optionsController = undefined
-    optionsRequest = undefined
   }
 
   function isCurrentListRequest(revision: number, controller: AbortController): boolean {
@@ -191,35 +108,14 @@ export function createResponseInspectionPolicyLoadCoordinator(loaders: ResponseI
       && detailController === controller
   }
 
-  function isCurrentOptionsRequest(revision: number, controller: AbortController): boolean {
-    return !disposed && revision === optionsRevision && optionsController === controller
-  }
-
   return {
     beginModalIntent,
-    cancelProviderOptionsRequest,
     cancelModalIntent,
     dispose,
     isCurrentModalIntent,
     loadDetail,
-    loadList,
-    loadProviderOptions
+    loadList
   }
-}
-
-function normalizeProviderOptionsQuery(
-  input: ResponseInspectionPolicyProviderOptionsQuery
-): ResponseInspectionPolicyProviderOptionsQuery {
-  const keyword = input.keyword?.trim()
-  return {
-    protocolCode: input.protocolCode,
-    scopeType: input.scopeType,
-    ...(keyword ? { keyword } : {})
-  }
-}
-
-function providerOptionsCacheKey(input: ResponseInspectionPolicyProviderOptionsQuery): string {
-  return `${input.protocolCode}\u0000${input.scopeType}\u0000${input.keyword?.toLocaleLowerCase() ?? ''}`
 }
 
 export function isCanceledRequest(error: unknown): boolean {

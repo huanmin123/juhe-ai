@@ -2386,19 +2386,8 @@ function assertClientIPStatsList(value: unknown): ClientIPStatsListResult {
   expect(value.items.length <= value.pageSize, 'client IP stats list must not exceed pageSize')
 
   if (!value.rangeReady) {
-    // 现行 Go 契约：聚合窗口未就绪时列表降级为不带范围的 registry 视图
-    // （前端显示“用量窗口尚未完成预聚合”警告并照常渲染 items），并非空列表；
-    // 此时行不受范围约束，rangeUsage 不与 range.days 耦合校验。
-    for (const [index, item] of value.items.entries()) {
-      const label = `client IP stats list item ${index}`
-      expect(isRecord(item), `${label} must be an object`)
-      expect(isNonEmptyString(item.ipHash), `${label}.ipHash must be a non-empty string`)
-      expect(isNonEmptyString(item.aggregateIpKey), `${label}.aggregateIpKey must be a non-empty string`)
-      expect(
-        item.status === 'normal' || item.status === 'blacklisted' || item.status === 'allowlisted',
-        `${label}.status is invalid`
-      )
-    }
+    expect(value.items.length === 0 && value.pageUpperBound === 0 && !value.hasMore,
+      'pending client IP stats must return an empty first page')
   } else {
     value.items.forEach((item, index) => assertClientIPStatsItem(item, range.days, index))
     expect(
@@ -2498,6 +2487,7 @@ function assertClientIPStatsItem(value: unknown, rangeDays: number, index: numbe
   )
   expect(isRecord(value.rangeUsage), `${label}.rangeUsage must be an object`)
   assertClientIPUsageSummary(value.rangeUsage, rangeDays, `${label}.rangeUsage`)
+  expect(Number(value.rangeUsage.requestCount) > 0, `${label} must have requests in the selected range`)
   return value as unknown as ClientIPStatsItem
 }
 

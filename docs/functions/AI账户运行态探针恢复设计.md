@@ -1,7 +1,5 @@
 # AI 账户运行态探针恢复设计
 
-> **历史截面提示。** 本文部分章节撰写于 Node 过渡期，涉及 Node 网关进程 / 多 Web 节点 / 后台探针 worker 承载的段落为历史截面（Node 已于 2026-09-05 归档清零，现行后端为 Go 三项目 `backend-go/projects/{gateway,jobs,maintenance}`，见 `docs/architecture/架构总览.md` 终局声明），不构成当前实现或操作授权。
-
 ## 目标
 
 本文固定 AI 账户在真实网关失败、高并发失败风暴、调度降级、临时不可用和恢复探测之间的状态机。核心目标是：
@@ -167,7 +165,7 @@ performance 模式默认可能有多个 server 节点，同一账号的运行态
 - `RuntimeProbeStateStore` 是运行态探针专用存储。standalone 使用 memory；performance 使用 Redis state URL。
 - Redis 存储拆为 JSON 状态、due sorted set 和 generation key。写状态时同时写 due 索引；删除状态时同时清理 due。
 - generation 使用 Redis `INCR + PEXPIRE` 原子递增；探针执行和事前确认每次回写前都读取当前 generation，旧结果直接丢弃。
-- server 进程启动后会启动 Redis due sweep，周期读取 due 索引并执行到期探针；worker 和 DB service 不执行运行态恢复探针。（2026-11-22 回正：本句为 Node 历史截面，Go 现状相反——运行态恢复探针由 jobs 承载：传输电路恢复 `account-circuit-recovery`（5s/轮）与速度优先首字慢恢复 `normal-route-speed-first-recovery-probe`（5s/轮）均注册在 jobs（`jobregistry/schedule.go`，`worker_circuit_jobs.go` 接线）；gateway 侧 `gatewaycircuit/recovery.go` 为同契约镜像但组合根未装配（`NewRecoveryService` 无 cmd 引用）；`RuntimeProbeStateStore` 的 Redis 驱动尚未迁移（`chain_turn_probe_store.go` 自述），现网仅 memory 版服务 codex turn 探测。）
+- jobs 承载运行态恢复探针。传输电路恢复 `account-circuit-recovery`（5s/轮）与速度优先首字慢恢复 `normal-route-speed-first-recovery-probe`（5s/轮）均注册在 jobs（`jobregistry/schedule.go`，`worker_circuit_jobs.go` 接线）；gateway 侧 `gatewaycircuit/recovery.go` 为同契约镜像但组合根未装配（`NewRecoveryService` 无 cmd 引用）；`RuntimeProbeStateStore` 的 Redis 驱动尚未迁移（`chain_turn_probe_store.go` 自述），现网仅 memory 版服务 codex turn 探测。
 - 调度过滤在 Redis runtime state 下读取共享探针状态，但使用 `1s` 正向缓存和 `500ms` 负向缓存降低热路径 Redis 读放大；后台探针或主动健康检查形成匹配来源的 `framing_complete_neutral` 时，只按 generation 清理轻量 transport 怀疑并更新诊断，普通请求完整响应不能清理账户级运行态；`complete_success`、专属 TTL 或人工恢复才可清理对应运行态或持久业务状态。
 - Redis 探针状态只保存非敏感元数据：`runtimeKey`、`accountId`、账号展示名、供应商、系统账户 / 分组 ID、设置快照、失败计数、观察时间、下一次探针时间、原因和 generation。
 - Redis 探针状态不保存账号凭据、API Key、代理密码、完整请求 / 响应正文、失败请求 model、endpoint、stream 或用户 payload。执行探针前必须通过 DB service 按 `accountId + groupId + systemAccountId` 重载账号凭据，并允许读取当前不可用账号用于恢复验证。
@@ -270,7 +268,7 @@ opaque HTTP、精确客户端协议失败和路由配置截止只允许按端点
 
 - 成功恢复和失败退避都要校验任务入队时的 `configRevision` 与观察起点；旧配置或旧观察代次的迟到结果只能返回未变更，不能覆盖当前状态。
 - 可选 expectation 只能在值存在时生成 `AND column = ?` 条件。禁止使用 `(? IS NULL OR column = ?)` 传递无类型 nullable 参数；该写法在 PostgreSQL 扩展查询协议下会触发 `42P18`，同时阻断成功恢复和失败次数写回。
-- expectation 条件构造规则唯一（历史双方言时期要求 SQLite 与 PostgreSQL 复用相同规则并分别执行真实 driver 回归、不能用 SQLite 通过替代 PostgreSQL 参数绑定验证；该双方言约束已随 2026-10-25 存储收口退役，现行仅 PostgreSQL 真实 driver 回归）。
+- expectation 条件构造规则唯一，须用 PostgreSQL 真实 driver 回归。
 - 写回或后续副作用抛错时，本轮账户状态保持原有事务语义；队列耗尽日志必须保留经统一脱敏后的原始错误 code/message，不能只记录“重试耗尽”。
 
 `error` 只用于有明确本地来源或用户明确授权的硬异常：
@@ -359,7 +357,7 @@ opaque HTTP、精确客户端协议失败和路由配置截止只允许按端点
 - 后台探针 `framing_complete_neutral` 只能按匹配 generation 清理 transport 怀疑；只有匹配来源的 `complete_success` 才能清理系统自动建立的业务运行态 `runtime_degraded` 和 `precheck_pending`，不能提前清理用户显式策略建立的 TTL 避让。
 - 后台探针连续独立 `transport_failed` 且并发归零后才写系统自动 transport 来源的 `temporary_unavailable`；任意完整 `4xx/5xx`、`2xx-invalid-body` 或协议失败均不推进。
 - 系统自动 transport 来源的 `temporary_unavailable` 在后台复测 `complete_success` 后自动恢复 `active`；用户显式状态只走匹配恢复出口。
-- 真实 PostgreSQL 回归覆盖冷却复测当前代次成功恢复、当前代次失败累加、错误配置版本拒绝和旧观察起点拒绝（历史双方言时期另要求 SQLite 覆盖同组用例，已随 2026-10-25 存储收口退役）；PostgreSQL 回归必须真实执行参数绑定，防止无类型 nullable 参数重新进入写回 SQL。
+- 真实 PostgreSQL 回归覆盖冷却复测当前代次成功恢复、当前代次失败累加、错误配置版本拒绝和旧观察起点拒绝；PostgreSQL 回归必须真实执行参数绑定，防止无类型 nullable 参数重新进入写回 SQL。
 - 各类请求的 opaque HTTP 与 transport 失败在语义提交前都能按唯一 Key/账户候选救回当前请求，整个请求最多 64 次真实 attempt。
 - 旧 generation 探针结果不能覆盖后台 / 主动健康 / 匹配租约半开成功、手动恢复或更新后的状态。
 - performance / Redis runtime state 下，多节点同时调度同一运行态允许短暂重复执行；旧 generation 结果不能覆盖或误删新状态，due sweep 能补偿进程重启后的任务。

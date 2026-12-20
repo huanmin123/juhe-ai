@@ -151,49 +151,9 @@ func (m *SQLReadModels) readGatewayRuntimeForAPIKey(ctx context.Context, apiKey 
 	}, nil
 }
 
-// inspectionPoliciesForAccounts mirrors listActiveResponseInspectionPoliciesForAccounts:
-// unique protocol:provider scopes in first-seen order, merged by policy id.
+// inspectionPoliciesForAccounts 与缓存路径共用协议去重与合并逻辑。
 func (m *SQLReadModels) inspectionPoliciesForAccounts(ctx context.Context, accounts []OpenAIAccountSecret) ([]ResponseInspectionPolicySummary, error) {
-	scopes := uniqueInspectionScopes(accounts)
-	ids := []string{}
-	byID := map[string]ResponseInspectionPolicySummary{}
-	for _, scope := range scopes {
-		policies, err := m.ListActiveResponseInspectionPolicies(ctx, scope[0], scope[1])
-		if err != nil {
-			return nil, err
-		}
-		for _, policy := range policies {
-			if _, exists := byID[policy.ID]; !exists {
-				ids = append(ids, policy.ID)
-			}
-			byID[policy.ID] = policy
-		}
-	}
-	out := make([]ResponseInspectionPolicySummary, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, byID[id])
-	}
-	return out, nil
-}
-
-// uniqueInspectionScopes mirrors the Node scope fan-out (first-seen order).
-func uniqueInspectionScopes(accounts []OpenAIAccountSecret) [][2]string {
-	seen := map[string]bool{}
-	scopes := [][2]string{}
-	for i := range accounts {
-		protocolCode := trimSpace(accounts[i].ProtocolCode)
-		if protocolCode == "" {
-			continue
-		}
-		providerCode := trimSpace(accounts[i].VendorCode)
-		key := protocolCode + ":" + providerCode
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		scopes = append(scopes, [2]string{protocolCode, providerCode})
-	}
-	return scopes
+	return collectInspectionPolicies(ctx, accounts, m.ListActiveResponseInspectionPolicies)
 }
 
 // loadGatewayAPIKeyByKeyHash mirrors validateGatewayApiKey without the process

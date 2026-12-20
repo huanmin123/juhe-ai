@@ -170,7 +170,7 @@ type ReadModels interface {
 	ListOpenAIAccountsForGroupResult(ctx context.Context, groupID, systemAccountID string, opts OpenAIAccountsForGroupOptions) (OpenAIAccountsForGroupResult, error)
 	// ListActiveResponseInspectionPolicies mirrors
 	// listActiveResponseInspectionPoliciesForGateway.
-	ListActiveResponseInspectionPolicies(ctx context.Context, protocolCode string, providerCode string) ([]ResponseInspectionPolicySummary, error)
+	ListActiveResponseInspectionPolicies(ctx context.Context, protocolCode string) ([]ResponseInspectionPolicySummary, error)
 	// ListProviderModelCatalog mirrors listProviderModelCatalog.
 	ListProviderModelCatalog(ctx context.Context, input ModelCatalogListOptions) ([]ProviderModelCatalogItem, error)
 	// LoadAccountCurrentConcurrencyByID mirrors
@@ -537,9 +537,9 @@ func gatewayOpenAIAccountsCacheKey(groupID, systemAccountID, requestedModel, req
 	return gatewayCacheKey(groupID, systemAccountID) + ":model:" + modelKey + ":endpoint:" + family
 }
 
-// responseInspectionPolicyCacheKey mirrors responseInspectionPolicyCacheKey.
-func responseInspectionPolicyCacheKey(protocolCode, providerCode string) string {
-	return protocolCode + ":" + providerCode
+// 按协议隔离。新键不复用旧版 protocol:provider 查询的部分结果。
+func responseInspectionPolicyCacheKey(protocolCode string) string {
+	return "v2/" + protocolCode
 }
 
 // providerModelCatalogCacheKeyVersion 是目录缓存条目的结构性版本。缓存值按

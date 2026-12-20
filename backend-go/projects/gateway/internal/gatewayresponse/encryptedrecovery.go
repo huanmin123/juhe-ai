@@ -17,7 +17,7 @@ import (
 // input.RequestBody（引擎实际发送的已映射体，非客户端 RawBody）。
 
 // codexOpenAIProtocolCode 是恢复臂的协议门控取值：default_openai_response_error
-// 系统默认规则为 scopeType=protocol / protocolCode=openai（sqlinspection.go:242），
+// 系统默认规则使用 protocolCode=openai，
 // 决策投影经 buildPolicyDecision → PolicyProtocolCode 原样携带。
 const codexOpenAIProtocolCode = "openai"
 

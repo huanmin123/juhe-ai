@@ -1,6 +1,6 @@
 # CLIProxyAPI 本地 Sidecar 接入
 
-> 状态：已落地为本地联调方案。
+> 适用于本地联调。
 
 ## 结论
 
@@ -51,7 +51,7 @@ CLIProxyAPI 自身入口统一校验 `Authorization: Bearer <key>`。因此 juhe
 
 - juhe-ai 只能把 sidecar 看作一个上游端点，不能直接感知 sidecar 内部每个真实 OAuth 账户的独立运行态。
 - CLIProxyAPI 的多账号轮询、冷却、刷新和供应商特定兼容逻辑都留在 sidecar 内部，不会自动下沉为 juhe-ai 的单账户可见明细。
-- 如果需要“juhe-ai 自己管理每一条 Claude/Codex OAuth 账户”，该路线已于 2026-11-30 随 OAuth 账户整体退场删除，不再提供；juhe-ai 侧只支持 API Key 账户。
+- juhe-ai 只管理 API Key 账户，不托管 Claude 或 Codex OAuth 账户。
 
 ## 关联文档
 

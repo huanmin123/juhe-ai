@@ -547,6 +547,9 @@ func HandleNonStreamUpstreamResponse(input HandleUpstreamResponseInput) (Upstrea
 			input.MarkFirstOutput()
 		}
 	} else {
+		if err := input.loadAccountInspectionRules(); err != nil {
+			return UpstreamResponseHandlingResult{}, err
+		}
 		// Node inspectJsonResponse（finalization.ts:944-949）：上游错误体、协议
 		// 校验路径，或 JSON 内容类型且策略/语义要求缓冲时才走有界检查缓冲；
 		// 其余正文走纯透传管道（如 audio/speech 二进制），不再无条件 1MB 缓冲。

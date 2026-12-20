@@ -115,6 +115,7 @@ type HandleUpstreamResponseInput struct {
 	GroupAffinityKey           string
 	ClientStrategy             *ClientStrategyView
 	ResponseInspectionPolicies []gatewayruntimecache.ResponseInspectionPolicySummary
+	accountRules               []AccountResponseInspectionRule // 仅在本次响应处理的输入副本上解析一次。
 	// PreCommitReplayWindowDisabled 是受限重放窗口的资格排除面（流式提交边界
 	// 受限重放与异常终局处置设计 §3.1）：由调度层按媒体域 / 桥接流 /
 	// x-juhe-ai-purpose: chat_web_search 副作用子调用判定后传入，仅流式管道
@@ -180,19 +181,11 @@ func accountProtocolCode(account AccountView) string {
 // effectiveInspectionPolicies 对齐 runtimeResponseInspectionPoliciesForInput：
 // interpretSemantics 时全量，否则只保留通用安全的 system_default 策略。
 func (input *HandleUpstreamResponseInput) effectiveInspectionPolicies() []RuntimeResponseInspectionPolicy {
-	accountRules := accountRulesFromView(input.Account)
 	return ResolveRuntimeResponseInspectionPolicies(
 		input.Account.GetProtocolCode(),
-		input.Account.GetProviderCode(),
-		accountRules,
+		input.accountRules,
 		filterManagementPolicies(input.ResponseInspectionPolicies, input.ClientStrategy),
 	)
-}
-
-func accountRulesFromView(account AccountView) []AccountResponseInspectionRule {
-	// 账户凭据内嵌规则（credentials.response_inspection_rules）由 G13/G15 的
-	// 账户装配提供；视图暂不携带，保持空。
-	return nil
 }
 
 func filterManagementPolicies(policies []gatewayruntimecache.ResponseInspectionPolicySummary, strategy *ClientStrategyView) []gatewayruntimecache.ResponseInspectionPolicySummary {
@@ -272,6 +265,11 @@ func HandleStreamUpstreamResponse(input HandleUpstreamResponseInput) (UpstreamRe
 	}
 
 	driver := input.driver()
+	if err := input.loadAccountInspectionRules(); err != nil {
+		// 尚未把正文交给流管道，必须在这里释放上游连接。
+		input.UpstreamResponse.Body.Close()
+		return UpstreamResponseHandlingResult{}, err
+	}
 	effectivePolicies := input.effectiveInspectionPolicies()
 	clientStrategy := input.ClientStrategy
 	logger := input.logger()
@@ -897,11 +895,8 @@ func bodyOmissionMetadata(omission *StreamBodyOmissionSummary) map[string]any {
 	return metadata
 }
 
-// inspectionAuditMetadata 对齐 audit/metadata.ts responseInspectionAuditMetadata
-// 的完整 32 字段契约（BUG-0175 D-88：此前的现役接线只有 16 字段子集，缺
-// executionMode / dataHandling / retryEnabled / accountState / policyScopeType
-// 等；完整 port 见 gatewayusage audit_capture.go
-// ResponseInspectionDecisionAuditMetadataInput）。空字符串按 Node
+// inspectionAuditMetadata 与 gatewayusage 中的决策审计字段保持一致。
+// 空字符串按 Node
 // JSON.stringify 的 undefined 丢弃语义省略；布尔字段始终写入。
 func inspectionAuditMetadata(decision *ResponseInspectionDecision) map[string]any {
 	metadata := map[string]any{
@@ -933,9 +928,7 @@ func inspectionAuditMetadata(decision *ResponseInspectionDecision) map[string]an
 	setIfNotEmpty("policyId", decision.PolicyID)
 	setIfNotEmpty("policyName", decision.PolicyName)
 	setIfNotEmpty("policySource", decision.PolicySource)
-	setIfNotEmpty("policyScopeType", decision.PolicyScopeType)
 	setIfNotEmpty("policyProtocolCode", decision.PolicyProtocolCode)
-	setIfNotEmpty("policyProviderCode", decision.PolicyProviderCode)
 	setIfNotEmpty("executionMode", decision.ExecutionMode)
 	setIfNotEmpty("dataHandling", decision.DataHandling)
 	setIfNotEmpty("accountSwitch", decision.AccountSwitch)

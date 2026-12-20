@@ -194,15 +194,12 @@ func TestSinkModelsAuditFirstTokenMsAndSemantic(t *testing.T) {
 // ---- D-112：非流式 JSON 检查主链 ----
 
 func inspectionPolicyFixture(id string, action string, match gatewayruntimecache.ResponseInspectionPolicyMatch) gatewayruntimecache.ResponseInspectionPolicySummary {
-	providerCode := "openai"
 	return gatewayruntimecache.ResponseInspectionPolicySummary{
 		ID:           id,
 		Name:         id + "-name",
 		Enabled:      true,
 		Priority:     10,
-		ScopeType:    "provider",
 		ProtocolCode: "openai",
-		ProviderCode: &providerCode,
 		Match:        match,
 		Action:       action,
 	}

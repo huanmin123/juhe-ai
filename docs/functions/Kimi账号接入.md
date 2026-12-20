@@ -1,6 +1,6 @@
 # Kimi（moonshot）账号接入
 
-> 状态：**已实施（代码/seed/目录/前端/测试），真实 Key 三协议面/余额/缓存冒烟通过；OAuth 退场与协议单选改造已于 2026-11-30 完成并合并**（2026-11-30）。2026-11-30 用户裁决：只接 API Key 账户；第一版接 OpenAI Chat、OpenAI Responses、Anthropic Messages 三套文本面；`vendor_code` 使用 `moonshot`，显示名「Kimi」。registry、目录、seed、gateway 认证/额度/计价、J1 探针、前端常量与文档已落地；合并树 `shared/contracts`（32/39 计数与 fingerprint）、`gateway/internal/accounts`、`jobs/internal/accounthealth` 测试与五模块构建均通过。隔离 rev39 库的网关路径 e2e 已验证两面账户创建、profile 派生、协议预筛、上游 URL/Bearer 与 usage 落库（占位 Key 收上游 401）；仅「真实 Key 经网关的成功链路（tokens/成本/缓存计价）」因凭据未持久化待补。`kimi-k3.1-pro-highspeed` 在该 Key 上 404（官方在售、账户权限待确认），余额不足 429 未实弹。
+> Kimi（`vendor_code=moonshot`）仅支持 API Key 接入，覆盖 OpenAI Chat、OpenAI Responses 和 Anthropic Messages。真实 Key 直连与网关联调的验证范围见下文。
 
 ## 范围
 
@@ -30,7 +30,7 @@
 
 - 新增供应商 `moonshot`（显示名 Kimi），连接 driver 与 vendor 同名；账户只使用 API Key 凭据。
 - 两条连接预设：`moonshot_openai_v1`（OpenAI Chat + Responses）与 `moonshot_anthropic_v1`（Anthropic Messages），均只承接 `chat` 能力域。
-- 不接 OAuth：Kimi Code 的 device flow 仅能在第三方实现中确认（`auth.kimi.com` + `api.kimi.com/coding`），官方开放平台文档未公开该授权流程，服务端中转许可未核验；按用户 2026-11-30 裁决不纳入本次范围。
+- 不接 OAuth：Kimi Code 的 device flow 仅能在第三方实现中确认（`auth.kimi.com` + `api.kimi.com/coding`），官方开放平台文档未公开该授权流程，服务端中转许可未核验
 
 ## 非目标
 
@@ -60,13 +60,13 @@ connection_driver_code = moonshot
 
 - profile 身份分别为 `profile_moonshot_openai_v1`、`profile_moonshot_anthropic_v1`，由 registry 唯一派生，不另建对照表。
 - 默认协议档案为 `moonshot_openai_v1`（`connectorDefaultPresetByVendor`）。
-- `messages_json` / `messages_sse` 的 `messages` 指纹按 Anthropic 协议面处理；不给 `message_token_counting`——2026-11-30 真实 Key 实测 `POST /anthropic/v1/messages/count_tokens` 返回 404 `url.not_found`，确认不可用。
+- `messages_json` / `messages_sse` 的 `messages` 指纹按 Anthropic 协议面处理；不给 `message_token_counting`——真实 Key 实测 `POST /anthropic/v1/messages/count_tokens` 返回 404 `url.not_found`，确认不可用。
 - `responses_json` / `responses_sse` 只进 preset 词表；实际候选由模型目录行的 mode 声明精确筛选（仅 K3 三款）。
 - 两条 preset 均为 chat 域，`ConnectivityProbe` 登记为 `nil`：chat 域人工测试与健康检查走真实模型探针（J1），与 `glm_coding_anthropic_v1` 同形态，不登记媒体探测规格。
 
 ### 注册表计数与指纹
 
-- OAuth 退场与协议单选批后，账户不再有类型维度；连接组合按 `(driver, preset, domain)` 计。
+- 账户不再有类型维度；连接组合按 `(driver, preset, domain)` 计。
 - 允许连接组合 `30 → 32`（两条 preset × chat 域）；chat 域单 mode 组合 `33 → 39`（OpenAI 面 4 个、Anthropic 面 2 个）。
 - registry fingerprint 随 tuple 变化，必须同步更新 `connector_registry_test` 的计数、tuple 清单与 fingerprint 钉值；不得只改期望值放行。
 
@@ -89,7 +89,7 @@ connection_driver_code = moonshot
 保存规则：
 
 - `(vendorCode=moonshot, capabilityDomain=chat, protocolFamily)` 由 registry 唯一解析 preset；创建、PATCH、导入均不再接收 `type`、`accountType`、`oauthType`、`connections[]`、`providerProtocolProfileId`、`endpointModes` 或健康检查连接三件套。
-- 凭据只保存单一 `api_key`（必填、敏感；原「多 API Key 放在凭据 JSON 的 Key 池结构内」已随 2026-12-10 多 key 退役删除，账户凭据恒单 Key），不出现 base_url。
+- 凭据只保存单一 `api_key`（必填、敏感），不含 base_url。
 - 新建账户默认 `pending_test`，人工测试或真实模型探针通过后才参与调度。
 - `base_url` 允许改为同协议代理地址，但必须继续通过 SSRF 与 base URL 路径校验；Base URL 语义为版本根，最终 URL 为 `TrimRight(base_url,"/")` 直拼 `/chat/completions`、`/responses` 或 `/messages`，不做版本段补插。
 - 端点形态（chat 域）由 `AllowedEndpointModes(domain, preset)` 自动派生并写入连接行，不再由调用方选择：OpenAI 面 `chat_json`、`chat_sse`、`responses_json`、`responses_sse`，Anthropic 面 `messages_json`、`messages_sse`。
@@ -99,7 +99,7 @@ connection_driver_code = moonshot
 
 - OpenAI 面：沿用 OpenAI v1 driver 的 `Authorization: Bearer <api_key>`。
 - Anthropic 面：`applyAnthropicUpstreamAuthHeaders` 默认写 `X-Api-Key`；Kimi 的 `moonshot_anthropic_v1` 必须走 **Bearer API Key** 分支（与 `glm_coding_anthropic_v1` 同模式），不能走 `X-Api-Key`。`anthropic-version` 默认 `2023-06-01`。
-- 档案判据来源：`accounts.provider_protocol_profile_id` 列已退役，网关装配账户 secret 时由唯一连接 `connection_preset_code` 经 `contracts.PresetProfileID` 派生（`chain_accounts_secret.go`）；Kimi Anthropic 的 Bearer 分支、缓存计价覆盖与 mode 收窄都读这个派生值。
+- 档案判据来源：网关装配账户 secret 时由唯一连接 `connection_preset_code` 经 `contracts.PresetProfileID` 派生（`chain_accounts_secret.go`）；Kimi Anthropic 的 Bearer 分支、缓存计价覆盖与 mode 收窄都读这个派生值。
 - 不注入 Anthropic OAuth 身份头、不写 OpenAI 组织头；认证失败按现有 401/403 语义处理。
 
 ## 能力域与 endpoint mode
@@ -111,11 +111,11 @@ connection_driver_code = moonshot
 
 ## 上游协议差异与驱动边界
 
-### 采样参数锁定（定案：不做专项，如实透传）
+### 采样参数透传
 
 K3 系列要求 `temperature=1.0`、`top_p=0.95`、`n=1`、`presence_penalty=0`、`frequency_penalty=0`，传入其他值上游报错；官方建议不要显式传入。
 
-2026-11-30 用户裁决「不做专项」：网关不做 Moonshot 专属的参数改写、删除或收敛，客户端提交什么就透传给上游；客户端传 `temperature=0.7` 等非法值时，Kimi 返回的 400 原样透传，不改变业务行为。探针/检查请求不携带这些参数，避免健康检查被参数锁定拒绝。若后续出现大规模客户端失败，再单独立项评估兼容收敛。
+网关不做 Moonshot 专属的参数改写、删除或收敛，客户端提交什么就透传给上游；客户端传 `temperature=0.7` 等非法值时，Kimi 返回的 400 原样透传，不改变业务行为。探针/检查请求不携带这些参数，避免健康检查被参数锁定拒绝。若后续出现大规模客户端失败，再单独立项评估兼容收敛。
 
 ### Responses 兼容边界
 
@@ -128,7 +128,7 @@ Kimi Responses 与 OpenAI Responses 存在明确差异：
 - `max_output_tokens` 默认 131072、最大 1048576；达到上限时 `status=incomplete`、`incomplete_details.reason=max_output_tokens`。
 - Chat 面的 `tool_choice` 支持 `auto` / `none` / `required`，Messages 面支持 `auto` / `any` / `none`，三面的工具语义不同，网关不做跨面翻译。
 
-网关按现有 Responses 透传链处理，不做本地桥接、不模拟不支持字段；客户端使用不支持字段时保留上游错误。2026-11-30 真实 Key 实测 `previous_response_id` 返回 400 `invalid_request_error`（"responses are stateless (store=false) and cannot be chained"）；网关按既定裁决不做 driver 侧裁剪，错误原样透传。Codex 客户端画像若依赖响应链，需要客户端侧关闭链式调用，网关不伪造支持。
+网关按现有 Responses 透传链处理，不做本地桥接、不模拟不支持字段；客户端使用不支持字段时保留上游错误。真实 Key 实测 `previous_response_id` 返回 400 `invalid_request_error`（"responses are stateless (store=false) and cannot be chained"）；网关按既定裁决不做 driver 侧裁剪，错误原样透传。Codex 客户端画像若依赖响应链，需要客户端侧关闭链式调用，网关不伪造支持。
 
 ### usage 口径
 
@@ -137,8 +137,8 @@ Kimi Responses 与 OpenAI Responses 存在明确差异：
 - Messages：`usage.input_tokens` **不含缓存**；总输入 = `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`；缓存写再按 `usage.cache_creation.ephemeral_5m_input_tokens` 与 `ephemeral_1h_input_tokens` 分档计价。不能复用 OpenAI 的「input 含缓存」归一。
 - Chat 流式需 `stream_options.include_usage=true` 才在最后 chunk 返回 usage；客户端未开启时按现有「usage 缺失」口径处理（0 计费 + `usage_missing` 标记），不虚构 usage。
 - 计价：缓存命中按 `cacheReadInputTokenCost`；缓存写 5m 按 `cacheCreationInputTokenCost`、1h 按 `cacheCreationInputTokenCostAbove1hr`；未缓存输入按 `inputCostPerToken`。Batch 60% 折扣不在网关侧建模，目录注记留档。
-- 落地方式（2026-11-30 实施）：计价引擎按 provider 选择 policy，同一 vendor 无法按协议面区分缓存语义；`moonshot` policy 采用 OpenAI 面语义（`input` 含缓存），网关在 Anthropic Messages 面通过请求级 `CacheAccounting=excluded` 覆盖，使 `input_tokens` 按未缓存部分计价、缓存读/写各计一次。该字段为空时保持 provider policy，其他供应商行为不变。
-- 真实 Key 实测（2026-11-30，`kimi-k3`，同一约 1.7k token 长前缀连续两次）：
+- 落地方式：计价引擎按 provider 选择 policy，同一 vendor 无法按协议面区分缓存语义；`moonshot` policy 采用 OpenAI 面语义（`input` 含缓存），网关在 Anthropic Messages 面通过请求级 `CacheAccounting=excluded` 覆盖，使 `input_tokens` 按未缓存部分计价、缓存读/写各计一次。该字段为空时保持 provider policy，其他供应商行为不变。
+- 真实 Key 实测（`kimi-k3`，同一约 1.7k token 长前缀连续两次）：
   - Chat：两次 `prompt_tokens` 均为 1706；第一次 `prompt_tokens_details.cache_write_tokens=1536`，第二次 `cached_tokens=1536`、`cache_write_tokens=0`。未缓存输入 = 1706 − 1536 = 170，证明 OpenAI 面「input 含缓存」。
   - Responses：两次 `input_tokens=1706`、`input_tokens_details.cached_tokens=1536`，口径同 Chat。
   - Messages：第二次 `input_tokens=170`、`cache_read_input_tokens=1536`，同时带兼容字段 `prompt_tokens=1706`；网关必须读 `input_tokens` 并以 `CacheAccounting=excluded` 计价，不能读兼容 `prompt_tokens`，否则会把缓存重复计入。
@@ -147,7 +147,7 @@ Kimi Responses 与 OpenAI Responses 存在明确差异：
 ### 错误语义
 
 - 保持上游 HTTP 状态与 `{error:{type,message}}` 结构，不做统一文案覆盖。
-- **Kimi 没有 402**：余额不足/欠费是 429 `exceeded_current_quota_error`。项目系统额度不足规则的 429 分支只认稳定错误码、不认文案；该码已加入 gateway `insufficientQuotaStableCodes`、管理面系统规则投影与 `accountquality` 镜像（2026-11-30 实施）。
+- **Kimi 没有 402**：余额不足/欠费是 429 `exceeded_current_quota_error`。项目系统额度不足规则的 429 分支只认稳定错误码、不认文案；该码已加入 gateway `insufficientQuotaStableCodes`、管理面系统规则投影与 `accountquality` 镜像。
 - 429 `rate_limit_reached_error`（并发/RPM/TPM/TPD）与 `engine_overloaded_error`（服务端过载）是普通限流/过载，不得命中额度不足规则。
 - 400 `content_filter`（内容安全）与 `invalid_request_error`（格式、参数、输入超上下文）按客户端错误处理，不改变账户状态。
 - 401 `invalid_authentication_error` / `incorrect_api_key_error`、403 `permission_denied_error`、404 `resource_not_found_error`（模型不存在或无权限）按现有认证/权限/模型语义处理。
@@ -164,7 +164,7 @@ Kimi Responses 与 OpenAI Responses 存在明确差异：
 | `kimi-k3.1-pro-highspeed` | 1,048,576 | 1,048,576（默认 131,072） | text、image、video | text | low/high/max，默认 max | chat + responses + messages | 是 |
 | `kimi-k3` | 1,048,576 | 1,048,576（默认 131,072） | text、image、video | text | low/high/max，默认 max | chat + responses + messages | 是 |
 
-2026-11-30 真实 Key 的 `GET /v1/models` 实测：三款 K3 均返回 `supports_video_in=true`、`modalities.input=["text","image","video"]`、`supports_reasoning=true`、`context_length=1048576`；因此目录 `inputModalities` 声明 `video`。视频内容本身未做上传实测（官方文档要求 base64 / `ms://`，公网 URL 不保证可用），目录声明只影响展示，不改变请求透传。
+真实 Key 的 `GET /v1/models` 实测：三款 K3 均返回 `supports_video_in=true`、`modalities.input=["text","image","video"]`、`supports_reasoning=true`、`context_length=1048576`；因此目录 `inputModalities` 声明 `video`。视频内容本身未做上传实测（官方文档要求 base64 / `ms://`，公网 URL 不保证可用），目录声明只影响展示，不改变请求透传。
 
 `kimi-k3.1-pro-highspeed`：官方定价页 2026-11-30 渲染确认在售（¥26/136/1.30/26/52），但本次测试 Key 的 `/v1/models` 未返回该模型，调用返回 404 `resource_not_found_error`（"Not found the model ... or Permission denied"）。目录保留官方在售行；账户是否能调度以该账户实际 `/v1/models` 与上游响应为准，创建账户时可取消勾选。
 
@@ -191,7 +191,7 @@ Kimi Responses 与 OpenAI Responses 存在明确差异：
 其余目录规则：
 
 - 不收录 `kimi-k2.6`、`kimi-k2.7-code(-highspeed)`：已停止新用户开放且 2026-12 底下线，收录会导致上线即过期。
-- 输入模态定案为 `text`、`image`、`video`（2026-11-30 真实 Key 复核修订）：官方 `/v1/models` 对三款 K3 均返回 `supports_video_in=true` 与 `modalities.input=["text","image","video"]`，模型级目录据此声明 `video`；Messages 与 Responses 文档只声明图片输入，具体协议面是否接受视频以上游响应为准，网关不做协议面级模态过滤，Chat 面视频请求仍按透传处理。
+- 输入模态为 `text`、`image`、`video`：官方 `/v1/models` 对三款 K3 均返回 `supports_video_in=true` 与 `modalities.input=["text","image","video"]`，模型级目录据此声明 `video`；Messages 与 Responses 文档只声明图片输入，具体协议面是否接受视频以上游响应为准，网关不做协议面级模态过滤，Chat 面视频请求仍按透传处理。
 - 工具矩阵：`chat_completions` 与 `messages` 登记 `function_calling`；`responses` 可登记 `function_calling`，但 `web_search` 由服务端执行且按次计费（¥0.03/次），当前计费链只按 token 计价，登记后会出现成功流量零成本，**默认不登记 `web_search`**，待按次计费能力单独立项。
 - K3 系列全部支持 1,048,576 上下文；`maxOutputTokens` 填最大可设值 1,048,576，目录/前端需要同时展示默认 131,072 的说明。
 - Batch 仅 `kimi-k3.1-pro` 与 `kimi-k3` 支持（标准价 60%），`kimi-k3.1-pro-highspeed` 不支持；目录行注记，不在网关侧建模。
@@ -208,13 +208,13 @@ Kimi Responses 与 OpenAI Responses 存在明确差异：
 - 健康检查：chat 域 J1 真实模型探针，默认检查模型 `kimi-k3.1-pro`；不发费用型媒体请求。
 - 连通性探测：不登记 preset 规格（`nil`），人工连接测试走真实模型请求，符合「非对话账户才用连通性探测」的分层。
 - 探针/检查请求不得携带 `temperature`、`top_p`、`n`、`presence_penalty`、`frequency_penalty`；可带小值 `max_completion_tokens` 控制成本，`stream=false`。
-- 余额：`GET /v1/users/me/balance` 返回 `code` + `data.available_balance` / `voucher_balance` / `cash_balance`（人民币元）。现有 `accountbalance` 的 custom adapter 已支持 GET + Bearer + JSON Pointer + divisor，可直接配置 `path=/v1/users/me/balance`、`remainingPointer=/data/available_balance`、`divisor=7`，无需新增 builtin（2026-11-30 真实 Key 验证 `available_balance=8.50684`）；余额快照按折算后 USD 落库。创建/恢复链的自动探测意图沿用 `balance_query_next_refresh_at`。
+- 余额：`GET /v1/users/me/balance` 返回 `code` + `data.available_balance` / `voucher_balance` / `cash_balance`（人民币元）。现有 `accountbalance` 的 custom adapter 已支持 GET + Bearer + JSON Pointer + divisor，可直接配置 `path=/v1/users/me/balance`、`remainingPointer=/data/available_balance`、`divisor=7`，无需新增 builtin（真实 Key 验证 `available_balance=8.50684`）；余额快照按折算后 USD 落库。创建/恢复链的自动探测意图沿用 `balance_query_next_refresh_at`。
 
 ## 前端
 
 - `providerIcons.ts` 已内置 `moonshot`（Kimi）图标；本次把该 code 与后端 `vendor_code` 对齐并改用 `MOONSHOT_PROVIDER_CODE` 常量，不新增图标资产、不引入网络请求。
 - `providerProtocol.ts` 增加 `MOONSHOT_PROVIDER_CODE='moonshot'` 与两条 profile 常量；供应商显示名「Kimi」。
-- 账户表单：2026-12-02 去供应商化后管理面新建账户统一为通用中转表单，不再从供应商卡片选择 Kimi；存量 Kimi 厂商账户（或公开 API 显式 `providerCode=moonshot`）仍按协议面单选（OpenAI / Anthropic 两项）、凭据 `api_key`、默认 Base URL、默认检查模型，编辑只允许在当前 preset 声明面内增减；表单不出现 endpoint mode、connection preset 或健康检查连接选择。
+- 账户表单：管理面新建账户统一为通用中转表单，不再从供应商卡片选择 Kimi；存量 Kimi 厂商账户（或公开 API 显式 `providerCode=moonshot`）仍按协议面单选（OpenAI / Anthropic 两项）、凭据 `api_key`、默认 Base URL、默认检查模型，编辑只允许在当前 preset 声明面内增减；表单不出现 endpoint mode、connection preset 或健康检查连接选择。
 - 模型目录/广场：chat 分类、`low/high/max` reasoning 档位、视觉输入标注。
 - 帮助文档与渲染产物同步更新。
 
@@ -236,25 +236,21 @@ Kimi Responses 与 OpenAI Responses 存在明确差异：
 | 错误码 | 无 402；余额不足是 429 `exceeded_current_quota_error`；限流/过载/内容安全等码见上文 | `api/errors` |
 | Batch | 标准价 60% | `pricing/batch` |
 | 联网搜索 | Basic ¥0.01/次、Pro ¥0.015/次、fetch ¥0.01/次、Responses web_search ¥0.03/次 | `pricing/websearch` 渲染 |
-| count_tokens | 官方无 Anthropic `/messages/count_tokens`；仅有 `/v1/tokenizers/estimate-token-count` | `api/overview` 端点一览；2026-11-30 真实 Key 实测 `count_tokens` 返回 404 |
+| count_tokens | 官方无 Anthropic `/messages/count_tokens`；仅有 `/v1/tokenizers/estimate-token-count` | `api/overview` 端点一览；真实 Key 实测 `count_tokens` 返回 404 |
 | 能力域 | 无 embeddings、rerank、图像/音频/视频生成 | `api/overview` 端点一览、`llms.txt` |
 
-## 实施前仍需裁决或验证
+## 验证范围与缺口
 
 | 项 | 状态 | 处理 |
 | --- | --- | --- |
-| 采样参数 | 已定案（用户 2026-11-30「不做专项」） | 原样透传，不做 driver 侧改写；测试钉住透传行为 |
-| 目录视频模态 | 已定案（声明 `video`，2026-11-30 真实 Key 复核） | 三款 K3 的 `/v1/models` 均返回 `supports_video_in=true`；目录声明 `video`，Messages/Responses 面是否接受以上游为准，网关不做面级过滤 |
-| `responses` 面 `web_search` 是否登记 | 已定默认不登记 | 按次计费未建模，登记会产生成功流量零成本；单独立项后再开 |
-| Responses 兼容裁剪（Codex） | 已验证透传（2026-11-30 真实 Key） | `previous_response_id` 上游 400 `invalid_request_error`（stateless 不可链式）；网关不裁剪、错误原样透传 |
-| `exceeded_current_quota_error` 纳入额度不足白名单 | 已实现 | gateway `insufficientQuotaStableCodes`、管理面系统规则投影与 `accountquality` 镜像均已加入；429 普通限流码不命中 |
+| `responses` 面 `web_search` 是否登记 | 默认不登记 | 按次计费未建模，登记会产生成功流量零成本；单独立项后再开 |
+| Responses 兼容裁剪（Codex） | 已验证透传（真实 Key） | `previous_response_id` 上游 400 `invalid_request_error`（stateless 不可链式）；网关不裁剪、错误原样透传 |
 | `kimi-api-version` 头 | 已验证非必需 | `api/overview` 与三协议示例均不要求；files 文档中的该头只针对文件接口，网关不注入 |
 | 余额 custom 适配器 | 已验证 | `GET /v1/users/me/balance` + Bearer 返回 `data.available_balance=8.50684`；`path=/v1/users/me/balance`、`remainingPointer=/data/available_balance`、`divisor=7` 可用 |
-| 真实 Key 三协议面 | 通过（2026-11-30） | Chat `/v1/chat/completions`、Responses `/v1/responses`、Anthropic `/anthropic/v1/messages` 均 200；Anthropic 需 `Authorization: Bearer` + `anthropic-version` |
+| 真实 Key 三协议面 | 通过 | Chat `/v1/chat/completions`、Responses `/v1/responses`、Anthropic `/anthropic/v1/messages` 均 200；Anthropic 需 `Authorization: Bearer` + `anthropic-version` |
 | `kimi-k3.1-pro-highspeed` 权限 | 待账户确认 | 官方在售且目录保留；测试 Key 的 `/v1/models` 不含该模型，调用 404；其他账户以实际 `/v1/models` 为准 |
-| K2 系列是否内置 | 定案不内置 | 官方仍可调用但 2026-12 底下线，且缺缓存写入价与输出上限；账户支持项可手填，按未定价/参考价处理 |
-| 真实 Key 冒烟 | 通过（2026-11-30） | 三协议面各一次最小请求、余额查询、429 限流与缓存 usage 拆分均已实测；额度不足 429 因余额充足未实弹 |
-| 网关路径 e2e（rev39） | 通过（占位 Key，2026-11-30） | 隔离库创建 OpenAI 面/Anthropic 面账户，profile 分别派生为 `profile_moonshot_openai_v1` / `profile_moonshot_anthropic_v1`；Chat 面命中 `/v1/chat/completions`、Messages 面命中 `/anthropic/v1/messages`，协议互斥预筛正确；上游 401 `invalid_authentication_error` 与 usage 行（provider/profile/endpoint family/错误码）均落库。真实 Key 成功链路待补 |
+| 真实 Key 冒烟 | 通过 | 三协议面各一次最小请求、余额查询、429 限流与缓存 usage 拆分均已实测；额度不足 429 因余额充足未实弹 |
+| 网关路径 e2e（rev39） | 通过（占位 Key） | 隔离库创建 OpenAI 面/Anthropic 面账户，profile 分别派生为 `profile_moonshot_openai_v1` / `profile_moonshot_anthropic_v1`；Chat 面命中 `/v1/chat/completions`、Messages 面命中 `/anthropic/v1/messages`，协议互斥预筛正确；上游 401 `invalid_authentication_error` 与 usage 行（provider/profile/endpoint family/错误码）均落库。真实 Key 成功链路待补 |
 
 ## 验收标准
 

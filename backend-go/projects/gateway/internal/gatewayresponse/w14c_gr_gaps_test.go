@@ -316,8 +316,6 @@ func TestW14CStreamPipeDefaults(t *testing.T) {
 	_ = clock
 }
 
-func strPtrW14C(value string) *string { return &value }
-
 // ---- streamread.go：precommit 竞速与配置截止 ----
 
 // w14cBlockingBody 返回一个 Read 永久阻塞的上游体（直到测试结束取消）。
@@ -586,8 +584,8 @@ func w14cContextPolicy() RuntimeResponseInspectionPolicy {
 	return RuntimeResponseInspectionPolicy{
 		ID: "w14c-context-policy", Source: PolicySourceSystemDefault, Name: "上下文超限",
 		Enabled: true, ExecutionMode: "enforce", DataHandling: "replace_with_failure", RetryEnabled: true,
-		ScopeType: "provider", ProviderCode: "openai", AccountSwitch: "request_next_account",
-		Match: gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"context_length_exceeded"}},
+		AccountSwitch: "request_next_account",
+		Match:         gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"context_length_exceeded"}},
 	}
 }
 
@@ -600,9 +598,9 @@ func TestW14CHandleStreamInspectionServerRetry(t *testing.T) {
 	input.ClientStrategy = &ClientStrategyView{RetryPreCommitProtocolError: true}
 	input.ResponseInspectionPolicies = []gatewayruntimecache.ResponseInspectionPolicySummary{{
 		ID: "w14c-context-policy", Name: "上下文超限", Enabled: true,
-		ScopeType: "provider", ProtocolCode: "openai", ProviderCode: strPtrW14C("openai"),
-		Match:  gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"context_length_exceeded"}},
-		Action: "retry_next_account",
+		ProtocolCode: "openai",
+		Match:        gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"context_length_exceeded"}},
+		Action:       "retry_next_account",
 	}}
 	result, err := HandleStreamUpstreamResponse(input)
 	if err != nil {

@@ -2,7 +2,7 @@
   <a-card class="page-card responsive-page-card response-policy-page">
     <ResponsiveListToolbar
       v-model:keyword="keyword"
-      search-placeholder="搜索名称、协议、供应商或处置"
+      search-placeholder="搜索名称、协议或处置"
       :show-reset="Boolean(keyword.trim())"
       :refresh-loading="loading"
       @search="applySearch"
@@ -33,21 +33,15 @@
       :mode="modalMode"
       :policy="activePolicy"
       :saving="saving"
-      :provider-options="providerOptions"
-      :provider-options-loading="providerOptionsLoading"
-      :provider-options-ready="providerOptionsReady"
       :default-priority="nextPriority()"
       @submit="savePolicy"
       @cancel="resetModal"
-      @provider-options-context-change="handleProviderOptionsContextChange"
-      @provider-options-dropdown-visible-change="loadProviderOptionsOnDropdown"
-      @provider-options-search="scheduleProviderOptionsSearch"
     />
 
     <ResponseInspectionPolicyGuideModal
       v-model:open="guideOpen"
       title="响应检查策略配置指南"
-      intro="这类策略检查上游返回的 JSON 或 SSE 流。协议层规则会作用到同协议账号；供应商层规则只作用到选中的同协议供应商。"
+      intro="策略检查上游返回的 JSON 或 SSE 流，对使用所选协议的所有账号生效。不同上游可能复用同一错误码，建议选择「先观察命中」确认匹配范围。"
     />
   </a-card>
 </template>
@@ -65,21 +59,18 @@ import { compareServerDateTime } from '@/shared/formatters'
 import { stringOrFallback } from '@/shared/pageStateSanitizers'
 import type {
   ResponseInspectionPolicyDetail,
-  ResponseInspectionPolicyOverview,
-  ResponseInspectionPolicyProviderOption
+  ResponseInspectionPolicyOverview
 } from '@/types/domain'
 import ResponseInspectionPolicyFormModal from './ResponseInspectionPolicyFormModal.vue'
 import ResponseInspectionPolicyGuideModal from './ResponseInspectionPolicyGuideModal.vue'
 import {
   responseInspectionPolicyActionText,
-  responseInspectionPolicyProtocolText,
-  responseInspectionPolicyScopeText
+  responseInspectionPolicyProtocolText
 } from './responseInspectionPolicyDisplay'
 import ResponseInspectionPolicyList from './ResponseInspectionPolicyList.vue'
 import {
   createResponseInspectionPolicyLoadCoordinator,
-  type ResponseInspectionPolicyModalIntent,
-  type ResponseInspectionPolicyProviderOptionsQuery
+  type ResponseInspectionPolicyModalIntent
 } from './responseInspectionPolicyLoadCoordinator'
 import {
   buildResponseInspectionPolicyPatch,
@@ -101,9 +92,6 @@ const initialPageState = pageStateCache.read()
 const loading = ref(false)
 const saving = ref(false)
 const keyword = ref(initialPageState.keyword)
-const providerOptions = ref<ResponseInspectionPolicyProviderOption[]>([])
-const providerOptionsLoading = ref(false)
-const providerOptionsReady = ref(false)
 const defaultRules = ref<ResponseInspectionPolicyOverview[]>([])
 const policies = ref<ResponseInspectionPolicyOverview[]>([])
 const modalOpen = ref(false)
@@ -117,16 +105,9 @@ const editingExpectedUpdatedAt = ref<string>()
 
 const loadCoordinator = createResponseInspectionPolicyLoadCoordinator({
   list: (signal) => api.responseInspectionPolicies.list({ signal }),
-  detail: (policyId, signal) => api.responseInspectionPolicies.detail(policyId, { signal }),
-  providerOptions: (query, signal) => api.responseInspectionPolicies.providerOptions(query, { signal })
+  detail: (policyId, signal) => api.responseInspectionPolicies.detail(policyId, { signal })
 })
 let activeListRequest: Promise<unknown> | undefined
-let activeModalIntent: ResponseInspectionPolicyModalIntent | undefined
-let activeProviderOptionsRequest: {
-  request: Promise<ResponseInspectionPolicyProviderOption[] | undefined>
-  query: ResponseInspectionPolicyProviderOptionsQuery
-} | undefined
-let providerOptionsSearchTimer: ReturnType<typeof setTimeout> | undefined
 
 const allPolicies = computed(() => [...defaultRules.value, ...policies.value])
 const filteredPolicies = computed(() => {
@@ -201,66 +182,10 @@ async function openEdit(policy: ResponseInspectionPolicyOverview): Promise<void>
   modalOpen.value = true
 }
 
-async function loadProviderOptionsOnDropdown(
-  open: boolean,
-  query: ResponseInspectionPolicyProviderOptionsQuery
-): Promise<void> {
-  clearProviderOptionsSearchTimer()
-  if (!open) {
-    cancelActiveProviderOptionsRequest()
-    return
-  }
-  await loadProviderOptions(query)
-}
-
-function scheduleProviderOptionsSearch(query: ResponseInspectionPolicyProviderOptionsQuery): void {
-  if (modalMode.value === 'view' || query.scopeType !== 'provider') return
-  clearProviderOptionsSearchTimer()
-  providerOptionsSearchTimer = setTimeout(() => {
-    providerOptionsSearchTimer = undefined
-    void loadProviderOptions(query)
-  }, 250)
-}
-
-function handleProviderOptionsContextChange(): void {
-  clearProviderOptionsSearchTimer()
-  cancelActiveProviderOptionsRequest()
-  clearProviderOptionsPresentation()
-}
-
-async function loadProviderOptions(query: ResponseInspectionPolicyProviderOptionsQuery): Promise<void> {
-  if (modalMode.value === 'view' || query.scopeType !== 'provider') return
-  const intent = activeModalIntent
-  if (!intent || !loadCoordinator.isCurrentModalIntent(intent)) return
-  const request = loadCoordinator.loadProviderOptions(intent, query)
-  const activeRequest = { request, query }
-  activeProviderOptionsRequest = activeRequest
-  providerOptionsLoading.value = true
-  try {
-    const options = await request
-    if (activeProviderOptionsRequest !== activeRequest || !loadCoordinator.isCurrentModalIntent(intent) || !options) return
-    providerOptions.value = options
-    providerOptionsReady.value = !query.keyword
-  } catch (error) {
-    if (activeProviderOptionsRequest !== activeRequest || !loadCoordinator.isCurrentModalIntent(intent)) return
-    console.error(error)
-    message.error(extractApiErrorMessage(error, '加载响应检查策略供应商选项失败，请重试'))
-  } finally {
-    if (activeProviderOptionsRequest === activeRequest) {
-      activeProviderOptionsRequest = undefined
-      providerOptionsLoading.value = false
-    }
-  }
-}
-
 function resetModal(): void {
   loadCoordinator.cancelModalIntent()
-  clearProviderOptionsSearchTimer()
   modalOpen.value = false
   openingPolicyId.value = undefined
-  activeModalIntent = undefined
-  activeProviderOptionsRequest = undefined
-  clearProviderOptionsPresentation()
   editingId.value = undefined
   editingBaseline.value = undefined
   editingExpectedUpdatedAt.value = undefined
@@ -355,10 +280,7 @@ function nextPriority(): number {
 function searchableText(policy: ResponseInspectionPolicyOverview): string {
   return [
     policy.name,
-    responseInspectionPolicyScopeText(policy),
     responseInspectionPolicyProtocolText(policy.protocolCode),
-    policy.providerName,
-    policy.providerCode,
     policy.defaultRule ? '默认' : '自定义',
     String(policy.priority),
     policy.enabled ? '启用' : '停用',
@@ -385,12 +307,8 @@ function prepareModalIntent(policyId?: string): ResponseInspectionPolicyModalInt
   editingId.value = undefined
   editingBaseline.value = undefined
   editingExpectedUpdatedAt.value = undefined
-  activeProviderOptionsRequest = undefined
-  clearProviderOptionsSearchTimer()
-  clearProviderOptionsPresentation()
   openingPolicyId.value = policyId
-  activeModalIntent = loadCoordinator.beginModalIntent(policyId)
-  return activeModalIntent
+  return loadCoordinator.beginModalIntent(policyId)
 }
 
 function upsertPolicyOverview(overview: ResponseInspectionPolicyOverview): void {
@@ -409,27 +327,8 @@ function upsertOverview(items: ResponseInspectionPolicyOverview[], overview: Res
 
 onMounted(loadPolicies)
 onBeforeUnmount(() => {
-  clearProviderOptionsSearchTimer()
   loadCoordinator.dispose()
 })
-
-function cancelActiveProviderOptionsRequest(): void {
-  loadCoordinator.cancelProviderOptionsRequest()
-  activeProviderOptionsRequest = undefined
-  providerOptionsLoading.value = false
-}
-
-function clearProviderOptionsPresentation(): void {
-  providerOptions.value = []
-  providerOptionsLoading.value = false
-  providerOptionsReady.value = false
-}
-
-function clearProviderOptionsSearchTimer(): void {
-  if (!providerOptionsSearchTimer) return
-  clearTimeout(providerOptionsSearchTimer)
-  providerOptionsSearchTimer = undefined
-}
 </script>
 
 <style scoped>

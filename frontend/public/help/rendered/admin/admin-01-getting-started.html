@@ -7,7 +7,7 @@
 <h2>开始之前，你需要什么</h2>
 <ol>
 <li>一个<strong>管理员账号</strong>（角色 <code>super_admin</code> 或 <code>admin</code>），并且已经登录管理台。</li>
-<li>明确这次要接入的<strong>上游凭据</strong>：一个可用的 API Key（OAuth 账户已退役，不再支持授权登录）。</li>
+<li>明确这次要接入的<strong>上游凭据</strong>：一个可用的 API Key（不支持 OAuth 授权登录）。</li>
 <li>如果上游需要走代理：代理的地址与凭据（没有代理也可以先跑通，账户创建时可再绑）。</li>
 </ol>
 <h2>管理员和普通用户有什么不同</h2>
@@ -34,8 +34,8 @@
 </tr>
 <tr>
 <td>协议</td>
-<td>每个账户在能力域下唯一选择的上游协议（对话域：Chat Completions / Responses / Messages / Gemini GenerateContent；非对话域：该能力域的上游协议，如通用中转 OpenAI 兼容、火山方舟 · Seedance）</td>
-<td>编辑时协议只读；换协议等于换接入契约，保存后账户回 <code>pending_test</code></td>
+<td>对话账户可选多个支持协议，并从中选择一个检查协议。非对话账户按能力域选择一个上游协议</td>
+<td>对话账户可调整支持协议和检查协议。非对话账户如需更换协议，请新建账户</td>
 </tr>
 <tr>
 <td>代理</td>
@@ -54,7 +54,7 @@
 </tr>
 <tr>
 <td>策略路由</td>
-<td>分组选择规则：模式、顺序、权重与调度偏好</td>
+<td>分组选择规则：模式、顺序和权重。调度偏好由 API Key 单独绑定</td>
 <td>被多把 API Key 共享，一处修改同时改变全部绑定方的行为</td>
 </tr>
 <tr>
@@ -199,7 +199,7 @@
 <li><strong>做什么</strong>：在<a href="/__aisys__/route-strategies">策略路由</a>选择路由模式并绑定分组。</li>
 <li><strong>为什么</strong>：策略决定 API Key 进入哪个分组池，没有策略的 Key 无法调度到任何账户。</li>
 <li><strong>在哪做</strong>：AI 管理 → 策略路由。</li>
-<li><strong>做完的判断</strong>：模式与分组数量匹配——普通模式恰好一个启用分组，权重、故障回退、轮询与合并至少两个；绑定的分组全部启用。</li>
+<li><strong>做完的判断</strong>：模式与分组数量匹配——普通模式恰好一个启用分组，权重、故障回退和轮询至少两个；绑定的分组全部启用。</li>
 </ul>
 <h3>第 4 步：建 API Key</h3>
 <ul>

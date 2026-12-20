@@ -56,8 +56,8 @@ ssh <user>@<server> 'sudo bash /tmp/host-init.sh'   # 已是 root 可去掉 sudo
 1. **4G swap**：`/swapfile`，fstab 持久，`vm.swappiness=10`；仅作内存耗尽兜底。
 2. **防内存冻结 sysctl**：`vm.min_free_kbytes=262144`、`vm.watermark_scale_factor=125`、`vm.overcommit_memory=1`，写入 `/etc/sysctl.d/99-juhe-ai.conf`。
 3. **journald 日志上限 500M**。
-4. **Docker 容器日志轮转 20m×3**（2026-12-19 起）：PG 慢日志的可追溯窗口依赖它；缺配置时容器 json-file 日志无上限，有写满系统盘的同类风险。`daemon.json` 不存在时脚本写入最小配置（只有 `log-driver` / `log-opts`）；已存在但缺轮转项时只告警、不改写，以免覆盖你的 `registry-mirrors` 等配置——需要镜像加速的新机建议直接按 §2 的完整 `daemon.json` 一次写好。新写入后若本机没有任何运行中容器，脚本立即重启 dockerd 使其生效；有容器在跑则只提示，由你在维护窗口执行 `systemctl restart docker`（会重启全部容器）。注意 `daemon.json` 只对之后新建的容器生效：重启后还须重建存量容器（`docker compose up -d --force-recreate <服务>`）才会应用，自检看到配置项已存在会转为 SKIP，发现不了存量容器仍未轮转。
-5. **系统时钟同步检查**（2026-12-19 起）：`systemd-timesyncd` 默认只查 Debian 池，部分国内网络到池服务器与 Cloudflare 的 UDP 123 全部超时，时钟自装机起不同步（生产曾因此慢 66 秒；租约、超时、跨机日志对齐都依赖墙钟）。未同步时脚本写入 `/etc/systemd/timesyncd.conf.d/50-juhe-ai.conf`（`NTP=ntp.aliyun.com ntp.tencent.com`，可用环境变量 `JUHE_AI_NTP_SERVERS` 覆盖），但**不自动重启 timesyncd**——首次同步会把时钟一次跳正。收尾命令：
+4. **Docker 容器日志轮转 20m×3**：PG 慢日志的可追溯窗口依赖它；缺配置时容器 json-file 日志无上限，有写满系统盘的同类风险。`daemon.json` 不存在时脚本写入最小配置（只有 `log-driver` / `log-opts`）；已存在但缺轮转项时只告警、不改写，以免覆盖你的 `registry-mirrors` 等配置——需要镜像加速的新机建议直接按 §2 的完整 `daemon.json` 一次写好。新写入后若本机没有任何运行中容器，脚本立即重启 dockerd 使其生效；有容器在跑则只提示，由你在维护窗口执行 `systemctl restart docker`（会重启全部容器）。注意 `daemon.json` 只对之后新建的容器生效：重启后还须重建存量容器（`docker compose up -d --force-recreate <服务>`）才会应用，自检看到配置项已存在会转为 SKIP，发现不了存量容器仍未轮转。
+5. **系统时钟同步检查**：`systemd-timesyncd` 默认只查 Debian 池，部分国内网络到池服务器与 Cloudflare 的 UDP 123 全部超时，可能导致时钟不同步，影响租约、超时和跨机日志对齐。未同步时脚本写入 `/etc/systemd/timesyncd.conf.d/50-juhe-ai.conf`（`NTP=ntp.aliyun.com ntp.tencent.com`，可用环境变量 `JUHE_AI_NTP_SERVERS` 覆盖），但**不自动重启 timesyncd**——首次同步会把时钟一次跳正。收尾命令：
 
    ```sh
    systemctl restart systemd-timesyncd && sleep 5 && timedatectl | grep -E 'synchronized|NTP service'

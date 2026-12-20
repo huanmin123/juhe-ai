@@ -103,9 +103,9 @@ func TestWhRedisSharedCacheFactory(t *testing.T) {
 // 响应检查策略缓存的共享模式：跨进程命中、陈旧后台刷新与写失败告警。
 func TestWhInspectionSharedModeAndWarn(t *testing.T) {
 	models := newFakeModels()
-	models.policies["openai:gpt"] = []ResponseInspectionPolicySummary{{
-		ID: "p1", Name: "n", Enabled: true, Priority: 1, ScopeType: "provider",
-		ProtocolCode: "openai", ProviderCode: whStringPtr2("gpt"), Match: ResponseInspectionPolicyMatch{}, Action: "observe",
+	models.policies["openai"] = []ResponseInspectionPolicySummary{{
+		ID: "p1", Name: "n", Enabled: true, Priority: 1,
+		ProtocolCode: "openai", Match: ResponseInspectionPolicyMatch{}, Action: "observe",
 	}}
 	clock := newManualClock()
 	shared := newFakeSharedFactory()
@@ -116,11 +116,20 @@ func TestWhInspectionSharedModeAndWarn(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	policies, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "gpt")
+	// 旧进程缓存的是按厂商过滤的子集，升级后必须重读完整协议。
+	for _, key := range []string{"openai:", "openai:gpt"} {
+		if err := svc.sharedInspection.Set(ctx, key, sharedResponseInspectionPolicyEntry{
+			Policies:       []ResponseInspectionPolicySummary{{ID: "legacy"}},
+			RevalidateAtMs: svc.nowMs() + gatewayRuntimeTTL.Milliseconds(),
+		}, responseInspectionPolicyRetainTTL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policies, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai")
 	if err != nil || len(policies) != 1 || policies[0].ID != "p1" {
 		t.Fatalf("首读 = %v err=%v", policies, err)
 	}
-	if calls := models.policyCalls["openai:gpt"]; calls != 1 {
+	if calls := models.policyCalls["openai"]; calls != 1 {
 		t.Fatalf("首读 loader = %d", calls)
 	}
 	// 冷进程命中共享缓存（getSharedInspection/toEntry 路径）。
@@ -129,22 +138,22 @@ func TestWhInspectionSharedModeAndWarn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cold.Close()
-	policies, err = cold.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "gpt")
+	policies, err = cold.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai")
 	if err != nil || len(policies) != 1 {
 		t.Fatalf("冷进程 = %v err=%v", policies, err)
 	}
-	if calls := models.policyCalls["openai:gpt"]; calls != 1 {
+	if calls := models.policyCalls["openai"]; calls != 1 {
 		t.Fatalf("冷进程不得触发 loader, 调用 = %d", calls)
 	}
 	// 超过 retain TTL：共享命中已过期 → 后台刷新（去重 + 完成后写回）。
 	clock.Advance(11 * time.Minute)
-	if _, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "gpt"); err != nil {
+	if _, err := svc.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai"); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.AwaitBackgroundWork(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if calls := models.policyCalls["openai:gpt"]; calls != 2 {
+	if calls := models.policyCalls["openai"]; calls != 2 {
 		t.Fatalf("后台刷新 loader = %d", calls)
 	}
 	// 写失败告警路径：共享写失败时记录 logSharedFailure 事件。
@@ -154,7 +163,7 @@ func TestWhInspectionSharedModeAndWarn(t *testing.T) {
 		o.Shared = failing
 		o.Logger = logger2
 	})
-	if _, err := svc2.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "gpt"); err != nil {
+	if _, err := svc2.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai"); err != nil {
 		t.Fatal(err)
 	}
 	found := false
@@ -169,7 +178,7 @@ func TestWhInspectionSharedModeAndWarn(t *testing.T) {
 	// 共享读取失败同样告警。
 	svc3 := newTestService(t, models, clock, func(o *Options) { o.Logger = logger2 })
 	svc3.sharedInspection = &whReadErrShared{}
-	if _, err := svc3.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "gpt"); err != nil {
+	if _, err := svc3.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai"); err != nil {
 		t.Fatal(err)
 	}
 	found = false
@@ -273,5 +282,3 @@ func TestWhRuntimeIdentityIndexMigration(t *testing.T) {
 		t.Fatal("绑定克隆失败")
 	}
 }
-
-func whStringPtr2(v string) *string { return &v }

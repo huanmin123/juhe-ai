@@ -222,7 +222,7 @@
 </tr>
 <tr>
 <td>格式</td>
-<td>只接受 <code>juhe-ai-account-import v1</code> JSON；单次约 256KB，最多 50 个账户、20 个代理</td>
+<td>只接受 <code>juhe-ai-account-import</code> v4 或 v5 JSON；单次约 256KB，最多 50 个账户、20 个代理</td>
 </tr>
 <tr>
 <td>来源资料</td>
@@ -238,7 +238,7 @@
 </tr>
 <tr>
 <td>代理引用</td>
-<td>必须指向已存在的代理，需要时先在<a href="/__aisys__/proxies">代理管理</a>建好</td>
+<td>账户只能引用已存在且启用的代理池，不绑定时直连</td>
 </tr>
 <tr>
 <td>激活</td>
@@ -247,8 +247,8 @@
 </tbody></table>
 <h3>导入四步</h3>
 <ol>
-<li><strong>准备来源资料</strong>：整理为 <code>juhe-ai-account-import v1</code> JSON。</li>
-<li><strong>选择目标系统账户，执行「解析预览」</strong>：逐项处理预览提示——协议档案、分组归属、代理引用与重复项。</li>
+<li><strong>准备来源资料</strong>：整理为 <code>juhe-ai-account-import</code> v4 或 v5 JSON。</li>
+<li><strong>选择目标系统账户，执行「解析预览」</strong>：逐项处理预览提示——协议档案、分组归属、代理池引用与重复项。</li>
 <li><strong>确认导入选项</strong>：自动建组、跳过同名等按需勾选。</li>
 <li><strong>等待后台激活检查</strong>：检查通过并满足候选条件后才参与调度。</li>
 </ol>

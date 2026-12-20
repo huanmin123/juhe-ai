@@ -14,8 +14,8 @@ import (
 var interceptorMountPolicy = RuntimeResponseInspectionPolicy{
 	ID: "default_openai_context_window_error", Source: PolicySourceSystemDefault, Name: "上下文超限",
 	Enabled: true, ExecutionMode: "enforce", DataHandling: "replace_with_failure", RetryEnabled: true,
-	ScopeType: "provider", ProviderCode: "openai", AccountSwitch: "request_next_account",
-	Match: gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"context_length_exceeded"}},
+	AccountSwitch: "request_next_account",
+	Match:         gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"context_length_exceeded"}},
 }
 
 var contextWindowErrorChunk = []byte("data: {\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"上下文长度超限\"}}\n\n")
@@ -83,7 +83,6 @@ func newCompactionInterceptor(family gatewayproto.ResponseEndpointFamily) *OpenA
 	policy := RuntimeResponseInspectionPolicy{
 		ID: CodexCompactionContractPolicyID, Source: PolicySourceSystemDefault, Enabled: true,
 		ExecutionMode: "enforce", DataHandling: "replace_with_failure",
-		ScopeType: "provider", ProviderCode: "openai",
 		Match: gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{CodexCompactionContractMismatchErrorCode}},
 	}
 	return NewOpenAIStreamInterceptor(OpenAIStreamInterceptorOptions{

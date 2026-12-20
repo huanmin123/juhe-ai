@@ -1,7 +1,7 @@
 # AI 健康监控设计
 
 > 状态：已确认并实施。功能只监控账户能否正常使用，不判断失败责任归属。
-> 2026-12-03：J1 读时补洞整链退役（生产页面 3-5s 延迟根治），列表与详情改为 `account_health_hourly` 唯一读源，见 §3/§5/§6/§7。
+> 读写取舍见 [D-092](../decisions/D-092-健康监控小时投影.md)。
 
 ## 1. 目标
 
@@ -28,11 +28,10 @@
 ## 3. 小时聚合
 
 - 迁移前历史取 `traffic_source = account_health_check` 的使用记录，并按统计时区聚合到 `account_health_hourly`。
-- `account_health_hourly` 是列表与详情的唯一读面（J1 读时补洞已于 2026-12-03 退役，见下）。两个写入臂自 2026-11-21（T217）与 [模型价格与用量统计口径](模型价格与用量统计口径.md) §2.9 的健康率口径统一：
-  - jobs 按 J1 outcome 滚动投影小时条：同一账户同一小时取最新的质量 outcome；`complete_success` 写 `success`，质量终态失败（`upstream_failure`、`probe_task_failure` 等）写 `failure`，非质量终态（`upstream_http_failure` 及历史别名 `framing_complete_neutral`、`opaque_upstream`、`gateway_capacity`、`gateway_policy`、`downstream_closed`）不写小时条，该小时由后续质量终态 outcome 决定或保持无条（读面显示 `unknown`）。写侧名单与 [模型价格与用量统计口径](模型价格与用量统计口径.md) §2.9 两处成对同步（原 gateway 读面 `j1NonQualityOutcomes` 第三份已随直读退役删除）。
+- `account_health_hourly` 是列表与详情的唯一读面。两个写入臂与 [模型价格与用量统计口径](模型价格与用量统计口径.md) §2.9 的健康率口径统一：
+  - jobs 按 J1 outcome 滚动投影小时条：同一账户同一小时取最新的质量 outcome；`complete_success` 写 `success`，质量终态失败（`upstream_failure`、`probe_task_failure` 等）写 `failure`，非质量终态（`upstream_http_failure` 及历史别名 `framing_complete_neutral`、`opaque_upstream`、`gateway_capacity`、`gateway_policy`、`downstream_closed`、`stale`）不写小时条，该小时由后续质量终态 outcome 决定或保持无条（读面显示 `unknown`）。写侧名单与 [模型价格与用量统计口径](模型价格与用量统计口径.md) §2.9 两处成对同步。
   - statsagg 聚合臂（`account_health_check` 使用记录）只消费成功行与真实账号失败行：失败行须带 `account_upstream` / `account_dependency` 归因才写 `failure`，`proxy_link`、`opaque_upstream` 等非质量归因与无归因失败（探针补记的 `upstream_http_failure`）不计入。
-- T218 前置语义（2026-11-21）：jobs 小时条写入排在投影消费水位打标**之前**——写入失败停轮保留消费水位，下轮 drain 重放重试（条带 upsert newest-wins 幂等），消费过的 outcome 小时条必不丢失。取舍：stats 库故障期间 J1 投影消费暂停（current_state 滞后），恢复后从队头自动续跑；`account_health_hourly_record_failed` warn 事件即该停轮信号。
-- **读面唯一载体（2026-12-03 起，J1 读时补洞退役）**：列表与详情只读 `account_health_hourly`，不再直读 `juhe_jobs.account_health_outcomes`。历史形态（gateway 按缺失区间 + 新鲜度区间 + 表头探针三类读取 outcome store 并与条带合并）整链退役——它在生产上表现为每次列表请求裸开 PG 连接对 946 MB 的 outcome 表做补洞读（实测冷执行 1.5-1.9s），是页面 3-5s 延迟的根因。质量终态口径改由写侧投影臂唯一执行：`complete_success` 写 `success`，质量终态失败写 `failure`，非质量终态（`upstream_http_failure` 及历史别名、`opaque_upstream`、`gateway_capacity`、`gateway_policy`、`downstream_closed`、`stale`）不写小时条（读面显示 `unknown`）。
+- jobs 小时条写入排在投影消费水位打标**之前**——写入失败停轮保留消费水位，下轮 drain 重放重试（条带 upsert newest-wins 幂等），消费过的 outcome 小时条必不丢失。取舍：stats 库故障期间 J1 投影消费暂停（current_state 滞后），恢复后从队头自动续跑；`account_health_hourly_record_failed` warn 事件即该停轮信号。
 - 同一账户同一小时的多次结果在写侧 upsert 时收敛：newest-wins 按 `last_observed_at`（毫秒 UTC），平局取较大 `last_record_id`（= outcome_id）。
 - 成功写入 `success`，失败写入 `failure`，没有聚合行时由查询层补为 `unknown`。
 - 页面请求不扫描使用记录分片，也不直读 outcome store：先取业务库当前页账户快照，再按账户 ID 分块批量读条带行；表头「最近检查 / 下次检查」恒取 `accounts` 业务投影字段。条带端到端延迟 ≈1-2s（探针落 outcome → 投影器 1s tick 消费、单轮 100 条）。
@@ -122,7 +121,7 @@ GET /api/my-stats/ai-health/hour-detail?accountId=...&statHour=YYYY-MM-DDTHH
 
 列表读取只读条带：后端先按权限、账户名搜索和最近使用时间稳定分页取得当前页账户，再按账户 ID 分块（900/块）批量读取窗口内 `account_health_hourly` 行（PK `(account_id, stat_hour)`），只投影 `account_id / stat_hour / status / last_observed_at` 四列；缺失小时由查询层补 `unknown`，不直读 J1 outcome store。表头「最近检查 / 最近健康成功 / 下次检查」恒取 `accounts` 业务投影字段（jobs 探针终态投影与媒体账户 connectivityhealth 臂维护）。本地小时桶按 15 分钟采样构建：DST 过渡的局部小时可见，fall-back 重复的本地小时取最后一次出现去重（展示桶序可能非单调）。详情只读取 `statHour` 对应小时的单行条带（含 `status_code / error_code / error_message` 详情列）；该小时无条带行时返回 HTTP 200 且 `status=unknown`（无检查详情字段），由前端按「无记录」展示，不返回 404。
 
-后端先按权限、账户名搜索和最近使用时间稳定分页，再批量读取当前页账户的小时结果。账户名包含搜索直读 `accounts.name`：`accounts.name COLLATE "C" ILIKE '%' || escaped(keyword) || '%' ESCAPE '\'`，先落 `system_account_id` 作用域；所属人视图由 `(system_account_id, name, id)` 索引承接，全局管理员视图由 `pg_trgm` GIN 索引 `idx_accounts_name_c_trgm_lookup` 兜底，不再维护派生词项表（2026-11-03 T119 去索引化）。默认按 `accounts.last_used_at DESC NULLS LAST` 的等价跨存储表达式排序，最后按 `name, id` 兜底，没有近期使用记录的账户自然排在后面。列表排序只读取业务库账户快照，并由管理 / 自助作用域各自的窄排序索引承接，不跨库读取质量统计，也不扫描使用记录明细。
+后端先按权限、账户名搜索和最近使用时间稳定分页，再批量读取当前页账户的小时结果。账户名包含搜索直读 `accounts.name`：`accounts.name COLLATE "C" ILIKE '%' || escaped(keyword) || '%' ESCAPE '\'`，先落 `system_account_id` 作用域；所属人视图由 `(system_account_id, name, id)` 索引承接，全局管理员视图由 `pg_trgm` GIN 索引 `idx_accounts_name_c_trgm_lookup` 兜底，不再维护派生词项表。默认按 `accounts.last_used_at DESC NULLS LAST` 的等价跨存储表达式排序，最后按 `name, id` 兜底，没有近期使用记录的账户自然排在后面。列表排序只读取业务库账户快照，并由管理 / 自助作用域各自的窄排序索引承接，不跨库读取质量统计，也不扫描使用记录明细。
 
 ## 6. 页面
 
@@ -151,10 +150,10 @@ GET /api/my-stats/ai-health/hour-detail?accountId=...&statHour=YYYY-MM-DDTHH
 - 查询只读取当前页账户，不加载全部账户后前端分页。
 - 小时结果通过账户 ID 分块批量查询，禁止逐账户查询。
 - 列表小时查询只投影 `account_id / stat_hour / status / last_observed_at`；状态码和错误正文只允许单点详情查询读取。
-- 条带直读性能边界（2026-12-03 起）：列表条带查询走 PK `(account_id, stat_hour)`，账户 ID 分块（900/块）批量执行，禁止逐账户查询；详情为单行 PK 点查。J1 读时补洞链路（缺失区间 + 新鲜度区间 + 表头探针的 `VALUES + LATERAL` 增量读、5s 读预算、`ai_health_gap_read_degraded` / `ai_health_latest_probe_failed` 降级路径、`HealthOutcomeSource` 直读连接）整链删除——生产实测该链路冷执行 1.5-1.9s（gap 查询）+ 0.7-1s（条带查询），且每次请求裸开 PG 连接，是页面 3-5s 延迟根因；退役后列表只剩账户页查询（业务库，<1ms）+ 条带批量查询。
+- 条带直读性能边界：列表条带查询走 PK `(account_id, stat_hour)`，账户 ID 分块（900/块）批量执行，禁止逐账户查询；详情为单行 PK 点查。
 - 读面语义边界（直读退役后的可见行为）：①新探针结果经投影写入条带有 ≈1-2s 延迟（探针落 outcome → 投影器 1s tick、单轮 100 条），窗口内该小时暂显 `unknown`，下轮刷新可见；②stats 库故障或投影积压期间条带停更，页面如实反映投影健康（不再被 outcome 直读遮盖），`account_health_hourly_record_failed` warn 停轮信号见 §3 T218 段；③投影停轮超过 outcomes 35 天保留窗时未消费 outcome 被清理，对应小时条永久丢失（极端故障场景，读面窗 31 天内无法回补，接受）；④表头恒取 `accounts` 业务投影字段，冷却推迟窗（退避 3-60 秒至长期道 1 小时/轮，观察期最长 7 天）内 `next_health_check_at` 展示层偏旧，见 §6。
-- 保留窗口（2026-10-31，W40 落地，用户裁决 35 天）：`juhe_jobs.account_health_outcomes` 是只增探针遥测——gateway 读面退役后 jobs 写侧/诊断/清理仍是唯一消费者，超窗行无读面路径消费，生产备份亦把该表列为排除项（可重新探测累积）。jobs `accounthealth.CleanupOutcomesBefore` 按 `observed_at` 滚动 35 天窗口（读面窗 + 4 天排查余量）最旧优先批删（单批 5000 行、最多 200 批，ctid 批删压锁面；子查询走 `idx_account_health_outcomes_observed` 索引），随 `data-retention-cleanup` 节拍（10min fixedDelay、storage-maintenance lane）执行；稳态写入 ≈7000 行/天，收敛远快于节拍。清理 SQL 归 accounthealth 包（表归属 juhe_jobs schema 不动），窗口天数与批次在组合根常量。
-- 读面载体退役（2026-10-31 引入，2026-12-03 用户授权随写侧退役）：覆盖索引 `idx_account_health_outcomes_read_cover` 与 `account_health_outcomes.next_due_at` 实体列（旧 gateway 直读时代的 Index Only Scan 载体）已由 jobs schema 幂等 DROP，写侧 INSERT 回到 payload JSONB 单份存储——payload 是投影解码 Outcome（含 NextDueAt）的权威来源，`account_health_current_state.next_due_at` 等调度字段不受影响。`ADD COLUMN IF NOT EXISTS next_due_at` 语句保留：旧版回滚时其 schema 只执行 ADD，列被加回后旧版 INSERT 正常写入。
+- 保留窗口：`juhe_jobs.account_health_outcomes` 是只增探针遥测——gateway 读面退役后 jobs 写侧/诊断/清理仍是唯一消费者，超窗行无读面路径消费，生产备份亦把该表列为排除项（可重新探测累积）。jobs `accounthealth.CleanupOutcomesBefore` 按 `observed_at` 滚动 35 天窗口（读面窗 + 4 天排查余量）最旧优先批删（单批 5000 行、最多 200 批，ctid 批删压锁面；子查询走 `idx_account_health_outcomes_observed` 索引），随 `data-retention-cleanup` 节拍（10min fixedDelay、storage-maintenance lane）执行；稳态写入 ≈7000 行/天，收敛远快于节拍。清理 SQL 归 accounthealth 包（表归属 juhe_jobs schema 不动），窗口天数与批次在组合根常量。
+- 回滚兼容：覆盖索引 `idx_account_health_outcomes_read_cover` 与 `account_health_outcomes.next_due_at` 实体列（旧 gateway 直读时代的 Index Only Scan 载体）已由 jobs schema 幂等 DROP，写侧 INSERT 回到 payload JSONB 单份存储——payload 是投影解码 Outcome（含 NextDueAt）的权威来源，`account_health_current_state.next_due_at` 等调度字段不受影响。`ADD COLUMN IF NOT EXISTS next_due_at` 语句保留：旧版回滚时其 schema 只执行 ADD，列被加回后旧版 INSERT 正常写入。
 - 状态条使用 Canvas；页面不为小时点创建大量组件或监听器。
 - 原始使用记录继续由 stats worker 增量聚合，接口请求不做临时统计。
 

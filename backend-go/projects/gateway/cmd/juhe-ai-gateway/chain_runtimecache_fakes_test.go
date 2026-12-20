@@ -33,7 +33,7 @@ func (m *w1hReadModels) ListOpenAIAccountsForGroupResult(context.Context, string
 	return gatewayruntimecache.OpenAIAccountsForGroupResult{Accounts: m.accounts}, nil
 }
 
-func (m *w1hReadModels) ListActiveResponseInspectionPolicies(context.Context, string, string) ([]gatewayruntimecache.ResponseInspectionPolicySummary, error) {
+func (m *w1hReadModels) ListActiveResponseInspectionPolicies(context.Context, string) ([]gatewayruntimecache.ResponseInspectionPolicySummary, error) {
 	return nil, nil
 }
 

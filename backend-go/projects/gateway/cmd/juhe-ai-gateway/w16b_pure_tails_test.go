@@ -53,6 +53,7 @@ func (v w16bPlainAccountView) GetProviderCode() string              { return "op
 func (v w16bPlainAccountView) GetProviderProtocolProfileID() string { return "" }
 func (v w16bPlainAccountView) GetProtocolCode() string              { return "openai" }
 func (v w16bPlainAccountView) GetProtocolVersion() string           { return "v1" }
+func (v w16bPlainAccountView) GetResponseInspectionRules() any      { return nil }
 func (v w16bPlainAccountView) GetClientCompatibility() string       { return "" }
 
 func TestW16BUsageAccountScopeArms(t *testing.T) {

@@ -36,7 +36,6 @@ func bug0289DefaultResponseErrorPolicy() gatewayruntimecache.ResponseInspectionP
 		Name:         "OpenAI response.error",
 		Enabled:      true,
 		Priority:     3,
-		ScopeType:    "protocol",
 		ProtocolCode: "openai",
 		Match:        gatewayruntimecache.ResponseInspectionPolicyMatch{JSONPathsExists: []string{"response.error"}},
 		Action:       "retry_no_avoidance",

@@ -54,7 +54,7 @@ func (s *w1gStubCatalogModels) ListOpenAIAccountsForGroupResult(context.Context,
 	return gatewayruntimecache.OpenAIAccountsForGroupResult{}, nil
 }
 
-func (s *w1gStubCatalogModels) ListActiveResponseInspectionPolicies(context.Context, string, string) ([]gatewayruntimecache.ResponseInspectionPolicySummary, error) {
+func (s *w1gStubCatalogModels) ListActiveResponseInspectionPolicies(context.Context, string) ([]gatewayruntimecache.ResponseInspectionPolicySummary, error) {
 	return nil, nil
 }
 

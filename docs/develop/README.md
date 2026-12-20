@@ -23,4 +23,3 @@
 - 前端测试分层规则回答“前端逻辑域单测覆盖、前后端契约比对、tsx 回归脚本的分层和运行入口”，并说明真实后端 smoke 属场景测试（需授权）；开发与测试必须遵守。
 - 默认执行口径：改完代码跑 `pnpm test:affected`（按 git 改动选包，≤5 分钟）；全量功能基线 `pnpm test:baseline`（fast，15 分钟预算）；真实 PG / 组合根验收 / 前端真实后端 smoke 走 `JUHE_AI_TEST_EXTERNAL=1 pnpm test:scenario -- --flow=pg|acceptance|frontend-smoke`。`pnpm test:daily` 保留为 `test:baseline` 的等价旧入口。
 - Mockdata 说明回答“如何给本地 admin 生成可重复使用的完整演示 / 测试数据”。
-- Go 迁移调整说明只回答“后端迁移到 Go 期间开发、构建和部署会如何变化”；正式切换前，当前运行命令仍以本目录现有手册为准。

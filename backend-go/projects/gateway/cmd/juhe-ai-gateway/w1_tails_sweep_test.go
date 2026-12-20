@@ -115,7 +115,7 @@ func (m *w1tTailModels) ListOpenAIAccountsForGroupResult(context.Context, string
 	return gatewayruntimecache.OpenAIAccountsForGroupResult{Accounts: plan.accounts}, plan.err
 }
 
-func (m *w1tTailModels) ListActiveResponseInspectionPolicies(context.Context, string, string) ([]gatewayruntimecache.ResponseInspectionPolicySummary, error) {
+func (m *w1tTailModels) ListActiveResponseInspectionPolicies(context.Context, string) ([]gatewayruntimecache.ResponseInspectionPolicySummary, error) {
 	return nil, nil
 }
 

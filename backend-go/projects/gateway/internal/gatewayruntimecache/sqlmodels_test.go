@@ -398,9 +398,11 @@ func TestSQLInspectionPoliciesForGateway(t *testing.T) {
 		`INSERT INTO juhe_business.response_inspection_policies (id, name, enabled, priority, scope_type, protocol_code, provider_code, match_json, action, updated_at)
 		 VALUES ('stored_provider', 'stored provider', 1, 1, 'provider', 'openai', 'gpt', '{"errorCodes":["cyber_policy"]}', 'observe', '2026-01-02T00:00:00.000Z')`,
 		`INSERT INTO juhe_business.response_inspection_policies (id, name, enabled, priority, scope_type, protocol_code, provider_code, match_json, action, updated_at)
-		 VALUES ('stored_protocol', 'stored protocol', 1, 1, 'protocol', 'openai', NULL, '{"jsonPathsExists":["error"]}', 'observe', '2026-01-01T00:00:00.000Z')`,
+		 VALUES ('stored_other_vendor', 'other vendor', 1, 2, 'provider', 'openai', 'deepseek', '{"errorCodes":["other"]}', 'retry_next_account', '2026-01-06T00:00:00.000Z'),
+         ('stored_anthropic', 'other protocol', 1, 1, 'provider', 'anthropic', 'anthropic', '{}', 'observe', '2026-01-05T00:00:00.000Z'),
+         ('stored_protocol', 'stored protocol', 1, 1, 'protocol', 'openai', NULL, '{"jsonPathsExists":["error"]}', 'observe', '2026-01-01T00:00:00.000Z')`,
 		`INSERT INTO juhe_business.response_inspection_policies (id, name, enabled, priority, scope_type, protocol_code, provider_code, match_json, action, updated_at)
-		 VALUES ('stored_disabled', 'disabled', 0, 0, 'protocol', 'openai', NULL, '{}', 'observe', '2026-01-03T00:00:00.000Z')`,
+		 VALUES ('stored_disabled', 'disabled', 0, 1, 'protocol', 'openai', NULL, '{}', 'observe', '2026-01-03T00:00:00.000Z')`,
 	}
 	for _, statement := range seed {
 		if _, err := db.Exec(statement); err != nil {
@@ -408,53 +410,51 @@ func TestSQLInspectionPoliciesForGateway(t *testing.T) {
 		}
 	}
 
-	// 协议层读取：默认规则（enabled 且协议匹配）在前，存储行按 priority/updated_at。
-	protocol, err := models.ListActiveResponseInspectionPolicies(ctx, "openai", "")
+	// 默认规则在前，全部同协议启用行按 priority、id 排序，不区分旧厂商。
+	protocol, err := models.ListActiveResponseInspectionPolicies(ctx, "openai")
 	if err != nil {
 		t.Fatalf("protocol read: %v", err)
 	}
 	if len(protocol) == 0 || protocol[0].ID != "default_openai_transient_precommit_error" {
 		t.Fatalf("default rules must lead, got %+v", protocol)
 	}
-	foundStored := false
-	afterDefaults := false
+	stored := []string{}
+	byID := map[string]ResponseInspectionPolicySummary{}
 	for _, policy := range protocol {
-		if policy.DefaultRule {
-			continue
+		if policy.ProtocolCode != "openai" || !policy.Enabled {
+			t.Fatalf("unexpected policy: %+v", policy)
 		}
-		afterDefaults = true
-		if policy.ID == "stored_protocol" && afterDefaults {
-			foundStored = true
-		}
-		if policy.ID == "stored_disabled" {
-			t.Fatal("disabled row must not appear")
-		}
-		if policy.ID == "stored_provider" {
-			t.Fatal("provider-scoped row must not appear in protocol read")
+		byID[policy.ID] = policy
+		if !policy.DefaultRule {
+			stored = append(stored, policy.ID)
 		}
 	}
-	if !foundStored {
-		t.Fatal("stored protocol row missing")
+	if strings.Join(stored, ",") != "stored_protocol,stored_provider,stored_other_vendor" {
+		t.Fatalf("stored order=%v", stored)
 	}
-
-	// 供应商层读取：Node 语义下协议层默认规则（providerCode === undefined）与
-	// 协议层存储行都继续命中，供应商默认/存储行额外加入，禁用行不出现。
-	provider, err := models.ListActiveResponseInspectionPolicies(ctx, "openai", "gpt")
-	if err != nil {
-		t.Fatalf("provider read: %v", err)
+	if policy := byID["stored_provider"]; policy.Action != "observe" || strings.Join(policy.Match.ErrorCodes, ",") != "cyber_policy" {
+		t.Fatalf("legacy row lost match or action: %+v", policy)
 	}
-	ids := map[string]bool{}
-	for _, policy := range provider {
-		ids[policy.ID] = true
-		if policy.ID == "stored_disabled" {
-			t.Fatal("disabled row must not appear")
+	if policy := byID["stored_other_vendor"]; policy.Action != "retry_next_account" || policy.Priority != 2 {
+		t.Fatalf("legacy row lost priority or action: %+v", policy)
+	}
+	if policy := byID["default_gpt_upstream_error"]; !policy.DefaultRule || policy.Name != "OpenAI 上游限流/过载错误" || strings.Join(policy.Match.ErrorTypes, ",") != "upstream_error,server_error" || strings.Join(policy.Match.ErrorMessagesIncludes, ",") != "overloaded" {
+		t.Fatalf("overload rule=%+v", policy)
+	}
+	if policy := byID["default_gpt_cyber_policy"]; !policy.DefaultRule || policy.Name != "OpenAI cyber_policy" || strings.Join(policy.Match.ErrorCodes, ",") != "cyber_policy" {
+		t.Fatalf("cyber_policy rule=%+v", policy)
+	}
+	other, err := models.inspectionPoliciesForAccounts(ctx, []OpenAIAccountSecret{{ProtocolCode: "anthropic", VendorCode: "generic"}})
+	if err != nil || len(other) == 0 || other[len(other)-1].ID != "stored_anthropic" {
+		t.Fatalf("other protocol read=%+v err=%v", other, err)
+	}
+	for _, policy := range other {
+		if policy.ProtocolCode != "anthropic" {
+			t.Fatalf("cross-protocol policy=%+v", policy)
 		}
-	}
-	if !ids["default_gpt_cyber_policy"] || !ids["stored_provider"] || !ids["stored_protocol"] || !ids["default_openai_transient_precommit_error"] {
-		t.Fatalf("provider scope read mismatch: %v", ids)
 	}
 	// 未知协议 → 空集。
-	unknown, err := models.ListActiveResponseInspectionPolicies(ctx, "unknown", "")
+	unknown, err := models.ListActiveResponseInspectionPolicies(ctx, "unknown")
 	if err != nil {
 		t.Fatalf("unknown protocol read: %v", err)
 	}

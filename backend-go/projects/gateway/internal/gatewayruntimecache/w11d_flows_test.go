@@ -314,27 +314,27 @@ func TestW11DGroupAccessAndInspectionArms(t *testing.T) {
 	// 检查策略 loader 失败上抛。
 	failingPolicy := &w11dPolicyFailingModels{fakeModels: newFakeModels()}
 	svc3 := newTestService(t, failingPolicy, newManualClock(), nil)
-	if _, err := svc3.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai", "gpt"); err == nil {
+	if _, err := svc3.ListCachedActiveResponseInspectionPoliciesAsync(ctx, "openai"); err == nil {
 		t.Fatal("检查策略 loader 失败必须上抛")
 	}
-	// 账户扇出：重复 scope 去重、空协议跳过。
+	// 账户扇出：同协议不同厂商去重、空协议跳过。
 	models2 := newFakeModels()
-	models2.policies["openai:gpt"] = []ResponseInspectionPolicySummary{{
-		ID: "p1", Name: "n", Enabled: true, Priority: 1, ScopeType: "provider",
+	models2.policies["openai"] = []ResponseInspectionPolicySummary{{
+		ID: "p1", Name: "n", Enabled: true, Priority: 1,
 		ProtocolCode: "openai", Match: ResponseInspectionPolicyMatch{}, Action: "observe",
 	}}
 	svc4 := newTestService(t, models2, newManualClock(), nil)
 	accounts := []OpenAIAccountSecret{
 		{ID: "a1", ProtocolCode: " openai ", VendorCode: " gpt "},
-		{ID: "a2", ProtocolCode: "openai", VendorCode: "gpt"},
+		{ID: "a2", ProtocolCode: "openai", VendorCode: "generic"},
 		{ID: "a3", ProtocolCode: " "},
 	}
 	policies, err := svc4.ListCachedActiveResponseInspectionPoliciesForAccountsAsync(ctx, accounts)
 	if err != nil || len(policies) != 1 {
 		t.Fatalf("扇出合并 = %v err=%v", policies, err)
 	}
-	if calls := models2.policyCalls["openai:gpt"]; calls != 1 {
-		t.Fatalf("scope 去重 = %d", calls)
+	if calls := models2.policyCalls["openai"]; calls != 1 {
+		t.Fatalf("协议去重 = %d", calls)
 	}
 
 	// 定向失效：空 hash 跳过 + 空 apiKeyID 全清。
@@ -387,7 +387,7 @@ func (m *w11dGroupFailingModels) ResolveGroupUsageAccessMetadata(context.Context
 // w11dPolicyFailingModels 检查策略恒失败。
 type w11dPolicyFailingModels struct{ *fakeModels }
 
-func (m *w11dPolicyFailingModels) ListActiveResponseInspectionPolicies(context.Context, string, string) ([]ResponseInspectionPolicySummary, error) {
+func (m *w11dPolicyFailingModels) ListActiveResponseInspectionPolicies(context.Context, string) ([]ResponseInspectionPolicySummary, error) {
 	return nil, errors.New("w11d policy down")
 }
 
@@ -523,7 +523,7 @@ func TestW11DRuntimeSanitizeAndDispatchArms(t *testing.T) {
 	accountPast.AccountExpiresAt = &past
 	diagnostics := &OpenAIAccountsForGroupDiagnostics{ScanLimit: 5}
 	policies := []ResponseInspectionPolicySummary{{
-		ID: "p1", Name: "n", Enabled: true, Priority: 1, ScopeType: "protocol",
+		ID: "p1", Name: "n", Enabled: true, Priority: 1,
 		ProtocolCode: "openai", Match: ResponseInspectionPolicyMatch{}, Action: "observe",
 	}}
 	served, err := svc.dispatchGatewayRuntimeForSend(ctx, GatewayRuntime{

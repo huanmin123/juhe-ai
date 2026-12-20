@@ -394,7 +394,6 @@ func TestWeExternalFindTokenSecretGuards(t *testing.T) {
 func TestWeInspectionListWithRowsScansOverview(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	for index := 0; index < 3; index++ {
@@ -428,7 +427,6 @@ func TestWeInspectionListWithRowsScansOverview(t *testing.T) {
 func TestWeInspectionPatchBodyValidationMatrix(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	code, created, _ := env.do(t, http.MethodPost, "/__aisys__/api/response-inspection-policies",
@@ -454,9 +452,9 @@ func TestWeInspectionPatchBodyValidationMatrix(t *testing.T) {
 		{"priority 小数", `{"expectedUpdatedAt":"` + updatedAt + `","priority":1.5}`, localizedBadRequest},
 		{"priority 下界", `{"expectedUpdatedAt":"` + updatedAt + `","priority":0}`, localizedBadRequest},
 		{"priority 上界", `{"expectedUpdatedAt":"` + updatedAt + `","priority":10000}`, localizedBadRequest},
-		{"scopeType 非法", `{"expectedUpdatedAt":"` + updatedAt + `","scopeType":"world"}`, localizedBadRequest},
+		{"scopeType 非法", `{"expectedUpdatedAt":"` + updatedAt + `","scopeType":"world"}`, "响应检查策略只支持按协议配置"},
 		{"protocolCode 非法", `{"expectedUpdatedAt":"` + updatedAt + `","protocolCode":"ollama"}`, localizedBadRequest},
-		{"providerCode 空白", `{"expectedUpdatedAt":"` + updatedAt + `","scopeType":"provider","providerCode":" "}`, "请选择供应商"},
+		{"providerCode 空白", `{"expectedUpdatedAt":"` + updatedAt + `","providerCode":" "}`, "响应检查策略不能绑定供应商"},
 		{"match 非对象", `{"expectedUpdatedAt":"` + updatedAt + `","match":[]}`, localizedBadRequest},
 		{"match 未知键", `{"expectedUpdatedAt":"` + updatedAt + `","match":{"bogus":["x"]}}`, localizedBadRequest},
 		{"match 无条件", `{"expectedUpdatedAt":"` + updatedAt + `","match":{}}`, "响应检查策略至少需要一个匹配条件"},
@@ -486,7 +484,6 @@ func TestWeInspectionPatchBodyValidationMatrix(t *testing.T) {
 func TestWeInspectionDeleteUnknownReturns404(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	// 删除不存在的策略：guardedDelete 的未命中分支。
@@ -496,29 +493,9 @@ func TestWeInspectionDeleteUnknownReturns404(t *testing.T) {
 	}
 }
 
-func TestWeInspectionProviderOptionsKeywordTooLong(t *testing.T) {
-	env := newPolicyTestEnv(t)
-	env.mountInspection(t)
-	seedInspectionProviders(t, env)
-	env.login(t, "root", "root-pass", "super_admin")
-
-	long := strings.Repeat("字", 81)
-	code, payload, _ := env.do(t, http.MethodGet,
-		"/__aisys__/api/response-inspection-policies/provider-options?protocolCode=openai&scopeType=provider&keyword="+long, "")
-	if code != http.StatusBadRequest || payload["message"] != localizedBadRequest {
-		t.Fatalf("超长 keyword: %d %v", code, payload)
-	}
-	code, unknownKey, _ := env.do(t, http.MethodGet,
-		"/__aisys__/api/response-inspection-policies/provider-options?protocolCode=openai&scopeType=provider&extra=1", "")
-	if code != http.StatusBadRequest || unknownKey["message"] != localizedBadRequest {
-		t.Fatalf("未知查询键: %d %v", code, unknownKey)
-	}
-}
-
 func TestWeInspectionPatchNoChangeFields(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	code, created, _ := env.do(t, http.MethodPost, "/__aisys__/api/response-inspection-policies",
@@ -539,13 +516,13 @@ func TestWeInspectionPatchNoChangeFields(t *testing.T) {
 	if code != http.StatusBadRequest || badVersion["message"] != "响应检查策略版本无效" {
 		t.Fatalf("版本无效: %d %v", code, badVersion)
 	}
-	// providerCode 显式置空在 protocol 层策略下应被拒绝（协议层不能绑定供应商）。
+	// 旧请求试图设置供应商时拒绝写入。
 	code, detail, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/"+policyID, "")
 	updatedAt := dataMap(t, detail)["updatedAt"].(string)
-	code, providerNull, _ := env.do(t, http.MethodPatch, "/__aisys__/api/response-inspection-policies/"+policyID,
+	code, rejectedProvider, _ := env.do(t, http.MethodPatch, "/__aisys__/api/response-inspection-policies/"+policyID,
 		`{"expectedUpdatedAt":"`+updatedAt+`","providerCode":"gpt"}`)
-	if code != http.StatusBadRequest || providerNull["message"] != "协议层响应检查策略不能绑定供应商" {
-		t.Fatalf("协议层绑定供应商: %d %v", code, providerNull)
+	if code != http.StatusBadRequest || rejectedProvider["message"] != "响应检查策略不能绑定供应商" {
+		t.Fatalf("协议层绑定供应商: %d %v", code, rejectedProvider)
 	}
 }
 
@@ -571,7 +548,6 @@ func TestWeExternalCorruptedRowSurfaces500(t *testing.T) {
 func TestWeInspectionCreateBodyExtraBranches(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	base := `"scopeType":"protocol","protocolCode":"openai","match":{"errorCodes":["x"]},"action":"observe"`
@@ -614,10 +590,9 @@ func TestWeInspectionCreateBodyExtraBranches(t *testing.T) {
 	}
 }
 
-func TestWeInspectionPatchProtocolChangeAndProviderRename(t *testing.T) {
+func TestWeInspectionPatchProtocolChange(t *testing.T) {
 	env := newPolicyTestEnv(t)
 	env.mountInspection(t)
-	seedInspectionProviders(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	// 合法 protocolCode 变更（openai → anthropic）。
@@ -630,28 +605,6 @@ func TestWeInspectionPatchProtocolChangeAndProviderRename(t *testing.T) {
 		`{"expectedUpdatedAt":"`+updatedAt+`","protocolCode":"anthropic"}`)
 	if code != 200 || dataMap(t, switched)["protocolCode"] != "anthropic" {
 		t.Fatalf("协议切换: %d %v", code, switched)
-	}
-
-	// 供应商层策略：providerCode 变更到同协议的另一启用供应商，触发 providerName 重查。
-	code, providerCreated, _ := env.do(t, http.MethodPost, "/__aisys__/api/response-inspection-policies",
-		`{"name":"供应商策略","scopeType":"provider","protocolCode":"openai","providerCode":"gpt","match":{"errorCodes":["x"]},"action":"observe"}`)
-	if code != http.StatusCreated {
-		t.Fatalf("provider create: %d %v", code, providerCreated)
-	}
-	providerID := dataMap(t, providerCreated)["id"].(string)
-	code, providerDetail, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/"+providerID, "")
-	if dataMap(t, providerDetail)["providerName"] != "GPT 官方" {
-		t.Fatalf("providerName: %v", providerDetail)
-	}
-	providerUpdated := dataMap(t, providerDetail)["updatedAt"].(string)
-	code, renamed, _ := env.do(t, http.MethodPatch, "/__aisys__/api/response-inspection-policies/"+providerID,
-		`{"expectedUpdatedAt":"`+providerUpdated+`","providerCode":"deepseek"}`)
-	if code != 200 || dataMap(t, renamed)["providerCode"] != "deepseek" {
-		t.Fatalf("供应商切换: %d %v", code, renamed)
-	}
-	code, afterRename, _ := env.do(t, http.MethodGet, "/__aisys__/api/response-inspection-policies/"+providerID, "")
-	if dataMap(t, afterRename)["providerName"] != "DeepSeek" {
-		t.Fatalf("切换后 providerName: %v", afterRename)
 	}
 }
 

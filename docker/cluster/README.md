@@ -1,6 +1,6 @@
 # 集群模式部署（多节点 + 外部 PG/Redis + 镜像仓库发布）
 
-> 定位（2026-11-07）：这是多机形态的**打底模板**，代码与单机完全兼容；当前生产仍是
+> 定位：这是多机形态的**打底模板**，代码与单机完全兼容；当前生产仍是
 > `docker/single-server/` 单机 Docker，不要求迁移。本目录与单机目录**互不引用、互不修改**：
 > 同一套 `gateway`/`jobs`/`maintenance` 二进制，两种部署形态各自独立演进。
 
@@ -28,11 +28,11 @@
 
 | 目录/能力 | 默认位置 | 何时需要跨节点共享 | 原因 |
 | --- | --- | --- | --- |
-| `data/usage-record-spool` | 已退役（2026-11-09 T188） | 不需要 | gateway 用量记录直投 PG（共享 `usagewriter`），不再有 gateway→jobs 文件交接与 jobs drain |
-| `logs/`（gateway） | 节点本地 | 不需要 | 2026-11-09 起 gateway 运行日志只写节点本地 JSONL，F1 索引/管理页/grep 已下架；集中检索由 ELK/Loki 等外部抓取承担 |
+| 用量与溢出回放 | PostgreSQL，溢出时写节点本地 | 需要跨节点自动回放时 | jobs 必须能读到 gateway 的 `data/usage-record-overflow-spool/`。独立的 `usage-record-dead-letter/` 由各节点人工处置 |
+| `logs/`（gateway） | 节点本地 | 不需要 | 运行日志写本地 JSONL，集中检索由 ELK/Loki 等外部采集承担 |
 | `data/audit-blob` + 热搜索目录 | 节点本地 | 审计开启且 gateway 多节点 | 详情读用本节点 `blobDir`、retention 全局单活只删本节点、热搜索是本地 NDJSON；不共享会出现跨节点读不到 blob 与非清理节点 blob 永久泄漏 |
-| `data/playground-artifacts` | 已退役（2026-11-09 起存业务库 `playground_artifacts`） | 不需要 | 产物改 PG bytea，跨节点可读 |
-| `data/openai-compatible-files` | 已退役（2026-11-09 files/vector stores 本地运行时下架） | 不需要 | `/v1/files` 等非协议路径回落 404 |
+| 演练场产物 | PostgreSQL | 不需要 | 业务库 `playground_artifacts` 存储 bytea，跨节点可读 |
+| `/v1/files` | 不提供 | 不需要 | 非协议路径返回 404 |
 | 备份、Docker json 日志 | 宿主机 | 系统层自行决定 | 不属于应用数据面 |
 
 ## 2. 目录内容
@@ -292,8 +292,8 @@ cd docker/cluster
 ## 9. 运行时一致性契约（跨节点必须成立）
 
 1. **共享根可选**：默认 gateway/jobs 的 `data/` 与 gateway 的 `logs/` 保持节点本地；
-   只有需要集中留存日志时才把 `JUHE_AI_SHARED_ROOT` 配成同一 NFS/云 NAS。
-   用量记录直投 PG、审计关闭时无跨节点文件面，不依赖共享存储。
+   需要跨节点自动回放用量溢出文件、共享审计文件或集中留存日志时，将 `JUHE_AI_SHARED_ROOT` 配到同一 NFS/云 NAS。
+   用量正常直投 PG。使用节点本地盘时，gateway 的溢出文件不会自动清理，须人工移交到 jobs 可见的同根目录等待回放。
 2. **UID/GID 一致**：镜像内 `app=1000`；如启用共享目录，属主 1000 且节点间
    UID 映射一致。
 3. **实例 ID 唯一**：gateway 的 `JUHE_AI_INSTANCE_ID` 与 jobs 的 `JUHE_AI_INSTANCE_ID`

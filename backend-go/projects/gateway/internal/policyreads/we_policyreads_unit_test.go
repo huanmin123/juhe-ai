@@ -460,22 +460,19 @@ func TestWeQueryHelpers(t *testing.T) {
 func TestWeInspectionRowScansAndFields(t *testing.T) {
 	// scanInspectionOverviewRow：enabled 整数 → bool 投影。
 	overview, err := scanInspectionOverviewRow(func(targets ...any) error {
-		if len(targets) != 10 {
+		if len(targets) != 7 {
 			t.Fatalf("targets = %d", len(targets))
 		}
 		*(targets[0].(*string)) = "rip_1"
 		*(targets[1].(*string)) = "规则"
 		*(targets[2].(*int)) = 1
 		*(targets[3].(*int)) = 7
-		*(targets[4].(*string)) = "provider"
-		*(targets[5].(*string)) = "openai"
-		*(targets[6].(*sql.NullString)) = sql.NullString{String: "gpt", Valid: true}
-		*(targets[7].(*sql.NullString)) = sql.NullString{String: "GPT 官方", Valid: true}
-		*(targets[8].(*string)) = "observe"
-		*(targets[9].(*string)) = "2026-01-01T00:00:00.000Z"
+		*(targets[4].(*string)) = "openai"
+		*(targets[5].(*string)) = "observe"
+		*(targets[6].(*string)) = "2026-01-01T00:00:00.000Z"
 		return nil
 	})
-	if err != nil || !overview.enabled || overview.priority != 7 || overview.providerName.String != "GPT 官方" {
+	if err != nil || !overview.enabled || overview.priority != 7 || overview.protocolCode != "openai" {
 		t.Fatalf("overview = %+v err = %v", overview, err)
 	}
 	disabled, err := scanInspectionOverviewRow(func(targets ...any) error {
@@ -490,7 +487,7 @@ func TestWeInspectionRowScansAndFields(t *testing.T) {
 	}
 	patch, err := scanInspectionPatchRow(func(targets ...any) error {
 		*(targets[2].(*int)) = 1
-		*(targets[9].(*sql.NullString)) = sql.NullString{String: "备注", Valid: true}
+		*(targets[7].(*sql.NullString)) = sql.NullString{String: "备注", Valid: true}
 		return nil
 	})
 	if err != nil || !patch.enabled || patch.notes.String != "备注" {
@@ -502,12 +499,12 @@ func TestWeInspectionRowScansAndFields(t *testing.T) {
 
 	// inspectionFieldValue 覆盖全部字段与默认分支。
 	detail := &InspectionDetail{
-		Name: "策略", Enabled: true, Priority: 3, ScopeType: "protocol", ProtocolCode: "openai",
-		ProviderCode: weStringPtr("gpt"), Match: InspectionMatch{"errorCodes": {"x"}}, Action: "observe", Notes: weStringPtr("备注"),
+		Name: "策略", Enabled: true, Priority: 3, ProtocolCode: "openai",
+		Match: InspectionMatch{"errorCodes": {"x"}}, Action: "observe", Notes: weStringPtr("备注"),
 	}
 	fields := map[string]string{
-		"name": "策略", "enabled": "true", "priority": "3", "scopeType": "protocol",
-		"protocolCode": "openai", "providerCode": `"gpt"` /* 指针经 JSON 序列化带引号 */, "match": `{"errorCodes":["x"]}`,
+		"name": "策略", "enabled": "true", "priority": "3",
+		"protocolCode": "openai", "match": `{"errorCodes":["x"]}`,
 		"action": "observe", "notes": `"备注"` /* 同指针 JSON 投影 */, "unknown": "",
 	}
 	for field, want := range fields {
@@ -574,9 +571,6 @@ func TestWeInspectionTextNormalizers(t *testing.T) {
 	}
 	if _, err := requiredTextField(strings.Repeat("字", 101), "规则名称", 100); err == nil || !strings.Contains(err.Error(), "100") {
 		t.Fatalf("超长 = %v", err)
-	}
-	if _, err := normalizeScopeType("elsewhere"); err == nil || err.Error() != "响应检查策略作用层级无效" {
-		t.Fatalf("scopeType = %v", err)
 	}
 	if _, err := normalizeInspectionAction("explode"); err == nil || err.Error() != "响应检查策略动作无效" {
 		t.Fatalf("action = %v", err)

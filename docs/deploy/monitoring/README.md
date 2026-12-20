@@ -172,7 +172,7 @@ scrape_configs:
 
 所有 JSON 均不含服务器地址、账号、密钥或数据源 UID（`DS_PROMETHEUS` / `DS_POSTGRES_EXPORTER` 由导入变量选择）。
 
-交付记录（2026-11-07 复核 DR-14/DR-38）：提交 `a4c1d07d7` 的标题与正文称“删除”应用总览面板，实际动作是把文件从 `monitoring/` 迁移到 `monitoring/stack/dashboards/`，Grafana provisioning 仍加载它。当前面板是刻意保留的核心面板，本文描述与实际交付一致；该提交标题/正文属交付记录错误，不按面板删除处理。
+Grafana provisioning 从 `monitoring/stack/dashboards/` 加载应用总览面板。
 
 ### 5.2 应用总览面板结构
 
@@ -216,7 +216,7 @@ scrape_configs:
 | `juhe_postgres_db_size` | `juhe_postgres_db_size_bytes` | 各库磁盘大小 |
 | `juhe_postgres_table` | `juhe_postgres_table_size_bytes`、`juhe_postgres_table_rows` | 表大小与估算行数 |
 
-任务停摆查询依赖 `juhe_stats.background_task_runs(job_name, finished_at DESC)` 索引；缺失时会每 60s 全表扫描（历史 BUG-0313：2GB 表把磁盘打满）。`collector/sql/query-indexes.sql` 负责创建，`install.sh` 已包含该步骤。
+任务停摆查询依赖 `juhe_stats.background_task_runs(job_name, finished_at DESC)` 索引；缺失时会每 60s 全表扫描，可能耗尽磁盘 I/O。`collector/sql/query-indexes.sql` 负责创建，`install.sh` 已包含该步骤。
 
 命名规则：导出指标名 = 查询键名 + `_` + 列别名；键承担前缀，列别名补全后半段。两处 `juhe_postgres_*` 查询必须一致，改动后各跑一次 `curl <exporter>/metrics | grep '^juhe_postgres_'` 验证。
 
@@ -229,7 +229,7 @@ scrape_configs:
 | 组 | 规则 |
 | --- | --- |
 | 抓取链路 | `AppScrapeDown`（`up == 0` / 5m）、`AppScrapeTargetMissing`（`absent(up)` / 5m） |
-| 进程健康 | `AppGoroutinesHigh`、`AppGCPauseHigh`、`AppHeapFloorHigh`、`AppThreadsHigh`、`AppLogWriterLeaseLost`（写租约失租 3 分钟未复活，critical）、`AppLogWriterLeaseRenewFailing`（15 分钟内续租失败 ≥3 次并持续 5 分钟，warning；`for` 必须短于 `increase()[15m]` 对单次跳变的为真时长约 14–15 分钟，否则只会 pending）、`AppAuditPersistErrorRate`（2026-12-14 起改读 `juhe_ai_log_writer_persist_failures_total`，不再依赖懒注册的持久化耗时直方图，warning） |
+| 进程健康 | `AppGoroutinesHigh`、`AppGCPauseHigh`、`AppHeapFloorHigh`、`AppThreadsHigh`、`AppLogWriterLeaseLost`（写租约失租 3 分钟未复活，critical）、`AppLogWriterLeaseRenewFailing`（15 分钟内续租失败 ≥3 次并持续 5 分钟，warning；`for` 必须短于 `increase()[15m]` 对单次跳变的为真时长约 14–15 分钟，否则只会 pending）、`AppAuditPersistErrorRate`（读取 `juhe_ai_log_writer_persist_failures_total`，不再依赖懒注册的持久化耗时直方图，warning） |
 | 后台任务 | `AppJobStalled`（120m，排除 24h 级任务与已退役任务）、`AppStatsCursorStalled`（180m）、`AppAccountUnavailableSurge`（环比 +20） |
 | 主机/容器 | `HostDown`、`HostDiskUsageHigh`、`HostMemoryHigh`、`AppContainerDown`、`AppContainerRestarted`、`AppContainerRestartLoop`、`AppContainerCpuHigh`、`AppContainerMemoryHigh`、`AppContainerOom` |
 | 数据库 | `PostgresDown`、`PostgresDeadlocks`、`PostgresRollbacksHigh`、`RedisDown`、`RedisMemoryPressure`、`RedisSlowCommandsSurge` |
@@ -238,10 +238,10 @@ scrape_configs:
 三条容易踩的边界：
 
 - `juhe_ai_jobs_task_last_success_timestamp_seconds` 在任务首次成功前不存在，且只覆盖“PostgreSQL + 经调度器注册”的任务；从未成功的任务要用 `absent(...)` 或 `juhe_ai_jobs_task_runs_total` 兜底。仓库基线用 postgres_exporter 的 `juhe_app_job_stall`，口径是全历史，不受此限，但必须维护 24h 任务与退役任务的排除清单。
-- `AppJobStalled` 的排除清单里已有 `expired-deleted-account-cleanup`、`upstream-client-version-refresh`（24h 日频）与已退役的 `chat-retention-cleanup`、`xai-grok-usage-refresh`、`oauth-keepalive-token-refresh`、`openai-oauth-access-token-refresh`（后三个随 2026-11-30 OAuth 账户退场从 jobs 注册表删除，2026-12-03 补入），以及随 revision 52 退役的 `proxy-pool-health`。新增 24h 任务或退役任务时必须同步，否则会每天约 22h 误报或永久误报；修改后需同步仓库基线、监控机规则文件与 `F:\服务部署\alert-rules\` 权威副本三处。
+- `AppJobStalled` 的排除清单里已有 `expired-deleted-account-cleanup`、`upstream-client-version-refresh`（24h 日频）与已退役的 `chat-retention-cleanup`、`xai-grok-usage-refresh`、`oauth-keepalive-token-refresh`、`openai-oauth-access-token-refresh`（后三个随 OAuth 账户退场从 jobs 注册表删除，补入），以及随 revision 52 退役的 `proxy-pool-health`。新增 24h 任务或退役任务时必须同步，否则会每天约 22h 误报或永久误报；修改后需同步仓库基线、监控机规则文件与 `F:\服务部署\alert-rules\` 权威副本三处。
 - 存储延迟停顿窗口内的 jobs 逐轮 WARN（`jobsched_run_failed` / `jobsched_run_timeout`，带 `job`、`error`、`durationMs`、`consecFail`；`jobsched_run_partial`，带 `job`、`warning`）是已知伴生现象，不逐条追查，也不为此放宽任务超时或取锁等待。判定为「停顿伴生」须同时满足：全部落在 PG 慢语句窗口内（每日固定时段，根因是存储层延迟停顿，取证见 `docs/待办与阻塞事项.md` T352）；窗口结束后该任务不再出现失败轮（成功轮是 Debug 级，不进生产日志，自愈以停摆告警不触发为准）；同窗口没有 ERROR 级的 `jobsched_run_stuck` 或 `jobsched_run_panicked`；`AppJobStalled`、`AppStatsCursorStalled` 未触发。任一条不满足就按真正的任务失败处理，读该轮的 `error`。任务均幂等、下一轮自愈，所以告警按「距上次成功的时间」设阈，不按失败日志行数。取锁等待受 BUG-0313 裁决的事务级 `lock_timeout`（2 秒）约束，是全系统的快失败界，不为停顿调大。
 
-**revision 52（独立池健康探测退役，2026-12-19）发布窗口观察（24–72h，对照发布前 72 小时同时段；生产 infra 实例的 Prometheus 自 2026-12-19 起留存 15 天 / 8GB，仓库 `stack/` 基线值见下文）**：三项基线指标——池绑定请求 `proxy_pool_unavailable` 占比、preflight 阶段 p95/p99 耗时、每次尝试进入完整解析次数（按池绑定尝试日志/计数）。阈值口径：以 rev52 Preflight 只读统计的 `test_status='failed'` 成员所在启用池与全成员不可分配启用池的发布前 72 小时池绑定请求量占比折算预期增量（详见[计划-20261219T020000Z](../../plans/计划-20261219T020000Z-独立池健康探测退役.md) §5 与[代理池设计](../../functions/代理池设计.md) §10.5）；`proxy_pool_unavailable` 占比超出「发布前基线 + 折算预期增量 +0.5pp」、preflight p95/p99 劣化 >10%、或完整解析次数超过「发布前基线 + 折算预期增量」的 20% 相对余量时暂停观察并回查/回滚。同时观察 AccountListDirty 2s 放弃量（W67）与 PG 55P03 是否因 `test_status` failed 跃迁标脏异常上升。另：jobs `proxy-pool-health` 任务已随该批退役，须同步 `AppJobStalled` 退役任务排除清单（同下条规则：修改后同步仓库基线、监控机规则文件与 `F:\服务部署\alert-rules\` 权威副本三处）。
+**revision 52（代理池迁移）发布窗口观察（24–72h，对照发布前 72 小时同时段；仓库 `stack/` 基线值见下文）**：三项基线指标——池绑定请求 `proxy_pool_unavailable` 占比、preflight 阶段 p95/p99 耗时、每次尝试进入完整解析次数（按池绑定尝试日志/计数）。阈值口径：以 rev52 Preflight 只读统计的 `test_status='failed'` 成员所在启用池与全成员不可分配启用池的发布前 72 小时池绑定请求量占比折算预期增量（详见[计划-20261219T020000Z](../../plans/计划-20261219T020000Z-独立池健康探测退役.md) §5 与[代理池设计](../../functions/代理池设计.md) §10.5）；`proxy_pool_unavailable` 占比超出「发布前基线 + 折算预期增量 +0.5pp」、preflight p95/p99 劣化 >10%、或完整解析次数超过「发布前基线 + 折算预期增量」的 20% 相对余量时暂停观察并回查/回滚。同时观察 AccountListDirty 2s 放弃量（W67）与 PG 55P03 是否因 `test_status` failed 跃迁标脏异常上升。另：jobs `proxy-pool-health` 任务已随该批退役，须同步 `AppJobStalled` 退役任务排除清单（同下条规则：修改后同步仓库基线、监控机规则文件与 `F:\服务部署\alert-rules\` 权威副本三处）。
 
 落地流程：`promtool check rules <file>` → 同步到监控机 `prometheus/rules/` → `curl -X POST http://127.0.0.1:19091/-/reload` → 在 Prometheus/Grafana Alerting 页确认规则加载且无 pending 误报。是否接 Alertmanager、邮件、IM 通知由部署方决定。
 

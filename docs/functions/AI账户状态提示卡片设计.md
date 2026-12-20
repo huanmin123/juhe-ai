@@ -1,6 +1,6 @@
 # AI 账户状态提示卡片设计
 
-> **迁移与实现归属（2026-10-18）。** 本文原属 `docs/superpowers/specs/`（Node 后端时期设计文档），随该目录退场迁入 `docs/functions/`；文中 Node 路径为当时实现记录。现行实现为 Go 三项目，状态摘要投影对应 gateway `internal/accounts/list_availability_presentation.go`，运行态与探针语义见 [AI 账户运行态探针恢复设计](AI账户运行态探针恢复设计.md)。
+> 状态摘要投影由 gateway `internal/accounts/list_availability_presentation.go` 提供，运行态语义见 [AI 账户运行态探针恢复设计](AI账户运行态探针恢复设计.md)。
 
 ## 1. 背景与目标
 
@@ -62,7 +62,6 @@
 - `pending_test` 的激活检查。
 - `rate_limited`、`temporary_unavailable` 的恢复复测。
 - `degraded`、`precheck_pending`、`precheck_failed` 的运行态恢复检查。
-- （原「`api_key_pool_unavailable` 的 Key 池复测」已随 2026-12-10 多 key 退役删除——Key 池派生可用性与该跳过原因一并移除。）
 - 授权来源的检查驱动状态，但仅在后端能提供来源账户摘要时展示来源时间线。
 
 ### 4.2 时间驱动但非检查
@@ -323,7 +322,7 @@ interface AccountRuntimeProbePresentation {
 
 - 状态、最近检查、下次检查、原因和 `traceId` 来自同一份已组装摘要；跨数据库和运行态无法做到事务级一致时，响应以 `generatedAt` 的组装时刻为界，不宣称更强的一致性。
 - 已清空字段使用明确缺省覆盖旧值，不能保留首次列表的陈旧值。
-- 投影语义唯一（历史双方言时期表述为 SQLite 和 PostgreSQL 使用相同投影语义，该对齐条款已随 2026-10-25 存储收口退役，现行 PostgreSQL 单形态）。
+- 投影语义唯一。
 - Redis / memory 运行态不可用时不伪造运行探针时间。
 - 任务取消、队列丢失、进程重启且尚未重建 due 任务时，`scheduleState = 'none'`，清空 `nextAttemptAt`；due 但尚未执行时才使用 `due_waiting`。
 
@@ -350,9 +349,8 @@ interface AccountRuntimeProbePresentation {
 
 - 完整列表和状态快照输出相同 presentation 摘要。
 - 快照更新下次检查、traceId、冷却复测和运行态探测字段，并能清除旧值。
-- （原「Key 运行态持久记录 `last_trace_id` 与账户级 Key 池摘要 observation/schedule 选择」契约已随 2026-12-10 多 key 退役删除——`account_api_key_runtime_states` 表与账户级 Key 池摘要展示一并移除，账户 trace 只走账户级时间线。）
 - active、pending_test、temporary_unavailable、rate_limited、error、disabled 和所有 effective availability 阻断选择正确摘要。
-- 投影行为唯一（历史双方言时期表述为 SQLite 与 PostgreSQL 投影行为一致，已随 2026-10-25 存储收口退役）。
+- 投影行为唯一。
 - memory 与 Redis 运行态的最近探针、下次探针和 TTL 语义一致。
 
 ### 10.2 前端 formatter
@@ -360,7 +358,6 @@ interface AccountRuntimeProbePresentation {
 - 每个状态只显示当前主时间线。
 - 不再出现“数据库状态”“进程缓存”“预计释放”“健康成功信号”“失败次数”“来源 IP”“API Key 数”“事前探针”等文案。
 - 成功不显示旧原因和旧 traceId；失败显示同事件原因和 traceId。
-- （原「API Key 池失败 traceId 展示」条目已随 2026-12-10 多 key 退役删除。）
 - disabled、授权失效、权限不足等动作型状态不显示旧健康检查时间。
 - 计划逾期显示等待调度，不显示为未来时间。
 
@@ -372,4 +369,4 @@ interface AccountRuntimeProbePresentation {
 
 ## 11. 发布与回退
 
-本变更不修改状态机，但会为 Key 运行态补充当前 schema 所需的 `last_trace_id` 字段，并同步当前 schema 与回归（历史双方言时期为同步 SQLite / PostgreSQL 双结构，已随 2026-10-25 存储收口退役为 PostgreSQL 单形态）；不在运行时代码中加入旧结构兼容或自动迁移。上线前需完成 PostgreSQL 与 Redis 运行态验证（原 SQLite、memory 运行态分支验收已随存储收口退役）。发生问题时按提交回退 presentation 契约和 formatter；不通过兼容分支并行保留新旧卡片。生产部署必须等待用户另行通知。
+卡片只改变展示，不修改状态机，不在运行时代码中加入旧结构兼容或自动迁移。上线前需完成 PostgreSQL 与 Redis 运行态验证。发生问题时按提交回退 presentation 契约和 formatter，不并行保留新旧卡片。生产部署须另行授权。

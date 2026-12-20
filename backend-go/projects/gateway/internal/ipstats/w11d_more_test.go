@@ -132,28 +132,24 @@ func TestW11DListQueryAndScanErrorArms(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 	env.insertRegistry(t, testHashA, "203.0.113.10", time.Now())
+	env.insertWindow(t, testHashA, todayKey(), todayKey(), 1)
 	env.markWindowReady(t, todayKey(), todayKey())
 
 	// 扫描错误：聚合键 NULL（独立可空 schema）。
 	t.Run("list-scan-error", func(t *testing.T) {
-		scanStore := w11dDetailScanDB(t)
-		scanDB := scanStore.db
-		now := "2026-09-04T00:00:00.000Z"
-		today := time.Now().UTC().Format("2006-01-02")
-		if _, err := scanDB.Exec(fixtureBind(`INSERT INTO client_ip_registry VALUES (?, NULL, '203.0.113.9', 0, 4, ?, ?, ?, ?)`), w11dScanHash, now, now, now, now); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := scanDB.Exec(fixtureBind(`INSERT INTO client_ip_usage_range_windows (ip_hash, start_date, end_date, updated_at) VALUES (?, ?, ?, ?)`), w11dScanHash, today, today, now); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := scanStore.List(context.Background(), ListOptions{Page: 1, PageSize: 20}); err == nil {
-			t.Fatal("NULL aggregate_ip_key 扫描必须报错")
+		scan := newTestEnv(t)
+		scan.insertRegistry(t, testHashA, "203.0.113.9", time.Now())
+		scan.insertWindow(t, testHashA, todayKey(), todayKey(), 1)
+		scan.exec(t, `ALTER TABLE client_ip_registry ALTER COLUMN aggregate_ip_key DROP NOT NULL`)
+		scan.exec(t, `UPDATE client_ip_registry SET aggregate_ip_key = NULL WHERE ip_hash = ?`, testHashA)
+		if _, err := scan.store.List(ctx, ListOptions{}); err == nil || !strings.Contains(err.Error(), "Scan error") || !strings.Contains(err.Error(), "aggregate_ip_key") {
+			t.Fatalf("NULL aggregate_ip_key 扫描错误 = %v", err)
 		}
 	})
 	// lastUsed 过滤：窗口外行被剔除（continue 臂）。
 	result, err := env.store.List(ctx, ListOptions{Page: 1, PageSize: 20, LastUsedStartDate: "2020-01-01", LastUsedEndDate: "2020-01-02"})
 	if err != nil || len(result.Items) != 0 {
-		t.Fatalf("窗口外过滤 = %d err=%v", len(result.Items), err)
+		t.Fatalf("窗口外过滤 = %+v err=%v", result, err)
 	}
 	// lastUsedAt 坏时间戳 → sortRows 错误。
 	if _, err := env.db.Exec(fixtureBind(`UPDATE client_ip_registry SET last_seen_at = 'not-a-time' WHERE ip_hash = ?`), testHashA); err != nil {

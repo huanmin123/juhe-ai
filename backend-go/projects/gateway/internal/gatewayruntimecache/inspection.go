@@ -16,17 +16,17 @@ import (
 // ListCachedActiveResponseInspectionPoliciesAsync mirrors the async read with
 // the retain TTL (2 min, T91-4) and the 60 s revalidate window; stale entries
 // serve as last-good while the background refresh runs.
-func (s *Service) ListCachedActiveResponseInspectionPoliciesAsync(ctx context.Context, protocolCode string, providerCode string) ([]ResponseInspectionPolicySummary, error) {
+func (s *Service) ListCachedActiveResponseInspectionPoliciesAsync(ctx context.Context, protocolCode string) ([]ResponseInspectionPolicySummary, error) {
 	s.syncInvalidationsBestEffort(ctx)
-	cacheKey := responseInspectionPolicyCacheKey(protocolCode, providerCode)
+	cacheKey := responseInspectionPolicyCacheKey(protocolCode)
 	if s.sharedInspection == nil {
 		if cached, ok := s.inspectCache.get(cacheKey); ok {
 			if !isEntryFresh(cached.revalidateAtMs, s.nowMs()) {
-				s.refreshActiveResponseInspectionPoliciesInBackground(protocolCode, providerCode, cacheKey)
+				s.refreshActiveResponseInspectionPoliciesInBackground(protocolCode, cacheKey)
 			}
 			return CloneResponseInspectionPolicies(cached.policies), nil
 		}
-		return s.loadActiveResponseInspectionPoliciesAndPopulateCache(ctx, protocolCode, providerCode, cacheKey)
+		return s.loadActiveResponseInspectionPoliciesAndPopulateCache(ctx, protocolCode, cacheKey)
 	}
 
 	shared, ok, err := s.getSharedInspection(ctx, cacheKey)
@@ -36,52 +36,41 @@ func (s *Service) ListCachedActiveResponseInspectionPoliciesAsync(ctx context.Co
 	if ok {
 		s.inspectCache.set(cacheKey, cloneResponseInspectionPolicyCacheEntry(shared), responseInspectionPolicyRetainTTL)
 		if !isEntryFresh(shared.revalidateAtMs, s.nowMs()) {
-			s.refreshActiveResponseInspectionPoliciesInBackground(protocolCode, providerCode, cacheKey)
+			s.refreshActiveResponseInspectionPoliciesInBackground(protocolCode, cacheKey)
 		}
 		return CloneResponseInspectionPolicies(shared.policies), nil
 	}
-	return s.loadActiveResponseInspectionPoliciesAndPopulateCache(ctx, protocolCode, providerCode, cacheKey)
+	return s.loadActiveResponseInspectionPoliciesAndPopulateCache(ctx, protocolCode, cacheKey)
 }
 
-// ListCachedActiveResponseInspectionPoliciesForAccountsAsync mirrors the
-// account-scoped fan-out: unique scopes in first-seen order, policies merged
-// by id preserving first insertion.
+// ListCachedActiveResponseInspectionPoliciesForAccountsAsync 每个协议只读一次缓存。
 func (s *Service) ListCachedActiveResponseInspectionPoliciesForAccountsAsync(ctx context.Context, accounts []OpenAIAccountSecret) ([]ResponseInspectionPolicySummary, error) {
+	return collectInspectionPolicies(ctx, accounts, s.ListCachedActiveResponseInspectionPoliciesAsync)
+}
+
+// 按账户首次出现顺序读取协议，策略按 ID 合并并保持首次插入顺序。
+func collectInspectionPolicies(ctx context.Context, accounts []OpenAIAccountSecret, load func(context.Context, string) ([]ResponseInspectionPolicySummary, error)) ([]ResponseInspectionPolicySummary, error) {
 	seen := map[string]bool{}
-	scopes := []([2]string){}
+	indices := map[string]int{}
+	out := []ResponseInspectionPolicySummary{}
 	for i := range accounts {
 		protocolCode := trimSpace(accounts[i].ProtocolCode)
-		if protocolCode == "" {
+		if protocolCode == "" || seen[protocolCode] {
 			continue
 		}
-		providerCode := ""
-		if accounts[i].VendorCode != "" {
-			providerCode = trimSpace(accounts[i].VendorCode)
-		}
-		key := protocolCode + ":" + providerCode
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		scopes = append(scopes, [2]string{protocolCode, providerCode})
-	}
-	ids := []string{}
-	byID := map[string]ResponseInspectionPolicySummary{}
-	for _, scope := range scopes {
-		policies, err := s.ListCachedActiveResponseInspectionPoliciesAsync(ctx, scope[0], scope[1])
+		seen[protocolCode] = true
+		policies, err := load(ctx, protocolCode)
 		if err != nil {
 			return nil, err
 		}
 		for _, policy := range policies {
-			if _, exists := byID[policy.ID]; !exists {
-				ids = append(ids, policy.ID)
+			if idx, exists := indices[policy.ID]; exists {
+				out[idx] = policy
+			} else {
+				indices[policy.ID] = len(out)
+				out = append(out, policy)
 			}
-			byID[policy.ID] = policy
 		}
-	}
-	out := make([]ResponseInspectionPolicySummary, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, CloneResponseInspectionPolicy(byID[id]))
 	}
 	return out, nil
 }
@@ -132,9 +121,9 @@ func (s *Service) getSharedInspection(ctx context.Context, cacheKey string) (res
 
 // loadActiveResponseInspectionPoliciesAndPopulateCache mirrors the Node loader
 // with the runtime generation guard.
-func (s *Service) loadActiveResponseInspectionPoliciesAndPopulateCache(ctx context.Context, protocolCode, providerCode, cacheKey string) ([]ResponseInspectionPolicySummary, error) {
+func (s *Service) loadActiveResponseInspectionPoliciesAndPopulateCache(ctx context.Context, protocolCode, cacheKey string) ([]ResponseInspectionPolicySummary, error) {
 	generation := s.currentRuntimeGeneration()
-	value, err := s.models.ListActiveResponseInspectionPolicies(ctx, protocolCode, providerCode)
+	value, err := s.models.ListActiveResponseInspectionPolicies(ctx, protocolCode)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +150,7 @@ func (s *Service) setInspectionCacheEntry(cacheKey string, entry responseInspect
 
 // refreshActiveResponseInspectionPoliciesInBackground mirrors the Node
 // background refresh with per-key dedupe.
-func (s *Service) refreshActiveResponseInspectionPoliciesInBackground(protocolCode, providerCode, cacheKey string) {
+func (s *Service) refreshActiveResponseInspectionPoliciesInBackground(protocolCode, cacheKey string) {
 	s.mu.Lock()
 	if _, pending := s.pendingInspectRefreshes[cacheKey]; pending {
 		s.mu.Unlock()
@@ -183,10 +172,10 @@ func (s *Service) refreshActiveResponseInspectionPoliciesInBackground(protocolCo
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), GatewayRuntimeLoadTimeout)
 		defer cancel()
-		value, err := s.models.ListActiveResponseInspectionPolicies(ctx, protocolCode, providerCode)
+		value, err := s.models.ListActiveResponseInspectionPolicies(ctx, protocolCode)
 		if err != nil {
 			s.warnEvent("gateway_response_inspection_policy_stale_refresh_failed", map[string]any{
-				"protocolCode": protocolCode, "providerCode": providerCode, "err": err.Error(),
+				"protocolCode": protocolCode, "err": err.Error(),
 			}, "网关响应检查策略后台刷新失败，保留当前有界缓存快照")
 			return
 		}

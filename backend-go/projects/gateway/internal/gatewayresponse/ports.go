@@ -23,6 +23,7 @@ type AccountView interface {
 	GetProtocolCode() string
 	GetProtocolVersion() string
 	GetClientCompatibility() string
+	GetResponseInspectionRules() any
 }
 
 // OpenAIAccountView 把 gatewayruntimecache.OpenAIAccountSecret 适配为
@@ -35,8 +36,7 @@ func (v OpenAIAccountView) GetID() string   { return v.Account.ID }
 func (v OpenAIAccountView) GetName() string { return v.Account.Name }
 
 // GetProviderCode 投影位承载 vendor 身份（供应商与上游协议面重构设计 §1.1/§2.1
-// 切片）：响应面语音 adapter 分派（mediastream）与响应检查策略的 provider 匹配
-// 同键消费；本投影只读 VendorCode（B4②：secret.ProviderCode 冗余槽位已退役）。
+// 切片），仅供媒体适配器分派，不限定响应检查策略。
 func (v OpenAIAccountView) GetProviderCode() string { return v.Account.VendorCode }
 func (v OpenAIAccountView) GetProviderProtocolProfileID() string {
 	return v.Account.ProviderProtocolProfileID
@@ -44,6 +44,11 @@ func (v OpenAIAccountView) GetProviderProtocolProfileID() string {
 func (v OpenAIAccountView) GetProtocolCode() string        { return v.Account.ProtocolCode }
 func (v OpenAIAccountView) GetProtocolVersion() string     { return v.Account.ProtocolVersion }
 func (v OpenAIAccountView) GetClientCompatibility() string { return v.Account.ClientCompatibility }
+
+// GetResponseInspectionRules 只暴露本次派发账户的规则，不传递其他凭据。
+func (v OpenAIAccountView) GetResponseInspectionRules() any {
+	return v.Account.Credentials["response_inspection_rules"]
+}
 
 // CompletedAttemptInput 对齐 recordCompletedUpstreamAttempt /
 // recordDownstreamClosedUpstreamAttempt 共用的尝试负载（G17）。

@@ -151,15 +151,12 @@ func TestW9CFirstPositiveMatchArms(t *testing.T) { // outputTextIncludes require
 	errorPolicy := RuntimeResponseInspectionPolicy{
 		Match: gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"x"}},
 	}
+	if !policyMatchesRuntimeContext(errorPolicy, nil) {
+		t.Fatal("error codes do not require a client profile")
+	}
+	errorPolicy.Match.ClientProfiles = []string{"codex"}
 	if policyMatchesRuntimeContext(errorPolicy, nil) {
-		t.Fatal("error-code policy without provider scope must fail")
-	}
-	providerScoped := RuntimeResponseInspectionPolicy{
-		ScopeType: "provider", ProviderCode: "openai",
-		Match: gatewayruntimecache.ResponseInspectionPolicyMatch{ErrorCodes: []string{"x"}},
-	}
-	if !policyMatchesRuntimeContext(providerScoped, nil) {
-		t.Fatal("provider-scoped error policy must pass")
+		t.Fatal("explicit client profile must still match")
 	}
 }
 

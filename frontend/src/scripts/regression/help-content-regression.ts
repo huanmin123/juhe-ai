@@ -106,7 +106,7 @@ for (const route of adminRoutes) {
 // 语义资产：跨协议口径与高危语义必须随篇目保留
 assertContains(userBundle, '不能替代客户端 Key 的接入验证', '用户篇目不得把演练场试玩当作客户端 Key 验证入口')
 assertContains(userBundle, '`active`（检查通过且启用）是进入候选的必要条件，不保证当前一定可调度', '用户篇目不得把 active 写成充分条件')
-assertContains(adminBundle, 'juhe-ai-account-import v1', '管理员篇目必须说明代用户导入协议')
+assertContains(adminBundle, '`juhe-ai-account-import` v4 或 v5', '管理员篇目必须说明代用户导入协议及两个可读版本')
 assertContains(adminBundle, 'pending_test', '管理员篇目必须保留 pending_test 语义')
 assertContains(adminBundle, '最多 50 个账户', '管理员篇目必须保留导入限额')
 assertContains(adminBundle, '分组是纯粹的账户池', '管理员篇目必须说明分组无供应商维度')

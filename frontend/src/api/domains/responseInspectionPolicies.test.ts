@@ -7,7 +7,6 @@ import { responseInspectionPoliciesApi } from './responseInspectionPolicies'
 interface CapturedRequest {
   method: string
   url: string
-  params?: unknown
   data?: unknown
   signal?: unknown
 }
@@ -24,7 +23,6 @@ function installCaptureAdapter(data: unknown = {}): void {
     requests.push({
       method: String(config.method ?? '').toUpperCase(),
       url: String(config.url ?? ''),
-      params: config.params,
       data: config.data,
       signal: config.signal
     })
@@ -45,14 +43,19 @@ describe('responseInspectionPoliciesApi 请求形状', () => {
   it('各方法发出正确的 method 与 URL', async () => {
     await responseInspectionPoliciesApi.list()
     await responseInspectionPoliciesApi.detail('rip-1')
-    await responseInspectionPoliciesApi.providerOptions({ providerCode: 'openai' } as never)
-    await responseInspectionPoliciesApi.create({ name: '策略' } as never)
-    await responseInspectionPoliciesApi.update('rip-1', { name: '改名' } as never)
+    const payload = {
+      name: '策略', enabled: true, priority: 1, protocolCode: 'openai' as const,
+      match: { errorCodes: ['overloaded'] }, action: 'observe' as const
+    }
+    await responseInspectionPoliciesApi.create(payload)
+    expect(JSON.parse(String(requests[2].data))).toEqual(payload)
+    const patch = { expectedUpdatedAt: '2026-12-19T12:00:00Z', protocolCode: 'gemini' as const }
+    await responseInspectionPoliciesApi.update('rip-1', patch)
+    expect(JSON.parse(String(requests[3].data))).toEqual(patch)
     await responseInspectionPoliciesApi.delete('rip-1')
     expect(requestShapes()).toEqual([
       ['GET', '/response-inspection-policies'],
       ['GET', '/response-inspection-policies/rip-1'],
-      ['GET', '/response-inspection-policies/provider-options'],
       ['POST', '/response-inspection-policies'],
       ['PATCH', '/response-inspection-policies/rip-1'],
       ['DELETE', '/response-inspection-policies/rip-1']
@@ -70,12 +73,5 @@ describe('responseInspectionPoliciesApi 请求形状', () => {
     expect(requests[0].signal).toBe(controller.signal)
     await responseInspectionPoliciesApi.detail('rip-1', { signal: controller.signal })
     expect(requests[1].signal).toBe(controller.signal)
-  })
-
-  it('providerOptions 携带参数与 signal', async () => {
-    const controller = new AbortController()
-    await responseInspectionPoliciesApi.providerOptions({ providerCode: 'openai' } as never, { signal: controller.signal })
-    expect(requests[0].params).toEqual({ providerCode: 'openai' })
-    expect(requests[0].signal).toBe(controller.signal)
   })
 })

@@ -1,6 +1,6 @@
 # AI 账户导入协议
 
-> 当前协议版本：`5`（v5 父子账户嵌套导入导出与 `POST /accounts/batch` 的 `relationMode=family` 均已实施）。`version: 4` 与 `version: 5` 均可读取，读取侧拒绝 v3 及更早版本。账户唯一形态为 API Key 账户：`providerCode + capabilityDomain + protocolFamily + protocolFace/testProtocol + protocols + baseUrl + API Key + 支持模型 + 单一检查模型`。2026-12-18 代理池关系反转后账户只支持绑定代理池（`proxyPoolRef`/`proxyPoolId`）或无绑定直连，旧直连代理键 `proxyRef`/`proxyProfileId` 已退役。对话域支持一个或多个协议面：十家真实厂商只能同一协议族，`generic` 可跨协议族（每族一条连接）；`protocolFace` / `testProtocol` 表示测试协议，`protocols` 是支持协议集合；五域 `protocolFace` = 能力域。v4 账户行使用 `protocolFamily`、`protocolFace`、`protocols`、`testProtocol` 与 `baseUrl`，不再携带 `type` / `accountType` / `oauthType` / `connections[]` / `healthCheckConnectionPresetCode` / `healthCheckEndpointMode`；端点形态由协议 preset 自动派生。读取侧只接受 v4 与 v5；v3 及更早导入包没有 `protocolFace` / `protocols`（等价于已不存在的「全部协议」），明确拒绝并提示补齐。遇到 `oauth` / `google_oauth` 行明确报「OAuth 账户已退役」并拒绝该账户。v5 见下文「父子账户嵌套」。
+> 当前协议版本：`5`（v5 父子账户嵌套导入导出与 `POST /accounts/batch` 的 `relationMode=family` 均已实施）。`version: 4` 与 `version: 5` 均可读取，读取侧拒绝 v3 及更早版本。账户唯一形态为 API Key 账户：`providerCode + capabilityDomain + protocolFamily + protocolFace/testProtocol + protocols + baseUrl + API Key + 支持模型 + 单一检查模型`。账户只支持绑定代理池（`proxyPoolRef`/`proxyPoolId`）或无绑定直连，旧直连代理键 `proxyRef`/`proxyProfileId` 已退役。对话域支持一个或多个协议面：十家真实厂商只能同一协议族，`generic` 可跨协议族（每族一条连接）；`protocolFace` / `testProtocol` 表示测试协议，`protocols` 是支持协议集合；五域 `protocolFace` = 能力域。v4 账户行使用 `protocolFamily`、`protocolFace`、`protocols`、`testProtocol` 与 `baseUrl`，不再携带 `type` / `accountType` / `oauthType` / `connections[]` / `healthCheckConnectionPresetCode` / `healthCheckEndpointMode`；端点形态由协议 preset 自动派生。读取侧只接受 v4 与 v5；v3 及更早导入包没有 `protocolFace` / `protocols`（等价于已不存在的「全部协议」），明确拒绝并提示补齐。遇到 `oauth` / `google_oauth` 行明确报「OAuth 账户已退役」并拒绝该账户。v5 见下文「父子账户嵌套」。
 
 ## 定位
 
@@ -29,8 +29,8 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 - 每个账户必须至少有一个 `exact` 具体支持项，纯通配集合在预览阶段失败。`supportedModels` 每项为 `{ model, matchMode }`，`matchMode` 为 `exact` / `prefix`；`prefix` 只允许末尾单星。v3 及更早导入包整体拒绝，不存在旧字符串支持项的兼容读取。
 - `healthCheckModel` 必须是账户最终支持项中的具体名（`matchMode=exact`），允许目录外，禁止通配；省略时由导入事务在最终 `exact` 支持项中按 registry 默认具体名、再退到首个 exact 项派生，无 exact 项该账户在预览中失败。
 - `supportedModels` 省略时按 registry `vendor × domain` 默认 exact 具体名回填一次；无默认时该账户在预览中失败。
-- `providerCode` 只能是十家真实厂商：`gpt`、`xai`、`anthropic`、`gemini`、`deepseek`、`glm`、`minimax`、`volcengine`、`qwen`、`moonshot`，或 `generic` 通用中转（2026-12-02 起，Base URL 由用户自填）。`openai` 兼容、`hybrid` 与 `generic_http` 已于 2026-11-05 退役，提交这些值会返回「不支持的供应商」。**所有厂商均只支持 API Key**；OAuth / Google OAuth 账户已退役，提交或导入即拒绝。
-- `credentials` 只接受单 Key 形态：账户内多 Key 凭证（`api_keys` / `api_key_strategy` / `api_key_weights`）已随 2026-12-10 多 key 退役删除，导入记录含这些键时整条拒绝并提示「多 API Key 账户已退役：请将每把 Key 拆分为独立的单 Key 账户行后导入」，不做池搬运；原 CCS 来源强制 `failover` 的改写一并删除（见 [AI账户多key退役与批量多账户创建设计](AI账户多key退役与批量多账户创建设计.md) §5.8）。多 Key 场景由批量创建多账户承接。
+- `providerCode` 只能是十家真实厂商：`gpt`、`xai`、`anthropic`、`gemini`、`deepseek`、`glm`、`minimax`、`volcengine`、`qwen`、`moonshot`，或 `generic` 通用中转（Base URL 由用户自填）。`openai` 兼容、`hybrid` 与 `generic_http` 均返回「不支持的供应商」。**所有厂商均只支持 API Key**；OAuth / Google OAuth 账户已退役，提交或导入即拒绝。
+- `credentials` 只接受单 Key 形态：账户内多 Key 凭证（`api_keys` / `api_key_strategy` / `api_key_weights`）整条拒绝并提示「多 API Key 账户已退役：请将每把 Key 拆分为独立的单 Key 账户行后导入」，不做池搬运（见 [AI账户多key退役与批量多账户创建设计](AI账户多key退役与批量多账户创建设计.md) §5.8）。多 Key 场景由批量创建多账户承接。
 - 来源模式没有可信厂商时，适配器按来源账户模型名/前缀推断十家真实厂商（`generic` 不支持按前缀推断，只能显式提交）：所有模型必须收敛到同一厂商，缺模型、零命中或跨厂商冲突一律跳过该来源记录并写入预览报告；不提供通用连接器兜底。OAuth 来源记录直接跳过并报告「OAuth 账户已退役，仅支持 API Key」。
 - 账号导入不填写 `clientCompatibility`。下游客户端画像由网关运行时内部识别；`modelMappings` 只允许协议等价组合（同族改名 + Gemini `stream_generate_content → generate_content` 归一 + `images`/`embeddings`/`rerank` 同域改名），跨协议方向一律返回中文 400「客户端协议与上游协议必须一致」。账户 `capabilityDomain` 必须与目标 family 对应域一致。
 - 不确定是否可立即调度时，`status` 填 `pending_test` 或 `disabled`，不要默认填 `active`；即使导入文件写 `active`，导入落库也会转为 `pending_test`，必须由后台激活检查成功后才参与调度，人工测试结果不能作为激活凭证。
@@ -79,11 +79,11 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 - 每个账户导出 `protocolFamily`、`protocolFace`、`capabilityDomain`、`baseUrl`、`credentials.api_key`、`supportedModels`（含 `matchMode`）与 `healthCheckModel`；`generic` 多协议账户额外导出 `protocols`（仅多于一个协议时），`protocolFace` 表示测试协议。不导出 `type`、`connections`、`healthCheckConnectionPresetCode`、`healthCheckEndpointMode`。
 - 账户当前为 `pending_test` 时导出为 `status: "pending_test"`；账户当前为 `active` 且参与调度时导出为 `status: "active"`；其他运行态状态统一导出为 `status: "disabled"`。导入时 `active` 会按安全策略落成 `pending_test`，后台激活检查成功后才转为 `active`。
 - 导出的 JSON 文件可以在“导入账户”弹窗中直接粘贴预览，再确认导入。
-- 父子账户按 v5 嵌套导出：父行写入 `families[]`，成员写入 `members[]`，不把子账户平铺进 `accounts[]`，也不再提示“族关系丢失”。v5 先于族创建上线（2026-12-13 裁决）。
+- 父子账户按 v5 嵌套导出：父行写入 `families[]`，成员写入 `members[]`，不把子账户平铺进 `accounts[]`。
 
 ## 父子账户嵌套（v5）
 
-> 2026-12-12 用户裁决：导出使用项目原生数据结构并保留父子关系，导入同样接受嵌套结构。2026-12-13 用户裁决：v5 先于族创建上线，v5 可用后才开放 `POST /accounts/batch` 的 `relationMode=family`（两者已按该顺序落地）。目标结构见[AI账户父子账户与多Key容器设计](AI账户父子账户与多Key容器设计.md) §10.4。
+> v5 保留父子关系，使用 `POST /accounts/batch` 的 `relationMode=family` 创建的账户按族导入和导出。结构见[AI 账户父子账户设计](AI账户父子账户与多Key容器设计.md) §10.4。
 
 - `version: 5` 顶层新增 `families[]`，每族包含 `ref`、`name`、`baseUrl`、`groupId`/`groupName`、`familyTier`、族级特权、`lockEnabled`、`accountExpiresAt`、`shared` 与 `members[]`；`accounts[]` 仍承载独立账户。
 - `families[].shared` 字段名与父编辑 `shared` 一致，并额外必带连接身份 `providerCode`、`protocolFamily`、`capabilityDomain`（可选时导入侧按 registry 与首个成员推导）；`connectionPresetCode` 不写 wire，由导入侧按同一 registry 重新派生。父表 canonical `shared_config` 不存连接身份（分别落 `provider_code` / `protocol_family` / `connection_preset_code` / `capability_domain` 顶层列），整包覆盖 `shared` 不会改动连接身份。代理绑定在 v5 wire 以 `proxyPoolRef`（导出侧）或 `proxyPoolId` 接受，解析后落父表 canonical `proxyPoolId`；`shared` 携带旧直连键 `proxyRef`/`proxyProfileId` 时整族 failed，message 为「账户仅支持绑定代理池（proxyPoolRef/proxyPoolId）」（不删改原数据）；v5 导出 `ExportFamilyShared` 只有 `ProxyPoolRef`，无 `ProxyRef`。

@@ -538,9 +538,7 @@ type ResponseInspectionPolicySummary struct {
 	Name         string                        `json:"name"`
 	Enabled      bool                          `json:"enabled"`
 	Priority     int                           `json:"priority"`
-	ScopeType    string                        `json:"scopeType"`
 	ProtocolCode string                        `json:"protocolCode"`
-	ProviderCode *string                       `json:"providerCode,omitempty"`
 	Match        ResponseInspectionPolicyMatch `json:"match"`
 	Action       string                        `json:"action"`
 	Notes        *string                       `json:"notes,omitempty"`
@@ -551,7 +549,6 @@ type ResponseInspectionPolicySummary struct {
 // CloneResponseInspectionPolicy mirrors cloneResponseInspectionPolicy.
 func CloneResponseInspectionPolicy(policy ResponseInspectionPolicySummary) ResponseInspectionPolicySummary {
 	out := policy
-	out.ProviderCode = cloneString(policy.ProviderCode)
 	out.Notes = cloneString(policy.Notes)
 	out.CreatedAt = cloneString(policy.CreatedAt)
 	out.UpdatedAt = cloneString(policy.UpdatedAt)

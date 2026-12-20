@@ -1687,9 +1687,7 @@ type ResponseInspectionDecisionAuditMetadataInput struct {
 	PolicyID                string
 	PolicyName              string
 	PolicySource            string
-	PolicyScopeType         string
 	PolicyProtocolCode      string
-	PolicyProviderCode      string
 	ExecutionMode           string
 	DataHandling            string
 	RetryEnabled            bool
@@ -1727,9 +1725,7 @@ func ResponseInspectionDecisionAuditMetadata(decision ResponseInspectionDecision
 	metadata.Set("policyId", decision.PolicyID)
 	metadata.Set("policyName", decision.PolicyName)
 	metadata.Set("policySource", decision.PolicySource)
-	metadata.Set("policyScopeType", decision.PolicyScopeType)
 	metadata.Set("policyProtocolCode", decision.PolicyProtocolCode)
-	metadata.Set("policyProviderCode", decision.PolicyProviderCode)
 	metadata.Set("executionMode", decision.ExecutionMode)
 	metadata.Set("dataHandling", decision.DataHandling)
 	metadata.Set("retryEnabled", decision.RetryEnabled)

@@ -25,6 +25,7 @@ import (
 const (
 	clientIpRangeWindowJobName   = "client_ip_range_window_refresh"
 	clientIpRangeWindowScopeType = "client_ip_range_window"
+	clientIPWindowBaseline       = "full-v1"
 
 	clientIpRangeWindowDirtyLimit = 1000
 	clientIpRangeWindowChunkSize  = 200
@@ -109,46 +110,41 @@ func (s *Store) RefreshClientIPUsageRangeWindows(ctx context.Context, options Cl
 	if dirtyLimit <= 0 {
 		dirtyLimit = clientIpRangeWindowDirtyLimit
 	}
-	claim, err := s.takeClientIPRangeWindowDirty(ctx, tx, options.Full, dirtyLimit)
+	initialized, ready, err := s.clientIPWindowState(ctx, tx, windows)
+	if err != nil {
+		return err
+	}
+	// A new date range must include IPs that have not changed today.
+	full := options.Full || !initialized
+	claim, err := s.takeClientIPRangeWindowDirty(ctx, tx, full, dirtyLimit)
 	if err != nil {
 		return err
 	}
 
-	if options.Full {
-		for _, window := range windows {
+	if !full && len(claim.ipHashes) == 0 {
+		if ready {
+			return tx.Commit()
+		}
+		pending, err := s.hasPendingClientIPRangeWindowDirty(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return tx.Commit()
+		}
+		full = true // Recover a stale window with no remaining dirty rows.
+	}
+
+	for _, window := range windows {
+		if full {
 			if err := s.refreshClientIPAccountUsageRangeWindow(ctx, tx, window, updatedAt); err != nil {
 				return err
 			}
 			if err := s.refreshClientIPUsageRangeWindow(ctx, tx, window, updatedAt); err != nil {
 				return err
 			}
+			continue
 		}
-		if err := s.clearClientIPRangeWindowDirty(ctx, tx, claim); err != nil {
-			return err
-		}
-		s.forgetDirtyIPHashes(claim.ipHashes)
-		return tx.Commit()
-	}
-
-	if len(claim.ipHashes) == 0 {
-		stale, err := s.hasStaleClientIPUsageRangeWindows(ctx, tx, windows)
-		if err != nil {
-			return err
-		}
-		if stale {
-			for _, window := range windows {
-				if err := s.refreshClientIPAccountUsageRangeWindow(ctx, tx, window, updatedAt); err != nil {
-					return err
-				}
-				if err := s.refreshClientIPUsageRangeWindow(ctx, tx, window, updatedAt); err != nil {
-					return err
-				}
-			}
-		}
-		return tx.Commit()
-	}
-
-	for _, window := range windows {
 		if err := s.refreshClientIPUsageRangeWindowForIPs(ctx, tx, window, claim.ipHashes, updatedAt); err != nil {
 			return err
 		}
@@ -159,14 +155,13 @@ func (s *Store) RefreshClientIPUsageRangeWindows(ctx context.Context, options Cl
 	if err := s.clearClientIPRangeWindowDirty(ctx, tx, claim); err != nil {
 		return err
 	}
-	s.forgetDirtyIPHashes(claim.ipHashes)
 
 	pending, err := s.hasPendingClientIPRangeWindowDirty(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if !pending {
-		if err := s.markClientIPUsageRangeWindowsReady(ctx, tx, windows, updatedAt); err != nil {
+	if full || !pending {
+		if err := s.saveClientIPWindowState(ctx, tx, windows, updatedAt, !pending); err != nil {
 			return err
 		}
 	}
@@ -260,7 +255,6 @@ func (s *Store) takeClientIPRangeWindowDirty(ctx context.Context, tx *sql.Tx, fu
 			claim.ipHashes = append(claim.ipHashes, row.ipHash)
 		}
 	}
-	s.rememberDirtyIPHashes(claim.ipHashes)
 	return claim, nil
 }
 
@@ -338,42 +332,25 @@ func (s *Store) clearClientIPRangeWindowDirtyRows(ctx context.Context, tx *sql.T
 	return nil
 }
 
-// hasStaleClientIPUsageRangeWindows mirrors hasStaleClientIpUsageRangeWindows:
-// a window is stale when its stats_job_state row exists with a NULL
-// last_success_at.
-func (s *Store) hasStaleClientIPUsageRangeWindows(ctx context.Context, tx *sql.Tx, windows []ClientIPRangeWindow) (bool, error) {
+// An earlier writer could mark a partially populated window ready. Only
+// windows built from daily totals carry the baseline marker across dirty cycles.
+func (s *Store) clientIPWindowState(ctx context.Context, tx *sql.Tx, windows []ClientIPRangeWindow) (initialized, ready bool, err error) {
+	query := fmt.Sprintf(`SELECT COUNT(*), COUNT(NULLIF(last_success_at, ''))
+		FROM %s WHERE scope_type = $1 AND job_name = $2 AND cursor_id = $3
+		AND scope_id IN (%s)`, s.statsTable("stats_job_state"), s.placeholdersFrom(4, len(windows)))
+	args := []any{clientIpRangeWindowScopeType, clientIpRangeWindowJobName, clientIPWindowBaseline}
 	for _, window := range windows {
-		query := fmt.Sprintf(`
-			SELECT last_success_at
-			FROM %s
-			WHERE scope_type = %s AND scope_id = %s AND job_name = %s
-			LIMIT 1
-		`, s.statsTable("stats_job_state"),
-			s.placeholder(1), s.placeholder(2), s.placeholder(3))
-		var lastSuccessAt sql.NullString
-		err := tx.QueryRowContext(ctx, query,
-			clientIpRangeWindowScopeType,
-			clientIpRangeWindowScopeID(window.StartDate, window.EndDate),
-			clientIpRangeWindowJobName).Scan(&lastSuccessAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return false, fmt.Errorf("读取 client-ip 窗口 state 失败: %w", err)
-		}
-		if !lastSuccessAt.Valid || lastSuccessAt.String == "" {
-			return true, nil
-		}
+		args = append(args, clientIpRangeWindowScopeID(window.StartDate, window.EndDate))
 	}
-	return false, nil
+	var built, successful int
+	if err := tx.QueryRowContext(ctx, query, args...).Scan(&built, &successful); err != nil {
+		return false, false, fmt.Errorf("读取 client-ip 窗口 state 失败: %w", err)
+	}
+	return built == len(windows), successful == len(windows), nil
 }
 
-// hasPendingClientIPRangeWindowDirty mirrors hasPendingClientIpRangeWindowDirtyIpHashes:
-// in-process sets short-circuit, then both dirty tables are checked.
+// Check both tables in the refresh transaction, including rows skipped by SKIP LOCKED.
 func (s *Store) hasPendingClientIPRangeWindowDirty(ctx context.Context, tx *sql.Tx) (bool, error) {
-	if s.hasInMemoryDirtyIPHashes() {
-		return true, nil
-	}
 	for _, table := range []string{"client_ip_range_window_dirty_ips", "client_ip_account_range_window_dirty_ips"} {
 		query := fmt.Sprintf(`SELECT 1 FROM %s LIMIT 1`, s.statsTable(table))
 		var one int
@@ -389,32 +366,23 @@ func (s *Store) hasPendingClientIPRangeWindowDirty(ctx context.Context, tx *sql.
 	return false, nil
 }
 
-func (s *Store) markClientIPUsageRangeWindowsReady(ctx context.Context, tx execer, windows []ClientIPRangeWindow, updatedAt string) error {
-	for _, window := range windows {
-		if err := s.markClientIPUsageRangeWindowReady(ctx, tx, window, updatedAt); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Store) markClientIPUsageRangeWindowReady(ctx context.Context, tx execer, window ClientIPRangeWindow, updatedAt string) error {
+func (s *Store) saveClientIPWindowState(ctx context.Context, tx execer, windows []ClientIPRangeWindow, updatedAt string, ready bool) error {
 	query := fmt.Sprintf(`
-		INSERT INTO %s (scope_type, scope_id, job_name, last_success_at, updated_at)
-		VALUES (%s, %s, %s, %s, %s)
+		INSERT INTO %s (scope_type, scope_id, job_name, cursor_id, last_success_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT(scope_type, scope_id, job_name) DO UPDATE SET
+		  cursor_id = EXCLUDED.cursor_id,
 		  last_success_at = EXCLUDED.last_success_at,
 		  last_error_message = NULL,
 		  updated_at = EXCLUDED.updated_at
-	`, s.statsTable("stats_job_state"),
-		s.placeholder(1), s.placeholder(2), s.placeholder(3), s.placeholder(4), s.placeholder(5))
-	_, err := tx.ExecContext(ctx, query,
-		clientIpRangeWindowScopeType,
-		clientIpRangeWindowScopeID(window.StartDate, window.EndDate),
-		clientIpRangeWindowJobName,
-		updatedAt, updatedAt)
-	if err != nil {
-		return fmt.Errorf("标记 client-ip 窗口 ready 失败: %w", err)
+	`, s.statsTable("stats_job_state"))
+	for _, window := range windows {
+		_, err := tx.ExecContext(ctx, query, clientIpRangeWindowScopeType,
+			clientIpRangeWindowScopeID(window.StartDate, window.EndDate), clientIpRangeWindowJobName,
+			clientIPWindowBaseline, sql.NullString{String: updatedAt, Valid: ready}, updatedAt)
+		if err != nil {
+			return fmt.Errorf("保存 client-ip 窗口状态失败: %w", err)
+		}
 	}
 	return nil
 }
@@ -487,9 +455,7 @@ func (s *Store) refreshClientIPAccountUsageRangeWindowForIPs(ctx context.Context
 
 // refreshRangeWindow merges refreshClientIpUsageRangeWindow /
 // refreshClientIpUsageRangeWindowForIps and their account counterparts.
-// full=true deletes and rebuilds the entire window and (for the ip window)
-// marks the window ready; full=false chunks dirty ip hashes at 200 with a
-// per-chunk DELETE+INSERT pair.
+// Full refresh rebuilds the window. Incremental refresh replaces dirty IPs in chunks.
 func (s *Store) refreshRangeWindow(ctx context.Context, tx *sql.Tx, windowTable, sourceTable, accountColumns string, window ClientIPRangeWindow, ipHashes []string, updatedAt string, full bool) error {
 	groupBy := "GROUP BY ip_hash"
 	selectKeyColumns := "ip_hash"
@@ -549,11 +515,6 @@ func (s *Store) refreshRangeWindow(ctx context.Context, tx *sql.Tx, windowTable,
 		insert := buildInsert("", 1)
 		if _, err := tx.ExecContext(ctx, insert, window.StartDate, window.EndDate, updatedAt, window.StartDate, window.EndDate); err != nil {
 			return fmt.Errorf("刷新 %s 失败: %w", windowTable, err)
-		}
-		if windowTable == s.statsTable("client_ip_usage_range_windows") {
-			if err := s.markClientIPUsageRangeWindowReady(ctx, tx, window, updatedAt); err != nil {
-				return err
-			}
 		}
 		return nil
 	}

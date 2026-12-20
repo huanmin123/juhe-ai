@@ -1,11 +1,8 @@
 # Anthropic 账号接入
 
-> **2026-11-07 退役标注（与本次退役的关系）：** 本次退役只删除 `responses -> chat_completions` bridge 与 gateway summary compact；本文描述的 OpenAI -> Anthropic Messages bridge 方向与本次退役无关，保留为历史桥接设计截面。但其账户载体混合供应商账户已于 2026-11-05 退役，跨协议模型映射也已随 2026-11-07 裁决整体退役（映射协议强制同族）——因此 OpenAI / Responses 客户端请求不再由 Anthropic 账户承接，Claude 账户只承接 Anthropic Messages 原生请求。
-> 2026-06-27 路由分层更新（历史）：本文旧段落里提到的 API Key 显式桥接配置只作为历史背景，不得作为新增实现、测试断言或页面配置依据。当时目标是 API Key 只绑定策略路由，策略路由负责分组和模型调度，OpenAI / Anthropic 跨协议转换落到混合供应商账户。
-
 ## 范围
 
-本文记录 Anthropic / Claude 供应商的当前接入方案、协议族、API Key 账户创建、网关透传边界、模型目录、用量统计和实现注意事项。本文按当前目标一次性完整落地描述，运行事实以当前代码、schema 和本文契约为准。OAuth / Bearer Token 账户已于 2026-11-30 全量退场，`account_type` / `oauth_type` / `oauth_*` 列由 schema revision 39 删除。
+本文记录 Anthropic / Claude 供应商的当前接入方案、协议族、API Key 账户创建、网关透传边界、模型目录、用量统计和实现注意事项。
 
 本次调研结论同时参考了 Anthropic 官方文档、官方 SDK / GitHub 生态、Claude Code OAuth 认证说明、DeepSeek / GLM / Kimi 等 Anthropic-compatible 入口说明，以及本地参考项目 `sub2api`、`new-api` 的已落地拆分方式。参考项目只用于抽象分层经验，不复制其无边界深度协议互转、全供应商大网关范围或已退场的 OAuth / Claude Code token 账号链路。
 
@@ -16,48 +13,33 @@ Anthropic 与 GPT 账户、测试、网关、统计和前端的全链路差异�
 - 直连 Anthropic 必须作为独立 `anthropic/v1` 原生协议族接入，核心端点是 `POST /v1/messages`。
 - Anthropic 官方确实提供 OpenAI SDK compatibility，但官方定位主要是测试和对比，不适合作为本项目直连接入的主协议。
 - “Anthropic-compatible” 和 “Claude 官方模型”不是一回事。DeepSeek、GLM Coding、Kimi 等国内入口即使暴露 Anthropic Messages 形态，也应归到各自供应商，不应显示为官方 Anthropic。
-- 当前 Anthropic 原生目标完整落地 Anthropic API Key 直连和 Messages / Models / Count Tokens 的轻量闭环，并单独支持 Claude Code 作为下游客户端画像。OAuth / PKCE 浏览器换码、Refresh Token、Access Token 导入已于 2026-11-30 全量退场；Workload Identity Federation（WIF）、Setup Token、Cookie/sessionKey、Bedrock、Vertex 暂不开放。OpenAI Chat / Responses 到 Anthropic Messages 不属于原生 raw passthrough，而是独立的显式桥接能力，设计见 [OpenAI 到 Anthropic Messages 协议桥接设计](OpenAI到Anthropic协议桥接设计.md)。
+- 支持 Anthropic API Key 直连及 Messages、Models、Count Tokens。Claude Code 作为下游客户端画像。
 
-## 当前落地状态（2026-07-18）
-
-已落地并通过 mock 回归的能力：
+## 支持范围
 
 - Anthropic 官方 API Key 账户走 `anthropic_v1` preset（历史 profile ID `profile_anthropic_anthropic_v1`），本地网关支持 `POST /v1/messages`、`POST /v1/messages/count_tokens` 和本地 `GET /v1/models`。
-- （历史，2026-11-30 已退场）Anthropic 官方 OAuth 账户曾支持站内官方 OAuth / PKCE 浏览器换码、Refresh Token 创建和直接录入 `access_token`，上游认证为 `Authorization: Bearer <access_token>`；相关路由、凭据列、刷新任务与设置键均已删除。
 - 本地认证支持 `Authorization: Bearer <本地 API Key>` 和 Anthropic SDK 常用的 `x-api-key: <本地 API Key>`；上游认证始终替换为命中账号的 `x-api-key`。
 - `anthropic-version` 默认 `2023-06-01`；客户端显式传入时透传客户端值。普通 Anthropic 请求的 `anthropic-beta` 只透传客户端显式 header，不作为账号配置保存；`claude_code` 客户端画像下会按真实 Claude Code 请求特征补齐缺失的 `anthropic-beta`、`User-Agent`、`x-claude-code-session-id` 和 `?beta=true`。
 - Anthropic 账户模型映射已支持顶层 `model` 改写，`messages`、`system`、`tools`、`thinking`、`stream`、`metadata` 等其他原生字段保持透传。
-- Anthropic 多 API Key 已启用 Key 级故障隔离，单个 Key 失败后只摘除当前 Key；全部 Key 不可用时才跳过账户。
 - Anthropic Messages JSON / SSE 已接入统一响应语义帧，覆盖 `content[].text`、`thinking`、`tool_use` 摘要、`stop_reason`、usage、JSON error object 和 SSE `event: error`。
-- 响应检查策略支持 `protocolCode = anthropic`，策略按协议层 / 供应商层隔离；默认 Anthropic error object 规则只形成响应检查输入，不直接写账号死亡状态。
+- 响应检查策略支持 `protocolCode = anthropic`，策略按协议隔离；默认 Anthropic error object 规则只形成响应检查输入，不直接写账号死亡状态。
 - Anthropic native 本地错误已按 Anthropic error shape 返回，认证、端点能力、模型路由、调度失败等本地错误不再暴露 OpenAI error payload。
 - Anthropic WIF 暂不注册独立账户形态、凭据写入或运行时 token exchange。仅保存一个管理员手工填写的 IdP JWT 无法形成可信自动轮换 source，JWT 到期后会永久失败，因此不能伪装为可用生产能力。
-- Claude Code 只作为下游客户端画像，支持显式 `x-juhe-client-profile: claude_code` 和官方 CLI 多信号识别；本地画像 header 不透传上游。命中该画像时，原生 Anthropic 请求准备层只补齐 Claude Code 请求头和 `beta=true` 查询参数，不伪造 Claude Code system prompt、工具 schema、thinking body 或 OAuth 字段。显式 OpenAI -> Anthropic Messages bridge 命中 `claude_code` 时，会额外补最小 Claude Code-compatible body envelope，用于兼容会校验 Claude Code body 形态的第三方上游。
-- 前端账户表单当前只支持 Anthropic API Key，协议族固定 `anthropic`；Base URL 可配置，Messages 端点形态由 registry 自动派生。`Anthropic-Version` / `Anthropic-Beta` 不作为账号配置项。OAuth 授权链接、Refresh Token 与 Access Token 录入入口已全部删除。
+- Claude Code 只作为下游客户端画像，支持显式 `x-juhe-client-profile: claude_code` 和官方 CLI 多信号识别；本地画像 header 不透传上游。命中该画像时，原生 Anthropic 请求准备层只补齐 Claude Code 请求头和 `beta=true` 查询参数，不伪造 Claude Code system prompt、工具 schema、thinking body 或 OAuth 字段。
+- 前端账户表单当前只支持 Anthropic API Key，协议族固定 `anthropic`；Base URL 可配置，Messages 端点形态由 registry 自动派生。`Anthropic-Version` / `Anthropic-Beta` 不作为账号配置项。
 - Anthropic 模型价格目录已按 `providerCode = anthropic` 接入，当前成本估算覆盖 input、output、cache read、cache write 和 1h cache write，并补充 Claude Code 模型别名与常见 Antigravity 兼容别名。
 - Anthropic 使用记录明细已保存 `usage_semantic=anthropic`、cache write、1h cache 和 thinking tokens；使用记录页和成本明细可展示这些字段。
 
 仍保持为后续独立需求的边界：
 
-- （历史）当前支持过官方 OAuth / PKCE 浏览器换码、Refresh Token 创建和已有 Access Token 导入；该链路已于 2026-11-30 全量删除，仍不支持 Setup Token、Cookie/sessionKey、其他 Claude 私有登录代理或 WIF。WIF 是 Anthropic 官方组织级身份联邦，不属于订阅 OAuth，需要独立的可信 assertion source 才能开放。
-- 不在 Anthropic 原生 `/v1/messages` 透传路径里隐式做 OpenAI Chat / Responses 转换；OpenAI-compatible 下游请求 Claude 模型必须走显式 OpenAI -> Anthropic Messages bridge，且覆盖范围、失败策略和测试矩阵以 [OpenAI 到 Anthropic Messages 协议桥接设计](OpenAI到Anthropic协议桥接设计.md) 为准。
+- 不接受 OAuth、Setup Token、Cookie/sessionKey、WIF、Bedrock 或 Vertex。WIF 是组织级身份联邦，需要独立可信的 assertion source。
+- Anthropic 账户不承接 OpenAI Chat / Responses 请求。
 - stats staged / window / summary 表、授权消耗报表和统计大盘暂未按 cache write、1h cache、thinking token 扩维；后续必须继续由 worker 增量聚合，不在 API 路由临时扫描明细。
 - Anthropic-compatible 国产入口必须按各自供应商建档，不并入官方 `anthropic` 账号池、价格目录和默认分组。
 
-新增进行中需求：
-
-- `2026-06-24` 已建立 PLAN-0058，目标是让 OpenAI Chat JSON、Chat SSE、Responses JSON、Responses SSE 四类下游入口通过显式桥接命中 Anthropic Messages 上游。
-- 该桥接不改变 Anthropic 账号真实 endpoint modes；账号仍声明 `messages_json`、`messages_sse`、`message_token_counting`。
-- 该桥接要求模型能通过目标模型或账号模型映射明确定位到 Anthropic Messages 档案，不允许仅凭客户端画像或模型名猜测全局账号池。
-
-真实联网验证补充：
-
-- 已新增 `pnpm --filter juhe-ai-backend test:anthropic-real-gateway-e2e`，用于用真实 Anthropic 或 Anthropic-compatible Base URL 创建临时本地网关、临时账号、临时分组和临时本地 API Key 后跑完整 E2E。
-- 使用用户提供的 `https://vsllm.com` 执行时，`/v1/models` 成功返回 69 个模型；`claude-opus-4-8` 直连 JSON 能返回 thinking 与文本；`claude-fake-5` 已完成本项目临时网关轻量 E2E，覆盖本地账号落库、runtime 选号、本地 `/v1/models`、Messages JSON、Messages SSE、Claude Code 画像请求和工具调用。
-- `https://vsllm.com` 的 `/v1/messages/count_tokens` 当前返回 404，因此第三方 Anthropic-compatible 账号要允许按账号 `supported_endpoint_modes` 关闭 `message_token_counting`；不能因为官方 Anthropic 支持 Count Tokens，就假设所有兼容网关都支持。当前网关会把 Anthropic `message_token_counting` 的 404 / 405 视为端点能力失败，不写 API Key 故障、账号本地屏蔽、预检失败或 IP 避让。
-- 真实联调期间还观察到部分模型返回 403 余额 / 额度错误、429 限流、503 模型认证不可用、SSE 对非 Anthropic 模型返回 500、以及上游对缺少 `max_tokens` 的请求过度宽松。这些都只能进入诊断、审计和账户错误策略输入，不能在协议适配层写死状态判断。
-- 该类真实错误只作为真实联调诊断、审计和账户错误策略输入，不在协议适配层直接映射为账号死亡、限流或临时不可调用。
-- 真实 SSE 联调暴露了 Anthropic `message_stop` 后第三方兼容网关可能继续保持连接的情况；当前流式管道已在 Anthropic 协议终止事件写出后主动结束下游响应，不要求继续等待上游 EOF。
+第三方兼容入口不一定支持 Count Tokens。网关把 `message_token_counting` 的 404 / 405 视为端点能力失败，不写 API Key 故障、账号本地屏蔽、预检失败或 IP 避让。
+余额、限流、认证和模型错误只作为诊断、审计和账户错误策略输入，协议适配层不直接写账户状态。
+Anthropic `message_stop` 写出后主动结束下游响应，无需等待上游 EOF。
 
 ## 协议与供应商定义
 
@@ -128,7 +110,7 @@ type AnthropicAccountAuth = 'api_key'
 - `Anthropic-Version` 不是账号字段；客户端请求带 `anthropic-version` 时透传客户端值，否则由上游 adapter 固定补齐当前协议默认 `2023-06-01`。
 - 端点形态由 `(providerCode=anthropic, capabilityDomain, protocolFamily=anthropic)` 解析的 preset 自动派生并播种 `messages_json` / `messages_sse` / `message_token_counting`；创建 / 编辑不接受 `supported_endpoint_modes`、`endpointModes`、`connections`、`healthCheckConnectionPresetCode` 或 `healthCheckEndpointMode`。
 - 新建账户默认写入 `pending_test` 且不可调度，测试通过后才恢复正常。
-- Anthropic API Key 账户不显示 OpenAI Organization、OpenAI Project、Codex Responses、GPT 客户端兼容能力或任何 OAuth 字段；OAuth 授权链接、回调 URL、Refresh Token 与 Access Token 入口已于 2026-11-30 删除。
+- Anthropic API Key 账户不显示 OpenAI Organization、OpenAI Project、Codex Responses、GPT 客户端兼容能力或任何 OAuth 字段。
 - WIF 若重新开放，必须由服务端受控的可信 assertion provider 自动获取和轮换 JWT，校验 `exp`，不得允许账户提交任意文件路径或 source URL；token exchange 还必须使用账户代理、独立超时、请求时 DNS SSRF 校验和有界 JSON 读取。只重读数据库里的同一 `identity_token` 不视为轮换能力。
 
 可选高级字段：
@@ -138,7 +120,7 @@ type AnthropicAccountAuth = 'api_key'
 
 ### 私有登录自动化与 Setup Token 不纳入当前目标
 
-`sub2api` 等参考项目中的 Claude OAuth / Setup Token 不是普通 Anthropic Console API Key，也不是组织级 WIF。相关 OAuth 托管、浏览器 PKCE、Refresh Token 与 Access Token 导入链路已于 2026-11-30 全量删除；不接入 Setup Token、Cookie/sessionKey 自动登录或其他私有会话自动化，也不把订阅权益和风控状态伪装成公共 Anthropic API 承诺。
+`sub2api` 等参考项目中的 Claude OAuth / Setup Token 不是普通 Anthropic Console API Key，也不是组织级 WIF。不接入 Setup Token、Cookie/sessionKey 自动登录或其他私有会话自动化，也不把订阅权益和风控状态伪装成公共 Anthropic API 承诺。
 
 如果重新提出 OAuth 需求，必须先完成真实链路验证：
 
@@ -191,13 +173,13 @@ Anthropic 接入必须复用项目现有网关流水线，不能新增一套按�
 | 客户端画像层 | 默认普通 Anthropic native / Anthropic SDK 类客户端语义；显式 `x-juhe-client-profile: claude_code` 或官方 Claude Code 多信号命中时识别为 Claude Code 客户端画像 | 不把单个 User-Agent、模型名或某个错误码临时推断成 Claude Code，不把 Codex 可重试语义扩散给 Anthropic native |
 | 候选账号筛选层 | 用 `protocolFamily` / `connection_preset_code`、endpoint mode、模型路由和账户模型限制过滤候选账号 | 因模型或端点不匹配被跳过的账号不算失败，不进入账户错误处理策略 |
 | 调度运行态层 | 复用本地账号短期屏蔽、半开探测、事前确认、IP 级账号回避、上游桶避让和分组 fallback | 不把短 TTL 运行态写成持久健康事实，不按 `authentication_error`、`rate_limit_error` 等类型直接冷却 |
-| 返回侧协议适配层 | 把 Anthropic JSON / SSE 解析为统一响应语义帧，提取可见输出、工具调用、thinking、完成状态、usage 和错误事件；显式 OpenAI -> Anthropic bridge 命中时按下游 OpenAI 协议渲染 | 不决定账号是否永久不可用，不在未命中显式 bridge 时把 Anthropic 事件伪装成 OpenAI chunk |
+| 返回侧协议适配层 | 把 Anthropic JSON / SSE 解析为统一响应语义帧，提取可见输出、工具调用、thinking、完成状态、usage 和错误事件 | 不决定账号是否永久不可用，不把 Anthropic 事件伪装成 OpenAI chunk |
 | 统计与审计层 | 保存 `usage_semantic=anthropic`、缓存读写 token、thinking token、`request-id` 和受限错误摘要 | 不在 API 路由实时扫描 usage 明细或审计 payload，不用上游错误文案覆盖账号状态原因 |
 
 当前兼容策略收敛为“原生透传 + API Key 上游认证 + 显式本地边界”：
 
 - 官方 Anthropic 直连请求默认 raw passthrough，只做本地认证、路径归一、header 过滤、上游认证替换和 Base URL 拼接；账户显式配置的思考级别覆盖会在发送前按最终模型能力改写 `output_config.effort`（不支持配置值时降级到不高于配置值的最高可用档，无可用档位时保留客户端原值）。
-- 账户测试由后端生成无工具 Claude Code Messages 健康探针；Anthropic native 真实客户端请求不自动补齐 `max_tokens`、不自动移动 system message。OpenAI Chat / Responses 请求转成 Messages 只允许在显式 bridge 命中时发生。
+- 账户测试由后端生成无工具 Claude Code Messages 健康探针；Anthropic native 真实客户端请求不自动补齐 `max_tokens`、不自动移动 system message。
 - `anthropic-version` 默认值和 `anthropic-beta` 客户端 header 透传属于上游请求准备，不属于失败后的请求改写。
 - WIF、Claude.ai / Claude Code 订阅 OAuth、Setup Token / Claude Code token 账号链路不进入请求准备、调度和返回侧流程；不能在运行时通过状态码或错误类型临时推断并切到这些认证行为。Claude Code 下游客户端画像只通过显式本地 header 或官方 CLI 多信号识别，不改变 Anthropic API Key 上游认证。
 - Anthropic 官方 OpenAI SDK compatibility 只作为用户迁移线索。本项目让 OpenAI-compatible 客户端调用 Claude 模型时，必须使用显式 OpenAI -> Anthropic adapter 和响应渲染器，不隐藏在官方直连透传链路里。
@@ -210,9 +192,7 @@ Anthropic API Key 账户按原生 Messages API 透传，不走 OpenAI v1 adapter
 
 - 除账户模型映射改写顶层 `model`，以及用户显式配置、运行时按最终模型能力（含向下兼容降级）将账户思考级别覆盖写入 `output_config.effort` 外，默认 raw body passthrough，保留 Anthropic 原生字段：`max_tokens`、`messages`、`system`、`tools`、`tool_choice`、`thinking`、`stop_sequences`、`stream`、`metadata`、`service_tier`、`container`、`context_management`、`mcp_servers`、`output_format`、`output_config`、`cache_control` 等。
 - 模型映射必须复用现有大 body JSON 解析边界，只在 JSON body 顶层 `model` 命中映射时改写；不解析或改写 `messages`、`tools`、`thinking` 等嵌套字段。
-- Anthropic native 客户端应按 Anthropic 格式提交；只有 OpenAI -> Anthropic bridge 命中时，才把 OpenAI `messages[].role = system/developer` 转成 Anthropic 顶层 `system`。
-- `/v1/chat/completions`、`/v1/responses` 不由普通 Anthropic native 账号承接；只有命中混合供应商账户且该账户声明 OpenAI -> Anthropic Messages 转换时才改写为 `/v1/messages`。如果 API Key 绑定的策略路由只进入 Anthropic native 普通分组，应在本地请求能力过滤阶段返回明确不兼容错误，错误码为 `anthropic_native_group_openai_compatible_request`，并提示改用混合供应商账户或 Anthropic `/v1/messages`。
-- OpenAI-compatible 客户端如需通过混合供应商 bridge 调用要求 Claude Code 请求形态的 Anthropic-compatible 上游，应显式发送 `x-juhe-client-profile: claude_code`。opencode 1.1.11 的自定义 provider 需要把该 header 写在 `provider.<id>.options.headers`，顶层 `headers` 不会透传。命中后网关会把上游目标改为 `/v1/messages?beta=true`，改写 Claude Code header，并补 `system` 数组、`metadata.user_id`、`thinking`、`output_config` 的最小 body envelope；该模式保留下游 opencode / OpenAI function tools，工具继续按普通 bridge 转成 Anthropic tools，上游不接受时返回真实上游错误。普通 bridge 不默认补这些字段。
+- Anthropic native 客户端按 Anthropic 格式向 `/v1/messages` 提交请求。
 - `max_tokens` 是 Anthropic Messages 必填字段之一。账户测试的无工具 Claude Code 健康探针会显式传入；对真实客户端请求，默认让上游返回真实错误，除非后续明确要做本地兼容补齐。
 
 请求头：
@@ -221,7 +201,7 @@ Anthropic API Key 账户按原生 Messages API 透传，不走 OpenAI v1 adapter
 - 上游写入 `anthropic-version`：优先客户端请求头；客户端未传时由 adapter 补当前默认 `2023-06-01`。
 - `anthropic-beta`：普通 Anthropic 请求只保留客户端显式值，多个值按逗号去重合并。系统不从账号凭据追加 beta，不默认追加 `oauth` 或账号级 CLI 模拟相关 beta。`claude_code` 客户端画像下，上游请求准备层会合并 `claude-code-20250219`、`interleaved-thinking-2025-05-14` 与 `effort-2025-11-24`，保留客户端已有 beta 并去重。
 - `?beta=true` 查询参数按请求 URL 原样拼接到上游路径。官方 Claude Code 和 new-api 兼容实现都可能使用该形态；本项目不把它转换成账户状态或失败规则。
-- `x-claude-code-session-id`、`x-claude-code-agent-id` 等官方 CLI 请求头属于客户端请求事实，默认跟随安全 header 过滤规则透传；`claude_code` 画像缺少 `x-claude-code-session-id` 时由网关为本次请求补齐，显式 OpenAI -> Anthropic bridge 的 `metadata.user_id.session_id` 与该 header 保持一致；本项目内部 `x-juhe-client-profile` 仍必须过滤。
+- `x-claude-code-session-id`、`x-claude-code-agent-id` 等官方 CLI 请求头属于客户端请求事实，默认跟随安全 header 过滤规则透传；`claude_code` 画像缺少 `x-claude-code-session-id` 时由网关为本次请求补齐；本项目内部 `x-juhe-client-profile` 仍必须过滤。
 - 继续过滤本地认证头、代理链路头、hop-by-hop 头、Cookie、压缩协商头、内部 tracing 头和会导致上游误判的本地网关头。
 - 不生成 `OpenAI-Organization`、`OpenAI-Project`、`OpenAI-Beta` 或 GPT / Codex 专属 header。
 - `request-id`、`anthropic-organization-id` 等响应头只作为上游响应元数据捕获，不作为请求头注入。
@@ -290,7 +270,6 @@ Anthropic 返回侧必须新增协议适配器，不能复用 OpenAI v1 的 `cho
 下游渲染：
 
 - Anthropic native 客户端默认原样返回 Anthropic JSON / SSE 事件。
-- OpenAI-compatible 客户端请求 Claude 模型时，必须命中显式 OpenAI -> Anthropic bridge，由桥接层把 Anthropic JSON / SSE 渲染回 Chat JSON / Chat SSE / Responses JSON / Responses SSE。
 - 参考 `new-api` 的 Claude channel 和 `sub2api` 的 protocol converter 可以证明这类互转复杂度高，必须单独测试工具调用、图片、PDF、thinking、cache、流内错误和 usage，不能顺手实现或静默降级。
 
 ## 错误处理
@@ -363,7 +342,7 @@ Anthropic usage 与 OpenAI usage 不同，必须单独维护语义。
 价格口径：
 
 - Anthropic 官方价格直接维护在 `providerCode=anthropic + model` 对应模型行，由管理员修改当前价格；现有 usage cost breakdown 保存请求当次实际单价和成本，后续改价不重算历史记录。
-- 当前 `claude-opus-5` 为 `$5/$25`（输入 / 输出，每百万 token）；`claude-sonnet-5` 保持 `$2/$10` 引介价，截止 `2026-08-31`。截止日期后应更新价格快照，不增加运行时日期分支。
+- 价格以当前价格快照为准。引介价到期时更新快照，不增加运行时日期分支。
 - Long context、prompt cache 读写、1h cache、batch 折扣等价格差异必须有明确模型价格字段支撑；没有字段前只记录 token，不编造成本。`thinking_tokens` 是 `output_tokens` 的分解字段，不单独重复计费。
 - Anthropic-compatible 国产入口的价格按对应供应商维护，不能套用 Anthropic 官方价格。
 
@@ -373,9 +352,9 @@ Anthropic 模型目录必须单独维护在 `anthropic` 供应商下。
 
 模型目录从官方 Models API / 模型文档同步，优先覆盖当前可调用 Claude 文本模型。目录维护应能跟随官方 Models API 返回，不把具体型号写成长期硬编码依赖；列表顺序同时作为账户测试和模型下拉框的默认优先顺序，按官方 Models API“新模型在前”的口径维护。
 
-截至 `2026-09-04`，当前可见官方模型顺序：
+以下为 `2026-09-04` 的官方目录样例，实际可选项以当前目录为准。
 
-- `claude-opus-5`（`2026-07-24` 发布）
+- `claude-opus-5`
 - `claude-sonnet-5`
 - `claude-fable-5-1`
 - `claude-opus-4-8`
@@ -389,7 +368,7 @@ Anthropic 模型目录必须单独维护在 `anthropic` 供应商下。
 - `claude-haiku-4-5`
 - `claude-haiku-4-5-20251001`
 
-`claude-opus-4-1` 与 `claude-opus-4-1-20250805` 已于 `2026-08-05` 下线，并已从内置模型目录与价格事实源删除；历史 usage 继续使用写入时的价格快照，不依赖目录保留。`claude-mythos-5` 仅面向 Project Glasswing 获批客户有限可用，不纳入内置公开目录；需要时由管理员显式维护自定义模型。
+历史 usage 继续使用写入时的价格快照，不依赖已下线模型保留在目录中。`claude-mythos-5` 仅面向 Project Glasswing 获批客户有限可用，不纳入内置公开目录；需要时由管理员显式维护自定义模型。
 
 Claude Code 模型配置别名仍单独处理，不作为官方模型目录项：
 
@@ -442,7 +421,7 @@ Claude Code 模型配置别名仍单独处理，不作为官方模型目录项�
 
 Anthropic 账户测试必须复用真实网关链路。
 
-测试请求使用无工具 Claude Code 健康探针，核心字段如下（2026-10-11 按当前实现与 BUG-0201 契约修订；历史版本曾记载 `max_tokens: 32000` + `thinking`/`effort`，那是 Claude Code 真实客户端画像的请求形状描述，不是探针契约——探针必须轻量有界，见下）：
+测试请求使用无工具、轻量有界的 Claude Code 健康探针。核心字段如下。
 
 ```json
 {
@@ -477,13 +456,19 @@ Anthropic 账户测试必须复用真实网关链路。
 
 账户导入协议新增 Anthropic 示例时，应使用项目自定义 JSON，不兼容 Anthropic Console 导出格式。
 
-推荐写法：
+以下示例是原生导入包 `accounts[]` 中的一条独立账户记录。
 
 ```json
 {
   "name": "Anthropic Claude 账号 1",
   "providerCode": "anthropic",
   "protocolFamily": "anthropic",
+  "capabilityDomain": "chat",
+  "protocolFace": "messages",
+  "protocols": ["messages"],
+  "testProtocol": "messages",
+  "supportedModels": [{"model": "claude-opus-5", "matchMode": "exact"}],
+  "healthCheckModel": "claude-opus-5",
   "baseUrl": "https://api.anthropic.com",
   "status": "pending_test",
   "groupName": "默认 Anthropic 分组",
@@ -493,7 +478,7 @@ Anthropic 账户测试必须复用真实网关链路。
 }
 ```
 
-导入导出协议 v3 以 `protocolFamily` + 顶层 `baseUrl` 表达唯一连接；`type`、`accountType`、`connections[]`、`providerProtocolProfileId`、`supportedEndpointModes` / `healthCheckConnectionPresetCode` 均不再接受。v1 / v2 包的 API Key 行仍兼容导入，OAuth 行按「OAuth 账户已退役」拒绝。Anthropic 官方账户的 `protocolFamily` 固定 `anthropic`，preset 由 registry 唯一解析为 `anthropic_v1`；仍不接受旧接入类型别名、`setup_token`、WIF、Cookie / sessionKey 或云平台托管 Claude 字段。
+按 [AI 账户导入协议](AI账户导入协议.md) 读取 v4 独立账户包与 v5 嵌套账户包，拒绝 v3 及更早版本。Anthropic 官方账户使用 `anthropic` 协议族和 `messages` 协议面，registry 自动派生 `anthropic_v1`。导入只接受 API Key，不接受 OAuth、Setup Token、WIF、Cookie / sessionKey 或云平台托管 Claude 字段。
 
 ## 参考实现观察
 
@@ -506,17 +491,16 @@ Anthropic 账户测试必须复用真实网关链路。
 - `sub2api` 对 Anthropic API Key direct、Claude OAuth / SetupToken、Vertex Anthropic、Bedrock Claude、OpenAI Responses 互转分别建请求构造和转换路径。这说明“官方直连 API Key”“OAuth 账号”“云平台托管”“协议兼容代理”应分层处理。
 - `sub2api` 的 Anthropic API Key 使用 `x-api-key`，OAuth / SetupToken 使用 `Authorization: Bearer <access_token>`，并由 Claude token provider 做 access token 缓存和刷新。这说明 OAuth 如果后续恢复立项，必须作为独立账号链路真实验证，不能混进 API Key adapter。
 - `sub2api` 同时包含 Claude Code header / beta 模拟、5h 窗口、会话数量、RPM、TLS 指纹和上下文处理等重型 OAuth 专属能力。本项目当前只在 `claude_code` 客户端画像下补齐必要 header / query，不落 OAuth、TLS 指纹、会话窗口或订阅账号逻辑；这些重型能力仅作为新需求真实验证清单，不作为当前范围。
-- `sub2api` 和 `new-api` 都有 OpenAI <-> Claude 深度互转代码，但这类能力涉及工具调用、图片、PDF、thinking、cache、usage 和流式状态机。本项目只按 [OpenAI 到 Anthropic Messages 协议桥接设计](OpenAI到Anthropic协议桥接设计.md) 的受控子集落地，不复制无边界转换。Claude Code-compatible body envelope 只服务显式 bridge 与兼容代理风控，不代表引入 Claude Code OAuth 或订阅账号链路。
 - LiteLLM 的 Claude Code 指南说明 Claude Code 可以通过网关使用 Anthropic 或非 Anthropic 模型，但它要求模型映射、用量追踪和兼容边界显式配置。适合本项目参考的是“非 Anthropic 模型必须进入独立供应商 / 档案”，不是把所有 Claude Code 请求混进官方 Anthropic 账号池。
 - CLIProxyAPI 对 `metadata.user_id`、`X-Client-Request-Id`、会话哈希和 Claude Code cloaking / CCH signing 有完整链路。这些可作为未来会话亲和与订阅账号链路的调研材料；当前 API Key 目标不采用 cloaking、签名或 OAuth 伪装。
 
 不采用的参考实现范围：
 
 - 不把 Claude Code OAuth 的全量伪装逻辑当成 Anthropic API Key 或通用 Anthropic 协议能力。
-- 不对普通 API Key 请求默认追加 Claude Code CLI 专属 `anthropic-beta` 和 `User-Agent`；只允许在 `claude_code` 客户端画像下补齐。OpenAI -> Anthropic bridge 的 Claude Code-compatible body envelope 同样只能由显式画像触发。
+- 不对普通 API Key 请求默认追加 Claude Code CLI 专属 `anthropic-beta` 和 `User-Agent`；只允许在 `claude_code` 客户端画像下补齐。
 - 不在当前目标新增 WIF、Anthropic 订阅 OAuth / Setup Token 创建、导入、刷新或上游请求路径。
 - 不把第三方 Anthropic-compatible 入口合并到官方 `anthropic` 供应商。
-- 不在 Anthropic 原生透传目标里实现 OpenAI Chat / Responses 到 Anthropic Messages 的隐式互转；显式桥接按 PLAN-0058 单独实现和验证。
+- 只在同族协议内映射模型名，OpenAI Chat / Responses 不转换为 Anthropic Messages。见 [D-020](../decisions/D-020-同族模型映射.md)。
 
 ## 官方资料与开源生态
 
@@ -566,29 +550,27 @@ MCP 是工具 / 上下文协议，不是本项目的上游模型网关协议。�
 - 网关本地认证支持 Anthropic native 客户端常用的 `x-api-key` 本地 API Key 入口。
 - 新增 Anthropic native 请求适配器，负责路径拼接、请求头过滤、上游认证替换和 raw body 透传；上游认证写 `x-api-key`。
 - 新增 Anthropic native 顶层 `model` 映射，映射只改写请求体 `model`，不改变其他 Anthropic 原生字段。
-- Anthropic 多 API Key 启用 Key 级运行态隔离，单 Key 失败不直接冷却整个账户。
 - 新增 Claude Code 客户端画像识别，显式 `x-juhe-client-profile: claude_code` 或官方 CLI 多信号影响本地画像、审计和上游请求头 / query 补齐；本地画像 header 不透传上游。
 - 新增 Anthropic native 返回适配器，负责 JSON / SSE 响应语义帧抽取、usage 解析、流内错误识别和本地错误渲染。
-- Anthropic 不新增协议专属账号状态机：generic HTTP 状态、错误体和正文中断不产生共享账户/Key 状态；只有可重放文本主派发已开始、响应头前 transport failure 可以消费整请求安全原地重试 token，兄弟 Key 先行且不占 token。账户状态动作只来自用户显式策略或带独立 generation 的后台 transport 证据，半开探测和冷却复测继续复用通用流程。
+- Anthropic 复用[网关异常重试与兜底策略](网关异常重试与兜底策略.md)。可安全重放的文本请求尚未语义提交、墙钟有余量且满足快速失败等条件时，瞬态传输失败或 `408/425/429/5xx` 可按物理账户最多额外重试两次。其他完整 HTTP 失败按通用候选规则处理，已提交正文后不拼接其他候选。错误正文不直接改变共享账户状态，半开探测和冷却复测遵循通用流程。
 - Anthropic 使用记录明细当前落地 input / output / cache read / cache write / 1h cache / thinking tokens 和 `usage_semantic`；统计预聚合和授权消耗的新增维度需要后续 schema 与 worker 扩展。
 - Anthropic 模型目录和价格目录单独维护，成本估算按 `providerCode=anthropic` 查找。
-- 文档、导入协议、接口契约、[PostgreSQL 与 Redis 高性能模式设计](PostgreSQL与Redis高性能模式设计.md)（原 SQLite 存储说明，已随 2026-10-25 存储收口退役）、模型目录清洗、模型价格和测试说明同步更新。
+- 文档、导入协议、接口契约、[PostgreSQL 与 Redis 高性能模式设计](PostgreSQL与Redis高性能模式设计.md)、模型目录清洗、模型价格和测试说明同步更新。
 
 ## 验证要求
 
 当前代码落地必须覆盖：
 
 - 创建 Anthropic API Key 账户，保存后落到 `anthropic_v1` preset。
-- 新账户端点形态由 registry 自动播种 `messages_json/messages_sse/message_token_counting`，不伪装成 OpenAI Chat / Responses 原生能力；只有请求命中显式 OpenAI -> Anthropic bridge 时，才参与 OpenAI `/v1/chat/completions` 或 `/v1/responses` 调度。
+- 新账户由 registry 自动播种 `messages_json/messages_sse/message_token_counting`，不得参与 OpenAI `/v1/chat/completions` 或 `/v1/responses` 调度。
 - Anthropic 账户可加入任意普通分组（分组不绑定供应商）；候选区分依赖 `providerCode=anthropic + protocolFamily=anthropic` 与模型定位，不能把 DeepSeek / GLM 的 Anthropic-compatible 账户误认为官方 Anthropic。
 - 本地 `POST /v1/messages` 使用 `x-api-key` 或 `Authorization` 都能通过本地 API Key 认证。
 - 本地 `POST /v1/messages` 带 `x-juhe-client-profile: claude_code`，或官方 Claude Code 多信号至少命中两个时识别为 Claude Code 客户端画像；未命中时仍是通用 Anthropic native。
 - 上游请求命中 `https://api.anthropic.com/v1/messages`，上游认证头为账户 `x-api-key`，不会泄漏本地 API Key。
 - 上游请求不会收到本地 `x-juhe-client-profile`，OpenAI / GPT 请求即使带该 header 也不能进入 Claude Code 画像。
 - 客户端未传 `anthropic-version` 时由 adapter 使用协议默认 `2023-06-01`。
-- 普通 Anthropic API Key 请求不会注入 OAuth、Claude Code CLI 专属 `anthropic-beta` 或 `User-Agent`；`claude_code` 画像请求会补齐缺失的 Claude Code `User-Agent`、`anthropic-beta` 和 `?beta=true`。显式 OpenAI -> Anthropic Messages bridge + `claude_code` 还应补最小 body envelope，未带画像 header 的普通 bridge 不应补。
+- 普通 Anthropic API Key 请求不会注入 OAuth、Claude Code CLI 专属 `anthropic-beta` 或 `User-Agent`；`claude_code` 画像请求会补齐缺失的 Claude Code `User-Agent`、`anthropic-beta` 和 `?beta=true`。
 - Anthropic 账户模型映射只改写顶层 `model`，不破坏 `messages`、`system`、`tools`、`thinking`、`stream`、`metadata` 等原生字段。
-- Anthropic 多 API Key 中单个 Key 失败后只摘除当前 Key，不直接冷却整个账户；全部 Key 不可用时才跳过账户。
 - 非流式响应能解析 `content[].text`、`stop_reason` 和 usage。
 - 流式响应能按 `message_start -> content_block_* -> message_delta -> message_stop` 增量转发，并正确处理 `ping` 和未知事件。
 - 流内 `event: error` 能进入统一上游失败链路。

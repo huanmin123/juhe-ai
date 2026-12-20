@@ -1,10 +1,10 @@
 # Anthropic Messages 转 Chat Completions 协议转换设计
 
-## 定位
+## 归档范围
 
-本文记录 Anthropic v1 `/messages` 下游请求转换为 OpenAI v1 `/chat/completions` 上游请求的协议转换 helper 和历史设计背景。当前普通 OpenAI-compatible / GPT / DeepSeek / GLM 账号不再通过 API Key 显式规则或账号模型别名承接该跨协议调度；真实跨协议调度后续统一落到混合供应商账户。
+本文仅保存协议转换研究与验证样例。当前网关仅允许同族模型映射，不使用以下转换规则派发请求。现行契约见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md)。
 
-历史设计曾通过账号模型映射或 API Key 显式规则触发，不作为当前新增实现依据：
+下文示例采用以下字段关系。
 
 ```text
 sourceModel + sourceEndpointFamily=messages
@@ -121,16 +121,13 @@ Chat `[DONE]` 不透传给 Anthropic 客户端；它只作为上游流结束信�
 
 guidance 文本不写死具体客户端名称，只描述能力缺口和可执行下一步，便于任意 agent 消费。
 
-> 当前运行边界：普通 OpenAI-compatible / GPT / DeepSeek / GLM 账号不再通过 API Key 显式规则承接 Anthropic Messages 下游请求。本文中的转换 helper 保留为协议转换能力积木；真实跨协议调度后续应由混合供应商账户集中表达。
-
 ## 模型映射约束
 
 - `sourceEndpointFamily` 允许 `messages`。
-- 普通账号模型别名不允许 `messages -> chat_completions`；跨协议转换由混合供应商账户承接。
+- 普通账号模型别名不允许 `messages -> chat_completions`。
 - `messages -> responses` 禁止。
 - `messages -> messages` 不作为账号映射保存；Anthropic 原生直连由协议档案承接。
 - `sourceModel` 为 Anthropic 协议客户端可见模型池中的模型。
-- `upstreamModel` 由混合供应商账户的转换配置选择，不在普通 OpenAI 协议账号映射中保存。
 
 ## 验证要求
 
@@ -142,7 +139,6 @@ guidance 文本不写死具体客户端名称，只描述能力缺口和可执�
 - 图片输入：Anthropic base64 / URL image 转 Chat `image_url`。
 - error/guidance：`thinking`、`cache_control`、`top_k`、`mcp_servers`、未知 content block、非法 Chat JSON body 返回受控 guidance 或协议错误，不返回 500。
 - 路由与能力：普通 OpenAI-compatible 账号无映射时不误接 `/v1/messages`；API Key 创建入口拒绝旧 `explicitHybridRouteRules`。
-- 回归：跨协议真实调度迁移到混合供应商账户后，应新增专门混合供应商 mock / real E2E，不复用旧 API Key 显式规则。
 
 当前专项回归入口：
 

@@ -21,11 +21,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"sort"
 	"strings"
 	"time"
-
-	"github.com/huanminabc/juhe-ai/backend-go-contracts"
 )
 
 // ===========================================================================
@@ -77,10 +74,7 @@ type InspectionOverview struct {
 	Name         string  `json:"name"`
 	Enabled      bool    `json:"enabled"`
 	Priority     int     `json:"priority"`
-	ScopeType    string  `json:"scopeType"`
 	ProtocolCode string  `json:"protocolCode"`
-	ProviderCode *string `json:"providerCode,omitempty"`
-	ProviderName *string `json:"providerName,omitempty"`
 	Action       string  `json:"action"`
 	UpdatedAt    *string `json:"updatedAt,omitempty"`
 }
@@ -91,10 +85,7 @@ type InspectionDetail struct {
 	Name         string          `json:"name"`
 	Enabled      bool            `json:"enabled"`
 	Priority     int             `json:"priority"`
-	ScopeType    string          `json:"scopeType"`
 	ProtocolCode string          `json:"protocolCode"`
-	ProviderCode *string         `json:"providerCode,omitempty"`
-	ProviderName *string         `json:"providerName,omitempty"`
 	Match        InspectionMatch `json:"match"`
 	Action       string          `json:"action"`
 	Notes        *string         `json:"notes,omitempty"`
@@ -107,20 +98,12 @@ type InspectionListResult struct {
 	Policies     []InspectionOverview `json:"policies"`
 }
 
-// InspectionProviderOption mirrors ResponseInspectionPolicyProviderOption.
-type InspectionProviderOption struct {
-	Code string `json:"code"`
-	Name string `json:"name"`
-}
-
 // systemDefaultRule mirrors one systemDefaultRules entry.
 type systemDefaultRule struct {
 	id           string
 	name         string
 	priority     int
-	scopeType    string
 	protocolCode string
-	providerCode string
 	match        InspectionMatch
 	action       string
 	notes        string
@@ -131,7 +114,7 @@ type systemDefaultRule struct {
 var systemDefaultRules = []systemDefaultRule{
 	{
 		id: "default_openai_transient_precommit_error", name: "OpenAI 首输出前短暂错误", priority: 0,
-		scopeType: "protocol", protocolCode: protocolCodeOpenAI,
+		protocolCode: protocolCodeOpenAI,
 		match: InspectionMatch{
 			"clientProfiles": {"generic_openai", "codex"},
 			"errorCodes":     {"server_error", "internal_server_error", "server_overloaded", "overloaded", "service_unavailable", "temporarily_unavailable", "unavailable", "timeout", "deadline_exceeded", "resource_exhausted", "internal", "cancelled", "canceled"},
@@ -140,18 +123,18 @@ var systemDefaultRules = []systemDefaultRule{
 		notes:  "仅限尚未向客户端提交语义输出的明确短暂上游错误；网关先按当前物理账号的有界预算重试，耗尽后再切换候选，不写长期账号状态。",
 	},
 	{
-		id: "default_gpt_upstream_error", name: "GPT 上游限流/过载错误", priority: 0,
-		scopeType: "provider", protocolCode: protocolCodeOpenAI, providerCode: vendorCodeGPT,
+		id: "default_gpt_upstream_error", name: "OpenAI 上游限流/过载错误", priority: 0,
+		protocolCode: protocolCodeOpenAI,
 		match: InspectionMatch{
 			"errorTypes":           {"upstream_error", "server_error"},
 			"errorMessageIncludes": {"overloaded"},
 		},
 		action: "retry_no_avoidance",
-		notes:  "upstream_error 是上游包装层的流内失败帧标记（type=upstream_error 无 code），不只代表过载——为避免误杀，本规则在 type 之上叠加 errorMessageIncludes=overloaded（AND），仅上游过载文案（'Our servers are currently overloaded'）原地有界重试（瞬态白名单授予同账号重试资格），不切换账户；其余 upstream_error 帧落通用 error 对象兜底交客户端。server_error 兼容直连 OpenAI 官方账户（官方原生过载 type，中转包装场景见 upstream_error）。供应商可预知，按供应商级配置（同 default_gpt_cyber_policy 先例）。",
+		notes:  "upstream_error 是上游包装层的流内失败帧标记（type=upstream_error 无 code），不只代表过载——为避免误杀，本规则在 type 之上叠加 errorMessageIncludes=overloaded（AND），仅上游过载文案（'Our servers are currently overloaded'）原地有界重试（瞬态白名单授予同账号重试资格），不切换账户；其余 upstream_error 帧落通用 error 对象兜底交客户端。server_error 兼容直连 OpenAI 官方账户（官方原生过载 type，中转包装场景见 upstream_error）。",
 	},
 	{
 		id: "default_openai_transient_precommit_error_type", name: "OpenAI 首输出前短暂错误（官方原生 type）", priority: 0,
-		scopeType: "protocol", protocolCode: protocolCodeOpenAI,
+		protocolCode: protocolCodeOpenAI,
 		match: InspectionMatch{
 			"clientProfiles": {"generic_openai", "codex"},
 			"errorTypes":     {"server_error"},
@@ -161,7 +144,7 @@ var systemDefaultRules = []systemDefaultRule{
 	},
 	{
 		id: "default_openai_context_window_error", name: "OpenAI 上下文窗口错误", priority: 1,
-		scopeType: "protocol", protocolCode: protocolCodeOpenAI,
+		protocolCode: protocolCodeOpenAI,
 		match: InspectionMatch{
 			"clientProfiles": {"generic_openai", "codex"},
 			"errorCodes":     {"context_length_exceeded", "input_too_large", "max_tokens_exceeded"},
@@ -171,49 +154,49 @@ var systemDefaultRules = []systemDefaultRule{
 	},
 	{
 		id: "default_openai_error_object", name: "OpenAI error 对象", priority: 2,
-		scopeType: "protocol", protocolCode: protocolCodeOpenAI,
-		match:  InspectionMatch{"jsonPathsExists": {"error"}},
-		action: "retry_no_avoidance",
-		notes:  "OpenAI v1 JSON / SSE data.error 默认检查规则；是否允许客户端专用重试由运行时客户端能力门控。",
+		protocolCode: protocolCodeOpenAI,
+		match:        InspectionMatch{"jsonPathsExists": {"error"}},
+		action:       "retry_no_avoidance",
+		notes:        "OpenAI v1 JSON / SSE data.error 默认检查规则；是否允许客户端专用重试由运行时客户端能力门控。",
 	},
 	{
 		id: "default_openai_response_error", name: "OpenAI response.error", priority: 3,
-		scopeType: "protocol", protocolCode: protocolCodeOpenAI,
-		match:  InspectionMatch{"jsonPathsExists": {"response.error"}},
-		action: "retry_no_avoidance",
-		notes:  "OpenAI v1 Responses response.error 默认检查规则。",
+		protocolCode: protocolCodeOpenAI,
+		match:        InspectionMatch{"jsonPathsExists": {"response.error"}},
+		action:       "retry_no_avoidance",
+		notes:        "OpenAI v1 Responses response.error 默认检查规则。",
 	},
 	{
 		id: "default_openai_failed_status", name: "OpenAI failed 状态", priority: 4,
-		scopeType: "protocol", protocolCode: protocolCodeOpenAI,
-		match:  InspectionMatch{"finishReasons": {"failed"}},
-		action: "retry_no_avoidance",
-		notes:  "OpenAI v1 Responses failed 状态默认检查规则。",
+		protocolCode: protocolCodeOpenAI,
+		match:        InspectionMatch{"finishReasons": {"failed"}},
+		action:       "retry_no_avoidance",
+		notes:        "OpenAI v1 Responses failed 状态默认检查规则。",
 	},
 	{
 		id: "default_codex_response_incomplete", name: "Codex response.incomplete", priority: 5,
-		scopeType: "protocol", protocolCode: protocolCodeOpenAI,
-		match:  InspectionMatch{"clientProfiles": {"codex"}, "finishReasons": {"incomplete"}},
-		action: "retry_no_avoidance",
-		notes:  "Codex 客户端会把 Responses response.incomplete 当成可重试流式错误；网关在写下游前拦截为统一可重试失败，避免服务端误判成功。",
+		protocolCode: protocolCodeOpenAI,
+		match:        InspectionMatch{"clientProfiles": {"codex"}, "finishReasons": {"incomplete"}},
+		action:       "retry_no_avoidance",
+		notes:        "Codex 客户端会把 Responses response.incomplete 当成可重试流式错误；网关在写下游前拦截为统一可重试失败，避免服务端误判成功。",
 	},
 	{
 		id: "default_codex_compaction_contract", name: "Codex compact 输出契约", priority: 5,
-		scopeType: "protocol", protocolCode: protocolCodeOpenAI,
-		match:  InspectionMatch{"clientProfiles": {"codex"}, "errorCodes": {"codex_compaction_contract_mismatch"}},
-		action: "retry_next_account",
-		notes:  "Codex Remote Compaction V2 的本地结构契约；只接受网关生成的契约失败帧，上游同名错误码不能触发。",
+		protocolCode: protocolCodeOpenAI,
+		match:        InspectionMatch{"clientProfiles": {"codex"}, "errorCodes": {"codex_compaction_contract_mismatch"}},
+		action:       "retry_next_account",
+		notes:        "Codex Remote Compaction V2 的本地结构契约；只接受网关生成的契约失败帧，上游同名错误码不能触发。",
 	},
 	{
-		id: "default_gpt_cyber_policy", name: "GPT cyber_policy", priority: 6,
-		scopeType: "provider", protocolCode: protocolCodeOpenAI, providerCode: vendorCodeGPT,
-		match:  InspectionMatch{"errorCodes": {"cyber_policy"}},
-		action: "retry_no_avoidance",
-		notes:  "GPT 供应商 cyber_policy 规则，适用于该供应商的所有下游客户端；不能扩散为所有 OpenAI-compatible 供应商语义。",
+		id: "default_gpt_cyber_policy", name: "OpenAI cyber_policy", priority: 6,
+		protocolCode: protocolCodeOpenAI,
+		match:        InspectionMatch{"errorCodes": {"cyber_policy"}},
+		action:       "retry_no_avoidance",
+		notes:        "OpenAI 协议精确匹配错误码 cyber_policy，Codex /responses 的精确失败终态保持透传。",
 	},
 	{
 		id: "default_anthropic_transient_precommit_error", name: "Anthropic 首输出前短暂错误", priority: 0,
-		scopeType: "protocol", protocolCode: protocolCodeAnthropic,
+		protocolCode: protocolCodeAnthropic,
 		match: InspectionMatch{
 			"clientProfiles": {"generic_anthropic", "claude_code"},
 			"errorTypes":     {"api_error", "overloaded_error", "server_error", "internal_error", "service_unavailable"},
@@ -223,14 +206,14 @@ var systemDefaultRules = []systemDefaultRule{
 	},
 	{
 		id: "default_anthropic_error_object", name: "Anthropic error 对象", priority: 1,
-		scopeType: "protocol", protocolCode: protocolCodeAnthropic,
-		match:  InspectionMatch{"jsonPathsExists": {"error"}},
-		action: "retry_no_avoidance",
-		notes:  "Anthropic Messages JSON / SSE event:error 默认检查规则；错误类型只作为响应语义输入，不直接写账号状态。",
+		protocolCode: protocolCodeAnthropic,
+		match:        InspectionMatch{"jsonPathsExists": {"error"}},
+		action:       "retry_no_avoidance",
+		notes:        "Anthropic Messages JSON / SSE event:error 默认检查规则；错误类型只作为响应语义输入，不直接写账号状态。",
 	},
 	{
 		id: "default_gemini_transient_precommit_error", name: "Gemini 首输出前短暂错误", priority: 0,
-		scopeType: "protocol", protocolCode: protocolCodeGemini,
+		protocolCode: protocolCodeGemini,
 		match: InspectionMatch{
 			"clientProfiles": {"generic_gemini", "gemini_cli"},
 			"errorTypes":     {"RESOURCE_EXHAUSTED", "UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL", "CANCELLED"},
@@ -240,7 +223,7 @@ var systemDefaultRules = []systemDefaultRule{
 	},
 	{
 		id: "default_gemini_cli_retryable_error", name: "Gemini CLI 可重试错误", priority: 1,
-		scopeType: "protocol", protocolCode: protocolCodeGemini,
+		protocolCode: protocolCodeGemini,
 		match: InspectionMatch{
 			"clientProfiles": {"gemini_cli"},
 			"errorTypes":     {"RESOURCE_EXHAUSTED", "UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL", "CANCELLED"},
@@ -250,10 +233,10 @@ var systemDefaultRules = []systemDefaultRule{
 	},
 	{
 		id: "default_gemini_error_object", name: "Gemini error 对象", priority: 20,
-		scopeType: "protocol", protocolCode: protocolCodeGemini,
-		match:  InspectionMatch{"jsonPathsExists": {"error"}},
-		action: "retry_no_avoidance",
-		notes:  "Gemini JSON / SSE error 默认检查规则；错误状态只作为响应语义输入，不直接写账号状态。",
+		protocolCode: protocolCodeGemini,
+		match:        InspectionMatch{"jsonPathsExists": {"error"}},
+		action:       "retry_no_avoidance",
+		notes:        "Gemini JSON / SSE error 默认检查规则；错误状态只作为响应语义输入，不直接写账号状态。",
 	},
 }
 
@@ -276,10 +259,7 @@ type inspectionOverviewRow struct {
 	name         string
 	enabled      bool
 	priority     int
-	scopeType    string
 	protocolCode string
-	providerCode sql.NullString
-	providerName sql.NullString
 	action       string
 	updatedAt    string
 }
@@ -287,8 +267,8 @@ type inspectionOverviewRow struct {
 func scanInspectionOverviewRow(scan func(...any) error) (inspectionOverviewRow, error) {
 	var row inspectionOverviewRow
 	var enabled int
-	err := scan(&row.id, &row.name, &enabled, &row.priority, &row.scopeType, &row.protocolCode,
-		&row.providerCode, &row.providerName, &row.action, &row.updatedAt)
+	err := scan(&row.id, &row.name, &enabled, &row.priority, &row.protocolCode,
+		&row.action, &row.updatedAt)
 	if err != nil {
 		return inspectionOverviewRow{}, err
 	}
@@ -301,9 +281,7 @@ type inspectionPatchRow struct {
 	name         string
 	enabled      bool
 	priority     int
-	scopeType    string
 	protocolCode string
-	providerCode sql.NullString
 	matchJSON    string
 	action       string
 	notes        sql.NullString
@@ -313,8 +291,8 @@ type inspectionPatchRow struct {
 func scanInspectionPatchRow(scan func(...any) error) (inspectionPatchRow, error) {
 	var row inspectionPatchRow
 	var enabled int
-	err := scan(&row.id, &row.name, &enabled, &row.priority, &row.scopeType, &row.protocolCode,
-		&row.providerCode, &row.matchJSON, &row.action, &row.notes, &row.updatedAt)
+	err := scan(&row.id, &row.name, &enabled, &row.priority, &row.protocolCode,
+		&row.matchJSON, &row.action, &row.notes, &row.updatedAt)
 	if err != nil {
 		return inspectionPatchRow{}, err
 	}
@@ -322,77 +300,19 @@ func scanInspectionPatchRow(scan func(...any) error) (inspectionPatchRow, error)
 	return row, nil
 }
 
-func (s *InspectionStore) providerNames(ctx context.Context, codes []string) (map[string]string, error) {
-	names := map[string]string{}
-	unique := uniqueSortedStrings(codes)
-	if len(unique) == 0 {
-		return names, nil
-	}
-	placeholders := make([]string, len(unique))
-	args := make([]any, 0, len(unique)+1)
-	for i, code := range unique {
-		placeholders[i] = "?"
-		args = append(args, code)
-	}
-	args = append(args, len(unique))
-	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT code, name FROM `+s.table("vendors")+`
-		WHERE code IN (`+strings.Join(placeholders, ",")+`)
-		ORDER BY code ASC
-		LIMIT ?`), args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var code, name string
-		if err := rows.Scan(&code, &name); err != nil {
-			return nil, err
-		}
-		names[code] = name
-	}
-	return names, rows.Err()
-}
-
-func (s *InspectionStore) providerName(ctx context.Context, code *string) (*string, error) {
-	if code == nil || *code == "" {
-		return nil, nil
-	}
-	names, err := s.providerNames(ctx, []string{*code})
-	if err != nil {
-		return nil, err
-	}
-	return ptrString(names[*code]), nil
-}
-
-// ListPage mirrors listResponseInspectionPoliciesAsync: static default rules
-// with provider names plus the management rows (LIMIT 100) ordered by
-// priority ASC, updated_at DESC, id ASC.
+// ListPage returns built-in rules and up to 100 stored policies without match details.
 func (s *InspectionStore) ListPage(ctx context.Context) (*InspectionListResult, error) {
 	ctx = ensureCtx(ctx)
-	defaultCodes := make([]string, 0, len(systemDefaultRules))
-	for _, rule := range systemDefaultRules {
-		if rule.providerCode != "" {
-			defaultCodes = append(defaultCodes, rule.providerCode)
-		}
-	}
-	defaultNames, err := s.providerNames(ctx, defaultCodes)
-	if err != nil {
-		return nil, err
-	}
 	defaultRules := make([]InspectionOverview, 0, len(systemDefaultRules))
 	for _, rule := range systemDefaultRules {
 		overview := inspectionOverviewFromSummary(
-			rule.id, rule.name, true, false, rule.priority, rule.scopeType, rule.protocolCode,
-			ptrString(rule.providerCode), rule.action, nil)
-		if rule.providerCode != "" {
-			overview.ProviderName = ptrString(defaultNames[rule.providerCode])
-		}
+			rule.id, rule.name, true, false, rule.priority, rule.protocolCode,
+			rule.action, nil)
 		defaultRules = append(defaultRules, overview)
 	}
-	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT rip.id, rip.name, rip.enabled, rip.priority, rip.scope_type, rip.protocol_code,
-		rip.provider_code, v.name AS provider_name, rip.action, rip.updated_at
+	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT rip.id, rip.name, rip.enabled, rip.priority, rip.protocol_code,
+		rip.action, rip.updated_at
 		FROM `+s.table("response_inspection_policies")+` rip
-		LEFT JOIN `+s.table("vendors")+` v ON v.code = rip.provider_code
 		ORDER BY rip.priority ASC, rip.updated_at DESC, rip.id ASC
 		LIMIT ?`), maxManagementResponseInspectionPolicies)
 	if err != nil {
@@ -405,18 +325,13 @@ func (s *InspectionStore) ListPage(ctx context.Context) (*InspectionListResult, 
 		if scanErr != nil {
 			return nil, scanErr
 		}
-		scopeType, scanErr := normalizeScopeType(row.scopeType)
-		if scanErr != nil {
-			return nil, scanErr
-		}
 		action, scanErr := normalizeInspectionAction(row.action)
 		if scanErr != nil {
 			return nil, scanErr
 		}
 		overview := inspectionOverviewFromSummary(
-			row.id, row.name, row.enabled, true, row.priority, scopeType, row.protocolCode,
-			nullPtrString(row.providerCode), action, ptrString(row.updatedAt))
-		overview.ProviderName = nullPtrString(row.providerName)
+			row.id, row.name, row.enabled, true, row.priority, row.protocolCode,
+			action, ptrString(row.updatedAt))
 		policies = append(policies, overview)
 	}
 	if err := rows.Err(); err != nil {
@@ -426,13 +341,13 @@ func (s *InspectionStore) ListPage(ctx context.Context) (*InspectionListResult, 
 }
 
 func inspectionOverviewFromSummary(
-	id, name string, enabled, editable bool, priority int, scopeType, protocolCode string,
-	providerCode *string, action string, updatedAt *string,
+	id, name string, enabled, editable bool, priority int, protocolCode string,
+	action string, updatedAt *string,
 ) InspectionOverview {
 	return InspectionOverview{
 		ID: id, DefaultRule: !editable, Editable: editable, Name: name, Enabled: enabled,
-		Priority: priority, ScopeType: scopeType, ProtocolCode: protocolCode,
-		ProviderCode: providerCode, Action: action, UpdatedAt: updatedAt,
+		Priority: priority, ProtocolCode: protocolCode,
+		Action: action, UpdatedAt: updatedAt,
 	}
 }
 
@@ -440,8 +355,8 @@ func inspectionOverviewFromSummary(
 func overviewFromDetail(detail *InspectionDetail) InspectionOverview {
 	return InspectionOverview{
 		ID: detail.ID, DefaultRule: false, Editable: true, Name: detail.Name, Enabled: detail.Enabled,
-		Priority: detail.Priority, ScopeType: detail.ScopeType, ProtocolCode: detail.ProtocolCode,
-		ProviderCode: detail.ProviderCode, ProviderName: detail.ProviderName, Action: detail.Action,
+		Priority: detail.Priority, ProtocolCode: detail.ProtocolCode,
+		Action:    detail.Action,
 		UpdatedAt: detail.UpdatedAt,
 	}
 }
@@ -458,118 +373,34 @@ func (s *InspectionStore) FindDetail(ctx context.Context, id string) (*Inspectio
 		if rule.id != normalizedID {
 			continue
 		}
-		providerCode := ptrString(rule.providerCode)
-		providerName, err := s.providerName(ctx, providerCode)
-		if err != nil {
-			return nil, err
-		}
 		match := InspectionMatch{}
 		for key, values := range rule.match {
 			match[key] = append([]string{}, values...)
 		}
 		return &InspectionDetail{
 			ID: rule.id, Name: rule.name, Enabled: true, Priority: rule.priority,
-			ScopeType: rule.scopeType, ProtocolCode: rule.protocolCode,
-			ProviderCode: providerCode, ProviderName: providerName,
-			Match: match, Action: rule.action, Notes: ptrString(rule.notes),
+			ProtocolCode: rule.protocolCode,
+			Match:        match, Action: rule.action, Notes: ptrString(rule.notes),
 		}, nil
 	}
-	var row inspectionPatchRow
-	var providerName sql.NullString
-	err := s.db.QueryRowContext(ctx, s.bind(`SELECT rip.id, rip.name, rip.enabled, rip.priority, rip.scope_type, rip.protocol_code,
-		rip.provider_code, rip.match_json, rip.action, rip.notes, rip.updated_at,
-		v.name AS provider_name
-		FROM `+s.table("response_inspection_policies")+` rip
-		LEFT JOIN `+s.table("vendors")+` v ON v.code = rip.provider_code
-		WHERE rip.id = ?`), normalizedID).Scan(&row.id, &row.name, &row.enabled, &row.priority, &row.scopeType,
-		&row.protocolCode, &row.providerCode, &row.matchJSON, &row.action, &row.notes, &row.updatedAt, &providerName)
+	row, err := s.loadInspectionRow(ctx, normalizedID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	normalized, err := s.normalizedFromPatchRow(ctx, row)
+	normalized, err := normalizedFromPatchRow(row)
 	if err != nil {
 		return nil, err
 	}
-	detail := normalized.detail()
-	detail.ProviderName = nullPtrString(providerName)
-	return detail, nil
+	return normalized.detail(row.id), nil
 }
 
-// ProviderOptions mirrors listResponseInspectionPolicyProviderOptionsAsync.
-func (s *InspectionStore) ProviderOptions(ctx context.Context, protocolCode, scopeType, keyword string) ([]InspectionProviderOption, error) {
-	ctx = ensureCtx(ctx)
-	protocolCode = strings.TrimSpace(protocolCode)
-	if !inspectionSupportedProtocol(protocolCode) || scopeType != "provider" {
-		return []InspectionProviderOption{}, nil
-	}
-	keyword = strings.TrimSpace(keyword)
-	// 供应商协议档案两表退役（设计 §9.3）：协议面支持关系取连接器 registry
-	// （编译期唯一事实源），候选仍是 vendors 行（启用 + 支持该协议面）。
-	vendors := inspectionProtocolVendors(protocolCode)
-	if len(vendors) == 0 {
-		return []InspectionProviderOption{}, nil
-	}
-	codes := make([]string, 0, len(vendors))
-	for code := range vendors {
-		codes = append(codes, code)
-	}
-	sort.Strings(codes)
-	placeholders := make([]string, len(codes))
-	args := make([]any, 0, len(codes)+2)
-	for i, code := range codes {
-		placeholders[i] = "?"
-		args = append(args, code)
-	}
-	where := []string{"v.enabled = 1", "v.code IN (" + strings.Join(placeholders, ",") + ")"}
-	if keyword != "" {
-		where = append(where, "(lower(v.code) LIKE lower(?) ESCAPE '\\' OR lower(v.name) LIKE lower(?) ESCAPE '\\')")
-		pattern := escapeLikePrefix(keyword) + "%"
-		args = append(args, pattern, pattern)
-	}
-	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT v.code, v.name
-		FROM `+s.table("vendors")+` v
-		WHERE `+strings.Join(where, "\n        AND ")+`
-		ORDER BY v.name ASC, v.code ASC`), args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	options := []InspectionProviderOption{}
-	for rows.Next() {
-		var option InspectionProviderOption
-		if err := rows.Scan(&option.Code, &option.Name); err != nil {
-			return nil, err
-		}
-		options = append(options, option)
-	}
-	return options, rows.Err()
-}
-
-// inspectionProtocolSurfaces 是响应检查策略 protocol_code 到连接器协议面的
-// 映射（设计 §1 身份表：openai_v1 / anthropic_v1 / gemini_v1beta）。
-var inspectionProtocolSurfaces = map[string]string{
-	protocolCodeOpenAI:    contracts.SurfaceOpenAIV1,
-	protocolCodeAnthropic: contracts.SurfaceAnthropicV1,
-	protocolCodeGemini:    contracts.SurfaceGeminiV1Beta,
-}
-
-// inspectionProtocolVendors 返回连接器 registry 中声明该协议面的厂商集合
-// （registry 注册十家真实厂商与 generic，Vendor 恒非空）。
-func inspectionProtocolVendors(protocolCode string) map[string]bool {
-	vendors := map[string]bool{}
-	surface := inspectionProtocolSurfaces[strings.TrimSpace(protocolCode)]
-	if surface == "" {
-		return vendors
-	}
-	for _, combo := range contracts.AllowedConnectorCombos() {
-		if combo.Vendor != "" && combo.Surface == surface {
-			vendors[combo.Vendor] = true
-		}
-	}
-	return vendors
+// Legacy supplier rows use the same protocol-only projection as new rows.
+func (s *InspectionStore) loadInspectionRow(ctx context.Context, id string) (inspectionPatchRow, error) {
+	return scanInspectionPatchRow(s.db.QueryRowContext(ctx, s.bind(`SELECT id, name, enabled, priority, protocol_code,
+        match_json, action, notes, updated_at FROM `+s.table("response_inspection_policies")+` WHERE id = ?`), id).Scan)
 }
 
 func inspectionSupportedProtocol(code string) bool {
@@ -579,31 +410,6 @@ func inspectionSupportedProtocol(code string) bool {
 		}
 	}
 	return false
-}
-
-// isProtocolProviderCode mirrors storage/provider.repository.ts
-// isProtocolProviderCode (no explicit version).
-func (s *InspectionStore) isProtocolProviderCode(ctx context.Context, q queryer, providerCode, protocolCode string) (bool, error) {
-	code := strings.TrimSpace(providerCode)
-	if code == "" || strings.TrimSpace(protocolCode) == "" {
-		return false, nil
-	}
-	// 档案两表退役（设计 §9.3）：协议面支持关系由连接器 registry 判定，启用
-	// 状态仍读 vendors（与 provider-options 候选同口径）。
-	if !inspectionProtocolVendors(protocolCode)[code] {
-		return false, nil
-	}
-	var found int
-	err := q.QueryRowContext(ctx, s.bind(`SELECT 1 FROM `+s.table("vendors")+`
-		WHERE code = ? AND enabled = 1
-		LIMIT 1`), code).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // queryer abstracts *sql.DB / *sql.Tx reads and writes so the transactional

@@ -15,9 +15,8 @@ import (
 	"unicode/utf16"
 )
 
-// List executes the list read. The Node source queries with empty join dates
-// while the range window is not ready, so registry rows still surface with
-// zeroed usage; empty stats tables therefore return an empty set.
+// List joins no usage while the window is pending. Explicit policy filters
+// still expose matching IPs so administrators can manage inactive addresses.
 func (s *Store) List(ctx context.Context, options ListOptions) (*ListResult, error) {
 	ctx = ensureCtx(ctx)
 	timezoneName, err := s.tz(ctx)
@@ -358,8 +357,8 @@ func (s *Store) buildRangeWhere(ctx context.Context, options ListOptions, policy
 	default:
 		return "", nil, &ValidationError{Message: "IP 统计参数无效"}
 	}
-	if len(clauses) == 0 {
-		return "", args, nil
+	if status == StatusAll || status == StatusNormal {
+		clauses = append(clauses, "range_stats.request_count > 0")
 	}
 	return ` WHERE ` + strings.Join(clauses, ` AND `), args, nil
 }

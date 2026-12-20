@@ -8,9 +8,7 @@ const editablePolicyFields = [
   'name',
   'enabled',
   'priority',
-  'scopeType',
   'protocolCode',
-  'providerCode',
   'match',
   'action',
   'notes'
@@ -23,9 +21,7 @@ export function responseInspectionPolicyPayloadFromDetail(
     name: detail.name,
     enabled: detail.enabled,
     priority: detail.priority,
-    scopeType: detail.scopeType,
     protocolCode: detail.protocolCode,
-    providerCode: detail.providerCode,
     match: structuredClone(detail.match),
     action: detail.action,
     notes: detail.notes
@@ -44,9 +40,7 @@ export function buildResponseInspectionPolicyPatch(
     const before = baselineRecord[field]
     const after = currentRecord[field]
     if (policyFieldEqual(before, after)) continue
-    if (field === 'providerCode') {
-      patch.providerCode = current.providerCode ?? null
-    } else if (field === 'notes') {
+    if (field === 'notes') {
       patch.notes = current.notes ?? null
     } else {
       Object.assign(patch, { [field]: structuredClone(after) })

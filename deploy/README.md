@@ -12,16 +12,16 @@
 
 ### 部署模式（go-only 终态）
 
-发布包是 go-only 形态，只有一条启动路径：`juhe-ai-go-gateway` 绑定 `JUHE_AI_HOST:JUHE_AI_PORT` 成为主入口（系统 API 与 `/v1` 网关链是 gateway 常驻能力，无环境变量开关），`juhe-ai-go-jobs` 承载 F1/F2。Node Web/API 已归档，不再提供 `hybrid` / `node` 部署模式；`JUHE_AI_DEPLOY_MODE` 出现历史值时启动脚本会拒绝启动，唯一合法值是 `go`（缺省即 go）。
+发布包只支持 Go 模式。`JUHE_AI_DEPLOY_MODE` 缺省为 `go`，其他值会被启动脚本拒绝。gateway 绑定 `JUHE_AI_HOST:JUHE_AI_PORT`，同时提供系统 API 和 `/v1` 网关。
 
 可选预检：`JUHE_AI_GO_MAINTENANCE_BOOTSTRAP=true` 启动前执行幂等的 `backend-go/juhe-ai-maintenance --ensure-schema --dsn`（DSN 取 `JUHE_AI_POSTGRES_URL`，进程 env 优先、`backend/.env` 回退——PostgreSQL + Redis 是唯一存储形态，未配置该变量时预检显式报错），`JUHE_AI_GO_MAINTENANCE_SEED=true` 追加 `--seed`。
 
 可选运行变量（均有缺省值，常规单机部署无需设置）：
 
-- `JUHE_AI_JOBS_INTERNAL_URL` 已删除（去跨进程战役第二刀）：gateway 与 jobs 之间不再有任何 HTTP 互调，账户健康检查派发改走业务库 `account_health_probe_request_outbox` 通道（gateway 写行、jobs J1 Runner 消费），`/__aiinternal__` 路由已整体下线；手动账户测试派发此前已在 gateway 进程内执行。启动脚本不再转发该变量，配置它不会生效。
+- 账户健康检查通过业务库 `account_health_probe_request_outbox` 派发，由 gateway 写入、jobs J1 Runner 消费。手动账户测试在 gateway 内执行。`JUHE_AI_JOBS_INTERNAL_URL` 不生效。
 - `JUHE_AI_BLUE_GREEN_OWNER_MODE`：Go 进程蓝绿 owner 模式，合法值 `active` / `standby` / `drain`（大小写不敏感），缺省 `active`。gateway 与 jobs 启动时各自校验，非法值启动失败；仅 `active` 持有 owner 工作，`standby` / `drain` 供蓝绿切换窗口把候补/下线槽排除出 owner 判定（含账户余额健康对对端 ownerMode 的裁决）。
 
-发布包可以来自 Windows、macOS 或 Linux 任一打包平台。发布包包含两个可独立部署的常驻 Go 二进制：`backend-go/juhe-ai-jobs`（Windows 为 `.exe`）承载后台任务与探针/统计/retention 任务族，`backend-go/juhe-ai-gateway` 承载主入口、F3 审计与 F4 操作日志；`backend-go/juhe-ai-maintenance` 只用于一次性维护命令。F1 运行日志索引与 F2 表监控已于 2026-11-09 / 2026-10-14 下线，管理页 grep 不再提供。
+发布包可以来自 Windows、macOS 或 Linux 任一打包平台。发布包包含两个可独立部署的常驻 Go 二进制：`backend-go/juhe-ai-jobs`（Windows 为 `.exe`）承载后台任务与探针/统计/retention 任务族，`backend-go/juhe-ai-gateway` 承载主入口、F3 审计与 F4 操作日志；`backend-go/juhe-ai-maintenance` 只用于一次性维护命令。
 
 ## 部署前检查
 
@@ -37,7 +37,7 @@ go-only 发布包不再携带 `backend/.env.example`（X02 裁剪）。可以直
 notepad .\backend\.env
 ```
 
-如果没有手动创建，`start.ps1` / `start.sh` 首次启动会自动创建 `backend/.env`（发布包已无 example 模板），生成稳定随机 `JUHE_AI_SECRET` 写回文件，并填入本机默认 `JUHE_AI_ALLOWED_ORIGINS`。这不会生成 F2/F3/F4 owner ID 或 F3/F4 input secret；任一组件必填项缺失时启动会明确失败。因此首次启动前仍应手工编辑 `backend/.env`。公网 IP、域名或反向代理部署后，仍要把 `JUHE_AI_ALLOWED_ORIGINS` 改成实际后台访问 Origin，并备份 `backend/.env`。公网 HTTPS 默认优先使用 Caddy 自动申请和续期免费证书，详见 `docs/deploy/https/README.md`。
+如果没有手动创建，`start.ps1` / `start.sh` 首次启动会自动创建 `backend/.env`（发布包已无 example 模板），生成稳定随机 `JUHE_AI_SECRET` 写回文件，并填入本机默认 `JUHE_AI_ALLOWED_ORIGINS`。这不会生成审计和操作日志所需的 owner ID；任一组件必填项缺失时启动会明确失败。因此首次启动前仍应手工编辑 `backend/.env`。公网 IP、域名或反向代理部署后，仍要把 `JUHE_AI_ALLOWED_ORIGINS` 改成实际后台访问 Origin，并备份 `backend/.env`。公网 HTTPS 默认优先使用 Caddy 自动申请和续期免费证书，详见 `docs/deploy/https/README.md`。
 
 最低配置（PostgreSQL + Redis 唯一存储形态；JUHE_AI_SECRET 由启动脚本自动生成）：
 
@@ -48,21 +48,21 @@ JUHE_AI_POSTGRES_URL=postgres://user:pass@127.0.0.1:5432/juhe_ai
 JUHE_AI_REDIS_URL=redis://127.0.0.1:6379
 ```
 
-新部署可以使用启动脚本生成的 `JUHE_AI_SECRET`，也可以改成自己保存的强随机值；如上线窗口已离线处理并保留当前 schema 数据，必须沿用原 `JUHE_AI_SECRET` 解密敏感字段。F3 审计与 F4 操作日志已完全进程内写入（去跨进程战役第四刀），不存在独立的输入端点密钥；审计派发、操作日志写入与 `JUHE_AI_SECRET` 派生的 owner lease 全部在 gateway 进程内完成。项目运行时不承担旧数据迁移或旧结构兼容。存储按功能域分库：各功能优先使用各自 `JUHE_AI_*_POSTGRES_URL`，留空时回退 `JUHE_AI_POSTGRES_URL`；`JUHE_AI_DATA_DIR` 及其派生目录（usage-record-spool、codex-context、logs、chat-assets、audit-blob）仍是普通文件目录契约，不承载任何数据库文件。原始审计正文捕获固定开启，不再通过环境变量关闭。
+新部署可以使用启动脚本生成的 `JUHE_AI_SECRET`，也可以改成自己保存的强随机值；如上线窗口已离线处理并保留当前 schema 数据，必须沿用原 `JUHE_AI_SECRET` 解密敏感字段。F3 审计与 F4 操作日志已完全进程内写入，不存在独立的输入端点密钥；审计派发、操作日志写入与 `JUHE_AI_SECRET` 派生的 owner lease 全部在 gateway 进程内完成。项目运行时不承担旧数据迁移或旧结构兼容。连接和审计配置见[配置参考](../docs/deploy/config/README.md)。`JUHE_AI_DATA_DIR` 及派生目录仅保存普通文件，包括日志、审计正文、用量溢出和死信。
 
 发布包启动器会为 Go 子进程设置 `TZ=UTC`。所有 API、异步任务、日志事件和回执中的绝对时间只接受或输出 RFC3339 的 `Z` 或明确数字 offset，绝不以本机时区或上海裸时间表达。管理页面按浏览器本地时区展示；排班、可用时段和统计日界线等业务日历只使用显式 IANA timezone（在管理后台「系统设置」中配置，持久化于 `system_settings`）。
 
-启动脚本先启动 `juhe-ai-go-gateway` 并等待 owner health `3306 /health` 返回 `200`，然后确认业务端口 `/__aisys__/api/health` 返回 `200`；随后启动 `juhe-ai-go-jobs` 并确认 `3305 /health` 返回 `200`。F1、F2、F3、F4 各自拥有 Store、schema 和 owner lease，且 owner ID 必须在 `backend/.env` 或更高优先级环境中显式配置且稳定；启动脚本绝不生成或改写这些标识。普通单条/单轮错误只记录并交给下一轮处理；租约丢失、启动预检失败、外部停止或 OOM/runtime fatal 等不可恢复故障只结束所属 Go 项目并交由服务管理器恢复。PID 与日志分别位于 `backend/runtime/juhe-ai-{gateway,jobs}.pid`（Windows 为 `juhe-ai-go-{gateway,jobs}.pid`）和 `backend/logs/juhe-ai-{gateway,jobs}.log`。
+启动脚本先启动 `juhe-ai-go-gateway` 并等待 owner health `3306 /health` 返回 `200`，然后确认业务端口 `/__aisys__/api/health` 返回 `200`；随后启动 `juhe-ai-go-jobs` 并确认 `3305 /health` 返回 `200`。F3、F4 各自拥有 Store、schema 和 owner lease，且 owner ID 必须在 `backend/.env` 或更高优先级环境中显式配置且稳定；启动脚本绝不生成或改写这些标识。普通单条/单轮错误只记录并交给下一轮处理；租约丢失、启动预检失败、外部停止或 OOM/runtime fatal 等不可恢复故障只结束所属 Go 项目并交由服务管理器恢复。PID 与日志分别位于 `backend/runtime/juhe-ai-{gateway,jobs}.pid`（Windows 为 `juhe-ai-go-{gateway,jobs}.pid`）和 `backend/logs/juhe-ai-{gateway,jobs}.log`。
 
-F1 是运行日志索引、cursor、facet 与保留清理的唯一 writer；F2 是表监控采样、快照写入和保留清理的唯一 owner；F3 是原始审计持久化、payload/blob、hot-search 与保留的唯一 writer；F4 是操作日志写入、读取、摘要索引与保留的唯一 owner。业务库（`JUHE_AI_DATABASE_PATH` / `JUHE_AI_POSTGRES_URL`）按表划分 writer：gateway 的 system API 组合根是业务配置与资源主数据（accounts、api_keys、groups、路由策略、系统设置等）及其派生运行面的唯一 writer，也是账户电路 ledger（`account_circuit_incidents` / `account_circuit_outbox`）的 CAS 写侧（主链热路径转换）与 `account_health_probe_request_outbox` 的写侧；jobs 写自己拥有的事实面——账户健康输入与 probe_request_outbox 的消费、手动账户测试任务的执行结果、后台恢复转换对 circuit ledger 的同契约 CAS 投影（与 gateway 写侧同键同契约，见熔断设计 §7.5）以及用量 spool drain 落 `juhe_usage.usage_records` 分区。PostgreSQL 下各功能优先使用各自 `JUHE_AI_*_POSTGRES_URL`，留空时才回退 `JUHE_AI_POSTGRES_URL`。
+F3 是原始审计持久化、payload/blob、hot-search 与保留的唯一 writer；F4 是操作日志写入、读取、摘要索引与保留的唯一 owner。业务库（`JUHE_AI_POSTGRES_URL`）按表划分 writer：gateway 的 system API 组合根是业务配置与资源主数据（accounts、api_keys、groups、路由策略、系统设置等）及其派生运行面的唯一 writer，也是账户电路 ledger（`account_circuit_incidents` / `account_circuit_outbox`）的 CAS 写侧（主链热路径转换）与 `account_health_probe_request_outbox` 的写侧；jobs 写自己拥有的事实面——账户健康输入与 probe_request_outbox 的消费、手动账户测试任务的执行结果、后台恢复转换对 circuit ledger 的同契约 CAS 投影（与 gateway 写侧同键同契约，见熔断设计 §7.5）以及同根用量溢出文件回放 落 `juhe_usage.usage_records` 分区。
 
-F3/F4 的 ingest HTTP 监听器已随去跨进程战役删除：审计与操作日志由 gateway 进程内 producer 直写各自身份库，不再存在 loopback 输入端点、密钥或超时配置；历史 `.env` 中残留的 `*_INPUT_*` 变量不会被读取。
+审计与操作日志由 gateway 进程内 producer 直写各自身份库，无需配置 F3/F4 的 loopback 输入端点、密钥或超时。
 
-容量提示（去跨进程战役）：手动账户测试探针与余额手动查询已改在 gateway 进程内执行，`JUHE_AI_JOBS_PROBE_CONCURRENCY`（默认 512、上限 5096）等并发预算随执行权一并转移至 gateway，与 /v1 链路并发叠加时按宿主 FD/连接容量核对；健康检查派发改走业务库 `account_health_probe_request_outbox` 通道，其行由 jobs 消费后删除，并按 `JUHE_AI_ACCOUNT_HEALTH_PROBE_OUTBOX_RETENTION_DAYS`（默认 7 天）做与 J1 启停无关的保留期清理。
+容量提示：手动账户测试探针与余额手动查询已改在 gateway 进程内执行，`JUHE_AI_JOBS_PROBE_CONCURRENCY`（默认 512、上限 5096）等并发预算随执行权一并转移至 gateway，与 /v1 链路并发叠加时按宿主 FD/连接容量核对；健康检查派发改走业务库 `account_health_probe_request_outbox` 通道，其行由 jobs 消费后删除，并按 `JUHE_AI_ACCOUNT_HEALTH_PROBE_OUTBOX_RETENTION_DAYS`（默认 7 天）做与 J1 启停无关的保留期清理。
 
 ### Redis 为必需组件
 
-PostgreSQL + Redis 是唯一存储形态：gateway 启动时对账户电路运行态索引做 Redis 前置校验，`JUHE_AI_REDIS_STATE_URL`（或 `JUHE_AI_J3B_CIRCUIT_REDIS_URL`）未配置即 fail-fast；jobs 对依赖 Redis 运行态的任务族 fail-closed 登记 disabled（`/health` 的 `workerDisabledJobs` 可观察缺席清单与原因）。原 standalone / memory 运行模式与 `JUHE_AI_RUNTIME_MODE` 推断已随 2026-10-24/25 存储形态退役物理删除，配置这些历史变量不会被读取。
+PostgreSQL 和 Redis 均为必需。gateway 启动时检查账户电路运行态索引。jobs 的 `/health` 中可通过 `workerDisabledJobs` 核对缺席任务及原因。连接配置见[配置参考](../docs/deploy/config/README.md)。
 
 ### 空 PostgreSQL 库的首次初始化
 
@@ -72,7 +72,7 @@ PostgreSQL + Redis 是唯一存储形态：gateway 启动时对账户电路运�
 JUHE_AI_GO_MAINTENANCE_BOOTSTRAP=true JUHE_AI_GO_MAINTENANCE_SEED=true bash ./start.sh
 ```
 
-它写入当前 schema 与默认种子数据，F1/F2/F3/F4 依赖的 `juhe_business.system_settings` 也在其中；命令幂等，可重复执行。只适用于空库或明确可重建的测试库。已有业务库先完成项目/业务备份和临时预演，既有库一律先备份并做 `schema-only` 校验或受控迁移，禁止把完整初始化当作普通升级命令。
+它写入当前 schema 与默认种子数据，各服务依赖的 `juhe_business.system_settings` 也在其中；命令幂等，可重复执行。只适用于空库或明确可重建的测试库。已有业务库先完成项目/业务备份和临时预演，既有库一律先备份并做 `schema-only` 校验或受控迁移，禁止把完整初始化当作普通升级命令。
 
 ## 启动与验证
 
@@ -98,7 +98,7 @@ tail -n 100 ./backend/logs/juhe-ai-go-gateway.log
 tail -n 100 ./backend/logs/juhe-ai-go-jobs.log
 ```
 
-发布验收仍须确认 F1/F2 数据新鲜，并发起一次可审计业务请求后在管理员审计与操作日志详情中读回同一记录，证明业务提交 -> 进程内 F3/F4 -> 管理读面的完整链路。
+发布包验收时，获授权发起可审计业务请求后，在管理员审计与操作日志详情中读回同一记录，证明业务提交 -> 进程内 F3/F4 -> 管理读面的完整链路。
 
 ## 备份
 
@@ -107,10 +107,10 @@ tail -n 100 ./backend/logs/juhe-ai-go-jobs.log
 - `project-*`：升级前当前运行 release 的干净可部署压缩包、清单和校验值；目标迁移脚本只能作为附加证据。它必须与同一时间戳的业务备份组成恢复点，不得用待上线新包替代当前代码快照；不含真实 env、`data/`、日志、数据库、`node_modules` 或链接。源码历史由 Git 保存，项目备份保存的是可部署产物。
 - `business-*`：核心业务库、恢复加密凭据所需的有效 `JUHE_AI_SECRET` / `backend.env`、schema / 清单和校验值。
 
-业务备份以 `pg_dump` 为准（完整规则见 `docs/deploy/部署指南.md` 与 `docker/single-server/README.md`）；`data/app` 文件目录（usage-record-spool、审计 blob、日志）与 Redis 运行态不进备份，均可重建。同一时间戳的项目备份与业务备份都完成完整性校验并原子发布后，立即分别删除同类第 4 份及更早目录。完整规则见 `docs/deploy/部署指南.md` 与 `docker/single-server/README.md`。
+业务备份以 `pg_dump` 为准（完整规则见 `docs/deploy/部署指南.md` 与 `docker/single-server/README.md`）；`data/app` 文件目录（溢出记录、死信、审计 blob、日志）与 Redis 运行态不进数据库备份，磁盘损坏时未入库文件可能丢失。同一时间戳的项目备份与业务备份都完成完整性校验并原子发布后，立即分别删除同类第 4 份及更早目录。完整规则见 `docs/deploy/部署指南.md` 与 `docker/single-server/README.md`。
 
 部署方式唯一形态见 `docs/deploy/部署指南.md`（国内单机 Docker）。HTTPS 证书见 `docs/deploy/https/`，出站代理见 `docs/deploy/proxy/`。
 
 ## 统计重建
 
-统计重建不是每次上线动作。只有统计表、统计口径、授权消耗规则或额度窗口规则变化时才执行。go-only 发布包不再携带历史 Node 重建脚本（`backend/dist/scripts/maintenance/rebuild-usage-stats.js` 已随 Node backend 于 X02 归档）；Go 侧等价重建工具落地前，统计重建属未收口能力，执行前先以 `backend-go/juhe-ai-maintenance --help` 核对当前可用维护命令，不要复用归档脚本处理 go-only 的统计库。
+只有统计表、统计口径、授权消耗规则或额度窗口规则变化时才考虑统计重建。执行前先以 `backend-go/juhe-ai-maintenance --help` 核对当前可用命令，不要用 Node 脚本处理 Go 统计库。

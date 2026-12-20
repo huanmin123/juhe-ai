@@ -1,16 +1,14 @@
 # DeepSeek 账号接入
 
-> **2026-11-07 退役标注：** 跨协议模型映射已整体退役（见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §5.2）。DeepSeek 账户的显式 `responses -> chat_completions` 模型别名桥接已随退役全链删除：Chat-only 的 DeepSeek OpenAI v1 账户不再承接 Codex / OpenAI Responses 请求（无候选时被跳过）。Responses 客户端只能落到声明 `responses_json` / `responses_sse` 的 DeepSeek 账户（`deepseek-v4-flash` 官方声明、`deepseek-v4-pro` 预兼容，V4 Pro 真实可用性需上游验证）。本文中 Codex bridge 相关段落为历史截面。
-
 ## 范围
 
 > 目录同步边界：DeepSeek 只有用户手动刷新账户草稿时才会发起上游目录请求，并由内部标记保护。账户弹框打开、字段变更、取消以及测试或确认不会自动同步；测试或确认遇到缺少支持模型或检查模型时只提示并中止。账户测试、激活、健康、恢复和调度只看配置模型的真实 Chat / Responses / Messages 请求协议结果；`/models` 不开放或返回 `404` 不会阻断已配置完整模型账户的使用，本地客户端模型目录不转发到 DeepSeek。
 
-本文记录 DeepSeek 供应商的接入方案、协议族、API Key 账户创建、网关透传边界、模型目录、验证结果和后续实现注意事项。当前代码已落地 DeepSeek OpenAI-compatible 独立供应商，支持 Chat Completions JSON / SSE，并为 `deepseek-v4-flash`、`deepseek-v4-pro` 预兼容原生 OpenAI Responses JSON / semantic SSE；原显式 `responses -> chat_completions` 模型别名桥接已随 2026-11-07 跨协议映射退役删除。同时保留 DeepSeek Anthropic v1 Messages 协议族用于 Claude Code / Anthropic 客户端画像直连。真实上游验证结果见本文“验证记录”。
+DeepSeek 账户使用 API Key，提供 OpenAI-compatible Chat Completions、原生 Responses 和 Anthropic-compatible Messages。协议选择见[供应商与上游协议面重构设计](供应商与上游协议面重构设计.md)。
 
 DeepSeek 对外 hosted API 提供 OpenAI-compatible surface 和 Anthropic-compatible surface。OpenAI-compatible 默认地址为 `https://api.deepseek.com`，部分 beta 能力走 `https://api.deepseek.com/beta`；Anthropic v1 Messages 默认地址为 `https://api.deepseek.com/anthropic`，由本地 Anthropic v1 URL helper 拼接为 `/anthropic/v1/messages` 或 `/anthropic/v1/models`。第三方 NewAPI 代理可能直接把 Anthropic surface 挂在站点根路径，例如 `https://vsllm.com/v1/messages`，因此代理场景的 `base_url` 应按实际代理根地址填写，不由代码硬猜。
 
-DeepSeek hosted API 当前提供 OpenAI-compatible Chat Completions、原生 OpenAI Responses 和 Anthropic-compatible Messages surface。官方当前只将 `deepseek-v4-flash` 列为 Responses 模型；产品按用户确认同时预兼容 `deepseek-v4-pro`，两者都会原样请求上游 `/responses`，上游尚未开放时如实返回其失败。原“Codex 兼容按显式模型映射降级到本地 Chat bridge”已随 2026-11-07 跨协议映射退役删除，不能把已退役 bridge 的 hosted-tool 语义当成 DeepSeek 原生 Responses 能力。
+DeepSeek hosted API 当前提供 OpenAI-compatible Chat Completions、原生 OpenAI Responses 和 Anthropic-compatible Messages surface。官方当前只将 `deepseek-v4-flash` 列为 Responses 模型；产品按用户确认同时预兼容 `deepseek-v4-pro`，两者都会原样请求上游 `/responses`，上游尚未开放时如实返回其失败。Chat 工具调用不代表具备 Responses 托管工具能力。
 
 结论：
 
@@ -18,24 +16,21 @@ DeepSeek hosted API 当前提供 OpenAI-compatible Chat Completions、原生 Ope
 - 两个当前协议族与 preset：`openai` → `deepseek_openai_v1`；`anthropic` → `deepseek_anthropic_v1`
 - 账户唯一形态为 API Key；创建时只选择协议族，不再有 Chat API Key / Claude API Key 账户类型或 `account_type` 维度
 - `openai` 是默认协议族，默认声明 Chat Completions 与 Responses 的 JSON / SSE 能力；实际模型仍由目录协议字段精确筛选
-- `deepseek-v4-flash` 与 `deepseek-v4-pro` 都可直连 `/responses` 或 `/v1/responses`；V4 Pro 是本地预兼容，真实可用性以其上游响应为准。（已随 2026-11-07 退役）原 Responses / Codex Responses 到 Chat 桥接（显式 `responses -> chat_completions` 模型别名）已删除
+- `deepseek-v4-flash` 与 `deepseek-v4-pro` 都可直连 `/responses` 或 `/v1/responses`；V4 Pro 是本地预兼容，真实可用性以其上游响应为准。
 - 当前不声明 DeepSeek 原生 `message_token_counting`、MCP、代码执行或未经官方确认的 Codex / Responses hosted tool 能力；Anthropic v1 档案默认只声明 `messages_json`、`messages_sse`
 
-## 计价口径（2026-10-17 口径核对批）
+## 计价口径
 
-- 目录 3 行（`deepseek-flash` / `deepseek-v4.1-flash` / `deepseek-v4-pro`）价格按官方高峰时段人民币明文 ÷ 约定汇率 7.0 落库（api-docs.deepseek.com/zh-cn/quick_start/pricing，2026-10-17 核对）：flash（=DeepSeek-V4.1-Flash，`deepseek-v4.1-flash` 为同一模型别名行）高峰 0.04（缓存命中）/2（未命中）/8（输出）元、v4-pro 高峰 0.30/9/27 元每百万 tokens；空闲时段（工作日 9:00-12:00、14:00-18:00 外及节假日全天）半价在行注记留档，目录不建分时段模型。此前目录值与官方现价不符且无注记，本批全部回正并补取证注记；锚点钉值在 `catalogdata_price_anchors_test.go`。
+- 目录 3 行（`deepseek-flash` / `deepseek-v4.1-flash` / `deepseek-v4-pro`）价格按官方高峰时段人民币明文 ÷ 约定汇率 7.0 落库（api-docs.deepseek.com/zh-cn/quick_start/pricing，2026-10-17 核对）：flash（=DeepSeek-V4.1-Flash，`deepseek-v4.1-flash` 为同一模型别名行）高峰 0.04（缓存命中）/2（未命中）/8（输出）元、v4-pro 高峰 0.30/9/27 元每百万 tokens；空闲时段（工作日 9:00-12:00、14:00-18:00 外及节假日全天）半价在行注记留档，目录不建分时段模型。锚点钉值在 `catalogdata_price_anchors_test.go`。
 
-## 落地状态
+## 接入与验证边界
 
-截至 `2026-08-09`：
-
-- 后端已新增 `deepseek` provider、`deepseek_openai_v1` preset、默认 DeepSeek 分组、DeepSeek provider driver、credential driver、模型价格目录和 usage / response 语义解析。
-- 前端已新增 DeepSeek 供应商展示、账户表单能力、导入协议示例、模型目录分类和模型检测入口隔离。
-- 已落地 OpenAI-compatible Chat Completions JSON / SSE 与 `deepseek-v4-flash`、`deepseek-v4-pro` 原生 Responses JSON / SSE；原生 Responses 上游事件直接透传，保留 `response.completed` / `response.incomplete` / `response.failed` 终止语义，不合成 `[DONE]`。原生 Responses 最终上游非 `2xx` 保留原 HTTP 状态和经现有诊断脱敏后的错误载荷，不改写为本地成功或统一 `503`。
-- （历史，已随 2026-11-07 退役）DeepSeek 普通 OpenAI v1 账户曾支持显式 Responses -> Chat SSE 桥接，覆盖 `/v1/responses` 入站、上游 `/v1/chat/completions` 改写、function tools、`web_search` guidance、`input_image` data URL、`reasoning_content`、截断失败和 SSE error 事件；该链路已删除。
-- DeepSeek Anthropic v1 已新增 `deepseek_anthropic_v1` preset、协议族选择、凭据归一化和 Anthropic 协议 driver 分支；默认只启用 Messages JSON / SSE，不启用 Count Tokens。默认分组按 `providerCode=deepseek` 归并。
-- 本地 mock AI 回归已覆盖 Chat JSON、Chat SSE、同协议模型映射、`deepseek-v4-flash` 与 `deepseek-v4-pro` 原生 `/responses` JSON / semantic SSE 及非 `2xx` 错误可见性、DeepSeek Anthropic Messages JSON / SSE、cache usage、`reasoning_content`、`insufficient_system_resource` 原样透传和上游 `Content-Length`。历史 bridge 专项回归已随 2026-11-07 退役删除。
-- 历史 `https://vsllm.com` 验证中，`deepseek-ai-v4-flash` JSON / SSE 曾通过；本轮 `2026-06-24` 使用当前 vsllm 账号复测时，`deepseek-v4-flash` 直连和网关链路均超时，`deepseek-ai-v4-flash` 返回当天额度耗尽，`deepseek-v4-pro` 超时或 TLS 连接错误。当前不能把该通道作为 DeepSeek 真实成功样本，待更换 Key、额度恢复或上游稳定后补测。
+- 后端提供 `deepseek` provider、`deepseek_openai_v1` preset、默认 DeepSeek 分组、DeepSeek provider driver、credential driver、模型价格目录和 usage / response 语义解析。
+- 前端提供 DeepSeek 供应商展示、账户表单能力、导入协议示例、模型目录分类和模型检测入口隔离。
+- OpenAI-compatible Chat Completions JSON / SSE 与 `deepseek-v4-flash`、`deepseek-v4-pro` 原生 Responses JSON / SSE；原生 Responses 上游事件直接透传，保留 `response.completed` / `response.incomplete` / `response.failed` 终止语义，不合成 `[DONE]`。原生 Responses 最终上游非 `2xx` 保留原 HTTP 状态和经现有诊断脱敏后的错误载荷，不改写为本地成功或统一 `503`。
+- DeepSeek Anthropic v1 使用 `deepseek_anthropic_v1` preset、协议族选择、凭据归一化和 Anthropic 协议 driver 分支；默认只启用 Messages JSON / SSE，不启用 Count Tokens。
+- 本地 mock AI 回归已覆盖 Chat JSON、Chat SSE、同协议模型映射、`deepseek-v4-flash` 与 `deepseek-v4-pro` 原生 `/responses` JSON / semantic SSE 及非 `2xx` 错误可见性、DeepSeek Anthropic Messages JSON / SSE、cache usage、`reasoning_content`、`insufficient_system_resource` 原样透传和上游 `Content-Length`。
+- 第三方中转曾返回额度耗尽、超时或 TLS 连接错误，不能作为真实成功样本。待更换 Key、额度恢复或上游稳定后补测。
 
 ## 供应商与协议族
 
@@ -47,7 +42,7 @@ type ProtocolFamily = 'openai' | 'anthropic'
 type ProviderProtocolProfileId = 'profile_deepseek_openai_v1' | 'profile_deepseek_anthropic_v1' // 仅历史兼容展示
 ```
 
-显示名称为 `DeepSeek`。`deepseek` 是独立供应商，不能复用 `gpt` 的账号池、分组和价格目录。通用 `openai` 兼容供应商已于 2026-11-05 退役，不存在可复用的 OpenAI-compatible 聚合目录；DeepSeek 自身账号池、分组、模型价格和测试策略都归属于 `deepseek`。
+显示名称为 `DeepSeek`。`deepseek` 是独立供应商，不能复用 `gpt` 的账号池、分组和价格目录。DeepSeek 自身账号池、分组、模型价格和测试策略都归属于 `deepseek`。
 
 当前协议族与 preset：
 
@@ -56,7 +51,7 @@ type ProviderProtocolProfileId = 'profile_deepseek_openai_v1' | 'profile_deepsee
 | `deepseek_openai_v1` | `openai/v1` | `https://api.deepseek.com` | `openai` | `chat_json`、`chat_sse`、`responses_json`、`responses_sse` |
 | `deepseek_anthropic_v1` | `anthropic/v1` | `https://api.deepseek.com/anthropic` | `anthropic` | `messages_json`、`messages_sse` |
 
-OpenAI-compatible preset 声明 Chat Completions 与 Responses 语义，但账号 endpoint modes 只表达账户入口能力，模型目录继续精确筛选。`deepseek-v4-flash` 由官方目录声明 `responses`，`deepseek-v4-pro` 按产品决策同时声明预兼容 `responses`；V4 Pro 的真实可用性仍由上游响应决定。（已随 2026-11-07 退役）原 Responses -> Chat bridge（账号模型别名显式声明、映射目标为 Chat 且真实上游支持 `chat_sse` 时生效）已删除。`/beta` 下的 Chat Prefix Completion 和 FIM Completion 作为 DeepSeek 供应商 beta 能力记录，不扩展成通用 Responses preset。
+OpenAI-compatible preset 声明 Chat Completions 与 Responses 语义，但账号 endpoint modes 只表达账户入口能力，模型目录继续精确筛选。`deepseek-v4-flash` 由官方目录声明 `responses`，`deepseek-v4-pro` 同时声明预兼容 `responses`；V4 Pro 的真实可用性仍由上游响应决定。`/beta` 下的 Chat Prefix Completion 和 FIM Completion 作为 DeepSeek 供应商 beta 能力记录，不扩展成通用 Responses preset。
 
 DeepSeek Anthropic-compatible 必须保留 `providerCode=deepseek`、独立 Base URL、独立默认分组、独立模型价格和独立账户测试策略，不能复用官方 `anthropic` 供应商账号池。`message_token_counting` 在真实验证前不进入默认 endpoint modes。
 
@@ -77,9 +72,9 @@ DeepSeek Anthropic-compatible 必须保留 `providerCode=deepseek`、独立 Base
 - `openai` 协议族的 `base_url` 默认填充 `https://api.deepseek.com`，允许用户修改为同协议的代理地址或专属部署地址，但必须继续通过 SSRF 防护和 OpenAI-compatible base URL 校验。
 - `anthropic` 协议族的 `base_url` 默认填充 `https://api.deepseek.com/anthropic`，允许用户修改为同协议的代理地址或专属部署地址；使用 NewAPI 类代理时可以填写代理根地址，例如 `https://vsllm.com`。
 - 端点形态由 registry 自动派生：`openai` 协议族播种 `chat_json` / `chat_sse` / `responses_json` / `responses_sse`；`anthropic` 协议族播种 `messages_json` / `messages_sse`，不启用 `message_token_counting`。创建 / 编辑不接受 `supported_endpoint_modes`、`endpointModes`、`connections`、`healthCheckConnectionPresetCode` 或 `healthCheckEndpointMode`。
-- DeepSeek 账户不显示 GPT OAuth 字段，也不显示 Refresh Token、Access Token；OAuth 账户、刷新任务与设置键已于 2026-11-30 全量退场。
+- DeepSeek 账户不显示 OAuth、Refresh Token 或 Access Token 字段。
 - 下游客户端画像由网关请求自动识别决定，不能单独决定上游协议族。
-- 同一个 DeepSeek 上游 Key 可在同一 `openai` 协议族账户承担普通 OpenAI Chat 与 V4 Flash / V4 Pro 原生 Responses；跨协议改写已整体退役，不再由账号模型别名决定。
+- 同一个 DeepSeek 上游 Key 可在同一 `openai` 协议族账户承担普通 OpenAI Chat 与 V4 Flash / V4 Pro 原生 Responses。模型别名不改变协议。
 
 ## 网关请求边界
 
@@ -91,7 +86,6 @@ DeepSeek OpenAI v1 档案优先复用现有 OpenAI v1 Chat Completions 协议适
 - beta 能力按 `https://api.deepseek.com/beta` 单独拼接，只能由 DeepSeek beta endpoint mode 或账户能力显式启用，不能靠客户端路径自动猜测
 - 客户端 `GET /models` 和 `GET /v1/models` 继续由本地模型目录返回，不进入网关热路径；用户手动刷新账户草稿时，带内部标记的 DeepSeek OpenAI API Key 请求才会转发到上游 `/v1/models`
 - `deepseek-v4-flash` 与 `deepseek-v4-pro` 的普通 OpenAI SDK / Responses 请求直连上游 `/responses`；V4 Pro 的预兼容在上游非 `2xx` 时保留上游 HTTP 状态及脱敏后的错误载荷，不改写为本地成功或统一 `503`
-- （已随 2026-11-07 退役）原“需要改写到 Chat 的兼容请求显式配置 `responses -> chat_completions` 模型别名、Codex bridge 使用流式 Responses 入站和上游 Chat SSE”的分支已删除；Responses 请求只路由到声明 Responses 能力的账户
 - DeepSeek 官方 List Models 接口可用于受控账户目录同步、人工校验或后续后台刷新；它不接受客户端请求透传，也不进入网关热路径
 - DeepSeek 官方 Balance 接口只作为后续人工诊断或账户页辅助信息候选，第一阶段不做余额轮询、不把余额快照接入额度判断，也不在请求链路调用
 
@@ -132,7 +126,7 @@ DeepSeek Anthropic-compatible 档案面向“客户端发送 Anthropic Messages�
 
 - 默认只声明 `messages_json`、`messages_sse`
 - 文本消息、`system`、`temperature`、`top_p`、`max_tokens`、`stop_sequences`、`stream` 等基础 Messages 能力可按 Anthropic 协议层处理
-- `tools`、`tool_choice`、`tool_use`、`tool_result` 可以作为协议字段透传候选，但不能默认标记为所有上游稳定能力；`2026-06-20` 真实验证中，`https://vsllm.com` + `deepseek-ai-v4-flash` 的 OpenAI tool calls 返回 `choices:null`，Anthropic tool use 返回空 content。`2026-06-24` 使用当前 vsllm 账号复测 OpenAI Chat function wrapper，`deepseek-v4-flash` 强制 `tool_choice=function:web_search` 可返回 `finish_reason=tool_calls` 和 JSON query 参数；这只证明普通 Chat function 调用能力，不代表 DeepSeek 上游具备 Codex / Responses 原生搜索能力，仍需按上游和模型单独验证后再开放为稳定能力。
+- `tools`、`tool_choice`、`tool_use`、`tool_result` 可以透传。第三方中转曾返回 `choices:null` 或空 content，也曾对强制 `tool_choice=function:web_search` 返回 `finish_reason=tool_calls` 与 JSON 参数。普通 Chat function 调用成功不能证明原生搜索可用，稳定能力需逐上游、逐模型验证。
 - `image`、`document`、MCP、code execution、container upload、部分 search / server tool 扩展和 content block cache control 不作为默认支持能力
 - `service_tier` 和 `budget_tokens` 在 DeepSeek Anthropic surface 明确为 `unsupported`；客户端显式发送时返回现有本地 `400` 请求错误，不能依赖上游静默忽略
 - `thinking` 可以透传；`output_config` 只按官方确认的 `effort` 范围规范化。任何已识别 thinking / effort 值都必须在 mock upstream 可见或被明确拒绝
@@ -215,7 +209,7 @@ DeepSeek 支持 OpenAI-compatible 的 JSON Output 和 Tool Calls：
 
 - 这些能力可以按 Chat Completions 透传
 - 如果上游返回工具调用，仍按 OpenAI v1 `choices[].message.tool_calls` / `choices[].delta.tool_calls` 解析
-- 不把 DeepSeek 声明为原生 GPT / OpenAI Responses 工具协议；（已随 2026-11-07 退役）原 Codex bridge 的 function tool call Responses -> Chat 结构转换已随 bridge 删除
+- 不把 DeepSeek 声明为原生 GPT / OpenAI Responses 工具协议
 - Strict Tool Calls 不作为默认账户能力；如果后续支持，必须作为 DeepSeek beta 子能力并配套 beta base URL 校验
 
 ### Chat Prefix Completion Beta
@@ -331,9 +325,9 @@ DeepSeek 开源模型，例如 `DeepSeek-R1`、`DeepSeek-V3` 以及相关公开�
 
 ### 供应商驱动
 
-- DeepSeek 必须作为独立供应商接入 provider driver registry，不能复用 GPT driver；通用 `openai` 聚合供应商已于 2026-11-05 退役
+- DeepSeek 必须作为独立供应商接入 provider driver registry，不能复用 GPT driver
 - `providerCode=deepseek` 表达 DeepSeek 自身账号、模型、价格、测试和展示；`providerCode=openai` 已不是合法供应商值，提交即返回「不支持的供应商」
-- DeepSeek driver 负责按 `deepseek_openai_v1` 选择默认 base URL、默认 endpoint modes、原生 Responses、特殊字段说明、导入导出 v3、模型检测入口隔离和供应商局部响应语义（Codex bridge 职责已随 2026-11-07 退役删除）
+- DeepSeek driver 负责按 `deepseek_openai_v1` 选择默认 base URL、默认 endpoint modes、原生 Responses、特殊字段说明、账户导入导出、模型检测入口隔离和供应商局部响应语义
 - DeepSeek Anthropic-compatible 复用 `anthropic/v1` 协议适配器的 URL、请求体和响应语义，但不能复用官方 Anthropic 供应商账号池；DeepSeek 的 Base URL、模型映射、headers、账户测试和价格归属都归属 `deepseek`
 - PLAN-0050 的供应商驱动化重构尚未完全关闭时，DeepSeek 实现必须沿用新 driver 边界，不把新逻辑硬写回 GPT / OpenAI-compatible 旧分支
 
@@ -348,12 +342,12 @@ DeepSeek 开源模型，例如 `DeepSeek-R1`、`DeepSeek-V3` 以及相关公开�
 
 ### 账户、分组与 API Key 路由
 
-- 分组不绑定供应商（`groups.provider_code` 已退役），DeepSeek 账户可加入任意普通分组；OpenAI-compatible 与 Anthropic-compatible 的差异由账户 `protocolFamily` / `connection_preset_code`、endpoint mode、支持模型和模型映射表达
-- 默认 DeepSeek 分组可容纳两个 preset 的 DeepSeek 账户但不承接协议语义。OpenAI Chat / 原生 Responses 只筛 `deepseek_openai_v1`；Anthropic Messages 只筛 `deepseek_anthropic_v1`。`deepseek-v4-flash` 与 `deepseek-v4-pro` 都可直连原生 Responses；（已随 2026-11-07 退役）原“普通 DeepSeek OpenAI v1 账户显式配置 `responses -> chat_completions` 模型映射后通过本地 bridge 承接”的分支已删除
+- 分组不绑定供应商，DeepSeek 账户可加入任意普通分组；OpenAI-compatible 与 Anthropic-compatible 的差异由账户 `protocolFamily` / `connection_preset_code`、endpoint mode、支持模型和模型映射表达
+- 默认 DeepSeek 分组可容纳两个 preset 的 DeepSeek 账户但不承接协议语义。OpenAI Chat / 原生 Responses 只筛 `deepseek_openai_v1`；Anthropic Messages 只筛 `deepseek_anthropic_v1`。`deepseek-v4-flash` 与 `deepseek-v4-pro` 都可直连原生 Responses
 - DeepSeek 分组本身不承接协议语义；OpenAI-compatible 账户不承接 Anthropic Messages、FIM 或 Chat Prefix beta，DeepSeek Claude Code 账户只承接 Anthropic v1 Messages / Models，不承接 OpenAI Chat 或 Count Tokens
 - API Key 只绑定策略路由；每次请求先由策略路由选择分组，再由账户模型别名、模型目录和协议族定位真实 DeepSeek 上游能力。
 - 会话亲和、IP 级账号回避、本地账号屏蔽、上游桶避让和高并发队列继续使用现有运行态，不为 DeepSeek 另起一套调度状态
-- （原「后续支持同一账户内多个上游 Key 时复用账户内 Key 故障隔离能力」的规划已随 2026-12-10 多 key 退役失效：账户内多 Key 机制整体退役、不再有 Key 池配置入口，多 Key 场景改由批量创建多账户承接；DeepSeek 账户凭据恒单 Key，失败摘除收口为账户级冷却/熔断/错误策略。）
+- 每个账户只保存一个上游 Key。多个 Key 可批量创建多个账户，失败摘除按账户级冷却、熔断与错误策略处理。
 - 人工单账户测试、模型检测、后台检查和真实网关请求都必须走账号绑定代理；不能只让真实请求走代理、测试请求直连。账户页面不提供多账户批量测试
 
 ### 错误处理、切号与恢复
@@ -362,7 +356,7 @@ DeepSeek 开源模型，例如 `DeepSeek-R1`、`DeepSeek-V3` 以及相关公开�
 - DeepSeek 错误码、错误类型、错误文案和 `finish_reason` 只允许原样透传、审计，或作为用户显式响应检查 / 账户错误策略的匹配输入；系统不写死余额不足、限流、可重试或账号坏等分支
 - `insufficient_system_resource` 与其他未知 `finish_reason` 等价：未命中用户显式策略时不观察为故障、不自动重试或切号，也不产生账户、Key、代理、模型或质量状态副作用
 - Keep-alive comment / 空行不能触发流式缺终止事件错误，也不能被记录成可见输出
-- DeepSeek OpenAI-compatible 不提供失败后的请求改写策略；Flash 与 Pro 原生 Responses 直连上游（Responses -> Chat bridge 已随 2026-11-07 退役删除），不能把未配置映射的其他模型请求临时改写到 DeepSeek
+- DeepSeek OpenAI-compatible 不提供失败后的请求改写策略；Flash 与 Pro 原生 Responses 直连上游，不能把未配置映射的其他模型请求临时改写到 DeepSeek
 
 ### 统计、价格与审计
 
@@ -375,12 +369,12 @@ DeepSeek 开源模型，例如 `DeepSeek-R1`、`DeepSeek-V3` 以及相关公开�
 ### 账户测试、模型检测与前端
 
 - OpenAI-compatible 账户测试使用真实网关链路，默认模型 `deepseek-v4-flash`；可按账户实际启用的 endpoint mode 选择 `/v1/chat/completions` 或 `/v1/responses`
-- DeepSeek Responses Mock 测试覆盖 `deepseek-v4-flash` 与 `deepseek-v4-pro` 的 JSON / semantic SSE，以及 V4 Pro 预兼容上游非 `2xx` 的状态与错误载荷透传；真实上游测试仍按实际可用模型选择。**（已随 2026-11-07 退役）** 原“在普通 DeepSeek OpenAI v1 账户配置 `responses -> chat_completions` 模型别名后进入本地 bridge”的路径已删除；Responses 请求只能落到原生声明 `responses_json` / `responses_sse` 的账户。
+- DeepSeek Responses Mock 测试覆盖 `deepseek-v4-flash` 与 `deepseek-v4-pro` 的 JSON / semantic SSE，以及 V4 Pro 预兼容上游非 `2xx` 的状态与错误载荷透传；真实上游测试仍按实际可用模型选择。
 - 当前模型检测仍以 DeepSeek Chat 与 Anthropic Messages 探针为准；这不是对原生 Responses 的否定，Responses 探针需要独立设计，不能复用双模型 Chat 对照集
 - 前端供应商、协议族、分组、模型目录、账号测试、导入预览、公开推送和错误提示都必须使用中文文案
 - DeepSeek 创建页展示 API Key、base URL 和协议族（`openai` / `anthropic`）；不展示 OAuth、Anthropic version、Anthropic beta 或账号级客户端兼容选择
 - Claude Code / Anthropic-compatible 作为下游客户端画像由请求自动识别处理，不作为 DeepSeek 账户表单开关
-- 导入导出协议要支持 `providerCode = deepseek`；v3 包显式填写 `protocolFamily` 与顶层 `baseUrl`，v1 / v2 API Key 行兼容，OAuth 行拒绝；导出必须能 round-trip 回原协议族与 Base URL
+- [AI 账户导入协议](AI账户导入协议.md)只接受 v4 和 v5。DeepSeek 账户填写 `providerCode=deepseek`、`protocolFamily`、`protocolFace`、`protocols`、`testProtocol` 和顶层 `baseUrl`，仅接受 API Key 账户。导出再导入须保留协议族和 Base URL。
 
 ## 易遗漏风险矩阵
 
@@ -444,27 +438,6 @@ DeepSeek 账户测试必须复用真实网关链路：
 - DeepSeek-V3 官方仓库：<https://github.com/deepseek-ai/DeepSeek-V3>
 - DeepSeek-R1 官方仓库：<https://github.com/deepseek-ai/DeepSeek-R1>
 
-## 实施清单
-
-> 历史截面：以下为 DeepSeek 接入实施期清单。其中 Codex bridge / Responses → Chat 映射相关条目已随 2026-11-07 跨协议映射退役删除；`Chat API Key` / `Claude API Key` 展示与“按接入类型解析”条目已随 2026-11-30 OAuth 账户退场与协议单选改造失效（现行只选协议族）。清单不再代表现行能力；现行能力以本文其余章节和 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §5.2 为准。
-
-- 新增 `deepseek` 供应商种子
-- 新增 `profile_deepseek_openai_v1`
-- 新增 `profile_deepseek_anthropic_v1`
-- 新增默认 DeepSeek 分组
-- 前端账户创建在选择 `DeepSeek` 后展示 `Chat API Key`（原 `DeepSeek OpenAI-compatible API Key`）
-- 前端账户创建在选择 `DeepSeek` 后展示 `Claude API Key`（原 `DeepSeek Claude Code API Key`）
-- 后端账户创建、编辑、导入和公开推送接口按协议档案解析 DeepSeek 接入类型
-- DeepSeek OpenAI 档案默认启用 Chat 与 Responses JSON/SSE，V4 Flash / V4 Pro 均作为原生 Responses 目标，其中 V4 Pro 为预兼容
-- DeepSeek Anthropic 档案默认只启用 Messages JSON/SSE，不默认启用 Count Tokens
-- DeepSeek 供应商策略保留 `user_id`、`thinking`、`reasoning_effort`、`reasoning_content`、cache usage、keep-alive 和 beta 能力边界
-- DeepSeek Codex bridge 已随 2026-11-07 跨协议映射退役删除；不再保留 Codex `/v1/responses` 入站改写、function tools、`input_image` data URL、reasoning 和上游 Chat SSE 错误事件语义
-- DeepSeek 模型目录和价格目录单独建文件，成本估算按 `providerCode=deepseek` 查找
-- DeepSeek 响应解析补充 `reasoning_content`、cache usage、`insufficient_system_resource` 原样终止字段、SSE comment / 非流式空行保活；解析不等于系统赋予业务语义
-- DeepSeek 账户错误处理、账号切换、半开恢复、后台复测全部复用现有统一链路
-- DeepSeek 导入导出、公开推送、前端供应商能力、模型检测入口隔离和账户测试补齐回归测试
-- 文档、导入协议、接口契约、[PostgreSQL 与 Redis 高性能模式设计](PostgreSQL与Redis高性能模式设计.md)（原 SQLite 存储说明，已随 2026-10-25 存储收口退役）、模型目录清洗和测试说明同步更新
-
 ## 验证要求
 
 当前文档落地后至少覆盖：
@@ -473,7 +446,7 @@ DeepSeek 账户测试必须复用真实网关链路：
 - DeepSeek `protocolFamily=openai` 账户保存后落到 `deepseek_openai_v1` preset
 - DeepSeek `protocolFamily=anthropic` 账户保存后落到 `deepseek_anthropic_v1` preset
 - 只创建一个默认分组（默认 DeepSeek 分组，按供应商命名但不绑定供应商）；分组不绑定 protocol profile，可同时容纳两个 preset 的 DeepSeek 账户，候选由账户 `connection_preset_code`（由 `protocolFamily` 派生）、endpoint mode、支持模型和模型映射精确过滤
-- OpenAI-compatible 面声明 Chat Completions 与原生 Responses；历史 Codex bridge 已随 2026-11-07 跨协议映射退役删除，不再作为兼容适配
+- OpenAI-compatible 面声明 Chat Completions 与原生 Responses，不支持跨协议映射。
 - 不创建 DeepSeek native 协议族
 - 不把 `completions`、FIM 或 beta prefix 作为默认测试能力；V4 Flash / V4 Pro Responses 使用定向原生 Mock 回归，V4 Pro 真实上游仍需以实际可用性验收
 - DeepSeek Anthropic-compatible 不进入官方 Anthropic 账号池、默认分组或价格目录；真实客户端验收必须覆盖 Claude Code / Anthropic SDK 请求，不能只看官方兼容文档
@@ -485,78 +458,4 @@ DeepSeek 账户测试必须复用真实网关链路：
 
 ## 验证记录
 
-`2026-06-20` 已执行：
-
-- `pnpm --filter juhe-ai-backend typecheck`
-- `pnpm --filter juhe-ai-frontend typecheck`
-- `pnpm --filter juhe-ai-backend test:deepseek-gateway-mock-ai`
-- `pnpm --filter juhe-ai-backend test:usage-pricing`
-- `pnpm --filter juhe-ai-backend test:model-catalog`
-- `pnpm --filter juhe-ai-backend test:openai-endpoint-modes`
-- `pnpm --filter juhe-ai-backend test:default-group-current-contract`
-- `pnpm --filter juhe-ai-backend test:model-check-trusted-comparison`
-- `pnpm --filter juhe-ai-backend test:account-model-mapping`
-- `pnpm --filter juhe-ai-backend test:api-key-group-route-capability`
-- `pnpm --filter juhe-ai-backend test:openai-compatible-gateway-e2e`
-- `pnpm --filter juhe-ai-backend test:account-test-responses-contract`
-- `pnpm --filter juhe-ai-backend test:upstream-request-failure`
-- `pnpm --filter juhe-ai-backend test:usage-stats-batch-statement`
-- `pnpm --filter juhe-ai-backend test:provider-boundary-source`
-- `pnpm --filter juhe-ai-backend test:cooldown-retest-recovery`
-- `pnpm --filter juhe-ai-backend test:account-health-check`
-- `pnpm --filter juhe-ai-backend test:openai-api-key-passthrough`
-- `pnpm --filter juhe-ai-backend test:account-pending-test`
-- `pnpm --filter juhe-ai-backend test:account-test-local-restore`
-- `pnpm --filter juhe-ai-backend test:account-test-task-boundary`
-- `pnpm --filter juhe-ai-backend test:account-api-key-draft-activation`
-- `pnpm --filter juhe-ai-backend test:account-api-key-gateway-mock-ai`
-- `pnpm --filter juhe-ai-backend test:external-source-auth`
-- `pnpm --filter juhe-ai-frontend test:account-import-protocol`
-- `pnpm --filter juhe-ai-frontend test:model-check-provider-capabilities`
-- `pnpm --filter juhe-ai-frontend test:provider-model-formatters`
-
-早前真实上游验证：
-
-- `https://vsllm.com` + `deepseek-ai-v4-flash`：历史本地模型目录、Chat JSON、Chat SSE 曾通过。`2026-06-20` 追加回归发现该 NewAPI 代理在非流式 Chat JSON 下可能返回 HTTP 200 + `choices:null`；网关已补通用协议结构守卫，把该坏形态转成受控 `upstream_protocol_error`，避免原样暴露给客户端。
-- `https://vsllm.com` + `deepseek-ai-v4-pro`：Chat JSON 返回上游 429，错误语义为当日 `deepseek-ai/DeepSeek-V4-Pro` 配额超限；Chat SSE 返回上游 500，错误码为 `bad_response_status_code`，上游消息为 `net_exception_connect_timeout`。这不是本地网关协议或 DeepSeek driver 失败。
-- 已额外直连排查 `Content-Length`：不带 `Content-Length` 的原生 `https.request` 会复现 `choices:null`，带准确 `Content-Length` 返回正常 `choices`；网关已修复并在 mock 回归中断言。
-- 敏感信息检查：已用 `rg` 扫描 `backend`、`frontend`、`docs` 和 `package.json`，未发现真实 DeepSeek Key 或 `JUHE_REAL_DEEPSEEK_API_KEY` 赋值落盘。
-
-`2026-06-20` 追加真实兼容验证：
-
-- 直接请求 `https://vsllm.com/v1/models` 成功返回模型列表，并包含 `deepseek-ai-v4-flash`、`deepseek-v4-pro-free`、`deepseek-ai-v4-pro`。
-- 直接请求 OpenAI-compatible `POST https://vsllm.com/v1/chat/completions`：
-  - `deepseek-ai-v4-flash` JSON / SSE 通过。
-  - `deepseek-ai-v4-pro` JSON / SSE 返回上游配额 429，不作为本地协议失败。
-  - `deepseek-v4-pro-free` JSON / SSE 连接提前结束，需要后续更换时段或上游确认。
-- 直接请求 Anthropic-compatible `POST https://vsllm.com/v1/messages`：
-  - `deepseek-ai-v4-flash` JSON / SSE 通过，usage 返回 Anthropic 形态的 `input_tokens`、`output_tokens` 和 cache 字段。
-  - `deepseek-ai-v4-pro` JSON 返回上游认证 / ModelScope token 错误，SSE 返回配额 429，不作为本地协议失败。
-  - `deepseek-v4-pro-free` JSON / SSE 连接提前结束，需要后续更换时段或上游确认。
-- `POST https://vsllm.com/v1/messages/count_tokens` 返回 404 `Invalid URL`，验证 DeepSeek / NewAPI Anthropic-compatible 账号不能默认启用 `message_token_counting`。
-- 直接工具调用验证未通过稳定输出：OpenAI-compatible tool calls 返回 `choices:null`，Anthropic-compatible tool use 返回空 content。因此工具调用不能作为 DeepSeek / NewAPI Anthropic-compatible 默认已验证能力，后续必须按模型和上游单独验收。
-- `https://vsllm.com/anthropic/v1/messages` 返回站点 HTML，不是该 NewAPI 代理的 Anthropic API 路径。因此官方 DeepSeek 直连默认 Base URL 仍是 `https://api.deepseek.com/anthropic`；使用 `https://vsllm.com` 这类 NewAPI 代理时，DeepSeek Anthropic-compatible 账户的 `base_url` 应配置为 `https://vsllm.com`，由网关拼接 `/v1/messages`。
-- 本机 Claude Code `2.1.62` 直连验证通过：`ANTHROPIC_BASE_URL=https://vsllm.com`、模型 `claude-sonnet-4-6`、非交互 `--print` 能返回预期 marker，说明 DeepSeek / NewAPI Anthropic-compatible 可被 Claude Code 类客户端消费。
-- 本机 opencode `1.1.11` 验证受客户端本地模型表阻断：内置 OpenAI provider 不认识 `deepseek-ai-v4-flash`，当前安装版本也未暴露 `anthropic` provider ID；未写入自定义 provider 配置或凭据文件。后续如要验证 opencode，需要使用一次性配置目录定义 DeepSeek / NewAPI provider，并在测试后清理凭据。
-- 本地网关真实 E2E 已补 `deepseek-ai-v4-flash` 单模型回归：
-  - `test:deepseek-real-gateway-e2e` 使用 `https://vsllm.com` 时，本地 `/v1/models` 通过。
-  - Chat JSON 如果上游返回正常 `choices`，要求输出非空；如果上游返回 HTTP 200 + `choices:null`，要求本地网关转成 502 `upstream_protocol_error`，且不得把 `choices:null` 原样返回给客户端。
-  - Chat SSE 通过，收到非空输出和 `[DONE]`。
-  - DeepSeek Codex bridge 通过：本地 `/v1/responses` + Codex turn metadata 进入桥接，上游走 Chat SSE，下游输出 `response.created`、输出 delta 和 `response.completed`，且不泄漏 `chat.completion.chunk`。
-  - `test:anthropic-real-gateway-e2e` 使用 `https://vsllm.com` + `deepseek-ai-v4-flash` 时，账号落库、runtime 选号、本地 `/v1/models` 通过，但 Messages JSON marker 输出为空；直接请求上游 `/v1/messages` 正常。说明现有官方 Anthropic provider driver 可以验证部分协议栈，但还不能代表 DeepSeek Anthropic-compatible 已完成。
-
-`2026-06-24` 本轮修订复测：
-
-- `pnpm --filter juhe-ai-backend test:deepseek-real-gateway-e2e` 使用当前 vsllm 账号、`https://vsllm.com` 和 `deepseek-v4-flash` 时，本地 `/v1/models` 通过，Codex bridge 成功；Chat JSON 和 Chat SSE 都在 60 秒窗口内超时。
-- 绕过本网关直连 `POST https://vsllm.com/v1/chat/completions` 的历史复测中，`deepseek-v4-flash` 也曾超时，`deepseek-ai-v4-flash` 返回当天额度耗尽，`deepseek-v4-pro` 超时或 TLS 连接错误。本轮结果说明当前普通 Chat 失败仍发生在上游通道或额度层，不是本地 DeepSeek driver / Codex bridge 的协议转换失败。
-- 同轮 mock 回归继续覆盖 `web_search` guidance 且不命中 DeepSeek Chat 上游；普通 Chat function wrapper 的 `web_search` tool call 不能作为 DeepSeek 原生联网搜索能力开放。
-
-后续补测命令：
-
-```powershell
-$env:JUHE_REAL_DEEPSEEK_API_KEY = '<DeepSeek 或代理上游 Key>'
-$env:JUHE_REAL_DEEPSEEK_BASE_URL = 'https://vsllm.com'
-$env:JUHE_REAL_DEEPSEEK_MODELS = 'deepseek-ai-v4-flash,deepseek-ai-v4-pro'
-pnpm --filter juhe-ai-backend test:deepseek-real-gateway-e2e
-Remove-Item Env:\JUHE_REAL_DEEPSEEK_API_KEY, Env:\JUHE_REAL_DEEPSEEK_BASE_URL, Env:\JUHE_REAL_DEEPSEEK_MODELS -ErrorAction SilentlyContinue
-```
+第三方中转的结果只适用于当次上游和模型。原始联调记录见 Git 提交 `f3cc4f751` 的本文件。真实 V4 Pro Responses 可用性仍需上游验证。

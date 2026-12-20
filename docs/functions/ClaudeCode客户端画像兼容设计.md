@@ -2,9 +2,9 @@
 
 ## 范围
 
-本文记录 Claude Code 作为下游客户端工具接入本项目 Anthropic native 网关时的兼容边界。Claude Code 在这里是客户端画像，不是供应商、协议族或账户能力域。OpenAI-compatible 客户端通过混合供应商账户桥接到 Anthropic Messages 时，也可以显式声明该画像，让桥接后的上游请求满足 Claude Code-compatible 代理的风控形态。
+本文记录 Claude Code 作为下游客户端工具接入本项目 Anthropic native 网关时的兼容边界。Claude Code 在这里是客户端画像，不是供应商、协议族或账户能力域。
 
-本设计主要处理 Claude Code 使用本地 API Key 调用本项目，再由本项目调度 Anthropic API Key 账号直连 Anthropic Messages 的路径；同时记录显式 OpenAI Chat / Responses -> Anthropic Messages bridge 下的 Claude Code-compatible 请求补齐。Claude Code OAuth、Setup Token、Claude 订阅账号、token exchange、token refresh、TLS 指纹伪装、5h 窗口和会话额度都不纳入本文范围；Claude Code OAuth 与 Google OAuth 账户已于 2026-11-30 全量退场。
+本文说明 Claude Code 使用本地 API Key 调用网关，再由网关调度 Anthropic API Key 账户直连 Anthropic Messages 的行为。Setup Token、Claude 订阅账户、token exchange、token refresh、TLS 指纹伪装、5h 窗口和会话额度均不在范围内。
 
 ## 结论
 
@@ -100,7 +100,7 @@ Anthropic 账户不展示 Codex Responses 兼容选项。Claude Code 不写入 `
 - Anthropic 协议：`generic_anthropic`
 - OpenAI 协议：`generic_openai` 或已有 Codex 精确命中逻辑
 
-`x-juhe-client-profile: claude_code` 和 Claude Code 多信号只在 Anthropic Messages 目标下生效。原生 Anthropic `/v1/messages` 会识别为 Claude Code 客户端画像；OpenAI Chat / Responses 请求不会在入口层升级为 Claude Code，但当它通过显式混合供应商模型映射桥接到上游 Anthropic Messages 时，可以使用该 header 触发上游 Messages 的 Claude Code-compatible header / query / body 补齐。单个 `User-Agent` 或单个 beta header 不足以升级画像，避免把普通 Anthropic SDK 或兼容客户端误判。
+`x-juhe-client-profile: claude_code` 和 Claude Code 多信号只在 Anthropic Messages 目标下生效。原生 Anthropic `/v1/messages` 会识别为 Claude Code 客户端画像；OpenAI Chat / Responses 请求不会在入口层升级为 Claude Code。单个 `User-Agent` 或单个 beta header 不足以升级画像，避免把普通 Anthropic SDK 或兼容客户端误判。
 
 ### 请求侧影响
 
@@ -117,7 +117,7 @@ Claude Code 画像当前只影响：
 - `anthropic-version` 默认值。
 - 模型映射、账号候选筛选、并发、代理、分组授权或 API Key 额度。
 - 账号持久状态写入。
-- 请求体语义：真实 Claude Code 带来的 `system`、`tools`、`thinking`、`context_management`、`output_config` 和 `metadata` 原样透传。原生 Anthropic 合成 `claude_code` 画像请求不伪造 Claude Code system prompt、工具 schema 或 thinking body。显式 OpenAI -> Anthropic Messages bridge 是例外：为满足 Claude Code-compatible 代理对上游 body 的风控校验，桥接层会补最小 envelope：`system` 数组前缀、`metadata.user_id`、`thinking: { type: "adaptive" }` 和 `output_config: { effort: "high" }`；不额外伪造 Bash / Edit / Read 等工具列表，opencode / OpenAI function tools 继续按普通 bridge 转成 Anthropic tools，也不覆盖客户端显式 `max_tokens`。如果上游不接受工具字段，错误应原样进入网关上游错误路径。
+- 请求体语义：真实 Claude Code 带来的 `system`、`tools`、`thinking`、`context_management`、`output_config` 和 `metadata` 原样透传。原生 Anthropic 合成 `claude_code` 画像请求不伪造 Claude Code system prompt、工具 schema 或 thinking body。如果上游不接受工具字段，错误应原样进入网关上游错误路径。
 
 ### 返回侧影响
 
@@ -131,27 +131,27 @@ Claude Code 当前沿用 Anthropic native 响应透传：
 
 ## 分层落点
 
-| 能力 | 落点 | 说明 |
-| --- | --- | --- |
-| 画像识别 | `backend/src/modules/gateway/client-profiles/strategy.ts` | 通过协议档案、显式 header 或真实 Claude Code 多信号识别 `claude_code` |
-| 画像请求补齐 | `backend/src/modules/gateway/protocols/anthropic-v1/client-compatibility.ts`、`backend/src/modules/providers/drivers/_shared/openai-anthropic-bridge.ts` | 原生 Anthropic 只补齐 `User-Agent`、`anthropic-beta`、`x-claude-code-session-id` 和 `?beta=true`；显式 OpenAI -> Anthropic Messages bridge 额外补最小 Claude Code-compatible body envelope，不生成 Claude Code 工具 schema，OpenAI function tools 继续走普通 Anthropic tools 转换 |
-| 本地认证 | `request/pre-auth.ts` | 继续支持 Bearer 和 `x-api-key` 本地 API Key |
-| 上游认证 | `upstream/request.ts` | Anthropic API Key adapter 写入账号 `x-api-key` |
-| 本地画像 header 过滤 | `upstream/request.ts` | `x-juhe-client-profile` 不透传上游 |
-| 前端账号策略 | `AccountStrategySection.vue` | Anthropic 账户显示 Anthropic 原生，不显示 Codex Responses |
-| 前端响应检查策略 | `ResponseInspectionPolicyFormModal.vue`、`responseInspectionPolicyForm.ts` | 可选择 Anthropic v1 协议和 `claude_code` / `generic_anthropic` 作为策略范围；Anthropic 默认 error object 规则只作为响应语义输入，不直接写账号状态 |
-| 回归验证 | `claude-code-client-strategy-regression.ts`、`anthropic-gateway-mock-ai-regression.ts` | 覆盖画像识别、协议隔离和 header 不透传 |
+| 能力 | 说明 |
+| --- | --- |
+| 画像识别 | 通过协议档案、显式 header 或真实 Claude Code 多信号识别 `claude_code` |
+| 画像请求补齐 | 只补齐 `User-Agent`、`anthropic-beta`、`x-claude-code-session-id` 和 `?beta=true`，不生成 Claude Code 工具 schema |
+| 本地认证 | 继续支持 Bearer 和 `x-api-key` 本地 API Key |
+| 上游认证 | Anthropic API Key adapter 写入账号 `x-api-key` |
+| 本地画像 header 过滤 | `x-juhe-client-profile` 不透传上游 |
+| 前端账号策略 | Anthropic 账户显示 Anthropic 原生，不显示 Codex Responses |
+| 前端响应检查策略 | 可选择 Anthropic v1 协议和 `claude_code` / `generic_anthropic` 作为策略范围；Anthropic 默认 error object 规则只作为响应语义输入，不直接写账号状态 |
+| 回归验证 | 覆盖画像识别、协议隔离和 header 不透传 |
 
 ## 禁止项
 
 - 禁止新增 Claude Code 账户类型；`account_type` 列已由 schema revision 39 删除。
-- Claude Code OAuth access token 等 OAuth 凭据已随 2026-11-30 账户退场删除，禁止恢复任何 OAuth token 存储或受理入口。
+- 禁止存储或受理 Claude Code OAuth access token 等 OAuth 凭据。
 - 禁止把 Claude Code 画像写入 `clientCompatibility`。
 - 禁止根据 `authentication_error`、`rate_limit_error`、HTTP 429 / 5xx 或错误文案临时切到 Claude Code 行为。
 - 禁止对所有 Anthropic API Key 请求默认追加 Claude Code 专属 `anthropic-beta`、User-Agent 或伪装 header；这些补齐只能在 `claude_code` 画像下触发。
-- 禁止为原生 Anthropic 合成 Claude Code 画像请求伪造 Claude Code system prompt、工具 schema、thinking body 或已退场的 OAuth 伪装字段；`x-claude-code-session-id` 只作为画像 header 补齐，不引入持久会话状态。显式 OpenAI -> Anthropic Messages bridge 只允许补最小 body envelope；不允许伪造 Claude Code 工具列表、OAuth 字段、TLS 指纹或订阅账号状态，也不允许为了画像兼容静默丢弃 opencode / OpenAI function tools。
+- 禁止为原生 Anthropic 合成 Claude Code 画像请求伪造 Claude Code system prompt、工具 schema、thinking body 或OAuth 伪装字段；`x-claude-code-session-id` 只作为画像 header 补齐，不引入持久会话状态。
 - 禁止把 Codex 的 `response.failed`、turn 级避让或 Responses 请求体归一化复用给 Claude Code。
-- Claude Code OAuth token refresh 链路已随 2026-11-30 账户退场删除，禁止在普通 Anthropic native 路径或任何新入口恢复。
+- 禁止在普通 Anthropic native 路径或其他入口引入 OAuth token refresh。
 
 ## 验证要求
 
@@ -163,7 +163,7 @@ Claude Code 当前沿用 Anthropic native 响应透传：
 - Claude Code 画像请求上游仍只收到账号 `x-api-key`，不能收到本地 Bearer、下游 `x-api-key` 或 `x-juhe-client-profile`。
 - 普通 Anthropic API Key 请求不默认注入 Claude Code 专属 `anthropic-beta` 或 User-Agent。
 - Claude Code 画像请求缺少专属 User-Agent、`anthropic-beta` 或 `?beta=true` 时应在上游请求侧补齐；客户端已有 Claude Code User-Agent 和 beta 时应保留并去重合并。
-- opencode 等 OpenAI-compatible 客户端通过混合供应商账户桥接到 Anthropic Messages 时，`x-juhe-client-profile: claude_code` 应触发上游 `/v1/messages?beta=true`、Claude Code header 和最小 body envelope；未带该 header 的普通桥接不得默认注入 Claude Code 画像。
+- OpenAI Chat / Responses 请求即使携带 `x-juhe-client-profile: claude_code`，也不能转换为 Anthropic Messages。
 - Anthropic 账户测试应使用无工具 Claude Code 健康探针：显式 `x-juhe-client-profile: claude_code`、`x-claude-code-session-id`、`system` 数组、`metadata.user_id`（JSON 序列化字符串，字段类型是 string；对象形态会被严格解析的 Anthropic 兼容上游 400 拒绝）、`max_tokens: 1024` 和 `tools: []`；不带 `thinking` / `output_config.effort`（BUG-0201：探针必须轻量有界，推理增强会拖爆代理 100s/524 与 60s 诊断预算；32000+thinking 是真实 Claude Code 客户端画像的透传形状描述，不是探针契约）；不得伪造 Bash / Edit / Read 工具列表。
 - 账号异常处理仍走统一上游失败、确认、半开、冷却复测和账户错误策略；不得按状态码或错误类型直接判死账号。
 - 官方 Claude Code CLI 抓包作为可选验证项；抓包时必须隔离用户级 Claude settings，否则可能被已有 `ANTHROPIC_BASE_URL` / token 设置覆盖而命中其他上游。

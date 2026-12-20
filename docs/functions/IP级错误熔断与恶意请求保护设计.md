@@ -5,7 +5,7 @@
 当前网关已经具备两类客户端 IP 相关保护：
 
 - **IP 级账号回避**：当前序账号形成本地可验证 transport failure、后续账号形成完整 framing 后，让同一 `clientIp + API Key` 短期优先避让前序传输失败账号；opaque HTTP/协议失败不进入。
-- **单 IP 并发保护**：API Key 可按同一 `系统账户 + 分组 + API Key + 客户端 IP` 限制同时进入调度的请求数量（`clientIpConcurrencyLimit`，-1 不限制，超限固定 429）；配置归属自 2026-11-19 起为 API Key，分组策略不再承载该字段，完整契约见 [API Key 单 IP 并发限制设计](APIKey单IP并发限制设计.md)。
+- **单 IP 并发保护**：API Key 可按同一 `系统账户 + 分组 + API Key + 客户端 IP` 限制同时进入调度的请求数量（`clientIpConcurrencyLimit`，-1 不限制，超限固定 429）；完整契约见 [API Key 单 IP 并发限制设计](APIKey单IP并发限制设计.md)。
 
 这两类能力都不是“错误频率拦截”。如果某个客户端 IP 使用有效 API Key 持续构造错误请求，或者在认证前反复缺少 Bearer / 使用无效 API Key 探测，当前系统会通过 IP 级错误熔断按短 TTL 自动短路高置信来源错误风暴；API Key 额度、账号硬并发、分组整池等待和可选单 IP 并发限制只负责各自的授权或容量边界。
 
@@ -145,7 +145,7 @@ clientIp + invalid_token_spray
 | 认证前随机无效 token 高频探测 | 是，验证失败后 | 不提前挡有效 token，只减少持续无效探测响应成本 |
 | 本地 JSON 非法 | 是 | 请求体无法解析，属于高置信请求问题 |
 | 本地模型不支持或模型过滤失败 | 是 | 当前 API Key 路由无法承接该请求，重复高频会消耗本地链路 |
-| Codex adapter 本地校验失败 | 是 | 请求在进入上游前已被确认不可转发；OAuth 账户退场后不再有 OAuth adapter 校验分支 |
+| Codex adapter 本地校验失败 | 是 | 请求在进入上游前已被确认不可转发 |
 | 多账号返回相同或相似完整上游错误 | 否 | 上游状态码、正文和协议字段不可信；安全文本请求只能做请求级 opaque 接管，不建立来源熔断、账号屏蔽或跨请求 IP 回避 |
 | 本地 transport failure 后续账号形成完整 framing | 否，交给 IP 级账号回避 | 这是已确认可绕开的来源传输排序事实，不是来源错误熔断依据；其他失败类别不得混入 |
 | 未知失败所有账号都失败 | 否 | 可能是账号池、代理、网络或上游公共问题 |
@@ -299,14 +299,14 @@ IP 熔断只消费网关本地可确认失败（不消费上游结果），请�
 
 ## 实现落点
 
-- 新增 `backend/src/modules/gateway/runtime/client-ip-error-circuit.service.ts`：维护进程内窗口、熔断状态、采样和测试辅助清理。
-- `request/pre-auth.ts`：认证前检查缺失 Bearer / 重复无效 token 的窄作用域熔断；随机无效 token 只在验证失败后软熔断，不挡有效 token。
-- `request/preflight.ts`：认证后、账号调度前检查当前来源是否已熔断；命中后返回本地 `429`。
-- `request/preflight.ts` / `routes.ts`：本地校验失败和 Codex adapter 本地请求校验失败收口时记录来源错误样本（OAuth adapter 分支已随 2026-11-30 账户退场删除）。
-- `response/finalization.ts`：完整成功后降低或清理当前来源错误态。
-- `dispatch/upstream-dispatch.ts` / `response/failure-dispatch.ts`：账号级、容量级和未知账号池结果都不计入来源错误熔断；opaque HTTP/协议失败只处理当前安全文本请求，本地 transport failure 才能走传输屏蔽、IP 回避和后台核实，二者都不复用 IP 级错误熔断的本地 429。
-- `audit/capture.service.ts`、`upstream/headers.ts`、`usage/snapshots.ts`、`usage/record-queue.service.ts`：审计 payload 和使用记录 snapshot 入队 / 落库前不再统一脱敏凭据类 headers、敏感字段和 URL 敏感查询参数；只保留容量和结构边界，不影响真实转发 headers。
-- 回归脚本：新增 `client-ip-error-circuit-regression.ts`，覆盖认证前缺失 Bearer 熔断、重复无效 token 熔断、随机无效 token 不挡有效 token、本地高置信错误熔断、成功恢复、同一 API Key 不同分组共享熔断、不同 IP / API Key / 系统账户隔离、未知上游账号池失败不采样、账号失败不触发、容量失败不触发；在审计保全回归中覆盖审计 payload、审计 queryString 和使用记录 snapshot 的原文保存。
+- [gatewayclientip.ErrorCircuit](../../backend-go/projects/gateway/internal/gatewayclientip/circuit.go) 维护来源窗口、熔断状态和错误采样。
+- 认证前检查缺失 Bearer / 重复无效 token 的窄作用域熔断；随机无效 token 只在验证失败后软熔断，不挡有效 token。
+- 认证后、账号调度前检查当前来源是否已熔断；命中后返回本地 `429`。
+- 请求预检和 Codex adapter 本地校验失败时记录来源错误样本。
+- 完整成功后降低或清理当前来源错误态。
+- 账号级、容量级和未知账号池结果都不计入来源错误熔断；opaque HTTP/协议失败只处理当前安全文本请求，本地 transport failure 才能走传输屏蔽、IP 回避和后台核实，二者都不复用 IP 级错误熔断的本地 429。
+- 审计 payload 和使用记录 snapshot 入队 / 落库前不再统一脱敏凭据类 headers、敏感字段和 URL 敏感查询参数；只保留容量和结构边界，不影响真实转发 headers。
+- 回归范围包括认证前缺失 Bearer 熔断、重复无效 token 熔断、随机无效 token 不挡有效 token、本地高置信错误熔断、成功恢复、同一 API Key 不同分组共享熔断、不同 IP / API Key / 系统账户隔离、未知上游账号池失败不采样、账号失败不触发、容量失败不触发；在审计保全回归中覆盖审计 payload、审计 queryString 和使用记录 snapshot 的原文保存。
 
 ## 深度思考与风险
 
