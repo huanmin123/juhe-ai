@@ -3,6 +3,7 @@ package statsagg
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"sort"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/statsprefix"
@@ -70,19 +71,23 @@ func (a *Aggregator) markDerivedWindowDirtyScopes(ctx context.Context, tx *sql.T
 		overviewKeys = append(overviewKeys, key)
 	}
 	sort.Strings(overviewKeys)
-	for _, key := range overviewKeys {
-		scope := overviewScopes[key]
+	for chunk := range slices.Chunk(overviewKeys, statsWriteChunk) {
 		query := a.Dialect.bind(`
 			INSERT INTO ` + a.Dialect.StatsTable("usage_overview_dirty_scopes") + ` (
 			  system_account_id, scope_id, min_changed_date, generation, first_dirty_at, updated_at)
-			VALUES (?, ?, ?, 1, ?, ?)
+			VALUES ` + batchValues(`(?, ?, ?, 1, ?, ?)`, len(chunk)) + `
 			ON CONFLICT(system_account_id) DO UPDATE SET
 			  scope_id = excluded.scope_id,
 			  min_changed_date = ` + a.Dialect.leastExpr(a.Dialect.qualifiedTarget("usage_overview_dirty_scopes")+".min_changed_date", "excluded.min_changed_date") + `,
 			  generation = ` + a.Dialect.qualifiedTarget("usage_overview_dirty_scopes") + `.generation + 1,
 			  updated_at = excluded.updated_at
 		`)
-		if _, err := tx.ExecContext(ctx, query, scope.systemAccountID, scope.scopeID, scope.minDate, updatedAt, updatedAt); err != nil {
+		args := make([]any, 0, len(chunk)*5)
+		for _, key := range chunk {
+			scope := overviewScopes[key]
+			args = append(args, scope.systemAccountID, scope.scopeID, scope.minDate, updatedAt, updatedAt)
+		}
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
 	}
@@ -92,19 +97,23 @@ func (a *Aggregator) markDerivedWindowDirtyScopes(ctx context.Context, tx *sql.T
 		aiKeys = append(aiKeys, key)
 	}
 	sort.Strings(aiKeys)
-	for _, key := range aiKeys {
-		scope := aiPerformanceScopes[key]
+	for chunk := range slices.Chunk(aiKeys, statsWriteChunk) {
 		query := a.Dialect.bind(`
 			INSERT INTO ` + a.Dialect.StatsTable("ai_performance_summary_dirty_system_accounts") + ` (
 			  system_account_id, min_stat_date, max_stat_date, generation, first_dirty_at, updated_at)
-			VALUES (?, ?, ?, 1, ?, ?)
+			VALUES ` + batchValues(`(?, ?, ?, 1, ?, ?)`, len(chunk)) + `
 			ON CONFLICT(system_account_id) DO UPDATE SET
 			  min_stat_date = ` + a.Dialect.leastExpr(a.Dialect.qualifiedTarget("ai_performance_summary_dirty_system_accounts")+".min_stat_date", "excluded.min_stat_date") + `,
 			  max_stat_date = ` + a.Dialect.greatestExpr(a.Dialect.qualifiedTarget("ai_performance_summary_dirty_system_accounts")+".max_stat_date", "excluded.max_stat_date") + `,
 			  generation = ` + a.Dialect.qualifiedTarget("ai_performance_summary_dirty_system_accounts") + `.generation + 1,
 			  updated_at = excluded.updated_at
 		`)
-		if _, err := tx.ExecContext(ctx, query, scope.systemAccountID, scope.minDate, scope.maxDate, updatedAt, updatedAt); err != nil {
+		args := make([]any, 0, len(chunk)*5)
+		for _, key := range chunk {
+			scope := aiPerformanceScopes[key]
+			args = append(args, scope.systemAccountID, scope.minDate, scope.maxDate, updatedAt, updatedAt)
+		}
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
 	}
@@ -122,17 +131,21 @@ func (a *Aggregator) markDerivedWindowDirtyScopes(ctx context.Context, tx *sql.T
 		}
 		return prefixKeys[i].ScopeID < prefixKeys[j].ScopeID
 	})
-	for _, key := range prefixKeys {
+	for chunk := range slices.Chunk(prefixKeys, statsWriteChunk) {
 		query := a.Dialect.bind(`
 			INSERT INTO ` + a.Dialect.StatsTable(statsprefix.DirtyTableName) + ` (
 			  system_account_id, scope_type, scope_id, min_changed_date, generation, first_dirty_at, updated_at)
-			VALUES (?, ?, ?, ?, 1, ?, ?)
+			VALUES ` + batchValues(`(?, ?, ?, ?, 1, ?, ?)`, len(chunk)) + `
 			ON CONFLICT(system_account_id, scope_type, scope_id) DO UPDATE SET
 			  min_changed_date = ` + a.Dialect.leastExpr(a.Dialect.qualifiedTarget(statsprefix.DirtyTableName)+".min_changed_date", "excluded.min_changed_date") + `,
 			  generation = ` + a.Dialect.qualifiedTarget(statsprefix.DirtyTableName) + `.generation + 1,
 			  updated_at = excluded.updated_at
 		`)
-		if _, err := tx.ExecContext(ctx, query, key.SystemAccountID, key.ScopeType, key.ScopeID, prefixScopes[key], updatedAt, updatedAt); err != nil {
+		args := make([]any, 0, len(chunk)*6)
+		for _, key := range chunk {
+			args = append(args, key.SystemAccountID, key.ScopeType, key.ScopeID, prefixScopes[key], updatedAt, updatedAt)
+		}
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
 	}
@@ -150,16 +163,20 @@ func (a *Aggregator) markDerivedWindowDirtyScopes(ctx context.Context, tx *sql.T
 		}
 		return quotaKeys[i].ScopeID < quotaKeys[j].ScopeID
 	})
-	for _, key := range quotaKeys {
+	for chunk := range slices.Chunk(quotaKeys, statsWriteChunk) {
 		query := a.Dialect.bind(`
 			INSERT INTO ` + a.Dialect.StatsTable("usage_quota_hourly_window_dirty_scopes") + ` (
 			  system_account_id, scope_type, scope_id, generation, first_dirty_at, updated_at)
-			VALUES (?, ?, ?, 1, ?, ?)
+			VALUES ` + batchValues(`(?, ?, ?, 1, ?, ?)`, len(chunk)) + `
 			ON CONFLICT(system_account_id, scope_type, scope_id) DO UPDATE SET
 			  generation = ` + a.Dialect.qualifiedTarget("usage_quota_hourly_window_dirty_scopes") + `.generation + 1,
 			  updated_at = excluded.updated_at
 		`)
-		if _, err := tx.ExecContext(ctx, query, key.SystemAccountID, key.ScopeType, key.ScopeID, updatedAt, updatedAt); err != nil {
+		args := make([]any, 0, len(chunk)*5)
+		for _, key := range chunk {
+			args = append(args, key.SystemAccountID, key.ScopeType, key.ScopeID, updatedAt, updatedAt)
+		}
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
 	}

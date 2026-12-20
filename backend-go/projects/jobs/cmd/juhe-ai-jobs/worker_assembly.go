@@ -354,6 +354,15 @@ func (s statsTimezoneSource) StatsTimezone(ctx context.Context) (*time.Location,
 	return location, err
 }
 
+// 首批保证追赶进度，追加批次须留足完整的单批事务预算。
+func canStartUsageBatch(ctx context.Context, completed int, now time.Time) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	deadline, bounded := ctx.Deadline()
+	return completed == 0 || !bounded || deadline.Sub(now) >= statsagg.StatsAggregationBatchTimeBudget
+}
+
 // wireStatsFamily：statsverify（client-ip / group stats / 一致性检查）+
 // statsagg（在线聚合与全部窗口刷新任务）。
 func (a *workerAssembly) wireStatsFamily(ctx context.Context) error {
@@ -445,7 +454,7 @@ func (a *workerAssembly) wireStatsFamily(ctx context.Context) error {
 		processedTotal := 0
 		batches := 0
 		for index := 0; index < maxBatches; index++ {
-			if taskCtx.Err() != nil {
+			if !canStartUsageBatch(taskCtx, batches, time.Now()) {
 				break
 			}
 			processed, err := a.aggregator.AggregateUsageStatsBatch(taskCtx, statsagg.AggregateOptions{

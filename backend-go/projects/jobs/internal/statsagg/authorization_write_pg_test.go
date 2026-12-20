@@ -1,6 +1,4 @@
-// authorization_write_pg_test.go —— 授权日摘要写侧的 PG 方言验证（写入执行代理
-// 交付物 2）。真实 upsertAuthorizationTeamUsageSummaryRow /
-// upsertAuthorizationUserUsageSummaryRow 在真实 PG 上执行：
+// authorization_write_pg_test.go —— 在真实 PG 上验证授权日摘要批量写入。
 //   - 门控：环境变量 JUHE_AI_DUALMODE_PG_DSN 未设置时 t.Skip；设置了但连不上
 //     或缺表时 t.Fatal 大声失败（共享 dev 库前置检查）。
 //   - 零副作用：全部 upsert 在一个事务内执行，末尾 ROLLBACK；首次 upsert 断言
@@ -113,11 +111,14 @@ func TestAuthorizationWritePGDailyUpserts(t *testing.T) {
 	defer tx.Rollback()
 
 	// 首次 upsert：team + user 各一行。
-	if err := agg.upsertAuthorizationTeamUsageSummaryRow(ctx, tx, ownerID, statDate, teamKey, first, updatedAt); err != nil {
-		t.Fatalf("team 日摘要首次 upsert 失败: %v", err)
+	flush := func(stats UsageStatsAccumulator) error {
+		return agg.flushAuthorizationUsageSummaryEntries(ctx, tx,
+			map[authorizationSummaryEntryKey]*UsageStatsAccumulator{{ownerID, statDate, teamKey}: &stats},
+			map[authorizationSummaryEntryKey]*UsageStatsAccumulator{{ownerID, statDate, userKey}: &stats},
+			updatedAt)
 	}
-	if err := agg.upsertAuthorizationUserUsageSummaryRow(ctx, tx, ownerID, statDate, userKey, first, updatedAt); err != nil {
-		t.Fatalf("user 日摘要首次 upsert 失败: %v", err)
+	if err := flush(first); err != nil {
+		t.Fatalf("授权日摘要首次 upsert 失败: %v", err)
 	}
 	var teamRequests, teamRow float64
 	var teamLastUsed sql.NullString
@@ -149,11 +150,8 @@ func TestAuthorizationWritePGDailyUpserts(t *testing.T) {
 	}
 
 	// 二次 upsert 同键不同值：ON CONFLICT 增量累加 + last_used_at 取最大。
-	if err := agg.upsertAuthorizationTeamUsageSummaryRow(ctx, tx, ownerID, statDate, teamKey, second, updatedAt); err != nil {
-		t.Fatalf("team 日摘要二次 upsert 失败: %v", err)
-	}
-	if err := agg.upsertAuthorizationUserUsageSummaryRow(ctx, tx, ownerID, statDate, userKey, second, updatedAt); err != nil {
-		t.Fatalf("user 日摘要二次 upsert 失败: %v", err)
+	if err := flush(second); err != nil {
+		t.Fatalf("授权日摘要二次 upsert 失败: %v", err)
 	}
 	var tReq, tInput, tOut, tCacheWrite, tThink, tCost, tDurSum, tDurCnt, tDurMax, tFtMax float64
 	var tLastUsed, tLastError sql.NullString

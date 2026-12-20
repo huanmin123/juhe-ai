@@ -3,6 +3,7 @@ package statsagg
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"sort"
 )
 
@@ -86,21 +87,15 @@ func addAuthorizationUsageReportEntries(
 	return nil
 }
 
-// flushAuthorizationUsageSummaryEntries 按排序后的键逐行 UPSERT。排序让同批
-// 落库顺序确定（便于复现与排查；离线 rebuild 有 jobs 停止门禁，不与在线
-// 聚合并发）。同键已在内存折叠，语句量取决于批内不同键数而非记录数。
-func (a *Aggregator) flushAuthorizationUsageSummaryEntries(ctx context.Context, tx *sql.Tx, teamEntries, userEntries map[authorizationSummaryEntryKey]*UsageStatsAccumulator, updatedAt string) error {
-	for _, entryKey := range sortedAuthorizationSummaryEntryKeys(teamEntries) {
-		if err := a.upsertAuthorizationTeamUsageSummaryRow(ctx, tx, entryKey.systemAccountID, entryKey.statDate, entryKey.summary, *teamEntries[entryKey], updatedAt); err != nil {
-			return err
-		}
+type statsExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (a *Aggregator) flushAuthorizationUsageSummaryEntries(ctx context.Context, tx statsExecer, teamEntries, userEntries map[authorizationSummaryEntryKey]*UsageStatsAccumulator, updatedAt string) error {
+	if err := a.writeAuthorizationSummaries(ctx, tx, teamEntries, updatedAt, false); err != nil {
+		return err
 	}
-	for _, entryKey := range sortedAuthorizationSummaryEntryKeys(userEntries) {
-		if err := a.upsertAuthorizationUserUsageSummaryRow(ctx, tx, entryKey.systemAccountID, entryKey.statDate, entryKey.summary, *userEntries[entryKey], updatedAt); err != nil {
-			return err
-		}
-	}
-	return nil
+	return a.writeAuthorizationSummaries(ctx, tx, userEntries, updatedAt, true)
 }
 
 func sortedAuthorizationSummaryEntryKeys(entries map[authorizationSummaryEntryKey]*UsageStatsAccumulator) []authorizationSummaryEntryKey {
@@ -217,19 +212,27 @@ func authorizationSummaryKeys(row authorizationReportRow, filters []authorizatio
 	return teamKeys, userKeys
 }
 
-// upsertAuthorizationTeamUsageSummaryRow mirrors
-// upsertAuthorizationTeamUsageSummaryRowAsync。
-func (a *Aggregator) upsertAuthorizationTeamUsageSummaryRow(ctx context.Context, tx *sql.Tx, systemAccountID, statDate string, key authorizationSummaryKey, stats UsageStatsAccumulator, updatedAt string) error {
-	target := a.Dialect.qualifiedTarget("authorization_team_usage_summary_daily")
-	query := a.Dialect.bind(`
-		INSERT INTO ` + a.Dialect.StatsTable("authorization_team_usage_summary_daily") + ` (
-		  system_account_id, stat_date, team_filter_id, resource_filter_type, resource_filter_id, row_count,
+// Both summaries use the same metrics. Only the user table includes a grantee key.
+func (a *Aggregator) writeAuthorizationSummaries(ctx context.Context, tx statsExecer, entries map[authorizationSummaryEntryKey]*UsageStatsAccumulator, updatedAt string, user bool) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	table := "authorization_team_usage_summary_daily"
+	columns := "system_account_id, stat_date, team_filter_id, resource_filter_type, resource_filter_id"
+	width := 5
+	if user {
+		table = "authorization_user_usage_summary_daily"
+		columns = "system_account_id, stat_date, team_filter_id, grantee_filter_system_account_id, resource_filter_type, resource_filter_id"
+		width = 6
+	}
+	target := a.Dialect.qualifiedTarget(table)
+	prefix := `INSERT INTO ` + a.Dialect.StatsTable(table) + ` (` + columns + `, row_count,
 		  request_count, success_count, error_count, input_tokens, output_tokens, cache_read_tokens, cache_read_cost_usd,
 		  cache_write_tokens, cache_write_1h_tokens, cache_write_cost_usd, thinking_tokens, input_image_tokens, output_image_tokens, total_cost_usd,
 		  duration_ms_sum, duration_ms_count, duration_ms_max, first_token_ms_sum, first_token_ms_count, first_token_ms_max,
-		  last_used_at, last_error_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 1, ` + placeholders(23) + `)
-		ON CONFLICT(system_account_id, stat_date, team_filter_id, resource_filter_type, resource_filter_id) DO UPDATE SET
+		  last_used_at, last_error_at, updated_at) VALUES `
+	row := "(" + placeholders(width) + ", 1, " + placeholders(23) + ")"
+	suffix := ` ON CONFLICT(` + columns + `) DO UPDATE SET
 		  request_count = ` + target + `.request_count + excluded.request_count,
 		  success_count = ` + target + `.success_count + excluded.success_count,
 		  error_count = ` + target + `.error_count + excluded.error_count,
@@ -252,53 +255,21 @@ func (a *Aggregator) upsertAuthorizationTeamUsageSummaryRow(ctx context.Context,
 		  first_token_ms_max = CASE WHEN ` + target + `.first_token_ms_max > excluded.first_token_ms_max THEN ` + target + `.first_token_ms_max ELSE excluded.first_token_ms_max END,
 		  last_used_at = CASE WHEN excluded.last_used_at IS NULL THEN ` + target + `.last_used_at WHEN ` + target + `.last_used_at IS NULL OR excluded.last_used_at > ` + target + `.last_used_at THEN excluded.last_used_at ELSE ` + target + `.last_used_at END,
 		  last_error_at = CASE WHEN excluded.last_error_at IS NULL THEN ` + target + `.last_error_at WHEN ` + target + `.last_error_at IS NULL OR excluded.last_error_at > ` + target + `.last_error_at THEN excluded.last_error_at ELSE ` + target + `.last_error_at END,
-		  updated_at = excluded.updated_at
-	`)
-	args := []any{systemAccountID, statDate, key.teamFilterID, key.resourceFilterType, key.resourceFilterID}
-	args = append(args, statsParamsTail(stats, updatedAt)...)
-	_, err := tx.ExecContext(ctx, query, args...)
-	return err
-}
-
-// upsertAuthorizationUserUsageSummaryRow mirrors
-// upsertAuthorizationUserUsageSummaryRowAsync。
-func (a *Aggregator) upsertAuthorizationUserUsageSummaryRow(ctx context.Context, tx *sql.Tx, systemAccountID, statDate string, key authorizationSummaryKey, stats UsageStatsAccumulator, updatedAt string) error {
-	target := a.Dialect.qualifiedTarget("authorization_user_usage_summary_daily")
-	query := a.Dialect.bind(`
-		INSERT INTO ` + a.Dialect.StatsTable("authorization_user_usage_summary_daily") + ` (
-		  system_account_id, stat_date, team_filter_id, grantee_filter_system_account_id, resource_filter_type, resource_filter_id, row_count,
-		  request_count, success_count, error_count, input_tokens, output_tokens, cache_read_tokens, cache_read_cost_usd,
-		  cache_write_tokens, cache_write_1h_tokens, cache_write_cost_usd, thinking_tokens, input_image_tokens, output_image_tokens, total_cost_usd,
-		  duration_ms_sum, duration_ms_count, duration_ms_max, first_token_ms_sum, first_token_ms_count, first_token_ms_max,
-		  last_used_at, last_error_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 1, ` + placeholders(23) + `)
-		ON CONFLICT(system_account_id, stat_date, team_filter_id, grantee_filter_system_account_id, resource_filter_type, resource_filter_id) DO UPDATE SET
-		  request_count = ` + target + `.request_count + excluded.request_count,
-		  success_count = ` + target + `.success_count + excluded.success_count,
-		  error_count = ` + target + `.error_count + excluded.error_count,
-		  input_tokens = ` + target + `.input_tokens + excluded.input_tokens,
-		  output_tokens = ` + target + `.output_tokens + excluded.output_tokens,
-		  cache_read_tokens = ` + target + `.cache_read_tokens + excluded.cache_read_tokens,
-		  cache_read_cost_usd = ` + target + `.cache_read_cost_usd + excluded.cache_read_cost_usd,
-		  cache_write_tokens = ` + target + `.cache_write_tokens + excluded.cache_write_tokens,
-		  cache_write_1h_tokens = ` + target + `.cache_write_1h_tokens + excluded.cache_write_1h_tokens,
-		  cache_write_cost_usd = ` + target + `.cache_write_cost_usd + excluded.cache_write_cost_usd,
-		  thinking_tokens = ` + target + `.thinking_tokens + excluded.thinking_tokens,
-		  input_image_tokens = ` + target + `.input_image_tokens + excluded.input_image_tokens,
-		  output_image_tokens = ` + target + `.output_image_tokens + excluded.output_image_tokens,
-		  total_cost_usd = ` + target + `.total_cost_usd + excluded.total_cost_usd,
-		  duration_ms_sum = ` + target + `.duration_ms_sum + excluded.duration_ms_sum,
-		  duration_ms_count = ` + target + `.duration_ms_count + excluded.duration_ms_count,
-		  duration_ms_max = CASE WHEN ` + target + `.duration_ms_max > excluded.duration_ms_max THEN ` + target + `.duration_ms_max ELSE excluded.duration_ms_max END,
-		  first_token_ms_sum = ` + target + `.first_token_ms_sum + excluded.first_token_ms_sum,
-		  first_token_ms_count = ` + target + `.first_token_ms_count + excluded.first_token_ms_count,
-		  first_token_ms_max = CASE WHEN ` + target + `.first_token_ms_max > excluded.first_token_ms_max THEN ` + target + `.first_token_ms_max ELSE excluded.first_token_ms_max END,
-		  last_used_at = CASE WHEN excluded.last_used_at IS NULL THEN ` + target + `.last_used_at WHEN ` + target + `.last_used_at IS NULL OR excluded.last_used_at > ` + target + `.last_used_at THEN excluded.last_used_at ELSE ` + target + `.last_used_at END,
-		  last_error_at = CASE WHEN excluded.last_error_at IS NULL THEN ` + target + `.last_error_at WHEN ` + target + `.last_error_at IS NULL OR excluded.last_error_at > ` + target + `.last_error_at THEN excluded.last_error_at ELSE ` + target + `.last_error_at END,
-		  updated_at = excluded.updated_at
-	`)
-	args := []any{systemAccountID, statDate, key.teamFilterID, key.granteeFilterSystemAccountID, key.resourceFilterType, key.resourceFilterID}
-	args = append(args, statsParamsTail(stats, updatedAt)...)
-	_, err := tx.ExecContext(ctx, query, args...)
-	return err
+		  updated_at = excluded.updated_at`
+	for keys := range slices.Chunk(sortedAuthorizationSummaryEntryKeys(entries), 100) {
+		args := make([]any, 0, len(keys)*(width+23))
+		for _, k := range keys {
+			args = append(args, k.systemAccountID, k.statDate, k.summary.teamFilterID)
+			if user {
+				args = append(args, k.summary.granteeFilterSystemAccountID)
+			}
+			args = append(args, k.summary.resourceFilterType, k.summary.resourceFilterID)
+			args = append(args, statsParamsTail(*entries[k], updatedAt)...)
+		}
+		query := a.Dialect.bind(prefix + batchValues(row, len(keys)) + suffix)
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }

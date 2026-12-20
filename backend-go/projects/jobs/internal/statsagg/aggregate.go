@@ -66,7 +66,7 @@ func (a *Aggregator) now() time.Time {
 	return time.Now()
 }
 
-// statsAggregationBatchTimeBudget 是单批聚合事务的硬上限（2026-11-09；BUG-0386
+// StatsAggregationBatchTimeBudget 是单批聚合事务的硬上限（2026-11-09；BUG-0386
 // 根治时 60s → 15s）。事务内包含选行、授权查找、内存聚合与全部 UPSERT；超时
 // 回滚整批（消费水位不推进），下一轮重试同一批，幂等不会重复计数。正常 2000
 // 行批次在授权摘要预聚合后语句量降到百级，远低于该预算；预算只用于兜住异常
@@ -77,13 +77,13 @@ func (a *Aggregator) now() time.Time {
 // 生效上限取两者较早者——旧值 60s 恒被 20s 截断，从未真实生效。15s 是单批
 // 护栏：即使未来 job Timeout 调大，单批也不会吃满整个 job 预算、顺延同 Lane
 // 的其他统计 job。复合定位修复后批耗时毫秒级，此值不改变当前行为。
-const statsAggregationBatchTimeBudget = 15 * time.Second
+const StatsAggregationBatchTimeBudget = 15 * time.Second
 
 // AggregateOptions mirrors aggregate_usage_stats stats-writer 操作参数。
 type AggregateOptions struct {
 	BatchSize         int
 	SafeCreatedBefore string // 空则在构造时按 now-15s 计算
-	// TimeBudget 覆盖单批事务硬上限（零值用 statsAggregationBatchTimeBudget；
+	// TimeBudget 覆盖单批事务硬上限（零值用 StatsAggregationBatchTimeBudget；
 	// 仅供测试缩短，生产不配置）。
 	TimeBudget time.Duration
 }
@@ -108,7 +108,7 @@ func (a *Aggregator) AggregateUsageStatsBatch(ctx context.Context, options Aggre
 	}
 	budget := options.TimeBudget
 	if budget <= 0 {
-		budget = statsAggregationBatchTimeBudget
+		budget = StatsAggregationBatchTimeBudget
 	}
 	batchCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
