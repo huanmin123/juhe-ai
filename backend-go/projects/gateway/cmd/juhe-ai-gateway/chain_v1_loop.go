@@ -182,6 +182,11 @@ type v1DispatchLoop struct {
 	// routes.ts:1109 闭包写入、2395 响应观测读取，避免重复记录）。
 	// 由 speedFirstStateMu 保护。
 	speedFirstSlowObservedForAttempt *gatewayproxyhealth.LatencySlowResult
+	speedFirstByteSlowInFlight       bool
+	speedFirstByteRecoveryClaimed    bool
+	speedFirstTotalRecoveryClaimed   bool
+	// 仅由响应主循环写入、读取，不含释放租约和统计写入耗时。
+	speedFirstResponseEndedAtMs int64
 	// speedFirstTotalTimeSlowObservedForAttempt 是总时间维度的同 attempt 去重
 	// 标记（设计 6.3：每 attempt 每维度恰好一次；与首字标记按维度独立，互不
 	// 吞并）。写入点：transport 总时间决策闭包、响应轮总时间软观察 timer、
@@ -803,13 +808,9 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 				// 响应头到达后的到期观察由本 timer 承接——只记慢样本（软观察
 				// 采样点 1），不中断当前响应轮；完成时采样点 2/3 由
 				// observeSpeedFirstResponseOutcome 承接。attempt 生命周期销毁：
-				// responseRound 返回即 finished 置位 + stop。
+				// 响应处理返回即停止，后续结算不得触发慢样本。
 				totalTimeObserverFinished := &atomic.Int32{}
 				stopTotalTimeObserver := l.armTotalTimeDeadlineObserver(ctx, current, dispatched, totalTimeObserverFinished)
-				defer func() {
-					totalTimeObserverFinished.Store(1)
-					stopTotalTimeObserver()
-				}()
 				defer l.settleTransferredUpstreamAttemptsSafely(ctx, dispatched.Account.ID, circuitHandle, keyModelHandle)
 				// T300（BUG-0377）终态租约释放（BUG-0247 项 1 的消费点迁移）：
 				// 重试租约释放与半开租约释放从 handling defer 上移到响应轮出口。
@@ -856,6 +857,11 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 				defer releaseTerminalLockLeases()
 				handling := func() gatewayresponse.UpstreamResponseHandlingResult {
 					defer func() {
+						totalTimeObserverFinished.Store(1)
+						stopTotalTimeObserver()
+						if current.NormalRouteSpeedFirstConfig != nil {
+							l.speedFirstResponseEndedAtMs = l.c.preauth.NowMs()
+						}
 						if dispatched.ReleaseConcurrency != nil {
 							dispatched.ReleaseConcurrency()
 						}

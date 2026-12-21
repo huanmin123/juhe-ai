@@ -116,12 +116,18 @@ func TestT301FirstByteCallbackConcurrentWithCycleAdvance(t *testing.T) {
 	}()
 	<-blocking.entered
 	// 回调在慢采样 IO 中；主循环推进轮次（与回调写状态并发）。
-	loop.beginSpeedFirstCycle()
+	loop.speedFirstResponseEndedAtMs = 123
+	next := loop.beginSpeedFirstCycle()
+	sample, err := loop.recordFirstByteSlowSample(context.Background(), base, loop.speedFirstLatencyScopeOf(loop.current),
+		loop.current.NormalRouteSpeedFirstConfig, loop.current.Accounts[1], next, "新轮慢样本")
 	close(blocking.release)
 	if action := <-done; action != gatewaydispatch.FirstByteDeadlineActionContinue {
 		t.Fatalf("迟到回调必须 continue, got %v", action)
 	}
-	if loop.speedFirstFirstByteSlowObserved() != nil || len(loop.speedFirstAttachedViews) != 0 {
+	if err != nil || sample == nil || loop.speedFirstResponseEndedAtMs != 0 {
+		t.Fatalf("新轮必须独立采样并重置结束时间，样本 %v，错误 %v，结束时间 %d", sample, err, loop.speedFirstResponseEndedAtMs)
+	}
+	if loop.speedFirstFirstByteSlowObserved() != sample || len(loop.speedFirstAttachedViews) != 0 {
 		t.Fatal("迟到回调不得写入新轮状态")
 	}
 }

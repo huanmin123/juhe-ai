@@ -39,6 +39,8 @@ func (l *v1DispatchLoop) releasePendingSpeedFirstReservation() {
 	l.speedFirstTotalTimeReservation = nil
 	l.speedFirstTotalTimeCutoverSignal = nil
 	l.speedFirstSlowObservedForAttempt = nil
+	l.speedFirstByteSlowInFlight = false
+	l.speedFirstResponseEndedAtMs = 0
 	l.speedFirstTotalTimeSlowObservedForAttempt = nil
 	l.speedFirstStateMu.Unlock()
 	if l.speedFirstCutoverReservation != nil {
@@ -78,6 +80,10 @@ func (l *v1DispatchLoop) beginSpeedFirstCycle() uint64 {
 	l.speedFirstTotalTimeReservation = nil
 	l.speedFirstTotalTimeCutoverSignal = nil
 	l.speedFirstSlowObservedForAttempt = nil
+	l.speedFirstByteSlowInFlight = false
+	l.speedFirstResponseEndedAtMs = 0
+	l.speedFirstByteRecoveryClaimed = false
+	l.speedFirstTotalRecoveryClaimed = false
 	l.speedFirstTotalTimeSlowObservedForAttempt = nil
 	l.speedFirstTotalTimeSlowInFlight = false
 	l.speedFirstTotalTimeSlowInFlightGeneration = 0
@@ -152,15 +158,30 @@ func (l *v1DispatchLoop) speedFirstAttemptCurrent(generation uint64) bool {
 	return generation == l.speedFirstGeneration
 }
 
-// recordSpeedFirstSlowObserved 记录本轮首字慢观察；轮次已切换时丢弃。
-func (l *v1DispatchLoop) recordSpeedFirstSlowObserved(generation uint64, result *gatewayproxyhealth.LatencySlowResult) bool {
+// 仅对已成立的样本解除请求取消。实时查询、锁检查和切号仍用原上下文。
+func speedFirstSampleContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+}
+
+// 首字截止与完成补记可能并发。锁内只占位，不跨存储 IO 持锁。
+func (l *v1DispatchLoop) recordFirstByteSlowSample(ctx context.Context, decisions chainSpeedFirstDecisions, scope *gatewaydispatch.LatencyScopeInput, config *gatewaypreauth.NormalRouteSpeedFirstRuntimeConfig, account gatewaydispatch.AccountCandidate, generation uint64, reason string) (*gatewayproxyhealth.LatencySlowResult, error) {
+	l.speedFirstStateMu.Lock()
+	if generation != l.speedFirstGeneration || l.speedFirstByteRecoveryClaimed || l.speedFirstByteSlowInFlight || l.speedFirstSlowObservedForAttempt != nil {
+		l.speedFirstStateMu.Unlock()
+		return nil, nil
+	}
+	l.speedFirstByteSlowInFlight = true
+	l.speedFirstStateMu.Unlock()
+
+	result, err := decisions.RecordFirstByteSlowAsync(ctx, account, scope, config, reason)
 	l.speedFirstStateMu.Lock()
 	defer l.speedFirstStateMu.Unlock()
 	if generation != l.speedFirstGeneration {
-		return false
+		return nil, err
 	}
+	l.speedFirstByteSlowInFlight = false
 	l.speedFirstSlowObservedForAttempt = result
-	return true
+	return result, err
 }
 
 // speedFirstFirstByteSlowObserved 返回本轮首字慢观察（完成观测读取）。
@@ -249,6 +270,7 @@ func (l *v1DispatchLoop) resetSpeedFirstState() {
 	l.speedFirstCycleCommitted = false
 	l.speedFirstCycleTracker = nil
 	l.speedFirstSlowObservedForAttempt = nil
+	l.speedFirstByteSlowInFlight = false
 	l.speedFirstTotalTimeSlowObservedForAttempt = nil
 	l.speedFirstTotalTimeSlowInFlight = false
 	l.speedFirstTotalTimeSlowInFlightGeneration = 0
@@ -583,12 +605,17 @@ func (l *v1DispatchLoop) speedFirstDeadlineDecision(
 	if err != nil {
 		return "", err
 	}
-	slowResult, err := decisions.RecordFirstByteSlowAsync(ctx, account, scope, config,
+	if ctx.Err() != nil {
+		return gatewaydispatch.FirstByteDeadlineActionContinue, nil
+	}
+	sampleCtx, cancel := speedFirstSampleContext(ctx)
+	slowResult, err := l.recordFirstByteSlowSample(sampleCtx, decisions, scope, config, account, cycleGeneration,
 		"普通路由速度优先首字观察阈值 "+fmt.Sprintf("%d", deadline.EffectiveDeadlineMs)+"ms 已到达")
+	cancel()
 	if err != nil {
 		return "", err
 	}
-	if !l.recordSpeedFirstSlowObserved(cycleGeneration, slowResult) {
+	if ctx.Err() != nil || !l.speedFirstAttemptCurrent(cycleGeneration) {
 		return gatewaydispatch.FirstByteDeadlineActionContinue, nil
 	}
 	// routes.ts:1124-1139: a cross-account lock blocks the cutover. 锁死门放在
@@ -1021,11 +1048,19 @@ func (l *v1DispatchLoop) speedFirstTotalTimeDeadlineDecision(
 	if err != nil {
 		return "", err
 	}
-	slowResult, slowErr := l.recordTotalTimeSlowSample(ctx, decisions, scope, config, account, cycleGeneration,
+	if ctx.Err() != nil {
+		return gatewaydispatch.FirstByteDeadlineActionContinue, nil
+	}
+	sampleCtx, cancel := speedFirstSampleContext(ctx)
+	slowResult, slowErr := l.recordTotalTimeSlowSample(sampleCtx, decisions, scope, config, account, cycleGeneration,
 		"普通路由速度优先总时间观察阈值 "+fmt.Sprintf("%d", thresholdMs)+"ms 已到达")
+	cancel()
 	if slowErr != nil {
 		// 镜像首字决策：慢采样失败向上抛，由决策闭包兜底释放并 continue。
 		return "", slowErr
+	}
+	if ctx.Err() != nil || !l.speedFirstAttemptCurrent(cycleGeneration) {
+		return gatewaydispatch.FirstByteDeadlineActionContinue, nil
 	}
 	// 写出检查（设计 6.6 总时间档与首字档的关键差异）：已向下游写出可见内容
 	// 的请求不切号——只记慢样本继续等待当前上游（软观察）。快照取自轮次
@@ -1239,11 +1274,13 @@ func (l *v1DispatchLoop) observeTotalTimeDeadlineSampleForGeneration(ctx context
 	}
 	decisions := l.speedFirstDecisionsOf()
 	scope := l.speedFirstLatencyScopeOf(current)
-	if decisions == nil || scope == nil {
+	if decisions == nil || scope == nil || ctx.Err() != nil {
 		return
 	}
 	elapsedMs := l.c.preauth.NowMs() - dispatched.AttemptStartedAt
-	slowResult, slowErr := l.recordTotalTimeSlowSample(ctx, decisions, scope, config, dispatched.Account, generation,
+	sampleCtx, cancel := speedFirstSampleContext(ctx)
+	defer cancel()
+	slowResult, slowErr := l.recordTotalTimeSlowSample(sampleCtx, decisions, scope, config, dispatched.Account, generation,
 		"普通路由速度优先总时间观察阈值 "+fmt.Sprintf("%d", thresholdMs)+"ms 已到达")
 	if slowErr != nil {
 		l.warnSpeedFirstDecisionFailure(dispatched.Account, scope, "total_time_observation", slowErr)
@@ -1277,7 +1314,7 @@ func (l *v1DispatchLoop) recordTotalTimeSlowSample(ctx context.Context, decision
 		l.speedFirstStateMu.Unlock()
 		return nil, nil
 	}
-	if l.speedFirstTotalTimeSlowObservedForAttempt != nil ||
+	if l.speedFirstTotalRecoveryClaimed || l.speedFirstTotalTimeSlowObservedForAttempt != nil ||
 		(l.speedFirstTotalTimeSlowInFlight && l.speedFirstTotalTimeSlowInFlightGeneration == generation) {
 		l.speedFirstStateMu.Unlock()
 		return nil, nil
@@ -1300,6 +1337,28 @@ func (l *v1DispatchLoop) recordTotalTimeSlowSample(ctx context.Context, decision
 	return slowResult, err
 }
 
+// 同一毫秒内，截止慢样本与达标恢复可能都满足时间条件。和慢样本共用
+// 同一把锁抢占写入资格，避免恢复抵消刚刚记录的慢样本。
+func (l *v1DispatchLoop) claimSpeedFirstRecovery(dimension string) bool {
+	l.speedFirstStateMu.Lock()
+	defer l.speedFirstStateMu.Unlock()
+	switch dimension {
+	case gatewayproxyhealth.LatencyDimensionFirstByte:
+		if l.speedFirstByteRecoveryClaimed || l.speedFirstByteSlowInFlight || l.speedFirstSlowObservedForAttempt != nil {
+			return false
+		}
+		l.speedFirstByteRecoveryClaimed = true
+	case gatewayproxyhealth.LatencyDimensionTotalTime:
+		if l.speedFirstTotalRecoveryClaimed || l.speedFirstTotalTimeSlowInFlight || l.speedFirstTotalTimeSlowObservedForAttempt != nil {
+			return false
+		}
+		l.speedFirstTotalRecoveryClaimed = true
+	default:
+		return false
+	}
+	return true
+}
+
 // observeSpeedFirstResponseOutcome 镜像 routes.ts:2393-2455 的响应观测：
 // 首字耗时超阈值补记慢采样（同尝试去重），达标则记成功恢复采样；总时间
 // 分支按 attempt 选定档位补记慢采样或达标恢复采样（设计 6.3 采样点 2/3）。
@@ -1317,6 +1376,14 @@ func (l *v1DispatchLoop) observeSpeedFirstResponseOutcome(
 	scope := l.speedFirstLatencyScopeOf(current)
 	if decisions == nil || scope == nil {
 		return
+	}
+	if handling.ErrorCode == "downstream_connection_closed" {
+		return
+	}
+	if responseHandlingDeliveredComplete(handling, dispatched.Response != nil && dispatched.Response.OK()) {
+		var cancel context.CancelFunc
+		ctx, cancel = speedFirstSampleContext(ctx)
+		defer cancel()
 	}
 	// 压缩守卫（设计 6.3）：压缩请求首字维度维持既有豁免——不补记首字慢
 	// 样本、不记首字恢复样本（成功压缩首输出可达 125 秒以上，属正常形态，
@@ -1344,23 +1411,14 @@ func (l *v1DispatchLoop) observeSpeedFirstFirstByteOutcome(
 		thresholdMs = *config.FirstByteDeadlineMs
 	}
 	if *handling.FirstTokenMs > thresholdMs {
-		if l.speedFirstFirstByteSlowObserved() != nil {
-			return
-		}
-		slowResult, err := decisions.RecordFirstByteSlowAsync(ctx, dispatched.Account, scope, config,
+		slowResult, err := l.recordFirstByteSlowSample(ctx, decisions, scope, config, dispatched.Account, l.currentSpeedFirstGeneration(),
 			"普通路由速度优先首字耗时 "+fmt.Sprintf("%d", *handling.FirstTokenMs)+"ms 超过阈值 "+fmt.Sprintf("%d", thresholdMs)+"ms")
 		if err != nil {
 			l.warnSpeedFirstDecisionFailure(dispatched.Account, scope, "response_observation", err)
 			return
 		}
-		var slowCount int64
-		degraded := false
-		var degradedUntil, nextProbeAt *string
-		if slowResult != nil {
-			slowCount = slowResult.SlowCount
-			degraded = slowResult.Degraded
-			degradedUntil = slowResult.DegradedUntil
-			nextProbeAt = slowResult.NextProbeAt
+		if slowResult == nil {
+			return
 		}
 		l.auditCapture.AddGatewayMetadata("normal_route_speed_first_slow_observed", map[string]any{
 			"accountId":     dispatched.Account.ID,
@@ -1368,11 +1426,14 @@ func (l *v1DispatchLoop) observeSpeedFirstFirstByteOutcome(
 			"firstTokenMs":  *handling.FirstTokenMs,
 			"thresholdMs":   thresholdMs,
 			"observedAt":    "response_completed",
-			"slowCount":     slowCount,
-			"degraded":      degraded,
-			"degradedUntil": degradedUntil,
-			"nextProbeAt":   nextProbeAt,
+			"slowCount":     slowResult.SlowCount,
+			"degraded":      slowResult.Degraded,
+			"degradedUntil": slowResult.DegradedUntil,
+			"nextProbeAt":   slowResult.NextProbeAt,
 		})
+		return
+	}
+	if !l.claimSpeedFirstRecovery(gatewayproxyhealth.LatencyDimensionFirstByte) {
 		return
 	}
 	recoveryResult, err := decisions.RecordFirstByteSuccessAsync(ctx, dispatched.Account, scope, config, *handling.FirstTokenMs)
@@ -1410,9 +1471,11 @@ func (l *v1DispatchLoop) observeSpeedFirstTotalTimeOutcome(
 	if !ok {
 		return
 	}
-	// 完成观测点即当下（handling 无终态时刻字段；AttemptStartedAt 与
-	// dispatch 侧锚点同源）。
-	elapsedMs := l.c.preauth.NowMs() - dispatched.AttemptStartedAt
+	endedAt := l.speedFirstResponseEndedAtMs
+	if endedAt == 0 {
+		endedAt = l.c.preauth.NowMs()
+	}
+	elapsedMs := endedAt - dispatched.AttemptStartedAt
 	if elapsedMs > thresholdMs {
 		reason := "普通路由速度优先总时间耗时 " + fmt.Sprintf("%d", elapsedMs) + "ms 超过阈值 " + fmt.Sprintf("%d", thresholdMs) + "ms"
 		slowResult, slowErr := l.recordTotalTimeSlowSample(ctx, decisions, scope, config, dispatched.Account, l.currentSpeedFirstGeneration(), reason)
@@ -1434,6 +1497,9 @@ func (l *v1DispatchLoop) observeSpeedFirstTotalTimeOutcome(
 			"degradedUntil": slowResult.DegradedUntil,
 			"nextProbeAt":   slowResult.NextProbeAt,
 		})
+		return
+	}
+	if !l.claimSpeedFirstRecovery(gatewayproxyhealth.LatencyDimensionTotalTime) {
 		return
 	}
 	successResult, err := decisions.RecordTotalTimeSuccessAsync(ctx, dispatched.Account, scope, config, thresholdMs, elapsedMs)
