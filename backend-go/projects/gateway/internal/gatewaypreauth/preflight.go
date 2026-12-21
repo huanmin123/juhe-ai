@@ -186,12 +186,12 @@ func (r PreflightResult) IsRouteAction() bool { return r.RouteAction != nil }
 func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input PreflightInput) (PreflightResult, error) {
 	req, res, auditCapture, options := input.Req, input.Res, input.AuditCapture, input.Options
 	failureReq := req
-	rejectionPath := responsesRejectionPath(req)
-	if rejectionPath != "" {
-		failureReq = redactedResponsesRequest(req, rejectionPath)
-		input.Endpoint = req.MethodUpper() + " " + rejectionPath
+	rejection := rejectionPathFor(req)
+	if rejection.family != "" {
+		failureReq = redactedResponsesRequest(req, rejection.path)
+		input.Endpoint = req.MethodUpper() + " " + rejection.path
 		input.RequestSnapshot = UsageRequestSnapshot{
-			Method: req.MethodUpper(), Path: rejectionPath, OriginalURL: rejectionPath,
+			Method: req.MethodUpper(), Path: rejection.path, OriginalURL: rejection.path,
 			TraceID: input.TraceID, ClientIP: input.ClientIP,
 		}
 	}
@@ -449,8 +449,8 @@ func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input
 	}) {
 		return PreflightResult{}, nil
 	}
-	if rejectionPath != "" {
-		s.rejectResponsesMethod(input, failureReq, currentGroupUsageContext("", nil), initialClientStrategy.ClientProfile)
+	if rejection.family != "" {
+		s.rejectResponsesMethod(rejection, input, failureReq, currentGroupUsageContext("", nil), initialClientStrategy.ClientProfile)
 		return PreflightResult{}, nil
 	}
 	if initialBodyState := req.BodyState(); initialBodyState != nil && initialBodyState.JSONParseStatus == gatewaybody.JSONParseStatusInvalidJSON {

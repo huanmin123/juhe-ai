@@ -35,17 +35,19 @@
 | `/v1/files`、`/v1/containers`、`/v1/vector_stores` | * | 不支持 | 404 JSON（网关不做文件/向量库存储） |
 | `/v1/moderations`、`/v1/completions`、`/v1/models/{id}` | — | **缺失** | 协议门不识别 → 404 `{"message":"资源不存在"}` |
 
-#### Responses 非 POST 请求
+#### Responses 与 Chat Completions 非 POST 请求
 
-网关保留所有 Responses POST 路径的既有处理。对 `/v1/responses` 与其子路径（含无版本前缀的入口和尾斜杠），仅按路径匹配，忽略查询串。预认证、用户请求限流、客户端 IP 熔断与 Key 可用性检查优先。通过后，非 POST 请求在选组前本地终止，返回 OpenAI 错误信封。
+网关保留所有 Responses 与 Chat Completions POST 路径的既有处理。对 `/v1/responses`、`/v1/chat/completions` 与其子路径（含无版本前缀的入口和尾斜杠；无版本根形态由入口适配器补 `/v1` 后与 `/v1` 同义命中同一判定——responses 族无版本注册含 `/responses/{rest...}`，其尾斜杠与子路径进链按本表拒绝；chat 族无版本面只注册精确 `/chat/completions`，其尾斜杠变体 `/chat/completions/` 与无版本子路径未注册、到不了链，维持 kernel 404 兜底），仅按路径匹配，忽略查询串。预认证、用户请求限流、客户端 IP 熔断与 Key 可用性检查优先。通过后，非 POST 请求在选组前本地终止，返回 OpenAI 错误信封；405 响应是显式方法契约，kernel 不做 405→404 改写。
 
 | 请求 | HTTP 状态与 `error.code` | 客户端行为 |
 | --- | --- | --- |
-| 根路径 GET，`Connection` 包含 `Upgrade` 且 `Upgrade` 包含 `websocket` | 426 `responses_websocket_unsupported` | 供 Codex 回退到 HTTP POST，可用 SSE。网关不升级连接，也不发送 WebSocket 升级头。 |
-| 根路径其余非 POST、`/responses/compact` 的所有非 POST | 405 `responses_method_not_allowed`，附 `Allow: POST` | 改用 POST。 |
-| 其他子路径的非 POST | 404 `responses_resource_unsupported` | 网关不支持 Responses 资源取回、轮询或删除。 |
+| `/v1/responses` 根路径 GET，`Connection` 包含 `Upgrade` 且 `Upgrade` 包含 `websocket` | 426 `responses_websocket_unsupported` | 供 Codex 回退到 HTTP POST，可用 SSE。网关不升级连接，也不发送 WebSocket 升级头。 |
+| `/v1/responses` 根路径其余非 POST、`/responses/compact` 的所有非 POST | 405 `responses_method_not_allowed`，附 `Allow: POST` | 改用 POST。 |
+| `/v1/responses` 其他子路径的非 POST | 404 `responses_resource_unsupported` | 网关不支持 Responses 资源取回、轮询或删除。 |
+| `/v1/chat/completions` 根路径（含尾斜杠）非 POST，含 WebSocket 握手 | 405 `chat_completions_method_not_allowed`，附 `Allow: POST` | 改用 POST。chat 族无 WebSocket 426 特例。 |
+| `/v1/chat/completions` 其他子路径的非 POST | 404 `chat_completions_resource_unsupported` | 网关不支持 Chat Completions 资源取回、轮询或删除。 |
 
-验收时每次拒绝只记一条失败用量，不推进组选择，不准备账户或调用上游。`request.accepted`、失败 endpoint 和请求快照只保留规范路径，资源子路径统一记为 `/v1/responses/{resource}`，不记录原始资源 ID、查询参数或 User-Agent。客户端画像只允许已知枚举值。模型列表、媒体任务、Realtime 和其他协议维持原有行为。
+验收时每次拒绝只记一条失败用量，不推进组选择，不准备账户或调用上游。`request.accepted`、失败 endpoint 和请求快照只保留规范路径，资源子路径统一记为 `/v1/responses/{resource}`、`/v1/chat/completions/{resource}`，不记录原始资源 ID、查询参数或 User-Agent。客户端画像只允许已知枚举值。模型列表、媒体任务、Realtime 维持原有行为；messages 族非 POST 由协议门在认证前返回 404（协议门对 messages 方法敏感，非 POST 本就不属于已承接协议入口；chat 属 OpenAI 兼容族主入口、方法不收口会落进派发链产生误导 503，故纳入本拦截面）。
 
 ## 3. new-api 协议对照（调研基线）
 
@@ -143,7 +145,8 @@
 
 | 路径 | 是否提供 | 行为与边界 | 待补充 |
 | --- | --- | --- | --- |
-| `/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1beta/models/*` | 有 | 保持生成行为，Responses 非 POST 按 §2.1 在本地拒绝 | — |
+| `/v1/chat/completions` | 有 | 保持生成行为；非 POST 按 §2.1 在本地拒绝（根 405 + `Allow: POST`、子路径 404；无版本根形态同义，无版本子路径 kernel 404 兜底） | — |
+| `/v1/responses`、`/v1/messages`、`/v1beta/models/*` | 有 | 保持生成行为，Responses 非 POST 按 §2.1 在本地拒绝（messages 非 POST 由协议门认证前 404） | — |
 | `/v1/models` | 有 | 保持 | — |
 | `/v1/models/{model}` | 无 | 采纳（列表同源的单模型投影，供 SDK 探测） | P2 |
 | `/v1beta/openai/models` | 无 | 不采纳（`/v1/models` 已覆盖；仅 Gemini OpenAI 兼容前缀有需求时再加） | — |

@@ -601,8 +601,8 @@ func (s *Service) observedTraceID(req *GatewayRequest) string {
 
 // requestEndpointForLog mirrors `${req.method.toUpperCase()} ${sanitizeUrlForLog(req.originalUrl)}`.
 func (s *Service) requestEndpointForLog(req *GatewayRequest) string {
-	if path := responsesRejectionPath(req); path != "" {
-		return req.MethodUpper() + " " + path
+	if rejection := rejectionPathFor(req); rejection.family != "" {
+		return req.MethodUpper() + " " + rejection.path
 	}
 	return req.MethodUpper() + " " + s.Observability.SanitizeURLForLog(req.PathAndQuery())
 }

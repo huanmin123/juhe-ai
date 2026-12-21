@@ -282,6 +282,16 @@ func (w *TrackingWriter) MarkUpstreamError() {
 	}
 }
 
+// MarkExplicitMethodContract forwards the kernel 405 opt-out so handler-written
+// 405 responses（responses / chat_completions 本地拒绝）bypass the global
+// 405→404 conversion below the tracking wrapper. Non-kernel writers（测试桩）
+// 是 no-op。
+func (w *TrackingWriter) MarkExplicitMethodContract() {
+	if exempt, ok := w.ResponseWriter.(kernel.MethodContractExempt); ok {
+		exempt.MarkExplicitMethodContract()
+	}
+}
+
 // Hijack forwards the WebSocket upgrade hijack to the wrapped writer
 // （M5b2 realtime WS 面：gorilla Upgrader 需要静态可见的 http.Hijacker——
 // 内嵌接口不提升方法集，必须显式转发）。转发成功时记录 101 状态，使链面
