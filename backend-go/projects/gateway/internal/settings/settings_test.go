@@ -93,7 +93,7 @@ var seedSystemSettings = map[string]any{
 	"temporaryUnschedulableRetryAttempts":        2,
 	"sameAccountRetryFastFailMaxMs":              10000,
 	"gatewayAttemptStartMinWindowMs":             30000,
-	"textFirstResponseTimeoutSeconds":            120,
+	"textFirstResponseTimeoutSeconds":            200,
 	"textNonStreamFirstResponseTimeoutSeconds":   600,
 	"textStreamIdleTimeoutSeconds":               30,
 	"textUncommittedAttemptMaxLifetimeSeconds":   1800,

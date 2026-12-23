@@ -701,7 +701,10 @@ var pgSeedSystemSettings = []pgSeedKeyValue{
 	// 10000ms、新尝试启动最小剩余墙钟窗口 30000ms（与 settings 包兼容默认同值）。
 	{Key: "sameAccountRetryFastFailMaxMs", ValueJSON: "10000"},
 	{Key: "gatewayAttemptStartMinWindowMs", ValueJSON: "30000"},
-	{Key: "textFirstResponseTimeoutSeconds", ValueJSON: "120"},
+	// 流式首响默认 200 秒（D-043：GPT Responses 思考期持续发非事件保活字节、
+	// 120 秒语义看门狗集中误伤；须大于常见长思考且与 270 秒墙钟构成
+	// 「200 + 约 65」两次尝试形态）。
+	{Key: "textFirstResponseTimeoutSeconds", ValueJSON: "200"},
 	{Key: "textNonStreamFirstResponseTimeoutSeconds", ValueJSON: "600"},
 	{Key: "textStreamIdleTimeoutSeconds", ValueJSON: "30"},
 	{Key: "textUncommittedAttemptMaxLifetimeSeconds", ValueJSON: "1800"},

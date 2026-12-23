@@ -350,7 +350,7 @@ func seedSystemSettings(t *testing.T, db *sql.DB) {
 		"defaultTemporaryUnschedulableMinutes":       2,
 		"temporaryUnschedulableRetryIntervalSeconds": 3,
 		"temporaryUnschedulableRetryAttempts":        2,
-		"textFirstResponseTimeoutSeconds":            120,
+		"textFirstResponseTimeoutSeconds":            200,
 		"textNonStreamFirstResponseTimeoutSeconds":   600,
 		"textStreamIdleTimeoutSeconds":               30,
 		"textUncommittedAttemptMaxLifetimeSeconds":   1800,

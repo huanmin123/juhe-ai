@@ -631,7 +631,7 @@ func (c *gatewayChain) handleUpstreamResponse(
 	// 响应层超时锚点对齐 Node routes.ts:1574/:1604 的 attemptStartedAt
 	// （从 dispatch 结果解构）：首字/语义结果/生命周期预算按每个 attempt 的
 	// 开始时刻独立计量，不共享请求级起点——否则第一个账户耗掉的时间直接从
-	// 后续账户的 120s 首字预算里扣除，换号重试的流一建立就预算耗尽秒败。
+	// 后续账户的首字预算里扣除，换号重试的流一建立就预算耗尽秒败。
 	// 首字统计口径同源 attempt 级。零值（engine 未带出）回退请求级 startedAt。
 	// Prometheus 首字直方图例外（MarkFirstOutput 仍传请求级 startedAt）：
 	// Node routes.ts:1507-1508 recordGatewayFirstOutputMetric 以请求入口

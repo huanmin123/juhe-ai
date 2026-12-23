@@ -33,7 +33,7 @@ var DefaultSystemSettings = map[string]any{
 	"defaultTemporaryUnschedulableMinutes":       float64(2),
 	"temporaryUnschedulableRetryIntervalSeconds": float64(3),
 	"temporaryUnschedulableRetryAttempts":        float64(2),
-	"textFirstResponseTimeoutSeconds":            float64(120),
+	"textFirstResponseTimeoutSeconds":            float64(200),
 	"textNonStreamFirstResponseTimeoutSeconds":   float64(600),
 	"textStreamIdleTimeoutSeconds":               float64(30),
 	"textUncommittedAttemptMaxLifetimeSeconds":   float64(1800),

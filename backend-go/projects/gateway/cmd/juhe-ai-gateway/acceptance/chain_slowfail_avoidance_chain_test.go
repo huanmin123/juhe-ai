@@ -6,9 +6,9 @@
 //	② 来源避让：同层两渠道按名字序坏渠道先行，两次「坏→好」成功交付确认
 //	   后，第三次请求直接落好渠道（坏渠道上游零命中）；探针类非流式请求
 //	   不参与流式命中计数；
-//	③ 墙钟主动收尾：双渠道全部挂起时，客户端在 270s 预算内拿到
-//	   gateway_request_wall_budget_exhausted 确定性终态（503），而非吊死到
-//	   客户端自身超时。
+//	③ 墙钟主动收尾：双渠道全部挂起时，客户端在 270s 预算内拿到确定性
+//	   终态（503，经流式服务端重试耗尽出口渲染为 upstream_retryable_error），
+//	   而非吊死到客户端自身超时。
 package acceptance
 
 import (
@@ -24,7 +24,7 @@ const (
 	chainSlowFailBadUpstreamKey  = "sk-accept-bad-upstream"
 	chainSlowFailGoodUpstreamKey = "sk-accept-good-upstream"
 	// chainSlowFailLatency 是坏渠道的慢失败耗时（≥ sameAccountRetryFastFailMaxMs
-	// 种子默认 10000，< textFirstResponseTimeoutSeconds 种子 120s）：与生产
+	// 种子默认 10000，< textFirstResponseTimeoutSeconds 种子 200s）：与生产
 	// 504 形态同构（请求被上游挂住直至 5xx），时间按验收可承受尺度缩放。
 	chainSlowFailLatency = 12 * time.Second
 )
@@ -188,8 +188,11 @@ func TestChainSlowFailDirectSwitchAvoidanceSinkAndWallBudgetTerminal(t *testing.
 
 	// ③ 墙钟主动收尾：双渠道全部挂起，客户端必须在预算内拿到确定性终态
 	// （503，不吊死到自身超时）。坏渠道若被压制则无可用账户等待交接、未
-	// 被压制则两次 120s 尝试后墙钟拒启第三次——两种分支都满足「预算内终
-	// 态」；墙钟错误码的渲染契约由 TestV1DispatchLoopWallBudgetKinds 钉住。
+	// 被压制则第一次尝试约 203s（200s 首响）被切、第二次尝试被墙钟预提交
+	// 线裁到约 65s 并在约 268s 被裁剪终结（不再启动第三次）——两种分支都
+	// 满足「预算内终态」；墙钟错误码的渲染契约由
+	// TestV1DispatchLoopWallBudgetKinds 钉住（流式重试耗尽出口渲染为
+	// upstream_retryable_error）。
 	upstream.hangForever.Store(true)
 	status, _, body, elapsed = upstream.postStreamChat(t, fixture.baseURL, defaultKey, "三刀场景四", 300*time.Second)
 	if status != http.StatusServiceUnavailable {

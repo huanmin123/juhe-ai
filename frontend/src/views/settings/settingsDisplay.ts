@@ -302,7 +302,7 @@ export const settingGroups: readonly SettingGroupDef[] = [
     itemCount: 10,
     fields: [
       { divider: '文本 · 流式' },
-      { key: 'textFirstResponseTimeoutSeconds', label: '首响应等待', kind: 'number', unit: '秒', min: 10, max: 3600, tip: '当前账号超过该时间仍未返回响应头时，进入未提交接管' },
+      { key: 'textFirstResponseTimeoutSeconds', label: '首响应等待', kind: 'number', unit: '秒', min: 10, max: 3600, tip: '超过该时间仍未返回响应头、首段数据或首个有效输出时，当前尝试按超时失败；下游尚未提交时切换后续账号。上游完全静默时由流式停顿先行收口' },
       { key: 'textStreamIdleTimeoutSeconds', label: '流式停顿', kind: 'number', unit: '秒', min: 1, max: 3600, tip: '收到首段内容后，超过该时间没有任何上游新数据时收口当前尝试' },
       { key: 'textUncommittedAttemptMaxLifetimeSeconds', label: '未提交尝试寿命', kind: 'number', unit: '秒', min: 60, max: 86400, tip: '当前账号尚未产生模型语义输出时的单次尝试最大存活时间' },
       { divider: '文本 · 非流式' },
@@ -323,7 +323,7 @@ export const settingGroups: readonly SettingGroupDef[] = [
             { key: 'textFirstResponseTimeoutSeconds', text: displayNumber(num(access, 'textFirstResponseTimeoutSeconds'), '秒') },
             { key: 'textStreamIdleTimeoutSeconds', text: displayNumber(num(access, 'textStreamIdleTimeoutSeconds'), '秒') },
             { key: 'textUncommittedAttemptMaxLifetimeSeconds', text: displayNumber(num(access, 'textUncommittedAttemptMaxLifetimeSeconds'), '秒') }
-          ], access, '默认 120 秒 · 30 秒 · 1800 秒')
+          ], access, '默认 200 秒 · 30 秒 · 1800 秒')
         ]
       },
       {

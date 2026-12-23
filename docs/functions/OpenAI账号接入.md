@@ -28,7 +28,7 @@ Anthropic、Gemini、智谱 GLM、DeepSeek 的接入细节分别写在 [Anthropi
 
 `GET /models` / `GET /v1/models` 读取本地可达账户支持项和有效映射源的并集（见[网关模型列表账户并集设计](网关模型列表账户并集设计.md)），不请求某个上游账号。默认 OpenAI-compatible 客户端返回标准 `{"object":"list","data":[...]}`；Codex 模型刷新请求会携带 `client_version` query 参数，或带有可识别的 Codex `originator` / User-Agent，此时返回 Codex `{"models":[...]}` 包装和 `ModelInfo` 字段，避免 Codex 客户端初始化阶段把标准 OpenAI 列表解析失败。Codex `ModelInfo` 的默认 reasoning、支持级别、服务等级和多代理版本必须由模型目录精确能力驱动，不再给所有模型伪造统一值；OpenAI API wire reasoning 与 Codex `ultra` 分开建模。
 
-普通文本的首响应等待上限默认流式 120 秒、非流式 600 秒。重试和换号共享[派发预算](网关异常重试与兜底策略.md#普通文本的派发预算)，流式 270 秒、非流式默认 720 秒。
+普通文本的首响应等待上限默认流式 200 秒、非流式 600 秒。重试和换号共享[派发预算](网关异常重试与兜底策略.md#普通文本的派发预算)，流式 270 秒、非流式默认 720 秒。
 
 单次流式 response 的 raw chunk 停顿、连接读取异常或 transport EOF，在 `semanticCommitted = false` 且预算允许时按统一规则进入服务端候选切换；副作用型 Responses、图片、音频、文件/资源、后台任务和 hosted tool 不设例外。SSE 等待账号期间网关可写 comment 心跳，该心跳只设置 `transportCommitted`，不等同于语义提交。通用 OpenAI-compatible 客户端不解析上游 comment、失败事件或终止事件来决定切号；其文本流语义提交点后移至受限重放窗口关闭（B=8KB/T=2000ms 真实截止，窗口内失败无感换号；媒体域/桥接流/hosted tool 副作用请求不启用），解析失败（非法 JSON）事件字节一律隔离不透传，EOF 前存在解析失败事件时判 `upstream_stream_abnormal_eof` 失败（详见 [流式提交边界受限重放与异常终局处置设计](流式提交边界受限重放与异常终局处置设计.md)）。Codex Responses、Claude Code Messages 和 Gemini CLI 精确画像才解释各自协议语义并使用对应失败事件；真实协议事件写出后禁止拼接第二条上游流。调研结论见 [流式中断与客户端重试调研](流式中断与客户端重试调研.md)。
 
