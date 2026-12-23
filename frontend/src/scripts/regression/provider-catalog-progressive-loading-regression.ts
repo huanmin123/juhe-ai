@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 
 // 模型广场页与供应商目录退役设计 §4.4/§5：原 ProvidersView 弹窗取数时序断言整体改写为
 // 锁 ModelPlazaView 的广场页取数时序——进入页面加载一次、created/deleted 重载、
-// updated 就地替换、手动刷新门、KeepAlive 失活/身份切换不作废手动刷新门禁、无自动刷新。
+// updated 就地替换、无手动刷新入口、KeepAlive 失活/身份切换不作废页面激活门禁、无自动刷新。
 // 2026-11-26 目标：个人目录退役，用户面只读、管理员只维护 global 与 builtin 价格改配，
 // 广场不再有归属筛选/systemAccountId 代维。
 const view = readFileSync(new URL('../../views/providers/ModelPlazaView.vue', import.meta.url), 'utf8')
@@ -35,8 +35,11 @@ assert.match(view, /authState\.revision\.value[\s\S]*viewer\?\.id[\s\S]*viewer\?
 assert.match(view, /if \(!isCurrentPlazaRequest\(requestSequence, requestSignature\)\) return/, '广场写回、错误和 loading 必须校验当前身份上下文')
 assert.match(view, /finally \{\s*if \(requestSequence === plazaRequestSequence\) loading\.value = false\s*\}/, '旧请求的 finally 只能清除自身仍为当前代次的加载态，不能覆盖新请求')
 
-// 手动刷新门：页头刷新入口保留；无激活自动刷新与轮询
-assert.match(view, /@refresh="\(\) => void reloadPlaza\(\)"/, '身份切换后广场页面必须保留手动刷新入口')
+// 刷新契约：顶部工具栏与状态行已移除，不提供手动刷新入口；分页底部显示总数；无激活自动刷新与轮询
+assert.doesNotMatch(view, /ResponsiveListToolbar/, '模型广场顶部工具栏与刷新入口已移除')
+assert.doesNotMatch(view, /@refresh=/, '模型广场不提供手动刷新入口')
+assert.doesNotMatch(view, /plaza-status-line|plaza-status-meta|USD 结算|家供应商/, '模型广场顶部状态行与 USD 结算标识已移除')
+assert.match(view, /:show-total="plazaPaginationTotal"/, '模型广场总数必须在底部分页显示')
 assert.match(view, /onActivated\(\(\) => \{\s*pageActive = true\s*\}\)/, '重新激活只能恢复请求门禁，不得自动加载')
 assert.doesNotMatch(view, /setInterval|setTimeout\([\s\S]*reloadPlaza/, '广场不得周期轮询或延时自动刷新聚合数据')
 
@@ -50,16 +53,16 @@ assert.match(formSavedSource, /\}\s*void reloadPlaza\(\)/, '创建与删除成�
 assert.match(view, /if \(routeProviderCode\) selectedVendor\.value = routeProviderCode/, '进入页面必须按路由 providerCode 预选厂商标签')
 assert.match(view, /watch\(\(\) => route\.query\.providerCode[\s\S]*selectVendor\(code\)/, 'KeepAlive 存活期的新跳转也必须同步厂商标签预选')
 
-// KeepAlive 失活/身份切换：作废请求但不清数据、不关手动刷新门禁
+// KeepAlive 失活/身份切换：作废请求但不清数据、不关页面激活门禁
 assert.match(view, /onDeactivated\(\(\) => \{\s*deactivatePlazaPage\(\)\s*\}\)/, 'KeepAlive 停用必须关闭请求门禁并作废聚合请求')
 assert.match(view, /function deactivatePlazaPage\(\): void \{\s*pageActive = false[\s\S]*invalidatePlazaRequests\(\)/, 'KeepAlive 停用必须单独关闭请求门禁并作废请求')
 const invalidatePlazaRequestsSource = sourceBetween(view, 'function invalidatePlazaRequests', 'function deactivatePlazaPage')
 assert.doesNotMatch(invalidatePlazaRequestsSource, /plazaProviders\.value = \[\]|plazaItems\.value = \[\]/, 'KeepAlive 停用不得清空已加载聚合数据')
-assert.doesNotMatch(invalidatePlazaRequestsSource, /pageActive\s*=/, '请求失效不得关闭当前页面的手动刷新门禁')
+assert.doesNotMatch(invalidatePlazaRequestsSource, /pageActive\s*=/, '请求失效不得关闭当前页面的激活门禁')
 assert.match(invalidatePlazaRequestsSource, /plazaRequestSequence \+= 1[\s\S]*loading\.value = false/, '请求失效必须复位加载态，避免旧 finally 因代次失效而遗留禁用状态')
 const resetPlazaPageStateSource = sourceBetween(view, 'function resetPlazaPageState', 'function selectVendor')
 assert.match(resetPlazaPageStateSource, /plazaProviders\.value = \[\][\s\S]*plazaItems\.value = \[\]/, '身份切换必须通过独立重置路径清空旧聚合数据')
-assert.doesNotMatch(resetPlazaPageStateSource, /pageActive\s*=/, '身份切换清空广场状态后必须保留当前页面的手动刷新门禁')
+assert.doesNotMatch(resetPlazaPageStateSource, /pageActive\s*=/, '身份切换清空广场状态后必须保留当前页面的激活门禁')
 const authRevisionWatcherSource = sourceBetween(view, 'watch(() => authState.revision.value', 'async function reloadPlaza')
 assert.match(authRevisionWatcherSource, /resetPlazaPageState\(\)[\s\S]*formModalOpen\.value = false/, '身份切换必须作废聚合数据并关闭表单')
 assert.doesNotMatch(authRevisionWatcherSource, /invalidateSystemAccountOptions|systemAccountFilter|systemAccounts/, '身份切换不再有归属选项可失效')

@@ -1,14 +1,5 @@
 <template>
   <a-card class="page-card plaza-page-card responsive-page-card">
-    <ResponsiveListToolbar :show-search="false" :show-reset="false" :refresh-loading="loading" @refresh="() => void reloadPlaza()">
-      <template #actions>
-        <span class="plaza-status-line">
-          共 {{ plazaItems.length }} 个模型 · {{ plazaProviders.length }} 家供应商
-        </span>
-        <span class="plaza-status-meta">{{ filteredModels.length }} / {{ vendorScopedItems.length }} 个模型 · USD 结算</span>
-      </template>
-    </ResponsiveListToolbar>
-
     <div class="vendor-tabs" role="tablist" aria-label="厂商筛选">
       <button
         v-for="tab in vendorTabs"
@@ -109,6 +100,7 @@
             v-model:pageSize="pageSize"
             :total="filteredModels.length"
             :page-size-options="['24', '48', '96']"
+            :show-total="plazaPaginationTotal"
             show-size-changer
           />
         </div>
@@ -234,7 +226,7 @@
 <script setup lang="ts">
 // 模型广场（模型广场页与供应商目录退役设计 §4）：用户 /my-models 与管理 /models 双路由
 // 挂载同一组件（viewScope 既有模式；个人目录退役后用户面只读）。数据为进入页面一次聚合加载 + 创建/删除后重载 +
-// 编辑后就地替换 + 手动刷新，不做激活自动刷新与轮询（no-auto-data-refresh 门禁）。
+// 编辑后就地替换，页面不提供手动刷新入口，不做激活自动刷新与轮询（no-auto-data-refresh 门禁）。
 // 卡片/抽屉形态契约自 ProviderModelCatalogModal 迁移（该 modal 随本设计退役），仅增补供应商徽标
 // （providers 摘要查表）；内置来源徽标与默认检查徽标属内部机制，不在卡面/抽屉展示。
 import { message } from '@/lib/antd'
@@ -244,7 +236,6 @@ import { useRoute } from 'vue-router'
 import { api } from '@/api/client'
 import type { ProviderModelPlazaParams } from '@/api/domains/providers'
 import ProviderIcon from '@/components/ProviderIcon.vue'
-import ResponsiveListToolbar from '@/components/ResponsiveListToolbar.vue'
 import RowActions from '@/components/RowActions.vue'
 import type { RowActionItem } from '@/components/rowActions'
 import { authState } from '@/composables/useAuth'
@@ -320,6 +311,9 @@ const pagedModels = computed(() => {
   const start = (page.value - 1) * pageSize.value
   return filteredModels.value.slice(start, start + pageSize.value)
 })
+function plazaPaginationTotal(total: number): string {
+  return `共 ${total} 个模型`
+}
 const formTargetModels = computed(() => (
   formTargetProvider.value
     ? plazaItems.value.filter((item) => item.providerCode === formTargetProvider.value?.code)
@@ -581,19 +575,6 @@ function extractModelErrorMessage(error: unknown, fallback: string): string {
   display: flex;
   flex-direction: column;
   min-height: 0;
-}
-
-.plaza-status-line {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  color: var(--juhe-muted);
-  font-size: 13px;
-}
-
-.plaza-status-meta {
-  margin-left: 4px;
 }
 
 .vendor-tabs {
@@ -1090,10 +1071,6 @@ function extractModelErrorMessage(error: unknown, fallback: string): string {
 }
 
 @media (max-width: 768px) {
-  .plaza-status-meta {
-    margin-left: 0;
-  }
-
   .plaza-toolbar {
     align-items: stretch;
     flex-direction: column;
