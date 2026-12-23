@@ -38,7 +38,13 @@ import {
   splitTrustReasonCodes,
   translateProbeMessage,
   trustCoverageCodeText,
-  trustReasonCodeText
+  trustReasonCodeText,
+  scheduleIntervalRangeViolation,
+  scheduleIntervalText,
+  scheduleIntervalViolation,
+  schedulePenaltyFailureRangeViolation,
+  schedulePenaltySummaryText,
+  schedulePendingFailuresText
 } from './modelCheckFormatters'
 
 describe('modelCheckQuizSummary 未执行判定', () => {
@@ -845,5 +851,60 @@ describe('r6 综合计分解析与展示（auxiliaryScore / scoreBasis）', () =
       { kind: 'behavior_probe', status: 'warning', weight: 4, deducted: 2 }
     ])).toBe('协议流式 −4 分；行为探针 −2 分')
     expect(auxiliaryDeductionDetailText([{ kind: 'identity_anchor', status: 'passed', weight: 4, deducted: 0 }])).toBe('')
+  })
+})
+
+// —— 定时计划两档间隔与连续不达标处罚（两档间隔契约）——
+describe('定时计划两档间隔与连续不达标处罚展示', () => {
+  it('检查频率两档不等时显示活跃/空闲两档，相等时只显示一档', () => {
+    expect(scheduleIntervalText({ activeIntervalMinutes: 10, idleIntervalMinutes: 60 }))
+      .toBe('活跃每 10 分钟 / 空闲每 60 分钟')
+    expect(scheduleIntervalText({ activeIntervalMinutes: 30, idleIntervalMinutes: 30 }))
+      .toBe('每 30 分钟')
+  })
+
+  it('两档间隔范围校验：整数 5..10080 之外返回提示文案', () => {
+    expect(scheduleIntervalRangeViolation(10)).toBeUndefined()
+    expect(scheduleIntervalRangeViolation(5)).toBeUndefined()
+    expect(scheduleIntervalRangeViolation(10080)).toBeUndefined()
+    expect(scheduleIntervalRangeViolation(4)).toBe('请输入 5 到 10080 的整数')
+    expect(scheduleIntervalRangeViolation(10081)).toBe('请输入 5 到 10080 的整数')
+    expect(scheduleIntervalRangeViolation(10.5)).toBe('请输入 5 到 10080 的整数')
+  })
+
+  it('联合校验：空闲间隔小于活跃间隔时提示，相等或更大通过', () => {
+    expect(scheduleIntervalViolation(10, 5)).toBe('空闲间隔不能小于活跃间隔')
+    expect(scheduleIntervalViolation(10, 10)).toBeUndefined()
+    expect(scheduleIntervalViolation(10, 60)).toBeUndefined()
+  })
+
+  it('连续不达标处罚次数范围校验：整数 1..5 之外返回提示文案', () => {
+    expect(schedulePenaltyFailureRangeViolation(1)).toBeUndefined()
+    expect(schedulePenaltyFailureRangeViolation(5)).toBeUndefined()
+    expect(schedulePenaltyFailureRangeViolation(0)).toBe('请输入 1 到 5 的整数')
+    expect(schedulePenaltyFailureRangeViolation(6)).toBe('请输入 1 到 5 的整数')
+    expect(schedulePenaltyFailureRangeViolation(2.5)).toBe('请输入 1 到 5 的整数')
+  })
+
+  it('输入框清空（null / undefined）时两档间隔与处罚次数都按越界提示，不放行', () => {
+    expect(scheduleIntervalRangeViolation(null as unknown as number)).toBe('请输入 5 到 10080 的整数')
+    expect(scheduleIntervalRangeViolation(undefined as unknown as number)).toBe('请输入 5 到 10080 的整数')
+    expect(schedulePenaltyFailureRangeViolation(null as unknown as number)).toBe('请输入 1 到 5 的整数')
+    expect(schedulePenaltyFailureRangeViolation(undefined as unknown as number)).toBe('请输入 1 到 5 的整数')
+  })
+
+  it('不达标处理摘要：次数为 1 保持「低于 X 分」，大于 1 显示「连续 N 次低于 X 分」', () => {
+    expect(schedulePenaltySummaryText({ penaltyThreshold: 70, penaltyFailureThreshold: 1 })).toBe('低于 70 分')
+    expect(schedulePenaltySummaryText({ penaltyThreshold: 70, penaltyFailureThreshold: 2 })).toBe('连续 2 次低于 70 分')
+  })
+
+  it('待确认不达标：consecutiveFailures>0 显示 n/N，否则不显示', () => {
+    expect(schedulePendingFailuresText({ consecutiveFailures: 1, penaltyFailureThreshold: 2 })).toBe('不达标待确认 1/2')
+    expect(schedulePendingFailuresText({ consecutiveFailures: 0, penaltyFailureThreshold: 2 })).toBeUndefined()
+  })
+
+  it('待确认计数不会停在 n=N：凑够次数后计数归零，函数对 n=N 只负责按输入格式化', () => {
+    expect(schedulePendingFailuresText({ consecutiveFailures: 2, penaltyFailureThreshold: 2 })).toBe('不达标待确认 2/2')
+    expect(schedulePendingFailuresText({ consecutiveFailures: 4, penaltyFailureThreshold: 5 })).toBe('不达标待确认 4/5')
   })
 })

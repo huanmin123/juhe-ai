@@ -143,7 +143,9 @@ func (r *runNowDeadlineRunner) Run(ctx context.Context, _ RunRequest) (RunResult
 }
 
 // TestScheduleRunNowHasNoRunBudgetDeadline 断言 run-now 执行不再套 run 总预算：
-// 生命周期由探针阶段策略与调度租约续租共同约束。
+// 生命周期由探针阶段策略与调度租约续租共同约束。快照携带领取写入的
+// ClaimOwner 与 LeaseSeconds（与受理后的等价形态一致）；无库环境下续租循环
+// 在首个节拍前就被停止，结算与释放只记错误日志。
 func TestScheduleRunNowHasNoRunBudgetDeadline(t *testing.T) {
 	runner := &runNowDeadlineRunner{}
 	service := &ScheduleRunNowService{
@@ -153,7 +155,7 @@ func TestScheduleRunNowHasNoRunBudgetDeadline(t *testing.T) {
 			return RunRequest{TargetID: snapshot.AccountID}, nil
 		},
 	}
-	service.execute(ScheduleRunNowSnapshot{ScheduleID: "sch", SystemAccountID: "sys", AccountID: "acct", Revision: 1, Enabled: true, IntervalMinutes: 30, CustomQuestionIds: []string{"q1", "q2", "q3"}}, make(chan string, 1), func() {})
+	service.execute(ScheduleRunNowSnapshot{ScheduleID: "sch", SystemAccountID: "sys", AccountID: "acct", Revision: 1, Enabled: true, ActiveIntervalMinutes: 30, IdleIntervalMinutes: 30, PenaltyFailureThreshold: 1, ConsecutiveFailuresBefore: 0, CustomQuestionIds: []string{"q1", "q2", "q3"}, ClaimOwner: "gateway-1#runnow-budget", LeaseSeconds: 3600}, make(chan string, 1), func() {})
 	if runner.hasDeadline {
 		t.Fatal("run-now must not impose a whole-run deadline")
 	}

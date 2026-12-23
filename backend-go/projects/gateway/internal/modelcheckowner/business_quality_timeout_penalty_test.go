@@ -25,8 +25,10 @@ func TestBusinessQualityTimeoutPenaltyRetired(t *testing.T) {
 	if err := decodeOwnerJSON(policyReq, 1<<20, &policyPatch); err == nil || err.Error() != "请求体无效" {
 		t.Fatalf("retired timeoutPenaltyEnabled on policy patch must be rejected: %v", err)
 	}
-	// 计划创建：携带已删字段同样拒绝。
-	createReq := httptest.NewRequest(http.MethodPost, "/model-check/quality/schedules", strings.NewReader(`{"accountId":"acct","model":"gpt-5.6-sol","intervalMinutes":60,"penaltyThreshold":70,"penaltyAction":"fallback","recoveryIntervalMinutes":10,"timeoutPenaltyEnabled":true}`))
+	// 计划创建：携带已删字段同样拒绝。2026-12-22 两档间隔契约后 intervalMinutes
+	// 也已退役，请求体改用三个新必填字段，保证本用例只因 timeoutPenaltyEnabled
+	// 被拒（单因覆盖见 TestW52RetiredIntervalMinutesRejectedByStrictDecode）。
+	createReq := httptest.NewRequest(http.MethodPost, "/model-check/quality/schedules", strings.NewReader(`{"accountId":"acct","model":"gpt-5.6-sol","activeIntervalMinutes":10,"idleIntervalMinutes":60,"penaltyFailureThreshold":2,"penaltyThreshold":70,"penaltyAction":"fallback","recoveryIntervalMinutes":10,"timeoutPenaltyEnabled":true}`))
 	var scheduleInput QualityScheduleInput
 	if err := decodeOwnerJSON(createReq, 1<<20, &scheduleInput); err == nil || err.Error() != "请求体无效" {
 		t.Fatalf("retired timeoutPenaltyEnabled on schedule create must be rejected: %v", err)

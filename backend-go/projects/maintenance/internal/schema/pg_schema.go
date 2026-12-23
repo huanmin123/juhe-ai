@@ -128,6 +128,20 @@ func SchemaStatementSQLBySource(source string) string {
 	return ""
 }
 
+// SchemaStatementSQLsBySource 按 Source 标记返回 DDL 清单中全部同源语句原文
+// （保序；找不到返回空切片）。同 Source 多语句的迁移步骤（如 revision 53 的
+// 四条同组加列）以本函数整组提取，保证与加法相逐句同文不漂移；
+// SchemaStatementSQLBySource 只返回第一条，不能用于多语句组。
+func SchemaStatementSQLsBySource(source string) []string {
+	sqls := []string{}
+	for _, statement := range postgresSchemaStatements {
+		if statement.Source == source {
+			sqls = append(sqls, statement.SQL)
+		}
+	}
+	return sqls
+}
+
 // PGResult summarizes EnsurePostgres, mirroring the Node
 // applyPostgresSchema return value.
 type PGResult struct {

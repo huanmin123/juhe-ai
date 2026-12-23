@@ -40,15 +40,42 @@ assert.equal(triggerKindText('scheduled'), '定时检查', 'scheduled 文案保�
 assert.equal(triggerKindText('quality_recovery'), '质量恢复', 'quality_recovery 文案保持不变')
 assert.ok(triggerKindColor('schedule_now') !== triggerKindColor('manual'), 'schedule_now 标签色必须与 manual 区分')
 
-// —— 检查间隔下限收敛到 5，恢复检查间隔维持 10 ——
-assert.match(schedulesModalSource, /v-model:value="form\.intervalMinutes" :min="5" :max="10080"/, '检查间隔输入框 min 必须为 5')
-assert.match(schedulesModalSource, /value >= 5 && value <= 10080/, '检查间隔校验必须允许 5 到 10080 的整数')
-assert.match(schedulesModalSource, /请输入 5 到 10080 的整数/, '检查间隔校验文案必须为 5 到 10080')
-assert.match(schedulesModalSource, /intervalMinutes: 60/, '检查间隔默认值必须保持 60')
+// —— 两档间隔与连续不达标处罚次数（活跃 / 空闲 / 处罚次数）——
+assert.match(schedulesModalSource, /v-model:value="form\.activeIntervalMinutes" :min="5" :max="10080"/, '活跃间隔输入框范围必须为 5 到 10080')
+assert.match(schedulesModalSource, /v-model:value="form\.idleIntervalMinutes" :min="5" :max="10080"/, '空闲间隔输入框范围必须为 5 到 10080')
+assert.match(schedulesModalSource, /activeIntervalMinutes: 10/, '活跃间隔默认值必须为 10')
+assert.match(schedulesModalSource, /idleIntervalMinutes: 60/, '空闲间隔默认值必须为 60')
+assert.match(schedulesModalSource, /penaltyFailureThreshold: 2/, '连续不达标处罚次数默认值必须为 2')
+assert.match(schedulesModalSource, /v-model:value="form\.penaltyFailureThreshold" :min="1" :max="5"/, '连续不达标处罚次数输入框范围必须为 1 到 5')
+assert.match(formattersSource, /请输入 5 到 10080 的整数/, '两档间隔范围校验文案必须为 5 到 10080 的整数')
+assert.match(formattersSource, /空闲间隔不能小于活跃间隔/, '两档间隔联合校验文案必须保留')
+assert.match(formattersSource, /请输入 1 到 5 的整数/, '连续不达标处罚次数范围校验文案必须为 1 到 5 的整数')
+assert.match(schedulesModalSource, /:rules="activeIntervalRules"/, '活跃间隔必须绑定范围+联合校验规则')
+assert.match(schedulesModalSource, /:rules="idleIntervalRules"/, '空闲间隔必须绑定范围+联合校验规则')
+assert.match(schedulesModalSource, /:rules="penaltyFailureRules"/, '连续不达标处罚次数必须绑定范围校验规则')
+assert.match(schedulesModalSource, /scheduleIntervalRangeViolation\(form\.activeIntervalMinutes\) \|\| scheduleIntervalRangeViolation\(form\.idleIntervalMinutes\)/, 'save() 必须防御两档间隔超出 5 到 10080')
+assert.match(schedulesModalSource, /scheduleIntervalViolation\(form\.activeIntervalMinutes, form\.idleIntervalMinutes\)/, 'save() 必须防御空闲间隔小于活跃间隔')
+assert.match(schedulesModalSource, /schedulePenaltyFailureRangeViolation\(form\.penaltyFailureThreshold\)/, 'save() 必须防御处罚次数超出 1 到 5')
 assert.match(schedulesModalSource, /v-model:value="form\.recoveryIntervalMinutes" :min="10" :max="10080"/, '恢复检查间隔输入框 min 必须维持 10')
 assert.match(schedulesModalSource, /value >= 10 && value <= 10080/, '恢复检查间隔校验必须维持 10 到 10080')
 assert.match(schedulesModalSource, /请输入 10 到 10080 的整数/, '恢复检查间隔校验文案必须维持 10 到 10080')
-assert.match(schedulesModalSource, /Number\.isInteger\(form\.intervalMinutes\) \|\| form\.intervalMinutes < 5 \|\| form\.intervalMinutes > 10080/, 'save() 必须防御检查间隔超出 5 到 10080')
+assert.doesNotMatch(schedulesModalSource, /\bintervalMinutes\b/, '浮窗不得再引用已删除的 intervalMinutes 字段')
+
+// —— 两档间隔差量 PATCH：同值不提交 ——
+assert.match(modelChecksViewSource, /if \(schedule\.activeIntervalMinutes !== input\.activeIntervalMinutes\) patch\.activeIntervalMinutes = input\.activeIntervalMinutes/, '活跃间隔变化才进入 PATCH（同值不提交）')
+assert.match(modelChecksViewSource, /if \(schedule\.idleIntervalMinutes !== input\.idleIntervalMinutes\) patch\.idleIntervalMinutes = input\.idleIntervalMinutes/, '空闲间隔变化才进入 PATCH（同值不提交）')
+assert.match(modelChecksViewSource, /if \(schedule\.penaltyFailureThreshold !== input\.penaltyFailureThreshold\) patch\.penaltyFailureThreshold = input\.penaltyFailureThreshold/, '连续不达标处罚次数变化才进入 PATCH（同值不提交）')
+assert.doesNotMatch(modelChecksViewSource, /\bintervalMinutes\b/, '差量 PATCH 不得再提交已删除的 intervalMinutes 字段')
+
+// —— 列表两档显示与待确认不达标 ——
+assert.match(schedulesModalSource, /\{\{ scheduleIntervalText\(item\) \}\}/, '检查频率必须经两档显示函数渲染')
+assert.match(formattersSource, /活跃每 \$\{item\.activeIntervalMinutes\} 分钟 \/ 空闲每 \$\{item\.idleIntervalMinutes\} 分钟/, '两档不等时必须显示活跃/空闲两档间隔')
+assert.match(formattersSource, /if \(item\.activeIntervalMinutes === item\.idleIntervalMinutes\) return `每 \$\{item\.activeIntervalMinutes\} 分钟`/, '两档相等时必须只显示一档间隔')
+assert.match(schedulesModalSource, /\{\{ schedulePenaltySummaryText\(item\) \}\} · \{\{ penaltyActionText\(item\.penaltyAction\) \}\}/, '不达标处理必须组合连续次数前缀与处罚方式')
+assert.match(formattersSource, /连续 \$\{item\.penaltyFailureThreshold\} 次低于 \$\{item\.penaltyThreshold\} 分/, '处罚次数大于 1 时必须显示连续 N 次前缀')
+assert.match(formattersSource, /return `低于 \$\{item\.penaltyThreshold\} 分`/, '处罚次数为 1 时保持「低于 X 分」原文案')
+assert.match(schedulesModalSource, /v-if="item\.consecutiveFailures > 0"\>\{\{ schedulePendingFailuresText\(item\) \}\}/, '上次结果必须在 consecutiveFailures>0 时展示不达标待确认 n/N')
+assert.match(formattersSource, /不达标待确认 \$\{item\.consecutiveFailures\}\/\$\{item\.penaltyFailureThreshold\}/, '待确认文案必须为「不达标待确认 n/N」')
 
 // —— 计划列表五状态标签与 lastRunScore ——
 assert.match(schedulesModalSource, /:color="executionStateColor\(item\.executionState\)"/, '计划状态标签必须使用 executionState 颜色映射')
@@ -102,15 +129,23 @@ assert.match(scopedApiSource, /api\.myModelChecks\.runNowQualitySchedule\(schedu
 assert.match(scopedApiSource, /api\.myModelChecks\.runNowQualitySchedulesBatch\(items\)/, '自助面批量 run-now 不携带 scope 参数')
 
 // —— 详情抽屉 qualityDecision 未记录兜底 + 无分未计分 ——
-assert.match(drawerSource, /decisionTriggeredText\(run\.qualityDecision\.triggered\)/, '判定行必须经未记录兜底')
+assert.match(drawerSource, /decisionTriggeredText\(run\.qualityDecision\)/, '判定行必须接收完整 decision（未记录兜底 + 识别待确认）')
+assert.match(drawerSource, /decision\.confirmationPending === true \? '不达标待确认 \/ 未处罚'/, '待确认的不达标在判定行不得显示为「质量达标」')
 assert.match(drawerSource, /decisionScoreText\(run\.qualityDecision\)/, '分数阈值行必须经共享展示判定（未记录/未计分/数字三态）')
 assert.match(drawerSource, /decisionCompleteText\(run\.qualityDecision\.scoreComplete\)/, '判定完整性行必须展示 scoreComplete')
 assert.match(drawerSource, /decisionActionText\(run\.qualityDecision\.configuredAction\)/, '处罚方式行必须经未记录兜底')
-assert.match(drawerSource, /decisionResultText\(run\.qualityDecision\.result\)/, '执行结果行必须经未记录兜底')
+assert.match(drawerSource, /decisionResultText\(run\.qualityDecision\)/, '执行结果行必须携带完整 decision 以识别待确认状态')
 assert.match(drawerSource, /value == null\s*\n\s*\? '未记录'/, 'qualityDecision 字段缺失（含 JSON null）必须显示未记录而非假值文案')
 assert.match(drawerSource, /run\.qualityDecision\.message == null \? '未记录' : run\.qualityDecision\.message/, '处罚详情缺失（含 JSON null）必须显示未记录')
 assert.match(drawerSource, /healthSyncText[\s\S]*?value === undefined[\s\S]{0,40}\? '未记录'/, 'healthSyncResult 缺失必须显示未记录而非无需同步')
 assert.match(drawerSource, /triggerKindText\(run\.triggerKind\)/, '详情抽屉检查来源必须使用共享 triggerKind 文案')
+
+// —— 详情抽屉连续不达标次数与待确认状态 ——
+assert.match(drawerSource, /label="连续不达标"\>\{\{ decisionConsecutiveText\(run\.qualityDecision\) \}\}/, '详情必须新增连续不达标行')
+assert.match(drawerSource, /decision\.consecutiveFailures == null \|\| decision\.penaltyFailureThreshold == null[\s\S]*?return '未记录'/, '连续不达标两键缺失时必须显示未记录')
+assert.match(drawerSource, /不达标待确认 \$\{decision\.consecutiveFailures\}\/\$\{decision\.penaltyFailureThreshold\}/, '待确认时必须标注不达标待确认 n/N')
+assert.match(drawerSource, /连续不达标 \$\{decision\.consecutiveFailures\}\/\$\{decision\.penaltyFailureThreshold\}/, '凑够次数时必须显示连续不达标 n/N')
+assert.match(drawerSource, /'未触发（待确认）'/, '待确认的不达标执行结果必须显示未触发（待确认）')
 
 // —— 历史列表 triggerKind 标签 ——
 assert.match(historyListSource, /triggerKindColor\(record\.triggerKind\)"/, '历史列表 triggerKind 标签必须使用共享颜色')
@@ -123,6 +158,14 @@ assert.match(typesSource, /export type ModelQualityScheduleExecutionState = 'pau
 assert.match(typesSource, /executionState: ModelQualityScheduleExecutionState/, '计划类型必须包含 executionState')
 assert.match(typesSource, /accountStatus\?: string/, '计划类型必须包含可选 accountStatus')
 assert.match(typesSource, /lastRunScore\?: number \| null/, '计划类型必须包含可空 lastRunScore')
+assert.match(typesSource, /activeIntervalMinutes: number/, '计划类型必须包含活跃间隔 activeIntervalMinutes')
+assert.match(typesSource, /idleIntervalMinutes: number/, '计划类型必须包含空闲间隔 idleIntervalMinutes')
+assert.match(typesSource, /penaltyFailureThreshold: number/, '计划类型必须包含连续不达标处罚次数 penaltyFailureThreshold')
+assert.match(typesSource, /consecutiveFailures: number/, '计划类型必须包含只读 consecutiveFailures')
+assert.doesNotMatch(typesSource, /\bintervalMinutes\b/, '计划类型不得再声明已删除的 intervalMinutes 字段')
+assert.match(typesSource, /penaltyFailureThreshold\?: number \| null/, 'qualityDecision 类型必须包含可选处罚次数阈值快照')
+assert.match(typesSource, /consecutiveFailures\?: number \| null/, 'qualityDecision 类型必须包含可选连续不达标次数')
+assert.match(typesSource, /confirmationPending\?: boolean/, 'qualityDecision 类型必须包含可选待确认标记')
 assert.match(typesSource, /interface ModelQualityScheduleRunNowResult[\s\S]*?status: 'started'/, '单条 run-now 响应类型 status 必须为 started')
 assert.match(typesSource, /'started' \| 'already_running' \| 'not_found' \| 'stale_revision' \| 'invalid'/, '批量结果状态必须覆盖五种取值')
 
@@ -151,4 +194,4 @@ assert.match(drawerSource, /未配置题库，本次无质量分/, '无题库运
 assert.match(modelChecksViewSource, /modelCheckRunScoreText/, '终端终态行分数必须经共享展示判定（无分不显示 0 / 0）')
 assert.match(modelChecksViewSource, /未配置题库，本次无质量分/, '终端无题库运行必须输出无质量分说明')
 
-console.log('模型质量计划回归通过：间隔下限 5、五状态标签、lastRunScore 未计分、run-now 单条/批量、未记录兜底、schedule_now 文案与 r6 综合计分形状')
+console.log('模型质量计划回归通过：两档间隔默认 10/60 与处罚次数默认 2、联合校验、同值不提交、两档列表显示、待确认 n/N、五状态标签、lastRunScore 未计分、run-now 单条/批量、未记录兜底、schedule_now 文案与 r6 综合计分形状')

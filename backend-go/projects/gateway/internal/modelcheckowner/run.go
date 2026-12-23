@@ -15,11 +15,17 @@ import (
 const (
 	maxSummaryStringLength = 500
 	maxSummaryArrayLength  = 20
-	maxSummaryObjectKeys   = 32
+	// qualityDecision v2 基础字段 28 个，健康投影合并 result/beforeStatus/
+	// afterStatus/recoveryDueAt/enforcementId/generation/message/
+	// healthSyncResult/healthStatHour 后 36 个（计划立即执行的恢复合并另加
+	// restoreReasonCodes/scheduleNowRestore 两键，按 38 估）；键数上限低于契约
+	// 键数会按字母序静默截掉 triggered/trustFormed/trustReport，破坏
+	// qualityDecision 契约。放宽到 40。
+	maxSummaryObjectKeys = 40
 	// 题库环节小计（resultSummary.customQuiz.items[].{questionId,title,
 	// verdict,reason}）占据第 4 层，字段值在第 4 层被脱敏；深度预算 4 会让
 	// 这些字段整体变成 "[truncated]"，前端逐题展示契约失效。放宽到 5——
-	// 诊断内容仍受字符串 500 / 数组 20 / 键数 32 的界约束。
+	// 诊断内容仍受字符串 500 / 数组 20 / 键数 40 的界约束。
 	maxSummaryDepth = 5
 )
 

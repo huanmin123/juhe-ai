@@ -1039,7 +1039,9 @@ function qualityPolicyPatch(policy: ModelQualityPolicy, input: ModelQualityPolic
 function qualitySchedulePatch(schedule: ModelQualitySchedule, input: ModelQualityScheduleMutationInput): ModelQualitySchedulePatchInput {
   const patch: ModelQualitySchedulePatchInput = { expectedRevision: input.expectedRevision ?? schedule.revision }
   if (schedule.model !== input.model) patch.model = input.model
-  if (schedule.intervalMinutes !== input.intervalMinutes) patch.intervalMinutes = input.intervalMinutes
+  if (schedule.activeIntervalMinutes !== input.activeIntervalMinutes) patch.activeIntervalMinutes = input.activeIntervalMinutes
+  if (schedule.idleIntervalMinutes !== input.idleIntervalMinutes) patch.idleIntervalMinutes = input.idleIntervalMinutes
+  if (schedule.penaltyFailureThreshold !== input.penaltyFailureThreshold) patch.penaltyFailureThreshold = input.penaltyFailureThreshold
   if (schedule.penaltyThreshold !== input.penaltyThreshold) patch.penaltyThreshold = input.penaltyThreshold
   if (schedule.penaltyAction !== input.penaltyAction) patch.penaltyAction = input.penaltyAction
   if (schedule.recoveryIntervalMinutes !== input.recoveryIntervalMinutes) patch.recoveryIntervalMinutes = input.recoveryIntervalMinutes

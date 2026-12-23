@@ -21,9 +21,9 @@ import (
 
 func w1OwnerBusinessRunNowDDL() []string {
 	return []string{
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER,authorization_instance_source_account_id TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT,health_check_supported_model_id TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1,availability_schedule_json TEXT,availability_schedule_gate INTEGER,schedulable INTEGER,fallback_enabled INTEGER,super_priority_enabled INTEGER,last_error_code TEXT,last_error_message TEXT,updated_at TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER,authorization_instance_source_account_id TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT,health_check_supported_model_id TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1,availability_schedule_json TEXT,availability_schedule_gate INTEGER,schedulable INTEGER,fallback_enabled INTEGER,super_priority_enabled INTEGER,last_error_code TEXT,last_error_message TEXT,updated_at TEXT,last_used_at TEXT)`,
 		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT)`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,active_interval_minutes INTEGER,idle_interval_minutes INTEGER,penalty_failure_threshold INTEGER,consecutive_failures INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT)`,
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT)`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,config_source TEXT,config_source_id TEXT,policy_revision INTEGER,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_model TEXT,account_config_revision INTEGER,before_status TEXT,after_status TEXT,fallback_was_enabled INTEGER,super_priority_was_enabled INTEGER,started_at TEXT,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,last_recovery_run_id TEXT,cleared_at TEXT,created_at TEXT,updated_at TEXT)`,
 	}
@@ -280,7 +280,7 @@ func w1OwnerSeedSchedule(t *testing.T, db *sql.DB, leaseOwner, leaseUntil string
 	// ::timestamptz 比较处报 invalid input syntax。
 	ownerArg := sql.NullString{String: leaseOwner, Valid: leaseOwner != ""}
 	untilArg := sql.NullString{String: leaseUntil, Valid: leaseUntil != ""}
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,updated_at) VALUES ('sch',1,'sys','acct','gpt-6-luna',30,70,'fallback',10,'[]', 1,?,?,?,NULL,NULL,NULL,'')`, now.Add(-time.Minute).Format(time.RFC3339Nano), ownerArg, untilArg); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,updated_at) VALUES ('sch',1,'sys','acct','gpt-6-luna',30,30,2,0,70,'fallback',10,'[]', 1,?,?,?,NULL,NULL,NULL,'')`, now.Add(-time.Minute).Format(time.RFC3339Nano), ownerArg, untilArg); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -377,7 +377,7 @@ func TestW1BusinessSchedulerFaultEdges(t *testing.T) {
 		defer store.db.Close()
 		w1OwnerSeedSchedule(t, db, "owner", time.Now().UTC().Add(5*time.Minute).Format(time.RFC3339Nano))
 		source := &BusinessSchedulerSource{Business: db, Store: store, OwnerID: "owner"}
-		payload := ScheduledPayload{OwnerID: "owner", ScheduleID: "sch", ScheduleRevision: 1, IntervalMinutes: 5}
+		payload := ScheduledPayload{OwnerID: "owner", ScheduleID: "sch", ScheduleRevision: 1, ActiveIntervalMinutes: 5, IdleIntervalMinutes: 5, PenaltyFailureThreshold: 2}
 		if err := source.CompleteScheduled(ctx, payload, RunResult{RunID: "run-1", Status: "bogus"}); err != nil {
 			t.Fatalf("invalid completion status should be failed, err=%v", err)
 		}
@@ -405,11 +405,11 @@ func TestW1BusinessSchedulerFaultEdges(t *testing.T) {
 			t.Fatalf("recovery lease query error=%v", err)
 		}
 		fp.disarm()
-		if err := source.CompleteRunNow(ctx, "", 0, true, 0, "", "", time.Time{}); err == nil || !strings.Contains(err.Error(), "completion input is invalid") {
+		if err := source.CompleteRunNow(ctx, "", 0, true, 0, 0, ScheduleRunNowSettlement{Class: scheduleCountUnchanged, Next: 0}, "", "", time.Time{}, ""); err == nil || !strings.Contains(err.Error(), "completion input is invalid") {
 			t.Fatalf("run-now completion invalid err=%v", err)
 		}
-		fp.arm("UPDATE model_quality_schedules SET last_run_id")
-		if err := source.CompleteRunNow(ctx, "sch", 1, true, 5, "run-2", "bogus", now); err == nil || !strings.Contains(err.Error(), "complete J3b run-now schedule") || !strings.Contains(err.Error(), "w14m") {
+		fp.arm("UPDATE model_quality_schedules mqs SET last_run_id")
+		if err := source.CompleteRunNow(ctx, "sch", 1, true, 5, 5, ScheduleRunNowSettlement{Class: scheduleCountUnchanged, Next: 0}, "run-2", "bogus", now, "owner#runnow-w1"); err == nil || !strings.Contains(err.Error(), "complete J3b run-now schedule") || !strings.Contains(err.Error(), "w14m") {
 			t.Fatalf("run-now completion storage error=%v", err)
 		}
 		fp.disarm()
@@ -462,7 +462,7 @@ func TestW1HTTPRunNowFaultEdges(t *testing.T) {
 		if _, err := db.Exec(`UPDATE accounts SET system_account_id='sys-1' WHERE id='acct'`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at) VALUES ('sch',1,'sys-1','acct','gpt-6-luna',30,70,'fallback',10, 1,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at) VALUES ('sch',1,'sys-1','acct','gpt-6-luna',30,30,2,0,70,'fallback',10, 1,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
 		response = request(handler, "/quality-schedules/sch/run-now?systemAccountId=sys-1", `{"revision":0}`)
@@ -489,7 +489,7 @@ func TestW1HTTPRunNowFaultEdges(t *testing.T) {
 		if _, err := db.Exec(`UPDATE accounts SET system_account_id='sys-1' WHERE id='acct'`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at) VALUES ('sch',1,'sys-1','acct','gpt-6-luna',30,70,'fallback',10, 1,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at) VALUES ('sch',1,'sys-1','acct','gpt-6-luna',30,30,2,0,70,'fallback',10, 1,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
 		handle, acquired, _ := handler.RunNow.Active.TryStart(context.Background(), scheduleRunNowTargetKey("acct"), modelcheckactive.Summary{RunID: "existing", TargetID: "acct", Model: "gpt-6-luna"})

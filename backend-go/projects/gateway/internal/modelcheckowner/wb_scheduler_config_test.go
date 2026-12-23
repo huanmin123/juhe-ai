@@ -10,7 +10,7 @@ import (
 )
 
 func wbScheduledPayload() ScheduledPayload {
-	return ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "openai", Threshold: 70, PenaltyAction: "quality_isolate", ConfigRevision: "cfg-1", DispatchRevision: 1, SourceConfigRevision: "src-1", SourceDispatchRevision: 1, PolicyRevision: "7", IdentityKey: "sys:acct:model", OwnerID: "wb-owner", ScheduleID: "sch-1", ScheduleRevision: 3, IntervalMinutes: 60}
+	return ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "openai", Threshold: 70, PenaltyAction: "quality_isolate", ConfigRevision: "cfg-1", DispatchRevision: 1, SourceConfigRevision: "src-1", SourceDispatchRevision: 1, PolicyRevision: "7", IdentityKey: "sys:acct:model", OwnerID: "wb-owner", ScheduleID: "sch-1", ScheduleRevision: 3, ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, ConsecutiveFailuresBefore: 0}
 }
 
 // SchedulerRunExecutor 契约：定时任务必须带完成回调；恢复任务必须带

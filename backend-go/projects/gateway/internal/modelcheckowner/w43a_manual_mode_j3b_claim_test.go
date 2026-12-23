@@ -28,10 +28,10 @@ func TestW43AJ3bScheduledClaimExcludesManualModeAccounts(t *testing.T) {
 	}
 	seedSchedulerHealthSupport(t, db, "acct-off")
 	dueAt := now.Add(-time.Minute).Format(time.RFC3339Nano)
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-on',3,'sys','acct-on','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'','[]')`), dueAt); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-on',3,'sys','acct-on','gpt-5.6-sol',60,60,2,0,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'','[]')`), dueAt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-off',3,'sys','acct-off','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'','[]')`), dueAt); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-off',3,'sys','acct-off','gpt-5.6-sol',60,60,2,0,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'','[]')`), dueAt); err != nil {
 		t.Fatal(err)
 	}
 	store := schedulerStoreFixture(t)

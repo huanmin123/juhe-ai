@@ -840,24 +840,29 @@ $$`,
       system_account_id text NOT NULL,
       account_id text NOT NULL,
       model text NOT NULL,
-      interval_minutes integer NOT NULL DEFAULT 60 CHECK (interval_minutes BETWEEN 1 AND 10080),
-      penalty_threshold integer NOT NULL DEFAULT 70 CHECK (penalty_threshold BETWEEN 40 AND 100),
-      penalty_action text NOT NULL DEFAULT 'fallback' CHECK (penalty_action IN ('disable', 'fallback', 'quality_isolate')),
-      recovery_interval_minutes integer NOT NULL DEFAULT 10 CHECK (recovery_interval_minutes BETWEEN 10 AND 10080),
-      enabled integer NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-      revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1),
-      next_run_at text NOT NULL,
-      last_run_id text,
-      last_run_at text,
-      last_run_status text CHECK (last_run_status IS NULL OR last_run_status IN ('completed', 'failed', 'canceled')),
-      lease_owner text,
-      lease_until text,
-      created_at text NOT NULL,
-      updated_at text NOT NULL,
-      FOREIGN KEY (system_account_id) REFERENCES system_accounts(id) ON DELETE CASCADE,
-      FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
-      UNIQUE (system_account_id, account_id)
-    )`,
+	      interval_minutes integer NOT NULL DEFAULT 60 CHECK (interval_minutes BETWEEN 1 AND 10080),
+	      active_interval_minutes integer CHECK (active_interval_minutes BETWEEN 5 AND 10080),
+	      idle_interval_minutes integer CHECK (idle_interval_minutes BETWEEN 5 AND 10080),
+	      penalty_failure_threshold integer CHECK (penalty_failure_threshold BETWEEN 1 AND 5),
+	      consecutive_failures integer CHECK (consecutive_failures >= 0),
+	      penalty_threshold integer NOT NULL DEFAULT 70 CHECK (penalty_threshold BETWEEN 40 AND 100),
+	      penalty_action text NOT NULL DEFAULT 'fallback' CHECK (penalty_action IN ('disable', 'fallback', 'quality_isolate')),
+	      recovery_interval_minutes integer NOT NULL DEFAULT 10 CHECK (recovery_interval_minutes BETWEEN 10 AND 10080),
+	      enabled integer NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+	      revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1),
+	      next_run_at text NOT NULL,
+	      last_run_id text,
+	      last_run_at text,
+	      last_run_status text CHECK (last_run_status IS NULL OR last_run_status IN ('completed', 'failed', 'canceled')),
+	      lease_owner text,
+	      lease_until text,
+	      created_at text NOT NULL,
+	      updated_at text NOT NULL,
+	      FOREIGN KEY (system_account_id) REFERENCES system_accounts(id) ON DELETE CASCADE,
+	      FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+	      UNIQUE (system_account_id, account_id),
+	      CONSTRAINT model_quality_schedules_interval_tiers_check CHECK (idle_interval_minutes >= active_interval_minutes)
+	    )`,
 	},
 	{
 		SchemaName: "juhe_business",
@@ -2882,6 +2887,95 @@ BEGIN
         AND c.conname = 'model_quality_schedules_interval_minutes_range_check'
     ) THEN
       EXECUTE 'ALTER TABLE juhe_business.model_quality_schedules ADD CONSTRAINT model_quality_schedules_interval_minutes_range_check CHECK (interval_minutes BETWEEN 1 AND 10080)';
+    END IF;
+  END IF;
+END
+$$`,
+	},
+	{
+		// 定时检查两档间隔与连续不达标处罚批（revision 53，模型质量定时检查与
+		// 处罚恢复设计 §6.1）：四条可空无默认加列。两档间隔存储层 CHECK 取
+		// 5..10080，与管理面校验下限对齐（存量原间隔不足 5 的行由 revision 53
+		// 回填 GREATEST(interval_minutes, 5) 抬到 5）；旧列 interval_minutes
+		// 本发布批次保留不读不写。
+		SchemaName: "juhe_business",
+		Source:     "model-quality-schedule-tiered-interval-pg-columns",
+		SQL:        `ALTER TABLE model_quality_schedules ADD COLUMN IF NOT EXISTS active_interval_minutes integer`,
+	},
+	{
+		SchemaName: "juhe_business",
+		Source:     "model-quality-schedule-tiered-interval-pg-columns",
+		SQL:        `ALTER TABLE model_quality_schedules ADD COLUMN IF NOT EXISTS idle_interval_minutes integer`,
+	},
+	{
+		SchemaName: "juhe_business",
+		Source:     "model-quality-schedule-tiered-interval-pg-columns",
+		SQL:        `ALTER TABLE model_quality_schedules ADD COLUMN IF NOT EXISTS penalty_failure_threshold integer`,
+	},
+	{
+		SchemaName: "juhe_business",
+		Source:     "model-quality-schedule-tiered-interval-pg-columns",
+		SQL:        `ALTER TABLE model_quality_schedules ADD COLUMN IF NOT EXISTS consecutive_failures integer`,
+	},
+	{
+		// 本批（revision 53）上方四条新列的五个具名 CHECK 幂等补挂（表级 idle >= active 须显式命名；
+		// 列级四条的具名与 PG 内联 CHECK 自动名同文，保证 fresh 与迁移库
+		// pg_constraint conname / pg_get_constraintdef 一致）。CHECK 对 NULL
+		// 恒通过，先于 revision 53 步骤的回填执行不拦存量行。
+		SchemaName: "juhe_business",
+		Source:     "model-quality-schedule-tiered-interval-pg-checks",
+		SQL: `DO $$
+BEGIN
+  IF to_regclass('juhe_business.model_quality_schedules') IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint AS c
+      JOIN pg_class AS relation ON relation.oid = c.conrelid
+      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+      WHERE namespace.nspname = 'juhe_business'
+        AND relation.relname = 'model_quality_schedules'
+        AND c.conname = 'model_quality_schedules_active_interval_minutes_check'
+    ) THEN
+      EXECUTE 'ALTER TABLE juhe_business.model_quality_schedules ADD CONSTRAINT model_quality_schedules_active_interval_minutes_check CHECK (active_interval_minutes BETWEEN 5 AND 10080)';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint AS c
+      JOIN pg_class AS relation ON relation.oid = c.conrelid
+      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+      WHERE namespace.nspname = 'juhe_business'
+        AND relation.relname = 'model_quality_schedules'
+        AND c.conname = 'model_quality_schedules_idle_interval_minutes_check'
+    ) THEN
+      EXECUTE 'ALTER TABLE juhe_business.model_quality_schedules ADD CONSTRAINT model_quality_schedules_idle_interval_minutes_check CHECK (idle_interval_minutes BETWEEN 5 AND 10080)';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint AS c
+      JOIN pg_class AS relation ON relation.oid = c.conrelid
+      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+      WHERE namespace.nspname = 'juhe_business'
+        AND relation.relname = 'model_quality_schedules'
+        AND c.conname = 'model_quality_schedules_penalty_failure_threshold_check'
+    ) THEN
+      EXECUTE 'ALTER TABLE juhe_business.model_quality_schedules ADD CONSTRAINT model_quality_schedules_penalty_failure_threshold_check CHECK (penalty_failure_threshold BETWEEN 1 AND 5)';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint AS c
+      JOIN pg_class AS relation ON relation.oid = c.conrelid
+      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+      WHERE namespace.nspname = 'juhe_business'
+        AND relation.relname = 'model_quality_schedules'
+        AND c.conname = 'model_quality_schedules_consecutive_failures_check'
+    ) THEN
+      EXECUTE 'ALTER TABLE juhe_business.model_quality_schedules ADD CONSTRAINT model_quality_schedules_consecutive_failures_check CHECK (consecutive_failures >= 0)';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint AS c
+      JOIN pg_class AS relation ON relation.oid = c.conrelid
+      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+      WHERE namespace.nspname = 'juhe_business'
+        AND relation.relname = 'model_quality_schedules'
+        AND c.conname = 'model_quality_schedules_interval_tiers_check'
+    ) THEN
+      EXECUTE 'ALTER TABLE juhe_business.model_quality_schedules ADD CONSTRAINT model_quality_schedules_interval_tiers_check CHECK (idle_interval_minutes >= active_interval_minutes)';
     END IF;
   END IF;
 END

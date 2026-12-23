@@ -250,7 +250,16 @@ const ArchitectureVersion = "go-projects-v1"
 // 任一 vendor 目标失败即整体 failed、跨池排除——用户已确认该语义）。
 // Destructive+RequiredBeforeStartup，必须停写窗口执行并先完成全量备份；旧
 // 二进制删列后撞 contracts v37 列清单 fail-fast。
-const SchemaRevision int64 = 52
+//
+// v38 (revision 53)：定时检查两档间隔与连续不达标处罚批（计划-
+// 20261222T100413130Z，D-052）——model_quality_schedules 读写面切换为
+// active_interval_minutes / idle_interval_minutes / penalty_failure_threshold
+// / consecutive_failures 四列（接口 intervalMinutes 同批删除）；旧列
+// interval_minutes 本发布批次保留不读不写（清单移除），下一发布批次由破坏
+// 相删除并为新列补 NOT NULL（D-060）。非破坏性回填步骤
+// model-quality-schedule-tiered-interval（TargetPrimary，ImplVersion=1），
+// 无 Destructive / RequiredBeforeStartup。
+const SchemaRevision int64 = 53
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

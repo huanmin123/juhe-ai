@@ -125,7 +125,8 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 			last_error_code text,
 			last_error_message text,
 			background_probe_enabled int NOT NULL DEFAULT 1,
-			updated_at text)`,
+			updated_at text,
+			last_used_at text)`,
 		`CREATE TABLE juhe_business.account_supported_models (
 			account_id text,
 			id text,
@@ -137,7 +138,10 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 			system_account_id text,
 			account_id text,
 			model text,
-			interval_minutes int,
+			active_interval_minutes int,
+			idle_interval_minutes int,
+			penalty_failure_threshold int,
+			consecutive_failures int,
 			penalty_threshold int,
 			penalty_action text,
 			recovery_interval_minutes int,
@@ -186,8 +190,8 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 func w15bScheduleRow(t *testing.T, db *sql.DB, id, accountID, nextRunAt string, enabled int) {
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO juhe_business.model_quality_schedules
-		(id, revision, system_account_id, account_id, model, interval_minutes, penalty_threshold, penalty_action, recovery_interval_minutes, enabled, next_run_at, updated_at)
-		VALUES ($1, 1, 'sys-w15b', $2, 'gpt-w15b', 10, 70, 'quality_isolate', 10, $3, $4, $5)`,
+		(id, revision, system_account_id, account_id, model, active_interval_minutes, idle_interval_minutes, penalty_failure_threshold, consecutive_failures, penalty_threshold, penalty_action, recovery_interval_minutes, enabled, next_run_at, updated_at)
+		VALUES ($1, 1, 'sys-w15b', $2, 'gpt-w15b', 10, 10, 2, 0, 70, 'quality_isolate', 10, $3, $4, $5)`,
 		id, accountID, enabled, nextRunAt, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		t.Fatalf("种子计划行失败: %v", err)

@@ -1958,7 +1958,9 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 
 	// 模型质量策略 / 计划 / 隔离样本（revision 49 起两表无 profile /
 	// timeout_penalty_enabled 列：档位与超时处罚开关退役，执行集只剩
-	// standard 单档）。
+	// standard 单档；revision 53 起计划写两档间隔与连续不达标计数，造数
+	// 两档取同一值、次数阈值 2、计数 0，interval_minutes 旧列保留但运行时
+	// 不读不写）。
 	for _, owner := range []string{guard.adminID, CleanupIDPrefix + "user_admin"} {
 		if err := w.put(tx, "model_quality_policies", map[string]any{
 			"system_account_id": owner, "revision": 1,
@@ -1991,6 +1993,8 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		if err := w.put(tx, "model_quality_schedules", map[string]any{
 			"id": seed.id, "system_account_id": seed.owner, "account_id": seed.account,
 			"model": model, "interval_minutes": seed.interval,
+			"active_interval_minutes": seed.interval, "idle_interval_minutes": seed.interval,
+			"penalty_failure_threshold": 2, "consecutive_failures": 0,
 			"penalty_threshold": 70, "penalty_action": "fallback",
 			"recovery_interval_minutes": 30, "enabled": seed.enabled, "revision": 1,
 			"next_run_at": w.at(1 * time.Hour), "last_run_id": CleanupIDPrefix + "quality_run_" + seed.status,

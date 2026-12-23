@@ -833,7 +833,7 @@ func (r *qbCapturingRunner) Run(_ context.Context, request RunRequest) (RunResul
 // TestQBSchedulerExecutorFreezesCustomQuestionIds：payload 的题库字段按不可
 // 变契约进入执行请求（scheduled 与 recovery 共用同一字段拷贝）。
 func TestQBSchedulerExecutorFreezesCustomQuestionIds(t *testing.T) {
-	payloadJSON := `{"systemAccountId":"sys","actorSystemAccountId":"sys","targetType":"account","targetId":"acct","model":"gpt-5.6-sol","profile":"quick","providerCode":"openai","threshold":70,"penaltyAction":"fallback","configRevision":"3","dispatchRevision":6,"sourceConfigRevision":"3","sourceDispatchRevision":6,"policyRevision":"2","probeSetVersion":"p1","identityKey":"k","scheduleId":"sch","ownerId":"gateway-1","scheduleRevision":3,"intervalMinutes":60,"customQuestionIds":["q1","q2"]}`
+	payloadJSON := `{"systemAccountId":"sys","actorSystemAccountId":"sys","targetType":"account","targetId":"acct","model":"gpt-5.6-sol","profile":"quick","providerCode":"openai","threshold":70,"penaltyAction":"fallback","configRevision":"3","dispatchRevision":6,"sourceConfigRevision":"3","sourceDispatchRevision":6,"policyRevision":"2","probeSetVersion":"p1","identityKey":"k","scheduleId":"sch","ownerId":"gateway-1","scheduleRevision":3,"activeIntervalMinutes":60,"idleIntervalMinutes":60,"penaltyFailureThreshold":2,"consecutiveFailuresBefore":0,"customQuestionIds":["q1","q2"]}`
 	for _, kind := range []SchedulerKind{SchedulerScheduled, SchedulerQualityRecovery} {
 		payload := payloadJSON
 		if kind == SchedulerQualityRecovery {

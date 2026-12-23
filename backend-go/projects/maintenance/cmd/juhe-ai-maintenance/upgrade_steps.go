@@ -96,6 +96,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/groupspolicymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/keyipmigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/poolhealthretirement"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/qualityscheduletieredinterval"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/upgradepipeline"
 )
@@ -4532,6 +4533,57 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 				}
 				defer db.Close()
 				return poolhealthretirement.Rev52Verify(ctx, db)
+			},
+		},
+		{
+			// 定时检查两档间隔与连续不达标处罚批（PLAN-20261222T100413130Z，
+			// 模型质量定时检查与处罚恢复设计 §6.1、D-052）：model_quality_
+			// schedules 四条可空无默认加列（两档间隔 / 处罚次数阈值 / 连续
+			// 不达标计数）与五个具名 CHECK。纯加法 + 回填：不删列、不改类型，
+			// 回填只改未回填行且两档取 GREATEST(interval_minutes, 5)（原间隔
+			// 不足 5 的存量抬到 5，存储层 CHECK 5..10080 与管理面下限对齐），
+			// 失败整体回滚可重跑——故不标 Destructive / RequiredBeforeStartup（先例
+			// revision 40 的在线幂等加法口径）；旧二进制对新列写 NULL 由新
+			// 二进制计划领取侧失败暴露，发布口径为停写窗口，不靠步骤标记
+			// 强制。Satisfied 在表或四列缺席时返回未满足而不报错（计划期求值
+			// 先于加法相，库还是 N-1 形状，报错会让 --dry-run 都过不了）；
+			// 与 Verify 同源：四列 + 五 CHECK 在位且无 NULL 行。fresh 建表即
+			// 目标形状，Satisfied 即真（adopt）。interval_minutes 本发布批次
+			// 保留不读不写，下一发布批次由破坏相删除（D-060）。
+			Revision: qualityscheduletieredinterval.Revision53, ID: qualityscheduletieredinterval.StepID53,
+			Title:       qualityscheduletieredinterval.StepTitle53,
+			Target:      upgradepipeline.TargetPrimary,
+			ImplVersion: qualityscheduletieredinterval.ImplVersion,
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return false, err
+				}
+				defer db.Close()
+				return qualityscheduletieredinterval.Rev53Satisfied(ctx, db)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return nil, err
+				}
+				defer db.Close()
+				result, applyErr := qualityscheduletieredinterval.Rev53Apply(ctx, db)
+				detail := upgradepipeline.Detail(result.Detail())
+				if applyErr != nil {
+					return detail, applyErr
+				}
+				fmt.Fprintf(os.Stderr, "revision 53 定时检查两档间隔与连续不达标处罚：四列与五个 CHECK 已在位，回填 %d 行（其中原间隔不足 5 共 %d 行，抬到 5 分钟）\n",
+					result.BackfilledRows, result.LegacyIntervalBelow5)
+				return detail, nil
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				return qualityscheduletieredinterval.Rev53Verify(ctx, db)
 			},
 		},
 	}

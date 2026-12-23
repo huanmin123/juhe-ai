@@ -61,7 +61,7 @@ func (s *wbAccountOptionsStub) ModelCheckOptions() ModelCheckOptions {
 // PATCH /quality-schedules/{id} 契约：空 ID 404、请求体无效 400、
 // 质量错误按冲突/不存在/参数错误映射 409/404/400。
 func TestWBHTTPPatchQualityScheduleRouteMapsErrorSemantics(t *testing.T) {
-	validBody := strings.NewReader(`{"expectedRevision":1,"intervalMinutes":60}`)
+	validBody := strings.NewReader(`{"expectedRevision":1,"activeIntervalMinutes":60,"idleIntervalMinutes":60,"penaltyFailureThreshold":2}`)
 	cases := []struct {
 		name   string
 		path   string
@@ -70,12 +70,12 @@ func TestWBHTTPPatchQualityScheduleRouteMapsErrorSemantics(t *testing.T) {
 		status int
 		need   string
 	}{
-		{name: "success", path: "/quality-schedules/sch-1", body: `{"expectedRevision":1,"intervalMinutes":60}`, stub: wbQualityStub{patched: QualityScheduleView{ID: "sch-1"}}, status: http.StatusOK, need: `"id":"sch-1"`},
+		{name: "success", path: "/quality-schedules/sch-1", body: `{"expectedRevision":1,"activeIntervalMinutes":60,"idleIntervalMinutes":60,"penaltyFailureThreshold":2}`, stub: wbQualityStub{patched: QualityScheduleView{ID: "sch-1"}}, status: http.StatusOK, need: `"id":"sch-1"`},
 		{name: "empty id", path: "/quality-schedules/", body: `{}`, status: http.StatusNotFound},
 		{name: "invalid body", path: "/quality-schedules/sch-1", body: `{"unexpected":true}`, status: http.StatusBadRequest},
 		{name: "conflict", path: "/quality-schedules/sch-1", body: `{"expectedRevision":1}`, stub: wbQualityStub{patchErr: errors.New("定时检查配置已被其他操作修改")}, status: http.StatusConflict, need: "已被其他操作修改"},
 		{name: "missing schedule", path: "/quality-schedules/sch-1", body: `{"expectedRevision":1}`, stub: wbQualityStub{patchErr: errors.New("定时检查配置不存在")}, status: http.StatusNotFound, need: "不存在"},
-		{name: "invalid values", path: "/quality-schedules/sch-1", body: `{"expectedRevision":1,"intervalMinutes":0}`, stub: wbQualityStub{patchErr: errors.New("定时检查间隔必须是 1 到 10080 的整数分钟")}, status: http.StatusBadRequest, need: "1 到 10080"},
+		{name: "invalid values", path: "/quality-schedules/sch-1", body: `{"expectedRevision":1,"activeIntervalMinutes":0}`, stub: wbQualityStub{patchErr: errors.New("活跃检查间隔必须是 5 到 10080 的整数分钟")}, status: http.StatusBadRequest, need: "5 到 10080"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

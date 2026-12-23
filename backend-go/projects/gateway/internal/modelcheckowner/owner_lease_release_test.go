@@ -72,10 +72,10 @@ func TestBusinessSchedulerClaimsUnifiedLeasePerRow(t *testing.T) {
 		}
 	}
 	past := now.Add(-time.Minute).Format(time.RFC3339Nano)
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-quiz',3,'sys','acct-quiz','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'','["mcq-q1","mcq-q2","mcq-q3"]')`), past); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-quiz',3,'sys','acct-quiz','gpt-5.6-sol',60,60,2,0,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'','["mcq-q1","mcq-q2","mcq-q3"]')`), past); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-plain',3,'sys','acct-plain','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL)`), past); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch-plain',3,'sys','acct-plain','gpt-5.6-sol',60,60,2,0,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL)`), past); err != nil {
 		t.Fatal(err)
 	}
 	store := schedulerStoreFixture(t)
@@ -219,7 +219,7 @@ func TestOwnerFencedReleaseScheduleLease(t *testing.T) {
 		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',4,NULL,NULL,'active',NULL) ON CONFLICT (id) DO NOTHING`)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch',3,'sys','acct','gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL) ON CONFLICT (id) DO NOTHING`), seededNextRun); err != nil {
+		if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch',3,'sys','acct','gpt-5.6-sol',60,60,2,0,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL) ON CONFLICT (id) DO NOTHING`), seededNextRun); err != nil {
 			t.Fatal(err)
 		}
 	}

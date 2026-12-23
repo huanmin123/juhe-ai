@@ -2,13 +2,13 @@
 
 > 生产形态是 [部署指南](../部署指南.md) 的 Docker Compose；本页只说明**不用 Docker、直接在 Linux 上跑三个 Go 二进制**时的差异与等价操作。通用步骤（构建、配置、验证、升级、备份）以部署指南为准。
 
-目标版本和迁移前置条件见[部署指南 §9.2](../部署指南.md)。升级至 revision 52 时，从 49 连续执行 50、51、52，停写后先做全量整库备份并核验可读。按相同步骤核对池成员、触发器及告警，回滚须恢复整库、旧二进制和对应告警规则。
+目标版本和迁移前置条件见[部署指南 §9.2](../部署指南.md)。当前目标为 revision 53（`v1.1.0`，[D-053](../../decisions/D-053-版本与发布规约semver与两版滚动窗口.md)）：从 52（`v1.0.0`）升级时待执行项仅 53（非破坏性回填，随 `upgrade` 自动执行；默认零备份放行，但升级后旧二进制不可启动，需要升级前恢复点时显式全量备份）。更早批次的迁移路径已按两版滚动窗口移除，见 git 历史。
 
 升级前停写，停止旧 jobs 并等待在途任务退出。按[备份范围](../../decisions/D-006-升级备份范围.md)核对恢复目标。核心业务备份不包含用量与统计。若回退时也要恢复这些历史，需经授权在停写窗口单独完成并核验包含历史的全量备份。
 
 先执行新版 `juhe-ai-maintenance upgrade`（默认 `--phase=all`），确认 `schema_revision` 和 `min_readable_binary_revision` 均为目标版本。先启动新版 jobs，再启动新版 gateway。即使只执行 `--phase=expand` 也不得混跑旧 jobs。已软删且满一个月的账户从新版任务首轮起分批清除凭据和运行配置。核对成功数、失败目标和待清敏数量，旧消息只应移除任务标记。清敏后无法从当前库恢复凭据。优先向前修复。如需回退数据库，停写后按恢复范围使用升级前备份，并保持旧 jobs 停止，直到可部署遵循 T344 的版本。旧 jobs 会再次按旧规则清除历史，恢复备份无法阻止这种行为。
 
-跨 revision 45 的库必须先完成 `accounts-vendor-code-drop`，再启用新版二进制。跨 revision 43 时，`upgrade` 后、启动 gateway/jobs 前必须执行 `backfill-usage-scope-prefix --stop-write-confirmed`。其余适用的前置条件见[单机升级门禁](../../../docker/single-server/README.md)。
+其余适用的前置条件见[单机升级门禁](../../../docker/single-server/README.md)。
 
 ## 1. 适用与边界
 
@@ -96,85 +96,26 @@ set -a && . ./.env && set +a
 systemctl start juhe-ai-gateway juhe-ai-jobs
 ```
 
-已有库升级：
+已有库升级（当前路径 52 → 53；更早批次见 git 历史）：
 
 ```sh
-# revision 37 前置（停写前紧贴执行；只读，仅写 manifest）：账户连接器 dry-run。
-# 要求库已在 revision 36——低于 36 时必须先把 revision 27-36 作为独立窗口完成并
-# 验证到 36，不得与 revision 37 同窗口叠加。连续两次 manifest 应字节一致。
-/opt/juhe-ai/bin/juhe-ai-maintenance migrate-account-connector --dry-run \
-  --manifest-out /opt/juhe-ai/data/account-connector-$(date +%Y%m%d-%H%M).json \
-  --dsn "$JUHE_AI_POSTGRES_URL" </dev/null
-# blockingCount>0 时按 items 逐项决策（map_to/set_prefix/add_exact_anchor/discard/
-# keep_existing/replace_target），处置完再停写；停写前发生账户/目录配置写必须重跑。
-# exit 3 = 库已是新形状（典型为上次 Apply 后账本/schema_state 未推进的中断）：
-# 账本 revision 37 为 none/applied 时跳过 manifest，直接 upgrade 由 Satisfied 判定
-# adopt；账本仍为 running（Apply 后 Verify 未收尾）时先修复数据契约违规，不得跳过。
 systemctl stop juhe-ai-gateway juhe-ai-jobs
-# 备份并验证可恢复（pg_dump -Fc + pg_restore -l）
-# revision 22 可选只读盘点：核对 needsReview/queueOverflow/imageLane 后再 upgrade；
-# --global-max 必须与旧 gateway 实际运行的 JUHE_AI_CONCURRENCY_GLOBAL_MAX（1-50000）一致。
-# revision 23 会在同一 upgrade 停写窗口 DROP usage shard 目录四表（不可逆）；
-# 执行前用 psql 记录四表 count(*) 并确认备份可恢复。
-# revision 25 会在同一窗口把旧分组 clientIpConcurrencyLimit 迁到可达 API Key 并单键化
-# 分组策略；多个不同旧值默认阻断，先跑只读盘点核对 conflicts/needsReview。
-# revision 26 为 models.media_pricing_json 加法列；revision 27 把两个 endpoint_mode
-# CHECK 词表扩到 27 值（纯 DDL）；revision 28 为授权接收方确认与来源治理（随后被
-# revision 31 整体退役），RequiredBeforeStartup=true，必须停写 + 可恢复备份并执行
-# 数据回填，不能靠 --phase=expand 跳过；revision 29 为向量/重排独立能力域批
-# （capability-domain-vector-rerank：accounts.capability_domain CHECK 四值→六值 +
-# 阶段记录 ruleVersion 1→2 升级与存量账户推导 v2 重推导）；revision 30 为五域
-# 上游接口能力声明退役（capability-domain-declaration-retirement，凭据键与五域
-# 连接行清洗）；revision 31 为授权大简化（authz-claim-simplification：单事务 DROP
-# 四张退役表 + 29 条退役列 + 状态收敛为 7 值词表 + quota binding 清零，DROP 不可回滚）。
-# revision 28/29/30/31/32/33/37 均 RequiredBeforeStartup=true。
-# revision 32 为授权团队历史成员退役（Destructive：删 removed 行 + DROP 两列）；
-# revision 33 为归还退役（Destructive：returned 归并 paused + DROP 归还两列 +
-# ADD grantee_paused_at）；revision 34/35/36 为视频集工作台加法表/列；
-# revision 37 为账户连接器与自由模型名改造（单事务九步：八步交换 + 存量形状收敛；支持项 identity、
-# 映射/检查模型外键化、个人模型与 models.system_account_id 退役），必须带上面
-# dry-run 产出的 --manifest-in，Preflight 在写账本前复算差异哈希。
-# revision 38 为账户协议身份最终收敛（type→account_type、protocol_code/version 与两张
-# 旧协议表退役；Destructive + RequiredBeforeStartup）。
-# revision 39 为 OAuth 账户退场与协议单选改造（account-type-dimension-retirement；
-# Destructive + RequiredBeforeStartup）：停写前用只读 SQL 确认三项计数全为 0——
-# accounts.account_type <> 'api_key'、OAuth 三列（oauth_type / oauth_refresh_token_present /
-# oauth_access_token_expires_at）任一残留、account_connections.connection_preset_code =
-# 'glm_coding_openai_v1'；upgrade 自身也会在写账本前做同一硬校验。本步骤删除账户类型列、
-# 类型索引/投影/触发器分支、三种 OAuth 用量快照 kind 与四个 oauthAccessTokenRefresh*
-# settings 键，并把 account_usage_snapshots.kind 收窄为 relay_balance；升级后旧 38
-# 二进制不可启动，回退 = 恢复停写备份 + 旧二进制。导入导出协议 v3 为破坏性变更。
-# 发布方式按库当前 revision 分流：
-#   库低于 revision 26 → 必须用 --phase=all（含 revision 25 启动前必需迁移；expand 会被 blocked）；
-#   库已在 26/27/28/29/30 且本批包含 revision 28-33/37/38/39 → 仍必须用 --phase=all 完成
-#   RequiredBeforeStartup 步骤，不存在仅靠 expand 的回滚窗口；revision 37 另要求库先到 36；
-#   库已在 37 或 38 时不再传 --manifest-in，revision 39 本身不需要 manifest。
-/opt/juhe-ai/bin/juhe-ai-maintenance migrate-group-policy --dry-run \
-  --manifest-out /opt/juhe-ai/data/group-policy-$(date +%Y%m%d-%H%M).json \
-  --global-max "${JUHE_AI_CONCURRENCY_GLOBAL_MAX:-5000}" \
+# 备份并验证可恢复（pg_dump -Fc + pg_restore -l）；本批默认零备份放行，
+# 需要升级前恢复点时先做全量整库备份。
+# 只读预演：核对待执行步骤应仅 revision 53
+/opt/juhe-ai/bin/juhe-ai-maintenance upgrade --dry-run \
   --dsn "$JUHE_AI_POSTGRES_URL" </dev/null
-/opt/juhe-ai/bin/juhe-ai-maintenance migrate-key-client-ip-limit --dry-run \
-  --manifest-out /opt/juhe-ai/data/key-client-ip-limit-$(date +%Y%m%d-%H%M).json \
-  --dsn "$JUHE_AI_POSTGRES_URL" </dev/null
-# 若迁移包含 revision 28 授权接收方确认与来源治理、revision 29 向量/重排独立能力域、
-# revision 30 五域声明退役、revision 31 授权大简化、revision 32/33 授权历史退役；
-# 均 RequiredBeforeStartup=true，必须用 --phase=all 停写执行，并先备份、
-# 核对 legacy source/grant 盘点（revision 31/32/33 DROP 前确认备份可恢复）。
-# revision 37 必须传停写前 dry-run 产出的 manifest。
 /opt/juhe-ai/bin/juhe-ai-maintenance upgrade --phase=all \
   --dsn "$JUHE_AI_POSTGRES_URL" --secret "$JUHE_AI_SECRET" \
-  --manifest-in /opt/juhe-ai/data/account-connector-<停写前文件名>.json \
   --stop-write-confirmed --backup-confirmed </dev/null
 
-# revision 26 存量 manual-override 媒体价换算：仅从 revision ≤25 升级时需要
-# （库已在 26 时跳过本段）
-/opt/juhe-ai/bin/juhe-ai-maintenance migrate-media-pricing --dry-run \
-  --manifest-out /opt/juhe-ai/data/media-pricing-$(date +%Y%m%d-%H%M).json \
-  --dsn "$JUHE_AI_POSTGRES_URL" </dev/null
+# 随窗幂等命令（库已推进时秒完；失败即修复后重跑，不得带病拉起）
+/opt/juhe-ai/bin/juhe-ai-maintenance backfill-usage-scope-prefix \
+  --stop-write-confirmed --dsn "$JUHE_AI_POSTGRES_URL" </dev/null
 /opt/juhe-ai/bin/juhe-ai-maintenance migrate-media-pricing \
-  --manifest-out /opt/juhe-ai/data/media-pricing-<上一步文件名>.json \
   --stop-write-confirmed --backup-confirmed \
   --dsn "$JUHE_AI_POSTGRES_URL" </dev/null
+
 /opt/juhe-ai/bin/juhe-ai-maintenance --ensure-schema --seed \
   --dsn "$JUHE_AI_POSTGRES_URL" --secret "$JUHE_AI_SECRET" </dev/null
 systemctl start juhe-ai-gateway juhe-ai-jobs
@@ -196,7 +137,7 @@ systemctl start juhe-ai-gateway juhe-ai-jobs
 
 ## 7. 升级门禁与回滚
 
-直跑不经过 `deploy.sh` 的定向备份分支，手工核对目标时也必须先确认 `print-destructive-targets` 成功。历史独立命令 `migrate-account-apikey-split` 在旧列仍存在时继承直绑代理，删列后仅沿用池绑定，不要求额外迁移。
+直跑不经过 `deploy.sh` 的定向备份分支，手工核对目标时也必须先确认 `print-destructive-targets` 成功。
 
 直跑环境的主探测确认协议也要求 gateway 与 jobs 同批切换。先停止旧 gateway 的新请求，确认新版 jobs 已能消费新旧两种格式，再开放新版 gateway 流量。回滚时先停止新版 gateway 投递，保留新版 jobs，确认 `account_health_probe_request_outbox.source_fence` 中含 `key_model_fence` 的待处理行已排空后再切回旧版本。无需新增表列。见[主探测确认约定](../../functions/AI账户主探测与Key模型短屏蔽修复设计.md)。
 

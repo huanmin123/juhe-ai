@@ -6,6 +6,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/directproxymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/poolhealthretirement"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/qualityscheduletieredinterval"
 )
 
 // 升级步骤注册表 golden（升级兼容与迁移账本设计 §7.4/§8）：钉死
@@ -64,6 +65,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{directproxymigration.Revision50, directproxymigration.StepID50, directproxymigration.ImplVersion},
 		{directproxymigration.Revision51, directproxymigration.StepID51, directproxymigration.ImplVersion},
 		{poolhealthretirement.Revision52, poolhealthretirement.StepID52, poolhealthretirement.ImplVersion},
+		{qualityscheduletieredinterval.Revision53, qualityscheduletieredinterval.StepID53, qualityscheduletieredinterval.ImplVersion},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))
@@ -244,6 +246,21 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 				if step.DestructiveTargets[i] != wantTarget {
 					t.Fatalf("revision 52 DestructiveTargets[%d] = %+v, want %+v", i, step.DestructiveTargets[i], wantTarget)
 				}
+			}
+		}
+		// revision 53 定时检查两档间隔与连续不达标处罚：纯加法 + 回填（不删
+		// 列、不改类型，回填只改未回填行且原间隔不足 5 抬到 5 可重跑），标
+		// Destructive/RequiredBeforeStartup 会迫使无谓停写与阻断旧二进制回滚
+		//——与 revision 40 在线幂等加法同口径不标。
+		if step.ID == qualityscheduletieredinterval.StepID53 {
+			if step.Destructive {
+				t.Fatal("revision 53 两档间隔批不应标记 destructive（加列可空 + 回填可重跑，非破坏性）")
+			}
+			if step.RequiredBeforeStartup {
+				t.Fatal("revision 53 两档间隔批不应标记 RequiredBeforeStartup（在线幂等加法 + 回填）")
+			}
+			if len(step.DestructiveTargets) != 0 {
+				t.Fatalf("revision 53 两档间隔批无 DROP 目标，got %d", len(step.DestructiveTargets))
 			}
 		}
 	}

@@ -39,7 +39,7 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 		return upgradeSteps(td.DSN, testSecret)
 	}
 
-	// 1) 空库 dry-run：blocked/3，pending 应为 21 步（注册表 33 步）。干跑在
+	// 1) 空库 dry-run：blocked/3，pending 应为 22 步（注册表 34 步）。干跑在
 	// bootstrap 之前求值，只有不依赖业务表存在的谓词在空库即为真，共 12 步
 	// fresh-adopt：rev6 merge 空库无行、rev10 studio 无遗留、rev11 退役监控
 	// 表不存在、rev12 无系统账户即满足、rev13 空库无 active+schedulable=0
@@ -64,19 +64,22 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 	// 同款），计为 pending；rev50/51 为代理池关系反转批的数据迁移与直连绑定
 	// 退役（2026-12-18 用户裁决），accounts 表 bootstrap 前缺席按未满足处理，
 	// 计为 pending；rev52 为独立池健康探测退役（2026-12-19 用户裁决），
-	// proxy_profiles 表 bootstrap 前缺席按未满足处理，计为 pending。
-	// revision 7 chat-account-only-binding 已
+	// proxy_profiles 表 bootstrap 前缺席按未满足处理，计为 pending；rev53 为
+	// 定时检查两档间隔与连续不达标处罚（PLAN-20261222T100413130Z），计划表
+	// bootstrap 前缺席按未满足处理（Satisfied 容忍列缺席不报错），计为
+	// pending。执行期建表内联四列与五个 CHECK 后 rev53 转为 satisfied 同样
+	// adopt。revision 7 chat-account-only-binding 已
 	// 随 AI 问答退役删除，revision 序列 6 后直接 8；43/44/46..48 为空号不入账本。
 	out := upgradepipeline.Run(context.Background(), newOpts(true, false, false), steps())
 	if out.ExitCode != upgradepipeline.ExitNeedsHuman || out.Report == nil || out.Report.Result != upgradepipeline.ResultBlocked {
 		t.Fatalf("dry-run 应 blocked/3，got code=%d result=%v", out.ExitCode, reportResult(out.Report))
 	}
-	if len(out.Report.Plan.Pending) != 21 {
+	if len(out.Report.Plan.Pending) != 22 {
 		pendingIDs := make([]string, 0, len(out.Report.Plan.Pending))
 		for _, step := range out.Report.Plan.Pending {
 			pendingIDs = append(pendingIDs, step.StepID)
 		}
-		t.Fatalf("空库 pending 步骤数 = %d, want 21（33 步中 12 步空库即 satisfied；含 rev31/33 授权治理、rev37/38 形状收敛、rev39 账户类型维度退役、rev40 协议面锁定、rev42 通用中转种子、rev45 账户 vendor 列退役、rev49 模型检测 8 列退役、rev50/51 代理池关系反转批与 rev52 独立池健康探测退役）：%v", len(out.Report.Plan.Pending), pendingIDs)
+		t.Fatalf("空库 pending 步骤数 = %d, want 22（34 步中 12 步空库即 satisfied；含 rev31/33 授权治理、rev37/38 形状收敛、rev39 账户类型维度退役、rev40 协议面锁定、rev42 通用中转种子、rev45 账户 vendor 列退役、rev49 模型检测 8 列退役、rev50/51 代理池关系反转批、rev52 独立池健康探测退役与 rev53 两档间隔批）：%v", len(out.Report.Plan.Pending), pendingIDs)
 	}
 
 	// 2) 缺确认：exit 2。
@@ -97,11 +100,11 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 			reportResult(out.Report), reportPostflightOK(out.Report), payload)
 	}
 
-	// 4) 账本：33 行全 applied（rev7 chat-account-only-binding 已随退役删除，
-	// 注册表 33 步，含 rev22 高并发分组退役、rev23 usage shard 目录退役、
+	// 4) 账本：34 行全 applied（rev7 chat-account-only-binding 已随退役删除，
+	// 注册表 34 步，含 rev22 高并发分组退役、rev23 usage shard 目录退役、
 	// rev25 单 IP 并发限制迁移、rev28..33 授权治理批、rev39 账户类型维度
 	// 退役、rev40 协议面锁定、rev41 账户协议单选、rev49 模型检测 8 列退役、
-	// rev50/51 代理池关系反转批与 rev52 独立池健康探测退役；
+	// rev50/51 代理池关系反转批、rev52 独立池健康探测退役与 rev53 两档间隔批；
 	// fresh-adopt 步骤由管线
 	// 补写 adopted 记账行，状态同为 applied）；schema_state 完成态 revision =
 	// SchemaRevision、min_readable = SchemaRevision（T254：中途投影只在非破坏
@@ -112,8 +115,8 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 		`SELECT count(*) FROM juhe_business.schema_migrations WHERE status = 'applied'`).Scan(&applied); err != nil {
 		t.Fatalf("读账本失败: %v", err)
 	}
-	if applied != 33 {
-		t.Fatalf("applied 行数 = %d, want 33", applied)
+	if applied != 34 {
+		t.Fatalf("applied 行数 = %d, want 34", applied)
 	}
 	var stateRevision, stateMinReadable int64
 	if err := db.QueryRowContext(context.Background(),

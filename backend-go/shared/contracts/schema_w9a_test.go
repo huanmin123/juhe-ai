@@ -75,7 +75,7 @@ func TestW9ABusinessSchemaContract(t *testing.T) {
 // TestW9ABusinessSchemaFrozenEntries freezes the contract version and a
 // set of load-bearing table entries that Gateway owners depend on.
 func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
-	if BusinessSchemaVersion != "business-postgres-gateway-v37" {
+	if BusinessSchemaVersion != "business-postgres-gateway-v38" {
 		t.Fatalf("schema version drifted: %q", BusinessSchemaVersion)
 	}
 	for _, table := range []string{
@@ -253,6 +253,22 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 		if retiredIndex == "idx_proxy_profiles_pool_health_due" {
 			t.Fatal("proxy_profiles retired index idx_proxy_profiles_pool_health_due must not stay in contract")
 		}
+	}
+	// v38 冻结（revision 53）：定时检查两档间隔与连续不达标处罚——
+	// model_quality_schedules 读写面切换为四新列；interval_minutes 本发布
+	// 批次在库保留（revision 53 回填的取值来源）但移出本清单（新二进制不读
+	// 不写，下一发布批次由破坏相删除，D-060）。
+	schedules := BusinessSchema["model_quality_schedules"]
+	for _, column := range []string{
+		"active_interval_minutes", "idle_interval_minutes",
+		"penalty_failure_threshold", "consecutive_failures",
+	} {
+		if !containsString(schedules.Columns, column) {
+			t.Fatalf("model_quality_schedules column %s missing from contract", column)
+		}
+	}
+	if containsString(schedules.Columns, "interval_minutes") {
+		t.Fatal("model_quality_schedules retired column interval_minutes must not stay in contract")
 	}
 	proxyPools := BusinessSchema["proxy_pools"]
 	if len(proxyPools.IndexDefinitions) != 1 || !proxyPools.IndexDefinitions[0].Unique ||

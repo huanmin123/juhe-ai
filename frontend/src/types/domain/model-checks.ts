@@ -89,7 +89,14 @@ export interface ModelQualitySchedule {
   accountName?: string
   providerCode?: string
   model: string
-  intervalMinutes: number
+  /** 活跃间隔：账户近期有真实网关流量时使用的检查间隔（整数分钟，5..10080） */
+  activeIntervalMinutes: number
+  /** 空闲间隔：其余时间使用的检查间隔（整数分钟，5..10080），不得小于活跃间隔 */
+  idleIntervalMinutes: number
+  /** 连续不达标处罚次数阈值（1..5）：定时检查与计划立即执行的阈值不达标须连续达到该次数才处罚 */
+  penaltyFailureThreshold: number
+  /** 当前连续有效不达标次数（后端始终返回，非负整数；待确认时 > 0） */
+  consecutiveFailures: number
   penaltyThreshold: number
   penaltyAction: ModelQualityPenaltyAction
   recoveryIntervalMinutes: number
@@ -173,6 +180,12 @@ export interface ModelQualityDecision {
   quizScore?: number | null
   /** 综合计分（r6）：辅助项扣分合计（≤20）；历史运行缺失 */
   auxDeduction?: number
+  /** 连续不达标处罚次数阈值快照；仅定时检查与计划立即执行写入，其余与历史运行缺失（undefined=「未记录」） */
+  penaltyFailureThreshold?: number | null
+  /** 本次运行计入后的连续有效不达标次数；仅定时检查与计划立即执行写入，其余与历史运行缺失（undefined=「未记录」） */
+  consecutiveFailures?: number | null
+  /** true 表示本次阈值不达标尚未凑够次数（未处罚）；缺失按 false 展示 */
+  confirmationPending?: boolean
   configuredAction: ModelQualityPenaltyAction | null
   result: ModelQualityEnforcementResult | null
   reasonCodes: string[]
@@ -204,7 +217,10 @@ export interface ModelCheckRunListParams {
 export interface ModelQualityScheduleMutationInput {
   accountId: string
   model: string
-  intervalMinutes: number
+  /** 两档间隔（POST 必填 5..10080 整数分钟，空闲不小于活跃）与连续不达标处罚次数（必填 1..5 整数） */
+  activeIntervalMinutes: number
+  idleIntervalMinutes: number
+  penaltyFailureThreshold: number
   penaltyThreshold: number
   penaltyAction: ModelQualityPenaltyAction
   recoveryIntervalMinutes: number
@@ -216,7 +232,7 @@ export interface ModelQualityScheduleMutationInput {
 export type ModelQualitySchedulePatchInput = {
   expectedRevision: number
 } & Partial<Pick<ModelQualityScheduleMutationInput,
-  'model' | 'intervalMinutes' | 'penaltyThreshold' | 'penaltyAction' | 'recoveryIntervalMinutes' | 'customQuestionIds' | 'enabled'>>
+  'model' | 'activeIntervalMinutes' | 'idleIntervalMinutes' | 'penaltyFailureThreshold' | 'penaltyThreshold' | 'penaltyAction' | 'recoveryIntervalMinutes' | 'customQuestionIds' | 'enabled'>>
 
 export type ModelCheckQuestionStatus = 'pending' | 'approved' | 'rejected'
 

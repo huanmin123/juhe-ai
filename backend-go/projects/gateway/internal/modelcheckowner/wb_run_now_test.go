@@ -23,16 +23,24 @@ import (
 // 共享 fixture
 // ---------------------------------------------------------------------------
 
+// wbRunNowBusinessDDL 是 run-now 全链所需的 Business 表 DDL（含处罚行的
+// before/fallback 字段）。accounts 补 background_probe_enabled 列（默认 1，
+// 与生产列型对齐）：W53 租约互斥用例在同名夹具上直调真实调度 Claim，
+// claimSchedules 谓词引用该列。
+func wbRunNowBusinessDDL() []string {
+	return []string{
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1,schedulable INTEGER,fallback_enabled INTEGER,super_priority_enabled INTEGER,last_error_code TEXT,last_error_message TEXT,availability_schedule_json TEXT,availability_schedule_next_check_at TEXT,availability_schedule_gate INTEGER,updated_at TEXT,last_used_at TEXT)`,
+		`CREATE TABLE group_accounts (account_id TEXT,system_account_id TEXT,local_fallback_enabled INTEGER,local_super_priority_enabled INTEGER,enabled INTEGER,updated_at TEXT)`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,active_interval_minutes INTEGER,idle_interval_minutes INTEGER,penalty_failure_threshold INTEGER,consecutive_failures INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
+		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,config_source TEXT,config_source_id TEXT,policy_revision INTEGER,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_model TEXT,account_config_revision INTEGER,before_status TEXT,after_status TEXT,fallback_was_enabled INTEGER,super_priority_was_enabled INTEGER,started_at TEXT,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,last_recovery_run_id TEXT,cleared_at TEXT,created_at TEXT,updated_at TEXT)`,
+	}
+}
+
 // wbRunNowBusinessFixture 建出 run-now 全链所需的 Business 表（含处罚行的
 // before/fallback 字段）。
 func wbRunNowBusinessFixture(t *testing.T) *sql.DB {
 	t.Helper()
-	db := wbOpenPGDB(t, []string{
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT,schedulable INTEGER,fallback_enabled INTEGER,super_priority_enabled INTEGER,last_error_code TEXT,last_error_message TEXT,availability_schedule_json TEXT,availability_schedule_next_check_at TEXT,availability_schedule_gate INTEGER,updated_at TEXT)`,
-		`CREATE TABLE group_accounts (account_id TEXT,system_account_id TEXT,local_fallback_enabled INTEGER,local_super_priority_enabled INTEGER,enabled INTEGER,updated_at TEXT)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
-		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,config_source TEXT,config_source_id TEXT,policy_revision INTEGER,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_model TEXT,account_config_revision INTEGER,before_status TEXT,after_status TEXT,fallback_was_enabled INTEGER,super_priority_was_enabled INTEGER,started_at TEXT,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,last_recovery_run_id TEXT,cleared_at TEXT,created_at TEXT,updated_at TEXT)`,
-	})
+	db := wbOpenPGDB(t, wbRunNowBusinessDDL())
 	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
@@ -46,7 +54,10 @@ func wbInsertRunNowAccount(t *testing.T, db *sql.DB, id, systemID, status string
 
 func wbInsertRunNowSchedule(t *testing.T, db *sql.DB, id, systemID, accountID string, enabled int, intervalMinutes int, nextRunAt, leaseUntil string) {
 	t.Helper()
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,created_at,updated_at,custom_question_ids) VALUES (?,1,?,?,'gpt-5.6-sol',?,70,'fallback',10,?,?,NULL,?,NULL,NULL,NULL,'2026-10-01T00:00:00Z','','[]')`, id, systemID, accountID, intervalMinutes, enabled, nextRunAt, leaseUntil); err != nil {
+	// 空租约必须写 NULL：领取谓词与调度 claim 都按 ::timestamptz 比较
+	// lease_until，空串会报 invalid input syntax（同 w1OwnerSeedSchedule 口径）。
+	leaseArg := sql.NullString{String: leaseUntil, Valid: leaseUntil != ""}
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,created_at,updated_at,custom_question_ids) VALUES (?,1,?,?,'gpt-5.6-sol',?,?,2,0,70,'fallback',10,?,?,NULL,?,NULL,NULL,NULL,'2026-10-01T00:00:00Z','','[]')`, id, systemID, accountID, intervalMinutes, intervalMinutes, enabled, nextRunAt, leaseArg); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -208,8 +219,8 @@ func TestBusinessSchedulerClaimsOnlyConcurrencyCapacity(t *testing.T) {
 	}
 	defer db.Close()
 	for _, ddl := range []string{
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER NOT NULL DEFAULT 1,deleted_at TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,status TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,updated_at TEXT,custom_question_ids TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER NOT NULL DEFAULT 1,deleted_at TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,status TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1,last_used_at TEXT)`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,active_interval_minutes INTEGER,idle_interval_minutes INTEGER,penalty_failure_threshold INTEGER,consecutive_failures INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,updated_at TEXT,custom_question_ids TEXT)`,
 	} {
 		if _, err := db.Exec(ddl); err != nil {
 			t.Fatal(err)
@@ -221,7 +232,7 @@ func TestBusinessSchedulerClaimsOnlyConcurrencyCapacity(t *testing.T) {
 		if _, err := db.Exec(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status) VALUES (?,'gpt',4,NULL,NULL,'active')`, accountID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at,custom_question_ids) VALUES (?,1,'sys',?,'gpt-5.6-sol',60,70,'fallback',15, 1,?,'[]')`, "sch-"+strconv.Itoa(i), accountID, now.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
+		if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at,custom_question_ids) VALUES (?,1,'sys',?,'gpt-5.6-sol',60,60,2,0,70,'fallback',15, 1,?,'[]')`, "sch-"+strconv.Itoa(i), accountID, now.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -259,8 +270,9 @@ func TestBusinessSchedulerClaimsOnlyConcurrencyCapacity(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // CompleteScheduled 完成回写不对 interval 下限做校验：2026-10-11 收紧为
-// 5 分钟后，历史存量记录（interval<5）的调度完成路径仍必须正常回写，
-// 不得因新建校验收紧而炸存量数据。
+// 5 分钟后，新建 / 编辑校验与升级回填共同保证库内不存在小于 5 分钟的计划；
+// 本用例保留 interval=1 夹具只为证明运行时守卫不收 5 下限——完成回写仍
+// 正常落库，不因下限收紧而拒绝。
 func TestBusinessSchedulerCompletesIntervalOneSchedule(t *testing.T) {
 	db, err := openPGTestDB(t)
 	if err != nil {
@@ -268,8 +280,8 @@ func TestBusinessSchedulerCompletesIntervalOneSchedule(t *testing.T) {
 	}
 	defer db.Close()
 	for _, ddl := range []string{
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER NOT NULL DEFAULT 1,deleted_at TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,status TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,updated_at TEXT,custom_question_ids TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER NOT NULL DEFAULT 1,deleted_at TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,status TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1,last_used_at TEXT)`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,active_interval_minutes INTEGER,idle_interval_minutes INTEGER,penalty_failure_threshold INTEGER,consecutive_failures INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,updated_at TEXT,custom_question_ids TEXT)`,
 	} {
 		if _, err := db.Exec(ddl); err != nil {
 			t.Fatal(err)
@@ -279,7 +291,7 @@ func TestBusinessSchedulerCompletesIntervalOneSchedule(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status) VALUES ('acct','gpt',4,NULL,NULL,'active')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at,custom_question_ids) VALUES ('sch',3,'sys','acct','gpt-5.6-sol',1,70,'fallback',15, 1,?,'[]')`, now.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at,custom_question_ids) VALUES ('sch',3,'sys','acct','gpt-5.6-sol',1,1,2,0,70,'fallback',15, 1,?,'[]')`, now.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE model_quality_schedules SET lease_owner='gateway-1',lease_until=? WHERE id='sch'`, now.Add(6*time.Minute).Format(time.RFC3339Nano)); err != nil {
@@ -288,7 +300,7 @@ func TestBusinessSchedulerCompletesIntervalOneSchedule(t *testing.T) {
 	store := schedulerStoreFixture(t)
 	defer store.db.Close()
 	source := &BusinessSchedulerSource{Business: db, Store: store, OwnerID: "gateway-1"}
-	payload := ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "sys", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "4", DispatchRevision: 1, SourceConfigRevision: "4", SourceDispatchRevision: 1, PolicyRevision: "3", IdentityKey: "sys:acct:gpt-5.6-sol", ScheduleID: "sch", OwnerID: "gateway-1", ScheduleRevision: 3, IntervalMinutes: 1}
+	payload := ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "sys", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "4", DispatchRevision: 1, SourceConfigRevision: "4", SourceDispatchRevision: 1, PolicyRevision: "3", IdentityKey: "sys:acct:gpt-5.6-sol", ScheduleID: "sch", OwnerID: "gateway-1", ScheduleRevision: 3, ActiveIntervalMinutes: 1, IdleIntervalMinutes: 1, PenaltyFailureThreshold: 2, ConsecutiveFailuresBefore: 0}
 	if err := source.CompleteScheduled(context.Background(), payload, RunResult{RunID: "run-1", Status: string(RunCompleted)}); err != nil {
 		t.Fatalf("interval=1 completion must be legal: %v", err)
 	}
@@ -323,7 +335,7 @@ func TestBusinessSchedulerRunNowSourceContract(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("snapshot found=%t err=%v", found, err)
 	}
-	if snapshot.ScheduleID != "sch" || snapshot.SystemAccountID != "sys" || snapshot.AccountID != "acct" || snapshot.Model != "gpt-5.6-sol" || snapshot.Threshold != 70 || snapshot.PenaltyAction != "fallback" || snapshot.IntervalMinutes != 30 || snapshot.RecoveryIntervalMinutes != 10 || snapshot.Revision != 1 || !snapshot.Enabled || snapshot.ConfigRevision != 4 || snapshot.DispatchRevision != 7 || snapshot.ProviderCode != "gpt" {
+	if snapshot.ScheduleID != "sch" || snapshot.SystemAccountID != "sys" || snapshot.AccountID != "acct" || snapshot.Model != "gpt-5.6-sol" || snapshot.Threshold != 70 || snapshot.PenaltyAction != "fallback" || snapshot.ActiveIntervalMinutes != 30 || snapshot.IdleIntervalMinutes != 30 || snapshot.PenaltyFailureThreshold != 2 || snapshot.ConsecutiveFailuresBefore != 0 || snapshot.RecoveryIntervalMinutes != 10 || snapshot.Revision != 1 || !snapshot.Enabled || snapshot.ConfigRevision != 4 || snapshot.DispatchRevision != 7 || snapshot.ProviderCode != "gpt" {
 		t.Fatalf("snapshot=%+v", snapshot)
 	}
 	if _, found, err := source.ScheduleForRunNow(context.Background(), "sys", "sch-other"); err != nil || found {
@@ -342,8 +354,13 @@ func TestBusinessSchedulerRunNowSourceContract(t *testing.T) {
 	if active, err = source.AccountRecoveryLeaseActive(context.Background(), "acct", now); err != nil || !active {
 		t.Fatalf("active recovery lease expected: active=%t err=%v", active, err)
 	}
+	// 完成回写按本次领取写入的 claim token + 未过期租约围栏：先在目标行上
+	// 落一份 run-now 租约（#runnow- token，到期晚于完成时刻）。
 	completedAt := now.Add(2 * time.Minute)
-	if err := source.CompleteRunNow(context.Background(), "sch", 1, true, 30, "run-9", "completed", completedAt); err != nil {
+	if _, err := db.Exec(`UPDATE model_quality_schedules SET lease_owner='gateway-1#runnow-wb',lease_until=? WHERE id IN ('sch','sch-paused')`, completedAt.Add(time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.CompleteRunNow(context.Background(), "sch", 1, true, 30, 30, ScheduleRunNowSettlement{Class: scheduleCountUnchanged, Next: 0}, "run-9", "completed", completedAt, "gateway-1#runnow-wb"); err != nil {
 		t.Fatal(err)
 	}
 	var next string
@@ -354,7 +371,7 @@ func TestBusinessSchedulerRunNowSourceContract(t *testing.T) {
 		t.Fatalf("enabled schedule next_run_at=%s, want %s", next, want)
 	}
 	pausedNext := now.Add(-time.Minute).Format(time.RFC3339Nano)
-	if err := source.CompleteRunNow(context.Background(), "sch-paused", 1, false, 45, "run-9", "failed", completedAt); err != nil {
+	if err := source.CompleteRunNow(context.Background(), "sch-paused", 1, false, 45, 45, ScheduleRunNowSettlement{Class: scheduleCountReset, Next: 0}, "run-9", "failed", completedAt, "gateway-1#runnow-wb"); err != nil {
 		t.Fatal(err)
 	}
 	var pausedStatus string
@@ -367,7 +384,7 @@ func TestBusinessSchedulerRunNowSourceContract(t *testing.T) {
 	if pausedStatus != "failed" {
 		t.Fatalf("paused schedule last_run_status=%q", pausedStatus)
 	}
-	if err := source.CompleteRunNow(context.Background(), "sch", 99, true, 30, "run-9", "completed", completedAt); !errors.Is(err, ErrRunNowCompletionStale) {
+	if err := source.CompleteRunNow(context.Background(), "sch", 99, true, 30, 30, ScheduleRunNowSettlement{Class: scheduleCountUnchanged, Next: 0}, "run-9", "completed", completedAt, "gateway-1#runnow-wb"); !errors.Is(err, ErrRunNowCompletionFenced) {
 		t.Fatalf("stale revision must be reported: err=%v", err)
 	}
 }
@@ -863,7 +880,7 @@ func TestScheduleRunNowRestoresRealApplyPenalty(t *testing.T) {
 		t.Fatal(err)
 	}
 	wbInsertRunNowAccount(t, db, "acct", "sys", "active", 4)
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,created_at,updated_at,custom_question_ids) VALUES ('sch',1,'sys','acct','gpt-5.6-sol',30,70,'quality_isolate',10, 1,'2026-10-01T00:00:00Z',NULL,NULL,NULL,NULL,NULL,'2026-10-01T00:00:00Z','','[]')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,created_at,updated_at,custom_question_ids) VALUES ('sch',1,'sys','acct','gpt-5.6-sol',30,30,2,0,70,'quality_isolate',10, 1,'2026-10-01T00:00:00Z',NULL,NULL,NULL,NULL,NULL,'2026-10-01T00:00:00Z','','[]')`); err != nil {
 		t.Fatal(err)
 	}
 	enforcer, err := NewBusinessEnforcementApplier(db)
@@ -939,7 +956,7 @@ func TestRestoreSchedulePenaltiesSkipsOnConcurrentAccountChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	wbInsertRunNowAccount(t, db, "acct", "sys", "active", 4)
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,created_at,updated_at,custom_question_ids) VALUES ('sch',1,'sys','acct','gpt-5.6-sol',30,70,'quality_isolate',10, 1,'2026-10-01T00:00:00Z',NULL,NULL,NULL,NULL,NULL,'2026-10-01T00:00:00Z','','[]')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,created_at,updated_at,custom_question_ids) VALUES ('sch',1,'sys','acct','gpt-5.6-sol',30,30,2,0,70,'quality_isolate',10, 1,'2026-10-01T00:00:00Z',NULL,NULL,NULL,NULL,NULL,'2026-10-01T00:00:00Z','','[]')`); err != nil {
 		t.Fatal(err)
 	}
 	enforcer, err := NewBusinessEnforcementApplier(db)
@@ -1152,7 +1169,7 @@ func TestSchedulerExecutorBuildFailureRecordsFailedRun(t *testing.T) {
 		},
 		FailedRuns: recorder,
 	}
-	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "sys", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "3", IdentityKey: "identity-5", ScheduleID: "sch-6", OwnerID: "gateway-1", ScheduleRevision: 2, IntervalMinutes: 60})
+	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "sys", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "3", IdentityKey: "identity-5", ScheduleID: "sch-6", OwnerID: "gateway-1", ScheduleRevision: 2, ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, ConsecutiveFailuresBefore: 0})
 	err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerScheduled, Payload: payload})
 	if err == nil || !strings.Contains(err.Error(), "build J3b scheduled request") {
 		t.Fatalf("build error must surface: %v", err)

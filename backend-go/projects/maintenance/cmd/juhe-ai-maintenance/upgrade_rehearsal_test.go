@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/upgradepipeline"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
@@ -91,7 +92,7 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 	// len(registeredSteps)，空库上目标态判据式步骤（违规计数类）空真满足归
 	// adopt，其余 pending；两列表必须恰好不重不漏覆盖全部步骤 ID。
 	total := len(dryReport.Plan.Pending) + len(dryReport.Plan.Adopt)
-	if total != 33 {
+	if total != 34 {
 		t.Fatalf("fresh dry-run 步骤总数不符: pending=%d adopt=%d 合计=%d destructive=%d",
 			len(dryReport.Plan.Pending), len(dryReport.Plan.Adopt), total, dryReport.Plan.DestructiveDDLStatements)
 	}
@@ -107,8 +108,8 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 			t.Fatalf("步骤 %s 在 pending/adopt 出现 %d 次（应恰好一次）", stepID, count)
 		}
 	}
-	if len(seen) != 33 {
-		t.Fatalf("步骤 ID 去重后 %d 个，want 33（rev7 已随 AI 问答退役删除；rev13 为 T91-3 schedulable 归一；rev20 为跨协议入口映射退役；rev22 为高并发分组退役；rev23 为 usage shard 目录退役；rev25 为单 IP 并发限制迁移；rev28 为授权接收方确认与来源治理迁移；rev29 为向量/重排拆分升级；rev30 为五域声明退役清洗；rev31 为授权治理简化；rev32 为团队历史成员退役；rev33 为授权归还退役；rev37/38 为连接器自由模型名与账户 schema 收敛；rev39 为账户类型维度与 OAuth 列退役；rev40 为账户协议面锁定加法列；rev41 为账户协议单选；rev42 为通用中转 vendor 幂等种子；rev45 为账户 vendor 列退役；rev49 为模型检测单档与超时开关 8 列退役；rev50/51 为代理池关系反转批的数据迁移与直连绑定退役；rev52 为独立池健康探测退役）", len(seen))
+	if len(seen) != 34 {
+		t.Fatalf("步骤 ID 去重后 %d 个，want 34（rev7 已随 AI 问答退役删除；rev13 为 T91-3 schedulable 归一；rev20 为跨协议入口映射退役；rev22 为高并发分组退役；rev23 为 usage shard 目录退役；rev25 为单 IP 并发限制迁移；rev28 为授权接收方确认与来源治理迁移；rev29 为向量/重排拆分升级；rev30 为五域声明退役清洗；rev31 为授权治理简化；rev32 为团队历史成员退役；rev33 为授权归还退役；rev37/38 为连接器自由模型名与账户 schema 收敛；rev39 为账户类型维度与 OAuth 列退役；rev40 为账户协议面锁定加法列；rev41 为账户协议单选；rev42 为通用中转 vendor 幂等种子；rev45 为账户 vendor 列退役；rev49 为模型检测单档与超时开关 8 列退役；rev50/51 为代理池关系反转批的数据迁移与直连绑定退役；rev52 为独立池健康探测退役；rev53 为定时检查两档间隔与连续不达标处罚）", len(seen))
 	}
 	for _, item := range dryReport.Plan.Pending {
 		t.Logf("pending rev=%d %s", item.Revision, item.StepID)
@@ -192,6 +193,61 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 		}
 		if indexCount != 0 {
 			t.Fatal("升级后 idx_proxy_profiles_pool_health_due 仍在位（rev52 应已删除）")
+		}
+	}
+
+	// 3.6) revision 53 两档间隔批的真实 schema 落地：四新列与五个具名 CHECK
+	// 在位，旧列 interval_minutes 本发布批次保留；min_readable 已抬到本批
+	// SchemaRevision（破坏相入口语义），旧二进制（SchemaRevision=52）启动门禁
+	// 因此拒绝——这是「升级后旧二进制被启动门禁拒绝」的直接库内事实。
+	for _, column := range []string{
+		"active_interval_minutes", "idle_interval_minutes",
+		"penalty_failure_threshold", "consecutive_failures",
+	} {
+		var count int
+		if err := td.DB.QueryRowContext(context.Background(),
+			`SELECT COUNT(*) FROM information_schema.columns
+			 WHERE table_schema = 'juhe_business' AND table_name = 'model_quality_schedules' AND column_name = $1`,
+			column).Scan(&count); err != nil {
+			t.Fatalf("查询计划列 %s 失败: %v", column, err)
+		}
+		if count != 1 {
+			t.Fatalf("升级后缺少计划列 model_quality_schedules.%s（rev53 应已落地）", column)
+		}
+	}
+	// 旧列 interval_minutes 本发布批次保留（revision 53 回填的取值来源，D-060
+	// 下一发布批次才删除）。
+	var legacyIntervalCount int
+	if err := td.DB.QueryRowContext(context.Background(),
+		`SELECT COUNT(*) FROM information_schema.columns
+		 WHERE table_schema = 'juhe_business' AND table_name = 'model_quality_schedules' AND column_name = 'interval_minutes'`).Scan(&legacyIntervalCount); err != nil {
+		t.Fatalf("查询旧计划列失败: %v", err)
+	}
+	if legacyIntervalCount != 1 {
+		t.Fatal("升级后旧列 model_quality_schedules.interval_minutes 缺失（本发布批次应保留）")
+	}
+	var checkCount int
+	if err := td.DB.QueryRowContext(context.Background(),
+		`SELECT COUNT(*) FROM pg_constraint AS c
+		 JOIN pg_class AS relation ON relation.oid = c.conrelid
+		 JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+		 WHERE namespace.nspname = 'juhe_business'
+		   AND relation.relname = 'model_quality_schedules'
+		   AND c.conname = ANY($1::text[])`,
+		[]string{"model_quality_schedules_active_interval_minutes_check", "model_quality_schedules_idle_interval_minutes_check", "model_quality_schedules_penalty_failure_threshold_check", "model_quality_schedules_consecutive_failures_check", "model_quality_schedules_interval_tiers_check"}).Scan(&checkCount); err != nil {
+		t.Fatalf("查询计划 CHECK 约束失败: %v", err)
+	}
+	if checkCount != 5 {
+		t.Fatalf("升级后 model_quality_schedules 具名 CHECK = %d 条, want 5（rev53 应已落地）", checkCount)
+	}
+	{
+		var minReadable int64
+		if err := td.DB.QueryRowContext(context.Background(),
+			`SELECT min_readable_binary_revision FROM juhe_business.schema_state WHERE id = 1`).Scan(&minReadable); err != nil {
+			t.Fatalf("读 schema_state 失败: %v", err)
+		}
+		if minReadable != contracts.SchemaRevision {
+			t.Fatalf("升级后 min_readable_binary_revision = %d, want %d（旧二进制据此被启动门禁拒绝）", minReadable, contracts.SchemaRevision)
 		}
 	}
 

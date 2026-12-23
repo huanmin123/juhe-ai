@@ -16,6 +16,7 @@ import type {
   ModelCheckRunSummary,
   ModelCheckStatus,
   ModelCheckTriggerKind,
+  ModelQualitySchedule,
   ModelQualityScheduleExecutionState
 } from '@/types/domain'
 
@@ -79,6 +80,46 @@ export function executionStateColor(value: ModelQualityScheduleExecutionState): 
   if (value === 'blocked_account') return 'warning'
   if (value === 'queued') return 'gold'
   return 'green'
+}
+
+// —— 定时计划两档间隔与连续不达标处罚（两档间隔契约）——
+// 检查频率两档显示：两档相等时与单一间隔同形（每 X 分钟），否则显示活跃 / 空闲两档。
+export function scheduleIntervalText(
+  item: Pick<ModelQualitySchedule, 'activeIntervalMinutes' | 'idleIntervalMinutes'>
+): string {
+  if (item.activeIntervalMinutes === item.idleIntervalMinutes) return `每 ${item.activeIntervalMinutes} 分钟`
+  return `活跃每 ${item.activeIntervalMinutes} 分钟 / 空闲每 ${item.idleIntervalMinutes} 分钟`
+}
+
+// 不达标处理摘要：处罚次数为 1 时与旧行为一致（低于 X 分），大于 1 时加「连续 N 次」前缀。
+export function schedulePenaltySummaryText(
+  item: Pick<ModelQualitySchedule, 'penaltyThreshold' | 'penaltyFailureThreshold'>
+): string {
+  if (item.penaltyFailureThreshold > 1) return `连续 ${item.penaltyFailureThreshold} 次低于 ${item.penaltyThreshold} 分`
+  return `低于 ${item.penaltyThreshold} 分`
+}
+
+// 待确认的不达标：consecutiveFailures > 0 时展示「不达标待确认 n/N」，否则不显示。
+export function schedulePendingFailuresText(
+  item: Pick<ModelQualitySchedule, 'consecutiveFailures' | 'penaltyFailureThreshold'>
+): string | undefined {
+  if (item.consecutiveFailures > 0) return `不达标待确认 ${item.consecutiveFailures}/${item.penaltyFailureThreshold}`
+  return undefined
+}
+
+// 两档间隔范围（整数 5..10080）：返回提示文案，undefined 表示通过。
+export function scheduleIntervalRangeViolation(value: number): string | undefined {
+  return Number.isInteger(value) && value >= 5 && value <= 10080 ? undefined : '请输入 5 到 10080 的整数'
+}
+
+// 两档间隔联合校验（表单两向与保存守卫共用）：空闲小于活跃时的提示文案。
+export function scheduleIntervalViolation(activeIntervalMinutes: number, idleIntervalMinutes: number): string | undefined {
+  return idleIntervalMinutes < activeIntervalMinutes ? '空闲间隔不能小于活跃间隔' : undefined
+}
+
+// 连续不达标处罚次数范围（整数 1..5）：返回提示文案，undefined 表示通过。
+export function schedulePenaltyFailureRangeViolation(value: number): string | undefined {
+  return Number.isInteger(value) && value >= 1 && value <= 5 ? undefined : '请输入 1 到 5 的整数'
 }
 
 export function levelText(value: ModelCheckLevel): string {

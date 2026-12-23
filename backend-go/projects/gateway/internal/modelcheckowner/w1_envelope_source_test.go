@@ -617,7 +617,7 @@ func TestW1OwnerQuestionScheduleConfigBoundaries(t *testing.T) {
 		t.Fatalf("normalized policy=%+v err=%v", policy, err)
 	}
 	verifier.approved["q2"] = true
-	schedule, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10, CustomQuestionIds: []string{"q1"}})
+	schedule, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10, CustomQuestionIds: []string{"q1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +660,7 @@ func TestW1OwnerListSchedulesPagingAndScoreReaderErrors(t *testing.T) {
 			// CreateSchedule 的上游映射解析 fail closed（无锚点→不支持拒绝）。
 			w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-2','asm-acct-2-sol','gpt-5.6-sol','exact')`)
 		}
-		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: account, Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err != nil {
+		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: account, Model: "gpt-5.6-sol", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -761,7 +761,7 @@ func TestW1OwnerHealthProjectorFailureAndIdempotencyContracts(t *testing.T) {
 
 func w1OwnerBusinessQualityFixture(t *testing.T) (*BusinessQualityManager, *sql.DB, *w14mFailpoint) {
 	t.Helper()
-	scheduleDDL := `CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT,custom_question_ids TEXT, UNIQUE(system_account_id,account_id))`
+	scheduleDDL := `CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,active_interval_minutes INTEGER,idle_interval_minutes INTEGER,penalty_failure_threshold INTEGER,consecutive_failures INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT,custom_question_ids TEXT, UNIQUE(system_account_id,account_id))`
 	enforcementDDL := `CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`
 	db, fp := w14mFailDB(t, append(businessSourceContractDDL(), scheduleDDL, enforcementDDL))
 	w14mSeedPlainAccount(t, db, "acct")
@@ -789,12 +789,12 @@ func TestW1OwnerBusinessQualityFailureContracts(t *testing.T) {
 		}
 		fp.disarm()
 		fp.arm("INSERT INTO model_quality_schedules")
-		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); !errors.Is(err, errW14mInjected) {
+		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); !errors.Is(err, errW14mInjected) {
 			t.Fatalf("schedule insert failure must propagate sentinel: %v", err)
 		}
 		fp.disarm()
 		fp.arm("FROM accounts")
-		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); !errors.Is(err, errW14mInjected) {
+		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); !errors.Is(err, errW14mInjected) {
 			t.Fatalf("schedule account query failure must propagate sentinel: %v", err)
 		}
 		_ = db
@@ -802,7 +802,7 @@ func TestW1OwnerBusinessQualityFailureContracts(t *testing.T) {
 	t.Run("list and patch schedule rows failures", func(t *testing.T) {
 		manager, db, fp := w1OwnerBusinessQualityFixture(t)
 		fp.disarm()
-		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err != nil {
+		if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err != nil {
 			t.Fatal(err)
 		}
 		fp.arm("FROM model_quality_schedules mqs JOIN")
@@ -814,7 +814,7 @@ func TestW1OwnerBusinessQualityFailureContracts(t *testing.T) {
 			t.Fatal(err)
 		}
 		fp.arm("UPDATE model_quality_schedules SET")
-		if _, err := manager.PatchSchedule(ctx, "sys-1", "missing", QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: qbIntPtr(90)}); err == nil || !strings.Contains(err.Error(), "定时检查配置不存在") {
+		if _, err := manager.PatchSchedule(ctx, "sys-1", "missing", QualitySchedulePatch{ExpectedRevision: 1, ActiveIntervalMinutes: qbIntPtr(90), IdleIntervalMinutes: qbIntPtr(90)}); err == nil || !strings.Contains(err.Error(), "定时检查配置不存在") {
 			t.Fatalf("missing schedule must fail before update: %v", err)
 		}
 		fp.disarm()
@@ -823,7 +823,7 @@ func TestW1OwnerBusinessQualityFailureContracts(t *testing.T) {
 			t.Fatal(err)
 		}
 		fp.arm("UPDATE model_quality_schedules SET")
-		if _, err := manager.PatchSchedule(ctx, "sys-1", id, QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: qbIntPtr(90)}); !errors.Is(err, errW14mInjected) {
+		if _, err := manager.PatchSchedule(ctx, "sys-1", id, QualitySchedulePatch{ExpectedRevision: 1, ActiveIntervalMinutes: qbIntPtr(90), IdleIntervalMinutes: qbIntPtr(90)}); !errors.Is(err, errW14mInjected) {
 			t.Fatalf("schedule update failure must propagate sentinel: %v", err)
 		}
 		fp.disarm()

@@ -35,10 +35,11 @@
 #
 # 用法：
 #   ./deploy.sh all        发布 gateway + jobs（默认）
-#   ./deploy.sh upgrade    停写窗口升级：build → revision 37 connector dry-run →
-#                          stop → 定向备份（默认）或全量备份确认 → upgrade →
-#                          start。revision 36 库的
-#                          dry-run 若产出阻塞差异，按提示编辑
+#   ./deploy.sh upgrade    停写窗口升级：build → stop → 定向备份（默认）或全量
+#                          备份确认 → upgrade --phase=all → 随窗幂等命令
+#                          （backfill-usage-scope-prefix / migrate-media-pricing）
+#                          → start。库真实 revision == 36 时才执行 revision 37
+#                          connector dry-run；阻塞差异按提示编辑
 #                          data/app/data/account-connector-*.json 后用
 #                          JUHE_AI_DEPLOY_CONNECTOR_MANIFEST=<文件名> 复跑。
 #   ./deploy.sh gateway    只发布 gateway
@@ -184,14 +185,20 @@ if [[ " ${TARGETS[*]} " == *" gateway "* ]]; then
 fi
 
 echo "== [1/6] 全量重编译（linux/amd64，不信任既有产物）=="
-# 构建身份（升级兼容与迁移账本设计 §6.2）：tag 干净树注入 tag 版本；脏树拒绝
-# tag 注入（ALLOW_DIRTY_BUILD=1 显式豁免并追加 -dirty 后缀），防「二进制自报
-# 版本与 tag 不一致」。与前端 buildId==HEAD 门禁同型。
+# 构建身份（升级兼容与迁移账本设计 §6.2、D-053）：发布版本由操作者在发布时
+# 显式给参（JUHE_AI_RELEASE_VERSION=v<主>.<次>.<补>），脚本据此打本地 tag 并注入
+# 构建身份 / 镜像 tag；干净树不再自动打日期 tag。脏树拒绝发布版本注入
+# （ALLOW_DIRTY_BUILD=1 显式豁免并追加 -dirty 后缀，仅限演练）；无版本参的
+# 干净树按 dev-<sha> 注入并告警。与前端 buildId==HEAD 门禁同型。
 COMMIT=$(git rev-parse --short HEAD)
 BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 XP=github.com/huanminabc/juhe-ai/backend-go-platform/version
 RELEASE_TAG=$(git describe --tags --exact-match 2>/dev/null || true)
 if [ -n "$RELEASE_TAG" ]; then
+  if [ -n "${JUHE_AI_RELEASE_VERSION:-}" ] && [ "$JUHE_AI_RELEASE_VERSION" != "$RELEASE_TAG" ]; then
+    echo "[FAIL] HEAD 已命中 tag $RELEASE_TAG，与 JUHE_AI_RELEASE_VERSION=$JUHE_AI_RELEASE_VERSION 不一致：构建身份以 HEAD tag 为准。先去掉版本参，或确认后改用与 HEAD tag 一致的版本号。" >&2
+    exit 1
+  fi
   if [ -n "$(git status --porcelain)" ]; then
     if [ "${ALLOW_DIRTY_BUILD:-0}" != "1" ]; then
       echo "[FAIL] 工作树有未提交改动且 HEAD 命中 tag $RELEASE_TAG：拒绝以发布版本号注入（提交或清理后重试；确需脏树构建请 ALLOW_DIRTY_BUILD=1，版本将追加 -dirty 后缀）。" >&2
@@ -201,39 +208,54 @@ if [ -n "$RELEASE_TAG" ]; then
   else
     BUILD_VERSION="$RELEASE_TAG"
   fi
-else
-  if [ -z "$(git status --porcelain)" ] && [ "${JUHE_AI_DISABLE_AUTO_TAG:-0}" != "1" ]; then
-    # 发布即版本（CalVer，升级兼容与迁移账本设计 §6.1 v2）：干净树的生产部署
-    # 自动打日历 tag，维护者零记忆负担；不 push 仅本地留存。脏树永不打 tag
-    # （自改用户恒为 dev-<sha>-dirty，§9.6 口径）。JUHE_AI_DISABLE_AUTO_TAG=1
-    # 可显式关闭。
-    AUTO_TAG="v$(date +%Y.%m.%d)"
-    AUTO_N=1
-    while git rev-parse -q --verify "refs/tags/$AUTO_TAG" >/dev/null 2>&1; do
-      AUTO_N=$((AUTO_N + 1))
-      AUTO_TAG="v$(date +%Y.%m.%d)-$AUTO_N"
-    done
-    if git tag "$AUTO_TAG" HEAD 2>/dev/null; then
-      RELEASE_TAG="$AUTO_TAG"
-      echo "  自动打版本 tag：$AUTO_TAG（发布即版本；不再需要人工记忆打 tag）"
-    fi
+elif [ -n "${JUHE_AI_RELEASE_VERSION:-}" ]; then
+  # D-053：生产发布显式 semver 版本。tag 只在发布窗打、只打一个，本地留存；
+  # push 须维护者单独授权。历史日期 tag（vYYYY.MM.DD）与干净树自动打 tag 已退役。
+  if ! [[ "$JUHE_AI_RELEASE_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "[FAIL] JUHE_AI_RELEASE_VERSION=\"$JUHE_AI_RELEASE_VERSION\" 不是合法 semver（v<主>.<次>.<补>，可带 -后缀）；见 D-053。" >&2
+    exit 1
   fi
-  # T84-10（2026-11-08 发布实录）：刚自动打完 tag 的干净树，构建身份必须取
-  # tag（二进制自报版本与 git tag 一致，版本回滚锚点不再错位）；此前此处
-  # 恒按 dev-<sha> 注入，tag 形同虚设。
+  if [ -n "$(git status --porcelain)" ]; then
+    if [ "${ALLOW_DIRTY_BUILD:-0}" != "1" ]; then
+      echo "[FAIL] 工作树有未提交改动：拒绝以发布版本 $JUHE_AI_RELEASE_VERSION 注入（发布必须来自干净树；ALLOW_DIRTY_BUILD=1 将追加 -dirty 后缀，仅限演练）。" >&2
+      exit 1
+    fi
+    BUILD_VERSION="$JUHE_AI_RELEASE_VERSION-dirty"
+  else
+    if git rev-parse -q --verify "refs/tags/$JUHE_AI_RELEASE_VERSION" >/dev/null 2>&1; then
+      # 同名 tag 已存在：指向 HEAD 才允许幂等沿用；指向其他提交（首跑失败后
+      # 前向修复重跑同版本号的典型路径）必须改版本号或显式清掉旧 tag，脚本
+      # 不自动移动 tag——版本 tag 是不可变的回滚锚点（D-053）。
+      TAG_COMMIT=$(git rev-parse "refs/tags/$JUHE_AI_RELEASE_VERSION^{commit}")
+      HEAD_COMMIT=$(git rev-parse HEAD)
+      if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+        echo "[FAIL] tag $JUHE_AI_RELEASE_VERSION 已存在且指向 $TAG_COMMIT（当前 HEAD 为 $HEAD_COMMIT）。二选一：换一个新版本号重跑；或确认该版本从未发布上线后执行 git tag -d $JUHE_AI_RELEASE_VERSION 再重跑（脚本不自动移动 tag）。" >&2
+        exit 1
+      fi
+      echo "  发布版本 tag：$JUHE_AI_RELEASE_VERSION 已存在且指向 HEAD，幂等沿用（本地 tag，未 push；push 须单独授权）"
+    else
+      if ! git tag "$JUHE_AI_RELEASE_VERSION" HEAD; then
+        echo "[FAIL] 打发布 tag $JUHE_AI_RELEASE_VERSION 失败（git 异常）。" >&2
+        exit 1
+      fi
+      echo "  发布版本 tag：$JUHE_AI_RELEASE_VERSION（本地 tag，未 push；push 须单独授权）"
+    fi
+    BUILD_VERSION="$JUHE_AI_RELEASE_VERSION"
+  fi
+else
+  # T84-10 口径保留：HEAD 命中 tag 时构建身份取 tag；否则 dev-<sha>。
   if [ -n "$(git status --porcelain)" ]; then
     BUILD_VERSION="dev-${COMMIT}-dirty"
-  elif [ -n "$RELEASE_TAG" ]; then
-    BUILD_VERSION="$RELEASE_TAG"
   else
     BUILD_VERSION="dev-${COMMIT}"
+    echo "  WARN：干净树但未设置 JUHE_AI_RELEASE_VERSION，构建身份为 dev-${COMMIT}；生产发布请显式给版本号（D-053）。"
   fi
 fi
 # Docker image tag 必须匹配 [A-Za-z0-9_][A-Za-z0-9_.-]{0,127}；git tag 允许的
 # `/`、`+` 等字符会让 compose build 以晦涩错误失败，也让注入的 shell 变量不
 # 安全。发布版本直接作为镜像 tag，入口处 fail-fast 并给出可操作文案。
 if [[ ! "$BUILD_VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
-  echo "[FAIL] 构建版本 \"$BUILD_VERSION\" 不是合法 Docker tag（只允许字母/数字/下划线/点/短横线，且不能以点或短横线开头）；请改用合法 tag 或设置 JUHE_AI_DISABLE_AUTO_TAG=1 走 dev-<sha>。" >&2
+  echo "[FAIL] 构建版本 \"$BUILD_VERSION\" 不是合法 Docker tag（只允许字母/数字/下划线/点/短横线，且不能以点或短横线开头）；请改用合法 semver（JUHE_AI_RELEASE_VERSION）或不设该参走 dev-<sha>。" >&2
   exit 1
 fi
 GO_LDFLAGS="-s -w -X ${XP}.Version=$BUILD_VERSION -X ${XP}.Commit=$COMMIT -X ${XP}.BuildTime=$BUILD_TIME"
@@ -636,7 +658,7 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
   MEDIA_MIGRATE_MANIFEST="/app/backend/data/media-pricing-\$(date +%Y%m%d-%H%M%S).json"
   MEDIA_MIGRATE_CMD="cd $SERVER_DIR && set -a && . ./.env && set +a && $REMOTE_COMPOSE_ENV docker compose --profile tool run --rm maintenance migrate-media-pricing --dsn \"\$JUHE_AI_POSTGRES_URL\" --stop-write-confirmed --backup-confirmed --manifest-out \"$MEDIA_MIGRATE_MANIFEST\""
   if ! $SSH "$SERVER" "bash -c '$MEDIA_MIGRATE_CMD'"; then
-    echo "[FAIL] 媒体统一价格存量换算失败：gateway/jobs 仍保持停止。修复后重跑 migrate-media-pricing（见 docs/deploy/部署指南.md §9.4 第 6.5 步），成功后再拉起；也可恢复升级前备份重试。" >&2
+    echo "[FAIL] 媒体统一价格存量换算失败：gateway/jobs 仍保持停止。修复后重跑 migrate-media-pricing（见 docs/deploy/部署指南.md §9.4 第 5 步随窗幂等命令），成功后再拉起；也可恢复升级前备份重试。" >&2
     exit 1
   fi
 
@@ -705,7 +727,7 @@ for p in "${TARGETS[@]}"; do
     sleep 10
   done
   if [ -z "$ok" ]; then
-    echo "  [FAIL] $p 5 分钟内未 healthy，回滚请用 build/bin/*.bak-* 产物重新发布" >&2
+    echo "  [FAIL] $p 5 分钟内未 healthy，回滚请用上一发布版本的 build/ 或 JUHE_AI_IMAGE_TAG=<上个版本> 重新拉起（版本 tag 为回滚锚点，D-053）" >&2
     echo "         若为升级启动门禁拦截（文案含「尚未升级/上次升级未完成」等），先执行 ./deploy.sh upgrade 完成停写窗口升级再重试；其余按 docker/single-server/README.md「更新发布」节排障。" >&2
     exit 1
   fi
@@ -745,4 +767,4 @@ fi
 tag_latest_image_aliases "${TARGETS[@]}"
 
 echo "== 发布完成：${TARGETS[*]}，公网健康 $CODE，发布后验证通过 =="
-echo "提示：存量库上的 maintenance --ensure-schema / seed 必须在停写窗口内、拉起前执行（deploy.sh upgrade 已按此顺序内置账本 upgrade）；发布后勿在写者运行时补跑，漂移核验用只读 maintenance upgrade --dry-run 或 /health schemaRevision。含删列等破坏性收敛的 ensure 步骤同样只在停写窗内执行——见 docker/single-server/README.md「更新发布」节维护窗口。"
+echo "提示：存量库上的 maintenance --ensure-schema / seed 必须在停写窗口内、拉起前执行（deploy.sh upgrade 已按此顺序内置账本 upgrade）；发布后勿在写者运行时补跑，漂移核验用只读 maintenance upgrade --dry-run 或 /health schemaRevision。含删列等破坏性收敛的 ensure 步骤同样只在停写窗内执行——窗口纪律见 docs/deploy/部署指南.md §9.2。"

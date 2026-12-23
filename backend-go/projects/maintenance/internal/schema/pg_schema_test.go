@@ -251,11 +251,15 @@ import (
 // idx_accounts_proxy_profile 索引语句撤除；建表 DDL、约束与 dirty-triggers
 // 语句原位收敛不另计语句）。
 // 685→681：2026-12-19 独立池健康探测退役批（revision 52）——juhe_business -4
-//（proxy_profiles 三条池健康列幂等 ALTER 与 idx_proxy_profiles_pool_health_due
+// （proxy_profiles 三条池健康列幂等 ALTER 与 idx_proxy_profiles_pool_health_due
 // 索引语句撤除；建表 DDL 与 proxy-pool-dirty-triggers 语句原位收敛为
 // test_status failed 跃迁门不另计语句；三列由步骤
 // proxy-pool-health-retirement 的 DROP 目标声明承载）。
-const goldenPostgresSchemaStatementCount = 681
+// 681→686：2026-12-22 定时检查两档间隔与连续不达标处罚批（revision 53）——
+// juhe_business +5（model-quality-schedule-tiered-interval-pg-columns 四条
+// 幂等 ADD COLUMN 与 model-quality-schedule-tiered-interval-pg-checks 一个
+// 五具名 CHECK DO 块；建表 DDL 原位加列与内联 CHECK 不另计语句）。
+const goldenPostgresSchemaStatementCount = 686
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -364,7 +368,11 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// 402→398：2026-12-19 独立池健康探测退役批（revision 52）-4（proxy_profiles
 	// 三条池健康列幂等 ALTER 与 idx_proxy_profiles_pool_health_due 索引语句
 	// 撤除；建表 DDL / 触发器文本原位收敛不另计语句）。
-	"juhe_business": 398,
+	// 398→403：2026-12-22 定时检查两档间隔与连续不达标处罚批（revision 53）
+	// +5（model-quality-schedule-tiered-interval-pg-columns 四条幂等 ADD
+	// COLUMN 与 model-quality-schedule-tiered-interval-pg-checks 一个五具名
+	// CHECK DO 块；建表 DDL 原位加列与内联 CHECK 不另计语句）。
+	"juhe_business": 403,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -554,8 +562,11 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 125→122：2026-12-19 独立池健康探测退役批（revision 52）-3（proxy_profiles
 	// 三条池健康列幂等 ADD COLUMN 撤销；三列为建表内联历史列原位删除，不占本
 	// 计数，DROP 由步骤 proxy-pool-health-retirement 承载）。
-	if alterColumns != 122 {
-		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 122", alterColumns)
+	// 122→126：2026-12-22 定时检查两档间隔与连续不达标处罚批（revision 53）
+	// +4（model-quality-schedule-tiered-interval-pg-columns 四条幂等 ADD
+	// COLUMN；建表 DDL 原位加列不另计语句）。
+	if alterColumns != 126 {
+		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 126", alterColumns)
 	}
 	// B08（2026-10-30）撤除 12 条幂等收列语句后为 0；保留计数断言以防新增
 	// DROP COLUMN 绕过 golden 评审。
@@ -602,8 +613,12 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// revision 45 accounts-vendor-code-drop 步骤删除，fresh 建表即终态）。
 	// 27→28：2026-12-13 revision 47 父子账户容器批 +1
 	// （account-families-account-fk：accounts.family_id 外键幂等补挂）。
-	if doBlocks != 28 {
-		t.Fatalf("DO block count = %d, want 28", doBlocks)
+	// 28→29：2026-12-22 定时检查两档间隔与连续不达标处罚批（revision 53）+1
+	// （model-quality-schedule-tiered-interval-pg-checks：五个具名 CHECK 幂等
+	// 补挂；PG 列级内联 CHECK 自动名 = <表>_<列>_check，表级 idle >= active
+	// 显式命名，fresh 与迁移库同文同名）。
+	if doBlocks != 29 {
+		t.Fatalf("DO block count = %d, want 29", doBlocks)
 	}
 	if extensions != 1 {
 		t.Fatalf("CREATE EXTENSION count = %d, want 1", extensions)

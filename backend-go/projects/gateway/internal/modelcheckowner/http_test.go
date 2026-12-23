@@ -339,7 +339,7 @@ func TestHTTPHandlerQualityPolicyAndScheduleRoutes(t *testing.T) {
 		t.Fatalf("patch status=%d body=%s", patch.Code, patch.Body.String())
 	}
 	create := httptest.NewRecorder()
-	handler.ServeHTTP(create, httptest.NewRequest(http.MethodPost, "/quality-schedules", strings.NewReader(`{"accountId":"acct","model":"gpt-5.6","intervalMinutes":60,"penaltyThreshold":70,"penaltyAction":"fallback","recoveryIntervalMinutes":10}`)))
+	handler.ServeHTTP(create, httptest.NewRequest(http.MethodPost, "/quality-schedules", strings.NewReader(`{"accountId":"acct","model":"gpt-5.6","activeIntervalMinutes":60,"idleIntervalMinutes":60,"penaltyFailureThreshold":2,"penaltyThreshold":70,"penaltyAction":"fallback","recoveryIntervalMinutes":10}`)))
 	if create.Code != http.StatusOK || !strings.Contains(create.Body.String(), `"id":"sch"`) {
 		t.Fatalf("schedule status=%d body=%s", create.Code, create.Body.String())
 	}

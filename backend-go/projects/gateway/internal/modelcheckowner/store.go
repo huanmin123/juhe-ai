@@ -477,6 +477,9 @@ func (s *Store) ListHealthSyncRetries(ctx context.Context, limit int) ([]HealthS
 			ScoreAvailable       *bool `json:"scoreAvailable"`
 			ModelCheckUnverified bool  `json:"modelCheckUnverified"`
 			EnforcementAllowed   *bool `json:"enforcementAllowed"`
+			// ConfirmationPending 是待确认的不达标标记（两档间隔契约，设计
+			// §5.1/§7.3）：true 的运行首发未写健康事实，重试扫描必须跳过。
+			ConfirmationPending *bool `json:"confirmationPending"`
 		}
 		if err := json.Unmarshal([]byte(decision), &decisionFields); err != nil {
 			rotateSkipped(retry.RunID)
@@ -544,8 +547,11 @@ func (s *Store) ListHealthSyncRetries(ctx context.Context, limit int) ([]HealthS
 		}
 		// 首发在 modelCheckUnverified=true 时已抑制健康事实写入，重试扫描必须
 		// 同口径跳过，避免通过 ProjectTrust 失败重试绕过抑制。缺失该键的旧行
-		// 按 false 处理（兼容既有待重试记录）。
-		if retry.ModelCheckUnverified {
+		// 按 false 处理（兼容既有待重试记录）。两档间隔契约（设计 §7.3）：
+		// confirmationPending=true 的待确认不达标同分支跳过——这是防止待确认
+		// 运行经 ProjectTrust 失败重试绕过连续确认的唯一防线（Project 内部的
+		// 失败重算不认连续次数）。
+		if retry.ModelCheckUnverified || (decisionFields.ConfirmationPending != nil && *decisionFields.ConfirmationPending) {
 			rotateSkipped(retry.RunID)
 			continue
 		}

@@ -20,7 +20,7 @@ func w13g2McBusinessDDL(t *testing.T, db *sql.DB) {
 		}
 	}
 	for _, ddl := range []string{
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,updated_at TEXT,custom_question_ids TEXT)`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,active_interval_minutes INTEGER,idle_interval_minutes INTEGER,penalty_failure_threshold INTEGER,consecutive_failures INTEGER,penalty_threshold INTEGER,penalty_action TEXT,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,updated_at TEXT,custom_question_ids TEXT)`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT UNIQUE,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,config_source TEXT,config_source_id TEXT,policy_revision INTEGER,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,account_config_revision INTEGER,before_status TEXT,after_status TEXT,fallback_was_enabled INTEGER,super_priority_was_enabled INTEGER,started_at TEXT,recovery_due_at TEXT,created_at TEXT,updated_at TEXT,cleared_at TEXT)`,
 		`CREATE TABLE model_check_scheduler_tasks (id TEXT PRIMARY KEY,kind TEXT,due_at TEXT,state TEXT,payload TEXT,fence_token INTEGER,owner_id TEXT,updated_at TEXT)`,
 	} {
@@ -64,8 +64,8 @@ func TestW13g2McBusinessArms(t *testing.T) {
 		}
 	})
 	t.Run("claimSchedulesLeaseUpdate", func(t *testing.T) {
-		if _, err := s.db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,enabled,next_run_at,updated_at)
-			VALUES ('sched-1',1,'sys-1','acct-1','gpt-5.6-sol',60,70,'disable',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,enabled,next_run_at,updated_at)
+			VALUES ('sched-1',1,'sys-1','acct-1','gpt-5.6-sol',60,60,2,0,70,'disable',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`); err != nil {
 			t.Fatal(err)
 		}
 		fp.arm("SET lease_owner=?,lease_until=?")

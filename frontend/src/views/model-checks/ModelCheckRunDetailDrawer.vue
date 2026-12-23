@@ -148,11 +148,12 @@
             </a-descriptions>
 
             <a-descriptions v-if="run.qualityDecision" bordered size="small" :column="descriptionColumns">
-              <a-descriptions-item label="质量判定">{{ decisionTriggeredText(run.qualityDecision.triggered) }}</a-descriptions-item>
+              <a-descriptions-item label="质量判定">{{ decisionTriggeredText(run.qualityDecision) }}</a-descriptions-item>
               <a-descriptions-item label="分数 / 阈值">{{ decisionScoreText(run.qualityDecision) }}</a-descriptions-item>
               <a-descriptions-item label="判定完整性">{{ decisionCompleteText(run.qualityDecision.scoreComplete) }}</a-descriptions-item>
+              <a-descriptions-item label="连续不达标">{{ decisionConsecutiveText(run.qualityDecision) }}</a-descriptions-item>
               <a-descriptions-item label="处罚方式">{{ decisionActionText(run.qualityDecision.configuredAction) }}</a-descriptions-item>
-              <a-descriptions-item label="执行结果">{{ decisionResultText(run.qualityDecision.result) }}</a-descriptions-item>
+              <a-descriptions-item label="执行结果">{{ decisionResultText(run.qualityDecision) }}</a-descriptions-item>
               <a-descriptions-item label="账户状态">{{ run.qualityDecision.beforeStatus || '-' }} → {{ run.qualityDecision.afterStatus || '-' }}</a-descriptions-item>
               <a-descriptions-item label="健康监控同步">{{ healthSyncText(run.qualityDecision.healthSyncResult) }}</a-descriptions-item>
               <a-descriptions-item v-if="run.qualityDecision.recoveryDueAt" label="下次质量恢复">{{ formatDateTime(run.qualityDecision.recoveryDueAt) }}</a-descriptions-item>
@@ -509,17 +510,33 @@ const evidenceStatusText = (value: ModelCheckTrustReport['evidenceStatus']) => (
 // qualityDecision 分数/完整性经共享展示判定：v1 旧记录缺键“未记录”，v2 无分
 // （score=null）“未计分”，有分显示 `score / threshold`（阈值按百分比口径）。
 type QualityDecision = NonNullable<ModelCheckRunDetail['qualityDecision']>
-const decisionTriggeredText = (value: QualityDecision['triggered'] | undefined) => value == null
+// 待确认的不达标（confirmationPending=true）triggered=false 但不是达标：与同卡片的
+// 「连续不达标」「执行结果」口径一致，标注待确认而不是「质量达标」。
+const decisionTriggeredText = (decision: QualityDecision) => decision.triggered == null
   ? '未记录'
-  : value ? '质量不达标' : '质量达标 / 未处罚'
+  : decision.triggered ? '质量不达标'
+  : decision.confirmationPending === true ? '不达标待确认 / 未处罚'
+  : '质量达标 / 未处罚'
 const decisionScoreText = (decision: QualityDecision) => modelCheckQualityScoreText(decision)
 const decisionCompleteText = (value: QualityDecision['scoreComplete']) => modelCheckQualityCompleteText(value)
 const decisionActionText = (value: QualityDecision['configuredAction'] | undefined) => value == null
   ? '未记录'
   : penaltyActionText(value)
-const decisionResultText = (value: QualityDecision['result'] | undefined) => value == null
+// 连续不达标次数（两档间隔契约）：仅定时检查与计划立即执行写入这两键，
+// 其余运行与历史记录缺失（undefined 或 JSON null）统一显示「未记录」；
+// 待确认（confirmationPending=true）标注「不达标待确认 n/N」，凑够次数显示「连续不达标 n/N」。
+const decisionConsecutiveText = (decision: QualityDecision) => {
+  if (decision.consecutiveFailures == null || decision.penaltyFailureThreshold == null) return '未记录'
+  return decision.confirmationPending === true
+    ? `不达标待确认 ${decision.consecutiveFailures}/${decision.penaltyFailureThreshold}`
+    : `连续不达标 ${decision.consecutiveFailures}/${decision.penaltyFailureThreshold}`
+}
+// 待确认的不达标尚未处罚：执行结果标为「未触发（待确认）」，缺失键仍显示「未记录」。
+const decisionResultText = (decision: QualityDecision) => decision.result == null
   ? '未记录'
-  : enforcementResultText(value)
+  : decision.confirmationPending === true && decision.result === 'not_triggered'
+    ? '未触发（待确认）'
+    : enforcementResultText(decision.result)
 const penaltyActionText = (value: ModelQualityPenaltyAction) => ({ fallback: '降级备用', disable: '停用', quality_isolate: '质量隔离' }[value])
 const enforcementResultText = (value: ModelQualityEnforcementResult) => ({
   not_triggered: '未触发', applied: '已执行', already_effective: '状态已生效', skipped: '已跳过', stale: '因配置变化忽略', pending_retry: '等待重试', failed: '执行失败'

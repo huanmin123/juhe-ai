@@ -153,7 +153,7 @@ func scheduledLeasePayload(leaseSeconds int64) []byte {
 		Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback",
 		ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4,
 		PolicyRevision: "3", IdentityKey: "identity-5",
-		ScheduleID: "sch-1", OwnerID: "gateway-1", ScheduleRevision: 2, IntervalMinutes: 60, LeaseSeconds: leaseSeconds,
+		ScheduleID: "sch-1", OwnerID: "gateway-1", ScheduleRevision: 2, ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, ConsecutiveFailuresBefore: 0, LeaseSeconds: leaseSeconds,
 	})
 	return payload
 }

@@ -60,7 +60,9 @@ func (s *BusinessSchedulerSource) CheckContract(ctx context.Context) error {
 		{"accounts", "id,system_account_id,connection_driver_code,config_revision,dispatch_revision,authorization_instance_source_account_id,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,availability_schedule_json,schedulable,fallback_enabled,super_priority_enabled,last_error_code,last_error_message,updated_at"},
 		// 2026-12-18 单档契约（设计 §5.2）：model_quality_schedules 与
 		// account_quality_enforcements 的 profile 列已删除，契约清单同步。
-		{"model_quality_schedules", "id,revision,system_account_id,account_id,model,interval_minutes,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,updated_at"},
+		// 2026-12-22 两档间隔契约（设计 §6.1）：interval_minutes 退役为仅保留
+		// 不读写的列，运行时改读四新列（两档间隔、次数阈值、连续计数）。
+		{"model_quality_schedules", "id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,updated_at"},
 		{"model_quality_policies", "system_account_id,custom_question_ids"},
 		{"account_quality_enforcements", "account_id,system_account_id,enforcement_id,generation,state,action,trigger_run_id,config_source,config_source_id,policy_revision,penalty_threshold,recovery_interval_minutes,recovery_model,account_config_revision,recovery_due_at,recovery_lease_owner,recovery_lease_until,last_recovery_run_id,cleared_at,updated_at"},
 	}
@@ -125,6 +127,14 @@ func (s *BusinessSchedulerSource) newClaimOwner() string {
 	return s.OwnerID + "#" + newID("claim")
 }
 
+// newRunNowOwner 与 newClaimOwner 同构：计划立即执行领取写 claim 级
+// run-now 属主 token（<实例 OwnerID>#runnow-<随机段>），与定时领取的
+// #claim- token 互不匹配——续租、完成围栏与属主释放按各自 token 独立生效，
+// already_running 分类文案也以 #runnow- 中缀区分两类持有者。
+func (s *BusinessSchedulerSource) newRunNowOwner() string {
+	return s.OwnerID + "#" + newID("runnow")
+}
+
 func (s *BusinessSchedulerSource) Complete(ctx context.Context, task ScheduleTask) error {
 	if task.Kind != SchedulerHealthRetry {
 		return nil
@@ -140,7 +150,7 @@ func (s *BusinessSchedulerSource) Fail(ctx context.Context, task ScheduleTask, c
 
 func (s *BusinessSchedulerSource) claimSchedules(ctx context.Context, tx *sql.Tx, now time.Time, limit int, lease time.Duration) ([]ScheduleTask, error) {
 	q := s.bind
-	rows, err := tx.QueryContext(ctx, q(`SELECT mqs.id,mqs.revision,mqs.system_account_id,mqs.account_id,mqs.model,mqs.interval_minutes,mqs.penalty_threshold,mqs.penalty_action,mqs.recovery_interval_minutes,mqs.custom_question_ids,a.config_revision,a.dispatch_revision,COALESCE(a.connection_driver_code,'') FROM `+s.table("model_quality_schedules")+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id WHERE mqs.enabled=1 AND mqs.next_run_at::timestamptz<=?::timestamptz AND (mqs.lease_until IS NULL OR mqs.lease_until::timestamptz<=?::timestamptz) AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL AND a.status='active' AND a.background_probe_enabled=1 ORDER BY mqs.next_run_at::timestamptz,mqs.id LIMIT ? FOR UPDATE OF mqs SKIP LOCKED`), now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), limit)
+	rows, err := tx.QueryContext(ctx, q(`SELECT mqs.id,mqs.revision,mqs.system_account_id,mqs.account_id,mqs.model,mqs.active_interval_minutes,mqs.idle_interval_minutes,mqs.penalty_failure_threshold,mqs.consecutive_failures,mqs.penalty_threshold,mqs.penalty_action,mqs.recovery_interval_minutes,mqs.custom_question_ids,a.config_revision,a.dispatch_revision,COALESCE(a.connection_driver_code,'') FROM `+s.table("model_quality_schedules")+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id WHERE mqs.enabled=1 AND mqs.next_run_at::timestamptz<=?::timestamptz AND (mqs.lease_until IS NULL OR mqs.lease_until::timestamptz<=?::timestamptz) AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL AND a.status='active' AND a.background_probe_enabled=1 ORDER BY mqs.next_run_at::timestamptz,mqs.id LIMIT ? FOR UPDATE OF mqs SKIP LOCKED`), now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, fmt.Errorf("claim J3b schedules: %w", err)
 	}
@@ -149,14 +159,17 @@ func (s *BusinessSchedulerSource) claimSchedules(ctx context.Context, tx *sql.Tx
 	// 在同一事务上执行租约 UPDATE 会得到 driver: bad connection。先把到期
 	// 行全部读入内存并关闭 rows,再统一领取租约。
 	type claimedScheduleRow struct {
-		id, systemID, accountID, model, action, provider                                  string
-		revision, interval, recoveryInterval, threshold, configRevision, dispatchRevision int
-		customQuestionIds                                                                 sql.NullString
+		id, systemID, accountID, model, action, provider string
+		revision, activeInterval, idleInterval           int
+		penaltyFailureThreshold, consecutiveFailures     int
+		recoveryInterval, threshold                      int
+		configRevision, dispatchRevision                 int
+		customQuestionIds                                sql.NullString
 	}
 	scanned := make([]claimedScheduleRow, 0, limit)
 	for rows.Next() {
 		var row claimedScheduleRow
-		if err := rows.Scan(&row.id, &row.revision, &row.systemID, &row.accountID, &row.model, &row.interval, &row.threshold, &row.action, &row.recoveryInterval, &row.customQuestionIds, &row.configRevision, &row.dispatchRevision, &row.provider); err != nil {
+		if err := rows.Scan(&row.id, &row.revision, &row.systemID, &row.accountID, &row.model, &row.activeInterval, &row.idleInterval, &row.penaltyFailureThreshold, &row.consecutiveFailures, &row.threshold, &row.action, &row.recoveryInterval, &row.customQuestionIds, &row.configRevision, &row.dispatchRevision, &row.provider); err != nil {
 			return nil, err
 		}
 		scanned = append(scanned, row)
@@ -175,11 +188,12 @@ func (s *BusinessSchedulerSource) claimSchedules(ctx context.Context, tx *sql.Tx
 		if n, _ := res.RowsAffected(); n != 1 {
 			continue
 		}
-		// claim 时冻结：题库 id 与本行租约秒数取自 schedule 行并写入不可变
-		// payload，运行中的配置变更不影响本次执行。档位与超时处罚开关随
-		// 2026-12-18 单档契约退役（设计 §5.2），payload 不再携带；探针集
-		// 版本由执行期恒写当前常量（存量 payload 冻结的旧值不读）。
-		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: row.action, ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.configRevision), SourceDispatchRevision: int64(row.dispatchRevision), PolicyRevision: strconv.Itoa(row.revision), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.id, OwnerID: claimOwner, ScheduleRevision: row.revision, IntervalMinutes: row.interval, RecoveryIntervalMinutes: row.recoveryInterval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), LeaseSeconds: int64(lease / time.Second)})
+		// claim 时冻结：题库 id、两档间隔/次数阈值/进入前连续计数与本行租约
+		// 秒数取自 schedule 行并写入不可变 payload，运行中的配置变更不影响本
+		// 次执行。档位与超时处罚开关随 2026-12-18 单档契约退役（设计 §5.2），
+		// payload 不再携带；探针集版本由执行期恒写当前常量（存量 payload 冻
+		// 结的旧值不读）。
+		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: row.action, ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.configRevision), SourceDispatchRevision: int64(row.dispatchRevision), PolicyRevision: strconv.Itoa(row.revision), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.id, OwnerID: claimOwner, ScheduleRevision: row.revision, ActiveIntervalMinutes: row.activeInterval, IdleIntervalMinutes: row.idleInterval, PenaltyFailureThreshold: row.penaltyFailureThreshold, ConsecutiveFailuresBefore: row.consecutiveFailures, RecoveryIntervalMinutes: row.recoveryInterval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), LeaseSeconds: int64(lease / time.Second)})
 		if err != nil {
 			return nil, err
 		}
@@ -418,8 +432,17 @@ func (s *BusinessSchedulerSource) CompleteScheduled(ctx context.Context, payload
 // time.Now().UTC()，PG 测试用固定时刻钉住整秒租约与带小数秒的完成时钟，
 // 证明完成围栏按时间而非文本比较。完成谓词按 payload 的 claim 级属主 token
 // 围栏：同属主旧任务完成不会覆盖新领取租约（返回 stale）。
+//
+// 连续计数与 next_run_at 在同一条 UPDATE 内落库（设计 §3.2/§7.1）：计数按
+// 运行结果分类（increment/reset/unchanged），next_run_at 按选档规则推进——
+// 待确认的不达标强制按活跃间隔，否则账户处于活跃期（last_used_at 晚于
+// 当前时刻−活跃窗口，窗口取 10 分钟与活跃间隔的较大者）按活跃间隔，其余按
+// 空闲间隔；账户行不存在或 last_used_at 为 NULL 时比较结果为 NULL 走 ELSE
+// （空闲）；该列为文本、仅由真实网关流量按 RFC3339 写入，非法文本会使
+// ::timestamptz 转换报错而不是落到 ELSE。三个候选时刻在 Go 侧按 RFC3339Nano
+// 格式化后作参数传入。
 func (s *BusinessSchedulerSource) completeScheduledAt(ctx context.Context, payload ScheduledPayload, result RunResult, now time.Time) error {
-	if s == nil || s.Business == nil || strings.TrimSpace(payload.OwnerID) == "" || strings.TrimSpace(payload.ScheduleID) == "" || payload.ScheduleRevision < 1 || payload.IntervalMinutes < 1 {
+	if s == nil || s.Business == nil || strings.TrimSpace(payload.OwnerID) == "" || strings.TrimSpace(payload.ScheduleID) == "" || payload.ScheduleRevision < 1 || payload.ActiveIntervalMinutes < 1 || payload.IdleIntervalMinutes < 1 || payload.IdleIntervalMinutes < payload.ActiveIntervalMinutes || payload.PenaltyFailureThreshold < 1 || payload.PenaltyFailureThreshold > 5 || payload.ConsecutiveFailuresBefore < 0 {
 		return errors.New("J3b schedule completion input is invalid")
 	}
 	status := result.Status
@@ -427,8 +450,13 @@ func (s *BusinessSchedulerSource) completeScheduledAt(ctx context.Context, paylo
 		status = "failed"
 	}
 	now = now.UTC()
-	next := now.Add(time.Duration(payload.IntervalMinutes) * time.Minute).Format(time.RFC3339Nano)
-	res, err := s.Business.ExecContext(ctx, s.bind(`UPDATE `+s.table("model_quality_schedules")+` SET last_run_id=?,last_run_at=?,last_run_status=?,next_run_at=?,lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=? AND revision=? AND lease_owner=? AND lease_until::timestamptz>?::timestamptz`), nullable(result.RunID), now.Format(time.RFC3339Nano), status, next, now.Format(time.RFC3339Nano), payload.ScheduleID, payload.ScheduleRevision, payload.OwnerID, now.Format(time.RFC3339Nano))
+	settlement := scheduledFailureCountNext(result, payload.Threshold, payload.ConsecutiveFailuresBefore)
+	nextActive := now.Add(time.Duration(payload.ActiveIntervalMinutes) * time.Minute).Format(time.RFC3339Nano)
+	nextIdle := now.Add(time.Duration(payload.IdleIntervalMinutes) * time.Minute).Format(time.RFC3339Nano)
+	// 活跃窗口随活跃间隔放大：窗口 = max(10 分钟, 活跃间隔)。
+	activeSince := now.Add(-time.Duration(scheduleActiveWindowMinutes(payload.ActiveIntervalMinutes)) * time.Minute).UTC().Format(time.RFC3339Nano)
+	nowText := now.Format(time.RFC3339Nano)
+	res, err := s.Business.ExecContext(ctx, s.bind(`UPDATE `+s.table("model_quality_schedules")+` mqs SET last_run_id=?,last_run_at=?,last_run_status=?,consecutive_failures=?,next_run_at=CASE WHEN ?::text='`+scheduleCountIncrement+`' THEN ?::text WHEN (SELECT a.last_used_at::timestamptz FROM `+s.table("accounts")+` a WHERE a.id=mqs.account_id) > ?::timestamptz THEN ?::text ELSE ?::text END,lease_owner=NULL,lease_until=NULL,updated_at=? WHERE mqs.id=? AND mqs.revision=? AND mqs.lease_owner=? AND mqs.lease_until::timestamptz>?::timestamptz`), nullable(result.RunID), nowText, status, settlement.next, settlement.class, nextActive, activeSince, nextActive, nextIdle, nowText, payload.ScheduleID, payload.ScheduleRevision, payload.OwnerID, nowText)
 	if err != nil {
 		return fmt.Errorf("complete J3b schedule: %w", err)
 	}
@@ -449,49 +477,117 @@ func (s *BusinessSchedulerSource) ForgetLeaseKey(key string) {
 }
 
 // TriggerKindScheduleNow 是"计划立即执行"运行在 model_check_runs 里的
-// trigger_kind 值：运行仍归属该计划（schedule_id 指向计划行），但由用户
-// 即时受理触发，不占用调度租约。
+// trigger_kind 值：运行仍归属该计划（schedule_id 指向计划行），由用户即时
+// 受理触发。受理即领取计划行租约（<实例 OwnerID>#runnow-<随机段>，与定时
+// 检查共用计划行租约并互斥，设计 §7.1），执行期续租，完成回写按 claim
+// token + 未过期租约围栏并同语句清空租约。
 const TriggerKindScheduleNow = "schedule_now"
 
-// ScheduleRunNowSnapshot 是受理瞬间从计划行（连同账户行）冻结的现值快照：
-// 执行期内的计划编辑不再影响本次运行，完成回写按快照 revision CAS。
-// 档位与超时处罚开关随 2026-12-18 单档契约退役（设计 §5.2），快照不再携带。
-type ScheduleRunNowSnapshot struct {
-	ScheduleID, SystemAccountID, AccountID string
-	Model, PenaltyAction                   string
-	Threshold                              int
-	IntervalMinutes                        int
-	RecoveryIntervalMinutes                int
-	Revision                               int
-	Enabled                                bool
-	CustomQuestionIds                      []string
-	LeaseUntil                             string
-	ProviderCode                           string
-	ConfigRevision, DispatchRevision       int
-}
+// scheduleRunNowSnapshotColumns 是受理快照的列集：ScheduleForRunNow 的预读
+// SELECT 与 AcquireScheduleForRunNow 的 RETURNING 共用同一列序，配
+// scanScheduleRunNowRow 扫描。
+const scheduleRunNowSnapshotColumns = `mqs.id,mqs.system_account_id,mqs.account_id,mqs.model,mqs.penalty_threshold,mqs.penalty_action,mqs.active_interval_minutes,mqs.idle_interval_minutes,mqs.penalty_failure_threshold,mqs.consecutive_failures,mqs.recovery_interval_minutes,mqs.revision,mqs.enabled,mqs.custom_question_ids,mqs.lease_until,mqs.lease_owner,COALESCE(a.connection_driver_code,''),a.config_revision,a.dispatch_revision`
 
-// ScheduleForRunNow 读取计划行现值（join 账户行取 revision/供应商）。账户已
-// 删除或计划不属于该系统账户时返回 found=false（受理侧映射为 not_found）。
-func (s *BusinessSchedulerSource) ScheduleForRunNow(ctx context.Context, systemID, scheduleID string) (ScheduleRunNowSnapshot, bool, error) {
-	if s == nil || s.Business == nil || strings.TrimSpace(systemID) == "" || strings.TrimSpace(scheduleID) == "" {
-		return ScheduleRunNowSnapshot{}, false, errors.New("J3b run-now schedule lookup input is invalid")
-	}
+// scanScheduleRunNowRow 按 scheduleRunNowSnapshotColumns 的列序扫描一行受理
+// 快照（预读 SELECT 与领取 RETURNING 共用）。
+func scanScheduleRunNowRow(scan func(dest ...any) error) (ScheduleRunNowSnapshot, error) {
 	var snap ScheduleRunNowSnapshot
 	var enabled int
 	var customQuestionIds sql.NullString
 	var leaseUntil sql.NullString
-	err := s.Business.QueryRowContext(ctx, s.bind(`SELECT mqs.id,mqs.system_account_id,mqs.account_id,mqs.model,mqs.penalty_threshold,mqs.penalty_action,mqs.interval_minutes,mqs.recovery_interval_minutes,mqs.revision,mqs.enabled,mqs.custom_question_ids,mqs.lease_until,COALESCE(a.connection_driver_code,''),a.config_revision,a.dispatch_revision FROM `+s.table("model_quality_schedules")+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id AND a.deleted_at IS NULL WHERE mqs.id=? AND mqs.system_account_id=?`), scheduleID, systemID).Scan(&snap.ScheduleID, &snap.SystemAccountID, &snap.AccountID, &snap.Model, &snap.Threshold, &snap.PenaltyAction, &snap.IntervalMinutes, &snap.RecoveryIntervalMinutes, &snap.Revision, &enabled, &customQuestionIds, &leaseUntil, &snap.ProviderCode, &snap.ConfigRevision, &snap.DispatchRevision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ScheduleRunNowSnapshot{}, false, nil
-	}
-	if err != nil {
-		return ScheduleRunNowSnapshot{}, false, fmt.Errorf("read J3b run-now schedule: %w", err)
+	var leaseOwner sql.NullString
+	if err := scan(&snap.ScheduleID, &snap.SystemAccountID, &snap.AccountID, &snap.Model, &snap.Threshold, &snap.PenaltyAction, &snap.ActiveIntervalMinutes, &snap.IdleIntervalMinutes, &snap.PenaltyFailureThreshold, &snap.ConsecutiveFailuresBefore, &snap.RecoveryIntervalMinutes, &snap.Revision, &enabled, &customQuestionIds, &leaseUntil, &leaseOwner, &snap.ProviderCode, &snap.ConfigRevision, &snap.DispatchRevision); err != nil {
+		return ScheduleRunNowSnapshot{}, err
 	}
 	snap.Enabled = enabled == 1
 	snap.CustomQuestionIds = qualityCustomQuestionIds(customQuestionIds)
 	if leaseUntil.Valid {
 		snap.LeaseUntil = leaseUntil.String
 	}
+	if leaseOwner.Valid {
+		snap.LeaseOwner = leaseOwner.String
+	}
+	return snap, nil
+}
+
+// ScheduleRunNowSnapshot 是受理瞬间从计划行（连同账户行）冻结的现值快照：
+// 执行期内的计划编辑不再影响本次运行，完成回写按快照 revision + claim
+// token + 未过期租约围栏。档位与超时处罚开关随 2026-12-18 单档契约退役
+// （设计 §5.2），快照不再携带；2026-12-22 两档间隔契约（设计 §7.1）：两档
+// 间隔、次数阈值与进入前连续计数随受理冻结，完成回写按同一选档规则推进并
+// 结算计数。租约字段（设计 §7.1 计划立即执行的租约互斥）：LeaseOwner 是
+// 预读时行上现有租约持有者，只用于 already_running 分类文案；ClaimOwner 是
+// 本次领取写入的 claim 级 run-now 属主 token（仅领取成功的快照非空），
+// LeaseSeconds 是本次领取写入的租约秒数（EffectiveLease() 冻结），两者由
+// execute 独占用于续租、完成围栏与释放。
+type ScheduleRunNowSnapshot struct {
+	ScheduleID, SystemAccountID, AccountID string
+	Model, PenaltyAction                   string
+	Threshold                              int
+	ActiveIntervalMinutes                  int
+	IdleIntervalMinutes                    int
+	PenaltyFailureThreshold                int
+	ConsecutiveFailuresBefore              int
+	RecoveryIntervalMinutes                int
+	Revision                               int
+	Enabled                                bool
+	CustomQuestionIds                      []string
+	LeaseUntil                             string
+	LeaseOwner                             string
+	ClaimOwner                             string
+	LeaseSeconds                           int64
+	ProviderCode                           string
+	ConfigRevision, DispatchRevision       int
+}
+
+// ScheduleForRunNow 读取计划行现值（join 账户行取 revision/供应商，并读取
+// 行上现有租约属主供 already_running 分类）。账户已删除或计划不属于该系统
+// 账户时返回 found=false（受理侧映射为 not_found）。
+func (s *BusinessSchedulerSource) ScheduleForRunNow(ctx context.Context, systemID, scheduleID string) (ScheduleRunNowSnapshot, bool, error) {
+	if s == nil || s.Business == nil || strings.TrimSpace(systemID) == "" || strings.TrimSpace(scheduleID) == "" {
+		return ScheduleRunNowSnapshot{}, false, errors.New("J3b run-now schedule lookup input is invalid")
+	}
+	row := s.Business.QueryRowContext(ctx, s.bind(`SELECT `+scheduleRunNowSnapshotColumns+` FROM `+s.table("model_quality_schedules")+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id AND a.deleted_at IS NULL WHERE mqs.id=? AND mqs.system_account_id=?`), scheduleID, systemID)
+	snap, err := scanScheduleRunNowRow(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ScheduleRunNowSnapshot{}, false, nil
+	}
+	if err != nil {
+		return ScheduleRunNowSnapshot{}, false, fmt.Errorf("read J3b run-now schedule: %w", err)
+	}
+	return snap, true, nil
+}
+
+// AcquireScheduleForRunNow 以单条原子 UPDATE … RETURNING 领取计划行租约并
+// 取回受理快照（设计 §7.1「计划立即执行的租约互斥」受理步骤③）。领取谓词：
+// id、system_account_id、调用方携带的预读快照 revision（始终取快照值）与
+// 租约空闲（lease_until IS NULL 或已到期，::timestamptz 比较），账户行未删
+// 除；写入 claim 级 run-now 属主 token、EffectiveLease() 租约与 updated_at，
+// 时钟与文本格式同 claimSchedules（Go 时钟 UTC、RFC3339Nano）。行不存在或
+// 任一谓词不满足（租约被他方持有、revision 漂移、账户已删除）返回
+// found=false。领取即快照：RETURNING 取同一行版本，两档间隔、次数阈值、
+// 进入前计数与 revision 不存在跨语句漂移。
+func (s *BusinessSchedulerSource) AcquireScheduleForRunNow(ctx context.Context, systemID, scheduleID string, revision int, claimOwner string, now time.Time) (ScheduleRunNowSnapshot, bool, error) {
+	if s == nil || s.Business == nil || strings.TrimSpace(systemID) == "" || strings.TrimSpace(scheduleID) == "" || revision < 1 || strings.TrimSpace(claimOwner) == "" || now.IsZero() {
+		return ScheduleRunNowSnapshot{}, false, errors.New("J3b run-now schedule lease acquisition input is invalid")
+	}
+	now = now.UTC()
+	nowText := now.Format(time.RFC3339Nano)
+	lease := s.EffectiveLease()
+	untilText := now.Add(lease).Format(time.RFC3339Nano)
+	row := s.Business.QueryRowContext(ctx, s.bind(`UPDATE `+s.table("model_quality_schedules")+` mqs SET lease_owner=?,lease_until=?,updated_at=? FROM `+s.table("accounts")+` a WHERE mqs.account_id=a.id AND a.deleted_at IS NULL AND mqs.id=? AND mqs.system_account_id=? AND mqs.revision=? AND (mqs.lease_until IS NULL OR mqs.lease_until::timestamptz<=?::timestamptz) RETURNING `+scheduleRunNowSnapshotColumns), claimOwner, untilText, nowText, scheduleID, systemID, revision, nowText)
+	snap, err := scanScheduleRunNowRow(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ScheduleRunNowSnapshot{}, false, nil
+	}
+	if err != nil {
+		return ScheduleRunNowSnapshot{}, false, fmt.Errorf("acquire J3b run-now schedule lease: %w", err)
+	}
+	// 领取后的行上租约即本次 token；LeaseOwner/ClaimOwner/LeaseSeconds 供
+	// acceptOnce 记录内存租约 token、execute 续租与完成围栏使用。
+	snap.LeaseOwner = claimOwner
+	snap.ClaimOwner = claimOwner
+	snap.LeaseSeconds = int64(lease / time.Second)
 	return snap, true, nil
 }
 
@@ -512,36 +608,61 @@ func (s *BusinessSchedulerSource) AccountRecoveryLeaseActive(ctx context.Context
 	return true, nil
 }
 
-// ErrRunNowCompletionStale 表示 run-now 完成回写时计划 revision 已漂移
-// （执行期间计划被编辑）。回写按快照 revision CAS 跳过，不覆盖新配置。
-var ErrRunNowCompletionStale = errors.New("J3b run-now completion revision is stale")
+// ErrRunNowCompletionFenced 表示 run-now 完成回写被围栏拒绝（0 行）：计划
+// revision 漂移（执行期间计划被编辑）、行已不存在，或计划行租约不再属于
+// 本次领取（过期 / 被他方接管）。回写跳过，不覆盖新状态；租约随后按属主
+// 围栏尽力释放（异属主租约不会被误清）。
+var ErrRunNowCompletionFenced = errors.New("J3b run-now completion revision or lease is stale")
 
-// CompleteRunNow 写回 run-now 的 last_run_* 终值：已启用计划推进
-// next_run_at=完成时间+间隔，已暂停计划不改 next_run_at。与 CompleteScheduled
-// 不同，run-now 没有领取租约，因此只按 revision CAS，不动 lease 字段。
-func (s *BusinessSchedulerSource) CompleteRunNow(ctx context.Context, scheduleID string, revision int, enabled bool, intervalMinutes int, runID, status string, completedAt time.Time) error {
-	if s == nil || s.Business == nil || strings.TrimSpace(scheduleID) == "" || revision < 1 || intervalMinutes < 1 || completedAt.IsZero() {
+// ScheduleRunNowSettlement 是 run-now 完成回写的连续计数结算输入（设计
+// §3.2/§7.2.1）：class 为 scheduledFailureCountNext 的分类结果，next 为
+// consecutive_failures 的新值（unchanged 时为受理快照冻结的进入前值）。
+type ScheduleRunNowSettlement struct {
+	Class string
+	Next  int
+}
+
+// CompleteRunNow 写回 run-now 的 last_run_* 终值并结算连续计数：已启用计划
+// 推进 next_run_at（与定时完成回写同一条选档 CASE：待确认的不达标取活跃
+// 间隔，否则账户活跃期取活跃间隔、其余取空闲间隔），已暂停计划不改
+// next_run_at 但仍回写计数。回写在 revision CAS 之外同时按本次领取写入的
+// claim 级属主 token 与未过期租约围栏（lease_until 比较时刻=completedAt，
+// 与 completeScheduledAt 同一做法），并在同一条 UPDATE 内清空 lease_owner /
+// lease_until——成功即完成"结算 + 清锁"；0 行（revision 漂移、行已不存在
+// 或租约不再属于本次领取）返回 ErrRunNowCompletionFenced。
+func (s *BusinessSchedulerSource) CompleteRunNow(ctx context.Context, scheduleID string, revision int, enabled bool, activeMinutes, idleMinutes int, settlement ScheduleRunNowSettlement, runID, status string, completedAt time.Time, claimOwner string) error {
+	if s == nil || s.Business == nil || strings.TrimSpace(scheduleID) == "" || revision < 1 || activeMinutes < 1 || idleMinutes < 1 || idleMinutes < activeMinutes || completedAt.IsZero() || strings.TrimSpace(claimOwner) == "" {
 		return errors.New("J3b run-now completion input is invalid")
+	}
+	if settlement.Class != scheduleCountIncrement && settlement.Class != scheduleCountReset && settlement.Class != scheduleCountUnchanged {
+		return errors.New("J3b run-now completion count class is invalid")
+	}
+	if settlement.Next < 0 {
+		return errors.New("J3b run-now completion count value is invalid")
 	}
 	if status != "completed" && status != "failed" && status != "canceled" {
 		status = "failed"
 	}
 	now := completedAt.UTC()
+	nowText := now.Format(time.RFC3339Nano)
 	var query string
 	var args []any
 	if enabled {
-		query = `UPDATE ` + s.table("model_quality_schedules") + ` SET last_run_id=?,last_run_at=?,last_run_status=?,next_run_at=?,updated_at=? WHERE id=? AND revision=?`
-		args = []any{nullable(runID), now.Format(time.RFC3339Nano), status, now.Add(time.Duration(intervalMinutes) * time.Minute).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), scheduleID, revision}
+		nextActive := now.Add(time.Duration(activeMinutes) * time.Minute).Format(time.RFC3339Nano)
+		nextIdle := now.Add(time.Duration(idleMinutes) * time.Minute).Format(time.RFC3339Nano)
+		activeSince := now.Add(-time.Duration(scheduleActiveWindowMinutes(activeMinutes)) * time.Minute).UTC().Format(time.RFC3339Nano)
+		query = `UPDATE ` + s.table("model_quality_schedules") + ` mqs SET last_run_id=?,last_run_at=?,last_run_status=?,consecutive_failures=?,next_run_at=CASE WHEN ?::text='` + scheduleCountIncrement + `' THEN ?::text WHEN (SELECT a.last_used_at::timestamptz FROM ` + s.table("accounts") + ` a WHERE a.id=mqs.account_id) > ?::timestamptz THEN ?::text ELSE ?::text END,lease_owner=NULL,lease_until=NULL,updated_at=? WHERE mqs.id=? AND mqs.revision=? AND mqs.lease_owner=? AND mqs.lease_until::timestamptz>?::timestamptz`
+		args = []any{nullable(runID), nowText, status, settlement.Next, settlement.Class, nextActive, activeSince, nextActive, nextIdle, nowText, scheduleID, revision, claimOwner, nowText}
 	} else {
-		query = `UPDATE ` + s.table("model_quality_schedules") + ` SET last_run_id=?,last_run_at=?,last_run_status=?,updated_at=? WHERE id=? AND revision=?`
-		args = []any{nullable(runID), now.Format(time.RFC3339Nano), status, now.Format(time.RFC3339Nano), scheduleID, revision}
+		query = `UPDATE ` + s.table("model_quality_schedules") + ` mqs SET last_run_id=?,last_run_at=?,last_run_status=?,consecutive_failures=?,lease_owner=NULL,lease_until=NULL,updated_at=? WHERE mqs.id=? AND mqs.revision=? AND mqs.lease_owner=? AND mqs.lease_until::timestamptz>?::timestamptz`
+		args = []any{nullable(runID), nowText, status, settlement.Next, nowText, scheduleID, revision, claimOwner, nowText}
 	}
 	res, err := s.Business.ExecContext(ctx, s.bind(query), args...)
 	if err != nil {
 		return fmt.Errorf("complete J3b run-now schedule: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return ErrRunNowCompletionStale
+		return ErrRunNowCompletionFenced
 	}
 	return nil
 }
@@ -602,11 +723,15 @@ type ScheduleRunNowOutcome struct {
 	Active *modelcheckactive.Summary
 }
 
-// ScheduleRunNowService 受理"计划立即执行"并异步执行（D3）：
-// 受理 = 幂等回放 -> 计划现值快照 -> revision 校验 -> 互斥检查 -> 占住
-// modelcheckactive 的 target 槽（与手动检测互斥；不占 actor 槽，批量自锁）。
-// 执行 = context.Background()+预算内 goroutine：构建、运行、完成回写
-// （revision CAS、暂停计划不改 next_run_at）、达标恢复该计划造成的处罚（D4）。
+// ScheduleRunNowService 受理"计划立即执行"并异步执行（D3 + 设计 §7.1
+// 「计划立即执行的租约互斥」）：
+// 受理 = 幂等回放 -> 计划现值快照 -> revision 校验 -> 租约/恢复租约/进程内
+// 互斥检查 -> 原子领取计划行租约（与定时检查共用、互斥；领取即快照）->
+// 占住 modelcheckactive 的 target 槽（与手动检测互斥；不占 actor 槽，批量
+// 自锁）。
+// 执行 = context.Background()+预算内 goroutine：持有租约续租、构建、运行、
+// 完成回写（revision + claim token + 未过期租约围栏、同语句清空租约、暂停
+// 计划不改 next_run_at）、达标恢复该计划造成的处罚（D4）。
 type ScheduleRunNowService struct {
 	Source  *BusinessSchedulerSource
 	Runtime SchedulerRunner
@@ -800,8 +925,12 @@ func (s *ScheduleRunNowService) accept(ctx context.Context, systemID, scheduleID
 	return outcome, err
 }
 
-// acceptOnce 是受理的判定主体（不含幂等落缓存）：先查幂等回放，再依次
-// 走快照/revision/互斥/占槽；任何拒绝路径直接返回终态 outcome。
+// acceptOnce 是受理的判定主体（不含幂等落缓存），按设计 §7.1 固定顺序：
+// ① 预读快照早期分类（领取之前不持有租约）→ ② 恢复租约 / 进程内 Active
+// 槽 / 在途登记检查 → ③ 单条原子 UPDATE 领取计划行租约（独立短超时上下文，
+// 不随 HTTP 请求取消）→ ④ Active 槽 TryStart。任何拒绝路径直接返回终态
+// outcome；领取之后只有三种归宿（0 行重新分类 / 语句出错尽力释放 / 成功后
+// 由 execute 独占结算与释放），清理义务穷尽。
 func (s *ScheduleRunNowService) acceptOnce(ctx context.Context, systemID, scheduleID string, revision *int, requestID string, runID chan string) (ScheduleRunNowOutcome, error) {
 	scheduleID = strings.TrimSpace(scheduleID)
 	requestID = strings.TrimSpace(requestID)
@@ -822,6 +951,8 @@ func (s *ScheduleRunNowService) acceptOnce(ctx context.Context, systemID, schedu
 			return cached, nil
 		}
 	}
+	// ① 预读快照早期分类：不存在 / revision 漂移 / 租约在期（文案按行上
+	// 租约属主区分 run-now 与定时检查）。
 	snapshot, found, err := s.Source.ScheduleForRunNow(ctx, strings.TrimSpace(systemID), scheduleID)
 	if err != nil {
 		return outcome, err
@@ -835,9 +966,10 @@ func (s *ScheduleRunNowService) acceptOnce(ctx context.Context, systemID, schedu
 		return outcome, nil
 	}
 	if until, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(snapshot.LeaseUntil)); parseErr == nil && until.After(now) {
-		outcome.Status, outcome.Message = ScheduleRunNowAlreadyRunning, "该计划的定时检查正在执行"
+		outcome.Status, outcome.Message = ScheduleRunNowAlreadyRunning, runNowLeaseBusyMessage(snapshot.LeaseOwner)
 		return outcome, nil
 	}
+	// ② 账户恢复租约 → Active 槽 → 在途登记（任一拒绝直接 already_running）。
 	activeLease, err := s.Source.AccountRecoveryLeaseActive(ctx, snapshot.AccountID, now)
 	if err != nil {
 		return outcome, err
@@ -859,10 +991,56 @@ func (s *ScheduleRunNowService) acceptOnce(ctx context.Context, systemID, schedu
 		}
 		return outcome, nil
 	}
-	summary := modelcheckactive.Summary{TargetID: snapshot.AccountID, Model: snapshot.Model, Profile: "standard", StartedAt: now}
-	handle, acquired, current := s.Active.TryStart(ctx, targetKey, summary)
-	if !acquired {
-		s.clearInflight(snapshot.ScheduleID)
+	// ③ 原子领取：独立短超时上下文，不随 HTTP 请求取消；claim token 预先生
+	// 成，领取语句出错时按本次 token 尽力释放。领取成功立即记录内存租约
+	// token（续租 / 属主释放的到期上界依赖它）。
+	claimOwner := s.Source.newRunNowOwner()
+	claimTask, _ := runNowLeaseTask(scheduleID, snapshot.Revision, claimOwner, int64(s.Source.EffectiveLease()/time.Second))
+	claimCtx, claimCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	acquired, claimed, acquireErr := s.Source.AcquireScheduleForRunNow(claimCtx, strings.TrimSpace(systemID), scheduleID, snapshot.Revision, claimOwner, now)
+	claimCancel()
+	if acquireErr != nil {
+		// 归宿三：领取语句自身出错——按本次 token 尽力释放（属主围栏，
+		// 失败只记日志），清除在途登记后返回错误。
+		runNowReleaseLeaseBestEffort(s.Source, claimTask, now, scheduleID)
+		s.clearInflight(scheduleID)
+		return outcome, acquireErr
+	}
+	if !claimed {
+		// 归宿一：领取 0 行（租约被抢占 / revision 漂移 / 行被删 / 账户已删）
+		// ——清除在途登记后回读现值按 ① 重新分类。
+		s.clearInflight(scheduleID)
+		current, found, readErr := s.Source.ScheduleForRunNow(ctx, strings.TrimSpace(systemID), scheduleID)
+		if readErr != nil {
+			return outcome, readErr
+		}
+		if !found {
+			outcome.Status, outcome.Message = ScheduleRunNowNotFound, "定时检查配置不存在"
+			return outcome, nil
+		}
+		if revision != nil && *revision != current.Revision {
+			outcome.Status, outcome.Message = ScheduleRunNowStaleRevision, "定时检查配置已变化，请刷新后重试"
+			return outcome, nil
+		}
+		if until, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(current.LeaseUntil)); parseErr == nil && until.After(s.now()) {
+			outcome.Status, outcome.Message = ScheduleRunNowAlreadyRunning, runNowLeaseBusyMessage(current.LeaseOwner)
+			return outcome, nil
+		}
+		// 租约恰在两条语句之间被释放：三类都不成立，按冲突提示刷新重试。
+		outcome.Status, outcome.Message = ScheduleRunNowAlreadyRunning, "该计划的检查状态已变化，请刷新后重试"
+		return outcome, nil
+	}
+	lease := time.Duration(acquired.LeaseSeconds) * time.Second
+	task, _ := runNowLeaseTask(acquired.ScheduleID, acquired.Revision, acquired.ClaimOwner, acquired.LeaseSeconds)
+	s.Source.recordLeaseToken(task, acquired.ClaimOwner, now.Add(lease), now)
+	// ④ 领取成功后只剩 Active 槽 TryStart 一步：失败则按属主围栏释放租约、
+	// 清除在途登记后返回 already_running；成功即受理，由 execute 独占负责
+	// 结算与释放。
+	summary := modelcheckactive.Summary{TargetID: acquired.AccountID, Model: acquired.Model, Profile: "standard", StartedAt: now}
+	handle, slotAcquired, current := s.Active.TryStart(ctx, targetKey, summary)
+	if !slotAcquired {
+		runNowReleaseLeaseBestEffort(s.Source, task, now, scheduleID)
+		s.clearInflight(acquired.ScheduleID)
 		outcome.Status, outcome.Message = ScheduleRunNowAlreadyRunning, "该账户正在执行模型检测"
 		outcome.Active = &current
 		return outcome, nil
@@ -871,10 +1049,54 @@ func (s *ScheduleRunNowService) acceptOnce(ctx context.Context, systemID, schedu
 	outcome.Status = ScheduleRunNowStarted
 	release := func() {
 		handle.Finish()
-		s.clearInflight(snapshot.ScheduleID)
+		s.clearInflight(acquired.ScheduleID)
 	}
-	go s.execute(snapshot, runID, release)
+	go s.execute(acquired, runID, release)
 	return outcome, nil
+}
+
+// runNowLeaseBusyMessage 按计划行租约属主区分 already_running 文案：run-now
+// 的 claim token 含 #runnow- 中缀，定时检查的 claim token 含 #claim- 中缀；
+// 属主为空（夹具直插的在期租约等）按定时检查文案处理。
+func runNowLeaseBusyMessage(leaseOwner string) string {
+	if strings.Contains(leaseOwner, "#runnow-") {
+		return "该计划立即执行正在运行中"
+	}
+	return "该计划的定时检查正在执行"
+}
+
+// runNowLeaseTask 为 run-now 合成续租 / 属主释放 / 完成围栏使用的计划行租约
+// 任务：Kind 沿用 SchedulerScheduled（与定时任务共用 RenewLease /
+// ReleaseLease 的 scheduled 臂），payload 只冻结围栏所需字段——RenewLease /
+// ReleaseLease / scheduleTaskLeaseKey 只依赖 payload 的 ScheduleID 与
+// OwnerID（claim 级 token）。task.ID 仅作日志 / 汇报标识，不参与围栏。
+func runNowLeaseTask(scheduleID string, revision int, claimOwner string, leaseSeconds int64) (ScheduleTask, ScheduledPayload) {
+	payload := ScheduledPayload{ScheduleID: scheduleID, OwnerID: claimOwner, ScheduleRevision: revision, LeaseSeconds: leaseSeconds}
+	// payload 仅含字符串与整数字段，json.Marshal 不可能失败。
+	encoded, _ := json.Marshal(payload)
+	return ScheduleTask{ID: "run-now:" + scheduleID + ":" + strconv.Itoa(revision), Kind: SchedulerScheduled, OwnerID: claimOwner, Payload: encoded}, payload
+}
+
+// runNowReleaseLeaseBestEffort 是 run-now 侧的属主围栏尽力释放：与
+// releaseLeaseBestEffort 同语义（独立后台超时上下文、payload 冻结租约作
+// 到期上界、失败只记日志不上抛），失败日志额外携带 scheduleId 便于按计划
+// 定位残留租约；属主围栏保证不会误清他人（含定时检查）的租约。
+func runNowReleaseLeaseBestEffort(s *BusinessSchedulerSource, task ScheduleTask, executionStartedAt time.Time, scheduleID string) {
+	if s == nil {
+		return
+	}
+	var payload ScheduledPayload
+	if err := json.Unmarshal(task.Payload, &payload); err != nil || payload.LeaseSeconds <= 0 {
+		// 与 releaseLeaseBestEffort 的上界推导一致：payload 未冻结租约时由
+		// 内存 lease token（claim/renew 最新到期值）提供上界。
+		releaseLeaseBestEffort(s, task, executionStartedAt)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), schedulerLeaseReleaseTimeout)
+	defer cancel()
+	if err := s.ReleaseLease(ctx, task, executionStartedAt.Add(time.Duration(payload.LeaseSeconds)*time.Second)); err != nil {
+		slog.Error("J3b run-now 属主围栏租约释放失败（等待租约自然到期）", "scheduleId", scheduleID, "err", err.Error())
+	}
 }
 
 // markInflight 记录 schedule->account 在途映射；同计划或同账户已有在途时
@@ -903,24 +1125,47 @@ func (s *ScheduleRunNowService) clearInflight(scheduleID string) {
 	delete(s.inflight, scheduleID)
 }
 
-// execute 在独立 goroutine 中执行一次 run-now：构建（失败落可查 failed run）
-// -> 运行 -> 完成回写（暂停计划不改 next_run_at）-> 达标恢复（D4）-> 释放槽。
+// execute 在独立 goroutine 中执行一次 run-now（持有租约，设计 §7.1「执行」）：
+// 续租循环在 Build 之前启动（复用定时检查的续租循环与失败语义），构建（失败
+// 落可查 failed run）-> 运行 -> 完成回写（revision + claim token + 未过期租约
+// 围栏，同语句清空租约；暂停计划不改 next_run_at）-> 达标恢复（D4）-> 释放槽。
+// 每次终态写之前先停止并等待续租退出，再结算；panic defer 同样先停续租。
 // 生命周期不绑定 HTTP 请求，也不设 run 总预算：Build 与 Restore 各 30 秒，
-// Runtime.Run 只受模型检测 §1.2 阶段预算约束。
+// Runtime.Run 只受模型检测 §1.2 阶段预算约束；租约丢失 / 续租失败按定时检查
+// 同口径取消 run（ErrLeaseLost / LeaseRenewalError 作为取消原因）。
 func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID chan string, release func()) {
-	runCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	runCtx, cancelRun := context.WithCancelCause(context.Background())
+	defer cancelRun(nil)
+	task, _ := runNowLeaseTask(snapshot.ScheduleID, snapshot.Revision, snapshot.ClaimOwner, snapshot.LeaseSeconds)
+	// 执行开始时刻是属主围栏释放的到期上界锚点：领取先于执行，开始+冻结
+	// 租约必然不早于行上真实 lease_until；续租推进后由内存 lease token
+	// 抬高上界（ReleaseLease 内部取较大值）。
+	executeStartedAt := time.Now().UTC()
+	lease := time.Duration(snapshot.LeaseSeconds) * time.Second
+	if lease <= 0 {
+		lease = s.Source.EffectiveLease()
+	}
+	renewal := startSchedulerLeaseRenewal(runCtx, cancelRun, s.Source, task, lease)
 	settled := false
 	finalRunID, finalStatus := "", string(RunFailed)
+	// panic / 构建失败路径按 unchanged 结算（设计 §3.2）：计数保持受理时
+	// 冻结的进入前值，不因执行中断误清零或误累加。
+	settlement := ScheduleRunNowSettlement{Class: scheduleCountUnchanged, Next: snapshot.ConsecutiveFailuresBefore}
 	settle := func() {
 		if settled {
 			return
 		}
 		settled = true
-		s.settleRunNow(snapshot, finalRunID, finalStatus)
+		// 终态写之前先停止并等待续租退出（幂等）：避免释放/清锁后仍有续租
+		// 把到期值推后。
+		renewal.stopAndWait()
+		s.settleRunNow(snapshot, task, executeStartedAt, finalRunID, finalStatus, settlement, runCtx)
 		release()
 	}
 	defer func() { settle() }()
+	// 兜底 panic 路径：safego 恢复后 settle 仍会执行，这里的 stopAndWait
+	// 保证续租在任何结算之前已经退出（幂等）。
+	defer renewal.stopAndWait()
 	defer safego.Handle("modelcheckowner.ScheduleRunNowService.execute", func(recovered any) {
 		slog.Error("J3b run-now 执行异常终止", "scheduleId", snapshot.ScheduleID, "panic", fmt.Sprint(recovered))
 	})
@@ -960,6 +1205,9 @@ func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID c
 	request.PolicyRevision = strconv.Itoa(snapshot.Revision)
 	request.IdentityKey = snapshot.SystemAccountID + ":" + snapshot.AccountID + ":" + snapshot.Model
 	request.CustomQuestionIds = snapshot.CustomQuestionIds
+	// 连续不达标确认输入随受理快照冻结传递（两档间隔契约，设计 §3.2）。
+	request.PenaltyFailureThreshold = snapshot.PenaltyFailureThreshold
+	request.ConsecutiveFailuresBefore = snapshot.ConsecutiveFailuresBefore
 	request.OnStarted = func(id string) {
 		select {
 		case runID <- id:
@@ -972,6 +1220,10 @@ func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID c
 		finalStatus = result.Status
 	}
 	finalRunID = result.RunID
+	// 运行结束后把分类结果交给结算：计数随完成回写落库（unchanged 时保持
+	// 受理快照冻结的进入前值）。
+	countClass := scheduledFailureCountNext(result, snapshot.Threshold, snapshot.ConsecutiveFailuresBefore)
+	settlement = ScheduleRunNowSettlement{Class: countClass.class, Next: countClass.next}
 	finishedAt := s.now()
 	// D4：仅 schedule_now 且完成的 run 走立即复测恢复；quick/full 的达标
 	// 门槛复用调度恢复的同一判定。
@@ -986,19 +1238,38 @@ func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID c
 	}
 }
 
-// settleRunNow 完成回写：已启用计划推进 next_run_at=完成时间+间隔，暂停
-// 计划保持 next_run_at 不变；revision CAS 失败（执行期间计划被编辑）时跳过
-// 并记录，不覆盖新配置。写回使用独立超时上下文，不受 run ctx 取消影响。
-func (s *ScheduleRunNowService) settleRunNow(snapshot ScheduleRunNowSnapshot, runID, status string) {
+// settleRunNow 完成回写（持有租约侧的结算，设计 §7.1「执行」）：已启用计划
+// 按选档规则推进 next_run_at（待确认的不达标取活跃间隔，否则按账户活跃期
+// 选档），暂停计划保持 next_run_at 不变但仍回写连续计数；回写在 revision
+// CAS 之外按 claim token + 未过期租约围栏，同语句清空 lease_owner /
+// lease_until，成功后删除本地租约 token。回写 0 行（ErrRunNowCompletionFenced）
+// 时按取消原因分三类记日志——租约丢失（ErrLeaseLost）、续租失败且围栏失效
+// （LeaseRenewalError）、其余（计划在执行期间被修改或删除）——并随后按属主
+// 围栏尽力释放租约（不会误清他人租约）；其他数据库错误同样尽力释放。写回
+// 使用独立超时上下文，不受 run ctx 取消影响。
+func (s *ScheduleRunNowService) settleRunNow(snapshot ScheduleRunNowSnapshot, task ScheduleTask, executeStartedAt time.Time, runID, status string, settlement ScheduleRunNowSettlement, runCtx context.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := s.Source.CompleteRunNow(ctx, snapshot.ScheduleID, snapshot.Revision, snapshot.Enabled, snapshot.IntervalMinutes, runID, status, s.now()); err != nil {
-		if errors.Is(err, ErrRunNowCompletionStale) {
-			slog.Warn("J3b run-now 完成回写跳过：计划在执行期间被修改", "scheduleId", snapshot.ScheduleID)
+	if err := s.Source.CompleteRunNow(ctx, snapshot.ScheduleID, snapshot.Revision, snapshot.Enabled, snapshot.ActiveIntervalMinutes, snapshot.IdleIntervalMinutes, settlement, runID, status, s.now(), snapshot.ClaimOwner); err != nil {
+		if errors.Is(err, ErrRunNowCompletionFenced) {
+			cause := context.Cause(runCtx)
+			var renewalErr *LeaseRenewalError
+			switch {
+			case errors.Is(cause, ErrLeaseLost):
+				slog.Warn("J3b run-now 完成回写跳过：租约已失效", "scheduleId", snapshot.ScheduleID)
+			case errors.As(cause, &renewalErr):
+				slog.Warn("J3b run-now 完成回写跳过：续租失败且围栏失效", "scheduleId", snapshot.ScheduleID)
+			default:
+				slog.Warn("J3b run-now 完成回写跳过：计划在执行期间被修改或删除", "scheduleId", snapshot.ScheduleID)
+			}
+			runNowReleaseLeaseBestEffort(s.Source, task, executeStartedAt, snapshot.ScheduleID)
 			return
 		}
 		slog.Error("J3b run-now 完成回写失败", "scheduleId", snapshot.ScheduleID, "err", err.Error())
+		runNowReleaseLeaseBestEffort(s.Source, task, executeStartedAt, snapshot.ScheduleID)
+		return
 	}
+	s.Source.ForgetLease(task)
 }
 
 // mergeRestoreDecision 把 D4 恢复结果回写 run 的 quality_decision：补
@@ -1039,7 +1310,7 @@ func (s *ScheduleRunNowService) mergeRestoreDecision(runID string, outcome Sched
 // probe_set_version 恒写当前常量（设计 §5.2，与存量 payload 冻结值解耦）。
 func (snapshot ScheduleRunNowSnapshot) failureRunRecord(runID string, cause error) RunRecord {
 	summary := map[string]any{"targetType": "account", "targetId": snapshot.AccountID, "model": snapshot.Model, "configRevision": strconv.Itoa(snapshot.ConfigRevision), "policyRevision": strconv.Itoa(snapshot.Revision), "scheduleId": snapshot.ScheduleID}
-	policy := map[string]any{"revision": strconv.Itoa(snapshot.Revision), "threshold": snapshot.Threshold, "action": snapshot.PenaltyAction, "recoveryIntervalMinutes": snapshot.RecoveryIntervalMinutes}
+	policy := map[string]any{"revision": strconv.Itoa(snapshot.Revision), "threshold": snapshot.Threshold, "action": snapshot.PenaltyAction, "recoveryIntervalMinutes": snapshot.RecoveryIntervalMinutes, "penaltyFailureThreshold": snapshot.PenaltyFailureThreshold, "consecutiveFailuresBefore": snapshot.ConsecutiveFailuresBefore}
 	requestSummary, _ := json.Marshal(summary)
 	policySnapshot, _ := json.Marshal(policy)
 	provider := snapshot.ProviderCode

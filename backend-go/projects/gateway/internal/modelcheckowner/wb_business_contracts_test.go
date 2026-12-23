@@ -18,11 +18,11 @@ import (
 func wbBusinessQualityDDL(t *testing.T) []string {
 	t.Helper()
 	return []string{
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,credentials_encrypted TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,name TEXT,status TEXT NOT NULL DEFAULT 'active')`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,credentials_encrypted TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,name TEXT,status TEXT NOT NULL DEFAULT 'active',last_used_at TEXT)`,
 		`CREATE TABLE group_accounts (account_id TEXT,system_account_id TEXT,local_fallback_enabled INTEGER,local_super_priority_enabled INTEGER,enabled INTEGER,updated_at TEXT)`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,protocol_surface_code TEXT,base_url TEXT,enabled INTEGER)`,
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,revision INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT,custom_question_ids TEXT,UNIQUE(system_account_id,account_id))`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,model TEXT,active_interval_minutes INTEGER,idle_interval_minutes INTEGER,penalty_failure_threshold INTEGER,consecutive_failures INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,revision INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,created_at TEXT,updated_at TEXT,custom_question_ids TEXT,UNIQUE(system_account_id,account_id))`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,state TEXT,action TEXT,recovery_due_at TEXT)`,
 		// v27：支持项自持 (upstream_model,match_mode)，映射以 target_supported_model_id
 		// 复合外键指向支持项；计划校验读 exact 支持项，不再触碰 models 目录表。
@@ -80,19 +80,19 @@ func TestWBBusinessQualityManagerCRUDContract(t *testing.T) {
 			t.Fatalf("无变化修订必须原样返回: view=%+v err=%v", patched, err)
 		}
 	})
-	schedule, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10})
+	schedule, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10})
 	if err != nil || !strings.HasPrefix(schedule.ID, "mqs-") || schedule.Revision != 1 {
 		t.Fatalf("创建定时检查 view=%+v err=%v", schedule, err)
 	}
 	t.Run("duplicate schedule rejected", func(t *testing.T) {
-		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "已存在") {
+		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "已存在") {
 			t.Fatalf("重复配置必须拒绝: err=%v", err)
 		}
 	})
 	t.Run("schedule for unsupported account rejected", func(t *testing.T) {
 		w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,health_check_connection_id,name) VALUES ('acct-2','sys','gpt','conn-acct-2','Account 2')`)
 		w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-2','acct-2','gpt_openai_v1','https://quality.invalid/v1',1)`)
-		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "missing", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不存在") {
+		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "missing", Model: "gpt-5.6-sol", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不存在") {
 			t.Fatalf("缺失账户必须拒绝: err=%v", err)
 		}
 	})
@@ -103,11 +103,11 @@ func TestWBBusinessQualityManagerCRUDContract(t *testing.T) {
 		}
 	})
 	t.Run("patch schedule lifecycle", func(t *testing.T) {
-		if _, err := manager.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: 99, IntervalMinutes: ptrInt(90)}); err == nil || !strings.Contains(err.Error(), "已变化") {
+		if _, err := manager.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: 99, ActiveIntervalMinutes: ptrInt(90), IdleIntervalMinutes: ptrInt(90)}); err == nil || !strings.Contains(err.Error(), "已变化") {
 			t.Fatalf("过期修订必须冲突: err=%v", err)
 		}
-		patched, err := manager.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: ptrInt(90)})
-		if err != nil || patched.Revision != 2 || patched.IntervalMinutes != 90 {
+		patched, err := manager.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: 1, ActiveIntervalMinutes: ptrInt(90), IdleIntervalMinutes: ptrInt(90)})
+		if err != nil || patched.Revision != 2 || patched.ActiveIntervalMinutes != 90 || patched.IdleIntervalMinutes != 90 {
 			t.Fatalf("字段级更新 view=%+v err=%v", patched, err)
 		}
 		same := patched.Model
@@ -118,7 +118,7 @@ func TestWBBusinessQualityManagerCRUDContract(t *testing.T) {
 		if _, err := manager.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: 2, Model: ptrString("unknown-model")}); err == nil {
 			t.Fatal("不支持的模型必须拒绝更新")
 		}
-		if _, err := manager.PatchSchedule(ctx, "sys", "mqs-missing", QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: ptrInt(60)}); err == nil || !strings.Contains(err.Error(), "不存在") {
+		if _, err := manager.PatchSchedule(ctx, "sys", "mqs-missing", QualitySchedulePatch{ExpectedRevision: 1, ActiveIntervalMinutes: ptrInt(60), IdleIntervalMinutes: ptrInt(60)}); err == nil || !strings.Contains(err.Error(), "不存在") {
 			t.Fatalf("缺失配置必须报错: err=%v", err)
 		}
 	})
@@ -147,25 +147,29 @@ func TestWBBusinessQualityManagerCRUDContract(t *testing.T) {
 		if err := validateSchedulePatch(QualitySchedulePatch{ExpectedRevision: 1, Model: ptrString(" ")}); err == nil {
 			t.Fatal("空白模型必须拒绝")
 		}
-		if err := validateSchedulePatch(QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: ptrInt(0)}); err == nil {
+		if err := validateSchedulePatch(QualitySchedulePatch{ExpectedRevision: 1, ActiveIntervalMinutes: ptrInt(0)}); err == nil {
 			t.Fatal("非法间隔必须拒绝")
 		}
 		// 2026-10-11 下限收紧：5 分钟为最低档，patch 校验必须放行。
-		if err := validateSchedulePatch(QualitySchedulePatch{ExpectedRevision: 1, IntervalMinutes: ptrInt(5), PenaltyThreshold: ptrInt(70), PenaltyAction: ptrString("fallback"), RecoveryIntervalMinutes: ptrInt(10)}); err != nil {
+		if err := validateSchedulePatch(QualitySchedulePatch{ExpectedRevision: 1, ActiveIntervalMinutes: ptrInt(5), IdleIntervalMinutes: ptrInt(5), PenaltyFailureThreshold: ptrInt(2), PenaltyThreshold: ptrInt(70), PenaltyAction: ptrString("fallback"), RecoveryIntervalMinutes: ptrInt(10)}); err != nil {
 			t.Fatalf("interval=5 必须合法: %v", err)
 		}
 		for name, input := range map[string]QualityScheduleInput{
-			"missing account":    {Model: "m", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
-			"zero interval":      {AccountID: "acct", Model: "m", IntervalMinutes: 0, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
-			"interval above max": {AccountID: "acct", Model: "m", IntervalMinutes: 10081, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
-			"bad values":         {AccountID: "acct", Model: "m", IntervalMinutes: 60, PenaltyThreshold: 10, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"missing account":      {Model: "m", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"zero active interval": {AccountID: "acct", Model: "m", ActiveIntervalMinutes: 0, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"zero idle interval":   {AccountID: "acct", Model: "m", ActiveIntervalMinutes: 10, IdleIntervalMinutes: 0, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"idle below active":    {AccountID: "acct", Model: "m", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 10, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"threshold count zero": {AccountID: "acct", Model: "m", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 0, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"threshold count six":  {AccountID: "acct", Model: "m", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 6, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"active above max":     {AccountID: "acct", Model: "m", ActiveIntervalMinutes: 10081, IdleIntervalMinutes: 10081, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
+			"bad values":           {AccountID: "acct", Model: "m", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 10, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10},
 		} {
 			if err := validateSchedule(input); err == nil {
 				t.Fatalf("%s 必须拒绝", name)
 			}
 		}
 		// 创建校验同样接受 5 分钟最低档。
-		if err := validateSchedule(QualityScheduleInput{AccountID: "acct", Model: "m", IntervalMinutes: 5, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err != nil {
+		if err := validateSchedule(QualityScheduleInput{AccountID: "acct", Model: "m", ActiveIntervalMinutes: 5, IdleIntervalMinutes: 5, PenaltyFailureThreshold: 1, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err != nil {
 			t.Fatalf("interval=5 创建校验必须合法: %v", err)
 		}
 		if err := validateQualityValues(70, "bogus", 10); err == nil {
@@ -184,7 +188,7 @@ func ptrString(v string) *string { return &v }
 // 而不恢复；恢复窗口外清除为 disabled；非法输入失败关闭。
 func TestWBBusinessRecoveryApplierFencedBranches(t *testing.T) {
 	ddl := []string{
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,status TEXT,config_revision INTEGER,schedulable INTEGER,last_error_code TEXT,last_error_message TEXT,availability_schedule_json TEXT,availability_schedule_next_check_at TEXT,availability_schedule_gate INTEGER,deleted_at TEXT,updated_at TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,status TEXT,config_revision INTEGER,schedulable INTEGER,last_error_code TEXT,last_error_message TEXT,availability_schedule_json TEXT,availability_schedule_next_check_at TEXT,availability_schedule_gate INTEGER,deleted_at TEXT,updated_at TEXT,last_used_at TEXT)`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,policy_revision INTEGER,account_config_revision INTEGER,recovery_lease_owner TEXT,recovery_lease_until TEXT,last_recovery_run_id TEXT,recovery_due_at TEXT,cleared_at TEXT,updated_at TEXT)`,
 	}
 	seed := func(t *testing.T, db *sql.DB, state, action string, policyRevision int, accountStatus string, accountRevision int, schedule string) {
@@ -303,7 +307,7 @@ func ctx2() context.Context { return context.Background() }
 // BusinessEnforcementApplier 分支契约：配置匹配、账户状态门与 CAS 缺一不可。
 func TestWBBusinessEnforcementApplierPolicyAndFences(t *testing.T) {
 	ddl := []string{
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,status TEXT,config_revision INTEGER,fallback_enabled INTEGER,super_priority_enabled INTEGER,deleted_at TEXT,schedulable INTEGER,last_error_code TEXT,last_error_message TEXT,updated_at TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,status TEXT,config_revision INTEGER,fallback_enabled INTEGER,super_priority_enabled INTEGER,deleted_at TEXT,schedulable INTEGER,last_error_code TEXT,last_error_message TEXT,updated_at TEXT,last_used_at TEXT)`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT UNIQUE,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,config_source TEXT,config_source_id TEXT,policy_revision INTEGER,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_model TEXT,account_config_revision INTEGER,before_status TEXT,after_status TEXT,fallback_was_enabled INTEGER,super_priority_was_enabled INTEGER,started_at TEXT,recovery_due_at TEXT,created_at TEXT,updated_at TEXT,cleared_at TEXT)`,
 		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,revision INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,model TEXT,custom_question_ids TEXT)`,
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,custom_question_ids TEXT)`,

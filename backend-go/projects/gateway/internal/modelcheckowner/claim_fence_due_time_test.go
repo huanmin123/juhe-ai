@@ -184,7 +184,7 @@ func newDueSchedulesSource(t *testing.T, rows []dueScheduleSeed) *BusinessSchedu
 		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES (?,'gpt',4,NULL,NULL,'active',NULL) ON CONFLICT (id) DO NOTHING`), row.accountID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES (?,3,'sys',?,'gpt-5.6-sol',60,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL)`), row.id, row.accountID, row.nextRunAt); err != nil {
+		if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES (?,3,'sys',?,'gpt-5.6-sol',60,60,2,0,70,'fallback',15,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL)`), row.id, row.accountID, row.nextRunAt); err != nil {
 			t.Fatal(err)
 		}
 	}

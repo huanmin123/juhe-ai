@@ -42,6 +42,12 @@ type RunRequest struct {
 	IdentityKey, ConfigRevision, SourceConfigRevision, PolicyRevision string
 	SourceDispatchRevision                                            int64
 	DispatchRevision                                                  int64
+	// PenaltyFailureThreshold 与 ConsecutiveFailuresBefore 是连续不达标确认
+	// 输入（两档间隔契约，设计 §3.2）：仅 scheduled/schedule_now 由 payload/
+	// 受理快照冻结传入（次数阈值 1..5 与进入前计划行计数）；其余触发方式为
+	// 零值，runtime 按需把 <=0 的次数阈值按 1 处理，不参与手工/恢复计数。
+	PenaltyFailureThreshold   int
+	ConsecutiveFailuresBefore int
 	// CustomQuestionIds 是本次运行配置的题库题目 id（≤3，写入时已校验为
 	// approved；定时/恢复路径在 claim 时从 schedule/policy 冻结进 payload）。
 	// 运行时经 QuestionBank 端口过滤失效 id 后组装题库家族。

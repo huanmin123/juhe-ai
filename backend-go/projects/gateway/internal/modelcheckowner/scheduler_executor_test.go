@@ -36,7 +36,7 @@ func TestSchedulerRunExecutorRejectsLegacyPayloadWithoutSourceRevisions(t *testi
 		},
 		Scheduled: func(context.Context, ScheduledPayload, RunResult) error { return nil },
 	}
-	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "cfg-4", DispatchRevision: 4, PolicyRevision: "pol-2", IdentityKey: "identity-1", ScheduleID: "schedule-1", OwnerID: "gateway-1", ScheduleRevision: 1, IntervalMinutes: 60})
+	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "cfg-4", DispatchRevision: 4, PolicyRevision: "pol-2", IdentityKey: "identity-1", ScheduleID: "schedule-1", OwnerID: "gateway-1", ScheduleRevision: 1, ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, ConsecutiveFailuresBefore: 0})
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerScheduled, Payload: payload}); err == nil {
 		t.Fatal("legacy payload without source revisions must fail closed")
 	}
@@ -55,7 +55,7 @@ func TestSchedulerRunExecutorRejectsPayloadWithoutDispatchRevision(t *testing.T)
 		},
 		Scheduled: func(context.Context, ScheduledPayload, RunResult) error { return nil },
 	}
-	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "cfg-4", SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "pol-2", IdentityKey: "identity-1", ScheduleID: "schedule-1", OwnerID: "gateway-1", ScheduleRevision: 1, IntervalMinutes: 60})
+	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "cfg-4", SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "pol-2", IdentityKey: "identity-1", ScheduleID: "schedule-1", OwnerID: "gateway-1", ScheduleRevision: 1, ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, ConsecutiveFailuresBefore: 0})
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerScheduled, Payload: payload}); err == nil {
 		t.Fatal("payload without dispatch revision must fail closed")
 	}
@@ -82,7 +82,7 @@ func TestSchedulerRunExecutorMapsDurablePayload(t *testing.T) {
 	executor := &SchedulerRunExecutor{Runtime: runner, Build: func(_ context.Context, payload ScheduledPayload) (RunRequest, error) {
 		return RunRequest{Endpoint: "https://example.invalid", Prompt: "probe"}, nil
 	}, Scheduled: func(context.Context, ScheduledPayload, RunResult) error { return nil }}
-	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "cfg-2", DispatchRevision: 2, SourceConfigRevision: "src-2", SourceDispatchRevision: 2, PolicyRevision: "pol-3", IdentityKey: "identity-5", ScheduleID: "schedule-6", OwnerID: "gateway-1", ScheduleRevision: 3, IntervalMinutes: 60})
+	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "cfg-2", DispatchRevision: 2, SourceConfigRevision: "src-2", SourceDispatchRevision: 2, PolicyRevision: "pol-3", IdentityKey: "identity-5", ScheduleID: "schedule-6", OwnerID: "gateway-1", ScheduleRevision: 3, ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, ConsecutiveFailuresBefore: 0})
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerScheduled, Payload: payload}); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestSchedulerRunExecutorFailsClosedForStaleDispatchPayload(t *testing.T) {
 			return nil
 		},
 	}
-	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "cfg-2", DispatchRevision: 6, SourceConfigRevision: "src-2", SourceDispatchRevision: 2, PolicyRevision: "pol-3", IdentityKey: "identity-5", ScheduleID: "schedule-6", OwnerID: "gateway-1", ScheduleRevision: 3, IntervalMinutes: 60})
+	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "cfg-2", DispatchRevision: 6, SourceConfigRevision: "src-2", SourceDispatchRevision: 2, PolicyRevision: "pol-3", IdentityKey: "identity-5", ScheduleID: "schedule-6", OwnerID: "gateway-1", ScheduleRevision: 3, ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, ConsecutiveFailuresBefore: 0})
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerScheduled, Payload: payload}); err != nil {
 		t.Fatalf("stale scheduled dispatch should be recorded as failed: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestSchedulerScheduledRunErrorCompletesAsFailed(t *testing.T) {
 			return nil
 		},
 	}
-	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "3", IdentityKey: "identity-5", OwnerID: "gateway-1", ScheduleID: "sch-1", ScheduleRevision: 2, IntervalMinutes: 60})
+	payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "3", IdentityKey: "identity-5", OwnerID: "gateway-1", ScheduleID: "sch-1", ScheduleRevision: 2, ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, ConsecutiveFailuresBefore: 0})
 	if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerScheduled, Payload: payload}); err != nil {
 		t.Fatalf("runtime error should be recorded by scheduled completion: %v", err)
 	}

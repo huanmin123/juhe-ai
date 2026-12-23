@@ -162,12 +162,12 @@ func TestFixedStreamingAdmissionScheduleAndEnabledOnlyExemption(t *testing.T) {
 	defer db.Close()
 	for _, ddl := range []string{
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,credentials_encrypted TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT NOT NULL DEFAULT 'active')`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,credentials_encrypted TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT NOT NULL DEFAULT 'active',last_used_at TEXT)`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,protocol_surface_code TEXT,base_url TEXT,enabled INTEGER)`,
 		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT,catalog_model_id TEXT,PRIMARY KEY (account_id, id))`,
 		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_match_mode TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_supported_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,action TEXT,state TEXT,recovery_due_at TEXT)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,revision INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,created_at TEXT,updated_at TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,custom_question_ids TEXT,UNIQUE(system_account_id,account_id))`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,model TEXT,active_interval_minutes INTEGER,idle_interval_minutes INTEGER,penalty_failure_threshold INTEGER,consecutive_failures INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,revision INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,created_at TEXT,updated_at TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,custom_question_ids TEXT,UNIQUE(system_account_id,account_id))`,
 	} {
 		if _, err := db.Exec(ddl); err != nil {
 			t.Fatal(err)
@@ -183,7 +183,7 @@ func TestFixedStreamingAdmissionScheduleAndEnabledOnlyExemption(t *testing.T) {
 	}
 	m.SetCredentialSecret("secret")
 	ctx := context.Background()
-	input := QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", IntervalMinutes: 60, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}
+	input := QualityScheduleInput{AccountID: "acct", Model: "gpt-5.6-sol", ActiveIntervalMinutes: 60, IdleIntervalMinutes: 60, PenaltyFailureThreshold: 2, PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}
 	// 条件③未满足：派生流式形态未声明 → 建计划拒绝（双形态文案之「缺流式
 	// 形态」）。
 	if _, err := m.CreateSchedule(ctx, "sys", input); err == nil || !strings.Contains(err.Error(), "模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态：当前账户未启用流式（SSE）形态 responses_sse") {
@@ -215,9 +215,9 @@ func TestFixedStreamingAdmissionScheduleAndEnabledOnlyExemption(t *testing.T) {
 	if !reEnabled.Enabled {
 		t.Fatalf("启用 patch 必须生效: %+v", reEnabled)
 	}
-	// 非 enabled-only patch（改间隔）不豁免：凭据仍只声明 JSON → 准入门拒绝。
-	interval := 120
-	if _, err := m.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: reEnabled.Revision, IntervalMinutes: &interval}); err == nil || !strings.Contains(err.Error(), "模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态") {
+	// 非 enabled-only patch（改处罚次数阈值）不豁免：凭据仍只声明 JSON → 准入门拒绝。
+	count := 3
+	if _, err := m.PatchSchedule(ctx, "sys", schedule.ID, QualitySchedulePatch{ExpectedRevision: reEnabled.Revision, PenaltyFailureThreshold: &count}); err == nil || !strings.Contains(err.Error(), "模型检测要求同时启用流式（SSE）与非流式（JSON）请求形态") {
 		t.Fatalf("字段级 patch 必须重新过流式准入门: %v", err)
 	}
 	// 换模型 patch 同样不豁免。

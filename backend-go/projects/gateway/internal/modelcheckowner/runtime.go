@@ -228,7 +228,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	quizEndpointMode := modelcheckprotocol.EndpointModeForProtocol(upstreamProtocol, false)
 	payloadSnapshot := map[string]any{"targetType": request.TargetType, "targetId": request.TargetID, "targetName": target.TargetName, "targetOwnerSystemAccountId": target.TargetOwnerSystemAccountID, "groupId": target.GroupID, "model": request.Model, "upstreamModel": upstreamModel, "protocol": target.Protocol, "providerProtocolProfileId": target.ProviderProtocolProfileID, "sourceEndpointFamily": target.SourceEndpointFamily, "upstreamProtocol": upstreamProtocol, "upstreamEndpointFamily": target.UpstreamEndpointFamily, "endpointMode": target.EndpointMode, "upstreamEndpointMode": upstreamEndpointMode, "quizEndpointMode": quizEndpointMode, "endpointFingerprint": endpointFingerprint(target.Endpoint), "probeSetVersion": probeSet, "traceId": traceID, "configRevision": request.ConfigRevision, "sourceConfigRevision": request.SourceConfigRevision, "sourceDispatchRevision": request.SourceDispatchRevision, "policyRevision": request.PolicyRevision, "manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount, "manualEnforcementEligible": manualEnforcementEligible}
 	payload, _ := json.Marshal(payloadSnapshot)
-	policySnapshotMap := map[string]any{"revision": request.PolicyRevision, "threshold": request.Threshold, "action": penaltyAction, "recoveryIntervalMinutes": recoveryInterval, "manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount, "manualEnforcementEligible": manualEnforcementEligible}
+	policySnapshotMap := map[string]any{"revision": request.PolicyRevision, "threshold": request.Threshold, "action": penaltyAction, "recoveryIntervalMinutes": recoveryInterval, "manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount, "manualEnforcementEligible": manualEnforcementEligible, "penaltyFailureThreshold": request.PenaltyFailureThreshold, "consecutiveFailuresBefore": request.ConsecutiveFailuresBefore}
 	// 题库配置随 policy_snapshot_json 自然快照：历史记录可读出当次实际引用
 	// 的题目 id（题目删除不回写历史，标题/判定从 items 证据读取）。
 	if len(request.CustomQuestionIds) > 0 {
@@ -495,13 +495,36 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	// 独立硬失败只保留未声明模型映射冲突（目标侧 modelMismatch），且必须
 	// 在核心传输可用的前提下生效；其他 hardAnomaly 只提升等级/阻断恢复。
 	hardQualityFailure := coreAvailable && mappingStatus == "undeclared_mismatch"
-	// 质量失败公式与健康投影/健康重试共用 qualityFailureGate，禁止漂移。
-	// 超时处罚开关退役：unavailable 一律不处罚（设计 §4.6，AC-07）。
-	qualityFailed := status == RunCompleted && qualityFailureGate(level, hardQualityFailure, scoreAvailable, score, request.Threshold)
+	// 连续不达标确认公式（两档间隔契约，设计 §3.2）：只有 scheduled /
+	// schedule_now 走连续确认，manual 与 quality_recovery 行为不变。
+	//   verified = NOT modelCheckUnverified
+	//   threshold_failure = completed AND verified AND level!=unavailable AND
+	//                       scoreAvailable AND score<threshold AND NOT hard_failure
+	//   confirmed = threshold_failure AND (NOT needs_confirmation OR
+	//                     before+1 >= penalty_failure_threshold)
+	//   triggered = completed AND verified AND (hard_failure
+	//                 OR (threshold_failure AND NOT needs_confirmation)
+	//                 OR (threshold_failure AND needs_confirmation AND confirmed))
+	// 次数阈值 <=0 按 1 处理（等价一次不达标即处罚）。超时处罚开关退役：
+	// unavailable 一律不处罚（设计 §4.6，AC-07）。
+	needsConfirmation := triggerKind == "scheduled" || triggerKind == TriggerKindScheduleNow
+	penaltyFailureThreshold := request.PenaltyFailureThreshold
+	if penaltyFailureThreshold < 1 {
+		penaltyFailureThreshold = 1
+	}
+	verified := !modelCheckUnverified
+	thresholdFailure := status == RunCompleted && verified && !qualityUnavailable && scoreAvailable && score < request.Threshold && !hardQualityFailure
+	confirmed := thresholdFailure && (!needsConfirmation || request.ConsecutiveFailuresBefore+1 >= penaltyFailureThreshold)
+	confirmationPending := thresholdFailure && needsConfirmation && !confirmed
+	triggered := status == RunCompleted && verified && (hardQualityFailure || (thresholdFailure && !needsConfirmation) || (thresholdFailure && needsConfirmation && confirmed))
 	// Recovery validates whether an existing isolation can be cleared; it must
 	// not create a second enforcement generation when the recovery probe fails.
-	enforcementAllowed := manualEnforcementEligible && qualityFailed && triggerKind != "quality_recovery"
-	triggered := qualityFailed && !modelCheckUnverified
+	// enforcementAllowed 以 triggered 计算（设计 §3.2）：未验证与待确认的不
+	// 达标都不再放行处罚。
+	enforcementAllowed := manualEnforcementEligible && triggered && triggerKind != "quality_recovery"
+	// 有效达标（计数清零条件，与恢复门槛同式，设计 §3.2）：完整可用综合分
+	// 达标且等级不是 unavailable/suspicious 且无独立硬失败。
+	recoveryOK := status == RunCompleted && verified && !qualityUnavailable && level != "suspicious" && !hardQualityFailure && scoreAvailable && scoreComplete && score >= request.Threshold
 	if err := ctx.Err(); err != nil {
 		return s.finishFailure(ctx, runID, input, claim, now, err)
 	}
@@ -534,6 +557,28 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	if quizPresent && quizSummary.ScoreAvailable {
 		decisionQuizScore = quizScore
 	}
+	// 连续不达标决策键（两档间隔契约，设计 §6.2）：仅 scheduled /
+	// schedule_now 写实际值；manual / quality_recovery 前两者为 null。
+	// 计数规则：待确认的阈值不达标 = before+1；凑够次数的确认处罚 = N；
+	// 有效达标或已验证硬失败 = 0；其余（不可用、suspicious 且达标、未验证、
+	// 无分等）不计不清，记进入本次运行前的值。
+	decisionPenaltyFailureThreshold := any(nil)
+	decisionConsecutiveFailures := any(nil)
+	if needsConfirmation {
+		decisionPenaltyFailureThreshold = penaltyFailureThreshold
+		switch {
+		case thresholdFailure && confirmed:
+			decisionConsecutiveFailures = penaltyFailureThreshold
+		case thresholdFailure:
+			decisionConsecutiveFailures = request.ConsecutiveFailuresBefore + 1
+		case verified && hardQualityFailure:
+			decisionConsecutiveFailures = 0
+		case recoveryOK:
+			decisionConsecutiveFailures = 0
+		default:
+			decisionConsecutiveFailures = request.ConsecutiveFailuresBefore
+		}
+	}
 	qualityDecisionPayload := map[string]any{
 		"triggerKind": triggerKind, "triggered": triggered, "hardFailure": hardQualityFailure,
 		"score": decisionScore, "scoreAvailable": scoreAvailable, "scoreComplete": scoreComplete, "scoreBasis": scoreBasis,
@@ -544,7 +589,14 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		"missingFamilies": aggregate.Missing, "partialFamilies": aggregate.Partial, "invalidFamilies": aggregate.Invalid,
 		"manualEnforcementEnabled": request.ManualEnforcementEnabled, "ownPhysicalAccount": request.OwnPhysicalAccount,
 		"hardQualityFailure": hardQualityFailure, "enforcementAllowed": enforcementAllowed, "trustReport": trustReport,
-		"modelCheckUnverified": modelCheckUnverified,
+		"modelCheckUnverified":    modelCheckUnverified,
+		"penaltyFailureThreshold": decisionPenaltyFailureThreshold, "consecutiveFailures": decisionConsecutiveFailures,
+		"confirmationPending": confirmationPending,
+	}
+	if confirmationPending {
+		// 待确认的不达标不处罚、不写健康事实，决策说明给出可读的连续进度
+		// （测试日志与详情展示该 message，设计 §6.2）。
+		qualityDecisionPayload["message"] = fmt.Sprintf("综合质量分 %d 分低于阈值 %d 分，连续第 %d/%d 次不达标，未触发处罚", score, request.Threshold, request.ConsecutiveFailuresBefore+1, penaltyFailureThreshold)
 	}
 	if modelCheckUnverified {
 		qualityDecisionPayload["result"] = "not_triggered"
@@ -593,8 +645,10 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	// unavailable result. Publishing successful probes would make the existing
 	// health reader treat a healthy account as failed. Full and quick use the
 	// same rule: auxiliary evidence formation no longer gates health.
+	// 两档间隔契约（设计 §3.2/§5.1）：健康投影入口由 qualityFailed 改为
+	// triggered——待确认的不达标不进入健康投影、不写质量失败小时事实。
 	qualityHealthEligible := !modelCheckUnverified
-	if status == RunCompleted && (qualityFailed || qualityUnavailable) && qualityHealthEligible && s.Projector != nil && request.Threshold > 0 && request.ProviderCode != "" {
+	if status == RunCompleted && (triggered || qualityUnavailable) && qualityHealthEligible && s.Projector != nil && request.Threshold > 0 && request.ProviderCode != "" {
 		statHour, err := s.Store.formatHealthStatHour(finishedAt)
 		if err != nil {
 			// 兜底写使用新的后台超时上下文，不复用可能已耗尽的 finalizeCtx。
@@ -632,6 +686,13 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	// 终端结束行契约（设计 §5.1）：新增 auxDeduction（辅助扣分）；已退役的
 	// customQuizPenalizedUnjudgedCount 不再产出。
 	runCompletedData["auxDeduction"] = auxDeduction
+	// 连续不达标判定键（两档间隔契约，设计 §3.2）：供完成回写的计数分类
+	// （scheduledFailureCountNext）与终端/详情展示；manual / quality_recovery
+	// 的 consecutiveFailures/penaltyFailureThreshold 为 null（不参与计数）。
+	runCompletedData["thresholdFailure"] = thresholdFailure
+	runCompletedData["confirmationPending"] = confirmationPending
+	runCompletedData["consecutiveFailures"] = decisionConsecutiveFailures
+	runCompletedData["penaltyFailureThreshold"] = decisionPenaltyFailureThreshold
 	emit(ProgressEvent{Kind: "run_completed", Data: runCompletedData})
 	return RunResult{RunID: runID, Status: string(status), Data: map[string]any{
 		"level":   level,
@@ -652,6 +713,12 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		// 证据形成/信任形成只作诊断，不再阻断恢复。
 		"hardFailure":   hardQualityFailure,
 		"timeoutPolicy": timeoutPolicyEvidence(timeoutPolicy),
+		// 完成回写计数分类输入（设计 §3.2）：thresholdFailure/confirmationPending
+		// 由 scheduledFailureCountNext 消费，缺键按 fail-safe（计数保持）。
+		"thresholdFailure":        thresholdFailure,
+		"confirmationPending":     confirmationPending,
+		"consecutiveFailures":     decisionConsecutiveFailures,
+		"penaltyFailureThreshold": decisionPenaltyFailureThreshold,
 		"qualityDecisionSuppressedReason": func() string {
 			if modelCheckUnverified {
 				return "未形成质量判定证据"

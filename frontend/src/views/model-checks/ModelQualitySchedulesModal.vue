@@ -14,7 +14,7 @@
     </template>
 
     <div class="schedule-modal-content">
-      <a-form :model="form" class="schedule-form" layout="vertical" @finish="save">
+      <a-form ref="scheduleFormRef" :model="form" class="schedule-form" layout="vertical" @finish="save">
         <section ref="scheduleEditorRef" class="schedule-editor">
           <header class="schedule-editor-head">
             <div>
@@ -57,8 +57,38 @@
           <div class="schedule-form-section">
             <div class="schedule-section-label">运行规则</div>
             <div class="schedule-rule-grid">
-              <a-form-item label="检查间隔" name="intervalMinutes" :rules="intervalRules">
-                <a-input-number v-model:value="form.intervalMinutes" :min="5" :max="10080" :precision="0" addon-after="分钟" />
+              <a-form-item name="activeIntervalMinutes" :rules="activeIntervalRules">
+                <template #label>
+                  <span class="schedule-label-with-help">
+                    活跃间隔
+                    <a-tooltip title="账户近期有真实网关流量时使用的检查间隔。">
+                      <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="活跃间隔说明" />
+                    </a-tooltip>
+                  </span>
+                </template>
+                <a-input-number v-model:value="form.activeIntervalMinutes" :min="5" :max="10080" :precision="0" addon-after="分钟" />
+              </a-form-item>
+              <a-form-item name="idleIntervalMinutes" :rules="idleIntervalRules">
+                <template #label>
+                  <span class="schedule-label-with-help">
+                    空闲间隔
+                    <a-tooltip title="其余时间使用的检查间隔，不能小于活跃间隔。">
+                      <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="空闲间隔说明" />
+                    </a-tooltip>
+                  </span>
+                </template>
+                <a-input-number v-model:value="form.idleIntervalMinutes" :min="5" :max="10080" :precision="0" addon-after="分钟" />
+              </a-form-item>
+              <a-form-item name="penaltyFailureThreshold" :rules="penaltyFailureRules">
+                <template #label>
+                  <span class="schedule-label-with-help">
+                    连续不达标处罚次数
+                    <a-tooltip title="定时检查与计划立即执行的题库 / 辅助项阈值不达标须连续达到该次数才处罚；未声明模型冲突不受此约束。">
+                      <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="连续不达标处罚次数说明" />
+                    </a-tooltip>
+                  </span>
+                </template>
+                <a-input-number v-model:value="form.penaltyFailureThreshold" :min="1" :max="5" :precision="0" addon-after="次" />
               </a-form-item>
               <a-form-item class="schedule-state-field">
                 <template #label>
@@ -84,7 +114,7 @@
                 <template #label>
                   <span class="schedule-label-with-help">
                     触发阈值
-                    <a-tooltip :title="`综合质量分低于 ${form.penaltyThreshold} 分（百分比口径）时，${penaltyActionHint(form.penaltyAction)}。3 题等权时默认 70 要求全对；未配置题库时无质量分、不按阈值处罚。`">
+                    <a-tooltip :title="`连续 ${form.penaltyFailureThreshold} 次综合质量分低于 ${form.penaltyThreshold} 分时，${penaltyActionHint(form.penaltyAction)}。3 题等权时默认 70 要求全对；未配置题库时无质量分、不按阈值处罚。`">
                       <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="触发阈值说明" />
                     </a-tooltip>
                   </span>
@@ -166,7 +196,7 @@
               </div>
               <div class="schedule-metric">
                 <span>检查频率</span>
-                <strong>每 {{ item.intervalMinutes }} 分钟</strong>
+                <strong>{{ scheduleIntervalText(item) }}</strong>
               </div>
               <div class="schedule-metric">
                 <span>下次运行</span>
@@ -174,12 +204,13 @@
               </div>
               <div class="schedule-metric">
                 <span>不达标处理</span>
-                <strong>低于 {{ item.penaltyThreshold }} 分 · {{ penaltyActionText(item.penaltyAction) }}</strong>
+                <strong>{{ schedulePenaltySummaryText(item) }} · {{ penaltyActionText(item.penaltyAction) }}</strong>
                 <small v-if="item.penaltyAction === 'quality_isolate'">每 {{ item.recoveryIntervalMinutes }} 分钟恢复检查</small>
               </div>
               <div class="schedule-metric">
                 <span>上次结果</span>
                 <strong>{{ lastRunText(item) }}</strong>
+                <small v-if="item.consecutiveFailures > 0">{{ schedulePendingFailuresText(item) }}</small>
                 <small v-if="item.lastRunAt">{{ formatDateTime(item.lastRunAt) }}</small>
               </div>
               <RowActions class="schedule-item-actions" :actions="scheduleActionsFor(item)" @action-click="handleScheduleAction($event, item)" />
@@ -204,6 +235,7 @@
 <script setup lang="ts">
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { Empty } from 'ant-design-vue'
+import type { FormInstance } from 'ant-design-vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 
 import RowActions from '@/components/RowActions.vue'
@@ -217,7 +249,17 @@ import type {
   ModelQualityScheduleRunNowBatchItem
 } from '@/types/domain'
 import QuestionBankSelect from './QuestionBankSelect.vue'
-import { executionStateColor, executionStateText, statusText } from './modelCheckFormatters'
+import {
+  executionStateColor,
+  executionStateText,
+  scheduleIntervalRangeViolation,
+  scheduleIntervalText,
+  scheduleIntervalViolation,
+  schedulePenaltyFailureRangeViolation,
+  schedulePenaltySummaryText,
+  schedulePendingFailuresText,
+  statusText
+} from './modelCheckFormatters'
 
 interface ScheduleAccountOption {
   label: string
@@ -254,10 +296,13 @@ const emit = defineEmits<{
   (event: 'save', value: ModelQualityScheduleMutationInput): void
   (event: 'update:open', value: boolean): void
 }>()
+const scheduleFormRef = ref<FormInstance>()
 const form = reactive<ModelQualityScheduleMutationInput>({
   accountId: '',
   model: '',
-  intervalMinutes: 60,
+  activeIntervalMinutes: 10,
+  idleIntervalMinutes: 60,
+  penaltyFailureThreshold: 2,
   penaltyThreshold: 70,
   penaltyAction: 'fallback',
   recoveryIntervalMinutes: 10,
@@ -282,10 +327,31 @@ const penaltyOptions: Array<{ label: string; value: ModelQualityPenaltyAction }>
   { label: '停用', value: 'disable' },
   { label: '质量隔离', value: 'quality_isolate' }
 ]
-const intervalRules = [{
-  validator: (_rule: unknown, value: number) => Number.isInteger(value) && value >= 5 && value <= 10080
-    ? Promise.resolve()
-    : Promise.reject(new Error('请输入 5 到 10080 的整数'))
+const intervalRangeRules = [{
+  validator: (_rule: unknown, value: number) => {
+    const violation = scheduleIntervalRangeViolation(value)
+    return violation ? Promise.reject(new Error(violation)) : Promise.resolve()
+  }
+}]
+// 活跃间隔：范围 + 联合校验（改活跃时若超过空闲立即提示「空闲间隔不能小于活跃间隔」）。
+const activeIntervalRules = [...intervalRangeRules, {
+  validator: (_rule: unknown, value: number) => {
+    const violation = scheduleIntervalViolation(value, form.idleIntervalMinutes)
+    return violation ? Promise.reject(new Error(violation)) : Promise.resolve()
+  }
+}]
+// 空闲间隔：范围 + 联合校验（改空闲时若小于活跃立即提示）。
+const idleIntervalRules = [...intervalRangeRules, {
+  validator: (_rule: unknown, value: number) => {
+    const violation = scheduleIntervalViolation(form.activeIntervalMinutes, value)
+    return violation ? Promise.reject(new Error(violation)) : Promise.resolve()
+  }
+}]
+const penaltyFailureRules = [{
+  validator: (_rule: unknown, value: number) => {
+    const violation = schedulePenaltyFailureRangeViolation(value)
+    return violation ? Promise.reject(new Error(violation)) : Promise.resolve()
+  }
 }]
 const thresholdRules = [{
   validator: (_rule: unknown, value: number) => Number.isInteger(value) && value >= 40 && value <= 100
@@ -336,9 +402,18 @@ watch(() => props.page, () => {
 watch(() => props.resetToken, () => resetForm())
 watch(() => form.accountId, () => ensureSelectedModel())
 watch(() => props.accountOptions, () => ensureSelectedModel(), { deep: true })
+// 两档联合校验的 validator 只挂在各自字段上，另一档变化不会触发本字段重校——
+// 先把活跃调大触发红字、再把空闲调大后，活跃字段的旧提示要等提交才清除。
+// 另一档变化时对已挂校验的字段重校一次，红字即时消失（合法值通过校验无副作用；
+// 非法时 validateFields 以 reject 结束，提示已由表单状态展示，吞掉即可）。
+watch(() => form.idleIntervalMinutes, () => { scheduleFormRef.value?.validateFields(['activeIntervalMinutes']).catch(() => {}) })
+watch(() => form.activeIntervalMinutes, () => { scheduleFormRef.value?.validateFields(['idleIntervalMinutes']).catch(() => {}) })
 
 function save() {
-  if (!form.accountId || !form.model || !Number.isInteger(form.intervalMinutes) || form.intervalMinutes < 5 || form.intervalMinutes > 10080) return
+  if (!form.accountId || !form.model) return
+  if (scheduleIntervalRangeViolation(form.activeIntervalMinutes) || scheduleIntervalRangeViolation(form.idleIntervalMinutes)) return
+  if (scheduleIntervalViolation(form.activeIntervalMinutes, form.idleIntervalMinutes)) return
+  if (schedulePenaltyFailureRangeViolation(form.penaltyFailureThreshold)) return
   if (!selectedModelOptions.value.some((item) => item.value === form.model)) return
   if (!Number.isInteger(form.penaltyThreshold) || form.penaltyThreshold < 40 || form.penaltyThreshold > 100) return
   if (form.penaltyAction === 'quality_isolate' && (!Number.isInteger(form.recoveryIntervalMinutes) || form.recoveryIntervalMinutes < 10 || form.recoveryIntervalMinutes > 10080)) return
@@ -354,7 +429,9 @@ function edit(item: ModelQualitySchedule) {
   }
   form.accountId = item.accountId
   form.model = item.model
-  form.intervalMinutes = item.intervalMinutes
+  form.activeIntervalMinutes = item.activeIntervalMinutes
+  form.idleIntervalMinutes = item.idleIntervalMinutes
+  form.penaltyFailureThreshold = item.penaltyFailureThreshold
   form.penaltyThreshold = item.penaltyThreshold
   form.penaltyAction = item.penaltyAction
   form.recoveryIntervalMinutes = item.recoveryIntervalMinutes
@@ -410,7 +487,9 @@ function resetForm() {
   selectedScheduleAccountOption.value = undefined
   form.accountId = ''
   form.model = ''
-  form.intervalMinutes = 60
+  form.activeIntervalMinutes = 10
+  form.idleIntervalMinutes = 60
+  form.penaltyFailureThreshold = 2
   form.penaltyThreshold = 70
   form.penaltyAction = 'fallback'
   form.recoveryIntervalMinutes = 10
@@ -548,7 +627,7 @@ function lastRunText(item: ModelQualitySchedule): string {
 }
 
 .schedule-rule-grid {
-  grid-template-columns: minmax(150px, .7fr) minmax(250px, 1.15fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .schedule-policy-grid {
@@ -570,7 +649,7 @@ function lastRunText(item: ModelQualitySchedule): string {
 }
 
 .schedule-quiz-field {
-  grid-column: 1 / -1;
+  grid-column: 2 / -1;
 }
 
 .schedule-label-with-help {
@@ -811,6 +890,10 @@ function lastRunText(item: ModelQualitySchedule): string {
     grid-column: 1 / -1;
   }
 
+  .schedule-quiz-field {
+    grid-column: 1 / -1;
+  }
+
   .schedule-list-head {
     align-items: flex-start;
     flex-direction: column;
@@ -870,6 +953,10 @@ function lastRunText(item: ModelQualitySchedule): string {
 
   .schedule-state-field {
     grid-column: auto;
+  }
+
+  .schedule-quiz-field {
+    grid-column: 1 / -1;
   }
 
   .schedule-form-actions :deep(.ant-btn) {

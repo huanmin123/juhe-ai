@@ -21,27 +21,34 @@ import (
 // 超时处罚开关退役删除；probeSetVersion 不再是新 payload 的组成（存量入队
 // payload 冻结的旧键经 json.Unmarshal 忽略，执行恒用当前常量）。
 type ScheduledPayload struct {
-	SystemAccountID         string `json:"systemAccountId"`
-	ActorSystemAccountID    string `json:"actorSystemAccountId"`
-	TargetType              string `json:"targetType"`
-	TargetID                string `json:"targetId"`
-	Model                   string `json:"model"`
-	ProviderCode            string `json:"providerCode"`
-	Threshold               int    `json:"threshold"`
-	PenaltyAction           string `json:"penaltyAction"`
-	ConfigRevision          string `json:"configRevision"`
-	DispatchRevision        int64  `json:"dispatchRevision"`
-	SourceConfigRevision    string `json:"sourceConfigRevision,omitempty"`
-	SourceDispatchRevision  int64  `json:"sourceDispatchRevision,omitempty"`
-	PolicyRevision          string `json:"policyRevision"`
-	IdentityKey             string `json:"identityKey"`
-	ScheduleID              string `json:"scheduleId"`
-	OwnerID                 string `json:"ownerId,omitempty"`
-	ScheduleRevision        int    `json:"scheduleRevision,omitempty"`
-	IntervalMinutes         int    `json:"intervalMinutes,omitempty"`
-	EnforcementID           string `json:"enforcementId,omitempty"`
-	Generation              int    `json:"generation,omitempty"`
-	RecoveryIntervalMinutes int    `json:"recoveryIntervalMinutes,omitempty"`
+	SystemAccountID        string `json:"systemAccountId"`
+	ActorSystemAccountID   string `json:"actorSystemAccountId"`
+	TargetType             string `json:"targetType"`
+	TargetID               string `json:"targetId"`
+	Model                  string `json:"model"`
+	ProviderCode           string `json:"providerCode"`
+	Threshold              int    `json:"threshold"`
+	PenaltyAction          string `json:"penaltyAction"`
+	ConfigRevision         string `json:"configRevision"`
+	DispatchRevision       int64  `json:"dispatchRevision"`
+	SourceConfigRevision   string `json:"sourceConfigRevision,omitempty"`
+	SourceDispatchRevision int64  `json:"sourceDispatchRevision,omitempty"`
+	PolicyRevision         string `json:"policyRevision"`
+	IdentityKey            string `json:"identityKey"`
+	ScheduleID             string `json:"scheduleId"`
+	OwnerID                string `json:"ownerId,omitempty"`
+	ScheduleRevision       int    `json:"scheduleRevision,omitempty"`
+	// 两档间隔、连续不达标处罚次数与进入本次运行前的连续计数在 claim/受理时
+	// 冻结（2026-12-22 两档间隔契约，设计 §7.1/§3.2）：完成回写按冻结值选档
+	// 推进 next_run_at 并结算计数，运行中的计划编辑不影响本次执行。存量
+	// payload 冻结的旧 intervalMinutes 键经 json.Unmarshal 忽略，不再读取。
+	ActiveIntervalMinutes     int    `json:"activeIntervalMinutes,omitempty"`
+	IdleIntervalMinutes       int    `json:"idleIntervalMinutes,omitempty"`
+	PenaltyFailureThreshold   int    `json:"penaltyFailureThreshold,omitempty"`
+	ConsecutiveFailuresBefore int    `json:"consecutiveFailuresBefore,omitempty"`
+	EnforcementID             string `json:"enforcementId,omitempty"`
+	Generation                int    `json:"generation,omitempty"`
+	RecoveryIntervalMinutes   int    `json:"recoveryIntervalMinutes,omitempty"`
 	// CustomQuestionIds 在 claim 时从 schedule（或恢复来源的 schedule/policy）
 	// 行冻结进 payload，运行中题目被删/被驳回只影响后续运行；本份 payload
 	// 的解析结果不受影响（不可变契约）。空 = 不执行题库家族。
@@ -83,7 +90,7 @@ func buildFailureRunRecord(runID string, kind SchedulerKind, payload ScheduledPa
 	if payload.ScheduleID != "" {
 		summary["scheduleId"] = payload.ScheduleID
 	}
-	policy := map[string]any{"revision": payload.PolicyRevision, "threshold": payload.Threshold, "action": payload.PenaltyAction, "recoveryIntervalMinutes": payload.RecoveryIntervalMinutes}
+	policy := map[string]any{"revision": payload.PolicyRevision, "threshold": payload.Threshold, "action": payload.PenaltyAction, "recoveryIntervalMinutes": payload.RecoveryIntervalMinutes, "penaltyFailureThreshold": payload.PenaltyFailureThreshold, "consecutiveFailuresBefore": payload.ConsecutiveFailuresBefore}
 	request, _ := json.Marshal(summary)
 	policySnapshot, _ := json.Marshal(policy)
 	accountID := ""
@@ -217,7 +224,11 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	if strings.TrimSpace(payload.SystemAccountID) == "" || strings.TrimSpace(payload.ActorSystemAccountID) == "" || strings.TrimSpace(payload.TargetType) == "" || strings.TrimSpace(payload.TargetID) == "" || strings.TrimSpace(payload.Model) == "" || strings.TrimSpace(payload.ProviderCode) == "" || strings.TrimSpace(payload.ConfigRevision) == "" || payload.DispatchRevision < 1 || strings.TrimSpace(payload.SourceConfigRevision) == "" || payload.SourceDispatchRevision < 1 || strings.TrimSpace(payload.PolicyRevision) == "" || strings.TrimSpace(payload.IdentityKey) == "" || (payload.PenaltyAction != "disable" && payload.PenaltyAction != "fallback" && payload.PenaltyAction != "quality_isolate") || payload.Threshold < 40 || payload.Threshold > 100 {
 		return errors.New("J3b scheduler payload scope or policy snapshot is incomplete")
 	}
-	if task.Kind == SchedulerScheduled && (e.Scheduled == nil || strings.TrimSpace(payload.OwnerID) == "" || payload.ScheduleRevision < 1 || payload.IntervalMinutes < 1) {
+	// scheduled 完成回写元数据校验（设计 §7.1/§3.2）：两档间隔的 5 下限由
+	// 创建 / PATCH 校验、存储 CHECK 与升级回填共同保证；这里只守卫 < 1，
+	// 不重复收下限（测试夹具可用小间隔），另校验空闲不小于活跃、次数阈值
+	// 1..5、进入前计数非负。
+	if task.Kind == SchedulerScheduled && (e.Scheduled == nil || strings.TrimSpace(payload.OwnerID) == "" || payload.ScheduleRevision < 1 || payload.ActiveIntervalMinutes < 1 || payload.IdleIntervalMinutes < 1 || payload.IdleIntervalMinutes < payload.ActiveIntervalMinutes || payload.PenaltyFailureThreshold < 1 || payload.PenaltyFailureThreshold > 5 || payload.ConsecutiveFailuresBefore < 0) {
 		return errors.New("J3b scheduled task completion metadata is incomplete")
 	}
 	// 执行开始时刻是属主围栏释放的到期上界锚点：领取先于执行，故
@@ -292,6 +303,11 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	// 档位与超时处罚开关随单档契约退役；payload 中冻结的 probeSetVersion
 	// 旧值不读取，run 行由 runtime 恒写当前常量（设计 §7）。
 	request.CustomQuestionIds = payload.CustomQuestionIds
+	// 连续不达标确认输入随 payload 冻结传递（两档间隔契约，设计 §3.2）：
+	// runtime 按进入前计数与次数阈值计算待确认/确认处罚；恢复路径两值为零，
+	// 不参与计数。
+	request.PenaltyFailureThreshold = payload.PenaltyFailureThreshold
+	request.ConsecutiveFailuresBefore = payload.ConsecutiveFailuresBefore
 	// Runtime.Run has no whole-run deadline: the shared model-check phase
 	// budgets own its lifetime, while the renewal loop keeps the Business lease
 	// alive. Terminal writes below use the original scheduler ctx so a canceled
@@ -389,6 +405,55 @@ func runResultRecoveryEligible(result RunResult, threshold int) bool {
 		return false
 	}
 	return scoreAvailable && scoreComplete && score >= threshold
+}
+
+// 连续不达标计数结算分类（设计 §3.2 连续不达标计数）：increment 是待确认的
+// 阈值不达标（计数+1），reset 是已确认处罚 / 已验证独立硬失败 / 有效达标
+// （清零），unchanged 是其余结果（列值保持）。
+const (
+	scheduleCountIncrement = "increment"
+	scheduleCountReset     = "reset"
+	scheduleCountUnchanged = "unchanged"
+)
+
+// scheduledFailureCountSettlement 是完成回写的连续计数结算输入：class 决定
+// next_run_at 是否强制按活跃间隔推进（increment 臂），next 是回写
+// consecutive_failures 的新值（unchanged 时为进入本次运行前的冻结值）。
+type scheduledFailureCountSettlement struct {
+	class string
+	next  int
+}
+
+// scheduledFailureCountNext 按运行结果对连续不达标计数分类，供 scheduled 完
+// 成回写与 run-now 结算共用。runtime 在 RunResult.Data 写入 thresholdFailure/
+// confirmationPending/hardFailure/modelCheckUnverified 四个判定键；缺键按
+// fail-safe 处理（列值保持）。分类规则：
+//   - increment：status=completed 且 thresholdFailure=true 且
+//     confirmationPending=true（待确认的阈值不达标）→ 计数=before+1；
+//   - reset：thresholdFailure=true 且未待确认（已凑够次数的确认处罚）；或
+//     已验证的 hardFailure=true（独立硬失败一次即罚后归零）；或
+//     runResultRecoveryEligible（有效达标，恢复门槛同式）→ 计数=0；
+//   - unchanged：其余（failed/canceled、modelCheckUnverified=true、Data 缺
+//     键、unavailable、无分等）→ 列值保持。
+func scheduledFailureCountNext(result RunResult, threshold, before int) scheduledFailureCountSettlement {
+	if result.Status != string(RunCompleted) {
+		return scheduledFailureCountSettlement{class: scheduleCountUnchanged, next: before}
+	}
+	data, ok := result.Data.(map[string]any)
+	if !ok {
+		return scheduledFailureCountSettlement{class: scheduleCountUnchanged, next: before}
+	}
+	thresholdFailure, _ := data["thresholdFailure"].(bool)
+	confirmationPending, _ := data["confirmationPending"].(bool)
+	hardFailure, _ := data["hardFailure"].(bool)
+	unverified, _ := data["modelCheckUnverified"].(bool)
+	if thresholdFailure && confirmationPending {
+		return scheduledFailureCountSettlement{class: scheduleCountIncrement, next: before + 1}
+	}
+	if (thresholdFailure && !confirmationPending) || (hardFailure && !unverified) || runResultRecoveryEligible(result, threshold) {
+		return scheduledFailureCountSettlement{class: scheduleCountReset, next: 0}
+	}
+	return scheduledFailureCountSettlement{class: scheduleCountUnchanged, next: before}
 }
 
 var _ SchedulerExecutor = (*SchedulerRunExecutor)(nil)
