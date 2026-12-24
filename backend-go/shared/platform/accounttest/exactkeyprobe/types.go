@@ -75,6 +75,10 @@ type Eligibility struct {
 	// Schedule.CooldownNeutralMaxMS（该字段现在只约束本地任务故障
 	// probe_task_failure 的顺延上限，特供账户由 reader 覆盖为 60s）。
 	ExpeditedRecovery bool `json:"expedited_recovery,omitempty"`
+	// ActivityAt 是本行自身的活跃时间（COALESCE(可解析 last_used_at,
+	// created_at)）；授权实例取实例行自身，不取来源行。仅用于成功后的健康
+	// 检查活跃度档位与 90 天停止；nil 表示缺失，按基础间隔处理。
+	ActivityAt *time.Time `json:"activity_at,omitempty"`
 }
 
 // Schedule is frozen with each input version.  Changing a policy requires a

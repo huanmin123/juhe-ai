@@ -7,9 +7,13 @@ import (
 	"time"
 )
 
+func hsTimePtr(value time.Time) *time.Time {
+	return &value
+}
+
 // TestBalanceProbeIntent 锁定余额自动探测意图条件（T260：《AI账户上游余额
 // 查询设计》§7 契约在连通性通道的镜像）：账户只剩 API Key 一种形态
-//（PLAN-20261130T030430596Z），资格硬条件为「非授权实例、未开启 enabled=0
+// （PLAN-20261130T030430596Z），资格硬条件为「非授权实例、未开启 enabled=0
 // 且 config='{}'」，激活/恢复也不豁免；机会条件为首次成功（pre
 // last_health_success_at 为空）或激活/恢复场景（restore=true）其一成立，后者
 // 豁免「从未成功」判定（对齐标准链 activation_success 语义）。
@@ -61,7 +65,7 @@ func TestBalanceProbeIntent(t *testing.T) {
 func TestBuildHealthUpdateSchedulesBalanceProbe(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	query, params := buildHealthUpdate("acct-1", healthUpdate{
-		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 400,
+		now: now, nextDue: hsTimePtr(now.Add(24 * time.Hour)), statusCode: 400,
 		currentStatus: "active", configRevision: 1, dispatchRevision: 1,
 		success:              true,
 		scheduleBalanceProbe: true,
@@ -76,7 +80,7 @@ func TestBuildHealthUpdateSchedulesBalanceProbe(t *testing.T) {
 		t.Fatalf("CAS guard 序号必须顺延: %s", query)
 	}
 	plainQuery, plainParams := buildHealthUpdate("acct-2", healthUpdate{
-		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 200,
+		now: now, nextDue: hsTimePtr(now.Add(24 * time.Hour)), statusCode: 200,
 		currentStatus: "active", configRevision: 1, dispatchRevision: 1,
 		success: true,
 	})
@@ -87,7 +91,7 @@ func TestBuildHealthUpdateSchedulesBalanceProbe(t *testing.T) {
 		t.Fatalf("无意图标记参数数不变: %#v", plainParams)
 	}
 	failQuery, _ := buildHealthUpdate("acct-3", healthUpdate{
-		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 401,
+		now: now, nextDue: hsTimePtr(now.Add(24 * time.Hour)), statusCode: 401,
 		currentStatus: "active", configRevision: 1, dispatchRevision: 1,
 		authFailure:          true,
 		scheduleBalanceProbe: true,
@@ -98,7 +102,7 @@ func TestBuildHealthUpdateSchedulesBalanceProbe(t *testing.T) {
 	// 「意图 + 恢复」组合（新账户 pending_test 首次成功的常态路径）：意图列
 	// 动态追加在 status 之前，status 参数号必须动态顺延为 $12。
 	restoreQuery, restoreParams := buildHealthUpdate("acct-4", healthUpdate{
-		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 200,
+		now: now, nextDue: hsTimePtr(now.Add(24 * time.Hour)), statusCode: 200,
 		currentStatus: "pending_test", configRevision: 1, dispatchRevision: 1,
 		success:              true,
 		restore:              true,
@@ -128,11 +132,20 @@ func TestCandidateSQLOnlyConnectionTestAccounts(t *testing.T) {
 	if !strings.Contains(connectivityCandidateSQL, "'interactions_sse'") {
 		t.Fatal("对话生成形态排除集必须覆盖全部 10 个模型测试形态")
 	}
+	if !strings.Contains(connectivityCandidateSQL, "AS activity_at") ||
+		!strings.Contains(connectivityCandidateSQL, "pg_input_is_valid") ||
+		!strings.Contains(connectivityCandidateSQL, "interval '1 hour'") ||
+		!strings.Contains(connectivityCandidateSQL, "interval '90 days'") ||
+		!strings.Contains(connectivityCandidateSQL, "a.status <> 'active' OR COALESCE(") ||
+		!strings.Contains(connectivityCandidateSQL, "a.status NOT IN ('active', 'error') OR NOT ") {
+		t.Fatalf("候选 SQL 必须包含活动时间读取与 active/error 过滤: %s", connectivityCandidateSQL)
+	}
 	if strings.Contains(connectivityCandidateSQL, "images_json") {
 		t.Fatal("连接测试通道不得出现图像生图形态")
 	}
-	if !strings.Contains(connectivityCandidateSQL, "a.background_probe_enabled = 1") {
-		t.Fatal("候选 SQL 必须尊重后台自动探测总开关")
+	if !strings.Contains(connectivityCandidateSQL, "LEFT JOIN juhe_business.accounts source ON source.id = a.authorization_instance_source_account_id AND source.deleted_at IS NULL") ||
+		!strings.Contains(connectivityCandidateSQL, "CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.background_probe_enabled ELSE COALESCE(source.background_probe_enabled, 1) END) = 1") {
+		t.Fatal("候选 SQL 必须尊重后台自动探测总开关（授权实例取来源账户值）")
 	}
 	if !strings.Contains(connectivityCandidateSQL, "a.status IN ('active', 'pending_test', 'error', 'temporary_unavailable', 'rate_limited')") {
 		t.Fatal("恢复态必须纳入连通性通道候选（T261：J1 冷却候选形态白名单排除非对话形态，恢复探测归本通道，缺失则恢复态永久滞留）")
@@ -234,7 +247,7 @@ func TestBuildHealthUpdateSuccessRestoresPendingTest(t *testing.T) {
 	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
 	update := healthUpdate{
 		now:              now,
-		nextDue:          now.Add(24 * time.Hour),
+		nextDue:          hsTimePtr(now.Add(24 * time.Hour)),
 		statusCode:       200,
 		failureCount:     0,
 		currentStatus:    "pending_test",
@@ -273,7 +286,7 @@ func TestBuildHealthUpdateSuccessRestoresPendingTest(t *testing.T) {
 func TestBuildHealthUpdateSuccessWithoutRestoreKeepsStatus(t *testing.T) {
 	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
 	query, params := buildHealthUpdate("acct-2", healthUpdate{
-		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 200,
+		now: now, nextDue: hsTimePtr(now.Add(24 * time.Hour)), statusCode: 200,
 		currentStatus: "active", configRevision: 1, dispatchRevision: 1,
 		success: true,
 	})
@@ -294,7 +307,7 @@ func TestBuildHealthUpdateSuccessWithoutRestoreKeepsStatus(t *testing.T) {
 func TestBuildHealthUpdateRestoresRecoveryStateClearsRetestWindow(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	query, params := buildHealthUpdate("acct-9", healthUpdate{
-		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 200,
+		now: now, nextDue: hsTimePtr(now.Add(24 * time.Hour)), statusCode: 200,
 		currentStatus: "temporary_unavailable", configRevision: 4, dispatchRevision: 2,
 		success:              true,
 		restore:              true,
@@ -337,13 +350,13 @@ func TestRecoveryStateFailureKeepsStateMachineAndRetriesFast(t *testing.T) {
 	}
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	schedule := healthSchedule{Interval: 24 * time.Hour}
-	retried := nextHealthCheckAt(now, schedule, false, false)
-	if retried.Sub(now) > 5*time.Minute {
-		t.Fatalf("恢复态失败（含 401/403 降权后）必须按瞬态 5 分钟节奏复测，got %s", retried.Sub(now))
+	retried, stopped := nextHealthCheckAt(now, schedule, nil, false, false)
+	if stopped || retried == nil || retried.Sub(now) > 5*time.Minute {
+		t.Fatalf("恢复态失败（含 401/403 降权后）必须按瞬态 5 分钟节奏复测，got %v stopped=%v", retried, stopped)
 	}
-	authDemoted := nextHealthCheckAt(now, schedule, false, true)
-	if authDemoted.Sub(now) <= 5*time.Minute {
-		t.Fatalf("active 态认证失败应保持认证失败节奏（对照组）: %s", authDemoted.Sub(now))
+	authDemoted, stopped := nextHealthCheckAt(now, schedule, nil, false, true)
+	if stopped || authDemoted == nil || authDemoted.Sub(now) <= 5*time.Minute {
+		t.Fatalf("active 态认证失败应保持认证失败节奏（对照组）: %v stopped=%v", authDemoted, stopped)
 	}
 }
 
@@ -353,7 +366,7 @@ func TestRecoveryStateFailureKeepsStateMachineAndRetriesFast(t *testing.T) {
 func TestBuildHealthUpdateAuthFailureNeverPasses(t *testing.T) {
 	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
 	query, params := buildHealthUpdate("acct-3", healthUpdate{
-		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 401,
+		now: now, nextDue: hsTimePtr(now.Add(24 * time.Hour)), statusCode: 401,
 		errorCode: "invalid_api_key", errorMessage: "密钥无效",
 		currentStatus: "active", configRevision: 2, dispatchRevision: 5,
 		authFailure: true,
@@ -367,11 +380,11 @@ func TestBuildHealthUpdateAuthFailureNeverPasses(t *testing.T) {
 	if !strings.Contains(query, "last_error_code = $11") {
 		t.Fatalf("认证失败必须写稳定错误码: %s", query)
 	}
-	if strings.Contains(query, "last_health_success_at") {
+	if strings.Contains(query, "last_health_success_at =") {
 		t.Fatalf("认证失败不得写成功时间: %s", query)
 	}
-	if len(params) != 16 {
-		t.Fatalf("params len = %d, want 16: %#v", len(params), params)
+	if len(params) != 17 {
+		t.Fatalf("params len = %d, want 17: %#v", len(params), params)
 	}
 	if params[9] != "error" || params[10] != "connectivity_auth_failed" || params[11] != "密钥无效" {
 		t.Fatalf("认证失败状态/错误码参数错误: %#v", params[9:12])
@@ -380,12 +393,18 @@ func TestBuildHealthUpdateAuthFailureNeverPasses(t *testing.T) {
 		params[14] != int64(2) || params[15] != int64(5) {
 		t.Fatalf("CAS 参数错误: %#v", params[12:])
 	}
+	if params[16] != now {
+		t.Fatalf("并发成功守卫开始时间 = %#v, want %v", params[16], now)
+	}
+	if !strings.Contains(query, "pg_input_is_valid(last_health_success_at, 'timestamptz')") {
+		t.Fatalf("非成功写入必须带安全成功时间守卫: %s", query)
+	}
 }
 
 func TestBuildHealthUpdateTransientKeepsStatus(t *testing.T) {
 	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
 	query, params := buildHealthUpdate("acct-4", healthUpdate{
-		now: now, nextDue: now.Add(5 * time.Minute), errorCode: "connectivity_upstream_unavailable",
+		now: now, nextDue: hsTimePtr(now.Add(5 * time.Minute)), errorCode: "connectivity_upstream_unavailable",
 		currentStatus: "active", configRevision: 1, dispatchRevision: 1, transient: true,
 	})
 	if setsContain(query, "status = $") || setsContain(query, "schedulable =") ||
@@ -395,7 +414,7 @@ func TestBuildHealthUpdateTransientKeepsStatus(t *testing.T) {
 	if params[3] != "connectivity_upstream_unavailable" {
 		t.Fatalf("健康事实错误码未写入: %#v", params[3])
 	}
-	if len(params) != 13 || params[9] != "acct-4" || params[10] != "active" {
+	if len(params) != 14 || params[9] != "acct-4" || params[10] != "active" {
 		t.Fatalf("CAS 参数错误: %#v", params)
 	}
 }
@@ -403,10 +422,42 @@ func TestBuildHealthUpdateTransientKeepsStatus(t *testing.T) {
 // TestBuildHealthUpdateMissingProbeSpecAdvancesDue 锁定无探测规格的退避事实：
 // 必须写 last_health_check_at/next_health_check_at 与稳定错误码，避免
 // pending_test 每 tick 被重新选中。
+func TestBuildHealthUpdateStoppedSuccessWritesNullNext(t *testing.T) {
+	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
+	query, params := buildHealthUpdate("acct-stopped", healthUpdate{
+		now: now, nextDue: nil, statusCode: 200,
+		currentStatus: "active", configRevision: 1, dispatchRevision: 1,
+		success: true,
+	})
+	if !strings.Contains(query, "next_health_check_at = $2") || params[1] != nil {
+		t.Fatalf("停止成功必须写 NULL next: %s params=%#v", query, params)
+	}
+	if strings.Contains(query, "pg_input_is_valid") || len(params) != 14 {
+		t.Fatalf("成功写入不得附加非成功并发守卫: %s len=%d", query, len(params))
+	}
+}
+
+func TestBuildHealthUpdateFailureGuardUsesProbeStart(t *testing.T) {
+	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
+	started := now.Add(-10 * time.Second)
+	query, params := buildHealthUpdate("acct-guard", healthUpdate{
+		now: now, probeStartedAt: started, nextDue: hsTimePtr(now.Add(5 * time.Minute)),
+		errorCode:     "connectivity_probe_failed",
+		currentStatus: "active", configRevision: 1, dispatchRevision: 1, transient: true,
+	})
+	if !strings.Contains(query, "pg_input_is_valid(last_health_success_at, 'timestamptz')") ||
+		!strings.Contains(query, "<= $14::timestamptz") {
+		t.Fatalf("非成功写入必须带安全成功时间守卫: %s", query)
+	}
+	if len(params) != 14 || params[13] != started {
+		t.Fatalf("守卫参数应为探测开始时间: %#v", params)
+	}
+}
+
 func TestBuildHealthUpdateMissingProbeSpecAdvancesDue(t *testing.T) {
 	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
 	query, params := buildHealthUpdate("acct-missing-spec", healthUpdate{
-		now: now, nextDue: now.Add(5 * time.Minute),
+		now: now, nextDue: hsTimePtr(now.Add(5 * time.Minute)),
 		errorCode: "connectivity_probe_spec_missing", errorMessage: "账户没有可用于连接测试的请求形态",
 		currentStatus: "pending_test", configRevision: 1, dispatchRevision: 1, transient: true,
 	})
@@ -424,24 +475,43 @@ func TestBuildHealthUpdateMissingProbeSpecAdvancesDue(t *testing.T) {
 func TestNextHealthCheckAt(t *testing.T) {
 	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
 	schedule := healthSchedule{Interval: 24 * time.Hour}
-	if got := nextHealthCheckAt(now, schedule, true, false); !got.Equal(now.Add(24 * time.Hour)) {
-		t.Fatalf("成功探测间隔 = %v, want 24h", got.Sub(now))
+	got, stopped := nextHealthCheckAt(now, schedule, nil, true, false)
+	if stopped || got == nil {
+		t.Fatalf("成功探测不得停止: %v %v", got, stopped)
 	}
-	if got := nextHealthCheckAt(now, schedule, false, false); !got.Equal(now.Add(transientRetryDelay)) {
-		t.Fatalf("瞬态失败复测 = %v, want %v", got.Sub(now), transientRetryDelay)
+	if delta := got.Sub(now.Add(24 * time.Hour)); delta < 0 || delta > time.Hour {
+		t.Fatalf("成功探测间隔偏移必须落在 [0,1h]: %v", delta)
 	}
-	if got := nextHealthCheckAt(now, schedule, false, true); !got.Equal(now.Add(24 * time.Hour)) {
-		t.Fatalf("认证失败按正常周期复测 = %v, want 24h", got.Sub(now))
+	transient, stopped := nextHealthCheckAt(now, schedule, nil, false, false)
+	if stopped || transient == nil || !transient.Equal(now.Add(transientRetryDelay)) {
+		t.Fatalf("瞬态失败复测 = %v stopped=%v, want %v", transient, stopped, now.Add(transientRetryDelay))
 	}
-	withJitter := nextHealthCheckAt(now, healthSchedule{Interval: 24 * time.Hour, Jitter: 10 * time.Minute}, true, false)
-	delta := withJitter.Sub(now.Add(24 * time.Hour))
-	if delta < -5*time.Minute || delta > 5*time.Minute {
-		t.Fatalf("抖动必须落在 ±5m: %v", delta)
+	auth, stopped := nextHealthCheckAt(now, schedule, nil, false, true)
+	if stopped || auth == nil {
+		t.Fatalf("认证失败不得停止: %v %v", auth, stopped)
 	}
-	// 瞬态失败不得被 jitter 放大：无论配置多大抖动都固定 5 分钟复测。
-	transientWithJitter := nextHealthCheckAt(now, healthSchedule{Interval: 24 * time.Hour, Jitter: 24 * time.Hour}, false, false)
-	if !transientWithJitter.Equal(now.Add(transientRetryDelay)) {
-		t.Fatalf("瞬态失败复测被 jitter 放大：%v, want %v", transientWithJitter.Sub(now), transientRetryDelay)
+	if delta := auth.Sub(now.Add(24 * time.Hour)); delta < -time.Hour || delta > time.Hour {
+		t.Fatalf("认证失败必须使用全局 ±Window 偏移: %v", delta)
+	}
+	// 旧 accountHealthCheckJitterMinutes 设置不再被读取或影响认证失败。
+	if strings.Contains(connectivityScheduleQuery, "accountHealthCheckJitterMinutes") ||
+		!strings.Contains(connectivityScheduleQuery, "accountHealthCheckIntervalHours") {
+		t.Fatalf("schedule 查询不得再读取旧 jitter 设置: %s", connectivityScheduleQuery)
+	}
+	// 基础间隔 1h：3 天前活跃落入 2h 档，成功偏移落在 [0,30m]。
+	oldActivity := now.Add(-3 * 24 * time.Hour)
+	tiered, stopped := nextHealthCheckAt(now, healthSchedule{Interval: time.Hour}, &oldActivity, true, false)
+	if stopped || tiered == nil {
+		t.Fatalf("活跃度档位不得停止: %v %v", tiered, stopped)
+	}
+	if delta := tiered.Sub(now.Add(2 * time.Hour)); delta < 0 || delta > 30*time.Minute {
+		t.Fatalf("3 天不活跃成功间隔应为 2h + [0,30m]: %v", delta)
+	}
+	// 超过 90 天活动：成功返回无下一次计划。
+	over := now.Add(-90*24*time.Hour - time.Second)
+	stoppedNext, stopped := nextHealthCheckAt(now, healthSchedule{Interval: time.Hour}, &over, true, false)
+	if !stopped || stoppedNext != nil {
+		t.Fatalf("超过 90 天成功应停止主动探测: %v %v", stoppedNext, stopped)
 	}
 }
 

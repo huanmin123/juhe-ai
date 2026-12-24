@@ -129,6 +129,21 @@ describe('展示行生成', () => {
     expect(row.defaultText).toBe('默认 1 小时 · 10 分钟 · 3 次')
   })
 
+  it('健康检测字段提示同步活跃度分档、近 1 小时成功跳过与 90 天停止主动探测', () => {
+    const scheduling = settingGroups.find((g) => g.key === 'scheduling')!
+    const fields = scheduling.fields.filter((f): f is Extract<(typeof scheduling.fields)[number], { key: string }> => 'key' in f)
+    const intervalTip = fields.find((f) => f.key === 'accountHealthCheckIntervalHours')!.tip!
+    expect(intervalTip).toContain('活跃度基准间隔')
+    expect(intervalTip).toContain('1-3 天 2 小时')
+    expect(intervalTip).toContain('30-90 天 24 小时')
+    expect(intervalTip).toContain('超过 90 天停止主动探测')
+    expect(intervalTip).toContain('近 1 小时有真实成功请求时跳过探测')
+    const jitterTip = fields.find((f) => f.key === 'accountHealthCheckJitterMinutes')!.tip!
+    expect(jitterTip).toContain('历史兼容配置')
+    expect(jitterTip).toContain('成功后的下次检查仅向后偏移')
+    expect(jitterTip).toContain('本设置不再影响调度')
+  })
+
   it('版本覆盖组：逐族显示生效值与来源（手动 > 自动 > 内置；facts 缺失回退占位）', () => {
     const group = settingGroups.find((g) => g.key === 'upstream-versions')!
     // facts 未加载（旧后端或分区未就绪）：全部回退「内置版本」占位，不阻塞

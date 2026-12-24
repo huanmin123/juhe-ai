@@ -9,6 +9,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcrypto"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/healthschedule"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 	"strconv"
 	"strings"
@@ -620,7 +621,8 @@ SELECT
   source.account_expires_at, source.cooldown_until, source.last_error_code, source.credentials_encrypted,
   COALESCE(source.background_probe_enabled, 1) AS source_background_probe_enabled,
   binding.group_id, binding.account_authorization_id,
-  a.proxy_pool_id, source.proxy_pool_id
+  a.proxy_pool_id, source.proxy_pool_id,
+  ` + healthschedule.SQLActivityAt("a") + ` AS activity_at
 FROM juhe_business.accounts a
 JOIN juhe_business.account_health_jobs_input_versions iv ON iv.account_id = a.id
 LEFT JOIN juhe_business.resource_authorizations ra ON ra.id = a.authorization_instance_authorization_id
@@ -679,6 +681,10 @@ WHERE a.deleted_at IS NULL
   -- 非对话账户由 account-connectivity-health 的连通性通道负责，J1 的候选
   -- 形态白名单不含图像形态，也不再有图像周期性跳过特判。
   AND ($3::boolean OR a.status IN ('temporary_unavailable', 'rate_limited') OR a.next_health_check_at IS NULL OR a.next_health_check_at <= $1 OR (a.status = 'pending_test' AND a.last_health_check_at IS NULL))
+  -- 正常 active 周期候选的最近成功跳过与 90 天活动停止；显式请求($3)与
+  -- pending/冷却恢复不应用这两条过滤（设计 §4 与 D-141）。
+  AND ($3::boolean OR a.status <> 'active' OR COALESCE(` + healthschedule.SQLRecentSuccess("a", "$1") + `, FALSE) = FALSE)
+  AND ($3::boolean OR a.status <> 'active' OR NOT ` + healthschedule.SQLActivityStopped("a", "$1") + `)
   AND ($4 = '' OR a.id = $4)
 -- Keep activation work first, then interleave due cooldown recovery and
 -- periodic active checks. A plain status tier would let a large cooldown (or
@@ -721,6 +727,7 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 	var accountBackgroundProbe, sourceBackgroundProbe sql.NullInt64
 	var groupID, bindingAuthorizationID sql.NullString
 	var accountPoolID, sourcePoolID sql.NullString
+	var activityAt sql.NullTime
 	if err := rows.Scan(
 		&result.account.ID, &result.inputVersion, &result.account.ConfigRevision, &result.account.DispatchRevision, &accountVendor,
 		&accountProtocol, &accountProtocolVersion, &result.account.Status, &schedulable,
@@ -735,6 +742,7 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 		&sourceBackgroundProbe,
 		&groupID, &bindingAuthorizationID,
 		&accountPoolID, &sourcePoolID,
+		&activityAt,
 	); err != nil {
 		return directCandidate{}, fmt.Errorf("解码 PG direct input 候选失败: %w", err)
 	}
@@ -762,6 +770,10 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 	// 来源行缺失而误判为关闭。
 	result.backgroundProbeEnabled = accountBackgroundProbe.Valid && accountBackgroundProbe.Int64 == 1
 	result.sourceBackgroundProbeEnabled = sourceBackgroundProbe.Valid && sourceBackgroundProbe.Int64 == 1
+	if activityAt.Valid {
+		value := activityAt.Time.UTC()
+		result.account.ActivityAt = &value
+	}
 	var err error
 	if result.account.AccountExpiresAt, err = parseNullableDirectTime(accountExpires); err != nil {
 		return result, err

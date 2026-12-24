@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   last_health_success_at text,
   health_check_failure_count integer NOT NULL DEFAULT 0,
   health_check_failure_started_at text,
+  last_used_at text,
   last_health_check_status_code integer,
   last_health_check_error_code text,
   last_health_check_error_message text,
@@ -508,5 +509,104 @@ func TestConnectivityClampedBatchCarriesOverDuePG(t *testing.T) {
 	}
 	if proberA.view(secondProbed) != nil || proberB.view(firstProbed) != nil {
 		t.Fatalf("缩批不得重复探测: first=%s second=%s", firstProbed, secondProbed)
+	}
+}
+
+func TestConnectivityBuildHealthUpdateGuardAndNullNextPG(t *testing.T) {
+	db := pgtestkit.New(t, func(ctx context.Context, db *sql.DB) error {
+		_, err := db.ExecContext(ctx, connectivityPGSchema)
+		return err
+	})
+	ctx := context.Background()
+	probeStart := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
+	newerSuccess := probeStart.Add(time.Second).Format(time.RFC3339Nano)
+	oldNext := probeStart.Add(time.Hour).Format(time.RFC3339Nano)
+	connectivityPGExec(t, db, `INSERT INTO juhe_business.accounts
+		(id, system_account_id, name, account_type, status, credentials_encrypted,
+		 config_revision, dispatch_revision, last_health_success_at, next_health_check_at,
+		 health_check_failure_count, created_at, updated_at)
+		VALUES ('guard-acc', 'sys-1', 'guard', 'api_key', 'active', '{}', 1, 1, $1, $2, 0, $3, $3)`,
+		newerSuccess, oldNext, probeStart.Format(time.RFC3339Nano))
+
+	nextDue := probeStart.Add(5 * time.Minute)
+	failure := healthUpdate{
+		now:              probeStart.Add(2 * time.Second),
+		probeStartedAt:   probeStart,
+		nextDue:          &nextDue,
+		statusCode:       500,
+		errorCode:        "connectivity_upstream_unavailable",
+		errorMessage:     "upstream failed",
+		failureCount:     1,
+		failureStartedAt: probeStart.Format(time.RFC3339Nano),
+		currentStatus:    "active",
+		configRevision:   1,
+		dispatchRevision: 1,
+	}
+	query, args := buildHealthUpdate("guard-acc", failure)
+	result, err := db.ExecContext(ctx, query, args...)
+	if err != nil {
+		t.Fatalf("stale failure update: %v", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 0 {
+		t.Fatalf("failure newer than success must affect 0 rows: affected=%d err=%v", affected, err)
+	}
+	var lastCheck sql.NullString
+	var failureCount int
+	var successText sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT last_health_check_at, health_check_failure_count, last_health_success_at
+		FROM juhe_business.accounts WHERE id = 'guard-acc'`).Scan(&lastCheck, &failureCount, &successText); err != nil {
+		t.Fatal(err)
+	}
+	if lastCheck.Valid || failureCount != 0 || successText.String != newerSuccess {
+		t.Fatalf("stale failure changed account: lastCheck=%v failureCount=%d success=%v", lastCheck, failureCount, successText)
+	}
+
+	// Success with nil nextDue (activity stopped) writes NULL next and restores success facts.
+	successNow := probeStart.Add(3 * time.Second)
+	success := healthUpdate{
+		now:              successNow,
+		probeStartedAt:   probeStart,
+		nextDue:          nil,
+		success:          true,
+		currentStatus:    "active",
+		configRevision:   1,
+		dispatchRevision: 1,
+	}
+	query, args = buildHealthUpdate("guard-acc", success)
+	result, err = db.ExecContext(ctx, query, args...)
+	if err != nil {
+		t.Fatalf("success update: %v", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+		t.Fatalf("success update affected=%d err=%v", affected, err)
+	}
+	var next sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT next_health_check_at, last_health_check_at, last_health_success_at
+		FROM juhe_business.accounts WHERE id = 'guard-acc'`).Scan(&next, &lastCheck, &successText); err != nil {
+		t.Fatal(err)
+	}
+	if next.Valid || lastCheck.String != successNow.Format(time.RFC3339Nano) || successText.String != successNow.Format(time.RFC3339Nano) {
+		t.Fatalf("stopped success row mismatch: next=%v lastCheck=%v success=%v", next, lastCheck, successText)
+	}
+
+	// Failure whose probe started after the stored success is accepted.
+	afterProbe := successNow.Add(time.Second)
+	afterNext := afterProbe.Add(5 * time.Minute)
+	failure.probeStartedAt = afterProbe
+	failure.now = afterProbe.Add(time.Second)
+	failure.nextDue = &afterNext
+	query, args = buildHealthUpdate("guard-acc", failure)
+	result, err = db.ExecContext(ctx, query, args...)
+	if err != nil {
+		t.Fatalf("allowed failure update: %v", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+		t.Fatalf("failure after success must affect 1 row: affected=%d err=%v", affected, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT health_check_failure_count FROM juhe_business.accounts WHERE id = 'guard-acc'`).Scan(&failureCount); err != nil {
+		t.Fatal(err)
+	}
+	if failureCount != 1 {
+		t.Fatalf("failureCount=%d want 1", failureCount)
 	}
 }

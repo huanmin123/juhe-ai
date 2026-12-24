@@ -63,6 +63,8 @@ type PostgresShardStore struct {
 	// ensured 是 usage_records 按天分区的进程内备忘（Node 模块级
 	// ensuredPartitionDateKeys Set 的等价物；本进程只有一个 store）。
 	ensured ensuredPartitionDateKeys
+	// healthIntervalCache 是 accountHealthCheckIntervalHours 的 60 秒缓存。
+	healthIntervalCache *healthIntervalCache
 }
 
 // NewPostgresShardStore builds the store.
@@ -73,7 +75,9 @@ func NewPostgresShardStore(config PostgresShardStoreConfig) *PostgresShardStore 
 	if config.Now == nil {
 		config.Now = func() time.Time { return time.Now() }
 	}
-	return &PostgresShardStore{config: config}
+	store := &PostgresShardStore{config: config}
+	store.healthIntervalCache = &healthIntervalCache{ttl: healthIntervalCacheTTL, now: func() time.Time { return config.Now() }}
+	return store
 }
 
 // WriteBatch implements ShardStore.
@@ -152,20 +156,10 @@ func (s *PostgresShardStore) WriteBatch(ctx Ctx, plan WritePlan) (int, error) {
 	}
 	tx = nil
 
-	// accounts.last_used_at 是运营性副作用（非账务事实）：放在 usage 事务
-	// 提交之后逐账户短 UPDATE，避免把业务账户行锁横跨整批 INSERT/提交
-	//（2026-11-09 非业务数据性能优先裁决）。失败不影响已提交的 usage 行，
-	// 也不重试整批（最多晚一次刷新，可接受）。
-	for _, accountID := range sortedAccountIDs(lastUsedAt) {
-		lastUsed := lastUsedAt[accountID]
-		_, _ = s.config.DB.ExecContext(ctx, `
-      UPDATE juhe_business.accounts
-      SET last_used_at = $1, updated_at = $2
-      WHERE id = $3
-        AND deleted_at IS NULL
-        AND (last_used_at IS NULL OR last_used_at < $4)
-    `, lastUsed, lastUsed, accountID, lastUsed)
-	}
+	// accounts 副作用（非账务事实）放在 usage 事务提交之后逐账户短 UPDATE，
+	// 避免把业务账户行锁横跨整批 INSERT/提交（2026-11-09 非业务数据性能优先
+	// 裁决）。失败不影响已提交的 usage 行，也不重试整批。
+	s.applyAccountSideEffects(ctx, lastUsedAt, healthSuccessAt)
 	return inserted, nil
 }
 

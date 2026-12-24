@@ -56,6 +56,9 @@ type DirectAccount struct {
 	CooldownUntil                              *time.Time
 	Cooldown                                   *CooldownFence
 	TemporaryUnavailableContinuousProbeEnabled bool
+	// ActivityAt 是账户行自身的活跃时间（COALESCE(可解析 last_used_at,
+	// created_at)）；授权实例取实例行，不随来源资源事实覆盖。
+	ActivityAt *time.Time
 	// 供应商解耦（设计 §2.1；revision 45 起 vendor_code 列已删，Provider
 	// 投影值源 = connection_driver_code，值恒等），ProtocolProfileID 由健康
 	// 检查连接的 connection_preset_code 经 ConnectionPresetProfileID 派生；
@@ -172,7 +175,7 @@ func (d DirectInput) ToInput(secret string, now time.Time) (Input, error) {
 		IssuedAt:            d.IssuedAt.UTC(),
 		ExpiresAt:           d.ExpiresAt.UTC(),
 		TLSPolicyVersion:    d.TLSPolicy,
-		Eligibility:         Eligibility{AccountStatus: d.Account.Status, Schedulable: d.Account.Schedulable, BoundGroup: true, AuthorizationEligible: true, SourceConfigRevision: sourceRevision, CooldownUntil: cloneTime(d.Account.CooldownUntil), TemporaryUnavailableContinuousProbeEnabled: boolPointer(d.Account.TemporaryUnavailableContinuousProbeEnabled)},
+		Eligibility:         Eligibility{AccountStatus: d.Account.Status, Schedulable: d.Account.Schedulable, BoundGroup: true, AuthorizationEligible: true, SourceConfigRevision: sourceRevision, CooldownUntil: cloneTime(d.Account.CooldownUntil), TemporaryUnavailableContinuousProbeEnabled: boolPointer(d.Account.TemporaryUnavailableContinuousProbeEnabled), ActivityAt: cloneTime(d.Account.ActivityAt)},
 		Cooldown:            d.Account.Cooldown,
 		Schedule:            d.Schedule,
 	}

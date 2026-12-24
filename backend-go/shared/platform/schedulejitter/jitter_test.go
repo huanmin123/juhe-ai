@@ -29,6 +29,20 @@ func TestDelayBoundedAndNonExact(t *testing.T) {
 	}
 }
 
+func TestDelayNotBeforeBounded(t *testing.T) {
+	interval := 2 * time.Hour
+	window := Window(interval)
+	for i := 0; i < 1000; i++ {
+		delay := DelayNotBefore(interval)
+		if delay < interval || delay > interval+window {
+			t.Fatalf("DelayNotBefore=%s outside [%s,%s]", delay, interval, interval+window)
+		}
+	}
+	if got := DelayNotBefore(0); got < time.Millisecond {
+		t.Fatalf("DelayNotBefore(0)=%s, want >= 1ms", got)
+	}
+}
+
 func TestRawOffsetAllowsZero(t *testing.T) {
 	half := func() float64 { return 0.5 }
 	if got := RawOffsetWithinWindowMS(10, half); got != 0 {

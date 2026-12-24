@@ -69,6 +69,7 @@ type Outcome struct {
 	AccountID        string                       `json:"account_id"`
 	Outcome          string                       `json:"outcome"`
 	ObservedAt       time.Time                    `json:"observed_at"`
+	ProbeStartedAt   time.Time                    `json:"probe_started_at,omitempty"`
 	InputVersion     int64                        `json:"input_version"`
 	ConfigRevision   int64                        `json:"config_revision"`
 	DispatchRevision int64                        `json:"dispatch_revision"`
@@ -80,6 +81,7 @@ type Outcome struct {
 	StateApplied     *bool                        `json:"state_applied,omitempty"`
 	Projection       *Projection                  `json:"projection,omitempty"`
 	NextDueAt        *time.Time                   `json:"next_due_at,omitempty"`
+	ScheduleStopped  bool                         `json:"schedule_stopped,omitempty"`
 	FailureCount     int                          `json:"failure_count,omitempty"`
 	FailureStartedAt *time.Time                   `json:"failure_started_at,omitempty"`
 	AccountStatus    string                       `json:"account_status,omitempty"`

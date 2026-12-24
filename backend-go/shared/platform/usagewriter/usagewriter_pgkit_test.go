@@ -11,9 +11,10 @@ package usagewriter
 //     路径（statsagg / taskruns / cleanuprepo 先例同风格）。
 //   - 与生产 DDL 的已知偏差（均为测试最小形状，statsagg 先例同风格）：
 //     usage_records 的索引族 DDL 不复刻（写入与分区存在性断言不消费索引）；
-//     accounts 只保留 id / last_used_at / updated_at / deleted_at 四个副作用
-//     消费列（生产全为 text），FK 与其余 NOT NULL 不复刻；存量库幂等补列的
-//     ALTER 序列不复刻（隔离库按当前生产形状新建，列已齐备）。
+//     accounts 只保留账户健康写回所需的副作用消费列（生产为完整表，
+//     含 NOT NULL 约束与索引），FK 与其余 NOT NULL 不复刻；存量库幂等
+//     补列的 ALTER 序列不复刻（隔离库按当前生产形状新建，列已齐备）；
+//     system_settings 为健康检测间隔读取最小形状。
 //   - 组A 迁移面之外的保留项（本切片不动，随生产 sqlite 臂删除批次退役，
 //     各文件注释披露）：组B SqliteShardStore / 分片文件臂
 //     （store_sqlite_test.go、wo_snapshot_store_writer_test.go、
@@ -68,6 +69,8 @@ const kitUsageRecordsPartitionedDDL = `CREATE TABLE IF NOT EXISTS juhe_usage.usa
       model_mapping_applied integer NOT NULL DEFAULT 0,
       model_mapping_source text,
       model_match_mode text,
+      pricing_status text,
+      pricing_status_reason text,
       source_endpoint_family text,
       upstream_endpoint_family text,
       stream integer NOT NULL DEFAULT 0,
@@ -113,13 +116,29 @@ const kitUsageRecordsPartitionedDDL = `CREATE TABLE IF NOT EXISTS juhe_usage.usa
     ) PARTITION BY RANGE (created_at)`
 
 // kitBusinessAccountsDDL 是 PostgresShardStore 副作用消费的 juhe_business
-// 账户表最小形状（生产 pg_schema_business_tables.go 中四列均为 text；
-// FK 与其余 NOT NULL 不复刻，statsagg 先例同风格）。
+// 账户表最小形状（按生产 §账号健康写回所需列；FK 与其余 NOT NULL 不复刻，
+// statsagg 先例同风格）。
 const kitBusinessAccountsDDL = `CREATE TABLE IF NOT EXISTS juhe_business.accounts (
       id text PRIMARY KEY,
+      status text NOT NULL DEFAULT 'active',
       last_used_at text,
+      last_health_success_at text,
+      next_health_check_at text,
+      health_check_failure_count integer NOT NULL DEFAULT 0,
+      health_check_failure_started_at text,
+      background_probe_enabled integer NOT NULL DEFAULT 1,
+      authorization_instance_authorization_id text,
+      authorization_instance_source_account_id text,
       updated_at text,
       deleted_at text
+    )`
+
+const kitSystemSettingsDDL = `CREATE TABLE IF NOT EXISTS juhe_business.system_settings (
+      system_account_id text NOT NULL,
+      key text NOT NULL,
+      value_json text NOT NULL,
+      updated_at text NOT NULL,
+      PRIMARY KEY (system_account_id, key)
     )`
 
 // kitPrepareAll 在隔离测试库上建 juhe_usage / juhe_business schema、分区
@@ -130,6 +149,7 @@ func kitPrepareAll(ctx context.Context, db *sql.DB) error {
 		`CREATE SCHEMA IF NOT EXISTS juhe_business`,
 		kitUsageRecordsPartitionedDDL,
 		kitBusinessAccountsDDL,
+		kitSystemSettingsDDL,
 	} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			return err

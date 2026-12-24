@@ -248,9 +248,9 @@ export const settingGroups: readonly SettingGroupDef[] = [
     sectionKeys: ['account-health', 'gateway-core', 'cooldown-retest'],
     itemCount: 9,
     fields: [
-      { divider: '正常账号健康检测 · 只检测长期没有真实成功请求的正常账号' },
-      { key: 'accountHealthCheckIntervalHours', label: '检测间隔', kind: 'number', unit: '小时', min: 1, max: 168, tip: '账号近期已有真实成功请求时不再额外探测' },
-      { key: 'accountHealthCheckJitterMinutes', label: '错峰窗口', kind: 'number', unit: '分钟', min: 0, max: 1440, tip: '按账号 ID 稳定错峰，避免大量账号同时探测' },
+      { divider: '正常账号健康检测 · 按活跃度分档，近期已有真实成功请求时不额外探测' },
+      { key: 'accountHealthCheckIntervalHours', label: '检测间隔', kind: 'number', unit: '小时', min: 1, max: 168, tip: '活跃度基准间隔：1 天内至少该值，1-3 天 2 小时、3-7 天 4 小时、7-14 天 8 小时、14-30 天 12 小时、30-90 天 24 小时，超过 90 天停止主动探测；近 1 小时有真实成功请求时跳过探测' },
+      { key: 'accountHealthCheckJitterMinutes', label: '错峰窗口', kind: 'number', unit: '分钟', min: 0, max: 1440, tip: '历史兼容配置：当前调度统一使用全局被动偏移策略（成功后的下次检查仅向后偏移，连通性认证失败双向偏移），本设置不再影响调度' },
       { key: 'accountHealthCheckFailureThreshold', label: '连续失败阈值', kind: 'number', unit: '次', min: 1, max: 10, tip: '达到阈值后才进入临时不可调用处理，降低网络抖动误杀' },
       { divider: '临时不可调用与安全重试' },
       { key: 'defaultTemporaryUnschedulableMinutes', label: '最大暂停时间', kind: 'number', unit: '分钟', min: 1, max: 1440, tip: '账号进入临时不可调用后先走快速恢复通道：3 秒起步，失败后翻倍；单次等待不超过该上限' },

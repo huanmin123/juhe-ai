@@ -62,3 +62,21 @@ func Delay(interval time.Duration) time.Duration {
 	}
 	return delay
 }
+
+// PositiveOffset returns a non-negative offset in [0, Window(interval)].
+func PositiveOffset(interval time.Duration) time.Duration {
+	window := Window(interval)
+	if window <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int63n(int64(window) + 1))
+}
+
+// DelayNotBefore returns interval plus a non-negative passive offset in
+// [0, Window(interval)], so the result is never earlier than interval.
+func DelayNotBefore(interval time.Duration) time.Duration {
+	if interval <= 0 {
+		interval = time.Millisecond
+	}
+	return interval + PositiveOffset(interval)
+}

@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand"
 	"strings"
 	"sync"
 	"time"
@@ -28,13 +27,15 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountquality"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/proberepo"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/healthschedule"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamlimit"
 )
 
 const (
 	// DefaultInterval 在系统设置缺失时使用；正常部署由 accountHealthCheckIntervalHours
-	// 提供（与 J1 模型检查同源）。
-	DefaultInterval = 24 * time.Hour
+	// 提供（与 J1 模型检查同源），默认 1 小时。
+	DefaultInterval = healthschedule.DefaultBaseInterval
 	// transientRetryDelay 是网络/5xx 等非认证失败的复测间隔上限：只记录事实、
 	// 不改账户状态，但也不按 24h 周期把上游故障拖到一天后才重试。
 	transientRetryDelay = 5 * time.Minute
@@ -261,6 +262,7 @@ type candidate struct {
 	BalanceQueryConfigJSON string
 	LastHealthSuccessAt    sql.NullString
 	NonAuthorizedInstance  bool
+	ActivityAt             *time.Time
 }
 
 func (r *Runner) loadCandidates(ctx context.Context, now time.Time) ([]candidate, error) {
@@ -273,14 +275,20 @@ func (r *Runner) loadCandidates(ctx context.Context, now time.Time) ([]candidate
 	output := make([]candidate, 0, r.batchSize)
 	for rows.Next() {
 		var item candidate
+		var activityAt sql.NullTime
 		if err := rows.Scan(
 			&item.ID, &item.CapabilityDomain, &item.Status, &item.LastErrorCode,
 			&item.ConfigRevision, &item.DispatchRevision,
 			&item.FailureCount, &item.FailureStartedAt, &item.NextHealthCheckAt,
 			&item.BalanceQueryEnabled, &item.BalanceQueryConfigJSON,
 			&item.LastHealthSuccessAt, &item.NonAuthorizedInstance,
+			&activityAt,
 		); err != nil {
 			return nil, fmt.Errorf("解码非对话账户连通性健康候选失败: %w", err)
+		}
+		if activityAt.Valid {
+			value := activityAt.Time.UTC()
+			item.ActivityAt = &value
 		}
 		output = append(output, item)
 	}
@@ -293,17 +301,20 @@ func (r *Runner) loadCandidates(ctx context.Context, now time.Time) ([]candidate
 // connectivityCandidateSQL 选出所有到期且属于连接测试口径的账户：媒体域
 // 与向量/重排域全部（向量/重排拆分设计 §7：新域恒连接测试），或 chat 域
 // 只声明非对话形态的账户。对话生成形态账户留给 J1 模型检查，两者不重叠。
-const connectivityCandidateSQL = `
+var connectivityCandidateSQL = `
 SELECT a.id, a.capability_domain, a.status, COALESCE(a.last_error_code, ''),
   a.config_revision, a.dispatch_revision,
   a.health_check_failure_count, a.health_check_failure_started_at,
   a.next_health_check_at,
   a.balance_query_enabled, COALESCE(NULLIF(a.balance_query_config_json, ''), '{}'),
   a.last_health_success_at,
-  (a.authorization_instance_authorization_id IS NULL AND a.authorization_instance_source_account_id IS NULL) AS non_authorized
+  (a.authorization_instance_authorization_id IS NULL AND a.authorization_instance_source_account_id IS NULL) AS non_authorized,
+  ` + healthschedule.SQLActivityAt("a") + ` AS activity_at
 FROM juhe_business.accounts a
+LEFT JOIN juhe_business.accounts source ON source.id = a.authorization_instance_source_account_id AND source.deleted_at IS NULL
 WHERE a.deleted_at IS NULL
-  AND a.background_probe_enabled = 1
+  -- 授权实例跟随来源账户的后台自动探测总开关（总开关设计 §3）。
+  AND (CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.background_probe_enabled ELSE COALESCE(source.background_probe_enabled, 1) END) = 1
   -- 恢复态（T261）：J1 冷却候选的形态白名单只含真实对话生成形态（chat/
   -- responses/messages/generate_content/interactions），形态归位的非对话
   -- 账户进入 temporary_unavailable / rate_limited 后 J1 不再圈定，恢复
@@ -316,6 +327,10 @@ WHERE a.deleted_at IS NULL
   AND (a.account_expires_at IS NULL OR a.account_expires_at > $1)
   AND (a.next_health_check_at IS NULL OR a.next_health_check_at <= $1
     OR (a.status = 'pending_test' AND a.last_health_check_at IS NULL))
+  -- 正常 active 最近 1 小时成功跳过；active/error 超过 90 天活动停止过滤。
+  -- pending_test、错误认证恢复态与恢复态不应用两条过滤（设计 §5.1 / D-141）。
+  AND (a.status <> 'active' OR COALESCE(` + healthschedule.SQLRecentSuccess("a", "$1") + `, FALSE) = FALSE)
+  AND (a.status NOT IN ('active', 'error') OR NOT ` + healthschedule.SQLActivityStopped("a", "$1") + `)
   -- 连接测试账户：媒体域与向量/重排域全部（向量/重排拆分设计 §7：新域恒
   -- 连接测试），或 chat 域只声明非对话形态的账户。
   AND (
@@ -401,7 +416,7 @@ func (r *Runner) processCandidate(ctx context.Context, item candidate, schedule 
 		// 选中，批量无规格账户可占满 candidate LIMIT 造成饥饿。状态不变，
 		// 只记录明确错误码等待注册表/连接配置修复后重新评估。
 		now := r.now().UTC()
-		nextDue := nextHealthCheckAt(now, schedule, false, false)
+		nextDue, _ := nextHealthCheckAt(now, schedule, nil, false, false)
 		failureCount, failureStartedAt := nextFailureState(item, now, false)
 		update := healthUpdate{
 			now:              now,
@@ -439,6 +454,7 @@ func (r *Runner) processCandidate(ctx context.Context, item candidate, schedule 
 	}
 	defer func() { <-upstreamSem }()
 
+	probeStartedAt := r.now().UTC()
 	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	observation, probeErr := r.prober.ManualConnectivityDiagnostics(probeCtx, view, true)
 	cancel()
@@ -473,9 +489,10 @@ func (r *Runner) processCandidate(ctx context.Context, item candidate, schedule 
 	effectiveAuthFailure := authFailure && !isRecoveryCandidateStatus(item.Status)
 	success := observation.Result.Success
 	failureCount, failureStartedAt := nextFailureState(item, now, success)
-	nextDue := nextHealthCheckAt(now, schedule, success, effectiveAuthFailure)
+	nextDue, _ := nextHealthCheckAt(now, schedule, item.ActivityAt, success, effectiveAuthFailure)
 	update := healthUpdate{
 		now:              now,
+		probeStartedAt:   probeStartedAt,
 		nextDue:          nextDue,
 		statusCode:       statusCode,
 		errorCode:        strings.TrimSpace(observation.Result.ErrorCode),
@@ -565,7 +582,8 @@ func isRecoveryCandidateStatus(status string) bool {
 
 type healthUpdate struct {
 	now              time.Time
-	nextDue          time.Time
+	probeStartedAt   time.Time
+	nextDue          *time.Time
 	statusCode       int
 	errorCode        string
 	errorMessage     string
@@ -625,6 +643,10 @@ func (r *Runner) applyUpdate(ctx context.Context, accountID string, update healt
 // 并发编辑或调度状态迁移。
 func buildHealthUpdate(accountID string, update healthUpdate) (string, []any) {
 	nowText := update.now.Format(time.RFC3339Nano)
+	var nextDue any
+	if update.nextDue != nil && !update.nextDue.IsZero() {
+		nextDue = update.nextDue.UTC().Format(time.RFC3339Nano)
+	}
 	sets := []string{
 		"last_health_check_at = $1",
 		"next_health_check_at = $2",
@@ -638,7 +660,7 @@ func buildHealthUpdate(accountID string, update healthUpdate) (string, []any) {
 	}
 	params := []any{
 		nowText,
-		update.nextDue.UTC().Format(time.RFC3339Nano),
+		nextDue,
 		nullableInt(update.statusCode),
 		nullableText(update.errorCode),
 		nullableText(update.errorMessage),
@@ -698,20 +720,29 @@ func buildHealthUpdate(accountID string, update healthUpdate) (string, []any) {
 		" AND config_revision = $" + fmt.Sprint(guard+3) +
 		" AND dispatch_revision = $" + fmt.Sprint(guard+4)
 	params = append(params, accountID, update.currentStatus, update.configRevision, update.dispatchRevision)
+	if !update.success {
+		probeStartedAt := update.probeStartedAt.UTC()
+		if probeStartedAt.IsZero() {
+			probeStartedAt = update.now.UTC()
+		}
+		successColumn := healthschedule.SQLTimestamp("last_health_success_at")
+		query += " AND (" + successColumn + " IS NULL OR " + successColumn + " <= $" + fmt.Sprint(guard+5) + "::timestamptz)"
+		params = append(params, probeStartedAt)
+	}
 	return query, params
 }
 
 type healthSchedule struct {
 	Interval time.Duration
-	Jitter   time.Duration
 }
+
+var connectivityScheduleQuery = `SELECT key, value_json FROM juhe_business.system_settings
+		 WHERE system_account_id = 'sys_admin'
+		   AND key IN ('accountHealthCheckIntervalHours')`
 
 func (r *Runner) loadSchedule(ctx context.Context) healthSchedule {
 	schedule := healthSchedule{Interval: DefaultInterval}
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT key, value_json FROM juhe_business.system_settings
-		 WHERE system_account_id = 'sys_admin'
-		   AND key IN ('accountHealthCheckIntervalHours', 'accountHealthCheckJitterMinutes')`)
+	rows, err := r.db.QueryContext(ctx, connectivityScheduleQuery)
 	if err != nil {
 		r.logger.Warn("read account health schedule failed; using defaults", "error", err)
 		return schedule
@@ -731,17 +762,13 @@ func (r *Runner) loadSchedule(ctx context.Context) healthSchedule {
 	if hours, ok := values["accountHealthCheckIntervalHours"]; ok && hours >= 1 && hours <= 168 {
 		schedule.Interval = time.Duration(hours) * time.Hour
 	}
-	if minutes, ok := values["accountHealthCheckJitterMinutes"]; ok && minutes >= 0 && minutes <= 1440 {
-		schedule.Jitter = time.Duration(minutes) * time.Minute
-	}
 	return schedule
 }
 
-func nextHealthCheckAt(now time.Time, schedule healthSchedule, success, authFailure bool) time.Time {
+func nextHealthCheckAt(now time.Time, schedule healthSchedule, activityAt *time.Time, success, authFailure bool) (*time.Time, bool) {
 	if !success && !authFailure {
 		// 瞬态失败固定按最多 5 分钟复测：jitter 只用于正常周期/认证失败的
-		// 打散，叠加到 5 分钟上限上会把“最多 5 分钟”放大到设置上限
-		// （默认 10 分钟、最大 1440 分钟）。
+		// 打散，叠加到 5 分钟上限上会把“最多 5 分钟”放大到设置上限。
 		delay := schedule.Interval
 		if delay > transientRetryDelay {
 			delay = transientRetryDelay
@@ -749,19 +776,15 @@ func nextHealthCheckAt(now time.Time, schedule healthSchedule, success, authFail
 		if delay < time.Minute {
 			delay = time.Minute
 		}
-		return now.Add(delay)
+		next := now.Add(delay)
+		return &next, false
 	}
-	delay := schedule.Interval
-	if schedule.Jitter > 0 {
-		half := int64(schedule.Jitter / 2)
-		if half > 0 {
-			delay += time.Duration(rand.Int63n(2*half+1) - half)
-		}
+	if success {
+		return healthschedule.NextSuccessAt(schedule.Interval, activityAt, now)
 	}
-	if delay < time.Minute {
-		delay = time.Minute
-	}
-	return now.Add(delay)
+	interval := healthschedule.NormalizeBase(schedule.Interval)
+	next := now.Add(schedulejitter.Delay(interval))
+	return &next, false
 }
 
 func nullableText(value string) any {

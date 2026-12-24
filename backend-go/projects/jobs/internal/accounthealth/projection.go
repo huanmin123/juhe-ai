@@ -958,7 +958,22 @@ func (p *OutcomeProjector) fenceMismatchReason(ctx context.Context, tx *sql.Tx, 
 			return "cooldown_generation_stale", nil
 		}
 	}
+	if !outcome.ProbeStartedAt.IsZero() && !isSuccessProjectionTransition(projection.TransitionKind) && newerHealthSuccessAfter(account, outcome.ProbeStartedAt) {
+		return "newer_health_success", nil
+	}
 	return "", nil
+}
+
+func newerHealthSuccessAfter(account *projectionAccountFence, probeStartedAt time.Time) bool {
+	if account == nil || probeStartedAt.IsZero() || !account.lastHealthSuccessAt.Valid {
+		return false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(account.lastHealthSuccessAt.String))
+	return err == nil && parsed.After(probeStartedAt)
+}
+
+func isSuccessProjectionTransition(transition string) bool {
+	return transition == "activation_success" || transition == "health_success" || transition == "cooldown_success"
 }
 
 // activationPlanForProjection 求激活投影的目标状态与闸门（《时间计划闸门与
@@ -1361,8 +1376,17 @@ func validateProjection(outcome Outcome) projectionValidation {
 	if strings.HasPrefix(transition, "cooldown_") && projection.ExpectedAccountStatus != "temporary_unavailable" && projection.ExpectedAccountStatus != "rate_limited" {
 		return terminalProjection(ProjectionRejected, "projection_cooldown_expected_status_invalid")
 	}
+	successTransition := isSuccessProjectionTransition(transition)
+	if outcome.ScheduleStopped {
+		if !successTransition {
+			return terminalProjection(ProjectionRejected, "projection_schedule_stopped_not_success")
+		}
+		if outcome.NextDueAt != nil {
+			return terminalProjection(ProjectionRejected, "projection_schedule_stopped_with_next_due")
+		}
+	}
 	requiresNextDue := transition != "activation_error" && transition != "cooldown_error"
-	if requiresNextDue && outcome.NextDueAt == nil {
+	if !outcome.ScheduleStopped && requiresNextDue && outcome.NextDueAt == nil {
 		return terminalProjection(ProjectionRejected, "projection_next_due_missing")
 	}
 	if (transition == "temporary_unavailable" || transition == "cooldown_defer" || transition == "cooldown_failure" || transition == "cooldown_error") && projection.CooldownFence == nil {

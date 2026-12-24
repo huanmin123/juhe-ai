@@ -95,10 +95,13 @@ export function accountStatusTooltipLines(account: AccountListItem): string[] {
     if (observation.errorCode) lines.push(`错误码：${observation.errorCode}`)
   }
   const schedule = presentation?.probe?.schedule
+  // 超过 90 天不活跃的正常账户停止主动探测：next_health_check_at 为空且不新增标签，
+  // 账户列表隐藏「下次检查」行；手动模式仍走专用关闭文案，异常账户保留「暂无计划」。
+  const stoppedWithoutPlan = account.status === 'active' && Boolean(presentation?.probe) && (!schedule || (schedule.state === 'none' && !schedule.nextAttemptAt))
   if (manualMode) {
     // 手动模式不输出「下次检查」，改显主动探测关闭提示（总开关设计 §9）。
     lines.push('主动探测：已关闭（仅真实流量，手动恢复）')
-  } else {
+  } else if (!stoppedWithoutPlan) {
     if (!observation && schedule && schedule.state !== 'none') lines.push('最近检查：尚未执行')
     if (schedule?.state === 'scheduled' && schedule.nextAttemptAt) {
       lines.push(`下次检查：${formatDateTime(schedule.nextAttemptAt)}`)

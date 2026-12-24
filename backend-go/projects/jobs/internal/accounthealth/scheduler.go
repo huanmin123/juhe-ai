@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/healthschedule"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamlimit"
@@ -575,14 +576,19 @@ func (r *Runner) runExplicitRequest(ctx context.Context, lease OwnerLease, input
 	if !ok {
 		return context.Cause(ctx)
 	}
+	var probeStartedAt time.Time
 	outcome, probeErr := func() (Outcome, error) {
 		defer release()
+		probeStartedAt = r.cfg.Now().UTC()
 		probeCtx, cancel := context.WithDeadline(ctx, request.Deadline)
 		defer cancel()
 		return ExecuteInputProbe(probeCtx, r.store, lease, input, request, exactkeyprobe.ProbeOptions{Secret: r.cfg.CredentialSecret, Timeout: r.cfg.ProbeTimeout, MaxResponseBytes: r.cfg.MaxResponseBytes, Now: r.cfg.Now, DialGuard: r.cfg.DialGuard})
 	}()
 	if probeErr != nil {
 		return probeErr
+	}
+	if outcome.ProbeStartedAt.IsZero() {
+		outcome.ProbeStartedAt = probeStartedAt
 	}
 	prior, found, err := r.store.LoadCurrentState(ctx, input.AccountID)
 	if err != nil {
@@ -886,6 +892,9 @@ func (r *Runner) prepareScheduledInput(ctx context.Context, lease OwnerLease, in
 	if err != nil {
 		return task, err
 	}
+	if outcome.ProbeStartedAt.IsZero() {
+		outcome.ProbeStartedAt = probeStart
+	}
 	task.input, task.state, task.found, task.kind, task.outcome = input, state, found, kind, outcome
 	task.ready = true
 	return task, nil
@@ -1165,13 +1174,18 @@ func matchingCurrentStateInput(prior CurrentState, priorFound bool, input exactk
 	return priorFound && prior.InputVersion == input.InputVersion && prior.ConfigRevision == input.ConfigRevision && prior.DispatchRevision == input.DispatchRevision
 }
 
+func applySuccessNextDue(outcome *Outcome, input exactkeyprobe.Input, base time.Duration, observed time.Time) {
+	next, stopped := healthschedule.NextSuccessAt(base, input.Eligibility.ActivityAt, observed)
+	outcome.ScheduleStopped = stopped
+	outcome.NextDueAt = next
+}
+
 func applyHealthDecision(outcome *Outcome, input exactkeyprobe.Input, prior CurrentState, priorStatus, kind string, observed time.Time) {
 	interval := durationMS(input.Schedule.HealthIntervalMS, time.Hour)
 	retry := durationMS(input.Schedule.FailureRetryMS, 5*time.Minute)
 	switch outcome.Outcome {
 	case exactkeyprobe.OutcomeSuccess:
-		next := observed.Add(schedulejitter.Delay(interval))
-		outcome.NextDueAt = &next
+		applySuccessNextDue(outcome, input, interval, observed)
 		outcome.FailureCount = 0
 		outcome.AccountStatus = "active"
 		transition := "health_success"
@@ -1244,8 +1258,7 @@ func applyCooldownDecision(outcome *Outcome, input exactkeyprobe.Input, prior Cu
 	initialBackoff := durationMS(input.Schedule.CooldownFailureBackoffMS, 3*time.Second)
 	switch outcome.Outcome {
 	case exactkeyprobe.OutcomeSuccess:
-		next := observed.Add(schedulejitter.Delay(durationMS(input.Schedule.HealthIntervalMS, time.Hour)))
-		outcome.NextDueAt = &next
+		applySuccessNextDue(outcome, input, durationMS(input.Schedule.HealthIntervalMS, time.Hour), observed)
 		outcome.FailureCount = 0
 		outcome.AccountStatus = "active"
 		outcome.Projection = &Projection{TargetAccountID: input.AccountID, TransitionKind: "cooldown_success", InputVersion: input.InputVersion, ConfigRevision: input.ConfigRevision, DispatchRevision: input.DispatchRevision, SourceRevision: input.Eligibility.SourceConfigRevision, ExpectedAccountStatus: expectedStatus, ExpectedCooldownFence: fence, Values: map[string]any{"last_health_check_at": observed.Format(time.RFC3339Nano), "last_health_success_at": observed.Format(time.RFC3339Nano), "last_health_check_status_code": outcome.StatusCode}}
