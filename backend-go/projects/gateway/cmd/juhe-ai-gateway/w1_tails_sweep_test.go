@@ -715,11 +715,11 @@ func TestW1TChainComposeClientCatalogErrorArm(t *testing.T) {
 	}
 }
 
-// w1tNewUsageService 以进程内 recorder + 空溢出组装最小用量服务。
+// w1tNewUsageService 以进程内 recorder 组装最小用量服务（D-142 直投定案：
+// 无溢出装配、无队列）。
 func w1tNewUsageService() *gatewayusage.Service {
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 64, Logger: slog.Default()}, nil)
-	dispatch := gatewayusage.NewFinalizationDispatch(recorder, 0, 0)
-	return gatewayusage.NewService(dispatch, gatewayusage.ServiceConfig{SyncPricingAllowed: true})
+	recorder := newDirectUsageRecorder(usageBridgeConfig{Logger: slog.Default()}, nil)
+	return gatewayusage.NewService(recorder, gatewayusage.ServiceConfig{SyncPricingAllowed: true})
 }
 
 func TestW1TBodyRejectionRecorderArms(t *testing.T) {

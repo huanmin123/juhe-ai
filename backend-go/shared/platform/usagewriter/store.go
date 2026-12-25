@@ -41,6 +41,26 @@ func postgresPlaceholders(count, start int) string {
 	return strings.Join(parts, ", ")
 }
 
+// AccountSideEffect 承载单账户一次副作用待写值（D-142 设计 §7 节流合并
+// 粒度）：两个字段各自按 payload 时间戳最大合并，空值不覆盖非空。
+type AccountSideEffect struct {
+	LastUsedAt      string
+	HealthSuccessAt string
+}
+
+// SideEffectThrottle 是账户行副作用节流接缝（D-142 设计 §7）：WriteBatch
+// 在 usage 事务提交后的副作用写回前逐账户询问，30 秒窗内已写过的账户跳过
+// 本次 UPDATE（由节流层窗后延迟补写）。nil = 现行行为（每批逐账户 UPDATE），
+// 不破坏既有调用方与测试。
+type SideEffectThrottle interface {
+	// ShouldApply 判定该账户本次副作用是否立即执行（30 秒窗外）。
+	ShouldApply(accountID string) bool
+	// MarkApplied 记录一次立即执行的副作用写回（窗起点）。
+	MarkApplied(accountID string)
+	// Defer 登记被节流跳过的待写值（按字段最大合并，窗后补写）。
+	Defer(accountID string, effect AccountSideEffect)
+}
+
 // PostgresShardStoreConfig mirrors the facts the Postgres write path
 // consumes (createUsageRecordsBatchPostgres).
 type PostgresShardStoreConfig struct {
@@ -51,6 +71,9 @@ type PostgresShardStoreConfig struct {
 	// BusinessDB carries the business pool for the accounts side effect; nil
 	// keeps the side effect inside the main transaction like Node does.
 	BusinessDB *sql.DB
+	// SideEffectThrottle 是可选的账户行副作用节流依赖（D-142 设计 §7）；
+	// nil = 现行行为。
+	SideEffectThrottle SideEffectThrottle
 	// Now substitutes nowIso(); nil = wall clock.
 	Now func() time.Time
 }
@@ -158,8 +181,10 @@ func (s *PostgresShardStore) WriteBatch(ctx Ctx, plan WritePlan) (int, error) {
 
 	// accounts 副作用（非账务事实）放在 usage 事务提交之后逐账户短 UPDATE，
 	// 避免把业务账户行锁横跨整批 INSERT/提交（2026-11-09 非业务数据性能优先
-	// 裁决）。失败不影响已提交的 usage 行，也不重试整批。
-	s.applyAccountSideEffects(ctx, lastUsedAt, healthSuccessAt)
+	// 裁决）。失败不影响已提交的 usage 行，也不重试整批。装配了节流依赖时
+	// 30 秒窗内已写过的账户跳过 UPDATE，改由节流层窗后延迟补写（D-142
+	// 设计 §7）。
+	s.applyAccountSideEffectsThrottled(ctx, lastUsedAt, healthSuccessAt)
 	return inserted, nil
 }
 

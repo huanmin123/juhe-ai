@@ -207,7 +207,8 @@ services:
     env_file: .env
     volumes:
       # 本地运行数据目录：开启审计时的 audit-blob、进程日志等落在这里；
-      # 用量记录自 2026-11-09 T188 起直投 PG，不再有文件 spool 交接。
+      # 用量记录 2026-11-09 T188 起直投 PG，2026-12-26 D-142 起改为 gateway
+      # 直投 Redis Stream（jobs usage-events-consumer 消费落库），无文件交接。
       # （codex-context 目录已随 2026-11-07 桥退役停止读写，历史目录按部署
       # 文档人工备份后清理）
       - ./data/app/data:/app/backend/data

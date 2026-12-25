@@ -50,8 +50,7 @@ func newPolicyPGSource(t *testing.T) (*SQLPolicySource, *sql.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	source, err := NewSQLPolicySource(db, func() time.Time { return time.UnixMilli(1_000_000) },
-		func(context.Context) (string, error) { return "UTC", nil })
+	source, err := NewSQLPolicySource(db, func() time.Time { return time.UnixMilli(1_000_000) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,64 +114,5 @@ func TestSQLPolicySourceListAndFind(t *testing.T) {
 	}
 	if bogus != nil {
 		t.Fatalf("bogus=%+v", bogus)
-	}
-}
-
-func TestSQLPolicySourceRecordHitsUpserts(t *testing.T) {
-	source, db := newPolicyPGSource(t)
-	ctx := context.Background()
-	hitAt := canonicalRFC3339(time.UnixMilli(1_500_000))
-	if err := source.RecordClientIPPolicyHits(ctx, []PolicyHitInput{
-		{IPHash: hashOf("10.0.0.1"), PolicyID: "p1", HitCount: 3, HitAt: hitAt},
-		{IPHash: "not-a-hash", PolicyID: "p2", HitCount: 5, HitAt: hitAt}, // 归一化后跳过
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// 同 key 再投 → 累加 + last_hit_at 取较大值。
-	later := canonicalRFC3339(time.UnixMilli(1_600_000))
-	if err := source.RecordClientIPPolicyHits(ctx, []PolicyHitInput{
-		{IPHash: hashOf("10.0.0.1"), PolicyID: "p1", HitCount: 2, HitAt: later},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var hitCount int64
-	var lastHitAt string
-	if err := db.QueryRow(`SELECT hit_count, last_hit_at FROM juhe_stats.client_ip_policy_hits WHERE ip_hash = ? AND policy_id = ?`,
-		hashOf("10.0.0.1"), "p1").Scan(&hitCount, &lastHitAt); err != nil {
-		t.Fatal(err)
-	}
-	if hitCount != 5 {
-		t.Fatalf("hitCount=%d want 5", hitCount)
-	}
-	if lastHitAt != later {
-		t.Fatalf("lastHitAt=%s want %s", lastHitAt, later)
-	}
-	// stat_date = UTC date of hitAt。
-	var statDate string
-	if err := db.QueryRow(`SELECT stat_date FROM juhe_stats.client_ip_policy_hits WHERE ip_hash = ?`, hashOf("10.0.0.1")).Scan(&statDate); err != nil {
-		t.Fatal(err)
-	}
-	if statDate != time.UnixMilli(1_500_000).UTC().Format("2006-01-02") {
-		t.Fatalf("statDate=%s", statDate)
-	}
-	// 空 hitAt 回退 batch updatedAt。
-	if err := source.RecordClientIPPolicyHits(ctx, []PolicyHitInput{
-		{IPHash: hashOf("10.0.0.9"), PolicyID: "p9", HitCount: 1},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var rows int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM juhe_stats.client_ip_policy_hits`).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 2 {
-		t.Fatalf("rows=%d", rows)
-	}
-	// 非法 hitAt → Node optionalRfc3339Instant 抛错文案。
-	err := source.RecordClientIPPolicyHits(ctx, []PolicyHitInput{
-		{IPHash: hashOf("10.0.0.1"), PolicyID: "p1", HitCount: 1, HitAt: "bogus"},
-	})
-	if err == nil || err.Error() != "Client-IP 策略 hitAt 必须是带 Z 或数值 offset 的 RFC3339 时间" {
-		t.Fatalf("err=%v", err)
 	}
 }

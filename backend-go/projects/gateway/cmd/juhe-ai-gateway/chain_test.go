@@ -920,16 +920,15 @@ func TestSpooledUsageRecorderDeliversAndOverflowsToSpool(t *testing.T) {
 	dir := t.TempDir()
 	clock := gatewaypreauth.SystemClock{}
 	spool := gatewayusageNewSpool(t, filepath.Join(dir, "spool"), clock)
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 1}, spool)
+	recorder := newDirectUsageRecorder(usageBridgeConfig{}, spool)
 	record := gatewayusage.UsageRecordInput{TraceID: "trace_1", TrafficSource: "gateway"}
 	for index := 0; index < 3; index++ {
 		if err := recorder.EnqueueUsageRecord(gatewayusage.Ctx(context.Background()), record); err != nil {
 			t.Fatalf("enqueue %d: %v", index, err)
 		}
 	}
-	recorder.Close()
-	if recorder.dropped+recorder.failed > 0 {
-		t.Fatalf("unexpected drop/failure: dropped=%d failed=%d", recorder.dropped, recorder.failed)
+	if recorder.dropped > 0 {
+		t.Fatalf("unexpected drop/failure: dropped=%d", recorder.dropped)
 	}
 	entries := spoolDirectoryEntries(t, filepath.Join(dir, "spool"))
 	if len(entries) == 0 {
@@ -1322,10 +1321,6 @@ func (s *chainPolicySource) ListActiveClientIPPolicies(context.Context) ([]gatew
 
 func (s *chainPolicySource) FindActiveClientIPPolicyByHash(context.Context, string) (*gatewayclientip.ActiveClientIPPolicy, error) {
 	return nil, nil
-}
-
-func (s *chainPolicySource) RecordClientIPPolicyHits(context.Context, []gatewayclientip.PolicyHitInput) error {
-	return nil
 }
 
 type chainFixedTimezone struct{}

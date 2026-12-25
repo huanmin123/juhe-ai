@@ -108,50 +108,116 @@ func (s *PostgresShardStore) applyAccountSideEffects(ctx Ctx, lastUsedAt, health
 	if len(accountIDs) == 0 {
 		return
 	}
-	var interval time.Duration
-	var settingsErr error
-	if len(healthSuccessAt) > 0 {
-		interval, settingsErr = s.healthBaseInterval(ctx)
-	}
+	interval, intervalOK := s.resolveSideEffectInterval(ctx, len(healthSuccessAt) > 0)
 	db := s.businessDB()
 	for _, accountID := range accountIDs {
-		lastUsed := lastUsedAt[accountID]
-		successText := healthSuccessAt[accountID]
-		var lastUsedText any
-		var lastUsedTime any
-		updatedAt := successText
-		if lastUsed != "" {
-			if parsed, ok := timefmt.ParseRFC3339Instant(lastUsed); ok {
-				lastUsedText = lastUsed
-				lastUsedTime = parsed
-				updatedAt = lastUsed
-			}
-		}
-		if successText != "" && settingsErr == nil {
-			if successAt, ok := timefmt.ParseRFC3339Instant(successText); ok {
-				_, _ = db.ExecContext(ctx, mergedAccountHealthSuccessSQL,
-					lastUsedText, lastUsedTime,
-					updatedAt, accountID,
-					successText, successAt,
-					successAt.Add(healthschedule.NormalizeBase(interval)),
-					successAt.Add(healthschedule.NormalizeBase(interval)+schedulejitter.Window(healthschedule.NormalizeBase(interval))),
-					nextSuccessText(interval, successAt),
-				)
-				continue
-			}
-		}
-		if lastUsedTime == nil {
+		applyOneAccountSideEffect(ctx, db, interval, intervalOK, accountID, lastUsedAt[accountID], healthSuccessAt[accountID])
+	}
+}
+
+// applyAccountSideEffectsThrottled 是 WriteBatch 副作用出口（D-142 设计 §7）：
+// 未装配节流依赖时保持现行逐账户 UPDATE；装配后 30 秒窗内已写过的账户跳过
+// 本次 UPDATE、待写值交节流层按字段合并延迟补写（usage_records 本体写入不受
+// 影响）。
+func (s *PostgresShardStore) applyAccountSideEffectsThrottled(ctx Ctx, lastUsedAt, healthSuccessAt map[string]string) {
+	throttle := s.config.SideEffectThrottle
+	if throttle == nil {
+		s.applyAccountSideEffects(ctx, lastUsedAt, healthSuccessAt)
+		return
+	}
+	accountIDs := sortedSideEffectAccountIDs(lastUsedAt, healthSuccessAt)
+	if len(accountIDs) == 0 {
+		return
+	}
+	interval, intervalOK := s.resolveSideEffectInterval(ctx, len(healthSuccessAt) > 0)
+	db := s.businessDB()
+	for _, accountID := range accountIDs {
+		if throttle.ShouldApply(accountID) {
+			applyOneAccountSideEffect(ctx, db, interval, intervalOK, accountID, lastUsedAt[accountID], healthSuccessAt[accountID])
+			throttle.MarkApplied(accountID)
 			continue
 		}
-		lastUsedColumn := healthschedule.SQLTimestamp("last_used_at")
-		_, _ = db.ExecContext(ctx, `
+		throttle.Defer(accountID, AccountSideEffect{
+			LastUsedAt:      lastUsedAt[accountID],
+			HealthSuccessAt: healthSuccessAt[accountID],
+		})
+	}
+}
+
+// resolveSideEffectInterval 读取健康检查基础间隔（仅批内存在健康成功列时）。
+// settingsErr != nil（读取失败/值无效）时 intervalOK=false：该批跳过健康列、
+// 仅应用 last_used_at（现行语义）。
+func (s *PostgresShardStore) resolveSideEffectInterval(ctx Ctx, hasHealthSuccess bool) (interval time.Duration, intervalOK bool) {
+	if !hasHealthSuccess {
+		return 0, true
+	}
+	interval, settingsErr := s.healthBaseInterval(ctx)
+	return interval, settingsErr == nil
+}
+
+// HealthBaseInterval 暴露健康检查基础间隔读取（供节流补写层注入同一实现，
+// 复用 60 秒缓存与 system_settings 读取）。
+func (s *PostgresShardStore) HealthBaseInterval(ctx Ctx) (time.Duration, error) {
+	return s.healthBaseInterval(ctx)
+}
+
+// applyOneAccountSideEffect 执行单账户副作用 UPDATE（原
+// applyAccountSideEffects 循环体提取，行为逐字保留）：有健康成功列且设置
+// 读取成功时走合并 SQL（last_used_at + 健康列独立守卫），否则仅 last_used_at
+// 短 UPDATE。失败不影响已提交的 usage 行，也不重试（fire-and-forget 语义）。
+func applyOneAccountSideEffect(ctx Ctx, db *sql.DB, interval time.Duration, intervalOK bool, accountID, lastUsed, successText string) {
+	_, _, _ = writeAccountSideEffectRow(ctx, db, interval, intervalOK, accountID, lastUsed, successText)
+}
+
+// writeAccountSideEffectRow 是单账户副作用 UPDATE 的执行体（与原循环体同一
+// SQL 选择逻辑，逐字保留），返回 (影响行数, 是否健康列合并 SQL, 错误) 供
+// 节流补写层做 0 行判定与重试分类（D-142 设计 §7）；现行 inline 路径忽略
+// 全部返回值。无可执行列（lastUsed 不可解析且健康列缺失/不可解析）返回
+// (0, false, nil)。
+func writeAccountSideEffectRow(ctx Ctx, db *sql.DB, interval time.Duration, intervalOK bool, accountID, lastUsed, successText string) (int64, bool, error) {
+	var lastUsedText any
+	var lastUsedTime any
+	updatedAt := successText
+	if lastUsed != "" {
+		if parsed, ok := timefmt.ParseRFC3339Instant(lastUsed); ok {
+			lastUsedText = lastUsed
+			lastUsedTime = parsed
+			updatedAt = lastUsed
+		}
+	}
+	if successText != "" && intervalOK {
+		if successAt, ok := timefmt.ParseRFC3339Instant(successText); ok {
+			result, execErr := db.ExecContext(ctx, mergedAccountHealthSuccessSQL,
+				lastUsedText, lastUsedTime,
+				updatedAt, accountID,
+				successText, successAt,
+				successAt.Add(healthschedule.NormalizeBase(interval)),
+				successAt.Add(healthschedule.NormalizeBase(interval)+schedulejitter.Window(healthschedule.NormalizeBase(interval))),
+				nextSuccessText(interval, successAt),
+			)
+			if execErr != nil {
+				return 0, false, execErr
+			}
+			affected, _ := result.RowsAffected()
+			return affected, true, nil
+		}
+	}
+	if lastUsedTime == nil {
+		return 0, false, nil
+	}
+	lastUsedColumn := healthschedule.SQLTimestamp("last_used_at")
+	result, execErr := db.ExecContext(ctx, `
       UPDATE juhe_business.accounts
       SET last_used_at = $1, updated_at = $2
       WHERE id = $3
         AND deleted_at IS NULL
         AND (last_used_at IS NULL OR `+lastUsedColumn+` IS NULL OR `+lastUsedColumn+` < $4::timestamptz)
     `, lastUsed, lastUsed, accountID, lastUsedTime)
+	if execErr != nil {
+		return 0, false, execErr
 	}
+	affected, _ := result.RowsAffected()
+	return affected, false, nil
 }
 
 func nextSuccessText(interval time.Duration, successAt time.Time) string {

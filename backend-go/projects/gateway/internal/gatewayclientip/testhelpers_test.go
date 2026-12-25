@@ -33,67 +33,6 @@ func (c *manualClock) advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
-type manualTimer struct {
-	at        time.Time
-	fn        func()
-	cancelled bool
-}
-
-type manualScheduler struct {
-	clock  *manualClock
-	mu     sync.Mutex
-	timers []*manualTimer
-}
-
-func (s *manualScheduler) AfterFunc(d time.Duration, fn func()) func() {
-	s.mu.Lock()
-	timer := &manualTimer{at: s.clock.Now().Add(d), fn: fn}
-	s.timers = append(s.timers, timer)
-	s.mu.Unlock()
-	return func() {
-		s.mu.Lock()
-		timer.cancelled = true
-		s.mu.Unlock()
-	}
-}
-
-// advance moves the clock and fires every due timer in schedule order; a
-// timer that reschedules (the hit-buffer flush chain) keeps looping until
-// nothing is due before the target instant.
-func (s *manualScheduler) advance(d time.Duration) {
-	target := s.clock.Now().Add(d)
-	for {
-		s.mu.Lock()
-		var due *manualTimer
-		for _, timer := range s.timers {
-			if timer.cancelled || timer.at.After(target) {
-				continue
-			}
-			if due == nil || timer.at.Before(due.at) {
-				due = timer
-			}
-		}
-		if due == nil {
-			s.mu.Unlock()
-			break
-		}
-		s.timers = removeTimer(s.timers, due)
-		s.mu.Unlock()
-		s.clock.advance(due.at.Sub(s.clock.Now()))
-		due.fn()
-	}
-	s.clock.advance(target.Sub(s.clock.Now()))
-}
-
-func removeTimer(timers []*manualTimer, due *manualTimer) []*manualTimer {
-	for i, timer := range timers {
-		if timer == due {
-			return append(timers[:i], timers[i+1:]...)
-		}
-	}
-	return timers
-}
-
 // ---------------------------------------------------------------------------
 // fakes
 // ---------------------------------------------------------------------------
@@ -101,11 +40,9 @@ func removeTimer(timers []*manualTimer, due *manualTimer) []*manualTimer {
 type fakePolicySource struct {
 	mu        sync.Mutex
 	policies  []ActiveClientIPPolicy
-	hits      []PolicyHitInput
 	err       error
 	listCalls int
 	findCalls int
-	hitCalls  int
 }
 
 func (f *fakePolicySource) ListActiveClientIPPolicies(context.Context) ([]ActiveClientIPPolicy, error) {
@@ -134,27 +71,44 @@ func (f *fakePolicySource) FindActiveClientIPPolicyByHash(_ context.Context, ipH
 	return nil, nil
 }
 
-func (f *fakePolicySource) RecordClientIPPolicyHits(_ context.Context, hits []PolicyHitInput) error {
+// fakeHitSink 是 D-142（设计 §6）命中登记端口的可控实现：进程内缓冲退役
+// 后 PolicyCache 直调 RegisterPolicyHit，测试经本 fake 断言登记次数与键。
+type fakeHitSink struct {
+	mu            sync.Mutex
+	registered    map[string]int64 // ipHash|policyID → 累计次数
+	err           error
+	registerCalls int
+}
+
+func newFakeHitSink() *fakeHitSink {
+	return &fakeHitSink{registered: map[string]int64{}}
+}
+
+func (f *fakeHitSink) RegisterPolicyHit(_ context.Context, ipHash, policyID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.hitCalls += 1
+	f.registerCalls += 1
 	if f.err != nil {
 		return f.err
 	}
-	f.hits = append(f.hits, hits...)
+	f.registered[ipHash+"|"+policyID] += 1
 	return nil
 }
 
-func (f *fakePolicySource) hitCountFor(ipHash, policyID string) int64 {
+func (f *fakeHitSink) Stats() PolicyHitSinkStats {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var total int64
-	for _, hit := range f.hits {
-		if hit.IPHash == ipHash && hit.PolicyID == policyID {
-			total += hit.HitCount
-		}
+	var total uint64
+	for _, count := range f.registered {
+		total += uint64(count)
 	}
-	return total
+	return PolicyHitSinkStats{Registered: total}
+}
+
+func (f *fakeHitSink) registeredFor(ipHash, policyID string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.registered[ipHash+"|"+policyID]
 }
 
 // fakeSharedCache is an in-memory gatewayruntimecache.SharedCache.

@@ -177,8 +177,7 @@ func TestChainUsageProtocolErrorParserFallbacks(t *testing.T) {
 // 兜底与语义字段（对齐 chain_compose.go usageService 装配链）。
 func TestChainUsageWiringSmokeRecordGatewayFailure(t *testing.T) {
 	recorder := gatewayusage.NewMemoryUsageRecorder(nil, nil)
-	dispatch := gatewayusage.NewFinalizationDispatch(recorder, 8, 2)
-	service := gatewayusage.NewService(dispatch, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
+	service := gatewayusage.NewService(recorder, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
 		WithUsageSemantics(chainUsageSemanticResolver{}).
 		WithDefaultProviderCode(chainUsageDefaultProviderCode{}).
 		WithProtocolErrorParser(newChainUsageProtocolErrorParser())
@@ -199,9 +198,6 @@ func TestChainUsageWiringSmokeRecordGatewayFailure(t *testing.T) {
 		t.Fatalf("失败记账返回错误：%v", err)
 	}
 	// 收尾队列异步投递：等待空闲后再断言落账。
-	if !dispatch.WaitForIdle(2000) {
-		t.Fatalf("收尾队列未在超时内空闲")
-	}
 	records := recorder.Records()
 	if len(records) != 1 {
 		t.Fatalf("期望 1 条失败记录，实际 %d", len(records))

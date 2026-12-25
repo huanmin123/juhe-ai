@@ -117,12 +117,9 @@ type runtimeConfig struct {
 	// 2026-11-09 T188：用量记录改为网关直投 PG（共享 usagewriter），
 	// 用量文件交接目录与四个 JUHE_AI_USAGE_SPOOL_* 容量 env 一并删除。
 	AuditLogEnabled bool
-	// UsageFinalizationMaxItems mirrors Node
-	// runtimeConfig.gateway.usageFinalizationMaxItems
-	// (JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS, default 2048,
-	// [1, 1_000_000]). D-147：chain_compose 曾硬传 (0,0) 使该 env 与
-	// JUHE_AI_CONCURRENCY_GLOBAL_MAX 对收尾队列失效。
-	UsageFinalizationMaxItems int
+	// UsageFinalizationMaxItems（JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS）
+	// 随收尾队列退役删除（D-142 设计 §5.2 env 分界，2026-12-26）；部署文档
+	// 同步登记。JUHE_AI_CONCURRENCY_GLOBAL_MAX 与该队列无关，保留不动。
 	// RuntimeInvalidationSyncMinIntervalMs 合并 runtime 读前跨实例失效版本
 	// 同步（JUHE_AI_RUNTIME_INVALIDATION_SYNC_MIN_INTERVAL_MS，默认 100，
 	// [0, 60_000]；0 恢复逐读同步契约）。单实例部署无感知：自身失效在发布时
@@ -461,17 +458,8 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 		return runtimeConfig{}, auditLogEnabledErr
 	}
 	cfg.AuditLogEnabled = auditLogEnabled
-	// D-147：usage finalization 队列容量旋钮（Node
-	// runtimeConfig.gateway.usageFinalizationMaxItems，runtime.ts:754，
-	// integerConfig 默认 2048、范围 [1, 1_000_000]）。
-	cfg.UsageFinalizationMaxItems = 2048
-	if raw := strings.TrimSpace(getenv("JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS")); raw != "" {
-		parsed, parsedErr := parseTruncatedInt("JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS", raw, 1, 1_000_000)
-		if parsedErr != nil {
-			return runtimeConfig{}, parsedErr
-		}
-		cfg.UsageFinalizationMaxItems = parsed
-	}
+	// JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS 解析随收尾队列退役删除
+	// （D-142 设计 §5.2，2026-12-26）。
 	// 2026-09-18 热路径加固：runtime 读前跨实例失效同步合并窗口（redis
 	// 运行态驱动下每请求两次 GET → 每窗口至多一次）。默认 100ms；0 恢复
 	// 逐读同步契约。

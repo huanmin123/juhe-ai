@@ -9,10 +9,11 @@ package main
 // 契约见 internal/gatewayresponse/handlingresult.go 的三态判定注释。
 //
 // 夹具沿用既有端到端惯用法（newChainFixture + chainSmokeDeps + httptest 上游）：
-// usage 记录经 chainFinalizationUsage → spooledUsageRecorder 异步落 spool
-// JSON 文件；两条竞争写入都发生在请求处理器返回前（同步入队），客户端读到
-// 响应结尾即代表入队完成，shutdown() 的 recorder.Close() 同步排空缓冲后
-// spool 内容即终态。轮询仅作为既有套件惯例的兜底，不承载时序假设。
+// usage 记录经 chainFinalizationUsage → directUsageRecorder 同步直投文件捕获
+// 投递器（fileUsageDeliverer 测试替身，一记录一 JSON；D-142 直投定案后收尾
+// 即持久投递，无缓冲/队列）。两条竞争写入都发生在请求处理器返回前（同步投
+// 递），客户端读到响应结尾即代表投递完成，捕获目录内容即终态。轮询仅作为
+// 既有套件惯例的兜底，不承载时序假设。
 
 import (
 	"encoding/json"

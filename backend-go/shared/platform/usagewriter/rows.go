@@ -274,9 +274,10 @@ func BuildWritePlan(ctx Ctx, inputs []UsageRecordInput, options WritePlanOptions
 	return plan, nil
 }
 
-// RejectedRecord 是写计划期确定性失败的单条记录。写库方（usagewriter.Writer）
-// 将其转入死信终态目录，并继续写入同批其余合法记录——一条非法记录不得楔死
-// 整批（BUG-0367：单条空 systemAccountId 曾让 800+ 条合法用量长期写不进库）。
+// RejectedRecord 是写计划期确定性失败的单条记录。消费流水线（jobs
+// usagestream）将其隔离跳过并终态 XACK+HDEL，继续写入同批其余合法记录——
+// 一条非法记录不得楔死整批（BUG-0367：单条空 systemAccountId 曾让 800+ 条
+// 合法用量长期写不进库）。
 type RejectedRecord struct {
 	Input  UsageRecordInput
 	Reason string

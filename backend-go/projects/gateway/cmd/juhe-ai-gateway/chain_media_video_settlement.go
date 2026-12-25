@@ -406,56 +406,9 @@ func chainMediaJobRequestSnapshotHash(snapshot gatewaymedia.MediaJobRequestSnaps
 }
 
 // chainMediaJobPricingSnapshot 把网关 pricing.CostBreakdown 转为落库快照结构
-// （usagewriter.CostBreakdown）：行项的 tier/baseUnitPriceUsd/multiplier/
-// quantitySource 与金额逐项保留，避免 usagepricing 按当前目录重算（AC-018）。
+// （usagewriter.CostBreakdown）：D-142 设计 §5.2 起委托 chain_pricing.go 的
+// 共享 helper chainPricingSnapshotFromBilling（逐字段映射提取共享，媒体结算
+// 与收尾冻结适配器同款；PricingStatus/PricingStatusReason 由调用方补齐）。
 func chainMediaJobPricingSnapshot(breakdown *pricing.CostBreakdown) *gatewayusage.CostBreakdown {
-	if breakdown == nil {
-		return nil
-	}
-	out := &gatewayusage.CostBreakdown{
-		Currency:                 breakdown.Currency,
-		BillingPolicy:            breakdown.BillingPolicy,
-		InputCostUsd:             breakdown.InputCostUsd,
-		OutputCostUsd:            breakdown.OutputCostUsd,
-		InputUsdPer1M:            breakdown.InputUsdPer1M,
-		OutputUsdPer1M:           breakdown.OutputUsdPer1M,
-		CacheReadCostUsd:         breakdown.CacheReadCostUsd,
-		CacheReadUsdPer1M:        breakdown.CacheReadUsdPer1M,
-		CacheWriteCostUsd:        breakdown.CacheWriteCostUsd,
-		CacheWriteUsdPer1M:       breakdown.CacheWriteUsdPer1M,
-		CacheWrite1hCostUsd:      breakdown.CacheWrite1hCostUsd,
-		CacheWrite1hUsdPer1M:     breakdown.CacheWrite1hUsdPer1M,
-		ThinkingTokens:           breakdown.ThinkingTokens,
-		InputImageCostUsd:        breakdown.InputImageCostUsd,
-		OutputImageCostUsd:       breakdown.OutputImageCostUsd,
-		InputImageUsdPer1M:       breakdown.InputImageUsdPer1M,
-		OutputImageUsdPer1M:      breakdown.OutputImageUsdPer1M,
-		InputAudioCostUsd:        breakdown.InputAudioCostUsd,
-		OutputAudioCostUsd:       breakdown.OutputAudioCostUsd,
-		InputAudioUsdPer1M:       breakdown.InputAudioUsdPer1M,
-		OutputAudioUsdPer1M:      breakdown.OutputAudioUsdPer1M,
-		OutputImageUnitCostUsd:   breakdown.OutputImageUnitCostUsd,
-		OutputUsdPerImage:        breakdown.OutputUsdPerImage,
-		AccountChargeUsd:         breakdown.AccountChargeUsd,
-		Multiplier:               breakdown.Multiplier,
-		ServiceTierPricingSource: string(breakdown.ServiceTierPricingSource),
-		ServiceTierMultiplier:    breakdown.ServiceTierMultiplier,
-	}
-	for _, line := range breakdown.LineItems {
-		out.LineItems = append(out.LineItems, gatewayusage.CostLineItem{
-			Key:              line.Key,
-			Kind:             string(line.Kind),
-			Label:            line.Label,
-			Quantity:         line.Quantity,
-			Unit:             line.Unit,
-			UnitSize:         line.UnitSize,
-			UnitPriceUsd:     line.UnitPriceUsd,
-			CostUsd:          line.CostUsd,
-			Tier:             line.Tier,
-			BaseUnitPriceUsd: line.BaseUnitPriceUsd,
-			Multiplier:       line.Multiplier,
-			QuantitySource:   line.QuantitySource,
-		})
-	}
-	return out
+	return chainPricingSnapshotFromBilling(breakdown)
 }

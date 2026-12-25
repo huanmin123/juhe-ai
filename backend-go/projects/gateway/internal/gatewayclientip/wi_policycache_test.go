@@ -11,19 +11,19 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
-// newWITestPolicyCache 构造 memory 模式 PolicyCache，返回实例与手动时钟/调度器，
-// 供 hit buffer 的确定性冲刷断言复用。
-func newWITestPolicyCache(t *testing.T, mutate func(*PolicyCacheOptions)) (*PolicyCache, *fakePolicySource, *manualClock, *manualScheduler, *spyingLogger) {
+// newWITestPolicyCache 构造 memory 模式 PolicyCache，返回实例与手动时钟/命中
+// 登记 fake（D-142：进程内缓冲退役，命中面经 HitSink fake 断言）。
+func newWITestPolicyCache(t *testing.T, mutate func(*PolicyCacheOptions)) (*PolicyCache, *fakePolicySource, *manualClock, *fakeHitSink, *spyingLogger) {
 	t.Helper()
 	clock := newManualClock(time.UnixMilli(1_000_000))
-	scheduler := &manualScheduler{clock: clock}
+	sink := newFakeHitSink()
 	source := &fakePolicySource{}
 	logger := &spyingLogger{}
 	opts := PolicyCacheOptions{
 		Clock:       clock,
 		Logger:      logger,
 		Source:      source,
-		Scheduler:   scheduler,
+		HitSink:     sink,
 		ProcessRole: ProcessRoleWorker,
 		WorkerRole:  WorkerRoleStatsWorker,
 	}
@@ -35,7 +35,7 @@ func newWITestPolicyCache(t *testing.T, mutate func(*PolicyCacheOptions)) (*Poli
 		t.Fatalf("NewPolicyCache 失败: %v", err)
 	}
 	t.Cleanup(cache.Close)
-	return cache, source, clock, scheduler, logger
+	return cache, source, clock, sink, logger
 }
 
 // wiBlacklistPolicy 构造一个未过期黑名单策略。
@@ -179,13 +179,10 @@ func TestWIPolicyCacheInspectRedisDriver(t *testing.T) {
 	if source.findCalls != 1 {
 		t.Fatalf("共享缓存命中后 findCalls=%d", source.findCalls)
 	}
-	// redis 模式的 runtime 快照计数恒 0。
+	// redis 模式的 runtime 快照计数恒 0（D-142：命中缓冲观测字段退役）。
 	runtimeInfo := cache.GetClientIPPolicyCacheRuntime()
 	if runtimeInfo.SnapshotPolicyCount != 0 {
 		t.Fatalf("redis 模式 snapshot count 必须 0: %+v", runtimeInfo)
-	}
-	if runtimeInfo.MaxPendingPolicyHits != clientIPPolicyHitMaxPendingEntries || runtimeInfo.FlushBatchSize != clientIPPolicyHitFlushBatchSize {
-		t.Fatalf("runtime 常量错误: %+v", runtimeInfo)
 	}
 	_ = clock
 }
@@ -226,152 +223,99 @@ func TestWIPolicyCacheTTLBoundaries(t *testing.T) {
 	}
 }
 
-func TestWIPolicyCacheHitBufferFlushAndDrop(t *testing.T) {
-	t.Run("缓冲冲刷按插入序写 source", func(t *testing.T) {
-		cache, source, _, scheduler, _ := newWITestPolicyCache(t, nil)
+func TestWIPolicyCacheHitRegistration(t *testing.T) {
+	t.Run("黑名单命中逐次直达 sink", func(t *testing.T) {
+		cache, _, _, sink, _ := newWITestPolicyCache(t, nil)
 		ipHash := NormalizeClientIPForStats("10.0.0.1").IPHash
 		policy := wiBlacklistPolicy("p1", ipHash)
-		// 同一 key 命中 3 次 → 合并为一个计数 3 的缓冲项。
+		// 同一 key 命中 3 次 → sink 逐次收到 3 次登记（Lua 侧累加，jobs 读删落库）。
 		for i := 0; i < 3; i++ {
 			if err := cache.RecordClientIPPolicyHitAsync(context.Background(), policy); err != nil {
 				t.Fatalf("记录命中失败: %v", err)
 			}
 		}
-		runtimeInfo := cache.GetClientIPPolicyCacheRuntime()
-		if runtimeInfo.PendingPolicyHitCount != 1 {
-			t.Fatalf("pending=%d want 1", runtimeInfo.PendingPolicyHitCount)
+		if sink.registerCalls != 3 {
+			t.Fatalf("registerCalls=%d want 3", sink.registerCalls)
 		}
-		if source.hitCalls != 0 {
-			t.Fatal("冲刷前不得写 source")
-		}
-		scheduler.advance(clientIPPolicyHitFlushDelay)
-		if source.hitCalls != 1 {
-			t.Fatalf("冲刷后 hitCalls=%d", source.hitCalls)
-		}
-		if got := source.hitCountFor(ipHash, "p1"); got != 3 {
-			t.Fatalf("累计命中=%d want 3", got)
+		if got := sink.registeredFor(ipHash, "p1"); got != 3 {
+			t.Fatalf("累计登记=%d want 3", got)
 		}
 	})
 
 	t.Run("非 blacklist 类型直接忽略", func(t *testing.T) {
-		cache, source, _, _, _ := newWITestPolicyCache(t, nil)
+		cache, _, _, sink, _ := newWITestPolicyCache(t, nil)
 		if err := cache.RecordClientIPPolicyHitAsync(context.Background(), ActiveClientIPPolicy{PolicyType: PolicyTypeAllowlist}); err != nil {
 			t.Fatalf("allowlist 记录必须无错忽略: %v", err)
 		}
-		if source.hitCalls != 0 {
-			t.Fatal("allowlist 不得写入")
+		if sink.registerCalls != 0 {
+			t.Fatal("allowlist 不得登记")
 		}
 	})
 
-	t.Run("缓冲写满后丢弃并告警", func(t *testing.T) {
-		cache, source, _, scheduler, logger := newWITestPolicyCache(t, nil)
-		ctx := context.Background()
-		for i := 0; i < clientIPPolicyHitMaxPendingEntries; i++ {
-			policy := wiBlacklistPolicy("p", "x")
-			// 前 4 位十进制序号保证 64 位 ipHash 互不相同（distinct key 才计入上限）。
-			policy.IPHash = padLeft(i) + strings.Repeat("a", 60)
-			if err := cache.RecordClientIPPolicyHitAsync(ctx, policy); err != nil {
-				t.Fatalf("记录命中失败: %v", err)
-			}
+	t.Run("ipHash 与 policyId 空值守卫", func(t *testing.T) {
+		cache, _, _, sink, _ := newWITestPolicyCache(t, nil)
+		if err := cache.RecordClientIPPolicyHitAsync(context.Background(), ActiveClientIPPolicy{PolicyType: PolicyTypeBlacklist}); err != nil {
+			t.Fatalf("空命中必须无错跳过: %v", err)
 		}
-		scheduler.advance(clientIPPolicyHitFlushDelay)
-		// 5000 条超过单批 1000：冲刷链会连续 5 批写完。
-		if source.hitCalls != 5 {
-			t.Fatalf("满缓冲冲刷 hitCalls=%d want 5", source.hitCalls)
-		}
-		if len(source.hits) != clientIPPolicyHitMaxPendingEntries {
-			t.Fatalf("冲刷总量=%d", len(source.hits))
-		}
-		// 缓冲已清空，继续填满并触发溢出丢弃。
-		for i := 0; i < clientIPPolicyHitMaxPendingEntries+1; i++ {
-			policy := wiBlacklistPolicy("p", "x")
-			policy.IPHash = padLeft(i) + strings.Repeat("c", 60)
-			_ = cache.RecordClientIPPolicyHitAsync(ctx, policy)
-		}
-		if got := cache.GetClientIPPolicyCacheRuntime().DroppedPolicyHitCount; got != 1 {
-			t.Fatalf("dropped=%d want 1", got)
-		}
-		if logger.count("client_ip_policy_hit_buffer_dropped") == 0 {
-			t.Fatal("溢出丢弃必须告警")
+		if sink.registerCalls != 0 {
+			t.Fatal("空 ipHash/policyId 不得登记")
 		}
 	})
-}
-
-// padLeft 生成固定 4 位十进制后缀，保证每个 ipHash 64 位且互不相同。
-func padLeft(value int) string {
-	text := "0000"
-	suffix := []byte(text)
-	suffix[3] = byte('0' + value%10)
-	suffix[2] = byte('0' + (value/10)%10)
-	suffix[1] = byte('0' + (value/100)%10)
-	suffix[0] = byte('0' + (value/1000)%10)
-	return string(suffix)
 }
 
 func TestWIPolicyCacheRecordHitFailureWarns(t *testing.T) {
 	// 契约：fire-and-forget 记录失败时只告警不 panic（Node
-	// gateway_client_ip_blacklist_hit_record_failed）。performance 模式直写
-	// source，失败路径才会传播到告警。
-	cache, source, _, _, logger := newWITestPolicyCache(t, func(opts *PolicyCacheOptions) {
-		opts.RuntimeMode = RuntimeModePerformance
-	})
-	source.err = errors.New("数据库不可用")
+	// gateway_client_ip_blacklist_hit_record_failed）。D-142 后失败面在
+	// HitSink 登记（Redis Lua 超时/错误）。
+	cache, _, _, sink, logger := newWITestPolicyCache(t, nil)
+	sink.err = errors.New("登记失败")
 	cache.RecordClientIPPolicyHit(gatewaypreauth.BlacklistPolicy{
-		ID: "p1", IPHash: "abc", Reason: "滥用",
+		ID: "p1", IPHash: NormalizeClientIPForStats("10.0.0.1").IPHash, Reason: "滥用",
 	})
 	if logger.count("gateway_client_ip_blacklist_hit_record_failed") != 1 {
 		t.Fatal("记录失败必须告警")
 	}
 	// 无 logger 时静默吞错，且无 Reason 时转换结果不携带 reason。
-	cacheNoLog, sourceNoLog, _, _, _ := newWITestPolicyCache(t, func(opts *PolicyCacheOptions) {
+	cacheNoLog, _, _, sinkNoLog, _ := newWITestPolicyCache(t, func(opts *PolicyCacheOptions) {
 		opts.Logger = nil
-		opts.RuntimeMode = RuntimeModePerformance
 	})
-	sourceNoLog.err = nil
-	cacheNoLog.RecordClientIPPolicyHit(gatewaypreauth.BlacklistPolicy{ID: "p1", IPHash: "abc"})
-	if sourceNoLog.hitCalls != 1 {
-		t.Fatal("performance 模式必须直写 source")
+	cacheNoLog.RecordClientIPPolicyHit(gatewaypreauth.BlacklistPolicy{ID: "p1", IPHash: NormalizeClientIPForStats("10.0.0.1").IPHash})
+	if sinkNoLog.registerCalls != 1 {
+		t.Fatal("命中必须直达 sink")
 	}
-	if got := sourceNoLog.hits[0]; got.IPHash != "abc" || got.HitCount != 1 {
-		t.Fatalf("转换后的命中=%+v", got)
+	if got := sinkNoLog.registeredFor(NormalizeClientIPForStats("10.0.0.1").IPHash, "p1"); got != 1 {
+		t.Fatalf("登记计数=%d", got)
 	}
 }
 
 func TestWIPolicyCacheStatsWriterBridge(t *testing.T) {
-	t.Run("server 角色走 stats writer", func(t *testing.T) {
+	t.Run("server 角色读面走 stats writer", func(t *testing.T) {
+		// D-142（§6）：命中写分支 record_client_ip_policy_hits 随缓冲退役，
+		// stats-writer 桥只承载策略读面（list/find）。
 		stats := &stubStatsWriter{}
-		cache, source, _, scheduler, _ := newWITestPolicyCache(t, func(opts *PolicyCacheOptions) {
+		cache, _, _, _, _ := newWITestPolicyCache(t, func(opts *PolicyCacheOptions) {
 			opts.ProcessRole = ProcessRoleServer
 			opts.StatsWriter = stats
 		})
-		ipHash := NormalizeClientIPForStats("10.0.0.1").IPHash
-		policy := wiBlacklistPolicy("p1", ipHash)
-		if err := cache.RecordClientIPPolicyHitAsync(context.Background(), policy); err != nil {
-			t.Fatalf("记录命中失败: %v", err)
+		if err := cache.ReloadClientIPPolicyCacheLocal(context.Background(), ReloadClientIPPolicyCacheLocalOptions{BypassSharedCache: true}); err != nil {
+			t.Fatal(err)
 		}
-		scheduler.advance(clientIPPolicyHitFlushDelay)
-		// 冲刷走 requestStatsWriter → RecordClientIPPolicyHits 操作。
-		if len(stats.operations) == 0 || stats.operations[len(stats.operations)-1] != StatsWriterOpRecordClientIPPolicyHits {
+		if len(stats.operations) == 0 || stats.operations[0] != StatsWriterOpListActiveClientIPPolicies {
 			t.Fatalf("operations=%v", stats.operations)
-		}
-		if source.hitCalls != 0 {
-			t.Fatal("stats bridge 模式不得直写 source")
 		}
 	})
 
-	t.Run("stats 不可用时直写与报错", func(t *testing.T) {
-		stats := &stubStatsWriter{}
+	t.Run("stats 不可用时报错", func(t *testing.T) {
 		cache, _, _, _, _ := newWITestPolicyCache(t, func(opts *PolicyCacheOptions) {
 			opts.ProcessRole = ProcessRoleServer
 			opts.StatsWriter = nil
 		})
-		// requestStatsWriter 在 stats 为 nil 时报错（flushClientIPPolicyHits 吞掉并告警）。
-		err := cache.requestStatsWriter(context.Background(), StatsWriterOpRecordClientIPPolicyHits, StatsWriterPayload{})
+		// requestStatsWriter 在 stats 为 nil 时报错（读操作不吞错）。
+		err := cache.requestStatsWriter(context.Background(), StatsWriterOpListActiveClientIPPolicies, StatsWriterPayload{})
 		if err == nil || !strings.Contains(err.Error(), "stats-writer 不可用") {
 			t.Fatalf("err=%v", err)
 		}
 		// EnsureSnapshotLoaded 走 stats 失败 → 错误透传。
-		_ = stats
 		cacheBroken, _, _, _, _ := newWITestPolicyCache(t, func(opts *PolicyCacheOptions) {
 			opts.ProcessRole = ProcessRoleServer
 			opts.StatsWriter = &stubStatsWriter{err: errors.New("桥接失败")}
@@ -491,50 +435,6 @@ func TestWIPolicyCacheReplaceAndReloadSnapshot(t *testing.T) {
 			t.Fatalf("redis bypass reload 失败: %v", err)
 		}
 	})
-}
-
-func TestWIPolicyCacheCloseCancelsFlush(t *testing.T) {
-	cache, source, _, scheduler, _ := newWITestPolicyCache(t, nil)
-	ipHash := NormalizeClientIPForStats("10.0.0.1").IPHash
-	policy := wiBlacklistPolicy("p1", ipHash)
-	if err := cache.RecordClientIPPolicyHitAsync(context.Background(), policy); err != nil {
-		t.Fatalf("记录命中失败: %v", err)
-	}
-	// Close 取消已排定的冲刷；推进时钟后 source 不得收到写入。
-	cache.Close()
-	scheduler.advance(clientIPPolicyHitFlushDelay)
-	if source.hitCalls != 0 {
-		t.Fatalf("Close 后不得冲刷: hitCalls=%d", source.hitCalls)
-	}
-	// Close 后再次调度也被拒绝（closed 状态）。
-	if err := cache.RecordClientIPPolicyHitAsync(context.Background(), policy); err != nil {
-		t.Fatalf("Close 后记录失败: %v", err)
-	}
-	scheduler.advance(clientIPPolicyHitFlushDelay)
-	if source.hitCalls != 0 {
-		t.Fatalf("closed 后不得冲刷: hitCalls=%d", source.hitCalls)
-	}
-}
-
-func TestWITimerFlushSchedulerAfterFunc(t *testing.T) {
-	// 契约：默认调度器用 time.AfterFunc；取消句柄可停掉未触发的回调。
-	fired := make(chan struct{}, 1)
-	cancel := timerFlushScheduler{}.AfterFunc(time.Millisecond, func() { fired <- struct{}{} })
-	select {
-	case <-fired:
-	case <-time.After(5 * time.Second):
-		t.Fatal("回调未触发")
-	}
-	cancel() // 触发后的取消必须是安全的 no-op。
-	cancelLate := timerFlushScheduler{}.AfterFunc(10*time.Second, func() {})
-	cancelLate()
-}
-
-// pendingHitsKeyExists 测试探针：确认 cache 处于直写模式（无缓冲 key）。
-func (c *PolicyCache) pendingHitsKeyExists() bool {
-	c.pendingMu.Lock()
-	defer c.pendingMu.Unlock()
-	return len(c.pendingHits) > 0
 }
 
 // 编译期确认 fakeSharedCacheFactory 满足共享缓存工厂 seam。

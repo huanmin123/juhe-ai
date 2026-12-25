@@ -2,7 +2,6 @@ package gatewayclientip
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -343,7 +342,7 @@ func TestWINumericRedisArrayAndMaxInt(t *testing.T) {
 // 路径都在触碰数据库之前，走 pgtestkit 隔离 PG 库的 source（「PG 方言在
 // sqlite 上必失败」的方言差异臂随 sqlite 引擎退役删除）。
 func TestWISQLPolicySourceGuards(t *testing.T) {
-	if _, err := NewSQLPolicySource(nil, nil, nil); err == nil {
+	if _, err := NewSQLPolicySource(nil, nil); err == nil {
 		t.Fatal("nil db 必须报错")
 	}
 	// PG 方言的 table 名限定与占位符重写。
@@ -355,33 +354,10 @@ func TestWISQLPolicySourceGuards(t *testing.T) {
 		t.Fatalf("bind=%q", got)
 	}
 
-	fixed := time.UnixMilli(1_700_000_000_000)
 	pgSource, db := newPolicyPGSource(t)
-	// 空 hits 直接成功，不触碰数据库。
-	if err := pgSource.RecordClientIPPolicyHits(context.Background(), nil); err != nil {
-		t.Fatalf("空 hits 必须无错: %v", err)
-	}
-	// hitAt 非法与 timezone 无效的错误分支。
-	if err := pgSource.RecordClientIPPolicyHits(context.Background(), []PolicyHitInput{{
-		IPHash: strings.Repeat("a", 64), PolicyID: "p1", HitAt: "not-a-time",
-	}}); err == nil {
-		t.Fatal("坏 hitAt 必须报错")
-	}
-	badTimezone := pgSource
-	badTimezone.timezone = func(context.Context) (string, error) { return "Not/AZone", nil }
-	if err := badTimezone.RecordClientIPPolicyHits(context.Background(), []PolicyHitInput{{
-		IPHash: strings.Repeat("a", 64), PolicyID: "p1",
-	}}); err == nil {
-		t.Fatal("非法时区必须报错")
-	}
-	brokenTimezone := &SQLPolicySource{db: db, now: func() time.Time { return fixed }}
-	brokenTimezone.timezone = func(context.Context) (string, error) { return "", errors.New("读取时区失败") }
-	if err := brokenTimezone.RecordClientIPPolicyHits(context.Background(), []PolicyHitInput{{
-		IPHash: strings.Repeat("a", 64), PolicyID: "p1",
-	}}); err == nil {
-		t.Fatal("时区读取失败必须透传")
-	}
 	// normalizeIpHash 守卫：非法 hash 读作 missing（先关库证明不触碰数据库）。
+	// D-142（§6）：RecordClientIPPolicyHits 命中写面（hitAt/时区校验分支）
+	// 随缓冲退役，写面迁 jobs ippolicyhits + gateway policyhits_redis。
 	if err := db.Close(); err != nil {
 		t.Fatalf("关闭 db 失败: %v", err)
 	}

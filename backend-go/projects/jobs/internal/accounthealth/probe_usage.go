@@ -15,10 +15,10 @@ import (
 // account_health_hourly 聚合与全部用量统计都以它为源。Go 三项目形态下 J1
 // 由 jobs 直连上游执行（probe.go，去跨进程战役第二刀），这段副作用丢失。
 //
-// 本端口把真实执行的探针观测交回使用记录写入面（组合根装配为
-// usagewriter.Writer + 业务库作用域解析）；`stale`（输入失效未执行）与
-// `probe_task_failure`（输入级确定性失败，无上游请求）不是真实探针观测，
-// 不补记。作用域五元组由适配器按业务库解析，归一化
+// 本端口把真实执行的探针观测交回使用记录写入面（组合根装配为 jobs 侧
+// usagewriter Redis Stream 直投 + 业务库作用域解析，D-142 §5.4）；`stale`
+// （输入失效未执行）与 `probe_task_failure`（输入级确定性失败，无上游请求）
+// 不是真实探针观测，不补记。作用域五元组由适配器按业务库解析，归一化
 // （usagewriter.NormalizeUsageRecordInput）作为完整性安全网。
 
 // Traffic source values for probe observations（与 usagewriter 常量同源，
@@ -42,8 +42,8 @@ type ProbeUsageObservation struct {
 	ObservedAt    time.Time
 }
 
-// ProbeUsageRecorder 是使用记录写入窄口（组合根装配 usagewriter.Writer +
-// 作用域解析；缺席时跳过）。
+// ProbeUsageRecorder 是使用记录写入窄口（组合根装配 jobs 侧 usagewriter
+// Redis Stream 直投 + 作用域解析；缺席时跳过）。
 type ProbeUsageRecorder interface {
 	RecordProbeUsage(ctx context.Context, observation ProbeUsageObservation) error
 }

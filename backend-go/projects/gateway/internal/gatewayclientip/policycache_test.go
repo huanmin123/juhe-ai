@@ -10,11 +10,11 @@ import (
 	"time"
 )
 
-func newPolicyTestCache(t *testing.T, mutate func(*PolicyCacheOptions)) (*PolicyCache, *fakePolicySource, *manualClock, *manualScheduler, *spyingLogger) {
+func newPolicyTestCache(t *testing.T, mutate func(*PolicyCacheOptions)) (*PolicyCache, *fakePolicySource, *manualClock, *fakeHitSink, *spyingLogger) {
 	t.Helper()
 	clock := newManualClock(time.UnixMilli(1_000_000))
-	scheduler := &manualScheduler{clock: clock}
 	source := &fakePolicySource{}
+	sink := newFakeHitSink()
 	logger := &spyingLogger{}
 	opts := PolicyCacheOptions{
 		Clock:       clock,
@@ -22,7 +22,7 @@ func newPolicyTestCache(t *testing.T, mutate func(*PolicyCacheOptions)) (*Policy
 		CacheDriver: "memory",
 		RuntimeMode: "standalone",
 		Source:      source,
-		Scheduler:   scheduler,
+		HitSink:     sink,
 	}
 	if mutate != nil {
 		mutate(&opts)
@@ -32,7 +32,7 @@ func newPolicyTestCache(t *testing.T, mutate func(*PolicyCacheOptions)) (*Policy
 		t.Fatal(err)
 	}
 	t.Cleanup(cache.Close)
-	return cache, source, clock, scheduler, logger
+	return cache, source, clock, sink, logger
 }
 
 func TestPolicyCacheInspectMemoryMode(t *testing.T) {
@@ -318,117 +318,70 @@ func TestPolicyCacheStatsWriterBridgeSelection(t *testing.T) {
 	}
 }
 
-func TestPolicyCacheHitBufferMergeOverflowAndFlush(t *testing.T) {
-	// 行为对齐 backend/src/scripts/regression/client-ip-policy-hit-buffer-regression.ts
-	cache, source, _, scheduler, logger := newPolicyTestCache(t, nil)
+func TestPolicyCacheHitRegistrationViaSink(t *testing.T) {
+	// D-142（设计 §6）：命中不再进进程内缓冲定时 flush，归一化后直达 HitSink
+	// （Redis Lua 登记，jobs 读删落库）。黑名单逐次登记、非黑名单忽略、
+	// 归一化守卫与 runtime 观测面在本用例闭合。
+	cache, _, _, sink, _ := newPolicyTestCache(t, nil)
 	ctx := context.Background()
-
-	runtime := cache.GetClientIPPolicyCacheRuntime()
-	if runtime.SnapshotPolicyCount != 0 {
-		t.Fatalf("初始快照应为空: %+v", runtime)
+	policy := ActiveClientIPPolicy{
+		ID: "policy_hit_sink", IPHash: hashIndexOf(0), PolicyType: PolicyTypeBlacklist,
+		AggregateIPKey: "10.0.0.1", ClientIP: "10.0.0.1",
 	}
-	maxPendingHits := runtime.MaxPendingPolicyHits
-	if maxPendingHits != 5000 || runtime.FlushBatchSize != 1000 {
-		t.Fatalf("constants drifted: %+v", runtime)
-	}
-	policyForIndex := func(index int) ActiveClientIPPolicy {
-		return ActiveClientIPPolicy{
-			ID: "policy_buffer_guard", IPHash: hashIndexOf(index), PolicyType: PolicyTypeBlacklist,
-			AggregateIPKey: "10.0.0.1", ClientIP: "10.0.0.1", Reason: strPtr("buffer guard"),
-		}
-	}
-	for index := 0; index < maxPendingHits+25; index += 1 {
-		if err := cache.RecordClientIPPolicyHitAsync(ctx, policyForIndex(index)); err != nil {
+	for i := 0; i < 3; i++ {
+		if err := cache.RecordClientIPPolicyHitAsync(ctx, policy); err != nil {
 			t.Fatal(err)
 		}
 	}
-	overflow := cache.GetClientIPPolicyCacheRuntime()
-	if overflow.PendingPolicyHitCount != maxPendingHits {
-		t.Fatalf("待写缓冲必须按固定 distinct key 上限截断: %d", overflow.PendingPolicyHitCount)
+	if sink.registerCalls != 3 {
+		t.Fatalf("registerCalls=%d want 3", sink.registerCalls)
 	}
-	if overflow.DroppedPolicyHitCount != 25 {
-		t.Fatalf("溢出计数=%d want 25", overflow.DroppedPolicyHitCount)
-	}
-	// 同一 key 合并不应扩大缓冲，也不算新的溢出。
-	if err := cache.RecordClientIPPolicyHitAsync(ctx, policyForIndex(0)); err != nil {
-		t.Fatal(err)
-	}
-	merged := cache.GetClientIPPolicyCacheRuntime()
-	if merged.PendingPolicyHitCount != maxPendingHits || merged.DroppedPolicyHitCount != 25 {
-		t.Fatalf("merge runtime=%+v", merged)
-	}
-
-	// 冲刷：推进 1000ms 触发定时器；batch 1000，剩余 4001 分批 + 0 延迟续冲。
-	scheduler.advance(clientIPPolicyHitFlushDelay)
-	if source.hitCalls == 0 {
-		t.Fatal("flush must deliver hits")
-	}
-	scheduler.advance(time.Millisecond)
-	scheduler.advance(time.Millisecond)
-	scheduler.advance(time.Millisecond)
-	scheduler.advance(time.Millisecond)
-	// 5000/1000 = 5 批。
-	if source.hitCalls != 5 {
-		t.Fatalf("hitCalls=%d want 5 批", source.hitCalls)
-	}
-	if got := source.hitCountFor(hashIndexOf(0), "policy_buffer_guard"); got != 2 {
-		t.Fatalf("合并计数=%d want 2", got)
-	}
-	if logger.count("client_ip_policy_hits_flush_failed") != 0 {
-		t.Fatal("unexpected flush failure")
-	}
-
-	// flush 失败：记录 warn 事件，缓冲不回滚（与 Node 一致，已删批次丢弃）。
-	source.err = errors.New("db down")
-	if err := cache.RecordClientIPPolicyHitAsync(ctx, policyForIndex(7000)); err != nil {
-		t.Fatal(err)
-	}
-	scheduler.advance(clientIPPolicyHitFlushDelay)
-	if logger.count("client_ip_policy_hits_flush_failed") != 1 {
-		t.Fatalf("flush failure warn=%d", logger.count("client_ip_policy_hits_flush_failed"))
-	}
-}
-
-func TestPolicyCacheHitBufferDropWarnCadence(t *testing.T) {
-	cache, _, _, scheduler, logger := newPolicyTestCache(t, nil)
-	ctx := context.Background()
-	policy := func(index int) ActiveClientIPPolicy {
-		return ActiveClientIPPolicy{ID: "p", IPHash: hashIndexOf(index), PolicyType: PolicyTypeBlacklist, AggregateIPKey: "ip", ClientIP: "ip"}
-	}
-	// 5010 distinct → 前 10 次丢弃各告警一次，之后每 1000 次：第 1010 次。
-	for index := 0; index < clientIPPolicyHitMaxPendingEntries+10; index += 1 {
-		if err := cache.RecordClientIPPolicyHitAsync(ctx, policy(index)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if logger.count("client_ip_policy_hit_buffer_dropped") != 10 {
-		t.Fatalf("drop warns=%d want 10", logger.count("client_ip_policy_hit_buffer_dropped"))
-	}
-	scheduler.advance(clientIPPolicyHitFlushDelay)
-}
-
-func TestPolicyCachePerformanceModeBypassesBuffer(t *testing.T) {
-	cache, source, _, _, _ := newPolicyTestCache(t, func(opts *PolicyCacheOptions) {
-		opts.RuntimeMode = RuntimeModePerformance
-	})
-	policy := ActiveClientIPPolicy{ID: "p1", IPHash: hashOf("10.0.0.1"), PolicyType: PolicyTypeBlacklist, AggregateIPKey: "ip", ClientIP: "ip"}
-	if err := cache.RecordClientIPPolicyHitAsync(context.Background(), policy); err != nil {
-		t.Fatal(err)
-	}
-	if source.hitCalls != 1 {
-		t.Fatalf("高性能模式必须直写: %d", source.hitCalls)
-	}
-	if cache.GetClientIPPolicyCacheRuntime().PendingPolicyHitCount != 0 {
-		t.Fatal("performance mode must not buffer")
+	if got := sink.registeredFor(hashIndexOf(0), "policy_hit_sink"); got != 3 {
+		t.Fatalf("累计登记=%d want 3", got)
 	}
 	// 非黑名单直接忽略。
 	allow := policy
 	allow.PolicyType = PolicyTypeAllowlist
-	if err := cache.RecordClientIPPolicyHitAsync(context.Background(), allow); err != nil {
+	if err := cache.RecordClientIPPolicyHitAsync(ctx, allow); err != nil {
 		t.Fatal(err)
 	}
-	if source.hitCalls != 1 {
+	if sink.registerCalls != 3 {
 		t.Fatal("allowlist hits are ignored")
+	}
+	// 归一化守卫：非法 hash / 空 policyId 静默跳过（原 SQL 写面入口口径）。
+	badHash := policy
+	badHash.IPHash = "not-a-hash"
+	if err := cache.RecordClientIPPolicyHitAsync(ctx, badHash); err != nil {
+		t.Fatal(err)
+	}
+	emptyID := policy
+	emptyID.ID = " "
+	if err := cache.RecordClientIPPolicyHitAsync(ctx, emptyID); err != nil {
+		t.Fatal(err)
+	}
+	if sink.registerCalls != 3 {
+		t.Fatalf("malformed guard must skip: registerCalls=%d", sink.registerCalls)
+	}
+	if runtime := cache.GetClientIPPolicyCacheRuntime(); runtime.HitSink.Registered != 3 {
+		t.Fatalf("runtime.HitSink=%+v", runtime.HitSink)
+	}
+}
+
+func TestPolicyCacheHitNilSinkSkipsAndErrorPropagates(t *testing.T) {
+	// sink 未装配（nil）→ 命中静默跳过（不反压请求）；sink 失败 → error 透传
+	// 给调用方（recordClientIPPolicyHit 承接告警）。
+	ctx := context.Background()
+	cache, _, _, _, _ := newPolicyTestCache(t, func(opts *PolicyCacheOptions) {
+		opts.HitSink = nil
+	})
+	policy := ActiveClientIPPolicy{ID: "p", IPHash: hashIndexOf(0), PolicyType: PolicyTypeBlacklist, AggregateIPKey: "ip", ClientIP: "ip"}
+	if err := cache.RecordClientIPPolicyHitAsync(ctx, policy); err != nil {
+		t.Fatalf("nil sink 必须静默跳过: %v", err)
+	}
+	failing, _, _, sink, _ := newPolicyTestCache(t, nil)
+	sink.err = errors.New("登记失败")
+	if err := failing.RecordClientIPPolicyHitAsync(ctx, policy); err == nil {
+		t.Fatal("sink 失败必须透传给调用方")
 	}
 }
 
@@ -461,6 +414,12 @@ func TestPolicyCacheClearAndRuntimeSnapshot(t *testing.T) {
 	}
 }
 
+// hashIndexOf 生成第 index 个互不相同的 64 位 ipHash（distinct 命中键用）。
+func hashIndexOf(index int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("hash-%d", index)))
+	return hex.EncodeToString(sum[:])
+}
+
 // hashOf mirrors the runtime ipHash: sha256("client-ip:" + ip) for IPv4
 // inputs (clientIpIdentity), sha256(seed) otherwise.
 func hashOf(seed string) string {
@@ -468,11 +427,6 @@ func hashOf(seed string) string {
 		return normalized.IPHash
 	}
 	sum := sha256.Sum256([]byte(seed))
-	return hex.EncodeToString(sum[:])
-}
-
-func hashIndexOf(index int) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("hash-%d", index)))
 	return hex.EncodeToString(sum[:])
 }
 

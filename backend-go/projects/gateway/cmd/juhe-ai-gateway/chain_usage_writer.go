@@ -1,157 +1,273 @@
 package main
 
-// gateway → PG 用量直投（T188，2026-11-09 用户裁决）：删除 gateway 文件
-// spool 与 jobs usagespooldrain，gateway 用共享 usagewriter 有界异步直写
-// usage_records。定价冻结复用 shared usagepricing 目录适配器，与 jobs 原
-// 路径同一语义。2026-11-13 BUG-0363 终审 M1（用户授权接线）：writer 装配
-// 溢出 spool——内部队列满溢时记录落盘待 jobs Drainer 回放，不再终态丢弃。
+// gateway → Redis Stream 用量直投（D-142 统计链路 Redis 流化，设计
+// docs/functions/网关统计链路Redis流化设计.md §5.1/§5.2）：删除 T188 的
+// gateway→PG Writer 装配（usageWriterDeliverer/usagewriter.Writer/溢出
+// spool/死信 spool 全部退役），改组合根装配 UsageStreamProducer（XADD
+// 500ms 超时单次）+ 1 秒容量熔断采样器（used_memory >850MB 熔断 + XTRIM
+// 折半释放 + 连续 5 秒去抖恢复）+ usageStreamDeliverer（快照收紧 + 直投）。
+// gateway 对 usage 链路零 PG 写（验收 §12#1），队列在 Redis，进程内零缓冲。
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"log/slog"
-	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/usagewriter"
 )
 
-const (
-	// gatewayUsageWriterShardCount / MaxWriteAttempts 与 jobs 原装配同值。
-	gatewayUsageWriterShardCount  = 16
-	gatewayUsageWriterMaxAttempts = 120
-	// gatewayUsageWriterCloseTimeout 是进程停机时等待 writer 排空的上限；与
-	// recorder 排空（4s）合计 <=9s，整体 shutdown 保持在 compose
-	// stop_grace_period=30s 内。
-	gatewayUsageWriterCloseTimeout = 5 * time.Second
-	// usageOverflowSpoolDirName 是 writer 溢出 spool 目录名，与 jobs 侧
-	// worker_assembly.go 同名同根（DATA_DIR 派生）。
-	usageOverflowSpoolDirName = "usage-record-overflow-spool"
-	// usageOverflowSpoolInstanceDirectory 是 gateway 溢出文件的实例子目录名
-	// （文件名仍为 `<UnixMilli>-<pid>-<uuid>.json` 同型；jobs 侧 Drainer 扫
-	// 描根目录下全部实例子目录，名字只需各进程稳定不混淆）。
-	usageOverflowSpoolInstanceDirectory = "gateway"
-	// usageDeadLetterDirName 是死信终态目录名（BUG-0367）：与溢出回放目录
-	// 分根，jobs 的 usagespooldrain 不扫描该目录。
-	usageDeadLetterDirName = "usage-record-dead-letter"
-)
-
-// gatewayUsageDeadLetterDirectory 派生死信终态目录（BUG-0367）。
-func gatewayUsageDeadLetterDirectory(dataDir string) string {
-	return filepath.Join(dataDir, usageDeadLetterDirName)
+// usageStreamRuntime 承载用量 Stream 生产面的生命周期（Redis 客户端、熔断
+// 采样器、producer）：组合根装配一次，shutdown 链统一停止。
+type usageStreamRuntime struct {
+	client   redis.UniversalClient
+	circuit  *chainUsageCircuit
+	producer *usagewriter.UsageStreamProducer
 }
 
-// gatewayUsageOverflowSpoolDirectory 派生 writer 溢出 spool 根目录：DATA_DIR
-// 下固定名，与 jobs 侧 workerUsageOverflowSpoolDirectory 同根同名。单机
-// compose（docker/single-server）gateway 与 jobs 的 data/ 是同一宿主目录，
-// 回放闭环成立。
-func gatewayUsageOverflowSpoolDirectory(dataDir string) string {
-	return filepath.Join(dataDir, usageOverflowSpoolDirName)
+// newUsageStreamRuntime 装配生产侧 Stream 面。客户端开启
+// ContextTimeoutEnabled（rediscfg 默认关闭时 go-redis 会把命令 ctx 换成
+// Background，500ms XADD / 1s 采样预算不会生效，与 oauthStateClient 同款
+// 约定）。返回 nil 仅在 Redis 客户端构造失败时发生，由调用方 fail-fast。
+func newUsageStreamRuntime(redisURL string, redisMode rediscfg.Mode, redisPassword, rootNamespace string, logger *slog.Logger) (*usageStreamRuntime, error) {
+	client, err := rediscfg.NewUniversalClient(rediscfg.Config{
+		URL:                   redisURL,
+		Mode:                  redisMode,
+		Password:              redisPassword,
+		ContextTimeoutEnabled: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	keys := usagewriter.NewUsageStreamKeys(rootNamespace)
+	circuit := newChainUsageCircuit(chainUsageCircuitConfig{
+		Client: client,
+		Keys:   keys,
+		Logger: logger,
+	})
+	producer := usagewriter.NewUsageStreamProducer(usagewriter.UsageStreamProducerConfig{
+		Client: client,
+		Keys:   keys,
+		// 熔断检查（§5.1）：used_memory >850MB 停止 XADD 并计数；1 秒采样
+		// 循环独立执行 XTRIM 释放。
+		Circuit: circuit,
+		Logger:  logger,
+	})
+	return &usageStreamRuntime{client: client, circuit: circuit, producer: producer}, nil
 }
 
-// usageWriterDeliverer 把 gatewayusage 记录转换为 usagewriter 输入并直投 PG。
-type usageWriterDeliverer struct {
-	writer *usagewriter.Writer
+// Start 启动熔断采样循环。
+func (r *usageStreamRuntime) Start() {
+	r.circuit.Start()
 }
 
-// convertUsageRecordInput 把 gatewayusage 记录交给 usagewriter。2026-11-09
-// T188 起两处是同一类型别名（gatewayusage.UsageRecordInput =
-// usagewriter.UsageRecordInput），常规路径零拷贝；只有已冻结的
-// pricingSnapshot 需要从 any 收紧为 typed CostBreakdown（writer 落库路径只
-// 识别 *CostBreakdown）。形状不匹配时保留原值，不丢记录。
-func convertUsageRecordInput(input gatewayusage.UsageRecordInput) (usagewriter.UsageRecordInput, error) {
-	converted := input
-	if converted.PricingSnapshot != nil {
-		if _, ok := converted.PricingSnapshot.(*usagewriter.CostBreakdown); !ok {
-			raw, err := json.Marshal(converted.PricingSnapshot)
-			if err == nil {
-				var breakdown usagewriter.CostBreakdown
-				if err := json.Unmarshal(raw, &breakdown); err == nil {
-					converted.PricingSnapshot = &breakdown
-				}
-			}
+// Close 停止采样循环并关闭客户端（停机排空 = 在途收尾协程完成，无队列排空）。
+func (r *usageStreamRuntime) Close() {
+	r.circuit.Stop()
+	_ = r.client.Close()
+}
+
+// usageStreamDeliverer 把归一化后的用量记录收紧快照并直投 Redis Stream
+// （D-142 设计 §5.1）：PricingSnapshot any→*CostBreakdown 收紧下沉 shared
+// （usagewriter.TightenUsageRecordPricing，两侧共用）；体量检查（256KB 剥离
+// 复测）与 XADD 失败/熔断丢弃均在 producer 内承接并计数。
+type usageStreamDeliverer struct {
+	producer *usagewriter.UsageStreamProducer
+}
+
+// Persist 实现 usageRecordDeliverer。统计允许丢失语义：producer 内任何失败
+// 只丢弃计数，不向收尾路径返回业务错误（error 恒 nil）。
+func (d usageStreamDeliverer) Persist(ctx gatewayusage.Ctx, input gatewayusage.UsageRecordInput) error {
+	tightened, err := usagewriter.TightenUsageRecordPricing(input)
+	if err != nil {
+		// 收紧失败保留原值（TightenUsageRecordPricing 语义，error 恒 nil）；
+		// 此分支按现行契约不可达，防御保留为投递失败计数。
+		return d.producer.Deliver(ctx, input)
+	}
+	return d.producer.Deliver(ctx, tightened)
+}
+
+// ---------------------------------------------------------------------------
+// 容量熔断采样器（D-142 设计 §5.1）
+// ---------------------------------------------------------------------------
+
+// chainUsageCircuitConfig 是熔断采样器构造输入。
+type chainUsageCircuitConfig struct {
+	Client redis.UniversalClient
+	Keys   usagewriter.UsageStreamKeys
+	// MaxLen 是 XADD MAXLEN ~ 取值（XTRIM 折半目标 min(MaxLen/2, XLEN/2)）；
+	// ≤0 回落 usagewriter.UsageStreamMaxLen，超过硬上限截到
+	// UsageStreamMaxLenHardCap。
+	MaxLen int
+	Logger *slog.Logger
+	// Interval 注入采样周期（测试确定性；零值回落 1s）。
+	Interval time.Duration
+}
+
+// chainUsageCircuit implements usagewriter.UsageStreamCircuit（§5.1）：独立
+// 1 秒后台采样循环（非请求路径触发）采样 INFO memory used_memory 与 Stream
+// XLEN/MEMORY USAGE。
+//
+//   - used_memory > 850MB 即熔断：①收尾路径 XADD 前经 Tripped() 丢弃计数
+//     （producer 承接）；②本次采样 >850MB 即执行 XTRIM MAXLEN ~
+//     min(MaxLen/2, XLEN/2)（裁剪判据与熔断判据统一为单次采样值，无观察期
+//     免裁，折半目标闭合低条数高字节反例，多轮累计折半对数轮次释放内存）；
+//   - 恢复条件：used_memory 连续 5 秒 <850MB（去抖；期间任何一次超限清零
+//     连续计数并照常 XTRIM）；
+//   - XLEN 折半至极小（<100 条）仍超限 = 主因运行态键域，熔断持续，诊断
+//     三元组（XLEN/Stream MEMORY USAGE/used_memory）随 Error 日志输出。
+type chainUsageCircuit struct {
+	client   redis.UniversalClient
+	keys     usagewriter.UsageStreamKeys
+	maxlen   int
+	logger   *slog.Logger
+	interval time.Duration
+
+	// tripped 熔断态（原子读：XADD 前置检查在请求收尾协程）。
+	tripped atomic.Bool
+	// consecutiveOK 是 <850MB 连续采样计数（去抖恢复）。
+	consecutiveOK int
+
+	stop     chan struct{}
+	done     chan struct{}
+	stopOnce sync.Once
+}
+
+func newChainUsageCircuit(config chainUsageCircuitConfig) *chainUsageCircuit {
+	maxlen := config.MaxLen
+	if maxlen <= 0 {
+		maxlen = usagewriter.UsageStreamMaxLen
+	}
+	if maxlen > usagewriter.UsageStreamMaxLenHardCap {
+		maxlen = usagewriter.UsageStreamMaxLenHardCap
+	}
+	logger := config.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	interval := config.Interval
+	if interval <= 0 {
+		interval = usagewriter.UsageCircuitSampleInterval
+	}
+	return &chainUsageCircuit{
+		client:   config.Client,
+		keys:     config.Keys,
+		maxlen:   maxlen,
+		logger:   logger,
+		interval: interval,
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+}
+
+// Tripped implements usagewriter.UsageStreamCircuit。
+func (c *chainUsageCircuit) Tripped() bool {
+	return c.tripped.Load()
+}
+
+// Start 启动采样循环（组合根 shutdown 链负责 Stop）。
+func (c *chainUsageCircuit) Start() {
+	go c.run()
+}
+
+// Stop 停止采样循环。
+func (c *chainUsageCircuit) Stop() {
+	c.stopOnce.Do(func() { close(c.stop) })
+	<-c.done
+}
+
+func (c *chainUsageCircuit) run() {
+	defer close(c.done)
+	ticker := time.NewTicker(c.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.stop:
+			return
+		case <-ticker.C:
+			c.sample()
 		}
 	}
-	return converted, nil
 }
 
-// Persist 实现 usageRecordDeliverer。
-func (d usageWriterDeliverer) Persist(ctx gatewayusage.Ctx, input gatewayusage.UsageRecordInput) error {
-	converted, err := convertUsageRecordInput(input)
+// sample 执行一轮采样（§5.1）：读 used_memory → 超限熔断 + XTRIM 折半 /
+// 未超限去抖恢复 / 700MB 先兆 Warn。
+func (c *chainUsageCircuit) sample() {
+	ctx, cancel := context.WithTimeout(context.Background(), c.interval)
+	info, err := c.client.Info(ctx, "memory").Result()
+	cancel()
 	if err != nil {
-		return err
+		// 采样失败不熔断（Redis 不可达时 XADD 自身快速失败丢弃，§5.2），
+		// 采样告警对齐熔断 Error 节流；恢复需连续有效采样，失败清零连续计数。
+		if c.tripped.Load() {
+			c.consecutiveOK = 0
+		}
+		c.logger.Warn("usage Stream 容量采样失败",
+			"event", "gateway_usage_circuit_sample_failed",
+			"error", err.Error())
+		return
 	}
-	return d.writer.Enqueue(ctx, converted)
-}
-
-// newUsageWriterDeliverer 构造生产直投器；db 为 usage 库句柄，businessDB
-// 供定价目录读取，dataDir 是 DATA_DIR 解析结果（溢出 spool 根目录派生）。
-// 调用方负责把返回的 close 注册到 shutdown 链。
-func newUsageWriterDeliverer(db, businessDB *sql.DB, dataDir string) (usageRecordDeliverer, func()) {
-	if db == nil {
-		return nil, func() {}
+	usedMemory := usagewriter.ParseRedisUsedMemory(info)
+	if usedMemory < 0 {
+		return
 	}
-	store := usagewriter.NewPostgresShardStore(usagewriter.PostgresShardStoreConfig{
-		DB:         db,
-		ShardCount: gatewayUsageWriterShardCount,
-		BusinessDB: businessDB,
-	})
-	// 溢出 spool（BUG-0363 终审 M1，2026-11-13 用户授权接线）：writer 内部
-	// 队列满溢时记录原子落盘 <DATA_DIR>/usage-record-overflow-spool/gateway/
-	// 而非终态丢弃；溢出记录在 Enqueue 内已 NormalizeUsageRecordInput（稳定
-	// id/createdAt），jobs usagespooldrain.Drainer 扫描同一 DATA_DIR 根下全
-	// 部实例子目录（含 gateway/）幂等回放 EnqueueDurable（ON CONFLICT DO
-	// NOTHING），格式与 jobs 侧同构。
-	//   - 单机 compose：gateway 与 jobs 的 data/ 是同一宿主目录
-	//     （./data/app/data，compose.yml 两服务同挂载），回放闭环。
-	//   - 多节点/不同源形态（如 docker/cluster 各节点本地盘）：gateway 溢出
-	//     文件滞留本节点不丢（temp+rename 原子落盘、文件名含 pid/uuid 不互
-	//     覆），但 jobs 扫描不到；可手工把 gateway/ 子目录复制到 jobs 可见的
-	//     同根 usage-record-overflow-spool/ 下等待回放，或按文件内记录直接
-	//     手工入库——文件持久在盘，无自动清理，不处理只占磁盘。
-	// Persist 失败不丢记录：writer 按 T207-C2 语义强制回队延迟重试；目录
-	// 恒非空（DATA_DIR 派生），恒接线，无 env/开关。
-	overflowSpool := usagewriter.NewFileOverflowSpool(gatewayUsageOverflowSpoolDirectory(dataDir))
-	overflowSpool.InstanceDirectory = usageOverflowSpoolInstanceDirectory
-	// 死信终态目录（BUG-0367）：与溢出回放目录分根，jobs Drainer 不扫描；
-	// 耗尽重试/写计划期非法记录落盘后由人工处置，不再回灌队列。
-	deadLetterSpool := usagewriter.NewFileDeadLetterSpool(gatewayUsageDeadLetterDirectory(dataDir))
-	deadLetterSpool.InstanceDirectory = usageOverflowSpoolInstanceDirectory
-	writer := usagewriter.NewWriter(usagewriter.Config{
-		ShardCount:       gatewayUsageWriterShardCount,
-		FreezePricing:    true,
-		MaxWriteAttempts: gatewayUsageWriterMaxAttempts,
-	}, store, nil,
-		usagewriter.WithLogger(usageWriterLogger{inner: slog.Default()}),
-		usagewriter.WithCatalog(usagepricing.NewCatalog(businessDB)),
-		usagewriter.WithOverflowSpool(overflowSpool),
-		usagewriter.WithDeadLetterSpool(deadLetterSpool))
-	writer.Start()
-	return usageWriterDeliverer{writer: writer}, func() {
-		// 停机排空必须有界：DB 黑洞时 writer 内部的 flush goroutine 可能仍
-		// 卡在一次查询上，Close 只等到超时即返回，进程随后退出（compose
-		// stop_grace_period 30s 内完成）。不使用 Background 无限等待。
-		// 停机收尾与 jobs 侧对齐：FileOverflowSpool 无状态（每次 Persist 原
-		// 子 temp+rename，无需 flush/close）；writer.Close 的有界排空只覆盖
-		// 内存队列，已落盘文件由 jobs Drainer 在其运行节拍内回放，gateway
-		// 无本地消费面（与 jobs「溢出文件留待下次启动消费」同语义）。
-		closeCtx, cancel := context.WithTimeout(context.Background(), gatewayUsageWriterCloseTimeout)
-		defer cancel()
-		writer.Close(closeCtx)
+	if usedMemory > usagewriter.UsageCircuitUsedMemoryLimit {
+		c.trip(usedMemory)
+		return
+	}
+	if c.tripped.Load() {
+		c.consecutiveOK++
+		if c.consecutiveOK >= usagewriter.UsageCircuitResumeSeconds {
+			c.tripped.Store(false)
+			c.consecutiveOK = 0
+			c.logger.Info("usage Stream 容量熔断恢复",
+				"event", "gateway_usage_circuit_resumed",
+				"usedMemoryBytes", usedMemory)
+		}
+		return
+	}
+	c.consecutiveOK = 0
+	if usedMemory > usagewriter.UsageCircuitWarnMemory {
+		c.logger.Warn("Redis used_memory 超过 700MB 先兆线",
+			"event", "gateway_usage_circuit_warn",
+			"usedMemoryBytes", usedMemory)
 	}
 }
 
-type usageWriterLogger struct {
-	inner *slog.Logger
-}
-
-func (l usageWriterLogger) Warn(msg string, fields map[string]any) {
-	l.inner.Warn(msg, fieldsArgs(fields)...)
-}
-
-func (l usageWriterLogger) Error(msg string, fields map[string]any) {
-	l.inner.Error(msg, fieldsArgs(fields)...)
+// trip 熔断分支：置位 + XTRIM 折半（min(MaxLen/2, XLEN/2)）+ Error 采样
+// 日志携带诊断三元组。XTRIM 使用独立超时预算（不被 INFO 耗时挤占）。
+func (c *chainUsageCircuit) trip(usedMemory int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.interval)
+	defer cancel()
+	wasTripped := c.tripped.Swap(true)
+	c.consecutiveOK = 0
+	xlen, xlenErr := c.client.XLen(ctx, c.keys.Stream).Result()
+	streamMemory, memErr := c.client.MemoryUsage(ctx, c.keys.Stream).Result()
+	// XTRIM 折半目标 = min(MaxLen/2, XLEN/2)（§5.1；XLEN 读取失败时按
+	// MaxLen/2 裁剪，Redis 对超长 MAXLEN ~ 为空操作，不破坏正确性）。
+	target := int64(c.maxlen / 2)
+	if xlenErr == nil && xlen/2 > 0 && xlen/2 < target {
+		target = xlen / 2
+	}
+	if trimErr := c.client.XTrimMaxLenApprox(ctx, c.keys.Stream, target, 0).Err(); trimErr != nil {
+		c.logger.Warn("usage Stream XTRIM 释放失败",
+			"event", "gateway_usage_circuit_trim_failed",
+			"error", trimErr.Error())
+	}
+	c.logger.Error("Redis used_memory 超过 850MB 熔断线，XADD 停止并折半裁剪 Stream",
+		"event", "gateway_usage_circuit_open",
+		"usedMemoryBytes", usedMemory,
+		"streamXLen", xlen,
+		"streamMemoryBytes", streamMemory,
+		"streamMemoryReadFailed", memErr != nil,
+		"trimTarget", target,
+		// XLEN 已折半至极小仍超限 = 主因运行态键域（XTRIM 无能为力，人工
+		// 介入，§5.1 熔断④/§10）。
+		"lowXLenSuspectRuntimeKeys", xlenErr == nil && xlen < 100,
+		"alreadyTripped", wasTripped)
 }

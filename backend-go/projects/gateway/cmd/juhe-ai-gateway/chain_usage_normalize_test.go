@@ -1,8 +1,8 @@
 package main
 
-// 用量交接链（E2E-FINDING #1 修复）单元层验证：spooledUsageRecorder 入口
-// 归一化让 spool 落盘记录携带稳定 id/createdAt（jobs usagespooldrain
-// parseSpoolRecord 的前置契约），ID 工厂产出 shard 格式 id。
+// 用量交接链（E2E-FINDING #1 修复）单元层验证：directUsageRecorder 入口
+// 归一化让投递记录携带稳定 id/createdAt（消费侧 BuildWritePlan 幂等键的
+// 前置契约），ID 工厂产出 shard 格式 id。
 
 import (
 	"encoding/json"
@@ -78,7 +78,7 @@ func TestUsageShardRecordIDFactory生成Shard格式稳定Id(t *testing.T) {
 func TestSpooledUsageRecorder补齐Spool记录稳定Id(t *testing.T) {
 	dir := t.TempDir()
 	spool := newUsageSpool(dir, gatewaypreauth.SystemClock{}, newTestSlogLogger(), usageSpoolCapacity{})
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 8, Logger: newTestSlogLogger()}, spool)
+	recorder := newDirectUsageRecorder(usageBridgeConfig{Logger: newTestSlogLogger()}, spool)
 
 	输入 := []gatewayusage.UsageRecordInput{
 		{TraceID: "trace-1", TrafficSource: "gateway", Success: true},
@@ -89,7 +89,6 @@ func TestSpooledUsageRecorder补齐Spool记录稳定Id(t *testing.T) {
 			t.Fatalf("第 %d 条记录入队 = %v，期望 nil", index, err)
 		}
 	}
-	recorder.Close()
 
 	entries, err := os.ReadDir(filepath.Join(dir, "gateway-chain"))
 	if err != nil || len(entries) != len(输入) {
@@ -129,14 +128,13 @@ func TestSpooledUsageRecorder补齐Spool记录稳定Id(t *testing.T) {
 func TestSpooledUsageRecorder归一化失败静默丢弃不落盘(t *testing.T) {
 	dir := t.TempDir()
 	spool := newUsageSpool(dir, gatewaypreauth.SystemClock{}, newTestSlogLogger(), usageSpoolCapacity{})
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 8, Logger: newTestSlogLogger()}, spool)
+	recorder := newDirectUsageRecorder(usageBridgeConfig{Logger: newTestSlogLogger()}, spool)
 
 	if err := recorder.EnqueueUsageRecord(t.Context(), gatewayusage.UsageRecordInput{
 		TraceID: "trace-bad", TrafficSource: "gateway", CreatedAt: "not-a-time",
 	}); err != nil {
 		t.Fatalf("归一化失败应返回 nil（调用方无感），实际 = %v", err)
 	}
-	recorder.Close()
 
 	entries, err := os.ReadDir(filepath.Join(dir, "gateway-chain"))
 	if err == nil && len(entries) > 0 {

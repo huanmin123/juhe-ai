@@ -2,12 +2,15 @@ package main
 
 // G20 phase-2 composition-root adapter: the gateway usage persistence bridge.
 //
-//   - gatewayusage.UsageRecorder: the usage-record delivery entry. 2026-11-09
-//     T188/T189：生产投递面为 gateway 直投 PG——共享 usagewriter（
-//     backend-go/shared/platform/usagewriter）经 usageWriterDeliverer 入队，
-//     有界异步缓冲沿用 Node record-queue.service.ts 的本地路径语义（enqueue
-//     不阻塞、失败计数 + 采样告警）。文件 spool、溢出补偿与回放均已删除；
-//     FinalizationDispatch 管线只保留有界队列 + UsageRecorder。
+//   - gatewayusage.UsageRecorder: the usage-record delivery entry.
+//     2026-11-09 T188 直投 PG；2026-12-26 D-142 统计链路 Redis 流化改
+//     **收尾协程内同步直投 Redis Stream**（设计
+//     docs/functions/网关统计链路Redis流化设计.md §4/§5.2）：无本地缓冲/
+//     队列，Normalize → 定价冻结（§5.2 适配器）→ deliverer（生产为
+//     usageStreamDeliverer：快照收紧 + XADD 500ms 超时单次）。统计允许丢
+//     失语义：归一化失败/投递失败丢弃计数 + 采样告警，不反压请求。
+//     spooledUsageRecorder（4096 缓冲 + drain goroutine + 溢出直投）与
+//     FinalizationDispatch 队列管线已随直投定案退役。
 //   - gatewaydispatch.AttemptAuditSink: the attempt-level audit surface
 //     (audit/capture.service.ts startAttempt / completeAttempt /
 //     recordFailedDispatchAttempt) delegated onto the gatewayusage
@@ -20,7 +23,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,17 +32,20 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayresponse"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/usagewriter"
 )
 
-// usageBridgeConfig carries the bridge budgets (Node record-queue.service.ts
-// defaults).
+// usageBridgeConfig carries the recorder wiring（Node record-queue.service.ts
+// 语义在直投形态下收敛为归一化 + 冻结 + 投递端口）。
 type usageBridgeConfig struct {
-	// BufferCapacity mirrors the local record queue depth.
-	BufferCapacity int
 	// Logger 接收投递告警（nil 时回落 slog.Default()）。
 	Logger *slog.Logger
+	// Freeze 是收尾时点定价冻结适配器（D-142 设计 §5.2，实现
+	// usagewriter.CatalogPricing；与收尾解析 catalog 共享同一 resolver 与
+	// 进程内目录行缓存，零独立回源）。nil = 不冻结（测试直投替身，记录按
+	// 既有行为不携带快照）。
+	Freeze usagewriter.CatalogPricing
 }
 
 // slogLogger adapts *slog.Logger to the gatewayusage.Logger port.
@@ -62,15 +67,18 @@ func fieldsArgs(fields map[string]any) []any {
 	return args
 }
 
-// usageRecordDeliverer 是用量记录的持久投递端口。生产实现是网关直投 PG
-// （usageWriterDeliverer → usagewriter.Enqueue）；测试可注入捕获替身。
+// usageRecordDeliverer 是用量记录的持久投递端口。生产实现是 Redis Stream
+// 直投（usageStreamDeliverer → 快照收紧 + XADD，D-142 设计 §5.1/§5.2）；
+// 测试可注入捕获替身。
 type usageRecordDeliverer interface {
 	Persist(ctx gatewayusage.Ctx, input gatewayusage.UsageRecordInput) error
 }
 
-// spooledUsageRecorder implements gatewayusage.UsageRecorder: bounded async
-// buffer → deliverer（生产为 PG 直投，测试可注入捕获替身）。
-type spooledUsageRecorder struct {
+// directUsageRecorder implements gatewayusage.UsageRecorder：收尾协程内同步
+// 直投（D-142 设计 §4/§5.2 定案，无本地缓冲/队列）。序列：Normalize →
+// 定价冻结（§5.2 适配器）→ deliverer.Persist（生产为 XADD 500ms 超时单次）。
+// 统计允许丢失：归一化失败/投递面缺失丢弃计数 + 采样告警，不反压请求。
+type directUsageRecorder struct {
 	config    usageBridgeConfig
 	deliverer usageRecordDeliverer
 	logger    *slog.Logger
@@ -78,50 +86,34 @@ type spooledUsageRecorder struct {
 	clock     gatewayusage.Clock
 	idFactory gatewayusage.UsageRecordIDFactory
 
-	mu       sync.Mutex
-	buffered chan gatewayusage.UsageRecordInput
-	dropped  int64
-	failed   int64
-	closed   bool
-	wg       sync.WaitGroup
+	dropped int64
 }
 
-func newSpooledUsageRecorder(config usageBridgeConfig, deliverer usageRecordDeliverer) *spooledUsageRecorder {
-	capacity := config.BufferCapacity
-	if capacity <= 0 {
-		capacity = 4096
-	}
+func newDirectUsageRecorder(config usageBridgeConfig, deliverer usageRecordDeliverer) *directUsageRecorder {
 	logger := config.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	recorder := &spooledUsageRecorder{
+	return &directUsageRecorder{
 		config:    config,
 		deliverer: deliverer,
 		logger:    logger,
 		clock:     gatewayusage.SystemClock{},
 		idFactory: usageShardRecordIDFactory{now: time.Now},
-		buffered:  make(chan gatewayusage.UsageRecordInput, capacity),
 	}
-	recorder.wg.Add(1)
-	go recorder.drain()
-	return recorder
 }
 
 // EnqueueUsageRecord implements gatewayusage.UsageRecorder. Node never
-// surfaces enqueue failures to callers on the local path: overflow falls to
-// the deliverer and only persistent failure counts + logs.
+// surfaces enqueue failures to callers on the local path: any failure counts
+// + sampled-warns and the request path continues（统计允许丢失语义）。
 //
 // 入口第一步先做记录归一化（Node record-queue.service.ts enqueueUsageRecord
-// 语义）：补齐稳定 id 与 RFC3339 createdAt；直投 PG 的稳定 id 是
-// usage_records 幂等键（ON CONFLICT(created_at, id) DO NOTHING）。
-func (r *spooledUsageRecorder) EnqueueUsageRecord(ctx gatewayusage.Ctx, input gatewayusage.UsageRecordInput) error {
+// 语义）：补齐稳定 id 与 RFC3339 createdAt；稳定 id 是 usage_records 幂等键
+// （ON CONFLICT(created_at, id) DO NOTHING）。
+func (r *directUsageRecorder) EnqueueUsageRecord(ctx gatewayusage.Ctx, input gatewayusage.UsageRecordInput) error {
 	normalized, err := gatewayusage.NormalizeUsageRecordInput(input, r.clock, r.idFactory)
 	if err != nil {
-		r.mu.Lock()
-		r.failed++
-		failed := r.failed
-		r.mu.Unlock()
+		failed := atomic.AddInt64(&r.dropped, 1)
 		if failed <= 10 || failed%100 == 0 {
 			r.logger.Warn("usage 记录归一化失败，无法持久投递，已丢弃",
 				"event", "usage_record_normalize_failed",
@@ -133,76 +125,39 @@ func (r *spooledUsageRecorder) EnqueueUsageRecord(ctx gatewayusage.Ctx, input ga
 		return nil
 	}
 	input = normalized
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
-		return r.persistOverflow(ctx, input)
+	if r.config.Freeze != nil {
+		// 定价冻结（D-142 设计 §5.2）：收尾时点经适配器产出完整
+		// *CostBreakdown 快照（writer 侧 FreezePricing 退役后由本处承接，
+		// FreezeUsageRecordPricingFacts 语义逐字保留——已冻结快照不重解释、
+		// catalog_error 走 cost 0 + fallback 快照完整路径）。目录访问由解析
+		// 链路统一取数（共享 resolver 行缓存），冻结不新增目录查询。
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		input = usagewriter.FreezeUsageRecordPricingFacts(context.WithoutCancel(baseCtx), input, r.config.Freeze)
 	}
-	select {
-	case r.buffered <- input:
-		r.mu.Unlock()
-		return nil
-	default:
-		r.mu.Unlock()
-	}
-	return r.persistOverflow(ctx, input)
-}
-
-// persistOverflow mirrors persistUsageRecordForQueueOverflow: deliverer 接管
-// recorder 缓冲区满时溢出的记录（生产 PG writer 的 Enqueue 自身按队列满
-// 语义计数/丢弃，测试的 spool 替身直接落盘）。
-func (r *spooledUsageRecorder) persistOverflow(ctx gatewayusage.Ctx, input gatewayusage.UsageRecordInput) error {
 	if r.deliverer == nil {
-		r.mu.Lock()
-		r.dropped++
-		r.mu.Unlock()
-		return nil
-	}
-	// 用量记录是计费事实：客户端断连/请求 ctx 超时不能取消落库（旧文件 spool
-	// 写盘本就不看 ctx）。保留 ctx 值但解除取消与 deadline；目录查询自身有
-	// 超时（usagepricing.lookup），不会无限阻塞。
-	persistCtx := context.Background()
-	if ctx != nil {
-		persistCtx = context.WithoutCancel(ctx)
-	}
-	return r.deliverer.Persist(persistCtx, input)
-}
-
-// drain is the delivery worker.
-func (r *spooledUsageRecorder) drain() {
-	defer safego.Recover("juheai.chain_usage.drain")
-	defer r.wg.Done()
-	for input := range r.buffered {
-		r.deliver(input)
-	}
-}
-
-// deliver hands one record to the deliverer（生产为 PG 直投 writer）。
-//
-// BUG-0175 D-72 告警面：投递端口未装配或投递失败意味着该记录没有到达任何
-// 持久投递面，除计数外按采样告警（前 10 条逐条、之后每 100 条一条，对齐
-// Node droppedLogSampleLimit 采样），不允许静默丢弃。
-func (r *spooledUsageRecorder) deliver(input gatewayusage.UsageRecordInput) {
-	if r.deliverer == nil {
-		r.mu.Lock()
-		r.dropped++
-		dropped := r.dropped
-		r.mu.Unlock()
-		if dropped <= 10 || dropped%100 == 0 {
+		failed := atomic.AddInt64(&r.dropped, 1)
+		if failed <= 10 || failed%100 == 0 {
 			r.logger.Warn("usage 投递端口未装配，用量记录无法持久投递，已丢弃",
 				"event", "usage_record_delivery_unavailable",
 				"usageRecordId", input.ID,
 				"traceId", input.TraceID,
 				"trafficSource", input.TrafficSource,
-				"droppedCount", dropped)
+				"droppedCount", failed)
 		}
-		return
+		return nil
 	}
-	if err := r.deliverer.Persist(context.Background(), input); err != nil {
-		r.mu.Lock()
-		r.failed++
-		failed := r.failed
-		r.mu.Unlock()
+	// 用量记录是计费事实：客户端断连/请求 ctx 超时不能取消投递（XADD 预算
+	// 由 deliverer/producer 自身 500ms 超时兜底，§5.1）。保留 ctx 值但解除
+	// 取消与 deadline。
+	persistCtx := context.Background()
+	if ctx != nil {
+		persistCtx = context.WithoutCancel(ctx)
+	}
+	if err := r.deliverer.Persist(persistCtx, input); err != nil {
+		failed := atomic.AddInt64(&r.dropped, 1)
 		if failed <= 10 || failed%100 == 0 {
 			r.logger.Error("usage 记录投递失败，未持久化",
 				"event", "usage_record_delivery_failed",
@@ -213,40 +168,7 @@ func (r *spooledUsageRecorder) deliver(input gatewayusage.UsageRecordInput) {
 				"error", err.Error())
 		}
 	}
-}
-
-// usageRecorderCloseTimeout 是停机排空缓冲的硬上限（gateway 停机总预算
-// 30s：HTTP 排空最坏 20s + usage 排空 <=9s）：投递侧可能因目录查询
-// 超时（每键 5s）而变慢，不能让 chain shutdown 无限等待；超时后未排空的记录
-// 随进程退出丢弃（直投语义已知取舍），但停机流程必须可预期完成。
-const usageRecorderCloseTimeout = 4 * time.Second
-
-// usageFinalizationDrainTimeoutMs 是停机时等待 usage 收尾队列空闲的上限：
-// 必须在 recorder.Close() 之前排空，否则关闭后到达的 finalization 任务会走
-// persistOverflow 直投，写入落在停机流程之后（W55 的根因）。
-const usageFinalizationDrainTimeoutMs = 2000
-
-// Close stops accepting records and drains the buffer (有界等待).
-func (r *spooledUsageRecorder) Close() {
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
-		return
-	}
-	r.closed = true
-	close(r.buffered)
-	r.mu.Unlock()
-	done := make(chan struct{})
-	go func() {
-		r.wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(usageRecorderCloseTimeout):
-		r.logger.Error("usage recorder 停机排空超时，未投递记录随进程退出丢弃",
-			"event", "usage_record_shutdown_drain_timeout")
-	}
+	return nil
 }
 
 // chainAttemptAuditSink implements gatewaydispatch.AttemptAuditSink by
@@ -386,8 +308,7 @@ type chainFinalizationUsage struct {
 	securityPolicyApplied bool
 	piiHits               map[string]int
 	// enqueueFailures 统计 EnqueueUsageRecord 失败次数并驱动采样告警（前 10
-	// 条逐条、之后每 100 条一条，对齐本文件 spooledUsageRecorder 既有采样
-	// 模式）。方法为指针接收者：值接收者会在每次接口调用时复制接收者，计数
+	// 条逐条、之后每 100 条一条，对齐 directUsageRecorder 既有采样模式）。方法为指针接收者：值接收者会在每次接口调用时复制接收者，计数
 	// 从 0 加到 1 即随副本丢弃，采样永不生效。本结构体由 chain_v1.go 每请求
 	// 构造，计数本体因此上移为 gatewayChain 的长生命周期字段
 	// （finalizationEnqueueFailures），构造点以指针挂载共享计数，采样跨请求
@@ -505,7 +426,7 @@ func finalizationUsageSemanticOf(account gatewayresponse.AccountView) string {
 // （internal/gatewayusage/service.go:508-515，包内未导出）与 Node records.ts
 // usageRecordSnapshot：账号探针流量（account_health_check /
 // runtime_recovery_probe / cooldown_retest）不落快照。64KB 截断不在此处做：
-// 直投 recorder 的入口（spooledUsageRecorder.EnqueueUsageRecord）第一步即走
+// 直投 recorder 的入口（directUsageRecorder.EnqueueUsageRecord）第一步即走
 // NormalizeUsageRecordInput → BoundUsageRecordSnapshot（chain_usage.go:123 →
 // internal/gatewayusage/records.go:143-144），与本函数产出同链生效。
 func chainUsageRecordSnapshot(trafficSource string, snapshot any) any {

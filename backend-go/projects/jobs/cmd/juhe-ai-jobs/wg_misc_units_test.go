@@ -87,14 +87,9 @@ func TestSpeedFirstProbeFuncTaskFailure(t *testing.T) {
 	}
 }
 
-// TestSlogWriterLoggerAndEnqueuer 覆盖 usagewriter 日志适配器与
-// retention 队列投递适配器。
-func TestSlogWriterLoggerAndEnqueuer(t *testing.T) {
-	// slogWriterLogger（usagewriter 适配器）两个级别不 panic 即可。
-	logger := slogWriterLogger{logger: assemblyTestLogger()}
-	logger.Warn("wg_warn", map[string]any{"k": "v"})
-	logger.Error("wg_error", map[string]any{"k": "v"})
-
+// TestRecordMaintenanceQueueEnqueuer 覆盖 retention 队列投递适配器
+// （slogWriterLogger 随 D-142 Writer 退役删除）。
+func TestRecordMaintenanceQueueEnqueuer(t *testing.T) {
 	queue := newRecordMaintenanceQueue(queueLimits{MaxItems: 10, MaxBytes: 64 * 1024})
 	enqueuer := &queueEnqueuer{queue: queue}
 	if result := enqueuer.Enqueue(context.Background(), wgMaintenanceJob("api_key_related_cleanup", "x")); !result.Queued {

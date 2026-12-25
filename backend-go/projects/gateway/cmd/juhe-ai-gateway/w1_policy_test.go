@@ -313,13 +313,12 @@ func TestW1AccountsSecretHelpers(t *testing.T) {
 
 func TestW1SpooledUsageRecorderDropAndOverflow(t *testing.T) {
 	// nil spool：入队即走 drain → deliver → dropped 计数与告警。
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 4}, nil)
+	recorder := newDirectUsageRecorder(usageBridgeConfig{}, nil)
 	for index := 0; index < 3; index++ {
 		if err := recorder.EnqueueUsageRecord(gatewayusage.Ctx(context.Background()), gatewayusage.UsageRecordInput{TraceID: "t", ID: "u"}); err != nil {
 			t.Fatalf("enqueue %d: %v", index, err)
 		}
 	}
-	recorder.Close()
 	if recorder.dropped != 3 {
 		t.Fatalf("dropped = %d，want 3", recorder.dropped)
 	}
@@ -331,7 +330,6 @@ func TestW1SpooledUsageRecorderDropAndOverflow(t *testing.T) {
 		t.Fatalf("closed dropped = %d，want 4", recorder.dropped)
 	}
 	// 二次 Close 幂等。
-	recorder.Close()
 }
 
 func TestW1FinalizationUsageCompletedAttempt(t *testing.T) {

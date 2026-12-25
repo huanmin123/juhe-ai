@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -21,13 +20,12 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsverify"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/taskruns"
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/usagespooldrain"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/usagestream"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/proberepo"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/crossprocessstate"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/supervisor"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/usagewriter"
 	"github.com/redis/go-redis/v9"
 )
@@ -57,12 +55,16 @@ type workerAssembly struct {
 	aggregator      *statsagg.Aggregator
 	windows         *statsagg.WindowRefresher
 	accountOpsStore *accountops.Store
-	writer          *usagewriter.Writer
-	// usageOverflowReplay 是 writer 溢出 spool 的回放 drain（统计链路排查
-	// B②：队列满时记录先落盘溢出 spool，再由本 drain 幂等回放入队；未消费
-	// 文件的队头水位并入 ingestgate 多源积压）。2026-11-09 T188 起 gateway
-	// 用量记录直投 PG，本 drain 只服务 jobs 自身 writer 的溢出补偿。
-	usageOverflowReplay *usagespooldrain.Drainer
+	// usageStream 是 usage-events Stream 消费组件（D-142：gateway 直投 XADD，
+	// jobs 消费落库；队列在 Redis，进程内零缓冲）。
+	usageStream *usagestream.Consumer
+	// usageStreamThrottle 是账户行副作用延迟补写节流（§7；独立 500ms 补写
+	// ticker，不依赖消费循环）。
+	usageStreamThrottle *usagewriter.SideEffectWritebackThrottle
+	// usageStreamProducer 是探针用量的 XADD 投递面（§5.4）。
+	usageStreamProducer *usagewriter.UsageStreamProducer
+	// probeUsageCircuit 是探针 XADD 的只读容量熔断采样器（不执行 XTRIM）。
+	probeUsageCircuit *probeUsageCircuit
 	// upstreamClientVersionRefresh 是 upstream-client-version-refresh 的单轮
 	// 刷新入口（wireVersionTrackingFamily 装配期赋值）；nil = 家族未接线
 	//（登记 disabled），消费方必须 nil 安全跳过。
@@ -230,7 +232,10 @@ func (a *workerAssembly) wireFamilies(ctx context.Context) error {
 	if err := a.wireAccountOpsFamily(ctx); err != nil {
 		return err
 	}
-	if err := a.wireUsageWriterFamily(ctx); err != nil {
+	if err := a.wireUsageStreamFamily(); err != nil {
+		return err
+	}
+	if err := a.wireIPPolicyHitsFamily(); err != nil {
 		return err
 	}
 	if err := a.wireBalanceDetectFamily(ctx); err != nil {
@@ -747,114 +752,12 @@ func logScheduleStatusSync(logger *slog.Logger, event, activeMsg, idleMsg string
 	logger.Debug(idleMsg, fields...)
 }
 
-// usageWriterMaxWriteAttempts 是生产装配的写入重试上限（统计链路排查
-// B③/poison-pill：默认 0 = 无限重试，任一坏记录会让队头批次无限占用队列
-// 并让统计门控持续失败）。取 120 ≈ 固定 1s 重试下 2 分钟：容忍常规 PG 重
-// 启/抖动，坏记录批次在约 2 分钟后转死信终态（error 日志 +
-// deadLetterCount 计数），后续批次继续推进不阻塞。代价权衡：PG 中断超过
-// 2 分钟时队头批次记录转死信丢弃（error 留痕），优于无限堆积。
-const usageWriterMaxWriteAttempts = 120
-
-// usageWriterShardCount 是 usage 记录 ID/逻辑分片路由基数（原
-// JUHE_AI_USAGE_SHARD_COUNT 的常量收编，对齐 Node runtimeConfig.usageShardCount
-// 默认 16）。PG 唯一形态下仍被写计划消费：BuildWritePlan 经
-// UsageRecordShardKeyForPostgres 把分片路由写进批分组键与记录 ID，基数变更
-// 会让新旧 ID 路由不一致，故收编为常量不再暴露 env。
-const usageWriterShardCount = 16
-
-// usageOverflowSpoolDirName 是 writer 溢出 spool 目录名（jobs 进程私有；
-// 2026-11-09 T188 起 gateway 用量记录直投 PG，不再有 gateway 侧同名交接目录）。
-const usageOverflowSpoolDirName = "usage-record-overflow-spool"
-
-// workerUsageOverflowSpoolDirectory 派生 writer 溢出 spool 目录：DATA_DIR
-// 下固定名（D1：溢出 spool 是 jobs 进程私有目录，无需与 gateway 对齐）。
-func workerUsageOverflowSpoolDirectory(config workerConfig) string {
-	return filepath.Join(config.DataDir, usageOverflowSpoolDirName)
-}
-
-// usageDeadLetterDirName 是死信终态目录名（BUG-0367）：必须与溢出 spool
-// 分根——usagespooldrain 只扫描溢出目录，死信落回放目录会形成
-// 「死信→回放→再失败」无限环。
-const usageDeadLetterDirName = "usage-record-dead-letter"
-
-// workerUsageDeadLetterDirectory 派生死信终态目录（BUG-0367）。
-func workerUsageDeadLetterDirectory(config workerConfig) string {
-	return filepath.Join(config.DataDir, usageDeadLetterDirName)
-}
-
-// wireUsageWriterFamily：usagewriter 直接异步写库（Node Redis Stream /
-// ingest-worker IPC 路径按总设计消灭后的 Go 单路径），启动 flush 循环、
-// 停机排空。BUG-0175 D-72 补齐注入缺口：
-//   - FreezePricing：Node 两条路径都在入队时点冻结定价事实；Go 单路径在
-//     writer 侧冻结（C03 目录适配器已接线，见 worker_usage_pricing_catalog.go：
-//     数据源=业务库 models 单表，内置 builtin + 自定义 global/personal 按
-//     vendor_code 合并；目录读取失败回落确定性 fallback 快照，读侧契约不变）；
-//   - OverflowSpool + MaxWriteAttempts + Postgres（统计链路排查 B①/B②/B③，
-//     见 NewWriter 调用处注释）与溢出 spool 回放 drain。
-func (a *workerAssembly) wireUsageWriterFamily(ctx context.Context) error {
-	handle, err := a.acquirePool(a.config.PostgresURL, "usage-writer")
-	if err != nil {
-		return err
-	}
-	catalogDB := handle.DB()
-	store := usagewriter.NewPostgresShardStore(usagewriter.PostgresShardStoreConfig{
-		DB:         catalogDB,
-		ShardCount: usageWriterShardCount,
-	})
-	// usage-writer 池与业务库同库（juhe_business schema 限定），定价目录复用
-	// 该句柄，不额外开池。
-	pricingCatalog := usagepricing.NewCatalog(catalogDB)
-	// 统计链路排查 B②/B③：
-	//   - OverflowSpool：队列满时记录先落盘溢出 spool（历史装配缺省该选项，
-	//     溢出记录直接丢弃且无处恢复），再由本进程的回放 drain 幂等重投；
-	//   - MaxWriteAttempts：有限重试上限，坏记录批次转死信终态不阻塞后续；
-	//   - Postgres：镜像 ShardStore 驱动，恢复写计划期"PG 必须有
-	//     systemAccountId"的快速失败（空值此前到 INSERT 才撞 NOT NULL）。
-	overflowSpool := usagewriter.NewFileOverflowSpool(workerUsageOverflowSpoolDirectory(a.config))
-	// 死信终态目录（BUG-0367）：与溢出回放目录分根，回放器不扫描；
-	// 耗尽重试/写计划期非法记录落盘后由人工处置，不再回灌队列。
-	deadLetterSpool := usagewriter.NewFileDeadLetterSpool(workerUsageDeadLetterDirectory(a.config))
-	writer := usagewriter.NewWriter(usagewriter.Config{
-		ShardCount:       usageWriterShardCount,
-		FreezePricing:    true,
-		MaxWriteAttempts: usageWriterMaxWriteAttempts,
-	}, store, nil,
-		usagewriter.WithLogger(slogWriterLogger{logger: a.logger}),
-		usagewriter.WithCatalog(pricingCatalog),
-		usagewriter.WithOverflowSpool(overflowSpool),
-		usagewriter.WithDeadLetterSpool(deadLetterSpool))
-	a.writer = writer
-	a.addCloser(func() error {
-		if catalogDB != nil {
-			return catalogDB.Close()
-		}
-		return nil
-	})
-	// 2026-11-09 T188：gateway 用量记录直投 PG，不再有 gateway→jobs 的
-	// usage-record-spool 交接消费面；仅保留 jobs writer 自身的溢出回放。
-	// 溢出 spool 回放 drain：溢出文件的格式/目录布局与旧交接表同构，
-	// 复用 usagespooldrain.Drainer 的解析、幂等入队（ON CONFLICT DO
-	// NOTHING）、删除与待删水位语义。目录恒非空（DATA_DIR 派生），恒接线；
-	// 未消费文件的队头水位并入 ingestgate 多源积压（B①）。
-	a.usageOverflowReplay = &usagespooldrain.Drainer{
-		Directory: workerUsageOverflowSpoolDirectory(a.config),
-		Enqueuer:  writer,
-		Logger:    a.logger,
-	}
-	a.logger.Info("usage 溢出 spool 回放已接线",
-		"event", "usage_record_overflow_spool_replay_wired",
-		"directory", a.usageOverflowReplay.Directory)
-	return nil
-}
-
-type slogWriterLogger struct{ logger *slog.Logger }
-
-func (l slogWriterLogger) Warn(msg string, fields map[string]any) {
-	l.logger.Warn(msg, "fields", fields)
-}
-func (l slogWriterLogger) Error(msg string, fields map[string]any) {
-	l.logger.Error(msg, "fields", fields)
-}
+// usage-events Stream 消费家族（D-142）装配见 worker_usage_stream.go：
+// wireUsageWriterFamily 的 Writer/溢出 spool/死信 spool/usagespooldrain 回放
+// 与定价目录装配整体退役（gateway 直投 XADD，jobs 改 Stream 消费落库；
+// usage_records 分片基数收编 usagewriter.DefaultUsageShardCount）。历史
+// spool 目录（usage-record-overflow-spool / usage-record-dead-letter）退出
+// 运行时，存量文件处置见设计 §9（人工清理需用户授权）。
 
 // scheduleWiredJob 按注册表登记的调度参数注册一个 GoWired 任务，并统一
 // 包裹 postgres 调度租约与运行历史（对齐 Node runWithPostgresScheduledLease）。
@@ -1096,26 +999,15 @@ func (a *workerAssembly) components() []supervisor.Component {
 			Close: func() error { a.closeStores(); return nil },
 		},
 	}
-	if a.writer != nil {
+	if a.usageStream != nil {
+		consumer := a.usageStream
 		components = append(components, supervisor.Component{
-			Name: "usage-record writer",
+			// usage-events Stream 消费循环（D-142）：leader 门控单副本单循环
+			// （standby 不读流），Run 内 ctx 取消即优雅退出；启动登记扫在循
+			// 环开始前完成。补写 ticker 经 closer 链独立启停。
+			Name: "usage-events-consumer",
 			Run: func(runCtx context.Context) error {
-				a.writer.Start()
-				<-runCtx.Done()
-				a.writer.Close(runCtx)
-				return nil
-			},
-		})
-	}
-	if a.usageOverflowReplay != nil {
-		replay := a.usageOverflowReplay
-		components = append(components, supervisor.Component{
-			// writer 溢出 spool 回放 drain（统计链路排查 B②）：溢出落盘
-			// 记录的幂等重投循环；Run 内含停机排空，未消费文件留待下次启动。
-			Name: "usage-record overflow replay",
-			Run: func(runCtx context.Context) error {
-				replay.Run(runCtx)
-				return nil
+				return consumer.Run(runCtx)
 			},
 		})
 	}
@@ -1171,19 +1063,17 @@ func (a *workerAssembly) statusPayload() map[string]any {
 		"workerWiredJobs":      a.wiredJobs,
 		"workerRegisteredTodo": registeredNotWired,
 		"workerDisabledJobs":   a.disabledJobs,
-		"workerUsageWriter":    a.writer != nil,
+		"workerUsageStream":    a.usageStream != nil,
 		"workerJobs":           snapshots,
 	}
-	// 统计链路排查 B②/B③ 观测面：writer 运行态快照（含
-	// deadLetterCount / droppedOverflowCount / droppedDispatchCount 等丢弃
-	// 计数与队列积压、最旧入队时间）进 /health 载荷，丢弃与积压可被外部
-	// 巡检发现；空 assembly 键缺省（与 writer 布尔位一致）。
-	if a.writer != nil {
-		statusPayload["workerUsageWriterRuntime"] = a.writer.Runtime()
-		statusPayload["workerUsageOverflowReplay"] = a.usageOverflowReplay != nil
-		// C2-H2 观测面：门控实际读取的 ingest 排干快照（死信/丢弃计数与
-		// 三源最旧水位）与 writer 运行态并列进 /health，死信导致的门控阻断
-		// 可被外部巡检直接定位。
+	// D-142 观测面：Stream 消费侧累计计数（落库/跳过/弃权/cap/ghost/水位等，
+	// §8）与水位探测快照进 /health 载荷，丢弃与积压可被外部巡检发现；空
+	// assembly 键缺省（与消费组件布尔位一致）。
+	if a.usageStream != nil {
+		statusPayload["workerUsageStreamStats"] = a.usageStream.Stats()
+		statusPayload["workerUsageStreamThrottle"] = a.usageStreamThrottle != nil
+		// 门控实际读取的 ingest 排干快照（Ready 心跳与三源最旧水位）并列进
+		// /health，消费停滞导致的门控阻断可被外部巡检直接定位。
 		if status, err := a.ingestDrainProbe()(context.Background()); err == nil && status != nil {
 			statusPayload["workerIngestDrainStatus"] = status
 		}

@@ -259,18 +259,6 @@ func tail(text string, n int) string {
 	return text[len(text)-n:]
 }
 
-func TestEstimateUsageRecordBytes(t *testing.T) {
-	input := UsageRecordInput{TraceID: strings.Repeat("t", 1000), TrafficSource: TrafficSourceGateway}
-	bytes := EstimateUsageRecordBytes(input, DefaultQueueMaxBytes)
-	if bytes <= 256 {
-		t.Fatalf("estimate too small: %d", bytes)
-	}
-	// The estimate caps at the queue budget + 256 headroom.
-	if bytes > DefaultQueueMaxBytes+256 {
-		t.Fatalf("estimate beyond budget: %d", bytes)
-	}
-}
-
 func TestUsageRecordInputJSONRoundTrip(t *testing.T) {
 	// The json tags must match the G17/Node wire format so a spooled or
 	// forwarded record decodes field-for-field.
@@ -289,4 +277,27 @@ func TestUsageRecordInputJSONRoundTrip(t *testing.T) {
 	if !input.CompactionExpected {
 		t.Fatalf("compactionExpected = false, want true (decoded = %+v)", input)
 	}
+}
+
+// gatewayInput 是跨测试共用的最小合法输入（SystemAccountID 非空、gateway
+// 流量源）：原定义随 writer_test.go（D-142 Writer 退役）删除，落到本文件
+// 供 rows/store/account_health 各测试面继续使用。
+func gatewayInput(traceID string) UsageRecordInput {
+	return UsageRecordInput{
+		SystemAccountID: "sys1",
+		TraceID:         traceID,
+		TrafficSource:   TrafficSourceGateway,
+		Success:         true,
+		Model:           "gpt-5",
+	}
+}
+
+// writePlanRowCount 统计写计划总行数（跨测试共用；原定义随 writer_test.go
+// 删除，落到本文件）。
+func writePlanRowCount(plan WritePlan) int {
+	total := 0
+	for _, shard := range plan.RowsByShard {
+		total += len(shard.Rows)
+	}
+	return total
 }

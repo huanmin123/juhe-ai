@@ -21,6 +21,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing"
 	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/usagewriter"
 )
 
 // gatewayusagePricingCostInput aliases the frozen usage pricing input so the
@@ -95,6 +96,21 @@ func (r *chainPricingResolver) catalogRows(ctx context.Context) ([]usagepricing.
 	return rows, nil
 }
 
+// cachedRowsOnly 只读进程内目录行缓存（D-142 设计 §5.2 冻结适配器专用）：
+// 命中返回行数据；未命中返回 false——调用方按"目录不可用"走 freeze 失败
+// 路径，不触发目录查询（零独立回源）。
+func (r *chainPricingResolver) cachedRowsOnly() ([]usagepricing.CatalogPriceRow, bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.rows) > 0 && r.now().Before(r.expiresAt) {
+		return r.rows, true
+	}
+	return nil, false
+}
+
 // chainCostEstimator implements gatewayquota.CostEstimator over the unified
 // resolver.
 type chainCostEstimator struct {
@@ -141,6 +157,85 @@ func newChainUsagePricingCatalog(cache *gatewayruntimecache.Service) *chainUsage
 	return &chainUsagePricingCatalog{resolver: newChainPricingResolver(cache)}
 }
 
+// FreezeCatalog 返回收尾时点定价冻结适配器（D-142 设计 §5.2，实现
+// usagewriter.CatalogPricing）：与收尾解析 catalog 共享同一
+// chainPricingResolver 实例及其进程内目录行缓存——同一收尾任务的解析（
+// chain_usage.go:687/:727、:884 与 service.go resolveUsagePricingModel 四个
+// 入口）已加载行数据，冻结只读缓存页，一次查询两用、零独立回源。
+func (c *chainUsagePricingCatalog) FreezeCatalog() usagewriter.CatalogPricing {
+	return &chainUsagePricingFreeze{resolver: c.resolver}
+}
+
+// chainUsagePricingFreeze 是 D-142 设计 §5.2 的冻结适配器：把
+// usagewriter.FreezeUsageRecordPricingFacts 的目录访问收敛到解析链路已加载
+// 的目录行上。缓存缺失（解析链路未命中/读取失败）= 目录不可用，直接返回
+// catalog_error 结论——freeze.go 既有 fallback 完整路径接手（cost 0 +
+// FallbackPricingSnapshot），适配器不自行查库。
+type chainUsagePricingFreeze struct {
+	resolver *chainPricingResolver
+}
+
+// ResolvePricing implements usagewriter.CatalogPricing.
+func (f *chainUsagePricingFreeze) ResolvePricing(ctx context.Context, providerCode string, systemAccountID string, upstreamModel string, requestedModel string, serviceTier string, input usagewriter.UsageRecordInput) usagewriter.PricingFacts {
+	rows, ok := f.resolver.cachedRowsOnly()
+	if !ok {
+		return usagewriter.PricingFacts{
+			PricingStatus:       usagepricing.PricingStatusCatalogError,
+			PricingStatusReason: usagepricing.PricingStatusReasonCatalogReadFailed,
+		}
+	}
+	// 计价键对齐 chain_usage.go 完成路径 costModel 口径（upstreamModel 优先
+	// 回落 requested；resolver 内部处理别名，最终规范名落 PricingModel）。
+	costModel := upstreamModel
+	if costModel == "" {
+		costModel = requestedModel
+	}
+	query := usagepricing.PriceQuery{
+		UpstreamModel: costModel,
+		ProviderCode:  providerCode,
+		ServiceTier:   serviceTier,
+		Usage:         chainPriceUsageFromRecord(input),
+	}
+	resolution := usagepricing.ResolvePrice(rows, query)
+	facts := usagewriter.PricingFacts{
+		PricingModel:        resolution.PricingModel,
+		PricingStatus:       resolution.Status,
+		PricingStatusReason: resolution.Reason,
+	}
+	if resolution.Breakdown != nil {
+		facts.Breakdown = chainPricingSnapshotFromBilling(resolution.Breakdown)
+		// PricingStatus/PricingStatusReason 补齐（chain_media_video_settlement.go
+		// :214-217 同款——共享 helper 本身不复制这两个字段）。
+		facts.Breakdown.PricingStatus = resolution.Status
+		facts.Breakdown.PricingStatusReason = resolution.Reason
+	}
+	return facts
+}
+
+// chainPriceUsageFromRecord 投影冻结记录计量维度到 resolver 查询（字段与
+// priceQueryFromCostInput 同源：记录字段是 legacy 清理后的最终计费维度）。
+func chainPriceUsageFromRecord(input usagewriter.UsageRecordInput) usagepricing.PriceUsage {
+	return usagepricing.PriceUsage{
+		InputTokens:        input.InputTokens,
+		OutputTokens:       input.OutputTokens,
+		CacheReadTokens:    input.CacheReadTokens,
+		CacheWriteTokens:   input.CacheWriteTokens,
+		CacheWrite1hTokens: input.CacheWrite1hTokens,
+		ThinkingTokens:     input.ThinkingTokens,
+		InputImageTokens:   input.InputImageTokens,
+		OutputImageTokens:  input.OutputImageTokens,
+		InputAudioTokens:   input.InputAudioTokens,
+		OutputAudioTokens:  input.OutputAudioTokens,
+		OutputImageCount:   input.OutputImageCount,
+		TtsInputChars:      input.TtsInputChars,
+		AudioInputSeconds:  input.AudioInputSeconds,
+		OutputVideoSeconds: input.OutputVideoSeconds,
+		VideoCalls:         input.VideoCalls,
+		ResolutionTier:     input.ResolutionTier,
+		QuantitySource:     input.QuantitySource,
+	}
+}
+
 // ResolvePricing 执行四级解析并返回已落库形状的金额/状态事实。
 func (c *chainUsagePricingCatalog) ResolvePricing(input gatewayusagePricingCostInput) gatewayusage.PricingFacts {
 	return c.ResolvePricingContext(context.Background(), input)
@@ -185,6 +280,64 @@ func (c *chainUsagePricingCatalog) ResolvePricingContext(ctx context.Context, in
 	}
 	applyUnpricedCosts(&facts, input)
 	return facts
+}
+
+// chainPricingSnapshotFromBilling 把网关 pricing.CostBreakdown 转为落库快照
+// 结构（usagewriter.CostBreakdown）：行项的 tier/baseUnitPriceUsd/multiplier/
+// quantitySource 与金额逐项保留，避免 usagepricing 按当前目录重算（AC-018）。
+// D-142 设计 §5.2 从 chainMediaJobPricingSnapshot 提取的共享 helper：媒体结
+// 算与收尾冻结适配器共用同款逐字段映射（PricingStatus/PricingStatusReason
+// 不在本 helper 内复制，由调用方按 :214-217 形态补齐）。
+func chainPricingSnapshotFromBilling(breakdown *pricing.CostBreakdown) *usagewriter.CostBreakdown {
+	if breakdown == nil {
+		return nil
+	}
+	out := &usagewriter.CostBreakdown{
+		Currency:                 breakdown.Currency,
+		BillingPolicy:            breakdown.BillingPolicy,
+		InputCostUsd:             breakdown.InputCostUsd,
+		OutputCostUsd:            breakdown.OutputCostUsd,
+		InputUsdPer1M:            breakdown.InputUsdPer1M,
+		OutputUsdPer1M:           breakdown.OutputUsdPer1M,
+		CacheReadCostUsd:         breakdown.CacheReadCostUsd,
+		CacheReadUsdPer1M:        breakdown.CacheReadUsdPer1M,
+		CacheWriteCostUsd:        breakdown.CacheWriteCostUsd,
+		CacheWriteUsdPer1M:       breakdown.CacheWriteUsdPer1M,
+		CacheWrite1hCostUsd:      breakdown.CacheWrite1hCostUsd,
+		CacheWrite1hUsdPer1M:     breakdown.CacheWrite1hUsdPer1M,
+		ThinkingTokens:           breakdown.ThinkingTokens,
+		InputImageCostUsd:        breakdown.InputImageCostUsd,
+		OutputImageCostUsd:       breakdown.OutputImageCostUsd,
+		InputImageUsdPer1M:       breakdown.InputImageUsdPer1M,
+		OutputImageUsdPer1M:      breakdown.OutputImageUsdPer1M,
+		InputAudioCostUsd:        breakdown.InputAudioCostUsd,
+		OutputAudioCostUsd:       breakdown.OutputAudioCostUsd,
+		InputAudioUsdPer1M:       breakdown.InputAudioUsdPer1M,
+		OutputAudioUsdPer1M:      breakdown.OutputAudioUsdPer1M,
+		OutputImageUnitCostUsd:   breakdown.OutputImageUnitCostUsd,
+		OutputUsdPerImage:        breakdown.OutputUsdPerImage,
+		AccountChargeUsd:         breakdown.AccountChargeUsd,
+		Multiplier:               breakdown.Multiplier,
+		ServiceTierPricingSource: string(breakdown.ServiceTierPricingSource),
+		ServiceTierMultiplier:    breakdown.ServiceTierMultiplier,
+	}
+	for _, line := range breakdown.LineItems {
+		out.LineItems = append(out.LineItems, usagewriter.CostLineItem{
+			Key:              line.Key,
+			Kind:             string(line.Kind),
+			Label:            line.Label,
+			Quantity:         line.Quantity,
+			Unit:             line.Unit,
+			UnitSize:         line.UnitSize,
+			UnitPriceUsd:     line.UnitPriceUsd,
+			CostUsd:          line.CostUsd,
+			Tier:             line.Tier,
+			BaseUnitPriceUsd: line.BaseUnitPriceUsd,
+			Multiplier:       line.Multiplier,
+			QuantitySource:   line.QuantitySource,
+		})
+	}
+	return out
 }
 
 // ---- catalog row conversion ----

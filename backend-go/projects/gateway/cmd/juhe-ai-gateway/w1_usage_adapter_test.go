@@ -22,9 +22,8 @@ import (
 
 func TestW1UsageAttemptRecorderRoundTrip(t *testing.T) {
 	spool := newUsageSpool(t.TempDir(), gatewaypreauth.SystemClock{}, newTestSlogLogger(), usageSpoolCapacity{})
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 4096, Logger: newTestSlogLogger()}, spool)
-	dispatch := gatewayusage.NewFinalizationDispatch(recorder, 0, 0)
-	service := gatewayusage.NewService(dispatch, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
+	recorder := newDirectUsageRecorder(usageBridgeConfig{Logger: newTestSlogLogger()}, spool)
+	service := gatewayusage.NewService(recorder, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
 		WithClock(gatewaypreauth.SystemClock{})
 	adapter := usageAttemptRecorderAdapter{service: service}
 	request := gatewaypreauth.NewGatewayRequest(gatewaypreauthHTTPPost())
@@ -54,10 +53,6 @@ func TestW1UsageAttemptRecorderRoundTrip(t *testing.T) {
 	// 后台 dispatch worker 异步写 spool 文件；先等 dispatch 队列排空，再
 	// Close recorder 排空其 4096 缓冲（Persist 全部落盘），之后才能让
 	// t.TempDir 清理，否则与 RemoveAll 竞争（间歇性 "directory is not empty"）。
-	if !dispatch.WaitForIdle(5000) {
-		t.Fatal("usage dispatch 5s 内未排空")
-	}
-	recorder.Close()
 }
 
 func newTestSlogLogger() *slog.Logger {

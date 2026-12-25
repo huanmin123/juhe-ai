@@ -157,8 +157,11 @@ func TestW10BWorkerStatusPayloadFields(t *testing.T) {
 	if _, ok := payload["workerDriver"]; ok {
 		t.Fatalf("workerDriver 键必须已删除: %v", payload)
 	}
-	if payload["workerUsageWriter"] != false {
-		t.Fatalf("空 assembly 必须报告无 writer: %v", payload)
+	if payload["workerUsageStream"] != false {
+		t.Fatalf("空 assembly 必须报告无 usage Stream 消费组件: %v", payload)
+	}
+	if _, ok := payload["workerUsageWriter"]; ok {
+		t.Fatalf("workerUsageWriter 键必须随 D-142 Writer 退役删除: %v", payload)
 	}
 	if _, ok := payload["workerUsageSpoolDrain"]; ok {
 		t.Fatalf("workerUsageSpoolDrain 键必须随 T188 删除: %v", payload)

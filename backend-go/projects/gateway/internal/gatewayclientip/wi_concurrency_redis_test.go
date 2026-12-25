@@ -3,7 +3,6 @@ package gatewayclientip
 import (
 	"context"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -221,81 +220,6 @@ func TestWIPreAuthSprayThresholdBothDrivers(t *testing.T) {
 			t.Fatalf("未知作用域 success=%v", err)
 		}
 	})
-}
-
-func TestWIPolicyHitsPostgresChunksAndDefaultHitAt(t *testing.T) {
-	// PG 真库（policysql_test.go 夹具）：超过 policyHitsChunkSize 的批次走
-	// recordHitsPostgres 的 chunk 循环；hitAt 缺省回落批量时间戳（entries
-	// 构建分支），hit_count 下限钳到 1。
-	source, db := newPolicyPGSource(t)
-	ctx := context.Background()
-	hits := make([]PolicyHitInput, 0, policyHitsChunkSize+1)
-	for i := 0; i < policyHitsChunkSize+1; i++ {
-		hits = append(hits, PolicyHitInput{
-			IPHash:   padLeft(i%10000) + strings.Repeat("a", 60),
-			PolicyID: "p1",
-			HitCount: 2,
-		})
-	}
-	if err := source.RecordClientIPPolicyHits(ctx, hits); err != nil {
-		t.Fatalf("chunk 写入失败: %v", err)
-	}
-	var rows int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM juhe_stats.client_ip_policy_hits`).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if rows != policyHitsChunkSize+1 {
-		t.Fatalf("rows=%d want %d", rows, policyHitsChunkSize+1)
-	}
-	// hitAt 为空时回落批量时间戳（entries 构建分支）。
-	if err := source.RecordClientIPPolicyHits(ctx, []PolicyHitInput{{
-		IPHash: strings.Repeat("b", 64), PolicyID: "p2", HitCount: 0,
-	}}); err != nil {
-		t.Fatalf("hitAt 缺省分支失败: %v", err)
-	}
-	var hitCount int64
-	var statDate, lastHitAt string
-	if err := db.QueryRow(`SELECT hit_count, stat_date, last_hit_at FROM juhe_stats.client_ip_policy_hits WHERE policy_id = 'p2'`).Scan(&hitCount, &statDate, &lastHitAt); err != nil {
-		t.Fatal(err)
-	}
-	if hitCount != 1 {
-		t.Fatalf("hitCount=%d want 1", hitCount)
-	}
-	fixed := time.UnixMilli(1_000_000).UTC()
-	if statDate != fixed.Format("2006-01-02") || lastHitAt != fixed.Format("2006-01-02T15:04:05.000Z") {
-		t.Fatalf("缺省 hitAt 未回落批量时间戳: statDate=%s lastHitAt=%s", statDate, lastHitAt)
-	}
-}
-
-func TestWIRecordHitsUpsertContract(t *testing.T) {
-	// PG 方言 upsert：命中按 (ip_hash, stat_date, policy_id) 累加，last_hit_at
-	// 取更晚者（生产同款 juhe_stats 夹具，见 newPolicyPGSource）。
-	source, db := newPolicyPGSource(t)
-	ctx := context.Background()
-	hitAt := "2030-01-02T03:04:05Z"
-	if err := source.RecordClientIPPolicyHits(ctx, []PolicyHitInput{
-		{IPHash: strings.Repeat("a", 64), PolicyID: "p1", HitCount: 2, HitAt: hitAt},
-		// 空字段的 hit 被跳过（normalize 守卫）。
-		{IPHash: "", PolicyID: "p1", HitCount: 1},
-	}); err != nil {
-		t.Fatalf("写入失败: %v", err)
-	}
-	if err := source.RecordClientIPPolicyHits(ctx, []PolicyHitInput{
-		{IPHash: strings.Repeat("a", 64), PolicyID: "p1", HitCount: 3, HitAt: hitAt},
-	}); err != nil {
-		t.Fatalf("第二次写入失败: %v", err)
-	}
-	var hitCount int64
-	if err := db.QueryRow(`SELECT hit_count FROM juhe_stats.client_ip_policy_hits WHERE policy_id = 'p1'`).Scan(&hitCount); err != nil {
-		t.Fatalf("读取失败: %v", err)
-	}
-	if hitCount != 5 {
-		t.Fatalf("hitCount=%d want 5", hitCount)
-	}
-	// 全部 hit 被跳过时无错返回。
-	if err := source.RecordClientIPPolicyHits(ctx, []PolicyHitInput{{IPHash: " ", PolicyID: " "}}); err != nil {
-		t.Fatalf("全跳过必须无错: %v", err)
-	}
 }
 
 var _ = gatewayrouting.GatewayAccountModelPriority{}

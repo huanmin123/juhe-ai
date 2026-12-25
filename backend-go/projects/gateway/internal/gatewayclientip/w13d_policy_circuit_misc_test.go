@@ -470,7 +470,7 @@ func TestW13DPolicyCacheInspectTTLAndStatsBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(nilStatsCache.Close)
-	if err := nilStatsCache.requestStatsWriter(ctx, StatsWriterOpRecordClientIPPolicyHits, StatsWriterPayload{}); err == nil {
+	if err := nilStatsCache.requestStatsWriter(ctx, StatsWriterOpListActiveClientIPPolicies, StatsWriterPayload{}); err == nil {
 		t.Fatal("stats-writer 缺失必须报错")
 	}
 	if _, err := nilStatsCache.statsListActivePolicies(ctx); err == nil {
@@ -488,7 +488,7 @@ func TestW13DPolicyCacheInspectTTLAndStatsBridge(t *testing.T) {
 	}
 
 	// requestStatsWriter ctx=nil 分支。
-	if err := cache.requestStatsWriter(nil, StatsWriterOpRecordClientIPPolicyHits, StatsWriterPayload{}); err != nil {
+	if err := cache.requestStatsWriter(nil, StatsWriterOpListActiveClientIPPolicies, StatsWriterPayload{}); err != nil {
 		t.Fatalf("ctx=nil 必须回退 Background: %v", err)
 	}
 
@@ -521,8 +521,6 @@ func TestW13DPolicyCacheInspectTTLAndStatsBridge(t *testing.T) {
 	if !decision.Blocked || decision.BlacklistPolicy == nil {
 		t.Fatalf("decision=%+v", decision)
 	}
-	// flush 空 pending 直接返回。
-	cache.flushClientIPPolicyHits()
 }
 
 // ---------------------------------------------------------------------------

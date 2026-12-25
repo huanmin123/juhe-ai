@@ -1384,7 +1384,7 @@ func chainRealtimeSecretsAuditOutcomeOf(status int) gatewayusage.AuditOutcome {
 // enqueueRealtimeTerminalUsage 终态落账（设计 §5）：endpoint=/v1/realtime、
 // audio token 计量、text token 仅目录行有文本价时同报（当前 realtime 行无文
 // 本价——契约 §4.4 不编造）；无 usage 事件（空会话）0 计费 + usage_missing。
-// 经既有 spool 链（c.finalizationUsage 即 spooledUsageRecorder，沿 media job
+// 经直投 usage 链（c.finalizationUsage 即 directUsageRecorder，沿 media job
 // enqueueMediaJobTerminalUsage 先例）；cost 经同步定价面（目录 audio 单价）。
 func (c *gatewayChain) enqueueRealtimeTerminalUsage(session *realtimeSession) {
 	if c.finalizationUsage == nil {

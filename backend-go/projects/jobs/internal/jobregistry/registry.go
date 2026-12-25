@@ -205,6 +205,16 @@ func ScheduledEntries() []Entry {
 			GoBinding: "Store.SyncAccountScheduleStatuses",
 		},
 		{
+			// D-142（2026-12-26）Go 新增任务（无 Node scheduled job 对照）：
+			// ip 命中登记键消费（10s Lua 读删 + 500 chunk upsert），登记面在
+			// gateway（policyhits_redis.go）；间隔对齐既有 10s 邻居。
+			JobName: "ip-policy-hits-consumer", Category: CategoryScheduled, Kind: "stats", DefaultRole: "stats-worker",
+			SingleOwner: true, LeaseRequired: true,
+			Writes:   []string{"stats:client_ip_policy_hits"},
+			GoStatus: GoWired, GoPackage: "jobs/internal/ippolicyhits",
+			GoBinding: "ippolicyhits.Consumer.ConsumeOnce（Lua HGETALL+DEL 同脚本读删 → 解析 → 500 chunk ON CONFLICT 累加 upsert；读删后 PG 写失败该批丢失，§6 允许丢失语义）",
+		},
+		{
 			JobName: "resource-authorization-expiry-sweep", Category: CategoryScheduled, Kind: "maintenance", DefaultRole: "ops-worker",
 			SingleOwner: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
 			Writes:   []string{"business:resource_authorizations", "business:account_health_jobs_input_outbox", "business:account_health_jobs_input_versions", "business:group_account_stats_dirty"},
@@ -373,8 +383,15 @@ func QueueEntries() []Entry {
 			Writes: []string{}, GoStatus: status, GoBinding: binding}
 	}
 	return []Entry{
-		batch("background_worker_usage_records", []string{"usage-catalog:usage_records"}, GoWired, "usagewriter",
-			"Redis Stream/IPC 分派按总设计消灭；usagewriter 直接异步写分片（组合根 Start/Close）"),
+		// D-142（2026-12-26）：Node IPC 队列条目退役——gateway 用量记录直投
+		// Redis Stream（XADD 500ms 单次 + 容量熔断），jobs 改由
+		// usage-events-consumer 消费落库（见下方 local-queue 条目）；Writer/
+		// 溢出 spool/死信 spool/usagespooldrain 随之退役。
+		batch("background_worker_usage_records", []string{"usage-catalog:usage_records"}, GoEliminatedByDesign, "usagestream",
+			"D-142：Writer 直写分片形态退役，usage_records 落库由 usage-events-consumer 消费 Redis Stream 承接（gateway 直投 XADD）"),
+		{JobName: "usage-events-consumer", Category: CategoryLocalQueue, Kind: "ingest", DefaultRole: "ingest-worker", Hotspot: true,
+			Writes: []string{"usage-catalog:usage_records", "business:accounts"}, GoStatus: GoWired, GoPackage: "jobs/internal/usagestream",
+			GoBinding: "D-142 usage Stream 消费组件（组合根 supervisor 长驻循环，leader 门控单副本）：批 1000 自适应连续消费、解码（递归保序）→ 快照收紧 → BuildWritePlan → WriteBatch（30s 硬超时）→ 终态 XACK+HDEL 原子 Lua；确定性错误拆批二分定位毒条目、瞬时错误 60s 重试弃权留 pending；回收 pass（Go 编排边界回绕 + 每页一次 Lua，first-seen 状态机：成功零写入/弃权 HSETNX/回收回填/超限终态，跨认领 10 分钟放弃预算）+ 启动登记扫；账户行副作用 30s 节流延迟补写（独立 500ms ticker）；ingestgate 三源水位探测（未投递/pending/内存，乱序余量 O=60s）与 Ready 心跳 120s"},
 		batch("background_worker_public_api_logs", []string{"dataset:public_api_logs"}, GoOwnedElsewhere, "gateway/internal/publicapilogs",
 			"W7 已随 gateway 进程内写路径接管"),
 		{JobName: "background_worker_record_maintenance", Category: CategoryIPCQueue, Kind: "maintenance", DefaultRole: "ingest-worker",
@@ -419,9 +436,15 @@ func QueueEntries() []Entry {
 		{JobName: "public-api-log-queue", Category: CategoryLocalQueue, Kind: "log", DefaultRole: "ingest-worker", Hotspot: true,
 			Writes: []string{"dataset:public_api_logs"}, GoStatus: GoOwnedElsewhere, GoPackage: "gateway/internal/publicapilogs",
 			GoBinding: "W7 gateway 进程内队列"},
+		// D-142（2026-12-26）：进程内缓冲 + flush 退役——gateway 黑名单命中
+		// 改经 Lua 原子登记 Redis hash（`juhe-ai:{<ns>}:stats:ip-policy-hits`，
+		// usagequeue 域与 usage Stream 同 hash tag），jobs ip-policy-hits-consumer
+		// 每 10s Lua 原子读删 + 500 chunk upsert（见下方 scheduled 条目）；
+		// gateway PolicySource.RecordClientIPPolicyHits / stats-writer 桥写
+		// 分支随之退役。
 		{JobName: "client-ip-policy-hit-buffer", Category: CategoryLocalQueue, Kind: "stats", DefaultRole: "stats-worker", Hotspot: true,
-			Writes: []string{"stats:client_ip_policy_hits"}, GoStatus: GoPartial, GoPackage: "gateway/internal/gatewayclientip",
-			GoBinding: "gateway 进程内缓冲+flush（policy.go 双方言 upsert、policycache flush、retention 覆盖该表）；与 Node client-ip-policy-cache.service.ts 的缓冲语义逐项等价性（flush 节拍/批量上限/丢弃计数）尚未核验（2026-09-06 复查登记）"},
+			Writes: []string{"stats:client_ip_policy_hits"}, GoStatus: GoEliminatedByDesign, GoPackage: "gateway/internal/gatewayclientip",
+			GoBinding: "D-142：gateway 进程内缓冲+flush+PG 直写退役，命中登记改 Redis hash（Lua cap 5000/TTL 2 天活跃续期/100ms 超时单次），落库由 ip-policy-hits-consumer 承接"},
 		{JobName: "gateway-account-side-effects", Category: CategoryLocalQueue, Kind: "maintenance", DefaultRole: "ops-worker",
 			LeaseRequired: true, Writes: []string{"business:accounts"}, GoStatus: GoOwnedElsewhere, GoPackage: "gateway",
 			GoBinding: "gateway 账户副作用队列归 gateway"},

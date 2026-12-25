@@ -2,10 +2,8 @@ package gatewayusage
 
 import (
 	"encoding/json"
-	"errors"
 	"math"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -75,82 +73,6 @@ func TestWJOrderedObjectContracts(t *testing.T) {
 	asMap := obj.AsMap()
 	if asMap["b"] != 20 || len(asMap) != 3 {
 		t.Fatalf("AsMap = %v", asMap)
-	}
-}
-
-// TestWJEstimateJSONLikeBytesTypes 固定字节估算的全类型覆盖与预算截断。
-func TestWJEstimateJSONLikeBytesTypes(t *testing.T) {
-	full := map[string]any{
-		"nil": nil, "str": "abc", "bool": true, "int": 42,
-		"i64": int64(7), "u64": uint64(9), "f64": 1.5,
-		"bytes": []byte("xyz"), "time": time.Date(2026, 9, 4, 0, 0, 0, 0, time.UTC),
-		"arr": []any{1, "two"}, "obj": map[string]any{"k": "v"},
-	}
-	total := EstimateJSONLikeBytes(full, EstimateJSONLikeBytesOptions{})
-	if total <= 0 {
-		t.Fatalf("全类型估算必须为正: %d", total)
-	}
-	// MaxBytes 截断：预算为 1 时立即触顶。
-	if got := EstimateJSONLikeBytes(full, EstimateJSONLikeBytesOptions{MaxBytes: 1}); got != 1 {
-		t.Fatalf("MaxBytes=1 截断 = %d", got)
-	}
-	// MaxNodes 截断：只允许 2 个节点。
-	bounded := EstimateJSONLikeBytes([]any{"aaaa", "bbbb", "cccc"}, EstimateJSONLikeBytesOptions{MaxNodes: 2})
-	unbounded := EstimateJSONLikeBytes([]any{"aaaa", "bbbb", "cccc"}, EstimateJSONLikeBytesOptions{})
-	if bounded >= unbounded {
-		t.Fatalf("MaxNodes 必须限制规模: %d >= %d", bounded, unbounded)
-	}
-	// 循环引用：数组与对象各自计 16 字节并终止递归。
-	arr := []any{nil}
-	arr[0] = arr
-	if got := EstimateJSONLikeBytes(arr, EstimateJSONLikeBytesOptions{}); got == 0 {
-		t.Fatal("循环数组必须有估算值")
-	}
-	selfMap := map[string]any{}
-	selfMap["self"] = selfMap
-	if got := EstimateJSONLikeBytes(selfMap, EstimateJSONLikeBytesOptions{}); got == 0 {
-		t.Fatal("循环对象必须有估算值")
-	}
-	// OrderedObject 自引用：identitySet 已按 Ptr 指针登记指针容器（w14g 修复，
-	// BUG-0294/A17 复核确认有限终止），指针容器循环引用回归见
-	// bug0294_repro_a17_test.go。
-	// 非结构体未知类型按 16 字节兜底。
-	if got := EstimateJSONLikeBytes(struct{}{}, EstimateJSONLikeBytesOptions{}); got != 2 {
-		t.Fatalf("空结构体 = %d, 期望仅括号 2 字节", got)
-	}
-	if got := EstimateJSONLikeBytes(complex(1, 2), EstimateJSONLikeBytesOptions{}); got != 16 {
-		t.Fatalf("未知类型 = %d, 期望 16", got)
-	}
-}
-
-// wjEstimateStruct 练习结构体反射路径（json tag、忽略字段、nil 指针/接口）。
-type wjEstimateStruct struct {
-	Visible  string  `json:"visible"`
-	Hidden   string  `json:"-"`
-	Ptr      *string `json:"ptr"`
-	Any      any     `json:"any"`
-	NoTag    int     `json:"-"`
-	untagged string  // 未导出字段必须跳过
-}
-
-// TestWJEstimateStructFields 固定结构体字段的估算口径。
-func TestWJEstimateStructFields(t *testing.T) {
-	ptr := "p"
-	value := wjEstimateStruct{Visible: "v", Ptr: &ptr}
-	total := EstimateJSONLikeBytes(value, EstimateJSONLikeBytesOptions{})
-	if total == 0 {
-		t.Fatal("结构体估算必须为正")
-	}
-	// nil 指针/接口字段按 JSON null 计 4 字节；非 nil 值按实际字符串计
-	//（"x" 含引号 3 字节，比 null 更小，因此非 nil 版本反而更小）。
-	bare := EstimateJSONLikeBytes(wjEstimateStruct{Visible: "v"}, EstimateJSONLikeBytesOptions{})
-	withAny := EstimateJSONLikeBytes(wjEstimateStruct{Visible: "v", Any: "x"}, EstimateJSONLikeBytesOptions{})
-	if withAny != bare-1 {
-		t.Fatalf("接口字段 null(4)→字符串(3) 差值不符: bare=%d withAny=%d", bare, withAny)
-	}
-	withPtr := EstimateJSONLikeBytes(wjEstimateStruct{Visible: "v", Ptr: &[]string{"p"}[0]}, EstimateJSONLikeBytesOptions{})
-	if withPtr != bare-1 {
-		t.Fatalf("指针字段 null(4)→字符串(3) 差值不符: bare=%d withPtr=%d", bare, withPtr)
 	}
 }
 
@@ -380,58 +302,6 @@ func TestWJBoundUsageRecordSnapshotShapes(t *testing.T) {
 	if got := BoundUsageRecordSnapshot(complex(1, 2)); !strings.Contains(got.(string), "complex") && got.(string) == "" {
 		t.Fatalf("displayString 兜底 = %v", got)
 	}
-}
-
-// TestWJFinalizationQueueInjection 固定收尾队列的注入端口：时钟注入、
-// 任务错误与 panic 都必须转为日志而不外泄。
-func TestWJFinalizationQueueInjection(t *testing.T) {
-	logger := &wjRecordingLogger{}
-	queue := NewGatewayUsageFinalizationQueue(4, 2).WithLogger(logger)
-	queue.Track(func(Ctx) error { return errors.New("task failed") })
-	queue.Track(func(Ctx) error { panic("boom string") })
-	queue.Track(func(Ctx) error { panic(errors.New("boom error")) })
-	queue.wg.Wait()
-	if logger.count() < 3 {
-		t.Fatalf("必须记录 3 次失败日志, got %d", logger.count())
-	}
-}
-
-// wjRecordingLogger 的消费方（finalization 队列）从后台 goroutine 并发写，
-// 读取必须经 count()/items() 加锁拷贝（裸切片在 -race 下是数据竞争）。
-type wjRecordingLogger struct {
-	mu    sync.Mutex
-	items []string
-}
-
-func (l *wjRecordingLogger) Debug(message string, _ map[string]any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.items = append(l.items, message)
-}
-
-func (l *wjRecordingLogger) Warn(message string, _ map[string]any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.items = append(l.items, message)
-}
-
-func (l *wjRecordingLogger) Error(message string, _ map[string]any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.items = append(l.items, message)
-}
-
-func (l *wjRecordingLogger) count() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.items)
-}
-
-// itemsSnapshot 返回事件的加锁拷贝，供测试断言逐条内容。
-func (l *wjRecordingLogger) itemsSnapshot() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]string(nil), l.items...)
 }
 
 // TestWJUsageMetadataHelpers 固定使用元数据选择器的字段透传。

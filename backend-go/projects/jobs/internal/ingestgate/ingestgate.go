@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/usagestream"
 )
 
 // UsageStatsCursorSafetyDelaySeconds mirrors usageStatsCursorSafetyDelaySeconds
@@ -85,9 +86,14 @@ type DrainStatus struct {
 	// 不聚合。无积压时为空。
 	PendingUsageRecordsOldestCreatedAt string
 	// RedisStreamOldestCreatedAt mirrors
-	// getUsageRecordRedisStreamOldestCreatedAt()（queueDriver != redis_stream
-	// 时为空；Go Stream 分派已按总设计消灭）。
+	// getUsageRecordRedisStreamOldestCreatedAt()（D-142 起承载 Stream 消费
+	// 探测的**未投递源**：XRANGE 严格大于 last-delivered-id 首条 payload
+	// createdAt − 乱序余量 O，§5.5）。
 	RedisStreamOldestCreatedAt string
+	// UsageStreamConsumer 是 D-142 Stream 消费侧累计计数快照（§8 观测面）：
+	// 只进载荷与日志，不参与 Check 硬门控（丢弃面均终态）。writer 退役后
+	// FlushFailureCount/DeadLetterCount/DroppedCount 恒零值。
+	UsageStreamConsumer usagestream.Stats
 }
 
 // Probe mirrors requestIngestWorkerDrainStatus(6000)：返回 (nil, nil) 表示
@@ -111,11 +117,17 @@ func Check(ctx context.Context, probe Probe, now time.Time) (Safety, error) {
 // CheckWithOptions 是 Check 的可配置形态（T93-6a）。
 func CheckWithOptions(ctx context.Context, probe Probe, now time.Time, options Options) (Safety, error) {
 	if probe == nil {
-		return Safety{}, fmt.Errorf("ingest-worker 使用记录队列快照不可用，本轮跳过统计聚合，避免统计游标越过排队记录")
+		return Safety{}, fmt.Errorf("ingest 水位快照不可用，本轮跳过统计聚合，避免统计游标越过排队记录")
 	}
 	status, err := probe(ctx)
-	if err != nil || status == nil || !status.Ready {
-		return Safety{}, fmt.Errorf("ingest-worker 使用记录队列快照不可用，本轮跳过统计聚合，避免统计游标越过排队记录")
+	if err != nil || status == nil {
+		return Safety{}, fmt.Errorf("ingest 水位快照不可用，本轮跳过统计聚合，避免统计游标越过排队记录")
+	}
+	if !status.Ready {
+		// D-142（§8）：Ready=false = 消费循环停滞（Ready 心跳距今 >120s），
+		// 与快照不可用区分输出；消费循环死亡后自身无法打日志，由本调用方
+		// （Probe 调用方 = 统计任务族）在 Ready=false 分支承接停滞告警。
+		return Safety{}, fmt.Errorf("usage 流化消费循环停滞（Ready 心跳超时），本轮跳过统计聚合，避免统计游标越过积压记录")
 	}
 	flushFailureCount := status.SnapshotUsageRecordQueueFlushFailureCount
 	defaultSafeCreatedBefore := conservativeSafeCreatedBefore(now, options.GatewayBufferMaxAge)

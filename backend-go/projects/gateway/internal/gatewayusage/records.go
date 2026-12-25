@@ -415,14 +415,3 @@ func boundSnapshotString(value string, context *snapshotBoundContext) string {
 	context.bytes += boundedStringByteLength(truncated, prefixBytes) + len(suffix)
 	return truncated + suffix
 }
-
-// EstimateUsageRecordBytes mirrors estimateUsageRecordBytes:
-// estimateJsonLikeBytes(input, maxBytes=queueMax+1) + 256. The queue byte
-// budget is supplied by the queue config (Node
-// runtimeConfig.background.usageRecordQueueMaxMb).
-func EstimateUsageRecordBytes(input UsageRecordInput, queueMaxBytes int) int {
-	return EstimateJSONLikeBytes(input, EstimateJSONLikeBytesOptions{
-		MaxBytes: queueMaxBytes + 1,
-		MaxNodes: 0,
-	}) + 256
-}

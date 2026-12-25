@@ -835,6 +835,9 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	// block) can share the runtime-state redis client for its penalty-window
 	// limiter.
 	var chainServices *chainRuntimeServices
+	// usageDeliverer 是用量投递端口（D-142 Redis Stream 直投；链条关闭时
+	// 保持 nil，recorder 按丢弃计数与采样告警降级）。
+	var usageDeliverer usageRecordDeliverer
 	// securityPolicyProtection 是安全策略防护次数计数面（写后缓存设计
 	// §4.3.1）：链条启用时经 chainServices.StateClient 构造（终态 INCRBY 写
 	// 侧、管理面删键与刷写任务共用同一 Redis 客户端与 routestate 域
@@ -842,16 +845,20 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	// 作，管理面读侧走 PG 列不依赖 Redis。
 	var securityPolicyProtection *securitypolicies.ProtectionCountStore
 	if cfg.ChainEnabled {
-		// 2026-11-09 T188：用量记录改为网关直投 PG（共享 usagewriter +
-		// usagepricing），不再创建/依赖用量文件交接目录，也不再有
-		// gateway→jobs 的 spool 交接。2026-11-13 BUG-0363 终审 M1：writer
-		// 装配溢出 spool（DATA_DIR 派生，jobs Drainer 回放），队列满溢不再
-		// 终态丢弃。
-		usageDeliverer, closeUsageWriter := newUsageWriterDeliverer(composed.statsDB, composed.db, cfg.DataDir)
-		if usageDeliverer == nil {
-			return nil, errors.New("AI 网关链缺少 usage 直投 PG 句柄（composed.statsDB 为空）")
+		// D-142 统计链路 Redis 流化（2026-12-26，设计
+		// docs/functions/网关统计链路Redis流化设计.md §5.1/§5.2）：用量记录
+		// 改 Redis Stream 直投（T188 的 PG Writer/溢出 spool/死信 spool 全部
+		// 退役），队列在 Redis、进程内零缓冲；gateway 对 usage_records 零
+		// PG 写（验收 §12#1）。装配 = 独立 ContextTimeoutEnabled Redis 客户
+		// 端 + UsageStreamProducer（XADD 500ms 超时单次、256KB 体量检查）+
+		// 1 秒容量熔断采样器（>850MB 熔断 + XTRIM 折半 + 连续 5 秒恢复）。
+		usageStream, err := newUsageStreamRuntime(cfg.RedisURL, cfg.RedisMode, cfg.RedisPassword, cfg.RedisNamespace, slog.Default())
+		if err != nil {
+			return nil, fmt.Errorf("create usage stream runtime: %w", err)
 		}
-		composed.shutdowns = append(composed.shutdowns, closeUsageWriter)
+		usageStream.Start()
+		usageDeliverer = usageStreamDeliverer{producer: usageStream.producer}
+		composed.shutdowns = append(composed.shutdowns, usageStream.Close)
 		// 健康检查派发的进程内 DB outbox writer（account_health_probe_request_outbox，
 		// chain_request_failure_health.go）：请求失败链与 runtime-reset/激活面的
 		// 探针派发都落这张常驻交接表，jobs J1 Runner 每周期 drain。deadline env
@@ -956,10 +963,10 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			// 的 cfg.Secret 同源（B-1 同款约定）。
 			MediaJobsDB:     composed.db,
 			MediaJobsSecret: cfg.Secret,
-			// D-147 / D-192+D-146（BUG-0175）：用量收尾队列与全局并发容量、
-			// 请求期上游 URL 安全配置的组合根传参。spool 容量旋钮随 T188 直投
-			// PG 退役。
-			UsageFinalizationMaxItems:    cfg.UsageFinalizationMaxItems,
+			// D-192+D-146（BUG-0175）：全局并发容量与请求期上游 URL 安全配置
+			// 的组合根传参。用量收尾队列容量旋钮随队列退役删除（D-142 设计
+			// §5.2 env 分界：JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS 清
+			// 理，JUHE_AI_CONCURRENCY_GLOBAL_MAX 保留）。
 			ConcurrencyGlobalMax:         cfg.ConcurrencyGlobalMax,
 			RequestRealAttemptLimit:      cfg.RequestRealAttemptLimit,
 			UpstreamURLSecurity:          cfg.UpstreamURLSecurity,

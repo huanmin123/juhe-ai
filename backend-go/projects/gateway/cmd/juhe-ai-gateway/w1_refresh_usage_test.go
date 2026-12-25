@@ -31,7 +31,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -577,11 +576,12 @@ func TestW1ZModelCatalogGenericDomainFilter(t *testing.T) {
 // chain_usage.go
 // ---------------------------------------------------------------------------
 
-// TestW1ZSpooledUsageRecorderNilSpoolDropsDeterministically：spool 未装配时
-// 每条记录（缓冲投递或溢出）恰好计一次丢弃，并按采样输出告警事件。
-func TestW1ZSpooledUsageRecorderNilSpoolDropsDeterministically(t *testing.T) {
+// TestW1ZDirectUsageRecorderNilDelivererDropsDeterministically：投递面未装配
+// 时每条记录恰好计一次丢弃，并按采样输出告警事件（D-142 直投定案：无 spool
+// 兜底、无 Close 排空，进程内零缓冲）。
+func TestW1ZDirectUsageRecorderNilDelivererDropsDeterministically(t *testing.T) {
 	var buf bytes.Buffer
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 2, Logger: w1uSlogText(&buf)}, nil)
+	recorder := newDirectUsageRecorder(usageBridgeConfig{Logger: w1uSlogText(&buf)}, nil)
 	for index := 0; index < 3; index++ {
 		if err := recorder.EnqueueUsageRecord(gatewayusage.Ctx(context.Background()), gatewayusage.UsageRecordInput{
 			TraceID: "trace_w1z_drop", TrafficSource: "gateway",
@@ -589,30 +589,11 @@ func TestW1ZSpooledUsageRecorderNilSpoolDropsDeterministically(t *testing.T) {
 			t.Fatalf("enqueue %d: %v", index, err)
 		}
 	}
-	recorder.Close()
-	if recorder.dropped != 3 || recorder.failed != 0 {
-		t.Fatalf("spool 未装配 dropped = %d failed = %d，want 3/0（每条记录恰好计一次丢弃）", recorder.dropped, recorder.failed)
+	if recorder.dropped != 3 {
+		t.Fatalf("投递面未装配 dropped = %d，want 3（每条记录恰好计一次丢弃）", recorder.dropped)
 	}
 	if !strings.Contains(buf.String(), "usage_record_delivery_unavailable") {
 		t.Fatalf("deliver 丢弃必须输出告警事件，日志 = %q", buf.String())
-	}
-}
-
-// TestW1ZSpooledUsageRecorderClosedPersistsOverflowToSpool：Close 后的
-// EnqueueUsageRecord 走 persistOverflow 同步落 spool（closed 分支）。
-func TestW1ZSpooledUsageRecorderClosedPersistsOverflowToSpool(t *testing.T) {
-	dir := t.TempDir()
-	spoolDir := filepath.Join(dir, "spool")
-	spool := gatewayusageNewSpool(t, spoolDir, gatewaypreauth.SystemClock{})
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 1}, spool)
-	recorder.Close()
-	if err := recorder.EnqueueUsageRecord(gatewayusage.Ctx(context.Background()), gatewayusage.UsageRecordInput{
-		TraceID: "trace_w1z_closed", TrafficSource: "gateway",
-	}); err != nil {
-		t.Fatalf("Close 后溢出必须经 spool 兜底: %v", err)
-	}
-	if entries := spoolDirectoryEntries(t, spoolDir); len(entries) == 0 {
-		t.Fatal("Close 后的溢出记录必须写入 spool 文件")
 	}
 }
 

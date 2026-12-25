@@ -18,9 +18,8 @@ package main
 //	  (models fast-path raw key validation over the runtime cache read)
 //	gatewaypreauth.ImagePermissionPreflight -> chain_preflight.go
 //	  (request/image-permission-preflight.ts owner)
-//	gatewayusage.UsageRecorder durable bridge -> chain_usage.go
-//	  (async buffer + file spool; the jobs-module usagewriter takeover point is
-//	  registered at spooledUsageRecorder.deliver)
+//	gatewayusage.UsageRecorder -> chain_usage.go
+//	  (D-142 direct-to-Redis-Stream recorder; directUsageRecorder.EnqueueUsageRecord)
 //	gatewaydispatch.AttemptAuditSink      -> chain_usage.go
 //	  (attempt audit surface delegated onto the G17 capture)
 //	/v1 top-level orchestrator            -> chain_v1.go

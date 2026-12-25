@@ -478,22 +478,47 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 	services.Circuits = circuits
 	services.closeFuncs = append(services.closeFuncs, circuits.Close)
 
-	policySource, err := gatewayclientip.NewSQLPolicySource(composed.statsDB, time.Now, ipstatsTimezone(settingValue))
+	policySource, err := gatewayclientip.NewSQLPolicySource(composed.statsDB, time.Now)
 	if err != nil {
 		services.Close()
 		return nil, fmt.Errorf("create client-ip policy source: %w", err)
 	}
+	// D-142（设计 §6）：命中登记面 = 独立 ContextTimeoutEnabled Redis 客户端
+	// + RedisPolicyHitSink Lua 登记（100ms 超时单次，键与 usage Stream 同
+	// usagequeue 域）；时区源沿用 ipstatsTimezone（60 秒快照封装在 sink 内，
+	// statDate 解析不占命中预算）。jobs 侧 ip-policy-hits-consumer 每 10s
+	// 读删回写 client_ip_policy_hits（gateway 不再直接写该表）。
+	policyHitClient, err := rediscfg.NewUniversalClient(rediscfg.Config{
+		URL: cfg.RedisURL, Mode: cfg.RedisMode, Password: cfg.RedisPassword,
+		ContextTimeoutEnabled: true,
+	})
+	if err != nil {
+		services.Close()
+		return nil, fmt.Errorf("create client-ip policy hit redis client: %w", err)
+	}
+	services.closeFuncs = append(services.closeFuncs, func() { _ = policyHitClient.Close() })
+	policyHitSink, err := gatewayclientip.NewRedisPolicyHitSink(gatewayclientip.RedisPolicyHitSinkConfig{
+		Client:        policyHitClient,
+		RootNamespace: cfg.RedisNamespace,
+		Timezone:      ipstatsTimezone(settingValue),
+		Logger:        chainCacheEventLogger{inner: slog.Default()},
+	})
+	if err != nil {
+		services.Close()
+		return nil, fmt.Errorf("create client-ip policy hit sink: %w", err)
+	}
 	policyCache, err := gatewayclientip.NewPolicyCache(gatewayclientip.PolicyCacheOptions{
 		// 单进程拓扑下 ProcessRole/WorkerRole 保持零值：shouldUseStatsWriterBridge
-		// 恒 false，IP 命中缓冲直接经 Source.RecordClientIPPolicyHits 写本进程
-		// 统计库（Node stats-writer 桥仅多进程拆分时启用，接线时需同步补齐角色）。
-		// Logger 让命中缓冲丢弃/写回失败可观测（零值时这些警告被静默丢弃）。
-		// CacheDriver/RuntimeMode 传 redis 形态既有值（存储形态收口后判据收敛）。
+		// 恒 false，策略读面直接经 Source 读本进程统计库（锚点：Node stats-writer 桥仅多进程拆分时启用，接线时需同步补齐角色）。D-142 起命中登记经
+		// HitSink 直达 Redis，Source 瘦身为只读；Logger 让命中登记丢弃可观测
+		// （零值时这些警告被静默丢弃）；CacheDriver/RuntimeMode 传 redis 形态
+		// 既有值（存储形态收口后判据收敛）。
 		Logger:      chainCacheEventLogger{inner: slog.Default()},
 		CacheDriver: "redis",
 		RuntimeMode: "performance",
 		Source:      policySource,
 		Shared:      sharedFactory,
+		HitSink:     policyHitSink,
 	})
 	if err != nil {
 		services.Close()

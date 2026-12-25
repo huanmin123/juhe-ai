@@ -3,6 +3,7 @@ package gatewayusage
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -108,4 +109,43 @@ func TestWJServiceProbeAwareLogging(t *testing.T) {
 	if logger.count() != 3 {
 		t.Fatalf("日志记录数不符: %d", logger.count())
 	}
+}
+
+// wjRecordingLogger 并发安全记录 logger（原 finalization 队列测试的消费方
+// 类型；队列随 D-142 退役后由本文件的 service 日志用例继续使用）。
+type wjRecordingLogger struct {
+	mu    sync.Mutex
+	items []string
+}
+
+func (l *wjRecordingLogger) Debug(message string, _ map[string]any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.items = append(l.items, message)
+}
+
+func (l *wjRecordingLogger) Warn(message string, _ map[string]any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.items = append(l.items, message)
+}
+
+func (l *wjRecordingLogger) Error(message string, _ map[string]any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.items = append(l.items, message)
+}
+
+func (l *wjRecordingLogger) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.items)
+}
+
+func (l *wjRecordingLogger) itemsSnapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]string, len(l.items))
+	copy(out, l.items)
+	return out
 }

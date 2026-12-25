@@ -2457,10 +2457,10 @@ func accountProviderCodeForPricing(account *chainMediaJobAccount) string {
 	return account.ProviderCode
 }
 
-// enqueueMediaJobTerminalUsage 经既有 usage spool 链写终态 usage_records
-// （chain finalizationUsage 即 spooledUsageRecorder：有界异步缓冲 + spool
-// 溢出落盘，与同步请求终态记录同一投递面，链上下文零额外依赖；M3f 起按
-// kind 泛化——endpoint 与计量维度随任务族）。
+// enqueueMediaJobTerminalUsage 经直投 usage 链写终态 usage_records
+// （chain finalizationUsage 即 directUsageRecorder：收尾协程同步冻结定价后
+// XADD Redis Stream，与同步请求终态记录同一投递面，链上下文零额外依赖；M3f
+// 起按 kind 泛化——endpoint 与计量维度随任务族）。
 // completed 携带任务族计量（视频 OutputVideoSeconds、长音频
 // AudioInputSeconds，IR 从轮询响应抽取，契约 §2.8/§10.2；2026-10-05 起
 // 视频行上游无回报时按创建请求 seconds 自算——usage_source=request 语义，

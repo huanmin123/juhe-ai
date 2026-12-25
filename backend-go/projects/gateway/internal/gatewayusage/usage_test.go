@@ -245,46 +245,6 @@ func renderDiagnostic(value any) string {
 	}
 }
 
-func TestEstimateJSONLikeBytes(t *testing.T) {
-	t.Run("strings and structure", func(t *testing.T) {
-		value := NewOrderedObject().Set("a", "bc").Set("list", []any{"x", nil, true})
-		// Node arithmetic: {2 + [key a:4 + "bc":4 + sep:1] + [key list:7 +
-		// array:(2 + 3+1 + 4+1 + 4+1) + sep:1]} = 35.
-		got := EstimateJSONLikeBytes(value, EstimateJSONLikeBytesOptions{})
-		want := 2 + (4 + 4 + 1) + (7 + (2 + (3 + 1) + (4 + 1) + (4 + 1)) + 1)
-		if got != want {
-			t.Fatalf("got %d want %d", got, want)
-		}
-	})
-	t.Run("max bytes clamp", func(t *testing.T) {
-		got := EstimateJSONLikeBytes("a very long string indeed", EstimateJSONLikeBytesOptions{MaxBytes: 10})
-		if got != 10 {
-			t.Fatalf("got %d want 10", got)
-		}
-	})
-	t.Run("max nodes stop", func(t *testing.T) {
-		value := []any{"a", "b", "c", "d"}
-		got := EstimateJSONLikeBytes(value, EstimateJSONLikeBytesOptions{MaxNodes: 2})
-		// root node counts, then first item; "a" contributes 3 bytes before limit.
-		if got != 3 {
-			t.Fatalf("got %d want 3", got)
-		}
-	})
-	t.Run("buffer bytes", func(t *testing.T) {
-		got := EstimateJSONLikeBytes([]byte("abcd"), EstimateJSONLikeBytesOptions{})
-		if got != 4 {
-			t.Fatalf("got %d want 4", got)
-		}
-	})
-	t.Run("struct mirrors node object", func(t *testing.T) {
-		input := UsageRecordInput{TraceID: "t", TrafficSource: "gateway", Success: true}
-		got := EstimateJSONLikeBytes(input, EstimateJSONLikeBytesOptions{})
-		if got <= 0 {
-			t.Fatalf("got %d", got)
-		}
-	})
-}
-
 func TestRFC3339Helpers(t *testing.T) {
 	t.Run("canonicalize with offset", func(t *testing.T) {
 		got, ok := canonicalizeRFC3339Instant("2024-03-05T10:20:30+08:00")

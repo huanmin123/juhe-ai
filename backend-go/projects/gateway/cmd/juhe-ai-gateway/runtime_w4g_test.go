@@ -87,35 +87,6 @@ func TestTemporaryAccessIPAllowlistConfig(t *testing.T) {
 	}
 }
 
-func TestLoadRuntimeConfigUsageFinalizationMaxItems(t *testing.T) {
-	base := map[string]string{"JUHE_AI_DATABASE_PATH": "data/business.sqlite3"}
-	cfg, err := loadRuntimeConfig(w4gEnv(base))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if cfg.UsageFinalizationMaxItems != 2048 {
-		t.Fatalf("default finalization max items = %d", cfg.UsageFinalizationMaxItems)
-	}
-	cfg, err = loadRuntimeConfig(w4gEnv(map[string]string{
-		"JUHE_AI_DATABASE_PATH":                        "data/business.sqlite3",
-		"JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS": "4096",
-	}))
-	if err != nil {
-		t.Fatalf("load finalization: %v", err)
-	}
-	if cfg.UsageFinalizationMaxItems != 4096 {
-		t.Fatalf("finalization max items = %d", cfg.UsageFinalizationMaxItems)
-	}
-	badZero := map[string]string{"JUHE_AI_DATABASE_PATH": "d", "JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS": "0"}
-	if _, err := loadRuntimeConfig(w4gEnv(badZero)); err == nil {
-		t.Fatal("finalization max items 0 accepted")
-	}
-	badText := map[string]string{"JUHE_AI_DATABASE_PATH": "d", "JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS": "abc"}
-	if _, err := loadRuntimeConfig(w4gEnv(badText)); err == nil {
-		t.Fatal("non-number finalization max items accepted")
-	}
-}
-
 func TestLoadRuntimeConfigUpstreamURLSecurity(t *testing.T) {
 	cfg, err := loadRuntimeConfig(w4gEnv(map[string]string{
 		"JUHE_AI_DATABASE_PATH":                       "data/business.sqlite3",

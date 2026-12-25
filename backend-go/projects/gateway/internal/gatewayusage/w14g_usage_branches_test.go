@@ -133,48 +133,6 @@ func TestW14GDiagnosticSanitizerBranches(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// size.go
-// ---------------------------------------------------------------------------
-
-type w14gSizeStruct struct {
-	Ptr    *int
-	Keep   string `json:"keep"`
-	Hidden string `json:"-"`
-}
-
-func TestW14GEstimateBranches(t *testing.T) {
-	// 循环 OrderedObject / 结构体。
-	object := NewOrderedObject()
-	object.Set("self", object)
-	if EstimateJSONLikeBytes(object, EstimateJSONLikeBytesOptions{}) <= 0 {
-		t.Fatalf("循环对象应产出估算")
-	}
-	node := &w14gSizeStruct{}
-	// 结构体循环引用通过 interface 字段不易构造，改用指针链：
-	if EstimateJSONLikeBytes(&node, EstimateJSONLikeBytesOptions{}) <= 0 {
-		t.Fatalf("结构体估算失败")
-	}
-	// visitStructLikeValue：nil 指针 / 非结构体。
-	context := &jsonLikeEstimateContext{seen: newIdentitySet(), maxBytes: 1 << 20, maxNodes: 1 << 20}
-	if visitStructLikeValue((*w14gSizeStruct)(nil), context) {
-		t.Fatalf("nil 指针结构应返回 false")
-	}
-	if visitStructLikeValue([]int{1}, context) {
-		t.Fatalf("非结构体应返回 false")
-	}
-	// addEstimatedBytes 负数 / estimateStringBytes 上限 0。
-	addEstimatedBytes(context, -5)
-	small := &jsonLikeEstimateContext{seen: newIdentitySet(), maxBytes: 0}
-	if got := estimateStringBytes("hello", small); got != 5 {
-		t.Fatalf("estimateStringBytes = %d", got)
-	}
-	// 多字节边界截断。
-	if got := sliceStringByUTF8Bytes("中文值", 1); got != "" {
-		t.Fatalf("多字节截断 = %q", got)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // audit_summary.go / snapshots.go / rfc3339.go / trafficsource.go
 // ---------------------------------------------------------------------------
 
@@ -273,9 +231,5 @@ func TestW14GFinalizationRecorderBranches(t *testing.T) {
 	}
 	if _, ok := (&MemoryUsageRecorder{}).LastRecord(); ok {
 		t.Fatalf("空记录 LastRecord 必须为 false")
-	}
-	queue := &GatewayUsageFinalizationQueue{}
-	if !queue.WaitForIdle(0) {
-		t.Fatalf("空队列必须立即空闲")
 	}
 }

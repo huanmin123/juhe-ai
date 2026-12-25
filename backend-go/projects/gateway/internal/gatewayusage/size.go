@@ -3,195 +3,13 @@ package gatewayusage
 import (
 	"reflect"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
-// JSON-like byte estimation mirroring backend/src/shared/queue-size.ts and
-// the snapshot bounding helpers of record-queue.service.ts.
-
-const exactStringByteLengthMaxChars = 16 * 1024
-
-// EstimateJSONLikeBytesOptions mirrors JsonLikeByteEstimateOptions; zero
-// limits mean unbounded (Node Number.POSITIVE_INFINITY).
-type EstimateJSONLikeBytesOptions struct {
-	MaxBytes int
-	MaxNodes int
-}
-
-type jsonLikeEstimateContext struct {
-	seen      *identitySet
-	total     int
-	nodeCount int
-	maxBytes  int
-	maxNodes  int
-}
-
-// EstimateJSONLikeBytes mirrors estimateJsonLikeBytes over JSON-like Go
-// values (nil, bool, string, numeric, []any, map[string]any, OrderedObject,
-// []byte buffers, time.Time dates).
-func EstimateJSONLikeBytes(value any, options EstimateJSONLikeBytesOptions) int {
-	context := &jsonLikeEstimateContext{
-		seen:     newIdentitySet(),
-		maxBytes: normalizeEstimateLimit(options.MaxBytes),
-		maxNodes: normalizeEstimateLimit(options.MaxNodes),
-	}
-	visitJSONLikeValue(value, context)
-	return context.total
-}
-
-func visitJSONLikeValue(value any, context *jsonLikeEstimateContext) {
-	if estimateLimitReached(context) {
-		return
-	}
-	context.nodeCount++
-	if estimateLimitReached(context) {
-		return
-	}
-	switch typed := value.(type) {
-	case nil:
-		addEstimatedBytes(context, 4)
-	case string:
-		addEstimatedBytes(context, estimateStringBytes(typed, context)+2)
-	case bool:
-		addEstimatedBytes(context, len(boolText(typed)))
-	case int:
-		addEstimatedBytes(context, len(itoa(typed)))
-	case int64:
-		addEstimatedBytes(context, len(itoa64(typed)))
-	case uint64:
-		addEstimatedBytes(context, len(itoa64(int64(typed))))
-	case float64:
-		addEstimatedBytes(context, len(formatFloat(typed)))
-	case []byte:
-		addEstimatedBytes(context, len(typed))
-	case time.Time:
-		addEstimatedBytes(context, len(typed.UTC().Format(timeRFC3339Millis))+2)
-	case []any:
-		if circularRef(context, value) {
-			addEstimatedBytes(context, 16)
-			return
-		}
-		addEstimatedBytes(context, 2)
-		for _, item := range typed {
-			visitJSONLikeValue(item, context)
-			addEstimatedBytes(context, 1)
-			if estimateLimitReached(context) {
-				return
-			}
-		}
-	case *OrderedObject:
-		if circularRef(context, value) {
-			addEstimatedBytes(context, 16)
-			return
-		}
-		addEstimatedBytes(context, 2)
-		for _, key := range typed.Keys() {
-			addEstimatedBytes(context, estimateStringBytes(key, context)+3)
-			visitJSONLikeValue(typed.Get(key), context)
-			addEstimatedBytes(context, 1)
-			if estimateLimitReached(context) {
-				return
-			}
-		}
-	case map[string]any:
-		if circularRef(context, value) {
-			addEstimatedBytes(context, 16)
-			return
-		}
-		addEstimatedBytes(context, 2)
-		for _, key := range sortedMapKeys(typed) {
-			addEstimatedBytes(context, estimateStringBytes(key, context)+3)
-			visitJSONLikeValue(typed[key], context)
-			addEstimatedBytes(context, 1)
-			if estimateLimitReached(context) {
-				return
-			}
-		}
-	default:
-		if handled := visitStructLikeValue(value, context); handled {
-			return
-		}
-		addEstimatedBytes(context, 16)
-	}
-}
-
-// visitStructLikeValue walks exported struct fields with their JSON names so
-// typed records (UsageRecordInput) estimate exactly like the Node plain
-// objects they mirror. Returns false for non-struct values.
-func visitStructLikeValue(value any, context *jsonLikeEstimateContext) bool {
-	rv := reflect.ValueOf(value)
-	for rv.Kind() == reflect.Ptr {
-		if rv.IsNil() {
-			return false
-		}
-		rv = rv.Elem()
-	}
-	if rv.Kind() != reflect.Struct {
-		return false
-	}
-	if circularRef(context, value) {
-		addEstimatedBytes(context, 16)
-		return true
-	}
-	addEstimatedBytes(context, 2)
-	rt := rv.Type()
-	for index := 0; index < rt.NumField(); index++ {
-		field := rt.Field(index)
-		if field.PkgPath != "" {
-			continue
-		}
-		name, keep := jsonFieldName(field)
-		if !keep {
-			continue
-		}
-		addEstimatedBytes(context, estimateStringBytes(name, context)+3)
-		visitJSONLikeValue(exportFieldValue(rv.Field(index)), context)
-		addEstimatedBytes(context, 1)
-		if estimateLimitReached(context) {
-			return true
-		}
-	}
-	return true
-}
-
-func jsonFieldName(field reflect.StructField) (string, bool) {
-	tag := field.Tag.Get("json")
-	if tag == "-" {
-		return "", false
-	}
-	name := tag
-	if comma := strings.Index(tag, ","); comma >= 0 {
-		name = tag[:comma]
-	}
-	if name == "" {
-		name = field.Name
-	}
-	return name, true
-}
-
-func exportFieldValue(field reflect.Value) any {
-	if !field.IsValid() {
-		return nil
-	}
-	if field.Kind() == reflect.Ptr {
-		if field.IsNil() {
-			return nil
-		}
-		return field.Elem().Interface()
-	}
-	if field.Kind() == reflect.Interface {
-		if field.IsNil() {
-			return nil
-		}
-		return field.Interface()
-	}
-	return field.Interface()
-}
-
-func circularRef(context *jsonLikeEstimateContext, value any) bool {
-	return context.seen.add(value)
-}
+// 快照边界辅助（record-queue.service.ts snapshot bounding）。原 JSON-like
+// 字节估算器（EstimateJSONLikeBytes/EstimateUsageRecordBytes，queue-size.ts
+// 镜像）随 D-142 统计链路 Redis 流化退役：FinalizationQueue 字节预算删除后
+// 无生产调用方（设计 docs/functions/网关统计链路Redis流化设计.md §4）。
 
 // identitySet tracks container identity by data pointer (the WeakSet
 // adaptation; interface keys would panic on slice/map values).
@@ -209,9 +27,9 @@ func newIdentitySet() *identitySet { return &identitySet{} }
 func (s *identitySet) add(value any) bool {
 	rv := reflect.ValueOf(value)
 	switch rv.Kind() {
-	// w14g 修复：调用方（circularRef）对 *OrderedObject / 指针结构同样调用本
-	// 集合，但此前只登记 Slice/Map，导致指针容器的循环引用保护失效并可能
-	// 无限递归。补充 Ptr，保持文档承诺的“按数据指针跟踪容器身份”。
+	// w14g 修复：调用方（boundSnapshotValue 的对象/数组臂）对 *OrderedObject /
+	// 指针结构同样调用本集合，但此前只登记 Slice/Map，导致指针容器的循环引用
+	// 保护失效并可能无限递归。补充 Ptr，保持文档承诺的“按数据指针跟踪容器身份”。
 	case reflect.Slice, reflect.Map, reflect.Ptr:
 		pointer := rv.Pointer()
 		for _, item := range s.items {
@@ -224,35 +42,42 @@ func (s *identitySet) add(value any) bool {
 	return false
 }
 
-func addEstimatedBytes(context *jsonLikeEstimateContext, bytes int) {
-	if context.total >= context.maxBytes {
-		return
+// jsonFieldName resolves the JSON object key for a struct field (empty keep
+// flag for skipped fields).
+func jsonFieldName(field reflect.StructField) (string, bool) {
+	tag := field.Tag.Get("json")
+	if tag == "-" {
+		return "", false
 	}
-	if bytes < 0 {
-		bytes = 0
+	name := tag
+	if comma := strings.Index(tag, ","); comma >= 0 {
+		name = tag[:comma]
 	}
-	context.total += bytes
-	if context.total > context.maxBytes {
-		context.total = context.maxBytes
+	if name == "" {
+		name = field.Name
 	}
+	return name, true
 }
 
-func estimateLimitReached(context *jsonLikeEstimateContext) bool {
-	return context.total >= context.maxBytes || context.nodeCount >= context.maxNodes
-}
-
-func estimateStringBytes(value string, context *jsonLikeEstimateContext) int {
-	if context.maxBytes <= 0 || utf8.RuneCountInString(value) <= exactStringByteLengthMaxChars {
-		return len(value)
+// exportFieldValue unwraps pointer/interface fields for recursive bounding
+// (nil degrades to JSON null).
+func exportFieldValue(field reflect.Value) any {
+	if !field.IsValid() {
+		return nil
 	}
-	return len(value) * 4
-}
-
-func normalizeEstimateLimit(value int) int {
-	if value > 0 {
-		return value
+	if field.Kind() == reflect.Ptr {
+		if field.IsNil() {
+			return nil
+		}
+		return field.Elem().Interface()
 	}
-	return int(^uint(0) >> 1) // max int, mirroring Number.POSITIVE_INFINITY
+	if field.Kind() == reflect.Interface {
+		if field.IsNil() {
+			return nil
+		}
+		return field.Interface()
+	}
+	return field.Interface()
 }
 
 // sliceStringByUTF8Bytes mirrors sliceStringByUtf8Bytes: cut at rune
@@ -310,10 +135,3 @@ func boundedStringByteLength(value string, maxBytes int) int {
 }
 
 const exactSnapshotStringByteLengthMaxChars = 16 * 1024
-
-func boolText(value bool) string {
-	if value {
-		return "true"
-	}
-	return "false"
-}

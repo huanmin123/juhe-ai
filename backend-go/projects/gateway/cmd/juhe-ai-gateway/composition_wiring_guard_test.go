@@ -157,9 +157,15 @@ var compositionWiringGuardEntries = []compositionWiringGuardEntry{
 	},
 	{
 		Identifier:    "Node stats-writer 桥仅多进程拆分时启用，接线时需同步补齐角色",
-		Name:          "client-ip 策略缓存直写路径裁决与可观测 Logger",
-		Purpose:       "NewPolicyCache 保持 ProcessRole/WorkerRole 零值（单进程直写统计库）并注入 slog 适配 Logger，命中缓冲丢弃/写回失败有 WARN（chain_runtime.go）",
-		MissingImpact: "IP 封禁命中记录写回失败与缓冲丢弃完全静默，且直写/桥接裁决失去锚点，角色字段可能被误补",
+		Name:          "client-ip 策略缓存读面裁决与可观测 Logger",
+		Purpose:       "NewPolicyCache 保持 ProcessRole/WorkerRole 零值（单进程直查统计库）并注入 slog 适配 Logger（chain_runtime.go）",
+		MissingImpact: "策略读面/桥接裁决失去锚点，角色字段可能被误补",
+	},
+	{
+		Identifier:    "D-142（设计 §6）：命中登记面 = 独立 ContextTimeoutEnabled Redis 客户端",
+		Name:          "client-ip 命中登记面（HitSink Lua 直投）",
+		Purpose:       "NewPolicyCache 注入 RedisPolicyHitSink（100ms 超时单次、键与 usage Stream 同 usagequeue 域、60s 快照时区源），gateway 进程内缓冲+flush+PG 直写退役（chain_runtime.go）",
+		MissingImpact: "黑名单命中继续走退役的 PG 直写面或静默丢失，jobs ip-policy-hits-consumer 读删面失去数据来源",
 	},
 }
 

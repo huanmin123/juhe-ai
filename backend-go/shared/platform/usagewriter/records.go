@@ -604,14 +604,3 @@ func displayString(value any) string {
 		return fmt.Sprintf("%v", value)
 	}
 }
-
-// EstimateUsageRecordBytes mirrors estimateUsageRecordBytes:
-// estimateJsonLikeBytes(input, maxBytes=queueMax+1) + 256. The queue byte
-// budget is supplied by the writer config (Node
-// runtimeConfig.background.usageRecordQueueMaxMb).
-func EstimateUsageRecordBytes(input UsageRecordInput, queueMaxBytes int) int {
-	return EstimateJSONLikeBytes(input, EstimateJSONLikeBytesOptions{
-		MaxBytes: queueMaxBytes + 1,
-		MaxNodes: 0,
-	}) + 256
-}

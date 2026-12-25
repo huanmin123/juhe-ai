@@ -30,20 +30,12 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
-// newUsageCapturingService 装配真实 gatewayusage.Service：FinalizationDispatch
-// 直连 capturingUsageRecorder，测试在 WaitForIdle 后断言入队记录。
-func newUsageCapturingService() (*gatewayusage.Service, *gatewayusage.FinalizationDispatch, *capturingUsageRecorder) {
+// newUsageCapturingService 装配真实 gatewayusage.Service 直连
+// capturingUsageRecorder（D-142 直投定案：投递同步完成，无收尾队列等待面）。
+func newUsageCapturingService() (*gatewayusage.Service, *capturingUsageRecorder) {
 	recorder := &capturingUsageRecorder{}
-	dispatch := gatewayusage.NewFinalizationDispatch(recorder, 64, 1)
-	service := gatewayusage.NewService(dispatch, gatewayusage.ServiceConfig{})
-	return service, dispatch, recorder
-}
-
-func waitForUsageDispatch(t *testing.T, dispatch *gatewayusage.FinalizationDispatch) {
-	t.Helper()
-	if !dispatch.WaitForIdle(5000) {
-		t.Fatal("usage dispatch 5s 内未排空")
-	}
+	service := gatewayusage.NewService(recorder, gatewayusage.ServiceConfig{})
+	return service, recorder
 }
 
 func modelStreamRequestBody(t *testing.T, body string) *gatewaypreauth.GatewayRequest {
@@ -58,7 +50,7 @@ func modelStreamRequestBody(t *testing.T, body string) *gatewaypreauth.GatewayRe
 // TestChainFailureDispatchFailedResponseUsageCarriesModelAndStream：上游非 2xx
 // 分支的失败 usage 行必须携带请求体 model 与 stream 口径。
 func TestChainFailureDispatchFailedResponseUsageCarriesModelAndStream(t *testing.T) {
-	service, dispatch, recorder := newUsageCapturingService()
+	service, recorder := newUsageCapturingService()
 	sink := &failureDispatchAuditSink{}
 	dispatcher := &chainFailureDispatcher{usage: service, affinity: &failureDispatchAffinity{}}
 	response := failureDispatchUpstreamResponse(t, http.StatusTooManyRequests, "application/json", `{"error":{"message":"rate limited"}}`)
@@ -72,7 +64,6 @@ func TestChainFailureDispatchFailedResponseUsageCarriesModelAndStream(t *testing
 	if result.Action != gatewaydispatch.FailedResponseActionSkipAccount {
 		t.Fatalf("action=%s want skip_account", result.Action)
 	}
-	waitForUsageDispatch(t, dispatch)
 	if len(recorder.records) != 1 {
 		t.Fatalf("records = %d, want 1", len(recorder.records))
 	}
@@ -88,7 +79,7 @@ func TestChainFailureDispatchFailedResponseUsageCarriesModelAndStream(t *testing
 // TestChainFailureDispatchTransportFailureUsageCarriesModelAndStream：传输失败
 // 分支同口径。
 func TestChainFailureDispatchTransportFailureUsageCarriesModelAndStream(t *testing.T) {
-	service, dispatch, recorder := newUsageCapturingService()
+	service, recorder := newUsageCapturingService()
 	sink := &failureDispatchAuditSink{}
 	dispatcher := &chainFailureDispatcher{usage: service}
 	input := upstreamRequestErrorInput(errors.New("connection refused"), sink, nil)
@@ -101,7 +92,6 @@ func TestChainFailureDispatchTransportFailureUsageCarriesModelAndStream(t *testi
 	if result.Action != gatewaydispatch.FailedResponseActionSkipAccount {
 		t.Fatalf("action=%s want skip_account", result.Action)
 	}
-	waitForUsageDispatch(t, dispatch)
 	if len(recorder.records) != 1 {
 		t.Fatalf("records = %d, want 1", len(recorder.records))
 	}
@@ -117,7 +107,7 @@ func TestChainFailureDispatchTransportFailureUsageCarriesModelAndStream(t *testi
 // TestChainFailureDispatchDownstreamClosedUsageCarriesModelAndStream：下游关闭
 // 分支同口径（非流式请求 stream=false 显式落记录）。
 func TestChainFailureDispatchDownstreamClosedUsageCarriesModelAndStream(t *testing.T) {
-	service, dispatch, recorder := newUsageCapturingService()
+	service, recorder := newUsageCapturingService()
 	sink := &failureDispatchAuditSink{}
 	dispatcher := &chainFailureDispatcher{usage: service}
 	input := upstreamRequestErrorInput(
@@ -132,7 +122,6 @@ func TestChainFailureDispatchDownstreamClosedUsageCarriesModelAndStream(t *testi
 	if result.Action != gatewaydispatch.FailedResponseActionSkipAccount {
 		t.Fatalf("action=%s want skip_account", result.Action)
 	}
-	waitForUsageDispatch(t, dispatch)
 	if len(recorder.records) != 1 {
 		t.Fatalf("records = %d, want 1", len(recorder.records))
 	}
@@ -152,7 +141,7 @@ func TestChainFailureDispatchDownstreamClosedUsageCarriesModelAndStream(t *testi
 // 并发上限路径（upstreamdispatch.go 传 nil req）不得 panic；nil req 的 model
 // 提示为空、stream 按现有 bool 契约落 false。
 func TestUsageAttemptRecorderAdapterNilRequestDoesNotPanic(t *testing.T) {
-	service, dispatch, recorder := newUsageCapturingService()
+	service, recorder := newUsageCapturingService()
 	adapter := usageAttemptRecorderAdapter{service: service}
 
 	err := adapter.RecordFailedUpstreamAttempt(context.Background(), nil,
@@ -167,7 +156,6 @@ func TestUsageAttemptRecorderAdapterNilRequestDoesNotPanic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record = %v", err)
 	}
-	waitForUsageDispatch(t, dispatch)
 	if len(recorder.records) != 1 {
 		t.Fatalf("records = %d, want 1", len(recorder.records))
 	}

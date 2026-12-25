@@ -420,13 +420,11 @@ func TestW1TrafficMigrationBridge(t *testing.T) {
 
 func TestW1BodyRejectionUsageFailure(t *testing.T) {
 	spool := newUsageSpool(t.TempDir(), gatewaypreauth.SystemClock{}, newTestSlogLogger(), usageSpoolCapacity{})
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 4096, Logger: newTestSlogLogger()}, spool)
+	recorder := newDirectUsageRecorder(usageBridgeConfig{Logger: newTestSlogLogger()}, spool)
 	// defer 在 t.TempDir 清理（LIFO 末位）前执行：等 drain 完缓冲再退出，
 	// 否则异步 flush 与 RemoveAll 在 Windows 上竞态（"directory is not empty"）。
-	defer recorder.Close()
 	t.Cleanup(spool.StopReplay)
-	dispatch := gatewayusage.NewFinalizationDispatch(recorder, 0, 0)
-	service := gatewayusage.NewService(dispatch, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
+	service := gatewayusage.NewService(recorder, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
 		WithClock(gatewaypreauth.SystemClock{})
 	rec := &chainBodyRejectionRecorder{usage: service}
 	requestCtx := &kernel.RequestContext{TraceID: "trace_reject", ClientIP: "203.0.113.11", Method: "POST", Path: "/v1/chat/completions"}
@@ -441,12 +439,8 @@ func TestW1BodyRejectionUsageFailure(t *testing.T) {
 		StatusCode: 413, Reason: "payload_too_large", ErrorCode: "request_entity_too_large",
 		ErrorMessage: "请求体超限", RawBodyBytes: 4096, LimitBytes: 1024,
 	}, runtime)
-	// 等异步收尾 goroutine 落盘完成再返回：defer recorder.Close() 只排空
-	// recorder 自身缓冲，dispatch 的 track goroutine 仍可能在 TempDir 清理
-	// 时写 spool 文件（Windows RemoveAll 竞态）。
-	if !dispatch.WaitForIdle(30_000) {
-		t.Fatal("用量收尾 30s 未排空")
-	}
+	// D-142 直投定案：投递同步完成，无收尾队列等待面（spool 写盘在本调用
+	// 栈内完成，无 TempDir 竞态）。
 	if runtime.APIKey.ID != "key_1" {
 		t.Fatal("runtime 快照不应被修改")
 	}
@@ -468,8 +462,7 @@ func (c *captureUsageRecorder) EnqueueUsageRecord(_ gatewayusage.Ctx, input gate
 // （RecordGatewayFailure 直通透传快照，不经过 BuildUsageRequestSnapshot）。
 func TestW1BodyRejectionUsageSnapshotURLMasked(t *testing.T) {
 	capture := &captureUsageRecorder{}
-	dispatch := gatewayusage.NewFinalizationDispatch(capture, 0, 0)
-	service := gatewayusage.NewService(dispatch, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
+	service := gatewayusage.NewService(capture, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
 		WithClock(gatewaypreauth.SystemClock{})
 	rec := &chainBodyRejectionRecorder{usage: service}
 	requestCtx := &kernel.RequestContext{TraceID: "trace_mask", ClientIP: "203.0.113.20", Method: "POST", Path: "/v1/chat/completions"}
@@ -481,9 +474,6 @@ func TestW1BodyRejectionUsageSnapshotURLMasked(t *testing.T) {
 		StatusCode: 413, Reason: "payload_too_large", ErrorCode: "request_entity_too_large",
 		ErrorMessage: "请求体超限", RawBodyBytes: 4096, LimitBytes: 1024,
 	}, runtime)
-	if !dispatch.WaitForIdle(30_000) {
-		t.Fatal("用量收尾 30s 未排空")
-	}
 	if len(capture.records) != 1 {
 		t.Fatalf("应落一条失败用量，实际 %d", len(capture.records))
 	}

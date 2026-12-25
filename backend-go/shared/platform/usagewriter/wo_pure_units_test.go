@@ -164,62 +164,6 @@ func TestBucketDateKeyFromClockUsesUTCDate(t *testing.T) {
 
 // ---- JSON 字节估算（visitJSONLikeValue 全分支） ----
 
-func TestEstimateJSONLikeBytesScalarTypes(t *testing.T) {
-	cases := []struct {
-		name  string
-		value any
-		want  int
-	}{
-		{"nil", nil, 4},
-		{"string", "abc", 5},
-		{"bool", true, 4},
-		{"int", 12345, 5},
-		{"int64", int64(-123), 4},
-		{"uint64", uint64(99), 2},
-		{"float", 1.5, 3},
-		{"json.Number", json.Number("42"), 2},
-		{"bytes", []byte("xyz"), 3},
-		{"time", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), 26},
-		{"empty-slice", []any{}, 2},
-		{"channel-unknown", make(chan int), 16},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := EstimateJSONLikeBytes(tc.value, EstimateJSONLikeBytesOptions{MaxBytes: 0, MaxNodes: 0})
-			if got != tc.want {
-				t.Fatalf("估算不符: got=%d want=%d", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestEstimateJSONLikeBytesComposites(t *testing.T) {
-	nested := map[string]any{"k": []any{1, "two"}}
-	base := EstimateJSONLikeBytes(nested, EstimateJSONLikeBytesOptions{})
-	if base <= 0 {
-		t.Fatalf("嵌套结构估算应为正: %d", base)
-	}
-	ordered := NewOrderedObject()
-	ordered.Set("a", 1)
-	if got := EstimateJSONLikeBytes(ordered, EstimateJSONLikeBytesOptions{}); got <= 0 {
-		t.Fatalf("OrderedObject 估算应为正: %d", got)
-	}
-	// 循环引用必须终止并计入固定代价，不允许死循环。
-	// 外层 2 字节（括号）+ 循环标记 16 字节 + 逗号 1 字节 = 19。
-	circular := []any{nil}
-	circular[0] = circular
-	if got := EstimateJSONLikeBytes(circular, EstimateJSONLikeBytesOptions{}); got != 19 {
-		t.Fatalf("循环引用应计 19 字节，实际: %d", got)
-	}
-	// 注意：*OrderedObject / 结构体的循环引用会使估算路径无限递归
-	// （identitySet 只跟踪 Slice/Map 且估算路径无深度上限），因此这里
-	// 不构造对象循环用例；该差异已作为疑似问题单独上报。
-	// MaxBytes 是硬上限：超限截断后不再增长。
-	if got := EstimateJSONLikeBytes(strings.Repeat("a", 1000), EstimateJSONLikeBytesOptions{MaxBytes: 100}); got != 100 {
-		t.Fatalf("超限估算应钳制到 MaxBytes=100，实际: %d", got)
-	}
-}
-
 func TestRuneUTF8ByteLengthTable(t *testing.T) {
 	cases := []struct {
 		leading byte

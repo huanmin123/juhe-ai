@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/usagewriter"
 )
 
 func benchUsageRecord() gatewayusage.UsageRecordInput {
@@ -36,7 +37,7 @@ func BenchmarkConvertUsageRecordInput(b *testing.B) {
 	in := benchUsageRecord()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		if _, err := convertUsageRecordInput(in); err != nil {
+		if _, err := usagewriter.TightenUsageRecordPricing(in); err != nil {
 			b.Fatal(err)
 		}
 	}

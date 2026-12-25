@@ -297,14 +297,6 @@ func TestBuildGatewayLogErrorMessage(t *testing.T) {
 	})
 }
 
-func TestEstimateUsageRecordBytes(t *testing.T) {
-	input := UsageRecordInput{TraceID: "t", TrafficSource: "gateway", Success: true}
-	got := EstimateUsageRecordBytes(input, 1024*1024)
-	if got <= 256 {
-		t.Fatalf("got %d", got)
-	}
-}
-
 func TestHeadersToObject(t *testing.T) {
 	header := map[string][]string{
 		"Single": {"value"},

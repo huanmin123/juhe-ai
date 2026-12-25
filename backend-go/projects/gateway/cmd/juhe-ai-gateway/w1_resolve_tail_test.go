@@ -102,12 +102,11 @@ func w1kNormalResolver(fixture *chainFixture) *chainRouteResolver {
 	}
 }
 
-// w1kUsageService 组装真实 gatewayusage.Service + 内存记录器（收尾队列异步
-// 落记录，测试用 WaitForIdle 有界等待）。
-func w1kUsageService() (*gatewayusage.Service, *gatewayusage.MemoryUsageRecorder, *gatewayusage.FinalizationDispatch) {
+// w1kUsageService 组装真实 gatewayusage.Service + 内存记录器（D-142 直投定
+// 案：投递同步完成，无收尾队列等待面）。
+func w1kUsageService() (*gatewayusage.Service, *gatewayusage.MemoryUsageRecorder) {
 	recorder := gatewayusage.NewMemoryUsageRecorder(nil, nil)
-	dispatch := gatewayusage.NewFinalizationDispatch(recorder, 64, 1)
-	return gatewayusage.NewService(dispatch, gatewayusage.ServiceConfig{}), recorder, dispatch
+	return gatewayusage.NewService(recorder, gatewayusage.ServiceConfig{}), recorder
 }
 
 // ---------------------------------------------------------------------------
@@ -246,7 +245,7 @@ func TestW1KUsageAttemptRecorderAdapterArms(t *testing.T) {
 		t.Fatalf("缺失用量服务必须直通: %v", err)
 	}
 
-	service, recorder, dispatch := w1kUsageService()
+	service, recorder := w1kUsageService()
 	adapter := usageAttemptRecorderAdapter{service: service}
 	statusCode := 502
 	err := adapter.RecordFailedUpstreamAttempt(ctx,
@@ -271,9 +270,6 @@ func TestW1KUsageAttemptRecorderAdapterArms(t *testing.T) {
 		})
 	if err != nil {
 		t.Fatalf("失败尝试记录失败: %v", err)
-	}
-	if !dispatch.WaitForIdle(2000) {
-		t.Fatal("用量收尾未在超时内完成")
 	}
 	records := recorder.Records()
 	if len(records) != 1 {
@@ -400,7 +396,7 @@ func TestW1KUsageDispatchAdapterArms(t *testing.T) {
 	empty.RecordGatewayFailure(gatewayresponse.FailureUsageRecordInput{UsageContext: usageContext})
 
 	direct := gatewayusage.NewMemoryUsageRecorder(nil, nil)
-	service, spooled, dispatch := w1kUsageService()
+	service, spooled := w1kUsageService()
 	adapter := usageDispatchAdapter{service: service, recorder: direct}
 
 	adapter.DispatchUsageRecord(gatewayresponse.ModelsUsageDispatchInput{
@@ -461,9 +457,6 @@ func TestW1KUsageDispatchAdapterArms(t *testing.T) {
 			Extra: map[string]any{"upstream": "edge-1"},
 		},
 	})
-	if !dispatch.WaitForIdle(2000) {
-		t.Fatal("失败用量收尾未在超时内完成")
-	}
 	failures := spooled.Records()
 	if len(failures) != 1 {
 		t.Fatalf("失败记录数 = %d, want 1", len(failures))

@@ -5,17 +5,9 @@ import (
 	"time"
 )
 
-// gatewayUsageFinalizationTaskMaxBytes mirrors
-// gatewayUsageFinalizationMaxBytes (failure-finalization.service.ts).
-const gatewayUsageFinalizationTaskMaxBytes = 64 * 1024 * 1024
-
-// gatewayUsageFinalizationDispatchEstimate mirrors the dispatchUsageRecord
-// byte-estimate budget: estimateJsonLikeBytes(input, {maxBytes: 2MiB,
-// maxNodes: 20000}).
-const (
-	dispatchEstimateMaxBytes = 2 * 1024 * 1024
-	dispatchEstimateMaxNodes = 20000
-)
+// 收尾队列字节预算常量（gatewayUsageFinalizationTaskMaxBytes /
+// dispatchEstimateMaxBytes/MaxNodes）随 FinalizationDispatch 队列退役删除
+// （D-142 设计 §4 直投定案，2026-12-26）。
 
 // Service mirrors the record assembly entry points of
 // backend/src/modules/gateway/usage/records.ts. Request-derived values Node
@@ -167,17 +159,13 @@ type ServiceConfig struct {
 	// SyncPricingAllowed mirrors canUseSynchronousCatalogPricingInGatewayRequest
 	// (runtimeConfig.cacheDriver !== 'redis').
 	SyncPricingAllowed bool
-	// FinalizationMaxItems mirrors runtimeConfig.gateway.usageFinalizationMaxItems.
-	FinalizationMaxItems int
-	// FinalizationMaxConcurrency mirrors runtimeConfig.concurrency.globalMax.
-	FinalizationMaxConcurrency int
 }
 
 // Service assembles the usage record builders with their ports.
 type Service struct {
 	clock               Clock
 	logger              Logger
-	dispatch            *FinalizationDispatch
+	recorder            UsageRecorder
 	models              UsageModelResolver
 	semantics           UsageSemanticResolver
 	defaultProviderCode DefaultUsageProviderCodeResolver
@@ -187,36 +175,27 @@ type Service struct {
 	config              ServiceConfig
 }
 
-// NewService wires the service with the finalization dispatch pipeline
-// (which owns the UsageRecorder port delivery). clock defaults to the wall
-// clock.
-func NewService(dispatch *FinalizationDispatch, config ServiceConfig) *Service {
-	service := &Service{
+// NewService wires the service with the UsageRecorder port. D-142 统计链路
+// Redis 流化（设计 docs/functions/网关统计链路Redis流化设计.md §4）：收尾
+// 队列管线（FinalizationDispatch）退役，失败路径经 recorder 直投（生产为
+// directUsageRecorder → XADD）。clock defaults to the wall clock.
+func NewService(recorder UsageRecorder, config ServiceConfig) *Service {
+	return &Service{
 		clock:    SystemClock{},
 		config:   config,
-		dispatch: dispatch,
+		recorder: recorder,
 	}
-	if dispatch != nil {
-		dispatch.clock = service.clock
-	}
-	return service
 }
 
 // WithClock injects the clock.
 func (s *Service) WithClock(clock Clock) *Service {
 	s.clock = clock
-	if s.dispatch != nil {
-		s.dispatch.clock = clock
-	}
 	return s
 }
 
 // WithLogger injects the logger.
 func (s *Service) WithLogger(logger Logger) *Service {
 	s.logger = logger
-	if s.dispatch != nil {
-		s.dispatch.logger = logger
-	}
 	return s
 }
 
@@ -490,17 +469,23 @@ func (s *Service) RecordGatewayFailure(ctx Ctx, usageContext GatewayFailureUsage
 	})
 }
 
-// dispatchUsageRecord mirrors dispatchUsageRecord (records.ts): estimate the
-// input bytes against the finalization budget and hand delivery to the
-// finalization dispatch pipeline.
+// dispatchUsageRecord mirrors dispatchUsageRecord (records.ts). D-142 直投
+// 定案：无收尾队列与字节预算（FinalizationDispatch 退役），失败路径经
+// recorder 直投。投递失败沿用原收尾队列 track 语义：计数/日志后吞掉，不向
+// 失败记账调用方外泄业务错误（统计允许丢失，§5.2）。
 func (s *Service) dispatchUsageRecord(ctx Ctx, input UsageRecordInput) error {
-	if s.dispatch == nil {
+	if s.recorder == nil {
 		return nil
 	}
-	return s.dispatch.DispatchUsageRecord(ctx, input, EstimateJSONLikeBytes(input, EstimateJSONLikeBytesOptions{
-		MaxBytes: dispatchEstimateMaxBytes,
-		MaxNodes: dispatchEstimateMaxNodes,
-	}))
+	if err := s.recorder.EnqueueUsageRecord(ctx, input); err != nil {
+		if s.logger != nil {
+			s.logger.Warn("网关使用记录异步收尾失败", map[string]any{
+				"event": "gateway_usage_finalization_failed",
+				"error": err,
+			})
+		}
+	}
+	return nil
 }
 
 // accountUsageModelAccounting mirrors accountUsageModelAccounting.

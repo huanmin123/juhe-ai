@@ -2,7 +2,6 @@ package gatewayusage
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 )
@@ -79,16 +78,9 @@ func TestWJSummaryShrinkRebuildsTextPreview(t *testing.T) {
 	}
 }
 
-// TestWJFinalizationClockAndRecovery 固定收尾队列的时钟注入与 panic 归一化。
+// TestWJFinalizationClockAndRecovery 固定 maxInt64 直调契约（收尾队列时钟注
+// 入与 panic 归一化随 D-142 队列退役删除；直方图桶渲染已交由 client_golang）。
 func TestWJFinalizationClockAndRecovery(t *testing.T) {
-	queue := NewGatewayUsageFinalizationQueue(2, 1).WithClock(SystemClock{})
-	queue.logRecovery(errors.New("boom"), "event")
-	queue.logRecovery("plain string", "event")
-	queue.logError(errors.New("direct"), "event")
-	// nil logger 不panic。
-	nilLogger := NewGatewayUsageFinalizationQueue(2, 1)
-	nilLogger.logError(errors.New("swallowed"), "event")
-	// maxInt64 的直调契约（直方图桶渲染已交由 client_golang，排序直调面消失）。
 	if maxInt64(1, 2) != 2 || maxInt64(5, 2) != 5 {
 		t.Fatal("maxInt64 不符")
 	}

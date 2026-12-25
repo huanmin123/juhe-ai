@@ -87,34 +87,11 @@ func TestW13DOrderedObjectEdges(t *testing.T) {
 // size
 // ---------------------------------------------------------------------------
 
-func TestW13DEstimateJSONLikeBytesEdges(t *testing.T) {
-	// 循环引用：slice 与 map。
-	circular := make([]any, 1)
-	circular[0] = circular
-	if EstimateJSONLikeBytes(circular, EstimateJSONLikeBytesOptions{}) < 16 {
-		t.Fatal("循环 slice 必须按占位计费")
-	}
-	circularMap := map[string]any{"self": nil}
-	circularMap["self"] = circularMap
-	if EstimateJSONLikeBytes(circularMap, EstimateJSONLikeBytesOptions{}) < 16 {
-		t.Fatal("循环 map 必须按占位计费")
-	}
-	// nil 指针与非 nil 指针字段。
-	type withPointer struct {
-		Ptr *int `json:"ptr"`
-	}
-	if EstimateJSONLikeBytes(withPointer{}, EstimateJSONLikeBytesOptions{}) <= 0 {
-		t.Fatal("nil 指针字段必须可估算")
-	}
-	value := 5
-	if EstimateJSONLikeBytes(withPointer{Ptr: &value}, EstimateJSONLikeBytesOptions{}) <= 0 {
-		t.Fatal("指针字段必须可估算")
-	}
-	// 超长字符串走 len*4 上限。
-	long := strings.Repeat("汉", 17*1024)
-	if got := estimateStringBytes(long, &jsonLikeEstimateContext{maxBytes: -1}); got <= 0 {
-		t.Fatal("长字符串必须估算")
-	}
+// TestW13DSnapshotBoundStringHelpers 覆盖快照边界字符串辅助的边界分支。
+// 原估算器（EstimateJSONLikeBytes）分支随 D-142 FinalizationQueue 字节预算
+// 退役一并删除，循环引用回归由 bug0294_repro_a17_test.go 经
+// BoundUsageRecordSnapshot 承接。
+func TestW13DSnapshotBoundStringHelpers(t *testing.T) {
 	// sliceStringByUTF8Bytes 的截断边界。
 	if got := sliceStringByUTF8Bytes("héllo", 2); got != "h" {
 		t.Fatalf("slice=%q", got)
@@ -124,6 +101,10 @@ func TestW13DEstimateJSONLikeBytesEdges(t *testing.T) {
 	}
 	if got := sliceStringByUTF8Bytes("abc", 0); got != "" {
 		t.Fatalf("slice=%q", got)
+	}
+	// 多字节首字符超出预算时整字符跳过。
+	if got := sliceStringByUTF8Bytes("中文值", 1); got != "" {
+		t.Fatalf("多字节截断 = %q", got)
 	}
 	// runeUTF8ByteLength 各分支。
 	if runeUTF8ByteLength('a') != 1 || runeUTF8ByteLength(0xC3) != 2 || runeUTF8ByteLength(0xE4) != 3 || runeUTF8ByteLength(0xF0) != 4 {
@@ -138,14 +119,6 @@ func TestW13DEstimateJSONLikeBytesEdges(t *testing.T) {
 	}
 	if got := boundedStringByteLength("abc", 0); got != 0 {
 		t.Fatalf("bounded=%d", got)
-	}
-	// 估算上限截断（MaxBytes / MaxNodes）。
-	huge := EstimateJSONLikeBytes(NewOrderedObject().Set("k", strings.Repeat("a", 100)), EstimateJSONLikeBytesOptions{MaxBytes: 10})
-	if huge > 10 {
-		t.Fatalf("maxBytes 截断失败: %d", huge)
-	}
-	if EstimateJSONLikeBytes([]any{1, 2, 3, 4}, EstimateJSONLikeBytesOptions{MaxNodes: 2}) == 0 {
-		t.Fatal("maxNodes 限制必须产出估算")
 	}
 }
 

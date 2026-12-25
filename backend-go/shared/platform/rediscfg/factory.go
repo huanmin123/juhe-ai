@@ -46,6 +46,10 @@ const (
 	DomainOAuth        = "oauth"
 	DomainAuthState    = "authstate"
 	DomainSettings     = "settings"
+	// DomainUsageQueue 是统计链路流化队列域（D-142 设计 §5.1）：usage
+	// Stream、first-seen 登记与 ip 命中登记共用该域 namespace（同 hash tag
+	// 同 slot，回收 Lua 多键原子可行）。
+	DomainUsageQueue = "usagequeue"
 )
 
 // Config 是一次 Redis 客户端构造所需的全部输入。

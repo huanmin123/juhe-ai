@@ -3,6 +3,7 @@ package gatewayclientip
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,12 +12,11 @@ import (
 )
 
 // Constants mirror client-ip-policy-cache.service.ts verbatim.
+// D-142（设计 §6）：进程内命中缓冲三常量（flush delay / max pending /
+// flush batch）随缓冲退役删除，命中登记面见 policyhits_redis.go。
 const (
-	clientIPPolicyCacheTTL             = 30 * time.Second
-	clientIPPolicyCacheMaxEntries      = 5_000
-	clientIPPolicyHitFlushDelay        = 1000 * time.Millisecond
-	clientIPPolicyHitMaxPendingEntries = 5_000
-	clientIPPolicyHitFlushBatchSize    = 1_000
+	clientIPPolicyCacheTTL        = 30 * time.Second
+	clientIPPolicyCacheMaxEntries = 5_000
 )
 
 // Cache driver / runtime mode values mirror runtimeConfig.
@@ -60,14 +60,14 @@ type policyCacheEntry struct {
 	policy *ActiveClientIPPolicy
 }
 
-// PolicyCacheRuntime mirrors getClientIpPolicyCacheRuntime().
+// PolicyCacheRuntime mirrors getClientIpPolicyCacheRuntime(). D-142（§6）：
+// 命中缓冲三观测字段（pending/max/flush batch）随缓冲退役删除，丢弃面并入
+// HitSink 累计计数快照。
 type PolicyCacheRuntime struct {
-	SnapshotLoadedAt      string
-	SnapshotPolicyCount   int
-	PendingPolicyHitCount int
-	DroppedPolicyHitCount int
-	MaxPendingPolicyHits  int
-	FlushBatchSize        int
+	SnapshotLoadedAt    string
+	SnapshotPolicyCount int
+	// HitSink 是 D-142 命中登记面的累计计数（§8）；无 sink（未装配）时为零值。
+	HitSink PolicyHitSinkStats
 }
 
 // FlushScheduler mirrors the setTimeout scheduling of the hit buffer flush;
@@ -106,20 +106,24 @@ type PolicyCacheOptions struct {
 	// cacheDriver === 'redis'; in memory mode the family keeps the Node
 	// MemorySharedJsonCache LRU behavior in-process.
 	Shared gatewayruntimecache.SharedCacheFactory
-	// Scheduler schedules the hit-buffer flush; defaults to time.AfterFunc.
-	Scheduler FlushScheduler
+	// HitSink 是 D-142 命中登记端口（§6）：黑名单命中经 Redis Lua 原子登记，
+	// 进程内缓冲与 flush 调度退役。nil 时命中静默跳过（装配缺失按既有 nil
+	// sink 口径承接，不反压请求）。
+	HitSink PolicyHitSink
 }
 
-// PolicyCache is the G13a client-ip policy cache + hit buffer. It satisfies
-// the G05 gatewaypreauth.ClientIPPolicy port.
+// PolicyCache is the G13a client-ip policy cache. It satisfies the G05
+// gatewaypreauth.ClientIPPolicy port. D-142（§6）：命中缓冲
+// （pendingHits/pendingOrder/flush 调度）退役，命中登记经 HitSink 直达
+// Redis；结构体不再承载缓冲字段。
 type PolicyCache struct {
 	opts     PolicyCacheOptions
 	clock    Clock
 	logger   Logger
-	sched    FlushScheduler
 	source   PolicySource
 	stats    StatsWriterBridge
 	useStats bool
+	sink     PolicyHitSink
 
 	// policyCache mirrors the per-IP app cache
 	// ('gateway:client-ip-policy-by-ip', max 5000, ttl 30s with per-entry
@@ -136,15 +140,6 @@ type PolicyCache struct {
 	// backed by the Shared factory; in memory mode by in-process LRUs.
 	sharedSnapshot gatewayruntimecache.SharedCache
 	sharedByIP     gatewayruntimecache.SharedCache
-
-	// pendingHits mirrors pendingPolicyHits with Node Map insertion order.
-	pendingMu    sync.Mutex
-	pendingHits  map[string]PolicyHitInput
-	pendingOrder []string
-	droppedHits  int
-	flushPending bool
-	flushCancel  func()
-	closed       bool
 }
 
 // NewPolicyCache builds the service. Errors mirror the construction-time
@@ -157,21 +152,16 @@ func NewPolicyCache(opts PolicyCacheOptions) (*PolicyCache, error) {
 	if clock == nil {
 		clock = systemClock()
 	}
-	sched := opts.Scheduler
-	if sched == nil {
-		sched = timerFlushScheduler{}
-	}
 	cache := &PolicyCache{
 		opts:        opts,
 		clock:       clock,
 		logger:      opts.Logger,
-		sched:       sched,
 		source:      opts.Source,
 		stats:       opts.StatsWriter,
 		useStats:    shouldUseStatsWriterBridge(opts.ProcessRole, opts.WorkerRole),
+		sink:        opts.HitSink,
 		policyCache: newEntryTTLCache[policyCacheEntry](clock, clientIPPolicyCacheMaxEntries),
 		snapshot:    map[string]ActiveClientIPPolicy{},
-		pendingHits: map[string]PolicyHitInput{},
 	}
 	if opts.CacheDriver == CacheDriverRedis {
 		if opts.Shared == nil {
@@ -192,16 +182,9 @@ func shouldUseStatsWriterBridge(processRole, workerRole string) bool {
 		(processRole == ProcessRoleWorker && workerRole != WorkerRoleStatsWorker)
 }
 
-// Close cancels a scheduled flush; the Node timer relies on unref.
-func (c *PolicyCache) Close() {
-	c.pendingMu.Lock()
-	defer c.pendingMu.Unlock()
-	c.closed = true
-	if c.flushCancel != nil {
-		c.flushCancel()
-		c.flushCancel = nil
-	}
-}
+// Close marks the cache closed. D-142（§6）：原实现取消命中 flush 定时器，
+// 缓冲退役后仅保留既有调用点（chain_runtime closer）的空操作语义。
+func (c *PolicyCache) Close() {}
 
 // ---------------------------------------------------------------------------
 // inspect
@@ -474,114 +457,20 @@ func (c *PolicyCache) RecordClientIPPolicyHit(policy gatewaypreauth.BlacklistPol
 }
 
 // RecordClientIPPolicyHitAsync mirrors recordClientIpPolicyHitAsync.
+// D-142（§6）：命中不再入进程内缓冲定时 flush，也不走 stats-writer 桥写分
+// 支——黑名单命中归一化后直调 HitSink Lua 登记（100ms 超时单次，失败丢弃计
+// 数由 sink 承接）。归一化与空值守卫沿用原 SQLPolicySource.RecordClientIPPolicyHits
+// 入口口径：ipHash 非法或 policyId 为空静默跳过。
 func (c *PolicyCache) RecordClientIPPolicyHitAsync(ctx context.Context, policy ActiveClientIPPolicy) error {
-	if policy.PolicyType != PolicyTypeBlacklist {
+	if policy.PolicyType != PolicyTypeBlacklist || c.sink == nil {
 		return nil
 	}
-	hit := PolicyHitInput{
-		IPHash:   policy.IPHash,
-		PolicyID: policy.ID,
-		HitCount: 1,
-		HitAt:    isoNow(c.clock),
-	}
-	if c.opts.CacheDriver == CacheDriverRedis || c.opts.RuntimeMode == RuntimeModePerformance {
-		return c.writeClientIPPolicyHits(ctx, []PolicyHitInput{hit})
-	}
-	key := policy.IPHash + ":" + policy.ID
-	c.pendingMu.Lock()
-	current, exists := c.pendingHits[key]
-	if !exists && len(c.pendingHits) >= clientIPPolicyHitMaxPendingEntries {
-		c.droppedHits += 1
-		dropped := c.droppedHits
-		pendingCount := len(c.pendingHits)
-		c.pendingMu.Unlock()
-		if dropped <= 10 || dropped%1000 == 0 {
-			if c.logger != nil {
-				c.logger.Warn("client_ip_policy_hit_buffer_dropped", map[string]any{
-					"ipHash":                policy.IPHash,
-					"policyId":              policy.ID,
-					"pendingHitCount":       pendingCount,
-					"maxPendingEntries":     clientIPPolicyHitMaxPendingEntries,
-					"droppedPolicyHitCount": dropped,
-				}, "IP 封禁命中缓冲达到保护上限，已丢弃新的 distinct 命中")
-			}
-		}
+	ipHash := NormalizeIPHashForRuntime(policy.IPHash)
+	policyID := strings.TrimSpace(policy.ID)
+	if ipHash == "" || policyID == "" {
 		return nil
 	}
-	next := hit
-	next.HitCount = current.HitCount + 1
-	if !exists {
-		// Node 的 Map 插入序即冲刷顺序；Go 用 pendingOrder 复刻。
-		c.pendingOrder = append(c.pendingOrder, key)
-	}
-	c.pendingHits[key] = next
-	c.pendingMu.Unlock()
-	c.scheduleClientIPPolicyHitFlush(clientIPPolicyHitFlushDelay)
-	return nil
-}
-
-// scheduleClientIPPolicyHitFlush mirrors scheduleClientIpPolicyHitFlush.
-func (c *PolicyCache) scheduleClientIPPolicyHitFlush(delay time.Duration) {
-	c.pendingMu.Lock()
-	defer c.pendingMu.Unlock()
-	if c.flushPending || c.closed {
-		return
-	}
-	c.flushPending = true
-	c.flushCancel = c.sched.AfterFunc(delay, func() {
-		c.pendingMu.Lock()
-		c.flushPending = false
-		c.flushCancel = nil
-		c.pendingMu.Unlock()
-		c.flushClientIPPolicyHits()
-	})
-}
-
-// flushClientIPPolicyHits mirrors flushClientIpPolicyHits.
-func (c *PolicyCache) flushClientIPPolicyHits() {
-	c.pendingMu.Lock()
-	if len(c.pendingHits) == 0 {
-		c.pendingMu.Unlock()
-		return
-	}
-	batch := make([]PolicyHitInput, 0, minInt(clientIPPolicyHitFlushBatchSize, len(c.pendingHits)))
-	taken := 0
-	for taken < len(c.pendingOrder) && len(batch) < clientIPPolicyHitFlushBatchSize {
-		key := c.pendingOrder[taken]
-		batch = append(batch, c.pendingHits[key])
-		delete(c.pendingHits, key)
-		taken++
-	}
-	c.pendingOrder = c.pendingOrder[taken:]
-	c.pendingMu.Unlock()
-
-	err := c.writeClientIPPolicyHits(context.Background(), batch)
-	if err != nil {
-		if c.logger != nil {
-			hitCount := int64(0)
-			for _, hit := range batch {
-				hitCount += hit.HitCount
-			}
-			c.logger.Warn("client_ip_policy_hits_flush_failed", map[string]any{
-				"err":      err.Error(),
-				"hitCount": hitCount,
-			}, "IP 封禁命中记录写入失败")
-		}
-	}
-	c.pendingMu.Lock()
-	remaining := len(c.pendingHits)
-	c.pendingMu.Unlock()
-	if remaining > 0 {
-		c.scheduleClientIPPolicyHitFlush(0)
-	}
-}
-
-// writeClientIPPolicyHits mirrors writeClientIpPolicyHits.
-func (c *PolicyCache) writeClientIPPolicyHits(ctx context.Context, hits []PolicyHitInput) error {
-	if c.useStats {
-		return c.requestStatsWriter(ctx, StatsWriterOpRecordClientIPPolicyHits, StatsWriterPayload{Hits: hits})
-	}
-	return c.source.RecordClientIPPolicyHits(ctx, hits)
+	return c.sink.RegisterPolicyHit(ctx, ipHash, policyID)
 }
 
 // requestStatsWriter mirrors requestStatsWriter with the fixed 1000ms budget.
@@ -599,25 +488,23 @@ func (c *PolicyCache) requestStatsWriter(ctx context.Context, operation string, 
 }
 
 // GetClientIPPolicyCacheRuntime mirrors getClientIpPolicyCacheRuntime.
+// D-142（§6）：命中缓冲字段退役，丢弃面并入 HitSink 计数快照。
 func (c *PolicyCache) GetClientIPPolicyCacheRuntime() PolicyCacheRuntime {
 	c.snapshotMu.Lock()
 	loadedAt := c.snapshotLoadedAt
 	snapshotCount := len(c.snapshot)
 	c.snapshotMu.Unlock()
-	c.pendingMu.Lock()
-	pending := len(c.pendingHits)
-	dropped := c.droppedHits
-	c.pendingMu.Unlock()
 	if c.opts.CacheDriver == CacheDriverRedis {
 		snapshotCount = 0
 	}
+	var sinkStats PolicyHitSinkStats
+	if c.sink != nil {
+		sinkStats = c.sink.Stats()
+	}
 	return PolicyCacheRuntime{
-		SnapshotLoadedAt:      loadedAt,
-		SnapshotPolicyCount:   snapshotCount,
-		PendingPolicyHitCount: pending,
-		DroppedPolicyHitCount: dropped,
-		MaxPendingPolicyHits:  clientIPPolicyHitMaxPendingEntries,
-		FlushBatchSize:        clientIPPolicyHitFlushBatchSize,
+		SnapshotLoadedAt:    loadedAt,
+		SnapshotPolicyCount: snapshotCount,
+		HitSink:             sinkStats,
 	}
 }
 

@@ -476,8 +476,7 @@ func TestSinkFailureUsageCarriesRequestFactsAndCompletion(t *testing.T) {
 // FinalizationDispatch 投递），网关策略失败行的 model 不再恒空。
 func TestUsageDispatchAdapterRecordGatewayFailureCarriesRequestFacts(t *testing.T) {
 	recorder := &capturingUsageRecorder{}
-	dispatch := gatewayusage.NewFinalizationDispatch(recorder, 64, 1)
-	service := gatewayusage.NewService(dispatch, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
+	service := gatewayusage.NewService(recorder, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
 		WithUsageSemantics(chainUsageSemanticResolver{}).
 		WithDefaultProviderCode(chainUsageDefaultProviderCode{})
 	adapter := usageDispatchAdapter{service: service}
@@ -503,7 +502,6 @@ func TestUsageDispatchAdapterRecordGatewayFailureCarriesRequestFacts(t *testing.
 			GeneratedBy:  "gateway",
 		},
 	})
-	waitForUsageDispatch(t, dispatch)
 
 	if len(recorder.records) != 1 {
 		t.Fatalf("records = %d, want 1", len(recorder.records))

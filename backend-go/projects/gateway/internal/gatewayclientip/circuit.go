@@ -451,7 +451,7 @@ func (c *ErrorCircuit) RecordClientIPErrorCircuitSampleSync(input gatewaypreauth
 }
 
 // recordClientIPErrorSampleLua 是 client-IP error 计数条目的原子读改写脚本
-//（DD-A1，与 recordPreAuthEntryLua 同款单线程原子化）：镜像 memory 臂
+// （DD-A1，与 recordPreAuthEntryLua 同款单线程原子化）：镜像 memory 臂
 // RecordClientIPErrorCircuitSampleSync 的逐字段语义——总样本 prune/append/
 // 截断、signature 元组（Node 形态 ["sig",[ms...]]）逐一 prune 后按签名
 // upsert、超 max 裁剪最旧、签名阈值或总样本阈值任一触发即指数退避 openBlock。

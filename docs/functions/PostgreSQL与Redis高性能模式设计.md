@@ -31,12 +31,12 @@
 
 - 启动必填（缺失启动即失败，fail-fast 保留）：`JUHE_AI_POSTGRES_URL`、`JUHE_AI_REDIS_URL`。
 - 不支持的 env：`JUHE_AI_RUNTIME_MODE`、`JUHE_AI_DATABASE_DRIVER`、`JUHE_AI_CACHE_DRIVER`、`JUHE_AI_RUNTIME_STATE_DRIVER` 与全部 sqlite 路径 / 分片族（`*_DATABASE_PATH`、`JUHE_AI_USAGE_SHARD_ROOT` / `_COUNT`、`JUHE_AI_CODEX_CONTEXT_STATE_SHARD_ROOT` / `_COUNT`）、`JUHE_AI_CODEX_CONTEXT_ROOT`及 store 选择族（`JUHE_AI_AUDIT_LOG_STORE` / `JUHE_AI_OPERATION_LOG_STORE` / `JUHE_AI_RUNTIME_LOG_STORE` / `JUHE_AI_J3B_STORE` / `JUHE_AI_ACCOUNT_HEALTH_STORE` / `JUHE_AI_ACCOUNT_BALANCE_STORE`）——代码不再读取，部署面残留值无效，应从 `.env` 删除（清理清单见 `docker/single-server/README.md`）。
-- `JUHE_AI_DATA_DIR` 缺省 `./data`，相对进程工作目录派生 `logs`、`audit-blob`。单机部署由 gateway 与 jobs 共享数据目录，保证 jobs 能读取 gateway 的用量溢出文件。用量记录由 gateway 直接写入 PostgreSQL，不读取 `JUHE_AI_USAGE_SPOOL_*`。存量 `codex-context/` 目录不自动清理，升级时先备份再人工处理。
+- `JUHE_AI_DATA_DIR` 缺省 `./data`，相对进程工作目录派生 `logs`、`audit-blob`。单机部署由 gateway 与 jobs 共享数据目录。用量记录由 gateway 以 XADD 写入 Redis Stream、由 jobs 消费落库（D-142），不再经本地溢出文件，也不读取 `JUHE_AI_USAGE_SPOOL_*`。存量 `codex-context/` 目录不自动清理，升级时先备份再人工处理。
 - Redis cache 只表示可丢弃缓存；需要硬并发槽、限流计数或短 TTL 调度运行态时必须走运行态域（同一 Redis 连接下的 `runtimecache` / `ratelimit` / `session` 等域键空间）。
 - `JUHE_AI_REDIS_NAMESPACE` 是 Redis key 的部署隔离前缀，必填非空（现行生产配 `prod`）；压测、回归和多套环境共用 Redis 实例时必须使用不同 namespace。
 - `JUHE_AI_REDIS_MODE` 选择 `single` 或 `cluster`；两种形态都只使用 DB0。Cluster 多节点通过 `JUHE_AI_REDIS_URL` 重复 `addr` 参数声明，客户端负责 MOVED/ASK 与故障转移。
 - 运行态与 J3b 电路运行态通过域 namespace 分离：J3b 固定 `{namespace}:j3b`，主链电路固定 `{namespace}:circuit`；两套 Lua 状态机的 `states` hash 布局同名但语义不兼容，域隔离是硬约束（不再有独立 URL/DB 配置）。
-- Go 不读取 `JUHE_AI_QUEUE_DRIVER` / `JUHE_AI_REDIS_QUEUE_URL`；Go 三项目没有 Redis 任务队列，无需第三个队列 Redis 实例。
+- Go 不读取 `JUHE_AI_QUEUE_DRIVER` / `JUHE_AI_REDIS_QUEUE_URL`；Go 三项目不建通用 Redis 任务队列，无需第三个队列 Redis 实例。统计域（usage / ip_policy_hits）经 [D-142](../decisions/D-142-统计链路Redis流化解耦.md) 显式引入 Redis Stream / hash 作为允许丢失的短时统计缓冲，"不容丢失域的 IPC 队列不建"边界不变。
 - `JUHE_AI_DB_POOL_MAX`、`JUHE_AI_DB_WRITE_MAX_CONCURRENCY`、`JUHE_AI_POSTGRES_*_TIMEOUT_MS`、`JUHE_AI_REDIS_STREAM_*`、`JUHE_AI_SYSTEM_API_DB_SERVICE_MAX_IN_FLIGHT` 等配置不生效；现行必需 env 契约以 `docker/single-server/README.md` 的".env 契约"节为准。
 - 生产环境不使用 `latest` 镜像；PostgreSQL 和 Redis 镜像必须固定 major / patch 或 digest。
 - 审计保全不因部署形态放宽：成功正文默认全量保留（采样率默认 `1`，可调），最近 `1` 小时热保留窗口默认开启；失败、异常、中断和重试后成功链路仍全量进入审计。程序不因容量压力自动降采样，容量和吞吐问题通过 PG 小批次写入、热窗口清理、payload 摘要 / 压缩 / 去重治理；口径详见 [审计日志保全策略设计](审计日志保全策略设计.md)。
@@ -49,7 +49,7 @@
 | --- | --- | --- |
 | `postgres` | 主事实库 | `postgres:18-alpine`，单库 `juhe_ai` 多 schema，应用直连、无 PgBouncer；compose 预置 `shared_buffers=2GB`、`effective_cache_size=4GB`、`wal_buffers=64MB`。 |
 | `redis` | 缓存 + 运行态 + J3b 电路 | 单 `redis:7.4-alpine` 容器，`appendonly yes`、`maxmemory-policy=noeviction`；cache / state / J3b circuit 以 DB 编号分离，state 与 J3b 电路键空间强制分离（见配置模型）。 |
-| `gateway` | 管理面、公开面与 `/v1` 网关链 | 进程内装配 F3 审计、F4 操作日志 owner 包与 usage 直投 PG 写侧。 |
+| `gateway` | 管理面、公开面与 `/v1` 网关链 | 进程内装配 F3 审计、F4 操作日志 owner 包；usage 记录收尾直投 Redis Stream（D-142），不直接写 `usage_records`。 |
 | `jobs` | 后台任务族 | jobregistry 注册的统计聚合、保留清理、探针等任务族。 |
 | `maintenance` | schema / seed 一次性 CLI | `juhe-ai-maintenance --ensure-schema / --seed`（`--dsn` 单形态）幂等执行。 |
 | `caddy` | HTTPS 入口 | ACME 自动续期，反代管理 SPA 与 `/v1`。 |
@@ -89,7 +89,7 @@ schema 权威是 maintenance 的 Go DDL（`backend-go/projects/maintenance/inter
 - PostgreSQL 前缀筛选必须显式使用稳定 collation。`trace_id`、`client_ip`、API Key 名称和 AI 性能账号选项名称等文本前缀查询使用 `COLLATE "C"`、二进制上界和对应 C collation 表达式索引；不能依赖 `prefix + '\uffff'`，也不能假设数据库默认 collation 的排序行为。
 - 清理策略：常规过期清理按统计安全游标追平后处理整日分区；已删除 API Key 的关联明细小批次清理必须使用 `(created_at, id)` 命中分区，不能只按裸 `id` 删除。
 - AI 账户删除不触发用量查询、扣减或删除。jobs 通过 `idx_accounts_deleted_redaction_pending` 按删除时间、更新时间和 ID 取最多 20 条到期未清敏账户，逐条锁定复核后在业务库清理。旧账户清理队列只移除对应任务标记，不访问明细分区。
-- 安全策略观测列：`security_policy_applied`（integer 0/1，默认 0）= 该请求实际执行了出站脱敏（绑定非默认安全策略且规则集非空，与是否命中无关）；`pii_hits_json`（text 可空）= 仅命中数 > 0 时写入，按规则 label 计数、不含任何原文。两列随分区 DDL 与幂等 ALTER 交付（`pg_schema_usage.go`），gateway `usagewriter` 落列、gateway `statreads` 读面透出，语义见 [API Key 安全策略与出站内容脱敏设计](APIKey安全策略与出站内容脱敏设计.md) §8。
+- 安全策略观测列：`security_policy_applied`（integer 0/1，默认 0）= 该请求实际执行了出站脱敏（绑定非默认安全策略且规则集非空，与是否命中无关）；`pii_hits_json`（text 可空）= 仅命中数 > 0 时写入，按规则 label 计数、不含任何原文。两列随分区 DDL 与幂等 ALTER 交付（`pg_schema_usage.go`），jobs 消费侧 `usagewriter` 落列、gateway `statreads` 读面透出，语义见 [API Key 安全策略与出站内容脱敏设计](APIKey安全策略与出站内容脱敏设计.md) §8。
 - 统计游标：`stats.stats_job_state` 继续记录按分区 / 窗口推进的游标，统计写入和游标推进在同一 PostgreSQL 事务提交。
 - 统计聚合批：行数由系统设置 `statsAggregationBatchSize` 控制（默认 2000，100..10000），单批事务硬上限 15 秒（须低于统计聚合任务的 20 秒预算）；超时回滚整批、消费水位不推进，下一轮幂等重试同一批。在线用量聚合首批照常执行，追加批次前若任务剩余时间不足 15 秒，正常结束本轮，余下记录由下轮继续处理。授权日摘要先在批内按输出行键（账户 + 日期 + 摘要键）预聚合，批末按键排序，每 100 个不同输出键合并为一条多行 UPSERT，尾批按剩余键数写入，所有分块与消费标记在同一事务提交；不能改回逐记录展开，否则单批语句数会从百级回到万级。浮点成本列在批内先求和，末位可能与逐条 DB 累加不同（非精确对账数据，可忽略）。
 - 通用用量聚合的总量、时间桶、延迟、模型、错误、账户质量与健康指标及派生窗口待刷新记录按表分块，每条参数化 UPSERT 最多 500 行。同账户不同分钟的质量记录分别保留，待刷新账户 ID 排序去重，冲突时保留首次标记时间。任一分块失败整批回滚。
@@ -135,14 +135,14 @@ juhe-ai:{<namespace>:<域>}:{driver}:{cache-name}:v{version}:{scope}:{key}
 规则：
 
 - `{namespace}` 由 `JUHE_AI_REDIS_NAMESPACE` 决定；必填非空，生产必须显式配置并保持稳定。
-- `{<namespace>:<域>}` 是 Cluster hash tag：同一域的所有键固定同一 slot，域间可分布到不同 slot。域清单集中在 `shared/platform/rediscfg`（circuit、j3b、keymodel、hotquality、clientip、session、runtimecache、ratelimit、callertier、quota、obs、routestate、proxyhealth、inval、realtime、speedfirst、oauth、authstate、settings）。其中 `oauth` 是历史命名空间名，当前承载通用跨进程锁与状态版本键。
+- `{<namespace>:<域>}` 是 Cluster hash tag：同一域的所有键固定同一 slot，域间可分布到不同 slot。域清单集中在 `shared/platform/rediscfg`（circuit、j3b、keymodel、hotquality、clientip、session、runtimecache、ratelimit、callertier、quota、obs、routestate、proxyhealth、inval、realtime、speedfirst、oauth、authstate、settings、usagequeue）。其中 `oauth` 是历史命名空间名，当前承载通用跨进程锁与状态版本键。
 - `oauth` 域的现行契约只保留通用跨进程锁与状态版本：锁键 `juhe-ai:{<namespace>:oauth}:lock:<entity>:<id>` 使用 `SET NX PX` + 随机 token + compare-delete 释放；状态版本键 `juhe-ai:{<namespace>:oauth}:version:state:<account:<id>|apikey:<id>>` 以 INCR + PEXPIRE 单调推进，由读者批量 MGET，序号变化即重载 PG 快照。两者只存锁 token 与整型版本，不写凭据或正文；PG 仍是唯一事实源。
 - `settings` 域版本键（B5）：`juhe-ai:{<namespace>:settings}:version:settings:sys_admin`，gateway `Update`/`UpdateSection` system 提交后与 jobs 自动覆盖写后 INCR；jobs `jobssettings` 读前比较并清空 60s 键缓存。只存整型版本，不复制设置值；`global_settings` 品牌不纳入。
 - [代理池成员可分配性](代理池设计.md)由每个请求读取最新数据后 按统一谓词判定（`proxy_pool_members.enabled && proxy_profiles.enabled && proxy_profiles.test_status != 'failed'`，见代理池设计 §6.2）。代理档案 `poolIds` 变更触碰所属池（含移出池）并发布池失效；移出成员先删对应租约；连接变更重置检测字段（`test_status=unknown`）；`test_status` 进入/离开 `failed` 时按池成员关联绑定账户标脏。
 - `circuit` / `keymodel` / `hotquality` 三个域含全局索引与多键原子 Lua，必须单 slot；这是已知容量边界，热点域只能垂直扩容。
 - 跨进程同键必须逐域对齐：gateway 的 normal-route 延迟降级/恢复探针写 `proxyhealth`，jobs 的速度优先恢复读取器必须用 `proxyhealth`（不能再用 `speedfirst`）；gateway 的 policy avoidance 写 `keymodel`，jobs 列表可用性投影读取避让态必须用 `keymodel`，而恢复探针状态仍读 `proxyhealth`。一个读取器不能把两类键合并到同一 namespace，否则会静默读空、把避让账户标成可用。
 - 缓存失效优先递增 domain version，实现常量成本失效，不做全库 `SCAN + DEL`。
-- 所有 Redis cache / state key 必须有 TTL；确需长期保留的运行态要先证明不是持久业务事实。
+- 所有 Redis cache / state key 必须有 TTL；确需长期保留的运行态要先证明不是持久业务事实。统计域例外（[D-142](../decisions/D-142-统计链路Redis流化解耦.md)）：usage Stream 键由 `MAXLEN` 与容量熔断封顶、不设 TTL；first-seen 登记 hash（TTL 2 小时，写操作页续键）与 ip 命中登记 hash（TTL 48 小时，活跃续期）带 TTL。
 - Redis payload 使用 JSON，并带 `schemaVersion`；结构变化时递增 cache domain version。
 - API Key 明文、代理密码、完整请求 / 响应 payload、审计正文和可能造成越权的权限中间结果不得进入通用 Redis cache。
 - 调度运行态、并发占用、IP 级错误熔断、登录失败窗口、验证码挑战、会话亲和和 cache invalidation index 进入 Redis state。
@@ -178,15 +178,16 @@ AI 账户运行态探针的运行态必须跨进程可见（权威口径见 [AI 
 
 ## 队列与消费并发
 
-Go 三项目没有 Redis 任务队列。异步链路按数据域收敛为进程内组件与 PG 直投：
+Go 三项目没有通用 Redis 任务队列。异步链路按数据域收敛为进程内组件与 PG 直投；统计域（usage / ip_policy_hits）经 [D-142](../decisions/D-142-统计链路Redis流化解耦.md) 显式改为 Redis Stream / hash 登记 + jobs 消费落库：
 
-- usage 链路：gateway 在 `/v1` 链内通过有界异步 recorder（4096 条）把用量记录交给共享 `usagewriter`（`backend-go/shared/platform/usagewriter`，队列 10k 条/64MB、1000 条/批、500ms 冲刷），后者按 16 分片直接写 PG `juhe_usage.usage_records`，入队时冻结定价目录（`usagepricing`）。`usage_records` 用于运营统计，不承诺端到端零丢失。异常路径按失败阶段区分，可靠性取舍见 [D-131](../decisions/D-131-用量记录可靠性边界.md)。
-  - 常规路径零 JSON 转换（`gatewayusage.UsageRecordInput` 是 writer 输入的类型别名）；
-  - 收尾队列满时生产启用 drop-on-full（`DroppedCount` + `gateway_usage_finalization_dropped` 采样日志），不反压请求；进程崩溃或停机排空超时可能丢失仍在内存的记录。
-  - writer 队列溢出写入 `<DATA_DIR>/usage-record-overflow-spool/<instance>/`，落盘失败回队重试。jobs 扫描可见的实例子目录并幂等回放。多节点本地盘不共享时，未被 jobs 扫描的文件会滞留，需按[部署说明](../../docker/single-server/README.md)人工处理。
-  - 写计划期非法记录和重试耗尽的批次写入独立终态目录 `<DATA_DIR>/usage-record-dead-letter/<instance>/`，不参与自动回放。
-  - 账户 `last_used_at` 副作用在 usage 事务提交后逐账户短 UPDATE，失败忽略，不把业务账户行锁横跨整批写入；
-  - 防止挂死：目录回源 5s、单批落库 30s、队头连续失败总时长 10min、**收尾队列停机排空 2s（先于 recorder 关闭）**、recorder 停机排空 4s、writer 停机排空 5s 均为硬上限；超时按失败批次重试/死信或随进程退出丢弃，不允许无限等待。顺序不可换：recorder 关闭后到达的收尾任务会走直投（`persistOverflow`），把写入推到停机流程之后；
+- usage 链路：gateway 在 `/v1` 收尾路径完成定价冻结后直接 XADD 到 Redis Stream `juhe-ai:{<ns>}:queue:usage-events`（D-142）：收尾侧无本地队列，recorder / `FinalizationDispatch`（`GatewayUsageFinalizationQueue`）/ `usagewriter.Writer` / spool / 死信全部退役；定价走 `CatalogPricing` 适配器（只消费解析链路目录行、零独立回源，失败走现行 freeze 完整路径）。jobs `usage-events-consumer` 单副本消费（批 1000、单批落库 30s 硬超时、积压时自适应连续消费），经共享 `usagewriter` 的 `WriteBatch` 按 16 分片直接写 PG `juhe_usage.usage_records`，`(created_at, id)` 唯一键 + `ON CONFLICT DO NOTHING` 幂等；jobs 探针用量同样 XADD 同一 Stream（jobs 侧独立 `Writer` / 溢出 spool / `usagespooldrain` 回放链退役）。`usage_records` 用于运营统计，不承诺端到端零丢失；可靠性取舍见 [D-131](../decisions/D-131-用量记录可靠性边界.md)（部分被 D-142 取代）与 [网关统计链路 Redis 流化设计](网关统计链路Redis流化设计.md)。
+  - 消息 payload 为 `UsageRecordInput` 的 jsonx 规范形状 JSON（递归保序、数字 `json.Number`），`PricingSnapshot` 以 `*CostBreakdown` 编码；XADD 前做单条 256KB 体量检查（超限剥离请求 / 响应快照后复测，仍超限丢弃计数，归入 `gateway_usage_xadd_dropped` 的 oversize 原因标）。
+  - gateway 侧容量保护：独立 1 秒后台采样 `used_memory`，>850MB 熔断丢弃（`gateway_usage_circuit_open_dropped`）并每轮执行 `XTRIM MAXLEN ~ min(MAXLEN/2, XLEN/2)` 折半释放，连续 5 秒 <850MB 恢复；XADD 失败 / OOM 与序列化失败丢弃计入 `gateway_usage_xadd_dropped`，不反压请求。
+  - Stream 以 `MAXLEN ~ N` 封顶（硬上限 50 万条，按生产实测尾部加权折算），被裁剪的最旧记录直接丢弃；溢出 spool、死信目录与人工回放链随 D-142 退出运行时。
+  - 消费侧：非法 JSON / plan 非法逐条跳过计数；瞬时错误内存重试固定退避、总时长上限 60s，超时弃权留 pending；确定性错误拆批定位毒条目跳过计数；pending 存留 >10 分钟放弃；first-seen field 上限 100000，超限走 XACK 终态跳过计数；所有终态经 XACK + HDEL 原子 Lua，无人工死信面。消费异常与丢弃计数、积压（lag + pending）与水位探测见设计 §5.3 / §5.5 / §8。
+  - 账户 `last_used_at` 与健康成功列副作用在 usage 事务提交后经 store 注入的账户级 30 秒节流层写回：窗内合并、窗后延迟补写最后值（独立 500ms ticker、按字段时间戳取最大、补写失败指数退避且全局在途信号量 ≤10），不把业务账户行锁横跨整批写入（设计 §7）。
+  - 防止挂死：单批落库 30s、批重试总时长上限 60s、跨认领放弃预算 10 分钟、回收 pass 存活认领 ≤1000/pass、gateway 单次 XADD 500ms 超时均为硬上限；停机排空 = 等待在途收尾协程完成（单协程 ≤500ms XADD 超时），队列 / recorder / writer 的停机排空链已退役。
+- ip_policy_hits 链路（D-142）：gateway 封禁命中一律经 Lua 原子登记进 Redis hash `juhe-ai:{<ns>}:stats:ip-policy-hits`（distinct field 上限 5000，超限新 field 丢弃计数，100ms 超时单次失败丢弃计数，命中请求路径零 PG 写，每次写入 EXPIRE 48 小时活跃续期）；原进程内缓冲与定时 flush 退役。jobs `ip-policy-hits-consumer` 每 10s Lua 原子读删全量（≤5000 field），复用 500 行 chunk 批量 upsert 写 `juhe_stats.client_ip_policy_hits`。
 - 审计与操作日志：gateway 进程内 F3 / F4 owner 包直接写入，不经队列。
 - 公开接口日志由 gateway 进程内组件写入：单批写入 10s 超时、连续 5 次失败丢弃队头批次、停机 Close 10s 有界；运行日志只写 gateway 本地 JSONL（F1 PG 索引已下架，集中检索走 ELK/Loki 外部抓取），文件路经 `processlog.AsyncWriter` 单 worker 有界队列异步落盘（队列满丢弃，停机排空上限 2s），慢盘/NFS 卡死不会阻塞请求协程；hot-search 镜像不做 fsync。
 - 后台任务族由 `jobregistry` 统一注册，lease 围栏、单持有者、固定退避语义见 `backend-go/projects/jobs/internal/jobregistry/registry.go`；低优先级清理不得阻塞关键用量与审计链路。
@@ -195,7 +196,7 @@ Go 三项目没有 Redis 任务队列。异步链路按数据域收敛为进程�
 
 ## Go 三进程分工
 
-- `gateway`（`backend-go/projects/gateway`）：管理面、公开面与 `/v1` 网关链主入口；进程内装配 F3 原始审计、F4 操作日志 owner 包和 usage 直投 PG 写侧，owner lease 围栏下的审计 / 操作日志保留清理也在本进程执行。
+- `gateway`（`backend-go/projects/gateway`）：管理面、公开面与 `/v1` 网关链主入口；进程内装配 F3 原始审计、F4 操作日志 owner 包，usage 记录收尾直投 Redis Stream（D-142），owner lease 围栏下的审计 / 操作日志保留清理也在本进程执行。
 - `jobs`（`backend-go/projects/jobs`）：后台任务族执行进程，任务条目以 `internal/jobregistry/registry.go` 注册表为准（统计聚合、数据保留清理、探针任务族等），每个任务显式登记 Go 绑定状态、不允许静默跳过。J3a 已由 Go `juhe-ai-jobs` 独占执行、结果投影和 `proxy_profiles` 写回。
 - `maintenance`（`backend-go/projects/maintenance`）：schema / seed 一次性 CLI，`--ensure-schema / --seed`（`--dsn` 单形态）幂等执行。
 
@@ -207,16 +208,16 @@ Go 三项目没有 Redis 任务队列。异步链路按数据域收敛为进程�
 - 跨事实域强一致需求应优先收敛到同一个 PostgreSQL 事务。
 - 对 usage 明细、审计、日志、统计缓存这类异步事实链路，仍保持"事实先落库，统计后聚合"的最终一致模型。
 - 统计结果和统计游标必须同事务提交。
-- Redis cache / Redis state 只承接可重建缓存和短 TTL 运行态，不承载未落库消息（Go 无 Redis 任务队列）。原始审计和操作日志由 gateway 进程内 F3 / F4 owner 包直接写入；usage 明细由 gateway 经共享 `usagewriter` 直投 PG；普通运行日志只追加到本地 JSONL 文件，集中检索走 ELK/Loki，不再建 PG 索引。事实最终以 PostgreSQL 落库为准。
+- Redis cache / Redis state 只承接可重建缓存和短 TTL 运行态，不承载未落库消息（Go 无通用 Redis 任务队列）；统计域经 [D-142](../decisions/D-142-统计链路Redis流化解耦.md) 显式收窄为例外：`juhe-ai:{<ns>}:queue:usage-events` Stream 与 `juhe-ai:{<ns>}:stats:ip-policy-hits` hash 是允许丢失的短时统计缓冲，由 jobs 消费落库。原始审计和操作日志由 gateway 进程内 F3 / F4 owner 包直接写入；usage 明细由 gateway 收尾路径 XADD Stream，jobs `usage-events-consumer` 经共享 `usagewriter` 写入 PG（探针用量同 Stream）；普通运行日志只追加到本地 JSONL 文件，集中检索走 ELK/Loki，不再建 PG 索引。事实最终以 PostgreSQL 落库为准。
 
 ### 使用记录批量落库锁顺序
 
-`usagewriter` 的批量事务**只写 `juhe_usage.usage_records` 及其分区元数据**，不再在事务内预锁或更新 `juhe_business.accounts`：
+usage 落库批量事务（jobs 消费侧经共享 `usagewriter`）**只写 `juhe_usage.usage_records` 及其分区元数据**，不再在事务内预锁或更新 `juhe_business.accounts`：
 
 - 批事务保持短小，不持有业务账户行锁；`usage_records` 唯一键 `(created_at, id)` + `ON CONFLICT DO NOTHING` 保证重复投递幂等。
-- `accounts.last_used_at` 副作用在 usage 事务**提交后**逐账户短 UPDATE（带 `last_used_at IS NULL OR <` 条件），失败忽略、不重试整批；延迟/偶尔丢失属可接受运营误差。
+- `accounts.last_used_at` 与健康成功列副作用在 usage 事务**提交后**经 store 注入的账户级 30 秒节流层写回：窗内合并、窗后延迟补写最后值（独立 500ms ticker、按字段时间戳取最大，D-142 §7），不把业务账户行锁横跨整批写入。
 - 因此不再存在“usage 索引 + 账户行锁”跨事务 `40P01` 循环的既有前提；若未来重新把账户副作用放回事务，必须恢复 `ORDER BY id FOR NO KEY UPDATE` 的稳定锁序。
-- 事务失败时批次回滚，writer 按固定退避重试/死信；可重放的队列溢出和不可自动重投的终态死信分别存放。
+- 事务失败时批次回滚，消费侧瞬时错误在 60s 预算内内存重试、超时弃权留 pending 由回收 pass 认领；确定性错误拆批定位毒条目跳过；溢出 spool 与死信目录已随 D-142 退役。
 
 ## PostgreSQL 调优基线
 
@@ -237,7 +238,7 @@ Go 三项目没有 Redis 任务队列。异步链路按数据域收敛为进程�
 - 现行生产为单 `redis:7.4-alpine` 容器（DB0），cache / state / J3b 以 `juhe-ai:{<namespace>:<域>}` 键空间分离；可淘汰缓存与不可淘汰运行态混用同一实例时必须守住 `noeviction` 边界，运行态与 J3b 电路运行态不得混用同一键空间（域 namespace 强制分离）。需要横向扩容或故障转移时切换 `JUHE_AI_REDIS_MODE=cluster`（域级分布，热点三域仍单 slot）。
 - Cluster 客户端超时有界：拨号 1s、读写 2s、最多 1 次重试（默认 5s×3 次会把死节点影响放大到十几秒）；单节点路径保持 go-redis 默认。
 - 可丢弃缓存设置 `maxmemory` 和淘汰策略，命中率低于阈值时优先检查 key 设计，不直接加内存。
-- 运行态使用 `noeviction`，所有写入必须带 TTL；写失败时调用方按降级策略处理。
+- 运行态使用 `noeviction`，所有写入必须带 TTL；写失败时调用方按降级策略处理。统计域 usage Stream 键由 `MAXLEN` 封顶不设 TTL（见"队列与消费并发"），first-seen / ip 命中登记 hash 带 TTL。
 - 硬约束运行态使用 Lua 或 Redis 原生命令收口，不把 `GET -> 本地判断 -> SET` 暴露给并发调用方；短 TTL 调度状态可以直接读写并接受短暂覆盖，但必须有 TTL、成功清理、后台恢复或 generation 收敛机制。
 - 监控 `used_memory`、`evicted_keys`、`expired_keys`、`blocked_clients`、`instantaneous_ops_per_sec`、命中率和慢命令。
 
@@ -324,7 +325,7 @@ Go 三项目没有 Redis 任务队列。异步链路按数据域收敛为进程�
 | 构建 | Go 三项目构建 | `gateway` / `jobs` / `maintenance` 可编译，相关 internal 包测试通过 |
 | 配置 | 缺少 PostgreSQL / Redis 连接串 | 启动快速失败，错误可读 |
 | Redis cache / state | TTL、失效、序列化、domain clear | 硬计数原子化不突破限制，请求路径不等待 Redis 分布式锁 |
-| usage | 高并发写入和统计聚合 | 正常负载下明细无丢失，统计游标与结果同事务推进，异常时区分收尾丢弃、溢出回放和终态死信 |
+| usage | 高并发写入和统计聚合 | 正常负载下请求经 Stream 落库、统计游标与结果同事务推进；异常时区分熔断丢弃（`gateway_usage_circuit_open_dropped`）、XADD 失败丢弃（`gateway_usage_xadd_dropped`）、消费侧毒条目跳过 / 重试放弃 / 超限终态与 pending 回收 |
 | 网关 | API Key 校验、调度、使用记录、审计 | 主链路成功，缓存失效后能读到新事实 |
 | 运维 | PostgreSQL / Redis 重启 | 可读错误、重连、短 TTL 状态丢失可恢复 |
 | 部署 | 单机 Docker | compose 启动、健康检查、备份、恢复和日志路径明确 |

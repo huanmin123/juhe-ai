@@ -88,18 +88,15 @@ type chainRuntimeDeps struct {
 	// AuditUsageDispatch carries the same producer behind the usage-face
 	// audit port (gatewayusage.AuditDispatcher). Nil degrades identically.
 	AuditUsageDispatch gatewayusage.AuditDispatcher
-	// UsageDeliverer 是用量记录投递端口：生产为网关直投 PG（共享
-	// usagewriter，2026-11-09 T188）；测试可注入文件 spool 或捕获替身。
-	// nil 时 recorder 按丢弃计数与采样告警处理（不再回落生产文件 spool）。
+	// UsageDeliverer 是用量记录投递端口：生产为 Redis Stream 直投
+	// （usageStreamDeliverer：快照收紧 + XADD 500ms 超时单次，D-142 设计
+	// §5.1/§5.2）；测试可注入捕获替身。nil 时 recorder 按丢弃计数与采样告
+	// 警处理。
 	UsageDeliverer usageRecordDeliverer
-	// UsageFinalizationMaxItems 是用量收尾队列容量（D-147，Node
-	// runtimeConfig.gateway.usageFinalizationMaxItems，
-	// JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS 默认 2048）。<=0 回落
-	// 同值默认。
-	UsageFinalizationMaxItems int
 	// ConcurrencyGlobalMax mirrors Node runtimeConfig.concurrency.globalMax
-	//（JUHE_AI_CONCURRENCY_GLOBAL_MAX 默认 5000）：用量收尾队列并发上限与
-	// dispatch 全局并发槽容量同源。
+	//（JUHE_AI_CONCURRENCY_GLOBAL_MAX 默认 5000）：dispatch 全局并发槽容量、
+	// 分组并发、模型/selector 并发共用（D-142 第十一轮 B1：该 env 不是队列
+	// 专属，随收尾队列退役保留不动）。
 	ConcurrencyGlobalMax int
 	// RequestRealAttemptLimit 是整个请求的真实上游 attempt 安全上限（C308-1，
 	// runtimeConfig.RequestRealAttemptLimit，JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT
@@ -300,30 +297,24 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	}
 
 	// ---- usage service + persistence bridge (adapter 5) ----
-	// 用量记录直投：生产由组合根注入 PG deliverer；测试注入捕获替身。
-	// nil 时 recorder 逐条计数并采样告警，不静默吞掉投递面缺失。
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 4096, Logger: logger}, deps.UsageDeliverer)
-	// D-147（BUG-0175）：收尾队列容量/并发改由组合根 env 旋钮传入——
-	// JUHE_AI_GATEWAY_USAGE_FINALIZATION_MAX_ITEMS 与
-	// JUHE_AI_CONCURRENCY_GLOBAL_MAX（Node runtimeConfig.gateway.
-	// usageFinalizationMaxItems / concurrency.globalMax）；此前硬传 (0,0)
-	// 使两个 env 对队列失效，只能吃到包级默认。
-	// 2026-11-09 T188/T189：文件 spool 与溢出补偿臂已删除；usage 属运营
-	// 统计，收尾队列满时直接丢弃并计数（不反压请求），recorder 缓冲满后同样
-	// 按丢弃计数与采样告警暴露。
-	dispatch := gatewayusage.NewFinalizationDispatch(recorder, deps.UsageFinalizationMaxItems, deps.ConcurrencyGlobalMax)
-	dispatch.EnableDropOnFull()
-	dispatch.WithLogger(slogLogger{inner: logger})
+	// 同步定价目录（chain_pricing.go）单实例共享：usageService 与完成尝试
+	// 记录（gatewayChain.finalizationPricing）与收尾冻结适配器（D-142 设计
+	// §5.2）走同一 resolver 实例及进程内目录行缓存。
+	chainPricingCatalog := newChainUsagePricingCatalog(deps.Cache)
+	// 用量记录直投（D-142 设计 §4/§5.2 定案）：收尾协程内同步经 recorder →
+	// deliverer 投 Redis Stream，无本地缓冲/队列；生产由组合根注入
+	// usageStreamDeliverer（快照收紧 + XADD 500ms 超时单次），测试注入捕获
+	// 替身。nil deliverer 时 recorder 逐条计数并采样告警，不静默吞掉投递面
+	// 缺失。定价冻结经 FreezeCatalog 适配器在收尾时点产出完整
+	// *CostBreakdown 快照（writer 侧 FreezePricing 退役后由 recorder 承接）。
+	recorder := newDirectUsageRecorder(usageBridgeConfig{Logger: logger, Freeze: chainPricingCatalog.FreezeCatalog()}, deps.UsageDeliverer)
 	// chainSyncPricingAllowed 是同步定价目录 gate 的组合根字面量（D6，存储
 	// 形态收口：原按 cacheDriver 判断的写法本就以常量表达，redis 下现行为
 	// true 逐字节保持；启用同步定价属独立行为裁决，不在收口战役内）：usage
 	// Service 的 ServiceConfig.SyncPricingAllowed 与完成尝试记录
 	//（chainFinalizationUsage.syncPricingAllowed）同源共用，不另设配置项。
 	const chainSyncPricingAllowed = true
-	// 同步定价目录（chain_pricing.go）单实例共享：usageService 与完成尝试
-	// 记录（gatewayChain.finalizationPricing）走同一 catalog 实例。
-	chainPricingCatalog := newChainUsagePricingCatalog(deps.Cache)
-	usageService := gatewayusage.NewService(dispatch, gatewayusage.ServiceConfig{SyncPricingAllowed: chainSyncPricingAllowed}).
+	usageService := gatewayusage.NewService(recorder, gatewayusage.ServiceConfig{SyncPricingAllowed: chainSyncPricingAllowed}).
 		WithClock(clock).
 		WithLogger(slogLogger{inner: logger}).
 		// Synchronous catalog pricing (chain_pricing.go): the cacheDriver!=='redis'
@@ -387,7 +378,6 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	// 零资源效果，不新增任何配置项。
 	callerTier, err := gatewaycallertier.NewRecorder(newCallerTierStore(deps.StateClient, deps.CallerTierNamespace), gatewaycallertier.PrometheusMetrics(), nil)
 	if err != nil {
-		recorder.Close()
 		return nil, nil, fmt.Errorf("compose caller tier shadow recorder: %w", err)
 	}
 
@@ -696,7 +686,6 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 		Recoverable: deps.Recoverable,
 	})
 	if err != nil {
-		recorder.Close()
 		return nil, nil, err
 	}
 	imagePreflight.preauth = preauthService
@@ -760,19 +749,11 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	}
 
 	shutdown := func() {
-		// HTTP 已完成有界排空；仅停止本实例的续租，未结束的槽仍按租约到期。
-		concurrencyStore.stopHeartbeats()
-		// 收尾队列先排空再关 recorder（顺序不可换）：recorder 关闭后仍到达的
-		// EnqueueUsageRecord 会走 persistOverflow 直投（chain_usage.go），把
-		// 写盘/落库推迟到停机返回之后——测试侧表现为 t.TempDir 清理与 spool
-		// 写入竞争（W55），生产侧表现为停机窗口内的写入逃逸。
-		if !dispatch.WaitForIdle(usageFinalizationDrainTimeoutMs) {
-			logger.Warn("usage 收尾队列停机排空超时，未完成记录按丢弃计数",
-				"event", "usage_finalization_shutdown_drain_timeout")
-		}
-		recorder.Close()
+		// HTTP 已完成有界排空。D-142 直投定案：无收尾队列/recorder 排空链，
+		// 停机排空 = 等待在途收尾协程完成（单协程 XADD 500ms 超时，§5.2）。
 		// caller tier 影子事件在 Redis 形态下由后台 worker 消费；停机时尽力
 		// 排空（有界，不阻塞进程退出）。
+		concurrencyStore.stopHeartbeats()
 		callerTierCtx, callerTierCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = callerTier.Close(callerTierCtx)
 		callerTierCancel()

@@ -9,9 +9,10 @@
 // 证据：
 //   - size.go identitySet.add 现登记 reflect.Slice / reflect.Map /
 //     reflect.Ptr 三类容器指针（行内注释自述 w14g 修复指针容器循环引用保护失效）；
-//   - 本回归把自引用 *OrderedObject 输入 EstimateJSONLikeBytes，实现有限
-//     终止且给出确定估算值（外层 {} 2 + 键 "self" 4+3 + 循环容器 16 + 逗号 1
-//     = 26 字节），无栈溢出；
+//   - 本回归把自引用 *OrderedObject 输入 BoundUsageRecordSnapshot（快照边界
+//     生产路径），实现有限终止并产出 "[circular]" 占位，无栈溢出。原载体
+//     EstimateJSONLikeBytes（FinalizationQueue 字节预算估算器）随 D-142
+//     统计链路 Redis 流化退役，回归改走存活的 identitySet 消费路径；
 //   - shared/platform/usagewriter/size.go 的同族实现已同步同一修复。
 //
 // 红形态说明：若该修复回退，本测试将以测试二进制栈溢出崩溃的方式变红
@@ -21,19 +22,30 @@ package gatewayusage
 import "testing"
 
 // TestBug0294A17OrderedObjectSelfReferenceTerminates 回归指针容器循环引用：
-// identitySet 按 Ptr 指针截断，估算有限终止。
+// identitySet 按 Ptr 指针截断，快照边界有限终止并产出 [circular] 占位。
 func TestBug0294A17OrderedObjectSelfReferenceTerminates(t *testing.T) {
 	obj := NewOrderedObject()
 	obj.Set("self", obj)
 
-	got := EstimateJSONLikeBytes(obj, EstimateJSONLikeBytesOptions{})
-	if got != 26 {
-		t.Fatalf("自引用 OrderedObject 估算 = %d，期望 26（有限终止）", got)
+	bounded, ok := BoundUsageRecordSnapshot(obj).(*OrderedObject)
+	if !ok {
+		t.Fatalf("自引用 OrderedObject 边界产物类型 = %T，期望 *OrderedObject", BoundUsageRecordSnapshot(obj))
+	}
+	if got := bounded.Get("self"); got != "[circular]" {
+		t.Fatalf("自引用字段边界产物 = %v，期望 \"[circular]\"（有限终止）", got)
 	}
 
 	// 经 map 间接引用同一指针容器同样必须有限终止（同一 identitySet 实例内去重）。
 	wrapper := map[string]any{"inner": obj}
-	if indirect := EstimateJSONLikeBytes(wrapper, EstimateJSONLikeBytesOptions{}); indirect == 0 {
-		t.Fatal("经 map 间接自引用必须有限终止，实际估算为 0")
+	indirect, ok := BoundUsageRecordSnapshot(wrapper).(*OrderedObject)
+	if !ok {
+		t.Fatalf("map 间接自引用边界产物类型 = %T，期望 *OrderedObject", BoundUsageRecordSnapshot(wrapper))
+	}
+	inner, ok := indirect.Get("inner").(*OrderedObject)
+	if !ok {
+		t.Fatalf("map 间接自引用内层类型 = %T，期望 *OrderedObject", indirect.Get("inner"))
+	}
+	if got := inner.Get("self"); got != "[circular]" {
+		t.Fatalf("经 map 间接自引用边界产物 = %v，期望 \"[circular]\"", got)
 	}
 }

@@ -741,7 +741,7 @@ func TestChainFailureDispatcherProxyFailureUsageAttribution(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			service, dispatch, recorder := newUsageCapturingService()
+			service, recorder := newUsageCapturingService()
 			sink := &failureDispatchAuditSink{}
 			dispatcher, _, _ := newAvoidanceDispatcherForTest()
 			dispatcher.usage = service
@@ -752,7 +752,6 @@ func TestChainFailureDispatcherProxyFailureUsageAttribution(t *testing.T) {
 			if _, err := dispatcher.HandleUpstreamRequestError(context.Background(), input); err != nil {
 				t.Fatalf("handle upstream request error: %v", err)
 			}
-			waitForUsageDispatch(t, dispatch)
 			if len(recorder.records) != 1 {
 				t.Fatalf("usage records = %d, want 1", len(recorder.records))
 			}

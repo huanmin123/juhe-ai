@@ -2,9 +2,7 @@ package gatewayusage
 
 import (
 	"context"
-	"errors"
 	"testing"
-	"time"
 )
 
 type stubModelResolver struct {
@@ -126,9 +124,7 @@ func newHarness(config ServiceConfig) *testHarness {
 		protocol:  &stubProtocolErrors{payload: protocolErrorPayload("insufficient_quota", "upstream boom")},
 		clock:     fixedClock{ms: 1700000000000},
 	}
-	dispatch := NewFinalizationDispatch(recorder, 8, 2)
-	dispatch.clock = harness.clock
-	service := NewService(dispatch, config)
+	service := NewService(recorder, config)
 	service.WithClock(harness.clock)
 	service.WithLogger(harness.logger)
 	service.WithModelResolver(harness.models)
@@ -189,7 +185,7 @@ func usageContext() GatewayUsageContext {
 }
 
 func TestRecordFailedUpstreamAttempt(t *testing.T) {
-	harness := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+	harness := newHarness(ServiceConfig{})
 	status := 502
 	attempt := usageContext()
 	err := harness.service.RecordFailedUpstreamAttempt(context.Background(), attempt, testAccount(), RecordFailedUpstreamAttemptInput{
@@ -222,9 +218,6 @@ func TestRecordFailedUpstreamAttempt(t *testing.T) {
 	if warn.fields["upstreamUrl"] != "https://upstream.example.com/v1" {
 		t.Fatalf("upstreamUrl = %v", warn.fields["upstreamUrl"])
 	}
-	if !harness.service.dispatch.WaitForIdle(2000) {
-		t.Fatal("not idle")
-	}
 	record, _ := harness.recorder.LastRecord()
 	if record.Success {
 		t.Fatal("failure record must not succeed")
@@ -244,7 +237,7 @@ func TestRecordFailedUpstreamAttempt(t *testing.T) {
 }
 
 func TestRecordFailedUpstreamAttemptProbeDropsSnapshotsAndDebugs(t *testing.T) {
-	harness := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+	harness := newHarness(ServiceConfig{})
 	attempt := usageContext()
 	attempt.TrafficSource = TrafficSourceAccountHealthCheck
 	if err := harness.service.RecordFailedUpstreamAttempt(context.Background(), attempt, testAccount(), RecordFailedUpstreamAttemptInput{
@@ -256,9 +249,6 @@ func TestRecordFailedUpstreamAttemptProbeDropsSnapshotsAndDebugs(t *testing.T) {
 	}
 	if len(harness.logger.debugs) != 1 || len(harness.logger.warns) != 0 {
 		t.Fatalf("probe traffic must log debug only: %+v", harness.logger)
-	}
-	if !harness.service.dispatch.WaitForIdle(2000) {
-		t.Fatal("not idle")
 	}
 	record, _ := harness.recorder.LastRecord()
 	if record.RequestSnapshot != nil || record.ResponseSnapshot != nil {
@@ -273,7 +263,7 @@ func TestRecordFailedUpstreamAttemptProbeDropsSnapshotsAndDebugs(t *testing.T) {
 }
 
 func TestRecordGatewayFailure(t *testing.T) {
-	harness := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+	harness := newHarness(ServiceConfig{})
 	payload := NewOrderedObject()
 	errorObject := NewOrderedObject()
 	errorObject.Set("message", "策略拒绝")
@@ -305,9 +295,6 @@ func TestRecordGatewayFailure(t *testing.T) {
 	if len(harness.logger.warns) != 1 || harness.logger.warns[0].message != "网关请求失败" {
 		t.Fatalf("warns = %+v", harness.logger.warns)
 	}
-	if !harness.service.dispatch.WaitForIdle(2000) {
-		t.Fatal("not idle")
-	}
 	record, _ := harness.recorder.LastRecord()
 	if record.ProviderCode != "gpt" {
 		t.Fatalf("default provider code = %q", record.ProviderCode)
@@ -337,7 +324,7 @@ func TestRecordGatewayFailure(t *testing.T) {
 // 尝试后在本地点失败 rethrow 的请求级失败行必须保留账号归属，前端不再把
 // 已调用上游的失败显示为「未分配账号」；五元组不完整时按既有完整性规则清空。
 func TestRecordGatewayFailureCarriesAttemptAccount(t *testing.T) {
-	harness := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+	harness := newHarness(ServiceConfig{})
 	err := harness.service.RecordGatewayFailure(context.Background(), GatewayFailureUsageContext{
 		GatewayUsageContext: GatewayUsageContext{
 			TraceID:       "trace-account",
@@ -355,9 +342,6 @@ func TestRecordGatewayFailureCarriesAttemptAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if !harness.service.dispatch.WaitForIdle(2000) {
-		t.Fatal("not idle")
-	}
 	record, _ := harness.recorder.LastRecord()
 	if record.AccountID != "acc-1" || record.AccountOwnerSystemAccountID != "sys-owner" ||
 		record.AccountAccessType != AccountAccessTypeOwner {
@@ -367,7 +351,7 @@ func TestRecordGatewayFailureCarriesAttemptAccount(t *testing.T) {
 	// group_authorized 账号必须与成员组的 authorized 五元组成套保留；链面
 	// 在超级分组命中时按账号 BoundGroupID 覆盖组作用域，归一化不能把账号
 	// 再清空。
-	authorized := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+	authorized := newHarness(ServiceConfig{})
 	err = authorized.service.RecordGatewayFailure(context.Background(), GatewayFailureUsageContext{
 		GatewayUsageContext: GatewayUsageContext{
 			TraceID:       "trace-account-group-authorized",
@@ -391,9 +375,6 @@ func TestRecordGatewayFailureCarriesAttemptAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if !authorized.service.dispatch.WaitForIdle(2000) {
-		t.Fatal("authorized not idle")
-	}
 	authorizedRecord, _ := authorized.recorder.LastRecord()
 	if authorizedRecord.AccountID != "acc-3" ||
 		authorizedRecord.AccountOwnerSystemAccountID != "sys-owner" ||
@@ -405,7 +386,7 @@ func TestRecordGatewayFailureCarriesAttemptAccount(t *testing.T) {
 		t.Fatalf("group_authorized scope = %+v", authorizedRecord)
 	}
 
-	incomplete := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+	incomplete := newHarness(ServiceConfig{})
 	err = incomplete.service.RecordGatewayFailure(context.Background(), GatewayFailureUsageContext{
 		GatewayUsageContext: GatewayUsageContext{
 			TraceID:       "trace-account-incomplete",
@@ -420,16 +401,13 @@ func TestRecordGatewayFailureCarriesAttemptAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if !incomplete.service.dispatch.WaitForIdle(2000) {
-		t.Fatal("not idle")
-	}
 	if record, _ := incomplete.recorder.LastRecord(); record.AccountID != "" {
 		t.Fatalf("incomplete account scope must be cleared, got %q", record.AccountID)
 	}
 }
 
 func TestRecordGatewayFailureOmitsUnresolvedGroupScope(t *testing.T) {
-	harness := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+	harness := newHarness(ServiceConfig{})
 	err := harness.service.RecordGatewayFailure(context.Background(), GatewayFailureUsageContext{
 		GatewayUsageContext: GatewayUsageContext{
 			TraceID:       "trace-1",
@@ -453,9 +431,6 @@ func TestRecordGatewayFailureOmitsUnresolvedGroupScope(t *testing.T) {
 	if !foundOmissionWarning {
 		t.Fatalf("expected omission warning, got %+v", harness.logger.warns)
 	}
-	if !harness.service.dispatch.WaitForIdle(2000) {
-		t.Fatal("not idle")
-	}
 	record, _ := harness.recorder.LastRecord()
 	if record.GroupID != "" || record.GroupOwnerSystemAccountID != "" {
 		t.Fatalf("group scope must be omitted: %+v", record)
@@ -465,36 +440,10 @@ func TestRecordGatewayFailureOmitsUnresolvedGroupScope(t *testing.T) {
 	}
 }
 
-func TestFinalizationQueueDropOnFull(t *testing.T) {
-	queue := NewGatewayUsageFinalizationQueue(1, 1)
-	queue.EnableDropOnFull()
-	release := make(chan struct{})
-	if err := queue.Dispatch(context.Background(), func(context.Context) error {
-		<-release
-		return nil
-	}, 10); err != nil {
-		t.Fatalf("first dispatch: %v", err)
-	}
-	if err := queue.Dispatch(context.Background(), func(context.Context) error { return nil }, 10); err != nil {
-		t.Fatalf("second dispatch: %v", err)
-	}
-	if err := queue.Dispatch(context.Background(), func(context.Context) error { return nil }, 10); err != nil {
-		t.Fatalf("full dispatch must drop without error: %v", err)
-	}
-	if runtime := queue.Runtime(); runtime.DroppedCount != 1 {
-		t.Fatalf("droppedCount = %d, want 1 (runtime=%+v)", runtime.DroppedCount, runtime)
-	}
-	close(release)
-	if !queue.WaitForIdle(2000) {
-		t.Fatal("queue did not become idle")
-	}
-}
-
 func TestRecorderPortFailureDoesNotBlockDispatch(t *testing.T) {
 	recorder := NewMemoryUsageRecorder(nil, nil)
 	recorder.SetFailures(1)
-	dispatch := NewFinalizationDispatch(recorder, 4, 1)
-	service := NewService(dispatch, ServiceConfig{})
+	service := NewService(recorder, ServiceConfig{})
 	service.WithClock(fixedClock{ms: 1700000000000})
 	attempt := usageContext()
 	failedInput := RecordFailedUpstreamAttemptInput{
@@ -505,9 +454,6 @@ func TestRecorderPortFailureDoesNotBlockDispatch(t *testing.T) {
 	if err := service.RecordFailedUpstreamAttempt(context.Background(), attempt, testAccount(), failedInput); err != nil {
 		t.Fatalf("dispatch must not surface recorder failures: %v", err)
 	}
-	if !dispatch.WaitForIdle(2000) {
-		t.Fatal("not idle")
-	}
 	if len(recorder.Records()) != 0 {
 		t.Fatal("failed record must not be retained")
 	}
@@ -515,94 +461,7 @@ func TestRecorderPortFailureDoesNotBlockDispatch(t *testing.T) {
 	if err := service.RecordFailedUpstreamAttempt(context.Background(), attempt, testAccount(), failedInput); err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if !dispatch.WaitForIdle(2000) {
-		t.Fatal("not idle")
-	}
 	if len(recorder.Records()) != 1 {
 		t.Fatalf("records = %d", len(recorder.Records()))
-	}
-}
-
-func TestFinalizationQueueCapacityWaitAndRuntime(t *testing.T) {
-	queue := NewGatewayUsageFinalizationQueue(2, 1)
-	started := make(chan struct{}, 1)
-	release := make(chan struct{})
-	if err := queue.Dispatch(context.Background(), func(Ctx) error {
-		started <- struct{}{}
-		<-release
-		return nil
-	}, 100); err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	<-started
-	// Two more admissions fill the queue (maxItems=2; active tasks do not
-	// count against admission, mirroring Node hasCapacity).
-	for index := 0; index < 2; index++ {
-		if err := queue.Dispatch(context.Background(), func(Ctx) error { return nil }, 100); err != nil {
-			t.Fatalf("err = %v", err)
-		}
-	}
-	runtime := queue.Runtime()
-	if runtime.QueuedCount != 2 || runtime.ActiveCount != 1 {
-		t.Fatalf("runtime = %+v", runtime)
-	}
-	// The next admission exceeds maxItems without drop-on-full → blocks.
-	admitted := make(chan error, 1)
-	go func() {
-		admitted <- queue.Dispatch(context.Background(), func(Ctx) error { return nil }, 100)
-	}()
-	select {
-	case err := <-admitted:
-		t.Fatalf("admission should block, got %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	if err := <-admitted; err != nil {
-		t.Fatalf("admission err = %v", err)
-	}
-	if !queue.WaitForIdle(2000) {
-		t.Fatal("queue must go idle")
-	}
-	runtime = queue.Runtime()
-	if runtime.MaxItems != 2 || runtime.MaxConcurrency != 1 {
-		t.Fatalf("runtime = %+v", runtime)
-	}
-}
-
-func TestFinalizationQueueOversizeTaskRejected(t *testing.T) {
-	queue := NewGatewayUsageFinalizationQueue(2, 1)
-	err := queue.Dispatch(context.Background(), func(Ctx) error { return nil }, gatewayUsageFinalizationTaskMaxBytes+1)
-	if err == nil || err.Error() != "网关使用记录异步收尾任务超过单条容量上限" {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestFinalizationQueueErrorSwallowedAndLogged(t *testing.T) {
-	logger := &captureLogger{}
-	queue := NewGatewayUsageFinalizationQueue(2, 1).WithLogger(logger)
-	if err := queue.Dispatch(context.Background(), func(Ctx) error {
-		return errors.New("writer down")
-	}, 10); err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if !queue.WaitForIdle(2000) {
-		t.Fatal("not idle")
-	}
-	if len(logger.warns) == 0 {
-		t.Fatal("task failure must be logged, not propagated")
-	}
-}
-
-// TestFinalizationDefaultsMirrorNodeConcurrencyGlobalMax 验证收尾队列默认档位：
-// maxItems 2048（内存保护保留）与 maxConcurrency 5000（Node
-// failure-finalization.service.ts 的 runtimeConfig.concurrency.globalMax）。
-func TestFinalizationDefaultsMirrorNodeConcurrencyGlobalMax(t *testing.T) {
-	queue := NewGatewayUsageFinalizationQueue(0, 0)
-	runtime := queue.Runtime()
-	if runtime.MaxItems != 2048 {
-		t.Fatalf("default maxItems: %d", runtime.MaxItems)
-	}
-	if runtime.MaxConcurrency != 5000 {
-		t.Fatalf("default maxConcurrency: %d", runtime.MaxConcurrency)
 	}
 }

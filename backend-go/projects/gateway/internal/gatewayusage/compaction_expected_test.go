@@ -11,7 +11,7 @@ import (
 
 func TestCompactionExpectedReachesUsageRecordInput(t *testing.T) {
 	t.Run("failed_upstream_attempt_true", func(t *testing.T) {
-		harness := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+		harness := newHarness(ServiceConfig{})
 		usageCtx := usageContext()
 		usageCtx.CompactionExpected = true
 		if err := harness.service.RecordFailedUpstreamAttempt(context.Background(), usageCtx, testAccount(), RecordFailedUpstreamAttemptInput{
@@ -20,9 +20,6 @@ func TestCompactionExpectedReachesUsageRecordInput(t *testing.T) {
 			StartedAtMs: 1700000000000 - 10,
 		}); err != nil {
 			t.Fatalf("err = %v", err)
-		}
-		if !harness.service.dispatch.WaitForIdle(2000) {
-			t.Fatal("not idle")
 		}
 		record, ok := harness.recorder.LastRecord()
 		if !ok {
@@ -34,7 +31,7 @@ func TestCompactionExpectedReachesUsageRecordInput(t *testing.T) {
 	})
 
 	t.Run("gateway_failure_true", func(t *testing.T) {
-		harness := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+		harness := newHarness(ServiceConfig{})
 		failureCtx := GatewayFailureUsageContext{GatewayUsageContext: usageContext()}
 		failureCtx.CompactionExpected = true
 		if err := harness.service.RecordGatewayFailure(context.Background(), failureCtx, RecordGatewayFailureInput{
@@ -43,9 +40,6 @@ func TestCompactionExpectedReachesUsageRecordInput(t *testing.T) {
 			StartedAtMs: 1700000000000 - 10,
 		}); err != nil {
 			t.Fatalf("err = %v", err)
-		}
-		if !harness.service.dispatch.WaitForIdle(2000) {
-			t.Fatal("not idle")
 		}
 		record, ok := harness.recorder.LastRecord()
 		if !ok {
@@ -57,16 +51,13 @@ func TestCompactionExpectedReachesUsageRecordInput(t *testing.T) {
 	})
 
 	t.Run("ordinary_request_defaults_false", func(t *testing.T) {
-		harness := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+		harness := newHarness(ServiceConfig{})
 		if err := harness.service.RecordFailedUpstreamAttempt(context.Background(), usageContext(), testAccount(), RecordFailedUpstreamAttemptInput{
 			Model:       "gpt-requested",
 			UpstreamURL: "https://upstream.example.com/v1",
 			StartedAtMs: 1700000000000 - 10,
 		}); err != nil {
 			t.Fatalf("err = %v", err)
-		}
-		if !harness.service.dispatch.WaitForIdle(2000) {
-			t.Fatal("not idle")
 		}
 		record, ok := harness.recorder.LastRecord()
 		if !ok {

@@ -10,7 +10,7 @@
 - 管理员 `GET /__aisys__/api/ip-stats` 列表、`GET /__aisys__/api/ip-stats/:ipHash/detail` 账号详情、封禁 / 解封和加入 / 移出白名单接口。
 - Go gateway 提供列表、详情和策略操作，Go jobs 从 daily 刷新 IP 与 IP+账号的预聚合窗口。
 - 系统运维菜单新增 `IP管理` 页面，展示请求、Token、成本、失败率、活跃天数、速度、最近使用、账号详情、封禁状态和白名单状态。
-- 网关请求入口按当前部署模式读取 active IP 封禁策略，standalone 模式只读 server 进程内快照，高性能 Redis cache driver 下按单个 `ip_hash` 读取 Redis shared cache，miss 后通过 stats-worker/PG 索引精确回源；请求路径不加载全量 active 策略。命中 active 封禁策略时本地返回 `403 client_ip_blacklisted`。封禁命中异步批量写入 `client_ip_policy_hits`，命中缓冲最多保留 `5000` 个 distinct `ip_hash + policy_id`，单次 flush 最多投递 `1000` 条，超出窗口的新 distinct 命中丢弃并计数，避免多来源封禁流量在主进程形成无界 Map 或大 IPC；管理端封禁 / 解封会触发 server 清理策略缓存。
+- 网关请求入口按当前部署模式读取 active IP 封禁策略，standalone 模式只读 server 进程内快照，高性能 Redis cache driver 下按单个 `ip_hash` 读取 Redis shared cache，miss 后通过 stats-worker/PG 索引精确回源；请求路径不加载全量 active 策略。命中 active 封禁策略时本地返回 `403 client_ip_blacklisted`。封禁命中一律经 Lua 原子登记进 Redis hash `juhe-ai:{<ns>}:stats:ip-policy-hits`（field=`<ipHash>|<statDate>|<policyId>`，distinct field 上限 `5000`，超限的新 distinct 命中丢弃并计数，100ms 超时单次失败丢弃计数，命中请求路径零 PG 写，EXPIRE 48 小时活跃续期）；jobs `ip-policy-hits-consumer` 每 10s Lua 原子读删全量（≤5000 field）并按 500 行 chunk 批量 upsert `client_ip_policy_hits`（D-142），原进程内命中缓冲与定时 flush 退役；管理端封禁 / 解封会触发策略缓存清理。
 - IP 管理白名单只放行后台管理 / 内部任务接口的 IP 和登录用户限流，不绕过认证、权限、网关 API Key 校验或网关封禁策略。
 - 已移除：受保护外部来源 IP 聚合接口和 IP 消耗排行便利视图；`/__aipublic__` 不再提供 IP 维度消费聚合或排行。
 
@@ -313,7 +313,7 @@ client_ip_policy_hits
 - PRIMARY KEY (ip_hash, stat_date, policy_id)
 ```
 
-命中计数应异步批量写入，网关请求不能等待数据库写入；server 内命中缓冲和单次批量投递都必须有固定窗口。
+命中计数异步落库，网关请求不能等待数据库写入、也不直接写 PG（D-142）：gateway 命中经 Lua 原子登记进 Redis hash `juhe-ai:{<ns>}:stats:ip-policy-hits`（distinct field 上限 5000，每次写入 EXPIRE 48 小时活跃续期，单次失败丢弃计数）；jobs `ip-policy-hits-consumer` 每 10s Lua 原子读删（HGETALL+DEL 同脚本，field ≤5000）并复用 `recordHitsPostgres` 按 500 行 chunk 批量 upsert，读删之间到达的命中重新累计到下一轮（不丢不重）。允许丢失口径见 [网关统计链路 Redis 流化设计](网关统计链路Redis流化设计.md) §6。
 
 ## 内存分桶 Set
 
@@ -391,7 +391,7 @@ else:
 职责：
 
 - standalone 模式以 `ip_hash` 为键保存 server 进程内 active 策略快照和来源级短 TTL 决策；高性能 Redis cache driver 下以 `ip_hash` 为键保存单 IP shared cache，缓存上限固定，cache miss 只能按 `ip_hash` 索引回源，不随 API Key runtime IPC 放大。
-- 封禁命中写入采用 server 内短暂聚合缓冲：最多保留 `5000` 个 distinct `ip_hash + policy_id`，单次 flush 最多 `1000` 条；满载时丢弃新的 distinct 命中而不是继续扩大内存或一次性发送大 IPC。
+- 封禁命中写入采用 Redis hash 原子登记（D-142）：key 为 `juhe-ai:{<ns>}:stats:ip-policy-hits`，最多保留 `5000` 个 distinct `<ip_hash>|<stat_date>|<policy_id>` field；满载时丢弃新的 distinct 命中并计数而不是继续扩大内存；每次写入 EXPIRE 48 小时续期；jobs `ip-policy-hits-consumer` 每 10 秒原子读删全量（≤5000 field）并按 500 行 chunk upsert PG；gateway 命中请求路径零 PG 写。
 - 网关认证前和认证后都不能加载全量 active 策略；standalone 未加载快照时不在请求上等待 DB，高性能 Redis cache driver 下只允许当前 `ip_hash` 精确回源。
 - 管理员创建、解封或更新策略后主动清理 server 进程策略缓存；过期策略由 TTL、运行态 active 判断和后台清理共同收敛。
 - 过期策略可由定时 job 标记为 disabled，也可以运行态读取时自然忽略，再由清理 job 归档。

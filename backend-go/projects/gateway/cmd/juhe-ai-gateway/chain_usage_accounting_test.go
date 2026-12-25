@@ -489,9 +489,8 @@ func TestUsageModelResolverRequiresSourceEndpointFamily(t *testing.T) {
 // RecordFailedUpstreamAttemptInput，服务层映射记账才能命中。
 func TestUsageAttemptRecorderAdapterFailedAttemptCarriesSourceEndpointFamily(t *testing.T) {
 	recorder := &capturingUsageRecorder{}
-	dispatch := gatewayusage.NewFinalizationDispatch(recorder, 64, 1)
 	catalog := &accountingPricingCatalog{}
-	service := gatewayusage.NewService(dispatch, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
+	service := gatewayusage.NewService(recorder, gatewayusage.ServiceConfig{SyncPricingAllowed: true}).
 		WithModelResolver(usageModelResolverAdapter{}).
 		WithPricingCatalog(catalog)
 	adapter := usageAttemptRecorderAdapter{service: service}
@@ -527,7 +526,6 @@ func TestUsageAttemptRecorderAdapterFailedAttemptCarriesSourceEndpointFamily(t *
 	if err != nil {
 		t.Fatalf("record = %v", err)
 	}
-	waitForUsageDispatch(t, dispatch)
 	if len(recorder.records) != 1 {
 		t.Fatalf("records = %d, want 1", len(recorder.records))
 	}

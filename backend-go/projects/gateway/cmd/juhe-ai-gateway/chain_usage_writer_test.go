@@ -72,9 +72,12 @@ func TestConvertUsageRecordInputPreservesBillingFacts(t *testing.T) {
 		CreatedAt:                   "2026-11-09T10:00:00.000Z",
 	}
 
-	converted, err := convertUsageRecordInput(input)
+	// D-142：convertUsageRecordInput 快照收紧下沉 shared
+	// （usagewriter.TightenUsageRecordPricing），字段桥对齐由类型别名编译期
+	// 保证；本测试改锚收紧入口的逐字段保留。
+	converted, err := usagewriter.TightenUsageRecordPricing(input)
 	if err != nil {
-		t.Fatalf("convert: %v", err)
+		t.Fatalf("tighten: %v", err)
 	}
 	if converted.ID != input.ID || converted.SystemAccountID != input.SystemAccountID || converted.TraceID != input.TraceID {
 		t.Fatalf("identity lost: %+v", converted)

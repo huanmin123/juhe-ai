@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/ipstats"
 )
 
 // Policy types mirror ClientIpPolicyType.
@@ -36,75 +34,62 @@ type ActiveClientIPPolicy struct {
 	ExpiresAt      *string `json:"expiresAt,omitempty"`
 }
 
-// PolicyHitInput mirrors ClientIpPolicyHitInput.
-type PolicyHitInput struct {
-	IPHash   string `json:"ipHash"`
-	PolicyID string `json:"policyId"`
-	HitCount int64  `json:"hitCount"`
-	HitAt    string `json:"hitAt"`
-}
-
-// PolicySource is the direct stats-database seam behind
-// listActiveClientIpPoliciesAsync / findActiveClientIpPolicyByHashAsync /
-// recordClientIpPolicyHitsAsync. *SQLPolicySource implements it against the
-// shared PostgreSQL pool (juhe_stats schema, $n binding).
+// PolicySource is the read-only stats-database seam behind
+// listActiveClientIpPoliciesAsync / findActiveClientIpPolicyByHashAsync.
+// D-142（设计 §6）：命中写面 recordClientIpPolicyHitsAsync 随进程内缓冲退役，
+// PolicySource 瘦身为只读——*SQLPolicySource implements it against the
+// shared PostgreSQL pool (juhe_stats schema, $n binding)。
 type PolicySource interface {
 	ListActiveClientIPPolicies(ctx context.Context) ([]ActiveClientIPPolicy, error)
 	FindActiveClientIPPolicyByHash(ctx context.Context, ipHash string) (*ActiveClientIPPolicy, error)
-	RecordClientIPPolicyHits(ctx context.Context, hits []PolicyHitInput) error
 }
 
 // StatsWriterOperation names mirror the BackgroundStatsWriteOperation types
-// this family bridges to the stats writer.
+// this family bridges to the stats writer. D-142：命中写分支
+// record_client_ip_policy_hits 随缓冲退役删除，只保留两个读分支。
 const (
 	StatsWriterOpListActiveClientIPPolicies     = "list_active_client_ip_policies"
 	StatsWriterOpFindActiveClientIPPolicyByHash = "find_active_client_ip_policy_by_hash"
-	StatsWriterOpRecordClientIPPolicyHits       = "record_client_ip_policy_hits"
 )
 
 // StatsWriterBridge mirrors requestStatsWriter: server/worker processes
-// forward the policy reads and hit writes to the stats-writer owner instead
-// of touching the database directly (shouldUseStatsWriterBridge).
+// forward the policy reads to the stats-writer owner instead of touching the
+// database directly (shouldUseStatsWriterBridge). D-142：只承载读操作。
 type StatsWriterBridge interface {
 	RequestStatsWriter(ctx context.Context, operation string, payload StatsWriterPayload) (StatsWriterPayload, error)
 }
 
 // StatsWriterPayload carries the bridge request/response payloads:
-// "policies" for list, "policy" + "ipHash" for find, "hits" for record.
+// "policies" for list, "policy" + "ipHash" for find.
 type StatsWriterPayload struct {
 	IPHash   string                 `json:"ipHash,omitempty"`
 	Policies []ActiveClientIPPolicy `json:"policies,omitempty"`
 	Policy   *ActiveClientIPPolicy  `json:"policy,omitempty"`
-	Hits     []PolicyHitInput       `json:"hits,omitempty"`
 }
 
 // requestStatsWriterTimeout mirrors the fixed 1000ms budget the Node family
 // passes to requestStatsWriter.
 const requestStatsWriterTimeout = 1000 * time.Millisecond
 
-// SQLPolicySource is the policy read/hit source
+// SQLPolicySource is the read-only policy source
 // (storage/client-ip-policy.repository.ts): db is the PostgreSQL pool handle
 // reaching juhe_stats through schema qualification and $n placeholder
-// binding. timezone resolves usageStatsTimezone for the hit stat_date; nil
-// falls back to the system_settings source from internal/ipstats.
+// binding. D-142（§6）：时区字段与命中 upsert 写面退役——statDate 由 gateway
+// 登记面（policyhits_redis.go 快照时区源）解析，jobs 读删消费侧 upsert。
 type SQLPolicySource struct {
-	db       *sql.DB
-	now      func() time.Time
-	timezone ipstats.TimezoneSource
+	db  *sql.DB
+	now func() time.Time
 }
 
 // NewSQLPolicySource builds the source over the PostgreSQL pool handle.
-func NewSQLPolicySource(db *sql.DB, now func() time.Time, timezone ipstats.TimezoneSource) (*SQLPolicySource, error) {
+func NewSQLPolicySource(db *sql.DB, now func() time.Time) (*SQLPolicySource, error) {
 	if db == nil {
 		return nil, errors.New("gatewayclientip SQLPolicySource requires a stats database")
 	}
 	if now == nil {
 		now = time.Now
 	}
-	if timezone == nil {
-		timezone = ipstats.NewSystemSettingsTimezoneSource(db)
-	}
-	return &SQLPolicySource{db: db, now: now, timezone: timezone}, nil
+	return &SQLPolicySource{db: db, now: now}, nil
 }
 
 func (s *SQLPolicySource) table(name string) string {
@@ -214,105 +199,6 @@ func (s *SQLPolicySource) FindActiveClientIPPolicyByHash(ctx context.Context, in
 		return nil, nil
 	}
 	return &policies[0], nil
-}
-
-// policyHitEntry carries the normalized hit plus the timezone-resolved
-// stat_date the SQL upsert needs.
-type policyHitEntry struct {
-	ipHash   string
-	statDate string
-	policyID string
-	hitCount int64
-	hitAt    string
-}
-
-// RecordClientIPPolicyHits mirrors recordClientIpPolicyHits(Async): one
-// upsert per hit keyed (ip_hash, stat_date, policy_id). The batch is written
-// as 500-row chunked multi-row inserts like the Node async branch.
-func (s *SQLPolicySource) RecordClientIPPolicyHits(ctx context.Context, hits []PolicyHitInput) error {
-	if len(hits) == 0 {
-		return nil
-	}
-	timezone, err := s.timezone(ctx)
-	if err != nil {
-		return err
-	}
-	location, err := time.LoadLocation(timezone)
-	if err != nil {
-		return fmt.Errorf("系统设置 usageStatsTimezone 无效：%s", timezone)
-	}
-	updatedAt := s.now().UTC().Format("2006-01-02T15:04:05.000Z")
-	entries := make([]policyHitEntry, 0, len(hits))
-	for _, hit := range hits {
-		ipHash := NormalizeIPHashForRuntime(hit.IPHash)
-		policyID := strings.TrimSpace(hit.PolicyID)
-		if ipHash == "" || policyID == "" {
-			continue
-		}
-		// optionalRfc3339Instant(hit.hitAt, 'Client-IP 策略 hitAt') ??
-		// updatedAt: empty reads as the batch timestamp, malformed throws.
-		hitAt := updatedAt
-		if hit.HitAt != "" {
-			if _, ok := rfc3339Millis(hit.HitAt); !ok {
-				return errors.New("Client-IP 策略 hitAt 必须是带 Z 或数值 offset 的 RFC3339 时间")
-			}
-			hitAt = hit.HitAt
-		}
-		hitAtTime, parseErr := time.Parse(time.RFC3339Nano, hitAt)
-		if parseErr != nil {
-			return errors.New("Client-IP 策略 hitAt 必须是带 Z 或数值 offset 的 RFC3339 时间")
-		}
-		hitCount := hit.HitCount
-		if hitCount < 1 {
-			hitCount = 1
-		}
-		entries = append(entries, policyHitEntry{
-			ipHash:   ipHash,
-			statDate: hitAtTime.In(location).Format("2006-01-02"),
-			policyID: policyID,
-			hitCount: hitCount,
-			hitAt:    hitAt,
-		})
-	}
-	if len(entries) == 0 {
-		return nil
-	}
-	return s.recordHitsPostgres(ctx, entries, updatedAt)
-}
-
-const policyHitsChunkSize = 500
-
-func (s *SQLPolicySource) recordHitsPostgres(ctx context.Context, entries []policyHitEntry, updatedAt string) error {
-	for start := 0; start < len(entries); start += policyHitsChunkSize {
-		end := minInt(start+policyHitsChunkSize, len(entries))
-		chunk := entries[start:end]
-		var values strings.Builder
-		args := make([]any, 0, len(chunk)*6)
-		for i := range chunk {
-			if i > 0 {
-				values.WriteString(", ")
-			}
-			base := i * 6
-			values.WriteString(fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d)",
-				base+1, base+2, base+3, base+4, base+5, base+6))
-			args = append(args, chunk[i].ipHash, chunk[i].statDate, chunk[i].policyID, chunk[i].hitCount, chunk[i].hitAt, updatedAt)
-		}
-		query := `
-			INSERT INTO juhe_stats.client_ip_policy_hits (
-				ip_hash, stat_date, policy_id, hit_count, last_hit_at, updated_at
-			) VALUES ` + values.String() + `
-			ON CONFLICT(ip_hash, stat_date, policy_id) DO UPDATE SET
-				hit_count = juhe_stats.client_ip_policy_hits.hit_count + EXCLUDED.hit_count,
-				last_hit_at = CASE
-					WHEN juhe_stats.client_ip_policy_hits.last_hit_at IS NULL OR EXCLUDED.last_hit_at > juhe_stats.client_ip_policy_hits.last_hit_at THEN EXCLUDED.last_hit_at
-					ELSE juhe_stats.client_ip_policy_hits.last_hit_at
-				END,
-				updated_at = EXCLUDED.updated_at`
-		if _, err := s.db.ExecContext(ctx, query, args...); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // isActiveClientIPPolicyAt mirrors isActiveClientIpPolicyAt: expiresAt

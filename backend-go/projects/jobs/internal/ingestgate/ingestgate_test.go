@@ -24,14 +24,22 @@ func TestCheckUnavailableSnapshot(t *testing.T) {
 		"not ready":                 {probe: func(context.Context) (*DrainStatus, error) { return &DrainStatus{Ready: false}, nil }},
 		"ctx cancelled unavailable": {probe: func(ctx context.Context) (*DrainStatus, error) { return nil, ctx.Err() }},
 	}
+	// D-142：快照不可用（不可用/错误/取消）与消费循环停滞（Ready=false）分
+	// 别输出——停滞由 Probe 调用方（统计任务族）承接告警（§8）。
+	notReadyWant := "usage 流化消费循环停滞（Ready 心跳超时），本轮跳过统计聚合，避免统计游标越过积压记录"
+	unavailableWant := "ingest 水位快照不可用，本轮跳过统计聚合，避免统计游标越过排队记录"
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, err := Check(context.Background(), testCase.probe, fixedNow())
 			if err == nil {
 				t.Fatalf("期望快照不可用错误，得到 nil")
 			}
-			if err.Error() != "ingest-worker 使用记录队列快照不可用，本轮跳过统计聚合，避免统计游标越过排队记录" {
-				t.Fatalf("错误文案必须逐字对照 Node：%q", err.Error())
+			want := unavailableWant
+			if name == "not ready" {
+				want = notReadyWant
+			}
+			if err.Error() != want {
+				t.Fatalf("错误文案必须与 D-142 契约一致：%q", err.Error())
 			}
 		})
 	}

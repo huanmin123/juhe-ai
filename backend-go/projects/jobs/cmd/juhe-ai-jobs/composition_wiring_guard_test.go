@@ -46,10 +46,22 @@ type jobsCompositionWiringGuardEntry struct {
 // 存在的接线清单。新增受审计约束的组合根端口时，请在这里同步加一行。
 var jobsCompositionWiringGuardEntries = []jobsCompositionWiringGuardEntry{
 	{
-		Identifier:    "WithCatalog(",
-		Name:          "usage 定价目录注入",
-		Purpose:       "usage 写入器必须注入定价目录（usagewriter.WithCatalog，worker_assembly.go / worker_usage_pricing_catalog.go）",
-		MissingImpact: "用量记录缺少定价目录，计费统计退化为无价格或零价格数据，账单与成本报表失真",
+		Identifier:    "usagestream.NewConsumer(",
+		Name:          "usage Stream 消费组件装配（D-142）",
+		Purpose:       "usage_events Stream 消费组件必须装配（usagestream.NewConsumer，worker_usage_stream.go）：gateway 直投 XADD 后 usage_records 落库由消费循环承接",
+		MissingImpact: "用量记录滞留 Stream 无人消费，usage_records 不再增长，统计聚合无数据可算",
+	},
+	{
+		Identifier:    "SideEffectThrottle: throttle",
+		Name:          "账户行副作用延迟补写节流注入（D-142 §7）",
+		Purpose:       "PostgresShardStore 构造必须注入 SideEffectThrottle（worker_usage_stream.go）：账户行 last_used_at/健康列按 30s 窗节流并延迟补写",
+		MissingImpact: "每条成功流量都触发账户行 UPDATE，活跃账户行写放大拖垮业务库",
+	},
+	{
+		Identifier:    "usagewriter.NewUsageStreamKeys(a.config.RedisNamespace)",
+		Name:          "usage Stream 键位域合成",
+		Purpose:       "消费与探针 XADD 必须经 DomainNamespace 合成 usagequeue 域键（usagewriter.NewUsageStreamKeys，worker_usage_stream.go），与 gateway 生产侧同键",
+		MissingImpact: "jobs 消费的 Stream 与 gateway 写入的 Stream 键位不一致，消息永远无人消费且不报错",
 	},
 	{
 		Identifier:    "SetStateVersionBumpers(",

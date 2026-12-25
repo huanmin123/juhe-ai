@@ -20,32 +20,34 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accounthealth"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/usagewriter"
 )
 
-// probeUsageWriter 是探针观测到使用记录的适配器（业务库作用域解析 +
-// usagewriter 投递）。
+// probeUsageWriter 是探针观测到使用记录的适配器（业务库作用域解析 + Stream
+// 直投，D-142 §5.4：不再 EnqueueDurable PG writer，改 XADD 同一 Stream，同
+// payload 契约；探针记录无定价输入，freeze 为空操作）。
 type probeUsageWriter struct {
 	business *businessDB
-	writer   *usagewriter.Writer
+	producer *usagewriter.UsageStreamProducer
 	clock    usagewriter.Clock
 }
 
-// wireProbeUsageRecorder 装配探针使用记录写入面。usagewriter 未装配（writer
+// wireProbeUsageRecorder 装配探针使用记录写入面。Stream 投递面未装配（producer
 // 为空）时返回错误：用量记录是探针观测的正式持久面，装配失败按降级 warn 由
 // 调用方处理（runner 未绑定即跳过补记）。
 func (a *workerAssembly) wireProbeUsageRecorder() (accounthealth.ProbeUsageRecorder, error) {
-	if a.writer == nil {
-		return nil, errors.New("usagewriter 未装配，探针观测无法补记使用记录")
+	if a.usageStreamProducer == nil {
+		return nil, errors.New("usage Stream 投递面未装配，探针观测无法补记使用记录")
 	}
 	business, err := openBusinessDB(a, "probe-usage")
 	if err != nil {
 		return nil, err
 	}
 	a.addCloser(business.close)
-	return &probeUsageWriter{business: business, writer: a.writer, clock: usagewriter.SystemClock{}}, nil
+	return &probeUsageWriter{business: business, producer: a.usageStreamProducer, clock: usagewriter.SystemClock{}}, nil
 }
 
 // RecordProbeUsage 实现 accounthealth.ProbeUsageRecorder：解析账户归属与
@@ -56,7 +58,7 @@ func (a *workerAssembly) wireProbeUsageRecorder() (accounthealth.ProbeUsageRecor
 // 停摆 6.5h+）。探针观测本身已由 account_health_outcomes 落库，此处只跳过
 // 用量补记，不丢观测。
 func (w *probeUsageWriter) RecordProbeUsage(ctx context.Context, observation accounthealth.ProbeUsageObservation) error {
-	if w == nil || w.writer == nil {
+	if w == nil || w.producer == nil {
 		return nil
 	}
 	input := usagewriter.UsageRecordInput{
@@ -77,16 +79,31 @@ func (w *probeUsageWriter) RecordProbeUsage(ctx context.Context, observation acc
 	if observation.ErrorMessage != "" {
 		input.ErrorMessage = observation.ErrorMessage
 	}
-	if err := w.resolveScope(ctx, observation.AccountID, &input); err != nil {
-		if errors.Is(err, errProbeUsageAccountGone) {
+	// 作用域解析预写短超时（§5.4/§5.5 O 核定项：jobs probe 的 PG 读是水位
+	// 乱序余量 O=60s 的覆盖对象，PG 长时阻塞属病态场景——补 5s 短超时使
+	// "构造 → XADD"滞留上界收敛在 ~5.5s）。
+	scopeCtx, cancel := context.WithTimeout(ctx, probeUsageScopeTimeout)
+	resolveErr := w.resolveScope(scopeCtx, observation.AccountID, &input)
+	cancel()
+	if resolveErr != nil {
+		if errors.Is(resolveErr, errProbeUsageAccountGone) {
 			return nil
 		}
+		return resolveErr
+	}
+	// 记录归一化（稳定 id/createdAt，usage_records 幂等键）：gateway 收尾路
+	// 径同款语义（directUsageRecorder 入口第一步）；稳定 id 由 shard ID 工厂
+	// 生成（与 BuildWritePlan 生成口径一致）。
+	normalized, err := usagewriter.NormalizeUsageRecordInput(input, w.clock, probeUsageIDFactory{clock: w.clock})
+	if err != nil {
 		return err
 	}
-	// T207-C2：探针用量与溢出 spool 回放共用 durable 交接语义——队列满且
-	// 溢出落盘失败时返回错误（上游 recordProbeUsage 按失败 warn 留痕），
-	// 不再走 best-effort Enqueue 的溢出丢弃臂。
-	if err := w.writer.EnqueueDurable(ctx, input); err != nil {
+	// D-142 语义变化登记（§5.4）：现行"满则报错不丢"改为"XADD 失败丢弃计
+	// 数"——探针用量本体已由 account_health_outcomes 落库，用量补记允许丢
+	// （代码注释既有口径）；空 owner 毒批教训由"resolveScope 失败不投递 +
+	// 消费侧 Isolated 逐条隔离"双重承接。XADD 500ms 超时单次（producer 预
+	// 算），熔断沿由 jobs 只读采样器承接。
+	if err := w.producer.Deliver(ctx, normalized); err != nil {
 		return err
 	}
 	return nil
@@ -179,4 +196,22 @@ func (w *probeUsageWriter) resolveScope(ctx context.Context, accountID string, i
 		input.GroupAuthorizationSourceType = usagewriter.AuthorizationSourceTypeManual
 	}
 	return nil
+}
+
+// probeUsageScopeTimeout 是探针用量作用域解析（PG 读）的预写短超时（D-142
+// 设计 §5.4/§5.5 实施项：水位乱序余量 O=60s 覆盖 "构造 → XADD" 滞留，PG 长
+// 时阻塞属病态场景，不得以更大 O 掩盖）。
+const probeUsageScopeTimeout = 5 * time.Second
+
+// probeUsageIDFactory 生成探针用量记录的稳定 id（usage_records 幂等键；shard
+// 路由口径与 usagewriter.GenerateUsageRecordID / DefaultUsageShardCount 一致）。
+type probeUsageIDFactory struct{ clock usagewriter.Clock }
+
+func (f probeUsageIDFactory) GenerateUsageRecordID(createdAt string) string {
+	id, err := usagewriter.GenerateUsageRecordID(f.clock, createdAt, usagewriter.NewRandomUUID(), usagewriter.DefaultUsageShardCount)
+	if err != nil {
+		// 生成失败交由消费侧 BuildWritePlan 兜底生成（记录不丢）。
+		return ""
+	}
+	return id
 }

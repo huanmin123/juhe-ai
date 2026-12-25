@@ -42,8 +42,8 @@ func TestW16GPGBadURLWireFamilyArms(t *testing.T) {
 		{"account-ops", func(assembly *workerAssembly) error {
 			return assembly.wireAccountOpsFamily(context.Background())
 		}},
-		{"usage-writer", func(assembly *workerAssembly) error {
-			return assembly.wireUsageWriterFamily(context.Background())
+		{"usage-stream", func(assembly *workerAssembly) error {
+			return assembly.wireUsageStreamFamily()
 		}},
 		{"schedule-settings", func(assembly *workerAssembly) error {
 			return assembly.wireScheduleSettings()

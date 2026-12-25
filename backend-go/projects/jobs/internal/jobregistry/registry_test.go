@@ -45,11 +45,18 @@ var nodeScheduledJobNames = []string{
 // goAddedScheduledJobNames 是 Go 侧在 Node 31 项之外新增接线的 scheduled
 // 任务。配额小时窗刷新在 Node 不走 backgroundScheduledJobs 注册表（SQLite
 // 由 stats-writer 聚合后内联调用、PG 由 worker 后台循环驱动 refresh...Async），
-// BUG-0175 D-48 修复把它显式登记为 Go 调度任务。除下列名单外不允许任何其他
-// Go 附加条目。
+// BUG-0175 D-48 修复把它显式登记为 Go 调度任务。除下列名单与各插入锚点名单
+// 外不允许任何其他 Go 附加条目。
 var goAddedScheduledJobNames = []string{
 	"usage-quota-hourly-windows-refresh",
 	"usage-scope-prefix-refresh",
+}
+
+// goAddedAfterAccountAvailabilityJobNames 是插在 account-availability-
+// schedule-status-sync 登记位置之后的 Go 附加条目（D-142 ip 命中消费，
+// 10s 档与两个 availability 同族登记；归档无对应 scheduled job）。
+var goAddedAfterAccountAvailabilityJobNames = []string{
+	"ip-policy-hits-consumer",
 }
 
 // goAddedAfterBalanceDetectJobNames 是插在 account-balance-auto-detect-recovery
@@ -83,7 +90,7 @@ var goAddedAfterAccountQualityJobNames = []string{
 // account-balance-auto-detect-recovery 之后，与 ScheduledEntries 的登记位置
 // 一致。
 func expectedScheduledOrder() []string {
-	result := make([]string, 0, len(nodeScheduledJobNames)+len(goAddedScheduledJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedAfterAccountQualityJobNames))
+	result := make([]string, 0, len(nodeScheduledJobNames)+len(goAddedScheduledJobNames)+len(goAddedAfterAccountAvailabilityJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedAfterAccountQualityJobNames))
 	for _, name := range nodeScheduledJobNames {
 		result = append(result, name)
 		if name == "usage-overview-windows-refresh" {
@@ -91,6 +98,9 @@ func expectedScheduledOrder() []string {
 		}
 		if name == "account-balance-auto-detect-recovery" {
 			result = append(result, goAddedAfterBalanceDetectJobNames...)
+		}
+		if name == "account-availability-schedule-status-sync" {
+			result = append(result, goAddedAfterAccountAvailabilityJobNames...)
 		}
 		if name == "expired-deleted-account-cleanup" {
 			result = append(result, goAddedAfterRetentionJobNames...)
@@ -108,7 +118,7 @@ func TestScheduledRegistryCoversAllNodeJobs(t *testing.T) {
 	if len(entries) != len(want) {
 		t.Fatalf("scheduled entries=%d want=%d（Node %d 项 + Go 附加 %d 项）",
 			len(entries), len(want), len(nodeScheduledJobNames),
-			len(goAddedScheduledJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedAfterAccountQualityJobNames))
+			len(goAddedScheduledJobNames)+len(goAddedAfterAccountAvailabilityJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedAfterAccountQualityJobNames))
 	}
 	for index, name := range want {
 		if entries[index].JobName != name {
@@ -164,7 +174,8 @@ func TestQueueEntriesRegistered(t *testing.T) {
 		names[entry.JobName] = true
 	}
 	for _, required := range []string{
-		"background_worker_usage_records",
+		"background_worker_usage_records", // D-142 退役条目保留登记（GoEliminatedByDesign），见 QueueEntries
+		"usage-events-consumer",
 		"manual-account-test-queue",
 		"account-api-key-cooldown-retest-queue",
 		"account-quality-failure-precheck-queue",

@@ -27,7 +27,7 @@
 | `juhe-ai-jobs` | 后台任务 / 探针 / 统计 / retention |
 | `juhe-ai-maintenance` | 一次性 CLI（schema、seed、upgrade、迁移、核验） |
 
-**cwd 契约（必须）**：gateway/jobs 的 `data/`、gateway 的 `logs/` 等相对路径以进程 cwd 为基准。systemd 必须设置 `WorkingDirectory=` 到含 `data/` 的目录，或显式配置 `JUHE_AI_DATA_DIR`（gateway/jobs）或 `JUHE_AI_LOG_DIR`（gateway）绝对路径；否则写入 systemd 临时工作目录，进程重建即丢数据。用量记录由 gateway 直投 PG。队列溢出时写入 `<DATA_DIR>/usage-record-overflow-spool/gateway/`。自动回放要求 jobs 可读同一根目录。分盘时须人工移交溢出文件；独立的 `usage-record-dead-letter/` 不会自动回放。
+**cwd 契约（必须）**：gateway/jobs 的 `data/`、gateway 的 `logs/` 等相对路径以进程 cwd 为基准。systemd 必须设置 `WorkingDirectory=` 到含 `data/` 的目录，或显式配置 `JUHE_AI_DATA_DIR`（gateway/jobs）或 `JUHE_AI_LOG_DIR`（gateway）绝对路径；否则写入 systemd 临时工作目录，进程重建即丢数据。用量记录由 gateway 直投 Redis Stream（`juhe-ai:{<ns>:usagequeue}:queue:usage-events`），jobs `usage-events-consumer` 消费落库 PostgreSQL；不再写本地溢出/死信目录（历史目录仅旧版遗留，清理前需人工核对并取得授权）。
 
 ## 3. systemd 单元示例
 
@@ -149,4 +149,4 @@ systemctl start juhe-ai-gateway juhe-ai-jobs
 
 - `journalctl -u juhe-ai-gateway -f` / `journalctl -u juhe-ai-jobs -f`。
 - 文件日志在 `JUHE_AI_LOG_DIR`，由 `processlog.FileSink` 自行轮转与清理（默认最多 500 个文件 / 30 天）；文件路经 `processlog.AsyncWriter` 有界异步队列写入，队列满丢弃日志，慢盘不阻塞请求。
-- 统计恒 0：先查 gateway 日志是否有 `usage_record_delivery_failed` / `usage_record_delivery_unavailable`，再看 PG `juhe_usage.usage_records` 是否持续无新行。
+- 统计恒 0：先查 gateway 日志是否有 `gateway_usage_xadd_dropped` / `gateway_usage_circuit_open`、Redis Stream `juhe-ai:{<ns>:usagequeue}:queue:usage-events` 的 XLEN/lag/pending、jobs `usage-events-consumer` 日志，再看 PG `juhe_usage.usage_records` 是否持续无新行。

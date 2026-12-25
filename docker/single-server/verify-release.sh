@@ -13,6 +13,8 @@
 #
 # 2026-11-09 T188：usage-record-spool 交接退役（gateway 直投 PG），原
 # spool 同源断言与 jobs drain 接线断言一并删除。
+# 2026-12-26 D-142：gateway 直投改为 Redis Stream（jobs 消费落库），现行
+# 用量验证走 Stream/消费侧断言（见部署指南附录运行契约）。
 #
 # 容器内端口拓扑（实测 2026-10-03）：3000=业务链路（/v1/*），3306=health+metrics
 # 专用（compose healthcheck；无 /v1 路由）。gateway 3306 / jobs 3305 另经宿主

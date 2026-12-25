@@ -160,6 +160,13 @@ func schedules() map[string]Schedule {
 		"account-availability-schedule-status-sync": {
 			Interval: 10 * second, InitialDelay: 2 * second, PassiveJitter: true, LeaseTTL: 30 * second,
 		},
+		// ip-policy-hits-consumer：D-142 Go 新增任务（设计 §6，无 Node 调度
+		// 对照）。10s 读删周期对齐 10s 邻居；upsert 500 chunk 常态毫秒级，
+		// timeout 30s / LeaseTTL 30s 对齐同档（§6 登记面 TTL 2 天远大于周期，
+		// 单轮失败不丢窗口）。
+		"ip-policy-hits-consumer": {
+			Interval: 10 * second, InitialDelay: 3 * second, PassiveJitter: true, LeaseTTL: 30 * second,
+		},
 		"resource-authorization-expiry-sweep": {
 			Interval: minute, InitialDelay: 54 * second, PassiveJitter: true, LeaseTTL: 2 * minute,
 		},

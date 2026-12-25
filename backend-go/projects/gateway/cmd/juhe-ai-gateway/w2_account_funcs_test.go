@@ -592,9 +592,10 @@ func TestW2BTurnRetryRedisArms(t *testing.T) {
 // chain_usage.go：55 / 84 / 169 / 184 / 314
 // ---------------------------------------------------------------------------
 
-// TestW2BUsageBridgeArms 覆盖用量桥残余臂：55（slogLogger.Error）、84（
-// BufferCapacity 缺省 4096）、169（spool 写入失败计数+采样告警）、184（
-// Close 幂等）、314（nil recorder 的失败尝试静默契约）。
+// TestW2BUsageBridgeArms 覆盖用量桥残余臂：55（slogLogger.Error）、169（
+// 投递失败丢弃计数+告警）、314（nil recorder 的失败尝试静默契约）。84/184
+// （BufferCapacity 缺省 / Close 幂等）随 D-142 直投定案退役：进程内零缓冲、
+// 无 Close 排空。
 func TestW2BUsageBridgeArms(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slogLogger{inner: slog.New(slog.NewTextHandler(&buf, nil))}
@@ -603,26 +604,17 @@ func TestW2BUsageBridgeArms(t *testing.T) {
 		t.Fatalf("slogLogger.Error 未落日志: %s", buf.String())
 	}
 
-	// 169：投递器恒错 → 失败计数 + 逐条告警。
-	recorder := newSpooledUsageRecorder(usageBridgeConfig{BufferCapacity: 4, Logger: logger.inner}, failingUsageDeliverer{})
+	// 169：投递器恒错 → 丢弃计数 + 逐条告警。
+	recorder := newDirectUsageRecorder(usageBridgeConfig{Logger: logger.inner}, failingUsageDeliverer{})
 	if err := recorder.EnqueueUsageRecord(context.Background(), gatewayusage.UsageRecordInput{ID: "w2b-u1"}); err != nil {
 		t.Fatalf("本地路径入队失败不得上抛: %v", err)
 	}
-	recorder.Close() // 等待 drain 处理完缓冲后退出
-	if recorder.failed != 1 {
-		t.Fatalf("投递失败必须计数, failed=%d", recorder.failed)
+	if recorder.dropped != 1 {
+		t.Fatalf("投递失败必须计数, dropped=%d", recorder.dropped)
 	}
 	if !strings.Contains(buf.String(), "usage_record_delivery_failed") {
 		t.Fatalf("投递失败必须告警: %s", buf.String())
 	}
-	recorder.Close() // 184：重复 Close 幂等返回
-
-	// 84：BufferCapacity<=0 → 缺省 4096。
-	defaulted := newSpooledUsageRecorder(usageBridgeConfig{}, nil)
-	if cap(defaulted.buffered) != 4096 {
-		t.Fatalf("缺省缓冲容量 = %d, want 4096", cap(defaulted.buffered))
-	}
-	defaulted.Close()
 
 	// 314：nil recorder 的失败尝试投递按静默契约返回。
 	(&chainFinalizationUsage{}).RecordFailedUpstreamAttempt(gatewayresponse.FailedAttemptInput{})

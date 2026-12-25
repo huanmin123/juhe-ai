@@ -11,12 +11,12 @@ import (
 func TestW9HCheckArms(t *testing.T) {
 	now := time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC)
 	// nil probe → gate 失败。
-	if _, err := Check(context.Background(), nil, now); err == nil || !strings.Contains(err.Error(), "队列快照不可用") {
+	if _, err := Check(context.Background(), nil, now); err == nil || !strings.Contains(err.Error(), "快照不可用") {
 		t.Fatalf("nil probe err=%v", err)
 	}
 	// probe 错误 → 失败。
 	failing := Probe(func(context.Context) (*DrainStatus, error) { return nil, errors.New("ipc down") })
-	if _, err := Check(context.Background(), failing, now); err == nil || !strings.Contains(err.Error(), "队列快照不可用") {
+	if _, err := Check(context.Background(), failing, now); err == nil || !strings.Contains(err.Error(), "快照不可用") {
 		t.Fatalf("probe error err=%v", err)
 	}
 	// nil 快照 → 失败。
