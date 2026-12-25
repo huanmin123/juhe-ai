@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accounthealth"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/connectivityhealth"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/pgpool"
 )
 
@@ -32,8 +33,8 @@ type healthHourlyWriter struct {
 // 由装配期显式 warn 一次。
 func openHealthHourlyWriter(a *workerAssembly, label string) (*healthHourlyWriter, error) {
 	if a.statsStore == nil {
-		a.logger.Warn("J1 探针小时条带无写入目标（stats 家族未装配），AI 健康监控将无数据",
-			"event", "account_health_hourly_writer_missing")
+		a.logger.Warn("探针小时条带无写入目标（stats 家族未装配），AI 健康监控将无数据",
+			"event", "account_health_hourly_writer_missing", "label", label)
 		return nil, nil
 	}
 	writer := &healthHourlyWriter{
@@ -57,6 +58,29 @@ func (w *healthHourlyWriter) close() error {
 		return w.pool.Close()
 	}
 	return w.db.Close()
+}
+
+// connectivityHourlySink 把连通性检查观测适配到既有 healthHourlyWriter，
+// 复用同一 upsert/newest-wins 口径与统计时区。
+type connectivityHourlySink struct {
+	writer *healthHourlyWriter
+}
+
+func (s connectivityHourlySink) RecordConnectivityHourly(ctx context.Context, observation connectivityhealth.HourlyObservation) error {
+	if s.writer == nil {
+		return nil
+	}
+	return s.writer.RecordAccountHealthHourly(ctx, accounthealth.AccountHealthHourlyObservation{
+		AccountID:       observation.AccountID,
+		ProviderCode:    observation.ProviderCode,
+		SystemAccountID: observation.SystemAccountID,
+		ObservedAt:      observation.ObservedAt,
+		OutcomeID:       observation.OutcomeID,
+		Success:         observation.Success,
+		StatusCode:      observation.StatusCode,
+		ErrorCode:       observation.ErrorCode,
+		ErrorMessage:    observation.ErrorMessage,
+	})
 }
 
 func (w *healthHourlyWriter) bind(query string) string {

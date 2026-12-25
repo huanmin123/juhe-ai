@@ -5,6 +5,7 @@ package statreads
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -94,7 +95,7 @@ func TestMapAiHealthListHeaderReadsAccountsProjection(t *testing.T) {
 		"last_observed_at": "2026-09-04T10:30:00.000Z",
 	}}
 	result := mapAiHealthList([]aiHealthAccount{account}, false,
-		aiHealthOptions{Page: 1, PageSize: 20}, stripRows, []string{"2026-09-04T10"})
+		aiHealthOptions{Page: 1, PageSize: 20}, stripRows, nil, []string{"2026-09-04T10"})
 	item := result.Items[0]
 	if item.LastHealthCheckAt == nil || *item.LastHealthCheckAt != lastCheck {
 		t.Fatalf("header check must come from accounts projection, got %#v", item.LastHealthCheckAt)
@@ -107,7 +108,7 @@ func TestMapAiHealthListHeaderReadsAccountsProjection(t *testing.T) {
 	}
 	// 无业务投影字段时保持缺省（omitempty 缺省即前端不渲染），条带行不回填。
 	empty := mapAiHealthList([]aiHealthAccount{{ID: "acct-b"}}, false,
-		aiHealthOptions{Page: 1, PageSize: 20}, stripRows, []string{"2026-09-04T10"}).Items[0]
+		aiHealthOptions{Page: 1, PageSize: 20}, stripRows, nil, []string{"2026-09-04T10"}).Items[0]
 	if empty.LastHealthCheckAt != nil || empty.LastHealthSuccessAt != nil || empty.NextHealthCheckAt != nil {
 		t.Fatalf("header must stay absent without accounts projection: %#v / %#v / %#v",
 			empty.LastHealthCheckAt, empty.LastHealthSuccessAt, empty.NextHealthCheckAt)
@@ -124,7 +125,7 @@ func TestMapAiHealthListUnknownHoursAndRate(t *testing.T) {
 		{"account_id": "acct-a", "stat_hour": "2026-09-04T11", "status": "failure", "last_observed_at": "2026-09-04T11:30:00.000Z"},
 	}
 	item := mapAiHealthList([]aiHealthAccount{{ID: "acct-a", Name: "账户A"}}, false,
-		aiHealthOptions{Page: 1, PageSize: 20}, rows, hourBuckets).Items[0]
+		aiHealthOptions{Page: 1, PageSize: 20}, rows, nil, hourBuckets).Items[0]
 	if item.SuccessHours != 1 || item.FailureHours != 1 || item.UnknownHours != 1 {
 		t.Fatalf("hours 计数错误: success=%d failure=%d unknown=%d", item.SuccessHours, item.FailureHours, item.UnknownHours)
 	}
@@ -140,7 +141,7 @@ func TestMapAiHealthListUnknownHoursAndRate(t *testing.T) {
 		full = append(full, Row{"account_id": "acct-a", "stat_hour": statHour, "status": "success", "last_observed_at": statHour + ":30:00.000Z"})
 	}
 	item = mapAiHealthList([]aiHealthAccount{{ID: "acct-a"}}, false,
-		aiHealthOptions{Page: 1, PageSize: 20}, full, hourBuckets).Items[0]
+		aiHealthOptions{Page: 1, PageSize: 20}, full, nil, hourBuckets).Items[0]
 	if item.UnknownHours != 0 || item.HealthRate == nil || *item.HealthRate != 100 {
 		t.Fatalf("全有值小时应为 unknown=0 / rate=100: unknown=%d rate=%#v", item.UnknownHours, item.HealthRate)
 	}
@@ -172,6 +173,9 @@ func TestAiHealthHourDetailReadsHourlyStripRow(t *testing.T) {
 		if detail["statHour"] != "2026-09-04T10" || detail["status"] != "failure" {
 			t.Fatalf("detail identity wrong: %#v", detail)
 		}
+		if detail["source"] != "health_check" {
+			t.Fatalf("detail source wrong: %#v", detail["source"])
+		}
 		if detail["lastObservedAt"] != "2026-09-04T10:30:00.000Z" {
 			t.Fatalf("lastObservedAt wrong: %#v", detail["lastObservedAt"])
 		}
@@ -188,12 +192,211 @@ func TestAiHealthHourDetailReadsHourlyStripRow(t *testing.T) {
 		if detail["statHour"] != "2026-09-04T11" || detail["status"] != "unknown" {
 			t.Fatalf("empty-hour identity wrong: %#v", detail)
 		}
-		for _, key := range []string{"lastObservedAt", "statusCode", "errorCode", "errorMessage"} {
+		for _, key := range []string{"source", "lastObservedAt", "statusCode", "errorCode", "errorMessage"} {
 			if _, present := detail[key]; present {
 				t.Fatalf("empty-hour must omit %q: %#v", key, detail)
 			}
 		}
 	})
+}
+
+// TestAiHealthUsageSuccessFallback 锁定成功用量记录回退口径：
+//   - 无健康检查行且 global/account success_count>0 → success（该聚合不区分
+//     traffic_source，探针/手动测试成功同样命中）；
+//   - success_count=0 仅有失败用量 → 仍 unknown；
+//   - 已有健康检查行（成功或失败）优先于成功用量记录，详情来源为 health_check；
+//   - 仅 caller_account / 非 global 的 account 行不参与回退；
+//   - 回退详情来源 usage_success，lastObservedAt 取该小时 last_used_at。
+func TestAiHealthUsageSuccessFallback(t *testing.T) {
+	fixture := newFixture(t)
+	seed := []string{
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, connection_driver_code, account_type, status, last_used_at)
+			VALUES ('acct-u', '账户U', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T11:00:00.000Z')`,
+		`INSERT INTO juhe_stats.account_health_hourly (account_id, stat_hour, status, last_observed_at)
+			VALUES ('acct-u', '2026-09-04T08', 'success', '2026-09-04T08:20:00.000Z')`,
+		`INSERT INTO juhe_stats.account_health_hourly (account_id, stat_hour, status, last_observed_at)
+			VALUES ('acct-u', '2026-09-04T10', 'failure', '2026-09-04T10:20:00.000Z')`,
+		`INSERT INTO juhe_stats.usage_stats_hourly (system_account_id, scope_type, scope_id, stat_hour, request_count, success_count, last_used_at)
+			VALUES ('global', 'account', 'acct-u', '2026-09-04T11', 3, 3, '2026-09-04T11:59:00.000Z')`,
+		`INSERT INTO juhe_stats.usage_stats_hourly (system_account_id, scope_type, scope_id, stat_hour, request_count, success_count, last_used_at)
+			VALUES ('global', 'account', 'acct-u', '2026-09-04T10', 5, 5, '2026-09-04T10:55:00.000Z')`,
+		`INSERT INTO juhe_stats.usage_stats_hourly (system_account_id, scope_type, scope_id, stat_hour, request_count, success_count, last_used_at)
+			VALUES ('global', 'account', 'acct-u', '2026-09-04T09', 2, 0, '2026-09-04T09:30:00.000Z')`,
+		`INSERT INTO juhe_stats.usage_stats_hourly (system_account_id, scope_type, scope_id, stat_hour, request_count, success_count, last_used_at)
+			VALUES ('global', 'account', 'acct-u', '2026-09-04T08', 4, 4, '2026-09-04T08:50:00.000Z')`,
+		// 非 global/account 维度不参与回退。
+		`INSERT INTO juhe_stats.usage_stats_hourly (system_account_id, scope_type, scope_id, stat_hour, request_count, success_count, last_used_at)
+			VALUES ('sys-user-1', 'caller_account', 'acct-u', '2026-09-04T07', 9, 9, '2026-09-04T07:30:00.000Z')`,
+		`INSERT INTO juhe_stats.usage_stats_hourly (system_account_id, scope_type, scope_id, stat_hour, request_count, success_count, last_used_at)
+			VALUES ('sys-user-1', 'account', 'acct-u', '2026-09-04T06', 9, 9, '2026-09-04T06:30:00.000Z')`,
+	}
+	for _, statement := range seed {
+		if _, err := fixture.db.Exec(statement); err != nil {
+			t.Fatalf("seed %v", err)
+		}
+	}
+	handler := fixture.deps.aiHealthListHandler(false)
+	recorder := invoke(t, handler, http.MethodGet, "/__aisys__/api/stats/ai-health?hours=24&page=1&pageSize=10", adminAuth(""))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("ai-health not 200: %d %s", recorder.Code, recorder.Body.String())
+	}
+	items := dataMap(t, decodeBody(t, recorder))["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("ai-health items wrong: %#v", items)
+	}
+	account := items[0].(map[string]any)
+	if account["successHours"] != float64(2) || account["failureHours"] != float64(1) || account["unknownHours"] != float64(21) {
+		t.Fatalf("ai-health hours wrong: %#v", account)
+	}
+	if account["healthRate"] != float64(66.67) || account["latestStatus"] != "success" {
+		t.Fatalf("ai-health rate/latest wrong: %#v / %#v", account["healthRate"], account["latestStatus"])
+	}
+	statuses := map[string]string{}
+	for _, raw := range account["hours"].([]any) {
+		hour := raw.(map[string]any)
+		statuses[hour["statHour"].(string)] = hour["status"].(string)
+	}
+	wantStatuses := map[string]string{
+		"2026-09-04T06": "unknown",
+		"2026-09-04T07": "unknown",
+		"2026-09-04T08": "success",
+		"2026-09-04T09": "unknown",
+		"2026-09-04T10": "failure",
+		"2026-09-04T11": "success",
+	}
+	for statHour, want := range wantStatuses {
+		if statuses[statHour] != want {
+			t.Fatalf("%s status = %q, want %q (all=%#v)", statHour, statuses[statHour], want, statuses)
+		}
+	}
+
+	detailHandler := fixture.deps.aiHealthHourDetailHandler(false)
+	cases := []struct {
+		statHour       string
+		status         string
+		source         string
+		lastObservedAt string
+	}{
+		{"2026-09-04T11", "success", "usage_success", "2026-09-04T11:59:00.000Z"},
+		{"2026-09-04T10", "failure", "health_check", "2026-09-04T10:20:00.000Z"},
+		{"2026-09-04T09", "unknown", "", ""},
+		{"2026-09-04T08", "success", "health_check", "2026-09-04T08:20:00.000Z"},
+	}
+	for _, tc := range cases {
+		recorder := invoke(t, detailHandler, http.MethodGet,
+			"/__aisys__/api/stats/ai-health/hour-detail?accountId=acct-u&statHour="+tc.statHour, adminAuth(""))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s detail not 200: %d %s", tc.statHour, recorder.Code, recorder.Body.String())
+		}
+		detail := dataMap(t, decodeBody(t, recorder))
+		if detail["status"] != tc.status {
+			t.Fatalf("%s status = %#v, want %q", tc.statHour, detail["status"], tc.status)
+		}
+		if tc.source == "" {
+			if _, present := detail["source"]; present {
+				t.Fatalf("%s unknown must omit source: %#v", tc.statHour, detail)
+			}
+			if _, present := detail["lastObservedAt"]; present {
+				t.Fatalf("%s unknown must omit lastObservedAt: %#v", tc.statHour, detail)
+			}
+			continue
+		}
+		if detail["source"] != tc.source || detail["lastObservedAt"] != tc.lastObservedAt {
+			t.Fatalf("%s detail source/time wrong: %#v", tc.statHour, detail)
+		}
+	}
+}
+
+// TestAiHealthQueriesUseHourlyIndexes 验证列表条带与成功用量回退查询在
+// PostgreSQL 上走小时表主键/同列索引范围扫描，不扫描 stats 表全表。
+func TestAiHealthQueriesUseHourlyIndexes(t *testing.T) {
+	fixture := newFixture(t)
+	// 测试夹具的 juhe_stats 小时表为放宽约束形态；补主键以复现生产索引结构
+	// （生产 usage_stats_hourly 另有 idx_usage_stats_hourly_scope_hour 同列索引，
+	// 任一同列索引均满足主键前缀范围查询，断言不绑定索引名）。
+	if _, err := fixture.db.Exec(`ALTER TABLE juhe_stats.usage_stats_hourly ADD PRIMARY KEY (system_account_id, scope_type, scope_id, stat_hour)`); err != nil {
+		t.Fatalf("add usage_stats_hourly primary key: %v", err)
+	}
+	if _, err := fixture.db.Exec(`ALTER TABLE juhe_stats.account_health_hourly ADD PRIMARY KEY (account_id, stat_hour)`); err != nil {
+		t.Fatalf("add account_health_hourly primary key: %v", err)
+	}
+	cases := []struct {
+		name      string
+		query     string
+		indexCond []string
+	}{
+		{
+			name: "usage_success_fallback",
+			query: `SELECT scope_id AS account_id, stat_hour
+				FROM juhe_stats.usage_stats_hourly
+				WHERE system_account_id = 'global' AND scope_type = 'account'
+					AND scope_id IN ('acct-a') AND stat_hour >= '2026-09-03T13' AND stat_hour <= '2026-09-04T12'
+					AND success_count > 0
+				ORDER BY scope_id ASC, stat_hour ASC`,
+			indexCond: []string{"system_account_id", "scope_type", "scope_id", "stat_hour"},
+		},
+		{
+			name: "usage_success_detail_fallback",
+			query: `SELECT last_used_at
+				FROM juhe_stats.usage_stats_hourly
+				WHERE system_account_id = 'global' AND scope_type = 'account'
+					AND scope_id = 'acct-a' AND stat_hour = '2026-09-04T11' AND success_count > 0
+				LIMIT 1`,
+			indexCond: []string{"system_account_id", "scope_type", "scope_id", "stat_hour"},
+		},
+		{
+			name: "account_health_rows",
+			query: `SELECT account_id, stat_hour, status, last_observed_at
+				FROM juhe_stats.account_health_hourly
+				WHERE account_id IN ('acct-a') AND stat_hour >= '2026-09-03T13' AND stat_hour <= '2026-09-04T12'
+				ORDER BY account_id ASC, stat_hour ASC`,
+			indexCond: []string{"account_id", "stat_hour"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := fixture.db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if _, err := tx.Exec(`SET LOCAL enable_seqscan = off`); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := tx.Query(`EXPLAIN (FORMAT TEXT) ` + tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var lines []string
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					t.Fatal(err)
+				}
+				lines = append(lines, line)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			plan := strings.Join(lines, "\n")
+			if strings.Contains(plan, "Seq Scan") {
+				t.Fatalf("query must not sequential scan stats table: %s", plan)
+			}
+			if !strings.Contains(plan, "Index Scan") && !strings.Contains(plan, "Index Only Scan") && !strings.Contains(plan, "Bitmap Index Scan") {
+				t.Fatalf("query must use an index scan: %s", plan)
+			}
+			if !strings.Contains(plan, "Index Cond") {
+				t.Fatalf("query must have Index Cond: %s", plan)
+			}
+			indexCond := plan[strings.Index(plan, "Index Cond"):]
+			for _, column := range tc.indexCond {
+				if !strings.Contains(indexCond, column) {
+					t.Fatalf("Index Cond must cover %q: %s", column, plan)
+				}
+			}
+		})
+	}
 }
 
 // TestHourBucketsUntilNowCaseyNonMonotonicOrder 锁定 Antarctica/Casey 的 3h

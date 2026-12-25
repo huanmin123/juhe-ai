@@ -125,7 +125,10 @@ export interface AiHealthHourPoint {
   status: AiHealthHourStatus
 }
 
+export type AiHealthHourSource = 'health_check' | 'usage_success'
+
 export interface AiHealthHourDetail extends AiHealthHourPoint {
+  source?: AiHealthHourSource
   lastObservedAt?: string
   statusCode?: number
   errorCode?: string

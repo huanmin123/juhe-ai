@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"database/sql"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accounthealth"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/connectivityhealth"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsverify"
 )
 
 func newHourlyWriterFixture(t *testing.T) (*healthHourlyWriter, func(t *testing.T) (string, string, string, sql.NullString)) {
@@ -118,4 +122,117 @@ func TestHealthHourlyWriter(t *testing.T) {
 	if updatedAtAfter != updatedAtBefore {
 		t.Fatalf("equal replay must not touch any column: updated_at %s -> %s", updatedAtBefore, updatedAtAfter)
 	}
+}
+
+func TestConnectivityHourlySinkMapsObservation(t *testing.T) {
+	writer, inspect := newHourlyWriterFixture(t)
+	sink := connectivityHourlySink{writer: writer}
+	err := sink.RecordConnectivityHourly(context.Background(), connectivityhealth.HourlyObservation{
+		AccountID:       "acc-1",
+		ProviderCode:    "gpt",
+		SystemAccountID: "sysacc-owner",
+		ObservedAt:      time.Date(2026, 9, 26, 23, 30, 0, 0, time.UTC),
+		OutcomeID:       "connectivity:1",
+		Success:         true,
+		StatusCode:      200,
+	})
+	if err != nil {
+		t.Fatalf("sink write: %v", err)
+	}
+	status, statHour, lastObserved, statusCode := inspect(t)
+	if status != "success" || statHour != "2026-09-27T07" || lastObserved != "2026-09-26T23:30:00.000Z" || statusCode.String != "200" {
+		t.Fatalf("mapped observation = %s/%s/%s/%v", status, statHour, lastObserved, statusCode)
+	}
+	var recordID string
+	if err := writer.db.QueryRowContext(context.Background(), `SELECT last_record_id FROM juhe_stats.account_health_hourly WHERE account_id = 'acc-1'`).Scan(&recordID); err != nil {
+		t.Fatal(err)
+	}
+	if recordID != "connectivity:1" {
+		t.Fatalf("last_record_id = %q, want connectivity:1", recordID)
+	}
+}
+
+func TestConnectivityHourlySinkNewestWinsSameHour(t *testing.T) {
+	writer, inspect := newHourlyWriterFixture(t)
+	sink := connectivityHourlySink{writer: writer}
+	failure := connectivityhealth.HourlyObservation{
+		AccountID: "acc-1", ProviderCode: "gpt", SystemAccountID: "sysacc-owner",
+		ObservedAt: time.Date(2026, 9, 26, 23, 5, 0, 0, time.UTC),
+		OutcomeID:  "connectivity:1", Success: false, StatusCode: 500, ErrorCode: "connectivity_upstream_unavailable",
+	}
+	if err := sink.RecordConnectivityHourly(context.Background(), failure); err != nil {
+		t.Fatalf("failure write: %v", err)
+	}
+	success := failure
+	success.OutcomeID = "connectivity:2"
+	success.Success = true
+	success.StatusCode = 200
+	success.ErrorCode = ""
+	success.ObservedAt = time.Date(2026, 9, 26, 23, 55, 0, 0, time.UTC)
+	if err := sink.RecordConnectivityHourly(context.Background(), success); err != nil {
+		t.Fatalf("success write: %v", err)
+	}
+	status, _, lastObserved, statusCode := inspect(t)
+	if status != "success" || lastObserved != "2026-09-26T23:55:00.000Z" || statusCode.String != "200" {
+		t.Fatalf("same-hour newest-wins not applied: %s/%s/%v", status, lastObserved, statusCode)
+	}
+}
+
+func TestConnectivityHourlySinkNilWriterNoop(t *testing.T) {
+	if err := (connectivityHourlySink{}).RecordConnectivityHourly(context.Background(), connectivityhealth.HourlyObservation{AccountID: "acc-1"}); err != nil {
+		t.Fatalf("nil writer must be no-op: %v", err)
+	}
+}
+
+func TestOpenHealthHourlyWriterWithoutStatsStoreIsNoop(t *testing.T) {
+	assembly := newWorkerAssembly(workerConfig{InstanceID: "hourly-test"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	beforePools := len(assembly.pools)
+	beforeClosers := len(assembly.closers)
+	writer, err := openHealthHourlyWriter(assembly, "connectivity-health-hourly")
+	if err != nil {
+		t.Fatalf("open writer without stats store: %v", err)
+	}
+	if writer != nil {
+		t.Fatalf("writer must be nil when stats store missing: %#v", writer)
+	}
+	if len(assembly.pools) != beforePools || len(assembly.closers) != beforeClosers {
+		t.Fatalf("missing stats store must not acquire pool/closer: pools=%d closers=%d", len(assembly.pools), len(assembly.closers))
+	}
+}
+
+func TestOpenHealthHourlyWriterWiresPoolAndCloserPG(t *testing.T) {
+	_, dsn := wgOpenPGDialectDB(t, nil)
+	statsStore, err := statsverify.OpenStore(statsverify.StoreConfig{
+		PostgresURL:          dsn,
+		PostgresMaxOpenConns: 2,
+		PostgresMaxIdleConns: 1,
+	})
+	if err != nil {
+		t.Fatalf("open stats store: %v", err)
+	}
+	t.Cleanup(func() { _ = statsStore.Close() })
+	assembly := newWorkerAssembly(workerConfig{
+		InstanceID:           "hourly-wire-test",
+		PostgresURL:          dsn,
+		PostgresMaxOpenConns: 2,
+		PostgresMaxIdleConns: 1,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	assembly.statsStore = statsStore
+	beforePools := len(assembly.pools)
+	beforeClosers := len(assembly.closers)
+	writer, err := openHealthHourlyWriter(assembly, "connectivity-health-hourly")
+	if err != nil {
+		t.Fatalf("open writer: %v", err)
+	}
+	if writer == nil || writer.db == nil || writer.timezone == nil {
+		t.Fatalf("writer not wired: %#v", writer)
+	}
+	if len(assembly.pools) != beforePools+1 || len(assembly.closers) != beforeClosers {
+		t.Fatalf("writer must acquire one pool and leave closer registration to caller: pools=%d closers=%d", len(assembly.pools), len(assembly.closers))
+	}
+	assembly.addCloser(writer.close)
+	if len(assembly.closers) != beforeClosers+1 {
+		t.Fatalf("closer not registered: %d", len(assembly.closers))
+	}
+	assembly.closeStores()
 }

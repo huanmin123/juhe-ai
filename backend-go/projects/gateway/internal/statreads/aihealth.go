@@ -11,11 +11,17 @@ import (
 )
 
 // AI-health read family (Node account-health-monitor.repository.ts): the
-// hourly status strip per account from account_health_hourly is the only read
-// surface (2026-12-03 起 J1 读时补洞整链退役，条带唯一读源；缺失小时由查询层
-// 补 unknown，表头恒取 accounts 业务投影字段)。
+// hourly status strip per account is read from account_health_hourly (2026-12-03
+// 起 J1 读时补洞整链退役，条带为主读源)；无健康检查行的小时按 D-143 读取
+// usage_stats_hourly 成功用量记录回退，仍无成功信号则补 unknown；表头恒取
+// accounts 业务投影字段。
 
 var statHourPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3])$`)
+
+const (
+	aiHealthSourceHealthCheck  = "health_check"
+	aiHealthSourceUsageSuccess = "usage_success"
+)
 
 // aiHealthAccountNameMaxLength 是 AI 健康列表名称关键字参与匹配的最大
 // rune 数（与账户名称上限同口径）；超长关键字按空集处理而非报错。
@@ -173,12 +179,15 @@ func (d *Deps) aiHealthList(r *http.Request, scope AccessScope, options aiHealth
 	if err != nil {
 		return nil, err
 	}
-	return mapAiHealthList(pageItems, hasMore, options, rows, hourBuckets), nil
+	usageSuccessRows, err := d.loadAccountUsageSuccessHours(r, accountIds, hourBuckets)
+	if err != nil {
+		return nil, err
+	}
+	return mapAiHealthList(pageItems, hasMore, options, rows, usageSuccessRows, hourBuckets), nil
 }
 
 func (d *Deps) aiHealthHourDetail(r *http.Request, scope AccessScope, accountID, statHour string) (any, bool, error) {
-	// 条带唯一读源后详情是单行 PK 点查（statHour 为客户端字面量），不再需要
-	// 统计时区（时区解析原是 J1 outcome 合并的输入准备，随该链路退役）。
+	// 条带单行 PK 点查（statHour 为客户端字面量），不需要统计时区。
 	visible, err := d.aiHealthAccountVisible(r, scope, accountID)
 	if err != nil || !visible {
 		return nil, false, err
@@ -192,16 +201,32 @@ func (d *Deps) aiHealthHourDetail(r *http.Request, scope AccessScope, accountID,
 	if err != nil {
 		return nil, false, err
 	}
-	var detailRow *Row
 	if len(rows) > 0 {
-		row := rows[0]
-		detailRow = &row
+		return mapAiHealthHourDetail(statHour, &rows[0]), true, nil
 	}
-	detail := mapAiHealthHourDetail(statHour, nil)
-	if detailRow != nil {
-		detail = mapAiHealthHourDetail(statHour, detailRow)
+	// 没有健康检查行时，回退到账户小时成功用量记录（global/account，
+	// success_count > 0）。该聚合不区分 traffic_source，包含真实请求与
+	// 探针/手动测试等成功用量；last_used_at 是该小时最近使用时间，不是
+	// 最近成功时间，详情只作为时间字段返回，由前端按「最近使用时间」展示。
+	usageRows, err := d.queryStats(r, `
+		SELECT last_used_at
+		FROM `+d.statsTable("usage_stats_hourly")+`
+		WHERE system_account_id = ? AND scope_type = 'account'
+			AND scope_id = ? AND stat_hour = ? AND success_count > 0
+		LIMIT 1
+	`, globalStatsSystemAccountID, accountID, statHour)
+	if err != nil {
+		return nil, false, err
 	}
-	return detail, true, nil
+	if len(usageRows) > 0 {
+		return aiHealthHourDetail{
+			StatHour:       statHour,
+			Status:         "success",
+			Source:         aiHealthSourceUsageSuccess,
+			LastObservedAt: usageRows[0].nullText("last_used_at"),
+		}, true, nil
+	}
+	return mapAiHealthHourDetail(statHour, nil), true, nil
 }
 
 // loadAiHealthAccountPage mirrors loadAiHealthAccountPage (SQLite variant).
@@ -347,6 +372,35 @@ func (d *Deps) loadAccountHealthRows(r *http.Request, accountIds []string, hourB
 	return rows, nil
 }
 
+// loadAccountUsageSuccessHours 读取当前页账户窗口内的成功用量小时（global /
+// account，success_count > 0），仅用于补齐 account_health_hourly 缺失的小时。
+// 该聚合不区分 traffic_source，成功用量记录包含真实请求及探针/手动测试等
+// 成功流量；查询走 (system_account_id, scope_type, scope_id, stat_hour) 主键
+// 前缀范围，不扫描使用记录明细。
+func (d *Deps) loadAccountUsageSuccessHours(r *http.Request, accountIds []string, hourBuckets []string) ([]Row, error) {
+	if len(accountIds) == 0 || len(hourBuckets) == 0 {
+		return nil, nil
+	}
+	rows := []Row{}
+	startHour, endHour := hourBucketSpan(hourBuckets)
+	for _, chunk := range chunkStrings(accountIds, 900) {
+		chunkRows, err := d.queryStats(r, `
+			SELECT scope_id AS account_id, stat_hour
+			FROM `+d.statsTable("usage_stats_hourly")+`
+			WHERE system_account_id = ? AND scope_type = 'account'
+				AND scope_id IN (`+placeholders(len(chunk))+`)
+				AND stat_hour >= ? AND stat_hour <= ?
+				AND success_count > 0
+			ORDER BY scope_id ASC, stat_hour ASC
+		`, flatParams(globalStatsSystemAccountID, idsToAny(chunk), startHour, endHour)...)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, chunkRows...)
+	}
+	return rows, nil
+}
+
 // aiHealthAccountNameContainsFilter 直读 accounts.name 做包含匹配（账户
 // 名称搜索去索引化）：`C` collation 与 pg_trgm 索引同形，ILIKE 提供 ASCII
 // 大小写不敏感语义，`%` / `_` / `\` 由 postgresSubstringLikePattern 转义为
@@ -372,39 +426,53 @@ func timestampValue(value string) int64 {
 	return parsed.UnixMilli()
 }
 
+func aiHealthHourKey(accountID, statHour string) string {
+	return accountID + "\x00" + statHour
+}
+
 // mapAiHealthList mirrors mapAiHealthList + mapAiHealthAccount.
-func mapAiHealthList(page []aiHealthAccount, hasMore bool, options aiHealthOptions, rows []Row, hourBuckets []string) aiHealthListResult {
+func mapAiHealthList(page []aiHealthAccount, hasMore bool, options aiHealthOptions, rows []Row, usageSuccessRows []Row, hourBuckets []string) aiHealthListResult {
 	rowsByAccountHour := map[string]Row{}
 	for _, row := range rows {
-		key := row.text("account_id") + "\x00" + row.text("stat_hour")
+		key := aiHealthHourKey(row.text("account_id"), row.text("stat_hour"))
 		existing, ok := rowsByAccountHour[key]
 		if !ok || timestampValue(row.text("last_observed_at")) >= timestampValue(existing.text("last_observed_at")) {
 			rowsByAccountHour[key] = row
 		}
 	}
+	usageSuccessHours := map[string]bool{}
+	for _, row := range usageSuccessRows {
+		usageSuccessHours[aiHealthHourKey(row.text("account_id"), row.text("stat_hour"))] = true
+	}
 	items := make([]aiHealthAccountRow, 0, len(page))
 	for _, account := range page {
-		items = append(items, mapAiHealthAccount(account, hourBuckets, rowsByAccountHour))
+		items = append(items, mapAiHealthAccount(account, hourBuckets, rowsByAccountHour, usageSuccessHours))
 	}
 	return aiHealthListResult{Items: items, HasMore: hasMore, Page: options.Page, PageSize: options.PageSize}
 }
 
-func mapAiHealthAccount(account aiHealthAccount, hourBuckets []string, rowsByAccountHour map[string]Row) aiHealthAccountRow {
+func mapAiHealthAccount(account aiHealthAccount, hourBuckets []string, rowsByAccountHour map[string]Row, usageSuccessHours map[string]bool) aiHealthAccountRow {
 	successHours := 0
 	failureHours := 0
 	hours := make([]aiHealthHourPoint, 0, len(hourBuckets))
 	for _, statHour := range hourBuckets {
-		row, ok := rowsByAccountHour[account.ID+"\x00"+statHour]
-		if !ok {
-			hours = append(hours, aiHealthHourPoint{StatHour: statHour, Status: "unknown"})
+		key := aiHealthHourKey(account.ID, statHour)
+		if row, ok := rowsByAccountHour[key]; ok {
+			// 已有健康检查行（最终行）优先，成功/失败均不被成功用量记录覆盖。
+			if row.text("status") == "success" {
+				successHours++
+			} else {
+				failureHours++
+			}
+			hours = append(hours, aiHealthHourPoint{StatHour: statHour, Status: row.text("status")})
 			continue
 		}
-		if row.text("status") == "success" {
+		if usageSuccessHours[key] {
 			successHours++
-		} else {
-			failureHours++
+			hours = append(hours, aiHealthHourPoint{StatHour: statHour, Status: "success"})
+			continue
 		}
-		hours = append(hours, aiHealthHourPoint{StatHour: statHour, Status: row.text("status")})
+		hours = append(hours, aiHealthHourPoint{StatHour: statHour, Status: "unknown"})
 	}
 	checkedHours := successHours + failureHours
 	latestStatus := "unknown"
@@ -457,6 +525,7 @@ func mapAiHealthHourDetail(statHour string, row *Row) aiHealthHourDetail {
 	detail := aiHealthHourDetail{
 		StatHour:       statHour,
 		Status:         row.text("status"),
+		Source:         aiHealthSourceHealthCheck,
 		LastObservedAt: row.nullText("last_observed_at"),
 		StatusCode:     row.nullNumber("status_code"),
 		ErrorCode:      row.nullText("error_code"),
@@ -516,6 +585,7 @@ type aiHealthHourPoint struct {
 type aiHealthHourDetail struct {
 	StatHour       string  `json:"statHour"`
 	Status         string  `json:"status"`
+	Source         string  `json:"source,omitempty"`
 	LastObservedAt *string `json:"lastObservedAt,omitempty"`
 	StatusCode     *int64  `json:"statusCode,omitempty"`
 	ErrorCode      *string `json:"errorCode,omitempty"`

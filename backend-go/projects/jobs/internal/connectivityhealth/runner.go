@@ -70,12 +70,34 @@ type StateVersionBumper interface {
 	BumpAccountState(ctx context.Context, accountID string) error
 }
 
+// HourlyObservation 是连通性检查写入 account_health_hourly 的小时条带观测。
+// 只在账户健康事实写入成功后产生；SystemAccountID 取账户行 system_account_id，
+// ProviderCode 取探测视图投影（空由写入方归 unknown），OutcomeID 使用
+// connectivity:<ObservedAt UTC UnixNano> 作为 newest-wins 平局裁决键。
+type HourlyObservation struct {
+	AccountID       string
+	ProviderCode    string
+	SystemAccountID string
+	ObservedAt      time.Time
+	OutcomeID       string
+	Success         bool
+	StatusCode      int
+	ErrorCode       string
+	ErrorMessage    string
+}
+
+// HourlySink 是连通性检查写入统计库小时条带的窄口；缺席时跳过条带写入。
+type HourlySink interface {
+	RecordConnectivityHourly(ctx context.Context, observation HourlyObservation) error
+}
+
 // Config 是 Runner 的装配输入。
 type Config struct {
 	DB           *sql.DB
 	Reader       AccountReader
 	Prober       ProbeRunner
 	StateVersion StateVersionBumper
+	Hourly       HourlySink
 	Logger       *slog.Logger
 	Now          func() time.Time
 	BatchSize    int
@@ -88,6 +110,7 @@ type Runner struct {
 	reader       AccountReader
 	prober       ProbeRunner
 	stateVersion StateVersionBumper
+	hourly       HourlySink
 	logger       *slog.Logger
 	now          func() time.Time
 	batchSize    int
@@ -141,6 +164,7 @@ func NewRunner(cfg Config) (*Runner, error) {
 		reader:       cfg.Reader,
 		prober:       cfg.Prober,
 		stateVersion: cfg.StateVersion,
+		hourly:       cfg.Hourly,
 		logger:       logger,
 		now:          now,
 		batchSize:    batchSize,
@@ -541,6 +565,9 @@ func (r *Runner) processCandidate(ctx context.Context, item candidate, schedule 
 		}
 		bumpCancel()
 	}
+	// 账户健康事实写入成功后写小时条带；stale / 健康事实写入失败 / 无规格
+	// 分支已在上面提前返回，不写条带。写入失败只 warn，不阻塞状态结果。
+	r.recordHourlyOutcome(item.ID, view.ProviderCode, systemAccountID, update)
 	switch {
 	case update.restore:
 		return candidateResult{outcome: outcomeRestored}
@@ -634,6 +661,35 @@ func (r *Runner) applyUpdate(ctx context.Context, accountID string, update healt
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+// recordHourlyOutcome 把已落账户健康事实的连通性观测写入小时条带。条带写入
+// 是 best-effort：缺席跳过，失败只 warn，不影响账户状态与调度结果。
+func (r *Runner) recordHourlyOutcome(accountID, providerCode, systemAccountID string, update healthUpdate) {
+	if r.hourly == nil {
+		return
+	}
+	systemAccountID = strings.TrimSpace(systemAccountID)
+	if systemAccountID == "" {
+		r.logger.Warn("skip connectivity health hourly strip without system account", "account_id", accountID)
+		return
+	}
+	observation := HourlyObservation{
+		AccountID:       accountID,
+		ProviderCode:    strings.TrimSpace(providerCode),
+		SystemAccountID: systemAccountID,
+		ObservedAt:      update.now.UTC(),
+		OutcomeID:       fmt.Sprintf("connectivity:%d", update.now.UTC().UnixNano()),
+		Success:         update.success,
+		StatusCode:      update.statusCode,
+		ErrorCode:       update.errorCode,
+		ErrorMessage:    update.errorMessage,
+	}
+	writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := r.hourly.RecordConnectivityHourly(writeCtx, observation); err != nil {
+		r.logger.Warn("write connectivity health hourly strip failed", "account_id", accountID, "error", err)
+	}
 }
 
 // buildHealthUpdate 生成健康事实写入语句：基础事实对全部结果都写；成功

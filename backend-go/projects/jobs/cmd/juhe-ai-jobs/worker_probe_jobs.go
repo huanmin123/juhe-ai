@@ -146,14 +146,27 @@ func (a *workerAssembly) wireProbeFamily(ctx context.Context) error {
 	// 非对话账户连通性健康检查（连接测试通道，独立于 J1 模型检查）：
 	// 媒体域全部 + chat 域只声明非对话形态的账户。请求构造与判定复用
 	// accountprobe 连接测试入口（《AI账户检查模型与人工测试设计》测试方式分层）。
-	connectivityRunner, connectivityErr := connectivityhealth.NewRunner(connectivityhealth.Config{
+	// 小时条带写入自行打开统计库句柄（wireStatsFamily 已先于本族装配
+	// statsStore）；不依赖 J1 投影器稍后创建的 writer 实例。
+	connectivityHourly, connectivityHourlyErr := openHealthHourlyWriter(a, "connectivity-health-hourly")
+	if connectivityHourlyErr != nil {
+		return connectivityHourlyErr
+	}
+	if connectivityHourly != nil {
+		a.addCloser(connectivityHourly.close)
+	}
+	connectivityConfig := connectivityhealth.Config{
 		DB:           business.db,
 		Reader:       store,
 		Prober:       probeService,
 		StateVersion: a.accountStateVersionBumper(),
 		Logger:       a.logger,
 		Concurrency:  a.config.ProbeConcurrency,
-	})
+	}
+	if connectivityHourly != nil {
+		connectivityConfig.Hourly = connectivityHourlySink{writer: connectivityHourly}
+	}
+	connectivityRunner, connectivityErr := connectivityhealth.NewRunner(connectivityConfig)
 	if connectivityErr != nil {
 		a.registerDisabledJob("account-connectivity-health", "连通性健康检查装配失败："+connectivityErr.Error())
 	} else {

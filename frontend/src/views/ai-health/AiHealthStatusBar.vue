@@ -98,7 +98,7 @@ function statusColor(status: AiHealthHourPoint['status']): string {
 function statusLabel(status: AiHealthHourPoint['status']): string {
   if (status === 'success') return '可用'
   if (status === 'failure') return '不可用'
-  return '无检查记录'
+  return '无记录'
 }
 
 watch(() => props.hours, () => void nextTick(() => {

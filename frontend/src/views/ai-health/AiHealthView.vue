@@ -58,6 +58,11 @@
                           </span>
                         </a-descriptions-item>
                       </a-descriptions>
+                      <div class="ai-health-meta-notes">
+                        <p><strong>小时条带：</strong>每格 1 小时，绿色表示该小时有成功信号（模型独立检查成功、连通性检查成功，或该小时无健康检查结果但存在成功用量记录），红色表示健康检查失败，灰色表示既无健康检查结果也无成功用量记录；同一小时已有健康检查结果时以该小时最终健康检查结果为准，检查失败不被成功用量记录覆盖；成功用量记录按分钟聚合，当前小时聚合前可能短暂显示灰色；可用率只按可用 / 不可用小时计算。</p>
+                        <p><strong>活跃度策略：</strong>正常启用账户按活跃度分档主动检查（基础间隔默认 1 小时；1–3 / 3–7 / 7–14 / 14–30 / 30–90 天依次为 2 / 4 / 8 / 12 / 24 小时且不低于基础间隔；超过 90 天停止主动检查），最近 1 小时有真实请求成功或连通性检查成功时跳过本轮检查。</p>
+                        <p><strong>连通性检查：</strong>向量、重排、视频、音频、图像等非对话账户走连通性检查，同样适用活跃度策略，检查结果写入小时条带（成功绿色、失败红色）。</p>
+                      </div>
                     </div>
                   </template>
                   <button
@@ -73,7 +78,7 @@
               </div>
               <div class="ai-health-account-rate">
                 <strong>{{ formatHealthRate(account.healthRate) }}</strong>
-                <span>检查成功率</span>
+                <span>可用率</span>
               </div>
             </header>
 
@@ -101,7 +106,8 @@
             <a-tag :color="healthStatusColor(selectedDetail.point.status)">{{ pointStatusLabel(selectedDetail.point.status) }}</a-tag>
           </a-descriptions-item>
           <a-descriptions-item label="统计小时">{{ formatHour(selectedDetail.point.statHour) }}</a-descriptions-item>
-          <a-descriptions-item label="检查时间">{{ formatDateTime(selectedDetail.point.lastObservedAt) }}</a-descriptions-item>
+          <a-descriptions-item label="来源">{{ detailSourceLabel(selectedDetail.point.source) }}</a-descriptions-item>
+          <a-descriptions-item :label="detailTimeLabel(selectedDetail.point.source)">{{ formatDateTime(selectedDetail.point.lastObservedAt) }}</a-descriptions-item>
           <a-descriptions-item label="HTTP 状态">{{ selectedDetail.point.statusCode ?? '-' }}</a-descriptions-item>
           <a-descriptions-item label="错误码">{{ selectedDetail.point.errorCode || '-' }}</a-descriptions-item>
           <a-descriptions-item label="原因">{{ detailReason(selectedDetail.point) }}</a-descriptions-item>
@@ -270,15 +276,25 @@ function setMetaOpen(accountId: string, open: boolean): void {
 }
 
 function healthStatusLabel(status: AiHealthHourStatus): string {
-  if (status === 'success') return '最近检查成功'
-  if (status === 'failure') return '最近检查失败'
-  return '暂无检查'
+  if (status === 'success') return '最近可用'
+  if (status === 'failure') return '最近不可用'
+  return '暂无记录'
 }
 
 function pointStatusLabel(status: AiHealthHourStatus): string {
-  if (status === 'success') return '检查成功'
-  if (status === 'failure') return '检查失败'
+  if (status === 'success') return '可用'
+  if (status === 'failure') return '不可用'
   return '无记录'
+}
+
+function detailSourceLabel(source?: AiHealthHourDetail['source']): string {
+  if (source === 'health_check') return '健康检查'
+  if (source === 'usage_success') return '成功用量记录'
+  return '-'
+}
+
+function detailTimeLabel(source?: AiHealthHourDetail['source']): string {
+  return source === 'usage_success' ? '最近使用时间' : '检查时间'
 }
 
 function healthStatusColor(status: AiHealthHourStatus): string {
@@ -378,7 +394,7 @@ function selectedDetailMatches(accountId: string, statHour: string): boolean {
 }
 
 function detailReason(point: AiHealthHourDetail): string {
-  if (point.status === 'unknown') return '该小时没有检查记录'
+  if (point.status === 'unknown') return '该小时既没有健康检查记录，也没有成功用量记录'
   if (point.status === 'success') return '-'
   return point.errorMessage || point.errorCode || '检查未成功，未返回具体原因'
 }
@@ -500,6 +516,10 @@ onBeforeUnmount(() => {
 .ai-health-meta-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; color: var(--juhe-faint); font-size: 15px; background: none; border: 0; border-radius: 4px; cursor: pointer; }
 .ai-health-meta-button:hover { color: var(--juhe-fg); }
 .ai-health-meta-descriptions { width: 320px; max-width: calc(100vw - 32px); }
+.ai-health-meta-notes { width: 320px; max-width: calc(100vw - 32px); margin-top: 8px; padding-top: 8px; color: var(--juhe-muted); font-size: 12px; line-height: 1.55; border-top: 1px solid var(--juhe-border); }
+.ai-health-meta-notes p { margin: 0; }
+.ai-health-meta-notes p + p { margin-top: 6px; }
+.ai-health-meta-notes strong { color: var(--juhe-fg); font-weight: 600; }
 .ai-health-meta-counts { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
 .success-text { color: var(--juhe-ok); }
 .failure-text { color: var(--juhe-danger); }
