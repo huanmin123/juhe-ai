@@ -143,8 +143,8 @@ type UsageStreamProducerStats struct {
 
 // UsageStreamProducerConfig 是生产侧交付器构造输入。
 type UsageStreamProducerConfig struct {
-	// Client 是 Redis 客户端（调用方持有生命周期；gateway 侧应使用开启
-	// ContextTimeoutEnabled 的客户端，500ms 预算才能真实生效）。
+	// Client 由 gateway / jobs 组合根通过 rediscfg.NewSingleAttemptClient
+	// 构造并持有，确保 500ms 截止时间生效且回复丢失后不会重发 XADD。
 	Client redis.UniversalClient
 	// Keys 由 NewUsageStreamKeys 合成。
 	Keys UsageStreamKeys

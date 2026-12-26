@@ -94,6 +94,9 @@ func (l *v1DispatchLoop) beginSpeedFirstCycle() uint64 {
 		excluded[accountID] = struct{}{}
 	}
 	l.speedFirstCycleExclusions = speedFirstExclusions{ids: excluded, lockedFamilyID: l.familyLockFamilyID}
+	if l.budgets.wall != nil {
+		l.speedFirstCycleExclusions.wall = l.budgets.wall.RestoreLimit()
+	}
 	l.speedFirstCycleRetryCount = l.speedFirstByteRetryCount
 	l.speedFirstCycleCommitted = l.speedFirstDownstreamCommittedOf()
 	l.speedFirstCycleTracker = l.budgets.tracker
@@ -114,6 +117,19 @@ func (l *v1DispatchLoop) currentSpeedFirstGeneration() uint64 {
 type speedFirstExclusions struct {
 	ids            map[string]struct{}
 	lockedFamilyID string
+	wall           *gatewayrouting.GatewayRequestWallBudget
+}
+
+// 与实际出站同一启动门槛。截止采样、查锁和取槽都可能耗掉最后一次启动机会。
+func (e speedFirstExclusions) canStartAttempt(minimumMs int64) (bool, error) {
+	if e.wall == nil {
+		return true, nil
+	}
+	reserve := int64(gatewayrouting.DefaultGatewayFinalResponseReserveMs)
+	handoff, err := e.wall.HandoffRequired(gatewayrouting.GatewayRequestWallBudgetDecision{
+		FinalResponseReserveMs: &reserve, MinimumMeaningfulAttemptMs: &minimumMs,
+	})
+	return !handoff, err
 }
 
 // 预占会将下一轮收窄到唯一目标。先排除外族，避免它占走同族兄弟的机会。
@@ -284,7 +300,7 @@ func (l *v1DispatchLoop) resetSpeedFirstState() {
 	releaseUnconsumedCutoverReservation(totalTimeReservation)
 }
 
-// settleFirstByteDeadlineCutoverVerdict 把响应面的非流式首字截止切号
+// settleFirstByteDeadlineCutoverVerdict 把响应面的首字截止切号
 // verdict（R5）映射为 NormalRouteFirstByteCutoverError 交给既有
 // settleSpeedFirstCutoverError 消费（锁定臂/预留携带收窄重派/无预留耗尽
 // 退出臂与审计保持原样）。返回 true = 请求已结算；false = 收窄后继续派发。
@@ -300,13 +316,13 @@ func (l *v1DispatchLoop) settleFirstByteDeadlineCutoverVerdict(
 		l.renderDispatchExhaustedWithMessage(ctx, handling.Message, dispatched.Account.ID, dispatched.Account.Name, "first_byte_timeout")
 		return true
 	}
-	return l.settleSpeedFirstCutoverError(ctx, &gatewaydispatch.NormalRouteFirstByteCutoverError{
+	return l.settleSpeedFirstCutover(ctx, &gatewaydispatch.NormalRouteFirstByteCutoverError{
 		AccountID:          dispatched.Account.ID,
 		AccountName:        dispatched.Account.Name,
 		Deadline:           *deadline,
 		Message:            handling.Message,
 		CutoverReservation: handling.CutoverReservationView,
-	}, gatewayproxyhealth.LatencyDimensionFirstByte, 0)
+	}, gatewayproxyhealth.LatencyDimensionFirstByte, 0, true)
 }
 
 // settleSpeedFirstCutoverError 镜像 routes.ts:1295-1345 的
@@ -316,6 +332,10 @@ func (l *v1DispatchLoop) settleFirstByteDeadlineCutoverVerdict(
 // （设计 6.7：首字切号 first_byte / 总时间切号 total_time；总时间另带
 // elapsedMs，首字路径传 0 不带出）。
 func (l *v1DispatchLoop) settleSpeedFirstCutoverError(ctx context.Context, cutover *gatewaydispatch.NormalRouteFirstByteCutoverError, dimension string, elapsedMs int64) bool {
+	return l.settleSpeedFirstCutover(ctx, cutover, dimension, elapsedMs, false)
+}
+
+func (l *v1DispatchLoop) settleSpeedFirstCutover(ctx context.Context, cutover *gatewaydispatch.NormalRouteFirstByteCutoverError, dimension string, elapsedMs int64, headersReceived bool) bool {
 	current := l.current
 	// routes.ts:1297-1317: a cross-account lock denies the cutover — release
 	// the reservation, un-exclude the slow account and settle the request
@@ -373,7 +393,7 @@ func (l *v1DispatchLoop) settleSpeedFirstCutoverError(ctx context.Context, cutov
 	retryAllowed := targetAccountID != ""
 	cutoverAudit := map[string]any{
 		"accountId":               cutover.AccountID,
-		"responseHeadersReceived": false,
+		"responseHeadersReceived": headersReceived,
 		"limitingFactor":          cutover.Deadline.LimitingFactor,
 		"dimension":               dimension,
 		"retryCount":              l.speedFirstByteRetryCount,
@@ -597,7 +617,7 @@ func (l *v1DispatchLoop) speedFirstDeadlineDecision(
 	config *gatewaypreauth.NormalRouteSpeedFirstRuntimeConfig,
 	cycleGeneration uint64,
 ) (speedFirstDeadlineAction, error) {
-	excluded, retryCount, _, cycleTracker, ok := l.speedFirstCycleSnapshot(cycleGeneration)
+	excluded, retryCount, committed, cycleTracker, ok := l.speedFirstCycleSnapshot(cycleGeneration)
 	if !ok {
 		return gatewaydispatch.FirstByteDeadlineActionContinue, nil
 	}
@@ -615,7 +635,7 @@ func (l *v1DispatchLoop) speedFirstDeadlineDecision(
 	if err != nil {
 		return "", err
 	}
-	if ctx.Err() != nil || !l.speedFirstAttemptCurrent(cycleGeneration) {
+	if ctx.Err() != nil || committed || !l.speedFirstAttemptCurrent(cycleGeneration) {
 		return gatewaydispatch.FirstByteDeadlineActionContinue, nil
 	}
 	// routes.ts:1124-1139: a cross-account lock blocks the cutover. 锁死门放在
@@ -638,6 +658,9 @@ func (l *v1DispatchLoop) speedFirstDeadlineDecision(
 	if err != nil {
 		return "", err
 	}
+	// 对首选出站时刚冻结的模型/协议目标也做筛选，避免为下一轮必被
+	// 过滤的候选提前中止原流。真正出站仍按引擎当前状态复核。
+	remainingAccounts = gatewaydispatch.SwitchTargetGateFromContext(ctx).FilterAccounts(remainingAccounts)
 	remainingCandidateCount := len(remainingAccounts)
 	typedConfig := chainSpeedFirstRuntimeConfigOf(config)
 	maxRetries := int64(0)
@@ -649,7 +672,13 @@ func (l *v1DispatchLoop) speedFirstDeadlineDecision(
 		int64(retryCount) < maxRetries &&
 		remainingCandidateCount > 0
 	var reservation *gatewayhotquality.SpeedFirstCutoverReservation
-	if preconditionsMet && l.speedFirstAttemptCurrent(cycleGeneration) {
+	if preconditionsMet && ctx.Err() == nil && l.speedFirstAttemptCurrent(cycleGeneration) {
+		if limit := l.c.engine.Config.RequestRealAttemptLimit; cycleTracker != nil && limit > 0 && cycleTracker.RealOutboundAttempts() >= limit {
+			return gatewaydispatch.FirstByteDeadlineActionContinue, nil
+		}
+		if ok, err := excluded.canStartAttempt(current.ActiveGatewaySettings.GatewayAttemptStartMinWindowMs); err != nil || !ok {
+			return gatewaydispatch.FirstByteDeadlineActionContinue, err
+		}
 		// T301 复审 P2-2：慢采样/候选评估期间轮次可能已切换；预占会消耗
 		// 目标账户 RPM（未消费且同窗口可退），预占前再校验 generation，尽量缩小
 		// stale 回调占槽窗口。预占后仍有 record 的 generation 校验兜底释放。
@@ -669,6 +698,10 @@ func (l *v1DispatchLoop) speedFirstDeadlineDecision(
 	}
 	cutoverAllowed := false
 	if reservation != nil {
+		if ok, err := excluded.canStartAttempt(current.ActiveGatewaySettings.GatewayAttemptStartMinWindowMs); err != nil || !ok || ctx.Err() != nil {
+			reservation.Abort()
+			return gatewaydispatch.FirstByteDeadlineActionContinue, err
+		}
 		view := speedFirstReservationViewOf(reservation)
 		if coordinator.AttachReservation(view) {
 			if l.recordSpeedFirstAttachedReservation(cycleGeneration, view, reservation) {

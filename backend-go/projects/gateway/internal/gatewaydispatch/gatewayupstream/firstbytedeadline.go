@@ -28,8 +28,8 @@ type FirstByteDeadlineDecisionInput struct {
 	TimeoutMs int64
 	// Transport is 'stream' | 'non_stream'.
 	Transport string
-	// 仅等待响应头时提供。决策可登记一次预留结算，只有本次中止
-	// 最终由传输返回时 won 才为 true。正文阶段沿用自身的仲裁。
+	// 仅等待响应头时提供。won 表示本次中止由传输返回，或 2xx 流
+	// 仍需将这次首字决策交给正文仲裁。其余情况立即撤销预留。
 	OnCutoverResult func(settle func(won bool))
 }
 

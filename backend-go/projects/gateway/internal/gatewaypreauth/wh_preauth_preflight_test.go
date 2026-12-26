@@ -362,7 +362,7 @@ func TestWhWaitForRecoverableCandidates(t *testing.T) {
 	service, _, _ := newTestService(t, func(s *Service) {
 		s.RuntimeCache = whRuntimeCacheFor([]gatewayruntimecache.OpenAIAccountSecret{cooled})
 	})
-	accounts, err := service.waitForRecoverableOpenAIGatewayCandidateAccounts(buildInput(service))
+	accounts, err := service.waitForRecoverableOpenAIGatewayCandidateAccounts(t.Context(), buildInput(service))
 	if err != nil || len(accounts) != 1 {
 		t.Fatalf("活跃账户 = %v err=%v", accounts, err)
 	}
@@ -371,7 +371,7 @@ func TestWhWaitForRecoverableCandidates(t *testing.T) {
 	service2, _, _ := newTestService(t, func(s *Service) {
 		s.RuntimeCache = whRuntimeCacheFor(nil)
 	})
-	accounts, err = service2.waitForRecoverableOpenAIGatewayCandidateAccounts(buildInput(service2))
+	accounts, err = service2.waitForRecoverableOpenAIGatewayCandidateAccounts(t.Context(), buildInput(service2))
 	if err != nil || len(accounts) != 0 {
 		t.Fatalf("空结果 = %v err=%v", accounts, err)
 	}
@@ -385,7 +385,7 @@ func TestWhWaitForRecoverableCandidates(t *testing.T) {
 	})
 	recoverable := &fakeRecoverable{}
 	service3.Recoverable = recoverable
-	accounts, err = service3.waitForRecoverableOpenAIGatewayCandidateAccounts(buildInput(service3))
+	accounts, err = service3.waitForRecoverableOpenAIGatewayCandidateAccounts(t.Context(), buildInput(service3))
 	if err != nil || len(accounts) != 0 {
 		t.Fatalf("等待后快照 = %v err=%v", accounts, err)
 	}
@@ -401,10 +401,10 @@ func TestWhCandidateAndRecoverableLoaders(t *testing.T) {
 		s.RuntimeCache = whRuntimeCacheFor([]gatewayruntimecache.OpenAIAccountSecret{account})
 	})
 	// options.CandidateAccounts 非空 → 不构造闭包。
-	if candidateLoader(service, &PreflightOptions{CandidateAccounts: []gatewayruntimecache.OpenAIAccountSecret{account}}, nil, nil, "g", "sys") != nil {
+	if candidateLoader(t.Context(), service, &PreflightOptions{CandidateAccounts: []gatewayruntimecache.OpenAIAccountSecret{account}}, nil, nil, "g", "sys") != nil {
 		t.Fatal("自带候选必须返回 nil 闭包")
 	}
-	loader := candidateLoader(service, &PreflightOptions{}, nil, nil, "group_1", "sys_1")
+	loader := candidateLoader(t.Context(), service, &PreflightOptions{}, nil, nil, "group_1", "sys_1")
 	if loader == nil {
 		t.Fatal("应返回加载闭包")
 	}
@@ -412,10 +412,10 @@ func TestWhCandidateAndRecoverableLoaders(t *testing.T) {
 	if err != nil || len(accounts) != 1 {
 		t.Fatalf("加载 = %v err=%v", accounts, err)
 	}
-	if recoverableLoader(service, &PreflightOptions{CandidateAccounts: []gatewayruntimecache.OpenAIAccountSecret{account}}, nil, nil, recoveryInput{}) != nil {
+	if recoverableLoader(t.Context(), service, &PreflightOptions{CandidateAccounts: []gatewayruntimecache.OpenAIAccountSecret{account}}, nil, nil, recoveryInput{}) != nil {
 		t.Fatal("自带候选必须返回 nil 可恢复闭包")
 	}
-	if recoverableLoader(service, &PreflightOptions{}, nil, nil, recoveryInput{}) == nil {
+	if recoverableLoader(t.Context(), service, &PreflightOptions{}, nil, nil, recoveryInput{}) == nil {
 		t.Fatal("应返回可恢复闭包")
 	}
 	// 亲和池标识：按 profile/provider 去重排序，空集合折叠为 empty。

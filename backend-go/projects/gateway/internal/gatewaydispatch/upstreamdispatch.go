@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
 	"sort"
@@ -787,22 +788,6 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 		})
 		return err
 	}
-	abandonActiveAccountLockReservation := func(fallback *AccountLockRetryLease) error {
-		lease := activeAccountLockRetryLease
-		if lease == nil && fallback != nil && fallback.LeaseID != "" {
-			lease = fallback
-		}
-		if lease == nil {
-			return nil
-		}
-		if activeAccountLockRetryLease != nil && activeAccountLockRetryLease.LeaseID == lease.LeaseID {
-			activeAccountLockRetryLease = nil
-		}
-		if lease.stopRenewal != nil {
-			lease.stopRenewal()
-		}
-		return e.Locks.AbandonRetryReservationAsync(ctx, *lease)
-	}
 	createAccountLockLeaseRelease := func() func(scheduleNextRetry bool) bool {
 		lease := activeAccountLockRetryLease
 		activeAccountLockRetryLease = nil
@@ -836,7 +821,7 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 		}
 	}
 
-	reserveSameAccountRetry := func(identity gatewayrouting.GatewayDispatchAttemptIdentity, reason, accountID string) (string, error) {
+	reserveSameAccountRetry := func(identity gatewayrouting.GatewayDispatchAttemptIdentity, reason, accountID string) (retryID string, retryErr error) {
 		// 请求级真实出站预算已满（T302 复审 P2-3）：第 N 次发送后的瞬态失败
 		// 不再预约同账户重试（会写 same_account_retry 审计，但重试必然被循环头
 		// 预算截断）。直接上抛请求级截断终态，避免终态被后续账户跳过出口降级
@@ -860,13 +845,48 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 			}
 		}
 		configuredDelayMs := maxInt64(0, settings.TemporaryUnschedulableRetryIntervalSeconds*1000)
-		retryWindowMs := gatewayRequestWallBudget.RemainingMs(gatewayupstream.NowMs()) - gatewayrouting.DefaultGatewayFinalResponseReserveMs
-		if retryWindowMs < configuredDelayMs {
+		delayMs := configuredDelayMs
+		if delayMs > 0 {
+			delayMs = upstreamRetryBackoffCap(e.Config.UpstreamRetryBackoffDelaysMs, 3, delayMs)
+		}
+		canWait := func(waitMs int64) bool {
+			remaining := gatewayRequestWallBudget.RemainingMs(gatewayupstream.NowMs())
+			if coordination.Scope != CoordinationScopeGatewayRequest {
+				return remaining-gatewayrouting.DefaultGatewayFinalResponseReserveMs >= waitMs
+			}
+			return sameAccountRetryFits(remaining, waitMs, settings.GatewayAttemptStartMinWindowMs)
+		}
+		skipWait := func() {
 			auditCapture.AddGatewayMetadata("same_account_retry_exhausted", map[string]any{
 				"accountId":   identity.AccountRuntimeKey,
 				"retryReason": reason,
 				"reason":      "gateway_request_wall_budget_exhausted",
 			})
+		}
+		// 只有普通退避放不下、仍能立即出站时才复查锁。失败记账可能刚刚
+		// 推进锁态，已锁账户的到期时间可能早于普通退避，以下方实际排程为准。
+		retryFits := canWait(delayMs)
+		if !retryFits && coordination.Scope == CoordinationScopeGatewayRequest && accountLockTrafficEnabled && accountID != "" && canWait(0) {
+			state, err := e.Locks.FindStateAsync(ctx, accountID)
+			if err != nil {
+				// 此处只判断是否值得预约。读失败仍由调用方按既有锁死门裁决。
+				auditCapture.AddGatewayMetadata("account_lock_state_read_failed", map[string]any{
+					"accountId": accountID, "reason": "lock_state_read_failed", "error": err.Error(),
+				})
+			} else if state != nil {
+				// 若派发前尚未看到锁行，后续锁死门读失败也要遵守 M4。
+				// 已有观察携带本次派发的围栏，不能被新读到的代次替换。
+				if activeAccountLockObservation == nil {
+					activeAccountLockObservation = &AccountLockObservation{Generation: state.Generation, IncidentID: state.IncidentID}
+				}
+				retryFits = accountLockBlocksCrossAccount(*state) && canWait(0)
+			}
+		}
+		if !retryFits {
+			skipWait()
+			if activeAccountLockRetryLease != nil && activeAccountLockRetryLease.AccountID == accountID {
+				return "", releaseActiveAccountLockLease(true)
+			}
 			return "", nil
 		}
 		reservation, err := requestAttemptTracker.TryReserveSameAccountRetry(gatewayrouting.GatewaySameAccountRetryReservationInput{
@@ -901,6 +921,29 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 			if err != nil {
 				return "", err
 			}
+			// 只归还本轮实际取得且未消费的预约。首次未获准时可能在等待后
+			// 重取，因此在退出时检查最终的 lockLease。已消费租约由原释放链负责。
+			defer func() {
+				if !lockLease.Allowed || lockLease.LeaseID == "" || lockRetryScheduled {
+					return
+				}
+				lease := AccountLockRetryLease{AccountID: accountID, LeaseID: lockLease.LeaseID}
+				if err := e.Locks.AbandonRetryReservationAsync(context.WithoutCancel(ctx), lease); err != nil {
+					if retryErr == nil {
+						retryErr = err
+					} else {
+						retryErr = errors.Join(retryErr, err)
+					}
+				}
+			}()
+			if lockLease.WaitMs > 0 && coordination.Scope == CoordinationScopeGatewayRequest && !canWait(lockLease.WaitMs) {
+				skipWait()
+				return "", &GatewayRequestWallBudgetExhaustedError{
+					WallRemainingMs:            gatewayRequestWallBudget.RemainingMs(gatewayupstream.NowMs()),
+					MinimumMeaningfulAttemptMs: settings.GatewayAttemptStartMinWindowMs,
+					BudgetKind:                 WallBudgetKindWall,
+				}
+			}
 			if !lockLease.Allowed && lockLease.WaitMs > 0 {
 				waitResult, err := e.waitForAccountLockDelay(signal, accountID, lockLease.LeaseID, lockLease.WaitMs, gatewayRequestWallBudget, coordination.RouteCoordinationBudget)
 				if err != nil {
@@ -909,9 +952,6 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 				if waitResult != accountLockWaitCompleted {
 					switch waitResult {
 					case accountLockWaitAborted:
-						// 生产实现的 aborted 出口此时 Allowed=false、LeaseID 为空
-						// （预约写失败/已有租约），无预约可归还；真正持有预约的
-						// aborted/wall 分支在下方第二个 wait 块统一 abandon。
 						return "", nil
 					case accountLockWaitWall:
 						return "", &GatewayRequestWallBudgetExhaustedError{
@@ -959,9 +999,6 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 					return "", err
 				}
 				if handoff {
-					if err := abandonActiveAccountLockReservation(&AccountLockRetryLease{AccountID: accountID, LeaseID: lockLease.LeaseID}); err != nil {
-						return "", err
-					}
 					return "", nil
 				}
 				if lockLease.WaitMs > 0 {
@@ -970,26 +1007,16 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 						return "", err
 					}
 					if waitResult != accountLockWaitCompleted {
-						abandonLease := &AccountLockRetryLease{AccountID: accountID, LeaseID: lockLease.LeaseID}
 						switch waitResult {
 						case accountLockWaitAborted:
-							if err := abandonActiveAccountLockReservation(abandonLease); err != nil {
-								return "", err
-							}
 							return "", nil
 						case accountLockWaitWall:
-							if err := abandonActiveAccountLockReservation(abandonLease); err != nil {
-								return "", err
-							}
 							return "", &GatewayRequestWallBudgetExhaustedError{
 								WallRemainingMs:            gatewayRequestWallBudget.RemainingMs(gatewayupstream.NowMs()),
 								MinimumMeaningfulAttemptMs: lockLease.WaitMs,
 								BudgetKind:                 WallBudgetKindWall,
 							}
 						default:
-							if err := abandonActiveAccountLockReservation(abandonLease); err != nil {
-								return "", err
-							}
 							return "", &GatewayRequestWallBudgetExhaustedError{
 								WallRemainingMs: gatewayRequestWallBudget.RemainingMs(gatewayupstream.NowMs()),
 								BudgetKind:      WallBudgetKindCoordination,
@@ -1010,11 +1037,13 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 				}
 			}
 		}
-		if !lockRetryScheduled && configuredDelayMs > 0 {
-			// R4：语义位 3 = same-account retry wait；注入时覆盖 settings
-			// 推导的 configuredDelayMs，nil/缺位回落原值（生产逐字节一致）。
-			sameAccountRetryDelayMs := upstreamRetryBackoffCap(e.Config.UpstreamRetryBackoffDelaysMs, 3, configuredDelayMs)
-			if err := waitForDelayMs(signal, sameAccountRetryDelayMs); err != nil {
+		if !lockRetryScheduled && delayMs > 0 {
+			// 预约和锁查询也在消耗墙钟，不能沿用预约前的剩余值。
+			if !canWait(delayMs) {
+				skipWait()
+				return "", nil
+			}
+			if err := waitForDelayMs(signal, delayMs); err != nil {
 				return "", &UpstreamRequestAbortedError{Message: "请求已取消"}
 			}
 		}
@@ -1792,6 +1821,13 @@ func waitReason(allBlockedByPrecheck bool) string {
 		return "precheck_half_open"
 	}
 	return "local_account_suppression_dispatch"
+}
+
+// sameAccountRetryFits 与下一次出站的严格大于边界一致。先扣收尾，
+// 再做减法，避免将外部锁时长与启动窗口相加时溢出。
+func sameAccountRetryFits(remainingMs, delayMs, minimumMs int64) bool {
+	available := remainingMs - gatewayrouting.DefaultGatewayFinalResponseReserveMs
+	return available > minimumMs && available-minimumMs > delayMs
 }
 
 // upstreamRetryBackoffCap selects the attempt-loop backoff cap at the given

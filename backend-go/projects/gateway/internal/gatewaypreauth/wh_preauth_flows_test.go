@@ -540,10 +540,6 @@ func TestWhOrchestrationHelpers(t *testing.T) {
 	if identity := resolveSessionIdentityFromStrategy(service, nil, strategy, "sys", "key"); identity.SessionID != "carried" {
 		t.Fatalf("自带身份 = %+v", identity)
 	}
-	// requestContext 非nil。
-	if service.requestContext() == nil {
-		t.Fatal("requestContext 必须可用")
-	}
 }
 
 // 模型映射投影与跨协议退役的运行时判定。

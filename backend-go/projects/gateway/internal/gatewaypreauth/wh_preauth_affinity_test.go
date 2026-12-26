@@ -248,7 +248,7 @@ func TestWhWaitForRecoverableCallbacks(t *testing.T) {
 		systemAccountID: "sys_1", apiKeyID: "key_1", groupID: "group_1",
 		serverRetryBudget: NewServerRetryBudget(5_000, newFakeClock(1_700_000_000_000)),
 	}
-	if _, err := service.waitForRecoverableOpenAIGatewayCandidateAccounts(input); err != nil {
+	if _, err := service.waitForRecoverableOpenAIGatewayCandidateAccounts(t.Context(), input); err != nil {
 		t.Fatal(err)
 	}
 	if len(probe.waited) != 1 {

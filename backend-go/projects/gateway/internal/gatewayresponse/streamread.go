@@ -31,6 +31,7 @@ type streamChunkReadResult struct {
 // future，先记录 settle 时刻再发布结果；即使被放弃也不阻塞、不丢结果。
 type pendingRead struct {
 	ch        chan ChunkResult
+	decision  <-chan streamFirstByteDeadlineReadDecision
 	settled   atomic.Bool
 	settledAt atomic.Int64
 	closeOnce sync.Once
@@ -96,43 +97,18 @@ func (p *streamPipe) readNextStreamChunk() (streamChunkReadResult, error) {
 			remaining := p.startedAt + *firstByteDeadlineMs - now
 			firstByteRemainingMs = &remaining
 		}
-		if firstByteRemainingMs != nil && *firstByteRemainingMs <= 0 {
-			firstByteDeadlineObserved = true
-			deadlineMs := *firstByteDeadlineMs
-			decision := p.decideFirstByteDeadlineAfterPendingRead(pending, FirstByteDeadlineInput{
-				ElapsedMs: p.nowMs() - p.startedAt,
-				TimeoutMs: deadlineMs,
-				Transport: "stream",
-			})
-			if decision.precommitDeadline {
-				return streamChunkReadResult{}, decision.deadlineError
-			}
-			if decision.read {
-				return streamChunkReadResult{
-					chunk:                     decision.chunk,
-					firstByteDeadlineObserved: firstByteDeadlineObserved,
-					decision: &streamFirstByteDeadlineReadDecision{
-						action:        decision.action,
-						hasAction:     decision.hasAction,
-						decisionError: decision.decisionError,
-					},
-				}, nil
-			}
-			if decision.action == FirstByteDeadlineAbort {
-				return streamChunkReadResult{}, &FirstByteTimeoutError{
-					Message:   "上游流式响应 " + itoa(ceilDiv(deadlineMs, 1000)) + "s 后仍未返回首个有效输出",
-					TimeoutMs: deadlineMs,
-					Source:    "configured_deadline",
-				}
-			}
-			continue
-		}
-
 		readPlan := BuildGatewayStreamReadPlan(p.profile, p.startedAt, p.readPlanStatus(), now)
 		if readPlan != nil && readPlan.TimeoutMs <= 0 {
 			return streamChunkReadResult{}, p.streamReadPlanTimeoutError(readPlan)
 		}
-		race := raceStreamReadWithDeadlines(pending, p.signalChannel(), firstByteRemainingMs, planTimeoutMs(readPlan), responsePrecommitRemainingMs, p.replayWindowTimerCh)
+		if p.firstByteDecision != nil && !p.waitingForFirstOutputStatus() {
+			p.supersedeFirstByteDecision()
+		}
+		pending.decision = p.firstByteDecision
+		race := raceOutcome{kind: raceSoftTimeout}
+		if firstByteRemainingMs == nil || *firstByteRemainingMs > 0 {
+			race = raceStreamReadWithDeadlines(pending, p.signalChannel(), firstByteRemainingMs, planTimeoutMs(readPlan), responsePrecommitRemainingMs, p.replayWindowTimerCh)
+		}
 		switch race.kind {
 		case raceRead:
 			if p.options.ResponsePrecommitDeadlineAtMs != nil && !p.semanticResultReceived {
@@ -154,6 +130,9 @@ func (p *streamPipe) readNextStreamChunk() (streamChunkReadResult, error) {
 			if err := p.flushReplayWindowAtDeadline(); err != nil {
 				return streamChunkReadResult{}, err
 			}
+			if p.signalAborted() {
+				return streamChunkReadResult{}, &UpstreamRequestAbortedError{Message: ErrUpstreamRequestAbortedMessage, UpstreamRequestStarted: true}
+			}
 			if pending.isSettled() {
 				chunk, ok := pending.receive()
 				if !ok {
@@ -173,12 +152,32 @@ func (p *streamPipe) readNextStreamChunk() (streamChunkReadResult, error) {
 			return streamChunkReadResult{}, &ResponsePrecommitDeadlineError{DeadlineAtMs: derefInt64(p.options.ResponsePrecommitDeadlineAtMs)}
 		}
 
+		if p.signalAborted() {
+			return streamChunkReadResult{}, &UpstreamRequestAbortedError{Message: ErrUpstreamRequestAbortedMessage, UpstreamRequestStarted: true}
+		}
 		firstByteDeadlineObserved = true
-		decision := p.decideFirstByteDeadlineAfterPendingRead(pending, FirstByteDeadlineInput{
-			ElapsedMs: p.nowMs() - p.startedAt,
-			TimeoutMs: derefInt64(p.options.FirstByteDeadlineMs),
-			Transport: "stream",
-		})
+		var decision deadlineDecision
+		if race.kind == raceSoftDecision {
+			p.firstByteDecision = nil
+			if wall := p.options.ResponsePrecommitDeadlineAtMs; wall != nil && p.nowMs() >= *wall {
+				return streamChunkReadResult{}, &ResponsePrecommitDeadlineError{DeadlineAtMs: *wall}
+			}
+			decision = p.resolveDeadlineOutcome(pending, race.decision.action, race.decision.decisionError, true)
+		} else {
+			input := FirstByteDeadlineInput{ElapsedMs: p.nowMs() - p.startedAt, TimeoutMs: *firstByteDeadlineMs, Transport: "stream"}
+			if handler := p.options.OnFirstByteDeadline; handler != nil && p.options.OnFirstByteDeadlineSuperseded != nil {
+				// 查慢样本和预占目标槽时，原读取、取消与硬超时照常推进。
+				// 占位块不会丢失在途决定。读先赢时迟到的预留由协调器退还。
+				ready := make(chan streamFirstByteDeadlineReadDecision, 1)
+				p.firstByteDecision = ready
+				go func() {
+					action, err := handler(input)
+					ready <- streamFirstByteDeadlineReadDecision{action: action, hasAction: true, decisionError: err}
+				}()
+				continue
+			}
+			decision = p.decideFirstByteDeadlineAfterPendingRead(pending, input)
+		}
 		if decision.precommitDeadline {
 			return streamChunkReadResult{}, decision.deadlineError
 		}
@@ -192,6 +191,9 @@ func (p *streamPipe) readNextStreamChunk() (streamChunkReadResult, error) {
 					decisionError: decision.decisionError,
 				},
 			}, nil
+		}
+		if decision.decisionError != nil {
+			return streamChunkReadResult{}, decision.decisionError
 		}
 		if decision.action == FirstByteDeadlineAbort {
 			deadlineMs := derefInt64(p.options.FirstByteDeadlineMs)
@@ -207,14 +209,24 @@ func (p *streamPipe) readNextStreamChunk() (streamChunkReadResult, error) {
 func (p *streamPipe) waitingForFirstOutputStatus() bool {
 	return p.options.FirstByteDeadlineMs != nil &&
 		p.firstTokenMs == nil &&
+		!p.semanticResultReceived &&
 		p.totalResponseBytes == 0 &&
+		p.downstreamCommit.DownstreamBytesWritten == 0 &&
 		!p.downstreamCommit.SemanticCommitted
+}
+
+func (p *streamPipe) supersedeFirstByteDecision() {
+	p.firstByteDecision = nil
+	if p.options.OnFirstByteDeadlineSuperseded != nil {
+		p.options.OnFirstByteDeadlineSuperseded()
+	}
 }
 
 func (p *streamPipe) readPlanStatus() StreamReadPlanStatus {
 	return StreamReadPlanStatus{
-		WaitingForFirstChunk:   p.waitingForFirstChunk,
-		LastUpstreamActivityAt: p.lastUpstreamActivityAt,
+		WaitingForFirstChunk: p.waitingForFirstChunk,
+		// 仅字节空闲扣除本轮所有 Write + Flush（含关窗批量写），不移动语义或绝对截止。
+		LastUpstreamActivityAt: p.lastUpstreamActivityAt + p.downstreamWriteSinceReadMs,
 		LastSseEventActivityAt: derefInt64Zero(p.lastSseEventActivityAt),
 		UpstreamChunkReceived:  p.upstreamChunkReceived,
 		SemanticResultReceived: p.semanticResultReceived,
@@ -343,6 +355,7 @@ type raceKind int
 const (
 	raceRead raceKind = iota
 	raceSoftTimeout
+	raceSoftDecision
 	racePlanTimeout
 	raceResponsePrecommitTimeout
 	raceAbort
@@ -352,8 +365,9 @@ const (
 )
 
 type raceOutcome struct {
-	kind  raceKind
-	chunk ChunkResult
+	kind     raceKind
+	chunk    ChunkResult
+	decision streamFirstByteDeadlineReadDecision
 }
 
 type raceTimer struct {
@@ -396,7 +410,13 @@ func raceStreamReadWithDeadlines(pending *pendingRead, signal <-chan struct{}, s
 		for _, timer := range timers {
 			cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(timer.ch)})
 		}
+		if pending.decision != nil {
+			cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(pending.decision)})
+		}
 		chosen, value, ok := reflect.Select(cases)
+		if pending.decision != nil && chosen == len(cases)-1 {
+			return raceOutcome{kind: raceSoftDecision, decision: value.Interface().(streamFirstByteDeadlineReadDecision)}
+		}
 		if chosen == 0 {
 			// pending future 桥：ok=false 表示上游 future 源被关闭（连接中断）。
 			if !ok {

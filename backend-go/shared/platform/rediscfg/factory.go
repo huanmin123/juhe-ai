@@ -129,6 +129,17 @@ func ParseMode(raw string) (Mode, error) {
 // 收口在工厂里，保证 cluster 部署下所有客户端形态一致，不会出现主链用
 // Cluster、旁路用单节点而误读空数据。
 func NewUniversalClient(cfg Config) (redis.UniversalClient, error) {
+	return newUniversalClient(cfg, false)
+}
+
+// NewSingleAttemptClient 用于不可重放的命令。客户端遵从命令截止时间，
+// 结果未知时直接返回错误，不在节点内或 Cluster 路由层重新发送。
+func NewSingleAttemptClient(cfg Config) (redis.UniversalClient, error) {
+	cfg.ContextTimeoutEnabled = true
+	return newUniversalClient(cfg, true)
+}
+
+func newUniversalClient(cfg Config, singleAttempt bool) (redis.UniversalClient, error) {
 	process := configuredProcessConfig()
 	if strings.TrimSpace(string(cfg.Mode)) == "" {
 		cfg.Mode = process.Mode
@@ -168,6 +179,11 @@ func NewUniversalClient(cfg Config) (redis.UniversalClient, error) {
 		opts.WriteTimeout = clusterIOTimeout
 		opts.PoolTimeout = clusterIOTimeout
 		opts.MaxRetries = clusterMaxRetries
+		if singleAttempt {
+			// go-redis 的零值会启用默认重试；Cluster 外层也会重试 EOF。
+			opts.MaxRetries = -1
+			opts.MaxRedirects = -1
+		}
 		opts.ContextTimeoutEnabled = cfg.ContextTimeoutEnabled
 		return redis.NewClusterClient(opts), nil
 	}
@@ -179,6 +195,9 @@ func NewUniversalClient(cfg Config) (redis.UniversalClient, error) {
 		return nil, fmt.Errorf("解析 Redis URL 失败: %w", err)
 	}
 	opts.DB = 0
+	if singleAttempt {
+		opts.MaxRetries = -1
+	}
 	opts.ContextTimeoutEnabled = cfg.ContextTimeoutEnabled
 	return redis.NewClient(opts), nil
 }

@@ -46,8 +46,12 @@ func (p *streamPipe) writeDownstreamChunk(chunk []byte, semantic bool) (struct{ 
 	if err := p.ensureBeforeDownstreamCommit(); err != nil {
 		return out, err
 	}
-	p.captureDownstreamChunk(chunk)
 	p.prepareDownstreamForWrite()
+	// 同一轮关窗可能写出多个分片，上一块 Flush 返回时客户端可能已经离开。
+	if p.signalAborted() {
+		return out, &UpstreamRequestAbortedError{Message: ErrUpstreamRequestAbortedMessage, UpstreamRequestStarted: true}
+	}
+	p.captureDownstreamChunk(chunk)
 	started := p.nowMs()
 	n, err := p.downstream.Res.Write(chunk)
 	if err == nil {
@@ -55,6 +59,7 @@ func (p *streamPipe) writeDownstreamChunk(chunk []byte, semantic bool) (struct{ 
 	}
 	finished := p.nowMs()
 	out.WriteMs = max(0, finished-started)
+	p.downstreamWriteSinceReadMs += out.WriteMs
 	// 失败写同样可能阻塞，只把完整写出并刷新过的非空正文算作首次成功。
 	bodyWritten := err == nil && n > 0 && n == len(chunk)
 	if obs := p.options.StreamObservation; obs != nil {

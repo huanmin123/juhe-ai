@@ -157,3 +157,36 @@ func TestClusterClientFailureTimeoutsAreBounded(t *testing.T) {
 		t.Fatalf("cluster timeouts not bounded: %+v", opts)
 	}
 }
+
+func TestSingleAttemptClientOverridesOnlyWriterRetries(t *testing.T) {
+	for _, mode := range []Mode{ModeSingle, ModeCluster} {
+		t.Run(string(mode), func(t *testing.T) {
+			cfg := Config{URL: "redis://127.0.0.1:6379?max_retries=4", Mode: mode}
+			writer, err := NewSingleAttemptClient(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			normal, err := NewUniversalClient(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer normal.Close()
+			if mode == ModeSingle {
+				w := writer.(*redis.Client).Options()
+				n := normal.(*redis.Client).Options()
+				if !w.ContextTimeoutEnabled || w.MaxRetries != 0 || n.ContextTimeoutEnabled || n.MaxRetries != 4 {
+					t.Fatalf("single writer / normal retries = %d / %d, ctx = %t / %t", w.MaxRetries, n.MaxRetries, w.ContextTimeoutEnabled, n.ContextTimeoutEnabled)
+				}
+				return
+			}
+			w := writer.(*redis.ClusterClient).Options()
+			n := normal.(*redis.ClusterClient).Options()
+			if !w.ContextTimeoutEnabled || w.MaxRetries != -1 || w.MaxRedirects != 0 ||
+				n.ContextTimeoutEnabled || n.MaxRetries != clusterMaxRetries || n.MaxRedirects <= 0 {
+				t.Fatalf("cluster writer / normal retries = %d / %d, redirects = %d / %d, ctx = %t / %t",
+					w.MaxRetries, n.MaxRetries, w.MaxRedirects, n.MaxRedirects, w.ContextTimeoutEnabled, n.ContextTimeoutEnabled)
+			}
+		})
+	}
+}

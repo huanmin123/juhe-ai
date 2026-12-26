@@ -37,7 +37,7 @@ type UpstreamResponseHandlingResult struct {
 	RecoverySemanticRetryID string
 	RecoveryMetadata        *gatewaycodex.CodexEncryptedContentRecoveryMetadata
 
-	// FirstByteDeadlineCutover 标记非流式首字截止竞速的 configured_deadline
+	// FirstByteDeadlineCutover 标记响应体首字截止竞速的 configured_deadline
 	// abort（速度优先切号，R5）：响应面不渲染固定 503，由 chain dispatch
 	// loop 按 NormalRouteFirstByteCutoverError 契约消费——收窄到保留目标
 	// 重派或耗尽退出。Node 对照：routes.ts catch 响应段的 deadline 分支凭

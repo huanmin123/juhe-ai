@@ -431,9 +431,8 @@ func (c *PolicyCache) ClearClientIPPolicyCacheLocal(ctx context.Context) error {
 // hit recording + buffer
 // ---------------------------------------------------------------------------
 
-// RecordClientIPPolicyHit mirrors recordClientIpPolicyHitAsync as the G05
-// fire-and-forget port: the pre-auth path forwards a BlacklistPolicy and the
-// implementation owns error handling
+// RecordClientIPPolicyHit synchronously registers a pre-auth blacklist hit
+// within the sink's budget. The implementation owns error handling
 // ('gateway_client_ip_blacklist_hit_record_failed' warn, then the caller
 // continues sending the blacklist response).
 func (c *PolicyCache) RecordClientIPPolicyHit(policy gatewaypreauth.BlacklistPolicy) {

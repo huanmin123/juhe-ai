@@ -1722,16 +1722,18 @@ func TestW1XQuotaDBServiceBridges(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestW1XIPStatsTimezoneReaderArms(t *testing.T) {
-	failing := ipstatsTimezone(func(string) (string, error) { return "", errors.New("w1x 设置读取失败") })
+	failing := ipstatsTimezone(func(context.Context) (map[string]any, error) { return nil, errors.New("w1x 设置读取失败") })
 	if _, err := failing(context.Background()); err == nil {
 		t.Fatal("设置读取错误必须透传")
 	}
-	empty := ipstatsTimezone(func(string) (string, error) { return "  ", nil })
+	empty := ipstatsTimezone(func(context.Context) (map[string]any, error) { return map[string]any{"usageStatsTimezone": "  "}, nil })
 	value, err := empty(context.Background())
 	if err != nil || value != "UTC" {
 		t.Fatalf("空时区 = (%q, %v), want (UTC, nil)", value, err)
 	}
-	configured := ipstatsTimezone(func(string) (string, error) { return "Asia/Shanghai", nil })
+	configured := ipstatsTimezone(func(context.Context) (map[string]any, error) {
+		return map[string]any{"usageStatsTimezone": "Asia/Shanghai"}, nil
+	})
 	value, err = configured(context.Background())
 	if err != nil || value != "Asia/Shanghai" {
 		t.Fatalf("配置时区 = (%q, %v)", value, err)

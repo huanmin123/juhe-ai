@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 )
 
 // GatewayNonStreamJsonBody 对齐 non-stream-json-body.ts 的 union。
@@ -47,51 +49,18 @@ func ParseGatewayNonStreamJsonBody(bodyText string, hasBodyText bool, header htt
 // IsOpenAIJsonResponseContentType 对齐 isOpenAIJsonResponseContentType
 // （responses.ts；Node 在 finalization / non-stream 管道同样使用）。
 func IsOpenAIJsonResponseContentType(contentType string) bool {
-	mimeType := responseMimeTypeOf(contentType)
-	return mimeType == "application/json" || strings.HasSuffix(mimeType, "+json")
+	return gatewaypreauth.IsOpenAIJsonResponseContentType(contentType)
 }
 
 // IsOpenAIBinaryResponseContentType 对齐 isOpenAIBinaryResponseContentType。
 func IsOpenAIBinaryResponseContentType(contentType string) bool {
-	mimeType := responseMimeTypeOf(contentType)
-	return mimeType == "application/octet-stream" ||
-		strings.HasPrefix(mimeType, "image/") ||
-		strings.HasPrefix(mimeType, "audio/") ||
-		strings.HasPrefix(mimeType, "video/") ||
-		binaryApplicationMimeTypes[mimeType]
+	return gatewaypreauth.IsOpenAIBinaryResponseContentType(contentType)
 }
 
 // ShouldHandleOpenAIUpstreamResponseAsStream 对齐
 // shouldHandleOpenAIUpstreamResponseAsStream。
 func ShouldHandleOpenAIUpstreamResponseAsStream(contentType string, streamRequest bool) bool {
-	if IsOpenAIStreamContentType(contentType) {
-		return true
-	}
-	if !streamRequest {
-		return false
-	}
-	if IsOpenAIJsonResponseContentType(contentType) {
-		return false
-	}
-	if IsOpenAIBinaryResponseContentType(contentType) {
-		return false
-	}
-	return true
-}
-
-func responseMimeTypeOf(contentType string) string {
-	part, _, _ := strings.Cut(contentType, ";")
-	return strings.ToLower(strings.TrimSpace(part))
-}
-
-var binaryApplicationMimeTypes = map[string]bool{
-	"application/pdf":              true,
-	"application/zip":              true,
-	"application/x-zip-compressed": true,
-	"application/gzip":             true,
-	"application/x-gzip":           true,
-	"application/x-tar":            true,
-	"application/x-7z-compressed":  true,
+	return gatewaypreauth.ShouldHandleOpenAIUpstreamResponseAsStream(contentType, streamRequest)
 }
 
 // ---- 协议校验（non-stream-json-inspection.ts）----

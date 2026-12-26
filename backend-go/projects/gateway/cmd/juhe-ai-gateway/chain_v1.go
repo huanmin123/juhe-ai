@@ -38,6 +38,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayclientip"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaygemini"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
@@ -571,6 +572,11 @@ func (c *gatewayChain) handleUpstreamResponse(
 ) (result gatewayresponse.UpstreamResponseHandlingResult) {
 	ctx := req.HTTP.Context()
 	var observation *gatewayresponse.StreamObservation
+	coordinator := dispatched.FirstByteDeadlineCoordinator
+	if coordinator != nil {
+		// 覆盖早退、取消、读错及迟到 attach。已转交的预留不再归本轮释放。
+		defer coordinator.Supersede()
+	}
 	// Only the verdict tells us whether this response is terminal. In
 	// particular a parsed protocol error may still lead to a successful retry.
 	defer func() {
@@ -726,22 +732,17 @@ func (c *gatewayChain) handleUpstreamResponse(
 	if dispatched.ResponsePrecommitDeadlineAtMs != nil {
 		input.ResponsePrecommitDeadlineAtMs = dispatched.ResponsePrecommitDeadlineAtMs
 	}
-	// 速度优先普通路由非流式首字截止（Node 响应面把 normalRouteFirstByteDeadline
-	// / onFirstByteDeadline 传入 handleNonStreamUpstreamResponse）：尝试级软截止
-	// 与决策回调透传给响应管道，R5 场景 chain 收到配置的 firstByteDeadlineMs。
-	// superseded 通知绑定尝试协调器：原始字节推翻截止时释放切换预留。
-	// 仅非流式装配（B2 复审修复）：流式 StreamPipe 的截止激活属于独立机制——
-	// 其 abort 错误是 gatewayresponse 包内类型，不进下方 cutover verdict 臂，
-	// 激活会造成「流式截止 → 固定 503 + 切换预留悬挂」；流式 cutover 补齐前
-	// 保持流式不激活（对齐 HEAD 行为）。
-	// B1 复审修复：EffectiveDeadlineMs 是相对 attemptStart 的时长
-	// （gatewayrouting/firstbytedeadline.go DeadlineAtMs = attemptStartedAtMs +
-	// effectiveDeadlineMs），竞速基准必须用 dispatched.AttemptStartedAt，
-	// 不能用请求级 startedAt（attempt 前的 preflight/并发等待会被重复扣除，
-	// 响应面截止相对 fetch 面提前）。
-	if !handleAsStream &&
-		dispatched.NormalRouteFirstByteDeadline != nil && dispatched.NormalRouteFirstByteDeadline.EffectiveDeadlineMs > 0 {
-		deadlineMs := dispatched.NormalRouteFirstByteDeadline.EffectiveDeadlineMs
+	// 等头和正文都从本次真实出站计时。流式仅接管配置软截止，
+	// 不把硬超时、已提交或不具备重放资格的流变成速度切号。
+	deadline := dispatched.NormalRouteFirstByteDeadline
+	streamDeadline := handleAsStream && deadline != nil && deadline.LimitingFactor == gatewayrouting.FirstByteLimitingFactorConfigured &&
+		coordinator != nil && dispatched.OnFirstByteDeadline != nil && !input.PreCommitReplayWindowDisabled &&
+		!commitState.SemanticCommitted && commitState.DownstreamBytesWritten == 0
+	if handleAsStream && !streamDeadline && coordinator != nil {
+		coordinator.Supersede()
+	}
+	if (!handleAsStream || streamDeadline) && deadline != nil && deadline.EffectiveDeadlineMs > 0 {
+		deadlineMs := deadline.EffectiveDeadlineMs
 		input.FirstByteDeadlineMs = &deadlineMs
 		input.DeadlineStartedAtMs = &dispatched.AttemptStartedAt
 		if dispatched.OnFirstByteDeadline != nil {
@@ -749,12 +750,17 @@ func (c *gatewayChain) handleUpstreamResponse(
 			// 的包内签名（error 返回对齐 handler throw 决策错误）。
 			onDeadline := dispatched.OnFirstByteDeadline
 			input.OnFirstByteDeadline = func(in gatewayresponse.FirstByteDeadlineInput) (gatewayresponse.FirstByteDeadlineAction, error) {
-				action := onDeadline(gatewaydispatch.FirstByteDeadlineDecisionInput{
+				action, decisionErr := gatewayupstream.RunDeadlineHandler(onDeadline, gatewaydispatch.FirstByteDeadlineDecisionInput{
 					ElapsedMs: in.ElapsedMs,
 					TimeoutMs: in.TimeoutMs,
 					Transport: in.Transport,
 				})
-				return gatewayresponse.FirstByteDeadlineAction(action), nil
+				if streamDeadline && action == gatewaydispatch.FirstByteDeadlineActionAbort &&
+					(ctx.Err() != nil || coordinator.ReservedTargetAccountID() == "") {
+					coordinator.Supersede()
+					return gatewayresponse.FirstByteDeadlineContinue, decisionErr
+				}
+				return gatewayresponse.FirstByteDeadlineAction(action), decisionErr
 			}
 		}
 		if dispatched.FirstByteDeadlineCoordinator != nil {
@@ -799,15 +805,23 @@ func (c *gatewayChain) handleUpstreamResponse(
 				GatewayLocalFailure: true, ErrorCode: gatewaydispatch.KeyModelPermitLostCode,
 			}
 		}
-		// 速度优先非流式首字截止竞速的 configured_deadline abort（Node
-		// routes.ts catch 响应段的 deadline 分支）：凭尝试协调器转移的切换
-		// 预留转 cutover verdict，由 dispatch loop 的
-		// settleSpeedFirstCutoverError 消费（收窄重派或耗尽退出），不落入
-		// 下方固定 503。engine attempt loop 只覆盖 fetch 阶段错误，响应段
-		// 只能由 chain 层接入。流式 body 阶段截止错误是 gatewayresponse 包
-		// 内错误类型且当前未在 chain 激活流式 body 截止，不进本臂。
+		// 流式主动停读是中性调度结果。只有实际交接成功才允许下一轮重派。
+		var streamTimeout *gatewayresponse.FirstByteTimeoutError
+		if streamDeadline && errors.As(err, &streamTimeout) && streamTimeout.Source == "configured_deadline" &&
+			ctx.Err() == nil && !commitState.SemanticCommitted && commitState.DownstreamBytesWritten == 0 {
+			if view := coordinator.TransferForCutover(); view != nil {
+				input.AuditCapture.CompleteAttempt(input.AuditAttemptID, gatewayresponse.AttemptAuditInput{
+					StatusCode: responseSnapshot.Status, ResponseHeaders: responseSnapshot.Header,
+					ErrorPhase: "gateway_policy", ErrorCode: streamTimeout.Code(), ErrorMessage: streamTimeout.Message,
+				})
+				return gatewayresponse.UpstreamResponseHandlingResult{
+					FirstByteDeadlineCutover: true, CutoverReservationView: view,
+					ErrorCode: streamTimeout.Code(), Message: streamTimeout.Message,
+				}
+			}
+		}
 		var firstByteTimeoutErr *gatewaydispatch.GatewayFirstByteTimeoutError
-		if errors.As(err, &firstByteTimeoutErr) &&
+		if !handleAsStream && errors.As(err, &firstByteTimeoutErr) &&
 			firstByteTimeoutErr.Source == gatewaydispatch.FirstByteTimeoutSourceConfiguredDeadline &&
 			dispatched.NormalRouteFirstByteDeadline != nil {
 			var cutoverReservation any

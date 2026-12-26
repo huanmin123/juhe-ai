@@ -26,6 +26,7 @@ import (
 // 采样器、producer）：组合根装配一次，shutdown 链统一停止。
 type usageStreamRuntime struct {
 	client   redis.UniversalClient
+	writer   redis.UniversalClient
 	circuit  *chainUsageCircuit
 	producer *usagewriter.UsageStreamProducer
 }
@@ -35,13 +36,20 @@ type usageStreamRuntime struct {
 // Background，500ms XADD / 1s 采样预算不会生效，与 oauthStateClient 同款
 // 约定）。返回 nil 仅在 Redis 客户端构造失败时发生，由调用方 fail-fast。
 func newUsageStreamRuntime(redisURL string, redisMode rediscfg.Mode, redisPassword, rootNamespace string, logger *slog.Logger) (*usageStreamRuntime, error) {
-	client, err := rediscfg.NewUniversalClient(rediscfg.Config{
+	cfg := rediscfg.Config{
 		URL:                   redisURL,
 		Mode:                  redisMode,
 		Password:              redisPassword,
 		ContextTimeoutEnabled: true,
-	})
+	}
+	client, err := rediscfg.NewUniversalClient(cfg)
 	if err != nil {
+		return nil, err
+	}
+	// INFO / XLEN / XTRIM 保留普通客户端的重试策略。
+	writer, err := rediscfg.NewSingleAttemptClient(cfg)
+	if err != nil {
+		_ = client.Close()
 		return nil, err
 	}
 	keys := usagewriter.NewUsageStreamKeys(rootNamespace)
@@ -51,14 +59,14 @@ func newUsageStreamRuntime(redisURL string, redisMode rediscfg.Mode, redisPasswo
 		Logger: logger,
 	})
 	producer := usagewriter.NewUsageStreamProducer(usagewriter.UsageStreamProducerConfig{
-		Client: client,
+		Client: writer,
 		Keys:   keys,
 		// 熔断检查（§5.1）：used_memory >850MB 停止 XADD 并计数；1 秒采样
 		// 循环独立执行 XTRIM 释放。
 		Circuit: circuit,
 		Logger:  logger,
 	})
-	return &usageStreamRuntime{client: client, circuit: circuit, producer: producer}, nil
+	return &usageStreamRuntime{client: client, writer: writer, circuit: circuit, producer: producer}, nil
 }
 
 // Start 启动熔断采样循环。
@@ -69,6 +77,7 @@ func (r *usageStreamRuntime) Start() {
 // Close 停止采样循环并关闭客户端（停机排空 = 在途收尾协程完成，无队列排空）。
 func (r *usageStreamRuntime) Close() {
 	r.circuit.Stop()
+	_ = r.writer.Close()
 	_ = r.client.Close()
 }
 

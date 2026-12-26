@@ -335,8 +335,8 @@ func (s *Service) rejectCachedClientIPBlacklist(ctx context.Context, res Gateway
 		"ipHash":   blacklistPolicy.IPHash,
 		"endpoint": s.requestEndpointForLog(req),
 	}, "网关来源 IP 命中管理员封禁")
-	// recordClientIpPolicyHitAsync(...).catch(...): fire-and-forget with a
-	// warn on failure handled inside the port implementation.
+	// 命中登记同步等待时区读取与 Redis 写入，共用 100ms。失败由端口记录，
+	// 不影响下面的拒绝响应。
 	s.IPPolicy.RecordClientIPPolicyHit(*blacklistPolicy)
 	s.prepareEarlyAuthFailureResponse(res, options)
 	clientIPText := ""

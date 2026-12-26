@@ -95,11 +95,11 @@ func TestPreflightSkipsNormalRouteForChatProvidedCandidatesBatch2(t *testing.T) 
 func TestRecoverableLoaderProvidedScopeBatch2(t *testing.T) {
 	service := &Service{}
 	options := &PreflightOptions{CandidateAccounts: []gatewayruntimecache.OpenAIAccountSecret{{ID: "acc-1"}}}
-	provided := recoverableLoader(service, options, nil, validRuntimeRow(), recoveryInput{groupID: "group_1"})
+	provided := recoverableLoader(t.Context(), service, options, nil, validRuntimeRow(), recoveryInput{groupID: "group_1"})
 	if provided != nil {
 		t.Fatalf("provided 应保持短路: %v", provided != nil)
 	}
-	external := recoverableLoader(service, &PreflightOptions{}, nil, validRuntimeRow(), recoveryInput{groupID: "group_1"})
+	external := recoverableLoader(t.Context(), service, &PreflightOptions{}, nil, validRuntimeRow(), recoveryInput{groupID: "group_1"})
 	if external == nil {
 		t.Fatalf("外部请求应保持按窗口组等待")
 	}

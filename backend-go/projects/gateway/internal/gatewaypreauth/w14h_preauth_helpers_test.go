@@ -200,21 +200,21 @@ func TestW14HWaitRecoverableArms(t *testing.T) {
 		}
 	}
 	freshFail := &w14hRuntimeOverride{freshErr: w14hBoomErr}
-	if _, err := build(freshFail).waitForRecoverableOpenAIGatewayCandidateAccounts(newInput()); err == nil {
+	if _, err := build(freshFail).waitForRecoverableOpenAIGatewayCandidateAccounts(t.Context(), newInput()); err == nil {
 		t.Fatal("活跃账户读取失败必须透传")
 	}
 	recoverableFail := &w14hRuntimeOverride{recoverableErr: w14hBoomErr}
-	if _, err := build(recoverableFail).waitForRecoverableOpenAIGatewayCandidateAccounts(newInput()); err == nil {
+	if _, err := build(recoverableFail).waitForRecoverableOpenAIGatewayCandidateAccounts(t.Context(), newInput()); err == nil {
 		t.Fatal("可恢复账户读取失败必须透传")
 	}
 	empty := &w14hRuntimeOverride{}
-	accounts, err := build(empty).waitForRecoverableOpenAIGatewayCandidateAccounts(newInput())
+	accounts, err := build(empty).waitForRecoverableOpenAIGatewayCandidateAccounts(t.Context(), newInput())
 	if err != nil || len(accounts) != 0 {
 		t.Fatalf("双空=%v/%v", accounts, err)
 	}
 	recoverable := &w14hRuntimeOverride{}
 	recoverable.accounts = []gatewayruntimecache.OpenAIAccountSecret{{ID: "w14h-recoverable"}}
-	if _, err := build(recoverable).waitForRecoverableOpenAIGatewayCandidateAccounts(newInput()); err != nil {
+	if _, err := build(recoverable).waitForRecoverableOpenAIGatewayCandidateAccounts(t.Context(), newInput()); err != nil {
 		t.Fatalf("可恢复等待=%v", err)
 	}
 }

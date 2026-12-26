@@ -40,13 +40,20 @@ func (a *workerAssembly) wireUsageStreamFamily() error {
 	// usage_records 写面与业务库同库；定价目录装配退役——定价冻结已前移
 	// gateway 生产侧（§5.2），消费侧 BuildWritePlan 以 nil Catalog 复用已冻
 	// 结快照（PricingSnapshotForWrite 语义，不重解释、不回源）。
-	client, err := rediscfg.NewUniversalClient(rediscfg.Config{
+	cfg := rediscfg.Config{
 		URL:                   a.config.RedisURL,
 		Mode:                  a.config.RedisMode,
 		Password:              a.config.RedisPassword,
 		ContextTimeoutEnabled: true,
-	})
+	}
+	client, err := rediscfg.NewUniversalClient(cfg)
 	if err != nil {
+		return err
+	}
+	// 探针 XADD 不可重放。消费者和只读采样器继续使用原客户端。
+	writer, err := rediscfg.NewSingleAttemptClient(cfg)
+	if err != nil {
+		_ = client.Close()
 		return err
 	}
 	keys := usagewriter.NewUsageStreamKeys(a.config.RedisNamespace)
@@ -89,7 +96,7 @@ func (a *workerAssembly) wireUsageStreamFamily() error {
 	probeCircuit.Start()
 	a.probeUsageCircuit = probeCircuit
 	producer := usagewriter.NewUsageStreamProducer(usagewriter.UsageStreamProducerConfig{
-		Client:  client,
+		Client:  writer,
 		Keys:    keys,
 		Circuit: probeCircuit,
 		Logger:  a.logger,
@@ -107,9 +114,8 @@ func (a *workerAssembly) wireUsageStreamFamily() error {
 		}
 		return nil
 	})
-	a.addCloser(func() error {
-		return client.Close()
-	})
+	a.addCloser(client.Close)
+	a.addCloser(writer.Close)
 	a.addCloser(func() error {
 		probeCircuit.Stop()
 		return nil

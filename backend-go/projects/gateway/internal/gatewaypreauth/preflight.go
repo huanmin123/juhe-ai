@@ -1048,8 +1048,8 @@ func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input
 		Endpoint:                        input.Endpoint,
 		BypassModelFilter:               interactionResourceAffinity != nil || options.ForwardModelsRequestToUpstream,
 		RequestModelOverride:            probeModelOverride(options),
-		LoadModelAwareCandidateAccounts: candidateLoader(s, options, interactionResourceAffinity, apiKeyRecord, groupID, systemAccountID),
-		RecoverUnavailableCandidateAccounts: recoverableLoader(s, options, interactionResourceAffinity, apiKeyRecord, recoveryInput{
+		LoadModelAwareCandidateAccounts: candidateLoader(ctx, s, options, interactionResourceAffinity, apiKeyRecord, groupID, systemAccountID),
+		RecoverUnavailableCandidateAccounts: recoverableLoader(ctx, s, options, interactionResourceAffinity, apiKeyRecord, recoveryInput{
 			req: req, auditCapture: auditCapture, systemAccountID: systemAccountID,
 			apiKeyID: apiKeyID, groupID: groupID, startedAt: input.StartedAt,
 			serverRetryBudget: serverRetryBudget, routeCoordinationBudget: routeCoordinationBudget,
@@ -1843,31 +1843,28 @@ func probeModelOverride(options *PreflightOptions) string {
 }
 
 // candidateLoader mirrors the loadModelAwareCandidateAccounts closure.
-func candidateLoader(s *Service, options *PreflightOptions, interaction *gatewaygemini.AffinityBinding, apiKeyRecord *gatewayruntimecache.GatewayAPIKeyRow, groupID, systemAccountID string) func(model, sourceEndpointFamily string) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
+func candidateLoader(ctx context.Context, s *Service, options *PreflightOptions, interaction *gatewaygemini.AffinityBinding, apiKeyRecord *gatewayruntimecache.GatewayAPIKeyRow, groupID, systemAccountID string) func(model, sourceEndpointFamily string) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
 	if options.CandidateAccounts != nil || interaction != nil {
 		return nil
 	}
 	// 超级分组目标按 enabled 成员扇出读取（候选重解析扇出，防止池收窄），
 	// 模型过滤语义与单组闭包一致（同参数逐组列出）。
-	if memberIDs := superTargetMemberIDs(apiKeyRecord, groupID); len(memberIDs) > 0 {
-		return func(model, sourceEndpointFamily string) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
-			return fanoutCandidateAccounts(memberIDs, func(group string) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
-				return s.RuntimeCache.ListCachedOpenAIAccountsForGroupAsync(s.requestContext(), group, systemAccountID, gatewayruntimecache.CachedOpenAIAccountsForGroupOptions{
-					RequestedModel: model, RequestedEndpointFamily: sourceEndpointFamily,
-				})
-			})
-		}
-	}
+	memberIDs := superTargetMemberIDs(apiKeyRecord, groupID)
 	return func(model, sourceEndpointFamily string) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
-		return s.RuntimeCache.ListCachedOpenAIAccountsForGroupAsync(s.requestContext(), groupID, systemAccountID, gatewayruntimecache.CachedOpenAIAccountsForGroupOptions{
-			RequestedModel: model, RequestedEndpointFamily: sourceEndpointFamily,
+		return listFanoutOrSingleAccounts(memberIDs, groupID, func(group string) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return s.RuntimeCache.ListCachedOpenAIAccountsForGroupAsync(ctx, group, systemAccountID, gatewayruntimecache.CachedOpenAIAccountsForGroupOptions{
+				RequestedModel: model, RequestedEndpointFamily: sourceEndpointFamily,
+			})
 		})
 	}
 }
 
 // recoverableLoader mirrors the recoverUnavailableCandidateAccounts closure:
 // it delegates to waitForRecoverableOpenAIGatewayCandidateAccounts.
-func recoverableLoader(s *Service, options *PreflightOptions, interaction *gatewaygemini.AffinityBinding, apiKeyRecord *gatewayruntimecache.GatewayAPIKeyRow, input recoveryInput) func() ([]gatewayruntimecache.OpenAIAccountSecret, error) {
+func recoverableLoader(ctx context.Context, s *Service, options *PreflightOptions, interaction *gatewaygemini.AffinityBinding, apiKeyRecord *gatewayruntimecache.GatewayAPIKeyRow, input recoveryInput) func() ([]gatewayruntimecache.OpenAIAccountSecret, error) {
 	if interaction != nil {
 		return nil
 	}
@@ -1884,7 +1881,7 @@ func recoverableLoader(s *Service, options *PreflightOptions, interaction *gatew
 		input.fanoutGroupIDs = memberIDs
 	}
 	return func() ([]gatewayruntimecache.OpenAIAccountSecret, error) {
-		return s.waitForRecoverableOpenAIGatewayCandidateAccounts(input)
+		return s.waitForRecoverableOpenAIGatewayCandidateAccounts(ctx, input)
 	}
 }
 
@@ -1899,10 +1896,6 @@ func onceSettle(settle func(outcome string) error) func(outcome string) error {
 		return settle(outcome)
 	}
 }
-
-// requestContext returns a background context for out-of-band cache reads
-// (the Node closures close over the express req; Go uses the service context).
-func (s *Service) requestContext() context.Context { return context.Background() }
 
 // targetOutcomeAuditRows 把目标级分类与成员级跳过原因投影为审计行（设计
 // §4.2：目标级 classification + 逐成员 reason）。

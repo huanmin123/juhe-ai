@@ -155,14 +155,15 @@ func (p settingsTimezoneProvider) StatsTimezone(ctx context.Context) (*time.Loca
 	return time.LoadLocation(value)
 }
 
-// ipstatsTimezone adapts the same reader onto the client-ip policy timezone
-// source (ipstats.TimezoneSource shape).
-func ipstatsTimezone(read SettingValueFunc) func(context.Context) (string, error) {
+// IP 命中登记的时区冷读与 EVAL 共用截止时间，不能经过使用 Background 的
+// SettingValueFunc。直接读取同一 settings.Store 的快照。
+func ipstatsTimezone(load func(context.Context) (map[string]any, error)) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		value, err := read("usageStatsTimezone")
+		snapshot, err := load(ctx)
 		if err != nil {
 			return "", err
 		}
+		value := settingsString(snapshot["usageStatsTimezone"])
 		if strings.TrimSpace(value) == "" {
 			return "UTC", nil
 		}
@@ -486,11 +487,10 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 	// D-142（设计 §6）：命中登记面 = 独立 ContextTimeoutEnabled Redis 客户端
 	// + RedisPolicyHitSink Lua 登记（100ms 超时单次，键与 usage Stream 同
 	// usagequeue 域）；时区源沿用 ipstatsTimezone（60 秒快照封装在 sink 内，
-	// statDate 解析不占命中预算）。jobs 侧 ip-policy-hits-consumer 每 10s
+	// statDate 解析共用命中预算）。jobs 侧 ip-policy-hits-consumer 每 10s
 	// 读删回写 client_ip_policy_hits（gateway 不再直接写该表）。
-	policyHitClient, err := rediscfg.NewUniversalClient(rediscfg.Config{
+	policyHitClient, err := rediscfg.NewSingleAttemptClient(rediscfg.Config{
 		URL: cfg.RedisURL, Mode: cfg.RedisMode, Password: cfg.RedisPassword,
-		ContextTimeoutEnabled: true,
 	})
 	if err != nil {
 		services.Close()
@@ -500,7 +500,7 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 	policyHitSink, err := gatewayclientip.NewRedisPolicyHitSink(gatewayclientip.RedisPolicyHitSinkConfig{
 		Client:        policyHitClient,
 		RootNamespace: cfg.RedisNamespace,
-		Timezone:      ipstatsTimezone(settingValue),
+		Timezone:      ipstatsTimezone(composed.settingsStore.Load),
 		Logger:        chainCacheEventLogger{inner: slog.Default()},
 	})
 	if err != nil {

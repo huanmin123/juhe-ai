@@ -82,13 +82,15 @@ func TestW1ChainRuntimeAdapters(t *testing.T) {
 		t.Fatal("读取错误必须透传")
 	}
 	// ipstatsTimezone：空值 UTC、错误透传、正常值。
-	if got, err := ipstatsTimezone(func(string) (string, error) { return "", nil })(context.Background()); err != nil || got != "UTC" {
+	if got, err := ipstatsTimezone(func(context.Context) (map[string]any, error) { return nil, nil })(context.Background()); err != nil || got != "UTC" {
 		t.Fatalf("ipstats 空值 = %q, %v", got, err)
 	}
-	if _, err := ipstatsTimezone(func(string) (string, error) { return "", errors.New("x") })(context.Background()); err == nil {
+	if _, err := ipstatsTimezone(func(context.Context) (map[string]any, error) { return nil, errors.New("x") })(context.Background()); err == nil {
 		t.Fatal("ipstats 错误必须透传")
 	}
-	if got, _ := ipstatsTimezone(func(string) (string, error) { return "Asia/Shanghai", nil })(context.Background()); got != "Asia/Shanghai" {
+	if got, _ := ipstatsTimezone(func(context.Context) (map[string]any, error) {
+		return map[string]any{"usageStatsTimezone": "Asia/Shanghai"}, nil
+	})(context.Background()); got != "Asia/Shanghai" {
 		t.Fatalf("ipstats = %q", got)
 	}
 	// redisStateClientProvider：nil client 报错。

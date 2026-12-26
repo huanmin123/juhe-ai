@@ -704,7 +704,7 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 
 			var normalRouteFirstByteDeadline *gatewayrouting.NormalRouteAttemptFirstByteDeadline
 			var firstByteDeadlineCoordinator *NormalRouteFirstByteAttemptCoordinator
-			firstByteDeadlineTriggered := &atomic.Bool{}
+			var firstByteDeadline attemptFirstByteDecision
 			totalTimeDeadlineTriggered := &atomic.Bool{}
 			var onFirstByteDeadline FirstByteDeadlineHandler
 			attemptTimeoutProfile := in.timeoutProfile
@@ -721,15 +721,12 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				})
 			}
 			makeFirstByteHandler := func(deadline *gatewayrouting.NormalRouteAttemptFirstByteDeadline, coordinator *NormalRouteFirstByteAttemptCoordinator) FirstByteDeadlineHandler {
-				return func(input FirstByteDeadlineDecisionInput) FirstByteDeadlineAction {
-					if !firstByteDeadlineTriggered.CompareAndSwap(false, true) {
-						return FirstByteDeadlineActionContinue
-					}
+				return firstByteDeadline.handler(func(input FirstByteDeadlineDecisionInput) FirstByteDeadlineAction {
 					if in.coordination.OnNormalRouteFirstByteDeadline != nil {
 						return in.coordination.OnNormalRouteFirstByteDeadline(input, c.account, *deadline, coordinator)
 					}
 					return FirstByteDeadlineActionAbort
-				}
+				})
 			}
 
 			// Key-model admission.
@@ -1028,7 +1025,7 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 						}
 						normalRouteFirstByteDeadline = &deadline
 						onFirstByteDeadline = makeFirstByteHandler(normalRouteFirstByteDeadline, firstByteDeadlineCoordinator)
-						if !firstByteDeadlineTriggered.Load() {
+						if !firstByteDeadline.triggered.Load() {
 							remaining := maxInt64(1, deadline.DeadlineAtMs-now)
 							options.FirstByteDeadlineMs = &remaining
 							options.FirstByteDeadlineReport = &gatewayupstream.DeadlineReport{ElapsedOffsetMs: maxInt64(0, now-attemptStartedAt), TimeoutMs: deadline.EffectiveDeadlineMs}

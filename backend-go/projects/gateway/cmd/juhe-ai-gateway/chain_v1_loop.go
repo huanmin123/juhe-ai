@@ -678,7 +678,9 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 		// W4-B（BUG-0175）D-114 接线：普通路由首字截止配置与速度优先决策
 		// 闭包（Node normalRouteFirstByteConfig / onNormalRouteFirstByteDeadline，
 		// routes.ts:1272-1273 的 coordination 注入）。
-		coordination.NormalRouteFirstByteConfig = chainFirstByteConfigOf(current.NormalRouteFirstByteConfig)
+		if current.NormalRouteFirstByteConfig != nil && !preCommitReplayWindowDisabledOf(l.req, current) {
+			coordination.NormalRouteFirstByteConfig = chainFirstByteConfigOf(current.NormalRouteFirstByteConfig)
+		}
 		coordination.OnNormalRouteFirstByteDeadline = l.onNormalRouteFirstByteDeadline(ctx, current)
 		// 总时间兜底截止接线（设计 6.3/6.6）：速度优先运行态配置原样透传，
 		// 到期决策闭包镜像首字（记慢样本 → 安全切号裁决）。
@@ -898,7 +900,7 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 							Source:       "gateway_transport",
 						})
 					}
-					// R5：非流式管线 configured_deadline 首字超时的切号 verdict
+					// 响应管线 configured_deadline 首字超时的切号 verdict
 					// （Node routes.ts catch 响应段）交给既有 cutover 消费端：
 					// 收窄到保留目标重派（false → continue）或耗尽退出（true）。
 					// 预留已在响应面 TransferForCutover 转移进 verdict，此处只

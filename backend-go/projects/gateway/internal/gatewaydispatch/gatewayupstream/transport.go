@@ -480,7 +480,9 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 	upstreamStarted := true
 	response, err := client.Do(httpRequest)
 	aborted := signal.Err() != nil
-	timerErr := state.finishHeaderPhase(aborted)
+	streamBody := err == nil && response != nil && response.StatusCode >= 200 && response.StatusCode < 300 &&
+		gatewaypreauth.ShouldHandleOpenAIUpstreamResponseAsStream(response.Header.Get("Content-Type"), options.FirstByteDeadlineTransport == "stream")
+	timerErr := state.finishHeaderPhase(aborted, streamBody)
 	if err != nil {
 		requestCancel()
 		releaseSlot()
@@ -534,10 +536,14 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 	var decoded io.ReadCloser
 	var decodeErr error
 	encoding := response.Header.Get("Content-Encoding")
-	if (response.StatusCode < 200 || response.StatusCode >= 300) && hasDeferredFailureGzipDecoder(encoding) {
-		// 初始化 gzip 需要读取头，必须放到 slotReleasingBody 的 watchdog 中。
-		decoded = &lazyFailureDecodeBody{body: body, encoding: encoding}
-	} else {
+	var deferGzip bool
+	if streamBody || response.StatusCode < 200 || response.StatusCode >= 300 {
+		deferGzip, decodeErr = planResponseDecode(encoding, streamBody)
+	}
+	if deferGzip {
+		// gzip 初始化会读正文。流式首字截止和正文空闲监控都必须覆盖这次读取。
+		decoded = &lazyDecodeBody{body: body, encoding: encoding}
+	} else if decodeErr == nil {
 		decoded, decodeErr = DecodeUpstreamResponseBody(body, encoding)
 	}
 	if decodeErr != nil {
@@ -570,6 +576,7 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 		bodyIdleWatch = time.Duration(MaxInt64(1, watchMs)) * time.Millisecond
 	}
 	upstreamBody := newSlotReleasingBodyWithCancel(decoded, releaseSlot, requestCancel, bodyIdleWatch)
+	upstreamBody.pauseIdleBetweenReads = streamBody
 	upstreamBody.armIdleWatch()
 	return &GatewayUpstreamResponse{
 		status:       response.StatusCode,
@@ -603,71 +610,66 @@ type failedDecodeBody struct {
 
 func (b *failedDecodeBody) Read([]byte) (int, error) { return 0, b.err }
 
-// 非 2xx 的受支持编码链中包含 gzip 时，初始化会读上游字节；未知编码仍
-// 沿用原来的同步校验及错误出口。
-func hasDeferredFailureGzipDecoder(contentEncoding string) bool {
+// 成功流在读任何正文前按解码顺序检查整条链，避免外层 gzip 等待压缩头
+// 时遮住内层未知编码。失败响应的未知编码仍交给原同步解码路径。
+func planResponseDecode(contentEncoding string, streamBody bool) (bool, error) {
 	hasGzip := false
-	for _, encoding := range ParseContentEncodings(contentEncoding) {
-		switch encoding {
+	encodings := ParseContentEncodings(contentEncoding)
+	for i := len(encodings) - 1; i >= 0; i-- {
+		switch encodings[i] {
 		case "gzip", "x-gzip":
 			hasGzip = true
 		case "identity", "br", "deflate", "x-deflate":
 		default:
-			return false
+			if streamBody {
+				return false, unsupportedResponseEncoding(encodings[i])
+			}
+			return false, nil
 		}
 	}
-	return hasGzip
+	return hasGzip, nil
 }
 
-// lazyFailureDecodeBody 让解码初始化受外层正文空闲监控保护；即使尚未
-// Read，Close 也直接关闭原始响应体。锁不覆盖可能阻塞的初始化或网络关闭。
-type lazyFailureDecodeBody struct {
-	body        io.ReadCloser
-	encoding    string
-	mu          sync.Mutex
-	decoded     io.ReadCloser
-	decodeErr   error
-	initialized bool
-	closed      bool
+func unsupportedResponseEncoding(encoding string) error {
+	return &UnsupportedUpstreamResponseEncodingError{Message: "不支持的上游响应压缩编码: " + encoding}
 }
 
-func (b *lazyFailureDecodeBody) Read(p []byte) (int, error) {
+// lazyDecodeBody 在首次受监护的 Read 内初始化解码器。
+type lazyDecodeBody struct {
+	body      io.ReadCloser
+	encoding  string
+	mu        sync.Mutex
+	decoded   io.ReadCloser
+	decodeErr error
+	closed    bool
+}
+
+func (b *lazyDecodeBody) Read(p []byte) (int, error) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.closed {
-		b.mu.Unlock()
 		return 0, io.ErrClosedPipe
 	}
-	initialized := b.initialized
-	decoded, decodeErr := b.decoded, b.decodeErr
-	b.mu.Unlock()
-	if !initialized {
-		decoded, decodeErr = DecodeUpstreamResponseBody(b.body, b.encoding)
-		b.mu.Lock()
-		if b.closed {
-			b.mu.Unlock()
-			if decoded != nil {
-				_ = decoded.Close()
-			}
-			return 0, io.ErrClosedPipe
-		}
-		b.decoded, b.decodeErr, b.initialized = decoded, decodeErr, true
-		b.mu.Unlock()
+	if b.decoded == nil && b.decodeErr == nil {
+		b.decoded, b.decodeErr = DecodeUpstreamResponseBody(b.body, b.encoding)
 	}
-	if decodeErr != nil {
-		return 0, decodeErr
+	if b.decodeErr != nil {
+		return 0, b.decodeErr
 	}
-	return decoded.Read(p)
+	return b.decoded.Read(p)
 }
 
-func (b *lazyFailureDecodeBody) Close() error {
+func (b *lazyDecodeBody) Close() error {
+	// 先关闭原始 HTTP 正文，唤醒阻塞的初始化或 Read。解码器自身的
+	// Close 必须与 Read 串行，避免并发访问 gzip/flate 的读取状态。
+	err := b.body.Close()
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.closed = true
-	decoded := b.decoded
-	b.mu.Unlock()
-	if decoded != nil {
-		_ = decoded.Close()
+	if b.decoded != nil {
+		_ = b.decoded.Close()
 	}
-	return b.body.Close()
+	return err
 }
 
 // upstreamRequestState is the per-request mirror of the Node closure flags
@@ -675,6 +677,7 @@ func (b *lazyFailureDecodeBody) Close() error {
 type upstreamRequestState struct {
 	mu                   sync.Mutex
 	headerDone           bool
+	firstByteContinues   bool
 	timerErr             *upstreamTimerError
 	firstByte, totalTime func(won bool)
 }
@@ -703,22 +706,27 @@ func (s *upstreamRequestState) registerCutover(slot *func(bool), settle func(boo
 		s.mu.Unlock()
 		return
 	}
+	continued := slot == &s.firstByte && s.firstByteContinues
 	s.mu.Unlock()
-	settle(false)
+	settle(continued)
 }
 
 // 先在锁内确定最终返回的中止，再在锁外释放或交接预留。无需等待
 // 还在查询候选的决策回调，也不让释放期间的存储操作持有状态锁。
-func (s *upstreamRequestState) finishHeaderPhase(aborted bool) *upstreamTimerError {
+func (s *upstreamRequestState) finishHeaderPhase(aborted, streamBody bool) *upstreamTimerError {
 	s.mu.Lock()
 	s.headerDone = true
 	timer := s.timerErr
+	// 2xx 流只结束等头阶段，已在决策中的首字截止由正文接力。
+	// 失败、取消及总时间决策仍以本跳响应头为最终边界。
+	continued := !aborted && timer == nil && streamBody
+	s.firstByteContinues = continued
 	firstByte, totalTime := s.firstByte, s.totalTime
 	s.firstByte, s.totalTime = nil, nil
 	s.mu.Unlock()
 	won := !aborted && timer != nil && timer.locallyTerminated
 	if firstByte != nil {
-		firstByte(won && IsGatewayFirstByteTimeoutError(timer.err))
+		firstByte(continued || (won && IsGatewayFirstByteTimeoutError(timer.err)))
 	}
 	if totalTime != nil {
 		totalTime(won && IsNormalRouteTotalTimeTimeoutError(timer.err))
@@ -1144,9 +1152,7 @@ func DecodeUpstreamResponseBody(body io.ReadCloser, contentEncoding string) (io.
 			stream = io.NopCloser(flate.NewReader(stream))
 		default:
 			_ = body.Close()
-			return nil, &UnsupportedUpstreamResponseEncodingError{
-				Message: "不支持的上游响应压缩编码: " + encoding,
-			}
+			return nil, unsupportedResponseEncoding(encoding)
 		}
 	}
 	return stream, nil
@@ -1201,7 +1207,8 @@ type slotReleasingBody struct {
 
 	// idleTimeout is the per-Read idle budget (0 disables the watch; the
 	// caller derives it from TimeoutMs with the Node 120000 default).
-	idleTimeout time.Duration
+	idleTimeout           time.Duration
+	pauseIdleBetweenReads bool
 
 	mu          sync.Mutex
 	idleTimer   *time.Timer
@@ -1228,6 +1235,11 @@ func (b *slotReleasingBody) Read(p []byte) (int, error) {
 		b.cancelOnce()
 		b.releaseOnce()
 		return n, err
+	}
+	// 成功流读到数据后，pump 可能因下游回压停在交付当前块。只在下一次
+	// 进入 Read 时重启兜底计时，首段、挂起读和非流式语义不变。
+	if n > 0 && b.pauseIdleBetweenReads {
+		b.stopIdleWatch()
 	}
 	if err != nil && b.isIdleExpired() {
 		// 挂起的读被 idle watchdog 的 cancel 打断后，底层返回的是取消错误

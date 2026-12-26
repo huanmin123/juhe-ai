@@ -426,9 +426,43 @@ func IsOpenAIStreamContentType(contentType string) bool {
 	return responseMimeType(contentType) == "text/event-stream"
 }
 
+// ShouldHandleOpenAIUpstreamResponseAsStream 供传输层看门狗和响应管道共用。
+// 调用方先判 2xx，失败响应即使携带 SSE 头也走错误体读取。
+func ShouldHandleOpenAIUpstreamResponseAsStream(contentType string, streamRequest bool) bool {
+	if IsOpenAIStreamContentType(contentType) {
+		return true
+	}
+	return streamRequest && !IsOpenAIJsonResponseContentType(contentType) && !IsOpenAIBinaryResponseContentType(contentType)
+}
+
+func IsOpenAIJsonResponseContentType(contentType string) bool {
+	mimeType := responseMimeType(contentType)
+	return mimeType == "application/json" || strings.HasSuffix(mimeType, "+json")
+}
+
+func IsOpenAIBinaryResponseContentType(contentType string) bool {
+	mimeType := responseMimeType(contentType)
+	return mimeType == "application/octet-stream" ||
+		strings.HasPrefix(mimeType, "image/") ||
+		strings.HasPrefix(mimeType, "audio/") ||
+		strings.HasPrefix(mimeType, "video/") ||
+		binaryApplicationMimeTypes[mimeType]
+}
+
+var binaryApplicationMimeTypes = map[string]bool{
+	"application/pdf":              true,
+	"application/zip":              true,
+	"application/x-zip-compressed": true,
+	"application/gzip":             true,
+	"application/x-gzip":           true,
+	"application/x-tar":            true,
+	"application/x-7z-compressed":  true,
+}
+
 // responseMimeType mirrors responseMimeType: the lowercased part before ';'.
 func responseMimeType(contentType string) string {
-	return strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
+	part, _, _ := strings.Cut(contentType, ";")
+	return strings.ToLower(strings.TrimSpace(part))
 }
 
 // Gateway stream failure event constants mirror responses.ts.

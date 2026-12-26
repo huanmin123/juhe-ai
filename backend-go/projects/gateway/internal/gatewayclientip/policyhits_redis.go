@@ -79,8 +79,7 @@ type PolicyHitSinkStats struct {
 
 // RedisPolicyHitSinkConfig 是 Redis 登记面构造输入。
 type RedisPolicyHitSinkConfig struct {
-	// Client 是 Redis 客户端（调用方持有生命周期；应使用开启
-	// ContextTimeoutEnabled 的客户端，100ms 预算才能真实生效）。
+	// Client 由组合根通过 rediscfg.NewSingleAttemptClient 构造并持有。
 	Client goredis.UniversalClient
 	// RootNamespace 是根 namespace（键位经 IPPolicyHitsKey 合成 usagequeue
 	// 域，与 usage Stream 同域）。
@@ -94,8 +93,8 @@ type RedisPolicyHitSinkConfig struct {
 }
 
 // RedisPolicyHitSink 把黑名单命中以 Lua 原子登记进 Redis hash（设计 §6）。
-// statDate 经 60 秒快照时区源解析：命中路径预算只有 100ms，装不下逐次系统
-// 设置读；快照失败沿用最近成功值，首次成功前按 UTC。
+// statDate 经 60 秒快照时区源解析。预算内刷新失败沿用最近成功值，
+// 首次成功前按 UTC；预算耗尽时放弃本次登记。
 type RedisPolicyHitSink struct {
 	client   goredis.UniversalClient
 	key      string
@@ -133,13 +132,16 @@ func (s *RedisPolicyHitSink) RegisterPolicyHit(ctx context.Context, ipHash, poli
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	now := s.clock.Now().UTC()
-	hitAt := canonicalRFC3339(now)
-	field := ipHash + "|" + s.timezone.StatDate(ctx, now) + "|" + policyID
 	regCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usagewriter.UsageIPHitTimeout)
 	defer cancel()
-	registered, err := s.client.Eval(regCtx, registerPolicyHitScript, []string{s.key},
-		field, hitAt, usagewriter.UsageIPHitFieldCap, int(usagewriter.UsageIPHitTTL/time.Second)).Int()
+	now := s.clock.Now().UTC()
+	location, err := s.timezone.resolve(regCtx)
+	var registered int
+	if err == nil {
+		field := ipHash + "|" + now.In(location).Format("2006-01-02") + "|" + policyID
+		registered, err = s.client.Eval(regCtx, registerPolicyHitScript, []string{s.key},
+			field, canonicalRFC3339(now), usagewriter.UsageIPHitFieldCap, int(usagewriter.UsageIPHitTTL/time.Second)).Int()
+	}
 	if err != nil {
 		s.mu.Lock()
 		s.droppedFailures++
@@ -193,9 +195,7 @@ func (s *RedisPolicyHitSink) warn(dropped uint64, event, message string, fields 
 	s.logger.Warn(event, fields, message)
 }
 
-// snapshotTimezone 把逐次时区读包成 60 秒快照（设计 §6）：statDate 解析不
-// 占命中预算。失败沿用最近成功值（不扩大 TTL），首次成功前一律 UTC——与
-// ipstatsTimezone 的空设置回退一致。
+// snapshotTimezone 把逐次时区读包成 60 秒快照（设计 §6）。
 type snapshotTimezone struct {
 	source   ipstats.TimezoneSource
 	ttl      time.Duration
@@ -209,25 +209,25 @@ func newSnapshotTimezone(source ipstats.TimezoneSource, ttl time.Duration, now f
 	return &snapshotTimezone{source: source, ttl: ttl, now: now, location: time.UTC}
 }
 
-// StatDate 返回 at 在统计时区下的日界（2006-01-02）。
-func (s *snapshotTimezone) StatDate(ctx context.Context, at time.Time) string {
-	loc := s.resolve(ctx)
-	return at.In(loc).Format("2006-01-02")
-}
-
-// resolve 返回快照时区；过期时同步刷新（每 60s 至多一次读，读失败沿用旧值
-// 并把下次刷新推迟一个短周期，避免故障设置源被逐命中锤打）。
-func (s *snapshotTimezone) resolve(ctx context.Context) *time.Location {
+// resolve 在快照过期时同步刷新。超时不能把首次读取前的 UTC 当成有效快照，
+// 否则紧随其后的命中可能跨日误记。
+func (s *snapshotTimezone) resolve(ctx context.Context) (*time.Location, error) {
 	s.mu.Lock()
 	if s.now().Before(s.deadline) {
 		defer s.mu.Unlock()
-		return s.location
+		return s.location, ctx.Err()
 	}
 	s.mu.Unlock()
 	if s.source == nil {
-		return time.UTC
+		return time.UTC, ctx.Err()
 	}
 	value, err := s.source(ctx)
+	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		if err != nil {
+			return nil, err
+		}
+		return nil, ctx.Err()
+	}
 	if err != nil || value == "" {
 		// 刷新失败：沿用旧值，10s 后重试（短周期，故障期间最多每 10s 一次
 		// 设置读而非逐命中）。读取旧值必须在锁内（刷新失败分支并发时另有
@@ -236,7 +236,7 @@ func (s *snapshotTimezone) resolve(ctx context.Context) *time.Location {
 		s.deadline = s.now().Add(minDuration(s.ttl, 10*time.Second))
 		loc := s.location
 		s.mu.Unlock()
-		return loc
+		return loc, ctx.Err()
 	}
 	location, loadErr := time.LoadLocation(value)
 	if loadErr != nil {
@@ -246,13 +246,13 @@ func (s *snapshotTimezone) resolve(ctx context.Context) *time.Location {
 		s.deadline = s.now().Add(minDuration(s.ttl, 10*time.Second))
 		loc := s.location
 		s.mu.Unlock()
-		return loc
+		return loc, ctx.Err()
 	}
 	s.mu.Lock()
 	s.location = location
 	s.deadline = s.now().Add(s.ttl)
 	s.mu.Unlock()
-	return location
+	return location, ctx.Err()
 }
 
 func minDuration(a, b time.Duration) time.Duration {

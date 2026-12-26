@@ -566,32 +566,38 @@ type recoveryInput struct {
 
 // waitForRecoverableOpenAIGatewayCandidateAccounts mirrors
 // waitForRecoverableOpenAIGatewayCandidateAccounts.
-func (s *Service) waitForRecoverableOpenAIGatewayCandidateAccounts(input recoveryInput) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
+func (s *Service) waitForRecoverableOpenAIGatewayCandidateAccounts(ctx context.Context, input recoveryInput) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
 	requestedModel, _ := RequestModel(input.req)
 	requestedEndpointFamily := gatewayRequestEndpointFamily(input.req)
-	loadActiveAccounts := func() ([]gatewayruntimecache.OpenAIAccountSecret, error) {
+	loadActiveAccounts := func(ctx context.Context) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
 		return listFanoutOrSingleAccounts(input.fanoutGroupIDs, input.groupID, func(group string) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
-			return s.RuntimeCache.ListFreshOpenAIAccountsForGroupAsync(s.requestContext(), group, input.systemAccountID, gatewayruntimecache.CachedOpenAIAccountsForGroupOptions{
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return s.RuntimeCache.ListFreshOpenAIAccountsForGroupAsync(ctx, group, input.systemAccountID, gatewayruntimecache.CachedOpenAIAccountsForGroupOptions{
 				RequestedModel: requestedModel, RequestedEndpointFamily: requestedEndpointFamily,
 			})
 		})
 	}
 	windowMs := input.serverRetryBudget.RemainingMs(nil)
-	loadRecoverableAccounts := func() ([]gatewayruntimecache.OpenAIAccountSecret, error) {
+	loadRecoverableAccounts := func(ctx context.Context) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
 		return listFanoutOrSingleAccounts(input.fanoutGroupIDs, input.groupID, func(group string) ([]gatewayruntimecache.OpenAIAccountSecret, error) {
-			return s.RuntimeCache.ListRecoverableUnavailableOpenAIAccountsForGroupAsync(s.requestContext(), group, input.systemAccountID, gatewayruntimecache.CachedOpenAIAccountsForGroupOptions{
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return s.RuntimeCache.ListRecoverableUnavailableOpenAIAccountsForGroupAsync(ctx, group, input.systemAccountID, gatewayruntimecache.CachedOpenAIAccountsForGroupOptions{
 				RequestedModel: requestedModel, RequestedEndpointFamily: requestedEndpointFamily,
 			}, &windowMs)
 		})
 	}
-	activeAccounts, err := loadActiveAccounts()
+	activeAccounts, err := loadActiveAccounts(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if len(activeAccounts) > 0 {
 		return activeAccounts, nil
 	}
-	recoverableAccounts, err := loadRecoverableAccounts()
+	recoverableAccounts, err := loadRecoverableAccounts(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -601,21 +607,24 @@ func (s *Service) waitForRecoverableOpenAIGatewayCandidateAccounts(input recover
 	waitStartedAtMs := s.NowMs()
 	deadlineAtMs := input.serverRetryBudget.DeadlineAtMs(&waitStartedAtMs)
 	nextRetryAfterMs := func(ctx context.Context) (int64, bool) {
-		recoverable, loadErr := loadRecoverableAccounts()
+		recoverable, loadErr := loadRecoverableAccounts(ctx)
 		if loadErr != nil {
 			return 0, false
 		}
 		return nextRecoverableAccountRetryAfterMs(recoverable, s.NowMs())
 	}
 	refresh := func(ctx context.Context) error {
-		_, loadErr := loadActiveAccounts()
+		_, loadErr := loadActiveAccounts(ctx)
 		return loadErr
 	}
 	ready := func(ctx context.Context) bool {
-		accounts, loadErr := loadActiveAccounts()
+		accounts, loadErr := loadActiveAccounts(ctx)
 		return loadErr == nil && len(accounts) > 0
 	}
-	waitErr := s.Recoverable.WaitForRecoverableUnavailableState(s.requestContext(), RecoverableWaitInput{
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	waitErr := s.Recoverable.WaitForRecoverableUnavailableState(ctx, RecoverableWaitInput{
 		ScopeKey:                 recoverableCandidateScopeKey(input.systemAccountID, input.apiKeyID, input.groupID, requestedModel, requestedEndpointFamily),
 		Reason:                   "account_cooldown_recoverable",
 		Refresh:                  refresh,
@@ -631,6 +640,9 @@ func (s *Service) waitForRecoverableOpenAIGatewayCandidateAccounts(input recover
 	})
 	// finally: pauseNoAvailableWait
 	input.serverRetryBudget.PauseNoAvailableWait(nil)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if waitErr != nil {
 		if errors.Is(waitErr, context.Canceled) || errors.Is(waitErr, context.DeadlineExceeded) {
 			return []gatewayruntimecache.OpenAIAccountSecret{}, nil
@@ -638,7 +650,7 @@ func (s *Service) waitForRecoverableOpenAIGatewayCandidateAccounts(input recover
 		return nil, waitErr
 	}
 	// The final state snapshot comes from the last refresh.
-	finalAccounts, err := loadActiveAccounts()
+	finalAccounts, err := loadActiveAccounts(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -35,9 +35,11 @@ type streamPipe struct {
 	responseInspectionParserSkipLogged bool
 	firstTokenMs                       *int64
 	firstByteDeadlineObserved          bool
+	firstByteDecision                  <-chan streamFirstByteDeadlineReadDecision
 	pendingReadDecision                *streamFirstByteDeadlineReadDecision
 	waitingForFirstChunk               bool
 	lastUpstreamActivityAt             int64
+	downstreamWriteSinceReadMs         int64
 	lastSseEventActivityAt             *int64
 	lastSseEventCount                  int
 	upstreamChunkReceived              bool
@@ -181,6 +183,11 @@ func (p *streamPipe) run() (StreamPipeResult, error) {
 
 	result, loopErr := p.loop()
 	if loopErr != nil {
+		// 已占到目标槽的速度切号由链面接管，不产生协议失败或账户处罚。
+		if timeout := asFirstByteTimeout(loopErr); timeout != nil && timeout.Source == "configured_deadline" &&
+			p.options.OnFirstByteDeadlineSuperseded != nil && p.waitingForFirstOutputStatus() && !p.signalAborted() {
+			return StreamPipeResult{}, timeout
+		}
 		return p.handlePipeError(loopErr)
 	}
 	if result != nil {
@@ -195,6 +202,10 @@ func (p *streamPipe) run() (StreamPipeResult, error) {
 func (p *streamPipe) loop() (*StreamPipeResult, error) {
 	var latestInspection gatewayproto.StreamInspection
 	for {
+		// 同步写期间已取消时，不让下一块就绪数据抢在取消之前写出。
+		if p.signalAborted() {
+			return nil, &UpstreamRequestAbortedError{Message: ErrUpstreamRequestAbortedMessage, UpstreamRequestStarted: true}
+		}
 		if p.clientClosed || p.downstream.DestroyedNow() {
 			return nil, errors.New("客户端连接已断开")
 		}
@@ -221,6 +232,7 @@ func (p *streamPipe) loop() (*StreamPipeResult, error) {
 		p.upstreamChunkReceived = true
 		p.waitingForFirstChunk = false
 		p.lastUpstreamActivityAt = p.nowMs()
+		p.downstreamWriteSinceReadMs = 0
 		if !p.bodyCaptureOmitted {
 			p.upstreamCapture.Push(buffer)
 		}
@@ -251,7 +263,9 @@ func (p *streamPipe) loop() (*StreamPipeResult, error) {
 			latestInspection = p.inspector.Snapshot()
 		}
 		if len(interceptResult.Chunks) == 0 && interceptResult.Intercepted == nil {
-			p.settleStreamFirstByteDeadlineReadDecision(false)
+			if err := p.settleStreamFirstByteDeadlineReadDecision(false); err != nil {
+				return nil, err
+			}
 		}
 		if returnResult, err, handled := p.handleInterceptedBeforeWrite(interceptResult.Intercepted, latestInspection, false); handled {
 			return returnResult, err
@@ -281,6 +295,9 @@ func (p *streamPipe) loop() (*StreamPipeResult, error) {
 			p.inspector.PushChunk(outbound)
 			latestInspection = p.publishInspection(p.inspector.Snapshot())
 			p.updateStreamInspectionProgress(latestInspection)
+			if p.firstByteDecision != nil && (p.semanticResultReceived || p.streamParserSkipped) {
+				p.supersedeFirstByteDecision()
+			}
 			// 受限重放窗口开启点（设计 §3.1）：首个语义输出已识别、仍处提交前
 			// 缓冲时置位窗口，此后语义 chunk 只进缓冲不写下游，直至窗口关闭。
 			p.maybeOpenReplayWindow(latestInspection)
@@ -300,13 +317,8 @@ func (p *streamPipe) loop() (*StreamPipeResult, error) {
 				value := p.lastUpstreamActivityAt
 				p.lastSseEventActivityAt = &value
 			}
-			if len(downstreamChunk) == 0 && len(outbound) > 0 {
-				// 整片为被剥除的 usage-only 帧：inspector 已消费计量（上方
-				// PushChunk 原始分片），下游零写入、不进预提交缓冲。
-				continue
-			}
 			if p.pendingReadDecision != nil {
-				semanticResultInRead := streamSemanticResultReceived(latestInspection) || p.preCommitSseEvidence.DataPayloadStarted
+				semanticResultInRead := streamSemanticResultReceived(latestInspection) || latestInspection.Skipped
 				lastOutboundInRead := outboundIndex == len(interceptResult.Chunks)-1
 				if semanticResultInRead || lastOutboundInRead {
 					if err := p.settleStreamFirstByteDeadlineReadDecision(semanticResultInRead); err != nil {
@@ -316,6 +328,9 @@ func (p *streamPipe) loop() (*StreamPipeResult, error) {
 					// Keep all transformed fragments from the same raw read
 					// private until we know whether that read contains a
 					// semantic result.
+					if len(downstreamChunk) == 0 {
+						continue
+					}
 					if p.canKeepPreCommitBuffered(latestInspection, downstreamChunk) {
 						p.appendPreCommitChunk(downstreamChunk)
 					} else if p.shouldRejectOversizedUncommittedSseFraming(latestInspection, downstreamChunk) {
@@ -327,6 +342,10 @@ func (p *streamPipe) loop() (*StreamPipeResult, error) {
 					}
 					continue
 				}
+			}
+			if len(downstreamChunk) == 0 && len(outbound) > 0 {
+				// 剥除的 usage-only 帧已计量且参与截止裁决，不写入下游。
+				continue
 			}
 			if p.canKeepPreCommitBuffered(latestInspection, downstreamChunk) {
 				p.appendPreCommitChunk(downstreamChunk)
