@@ -161,53 +161,71 @@ func (r *RedisAccountConcurrency) slotTimeArg(now int64) string {
 
 // LoadAccountCurrentConcurrencyByID implements AccountConcurrencySource.
 func (r *RedisAccountConcurrency) LoadAccountCurrentConcurrencyByID(ctx context.Context, accountIDs []string) (map[string]int, error) {
-	if len(accountIDs) == 0 {
-		return map[string]int{}, nil
-	}
-	result := make(map[string]int, len(accountIDs))
-	for _, id := range accountIDs {
-		if strings.TrimSpace(id) == "" {
-			continue
-		}
-		concurrency, err := r.countSlots(ctx, id, "")
-		if err != nil {
-			return nil, err
-		}
-		result[id] = concurrency
-	}
-	return result, nil
+	return r.LoadAccountCurrentConcurrencyByLane(ctx, accountIDs, "")
 }
 
 // LoadAccountCurrentConcurrencyByLane implements AccountConcurrencySource.
 func (r *RedisAccountConcurrency) LoadAccountCurrentConcurrencyByLane(ctx context.Context, accountIDs []string, lane string) (map[string]int, error) {
-	if len(accountIDs) == 0 {
-		return map[string]int{}, nil
-	}
+	// 沿用同包候选避让查询的批大小。每个身份仍由单键脚本按执行时钟清过期槽，
+	// 不跨轮复用读数；同一身份重复出现时仍取本轮最后一次结果。
+	const batchSize = 64
 	result := make(map[string]int, len(accountIDs))
-	for _, id := range accountIDs {
-		if strings.TrimSpace(id) == "" {
-			continue
+	for len(accountIDs) > 0 {
+		var ids [batchSize]string
+		n := 0
+		for n < batchSize && len(accountIDs) > 0 {
+			id := accountIDs[0]
+			accountIDs = accountIDs[1:]
+			if strings.TrimSpace(id) != "" {
+				ids[n] = id
+				n++
+			}
 		}
-		concurrency, err := r.countSlots(ctx, id, lane)
-		if err != nil {
+		if n == 0 {
+			break
+		}
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		result[id] = concurrency
+		if n == 1 {
+			count, err := r.countSlots(ctx, ids[0], lane)
+			if err != nil {
+				return nil, err
+			}
+			result[ids[0]] = count
+			continue
+		}
+		pipe := r.client.Pipeline()
+		var counts [batchSize]*redis.Cmd
+		for i, id := range ids[:n] {
+			counts[i] = r.slotCountCommand(ctx, pipe, id, lane)
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
+			return nil, err
+		}
+		for i, cmd := range counts[:n] {
+			count, err := cmd.Int64()
+			if err != nil {
+				return nil, err
+			}
+			result[ids[i]] = int(count)
+		}
 	}
 	return result, nil
 }
 
 // countSlots 清理过期槽后返回集合大小（lane 为空 = 账户总量）。
 func (r *RedisAccountConcurrency) countSlots(ctx context.Context, accountID string, lane string) (int, error) {
+	count, err := r.slotCountCommand(ctx, r.client, accountID, lane).Int64()
+	return int(count), err
+}
+
+func (r *RedisAccountConcurrency) slotCountCommand(ctx context.Context, client redis.Cmdable, accountID, lane string) *redis.Cmd {
 	key := r.slotsKey(accountID)
 	if strings.TrimSpace(lane) != "" {
 		key = r.laneSlotsKey(accountID, lane)
 	}
-	raw, err := r.client.Eval(ctx, redisAccountConcurrencyCountScript, []string{key}, r.slotTimeArg(r.clock())).Result()
-	if err != nil {
-		return 0, err
-	}
-	return replyInt(raw), nil
+	return client.Eval(ctx, redisAccountConcurrencyCountScript, []string{key}, r.slotTimeArg(r.clock()))
 }
 
 // CurrentAccountConcurrency implements AccountConcurrencySource.

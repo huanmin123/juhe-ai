@@ -242,7 +242,7 @@ func (s *APIKeyQuotaService) CheckAPIKeyQuota(ctx context.Context, apiKey APIKey
 	if !allowed {
 		decision.Message = APIKeyQuotaExceededMessage
 	}
-	s.setCacheEntry(apiKey.ID, cacheKey, newCachedDecision(decision, s.nowMs()), false)
+	s.setCacheEntry(apiKey.ID, cacheKey, newCachedDecision(decision, s.nowMs()))
 	return decision, nil
 }
 
@@ -284,10 +284,25 @@ func (s *APIKeyQuotaService) CheckAPIKeyQuotaExactAsync(ctx context.Context, api
 			return Decision{}, err
 		}
 	}
-	stats, err := s.requireStats()
-	if err != nil {
+	// 直调精确检查必须装配统计库。普通预检的无限额和缓存命中路径不依赖它。
+	if _, err := s.requireStats(); err != nil {
 		return Decision{}, err
 	}
+	return s.checkAPIKeyQuotaCached(ctx, apiKey, now, false)
+}
+
+// CheckAPIKeyQuotaAsync mirrors checkGatewayApiKeyQuotaAsync.
+func (s *APIKeyQuotaService) CheckAPIKeyQuotaAsync(ctx context.Context, apiKey APIKeyRow) (Decision, error) {
+	syncInvalidations := s.modes.RedisRuntimeState && s.syncer != nil
+	if syncInvalidations {
+		if err := s.syncer.SyncGatewayCacheInvalidations(ctx); err != nil {
+			return Decision{}, err
+		}
+	}
+	return s.checkAPIKeyQuotaCached(ctx, apiKey, s.now(), syncInvalidations || !s.modes.RedisCache)
+}
+
+func (s *APIKeyQuotaService) checkAPIKeyQuotaCached(ctx context.Context, apiKey APIKeyRow, now time.Time, recheckOnMiss bool) (Decision, error) {
 	limits, err := ParseRequestQuotaLimitsJSON(apiKey.QuotaLimitsJSON)
 	if err != nil {
 		return Decision{}, err
@@ -300,16 +315,20 @@ func (s *APIKeyQuotaService) CheckAPIKeyQuotaExactAsync(ctx context.Context, api
 	if err != nil {
 		return Decision{}, err
 	}
-	if !s.modes.RedisCache {
-		if cached, ok := s.memory.get(cacheKey); ok {
-			return cached.decision(), nil
-		}
-	}
-	if sharedCached, ok, err := s.sharedCacheGet(ctx, cacheKey); err != nil {
+	cached, version, found, err := s.cachedDecision(ctx, cacheKey, !recheckOnMiss && s.stats != nil)
+	if err != nil {
 		return Decision{}, err
-	} else if ok {
-		s.setCacheEntry(apiKey.ID, cacheKey, sharedCached, true)
-		return sharedCached.decision(), nil
+	}
+	if found {
+		return cached.decision(), nil
+	}
+	// 保留内存路径与精确检查前的失效同步，后者可能切换版本，必须重新读取。
+	if recheckOnMiss {
+		return s.CheckAPIKeyQuotaExactAsync(ctx, apiKey, now)
+	}
+	stats, err := s.requireStats()
+	if err != nil {
+		return Decision{}, err
 	}
 	location, err := s.tz.StatsTimezone(ctx)
 	if err != nil {
@@ -329,67 +348,26 @@ func (s *APIKeyQuotaService) CheckAPIKeyQuotaExactAsync(ctx context.Context, api
 	if !allowed {
 		decision.Message = APIKeyQuotaExceededMessage
 	}
-	if err := s.setCacheEntryAsync(ctx, apiKey.ID, cacheKey, newCachedDecision(decision, s.nowMs())); err != nil {
+	if err := s.setCacheEntryAsync(ctx, apiKey.ID, cacheKey, newCachedDecision(decision, s.nowMs()), version); err != nil {
 		return Decision{}, err
 	}
 	return decision, nil
 }
 
-// CheckAPIKeyQuotaAsync mirrors checkGatewayApiKeyQuotaAsync — the full
-// driver/role decision tree.
-func (s *APIKeyQuotaService) CheckAPIKeyQuotaAsync(ctx context.Context, apiKey APIKeyRow) (Decision, error) {
-	if s.modes.RedisRuntimeState && s.syncer != nil {
-		if err := s.syncer.SyncGatewayCacheInvalidations(ctx); err != nil {
-			return Decision{}, err
-		}
-	}
-	now := s.now()
-	limits, err := ParseRequestQuotaLimitsJSON(apiKey.QuotaLimitsJSON)
-	if err != nil {
-		return Decision{}, err
-	}
-	if !HasEnabledRequestQuotaLimit(limits) {
-		return AllowedDecision(), nil
-	}
-	hourly, hasHourly := apiKeyHourly(limits)
-	cacheKey, err := s.apiKeyQuotaCacheKey(ctx, apiKey, now, hourly, hasHourly)
-	if err != nil {
-		return Decision{}, err
-	}
+// cachedDecision 只为需要回填的 Redis 查询建立版本，其他缓存沿用原读写接口。
+func (s *APIKeyQuotaService) cachedDecision(ctx context.Context, cacheKey string, forFill bool) (CachedDecision, string, bool, error) {
 	if !s.modes.RedisCache {
-		if cached, ok := s.memory.get(cacheKey); ok {
-			return cached.decision(), nil
-		}
+		entry, found := s.memory.get(cacheKey)
+		return entry, "", found, nil
 	}
-	if sharedCached, ok, err := s.sharedCacheGet(ctx, cacheKey); err != nil {
-		return Decision{}, err
-	} else if ok {
-		s.setCacheEntry(apiKey.ID, cacheKey, sharedCached, true)
-		return sharedCached.decision(), nil
-	}
-
-	var decision Decision
-	decision, err = s.CheckAPIKeyQuotaExactAsync(ctx, apiKey, now)
-	if err != nil {
-		return Decision{}, err
-	}
-	if err := s.setCacheEntryAsync(ctx, apiKey.ID, cacheKey, newCachedDecision(decision, s.nowMs())); err != nil {
-		return Decision{}, err
-	}
-	return decision, nil
-}
-
-// sharedCacheGet mirrors getApiKeyQuotaSharedCacheEntry (redis only).
-func (s *APIKeyQuotaService) sharedCacheGet(ctx context.Context, cacheKey string) (CachedDecision, bool, error) {
-	if !s.modes.RedisCache {
-		return CachedDecision{}, false, nil
-	}
+	key := sharedCacheKey(cacheKey)
 	var entry CachedDecision
-	found, err := s.shared.Get(ctx, sharedCacheKey(cacheKey), &entry)
-	if err != nil || !found {
-		return CachedDecision{}, false, err
+	if cache, ok := s.shared.(*RedisSharedCache); ok && forFill {
+		version, found, err := cache.getVersioned(ctx, key, &entry, true)
+		return entry, version, found, err
 	}
-	return entry, true, nil
+	found, err := s.shared.Get(ctx, key, &entry)
+	return entry, "", found, err
 }
 
 // setCacheEntry mirrors setApiKeyQuotaCacheEntry: redis keeps only the shared
@@ -397,29 +375,27 @@ func (s *APIKeyQuotaService) sharedCacheGet(ctx context.Context, cacheKey string
 // Node fires the redis shared write without awaiting (void); the Go port
 // performs it best-effort with a 3s deadline and surfaces failures through
 // the log hook.
-func (s *APIKeyQuotaService) setCacheEntry(apiKeyID, cacheKey string, entry CachedDecision, skipShared bool) {
+func (s *APIKeyQuotaService) setCacheEntry(apiKeyID, cacheKey string, entry CachedDecision) {
 	if s.modes.RedisCache {
-		if !skipShared {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			if err := s.shared.Set(ctx, sharedCacheKey(cacheKey), entry, apiKeyQuotaCacheTTL); err != nil {
-				s.log("api_key_quota_shared_cache_set_failed", map[string]any{"error": err.Error()},
-					"API Key 额度 Redis shared cache 写入失败")
-			}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := s.shared.Set(ctx, sharedCacheKey(cacheKey), entry, apiKeyQuotaCacheTTL); err != nil {
+			s.log("api_key_quota_shared_cache_set_failed", map[string]any{"error": err.Error()},
+				"API Key 额度 Redis shared cache 写入失败")
 		}
 		return
 	}
 	s.memory.set(apiKeyID, cacheKey, entry)
 }
 
-// setCacheEntryAsync mirrors setApiKeyQuotaCacheEntryAsync: await the shared
-// write, then refresh the local entry without re-writing shared.
-func (s *APIKeyQuotaService) setCacheEntryAsync(ctx context.Context, apiKeyID, cacheKey string, entry CachedDecision) error {
+// 异步入口等待唯一一次回填，失败直接交给调用方。
+func (s *APIKeyQuotaService) setCacheEntryAsync(ctx context.Context, apiKeyID, cacheKey string, entry CachedDecision, version string) error {
 	if s.modes.RedisCache {
-		if err := s.shared.Set(ctx, sharedCacheKey(cacheKey), entry, apiKeyQuotaCacheTTL); err != nil {
-			return err
+		key := sharedCacheKey(cacheKey)
+		if cache, ok := s.shared.(*RedisSharedCache); ok {
+			return cache.setVersioned(ctx, key, entry, apiKeyQuotaCacheTTL, version)
 		}
-		return nil
+		return s.shared.Set(ctx, key, entry, apiKeyQuotaCacheTTL)
 	}
 	s.memory.set(apiKeyID, cacheKey, entry)
 	return nil

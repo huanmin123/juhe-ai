@@ -467,6 +467,31 @@ func TestSharedModeGroupAccessStaleWhileRevalidate(t *testing.T) {
 // runtime: 首载 / 命中 / 失效后重载 / 快照一致性 / 异常路径不缓存毒化
 // ---------------------------------------------------------------------------
 
+func TestDispatchOverlayOwnsAccounts(t *testing.T) {
+	models := newFakeModels()
+	svc := newTestService(t, models, newManualClock(), nil)
+	account := testAccount("a1", "sys")
+	account.SupportedModels = []string{"m1"}
+	account.Credentials = map[string]any{"apiKey": "fixture"}
+	source := GatewayRuntime{Accounts: []OpenAIAccountSecret{account}, Settings: models.settings}
+	for _, concurrent := range []int{2, 3} {
+		models.concurrency["a1"] = concurrent
+		got, err := svc.cloneGatewayRuntimeForDispatchAsync(t.Context(), source)
+		if err != nil || len(got.Accounts) != 1 {
+			t.Fatalf("dispatch count=%d err=%v", len(got.Accounts), err)
+		}
+		a := &got.Accounts[0]
+		if a.CurrentConcurrency == nil || *a.CurrentConcurrency != concurrent || a.SupportedModels[0] != "m1" || a.Credentials["apiKey"] != "fixture" {
+			t.Fatal("dispatch reused a previous overlay or lost the live count")
+		}
+		a.SupportedModels[0] = "changed"
+		a.Credentials["apiKey"] = "changed"
+	}
+	if source.Accounts[0].CurrentConcurrency != nil {
+		t.Fatal("dispatch mutated static concurrency")
+	}
+}
+
 func TestRuntimeFirstLoadFreshHitAndStaleRefresh(t *testing.T) {
 	models := newFakeModels()
 	models.runtimes["sk-test"] = staticRuntime(t, models, testAPIKeyRow("key_1", "normal", "g1"),

@@ -258,10 +258,42 @@ func (s *chainAccountLocks) FindStateAsync(ctx context.Context, accountID string
 
 func (s *chainAccountLocks) ListStatesAsync(ctx context.Context, accountIDs []string) (map[string]gatewaydispatch.AccountLockStateView, error) {
 	nowMs := s.now().UnixMilli()
-	states := make(map[string]gatewaydispatch.AccountLockStateView, len(accountIDs))
-	for _, accountID := range accountIDs {
-		id := strings.TrimSpace(accountID)
-		if id == "" {
+	ids := uniqueNonEmpty(accountIDs)
+	states := make(map[string]gatewaydispatch.AccountLockStateView, len(ids))
+	if len(ids) == 0 {
+		return states, nil
+	}
+	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT account_id, enabled, lock_state, incident_id, deadline_at, generation
+		FROM `+s.table("account_lock_states")+` WHERE account_id = ANY(?::text[])`), ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var dead map[string]bool
+	for rows.Next() {
+		var row chainAccountLockRow
+		if err := rows.Scan(&row.accountID, &row.enabled, &row.lockState, &row.incidentID, &row.deadlineAt, &row.generation); err != nil {
+			return nil, err
+		}
+		if row.enabled == 1 && row.lockState == "DEAD_CONFIRMED" {
+			if dead == nil {
+				dead = make(map[string]bool)
+			}
+			dead[row.accountID] = true
+			continue
+		}
+		states[row.accountID] = *s.viewOf(&row, nowMs)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(dead) == 0 {
+		return states, nil
+	}
+	// 批读游标已耗尽并释放连接。按原顺序重新读取特殊行，沿用 findState
+	// 的账户恢复检查、代次 CAS 和竞争重试，不拿批读的旧代次直接写回。
+	for _, id := range ids {
+		if !dead[id] {
 			continue
 		}
 		row, err := s.findState(ctx, id)

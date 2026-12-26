@@ -826,7 +826,7 @@ func TestW1XResolveChainAccountAccessArms(t *testing.T) {
 	if err != nil || access == nil || access.accountAccessType != chainAccountAccessOwner {
 		t.Fatalf("owner 直通 = (%+v, %v)", access, err)
 	}
-	groupOwned := &chainCandidateRow{ID: "acc-4", SystemAccountID: "sys_owner"}
+	groupOwned := &chainCandidateRow{ID: "acc-4", SystemAccountID: "sys_owner", GroupID: sql.NullString{String: "w1x-grp", Valid: true}}
 	access, err = fixture.resolveChainAccountAccess(ctx, groupOwned, "sys_other", authorizedAccess, "", nil)
 	if err != nil || access == nil || access.accountAccessType != chainAccountAccessGroupAuthorized {
 		t.Fatalf("授权组回退 = (%+v, %v)", access, err)

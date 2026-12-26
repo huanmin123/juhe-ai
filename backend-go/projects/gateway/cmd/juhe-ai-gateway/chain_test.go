@@ -23,8 +23,8 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/sqldialect"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
@@ -64,6 +64,11 @@ type chainFixture struct {
 // 同款惯例。原 SQLite 文件夹具随存储形态退役重钉 PG）。
 func newChainFixturePGDatabase(t *testing.T) *sql.DB {
 	t.Helper()
+	return newChainFixturePGDatabaseTraced(t, nil)
+}
+
+func newChainFixturePGDatabaseTraced(t *testing.T, tracer pgx.QueryTracer) *sql.DB {
+	t.Helper()
 	testDB := pgtestkit.NewTestDatabase(t)
 	if _, err := testDB.DB.Exec(`CREATE SCHEMA IF NOT EXISTS juhe_business; CREATE SCHEMA IF NOT EXISTS juhe_stats`); err != nil {
 		t.Fatalf("create fixture schemas: %v", err)
@@ -72,7 +77,17 @@ func newChainFixturePGDatabase(t *testing.T) *sql.DB {
 	// 生产 PG 路径经 sqldialect driver 兜底改写 `?`→$n（D3 非目标）；夹具
 	// 直连生产业务库 SQL 的测试面必须同构改写，否则裸 `?` 查询在普通 pgx
 	// 句柄上以 42601 失败（如 media 水合/账户行族）。
-	pool, err := sqldialect.OpenDB(stdlib.GetDefaultDriver(), testDB.DSN+"&search_path=juhe_business,juhe_stats")
+	dsn := testDB.DSN + "&search_path=juhe_business,juhe_stats"
+	if tracer != nil {
+		cfg, err := pgx.ParseConfig(dsn)
+		if err != nil {
+			t.Fatal("invalid fixture DSN")
+		}
+		cfg.Tracer = tracer
+		dsn = stdlib.RegisterConnConfig(cfg)
+		t.Cleanup(func() { stdlib.UnregisterConnConfig(dsn) })
+	}
+	pool, err := sqldialect.OpenDB(stdlib.GetDefaultDriver(), dsn)
 	if err != nil {
 		t.Fatalf("open fixture pool: %v", err)
 	}
@@ -101,7 +116,11 @@ func fixtureBind(query string) string {
 
 func newChainFixture(t *testing.T) *chainFixture {
 	t.Helper()
-	db := newChainFixturePGDatabase(t)
+	return newChainFixtureWithStorage(t, newChainFixturePGDatabase(t), 20, gatewayclientipMemoryConcurrency(), nil)
+}
+
+func newChainFixtureWithStorage(t *testing.T, db *sql.DB, limit int, concurrency gatewayruntimecache.ConcurrencySource, shared gatewayruntimecache.SharedCacheFactory) *chainFixture {
+	t.Helper()
 	statsDB := db
 	seedChainBusinessSchema(t, db)
 	seedChainStatsSchema(t, statsDB)
@@ -124,7 +143,7 @@ func newChainFixture(t *testing.T) *chainFixture {
 	if err != nil {
 		t.Fatalf("create sql read models: %v", err)
 	}
-	selector, err := newChainAccountsSelectorWithStats(db, statsDB, "chain-test-secret", time.Now, 20)
+	selector, err := newChainAccountsSelectorWithStats(db, statsDB, "chain-test-secret", time.Now, limit)
 	if err != nil {
 		t.Fatalf("create selector: %v", err)
 	}
@@ -135,14 +154,14 @@ func newChainFixture(t *testing.T) *chainFixture {
 		t.Fatalf("create catalog source: %v", err)
 	}
 	models.SetCatalogSource(catalogSource)
-	models.SetConcurrencySource(gatewayclientip.NewMemoryAccountConcurrency(nil))
+	models.SetConcurrencySource(concurrency)
 	// /v1/models 账户并集装载器（chain_gatewaykeymodels.go）：夹具与生产
 	// chain_runtime.go 同样接 Union，使全链 /v1/models 用例走真实聚合。
 	unionLoader, err := newChainGroupModelUnionLoader(selector)
 	if err != nil {
 		t.Fatalf("create union loader: %v", err)
 	}
-	cache, err := gatewayruntimecache.New(models, gatewayruntimecache.Options{Clock: gatewayruntimecache.SystemClock(), Union: unionLoader})
+	cache, err := gatewayruntimecache.New(models, gatewayruntimecache.Options{Clock: gatewayruntimecache.SystemClock(), Union: unionLoader, Shared: shared, RequireShared: shared != nil})
 	if err != nil {
 		t.Fatalf("create runtime cache: %v", err)
 	}

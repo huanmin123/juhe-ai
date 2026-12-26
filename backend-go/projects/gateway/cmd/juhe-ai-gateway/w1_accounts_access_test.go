@@ -149,7 +149,7 @@ func TestW1ResolveChainAccountAccessArms(t *testing.T) {
 		t.Fatalf("owner access = %+v, %v", access, err)
 	}
 	// authorized 组 + owner 匹配：group_authorized。
-	foreign := &chainCandidateRow{ID: "acc_3", SystemAccountID: "sys_owner"}
+	foreign := &chainCandidateRow{ID: "acc_3", SystemAccountID: "sys_owner", GroupID: sql.NullString{String: "group_main", Valid: true}}
 	access, err = selector.resolveChainAccountAccess(ctx, foreign, "sys_caller", groupAccessAuthorized, "", nil)
 	if err != nil || access == nil || access.accountAccessType != chainAccountAccessGroupAuthorized {
 		t.Fatalf("group authorized = %+v, %v", access, err)

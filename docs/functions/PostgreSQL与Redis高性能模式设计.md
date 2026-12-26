@@ -142,6 +142,8 @@ juhe-ai:{<namespace>:<域>}:{driver}:{cache-name}:v{version}:{scope}:{key}
 - `circuit` / `keymodel` / `hotquality` 三个域含全局索引与多键原子 Lua，必须单 slot；这是已知容量边界，热点域只能垂直扩容。
 - 跨进程同键必须逐域对齐：gateway 的 normal-route 延迟降级/恢复探针写 `proxyhealth`，jobs 的速度优先恢复读取器必须用 `proxyhealth`（不能再用 `speedfirst`）；gateway 的 policy avoidance 写 `keymodel`，jobs 列表可用性投影读取避让态必须用 `keymodel`，而恢复探针状态仍读 `proxyhealth`。一个读取器不能把两类键合并到同一 namespace，否则会静默读空、把避让账户标成可用。
 - 缓存失效优先递增 domain version，实现常量成本失效，不做全库 `SCAN + DEL`。
+- 网关调度按轮读取账户总并发或车道并发。同一轮多个身份用 pipeline 分批发送独立的单键脚本，各自按 Redis 执行时间清理到期槽并计数。任一批失败时向调用方返回错误，不能把缺失结果解释为空闲。不同轮次重新读取，派发时仍原子校验并占槽。
+- API Key 金额额度未启用时跳过决策缓存。异步预检在同一失效同步点只查一次缓存，未命中后按原版本回填一次，保留 5 秒有效期与索引淘汰。并发回填用 `SET NX`，后到者不覆盖或续期已写入的结果。失效切换版本后，旧请求的回填对新版本不可见。在途额度预留独立执行。
 - 所有 Redis cache / state key 必须有 TTL；确需长期保留的运行态要先证明不是持久业务事实。统计域例外（[D-142](../decisions/D-142-统计链路Redis流化解耦.md)）：usage Stream 键由 `MAXLEN` 与容量熔断封顶、不设 TTL；first-seen 登记 hash（TTL 2 小时，写操作页续键）与 ip 命中登记 hash（TTL 48 小时，活跃续期）带 TTL。
 - Redis payload 使用 JSON，并带 `schemaVersion`；结构变化时递增 cache domain version。
 - API Key 明文、代理密码、完整请求 / 响应 payload、审计正文和可能造成越权的权限中间结果不得进入通用 Redis cache。

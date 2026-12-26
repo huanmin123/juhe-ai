@@ -548,13 +548,28 @@ func (s *chainAccountsSelector) assembleOpenAIAccountsForGroupResult(ctx context
 		return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
 	}
 
-	// Eligibility: schedulable access + availability gates + binding match.
+	// 一次装载的调用方、分组授权和有效来源固定。只有组主自有账户共享本次
+	// 实时复核结果（包括拒绝）；实例、其他属主及下一次装载仍独立判断。
+	var checkedGroupID string
+	var groupMemberAccess *chainAccountAccess
 	eligible := make([]chainEligibleRow, 0, len(groupAccountRows))
 	for index := range groupAccountRows {
 		row := &groupAccountRows[index]
-		access, err := s.resolveChainAccountAccess(ctx, row, systemAccountID, groupAccess, row.AccountAuthorizationID.String, authorizations)
-		if err != nil {
-			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
+		groupMember := groupAccess.GroupAccessType == gatewayruntimecache.GroupAccessTypeAuthorized &&
+			row.SystemAccountID == groupAccess.GroupOwnerSystemAccountID && row.SystemAccountID != systemAccountID &&
+			strings.TrimSpace(row.AuthorizationInstanceAuthorizationID.String) == "" && !row.isAuthorizationInstance()
+		if groupMember && (!row.GroupID.Valid || row.GroupID.String == "") {
+			continue
+		}
+		access := groupMemberAccess
+		if !groupMember || checkedGroupID != row.GroupID.String {
+			access, err = s.resolveChainAccountAccess(ctx, row, systemAccountID, groupAccess, row.AccountAuthorizationID.String, authorizations)
+			if err != nil {
+				return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
+			}
+			if groupMember {
+				checkedGroupID, groupMemberAccess = row.GroupID.String, access
+			}
 		}
 		if access == nil {
 			continue
@@ -628,11 +643,7 @@ func (s *chainAccountsSelector) assembleOpenAIAccountsForGroupResult(ctx context
 		if err != nil {
 			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
 		}
-		connectionModes, err := s.loadConnectionEndpointModesByAccountIds(ctx, resourceIDs)
-		if err != nil {
-			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
-		}
-		protocolConnections, err := s.loadProtocolConnectionsByAccountIds(ctx, resourceIDs)
+		connectionModes, protocolConnections, err := s.loadConnectionEndpointModesByAccountIds(ctx, resourceIDs)
 		if err != nil {
 			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
 		}
@@ -1299,19 +1310,9 @@ func (s *chainAccountsSelector) resolveGroupAccess(ctx context.Context, groupID,
 	}
 	// Group settings are fail-closed: a missing claim row or a mismatched
 	// owner/group never degrades to "allowed".
-	var settingsOwner, settingsGroup string
-	err = s.db.QueryRowContext(ctx, s.bind(`SELECT system_account_id, group_id
-		FROM `+s.table("group_authorization_settings")+`
-		WHERE authorization_id = ? LIMIT 1`), authorization.id).
-		Scan(&settingsOwner, &settingsGroup)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
+	claimed, err := s.groupSnapshotAllows(ctx, authorization.id, systemAccountID, groupID)
+	if err != nil || !claimed {
 		return nil, err
-	}
-	if settingsOwner != systemAccountID || settingsGroup != groupID {
-		return nil, nil
 	}
 	allowed, err := s.runtimeSourceRevisionOK(ctx, authorization.id,
 		authorization.effectiveSourceType, authorization.effectiveSourceTeamID)
@@ -1503,7 +1504,7 @@ func (s *chainAccountsSelector) resolveChainAccountAccess(ctx context.Context, r
 		return &chainAccountAccess{accountAccessType: chainAccountAccessOwner}, nil
 	}
 	if groupAccess.GroupAccessType == gatewayruntimecache.GroupAccessTypeAuthorized {
-		if accountOwnerID == groupAccess.GroupOwnerSystemAccountID {
+		if accountOwnerID == groupAccess.GroupOwnerSystemAccountID && row.GroupID.Valid {
 			authorizationID := ""
 			if groupAccess.GroupAuthorizationID != nil {
 				authorizationID = strings.TrimSpace(*groupAccess.GroupAuthorizationID)
@@ -1513,7 +1514,7 @@ func (s *chainAccountsSelector) resolveChainAccountAccess(ctx context.Context, r
 			if err != nil || !groupAllowed {
 				return nil, err
 			}
-			allowed, err := s.groupSnapshotAllows(ctx, authorizationID)
+			allowed, err := s.groupSnapshotAllows(ctx, authorizationID, callerSystemAccountID, row.GroupID.String)
 			if err != nil || !allowed {
 				return nil, err
 			}
@@ -1586,9 +1587,10 @@ func (s *chainAccountsSelector) runtimeSourceRevisionOK(ctx context.Context, run
 		  AND (COALESCE(ra.expires_at, '') = '' OR ra.expires_at > ?)
 		  AND g.status = 'active'
 		  AND (COALESCE(g.expires_at, '') = '' OR g.expires_at > ?)
-		  AND ((? = 'manual' AND s.source_type = 'manual')
-		    OR (? = 'team' AND s.source_type = 'team' AND s.source_team_id = ?))
-		LIMIT 1`), runtimeID, now, now, sourceType, sourceType, teamID).Scan(&one)
+		  AND ra.effective_source_type = ? AND s.source_type = ra.effective_source_type
+		  AND (s.source_type = 'manual'
+		    OR (s.source_team_id = ? AND s.source_team_id = ra.effective_source_team_id))
+		LIMIT 1`), runtimeID, now, now, sourceType, teamID).Scan(&one)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -1603,14 +1605,15 @@ func (s *chainAccountsSelector) runtimeSourceRevisionOK(ctx context.Context, run
 // whole visibility contract. Group membership is resolved live from the
 // group_accounts rows of the owner's group, so no per-account snapshot is
 // involved.
-func (s *chainAccountsSelector) groupSnapshotAllows(ctx context.Context, authorizationID string) (bool, error) {
-	if strings.TrimSpace(authorizationID) == "" {
+func (s *chainAccountsSelector) groupSnapshotAllows(ctx context.Context, authorizationID, callerSystemAccountID, groupID string) (bool, error) {
+	if strings.TrimSpace(authorizationID) == "" || strings.TrimSpace(groupID) == "" {
 		return false, nil
 	}
 	var one int
 	err := s.db.QueryRowContext(ctx, s.bind(`SELECT 1
 		FROM `+s.table("group_authorization_settings")+`
-		WHERE authorization_id = ? LIMIT 1`), authorizationID).Scan(&one)
+		WHERE authorization_id = ? AND system_account_id = ? AND group_id = ? LIMIT 1`),
+		authorizationID, callerSystemAccountID, groupID).Scan(&one)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -2038,81 +2041,45 @@ func (s *chainAccountsSelector) loadModelMappingsByAccountIds(ctx context.Contex
 	return result, rows.Err()
 }
 
-// loadConnectionEndpointModesByAccountIds 按模型事实主体 ID 集装载单连接事实源
-// 的 account_endpoint_modes 实际集合（secret 端点模式投影的连接行事实源）。
-// 连接选择口径与候选窗口 connection_base_url/connection_preset_code 标量子
-// 查询及 jobs accounthealth resolved_health_connections 完全一致：
-// health_check_connection_id 指向的 enabled 连接优先，否则 enabled 连接按 id
-// 升序首个——SQL 按该确定性排序取每账户首连接分组，模式集合在 Go 侧收敛
-// （同账户多连接多候选展开留后续批，本批同账户仍单候选）。连接未配 mode 的
-// 老数据产出空集，secret 投影回落既有 vendor 默认分支（chain_accounts_secret.go
-// 兼容分支）。
-func (s *chainAccountsSelector) loadConnectionEndpointModesByAccountIds(ctx context.Context, accountIDs []string) (map[string][]string, error) {
-	result := map[string][]string{}
-	ids := uniqueNonEmpty(accountIDs)
-	if len(ids) == 0 {
-		return result, nil
-	}
-	placeholders := strings.TrimRight(strings.Repeat("?, ", len(ids)), ", ")
-	query := fmt.Sprintf(`SELECT c.account_id, c.id, m.endpoint_mode
-		FROM %s c
-		INNER JOIN %s a ON a.id = c.account_id
-		LEFT JOIN %s m ON m.connection_id = c.id
-		WHERE c.enabled = 1 AND c.account_id IN (%s)
-		ORDER BY c.account_id ASC, (c.id = COALESCE(a.health_check_connection_id, '')) DESC, c.id ASC, m.endpoint_mode ASC`,
-		s.table("account_connections"), s.table("accounts"), s.table("account_endpoint_modes"), placeholders)
-	rows, err := s.db.QueryContext(ctx, s.bind(query), rowsArgs(ids)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	chosen := map[string]string{}
-	for rows.Next() {
-		var accountID, connectionID string
-		var mode sql.NullString
-		if err := rows.Scan(&accountID, &connectionID, &mode); err != nil {
-			return nil, err
-		}
-		if seen, ok := chosen[accountID]; !ok {
-			// 排序首位即该账户的选定连接（hc 优先 / id 升序），只收它的分组。
-			chosen[accountID] = connectionID
-		} else if seen != connectionID {
-			continue
-		}
-		if mode.Valid && mode.String != "" {
-			result[accountID] = append(result[accountID], mode.String)
-		}
-	}
-	return result, rows.Err()
-}
-
-// loadProtocolConnectionsByAccountIds 按模型事实主体 ID 集装载通用中转账户的
-// 全部启用连接事实（每协议族一条）：key = 协议族（openai/anthropic/gemini）。
-// 十家厂商账户在派发面不使用该表（none-generic 账户返回 nil）。连接 base_url
-// 与 endpoint modes 一并带出，供请求级协议族覆写使用（计划 §6.1）。
-func (s *chainAccountsSelector) loadProtocolConnectionsByAccountIds(ctx context.Context, accountIDs []string) (map[string]map[string]gatewayruntimecache.AccountProtocolConnection, error) {
+// 同一次批读产出首选连接的模式和通用中转各协议族的连接。后者保留连接 ID、
+// 模式升序；前者与候选窗口的 URL 和 preset 同口径，健康检查连接优先。
+func (s *chainAccountsSelector) loadConnectionEndpointModesByAccountIds(ctx context.Context, accountIDs []string) (map[string][]string, map[string]map[string]gatewayruntimecache.AccountProtocolConnection, error) {
+	modes := map[string][]string{}
 	result := map[string]map[string]gatewayruntimecache.AccountProtocolConnection{}
 	ids := uniqueNonEmpty(accountIDs)
 	if len(ids) == 0 {
-		return result, nil
+		return modes, result, nil
 	}
-	placeholders := strings.TrimRight(strings.Repeat("?, ", len(ids)), ", ")
-	query := fmt.Sprintf(`SELECT c.account_id, c.connection_preset_code, c.base_url, m.endpoint_mode
+	query := fmt.Sprintf(`SELECT c.account_id, c.id, c.id = COALESCE(a.health_check_connection_id, ''),
+			c.connection_preset_code, c.base_url, m.endpoint_mode
 		FROM %s c
+		INNER JOIN %s a ON a.id = c.account_id
 		LEFT JOIN %s m ON m.connection_id = c.id
-		WHERE c.enabled = 1 AND c.account_id IN (%s)
+		WHERE c.enabled = 1 AND c.account_id = ANY(?::text[])
 		ORDER BY c.account_id ASC, c.id ASC, m.endpoint_mode ASC`,
-		s.table("account_connections"), s.table("account_endpoint_modes"), placeholders)
-	rows, err := s.db.QueryContext(ctx, s.bind(query), rowsArgs(ids)...)
+		s.table("account_connections"), s.table("accounts"), s.table("account_endpoint_modes"))
+	rows, err := s.db.QueryContext(ctx, s.bind(query), ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
+	var currentAccountID, chosenID string
 	for rows.Next() {
-		var accountID, preset, baseURL string
+		var accountID, connectionID, preset, baseURL string
+		var preferred bool
 		var mode sql.NullString
-		if err := rows.Scan(&accountID, &preset, &baseURL, &mode); err != nil {
-			return nil, err
+		if err := rows.Scan(&accountID, &connectionID, &preferred, &preset, &baseURL, &mode); err != nil {
+			return nil, nil, err
+		}
+		if accountID != currentAccountID {
+			currentAccountID, chosenID = accountID, connectionID
+		} else if preferred && connectionID != chosenID {
+			// 即使首选连接未配模式，也不能继承 ID 最小连接的模式。
+			chosenID = connectionID
+			delete(modes, accountID)
+		}
+		if connectionID == chosenID && mode.Valid && mode.String != "" {
+			modes[accountID] = append(modes[accountID], mode.String)
 		}
 		family, ok := contracts.ProtocolFamilyForPreset(preset)
 		if !ok {
@@ -2144,7 +2111,7 @@ func (s *chainAccountsSelector) loadProtocolConnectionsByAccountIds(ctx context.
 		}
 		result[accountID][family] = connection
 	}
-	return result, rows.Err()
+	return modes, result, rows.Err()
 }
 
 // chainProxyProfileResolution holds the runtime proxy URL / unavailable state

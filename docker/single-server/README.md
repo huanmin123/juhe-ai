@@ -79,13 +79,13 @@ docker/single-server/
 
 [升级契约](../../docs/functions/升级兼容与迁移账本设计.md) · [停写、预检、验证及回滚](../../docs/deploy/部署指南.md#9-日常更新与升级) · [备份取舍 D-006](../../docs/decisions/D-006-升级备份范围.md)
 
-版本映射见 [D-053](../../docs/decisions/D-053-版本与发布规约semver与两版滚动窗口.md) 和[部署指南 §9.2](../../docs/deploy/部署指南.md)。`v1.5.0` 与 `v1.6.0` 均为 revision 53。本次无 schema 或 env 结构变更，无破坏性目标，无需停写升级或额外备份。按 `deploy.sh all` 同步发布前端与三个 Go 项目，发布后核验版本、revision、健康与审计开关。回退时先确认已关闭审计，再以 `JUHE_AI_IMAGE_TAG=v1.5.0 docker compose up -d --no-deps gateway jobs` 仅回退应用。
+版本映射见 [D-053](../../docs/decisions/D-053-版本与发布规约semver与两版滚动窗口.md) 和[部署指南 §9.2](../../docs/deploy/部署指南.md)。`v1.6.0` 与 `v1.7.0` 均为 revision 53。本次无 schema 或 env 结构变更，无破坏性目标，无需停写升级或额外备份。按 `deploy.sh all` 发布三个 Go 项目，前端按差异更新，发布后核验版本、revision、健康与审计开关。回退时先确认已关闭审计，再以 `JUHE_AI_IMAGE_TAG=v1.6.0 docker compose up -d --no-deps gateway jobs` 仅回退应用。
 
 `SchemaRevision` 与 `MinRequiredRevision` 均为 53，业务契约为 `business-postgres-gateway-v38`。定时检查两档间隔等已落成的数据库约束见[升级账本 §6.4](../../docs/functions/升级兼容与迁移账本设计.md)。
 
 ### 按待执行步骤核对升级条件
 
-- **当前发布 v1.6.0（功能批，D-145）** 预演应无待执行步骤，使用 `deploy.sh all`。
+- **当前发布 v1.7.0（网关请求观测与存储访问优化）** 预演应无待执行步骤，使用 `deploy.sh all`。
 - 审计正文上限缺行时使用默认值，无需重新播种。保留原部署级开关，采集开启时应核对管理页的有效采样率。
 
 - **容量规划**：成片分块归档到 PostgreSQL，备份和容量规划须计入每位用户最多 4 GiB 的归档空间。每个进行中的 ZIP 导出在 gateway 系统临时目录最多占用 1 GiB 加 16 MiB。
@@ -176,7 +176,7 @@ docker compose up -d
 
 ```sh
 # 常规发布与单服务发布同样显式给版本参（D-053；漏给回落 dev-<sha> 并告警）；maintenance 单独刷新 CLI 镜像不带版本参，见部署指南 §9.1：
-JUHE_AI_RELEASE_VERSION=v1.6.0 bash docker/single-server/deploy.sh all          # gateway + jobs + maintenance 一同发布（默认）
+JUHE_AI_RELEASE_VERSION=v1.7.0 bash docker/single-server/deploy.sh all          # gateway + jobs + maintenance 一同发布（默认）
 bash docker/single-server/deploy.sh maintenance  # 单独刷新一次性 CLI，详见部署指南 §9.1
 ```
 

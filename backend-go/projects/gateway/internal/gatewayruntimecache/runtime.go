@@ -447,12 +447,17 @@ func (s *Service) sanitizedGatewayRuntimeForDispatch(runtime GatewayRuntime) (Ga
 
 // cloneStaticGatewayRuntime mirrors cloneStaticGatewayRuntime.
 func cloneStaticGatewayRuntime(runtime GatewayRuntime) GatewayRuntime {
+	return cloneGatewayRuntimeWithAccounts(runtime, cloneStaticOpenAIAccounts(runtime.Accounts))
+}
+
+// accounts is already request-owned, either a static copy or a live overlay.
+func cloneGatewayRuntimeWithAccounts(runtime GatewayRuntime, accounts []OpenAIAccountSecret) GatewayRuntime {
 	return GatewayRuntime{
 		APIKey:                     cloneGatewayAPIKeyRowPtr(runtime.APIKey),
 		AccountDispatchDiagnostics: cloneDiagnostics(runtime.AccountDispatchDiagnostics),
 		Settings:                   CloneGatewaySettings(runtime.Settings),
 		GroupAccess:                cloneGroupUsageAccessPtr(runtime.GroupAccess),
-		Accounts:                   cloneStaticOpenAIAccounts(runtime.Accounts),
+		Accounts:                   accounts,
 		ResponseInspectionPolicies: clonePoliciesPtr(runtime.ResponseInspectionPolicies),
 	}
 }
@@ -464,9 +469,7 @@ func (s *Service) cloneGatewayRuntimeForDispatchAsync(ctx context.Context, runti
 	if err != nil {
 		return GatewayRuntime{}, err
 	}
-	out := cloneStaticGatewayRuntime(runtime)
-	out.Accounts = accounts
-	return out, nil
+	return cloneGatewayRuntimeWithAccounts(runtime, accounts), nil
 }
 
 // routeCachedDynamicGatewayRuntimeForDispatch mirrors

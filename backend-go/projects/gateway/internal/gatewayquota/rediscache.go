@@ -207,29 +207,32 @@ func (c *RedisSharedCache) namespaceVersion(ctx context.Context, createVersion b
 	if inserted {
 		return version, nil
 	}
-	current, err := c.client.Get(ctx, c.versionKey).Result()
-	if err != nil {
-		return version, nil
-	}
-	return current, nil
+	// SET NX 失败说明其他请求已创建版本；回读失败不能用本次未生效的版本。
+	return c.client.Get(ctx, c.versionKey).Result()
 }
 
 // Get mirrors RedisSharedJsonCache.get: versioned GET + JSON decode with
 // delete-on-corruption.
 func (c *RedisSharedCache) Get(ctx context.Context, key string, target any) (bool, error) {
+	_, found, err := c.getVersioned(ctx, key, target, false)
+	return found, err
+}
+
+// 需要回填时，在回源前确定版本。Clear 期间迟到的写入只可能落在旧版本。
+func (c *RedisSharedCache) getVersioned(ctx context.Context, key string, target any, forFill bool) (string, bool, error) {
 	ctx, cancel := context.WithTimeout(ensureCtx(ctx), redisOperationTimeout)
 	defer cancel()
-	version, err := c.namespaceVersion(ctx, false)
+	version, err := c.namespaceVersion(ctx, forFill)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	location := c.keyPrefix + version + ":" + key
 	raw, err := c.client.Get(ctx, location).Result()
 	if errors.Is(err, redis.Nil) {
-		return false, nil
+		return version, false, nil
 	}
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	if err := json.Unmarshal([]byte(raw), target); err != nil {
 		// 损坏文档清理吞错补 Debug（第二批日志补齐 5）：条目有 PX TTL 兜底自愈。
@@ -239,20 +242,30 @@ func (c *RedisSharedCache) Get(ctx context.Context, key string, target any) (boo
 				"keyPrefix", c.keyPrefix,
 				"error", delErr)
 		}
-		return false, nil
+		return version, false, nil
 	}
-	return true, nil
+	return version, true, nil
 }
 
 // Set mirrors RedisSharedJsonCache.set: versioned SET with PX, index
 // tracking (ZADD score=now, PEXPIRE max(ttl, 60s)) and overflow trimming.
 func (c *RedisSharedCache) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	return c.setVersioned(ctx, key, value, ttl, "")
+}
+
+// 读取后回填只写读取时的版本，且不覆盖或续期已由其他请求写入的结果。
+// 普通 Set 仍写当前版本并允许覆盖。
+func (c *RedisSharedCache) setVersioned(ctx context.Context, key string, value any, ttl time.Duration, readVersion string) error {
 	ctx, cancel := context.WithTimeout(ensureCtx(ctx), redisOperationTimeout)
 	defer cancel()
 	ttlMs := normalizeTtlMs(ttl)
-	version, err := c.namespaceVersion(ctx, true)
-	if err != nil {
-		return err
+	version := readVersion
+	if version == "" {
+		var err error
+		version, err = c.namespaceVersion(ctx, true)
+		if err != nil {
+			return err
+		}
 	}
 	location := c.keyPrefix + version + ":" + key
 	indexKey := c.indexKeyPrefix + version
@@ -260,7 +273,12 @@ func (c *RedisSharedCache) Set(ctx context.Context, key string, value any, ttl t
 	if err != nil {
 		return err
 	}
-	if err := c.client.Set(ctx, location, payload, ttlMs).Err(); err != nil {
+	if readVersion != "" {
+		inserted, err := c.client.SetNX(ctx, location, payload, ttlMs).Result()
+		if err != nil || !inserted {
+			return err
+		}
+	} else if err := c.client.Set(ctx, location, payload, ttlMs).Err(); err != nil {
 		return err
 	}
 	if err := c.client.ZAdd(ctx, indexKey, redis.Z{Score: float64(time.Now().UnixMilli()), Member: location}).Err(); err != nil {

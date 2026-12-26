@@ -36,16 +36,33 @@ import (
 // runtime cache directly (its read models return its own projections), so the
 // composition root owns this bridge.
 type chainRoutingCache struct {
-	cache *gatewayruntimecache.Service
+	cache     *gatewayruntimecache.Service
+	selection *chainRoutingSelection
+}
+
+// 只在一次同步选组调用的适配器副本上记录最后一组。完整账户不进入路由投影，
+// 也不挂在请求上下文或共享服务上。改读下一组时立即丢弃前一组。
+type chainRoutingSelection struct {
+	groupID, caller string
+	access          *gatewayruntimecache.GroupUsageAccessMetadata
+	options         gatewayrouting.CachedAccountsForGroupOptions
+	accounts        []gatewayruntimecache.OpenAIAccountSecret
 }
 
 func (c chainRoutingCache) ResolveCachedGroupUsageAccessMetadataAsync(ctx context.Context, groupID, systemAccountID string) (gatewayrouting.GroupUsageAccessMetadata, bool, error) {
+	if c.selection != nil {
+		*c.selection = chainRoutingSelection{}
+	}
 	meta, err := c.cache.ResolveCachedGroupUsageAccessMetadataAsync(ctx, groupID, systemAccountID)
 	if err != nil {
 		return gatewayrouting.GroupUsageAccessMetadata{}, false, err
 	}
 	if meta == nil {
 		return gatewayrouting.GroupUsageAccessMetadata{}, false, nil
+	}
+	if c.selection != nil && systemAccountID != "" && meta.GroupOwnerSystemAccountID == systemAccountID &&
+		meta.GroupAccessType == gatewayruntimecache.GroupAccessTypeOwner && meta.GroupAuthorizationID == nil {
+		*c.selection = chainRoutingSelection{groupID: groupID, caller: systemAccountID, access: meta}
 	}
 	return projectGroupAccessForRouting(*meta), true, nil
 }
@@ -57,6 +74,9 @@ func (c chainRoutingCache) ListCachedOpenAIAccountsForGroupAsync(ctx context.Con
 	})
 	if err != nil {
 		return nil, err
+	}
+	if s := c.selection; s != nil && s.access != nil && s.groupID == groupID && s.caller == systemAccountID {
+		s.options, s.accounts = options, accounts
 	}
 	projected := make([]gatewayrouting.UpstreamAccount, 0, len(accounts))
 	for _, account := range accounts {
@@ -224,16 +244,54 @@ type chainRouteResolver struct {
 	globalConcurrencyMax int
 }
 
-// ResolveNormalGatewayModelRoute mirrors resolveNormalGatewayModelRoute with
-// the G05 projection: skipped/failed reasons stay verbatim; the selected
-// variant re-hydrates full runtime accounts + group access so the dispatch
-// candidate pipeline receives credential-carrying accounts.
+// 生产选择器使用同步透传的能力过滤器并在首个可用目标立即返回。其他适配器
+// 可能在过滤时等待外部结果，仍走选中后重读。浅拷贝保留声明可见性端口。
+func (r *chainRouteResolver) selectionService(selection *chainRoutingSelection) *gatewayrouting.NormalModelRouteService {
+	if r.normal.TargetGroups == nil {
+		// Missing model and empty bindings exit before consulting a selector.
+		return r.normal
+	}
+	normal := *r.normal
+	selector := *normal.TargetGroups
+	reader, ok := selector.RuntimeCache.(chainRoutingCache)
+	_, synchronous := selector.CapabilityFilter.(chainCapabilityFilter)
+	if !ok || reader.cache != r.cache || !synchronous {
+		return r.normal
+	}
+	reader.selection = selection
+	selector.RuntimeCache = reader
+	normal.TargetGroups = &selector
+	return &normal
+}
+
+// 按整组装载结果核对身份，不能只核对模型过滤后的幸存者。授权和来源账户
+// 的活性仍由原链路在选中后重读，超级分组也不能跨成员读取复用。
+func (s *chainRoutingSelection) owns(result gatewayrouting.NormalGatewayModelRouteResult, caller, family string) bool {
+	if s.access == nil || len(s.accounts) == 0 || len(result.GroupSegments) != 0 ||
+		s.groupID != result.GroupID || s.caller != caller ||
+		s.options.RequestedModel != result.RequestedModel || s.options.RequestedEndpointFamily != family {
+		return false
+	}
+	for i := range s.accounts {
+		a := &s.accounts[i]
+		if a.SystemAccountID != caller || a.AccountOwnerSystemAccountID != caller || a.GroupOwnerSystemAccountID != caller ||
+			a.AccountAccessType != gatewayruntimecache.AccountAccessTypeOwner || a.GroupAccessType != gatewayruntimecache.GroupAccessTypeOwner ||
+			a.AccountAuthorizationID != nil || a.GroupAuthorizationID != nil || a.CredentialSourceAccountID != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// ResolveNormalGatewayModelRoute keeps skipped/failed reasons verbatim and
+// returns full runtime accounts in the order selected by the routing core.
 func (r *chainRouteResolver) ResolveNormalGatewayModelRoute(ctx context.Context, input gatewaypreauth.NormalRouteInput) (gatewaypreauth.NormalRouteResult, error) {
 	if r.normal == nil {
 		return gatewaypreauth.NormalRouteResult{}, fmt.Errorf("RouteResolver 适配器缺少 gatewayrouting.NormalModelRouteService")
 	}
 	view := routingRequestView(input.Req, input.APIKeyRecord)
-	result, err := r.normal.ResolveNormalGatewayModelRoute(ctx, gatewayrouting.ResolveNormalGatewayModelRouteInput{
+	var selection chainRoutingSelection
+	result, err := r.selectionService(&selection).ResolveNormalGatewayModelRoute(ctx, gatewayrouting.ResolveNormalGatewayModelRouteInput{
 		Request:                    view,
 		APIKeyRecord:               projectAPIKeyRowForRouting(input.APIKeyRecord),
 		RequestClientCompatibility: input.RequestClientCompatibility,
@@ -277,6 +335,14 @@ func (r *chainRouteResolver) ResolveNormalGatewayModelRoute(ctx context.Context,
 		return r.resolveSuperGroupSelectedRoute(ctx, input, view, result, out)
 	}
 	out.GroupID = result.GroupID
+	if selection.owns(result, input.APIKeyRecord.SystemAccountID, view.RequestEndpointFamily()) {
+		if err := ctx.Err(); err != nil {
+			return gatewaypreauth.NormalRouteResult{}, err
+		}
+		out.GroupAccess = selection.access
+		out.Accounts = accountsForRouteProjection(selection.accounts, result.Accounts)
+		return out, nil
+	}
 	out.GroupAccess = r.rehydrateGroupAccess(ctx, result.GroupID, input.APIKeyRecord.SystemAccountID, result.GroupAccess)
 	out.Accounts, out.RouteSource = r.rehydrateAccounts(
 		ctx, result.GroupID, input.APIKeyRecord.SystemAccountID, result.Accounts,
@@ -615,11 +681,7 @@ func (r *chainRouteResolver) rehydrateGroupAccess(ctx context.Context, groupID, 
 	return &projected
 }
 
-// rehydrateAccounts maps the routing projections back to full runtime
-// accounts by ID. Source of truth is the runtime cache group listing for the
-// selected group (Node: the selector returns full secrets); the request
-// runtime snapshot (when already resolved) participates as a fallback so the
-// accounts resolved once per request are reused.
+// rehydrateAccounts reloads the selected group when the first read cannot be reused.
 func (r *chainRouteResolver) rehydrateAccounts(
 	ctx context.Context,
 	groupID, systemAccountID string,
@@ -627,19 +689,23 @@ func (r *chainRouteResolver) rehydrateAccounts(
 	requestedModel, endpointFamily, routeSource string,
 ) ([]gatewayruntimecache.OpenAIAccountSecret, string) {
 	full := r.listFullAccounts(ctx, groupID, systemAccountID, requestedModel, endpointFamily)
-	byID := make(map[string]gatewayruntimecache.OpenAIAccountSecret, len(full))
-	for _, account := range full {
-		byID[account.ID] = account
+	return accountsForRouteProjection(full, projected), routeSource
+}
+
+func accountsForRouteProjection(full []gatewayruntimecache.OpenAIAccountSecret, projected []gatewayrouting.UpstreamAccount) []gatewayruntimecache.OpenAIAccountSecret {
+	byID := make(map[string]int, len(full))
+	for i := range full {
+		byID[full[i].ID] = i
 	}
 	accounts := make([]gatewayruntimecache.OpenAIAccountSecret, 0, len(projected))
 	for _, projection := range projected {
-		if account, ok := byID[projection.ID]; ok {
-			accounts = append(accounts, account)
+		if index, ok := byID[projection.ID]; ok {
+			accounts = append(accounts, full[index])
 			continue
 		}
 		accounts = append(accounts, accountFromRoutingProjection(projection))
 	}
-	return accounts, routeSource
+	return accounts
 }
 
 func (r *chainRouteResolver) listFullAccounts(ctx context.Context, groupID, systemAccountID, requestedModel, endpointFamily string) []gatewayruntimecache.OpenAIAccountSecret {
