@@ -37,6 +37,15 @@ type hotSearchLine struct {
 	TrafficSource string `json:"trafficSource,omitempty"`
 	Sequence      int    `json:"sequence"`
 	Text          string `json:"text"`
+	// 只在写入前计量，不进入搜索镜像。
+	encodedBytes int64
+}
+
+type hotSearchByteCounter int64
+
+func (n *hotSearchByteCounter) Write(p []byte) (int, error) {
+	*n += hotSearchByteCounter(len(p))
+	return len(p), nil
 }
 
 // AppendHotSearch appends bounded NDJSON search records. hot-search 是从
@@ -67,14 +76,65 @@ func (s *sqlStore) AppendHotSearch(ctx context.Context, lease OwnerLease, inputs
 	if len(lines) == 0 {
 		return 0, nil
 	}
+	return s.appendHotSearchLines(lines)
+}
+
+func (s *sqlStore) appendHotSearchLines(lines map[string][]hotSearchLine) (int, error) {
+	// 与 appendHotSearchFile 使用相同的编码器，计入转义与换行。
+	// 逐行计量，不再为整批正文保留一份编码副本。
+	var counter hotSearchByteCounter
+	encoder := json.NewEncoder(&counter)
+	for _, contents := range lines {
+		for i := range contents {
+			counter = 0
+			if err := encoder.Encode(contents[i]); err != nil {
+				return 0, fmt.Errorf("计量 F3 hot-search 行失败: %w", err)
+			}
+			contents[i].encodedBytes = int64(counter)
+		}
+	}
 	s.hotMu.Lock()
 	defer s.hotMu.Unlock()
-	appended := 0
+	if s.quota != nil {
+		s.quota.mu.Lock()
+		defer s.quota.mu.Unlock()
+	}
+	// Persist 到追加镜像之间，保留任务可能已清掉该事件的正文。
+	// 在同一把锁下排除迟到行、检查整批额度并追加，避免写回旧正文或部分批次。
+	var total int64
 	for path, contents := range lines {
-		if err := appendHotSearchFile(path, contents); err != nil {
-			return 0, err
+		keep := contents[:0]
+		for _, line := range contents {
+			when, err := time.Parse(time.RFC3339Nano, line.CreatedAt)
+			if err != nil {
+				return 0, fmt.Errorf("读取 F3 hot-search 行时间失败: %w", err)
+			}
+			if s.quota.mirrorExpired(when, line.AuditLogID) {
+				continue
+			}
+			keep = append(keep, line)
+			total += line.encodedBytes
 		}
-		appended += len(contents)
+		lines[path] = keep
+	}
+	if total == 0 {
+		return 0, nil
+	}
+	appended := 0
+	err := s.withDiskSpaceLocked(total, func() error {
+		for path, contents := range lines {
+			if len(contents) == 0 {
+				continue
+			}
+			if err := appendHotSearchFile(path, contents); err != nil {
+				return err
+			}
+			appended += len(contents)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return appended, nil
 }
@@ -283,13 +343,18 @@ func (s *sqlStore) SearchHotSearch(ctx context.Context, options HotSearchOptions
 		return HotSearchResult{}, err
 	}
 	seen := make(map[string]time.Time)
-	linesRead := 0
+	linesRead, scannedFiles := 0, 0
 	truncated := fileTruncated
 	for _, filePath := range files {
 		read, err := scanHotSearchFile(ctx, filePath, keywords, start.UTC(), end.UTC(), maxLines-linesRead, seen)
+		if errors.Is(err, os.ErrNotExist) {
+			// 列目录到打开文件之间，该小时桶可能已被容量回收。
+			continue
+		}
 		if err != nil {
 			return HotSearchResult{}, err
 		}
+		scannedFiles++
 		linesRead += read
 		if linesRead >= maxLines {
 			truncated = true
@@ -318,7 +383,7 @@ func (s *sqlStore) SearchHotSearch(ctx context.Context, options HotSearchOptions
 	for _, item := range matches {
 		ids = append(ids, item.id)
 	}
-	return HotSearchResult{AuditLogIDs: ids, ScannedFiles: len(files), Truncated: truncated}, nil
+	return HotSearchResult{AuditLogIDs: ids, ScannedFiles: scannedFiles, Truncated: truncated}, nil
 }
 
 func normalizeHotKeywords(values []string) []string {
@@ -467,7 +532,7 @@ func (s *sqlStore) cleanupHotSearchFilesBefore(cutoff time.Time, maxFiles int) (
 		if !ok || bucket.Add(hotSearchBucket).After(cutoff) {
 			continue
 		}
-		if err := os.Remove(filepath.Join(s.hotDir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := s.removeQuotaFile(filepath.Join(s.hotDir, entry.Name())); err != nil {
 			return deleted, fmt.Errorf("删除 F3 hot-search 文件失败: %w", err)
 		}
 		deleted++

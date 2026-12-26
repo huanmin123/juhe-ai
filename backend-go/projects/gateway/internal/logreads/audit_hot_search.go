@@ -170,23 +170,11 @@ func (s *auditLogSQLReader) SearchHot(ctx context.Context, options AuditHotSearc
 		return scan, nil
 	}
 	seen := make(map[string]int64, 16)
-	remainingBytes := int64(auditHotMaxScanBytes)
-	remainingLines := auditHotMaxScanLines
-	contentTruncated := false
-	for _, path := range paths {
-		if remainingBytes <= 0 || remainingLines <= 0 {
-			contentTruncated = true
-			break
-		}
-		fileTruncated, scanErr := scanAuditHotBucket(ctx, path, keywords, startMillis, endMillis, &remainingBytes, &remainingLines, seen)
-		if scanErr != nil {
-			return AuditHotSearchScan{}, scanErr
-		}
-		scan.ScannedFileCount++
-		if fileTruncated {
-			contentTruncated = true
-		}
+	scanned, contentTruncated, err := scanListedAuditHotBuckets(ctx, paths, keywords, startMillis, endMillis, seen)
+	if err != nil {
+		return AuditHotSearchScan{}, err
 	}
+	scan.ScannedFileCount = scanned
 	type match struct {
 		id   string
 		when int64
@@ -276,6 +264,28 @@ func listAuditHotBuckets(directory string, startMillis, endMillis int64) ([]stri
 		paths = append(paths, item.path)
 	}
 	return paths, truncated, nil
+}
+
+// 列目录后可能发生容量轮换。已移除的桶不占读取预算，其他错误原样返回。
+func scanListedAuditHotBuckets(ctx context.Context, paths, keywords []string, startMillis, endMillis int64, seen map[string]int64) (int, bool, error) {
+	remainingBytes := int64(auditHotMaxScanBytes)
+	remainingLines := auditHotMaxScanLines
+	scanned, truncated := 0, false
+	for _, path := range paths {
+		if remainingBytes <= 0 || remainingLines <= 0 {
+			return scanned, true, nil
+		}
+		fileTruncated, err := scanAuditHotBucket(ctx, path, keywords, startMillis, endMillis, &remainingBytes, &remainingLines, seen)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return scanned, truncated, err
+		}
+		scanned++
+		truncated = truncated || fileTruncated
+	}
+	return scanned, truncated, nil
 }
 
 // scanAuditHotBucket mirrors scanF3HotSearchFile: it consumes the shared

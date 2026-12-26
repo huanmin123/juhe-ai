@@ -78,13 +78,13 @@ docker/single-server/
 
 [升级契约](../../docs/functions/升级兼容与迁移账本设计.md) · [停写、预检、验证及回滚](../../docs/deploy/部署指南.md#9-日常更新与升级) · [备份取舍 D-006](../../docs/decisions/D-006-升级备份范围.md)
 
-版本映射见 [D-053](../../docs/decisions/D-053-版本与发布规约semver与两版滚动窗口.md) 和[部署指南 §9.2](../../docs/deploy/部署指南.md)。`v1.4.0` 与 `v1.5.0` 均为 revision 53。本次无 schema 或 env 结构变更，无破坏性目标，无需停写升级或额外备份。按 `deploy.sh all` 同步发布前端与三个 Go 项目，发布后核验版本、revision、健康与审计开关。回退时先确认已关闭审计，再以 `JUHE_AI_IMAGE_TAG=v1.4.0 docker compose up -d --no-deps gateway jobs` 仅回退应用。
+版本映射见 [D-053](../../docs/decisions/D-053-版本与发布规约semver与两版滚动窗口.md) 和[部署指南 §9.2](../../docs/deploy/部署指南.md)。`v1.5.0` 与 `v1.6.0` 均为 revision 53。本次无 schema 或 env 结构变更，无破坏性目标，无需停写升级或额外备份。按 `deploy.sh all` 同步发布前端与三个 Go 项目，发布后核验版本、revision、健康与审计开关。回退时先确认已关闭审计，再以 `JUHE_AI_IMAGE_TAG=v1.5.0 docker compose up -d --no-deps gateway jobs` 仅回退应用。
 
 `SchemaRevision` 与 `MinRequiredRevision` 均为 53，业务契约为 `business-postgres-gateway-v38`。定时检查两档间隔等已落成的数据库约束见[升级账本 §6.4](../../docs/functions/升级兼容与迁移账本设计.md)。
 
 ### 按待执行步骤核对升级条件
 
-- **当前发布 v1.5.0（功能批，D-144）** 预演应无待执行步骤，使用 `deploy.sh all`。
+- **当前发布 v1.6.0（功能批，D-145）** 预演应无待执行步骤，使用 `deploy.sh all`。
 - 审计正文上限缺行时使用默认值，无需重新播种。保留原部署级开关，采集开启时应核对管理页的有效采样率。
 
 - **容量规划**：成片分块归档到 PostgreSQL，备份和容量规划须计入每位用户最多 4 GiB 的归档空间。每个进行中的 ZIP 导出在 gateway 系统临时目录最多占用 1 GiB 加 16 MiB。
@@ -175,7 +175,7 @@ docker compose up -d
 
 ```sh
 # 常规发布与单服务发布同样显式给版本参（D-053；漏给回落 dev-<sha> 并告警）；maintenance 单独刷新 CLI 镜像不带版本参，见部署指南 §9.1：
-JUHE_AI_RELEASE_VERSION=v1.5.0 bash docker/single-server/deploy.sh all          # gateway + jobs + maintenance 一同发布（默认）
+JUHE_AI_RELEASE_VERSION=v1.6.0 bash docker/single-server/deploy.sh all          # gateway + jobs + maintenance 一同发布（默认）
 bash docker/single-server/deploy.sh maintenance  # 单独刷新一次性 CLI，详见部署指南 §9.1
 ```
 
@@ -280,6 +280,12 @@ docker compose run --rm maintenance seed-menu-visibility --backup-confirmed --ds
 - `JUHE_AI_COOKIE_SECURE=true`（HTTPS 已启用）；`JUHE_AI_TRUST_PROXY=true`（经 Caddy）。
 - `JUHE_AI_REDIS_NAMESPACE=prod`：redis 驱动下必填非空。
 - 管理后台账号沿用老生产 `system_accounts`（154 个），无默认密码残留；seed 的 `sys_admin`（admin/admin）仅在全新部署或重置 schema 后出现，且 `must_change_password=1` 首登强制改密（BUG-0224），现有实例行不被 seed 重跑改写。
+
+### 单机审计文件容量
+
+单个 gateway 写入时，正文、头、临时 blob 和热搜索小时文件共用 **15 GB（15,000,000,000 字节）**，无需新增环境变量。首次使用按现有文件长度盘点。空间不足时提前回收最早内容，失败和重试同样适用，事件仍按天保留。查询当前小时也可能遇到整桶轮换。
+
+停采期间保留任务仍会运行。升级前应核对存量，回退二进制无法恢复已清内容。数据库、WAL、普通日志、文件系统分配开销和其他服务需另留空间。具体规则见[计量与回收边界](../../docs/functions/审计链路设置源驱动与磁盘治理设计.md#4-单机审计文件上限)。
 
 ### 部署时需同步从 .env 移除的行（系统指标统计/表监控下线）
 

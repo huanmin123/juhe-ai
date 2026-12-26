@@ -38,6 +38,7 @@ package auditlog
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -378,6 +379,16 @@ func (p *Producer) persistOne(input AuditLogInput) {
 		return
 	}
 	persistResult, err := p.store.Persist(ctx, lease, input)
+	if waitQuotaCleanup(ctx, err) {
+		persistResult, err = p.store.Persist(ctx, lease, input)
+	}
+	if errors.Is(err, errDiskQuota) && ctx.Err() == nil {
+		p.warn("F3 审计文件容量不足，仅保留事件和裁剪信息", "error", err, "auditLogID", input.ID)
+		_, err = p.store.Persist(ctx, lease, withoutQuotaFiles(input))
+		if err == nil {
+			return
+		}
+	}
 	if err != nil {
 		outcome = "error"
 		p.warn("F3 审计采集持久化失败", "error", err, "traceID", input.TraceID, "auditLogID", input.ID)
@@ -389,7 +400,11 @@ func (p *Producer) persistOne(input AuditLogInput) {
 			"traceID", input.TraceID, "auditLogID", input.ID)
 		return
 	}
-	if _, err := p.store.AppendHotSearch(ctx, lease, []AuditLogInput{input}); err != nil {
+	_, err = p.store.AppendHotSearch(ctx, lease, []AuditLogInput{input})
+	if waitQuotaCleanup(ctx, err) {
+		_, err = p.store.AppendHotSearch(ctx, lease, []AuditLogInput{input})
+	}
+	if err != nil {
 		p.warn("F3 audit hot-search append failed", "error", err, "traceID", input.TraceID, "auditLogID", input.ID)
 	}
 }

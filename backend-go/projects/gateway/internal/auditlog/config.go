@@ -34,6 +34,8 @@ const (
 // PostgreSQL + 普通 blob/hot 文件目录形态（sqlite 专库路径族字段已随
 // sqlite 存储形态物理删除）。
 type Config struct {
+	// 写入和全局保留使用同一次 LoadConfig 的副本，文件预算必须共用。
+	quota                    *diskQuota
 	InstanceID               string
 	OwnerLease               time.Duration
 	RetentionInterval        time.Duration
@@ -67,6 +69,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// audit-blob 落 <JUHE_AI_DATA_DIR=./data>/<固定名>，显式配置优先。
 	dataDir := datadir.Dir(getenv)
 	cfg := Config{
+		quota:                newDiskQuota(auditDiskLimit),
 		InstanceID:           strings.TrimSpace(getenv("JUHE_AI_AUDIT_LOG_INSTANCE_ID")),
 		PayloadBlobDirectory: datadir.Path(getenv, dataDir, "JUHE_AI_AUDIT_LOG_BLOB_DIRECTORY", datadir.AuditBlobDirectory),
 		HotSearchDirectory:   strings.TrimSpace(getenv("JUHE_AI_AUDIT_LOG_HOT_SEARCH_DIRECTORY")),

@@ -160,6 +160,9 @@ func (s *sqlStore) CleanupRetention(ctx context.Context, lease OwnerLease, confi
 	if err != nil {
 		return result, err
 	}
+	if err := s.cleanupDiskQuota(ctx, lease, config.BatchSize, &result); err != nil {
+		return result, err
+	}
 	return result, nil
 }
 
@@ -472,7 +475,7 @@ func (s *sqlStore) cleanupScheduledBlobFile(ctx context.Context, lease OwnerLeas
 	if err != nil {
 		return false, fmt.Errorf("检查 F3 pending blob 元数据失败: %w", err)
 	}
-	if err := removeBlobFile(s.blobDir, storageKey); err != nil {
+	if err := s.removeBlobFile(storageKey); err != nil {
 		// The transaction rolls back and keeps this durable locator for a later
 		// retention pass. Do not delete metadata after a failed file operation.
 		return false, err
@@ -659,7 +662,7 @@ func (s *sqlStore) deleteOrphanBlobFile(ctx context.Context, lease OwnerLease, c
 	if !info.Mode().IsRegular() || info.ModTime().After(cutoff) {
 		return false, nil
 	}
-	if err := removeBlobFile(s.blobDir, candidate.storageKey); err != nil {
+	if err := s.removeBlobFile(candidate.storageKey); err != nil {
 		return false, err
 	}
 	if err := s.verifyLeaseBeforeCommit(ctx, tx, lease); err != nil {
@@ -707,14 +710,18 @@ func isHexDigits(value string) bool {
 }
 
 func removeBlobFile(root, storageKey string) error {
+	return (&sqlStore{blobDir: root}).removeBlobFile(storageKey)
+}
+
+func (s *sqlStore) removeBlobFile(storageKey string) error {
 	if strings.TrimSpace(storageKey) == "" {
 		return nil
 	}
-	path, err := blobFilePath(root, storageKey)
+	path, err := blobFilePath(s.blobDir, storageKey)
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := s.removeQuotaFile(path); err != nil {
 		return fmt.Errorf("删除 F3 audit blob 文件失败: %w", err)
 	}
 	return nil

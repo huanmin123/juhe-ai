@@ -50,6 +50,7 @@ func LeaseKeyForInstance(instanceID string) string {
 }
 
 type sqlStore struct {
+	quota       *diskQuota
 	db          *sql.DB
 	leaseKey    string
 	blobDir     string
@@ -142,7 +143,10 @@ func OpenStore(cfg Config) (Store, error) {
 	if leaseKey == "" {
 		leaseKey = DefaultLeaseKey
 	}
-	return &sqlStore{db: pool.DB(), leaseKey: leaseKey, pool: pool, blobDir: cfg.PayloadBlobDirectory, hotDir: hotDir}, nil
+	if cfg.quota == nil {
+		cfg.quota = newDiskQuota(auditDiskLimit)
+	}
+	return &sqlStore{db: pool.DB(), leaseKey: leaseKey, pool: pool, blobDir: cfg.PayloadBlobDirectory, hotDir: hotDir, quota: cfg.quota}, nil
 }
 
 func (s *sqlStore) Close() error {
@@ -267,12 +271,17 @@ func (s *sqlStore) Persist(ctx context.Context, lease OwnerLease, input AuditLog
 		return PersistResult{}, err
 	}
 	committed := false
+	published := false
 	plans := []blobPlan(nil)
 	defer func() {
 		if !committed {
 			_ = tx.Rollback()
 		}
 		_ = cleanupBlobTemps(plans)
+		if !committed && published {
+			// Compensation or an unknown commit may have changed file usage.
+			s.quota.invalidate()
+		}
 	}()
 	if err := s.verifyLeaseTx(ctx, tx, lease); err != nil {
 		return PersistResult{}, errors.Join(err, tx.Rollback())
@@ -319,13 +328,12 @@ func (s *sqlStore) Persist(ctx context.Context, lease OwnerLease, input AuditLog
 		}
 		return PersistResult{Ignored: true}, nil
 	}
-	if err := s.writeBlobTemps(lease, plans); err != nil {
-		return PersistResult{}, errors.Join(err, tx.Rollback())
-	}
-	if err := publishBlobPlans(plans); err != nil {
+	if err := s.writeQuotaBlobs(lease, plans); err != nil {
+		published = !errors.Is(err, errDiskQuota)
 		// 部分 plan 可能已 rename 成功，同样需要在持锁期间补偿。
 		return PersistResult{}, errors.Join(err, compensatePublishedBlobs(plans), tx.Rollback())
 	}
+	published = len(plans) > 0
 	if err := s.resolveBlobIDs(ctx, tx, plans); err != nil {
 		// 补偿必须先于 Rollback 求值：pg_advisory_xact_lock 随回滚释放，若先
 		// 回滚再删文件，并发 Persist 可能已在本事务释放锁后 stat 到该文件、
@@ -661,9 +669,14 @@ func isCompressibleAuditPayload(contentType, contentEncoding string) bool {
 }
 
 func (s *sqlStore) writeBlobTemps(lease OwnerLease, plans []blobPlan) error {
+	seen := make(map[string]bool, len(plans))
 	for index := range plans {
 		plan := &plans[index]
 		finalPath := filepath.Join(plan.root, filepath.FromSlash(plan.record.storageKey))
+		if seen[finalPath] {
+			continue
+		}
+		seen[finalPath] = true
 		if info, err := os.Stat(finalPath); err == nil {
 			if !info.Mode().IsRegular() || info.Size() != plan.record.compressedSize {
 				return fmt.Errorf("已发布 audit blob 与待写元数据不一致: %s", finalPath)
@@ -903,6 +916,7 @@ func (s *sqlStore) cleanupBlobTempsWithLease(ctx context.Context, lease OwnerLea
 	if err := s.verifyLeaseTx(ctx, tx, lease); err != nil {
 		return err
 	}
+	defer s.quota.invalidate()
 	if err := cleanup(); err != nil {
 		return fmt.Errorf("清理 F3 过期 blob 临时文件失败: %w", err)
 	}
@@ -1199,9 +1213,23 @@ func (s *sqlStore) upsertErrorGroup(ctx context.Context, tx *sql.Tx, input Audit
 	if err := s.dedupePreviousErrorGroupSample(ctx, tx, group.fingerprint, group.windowStartedAt, input.ID); err != nil {
 		return err
 	}
-	query := `INSERT INTO ` + table + ` (id,fingerprint,window_started_at,window_ended_at,system_account_id,api_key_id,group_id,account_id,provider_code,path,model,status_code,error_phase,error_code,error_type,request_fingerprint,error_fingerprint,count,first_event_id,last_event_id,sample_event_id,last_message,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?, ?,?,?) ON CONFLICT(fingerprint,window_started_at) DO UPDATE SET count=` + table + `.count+1,window_ended_at=CASE WHEN excluded.window_ended_at > ` + table + `.window_ended_at THEN excluded.window_ended_at ELSE ` + table + `.window_ended_at END,first_event_id=CASE WHEN excluded.created_at < ` + table + `.created_at OR (excluded.created_at = ` + table + `.created_at AND excluded.first_event_id < ` + table + `.first_event_id) THEN excluded.first_event_id ELSE ` + table + `.first_event_id END,last_event_id=CASE WHEN excluded.updated_at > ` + table + `.updated_at OR (excluded.updated_at = ` + table + `.updated_at AND excluded.last_event_id > ` + table + `.last_event_id) THEN excluded.last_event_id ELSE ` + table + `.last_event_id END,last_message=CASE WHEN excluded.updated_at > ` + table + `.updated_at OR (excluded.updated_at = ` + table + `.updated_at AND excluded.last_event_id > ` + table + `.last_event_id) THEN excluded.last_message ELSE ` + table + `.last_message END,created_at=CASE WHEN excluded.created_at < ` + table + `.created_at THEN excluded.created_at ELSE ` + table + `.created_at END,updated_at=CASE WHEN excluded.updated_at > ` + table + `.updated_at THEN excluded.updated_at ELSE ` + table + `.updated_at END RETURNING id`
+	// 容量淘汰会清空样本指针。同窗口下一个完整事件可以补位，但已在
+	// 竞争窗口内剥离正文的重复事件不能成为新样本。
+	var sampleID any = input.ID
+	if input.CaptureStatus == AuditCaptureDropped {
+		sampleID = nil
+	}
+	for _, part := range payloads {
+		if part.input.CaptureStatus == PayloadCaptureDeduped {
+			sampleID = nil
+			break
+		}
+	}
+	query := `INSERT INTO ` + table + ` (id,fingerprint,window_started_at,window_ended_at,system_account_id,api_key_id,group_id,account_id,provider_code,path,model,status_code,error_phase,error_code,error_type,request_fingerprint,error_fingerprint,count,first_event_id,last_event_id,sample_event_id,last_message,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?, ?,?,?) ON CONFLICT(fingerprint,window_started_at) DO UPDATE SET
+		sample_event_id=COALESCE(` + table + `.sample_event_id,excluded.sample_event_id),
+		count=` + table + `.count+1,window_ended_at=CASE WHEN excluded.window_ended_at > ` + table + `.window_ended_at THEN excluded.window_ended_at ELSE ` + table + `.window_ended_at END,first_event_id=CASE WHEN excluded.created_at < ` + table + `.created_at OR (excluded.created_at = ` + table + `.created_at AND excluded.first_event_id < ` + table + `.first_event_id) THEN excluded.first_event_id ELSE ` + table + `.first_event_id END,last_event_id=CASE WHEN excluded.updated_at > ` + table + `.updated_at OR (excluded.updated_at = ` + table + `.updated_at AND excluded.last_event_id > ` + table + `.last_event_id) THEN excluded.last_event_id ELSE ` + table + `.last_event_id END,last_message=CASE WHEN excluded.updated_at > ` + table + `.updated_at OR (excluded.updated_at = ` + table + `.updated_at AND excluded.last_event_id > ` + table + `.last_event_id) THEN excluded.last_message ELSE ` + table + `.last_message END,created_at=CASE WHEN excluded.created_at < ` + table + `.created_at THEN excluded.created_at ELSE ` + table + `.created_at END,updated_at=CASE WHEN excluded.updated_at > ` + table + `.updated_at THEN excluded.updated_at ELSE ` + table + `.updated_at END RETURNING id`
 	var returned string
-	if err := tx.QueryRowContext(ctx, s.bind(query), id, group.fingerprint, dbTimeText(group.windowStartedAt), dbTimeText(group.windowEndedAt), nullText(input.SystemAccountID), nullText(input.APIKeyID), nullText(input.GroupID), nullText(input.AccountID), nullText(input.ProviderCode), input.Path, nullText(input.Model), input.FinalStatusCode, nullText(input.ErrorPhase), nullText(input.ErrorCode), string(input.AuditOutcome), group.requestFingerprint, group.errorFingerprint, input.ID, input.ID, input.ID, nullText(input.ErrorMessage), eventTime, eventTime).Scan(&returned); err != nil {
+	if err := tx.QueryRowContext(ctx, s.bind(query), id, group.fingerprint, dbTimeText(group.windowStartedAt), dbTimeText(group.windowEndedAt), nullText(input.SystemAccountID), nullText(input.APIKeyID), nullText(input.GroupID), nullText(input.AccountID), nullText(input.ProviderCode), input.Path, nullText(input.Model), input.FinalStatusCode, nullText(input.ErrorPhase), nullText(input.ErrorCode), string(input.AuditOutcome), group.requestFingerprint, group.errorFingerprint, input.ID, input.ID, sampleID, nullText(input.ErrorMessage), eventTime, eventTime).Scan(&returned); err != nil {
 		return fmt.Errorf("写入 audit_error_groups 失败: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("audit_logs")+` SET error_group_id=? WHERE id=?`), returned, input.ID); err != nil {

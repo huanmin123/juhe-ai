@@ -451,6 +451,7 @@ func runRetentionMaintenance(ctx context.Context, store Store, lease OwnerLease,
 	logger = loggerOrDefault(logger)
 	done := make(chan struct{})
 	go func() {
+		defer cfg.quota.failPending()
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				reportRetentionFatal(ctx, fatal, fmt.Errorf("F3 audit retention maintenance goroutine panic: %v\n%s", recovered, debug.Stack()))
@@ -465,9 +466,14 @@ func runRetentionMaintenance(ctx context.Context, store Store, lease OwnerLease,
 			select {
 			case <-ctx.Done():
 				return
+			case <-cfg.quota.wakeups():
+				// Same settings and global lease as the scheduled pass.
+				timer.Reset(0)
+				continue
 			case <-timer.C:
 				settings, settingsErr := settingsReader.ReadRetentionSettings(ctx)
 				if settingsErr != nil {
+					cfg.quota.failPending()
 					if ctx.Err() != nil {
 						return
 					}
@@ -479,7 +485,12 @@ func runRetentionMaintenance(ctx context.Context, store Store, lease OwnerLease,
 				passStarted := time.Now()
 				result, err := store.CleanupRetention(ctx, lease, effective.RetentionConfigAt(time.Now()))
 				if err == nil {
-					logger.Info("F3 audit retention complete", "event", "audit_retention_completed", "durationMs", time.Since(passStarted).Milliseconds(), "successHotTrimmed", result.SuccessHotTrimmed, "deletedNonPersistedLogs", result.DeletedNonPersistedLogs, "deletedLogs", result.DeletedLogs, "deletedErrorGroups", result.DeletedErrorGroups, "deletedPayloadBlobs", result.DeletedPayloadBlobs, "deletedHotSearchFiles", result.DeletedHotSearchFiles, "deletedOrphanBlobFiles", result.DeletedOrphanBlobFiles)
+					logger.Info("F3 audit retention complete", "event", "audit_retention_completed",
+						"durationMs", time.Since(passStarted).Milliseconds(), "successHotTrimmed", result.SuccessHotTrimmed,
+						"deletedNonPersistedLogs", result.DeletedNonPersistedLogs, "deletedLogs", result.DeletedLogs,
+						"deletedErrorGroups", result.DeletedErrorGroups, "deletedPayloadBlobs", result.DeletedPayloadBlobs,
+						"deletedHotSearchFiles", result.DeletedHotSearchFiles, "deletedOrphanBlobFiles", result.DeletedOrphanBlobFiles,
+						"quotaExpiredEvents", result.quotaExpiredEvents, "quotaDeletedHotFiles", result.quotaDeletedHotFiles)
 					timer.Reset(schedulejitter.Delay(cfg.RetentionInterval))
 					continue
 				}

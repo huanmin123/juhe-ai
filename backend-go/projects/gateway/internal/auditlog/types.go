@@ -289,6 +289,9 @@ type RetentionConfig struct {
 // json tags serve the manual cleanup API response (camelCase contract in
 // docs/functions/日志与审计设置设计.md).
 type RetentionResult struct {
+	// Only used by the maintenance log. Keep the manual API unchanged.
+	quotaExpiredEvents      int64
+	quotaDeletedHotFiles    int64
 	SuccessHotTrimmed       int64 `json:"successHotTrimmed"`
 	DeletedNonPersistedLogs int64 `json:"deletedNonPersistedLogs"`
 	DeletedLogs             int64 `json:"deletedLogs"`
