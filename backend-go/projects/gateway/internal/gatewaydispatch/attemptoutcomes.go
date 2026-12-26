@@ -426,6 +426,11 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 		AccountStateMutationEnabled:          in.args.AccountStateMutationEnabled,
 		AutomaticAccountStateMutationEnabled: in.automaticAccountStateMutationAllowed,
 	})
+	// The failed response body is now consumed. The next real send, if any,
+	// closes this interval after backoff, selection and admission.
+	if req := in.args.Req; req != nil && req.Observer != nil {
+		req.Observer.OutboundFinished()
+	}
 	if handleErr != nil {
 		auditCapture.CompleteAttempt(c.auditAttemptID, CompleteAttemptInput{
 			Success: false, ErrorPhase: "upstream_request", ErrorMessage: handleErr.Error(),

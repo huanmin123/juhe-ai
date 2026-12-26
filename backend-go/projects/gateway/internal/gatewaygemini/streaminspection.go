@@ -10,6 +10,7 @@ import (
 // StreamInspection 对齐 GeminiStreamInspection。
 type StreamInspection struct {
 	TerminalReceived      bool
+	TerminalInferred      bool // Finish 仅凭输出补记，不能作为明确协议终态上报。
 	FailedReceived        bool
 	OutputReceived        bool
 	ImageOutputReceived   bool
@@ -190,8 +191,9 @@ func (s *StreamInspector) Finish() StreamInspection {
 		s.pendingLine = s.pendingLine[:0]
 	}
 	s.flushEvent()
-	if s.inspection.OutputReceived && !s.inspection.FailedReceived {
+	if !s.inspection.TerminalReceived && s.inspection.OutputReceived && !s.inspection.FailedReceived {
 		s.inspection.TerminalReceived = true
+		s.inspection.TerminalInferred = true
 	}
 	return s.Snapshot()
 }
@@ -379,6 +381,7 @@ func (s *StreamInspector) flushOversizedEvent() {
 	}
 	if terminal {
 		s.inspection.TerminalReceived = true
+		s.inspection.TerminalInferred = false
 	}
 	if output {
 		s.inspection.OutputReceived = true
@@ -458,6 +461,7 @@ func (s *StreamInspector) classifyEvent(eventType, eventName string, data map[st
 	}
 	if terminal {
 		s.inspection.TerminalReceived = true
+		s.inspection.TerminalInferred = false
 	}
 	if output {
 		s.inspection.OutputReceived = true

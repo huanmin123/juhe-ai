@@ -183,6 +183,26 @@ func FlushGateway(res gatewaypreauth.GatewayResponseWriter) {
 	}
 }
 
+// StreamObservation 由调用方为每次尝试单独创建，管道返回后再按重试决定发布。
+// 请求起点仅用于观测，不参与首字预算和用量计时。未见明确协议终态时留空。
+type StreamObservation struct {
+	RequestStartedAtMs      int64
+	ProtocolTerminalOutcome string
+	Interrupted             bool // 非客户端取消的中断，即便兼容收尾仍返回 Completed。
+	FirstOutputMs           *int64
+	DownstreamFirstWriteMs  *int64
+	DownstreamWriteMs       int64
+	DownstreamMaxWriteMs    int64
+}
+
+func (o *StreamObservation) recordWrite(finished, duration int64, bodyWritten bool) {
+	o.DownstreamWriteMs += duration
+	o.DownstreamMaxWriteMs = max(o.DownstreamMaxWriteMs, duration)
+	if bodyWritten && o.DownstreamFirstWriteMs == nil {
+		o.DownstreamFirstWriteMs = int64PtrOf(max(0, finished-o.RequestStartedAtMs))
+	}
+}
+
 // StreamPipeOptions 对齐 StreamPipeOptions。
 type StreamPipeOptions struct {
 	// TraceID / AccountID 是可选请求身份线索：由调用方从 usage context /
@@ -195,6 +215,7 @@ type StreamPipeOptions struct {
 	// InterpretProtocolFailuresSet=false 表示调用方未显式传 false。
 	InterpretProtocolFailuresSet bool
 	OnFirstOutput                func()
+	StreamObservation            *StreamObservation
 	CaptureSuccessPayloads       bool // 默认 true
 	// CaptureSuccessPayloadsSet=false 表示调用方未显式传 false。
 	CaptureSuccessPayloadsSet             bool

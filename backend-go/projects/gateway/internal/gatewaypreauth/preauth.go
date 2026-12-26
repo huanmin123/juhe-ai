@@ -61,9 +61,10 @@ func (s *Service) PreResolveGatewayRuntimeWithOptions(ctx context.Context, res G
 			traceID = s.observedTraceID(req)
 		}
 		fields := map[string]any{
-			"traceId":  traceID,
-			"resolved": req != nil && req.Runtime != nil && req.Runtime.APIKey != nil,
-			"reason":   resolutionReason,
+			"requestId": req.ObservedRequestID(),
+			"traceId":   traceID,
+			"resolved":  req != nil && req.Runtime != nil && req.Runtime.APIKey != nil,
+			"reason":    resolutionReason,
 		}
 		switch resolutionOutcome {
 		case "unexpected_failure":

@@ -147,6 +147,7 @@ systemctl start juhe-ai-gateway juhe-ai-jobs
 
 - gateway/jobs 启动时只读比对库 revision；落后于二进制认识的值会 fail-fast 并提示 `upgrade`。
 - 库 revision 超过旧二进制支持范围时启动会被拒绝。存在数据改写、DROP 或新版授权状态时，只能向前修复或恢复停写备份，不能仅下调 revision 或直接回退二进制。gateway、jobs 与前端必须同批。仅当升级工具明确允许纯加法 expand 且旧二进制仍可读取该库时，才有旧版回滚窗口。执行 `upgrade --phase=contract --old-writers-drained --backup-confirmed` 后，窗口关闭。
+- 直跑需手工执行[部署指南 §8](../部署指南.md#8-部署后验证)的回环就绪核对。每次启动、更新或回退后，按目标二进制 `--version` 核实 `version`、`commit`、`schemaRevision`。每个服务最多等 5 分钟，HTTP 200 且 `ready=true` 才算就绪。jobs 的 `degraded=true` 单列告警。超时或身份不符时停止验收并核查组件状态。
 - 直跑没有 compose 的健康等待：升级失败保持两个 unit 停止，修复后重跑 `upgrade`（账本断点续跑）。
 
 ## 8. 日志与排障

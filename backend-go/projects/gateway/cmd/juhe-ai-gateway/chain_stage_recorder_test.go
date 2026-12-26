@@ -1,7 +1,7 @@
 package main
 
 // 阶段/尝试累积器接线测试：gatewaypreauth.Observability 是进程级单例且
-// LogRequestStage 签名无 ctx/req，既有调用点经 traceId 进程槽零改动入库；
+// LogRequestStage 签名无 ctx/req，按 traceId、requestId 匹配本次请求；
 // upstream.* 埋点共用 chainEmitGatewayRequestStage 发射面。定向覆盖
 // （既有预存失败 TestEnsureGatewaySQLiteStoragePreflight /
 // TestW1BBootCoverOwnerFailFastArms 与本任务无关，不进本文件 pattern）。
@@ -93,10 +93,17 @@ func TestChainRequestStageRecorderRegistryLifecycle(t *testing.T) {
 // 客户端头，同进程并发请求复用同一 traceId 时注册表必须按请求指针成组——
 // 先完成者的注销只移除自己，后者的映射与其后续 stage 入库不受影响。
 func TestChainRequestStageRecorderRegistrySameTraceIDConcurrent(t *testing.T) {
-	first := &kernel.RequestContext{TraceID: "trace_dup"}
-	second := &kernel.RequestContext{TraceID: "trace_dup"}
+	first := &kernel.RequestContext{TraceID: "trace_dup", RequestID: "request1"}
+	second := &kernel.RequestContext{TraceID: "trace_dup", RequestID: "request2"}
 	chainRegisterRequestStageRecorder("trace_dup", first)
 	chainRegisterRequestStageRecorder("trace_dup", second)
+	for _, id := range []string{"request1", "request2", "request2", "", "unrelated"} {
+		chainRecordRequestStageToKernel(map[string]any{"traceId": "trace_dup", "requestId": id},
+			"upstream.fetch_headers", "success", 5, time.Now())
+	}
+	if a, b := upstreamFetchHeadersStageCount(first), upstreamFetchHeadersStageCount(second); a != 1 || b != 2 {
+		t.Errorf("stages on overlapping requests = %d,%d, want 1,2", a, b)
+	}
 	chainUnregisterRequestStageRecorder("trace_dup", first)
 	if got := chainRequestStageRecorderOf("trace_dup"); got != second {
 		t.Fatalf("先完成者注销后反查 = %+v, want 后注册上下文", got)
@@ -260,7 +267,7 @@ func TestChainRecordUpstreamFetchHeadersStageOncePerAttempt(t *testing.T) {
 	defer chainUnregisterRequestStageRecorder("trace_gate", recorder)
 
 	// 失败 2 次后成功：第 3 次尝试 rotation=0、序数=3。
-	chain.recordUpstreamFetchHeadersStage(context, upstreamFetchHeadersDispatched(t, http.StatusOK, 0, 3, false))
+	chain.recordUpstreamFetchHeadersStage(nil, context, upstreamFetchHeadersDispatched(t, http.StatusOK, 0, 3, false))
 	if got := upstreamFetchHeadersStageCount(recorder); got != 1 {
 		t.Fatalf("fetch_headers stage 数 = %d, want 1", got)
 	}
@@ -270,7 +277,7 @@ func TestChainRecordUpstreamFetchHeadersStageOncePerAttempt(t *testing.T) {
 
 	// 已由失败派发器入库的同一 attempt：门控拦截，零新增 stage、零计数漂移。
 	before := recorder.RequestStageAccumulation()
-	chain.recordUpstreamFetchHeadersStage(context, upstreamFetchHeadersDispatched(t, http.StatusTooManyRequests, 0, 3, true))
+	chain.recordUpstreamFetchHeadersStage(nil, context, upstreamFetchHeadersDispatched(t, http.StatusTooManyRequests, 0, 3, true))
 	after := recorder.RequestStageAccumulation()
 	if got := upstreamFetchHeadersStageCount(recorder); got != 1 {
 		t.Fatalf("标记后 fetch_headers stage 数 = %d, want 仍 1（同一 attempt 恰一条）", got)
@@ -377,6 +384,9 @@ func TestV1RetryThenSuccessAttemptCountThree(t *testing.T) {
 	if summary["attemptCount"] != int64(3) {
 		t.Fatalf("attemptCount = %v (%T), want 3", summary["attemptCount"], summary["attemptCount"])
 	}
+	if wait, ok := summary["retryWaitMs"].(int64); !ok || wait < 0 || summary["failurePhase"] != nil {
+		t.Fatalf("retry wait=%v failure phase=%v", summary["retryWaitMs"], summary["failurePhase"])
+	}
 	// 成功（2xx）请求按契约不附 stages：标量计数如实、stages 恒空列表。
 	stages, _ := summary["stages"].([]any)
 	if len(stages) != 0 {
@@ -391,6 +401,52 @@ func TestV1RetryThenSuccessAttemptCountThree(t *testing.T) {
 		}
 	}
 	t.Fatalf("汇总消息缺少真实尝试数： %v", sink.messages())
+}
+
+// A failed SSE attempt still inside the replay window must leave no terminal
+// failure or stale output timings on the succeeding response.
+func TestV1ObservationStreamRetryThenSuccess(t *testing.T) {
+	fixture := newChainFixture(t)
+	var calls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls.Add(1) == 1 {
+			fmt.Fprint(w, "data: {\"error\":{\"message\":\"upstream unavailable\",\"type\":\"server_error\",\"code\":\"server_error\"}}\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"id\":\"chatcmpl-winner\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"winner\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	const group = "retry_stream"
+	secret := w1vSeedMultiGroupKey(t, fixture, []string{group},
+		map[int]bool{0: false}, map[int]string{0: upstream.URL})
+	seedRetryAttemptCountGroupAccounts(t, fixture, group, upstream.URL, 2)
+	chain, shutdown := w1vComposeChain(t, fixture)
+	defer shutdown()
+
+	sink := &stageEventSink{}
+	kernel.SetRequestEventSink(sink)
+	defer kernel.SetRequestEventSink(nil)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"gpt-test","stream":true,"messages":[{"role":"user","content":"hello"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("X-Juhe-Client-Profile", "codex")
+	rec := httptest.NewRecorder()
+	kernel.RequestContextMiddleware(0)(chain).ServeHTTP(rec, req)
+	if rec.Code != 200 || calls.Load() != 2 || !strings.Contains(rec.Body.String(), "winner") ||
+		strings.Contains(rec.Body.String(), "upstream unavailable") {
+		t.Fatalf("status=%d calls=%d body=%s", rec.Code, calls.Load(), rec.Body.String())
+	}
+	events := sink.byEvent("gateway.request.timing_summary")
+	if len(events) != 1 {
+		t.Fatalf("summaries = %d, want 1", len(events))
+	}
+	summary := events[0]
+	if summary["attemptCount"] != int64(2) || summary["outcome"] != "success" || summary["protocolTerminalOutcome"] != "success" ||
+		summary["failurePhase"] != nil || summary["retryWaitMs"] == nil || summary["firstOutputMs"] == nil || summary["downstreamFirstWriteMs"] == nil {
+		t.Fatalf("unexpected replay summary: %#v", summary)
+	}
 }
 
 // TestV1ThreeFailuresStageCountThree：全失败终态（三账户各自瞬态重试到耗尽）
@@ -475,6 +531,6 @@ func seedRetryAttemptCountGroupAccounts(t *testing.T, fixture *chainFixture, gro
 		seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'mdl_gpt-test', 'gpt-test', 'exact', ?)`,
 			accountID, now)
 		// B4 第一批单连接事实源：账户需要 enabled 连接行才能水合。
-		chainSeedAccountConnection(t, fixture.db, accountID, baseURL)
+		chainSeedAccountConnection(t, fixture.db, accountID, baseURL, "chat_json", "chat_sse")
 	}
 }

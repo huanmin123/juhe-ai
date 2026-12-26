@@ -169,6 +169,7 @@ func convertGeminiFrames(frames []gatewaygemini.ResponseSemanticFrame) []gateway
 func convertGeminiInspection(inspection gatewaygemini.StreamInspection) gatewayproto.StreamInspection {
 	return gatewayproto.StreamInspection{
 		TerminalReceived:      inspection.TerminalReceived,
+		TerminalInferred:      inspection.TerminalInferred,
 		FailedReceived:        inspection.FailedReceived,
 		OutputReceived:        inspection.OutputReceived,
 		ImageOutputReceived:   inspection.ImageOutputReceived,

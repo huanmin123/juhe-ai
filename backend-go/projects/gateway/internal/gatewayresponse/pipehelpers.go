@@ -48,17 +48,24 @@ func (p *streamPipe) writeDownstreamChunk(chunk []byte, semantic bool) (struct{ 
 	}
 	p.captureDownstreamChunk(chunk)
 	p.prepareDownstreamForWrite()
-	if p.downstreamFirstWriteMs == nil {
-		// 首个下游字节写出时刻（§3.3）：含窗口停留的客户端可感知首字延迟口径。
-		value := p.nowMs() - p.startedAt
-		p.downstreamFirstWriteMs = &value
-	}
 	started := p.nowMs()
-	if _, err := p.downstream.Res.Write(chunk); err != nil {
+	n, err := p.downstream.Res.Write(chunk)
+	if err == nil {
+		FlushGateway(p.downstream.Res)
+	}
+	finished := p.nowMs()
+	out.WriteMs = max(0, finished-started)
+	// 失败写同样可能阻塞，只把完整写出并刷新过的非空正文算作首次成功。
+	bodyWritten := err == nil && n > 0 && n == len(chunk)
+	if obs := p.options.StreamObservation; obs != nil {
+		obs.recordWrite(finished, out.WriteMs, bodyWritten)
+		p.downstreamFirstWriteMs = obs.DownstreamFirstWriteMs
+	} else if p.downstreamFirstWriteMs == nil && bodyWritten {
+		p.downstreamFirstWriteMs = int64PtrOf(max(0, finished-p.startedAt))
+	}
+	if err != nil {
 		return out, err
 	}
-	FlushGateway(p.downstream.Res)
-	out.WriteMs = p.nowMs() - started
 	if p.interceptor != nil {
 		p.interceptor.MarkDownstreamWrite()
 	}
@@ -238,11 +245,22 @@ func (p *streamPipe) updateStreamInspectionProgress(inspection gatewayproto.Stre
 	p.streamParserSkipped = inspection.Skipped
 	p.protocolTerminalReceived = p.protocolTerminalReceived || inspection.TerminalReceived
 	p.lastInspection = inspection
-	// Node 另在此调用 markRequestProtocolTerminalOutcome('failure'|'success')；
-	// Go 侧由请求上下文（G15/G17）承接。
 }
 
 func (p *streamPipe) publishInspection(inspection gatewayproto.StreamInspection) gatewayproto.StreamInspection {
+	// Finish 可能在 EOF、取消或读错时才冲出最后一个事件。只收集明确证据，
+	// generic 的干净 EOF 不推断为协议成功，后续失败可覆盖已见的成功。
+	if obs := p.options.StreamObservation; obs != nil {
+		if obs.FirstOutputMs == nil && streamOutputReceived(inspection) {
+			obs.FirstOutputMs = int64PtrOf(max(0, p.nowMs()-obs.RequestStartedAtMs))
+		}
+		switch {
+		case inspection.FailedReceived || p.emptyCompletionFailureDetected(inspection):
+			obs.ProtocolTerminalOutcome = "failure"
+		case inspection.TerminalReceived && !inspection.TerminalInferred && obs.ProtocolTerminalOutcome == "":
+			obs.ProtocolTerminalOutcome = "success"
+		}
+	}
 	// Gemini interactions 创建流的资源 ID 回带（对齐 Node stream.ts:389
 	// updateStreamInspectionProgress 的 responseResourceId ??= inspection.responseResourceId；
 	// Go 放在快照唯一漏斗处，额外覆盖 Finish 冲刷快照）。首个非空值落
@@ -472,6 +490,15 @@ func (p *streamPipe) pushResponseInspectionChunks(chunks [][]byte) StreamInterce
 		}
 	}
 	return result
+}
+
+// 拦截器会在 inspector 收到原帧前截断响应。普通策略命中没有协议失败含义。
+func (p *streamPipe) observeInterceptResult(result StreamInterceptorSseResult) {
+	p.passthroughUpstreamFailure = p.passthroughUpstreamFailure || result.PassthroughUpstreamFailure
+	if obs := p.options.StreamObservation; obs != nil &&
+		(result.PassthroughUpstreamFailure || (result.Intercepted != nil && result.Intercepted.FrameType == gatewayproto.FrameTypeError)) {
+		obs.ProtocolTerminalOutcome = "failure"
+	}
 }
 
 func mergeInterceptorResults(left, right StreamInterceptorSseResult) StreamInterceptorSseResult {

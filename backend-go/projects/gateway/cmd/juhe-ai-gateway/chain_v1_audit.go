@@ -60,7 +60,7 @@ func (c *gatewayChain) newAuditCapture(
 		// flush（audit http_completed_at / http_duration_ms 恒 NULL 的根因）。
 		HTTPCompletion: httpCompletion,
 		Logger:         slogLogger{inner: slog.Default()},
-		StageLogger:    chainAuditStageLogger{},
+		StageLogger:    chainAuditStageLogger{requestID: req.ObservedRequestID()},
 		// 捕获侧决定终态阈值，进程内异步写入时执行正文摘要。
 		OffloadPayloadRetention: true,
 	})
@@ -73,9 +73,12 @@ func (c *gatewayChain) newAuditCapture(
 // 一样先入 kernel 请求累积器，再按 gatewayRequestStageLogLevel 策略写出
 // 同形独立日志行，不旁路观测管线。阶段起点取发射时刻（finalize 的
 // fields 已自带 traceId）。
-type chainAuditStageLogger struct{}
+type chainAuditStageLogger struct{ requestID string }
 
-func (chainAuditStageLogger) LogRequestStage(stage string, fields map[string]any, outcome string) {
+func (l chainAuditStageLogger) LogRequestStage(stage string, fields map[string]any, outcome string) {
+	if l.requestID != "" {
+		fields["requestId"] = l.requestID
+	}
 	chainEmitGatewayRequestStage(slog.Default(), stage, fields, outcome, time.Now())
 }
 

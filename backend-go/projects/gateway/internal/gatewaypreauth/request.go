@@ -11,6 +11,22 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaysecpol"
 )
 
+// RequestObserver is shared by shallow request copies, never keyed by a
+// client-supplied trace ID. Retries only report attempt boundaries.
+type RequestObserver interface {
+	RequestID() string
+	OutboundStarted()
+	OutboundFinished()
+	DispatchFailed(statusCode int, phase string)
+}
+
+func (req *GatewayRequest) ObservedRequestID() string {
+	if req == nil || req.Observer == nil {
+		return ""
+	}
+	return req.Observer.RequestID()
+}
+
 // GatewayRequest is the gateway-facing request view shared by the pre-auth
 // and preflight pipeline. It mirrors the consumed surface of the express
 // request in request/pre-auth.ts + request/preflight.ts:
@@ -26,6 +42,7 @@ import (
 type GatewayRequest struct {
 	HTTP       *http.Request
 	Body       *gatewaybody.Request
+	Observer   RequestObserver
 	ClientIP   string
 	RemoteAddr string
 

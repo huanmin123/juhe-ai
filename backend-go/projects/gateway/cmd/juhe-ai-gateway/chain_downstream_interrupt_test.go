@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 )
 
 // ---------------------------------------------------------------------------
@@ -223,7 +224,15 @@ func TestGatewayChainCommittedStreamFailureInterruptsWithoutAccountSwitch(t *tes
 		t.Fatalf("compose gateway chain: %v", err)
 	}
 	defer shutdown()
-	server := httptest.NewServer(chain)
+	sink := &stageEventSink{}
+	kernel.SetRequestEventSink(sink)
+	defer kernel.SetRequestEventSink(nil)
+	finished := make(chan struct{})
+	wrapped := kernel.RequestContextMiddleware(0)(chain)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		wrapped.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 
 	request, err := http.NewRequest(http.MethodPost, server.URL+"/v1/chat/completions",
@@ -271,6 +280,18 @@ func TestGatewayChainCommittedStreamFailureInterruptsWithoutAccountSwitch(t *tes
 	}
 	if upstreamHits.Load() != 1 {
 		t.Fatalf("upstream hits = %d, want 1（提交后失败只有一次上游请求）", upstreamHits.Load())
+	}
+	// Hijack closes the socket before the chain returns to the middleware.
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request summary did not finish")
+	}
+	summaries := sink.byEvent("gateway.request.timing_summary")
+	if len(summaries) != 1 || summaries[0]["statusCode"] != 200 || summaries[0]["outcome"] != "unexpected_failure" ||
+		summaries[0]["protocolTerminalOutcome"] != "failure" || summaries[0]["attemptCount"] != int64(1) ||
+		summaries[0]["firstOutputMs"] == nil || summaries[0]["downstreamFirstWriteMs"] == nil {
+		t.Fatalf("committed stream summary: %#v", summaries)
 	}
 }
 

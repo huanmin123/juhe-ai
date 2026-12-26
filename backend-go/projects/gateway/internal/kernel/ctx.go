@@ -75,9 +75,10 @@ type RequestContext struct {
 	// D-191（BUG-0175）：请求生命周期事件状态。metricHandle 是经
 	// HTTPMetricHooks.Start 创建的 prometheus 请求句柄（未计量路由为 nil）；
 	// summaryLogged 保证 finish/closed/timing_summary 只发一次。
-	mu            sync.Mutex
-	metricHandle  any
-	summaryLogged bool
+	mu             sync.Mutex
+	metricHandle   any
+	summaryLogged  bool
+	gatewaySummary gatewayRequestSummary
 
 	// 请求级阶段/尝试累积（对齐 Node request-context 的 stageSummaries /
 	// stageSequence / stageSummaryDropped / attemptCount）：stage 记录经
@@ -273,50 +274,37 @@ func RequestContextMiddleware(trustProxyCount int) func(http.Handler) http.Handl
 	}
 }
 
-// finishRequestObservability mirrors the res.once('finish'/'close') pair of
-// requestContextMiddleware (request-context.ts:184-189): a handler return
-// with a live request context is the completed contract; a canceled context
-// means the connection dropped before the response settled and renders the
-// closed (aborted) contract instead. Exactly one metric finish / event set
-// runs per request.
+// Freeze the final response evidence exactly once. HTTP metrics continue
+// to describe the connection, while gateway logs use the known terminal.
 func finishRequestObservability(ctx *RequestContext, tracking *statusTrackingWriter, r *http.Request, startedAt time.Time) {
 	ctx.mu.Lock()
-	alreadyLogged := ctx.summaryLogged
-	ctx.summaryLogged = true
-	ctx.mu.Unlock()
-	if alreadyLogged {
+	if ctx.summaryLogged {
+		ctx.mu.Unlock()
 		return
 	}
+	ctx.summaryLogged = true
+	summary := ctx.gatewaySummary
+	ctx.mu.Unlock()
 
 	finishedAtMs := time.Now().UnixMilli()
 	statusCode := tracking.statusPointer()
-	hooks := httpMetricHooks.Load()
-	if r.Context().Err() != nil {
-		// logRequestClosed: finishHttpMetricRequest(..., 'aborted') + the
-		// closed warn record (request-context.ts:519-560).
-		if hooks != nil && hooks.Finish != nil {
-			hooks.Finish(ctx.metricHandle, statusCode, "aborted", finishedAtMs, "none")
-		}
-		durationMs := finishedAtMs - startedAt.UnixMilli()
+	canceled := r.Context().Err() != nil
+	metricOutcome := "completed"
+	if canceled {
+		metricOutcome = "aborted"
+	}
+	if hooks := httpMetricHooks.Load(); hooks != nil && hooks.Finish != nil {
+		hooks.Finish(ctx.metricHandle, statusCode, metricOutcome, finishedAtMs, httpMetricFailureScope(statusCode, metricOutcome))
+	}
+	outcome, reason := summary.resolve(statusCode, canceled)
+	durationMs := finishedAtMs - startedAt.UnixMilli()
+	if outcome == "aborted" {
 		emitHTTPRequestClosed(ctx, statusCode, durationMs)
-		// Node logRequestClosed also schedules the aborted timing summary
-		// (request-context.ts:549); the same gateway-route gate applies.
-		if ClassifyGatewayRoutePath(ctx.Path) {
-			emitHTTPRequestTimingSummary(ctx, statusCode, "aborted", durationMs)
-		}
-		return
+	} else {
+		emitHTTPRequestCompleted(ctx, statusCode, httpMetricFailureScope(statusCode, "completed"), durationMs)
 	}
-	failureScope := httpMetricFailureScope(statusCode, "completed")
-	if hooks != nil && hooks.Finish != nil {
-		hooks.Finish(ctx.metricHandle, statusCode, "completed", finishedAtMs, failureScope)
-	}
-	emitHTTPRequestCompleted(ctx, statusCode, failureScope, finishedAtMs-startedAt.UnixMilli())
-	// logRequestTimingSummary (request-context.ts:491 setImmediate): Node
-	// emits the summary on the completed path; only gateway-route requests
-	// carry stage summaries, so the summary gates to that route group exactly
-	// like the Node stage-less early return.
 	if ClassifyGatewayRoutePath(ctx.Path) {
-		emitHTTPRequestTimingSummary(ctx, statusCode, resolveRequestSummaryOutcome(statusCode), time.Since(startedAt).Milliseconds())
+		emitHTTPRequestTimingSummary(ctx, statusCode, outcome, reason, summary, time.Since(startedAt).Milliseconds())
 	}
 }
 

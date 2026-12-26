@@ -66,8 +66,7 @@ type StreamPipeResult struct {
 	InvalidProtocolEventCount int
 	// WindowDurationMs 是受限重放窗口开启到关闭的时长；未开窗流为 nil（省略）。
 	WindowDurationMs *int64
-	// DownstreamFirstWriteMs 是首个下游字节写出时刻 − 请求开始（客户端可感知
-	// 首字延迟的真口径，含窗口停留）。
+	// DownstreamFirstWriteMs 是从请求开始到首次正文写入并刷新完成的耗时，含窗口停留。
 	DownstreamFirstWriteMs *int64
 }
 

@@ -164,10 +164,7 @@ func isHealthRequestPath(path string) bool {
 	return path == "/__aisys__/health" || path == "/__aisys__/api/health"
 }
 
-// resolveRequestSummaryOutcome mirrors resolveRequestSummaryOutcome
-// (request-context.ts:675) over the fields the kernel observes. The kernel
-// sees no stage summaries, so the unexpected_failure branch (a stage outcome)
-// is unreachable here and the status classes decide.
+// resolveRequestSummaryOutcome classifies ordinary HTTP completions.
 func resolveRequestSummaryOutcome(statusCode *int) string {
 	if statusCode != nil && *statusCode >= 500 {
 		return "unexpected_failure"
@@ -263,7 +260,7 @@ func emitHTTPRequestClosed(context *RequestContext, statusCode *int, durationMs 
 // empty stages list and stageDetailsSampled=false (安全与日志策略:121).
 // timingLogDroppedCount stays the honest zero: the Go runtime-log drop
 // accounting lives in the bounded slog handler, not in a per-request seam.
-func emitHTTPRequestTimingSummary(context *RequestContext, statusCode *int, outcome string, totalDurationMs int64) {
+func emitHTTPRequestTimingSummary(context *RequestContext, statusCode *int, outcome, reason string, summary gatewayRequestSummary, totalDurationMs int64) {
 	accumulation := context.RequestStageAccumulation()
 	// attemptCount 取两个累积器的较大值：RecordUpstreamAttempt 折算的绝对
 	// 索引观测与 RecordGatewayAttempt 的逐次 +1 计数，谁更接近真实尝试次数
@@ -299,6 +296,7 @@ func emitHTTPRequestTimingSummary(context *RequestContext, statusCode *int, outc
 		"stageDetailsSampled":   false,
 		"stages":                stages,
 	}
+	summary.addFields(fields, reason)
 	if context.ClientIP != "" {
 		fields["clientIp"] = context.ClientIP
 	}

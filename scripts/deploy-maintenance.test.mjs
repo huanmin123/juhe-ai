@@ -46,6 +46,10 @@ async function makeFixture(name) {
     await mkdir(path.join(root, 'backend-go', 'projects', project), { recursive: true })
   }
   await mkdir(mockBin, { recursive: true })
+  const contracts = path.join(root, 'backend-go', 'shared', 'contracts')
+  await mkdir(contracts, { recursive: true })
+  await writeFile(path.join(contracts, 'project.go'), 'const SchemaRevision int64 = 53\n')
+  await copyFile(path.join(path.dirname(deployScript), 'release-health.mjs'), path.join(scriptDir, 'release-health.mjs'))
   await copyFile(deployScript, path.join(scriptDir, 'deploy.sh'))
   await chmod(path.join(scriptDir, 'deploy.sh'), 0o755)
   // deploy.sh 以 `bash -s < host-init.sh` 在远端执行主机层自检，fixture 必须携带同目录副本，
@@ -61,6 +65,14 @@ async function makeFixture(name) {
 
   // 所有会触及构建、传输、容器或公网的命令都被本地桩替代。
   const mockCommands = {
+    git: [
+      '#!/usr/bin/env bash', 'set -euo pipefail',
+      'case "$1" in',
+      '  rev-parse) echo abc1234 ;;',
+      '  describe) echo v1.6.0 ;;',
+      '  status|diff|ls-files|cat-file) exit 0 ;;',
+      '  *) exit 97 ;;', 'esac'
+    ].join('\n'),
     go: [
       '#!/usr/bin/env bash', 'set -euo pipefail', 'out=""',
       'while (($#)); do if [[ "$1" == "-o" ]]; then out="$2"; shift 2; else shift; fi; done',
@@ -94,20 +106,24 @@ async function makeFixture(name) {
       '      printf "%s  remote\\n" "$EXPECTED_MD5"',
       '    fi ;;',
       '  "md5sum /opt/juhe-ai/Caddyfile" | "md5sum /opt/juhe-ai/Dockerfile.runtime" ) printf "%s  remote\\n" "$EXPECTED_MD5" ;;',
-      '  "cd /opt/juhe-ai && set -a && . ./.env && set +a && docker compose --profile tool run --rm --no-deps maintenance --verify-account-capability-domain"* )',
-      '    grep -q -- "--dsn" <<< "$remote" && ! grep -q -- "--driver" <<< "$remote" || { printf "verify command must carry --dsn only, no --driver: %s\\n" "$remote" >&2; exit 92; }',
-      '    if [[ "${CAPABILITY_VERIFY_STATUS:-0}" != 0 ]]; then printf "%s\\n" "${CAPABILITY_VERIFY_ERROR:-mock capability domain verify not ready}" >&2; exit "$CAPABILITY_VERIFY_STATUS"; fi',
-      '    echo "capability domain verify: m2_finalized ready"; exit 0 ;;',
-      '  "cd /opt/juhe-ai && set -a && . ./.env && set +a && docker compose --profile tool run --rm --no-deps maintenance --verify-scheduling-preferences"* )',
-      '    grep -q -- "--dsn" <<< "$remote" && ! grep -q -- "--driver" <<< "$remote" || { printf "verify command must carry --dsn only, no --driver: %s\\n" "$remote" >&2; exit 92; }',
-      '    if [[ "${SCHEDPREF_VERIFY_STATUS:-0}" != 0 ]]; then printf "%s\\n" "${SCHEDPREF_VERIFY_ERROR:-mock scheduling preferences postflight not ready}" >&2; exit "$SCHEDPREF_VERIFY_STATUS"; fi',
-      '    echo "scheduling preferences verify: stage=completed"; exit 0 ;;',
-      '  "cd /opt/juhe-ai && docker compose --profile tool run --rm --no-deps --entrypoint md5sum maintenance /usr/local/bin/juhe-ai-go-project" )',
+      '  "command -v curl >/dev/null" ) exit 0 ;;',
+      '  "cd /opt/juhe-ai && set -a && . ./.env && set +a && bash -c "*"maintenance upgrade --dry-run"* ) exit "$DRY_RUN_STATUS" ;;',
+      '  "bash -c "*"docker compose config -q"* | "set -e; docker tag "* ) exit 0 ;;',
+      '  "cd /opt/juhe-ai && export JUHE_AI_IMAGE_TAG=v1.6.0; docker compose --profile tool run --rm --no-deps --entrypoint md5sum maintenance /usr/local/bin/juhe-ai-go-project" )',
       '    if [[ "${IMAGE_CHECK_STATUS:-0}" != 0 ]]; then printf "%s\\n" "${IMAGE_CHECK_ERROR:-mock image check failed}" >&2; exit "$IMAGE_CHECK_STATUS"; fi',
       '    printf "%s  /usr/local/bin/juhe-ai-go-project\\n" "$IMAGE_MD5"; exit "${IMAGE_STATUS:-0}" ;;',
       '  "bash -c "*"docker compose build"* ) exit "${BUILD_STATUS:-0}" ;;',
-      '  "docker inspect"*juhe-ai-go-jobs* ) printf "healthy\\n" ;;',
-      '  "docker exec juhe-ai-go-jobs"* ) printf "%s  /usr/local/bin/juhe-ai-go-project\\n" "$EXPECTED_MD5" ;;',
+      '  "docker exec juhe-ai-go-gateway cat "* ) echo \'{"buildId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\' ;;',
+      '  "docker exec juhe-ai-postgres psql"*to_regclass* ) echo t ;;',
+      '  "docker exec juhe-ai-postgres psql"*schema_revision* ) echo 53 ;;',
+      '  "bash -c "*"docker compose stop "* | "bash -c "*"print-destructive-targets"* | "bash -c "*"maintenance upgrade --dsn"* ) exit 0 ;;',
+      '  "bash -c "*"backfill-usage-scope-prefix"* | "bash -c "*"migrate-media-pricing"* | "bash -c "*"-init-account-circuit-runtime-index"* | "bash -c "*"docker compose up -d gateway jobs"* ) exit 0 ;;',
+      '  "docker inspect"*juhe-ai-go-jobs*"http://127.0.0.1:3305/health" | "docker inspect"*juhe-ai-go-gateway*"http://127.0.0.1:3306/health" )',
+      '    body="$HEALTH_BODY"; code=200',
+      '    if [[ "$remote" == *3306* ]]; then body="$GATEWAY_BODY"; fi',
+      '    if [[ -n "$FIRST_BODY" && ! -f "$HEALTH_MARK" ]]; then body="$FIRST_BODY"; code="$FIRST_HTTP"; : > "$HEALTH_MARK"; fi',
+      '    printf "%s\\n%s\\n%s" "$CONTAINER_STATUS" "$body" "$code"; exit "$HEALTH_EXIT" ;;',
+      '  "docker exec juhe-ai-go-"*" md5sum "* ) printf "%s  /usr/local/bin/juhe-ai-go-project\\n" "$EXPECTED_MD5" ;;',
       '  "cat > /opt/juhe-ai/verify-release.sh && chmod 0755 /opt/juhe-ai/verify-release.sh" ) cat >/dev/null ;;',
       '  "cd /opt/juhe-ai && bash verify-release.sh" )',
       '    if [[ "${VERIFY_STATUS:-0}" != 0 ]]; then printf "%s\\n" "${VERIFY_ERROR:-mock verify-release failed}" >&2; exit "$VERIFY_STATUS"; fi',
@@ -130,8 +146,9 @@ async function makeFixture(name) {
 
   const bashEnvFile = path.join(root, 'bash-env.sh')
   await writeFile(bashEnvFile, [
-    'export PATH="$MOCK_SSH_BIN:/usr/bin:/bin"',
-    ...['go', 'md5sum', 'tar', 'ssh', 'curl'].map((command) => `${command}() { "$MOCK_SSH_BIN/${command}" "$@"; }`),
+    'export PATH="$MOCK_SSH_BIN:/usr/bin:/bin:$NODE_DIR"',
+    'sleep() { SECONDS=$((SECONDS + MOCK_ELAPSED)); }',
+    ...['git', 'go', 'md5sum', 'tar', 'ssh', 'curl'].map((command) => `${command}() { "$MOCK_SSH_BIN/${command}" "$@"; }`),
     ''
   ].join('\n'))
   return {
@@ -140,6 +157,30 @@ async function makeFixture(name) {
     receivedHostInit: path.join(root, 'received-host-init.sh'),
     configQueryMark: path.join(root, 'compose-queried'),
     bashEnvFile
+  }
+}
+
+const build = { version: 'v1.6.0', commit: 'abc1234', schemaRevision: 53 }
+const readyJobs = { ...build, ready: true, degraded: false, accountHealthReady: true, workerReady: true }
+
+function checkHealthPayloads() {
+  const parser = path.join(path.dirname(deployScript), 'release-health.mjs')
+  // 模拟按旧版目标复核回滚。不可把运行实例自报的版本当作期望值。
+  const rollback = { ...readyJobs, version: 'v1.5.0', commit: 'deadbea' }
+  for (const [patch, http, expected] of [
+    [{}, 200, /^READY$/u],
+    [{ version: 'v1.6.0' }, 200, /^FAIL .*version/u],
+    [{ schemaRevision: '53' }, 200, /^FAIL .*schemaRevision/u],
+    [{ ready: 'true' }, 200, /^FAIL ready/u],
+    [{ ready: undefined }, 200, /^FAIL ready/u],
+    [{ degraded: undefined }, 200, /^FAIL degraded/u],
+    [{ degraded: 'false' }, 200, /^FAIL degraded/u],
+    [{}, 503, /^WAIT .*503/u],
+    [{}, 302, /^WAIT .*302/u]
+  ]) {
+    const input = 'healthy\n' + JSON.stringify({ ...rollback, ...patch }) + '\n\n' + http
+    const result = execFileSync(process.execPath, [parser, 'jobs', rollback.version, rollback.commit, '53'], { input, encoding: 'utf8' })
+    assert.match(result.trim(), expected)
   }
 }
 
@@ -164,8 +205,18 @@ function runDeploy(fixture, overrides = {}, target = 'maintenance') {
     CONFIG_QUERY_MARK: toPosix(fixture.configQueryMark),
     CONFIG_DRIFT_COMPOSE: '0',
     CONFIG_DRIFT_MD5: driftMd5,
-    CAPABILITY_VERIFY_STATUS: '0',
-    SCHEDPREF_VERIFY_STATUS: '0',
+    NODE_DIR: process.platform === 'win32'
+      ? execFileSync('E:/Git/usr/bin/cygpath.exe', ['-u', path.dirname(process.execPath)], { encoding: 'utf8' }).trim()
+      : path.dirname(process.execPath),
+    DRY_RUN_STATUS: '0',
+    MOCK_ELAPSED: '300',
+    HEALTH_MARK: toPosix(path.join(fixture.root, 'first-health')),
+    HEALTH_BODY: JSON.stringify(readyJobs),
+    GATEWAY_BODY: JSON.stringify({ ...build, ready: true }),
+    FIRST_BODY: '',
+    FIRST_HTTP: '200',
+    HEALTH_EXIT: '0',
+    CONTAINER_STATUS: 'healthy',
     VERIFY_STATUS: '0',
     ALLOW_CURL: '0',
     CURL_STATUS: '0',
@@ -178,7 +229,7 @@ function runDeploy(fixture, overrides = {}, target = 'maintenance') {
   }
   try {
     const stdout = execFileSync(bash, [fixture.script, target], {
-      cwd: fixture.root, env, encoding: 'utf8', timeout: 30_000
+      cwd: fixture.root, env, encoding: 'utf8', timeout: 30_000, stdio: 'pipe'
     })
     return { status: 0, stdout, stderr: '' }
   } catch (error) {
@@ -205,8 +256,8 @@ async function assertHostInitExecuted(fixture, result) {
 async function assertMaintenanceOnlyCommands(fixture, result) {
   const commands = await readSshCommands(fixture)
   assert(commands.some((line) => line.includes('docker compose build maintenance')))
-  assert(commands.some((line) => line === 'cd /opt/juhe-ai && docker compose --profile tool run --rm --no-deps --entrypoint md5sum maintenance /usr/local/bin/juhe-ai-go-project'))
-  assert(commands.every((line) => !/docker compose up|docker inspect|docker exec|verify-release\.sh|curl|__aisys__\/health|verify-(account-capability-domain|scheduling-preferences)/u.test(line)), commands.join('\n'))
+  assert(commands.some((line) => line === 'cd /opt/juhe-ai && export JUHE_AI_IMAGE_TAG=v1.6.0; docker compose --profile tool run --rm --no-deps --entrypoint md5sum maintenance /usr/local/bin/juhe-ai-go-project'))
+  assert(commands.every((line) => !/docker compose up|docker inspect|docker exec|verify-release\.sh|curl|__aisys__\/health|upgrade --dry-run|verify-(account-capability-domain|scheduling-preferences)/u.test(line)), commands.join('\n'))
   await assertHostInitExecuted(fixture, result)
 }
 
@@ -376,6 +427,7 @@ try {
   // 语法检查对测试实际复制的同一份部署脚本执行，不触发发布步骤。
   execFileSync(bash, ['-n', deployScript], { stdio: 'pipe' })
   execFileSync(bash, ['-n', hostInitScript], { stdio: 'pipe' })
+  checkHealthPayloads()
 
   const success = await makeFixture('success')
   const successResult = runDeploy(success)
@@ -411,43 +463,88 @@ try {
 
   // jobs 主路径：迁移前置核验通过 + compose.yml 漂移自动同步 + 滚动更新 + 健康闭环。
   const jobsSuccess = await makeFixture('jobs-success')
-  const jobsResult = runDeploy(jobsSuccess, { ALLOW_CURL: '1', CONFIG_DRIFT_COMPOSE: '1' }, 'jobs')
+  const jobsResult = runDeploy(jobsSuccess, {
+    ALLOW_CURL: '1', CONFIG_DRIFT_COMPOSE: '1', MOCK_ELAPSED: '10',
+    FIRST_BODY: JSON.stringify({ ...readyJobs, ready: false, accountHealthReady: false })
+  }, 'jobs')
   assert.equal(jobsResult.status, 0, jobsResult.stderr)
   assert.match(jobsResult.stdout, /发布完成：jobs/u)
-  assert.match(jobsResult.stdout, /迁移前置核验（只读；未就绪先完成维护窗口再发布）/u)
+  assert.match(jobsResult.stdout, /迁移前置核验（新版 maintenance 镜像 upgrade --dry-run，只读零写入）/u)
   assert.match(jobsResult.stdout, /compose\.yml 漂移/u)
   assert.match(jobsResult.stdout, /配置同步完成并复核一致：compose\.yml/u)
   const jobsCommands = await readSshCommands(jobsSuccess)
-  const verifyCommandPattern = /^cd \/opt\/juhe-ai && set -a && \. \.\/\.env && set \+a && docker compose --profile tool run --rm --no-deps maintenance --verify-[a-z-]+ .+ --dsn "\$JUHE_AI_POSTGRES_URL"$/u
-  const capabilityVerifyCommand = jobsCommands.find((line) => line.includes('--verify-account-capability-domain'))
-  const schedprefVerifyCommand = jobsCommands.find((line) => line.includes('--verify-scheduling-preferences'))
-  assert(capabilityVerifyCommand && verifyCommandPattern.test(capabilityVerifyCommand), `前置核验必须 source .env 且显式携带 --dsn（远端展开）：\n${jobsCommands.join('\n')}`)
-  assert(schedprefVerifyCommand && verifyCommandPattern.test(schedprefVerifyCommand), `调度偏好前置核验必须显式携带 --dsn：\n${jobsCommands.join('\n')}`)
-  assert(!capabilityVerifyCommand.includes('--driver') && !schedprefVerifyCommand.includes('--driver'), `--driver 旗标已随 SQLite 退役删除，前置核验不得再传：\n${jobsCommands.join('\n')}`)
+  const dryRun = jobsCommands.find(line => line.includes('maintenance upgrade --dry-run'))
+  assert.match(dryRun, /^cd \/opt\/juhe-ai && set -a && \. \.\/\.env && set \+a && bash -c 'set -o pipefail; export JUHE_AI_IMAGE_TAG=v1\.6\.0; docker compose --profile tool build maintenance .* && docker compose --profile tool run --rm --no-deps maintenance upgrade --dry-run --dsn "\$JUHE_AI_POSTGRES_URL"'$/u)
+  assert(!dryRun.includes('--driver'))
+  assert.match(jobsResult.stdout, /accountHealthReady=false[\s\S]*ready=true/u)
+  assert.equal(jobsCommands.filter(line => line.includes('3305/health')).length, 2)
+  assert(!jobsCommands.some(line => line.includes('3306/health')))
   assert(jobsCommands.some((line) => line === 'tar xzf - -C /opt/juhe-ai'), 'compose.yml 漂移时必须触发配置上传', jobsCommands.join('\n'))
   assert(jobsCommands.some((line) => /docker compose build jobs/u.test(line)), jobsCommands.join('\n'))
   assert(jobsCommands.some((line) => /docker compose up -d jobs/u.test(line)), jobsCommands.join('\n'))
   assert(jobsCommands.some((line) => line.includes('docker inspect') && line.includes('juhe-ai-go-jobs')), jobsCommands.join('\n'))
   await assertHostInitExecuted(jobsSuccess, jobsResult)
 
-  // 前置核验门禁：能力域阶段记录未封存 m2_finalized 时必须在 build/up 之前中止。
-  const capabilityGate = await makeFixture('capability-gate-failure')
-  const capabilityGateResult = runDeploy(capabilityGate, { CAPABILITY_VERIFY_STATUS: '3' }, 'jobs')
-  assert.equal(capabilityGateResult.status, 1, capabilityGateResult.stderr)
-  assert.match(capabilityGateResult.stderr, /账户能力域迁移未就绪/u)
-  assert.match(capabilityGateResult.stderr, /账户能力域迁移维护窗口/u)
-  const capabilityGateCommands = await readSshCommands(capabilityGate)
-  assert(capabilityGateCommands.some((line) => line.startsWith('cd /opt/juhe-ai && set -a && . ./.env && set +a && docker compose --profile tool run --rm --no-deps maintenance --verify-account-capability-domain')))
-  assert(capabilityGateCommands.every((line) => !/docker compose build|docker compose up/u.test(line)), capabilityGateCommands.join('\n'))
+  // 首轮 503 的组件诊断与当前服务身份；其他未发布服务不参与本次版本比较。
+  const gateway = await makeFixture('gateway')
+  const gatewayResult = runDeploy(gateway, {
+    ALLOW_CURL: '1', FIRST_HTTP: '503', MOCK_ELAPSED: '10',
+    FIRST_BODY: JSON.stringify({ ...build, ready: false, auditLogReady: false })
+  }, 'gateway')
+  assert.equal(gatewayResult.status, 0, gatewayResult.stderr)
+  assert.match(gatewayResult.stdout, /HTTP=503 ready=false auditLogReady=false[\s\S]*ready=true/u)
+  assert(!(await readSshCommands(gateway)).some(line => line.includes('3305/health')))
 
-  // 前置核验门禁：调度偏好迁移未完成（postflight exit 3）同样在 build/up 之前中止。
-  const schedprefGate = await makeFixture('schedpref-gate-failure')
-  const schedprefGateResult = runDeploy(schedprefGate, { SCHEDPREF_VERIFY_STATUS: '3' }, 'jobs')
-  assert.equal(schedprefGateResult.status, 1, schedprefGateResult.stderr)
-  assert.match(schedprefGateResult.stderr, /调度偏好迁移未完成/u)
-  assert.match(schedprefGateResult.stderr, /调度偏好迁移维护窗口/u)
-  const schedprefGateCommands = await readSshCommands(schedprefGate)
-  assert(schedprefGateCommands.every((line) => !/docker compose build|docker compose up/u.test(line)), schedprefGateCommands.join('\n'))
+  const all = await makeFixture('all-degraded')
+  const allResult = runDeploy(all, {
+    ALLOW_CURL: '1',
+    HEALTH_BODY: JSON.stringify({ ...readyJobs, degraded: true, degradedReasons: ['account-circuit-recovery disabled: secret-error'] })
+  }, 'all')
+  assert.equal(allResult.status, 0, allResult.stderr)
+  assert.match(allResult.stdout, /gateway healthy[\s\S]*jobs healthy.*ready=true \[WARN\] degraded=true account-circuit-recovery disabled/u)
+  assert.doesNotMatch(allResult.stdout + allResult.stderr, /secret-error/u)
+  const allCommands = await readSshCommands(all)
+  const verified = allCommands.findIndex(line => line.includes('bash verify-release.sh'))
+  assert(verified > 0 && allCommands.findIndex(line => line.includes('docker tag ')) > verified)
+
+  for (const [name, overrides, message] of [
+    ['pending', { HEALTH_BODY: JSON.stringify({ ...readyJobs, ready: false, workerReady: false }) }, /超时.*workerReady=false/u],
+    ['unhealthy', { CONTAINER_STATUS: 'unhealthy' }, /超时.*container=unhealthy/u],
+    ['ssh', { HEALTH_EXIT: '255' }, /超时.*exit=255/u],
+    ['invalid', { HEALTH_BODY: 'secret-error' }, /JSON 无效/u],
+    ['wrong-commit', { HEALTH_BODY: JSON.stringify({ ...readyJobs, commit: 'secret-error' }) }, /身份不符.*commit/u]
+  ]) {
+    const fixture = await makeFixture(name)
+    const result = runDeploy(fixture, overrides, 'jobs')
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, message)
+    assert.match(result.stderr, /latest 尚未推进/u)
+    assert.doesNotMatch(result.stdout + result.stderr, /secret-error|发布完成/u)
+    assert(!(await readSshCommands(fixture)).some(line => /docker tag |verify-release\.sh/u.test(line)))
+  }
+
+  // 升级已落库时，旧写者可能不兼容。先推进别名，拉起后仍须核验两侧。
+  const upgrade = await makeFixture('upgrade')
+  const upgradeResult = runDeploy(upgrade, { HEALTH_BODY: JSON.stringify({ ...readyJobs, schemaRevision: 52 }) }, 'upgrade')
+  assert.equal(upgradeResult.status, 1, upgradeResult.stderr)
+  assert.match(upgradeResult.stderr, /jobs .*schemaRevision[\s\S]*latest 已提前推进.*禁止直接拉起旧写者/u)
+  const upgraded = await readSshCommands(upgrade)
+  const alias = upgraded.findIndex(line => line.includes('docker tag '))
+  assert(alias > 0 && alias < upgraded.findIndex(line => line.includes('docker compose up -d gateway jobs')))
+  assert(upgraded.some(line => line.includes('3306/health')))
+  assert(upgraded.some(line => line.includes('3305/health')))
+  assert(!upgraded.some(line => /verify-release\.sh|upgrade --dry-run/u.test(line)))
+
+  // 现行迁移门禁统一由新镜像 dry-run 判断，blocked 与执行错误均不得进入应用 build/up。
+  for (const status of ['3', '1']) {
+    const fixture = await makeFixture('dry-run-' + status)
+    const result = runDeploy(fixture, { DRY_RUN_STATUS: status }, 'jobs')
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /upgrade --dry-run 未就绪[\s\S]*deploy\.sh upgrade/u)
+    const commands = await readSshCommands(fixture)
+    assert(commands.includes(dryRun))
+    assert(commands.every(line => !/docker compose build|docker compose up|docker inspect/u.test(line)))
+  }
 
   // ---- host-init.sh 直接执行（PATH 桩虚拟 root）----
   // 1) 首次创建成功：swap 创建/激活/fstab 持久化、sysctl 写入并应用，全部收敛 exit 0。
@@ -617,7 +714,7 @@ ${systemctlCallsPsBroken}`)
   assert.doesNotMatch(clockUnknownResult.stdout, /已写入 NTP 服务器配置/u)
   await assert.rejects(readFile(clockUnknown.timesyncdConf, 'utf8'), '状态未知时不得写 drop-in')
 
-  process.stdout.write('deploy maintenance mock regression passed (maintenance: success, md5 mismatch, image command failures, build failure; jobs: success + config sync + gate failures; host-init: first-create/idempotent, swap-active fstab backfill, sysctl drift convergence, disk shortage, docker log rotation x6, clock sync x2).\n')
+  process.stdout.write('deploy mock regression passed (maintenance, dry-run, gateway, jobs, all, upgrade, rollback identity, readiness and host-init).\n')
 } finally {
   const resolvedFixture = path.resolve(fixtureRoot)
   assert(path.isAbsolute(resolvedFixture), '临时 fixture 必须使用绝对路径清理')

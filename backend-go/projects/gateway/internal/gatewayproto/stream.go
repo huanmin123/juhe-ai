@@ -5,6 +5,7 @@ package gatewayproto
 // returns after every chunk and at finish.
 type StreamInspection struct {
 	TerminalReceived      bool
+	TerminalInferred      bool // 仅用于观测，区分兼容收尾与真实终态事件。
 	FailedReceived        bool
 	OutputReceived        bool
 	ImageOutputReceived   bool

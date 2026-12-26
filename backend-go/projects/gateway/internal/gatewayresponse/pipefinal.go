@@ -23,7 +23,7 @@ func (p *streamPipe) eofFlushPhase() (*StreamPipeResult, error) {
 	} else {
 		eofInterceptResult = StreamInterceptorSseResult{Chunks: eofTransformedChunks}
 	}
-	p.passthroughUpstreamFailure = p.passthroughUpstreamFailure || eofInterceptResult.PassthroughUpstreamFailure
+	p.observeInterceptResult(eofInterceptResult)
 	if eofInterceptResult.ParserSkipped && !p.responseInspectionParserSkipLogged {
 		p.responseInspectionParserSkipLogged = true
 		p.logger.Info("gateway_response_inspection_parser_skipped", nil, "网关流式事件过大，兜底拦截停止解析并继续原样转发")
@@ -947,6 +947,10 @@ func (p *streamPipe) handlePipeError(loopErr error) (StreamPipeResult, error) {
 		"invalidProtocolEventCount": inspection.InvalidProtocolEventCount,
 	}, "网关流式转发捕获异常")
 	if terminalSuccess {
+		if obs := p.options.StreamObservation; obs != nil && inspection.TerminalInferred {
+			// Gemini 兼容收尾保留原结算，但没有明确终态时仍须报告中断。
+			obs.Interrupted = true
+		}
 		p.endResponse()
 		p.logger.Info("gateway_stream_error_ignored_after_terminal", map[string]any{
 			"elapsedMs": p.nowMs() - p.startedAt,

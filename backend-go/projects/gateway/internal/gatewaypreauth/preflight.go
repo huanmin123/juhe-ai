@@ -963,6 +963,7 @@ func (s *Service) PrepareOpenAIGatewayDispatchContext(ctx context.Context, input
 		sessionAffinityKey = ""
 	}
 	s.Observability.LogRequestStage("account.load_candidates", map[string]any{
+		"requestId":             input.Req.ObservedRequestID(),
 		"traceId":               input.TraceID,
 		"groupId":               groupID,
 		"source":                candidateSource,

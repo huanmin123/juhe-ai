@@ -78,8 +78,7 @@ type streamPipe struct {
 	replayWindowTimer      *time.Timer
 	replayWindowTimerCh    <-chan time.Time
 	replayWindowDurationMs *int64
-	// downstreamFirstWriteMs 是首个下游字节写出时刻 − 请求开始（§3.3：客户端
-	// 可感知首字延迟的真口径，含窗口停留）。
+	// 首次正文写入并刷新完成相对请求起点的耗时。未提供请求观测时沿用尝试起点。
 	downstreamFirstWriteMs *int64
 	// gateway_stream_event_parse_error 每请求首个 WARN 的去重位。
 	parseErrorWarnLogged bool
@@ -233,7 +232,7 @@ func (p *streamPipe) loop() (*StreamPipeResult, error) {
 		if p.interceptor != nil {
 			interceptResult = p.pushResponseInspectionChunks(transformedChunks)
 		}
-		p.passthroughUpstreamFailure = p.passthroughUpstreamFailure || interceptResult.PassthroughUpstreamFailure
+		p.observeInterceptResult(interceptResult)
 		p.pendingProtocolEvent = interceptResult.PendingEvent
 		if interceptResult.PendingEvent {
 			value := p.lastUpstreamActivityAt

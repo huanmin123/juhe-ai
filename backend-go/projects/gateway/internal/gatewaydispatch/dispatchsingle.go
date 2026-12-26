@@ -1222,6 +1222,9 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				options.TotalTimeDeadlineMs = normalRouteTotalTimeDeadlineMs
 				options.OnTotalTimeDeadline = onTotalTimeDeadline
 				dispatched = true
+				if req := in.args.Req; req != nil && req.Observer != nil {
+					req.Observer.OutboundStarted()
+				}
 				return nil
 			}
 			response, attemptErr := e.PerformUpstreamRequestAttempt(ctx, AttemptInput{
@@ -1250,6 +1253,11 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				UpstreamResponseModelSlot:  upstreamResponseModelSlot,
 			})
 
+			if dispatched && attemptErr != nil {
+				if req := in.args.Req; req != nil && req.Observer != nil {
+					req.Observer.OutboundFinished()
+				}
+			}
 			if !dispatched && attemptSignal.Err() != nil {
 				preflightBlocked = true
 				// 只有前台许可丢失时跳过当前候选；父请求取消仍按原取消语义上抛。

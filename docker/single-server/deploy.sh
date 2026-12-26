@@ -4,7 +4,7 @@
 # 防呆设计（对应 2026-09-26 部署事故：shared 模块修复后 gateway 用旧产物上线）：
 #   1. 每次发布无条件全量重编译目标二进制（不信任 build/bin 里的既有产物）；
 #   2. md5 三点闭环：本地新编译 = 服务器 build/bin = 容器内运行二进制；
-#   3. 逐容器等待 healthy 后才判定成功（BUG-0228 起 compose 为 gateway 配
+#   3. 逐容器等待 healthy 并核对业务就绪与构建身份（BUG-0228 起 compose 为 gateway 配
 #      JUHE_AI_OWNER_LEASE_ACQUIRE_WAIT=45s：发布 recreate 窗口新 gateway 在启动期
 #      等待前任 F3/F4 租约 TTL（默认 30s）过期后接管，等待计入 healthcheck
 #      start_period=75s，healthy 滞后至多约 1 分钟属预期，不再有重启循环）；
@@ -81,6 +81,18 @@ case "$TARGET" in
 esac
 
 cd "$REPO_ROOT"
+
+if [ "$TARGET" != maintenance ]; then
+  # 在上传或停写之前确认本机构建身份来源、限时工具和远端回环探测依赖。
+  if ! SCHEMA_REVISION=$(timeout -s KILL 10 node "$SCRIPT_DIR/release-health.mjs" --revision); then
+    echo "[FAIL] 无法读取 contracts.SchemaRevision，请检查构建机的 GNU timeout、Node.js 和版本常量。" >&2
+    exit 1
+  fi
+  if ! $SSH "$SERVER" "command -v curl >/dev/null"; then
+    echo "[FAIL] 无法确认服务器 curl 可用，不能执行回环就绪验收。" >&2
+    exit 1
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 # 主机层优化自检（BUG-0313，2026-10-14 起，幂等；2026-12-19 增两项）：swap 兜底 /
@@ -272,8 +284,8 @@ REMOTE_COMPOSE_ENV="export JUHE_AI_IMAGE_TAG=$BUILD_VERSION;"
 # latest 别名（T84-10 兼容面）：现有 .env 模板与大量运维手册命令仍使用
 # `docker compose`（未显式带 JUHE_AI_IMAGE_TAG，compose 会取 latest）。版本化构建
 # 只产生 <BUILD_VERSION>-<role>，不会自动更新 latest；若不维护别名，发布后手工
-# compose 会启动旧 latest 或找不到镜像。这里只在本次发布全部验证通过后把
-# latest-<role> 指到同一镜像；版本 tag 仍是不可变回滚锚点，latest 只是可变别名。
+# compose 会启动旧 latest 或找不到镜像。常规发布在全部验证通过后推进别名；
+# upgrade 在迁移及随窗命令成功后提前推进，避免中断恢复启动旧写者。
 tag_latest_image_aliases() {
   local cmd="set -e"
   local p
@@ -712,24 +724,50 @@ if [ "$TARGET" = "maintenance" ]; then
   exit 0
 fi
 
-echo "== [5/6] 健康 check + 容器运行二进制闭环校验 =="
-for p in "${TARGETS[@]}"; do
-  [ "$p" = "maintenance" ] && continue  # maintenance 是一次性 tool 容器，无常驻进程
-  ok=""
-  for i in $(seq 1 30); do
-    # BUG-0301：docker compose ps 的 Status 文案里 "unhealthy" 含子串 "healthy"，
-    # `*healthy*` 子串判断会把 unhealthy 误判为已通过；改读 docker inspect 的
-    # 结构化健康字段（gateway/jobs 容器名固定为 juhe-ai-go-$p）并做精确相等比较。
-    # `|| st=""` 是 set -e 兜底：单轮查询失败（容器不存在、ssh 失败等）不得中止
-    # 整个发布，按未 healthy 继续等待至预算耗尽 fail-closed。
-    st=$($SSH "$SERVER" "docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}' juhe-ai-go-$p" 2>/dev/null) || st=""
-    if [ "$st" = "healthy" ]; then ok=1; break; fi
-    echo "  $p 等待 healthy（第 $i 次）：${st:-<状态查询失败>}"
-    sleep 10
+wait_release_ready() {
+  local role=$1 port=3305 deadline=$((SECONDS + 300)) remaining result probe rc
+  [ "$role" != gateway ] || port=3306
+  # BUG-0301：精确比对 inspect 状态。curl 不带 -f，让 gateway 503 的组件状态也能参与诊断。
+  probe="docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}' juhe-ai-go-$role && curl -q -s --noproxy '*' --max-time 5 -w '\n%{http_code}' http://127.0.0.1:$port/health"
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    # pipefail 保证即使收到完整正文，SSH/curl 非零退出也绝不放行。
+    if result=$(timeout -s KILL "$((remaining < 20 ? remaining : 20))" $SSH "$SERVER" "$probe" 2>/dev/null |
+        node "$SCRIPT_DIR/release-health.mjs" "$role" "$BUILD_VERSION" "$COMMIT" "$SCHEMA_REVISION"); then
+      case "$result" in
+        READY|READY\ *)
+          if (( SECONDS >= deadline )); then result="就绪响应超过时限"; break; fi
+          echo "  $role healthy，version=$BUILD_VERSION commit=$COMMIT schemaRevision=$SCHEMA_REVISION ready=true${result#READY}"
+          return 0 ;;
+        WAIT\ *) result=${result#WAIT } ;;
+        *) echo "  [FAIL] $role 就绪验收失败：$result" >&2; return 1 ;;
+      esac
+    else
+      rc=$?
+      case "$rc" in
+        255) result="SSH 连接失败" ;;
+        124|137) result="探测命令超时或被终止" ;;
+        7) result="curl 无法连接回环健康端口" ;;
+        28) result="curl 请求超时" ;;
+        *) result="探测失败（docker inspect/curl 或本地解析）" ;;
+      esac
+      result="$result exit=$rc"
+    fi
+    echo "  $role 等待就绪：$result"
+    remaining=$((deadline - SECONDS))
+    if (( remaining > 0 )); then sleep "$((remaining < 10 ? remaining : 10))"; fi
   done
-  if [ -z "$ok" ]; then
-    echo "  [FAIL] $p 5 分钟内未 healthy，回滚请用上一发布版本的 build/ 或 JUHE_AI_IMAGE_TAG=<上个版本> 重新拉起（版本 tag 为回滚锚点，D-053）" >&2
-    echo "         若为升级启动门禁拦截（文案含「尚未升级/上次升级未完成」等），先执行 ./deploy.sh upgrade 完成停写窗口升级再重试；其余按 docker/single-server/README.md「更新发布」节排障。" >&2
+  echo "  [FAIL] $role 5 分钟就绪验收超时：$result" >&2
+  return 1
+}
+
+echo "== [5/6] 容器健康、构建身份、业务就绪与运行二进制校验 =="
+for p in "${UP_TARGETS[@]}"; do
+  if ! wait_release_ready "$p"; then
+    if [ "${UPGRADE_MODE:-0}" = 1 ]; then
+      echo "  升级已执行，latest 已提前推进。先核对库兼容性，禁止直接拉起旧写者。" >&2
+    else
+      echo "  服务已拉起，latest 尚未推进。按部署指南 §9 核实兼容性后修复或用上一发布版本回滚。" >&2
+    fi
     exit 1
   fi
   CONTAINER_MD5=$($SSH "$SERVER" "docker exec juhe-ai-go-$p md5sum /usr/local/bin/juhe-ai-go-project" | awk '{print $1}')

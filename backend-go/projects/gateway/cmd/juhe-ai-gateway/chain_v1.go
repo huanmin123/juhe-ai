@@ -174,16 +174,17 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 	// request.accepted/preflight 日志、审计 capture、usage 与客户端拿到的
 	// X-Trace-Id 同源可查。kernel.Context 兜底恒非空；CreateTraceID 回落
 	// 保留以防 kernel.Context 未来行为变化。
-	traceID := kernel.Context(r).TraceID
+	requestStageCtx := kernel.Context(r)
+	traceID := requestStageCtx.TraceID
 	if traceID == "" {
 		traceID = c.observability.CreateTraceID()
 	}
 	// 阶段/尝试累积器接线：kernel RequestContext 挂在本请求上下文上，经
-	// 进程级 traceId 槽回写（gatewaypreauth.Observability.LogRequestStage
-	// 签名无 ctx/req，既有调用点零改动入库的唯一通道）；注销与注册在同一
+	// 进程级 traceId 槽按 requestId 回写（gatewaypreauth.Observability.LogRequestStage
+	// 签名无 ctx/req）；注销与注册在同一
 	// 请求生命周期内成对，timing_summary 在链返回后的 kernel finish 点
 	// 读取快照。
-	requestStageCtx := kernel.Context(r)
+	req.Observer = &chainRequestObserver{request: requestStageCtx}
 	chainRegisterRequestStageRecorder(traceID, requestStageCtx)
 	defer chainUnregisterRequestStageRecorder(traceID, requestStageCtx)
 	observationReq := gatewaypreauth.RequestForObservation(req)
@@ -288,6 +289,7 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 	model, _ := gatewaypreauth.RequestModel(observationReq)
 	stream := gatewaypreauth.RequestStream(observationReq)
 	c.observability.LogRequestStage("request.accepted", map[string]any{
+		"requestId":     requestStageCtx.RequestID,
 		"traceId":       traceID,
 		"method":        req.MethodUpper(),
 		"endpoint":      endpoint,
@@ -368,7 +370,8 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 		// Node routes.ts:509-517.
 		gatewaypreauth.CancelAuditCapture(auditCapture)
 		c.observability.LogRequestStage("preflight.failed", map[string]any{
-			"traceId": traceID, "error": err.Error(),
+			"requestId": requestStageCtx.RequestID,
+			"traceId":   traceID, "error": err.Error(),
 		}, "unexpected_failure", c.clock.Now())
 		c.handleOrchestratorError(err, req, res, startedAt, endpoint)
 		return
@@ -433,7 +436,8 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 		// loop, or a preflight step completed the request.
 		gatewaypreauth.CancelAuditCapture(auditCapture)
 		c.observability.LogRequestStage("preflight.rejected", map[string]any{
-			"traceId": traceID, "failureReason": "preflight_rejected",
+			"requestId": requestStageCtx.RequestID,
+			"traceId":   traceID, "failureReason": "preflight_rejected",
 		}, "expected_failure", c.clock.Now())
 		return
 	}
@@ -476,6 +480,7 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 	}
 	defer loop.stopWaitHeartbeat()
 	c.observability.LogRequestStage("preflight.completed", map[string]any{
+		"requestId":             requestStageCtx.RequestID,
 		"traceId":               traceID,
 		"groupId":               context.UsageContext.GroupID,
 		"apiKeyId":              context.UsageContext.APIKeyID,
@@ -495,7 +500,7 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 // 非 2xx 终态标记 UpstreamStageRecorded）在此不再重复发射；索引字段的入库
 // 折算（max(attemptIndex+1, auditAttemptIndex)）由共享记录路径
 // chainRecordRequestStageToKernel 承担。
-func (c *gatewayChain) recordUpstreamFetchHeadersStage(context *gatewaypreauth.DispatchContext, dispatched gatewaydispatch.UpstreamDispatchResult) {
+func (c *gatewayChain) recordUpstreamFetchHeadersStage(req *gatewaypreauth.GatewayRequest, context *gatewaypreauth.DispatchContext, dispatched gatewaydispatch.UpstreamDispatchResult) {
 	if dispatched.UpstreamStageRecorded {
 		return
 	}
@@ -504,6 +509,7 @@ func (c *gatewayChain) recordUpstreamFetchHeadersStage(context *gatewaypreauth.D
 		return
 	}
 	c.observability.LogRequestStage("upstream.fetch_headers", map[string]any{
+		"requestId":         req.ObservedRequestID(),
 		"traceId":           context.UsageContext.TraceID,
 		"accountId":         dispatched.Account.ID,
 		"attemptIndex":      dispatched.AttemptIndex,
@@ -511,11 +517,6 @@ func (c *gatewayChain) recordUpstreamFetchHeadersStage(context *gatewaypreauth.D
 		"statusCode":        upstream.Status(),
 		"ok":                upstream.Status() >= http.StatusOK && upstream.Status() < http.StatusMultipleChoices,
 	}, "success", time.UnixMilli(dispatched.AttemptStartedAt))
-	if recorder := chainRequestStageRecorderOf(context.UsageContext.TraceID); recorder != nil {
-		// W1a：按发生次数累计真实尝试数（RecordUpstreamAttempt 的索引折算
-		// 已由上方 fields 驱动；此处计数兜底引擎未带出索引的旧构造路径）。
-		recorder.RecordGatewayAttempt()
-	}
 }
 
 // applyDispatchedEffectiveUsageFacts 把引擎带出的「最终出站体生效档位 /
@@ -567,8 +568,14 @@ func (c *gatewayChain) handleUpstreamResponse(
 	settings gatewayruntimecache.GatewaySettings,
 	budgets requestBudgets,
 	commitState *gatewayresponse.DownstreamCommitState,
-) gatewayresponse.UpstreamResponseHandlingResult {
+) (result gatewayresponse.UpstreamResponseHandlingResult) {
 	ctx := req.HTTP.Context()
+	var observation *gatewayresponse.StreamObservation
+	// Only the verdict tells us whether this response is terminal. In
+	// particular a parsed protocol error may still lead to a successful retry.
+	defer func() {
+		recordFinalGatewayResponse(req, res.StatusCode(), result, observation)
+	}()
 	if commitState == nil {
 		commitState = &gatewayresponse.DownstreamCommitState{}
 	}
@@ -576,7 +583,7 @@ func (c *gatewayChain) handleUpstreamResponse(
 	// 错误透传都在本函数内早退），否则对应 usage 记录仍记客户端请求值。
 	applyDispatchedEffectiveUsageFacts(context, dispatched)
 	upstream := dispatched.Response
-	c.recordUpstreamFetchHeadersStage(context, dispatched)
+	c.recordUpstreamFetchHeadersStage(req, context, dispatched)
 	// M2 视频创建响应（媒体设计 §4.2/§8.2；M3f 起含长音频任务创建响应）：
 	// 2xx + job id = 受理凭据确立，落 media_jobs 后返回统一 job 对象；不进
 	// 通用流式/非流式管道（chat 语义的响应处理对 job 对象无意义）。网关流量
@@ -773,6 +780,10 @@ func (c *gatewayChain) handleUpstreamResponse(
 		responseSnapshot.Body.Close()
 		err = affinityErr
 	} else if handleAsStream {
+		observation = &gatewayresponse.StreamObservation{
+			RequestStartedAtMs: kernel.Context(req.HTTP).StartedAt.UnixMilli(),
+		}
+		input.StreamObservation = observation
 		handling, err = gatewayresponse.HandleStreamUpstreamResponse(*input)
 	} else {
 		handling, err = gatewayresponse.HandleNonStreamUpstreamResponse(*input)

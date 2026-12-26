@@ -123,6 +123,7 @@ type HandleUpstreamResponseInput struct {
 	// 影响（对所有原生 OpenAI 直通流生效）。
 	PreCommitReplayWindowDisabled bool
 	MarkFirstOutput               func()
+	StreamObservation             *StreamObservation
 	DownstreamCommitState         *DownstreamCommitState
 	Driver                        ResponseDriverPort
 	// InteractionAffinityRemember 在 Gemini interactions 创建的下游提交前写入
@@ -329,6 +330,7 @@ func HandleStreamUpstreamResponse(input HandleUpstreamResponseInput) (UpstreamRe
 			InterpretProtocolFailuresSet:          true,
 			RetryBeforeDownstreamWriteUntilOutput: true,
 			OnFirstOutput:                         input.MarkFirstOutput,
+			StreamObservation:                     input.StreamObservation,
 			CaptureSuccessPayloads:                input.AuditCapture.ShouldBufferResponseBody(),
 			CaptureSuccessPayloadsSet:             true,
 			FirstByteTimeoutMs:                    timeoutsWithDisabled(input.TimeoutProfile, input.FirstByteTimeoutMs),
@@ -703,10 +705,25 @@ func writePreCommitStreamFailureToClient(input *HandleUpstreamResponseInput, pip
 	if len(failureEvent) > 0 {
 		chunks = append(chunks, failureEvent)
 	}
-	for _, chunk := range chunks {
-		_, _ = input.Downstream.Res.Write(chunk)
+	// 补写正文与网关错误帧共用一次刷新，只把上游正文算作首次成功写出。
+	obs := input.StreamObservation
+	now := input.nowMs()
+	var started int64
+	if obs != nil {
+		started = now()
+	}
+	bodyWritten := false
+	for i, chunk := range chunks {
+		n, err := input.Downstream.Res.Write(chunk)
+		if i == 0 && len(pipeResult.UncommittedResponseBody) > 0 {
+			bodyWritten = err == nil && n == len(chunk)
+		}
 	}
 	FlushGateway(input.Downstream.Res)
+	if obs != nil && len(chunks) > 0 {
+		finished := now()
+		obs.recordWrite(finished, max(0, finished-started), bodyWritten)
+	}
 	input.Downstream.End()
 	if len(chunks) == 0 {
 		return nil

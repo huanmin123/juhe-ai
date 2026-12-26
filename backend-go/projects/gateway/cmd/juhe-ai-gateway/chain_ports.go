@@ -432,6 +432,7 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 	// （带引擎真实 attemptIndex / auditAttemptIndex）；下游耗时汇总据此
 	// 计数失败尝试。
 	chainEmitGatewayRequestStage(slog.Default(), "upstream.fetch_headers", map[string]any{
+		"requestId":         input.Req.ObservedRequestID(),
 		"traceId":           input.UsageContext.TraceID,
 		"accountId":         input.Account.ID,
 		"attemptIndex":      input.AttemptIndex,
@@ -861,6 +862,7 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 		// upstream.fetch_headers 中断尝试埋点（对齐 Node
 		// upstream-attempts.ts:147-158 的 request_aborted 分支）。
 		chainEmitGatewayRequestStage(slog.Default(), "upstream.fetch_headers", map[string]any{
+			"requestId":         input.Req.ObservedRequestID(),
 			"traceId":           input.UsageContext.TraceID,
 			"accountId":         input.Account.ID,
 			"attemptIndex":      input.AttemptIndex,
@@ -917,6 +919,7 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 	// upstream-attempts.ts:150-158 的 upstream_request_error 分支，带引擎
 	// 真实 attemptIndex / auditAttemptIndex）。
 	chainEmitGatewayRequestStage(slog.Default(), "upstream.fetch_headers", map[string]any{
+		"requestId":         input.Req.ObservedRequestID(),
 		"traceId":           input.UsageContext.TraceID,
 		"accountId":         input.Account.ID,
 		"attemptIndex":      input.AttemptIndex,
@@ -2054,9 +2057,8 @@ func gatewayRequestStageLogLevel(outcome string, durationMs int64) string {
 // 进程级单例且 LogRequestStage 签名没有 ctx/req，既有 8 类调用点零改动
 // 入库只能经 traceId 反查。注册/注销都在链入口的请求生命周期内成对发生。
 // traceId 可来自客户端头，同进程并发请求可能复用同一 traceId，因此值侧
-// 按请求指针成组；注销只移除自己的成员，不碰其他并发请求的映射。同一
-// traceId 多请求并发时 LogRequestStage 无法区分归属，任选一个入库（观测
-// 退化为该场景的既定代价，不丢注册表条目）。
+// 按请求指针成组，阶段按服务端 requestId 精确匹配。旧调用方未携带
+// requestId 时仅在 traceId 唯一时回填，避免跨请求污染。
 type chainRequestStageRecorderRegistry struct {
 	mu        sync.Mutex
 	recorders map[string]map[*kernel.RequestContext]struct{}
@@ -2097,13 +2099,20 @@ func chainUnregisterRequestStageRecorder(traceID string, ctx *kernel.RequestCont
 }
 
 func chainRequestStageRecorderOf(traceID string) *kernel.RequestContext {
+	return chainRequestStageRecorderFor(traceID, "")
+}
+
+func chainRequestStageRecorderFor(traceID, requestID string) *kernel.RequestContext {
 	if traceID == "" {
 		return nil
 	}
 	chainRequestStageRecorders.mu.Lock()
 	defer chainRequestStageRecorders.mu.Unlock()
-	for ctx := range chainRequestStageRecorders.recorders[traceID] {
-		return ctx
+	set := chainRequestStageRecorders.recorders[traceID]
+	for ctx := range set {
+		if (requestID == "" && len(set) == 1) || (requestID != "" && ctx.RequestID == requestID) {
+			return ctx
+		}
 	}
 	return nil
 }
@@ -2114,7 +2123,8 @@ func chainRequestStageRecorderOf(traceID string) *kernel.RequestContext {
 // attemptCount。字段缺席时不触碰 attemptCount，不编造计数。
 func chainRecordRequestStageToKernel(fields map[string]any, stage string, outcome string, durationMs int64, startedAt time.Time) {
 	traceID, _ := fields["traceId"].(string)
-	recorder := chainRequestStageRecorderOf(traceID)
+	requestID, _ := fields["requestId"].(string)
+	recorder := chainRequestStageRecorderFor(traceID, requestID)
 	if recorder == nil {
 		return
 	}

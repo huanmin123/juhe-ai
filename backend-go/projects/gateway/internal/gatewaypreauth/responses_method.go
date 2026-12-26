@@ -78,7 +78,7 @@ func RequestForObservation(req *GatewayRequest) *GatewayRequest {
 
 func redactedResponsesRequest(req *GatewayRequest, path string) *GatewayRequest {
 	r := &http.Request{Method: req.HTTP.Method, URL: &url.URL{Path: path}, RequestURI: path, RemoteAddr: req.HTTP.RemoteAddr}
-	return &GatewayRequest{HTTP: r.WithContext(req.HTTP.Context()), ClientIP: req.ClientIP, RemoteAddr: req.RemoteAddr}
+	return &GatewayRequest{HTTP: r.WithContext(req.HTTP.Context()), ClientIP: req.ClientIP, RemoteAddr: req.RemoteAddr, Observer: req.Observer}
 }
 
 func (s *Service) rejectResponsesMethod(rejection rejectionPath, input PreflightInput, failureReq *GatewayRequest, usage GatewayFailureUsageContext, profile string) {
@@ -113,7 +113,7 @@ func (s *Service) rejectResponsesMethod(rejection rejectionPath, input Preflight
 		// 非 kernel 装配的 writer 为 no-op）。404/426 分支不需要。
 		kernel.MarkExplicitMethodContract(input.Res)
 	}
-	fields := map[string]any{"traceId": input.TraceID, "endpoint": usage.Endpoint, "statusCode": status, "errorCode": code}
+	fields := map[string]any{"traceId": input.TraceID, "requestId": input.Req.ObservedRequestID(), "endpoint": usage.Endpoint, "statusCode": status, "errorCode": code}
 	switch profile {
 	case "codex", "generic_openai", "claude_code", "generic_anthropic", "gemini_cli", "generic_gemini":
 		fields["clientProfile"] = profile

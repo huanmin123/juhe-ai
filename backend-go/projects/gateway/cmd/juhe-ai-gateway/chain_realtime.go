@@ -227,6 +227,7 @@ func (c *gatewayChain) serveRealtimeUpgrade(ctx context.Context, req *gatewaypre
 	startedAt := c.preauth.NowMs()
 	model := chainRealtimeRequestModel(req)
 	c.observability.LogRequestStage("request.accepted", map[string]any{
+		"requestId":     req.ObservedRequestID(),
 		"traceId":       traceID,
 		"method":        req.MethodUpper(),
 		"endpoint":      endpoint,

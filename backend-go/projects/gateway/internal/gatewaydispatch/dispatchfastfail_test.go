@@ -19,6 +19,15 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 )
 
+// Successful attempts pass the body to the chain, so the engine's last
+// observation is a start. Failed attempts must end before the next send.
+type outboundSequence struct{ events string }
+
+func (*outboundSequence) RequestID() string            { return "observation" }
+func (s *outboundSequence) OutboundStarted()           { s.events += "S" }
+func (s *outboundSequence) OutboundFinished()          { s.events += "F" }
+func (s *outboundSequence) DispatchFailed(int, string) { s.events += "X" }
+
 // slowFailServer 返回先按 delayMs 慢速失败（failStatus 置位时回 HTTP 状态码，
 // 否则中断连接制造传输失败）的假上游；release 在测试收尾时放行阻塞连接。
 func slowFailServer(t *testing.T, delayMs int, failStatus int) *httptest.Server {
@@ -124,6 +133,8 @@ func TestDispatchSlowTransportFailureSkipsSameAccountRetry(t *testing.T) {
 		"a-2": {okServer.URL + "/v1/chat/completions"},
 	}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
+	observer := &outboundSequence{}
+	req.Observer = observer
 	args := fastDispatchArgs(t, req, testAccounts("a-1", "a-2"))
 	args.Settings.SameAccountRetryFastFailMaxMs = 50
 	audit := newRetryBackoffMetadataAudit()
@@ -134,6 +145,9 @@ func TestDispatchSlowTransportFailureSkipsSameAccountRetry(t *testing.T) {
 	}
 	if result.Account.ID != "a-2" {
 		t.Fatalf("慢传输失败应直切 a-2, got %s", result.Account.ID)
+	}
+	if observer.events != "SFS" {
+		t.Fatalf("transport retry observations = %q", observer.events)
 	}
 	if dispatcher.handleFailedCalls.Load() != 0 {
 		t.Fatalf("慢传输失败不得预留同账户重试, failed calls = %d", dispatcher.handleFailedCalls.Load())
@@ -155,6 +169,8 @@ func TestDispatchFastFailureKeepsSameAccountRetry(t *testing.T) {
 		"a-2": {okServer.URL + "/v1/chat/completions"},
 	}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
+	observer := &outboundSequence{}
+	req.Observer = observer
 	args := fastDispatchArgs(t, req, testAccounts("a-1", "a-2"))
 	args.Settings.SameAccountRetryFastFailMaxMs = 60_000
 	audit := newRetryBackoffMetadataAudit()
@@ -165,6 +181,9 @@ func TestDispatchFastFailureKeepsSameAccountRetry(t *testing.T) {
 	}
 	if result.Account.ID != "a-2" {
 		t.Fatalf("快失败仍应轮换, got %s", result.Account.ID)
+	}
+	if observer.events != "SFSFSFS" {
+		t.Fatalf("HTTP retry observations = %q", observer.events)
 	}
 	if dispatcher.handleFailedCalls.Load() != 3 {
 		t.Fatalf("快失败应保留同账户重试预算, failed calls = %d", dispatcher.handleFailedCalls.Load())
@@ -186,6 +205,8 @@ func TestDispatchAttemptStartGateRejectsAndAllows(t *testing.T) {
 
 	args := fastDispatchArgs(t, req, testAccounts("a-1"))
 	args.Settings.GatewayAttemptStartMinWindowMs = 30_000
+	observer := &outboundSequence{}
+	req.Observer = observer
 	withWallBudgetMs(t, &args, gatewayupstream.NowMs(), 20_000)
 	_, err := engine.FetchFirstAvailableUpstream(context.Background(), args)
 	var budgetErr *GatewayRequestWallBudgetExhaustedError
@@ -194,6 +215,9 @@ func TestDispatchAttemptStartGateRejectsAndAllows(t *testing.T) {
 	}
 	if budgetErr.MinimumMeaningfulAttemptMs != 30_000 {
 		t.Fatalf("MinimumMeaningfulAttemptMs = %d", budgetErr.MinimumMeaningfulAttemptMs)
+	}
+	if observer.events != "" {
+		t.Fatalf("blocked before send, got %q", observer.events)
 	}
 
 	argsAllow := fastDispatchArgs(t, req, testAccounts("a-1"))

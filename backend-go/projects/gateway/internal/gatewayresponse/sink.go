@@ -72,6 +72,11 @@ var _ gatewaypreauth.GatewayFailureRecorder = (*Sink)(nil)
 // finalizeGatewayFailure 是失败响应的唯一实现：writeResponse 控制是否把错误
 // 写向下游（交接断开后必须为 false），其余审计/usage 行为两臂完全一致。
 func (s *Sink) finalizeGatewayFailure(input gatewaypreauth.FailureResponseInput, writeResponse bool) {
+	// A heartbeat may already have committed HTTP 200. Preserve that status
+	// while reporting the final dispatch failure, including client handoff.
+	if req := input.Req; req != nil && req.Observer != nil {
+		req.Observer.DispatchFailed(input.StatusCode, input.Audit.ErrorPhase)
+	}
 	// Protocol 非空时按调用方已判定的显式协议构造错误形态（models 装载
 	// 失败收尾）；为空时保持既有按请求路径的协议推断，其他失败调用零变化。
 	protocol := gatewayErrorProtocolForRequest(input.Req)

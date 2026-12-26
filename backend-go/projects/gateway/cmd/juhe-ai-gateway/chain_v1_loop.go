@@ -868,6 +868,9 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 					}()
 					return l.c.handleUpstreamResponse(l.req, l.res, l.auditCapture, current, dispatched, l.startedAt, current.ActiveGatewaySettings, l.budgets, l.waitCommitState)
 				}()
+				if l.req.Observer != nil {
+					l.req.Observer.OutboundFinished()
+				}
 				// BUG-0267 post-verdict 结算块（Node routes.ts:1780-1877）：引擎
 				// OK 臂已收回前置 ReportFramingComplete，circuit confirmation 与
 				// keyModel 尝试在此按 body 处理后的实际结局分类结算；账户锁的
@@ -1891,6 +1894,7 @@ func (l *v1DispatchLoop) renderDispatchExhausted(ctx context.Context, attempt *g
 		stageStartedAt = time.UnixMilli(l.roundStartedAtMs)
 	}
 	chainEmitGatewayRequestStage(slog.Default(), "upstream.dispatch.failed", map[string]any{
+		"requestId":       l.req.ObservedRequestID(),
 		"traceId":         l.traceID,
 		"failureReason":   failureReason,
 		"expectedFailure": true,
@@ -1997,6 +2001,7 @@ func (l *v1DispatchLoop) renderRequestAttemptLimitExhausted(ctx context.Context,
 		stageStartedAt = time.UnixMilli(l.roundStartedAtMs)
 	}
 	chainEmitGatewayRequestStage(slog.Default(), "upstream.dispatch.failed", map[string]any{
+		"requestId":       l.req.ObservedRequestID(),
 		"traceId":         l.traceID,
 		"failureReason":   failureReason,
 		"expectedFailure": true,
