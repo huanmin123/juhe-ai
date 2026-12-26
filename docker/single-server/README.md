@@ -78,14 +78,14 @@ docker/single-server/
 
 [升级契约](../../docs/functions/升级兼容与迁移账本设计.md) · [停写、预检、验证及回滚](../../docs/deploy/部署指南.md#9-日常更新与升级) · [备份取舍 D-006](../../docs/decisions/D-006-升级备份范围.md)
 
-版本映射（[D-053](../../docs/decisions/D-053-版本与发布规约semver与两版滚动窗口.md)）：当前发布 `v1.3.0` = revision 53（功能批，健康监控小时条带成功信号与连通性检查写入 D-143，**无 schema 变更、无新增/变更 env、无破坏性目标**——常规发布 `deploy.sh all` 滚动更新，不需要停写窗口；回滚 `binary-only`：revision 未变，旧镜像 `juhe-ai-single-server:v1.2.0-*` 未被启动门禁拒绝，服务器上以 `JUHE_AI_IMAGE_TAG=v1.2.0 docker compose up -d` 手动回退）；上一发布 `v1.2.0` = revision 53（功能批，健康检查活跃度分档 D-141，同样无 schema 步骤）。本文件只保留当前与上一发布的升级路径与验证/回滚口径，更早批次的迁移过程见 git 历史。
+版本映射见 [D-053](../../docs/decisions/D-053-版本与发布规约semver与两版滚动窗口.md) 和[部署指南 §9.2](../../docs/deploy/部署指南.md)。`v1.4.0` 与 `v1.5.0` 均为 revision 53。本次无 schema 或 env 结构变更，无破坏性目标，无需停写升级或额外备份。按 `deploy.sh all` 同步发布前端与三个 Go 项目，发布后核验版本、revision、健康与审计开关。回退时先确认已关闭审计，再以 `JUHE_AI_IMAGE_TAG=v1.4.0 docker compose up -d --no-deps gateway jobs` 仅回退应用。
 
-上一 schema 批（revision 53，`v1.1.0`）交付要求 schema revision 53（定时检查两档间隔与连续不达标处罚批：`model-quality-schedule-tiered-interval` revision 53）。`SchemaRevision` 和 `MinRequiredRevision` 均为 53，业务契约为 `business-postgres-gateway-v38`。该步骤非破坏性（不标 `Destructive` / `RequiredBeforeStartup`，无 `DestructiveTargets`）：加法相给 `model_quality_schedules` 以可空列加 `active_interval_minutes`、`idle_interval_minutes`、`penalty_failure_threshold`、`consecutive_failures` 并建五个 CHECK（两档间隔 `5..10080`；空闲不小于活跃；次数 `1..5`；计数 `>= 0`），账本步骤单事务把未回填行的两档间隔回填为原 `interval_minutes` 与 5 的较大者（原间隔不足 5 分钟的抬到 5 分钟）、次数阈值 2、计数 0，步骤详情报告回填行数与被抬到 5 的行数；`interval_minutes` 保留但新二进制不读不写，下一发布批次删除并补 `NOT NULL`。接口同批变更：`quality-schedules` 的 `intervalMinutes` 删除，新增 `activeIntervalMinutes` / `idleIntervalMinutes` / `penaltyFailureThreshold` 与只读 `consecutiveFailures`；定时检查与计划立即执行的题库 / 辅助项阈值不达标须连续达到计划配置的次数才处罚。本批无新增/变更 env；gateway/jobs/frontend 必须同批发布（旧前端提交 `intervalMinutes` 会被新网关 400 拒绝）。发布窗纪律：停写窗口（默认 `--phase=all`，不可滚动 `deploy.sh all`；集群不得在旧写者存活时执行 `--phase=expand`——旧二进制的写入不产生新列值，新二进制领取计划时整批失败）。备份：本批无破坏性目标，`deploy.sh upgrade` 默认零备份直接放行；升级成功后旧镜像被启动门禁拒绝，需要升级前整库恢复点时须显式 `JUHE_AI_DEPLOY_FULL_BACKUP=1`，否则回滚只能用每日核心业务备份或前向修复。`maintenance upgrade` 自动执行 revision 53，无必须手工执行的独立命令。发布前可选只读预检（须授权、结果脱敏）：`SELECT count(*) FILTER (WHERE interval_minutes < 5), count(*) FROM juhe_business.model_quality_schedules`（原间隔小于 5 的存量行升级后两档都抬到 5 分钟）；`SELECT count(*) FROM juhe_business.accounts WHERE deleted_at IS NULL AND last_used_at IS NOT NULL AND last_used_at !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}'`（期望 0：定时检查完成回写按 `last_used_at::timestamptz` 判定活跃期，非 ISO 时间文本会使该账户启用中计划的完成回写持续失败）。验证：`/health` 的 `schemaRevision=53`；只读核验 `SELECT count(*) FROM juhe_business.model_quality_schedules WHERE active_interval_minutes IS NULL OR idle_interval_minutes IS NULL OR penalty_failure_threshold IS NULL OR consecutive_failures IS NULL OR active_interval_minutes < 5 OR idle_interval_minutes < 5` 为 0，且 `SELECT count(*) FROM juhe_business.model_quality_schedules WHERE active_interval_minutes = 5 AND idle_interval_minutes = 5 AND interval_minutes < 5` 等于预检的 `below_5`（被抬到 5 分钟的存量计划数；未做预检时与升级步骤详情报告的被抬升行数比对，核验紧随升级执行）；页面打开「定时检查」浮窗，存量计划显示两档相等的检查频率。回滚：升级在破坏相入口前失败可直接用旧镜像（步骤 53 已执行后不要在回退期间创建或编辑计划）；之后旧镜像不可启动，恢复升级前备份并回退镜像或前向修复。契约口径见[模型质量定时检查与处罚恢复设计](../../docs/functions/模型质量定时检查与处罚恢复设计.md) §6.1 与[升级兼容与迁移账本设计](../../docs/functions/升级兼容与迁移账本设计.md) revision 53 条目。
+`SchemaRevision` 与 `MinRequiredRevision` 均为 53，业务契约为 `business-postgres-gateway-v38`。定时检查两档间隔等已落成的数据库约束见[升级账本 §6.4](../../docs/functions/升级兼容与迁移账本设计.md)。
 
 ### 按待执行步骤核对升级条件
 
-- **当前发布 v1.3.0（功能批，D-143）**：无 schema 步骤，`upgrade --dry-run` 无待执行项，直接 `deploy.sh all`。
-- **定时检查两档间隔（revision 53，`v1.1.0` schema 批）**：非破坏性回填步骤，随 `deploy.sh upgrade` 自动执行；从 52 升级时待执行项仅 53，无 Preflight、无必须手工执行的独立命令。默认零备份放行，但升级后旧镜像不可启动（见上文回滚口径）。
+- **当前发布 v1.5.0（功能批，D-144）** 预演应无待执行步骤，使用 `deploy.sh all`。
+- 审计正文上限缺行时使用默认值，无需重新播种。保留原部署级开关，采集开启时应核对管理页的有效采样率。
 
 - **容量规划**：成片分块归档到 PostgreSQL，备份和容量规划须计入每位用户最多 4 GiB 的归档空间。每个进行中的 ZIP 导出在 gateway 系统临时目录最多占用 1 GiB 加 16 MiB。
 
@@ -100,7 +100,7 @@ docker/single-server/
 
 ### 老库迁移检查清单
 
-仅核对预演报告和实际库结构涉及的步骤。按 [D-053](../../docs/decisions/D-053-版本与发布规约semver与两版滚动窗口.md) 两版滚动窗口，本清单只保留当前与上一发布对应的条目（上文 revision 53；v1.2.0 功能批无 schema 步骤），更早批次（revision ≤52）的迁移条件见 git 历史。
+仅核对预演报告和实际库结构涉及的步骤。当前与上一发布均为 revision 53，旧批次的迁移条件见 git 历史。
 
 - 配置自检：`docker compose --profile tool run --rm maintenance check-config --process all`（`.env` 由 compose 注入容器，容器内无 `.env` 文件，勿传 `--env-file`；升级前核对 env 是否还合法；未登记变量/别名弃用会列出）。启动期对未登记的 `JUHE_AI_*` 变量打 WARN（不阻断）。
 
@@ -175,8 +175,8 @@ docker compose up -d
 
 ```sh
 # 常规发布与单服务发布同样显式给版本参（D-053；漏给回落 dev-<sha> 并告警）；maintenance 单独刷新 CLI 镜像不带版本参，见部署指南 §9.1：
-JUHE_AI_RELEASE_VERSION=v1.2.0 bash docker/single-server/deploy.sh all          # gateway + jobs + maintenance 一同发布（默认）
-JUHE_AI_RELEASE_VERSION=v1.2.0 bash docker/single-server/deploy.sh gateway      # 单服务发布仅限 maintenance（见下方同批发布约束）
+JUHE_AI_RELEASE_VERSION=v1.5.0 bash docker/single-server/deploy.sh all          # gateway + jobs + maintenance 一同发布（默认）
+bash docker/single-server/deploy.sh maintenance  # 单独刷新一次性 CLI，详见部署指南 §9.1
 ```
 
 脚本固定执行：**部署配置预检**（先在服务器用生产 Compose 版本执行 `docker compose config -q`，校验 compose.yml/.env 插值与 `extra_hosts` 映射形式；失败即中止，尚未构建、未停容器）→ **前端漏发门禁**（见下）→ **无条件全量重编译**（不信任 `build/bin` 既有产物，防止 shared 模块修复后旧产物上线）→ 上传 → **md5 三点闭环校验**（本地新编译 = 服务器 build/bin = 容器内运行二进制）→ **部署配置同步**（compose.yml / Caddyfile / Dockerfile.runtime 与远端逐文件 md5 比对，漂移即自动 tar 上传并复核——远端 compose 资源契约不再依赖人工记忆补传）→ **迁移前置核验**（只读核验 `maintenance upgrade --dry-run`（新版 maintenance 镜像，设计 §11.3）：升级门禁未就绪（库落后/升级中断/需手工步骤）一律 blocked/3 立即中止并指引 `./deploy.sh upgrade`；maintenance 单独发布与 **`upgrade` 模式**除外——前者维护窗口先更镜像、后迁移，后者的唯一工作场景就是库落后，dry-run blocked 属预期，硬核验会让 upgrade 模式入口自死锁）→ `docker compose build` + `up -d`（maintenance 为一次性 CLI 只重建镜像不 up，`up -d` 会等其入口退出而挂起）→ 逐容器等待 healthy → 公网健康检查 → **发布后验证**（`verify-release.sh`，见下；含 gateway GOMEMLIMIT/mem_limit 内存限制断言）。任一环节失败立即退出并给出回滚提示——服务器侧 `docker compose build`/`up -d` 失败同样使发布立即中止（远端命令显式 pipefail，构建失败不会继续用旧镜像滚动更新）。**all 含 maintenance**：schema/seed 变更必须随发版落地——否则发布后 `--ensure-schema` 用旧清单"幂等成功"却漏建新表；ensure 后应核对 `StatementCount` 与本地清单期望一致。
@@ -271,7 +271,8 @@ docker compose run --rm maintenance seed-menu-visibility --backup-confirmed --ds
 - `JUHE_AI_AUDIT_LOG_BLOB_DIRECTORY` 未配置时按 `JUHE_AI_DATA_DIR` 派生 `audit-blob`。J1 唯一输入为 PG 直读，显式配置 `JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL`。
 - `JUHE_AI_AUDIT_LOG_ENABLED`：部署级审计开关，默认 `true`；显式 `false` 停写全部审计（成功 / 失败 / attempts / payload / 热搜索），审计读接口不挂载（404）并在管理端隐藏审计菜单，retention 仍按保留期清理存量；非法值启动失败。单机生产通常保持默认 `true`；集群无共享 `data/` 时必须设为 `false`（原因见 `docker/cluster/README.md` §1.1）。
 - AI 健康监控只读 `account_health_hourly` 条带。`juhe_jobs.account_health_outcomes` 仅供 jobs 写入、诊断及 35 天保留清理。
-- 成功正文采样率固定为全量（1）：原 `JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE` 已删除，成功的率/耗时统计必须覆盖每一次成功请求；`JUHE_AI_AUDIT_LOG_SUCCESS_HOT_RETENTION_HOURS`（默认 1）与 `SUCCESS_RETENTION_DAYS`（默认 3）仍可配置。
+- 管理页[日志与审计](../../docs/functions/日志与审计设置设计.md)设置普通成功写入采样率（缺省 1）、单段正文上限（成功 512 KiB、问题 2 MiB，可下调）和保留期。开启采集时首读设置失败会阻止网关启动，检查审计业务库连接与配置。后台每 60 秒刷新，失败保留上次有效值。升级前核对存量采样率，未命中的普通成功在热窗内也无正文。关闭状态不会因升级自动恢复。
+- `JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE` 已删除。成功热窗、成功和问题保留天数缺行时回落启动配置，默认 1 小时、3 天、7 天。零天模式只能在管理页与零采样率配对保存。`JUHE_AI_AUDIT_LOG_HOT_SEARCH_DIRECTORY` 未设置时，搜索读写都使用审计 blob 目录同级的 `search-hot`。
 - `--apply-j3a-proxy-latency-postgres` / `--apply-j3b-model-check-postgres` / `--apply-account-balance-postgres` / `--postgres-schema-snapshot` 全部改读 `--dsn`；`JUHE_AI_MAINTENANCE_*_POSTGRES_URL` 与 `JUHE_AI_SCHEMA_SNAPSHOT_POSTGRES_URL` 已删除。
 - `JUHE_AI_OWNER_LEASE_ACQUIRE_WAIT`（compose 为 gateway 显式配 `45s`，BUG-0228）：F3 audit 与 F4 operation-log 两个启动获取点共用的 owner 租约有界等待——被前任进程持有时按 1s 间隔重试到 deadline，超时仍维持 fail-fast 原文案退出（不静默排队活 owner 并存场景）。作用：发布 recreate 窗口旧容器被 SIGKILL 截断 `defer` 租约释放时，新 gateway 在启动期等待 DB 租约 TTL（默认 30s）过期后接管。默认空/0 = 既有 fail-fast 契约不变；生产取 `45s`（> 30s TTL）。gateway healthcheck `start_period` 相应配 `75s`（等待发生在 health server 监听之前：45s 等待 + 启动余量）。jobs 无启动 fail-fast 租约，不配置该变量。F3 与 F4 获取冲突分支均有同 owner 快速路径：未过期租约的 owner_id（进程身份，默认主机名）与获取方相同时直接接管并自增 fence_token，不消耗等待预算——同 owner 的再获取只可能来自本实例自己的重启/失租恢复，旧世代写入由 fence 挡在外面；跨 owner 仍必须等过期（BUG-0228 契约不变）。失租后的 keeper 不再发放旧 owner/fence 快照，采集路径不能把已丢失的行续活。租约拓扑：写租约为每实例键 `f3-audit-log-persistence:<instanceID>` / `f4-operation-log-persistence:<instanceID>`（实例 ID 缺省取主机名，单实例部署同样使用实例键），默认键行仅承担 retention 单活。写租约 keeper 失租（续租连续失败超 2×TTL 放宽窗口或 0 行命中）进入 terminal 后，由监督组件按 5s 周期自动 `Revive` 复活（同实例键重新获取、fence 递增），producer 写门禁随之恢复、无需进程重启。
 - `JUHE_AI_GATEWAY_VOLCENGINE_SPEECH_BASE_URL`（**测试 seam，生产不配置**；M6 火山语音批引入）：火山豆包 TTS 出站服务根覆盖（缺省恒官方 `https://openspeech.bytedance.com`，与账户 ark base_url 无关的 URL 构造特例）。仅验收 E2E 把 gateway 子进程出站指回本机 mock 上游时注入；**不是功能开关**（语音能力恒生效），生产/compose/直跑均不配置，误配置会把语音流量指向错误上游。

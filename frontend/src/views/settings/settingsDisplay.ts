@@ -407,18 +407,20 @@ export const settingGroups: readonly SettingGroupDef[] = [
   {
     key: 'log-audit',
     title: '日志与审计',
-    hint: '6 项 · 审计请求日志 / 操作日志',
+    hint: '8 项 · 审计请求日志 / 操作日志',
     sectionKeys: ['log-retention'],
-    itemCount: 6,
+    itemCount: 8,
     actions: [
       { key: 'audit-cleanup', label: '立即清理审计日志', confirm: '立即按当前保留策略执行一轮审计日志清理？' }
     ],
     fields: [
-      { divider: '审计请求日志 · 保留策略热更新（下一轮自动清理 ≤1 分钟生效）' },
-      { key: 'auditLogSuccessRetentionDays', label: '成功保留', kind: 'number', unit: '天', min: 0, max: 3650, tip: '成功请求审计行的保留天数；0 = 只保留热窗，须与采样率 0 成对使用' },
-      { key: 'auditLogProblemRetentionDays', label: '问题保留', kind: 'number', unit: '天', min: 1, max: 3650, tip: '失败或问题请求审计行的保留天数，不小于成功保留' },
-      { key: 'auditLogSuccessHotRetentionHours', label: '成功热窗', kind: 'number', unit: '小时', min: 0, max: 168, tip: '成功行热窗；热窗外正文降级为 metadata_only，仅保留元数据' },
-      { key: 'auditLogSuccessSampleRate', label: '成功采样率', kind: 'number', min: 0, max: 1, precision: 4, tip: '成功行正文保留采样率，0 到 1 之间且最多 4 位小数（如 0.1 = 只保留 10% 成功请求正文）；采样率 0 须与成功保留 0 天成对' },
+      { divider: '审计请求日志 · 网关每 60 秒刷新一次，下一次成功刷新后对新请求生效。清理按执行时的设置进行。' },
+      { key: 'auditLogSuccessRetentionDays', label: '成功保留', kind: 'number', unit: '天', min: 0, max: 3650, tip: '普通成功记录的保留天数。正数须覆盖热窗，设为 0 时采样率也须为 0，仅在热窗内保留元数据。热窗也为 0 时不记录普通成功。' },
+      { key: 'auditLogProblemRetentionDays', label: '问题保留', kind: 'number', unit: '天', min: 1, max: 3650, tip: '失败、中断、重试后成功等问题链路的保留天数' },
+      { key: 'auditLogSuccessHotRetentionHours', label: '成功热窗', kind: 'number', unit: '小时', min: 0, max: 168, tip: '热窗影响清理时间，窗内也按采样率保留普通成功正文。' },
+      { key: 'auditLogSuccessSampleRate', label: '成功采样率', kind: 'number', min: 0, max: 1, precision: 4, tip: '普通成功在写入时采样，未命中仅留元数据。取值 0 到 1，最多 4 位小数，0.1 表示约 10%。设为 0 时成功保留也须为 0 天。' },
+      { key: 'auditLogSuccessPayloadMaxBytes', label: '成功样本单段正文上限', kind: 'number', unit: '字节', min: 1, max: defaultSystemSettings.auditLogSuccessPayloadMaxBytes, tip: '普通成功样本的每段正文超过上限时只保留摘要和哈希。可搜索已保留的正文或摘要。' },
+      { key: 'auditLogProblemPayloadMaxBytes', label: '问题链路单段正文上限', kind: 'number', unit: '字节', min: 1, max: defaultSystemSettings.auditLogProblemPayloadMaxBytes, tip: '失败、中断、重试后成功等链路不受成功采样率影响。每段正文超过上限时只保留摘要和哈希。' },
       { divider: '操作日志' },
       { key: 'operationLogRetentionDays', label: '保留天数', kind: 'number', unit: '天', min: 1, max: 3650, tip: '操作日志记录的保留天数，由后台任务自动清理' },
       { key: 'operationLogMaxChangesPerRecord', label: '每条变更记录上限', kind: 'number', unit: '条', min: 1, max: 500, tip: '单条操作日志记录的变更字段数量上限，超出部分截断' }
@@ -428,13 +430,17 @@ export const settingGroups: readonly SettingGroupDef[] = [
         title: '审计请求日志',
         rows: [
           mergedRow('audit-retention', '成功保留 · 问题保留', [
-            { key: 'auditLogSuccessRetentionDays', text: displayNumber(num(access, 'auditLogSuccessRetentionDays'), '天', '仅热窗') },
+            { key: 'auditLogSuccessRetentionDays', text: displayNumber(num(access, 'auditLogSuccessRetentionDays'), '天', num(access, 'auditLogSuccessHotRetentionHours') === 0 ? '不记录普通成功' : '仅热窗') },
             { key: 'auditLogProblemRetentionDays', text: displayNumber(num(access, 'auditLogProblemRetentionDays'), '天') }
           ], access, '默认 3 天 · 7 天'),
           mergedRow('audit-hot-sample', '成功热窗 · 成功采样率', [
             { key: 'auditLogSuccessHotRetentionHours', text: displayNumber(num(access, 'auditLogSuccessHotRetentionHours'), '小时') },
             { key: 'auditLogSuccessSampleRate', text: displayNumber(num(access, 'auditLogSuccessSampleRate'), '') }
-          ], access, '默认 1 小时 · 1')
+          ], access, '默认 1 小时 · 1'),
+          mergedRow('audit-payload-limits', '单段正文上限（成功样本 · 问题链路）', [
+            { key: 'auditLogSuccessPayloadMaxBytes', text: displayNumber(num(access, 'auditLogSuccessPayloadMaxBytes'), '字节') },
+            { key: 'auditLogProblemPayloadMaxBytes', text: displayNumber(num(access, 'auditLogProblemPayloadMaxBytes'), '字节') }
+          ], access, '默认 524288 字节 · 2097152 字节')
         ]
       },
       {
@@ -464,7 +470,7 @@ export const settingsSectionFields: Record<ManagementSettingsSectionKey, readonl
   'api-rate-limit': ['systemApiRateLimitIpReadPerMinute', 'systemApiRateLimitIpReadBurstPer10Seconds', 'systemApiRateLimitIpWritePerMinute', 'systemApiRateLimitIpWriteBurstPer10Seconds', 'systemApiRateLimitUserReadPerMinute', 'systemApiRateLimitUserWritePerMinute'],
   'cooldown-retest': ['cooldownAccountRetestMaxBackoffHours'],
   'data-retention': ['usageRecordRetentionDays', 'publicApiLogRetentionDays'],
-  'log-retention': ['auditLogSuccessRetentionDays', 'auditLogProblemRetentionDays', 'auditLogSuccessHotRetentionHours', 'auditLogSuccessSampleRate', 'operationLogRetentionDays', 'operationLogMaxChangesPerRecord']
+  'log-retention': ['auditLogSuccessRetentionDays', 'auditLogProblemRetentionDays', 'auditLogSuccessHotRetentionHours', 'auditLogSuccessSampleRate', 'auditLogSuccessPayloadMaxBytes', 'auditLogProblemPayloadMaxBytes', 'operationLogRetentionDays', 'operationLogMaxChangesPerRecord']
 }
 
 /** 字段 → 提交 section 的索引（overrides 子键归 gateway-core）。 */

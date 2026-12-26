@@ -190,8 +190,8 @@ type AttemptAuditCapture interface {
 	FinalizeLazy(provider func() gatewaypreauth.AuditFinalizeInput)
 	// OmitPayloadBodies 对齐 omitPayloadBodies。
 	OmitPayloadBodies(input OmitPayloadBodiesInput)
-	// ShouldCaptureSuccessPayloads 对齐 shouldCaptureSuccessPayloads()。
-	ShouldCaptureSuccessPayloads() bool
+	// 有界响应缓冲服务于用量提取和问题排障，不能由普通成功采样控制。
+	ShouldBufferResponseBody() bool
 }
 
 // AttemptAuditInput 对齐 CompleteAuditInput 的消费子集。

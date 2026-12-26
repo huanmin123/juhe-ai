@@ -252,7 +252,7 @@ usage 落库批量事务（jobs 消费侧经共享 `usagewriter`）**只写 `juh
 | `model_check_runs` / `model_check_items` / `model_check_observations` | 默认 30 天（`modelCheckRetentionDays`，1..365）；每账户最新 1000 条 run 由清理节拍收敛 | 是，`data-retention-cleanup` | observation / item 通过 run 外键级联删除；只保留 HMAC 桶、Token 数值和固定 8 维身份特征，不保存题面、回答正文或普通流量正文；清理按 10 分钟节拍收敛，允许节拍内单账户短暂超过 1000 条 |
 | `model_check_inputs` / `model_check_outcomes` / `model_check_execution_claims` / `model_trust_observation_receipts` / `model_check_scheduler_tasks` | 输入 / 结果 / 认领 / 回执跟随 30 天窗口；scheduler 仅清理 completed（`completed_at`）与不再重试的 failed（`due_at`）；pending 永不删除 | 是，`data-retention-cleanup` | 队列与回执无 run 外键，按各自时间列独立收敛；`account_quality_health_hourly` 跟随 `usageStatsHourlyRetentionDays`（默认 60 天，可与小时桶一并调低） |
 | 操作日志四表（`operation_logs` / `operation_log_targets` / `operation_log_viewers` / `operation_log_summary_search_terms`） | 默认 365 天，业务设置允许 1..3650 天 | 是，Go F4 owner 按独立 interval 清理 | 只按时间清理，不因资源删除级联删除历史日志；摘要词项随操作日志级联删除；设置不可读或非法时跳过该轮并记录错误 |
-| `audit_logs` / `audit_log_attempts` | 成功 payload 热窗口默认 1 小时，成功长期 payload 样本默认 3 天，问题事件默认 7 天 | 是，`audit-hot-retention-cleanup` 每分钟裁剪热窗口；`data-retention-cleanup` 清理长期过期数据 | 完全成功请求先全量热保留；超过热窗口后，未命中 10% 长期采样的记录删除 attempts 和 payload 引用、主记录降为 `metadata_only`；成功三项环境变量全为 0 时不采集成功审计 |
+| `audit_logs` / `audit_log_attempts` | 热窗默认 1 小时，成功默认 3 天，问题默认 7 天 | gateway F3 owner 按批清理 | 普通成功在写入前采样，热窗外按当前阈值裁剪旧明细。详见[审计日志保全策略](审计日志保全策略设计.md) |
 | `audit_payload_refs` / `audit_payload_blobs` | 成功样本正文默认 3 天，问题正文默认 7 天 | 是，`data-retention-cleanup` | 先删除过期引用，再删除无引用 blob 和本地 blob 文件（`JUHE_AI_AUDIT_LOG_BLOB_DIRECTORY`） |
 | `audit_error_groups` | 默认 7 天 | 是，`data-retention-cleanup` | 只做展示和排障聚合，不替代事件记录 |
 | `juhe_usage` 明细 | 默认 30 天在线保留（`usageRecordRetentionDays`，1..180），按统计安全游标追平后整日分区 `DETACH / DROP` | 是，`data-retention-cleanup` | 自动保留任务必须按统计聚合 / 回填游标保护，只删除已确认进入缓存的旧明细；`usageRecordOnlineRetentionDays` 等拆分设置仍是未实现提案，不按系统设置读取 |
@@ -276,7 +276,7 @@ usage 落库批量事务（jobs 消费侧经共享 `usagewriter`）**只写 `juh
 
 统一清理规则：
 
-- 除 F4 专属事实外，表数据长期保留期统一由 `data-retention-cleanup` 默认每 10 分钟执行；原始审计普通成功请求的 1 小时热窗口后置采样裁剪由 `audit-hot-retention-cleanup` 每分钟分批执行（单轮固定 5 秒预算，预算耗尽后停止本轮留给下一轮）。F1 运行日志索引已下架（历史表待生产 DROP，不再新增），F4 操作日志由 gateway owner 保留清理；其他清理器不得删除 F4 专用事实。
+- 除 F3 原始审计与 F4 操作日志外，表数据长期保留期由 `data-retention-cleanup` 默认每 10 分钟执行。F3 和 F4 由 gateway 各自的 owner 清理。F1 运行日志索引已下架。
 - 清理任务按内部常量小批次删除，固定每类表每轮最多处理 1000 条、最多 20 批，即每类数据每轮最多 2 万行；这些吞吐参数不属于系统设置，不允许用户在线调整。PostgreSQL 按 ctid / 主键窗口分批删除，避免单事务长时间持锁。保留清理按表独立推进，前序表已经清完后，如果后续表失败，下一轮从失败表继续。
 - 手动清理 `usage_records` 按批次执行，截止时间不能晚于当前时间 24 小时前，并且必须受统计聚合消费水位保护——批次只挑「两个统计聚合器都已消费」的行（`usage_stats_aggregated_at` / `client_ip_stats_aggregated_at` 均非空），未消费的行留到下一批；没有可安全清理记录或统计游标尚未建立时拒绝并说明原因。
 - 统计聚合和审计日志落库只负责写入或聚合，不在各自流程里顺手删除历史表数据。

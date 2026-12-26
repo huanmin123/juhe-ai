@@ -68,7 +68,7 @@ type AuditCaptureInput struct {
 	Pricing                 PricingCatalog
 	Logger                  Logger
 	StageLogger             AuditStageLogger
-	OffloadPayloadRetention bool // processRole === 'server'
+	OffloadPayloadRetention bool // 由进程内写入 worker 执行终态正文摘要。
 	// SyncPricingAllowed mirrors runtimeConfig.cacheDriver !== 'redis'.
 	SyncPricingAllowed bool
 	// SourceEndpointFamily mirrors gatewayRequestEndpointFamily(req)
@@ -90,25 +90,25 @@ type AuditAttemptState struct {
 
 // AuditCaptureContext mirrors the AuditCaptureContext class.
 type AuditCaptureContext struct {
-	input                      AuditCaptureInput
-	clock                      Clock
-	httpCompletion             GatewayHTTPCompletionObserver
-	traceID                    string
-	auditLogID                 string
-	clientIP                   string
-	startedAtMs                int64
-	startedAtIso               string
-	trafficSource              OpenAIGatewayTrafficSource
-	sampleBucket               int
-	successCaptureSelected     bool
-	successHotRetentionEnabled bool
-	metadataOnly               bool
-	capturePayloadBodies       bool
-	enabled                    bool
-	successSampleRate          float64
-	activeCaptureMaxBytes      int
-	successFullBodyLimitBytes  int
-	problemFullBodyLimitBytes  int
+	input                     AuditCaptureInput
+	clock                     Clock
+	httpCompletion            GatewayHTTPCompletionObserver
+	traceID                   string
+	auditLogID                string
+	clientIP                  string
+	startedAtMs               int64
+	startedAtIso              string
+	trafficSource             OpenAIGatewayTrafficSource
+	sampleBucket              int
+	successCaptureSelected    bool
+	skipSuccessfulAudit       bool
+	metadataOnly              bool
+	capturePayloadBodies      bool
+	enabled                   bool
+	successSampleRate         float64
+	activeCaptureMaxBytes     int
+	successFullBodyLimitBytes int
+	problemFullBodyLimitBytes int
 
 	mu                           sync.Mutex
 	payloads                     []AuditLogPayloadInput
@@ -303,7 +303,6 @@ func NewAuditCaptureContext(input AuditCaptureInput) *AuditCaptureContext {
 		context.httpCompletion = nil
 		context.sampleBucket = 0
 		context.successCaptureSelected = false
-		context.successHotRetentionEnabled = false
 		context.capturePayloadBodies = false
 		context.successSampleRate = 0
 		context.activeCaptureMaxBytes = 0
@@ -318,7 +317,7 @@ func NewAuditCaptureContext(input AuditCaptureInput) *AuditCaptureContext {
 	context.httpCompletion = input.HTTPCompletion
 	context.sampleBucket = sampleBucketForTraceID(context.traceID)
 	context.successCaptureSelected = int64(context.sampleBucket) < int64(roundToInt(context.successSampleRate*10000))
-	context.successHotRetentionEnabled = settings.SuccessHotRetentionHours > 0
+	context.skipSuccessfulAudit = settings.SkipSuccessfulAudit
 	context.capturePayloadBodies = settings.FullBodyCaptureEnabled && !context.metadataOnly
 	context.gatewayContext.TrafficSource = context.trafficSource
 	if context.metadataOnly {
@@ -477,9 +476,13 @@ func (c *AuditCaptureContext) ShouldCaptureSuccessPayloads() bool {
 }
 
 func (c *AuditCaptureContext) shouldCaptureSuccessPayloadsLocked() bool {
-	return c.enabled && c.capturePayloadBodies && (c.successHotRetentionEnabled ||
-		c.successCaptureSelected ||
-		c.hadFailedAttempt)
+	return c.enabled && c.capturePayloadBodies && (c.successCaptureSelected || c.hadFailedAttempt)
+}
+
+// ShouldBufferResponseBody 保留计量和失败补抓所需的有界响应缓冲。
+// 是否写入审计正文仍由完成尝试与终态采样决定。
+func (c *AuditCaptureContext) ShouldBufferResponseBody() bool {
+	return c.capturePayloadBodies
 }
 
 // FinalizeLazy mirrors finalizeLazy.
@@ -1045,10 +1048,9 @@ func (c *AuditCaptureContext) flushFinalizedAudit() {
 	if input.AccountID != "" {
 		c.gatewayContext.AccountID = input.AccountID
 	}
-	shouldCapturePayloadBodies := c.capturePayloadBodies && (outcome != AuditOutcomeSuccess ||
-		c.successHotRetentionEnabled ||
-		c.successCaptureSelected)
-	if outcome != AuditOutcomeSuccess || c.shouldCaptureSuccessPayloadsLocked() {
+	unsampledSuccessEnvelope := outcome == AuditOutcomeSuccess && !c.successCaptureSelected
+	shouldCapturePayloadBodies := c.capturePayloadBodies && !unsampledSuccessEnvelope
+	if shouldCapturePayloadBodies {
 		c.addClientRequestPayloadLocked()
 	}
 	shouldAddResponsePayload := shouldCapturePayloadBodies && (input.HasResponseBody || input.ResponseHeaders != nil)
@@ -1061,11 +1063,11 @@ func (c *AuditCaptureContext) flushFinalizedAudit() {
 		}
 	}
 	offload := c.input.OffloadPayloadRetention
-	problemLimit := c.problemFullBodyLimitBytes
-	successLimit := c.successFullBodyLimitBytes
-	overflowed := c.overflowed
+	fullBodyLimit := c.problemFullBodyLimitBytes
+	if outcome == AuditOutcomeSuccess {
+		fullBodyLimit = c.successFullBodyLimitBytes
+	}
 	metadataOnly := c.metadataOnly
-	successHotRetention := c.successHotRetentionEnabled
 	successSelected := c.successCaptureSelected
 	sampleBucket := c.sampleBucket
 	auditLogID := c.auditLogID
@@ -1073,11 +1075,8 @@ func (c *AuditCaptureContext) flushFinalizedAudit() {
 	startedAtMs := c.startedAtMs
 	httpCompletedAtMs := c.httpCompletedAtMs
 	gatewayContext := c.gatewayContext
-	retainedAttempts := make([]AuditLogAttemptInput, len(c.attempts))
-	copy(retainedAttempts, c.attempts)
 	totalAttempts := len(c.attempts)
-	retainedPayloads := make([]AuditLogPayloadInput, len(c.payloads))
-	copy(retainedPayloads, c.payloads)
+	memberGroupID := servedMemberGroupID(c.attempts)
 	c.mu.Unlock()
 	if registered {
 		atomic.AddInt64(&activeAuditCaptureCount, -1)
@@ -1101,6 +1100,10 @@ func (c *AuditCaptureContext) flushFinalizedAudit() {
 		return
 	}
 
+	if outcome == AuditOutcomeSuccess && c.skipSuccessfulAudit {
+		c.logStage(map[string]any{"traceId": c.traceID, "skippedSuccessfulAudit": true}, "skipped", true)
+		return
+	}
 	if shouldAddResponsePayload {
 		c.addPayload(AuditLogPayloadInput{
 			PartType:        responsePartType,
@@ -1111,32 +1114,21 @@ func (c *AuditCaptureContext) flushFinalizedAudit() {
 			ContentEncoding: headerMapValue(input.ResponseHeaders, "content-encoding"),
 		})
 	}
-	if outcome == AuditOutcomeSuccess {
-		c.applyPayloadRetention("success", successLimit, offload)
-	} else {
-		c.applyPayloadRetention("failure", problemLimit, offload)
+	if !unsampledSuccessEnvelope {
+		c.applyPayloadRetention(fullBodyLimit, offload)
 	}
-	unsampledSuccessEnvelope := !overflowed &&
-		outcome == AuditOutcomeSuccess &&
-		!successHotRetention &&
-		!successSelected
-	if unsampledSuccessEnvelope {
-		retainedAttempts = []AuditLogAttemptInput{}
-		retainedPayloads = []AuditLogPayloadInput{}
-	} else {
-		c.mu.Lock()
-		retainedAttempts = make([]AuditLogAttemptInput, len(c.attempts))
-		copy(retainedAttempts, c.attempts)
-		retainedPayloads = make([]AuditLogPayloadInput, len(c.payloads))
-		copy(retainedPayloads, c.payloads)
-		c.mu.Unlock()
+	// 最后一段网关响应也可能触发 overflow。先读真实尝试的归属，再裁掉未命中明细。
+	c.mu.Lock()
+	overflowed := c.overflowed
+	retainedAttempts := []AuditLogAttemptInput{}
+	retainedPayloads := []AuditLogPayloadInput{}
+	if !unsampledSuccessEnvelope {
+		retainedAttempts = append(retainedAttempts, c.attempts...)
 	}
-	if retainedAttempts == nil {
-		retainedAttempts = []AuditLogAttemptInput{}
+	if !unsampledSuccessEnvelope || overflowed {
+		retainedPayloads = append(retainedPayloads, c.payloads...)
 	}
-	if retainedPayloads == nil {
-		retainedPayloads = []AuditLogPayloadInput{}
-	}
+	c.mu.Unlock()
 	sanitizedOriginalURL := SanitizeURLForLog(c.input.OriginalURL)
 	path := strings.Split(sanitizedOriginalURL, "?")[0]
 	if path == "" {
@@ -1153,7 +1145,7 @@ func (c *AuditCaptureContext) flushFinalizedAudit() {
 	// 被伪装成实际成员分组。
 	requestGroupID := gatewayContext.GroupID
 	routeGroupID := firstNonEmpty(gatewayContext.RouteGroupID, gatewayContext.GroupID)
-	if memberGroupID := servedMemberGroupID(retainedAttempts); memberGroupID != "" {
+	if memberGroupID != "" {
 		requestGroupID = memberGroupID
 	}
 	auditLog := AuditLogInput{
@@ -1193,7 +1185,7 @@ func (c *AuditCaptureContext) flushFinalizedAudit() {
 		ErrorCode:              finalization.ErrorCode,
 		ErrorMessage:           finalization.ErrorMessage,
 		SampleBucket:           sampleBucket,
-		SampleReason:           c.sampleReasonForOutcome(outcome, metadataOnly, successHotRetention, successSelected),
+		SampleReason:           c.sampleReasonForOutcome(outcome, metadataOnly, successSelected),
 		CaptureStatus:          captureStatusFor(overflowed, metadataOnly || unsampledSuccessEnvelope),
 		StartedAt:              startedAtIso,
 		EndedAt:                msToIso(endedAtMs),
@@ -1201,6 +1193,9 @@ func (c *AuditCaptureContext) flushFinalizedAudit() {
 		FirstTokenMs:           input.FirstTokenMs,
 		Attempts:               retainedAttempts,
 		Payloads:               retainedPayloads,
+	}
+	if offload {
+		auditLog.DeferredFullBodyLimitBytes = fullBodyLimit
 	}
 	if httpCompletedAtMs != nil {
 		auditLog.HTTPCompletedAt = msToIso(*httpCompletedAtMs)
@@ -1356,10 +1351,12 @@ type preparedAuditPayload struct {
 }
 
 func (c *AuditCaptureContext) prepareAuditPayload(payload AuditLogPayloadInput) preparedAuditPayload {
+	// 终态未定时只按两档中更宽的限制预处理，避免问题档更小时提前截掉成功正文。
+	limit := max(c.problemFullBodyLimitBytes, c.successFullBodyLimitBytes)
 	if !c.input.OffloadPayloadRetention {
-		SummarizeAuditPayloadForLimit(&payload, c.problemFullBodyLimitBytes, SummarizeAuditPayloadOptions{})
+		SummarizeAuditPayloadForLimit(&payload, limit, SummarizeAuditPayloadOptions{})
 	}
-	return preparedAuditPayload{payload: payload, residentBytes: estimatePayloadBytes(&payload), retainedBytes: estimateRetainedPayloadBytes(&payload, c.problemFullBodyLimitBytes, c.input.OffloadPayloadRetention)}
+	return preparedAuditPayload{payload: payload, residentBytes: estimatePayloadBytes(&payload), retainedBytes: estimateRetainedPayloadBytes(&payload, limit, c.input.OffloadPayloadRetention)}
 }
 
 func (c *AuditCaptureContext) addPreparedAuditPayloadLocked(prepared preparedAuditPayload) {
@@ -1415,7 +1412,7 @@ func (c *AuditCaptureContext) markResidentPayloadOverflowLocked(residentPayloadB
 }
 
 // applyPayloadRetention mirrors applyPayloadRetention.
-func (c *AuditCaptureContext) applyPayloadRetention(mode string, fullBodyLimitBytes int, offload bool) {
+func (c *AuditCaptureContext) applyPayloadRetention(fullBodyLimitBytes int, offload bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if offload {
@@ -1438,7 +1435,7 @@ func (c *AuditCaptureContext) applyPayloadRetention(mode string, fullBodyLimitBy
 }
 
 // sampleReasonForOutcome mirrors sampleReasonForOutcome.
-func (c *AuditCaptureContext) sampleReasonForOutcome(outcome AuditOutcome, metadataOnly bool, hotRetention bool, successSelected bool) string {
+func (c *AuditCaptureContext) sampleReasonForOutcome(outcome AuditOutcome, metadataOnly bool, successSelected bool) string {
 	if metadataOnly {
 		return c.trafficSource + "_metadata_only"
 	}
@@ -1447,9 +1444,6 @@ func (c *AuditCaptureContext) sampleReasonForOutcome(outcome AuditOutcome, metad
 	}
 	if successSelected {
 		return "success_sample_" + formatSampleRate(c.successSampleRate)
-	}
-	if hotRetention {
-		return "success_hot_full_retention"
 	}
 	return "success_metadata_only"
 }

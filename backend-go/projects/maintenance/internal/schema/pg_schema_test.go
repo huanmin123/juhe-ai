@@ -1036,8 +1036,20 @@ func TestPostgresSeedDataParity(t *testing.T) {
 	// OAuth 刷新链路退场；
 	// 64→63：revision 44（2026-12-05，T299 ②）随旧范围窗口表退役 settings 键
 	// usageHotWindowRefreshIntervalSeconds。
-	if len(pgSeedSystemSettings) != 63 {
-		t.Fatalf("system settings = %d, want 63", len(pgSeedSystemSettings))
+	// 63→65：成功和问题审计正文的两个按段阈值。
+	if len(pgSeedSystemSettings) != 65 {
+		t.Fatalf("system settings = %d, want 65", len(pgSeedSystemSettings))
+	}
+	for key, want := range map[string]string{"auditLogSuccessPayloadMaxBytes": "524288", "auditLogProblemPayloadMaxBytes": "2097152"} {
+		var got string
+		for _, setting := range pgSeedSystemSettings {
+			if setting.Key == key {
+				got = setting.ValueJSON
+			}
+		}
+		if got != want {
+			t.Fatalf("seed %s = %q, want %q", key, got, want)
+		}
 	}
 	for _, key := range []string{"appName", "appIcon"} {
 		found := false

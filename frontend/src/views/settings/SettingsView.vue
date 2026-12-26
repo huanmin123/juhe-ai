@@ -137,6 +137,7 @@ import { applyAppBrand } from '@/composables/useAppBrand'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import {
   createDefaultSystemForm,
+  normalizeAuditPayloadLimits,
   defaultGlobalSettings,
   normalizeGlobalSettings,
   normalizeSystemSettings,
@@ -411,6 +412,7 @@ async function handleSaveGroup(group: SettingGroupDef): Promise<void> {
   try {
     for (const sectionKey of group.sectionKeys) {
       if (!sectionReady[sectionKey]) continue
+      if (sectionKey === 'log-retention') normalizeAuditPayloadLimits(systemForm)
       const payload = changedPayload(sectionKey)
       if (!Object.keys(payload).length) continue
       const signature = currentSectionRequestSignature(sectionKey)

@@ -231,7 +231,7 @@ func TestAuditCaptureSamplingGate(t *testing.T) {
 	}{
 		{"sampled success", 1, false, false, "success_sample_1", "complete", 2},
 		{"unsampled success", 0, false, false, "success_metadata_only", "metadata_only", 0},
-		{"hot retention success", 0, true, false, "success_hot_full_retention", "complete", 2},
+		{"hot retention success", 0, true, false, "success_metadata_only", "metadata_only", 0},
 		{"failure always full", 0, false, true, "full_capture", "complete", 2},
 	}
 	for _, tt := range tests {
@@ -291,6 +291,85 @@ func TestAuditCaptureSamplingGate(t *testing.T) {
 		})
 	}
 	ResetActiveAuditCaptureCountForTest()
+}
+
+func TestAuditCaptureSampleBoundaryKeepsMemberIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		trace   string
+		bucket  int
+		sampled bool
+	}{{"audit-bucket-8439", 499, true}, {"audit-bucket-4309", 500, false}} {
+		for _, hot := range []int{0, 24} {
+			dispatcher := &recordingAuditDispatcher{}
+			capture := captureInput(dispatcher, func(input *AuditCaptureInput) {
+				settings := auditSettings(true, .05)
+				settings.SuccessHotRetentionHours = hot
+				input.TraceID = tc.trace
+				input.Settings = FixedAuditLogSettingsSource{Settings: settings}
+				input.RawBody = []byte("client")
+			})
+			capture.BindContext(AuditGatewayContext{GroupID: "super", RouteGroupID: "super"})
+			id := capture.StartAttempt(StartAttemptInput{Account: testAccount(), GroupIDOverride: "member", Body: []byte("request"), HasBody: true})
+			capture.CompleteAttempt(id, CompleteAttemptInput{Success: true, HasResponseBody: true, ResponseBody: []byte("upstream")})
+			capture.Finalize(FinalizeAuditInput{Outcome: AuditOutcomeSuccess, Success: true, HasResponseBody: true, ResponseBody: []byte("gateway")})
+			logs := dispatcher.all()
+			if len(logs) != 1 {
+				t.Fatalf("bucket %d hot %d: logs=%d", tc.bucket, hot, len(logs))
+			}
+			got := logs[0]
+			if got.SampleBucket != tc.bucket || got.GroupID != "member" || got.RouteGroupID != "super" || got.Model != "gpt-requested" {
+				t.Fatalf("bucket %d hot %d: identity=%+v", tc.bucket, hot, got)
+			}
+			if tc.sampled {
+				if got.SampleReason != "success_sample_0.05" || len(got.Attempts) != 1 || len(got.Payloads) != 4 {
+					t.Fatalf("sampled hot %d: %+v", hot, got)
+				}
+			} else if got.SampleReason != "success_metadata_only" || len(got.Attempts) != 0 || len(got.Payloads) != 0 || len(capture.payloads) != 0 {
+				t.Fatalf("unsampled hot %d: %+v", hot, got)
+			}
+		}
+	}
+}
+
+func TestAuditCaptureAllZeroSkipsOnlyOrdinarySuccess(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		dispatcher := &recordingAuditDispatcher{}
+		capture := captureInput(dispatcher, func(input *AuditCaptureInput) {
+			input.RawBody = []byte("client")
+			input.Settings = FixedAuditLogSettingsSource{Settings: AuditLogSettings{
+				Enabled: true, FullBodyCaptureEnabled: true, SkipSuccessfulAudit: true,
+			}}
+		})
+		if retry {
+			first := capture.StartAttempt(StartAttemptInput{Account: testAccount(), HasBody: true, Body: []byte("first")})
+			capture.CompleteAttempt(first, CompleteAttemptInput{HasResponseBody: true, ResponseBody: []byte("failure")})
+		}
+		id := capture.StartAttempt(StartAttemptInput{Account: testAccount(), HasBody: true, Body: []byte("final")})
+		capture.CompleteAttempt(id, CompleteAttemptInput{Success: true, HasResponseBody: true, ResponseBody: []byte("ok")})
+		capture.Finalize(FinalizeAuditInput{Outcome: AuditOutcomeSuccess, Success: true, HasResponseBody: true, ResponseBody: []byte("gateway")})
+		logs := dispatcher.all()
+		if !retry {
+			if len(logs) != 0 {
+				t.Fatal("ordinary success must be skipped when all three settings are zero")
+			}
+		} else if len(logs) != 1 || logs[0].AuditOutcome != AuditOutcomeSuccessAfterRetry || len(logs[0].Attempts) != 2 || len(logs[0].Payloads) != 6 {
+			t.Fatalf("expected failed request and response, client and final bodies: %+v", logs)
+		}
+	}
+}
+
+func TestAuditCaptureFinalResponseOverflow(t *testing.T) {
+	dispatcher := &recordingAuditDispatcher{}
+	capture := captureInput(dispatcher, func(input *AuditCaptureInput) {
+		settings := auditSettings(true, 1)
+		settings.ActiveCaptureMaxBytes = 1024
+		input.Settings = FixedAuditLogSettingsSource{Settings: settings}
+	})
+	capture.Finalize(FinalizeAuditInput{Outcome: AuditOutcomeSuccess, Success: true, HasResponseBody: true, ResponseBody: []byte("last byte")})
+	got := dispatcher.all()[0]
+	if got.CaptureStatus != "overflow" || len(got.Payloads) != 1 || got.Payloads[0].CaptureStatus != AuditCaptureOverflow {
+		t.Fatalf("final response overflow lost: %+v", got)
+	}
 }
 
 func boolHours(enabled bool) int {

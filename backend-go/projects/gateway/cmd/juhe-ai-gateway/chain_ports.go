@@ -2249,11 +2249,7 @@ func (a auditSettingsAdapter) AuditLogEnabled() bool {
 // audit plumbing
 // ---------------------------------------------------------------------------
 
-// auditUsageDispatcher implements gatewayusage.AuditDispatcher against the
-// in-process F3 producer. The retired wire hop serialized the usage DTO to
-// JSON and decoded it into the auditlog DTO at the input server; the same
-// JSON round-trip is kept verbatim so the wire contract (including its type
-// coercions, e.g. durationMs int → *int64) stays byte-for-byte equivalent.
+// auditUsageDispatcher 将终态记录交给进程内的 F3 producer。
 type auditUsageDispatcher struct {
 	producer *auditlog.Producer
 }
@@ -2262,14 +2258,8 @@ func (d auditUsageDispatcher) DispatchAuditLog(_ gatewayusage.Ctx, input gateway
 	if d.producer == nil {
 		return
 	}
-	// DD-D4（2026-10-31）：Marshal→Unmarshal 类型桥移入 producer worker 协程
-	// （架构总览「大审计的哈希、正文降级、base64 和 JSON 编码由有界后台
-	// goroutine 完成，请求处理路径只做小记录内联编码」）——请求/完成信号路径
-	// 不再对全量输入（含 body base64）做整段 json.Marshal。往返本身是保留
-	// wire contract 等价的类型桥（含 durationMs int → *int64 强转）；纯 JSON
-	// 数据结构体的 Marshal→Unmarshal 恒成功（w2 登记），worker 侧失败不再
-	// 静默吞，记诊断日志后丢弃本条采集。F3 终态唯一写入：只有 finalize 终态
-	// 采集经此入口，请求进行中零落库。
+	// 队列预算按摘要前的原始输入估算。worker 在 Decode 内按请求快照的终态
+	// 阈值做正文摘要和类型转换，Persist 与热搜索共用同一份处理结果。
 	d.producer.CaptureDeferred(auditlog.DeferredCapture{
 		Estimate:   auditlog.EstimateDeferredAuditBytes(deferredAuditEstimateOf(input)),
 		TraceID:    input.TraceID,
@@ -2296,11 +2286,10 @@ func (d auditUsageDispatcher) DispatchAuditLog(_ gatewayusage.Ctx, input gateway
 //   - Body 的 Present 由 len(Body)>0 派生——与旧往返一致（MarshalJSON 只为
 //     非空 Body 输出 body 键，UnmarshalJSON 的 null/缺失分支给 Present=false）。
 //
-// 等价性由 TestDecodeAuditWireInputMatchesJSONBridge 以「同一输入下新实现产物
-// 与旧 Marshal→Unmarshal 产物再序列化后逐字节相等」固定。
+// 无延迟摘要时的类型转换等价性由 TestDecodeAuditWireInputMatchesJSONBridge 固定。
 func decodeAuditWireInput(input gatewayusage.AuditLogInput) (auditlog.AuditLogInput, error) {
 	attempts := auditAttemptsFromWire(input.Attempts)
-	payloads, err := auditPayloadsFromWire(input.Payloads)
+	payloads, err := auditPayloadsFromWire(input.Payloads, input.DeferredFullBodyLimitBytes)
 	if err != nil {
 		return auditlog.AuditLogInput{}, err
 	}
@@ -2406,13 +2395,17 @@ func auditAttemptsFromWire(input []gatewayusage.AuditLogAttemptInput) []auditlog
 	return out
 }
 
-func auditPayloadsFromWire(input []gatewayusage.AuditLogPayloadInput) ([]auditlog.AuditLogPayloadInput, error) {
+func auditPayloadsFromWire(input []gatewayusage.AuditLogPayloadInput, fullBodyLimit int) ([]auditlog.AuditLogPayloadInput, error) {
 	if input == nil {
 		return nil, nil
 	}
 	out := make([]auditlog.AuditLogPayloadInput, len(input))
 	for index := range input {
-		payload := &input[index]
+		// worker 在原始驻留量计费后才做摘要。只改副本，避免改写捕获端的原始切片。
+		payload := input[index]
+		if fullBodyLimit > 0 {
+			gatewayusage.SummarizeAuditPayloadForLimit(&payload, fullBodyLimit, gatewayusage.SummarizeAuditPayloadOptions{})
+		}
 		headers, err := auditHeadersFromWire(payload.Headers)
 		if err != nil {
 			return nil, err
@@ -2539,23 +2532,25 @@ func deferredAuditEstimateOf(input gatewayusage.AuditLogInput) auditlog.Deferred
 
 // auditSettingsSourceAdapter implements gatewayusage.AuditLogSettingsSource.
 type auditSettingsSourceAdapter struct {
-	enabled                  func() bool
-	successSampleRate        float64
-	successHotRetentionHours int
+	enabled  func() bool
+	snapshot func() *auditlog.CaptureSettings
 }
 
 func (a auditSettingsSourceAdapter) ReadAuditLogSettings() gatewayusage.AuditLogSettings {
 	enabled := a.enabled != nil && a.enabled()
-	return gatewayusage.AuditLogSettings{
-		Enabled: enabled,
-		// BUG-0198：审计主开关与正文捕获必须一致——审计开启即捕获请求/响应
-		// 正文（独立 FullBodyCapture 开关不存在，生产此前恒 false 导致审计
-		// 只落元数据、详情页正文恒"未抓取"）。成功流量的分层保留仍由
-		// SuccessSampleRate / SuccessHotRetentionHours 承载。
-		FullBodyCaptureEnabled:   enabled,
-		SuccessSampleRate:        a.successSampleRate,
-		SuccessHotRetentionHours: a.successHotRetentionHours,
+	// BUG-0198：审计主开关与正文捕获一致。每次请求只取一次快照。
+	settings := gatewayusage.AuditLogSettings{Enabled: enabled, FullBodyCaptureEnabled: enabled}
+	if a.snapshot != nil {
+		s := a.snapshot()
+		settings.SuccessSampleRate = s.SuccessSampleRate
+		settings.SuccessHotRetentionHours = s.SuccessHotRetentionHours
+		settings.SuccessRetentionDays = s.SuccessRetentionDays
+		settings.ProblemRetentionDays = s.ProblemRetentionDays
+		settings.SuccessFullBodyLimitBytes = s.SuccessPayloadMaxBytes
+		settings.ProblemFullBodyLimitBytes = s.ProblemPayloadMaxBytes
+		settings.SkipSuccessfulAudit = s.SuccessSampleRate == 0 && s.SuccessRetentionDays == 0 && s.SuccessHotRetentionHours == 0
 	}
+	return settings
 }
 
 // usageModelResolverAdapter implements gatewayusage.UsageModelResolver: the

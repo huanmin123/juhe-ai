@@ -9,6 +9,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
 var gatewayAccountFixture = gatewayAccountFixtureValue()
@@ -358,6 +359,43 @@ func TestEmptyUpstreamBodyDeleteInteractionsSucceeds(t *testing.T) {
 	}
 	if recorder.Body.String() != "" {
 		t.Fatalf("body = %q", recorder.Body.String())
+	}
+}
+
+func TestNonStreamImageMeteringIndependentOfAuditSampling(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rate float64
+	}{{"sampled", 1}, {"unsampled", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := gatewayusage.NewAuditCaptureContext(gatewayusage.AuditCaptureInput{
+				TraceID: "image-metering",
+				Settings: gatewayusage.FixedAuditLogSettingsSource{Settings: gatewayusage.AuditLogSettings{
+					Enabled: true, FullBodyCaptureEnabled: true, SuccessSampleRate: tc.rate, SuccessHotRetentionHours: 24,
+				}},
+			})
+			defer capture.Cancel()
+			if capture.ShouldCaptureSuccessPayloads() != (tc.rate == 1) {
+				t.Fatal("unexpected audit sampling decision")
+			}
+			input, _ := newInputFixture(NewSliceUpstreamBody([]byte(`{"data":[]}`)), 200, map[string]string{"Content-Type": "application/json"})
+			input.Req = newImageMeteringRequest(t, "/v1/images/generations", []byte(`{"model":"gpt-image-2","n":2}`), "application/json")
+			input.AuditCapture.(*mockAuditCapture).captureSuccesses = capture.ShouldBufferResponseBody()
+			usage := &mockUsageRecords{}
+			input.Deps = &FinalizationDeps{UsageRecords: usage}
+			result, err := HandleNonStreamUpstreamResponse(input)
+			if err != nil || result.AlreadyFinalized {
+				t.Fatalf("response err=%v, code=%s", err, result.ErrorCode)
+			}
+			FinalizeHandledUpstreamResponse(input, result)
+			if len(usage.completed) != 1 {
+				t.Fatalf("completed attempts = %d", len(usage.completed))
+			}
+			got := usage.completed[0].Usage
+			if got.OutputImageCount == nil || *got.OutputImageCount != 0 || got.QuantitySource != "upstream" {
+				t.Fatalf("empty data must override n=2: %+v", got)
+			}
+		})
 	}
 }
 

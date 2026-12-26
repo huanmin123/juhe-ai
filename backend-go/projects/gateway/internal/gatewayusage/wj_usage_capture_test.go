@@ -72,17 +72,16 @@ func wjCaptureSettings(hotRetentionHours int, sampleRate float64) AuditLogSettin
 	}
 }
 
-// TestWJCaptureSuccessPayloadDecision 固定成功负载捕获的判定契约：热保留、
-// 采样命中或已有失败尝试三者其一即捕获。
+// TestWJCaptureSuccessPayloadDecision 只在采样命中或已有失败尝试时捕获成功负载。
 func TestWJCaptureSuccessPayloadDecision(t *testing.T) {
-	// 热保留开启 → 捕获（构造时即抓取 client request payload）。
+	// 热窗为正也不旁路采样，响应缓冲独立保留。
 	hot := NewAuditCaptureContext(AuditCaptureInput{
 		TraceID: "trace-hot", StartedAtMs: 1700000000000, TrafficSource: TrafficSourceGateway,
 		RawBody:  []byte(`{"prompt":"hi"}`),
 		Settings: FixedAuditLogSettingsSource{Settings: wjCaptureSettings(24, 0)},
 	})
-	if !hot.ShouldCaptureSuccessPayloads() {
-		t.Fatal("热保留开启必须捕获成功负载")
+	if hot.ShouldCaptureSuccessPayloads() || len(hot.payloads) != 0 || !hot.ShouldBufferResponseBody() {
+		t.Fatal("热窗不能打开正文采样，计量缓冲仍需启用")
 	}
 	if hot.AuditLogID() == "" || !strings.HasPrefix(hot.AuditLogID(), "audit_") {
 		t.Fatalf("AuditLogID 格式不符: %q", hot.AuditLogID())
@@ -128,7 +127,7 @@ func TestWJCaptureClientRequestPayloadContract(t *testing.T) {
 	dispatcher := &recordingAuditDispatcher{}
 	capture := captureInput(dispatcher, func(input *AuditCaptureInput) {
 		input.RawBody = []byte(`{"prompt":"hi"}`)
-		input.Settings = FixedAuditLogSettingsSource{Settings: wjCaptureSettings(24, 0)}
+		input.Settings = FixedAuditLogSettingsSource{Settings: wjCaptureSettings(24, 1)}
 	})
 	defer capture.Cancel()
 	// 构造时已抓取 payload；Finalize 成功请求后必须带 request part。
@@ -156,7 +155,7 @@ func TestWJCaptureClientRequestPayloadContract(t *testing.T) {
 // 捕获上限时标记溢出且不保存 body。
 func TestWJCaptureOverflowMarksPayloads(t *testing.T) {
 	dispatcher := &recordingAuditDispatcher{}
-	settings := wjCaptureSettings(24, 0)
+	settings := wjCaptureSettings(24, 1)
 	settings.ActiveCaptureMaxBytes = 16
 	capture := NewAuditCaptureContext(AuditCaptureInput{
 		TraceID: "trace-overflow", StartedAtMs: 1700000000000, TrafficSource: TrafficSourceGateway,

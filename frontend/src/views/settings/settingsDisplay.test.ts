@@ -5,6 +5,7 @@ import {
   groupCustomCount,
   groupFieldKeys,
   isCustomValue,
+  settingDefaultValue,
   settingGroups,
   settingsSectionFields,
   settingsTotalItemCount,
@@ -30,10 +31,10 @@ function defaultAccess(): SettingsDisplayAccess {
 }
 
 describe('组覆盖完整性（防字段漏挂）', () => {
-  it('7 组共 46 个可编辑字段（运行日志索引保留已随 2026-11-09 下架）', () => {
+  it('7 组共 48 个可编辑字段（运行日志索引保留已随 2026-11-09 下架）', () => {
     expect(settingGroups).toHaveLength(7)
-    expect(settingsTotalItemCount).toBe(46)
-    expect(settingGroups.reduce((sum, g) => sum + groupFieldKeys(g).length, 0)).toBe(46)
+    expect(settingsTotalItemCount).toBe(48)
+    expect(settingGroups.reduce((sum, g) => sum + groupFieldKeys(g).length, 0)).toBe(48)
   })
 
   it('组字段的 section 归属并集 === section 契约字段（overrides 按子键展开）', () => {
@@ -204,11 +205,12 @@ describe('日志与审计组（log-audit）', () => {
     ])
   })
 
-  it('默认库：6 项归并为 3 行，全部无 custom 标记', () => {
+  it('默认库：8 项归并为 4 行，全部无 custom 标记', () => {
     const rows = group().viewRows(defaultAccess()).flatMap((sg) => sg.rows)
-    expect(rows.map((r) => r.key)).toEqual(['audit-retention', 'audit-hot-sample', 'operation-log'])
+    expect(rows.map((r) => r.key)).toEqual(['audit-retention', 'audit-hot-sample', 'audit-payload-limits', 'operation-log'])
     expect(rows.every((r) => !r.custom)).toBe(true)
     expect(rows.find((r) => r.key === 'audit-retention')!.value).toBe('3 天 · 7 天')
+    expect(rows.find((r) => r.key === 'audit-payload-limits')!.value).toBe('524288 字节 · 2097152 字节')
     expect(rows.find((r) => r.key === 'audit-hot-sample')!.value).toBe('1 小时 · 1')
     expect(rows.find((r) => r.key === 'operation-log')!.value).toBe('365 天 · 100 条')
   })
@@ -223,6 +225,30 @@ describe('日志与审计组（log-audit）', () => {
     expect(row.value).toBe('仅热窗 · 7 天')
     expect(row.custom).toBe(true)
     expect(row.defaultText).toBe('默认 3 天 · 7 天')
+  })
+
+  it('普通成功的采样率、保留天数、热窗均为 0 时提示不记录', () => {
+    const base = defaultAccess()
+    const zero = new Set(['auditLogSuccessRetentionDays', 'auditLogSuccessSampleRate', 'auditLogSuccessHotRetentionHours'])
+    const access: SettingsDisplayAccess = {
+      baseline: (key) => zero.has(key) ? 0 : base.baseline(key),
+      isCustom: (key) => zero.has(key)
+    }
+    expect(group().viewRows(access)[0].rows[0].value).toBe('不记录普通成功 · 7 天')
+  })
+
+  it('上限按字节回显，恢复默认与分区编辑使用同一对键', () => {
+    const base = defaultAccess()
+    const limits = new Map([['auditLogSuccessPayloadMaxBytes', 128], ['auditLogProblemPayloadMaxBytes', 64]])
+    const access: SettingsDisplayAccess = {
+      baseline: (key) => limits.get(key) ?? base.baseline(key),
+      isCustom: (key) => limits.has(key)
+    }
+    const row = group().viewRows(access)[0].rows.find((r) => r.key === 'audit-payload-limits')
+    expect(row).toMatchObject({ value: '128 字节 · 64 字节', custom: true, defaultText: '默认 524288 字节 · 2097152 字节' })
+    const keys = groupFieldKeys(group()).filter((key) => limits.has(key))
+    expect(keys.map(settingDefaultValue)).toEqual([524288, 2097152])
+    expect(settingsSectionFields['log-retention']).toEqual(expect.arrayContaining(keys))
   })
 
   it('采样率偏离默认时热窗行标 custom 并附默认对照', () => {

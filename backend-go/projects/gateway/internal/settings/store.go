@@ -123,14 +123,15 @@ var SystemSettingKeys = []string{
 // closed range, the timezone validator, or the upstreamClientVersionOverrides
 // JSON object validator.
 type settingSpec struct {
-	integer bool
-	min     int
-	max     int
+	integer     bool
+	min         int
+	max         int
+	sectionOnly bool // 仅允许通过所属分区写入，不扩展旧 PATCH /settings。
 	// clientVersionsJSON 标记 upstreamClientVersionOverrides 的 JSON 对象
 	// 校验（键 ⊆ 五个客户端家族，值为 ^\d+\.\d+\.\d+$；空对象合法）。
 	clientVersionsJSON bool
 	// sampleRate 标记 auditLogSuccessSampleRate：0..1 闭区间、最多 4 位小数
-	// 的非整数数值键（env 侧 auditlog parseBoundedDecimal 同款约束）。
+	// 的非整数数值键。
 	sampleRate bool
 }
 
@@ -180,6 +181,8 @@ var systemSettingSpecs = map[string]settingSpec{
 	"auditLogProblemRetentionDays":            {integer: true, min: 1, max: 3650},
 	"auditLogSuccessHotRetentionHours":        {integer: true, min: 0, max: 168},
 	"auditLogSuccessSampleRate":               {sampleRate: true},
+	"auditLogSuccessPayloadMaxBytes":          {integer: true, min: 1, max: 512 * 1024, sectionOnly: true},
+	"auditLogProblemPayloadMaxBytes":          {integer: true, min: 1, max: 2 * 1024 * 1024, sectionOnly: true},
 	"statsAggregationIntervalSeconds":         {integer: true, min: 5, max: 3600},
 	"statsAggregationBatchSize":               {integer: true, min: 100, max: 10000},
 	"statsAggregationMaxBatchesPerRun":        {integer: true, min: 1, max: 100},
@@ -230,6 +233,8 @@ var compatibleSystemSettingDefaults = map[string]any{
 	"auditLogProblemRetentionDays":     7,
 	"auditLogSuccessHotRetentionHours": 1,
 	"auditLogSuccessSampleRate":        1.0,
+	"auditLogSuccessPayloadMaxBytes":   512 * 1024,
+	"auditLogProblemPayloadMaxBytes":   2 * 1024 * 1024,
 	// 媒体车道独立超时档位（音频视频模型接入设计 §3）：存量库在 maintenance
 	// 重新播种前缺行，按种子默认补齐（audio 120 / video create 60），与
 	// pgSeedSystemSettings、jobssettings.DefaultSystemSettings 一致。
@@ -266,12 +271,14 @@ const (
 	settingsSectionLogRetention = "log-retention"
 )
 
-// logRetentionAuditKeys 是 log-retention 分区里参与联动校验的四个审计键。
+// logRetentionAuditKeys 是 log-retention 分区里触发联动校验的审计键。
 var logRetentionAuditKeys = []string{
 	"auditLogSuccessRetentionDays",
 	"auditLogProblemRetentionDays",
 	"auditLogSuccessHotRetentionHours",
 	"auditLogSuccessSampleRate",
+	"auditLogSuccessPayloadMaxBytes",
+	"auditLogProblemPayloadMaxBytes",
 }
 
 // ManagementSettingsSection mirrors one managementSettingsSectionCatalog
@@ -338,17 +345,10 @@ var ManagementSettingsSectionCatalog = map[string]ManagementSettingsSection{
 		"usageRecordRetentionDays",
 		"publicApiLogRetentionDays",
 	}},
-	// log-retention（2026-10-02 日志与审计设置）：审计 retention 四键收编为
-	// 系统设置热更新入口；operationLog 两键原已有白名单与 seed，本次仅获得
-	// section 归属，行为不变（F4 每 tick 热读保持现状）。
-	"log-retention": {Domain: settingsSectionDomainSystem, Keys: []string{
-		"auditLogSuccessRetentionDays",
-		"auditLogProblemRetentionDays",
-		"auditLogSuccessHotRetentionHours",
-		"auditLogSuccessSampleRate",
+	"log-retention": {Domain: settingsSectionDomainSystem, Keys: append(logRetentionAuditKeys,
 		"operationLogRetentionDays",
 		"operationLogMaxChangesPerRecord",
-	}},
+	)},
 }
 
 // ManagementSettingsSectionKeys mirrors the managementSettingsSectionCatalog
@@ -392,7 +392,8 @@ type Store struct {
 	now   func() time.Time
 	inval RuntimeInvalidator
 	// versionBumper 在 system_settings 事务提交后递增共享版本（B5）。
-	versionBumper VersionBumper
+	versionBumper          VersionBumper
+	auditRetentionDefaults map[string]float64
 
 	mu             sync.Mutex
 	cached         map[string]any
@@ -424,6 +425,15 @@ func NewStore(db *sql.DB, now func() time.Time, inval RuntimeInvalidator) (*Stor
 // SetVersionBumper 注入 settings 跨进程版本写入端口（B5）。
 func (s *Store) SetVersionBumper(bumper VersionBumper) {
 	s.versionBumper = bumper
+}
+
+// SetAuditRetentionDefaults 由组合根在挂载之前注入启动值。库中已有行始终优先。
+func (s *Store) SetAuditRetentionDefaults(successDays, problemDays, hotHours int) {
+	s.auditRetentionDefaults = map[string]float64{
+		"auditLogSuccessRetentionDays":     float64(successDays),
+		"auditLogProblemRetentionDays":     float64(problemDays),
+		"auditLogSuccessHotRetentionHours": float64(hotHours),
+	}
 }
 
 // bumpSettingsVersion 在 system_settings 事务提交后递增共享版本；失败只告警，
@@ -850,6 +860,9 @@ func (s *Store) LoadSection(ctx context.Context, sectionKey string) (map[string]
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if sectionKey == settingsSectionLogRetention {
+		s.applyAuditRetentionDefaults(values)
+	}
 	if section.Domain == settingsSectionDomainSystem {
 		applyCompatibleSystemSettingDefaults(values, section.Keys)
 	}
@@ -961,6 +974,9 @@ func normalizeSectionSetting(section ManagementSettingsSection, key string, valu
 func normalizeSystemSettingsInput(input map[string]any) (map[string]any, error) {
 	output := map[string]any{}
 	for key, value := range input {
+		if systemSettingSpecs[key].sectionOnly {
+			return nil, &ValidationError{Message: "未知系统设置字段：" + key}
+		}
 		if err := rejectSystemManagedSettingWrite(key); err != nil {
 			return nil, err
 		}
@@ -1024,8 +1040,7 @@ func normalizeSystemSetting(key string, value any) (any, error) {
 }
 
 // normalizeSuccessSampleRateSetting 校验 auditLogSuccessSampleRate：0..1 闭
-// 区间、最多 4 位小数的数字（十进制文本判定，避免浮点噪声；env 侧
-// JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE 同款约束）。
+// 区间、最多 4 位小数的数字（十进制文本判定，避免浮点噪声）。
 func normalizeSuccessSampleRateSetting(key string, value any) (any, error) {
 	message := key + " 必须在 0 到 1 之间且最多 4 位小数"
 	number, ok := value.(float64)
@@ -1284,6 +1299,14 @@ func (s *Store) UpstreamClientVersionAutoOverrides(ctx context.Context) (map[str
 	return filterUpstreamClientVersionOverrides(decoded), nil
 }
 
+func (s *Store) applyAuditRetentionDefaults(values map[string]any) {
+	for key, fallback := range s.auditRetentionDefaults {
+		if _, present := values[key]; !present {
+			values[key] = fallback
+		}
+	}
+}
+
 // applyCompatibleSystemSettingDefaults mirrors applyCompatibleSystemSettingDefaults:
 // legacy databases may miss these rows and the loader fills them in for the
 // requested key list only.
@@ -1331,6 +1354,10 @@ func (s *Store) assertLogRetentionLinkageAllowed(ctx context.Context, normalized
 	if err != nil {
 		return err
 	}
+	return validateLogRetentionPatch(current, normalized)
+}
+
+func validateLogRetentionPatch(current, normalized map[string]any) error {
 	view := make(map[string]any, len(logRetentionAuditKeys))
 	for _, key := range logRetentionAuditKeys {
 		if value, ok := normalized[key]; ok {

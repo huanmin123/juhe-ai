@@ -597,7 +597,7 @@ export const menuRoutes: RouteRecordRaw[] = [
     component: () => import('@/views/audit-logs/AuditLogsView.vue'),
     meta: {
       title: '审计日志',
-      description: '按 traceId 追溯原始请求、请求链路、响应头和完整 payload，成功请求最近 1 小时全量热保留，之后按采样保存。',
+      description: '按 traceId 追溯请求链路。普通成功在写入时采样，最近内容搜索仅匹配已保留的内容，超限正文只能搜索摘要。',
       menuGroup: 'log-management',
       menuGroupTitle: '日志管理',
       viewScope: 'admin',

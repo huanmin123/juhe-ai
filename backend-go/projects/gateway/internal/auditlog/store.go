@@ -108,6 +108,14 @@ const postgresInitialFenceSQL = `SELECT 1 FROM juhe_dataset.audit_log_owner_leas
 
 const postgresCommitFenceSQL = `UPDATE juhe_dataset.audit_log_owner_leases SET updated_at=updated_at WHERE lease_key=? AND owner_id=? AND fence_token=? AND lease_until > clock_timestamp() RETURNING fence_token`
 
+// EffectiveHotSearchDirectory 让 F3 写入、清理和管理端搜索使用同一目录。
+func (cfg Config) EffectiveHotSearchDirectory() string {
+	if cfg.HotSearchDirectory != "" {
+		return cfg.HotSearchDirectory
+	}
+	return filepath.Join(filepath.Dir(cfg.PayloadBlobDirectory), "search-hot")
+}
+
 func OpenStore(cfg Config) (Store, error) {
 	// Opening a store (and the current foundation CLI) has no blob-directory
 	// side effects. Blob files may only be created or cleaned by an acquired,
@@ -129,10 +137,7 @@ func OpenStore(cfg Config) (Store, error) {
 			return nil, fmt.Errorf("打开 F3 PostgreSQL 连接池失败: %w", err)
 		}
 	}
-	hotDir := cfg.HotSearchDirectory
-	if hotDir == "" {
-		hotDir = filepath.Join(filepath.Dir(cfg.PayloadBlobDirectory), "search-hot")
-	}
+	hotDir := cfg.EffectiveHotSearchDirectory()
 	leaseKey := strings.TrimSpace(cfg.LeaseKey)
 	if leaseKey == "" {
 		leaseKey = DefaultLeaseKey

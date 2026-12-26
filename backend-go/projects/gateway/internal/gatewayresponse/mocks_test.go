@@ -59,7 +59,7 @@ func (m *mockAuditCapture) OmitPayloadBodies(input OmitPayloadBodiesInput) {
 	m.omitted = append(m.omitted, input)
 }
 
-func (m *mockAuditCapture) ShouldCaptureSuccessPayloads() bool { return m.captureSuccesses }
+func (m *mockAuditCapture) ShouldBufferResponseBody() bool { return m.captureSuccesses }
 
 type mockUsageRecords struct {
 	mu        sync.Mutex

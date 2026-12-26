@@ -63,7 +63,7 @@ func TestApplyDispatchedEffectiveUsageFacts(t *testing.T) {
 func TestHandleUpstreamResponseBackfillsEffectiveUsageFacts(t *testing.T) {
 	sink := &recordingFailureSink{}
 	loop := newV1TestLoop(t, sink)
-	// 完整响应管道会调用 ShouldCaptureSuccessPayloads：挂真实 gatewayusage
+	// 完整响应管道会调用 ShouldBufferResponseBody：挂真实 gatewayusage
 	// capture（零值安全，false），与 R5 切号测试同款装配。
 	loop.auditCapture = preauthAuditCapture{inner: &gatewayusage.AuditCaptureContext{}}
 	// 链面原始副本：preflight 冻结 requested=flex/medium，引擎值拷贝更新对

@@ -73,6 +73,8 @@ var DefaultSystemSettings = map[string]any{
 	"auditLogProblemRetentionDays":            float64(7),
 	"auditLogSuccessHotRetentionHours":        float64(1),
 	"auditLogSuccessSampleRate":               1.0,
+	"auditLogSuccessPayloadMaxBytes":          float64(524288),
+	"auditLogProblemPayloadMaxBytes":          float64(2097152),
 	"publicApiLogRetentionDays":               float64(30),
 	"usageRecordRetentionDays":                float64(30),
 	"usageStatsTimezone":                      "Asia/Shanghai",

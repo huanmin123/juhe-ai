@@ -42,7 +42,7 @@ export function useAuditLogModeBridge(input: {
     }
   })
   const toolbarSearchPlaceholder = computed(() => input.viewMode.value === 'search'
-    ? '搜索最近1小时审计原始请求'
+    ? '搜索最近 1 小时已保留的审计内容'
     : '输入完整 traceId，精确查找请求')
   const toolbarFilterTitle = computed(() => input.viewMode.value === 'search' ? '最近内容搜索' : '审计筛选')
   const toolbarActiveFilterCount = computed(() => input.viewMode.value === 'search' ? input.hotSearchActiveFilterCount.value : input.activeFilterCount.value)

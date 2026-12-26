@@ -1107,8 +1107,8 @@ func TestW1PAuditSettingsAndUsageModelResolver(t *testing.T) {
 	if settings := (auditSettingsSourceAdapter{enabled: func() bool { return true }}).ReadAuditLogSettings(); !settings.Enabled {
 		t.Fatalf("ReadAuditLogSettings = %+v，want Enabled=true", settings)
 	}
-	// E2E-FINDING #10：采样字段构造透传（值源 auditlog.LoadConfig）。
-	if settings := (auditSettingsSourceAdapter{successSampleRate: 0.1, successHotRetentionHours: 1}).ReadAuditLogSettings(); settings.SuccessSampleRate != 0.1 || settings.SuccessHotRetentionHours != 1 {
+	// E2E-FINDING #10：采样字段构造透传。
+	if settings := (auditSettingsSourceAdapter{snapshot: fixedAuditSnapshot(0.1, 1)}).ReadAuditLogSettings(); settings.SuccessSampleRate != 0.1 || settings.SuccessHotRetentionHours != 1 {
 		t.Fatalf("ReadAuditLogSettings = %+v，want 采样字段透传 0.1/1", settings)
 	}
 	// BUG-0198：审计开关与正文捕获一致——enabled=true 必须携带

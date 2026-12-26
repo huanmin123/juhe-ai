@@ -329,7 +329,7 @@ func HandleStreamUpstreamResponse(input HandleUpstreamResponseInput) (UpstreamRe
 			InterpretProtocolFailuresSet:          true,
 			RetryBeforeDownstreamWriteUntilOutput: true,
 			OnFirstOutput:                         input.MarkFirstOutput,
-			CaptureSuccessPayloads:                input.AuditCapture.ShouldCaptureSuccessPayloads(),
+			CaptureSuccessPayloads:                input.AuditCapture.ShouldBufferResponseBody(),
 			CaptureSuccessPayloadsSet:             true,
 			FirstByteTimeoutMs:                    timeoutsWithDisabled(input.TimeoutProfile, input.FirstByteTimeoutMs),
 			FirstByteDeadlineMs:                   timeoutsWithDisabled(input.TimeoutProfile, input.FirstByteDeadlineMs),

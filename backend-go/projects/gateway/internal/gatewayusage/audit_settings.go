@@ -5,9 +5,11 @@ package gatewayusage
 
 // AuditLogSettings mirrors AuditLogSettings.
 type AuditLogSettings struct {
-	Enabled                   bool
-	FullBodyCaptureEnabled    bool
-	SuccessSampleRate         float64
+	Enabled                bool
+	FullBodyCaptureEnabled bool
+	SuccessSampleRate      float64
+	// 设置源在成功采样率、保留天数和热窗均为零时显式禁止普通成功投递。
+	SkipSuccessfulAudit       bool
 	ActiveCaptureMaxBytes     int
 	SuccessHotRetentionHours  int
 	SuccessRetentionDays      int
@@ -19,9 +21,7 @@ type AuditLogSettings struct {
 // auditLogMb mirrors the auditLogMb constant.
 const auditLogMb = 1024 * 1024
 
-// AuditLogSettingsSource ports readAuditLogSettings(): the runtime config is
-// the single source of the audit master switch and its env-merged values.
-// The G20 assembly adapts it to the Go runtime config.
+// AuditLogSettingsSource 提供请求入口的审计设置快照。
 type AuditLogSettingsSource interface {
 	ReadAuditLogSettings() AuditLogSettings
 }
@@ -42,9 +42,7 @@ func (s FixedAuditLogSettingsSource) ReadAuditLogSettings() AuditLogSettings {
 const DefaultAuditCaptureHardLimitBytes = 64 * 1024 * 1024
 
 // 审计捕获默认上限（docs/functions/原始审计日志设计.md fixedAuditLogSettings
-// 表）：设置源未提供 limit（<=0）时回落。生产设置源适配器当前只传递
-// Enabled 位、无法表达显式 0（hash_only），因此任何 <=0 值均按「设置缺失」
-// 处理；显式 hash_only 需由未来能传递数值的设置源承载。
+// 表）：设置源未提供 limit（<=0）时回落，不表示显式 hash_only。
 const (
 	// DefaultAuditSuccessFullBodyLimitBytes mirrors successFullBodyLimitBytes（512KB）。
 	DefaultAuditSuccessFullBodyLimitBytes = 512 * 1024

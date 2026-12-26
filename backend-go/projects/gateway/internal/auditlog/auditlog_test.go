@@ -24,6 +24,17 @@ func symlinkCreationUnavailable(err error) bool {
 	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.Errno(1314))
 }
 
+func TestEffectiveHotSearchDirectory(t *testing.T) {
+	cfg := Config{PayloadBlobDirectory: filepath.Join("data", "audit-blobs")}
+	if got := cfg.EffectiveHotSearchDirectory(); got != filepath.Join("data", "search-hot") {
+		t.Fatalf("default hot directory = %q", got)
+	}
+	cfg.HotSearchDirectory = filepath.Join("custom", "hot")
+	if got := cfg.EffectiveHotSearchDirectory(); got != cfg.HotSearchDirectory {
+		t.Fatalf("explicit hot directory = %q", got)
+	}
+}
+
 func TestOpenStoreDoesNotMutateBlobDirectory(t *testing.T) {
 	_, _, cfg := openPostgresStoreConfig(t)
 	if _, err := os.Stat(cfg.PayloadBlobDirectory); !errors.Is(err, os.ErrNotExist) {

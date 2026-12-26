@@ -2,9 +2,28 @@ import { describe, expect, it } from 'vitest'
 
 import {
   createDefaultSystemForm,
+  normalizeAuditPayloadLimits,
+  buildSystemSettingsPayload,
   parseUpstreamClientVersionOverrides,
   serializeUpstreamClientVersionOverrides,
 } from './settingsForm'
+
+describe('审计单段正文上限', () => {
+  it.each([
+    ['auditLogSuccessPayloadMaxBytes', 524288],
+    ['auditLogProblemPayloadMaxBytes', 2097152]
+  ] as const)('%s 的默认值、整数范围和分区边界', (key, max) => {
+    const form = createDefaultSystemForm()
+    expect(normalizeAuditPayloadLimits(form)[key]).toBe(max)
+    expect(buildSystemSettingsPayload(form)).not.toHaveProperty(key)
+    form[key] = 1
+    expect(normalizeAuditPayloadLimits(form)[key]).toBe(1)
+    for (const invalid of [0, 1.5, max + 1]) {
+      form[key] = invalid
+      expect(() => normalizeAuditPayloadLimits(form)).toThrow(/单段正文上限/)
+    }
+  })
+})
 
 describe('parseUpstreamClientVersionOverrides', () => {
   it('合法对象解析到五字段，非法项忽略', () => {

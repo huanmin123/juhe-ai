@@ -21,10 +21,10 @@ describe('审计详情客户端类型文案', () => {
 
 describe('审计详情采样原因文案', () => {
   it('覆盖后端 sampleReasonForOutcome 封闭取值', () => {
-    expect(sampleReasonText('full_capture')).toBe('非成功请求全量捕获')
+    expect(sampleReasonText('full_capture')).toBe('问题链路（不按成功采样率筛选）')
     expect(sampleReasonText('success_hot_full_retention')).toBe('成功热窗口全量留存')
     expect(sampleReasonText('success_metadata_only')).toBe('成功仅保留元信息')
-    expect(sampleReasonText('success_sample_0.1')).toBe('成功长期采样命中（采样率 0.1）')
+    expect(sampleReasonText('success_sample_0.1')).toBe('普通成功采样命中（采样率 0.1）')
     expect(sampleReasonText('gateway_metadata_only')).toBe('仅捕获元信息（网关请求）')
     expect(sampleReasonText('manual_account_test_metadata_only')).toBe('仅捕获元信息（AI账户测试）')
   })

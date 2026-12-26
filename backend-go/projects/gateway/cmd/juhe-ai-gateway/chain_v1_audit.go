@@ -61,8 +61,7 @@ func (c *gatewayChain) newAuditCapture(
 		HTTPCompletion: httpCompletion,
 		Logger:         slogLogger{inner: slog.Default()},
 		StageLogger:    chainAuditStageLogger{},
-		// Node processRole === 'server' 语义：网关进程承载审计 payload 保留
-		// 决策，offload 语义恒开启。
+		// 捕获侧决定终态阈值，进程内异步写入时执行正文摘要。
 		OffloadPayloadRetention: true,
 	})
 	return preauthAuditCapture{inner: concrete}
@@ -297,6 +296,6 @@ func (c chainResponseAuditCapture) OmitPayloadBodies(input gatewayresponse.OmitP
 	})
 }
 
-func (c chainResponseAuditCapture) ShouldCaptureSuccessPayloads() bool {
-	return c.capture.ShouldCaptureSuccessPayloads()
+func (c chainResponseAuditCapture) ShouldBufferResponseBody() bool {
+	return c.capture.ShouldBufferResponseBody()
 }

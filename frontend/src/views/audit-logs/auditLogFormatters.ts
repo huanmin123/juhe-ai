@@ -126,7 +126,7 @@ export function sessionClientTypeText(value?: string): string {
 }
 
 // 采样原因封闭取值（gatewayusage/audit_capture.go sampleReasonForOutcome）；
-// 成功长期采样带格式化采样率后缀（success_sample_<rate>），捕获降级为仅元
+// 普通成功采样带格式化采样率后缀（success_sample_<rate>），捕获降级为仅元
 // 信息时带流量来源前缀（<traffic_source>_metadata_only）。未登记取值带中文
 // 前缀透出，不吞诊断信息（原始审计日志设计·采样规则）。
 export function sampleReasonText(value?: string): string {
@@ -135,7 +135,7 @@ export function sampleReasonText(value?: string): string {
   const known = sampleReasonLabels[trimmed]
   if (known) return known
   if (trimmed.startsWith('success_sample_')) {
-    return `成功长期采样命中（采样率 ${trimmed.slice('success_sample_'.length)}）`
+    return `普通成功采样命中（采样率 ${trimmed.slice('success_sample_'.length)}）`
   }
   if (trimmed.endsWith('_metadata_only')) {
     const source = trimmed.slice(0, -'_metadata_only'.length)
@@ -145,7 +145,7 @@ export function sampleReasonText(value?: string): string {
 }
 
 const sampleReasonLabels: Record<string, string> = {
-  full_capture: '非成功请求全量捕获',
+  full_capture: '问题链路（不按成功采样率筛选）',
   success_hot_full_retention: '成功热窗口全量留存',
   success_metadata_only: '成功仅保留元信息',
   gateway_metadata_only: '仅捕获元信息（网关请求）',

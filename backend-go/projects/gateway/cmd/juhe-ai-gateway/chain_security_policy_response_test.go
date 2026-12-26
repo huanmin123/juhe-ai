@@ -175,7 +175,7 @@ func TestChainSecurityPolicyStreamAuditTwoStates(t *testing.T) {
 	dispatcher := &capturingAuditDispatcher{}
 	chain, _, shutdown := composeChainWithSpool(t, fixture, func(deps *chainRuntimeDeps) {
 		deps.AuditLogEnabled = func() bool { return true }
-		deps.AuditLogSuccessSampleRate = 1
+		deps.AuditCaptureSettings = fixedAuditSnapshot(1, 0)
 		deps.AuditUsageDispatch = dispatcher
 	})
 	defer shutdown()
@@ -294,7 +294,7 @@ func TestChainSecurityPolicyRestoresNonStreamBodyFullChain(t *testing.T) {
 	dispatcher := &capturingAuditDispatcher{}
 	chain, _, shutdown := composeChainWithSpool(t, fixture, func(deps *chainRuntimeDeps) {
 		deps.AuditLogEnabled = func() bool { return true }
-		deps.AuditLogSuccessSampleRate = 1
+		deps.AuditCaptureSettings = fixedAuditSnapshot(1, 0)
 		deps.AuditUsageDispatch = dispatcher
 	})
 	defer shutdown()

@@ -976,8 +976,8 @@ func TestW1VAuditCaptureAdapters(t *testing.T) {
 		AlreadyOmittedPayloadCount: 2,
 		AlreadyOmittedBodyBytes:    128,
 	})
-	if typed.ShouldCaptureSuccessPayloads() {
-		t.Fatal("停用 capture 不应捕获成功 payload")
+	if typed.ShouldBufferResponseBody() {
+		t.Fatal("停用 capture 不应开启审计响应缓冲")
 	}
 	typed.Finalize(gatewaypreauth.AuditFinalizeInput{
 		Outcome:      gatewaypreauth.AuditOutcomeUpstreamFailed,

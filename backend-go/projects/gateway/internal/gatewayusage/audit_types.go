@@ -193,6 +193,9 @@ type AuditLogAttemptInput struct {
 
 // AuditLogInput mirrors AuditLogInput (storage/audit-log-types.ts).
 type AuditLogInput struct {
+	// 仅用于进程内延迟转换。0 表示捕获端已经完成正文保留处理。
+	DeferredFullBodyLimitBytes int `json:"-"`
+
 	ID                     string                  `json:"id,omitempty"`
 	LifecycleStatus        AuditLogLifecycleStatus `json:"lifecycleStatus,omitempty"`
 	TraceID                string                  `json:"traceId"`

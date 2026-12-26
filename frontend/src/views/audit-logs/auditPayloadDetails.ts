@@ -18,7 +18,7 @@ export function payloadCaptureStatusDescription(record: AuditPayloadRow): string
       : `该部分没有可保存的原始请求。${suffix}`
   }
   if (record.captureStatus === 'summary_only') {
-    return `正文超过全量保存限制，已保存摘要和原始 Body SHA256。${suffix}`
+    return `单段正文超过上限，已保存摘要和原始 Body SHA256。正文搜索仅匹配已保留的摘要。${suffix}`
   }
   if (record.captureStatus === 'hash_only') {
     return `正文未保存，只保留大小和 Body SHA256。${suffix}`

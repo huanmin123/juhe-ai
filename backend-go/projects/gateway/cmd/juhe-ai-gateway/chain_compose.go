@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/auditlog"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycallertier"
@@ -78,13 +79,8 @@ type chainRuntimeDeps struct {
 	Logger   *slog.Logger
 	// AuditLogEnabled mirrors readAuditLogSettings().enabled.
 	AuditLogEnabled func() bool
-	// AuditLogSuccessSampleRate / AuditLogSuccessHotRetentionHours mirror
-	// readAuditLogSettings() 的 env-merged 值（auditlog.LoadConfig 的
-	// JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE / SUCCESS_HOT_RETENTION_HOURS，
-	// 默认 0.1 / 1）。E2E-FINDING #10：此前组合根只传递 Enabled 位，成功
-	// 采样率恒 0，成功信封 attempts 永远被写侧清空。
-	AuditLogSuccessSampleRate        float64
-	AuditLogSuccessHotRetentionHours int
+	// 仅加载已发布的内存快照，不在请求中读取数据库。
+	AuditCaptureSettings func() *auditlog.CaptureSettings
 	// AuditUsageDispatch carries the same producer behind the usage-face
 	// audit port (gatewayusage.AuditDispatcher). Nil degrades identically.
 	AuditUsageDispatch gatewayusage.AuditDispatcher
@@ -713,9 +709,8 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 		finalizationPricing:            chainPricingCatalog,
 		finalizationSyncPricingAllowed: chainSyncPricingAllowed,
 		auditSettings: auditSettingsSourceAdapter{
-			enabled:                  deps.AuditLogEnabled,
-			successSampleRate:        deps.AuditLogSuccessSampleRate,
-			successHotRetentionHours: deps.AuditLogSuccessHotRetentionHours,
+			enabled:  deps.AuditLogEnabled,
+			snapshot: deps.AuditCaptureSettings,
 		},
 		auditDispatcher:    deps.AuditUsageDispatch,
 		usageModelResolver: usageModelResolverAdapter{},

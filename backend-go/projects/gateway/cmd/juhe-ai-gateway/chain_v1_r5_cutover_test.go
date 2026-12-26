@@ -28,7 +28,7 @@ import (
 func TestV1R5FirstByteDeadlineCutoverVerdict(t *testing.T) {
 	sink := &recordingFailureSink{}
 	loop := newV1TestLoop(t, sink)
-	// 完整非流式管道会调用 ShouldCaptureSuccessPayloads：挂真实
+	// 完整非流式管道会调用 ShouldBufferResponseBody：挂真实
 	// gatewayusage capture（零值安全，false），stub capture 会经
 	// responseAuditCaptureOf 落成 nil 接口。
 	loop.auditCapture = preauthAuditCapture{inner: &gatewayusage.AuditCaptureContext{}}

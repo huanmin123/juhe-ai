@@ -564,7 +564,7 @@ func HandleNonStreamUpstreamResponse(input HandleUpstreamResponseInput) (Upstrea
 			Body:        input.UpstreamResponse.Body,
 			Downstream:  input.Downstream,
 			StartedAtMs: input.StartedAtMs,
-			CaptureBody: !input.UpstreamResponse.OK() || input.AuditCapture.ShouldCaptureSuccessPayloads() || responseEndpointFamily == gatewayproto.EndpointFamilyResponses,
+			CaptureBody: !input.UpstreamResponse.OK() || input.AuditCapture.ShouldBufferResponseBody() || responseEndpointFamily == gatewayproto.EndpointFamilyResponses,
 			Signal:      input.Signal,
 			PrepareDownstream: func() {
 				prepareUpstreamResponseForDownstream(input.Downstream, input.UpstreamResponse, false)

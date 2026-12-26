@@ -17,9 +17,7 @@ const (
 	defaultRetentionInterval        = time.Minute
 	defaultRetentionBatchSize       = 512
 	defaultSuccessHotRetentionHours = 1
-	// 2026-09-28 默认开启整改：成功正文默认全量（1.0；原 0.1 采样是"未配置
-	// 即降级"的反模式），窗口仍默认 1h 热窗 / 3d 长期保留；失败面本就全量。
-	// 显式配置 0..1 仍生效（0 须与 SUCCESS_RETENTION_DAYS=0 联动）。
+	// 仅在业务库缺行时使用默认采样率。显式 0 须与成功天数 0 联动。
 	defaultSuccessSampleRate    = 1.0
 	defaultSuccessRetentionDays = 3
 	defaultProblemRetentionDays = 7
@@ -104,8 +102,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.SuccessHotRetentionHours = successHotRetentionHours
-	// 成功信封采样率固定全采样：成功率与耗时统计必须覆盖每一次成功请求，
-	// 原 env 默认值即为 1，保留可调只会让统计口径随部署漂移。
+	// 审计采样由业务设置驱动，缺行默认 1；不影响用量统计。
 	cfg.SuccessSampleRate = defaultSuccessSampleRate
 	successRetentionDays, err := parseBoundedInteger("JUHE_AI_AUDIT_LOG_SUCCESS_RETENTION_DAYS", getenv("JUHE_AI_AUDIT_LOG_SUCCESS_RETENTION_DAYS"), defaultSuccessRetentionDays, 0, 3650)
 	if err != nil {
@@ -167,11 +164,15 @@ func (cfg Config) validateRetentionPolicy() error {
 	if cfg.RetentionBatchSize < 1 || cfg.RetentionBatchSize > 5096 {
 		return fmt.Errorf("JUHE_AI_AUDIT_LOG_RETENTION_BATCH_SIZE 必须是 1 到 5096 之间的整数")
 	}
+	return cfg.validateRetentionValues()
+}
+
+func (cfg Config) validateRetentionValues() error {
 	if cfg.SuccessHotRetentionHours < 0 || cfg.SuccessHotRetentionHours > 168 {
 		return fmt.Errorf("JUHE_AI_AUDIT_LOG_SUCCESS_HOT_RETENTION_HOURS 必须是 0 到 168 之间的整数")
 	}
 	if math.IsNaN(cfg.SuccessSampleRate) || math.IsInf(cfg.SuccessSampleRate, 0) || cfg.SuccessSampleRate < 0 || cfg.SuccessSampleRate > 1 {
-		return fmt.Errorf("JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE 必须是 0 到 1 之间且最多 4 位小数的数字")
+		return fmt.Errorf("auditLogSuccessSampleRate 必须是 0 到 1 之间且最多 4 位小数的数字")
 	}
 	if cfg.SuccessRetentionDays < 0 || cfg.SuccessRetentionDays > 3650 {
 		return fmt.Errorf("JUHE_AI_AUDIT_LOG_SUCCESS_RETENTION_DAYS 必须是 0 到 3650 之间的整数")
@@ -180,7 +181,7 @@ func (cfg Config) validateRetentionPolicy() error {
 		return fmt.Errorf("JUHE_AI_AUDIT_LOG_PROBLEM_RETENTION_DAYS 必须是 1 到 3650 之间的整数")
 	}
 	if (cfg.SuccessSampleRate == 0) != (cfg.SuccessRetentionDays == 0) {
-		return fmt.Errorf("JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE 和 JUHE_AI_AUDIT_LOG_SUCCESS_RETENTION_DAYS 必须同时为 0 或同时大于 0")
+		return fmt.Errorf("auditLogSuccessSampleRate 和 JUHE_AI_AUDIT_LOG_SUCCESS_RETENTION_DAYS 必须同时为 0 或同时大于 0")
 	}
 	if cfg.SuccessRetentionDays > 0 && cfg.SuccessRetentionDays*24 < cfg.SuccessHotRetentionHours {
 		return fmt.Errorf("JUHE_AI_AUDIT_LOG_SUCCESS_RETENTION_DAYS 必须覆盖 JUHE_AI_AUDIT_LOG_SUCCESS_HOT_RETENTION_HOURS")

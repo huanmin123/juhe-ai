@@ -293,6 +293,19 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	// usage-catalog/全部数据集读面与 capture 写面都经共享池（schema 限定），
 	// sqlite 双臂、六库 preflight 与自有句柄护栏整体删除。
 	composed := &composition{}
+	auditSnapshot, stopAuditRefresh, err := composeAuditCaptureSettings(cfg, auditConfig)
+	if err != nil {
+		return nil, fmt.Errorf("启动读取审计捕获设置失败: %w", err)
+	}
+	if stopAuditRefresh != nil {
+		composed.shutdowns = append(composed.shutdowns, stopAuditRefresh)
+		// 组合失败时没有调用方持有 composition 负责关停。
+		defer func() {
+			if composed.Kernel == nil {
+				stopAuditRefresh()
+			}
+		}()
+	}
 
 	// Business database: the managed pool registry owns the handle.
 	handle, err := postgresPools.Acquire(cfg.BusinessPostgresURL, "gateway-system-api",
@@ -363,6 +376,7 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	if err != nil {
 		return nil, fmt.Errorf("create settings store: %w", err)
 	}
+	settingsStore.SetAuditRetentionDefaults(auditConfig.SuccessRetentionDays, auditConfig.ProblemRetentionDays, auditConfig.SuccessHotRetentionHours)
 	composed.settingsStore = settingsStore
 	settingValue := settingsValueReader(settingsStore)
 	// upstreamClientVersionOverrides 启动接线：把 system_settings 的客户端
@@ -391,7 +405,7 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	// log readers over the dataset handles opened above. 运行日志读面与 grep 于
 	// 2026-11-09 下架（不再入库 PG，只保留本地 JSONL 文件）。
 	auditLogReader, err := logreads.NewAuditLogQueryReader(auditDatasetDB, logreads.AuditQueryDirectories{
-		HotSearchDirectory:   auditConfig.HotSearchDirectory,
+		HotSearchDirectory:   auditConfig.EffectiveHotSearchDirectory(),
 		PayloadBlobDirectory: auditConfig.PayloadBlobDirectory,
 	})
 	if err != nil {
@@ -947,12 +961,10 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			Cache: chainServices.Cache,
 			// 声明可见性终态判定与 /v1/models 并集装载复用 chain_runtime.go
 			// 装配的同一 selector（授权臂/分组访问/事实主体读取同源）。
-			Accounts:        chainServices.Accounts,
-			Clock:           gatewaypreauth.SystemClock{},
-			AuditLogEnabled: func() bool { return cfg.AuditLogEnabled },
-			// E2E-FINDING #10：成功采样配置链接线（值源 auditlog.LoadConfig，与审计存储侧同源）。
-			AuditLogSuccessSampleRate:        auditConfig.SuccessSampleRate,
-			AuditLogSuccessHotRetentionHours: auditConfig.SuccessHotRetentionHours,
+			Accounts:             chainServices.Accounts,
+			Clock:                gatewaypreauth.SystemClock{},
+			AuditLogEnabled:      func() bool { return cfg.AuditLogEnabled },
+			AuditCaptureSettings: auditSnapshot,
 			// 去跨进程战役第四刀：审计派发走进程内 F3 producer（原 loopback
 			// input URL/POST 面，且从未携带强制 HMAC 签名头 → 现网审计派发
 			// 全部 401 被吞）。nil 适配器保留空目标降级分支。

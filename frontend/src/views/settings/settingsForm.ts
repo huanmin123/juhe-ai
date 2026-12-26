@@ -52,6 +52,8 @@ export interface SystemForm {
   auditLogProblemRetentionDays: number
   auditLogSuccessHotRetentionHours: number
   auditLogSuccessSampleRate: number
+  auditLogSuccessPayloadMaxBytes: number
+  auditLogProblemPayloadMaxBytes: number
   upstreamClientVersionOverrides: UpstreamClientVersionOverridesForm
 }
 
@@ -102,6 +104,8 @@ export const defaultSystemSettings: SystemForm = {
   auditLogProblemRetentionDays: 7,
   auditLogSuccessHotRetentionHours: 1,
   auditLogSuccessSampleRate: 1,
+  auditLogSuccessPayloadMaxBytes: 524288,
+  auditLogProblemPayloadMaxBytes: 2097152,
   upstreamClientVersionOverrides: { codex: '', claudeCode: '', geminiCLI: '', zcode: '', grokCLI: '' }
 }
 
@@ -117,8 +121,17 @@ export function normalizeGlobalSettings(settings: GlobalSettings | GlobalForm): 
   }
 }
 
+export function normalizeAuditPayloadLimits(settings: SystemSettings | SystemForm) {
+  const defaults = defaultSystemSettings
+  return {
+    auditLogSuccessPayloadMaxBytes: integerValue('auditLogSuccessPayloadMaxBytes' in settings ? settings.auditLogSuccessPayloadMaxBytes : defaults.auditLogSuccessPayloadMaxBytes, '成功样本单段正文上限（字节）', 1, defaults.auditLogSuccessPayloadMaxBytes),
+    auditLogProblemPayloadMaxBytes: integerValue('auditLogProblemPayloadMaxBytes' in settings ? settings.auditLogProblemPayloadMaxBytes : defaults.auditLogProblemPayloadMaxBytes, '问题链路单段正文上限（字节）', 1, defaults.auditLogProblemPayloadMaxBytes)
+  }
+}
+
 export function normalizeSystemSettings(settings: SystemSettings | SystemForm): SystemForm {
   return {
+    ...normalizeAuditPayloadLimits(settings),
     gatewayTextRawBodyLimitMegabytes: integerValue(settings.gatewayTextRawBodyLimitMegabytes, '文本请求体上限', 1, 64),
     accountCircuitConfirmationFailuresRequired: integerValue(settings.accountCircuitConfirmationFailuresRequired, '账户电路独立确认失败次数', 1, 5),
     gatewayUserRequestLimitPerMinute: integerValue(settings.gatewayUserRequestLimitPerMinute, '用户每分钟请求上限', 0, 1_000_000_000),
@@ -169,7 +182,8 @@ export function buildGlobalSettingsPayload(form: GlobalForm): GlobalSettings {
 }
 
 export function buildSystemSettingsPayload(form: SystemForm): SystemSettingsPatch {
-  const normalized = normalizeSystemSettings(form)
+  // 两个正文上限仅由 log-retention 分区提交。
+  const { auditLogSuccessPayloadMaxBytes, auditLogProblemPayloadMaxBytes, ...normalized } = normalizeSystemSettings(form)
   return { ...normalized, upstreamClientVersionOverrides: serializeUpstreamClientVersionOverrides(normalized.upstreamClientVersionOverrides) }
 }
 

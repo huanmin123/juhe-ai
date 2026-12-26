@@ -406,7 +406,7 @@ func TestW1AdapterGuardsAndIdentity(t *testing.T) {
 		t.Fatalf("零值构造采样字段应保持 0：%+v", settings)
 	}
 	// E2E-FINDING #10：采样字段构造透传。
-	wired := (auditSettingsSourceAdapter{successSampleRate: 0.1, successHotRetentionHours: 1}).ReadAuditLogSettings()
+	wired := (auditSettingsSourceAdapter{snapshot: fixedAuditSnapshot(0.1, 1)}).ReadAuditLogSettings()
 	if wired.SuccessSampleRate != 0.1 || wired.SuccessHotRetentionHours != 1 {
 		t.Fatalf("采样字段透传断言失败：%+v", wired)
 	}

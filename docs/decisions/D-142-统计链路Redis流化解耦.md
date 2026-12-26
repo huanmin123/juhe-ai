@@ -3,7 +3,7 @@
 ## 基本信息
 
 - 日期:2026-12-25
-- 状态:已实施(第一批已实施:gateway 直投 XADD + jobs usage-events-consumer 消费 + ip 命中 Lua 化 + 测试完成;第二批审计流化未实施,另立计划)
+- 状态:已实施(第一批已实施:gateway 直投 XADD + jobs usage-events-consumer 消费 + ip 命中 Lua 化 + 测试完成;审计传输维持现状，见 [D-144](D-144-普通成功审计写入时采样.md))
 - 范围:usage 用量链路(含 jobs 探针用量)、client_ip_policy_hits、账户行副作用写回节奏、gateway/jobs 职责边界
 - 关联契约:[网关统计链路Redis流化设计](../functions/网关统计链路Redis流化设计.md)、[存储设计](../functions/PostgreSQL与Redis高性能模式设计.md)、[IP统计与封禁设计](../functions/IP统计与封禁设计.md)
 - 关联计划 / 储备:无

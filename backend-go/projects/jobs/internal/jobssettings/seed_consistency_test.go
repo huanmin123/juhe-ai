@@ -87,13 +87,15 @@ var maintenanceSeedSystemSettingsJSON = map[string]string{
 	"auditLogProblemRetentionDays":            "7",
 	"auditLogSuccessHotRetentionHours":        "1",
 	"auditLogSuccessSampleRate":               "1.0",
+	"auditLogSuccessPayloadMaxBytes":          "524288",
+	"auditLogProblemPayloadMaxBytes":          "2097152",
 }
 
 // TestDefaultSystemSettingsMatchMaintenanceSeed 逐键对照：键集合与解码后的值
 // 都必须一致（数值键解出 float64，字符串键解出 string）。任一侧漂移即失败。
 func TestDefaultSystemSettingsMatchMaintenanceSeed(t *testing.T) {
-	if len(maintenanceSeedSystemSettingsJSON) != 65 {
-		t.Fatalf("镜像表键数=%d，want 65（与 pgSeedSystemSettings 一致；M5b realtime 三键 + 客户端版本自动层键；2026-10-12 AI 问答简化批生图总超时键退场；2026-10-14 表监控/系统指标四键随子系统下线退场；2026-11-09 运行日志索引保留期键随 F1 下架退场；2026-12-05 usageHotWindowRefreshIntervalSeconds 随 revision 44 表退役退场）", len(maintenanceSeedSystemSettingsJSON))
+	if len(maintenanceSeedSystemSettingsJSON) != 67 {
+		t.Fatalf("镜像表键数=%d，want 67（系统设置 65 键与品牌 2 键）", len(maintenanceSeedSystemSettingsJSON))
 	}
 	seeded := make(map[string]any, len(maintenanceSeedSystemSettingsJSON))
 	for key, valueJSON := range maintenanceSeedSystemSettingsJSON {

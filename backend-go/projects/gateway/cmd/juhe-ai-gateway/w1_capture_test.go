@@ -59,8 +59,8 @@ func TestW1ChainResponseAuditCaptureAllMethods(t *testing.T) {
 		Label: "omit", PartTypes: []string{"body"},
 		AlreadyOmittedPayloadCount: 2, AlreadyOmittedBodyBytes: 64,
 	})
-	if !bridge.ShouldCaptureSuccessPayloads() {
-		t.Log("捕获关闭（默认采样配置），桥面透传验证完成")
+	if !bridge.ShouldBufferResponseBody() {
+		t.Fatal("启用正文捕获时需要有界响应缓冲")
 	}
 }
 
