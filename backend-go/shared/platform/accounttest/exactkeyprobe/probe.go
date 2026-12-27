@@ -16,9 +16,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -161,6 +163,10 @@ type ProbeOptions struct {
 // digit-boundary matching: fixed token-echo prompts ("请原样输出 juhe…") were
 // answered with HTTP 403 by upstream content guards, failing healthy accounts.
 func ProbeOpenAI(ctx context.Context, input Input, credential CredentialEnvelope, options ProbeOptions) ProbeResult {
+	return probeOpenAI(ctx, input, credential, options, nil)
+}
+
+func probeOpenAI(ctx context.Context, input Input, credential CredentialEnvelope, options ProbeOptions, recovery *RecoveryObservation) ProbeResult {
 	if err := validateInput(input, options); err != nil {
 		return taskFailure("invalid_input", err.Error())
 	}
@@ -203,7 +209,15 @@ func ProbeOpenAI(ctx context.Context, input Input, credential CredentialEnvelope
 	if err != nil {
 		return taskFailure("request_build_failed", err.Error())
 	}
+	var wrote atomic.Bool
+	if recovery != nil {
+		trace := &httptrace.ClientTrace{WroteHeaders: func() { wrote.Store(true) }}
+		request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
+	}
 	response, err := client.Do(request)
+	if recovery != nil {
+		recovery.Dispatched = response != nil || wrote.Load()
+	}
 	if err != nil {
 		return transportFailure(err)
 	}
@@ -213,6 +227,13 @@ func ProbeOpenAI(ctx context.Context, input Input, credential CredentialEnvelope
 		maxBytes = defaultMaxBodyBytes
 	}
 	body, readErr := upstreamhttp.ReadBoundedPartial(response.Body, maxBytes)
+	if recovery != nil {
+		// 已读到答案甚至终止帧，但 HTTP body 截断时仍不能作为恢复证据。
+		if readErr != nil {
+			return responseReadFailure(readErr)
+		}
+		recovery.UpstreamCompleted = true
+	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		return httpFailure(response.StatusCode, "upstream_http_status", "上游返回非成功状态")
 	}
@@ -229,7 +250,40 @@ func ProbeOpenAI(ctx context.Context, input Input, credential CredentialEnvelope
 	if errors.Is(readErr, upstreamhttp.ErrResponseBodyTooLarge) {
 		return responseReadFailure(readErr)
 	}
+	if recovery != nil && recoveryResponseFailed(input.EndpointMode, body) {
+		return httpFailure(response.StatusCode, "upstream_protocol_invalid", "恢复响应包含错误")
+	}
 	return ProbeResult{Outcome: OutcomeSuccess, StatusCode: response.StatusCode}
+}
+
+// 部分兼容端在错误帧后仍写 [DONE]。即使前面已有答案，也不能用它解封。
+func recoveryResponseFailed(mode string, body []byte) bool {
+	failed := func(data string) bool {
+		var payload map[string]any
+		if json.Unmarshal([]byte(data), &payload) != nil {
+			return true
+		}
+		return payload["error"] != nil || responsesSSEFailureEvent(textField(payload, "type")) ||
+			payload["status"] == "failed" || payload["status"] == "incomplete"
+	}
+	if !strings.HasSuffix(mode, "_sse") {
+		return failed(string(body))
+	}
+	for _, block := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n\n") {
+		var data []string
+		for _, line := range strings.Split(block, "\n") {
+			if event, ok := strings.CutPrefix(line, "event:"); ok && responsesSSEFailureEvent(strings.TrimSpace(event)) {
+				return true
+			}
+			if value, ok := strings.CutPrefix(line, "data:"); ok {
+				data = append(data, strings.TrimSpace(value))
+			}
+		}
+		if value := strings.Join(data, "\n"); value != "" && value != "[DONE]" && failed(value) {
+			return true
+		}
+	}
+	return false
 }
 
 // ProbeExactKeyModel reuses the frozen J1 direct probe executor but deliberately
@@ -240,6 +294,26 @@ func ProbeOpenAI(ctx context.Context, input Input, credential CredentialEnvelope
 // 收口为账户维度后，恢复探针按账户唯一 key 探测指定模型；keyModel 机制本体
 // （CapabilityHash canonical JSON 与 gateway 逐字节一致）保留。
 func ProbeExactKeyModel(ctx context.Context, input Input, finalModel, endpointMode string, options ProbeOptions) ProbeResult {
+	return probeExactKeyModel(ctx, input, finalModel, endpointMode, options, nil)
+}
+
+// RecoveryObservation 将 HTTP 交换与协议判定分开。上游未确认结束时，调用方
+// 不能仅凭本地取消或读超时提前归还并发。
+type RecoveryObservation struct {
+	Result                        ProbeResult
+	Dispatched, UpstreamCompleted bool
+}
+
+func ProbeRecovery(ctx context.Context, input Input, finalModel, endpointMode string, options ProbeOptions) (observation RecoveryObservation) {
+	if strings.TrimSpace(input.ProtocolProfileID) == "" {
+		observation.Result = taskFailure("invalid_input", "模型恢复缺少协议档案")
+		return observation
+	}
+	observation.Result = probeExactKeyModel(ctx, input, finalModel, endpointMode, options, &observation)
+	return observation
+}
+
+func probeExactKeyModel(ctx context.Context, input Input, finalModel, endpointMode string, options ProbeOptions, recovery *RecoveryObservation) ProbeResult {
 	input.HealthModel = strings.TrimSpace(finalModel)
 	input.EndpointMode = strings.TrimSpace(endpointMode)
 	if input.HealthModel == "" || input.EndpointMode == "" {
@@ -248,7 +322,7 @@ func ProbeExactKeyModel(ctx context.Context, input Input, finalModel, endpointMo
 	if strings.TrimSpace(input.Credential.Ciphertext) == "" {
 		return taskFailure("key_model_key_unavailable", "账户凭据不可用")
 	}
-	return ProbeOpenAI(ctx, input, input.Credential, options)
+	return probeOpenAI(ctx, input, input.Credential, options, recovery)
 }
 
 func validateInput(input Input, options ProbeOptions) error {
