@@ -97,16 +97,18 @@ type BusinessModelHealthObservation struct {
 
 // BusinessPathHealth reads the same versioned path as the list and detail APIs.
 // The source and the requesting account must still share this credential.
-func (s *Store) BusinessPathHealth(ctx context.Context, accountID, sourceID string, rev int64, clientModel, family, upstream, mode string) (isolated bool, verifiedAt int64, err error) {
+func (s *Store) BusinessPathHealth(ctx context.Context, accountID, sourceID string, rev, sourceRevision int64, clientModel, family, upstream, mode string) (isolated bool, verifiedAt, retiredRevision int64, err error) {
 	var status string
 	var success sql.NullTime
-	err = s.db.QueryRowContext(ctx, s.bind(`SELECT COALESCE(h.status,''), h.last_success_at
+	err = s.db.QueryRowContext(ctx, s.bind(`SELECT COALESCE(h.status,''), h.last_success_at,
+ CASE WHEN h.config_revision<src.config_revision THEN h.config_revision ELSE 0 END
  FROM `+s.table("accounts")+` a
  JOIN `+s.table("accounts")+` src ON src.id=COALESCE(NULLIF(a.authorization_instance_source_account_id,''),a.id)
  LEFT JOIN `+s.table("account_model_health_states")+` h
- ON h.account_id=src.id AND h.config_revision=src.config_revision
+ ON h.account_id=src.id AND h.config_revision<=src.config_revision
  AND h.client_model=? AND h.client_endpoint_family=? AND h.final_upstream_model=? AND h.upstream_endpoint_mode=?
  WHERE a.id=? AND a.deleted_at IS NULL AND src.id=? AND src.deleted_at IS NULL AND a.config_revision=?
+ AND (?::bigint=0 OR src.config_revision=?)
  AND NOT EXISTS (
    SELECT 1 FROM `+s.table("model_quality_targets")+` qt
    WHERE qt.account_id=src.id AND qt.model=? AND qt.protocol=? AND qt.enforced=1)
@@ -115,17 +117,22 @@ func (s *Store) BusinessPathHealth(ctx context.Context, accountID, sourceID stri
    WHERE grants.id = a.authorization_instance_authorization_id AND grants.status='active'
      AND grants.resource_type='account' AND grants.resource_id=src.id AND grants.grantee_system_account_id=a.system_account_id
      AND (grants.expires_at IS NULL OR grants.expires_at::timestamptz>CURRENT_TIMESTAMP)))`),
-		clientModel, family, upstream, mode, accountID, sourceID, rev, clientModel, strings.TrimPrefix(family, "stream_")).Scan(&status, &success)
+		clientModel, family, upstream, mode, accountID, sourceID, rev, sourceRevision, sourceRevision, clientModel, strings.TrimPrefix(family, "stream_")).Scan(&status, &success, &retiredRevision)
 	if errors.Is(err, sql.ErrNoRows) {
-		return true, 0, nil
+		return true, 0, 0, nil
 	}
 	if err != nil {
-		return false, 0, err
+		return false, 0, 0, err
+	}
+	// Unchanged paths advance with the source account. An older row is
+	// affirmative evidence that this exact path was invalidated, not success.
+	if retiredRevision > 0 {
+		return false, 0, retiredRevision, nil
 	}
 	if status == "normal" && success.Valid {
-		return false, success.Time.UnixMilli(), nil
+		return false, success.Time.UnixMilli(), 0, nil
 	}
-	return status == "isolated", 0, nil
+	return status == "isolated", 0, 0, nil
 }
 
 // WriteBusinessModelHealth records the current model path fact for a real
@@ -868,7 +875,7 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 		input.StageTransition(accounttest.HealthVerificationTransition{
 			TaskID: input.TaskID, AccountID: accountID, ClientModel: model, ClientEndpointFamily: protocol,
 			FinalUpstreamModel: upstreamModel, UpstreamEndpointMode: upstreamMode,
-			DispatchRevision: dispatchRevision, ObservedAtMs: observedAt.UnixMilli(), Success: input.Success,
+			ConfigRevision: input.ExpectedConfigRevision, DispatchRevision: dispatchRevision, ObservedAtMs: observedAt.UnixMilli(), Success: input.Success,
 		})
 	}
 	return accounttest.HealthWritebackApplied, nil

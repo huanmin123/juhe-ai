@@ -81,12 +81,15 @@ func TestMMAC34AuthorizedHealthProjectionAndRevocation(t *testing.T) {
 	}
 	check := func(blocked bool) {
 		t.Helper()
-		got, _, err := env.store.BusinessPathHealth(context.Background(), id, src, 1, "gpt-4o-mini", "chat_completions", "gpt-4o-mini", "chat_json")
+		got, _, _, err := env.store.BusinessPathHealth(context.Background(), id, src, 1, 1, "gpt-4o-mini", "chat_completions", "gpt-4o-mini", "chat_json")
 		if err != nil || got != blocked {
 			t.Fatalf("instance blocked=%v want=%v err=%v", got, blocked, err)
 		}
 	}
 	check(false)
+	if blocked, _, _, err := env.store.BusinessPathHealth(context.Background(), id, src, 1, 2, "gpt-4o-mini", "chat_completions", "gpt-4o-mini", "chat_json"); err != nil || !blocked {
+		t.Fatalf("stale source configuration blocked=%v err=%v", blocked, err)
+	}
 	env.exec(t, `INSERT INTO model_quality_targets VALUES (?, 'gpt-4o-mini','chat_completions',1)`, src)
 	check(true)
 	env.exec(t, `UPDATE model_quality_targets SET enforced=0`)

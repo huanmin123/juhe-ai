@@ -214,9 +214,13 @@ func TestModelHealthAdmissionPreservesIsolationAndRevision(t *testing.T) {
 	env.seedAccount(t, id, "owner", "health", "active")
 	ctx := context.Background()
 	obs := BusinessModelHealthObservation{AccountID: id, ClientModel: "gpt-4o-mini", ClientEndpointFamily: "chat_completions", FinalUpstreamModel: "gpt-4o-mini", UpstreamEndpointMode: "chat_json", ExpectedConfigRevision: 1}
+	var wantRetired int64
 	check := func(block, known bool) {
 		t.Helper()
-		isolated, success, err := env.store.BusinessPathHealth(ctx, id, id, obs.ExpectedConfigRevision, obs.ClientModel, obs.ClientEndpointFamily, obs.FinalUpstreamModel, obs.UpstreamEndpointMode)
+		isolated, success, retired, err := env.store.BusinessPathHealth(ctx, id, id, obs.ExpectedConfigRevision, obs.ExpectedConfigRevision, obs.ClientModel, obs.ClientEndpointFamily, obs.FinalUpstreamModel, obs.UpstreamEndpointMode)
+		if retired != wantRetired {
+			t.Fatalf("retired revision=%d, want %d", retired, wantRetired)
+		}
 		if err != nil || isolated != block || (success > 0) != known {
 			t.Fatalf("isolated=%v success=%d err=%v", isolated, success, err)
 		}
@@ -248,7 +252,9 @@ func TestModelHealthAdmissionPreservesIsolationAndRevision(t *testing.T) {
 	env.exec(t, `UPDATE accounts SET config_revision=2 WHERE id=?`, id)
 	check(true, false)
 	obs.ExpectedConfigRevision = 2
+	wantRetired = 1
 	check(false, false)
+	wantRetired = 0
 	write("upstream_not_complete")
 	check(true, false)
 	if env.queryCell(t, `SELECT count(*) FROM account_model_health_states WHERE last_success_at IS NOT NULL`) != "0" {

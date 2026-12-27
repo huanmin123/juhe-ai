@@ -114,7 +114,7 @@ type HealthVerificationWriteback struct {
 type HealthVerificationTransition struct {
 	TaskID, AccountID, ClientModel, ClientEndpointFamily string
 	FinalUpstreamModel, UpstreamEndpointMode             string
-	DispatchRevision, ObservedAtMs                       int64
+	ConfigRevision, DispatchRevision, ObservedAtMs       int64
 	Success                                              bool
 }
 

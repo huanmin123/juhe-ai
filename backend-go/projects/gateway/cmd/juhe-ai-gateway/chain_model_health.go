@@ -20,7 +20,8 @@ func (o chainModelHealthObserver) BusinessPathHealth(ctx context.Context, route 
 		return false, 0, nil
 	}
 	c := route.Capability
-	return o.store.BusinessPathHealth(ctx, route.AccountID, c.CredentialSourceAccountID, route.ConfigRevision, c.ClientModel, c.ClientEndpointFamily, c.FinalUpstreamModel, c.UpstreamEndpointMode)
+	blocked, verified, _, err := o.store.BusinessPathHealth(ctx, route.AccountID, c.CredentialSourceAccountID, route.ConfigRevision, route.SourceConfigRevision, c.ClientModel, c.ClientEndpointFamily, c.FinalUpstreamModel, c.UpstreamEndpointMode)
+	return blocked, verified, err
 }
 
 func (o chainModelHealthObserver) ObserveModelHealth(ctx context.Context, route gatewayaccounteffects.GatewayKeyModelCapability, outcome gatewayaccounteffects.KeyModelOutcome) error {
