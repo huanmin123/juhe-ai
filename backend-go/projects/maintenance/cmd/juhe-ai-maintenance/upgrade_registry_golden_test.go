@@ -5,6 +5,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/directproxymigration"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/modelhealthhourly"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/modelhealthstate"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/poolhealthretirement"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/qualityscheduletieredinterval"
@@ -69,6 +70,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{poolhealthretirement.Revision52, poolhealthretirement.StepID52, poolhealthretirement.ImplVersion},
 		{qualityscheduletieredinterval.Revision53, qualityscheduletieredinterval.StepID53, qualityscheduletieredinterval.ImplVersion},
 		{modelhealthstate.Revision54, modelhealthstate.StepID54, modelhealthstate.ImplVersion},
+		{modelhealthhourly.Revision56, modelhealthhourly.StepID56, modelhealthhourly.ImplVersion},
 		{qualitytargets.Revision55, qualitytargets.StepID55, qualitytargets.ImplVersion},
 	}
 	if len(steps) != len(want) {

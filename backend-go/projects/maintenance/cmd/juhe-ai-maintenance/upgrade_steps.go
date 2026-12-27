@@ -95,6 +95,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/directproxymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/groupspolicymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/keyipmigration"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/modelhealthhourly"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/modelhealthstate"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/poolhealthretirement"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/qualityscheduletieredinterval"
@@ -4655,6 +4656,39 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 				}
 				defer db.Close()
 				return qualitytargets.Rev55Verify(ctx, db)
+			},
+		},
+		{
+			Revision: modelhealthhourly.Revision56, ID: modelhealthhourly.StepID56,
+			Title: modelhealthhourly.StepTitle56, Target: upgradepipeline.TargetPrimary,
+			RequiredBeforeStartup: true, ImplVersion: modelhealthhourly.ImplVersion,
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return false, err
+				}
+				defer db.Close()
+				return modelhealthhourly.Rev56Satisfied(ctx, db)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return nil, err
+				}
+				defer db.Close()
+				result, applyErr := modelhealthhourly.Rev56Apply(ctx, db)
+				if applyErr != nil {
+					return upgradepipeline.Detail(result), applyErr
+				}
+				return upgradepipeline.Detail(result), nil
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				return modelhealthhourly.Rev56Verify(ctx, db)
 			},
 		},
 	}

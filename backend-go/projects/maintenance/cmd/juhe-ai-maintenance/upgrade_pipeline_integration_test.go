@@ -39,7 +39,7 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 		return upgradeSteps(td.DSN, testSecret)
 	}
 
-	// 1) 空库 dry-run：blocked/3，pending 应为 23 步（注册表 36 步）。干跑在
+	// 1) 空库 dry-run：blocked/3，pending 应为 24 步（注册表 37 步）。干跑在
 	// bootstrap 之前求值，只有不依赖业务表存在的谓词在空库即为真，共 12 步
 	// fresh-adopt：rev6 merge 空库无行、rev10 studio 无遗留、rev11 退役监控
 	// 表不存在、rev12 无系统账户即满足、rev13 空库无 active+schedulable=0
@@ -74,12 +74,12 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 	if out.ExitCode != upgradepipeline.ExitNeedsHuman || out.Report == nil || out.Report.Result != upgradepipeline.ResultBlocked {
 		t.Fatalf("dry-run 应 blocked/3，got code=%d result=%v", out.ExitCode, reportResult(out.Report))
 	}
-	if len(out.Report.Plan.Pending) != 23 {
+	if len(out.Report.Plan.Pending) != 24 {
 		pendingIDs := make([]string, 0, len(out.Report.Plan.Pending))
 		for _, step := range out.Report.Plan.Pending {
 			pendingIDs = append(pendingIDs, step.StepID)
 		}
-		t.Fatalf("空库 pending 步骤数 = %d, want 23（含 rev55 业务表）: %v", len(out.Report.Plan.Pending), pendingIDs)
+		t.Fatalf("空库 pending 步骤数 = %d, want 24（含 rev56 业务表）: %v", len(out.Report.Plan.Pending), pendingIDs)
 	}
 
 	// 2) 缺确认：exit 2。
@@ -100,8 +100,8 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 			reportResult(out.Report), reportPostflightOK(out.Report), payload)
 	}
 
-	// 4) 账本：36 行全 applied（rev7 chat-account-only-binding 已随退役删除，
-	// 注册表 36 步，含 rev22 高并发分组退役、rev23 usage shard 目录退役、
+	// 4) 账本：37 行全 applied（rev7 chat-account-only-binding 已随退役删除，
+	// 注册表 37 步，含 rev22 高并发分组退役、rev23 usage shard 目录退役、
 	// rev25 单 IP 并发限制迁移、rev28..33 授权治理批、rev39 账户类型维度
 	// 退役、rev40 协议面锁定、rev41 账户协议单选、rev49 模型检测 8 列退役、
 	// rev50/51 代理池关系反转批、rev52 独立池健康探测退役与 rev53 两档间隔批；
@@ -115,8 +115,8 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 		`SELECT count(*) FROM juhe_business.schema_migrations WHERE status = 'applied'`).Scan(&applied); err != nil {
 		t.Fatalf("读账本失败: %v", err)
 	}
-	if applied != 36 {
-		t.Fatalf("applied 行数 = %d, want 36", applied)
+	if applied != 37 {
+		t.Fatalf("applied 行数 = %d, want 37", applied)
 	}
 	var stateRevision, stateMinReadable int64
 	if err := db.QueryRowContext(context.Background(),

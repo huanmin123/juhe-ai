@@ -264,7 +264,8 @@ const ArchitectureVersion = "go-projects-v1"
 // account_model_health_states 当前路径状态表，并为 account_test_tasks 增加
 // purpose/config_revision/health_writeback 三个兼容列，不保存请求响应正文或历史。
 // v40 (revision 55)：自有账户按模型与协议独立的质量计划。
-const SchemaRevision int64 = 55
+// v41 (revision 56)：账户模型健康小时证据。
+const SchemaRevision int64 = 56
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

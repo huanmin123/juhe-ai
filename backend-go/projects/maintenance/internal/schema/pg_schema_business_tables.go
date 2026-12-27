@@ -443,6 +443,7 @@ var postgresSchemaBusinessTables = []PGStatement{
     )`,
 	},
 	qualityTargetsStatement,
+	ModelHealthHourlyStatement,
 	{
 		SchemaName: "juhe_business",
 		Source:     "account-model-health-states",

@@ -11,6 +11,7 @@ package schema
 // postgresSchemaBusinessIndexes holds the juhe_business CREATE INDEX
 // statements of the index phase in execution order.
 var postgresSchemaBusinessIndexes = []PGStatement{
+	ModelHealthHourlyIndexStatement,
 	// T117d（2026-11-08 用户裁决「根治」）：accounts / api_keys / groups 三表的
 	// owner+name 唯一从精确大小写改为 lower(name)（与大小写不敏感搜索一致，
 	// 消除「同名不同大小写并存」歧义）；生产已 CONCURRENTLY 切换并清退旧精确

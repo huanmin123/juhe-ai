@@ -171,7 +171,8 @@ type BusinessForeignKeySpec struct {
 // （新二进制不读不写），下一发布批次由破坏相删除并为新列补 NOT NULL（D-060）。
 // v39（revision 54）新增账户模型健康当前事实表与验证任务元数据列。
 // v40（revision 55）新增模型级质量计划及隔离快照。
-const BusinessSchemaVersion = "business-postgres-gateway-v40"
+// v41（revision 56）新增账户模型健康小时证据。
+const BusinessSchemaVersion = "business-postgres-gateway-v41"
 
 var BusinessSchema = map[string]BusinessTableSpec{
 	"model_quality_targets": {
@@ -185,6 +186,11 @@ var BusinessSchema = map[string]BusinessTableSpec{
 			"updated_at", "deleted_at",
 		},
 		PrimaryKey: []string{"id"},
+	},
+	"account_model_health_hourly": {
+		Columns: []string{"account_id", "client_model", "client_endpoint_family", "final_upstream_model", "upstream_endpoint_mode",
+			"stat_hour", "last_checked_at", "check_status", "last_success_at", "reason_code", "reason"},
+		PrimaryKey: []string{"account_id", "client_model", "stat_hour", "client_endpoint_family", "final_upstream_model", "upstream_endpoint_mode"},
 	},
 	"account_model_health_states": {
 		Columns: []string{
