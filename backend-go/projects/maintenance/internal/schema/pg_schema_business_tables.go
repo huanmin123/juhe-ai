@@ -442,8 +442,6 @@ var postgresSchemaBusinessTables = []PGStatement{
       updated_at timestamptz NOT NULL
     )`,
 	},
-	qualityTargetsStatement,
-	ModelHealthHourlyStatement,
 	{
 		SchemaName: "juhe_business",
 		Source:     "account-model-health-states",
@@ -748,6 +746,8 @@ $$`,
       FOREIGN KEY (id, health_check_connection_id) REFERENCES account_connections(account_id, id)
     )`,
 	},
+	qualityTargetsStatement,
+	ModelHealthHourlyStatement,
 	{
 		// 检查模型 NULL 关系用延迟约束触发器而不是 CHECK：创建事务先插
 		// accounts（检查模型暂 NULL）、再插支持项、最后回填；同表 CHECK 会立即

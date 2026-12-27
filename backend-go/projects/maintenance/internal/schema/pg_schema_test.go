@@ -406,6 +406,24 @@ var goldenPostgresSchemaNameOrder = []string{
 	"juhe_stats",
 }
 
+func TestModelHealthTablesFollowAccountForeignKey(t *testing.T) {
+	accounts, count := false, 0
+	for _, statement := range postgresSchemaStatements {
+		if strings.Contains(statement.SQL, "CREATE TABLE IF NOT EXISTS accounts (") {
+			accounts = true
+		}
+		if statement.Source == qualityTargetsStatement.Source || statement.Source == ModelHealthHourlyStatement.Source {
+			count++
+			if !accounts {
+				t.Fatalf("%s references accounts before it exists", statement.Source)
+			}
+		}
+	}
+	if count != 2 {
+		t.Fatalf("expected both model tables, got %d", count)
+	}
+}
+
 func TestPostgresSchemaStatementsGoldenCount(t *testing.T) {
 	statements := Statements()
 	if len(statements) != goldenPostgresSchemaStatementCount {
