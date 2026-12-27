@@ -30,3 +30,47 @@ const AllowedGroupSQL = `active_authorizations AS NOT MATERIALIZED (
    JOIN juhe_business.group_authorization_settings gs ON gs.authorization_id=ag.id AND gs.system_account_id=k.system_account_id AND gs.group_id=target.id
    WHERE ag.resource_type='group' AND ag.resource_id=target.id AND ag.grantee_system_account_id=k.system_account_id))
 )`
+
+// AllowedPathSQL expands the gateway's prefiltered $1 candidate JSON and
+// applies membership, authorization, revision and quality gates for the $3
+// model and $4 family. A missing exact health row is an unknown path.
+const AllowedPathSQL = `
+FROM (
+    SELECT c->>'AccountID' account_id, c->>'SourceID' source_id,
+        c->>'Mode' mode, c->>'UpstreamModel' upstream,
+        (c->>'ConfigRevision')::bigint config_revision,
+        COALESCE((c->>'SourceConfigRevision')::bigint,0) source_revision,
+        (c->>'DispatchRevision')::bigint dispatch_revision
+    FROM jsonb_array_elements($1::jsonb) c
+) x
+JOIN allowed_group g ON g.id=$2
+JOIN juhe_business.group_accounts ga ON ga.group_id=g.id AND ga.account_id=x.account_id AND ga.enabled=1
+JOIN juhe_business.accounts a ON a.id=x.account_id AND a.system_account_id=ga.system_account_id
+    AND a.config_revision=x.config_revision
+JOIN juhe_business.accounts s ON s.id=x.source_id AND s.dispatch_revision=x.dispatch_revision
+    AND (x.source_revision=0 OR x.source_revision=s.config_revision)
+    AND s.id=COALESCE(a.authorization_instance_source_account_id,a.id)
+    AND s.authorization_instance_source_account_id IS NULL
+LEFT JOIN juhe_business.account_model_health_states h ON h.account_id=s.id AND h.config_revision=s.config_revision
+    AND h.client_model=$3 AND h.client_endpoint_family=$4
+    AND h.final_upstream_model=x.upstream AND h.upstream_endpoint_mode=x.mode
+WHERE a.deleted_at IS NULL AND s.deleted_at IS NULL AND a.capability_domain='chat' AND s.capability_domain='chat'
+  AND NOT EXISTS (SELECT 1 FROM juhe_business.model_quality_targets qt
+      WHERE qt.account_id=s.id AND qt.model=$3 AND qt.protocol=regexp_replace($4,'^stream_','') AND qt.enforced=1)
+  AND a.status='active' AND s.status='active' AND a.schedulable=1 AND s.schedulable=1
+  AND COALESCE(a.availability_schedule_gate,1)=1 AND COALESCE(s.availability_schedule_gate,1)=1
+  AND (a.account_expires_at IS NULL OR a.account_expires_at::timestamptz>now())
+  AND (s.account_expires_at IS NULL OR s.account_expires_at::timestamptz>now())
+  AND (a.cooldown_until IS NULL OR a.cooldown_until::timestamptz<=now())
+  AND (s.cooldown_until IS NULL OR s.cooldown_until::timestamptz<=now())
+  AND (a.id=s.id OR EXISTS (
+      SELECT 1 FROM active_authorizations r
+      WHERE r.id=ga.account_authorization_id AND r.id=a.authorization_instance_authorization_id
+        AND r.resource_type='account' AND r.resource_id=s.id
+        AND r.resource_owner_system_account_id=s.system_account_id AND r.grantee_system_account_id=a.system_account_id
+        AND r.scope='use' AND r.grantee_paused_at IS NULL))
+  AND (g.system_account_id=a.system_account_id OR EXISTS (
+      SELECT 1 FROM active_authorizations r
+      WHERE r.resource_type='group' AND r.resource_id=g.id
+        AND r.resource_owner_system_account_id=g.system_account_id AND r.grantee_system_account_id=a.system_account_id
+        AND r.scope='use' AND r.grantee_paused_at IS NULL))`
