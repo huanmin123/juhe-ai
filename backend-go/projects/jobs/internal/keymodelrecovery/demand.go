@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net/http/httptrace"
 	"sync"
 	"time"
 
@@ -86,6 +87,9 @@ func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand
 	}
 	candidates, reason := eligibleDemand(l, paths)
 	ctx = queue.WithWaiters(ctx, l)
+	if !l.Request.Emergency && !l.Request.Auxiliary {
+		ctx = observeStandbyDispatch(ctx, queue, l)
+	}
 	var deferred []modeldemand.Candidate
 	for i, c := range candidates {
 		// A lease can sit behind normal business. Re-read the exact authorized
@@ -101,7 +105,7 @@ func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand
 				stopped = why
 				return false, nil
 			}
-			ok, err := queue.Start(ctx, l)
+			ok, err := queue.CanStart(ctx, l)
 			if err == nil && !ok {
 				stopped = "stopped"
 			}
@@ -149,6 +153,22 @@ func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand
 		}
 	}
 	return none, false, reason, nil
+}
+
+// Use the same transport event as exactkeyprobe.Dispatched. A greeting,
+// proxy handshake or DNS delay must not turn coalesced demand into new work.
+// Neither the business request nor a PG transaction waits for this marker.
+func observeStandbyDispatch(ctx context.Context, queue *modeldemand.Store, l *modeldemand.Lease) context.Context {
+	mark := sync.OnceFunc(func() {
+		write, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if _, err := queue.Start(write, l); err != nil {
+			// Complete still charges an actual attempt. Leave demand merged
+			// rather than inventing another probe on an uncertain boundary.
+			slog.Warn("model standby dispatch marker failed", "error", err)
+		}
+	})
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: mark})
 }
 
 func demandBlockedReason(ctx context.Context, queue *modeldemand.Store, req modeldemand.Request, candidates []modeldemand.Candidate) (string, error) {

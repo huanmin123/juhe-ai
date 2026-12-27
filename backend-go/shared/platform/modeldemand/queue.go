@@ -100,8 +100,15 @@ func (s *Store) Take(ctx context.Context) (*Lease, error) {
 	return l, nil
 }
 
-// Start validates the requesting audience and reservation immediately before
-// each attempt, including when a previous source had no spare capacity.
+// CanStart is a read-only preflight. It must not mark the request as sent:
+// setup, name resolution and connection establishment may still be pending.
+func (s *Store) CanStart(ctx context.Context, l *Lease) (bool, error) {
+	result, err := s.run(ctx, currentScript, l.group, l.target, l.token, "eligible")
+	return result == "yes", err
+}
+
+// Start records the first request headers written by a standby probe. Only
+// business demand arriving after this point can fund another attempt.
 func (s *Store) Start(ctx context.Context, l *Lease) (bool, error) {
 	result, err := s.run(ctx, currentScript, l.group, l.target, l.token, "start", len(l.Request.Candidates)-len(l.Ordered))
 	return result == "yes", err

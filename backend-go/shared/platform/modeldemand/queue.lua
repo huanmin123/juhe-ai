@@ -312,6 +312,7 @@ local mode=redis.call('HGET',t,'leaseMode')
 local same=redis.call('HGET',t,'leaseRound')==redis.call('HGET',t,'round')
 if op=='current' then
     if not same or not valid(t) then return '' end
+    if ARGV[4]=='eligible' then return 'yes' end
     if ARGV[4]=='start' then
         if mode=='standby' and num(t,'prior',0)<tonumber(ARGV[5]) then redis.call('HSET',t,'prior',ARGV[5]) end
         redis.call('HSET',t,'started',1)

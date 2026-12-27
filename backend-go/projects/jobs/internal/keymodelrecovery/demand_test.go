@@ -3,7 +3,11 @@ package keymodelrecovery
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -405,6 +409,81 @@ func TestDemandStartChecksMarkerAndLastSource(t *testing.T) {
 			}
 			if ok, why := stillNeeded(l, c, marker, paths); ok != tc.want {
 				t.Fatal(ok, why)
+			}
+		})
+	}
+}
+
+// The connection is acquired after admission and before writing request headers.
+// A new demand there is covered by this probe. One received while the response
+// is still pending can authorize the next candidate after a failed probe.
+func TestDemandStandbyHandshake(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		afterHeaders bool
+	}{{"connection_pending", false}, {"response_pending", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			server := miniredis.RunT(t)
+			now := time.Now()
+			server.SetTime(now)
+			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+			t.Cleanup(func() { _ = client.Close() })
+			queue := modeldemand.New(client, "standby-handshake")
+			req := demandRequest()
+			req.RequestID = "first"
+			if _, err := queue.Nominate(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			lease, err := queue.Take(ctx)
+			if err != nil || lease == nil {
+				t.Fatal(lease, err)
+			}
+			paths := map[string]demandPath{"normal": {status: "normal"}}
+			for _, c := range req.Candidates {
+				paths[c.SourceID] = demandPath{enabled: true, status: "isolated", sourceConfigRevision: 3}
+			}
+			var calls, arrivals atomic.Int32
+			arrive := func() {
+				next := req
+				next.RequestID = "second"
+				if _, err := queue.Nominate(ctx, next); err != nil {
+					t.Error(err)
+				}
+				arrivals.Add(1)
+			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				if tc.afterHeaders {
+					arrive()
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			defer upstream.Close()
+			execute := func(ctx context.Context, _ modeldemand.Request, _ modeldemand.Candidate, start demandStart) (bool, bool, error) {
+				if ok, err := start(ctx, time.Time{}); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+				if !tc.afterHeaders {
+					ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { arrive() }})
+				}
+				input := w12bAPIKeyInput(t)
+				input.BaseURL = upstream.URL
+				input.ProtocolProfileID, input.ProtocolCode, input.ProtocolVersion = "profile_gpt_openai_v1", "openai", "v1"
+				out, sent, _ := autoProbe(ctx, w12bProbeState(), input, nil, w12bProbeSecret)
+				return sent, out == CompleteSuccess, nil
+			}
+			c, sent, why, err := attemptDemand(ctx, queue, lease, func(context.Context) (map[string]demandPath, error) { return paths, nil }, execute)
+			if err != nil || !sent || why != "stopped" || calls.Load() != 1 || arrivals.Load() != 1 {
+				t.Fatal(sent, why, calls.Load(), arrivals.Load(), err)
+			}
+			if err := queue.Complete(ctx, lease, c, sent, why); err != nil {
+				t.Fatal(err)
+			}
+			server.SetTime(now.Add(time.Hour))
+			next, err := queue.Take(ctx)
+			if err != nil || (next != nil) != tc.afterHeaders {
+				t.Fatalf("another reservation=%t, want %t; err=%v", next != nil, tc.afterHeaders, err)
 			}
 		})
 	}
