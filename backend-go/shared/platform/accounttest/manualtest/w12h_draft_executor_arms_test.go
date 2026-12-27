@@ -150,7 +150,7 @@ func (s *w12hErrSavedSource) LoadAccountForTest(context.Context, string) (*probe
 	return s.accountLoaded, nil
 }
 
-func (s *w12hErrSavedSource) LoadAccountForGroup(context.Context, string, string, string) (*proberepo.CandidateAccount, error) {
+func (s *w12hErrSavedSource) LoadTestAccountForGroup(context.Context, string, string, string, string) (*proberepo.CandidateAccount, error) {
 	if s.loadGroupErr != nil {
 		return nil, s.loadGroupErr
 	}

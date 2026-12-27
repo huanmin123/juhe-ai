@@ -474,21 +474,24 @@ func (d *Deps) verifyModelHealth(w http.ResponseWriter, r *http.Request, selfOnl
 		kernel.WriteBadRequest(w, unavailable)
 		return
 	}
-	protocolFamily, err := accountstest.EndpointModeProtocolFamily(parsed.Mode)
-	if err != nil || protocolFamily != parsed.Protocol {
+	if modelHealthProtocolForMode(parsed.Mode, "") != parsed.Protocol {
 		kernel.WriteBadRequest(w, "模型健康验证协议与请求形态不匹配")
 		return
 	}
-	manualContext := view.manualContext()
-	// Ordinary diagnostics can try catalog-only models. A health command needs
-	// a configured path that the current-state read and write APIs can address.
-	if !containsString(manualContext.SupportedModels, parsed.Model) {
+	// Use the same enabled path and catalog checks as the model health view.
+	// The legacy diagnostic connection may speak a different protocol.
+	model, mode := parsed.Model, parsed.Mode
+	if !containsString(view.modeSource.SupportedModels, model) {
 		kernel.WriteBadRequest(w, "请选择账户已配置的精确模型")
 		return
 	}
-	model, mode, err := d.Store.ResolveAccountManualTestSelection(ctx, manualContext, parsed.Model, parsed.Mode)
+	manualContext, _, err := d.Store.healthModelContext(ctx, view.item.ID, model, mode)
 	if err != nil {
 		d.writeTestError(w, err)
+		return
+	}
+	if manualContext == nil {
+		kernel.WriteBadRequest(w, "当前模型没有与请求形态匹配的可验证连接")
 		return
 	}
 	revision := view.item.ConfigRevision
@@ -505,8 +508,8 @@ func (d *Deps) verifyModelHealth(w http.ResponseWriter, r *http.Request, selfOnl
 	input := TestTaskCreateInput{
 		AccountID:              view.item.ID,
 		AccountName:            view.item.Name,
-		ProtocolCode:           view.item.ProtocolCode,
-		ProtocolVersion:        view.item.ProtocolVersion,
+		ProtocolCode:           manualContext.ProtocolCode,
+		ProtocolVersion:        manualContext.ProtocolVersion,
 		Access:                 access,
 		Diagnostics:            "full",
 		Model:                  model,

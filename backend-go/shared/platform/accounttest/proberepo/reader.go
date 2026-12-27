@@ -574,6 +574,12 @@ func (s *Store) FindAccountForGroup(ctx context.Context, groupID, accountID, sys
 
 // LoadAccountForGroup 返回完整候选。
 func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, systemAccountID string) (*CandidateAccount, error) {
+	return s.LoadTestAccountForGroup(ctx, groupID, accountID, systemAccountID, "")
+}
+
+// LoadTestAccountForGroup keeps ordinary probes on the configured diagnostic
+// connection. An explicit model verification must match the requested mode.
+func (s *Store) LoadTestAccountForGroup(ctx context.Context, groupID, accountID, systemAccountID, verificationMode string) (*CandidateAccount, error) {
 	groupOwner, ok, err := s.resolveGroupAccess(ctx, groupID, systemAccountID)
 	if err != nil || !ok {
 		return nil, err
@@ -721,9 +727,27 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 	if err != nil {
 		return nil, err
 	}
-	// 探针连接面：资源账户的健康检查连接优先，否则 enabled 连接按 id 升序
-	// 首个（多连接账户的确定性取法；注释契约与 jobs direct input reader 一致）。
-	connection, err := s.loadProbeConnection(ctx, resolveResourceAccountID(id.String, authzID.String, sourceID.String))
+	resourceID := resolveResourceAccountID(id.String, authzID.String, sourceID.String)
+	var connection *probeConnection
+	if verificationMode != "" {
+		// Project protocol, auth profile and URL from the same enabled row.
+		// Never fall back to the default connection after an edit or disable.
+		connection = &probeConnection{}
+		query := `SELECT c.id,c.connection_preset_code,c.base_url,` +
+			accountidentity.SurfaceProtocolCodeCaseExpr("c") + `,` + accountidentity.SurfaceProtocolVersionCaseExpr("c") + `
+			FROM ` + s.table("account_connections") + ` c
+			JOIN ` + s.table("accounts") + ` a ON a.id=c.account_id
+			JOIN ` + s.table("account_endpoint_modes") + ` m ON m.connection_id=c.id
+			WHERE c.account_id=? AND c.enabled=1 AND m.endpoint_mode=?
+			ORDER BY (c.id=a.health_check_connection_id) DESC,c.id LIMIT 1`
+		err = s.db.QueryRowContext(ctx, s.bind(query), resourceID, verificationMode).Scan(
+			&connection.id, &connection.presetCode, &connection.baseURL, &resourceProtocolValue, &resourceProtocolVersionValue)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+	} else {
+		connection, err = s.loadProbeConnection(ctx, resourceID)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -37,7 +37,7 @@ func (f *fakeSavedSource) LoadAccountForTest(context.Context, string) (*proberep
 	return f.account, nil
 }
 
-func (f *fakeSavedSource) LoadAccountForGroup(context.Context, string, string, string) (*proberepo.CandidateAccount, error) {
+func (f *fakeSavedSource) LoadTestAccountForGroup(context.Context, string, string, string, string) (*proberepo.CandidateAccount, error) {
 	return f.candidate, nil
 }
 

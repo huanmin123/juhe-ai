@@ -45,7 +45,7 @@ const accountMissingMessage = "账户不存在"
 // SavedAccountSource 是保存账户路径的视图解析 port（proberepo.Store 实现）。
 type SavedAccountSource interface {
 	LoadAccountForTest(ctx context.Context, accountID string) (*proberepo.AccountForTestView, error)
-	LoadAccountForGroup(ctx context.Context, groupID, accountID, systemAccountID string) (*proberepo.CandidateAccount, error)
+	LoadTestAccountForGroup(ctx context.Context, groupID, accountID, systemAccountID, verificationMode string) (*proberepo.CandidateAccount, error)
 }
 
 // VerificationAdmission reserves the same account slot as a business request.
@@ -209,7 +209,14 @@ func (e *Executor) resolveView(ctx context.Context, task accounttest.ManualTestT
 		return nil, accountMissingMessage, nil
 	}
 	systemAccountID := firstNonEmpty(task.RequestSystemAccountFilterID, task.RequestSystemAccountID, account.OwnerSystemAccountID, account.SystemAccountID)
-	candidate, err := e.savedAccounts.LoadAccountForGroup(ctx, account.BoundGroupID, task.AccountID, systemAccountID)
+	verificationMode := ""
+	if task.Purpose == accounttest.HealthVerificationPurpose {
+		verificationMode = strings.TrimSpace(task.TestEndpointMode)
+		if !capabilitydomain.IsModelTestEndpointMode(verificationMode) {
+			return nil, "模型健康验证请求形态无效", nil
+		}
+	}
+	candidate, err := e.savedAccounts.LoadTestAccountForGroup(ctx, account.BoundGroupID, task.AccountID, systemAccountID, verificationMode)
 	if err != nil {
 		return nil, "", err
 	}
