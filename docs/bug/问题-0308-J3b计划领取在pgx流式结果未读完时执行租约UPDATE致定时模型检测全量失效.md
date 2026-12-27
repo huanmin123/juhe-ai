@@ -48,7 +48,7 @@ pgconn.lock() → connLockError{"conn busy"}（SafeToRetry()=true）
 
 ## 验证
 
-- 新增 PG 门禁回归：`w15b_pg_streaming_claim_test.go`（scheduled 双到期行领取 + 租约落库 + 未来/停用账户不领取 + 租约期内不重领 + 零到期行不报错；recovery 到期恢复领取 + 租约落库）与 `settings/w15b_pg_account_health_reserve_test.go`（account-health 写入版本预留 + 二次写入自增）。一次性子库隔离（DROP IF EXISTS FORCE + CREATE，主库零接触；shared.env 读配置、直连语义同生产；env 缺失或 PG 不可达一律 skip；输出不带凭据）。
+- 新增 PG 门禁回归：`w15b_pg_streaming_claim_test.go`（scheduled 双到期行领取 + 租约落库 + 未来/停用账户不领取 + 租约期内不重领 + 零到期行不报错；recovery 到期恢复领取 + 租约落库）与 `settings/w15b_pg_account_health_reserve_test.go`（account-health 写入版本预留 + 二次写入自增）。一次性子库隔离（DROP IF EXISTS FORCE + CREATE，主库零接触；shared.env 读配置、直连语义同生产；env 缺失或 PG 不可达一律 skip；输出不带凭据）。现行 J3b 领取用例使用 `pgtestkit` 每例新建独立临时库，结束时只清理本次创建的库，不再强制重建固定名子库。
 - **红绿闭环**：暂存修复跑新测试 = 三臂全部逐字复现 `driver: bad connection`；恢复修复 = 三臂全绿。
 - settings 全包 ok；modelcheckowner 失败集合与干净树基线完全一致（2 个既有失败 `TestQBQuestionBankMountsAndGlobalVisibility`、`TestCheckBusinessSQLiteSchemaFailsClosedForConstraintDrift`，均与本次无关）；go vet / gofmt 绿。
 

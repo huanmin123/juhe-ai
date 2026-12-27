@@ -6,105 +6,27 @@ package modelcheckowner
 // 检测全量失效的直接根因);SQLite 全量缓冲无此约束,故本契约只能由真实
 // pgx + PostgreSQL 钉死。
 //
-// 隔离铁律（与 auditlog w10b 先例一致）：
-//   - 只触碰一次性子库 juhe_ai_sub2api_dev_j3bclaim（本测试 DROP 后重建，
-//     WITH (FORCE)），主库一个字节不动；绝不 DROP 共享对象。
-//   - 连接配置只从 .local/project-resources/dev/env/shared.env 读取，走
-//     DEV_POSTGRES_DIRECT_PORT 直连（生产 gateway 同款直连语义）；任何输出
-//     不得携带连接串或密码。
-//   - env 缺失或 PG 不可达一律 t.Skip。
+// 外部测试门控、直连配置及每例独立库的创建与清理由 pgtestkit 统一处理。
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 )
 
 const (
-	w15bCoverDB  = "juhe_ai_sub2api_dev_j3bclaim"
-	w15bEnvPath  = "../../../../../.local/project-resources/dev/env/shared.env"
-	w15bOwnerID  = "w15b-pg-owner"
-	w15bLease    = 6 * time.Minute
-	w15bPgBudget = 30 * time.Second
+	w15bOwnerID = "w15b-pg-owner"
+	w15bLease   = 6 * time.Minute
 )
 
-func w15bSharedEnv(t *testing.T) map[string]string {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Clean(w15bEnvPath))
-	if err != nil {
-		t.Skipf("dev env 不可达（跳过 PG 门禁测试）: %v", err)
-	}
-	values := map[string]string{}
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		key, value, found := strings.Cut(line, "=")
-		if !found {
-			continue
-		}
-		values[strings.TrimSpace(key)] = strings.TrimSpace(value)
-	}
-	return values
-}
-
-// w15bCoverPostgresDB 每次运行重建一次性子库并落最小业务 schema（列集与
-// CheckContract 契约一致），返回应用直连句柄。
 func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 	t.Helper()
-	pgtestkit.SkipUnlessExternalAuthorized(t)
-	env := w15bSharedEnv(t)
-	host := env["DEV_POSTGRES_HOST"]
-	directPort := env["DEV_POSTGRES_DIRECT_PORT"]
-	adminUser := env["DEV_POSTGRES_ADMIN_USERNAME"]
-	adminPass := env["DEV_POSTGRES_ADMIN_PASSWORD"]
-	appURL := env["JUHE_AI_POSTGRES_URL"]
-	if host == "" || directPort == "" || adminUser == "" || adminPass == "" || appURL == "" {
-		t.Skipf("dev env 缺少 PG 键（跳过）")
-	}
-	admin, err := sql.Open("pgx", fmt.Sprintf("postgres://%s:%s@%s:%s/postgres?sslmode=disable", adminUser, adminPass, host, directPort))
-	if err != nil {
-		t.Fatalf("打开 dev PG 管理连接失败: %v", err)
-	}
-	defer admin.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), w15bPgBudget)
-	defer cancel()
-	if err := admin.PingContext(ctx); err != nil {
-		t.Skipf("dev PG 管理口不可达（跳过）: %v", err)
-	}
-	if _, err := admin.ExecContext(ctx, `DROP DATABASE IF EXISTS `+w15bCoverDB+` WITH (FORCE)`); err != nil {
-		t.Fatalf("清理一次性子库失败: %v", err)
-	}
-	owner := env["DEV_POSTGRES_APP_USERNAME"]
-	if owner == "" {
-		owner = adminUser
-	}
-	if _, err := admin.ExecContext(ctx, `CREATE DATABASE `+w15bCoverDB+` OWNER `+owner); err != nil {
-		t.Fatalf("创建一次性子库失败: %v", err)
-	}
-	parsed, err := url.Parse(appURL)
-	if err != nil {
-		t.Skipf("dev env JUHE_AI_POSTGRES_URL 形态异常（跳过）: %v", err)
-	}
-	parsed.Host = host + ":" + directPort
-	parsed.Path = "/" + w15bCoverDB
-	db, err := sql.Open("pgx", parsed.String())
-	if err != nil {
-		t.Fatalf("打开一次性子库失败: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := pgtestkit.New(t)
 	w15bSchema := []string{
 		`CREATE SCHEMA juhe_business`,
 		qualityTargetsFixtureDDL,
@@ -117,6 +39,7 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 			deleted_at text,
 			authorization_instance_authorization_id text,
 			status text,
+			health_check_endpoint_mode text,
 			health_check_supported_model_id text,
 			connection_driver_code text,
 			availability_schedule_json text,
