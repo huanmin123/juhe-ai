@@ -1,5 +1,6 @@
 import type { AccountDraftTestAccountPayload } from '@/api/client'
 import { groupLabelForId } from '@/shared/groupLabelCache'
+import { chatTestMock } from './accountChatDraftTest'
 import type {
   AccountEditBasicDetail,
   AccountListItem,
@@ -40,7 +41,9 @@ interface AccountDraftTestSummaryInput {
 
 export function validateAccountDraftTestForm(input: AccountDraftTestPayloadInput & { hasAuthSession: boolean }): string | undefined {
   if (!input.form.providerProtocolProfileId) return '当前供应商配置不完整，请刷新后重试'
-  return validateAccountSaveForm(input)
+  // 本机 Mock 的百模型样例仅用于预览单次测试。真实草稿和保存仍按账户上限校验。
+  const preview = chatTestMock && input.form.capabilityDomain === 'chat'
+  return validateAccountSaveForm(input, preview ? { maxModels: 100 } : undefined)
 }
 
 export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput): AccountDraftTestAccountPayload {

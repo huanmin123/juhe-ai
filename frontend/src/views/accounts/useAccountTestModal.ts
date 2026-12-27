@@ -1,4 +1,4 @@
-import { onBeforeUnmount, reactive, ref, type ComputedRef } from 'vue'
+import { onBeforeUnmount, reactive, ref, shallowRef, watch, type ComputedRef } from 'vue'
 
 import { message } from '@/lib/antd'
 import type { AccountDraftTestPayload, AccountTestPayload } from '@/api/client'
@@ -30,6 +30,8 @@ import {
 } from './accountTestSessionClient'
 import { isAbortError } from './accountTestTaskHelpers'
 import { useAccountTestModels } from './useAccountTestModels'
+import { chatDraftTargets, chatTestDraftForFace, type ChatDraftTargets, type ChatTestSelection } from './accountChatDraftTest'
+import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { waitForAccountTestResult } from './accountTestTaskPolling'
 import { isGatewayTestableAccountProfile } from './accountProviderCapabilities'
 import { accountTestEndpointModesForAccount } from './accountEndpointModes'
@@ -41,6 +43,7 @@ import {
 } from './accountTestRunSession'
 
 interface UseAccountTestModalOptions {
+  chatDraftForm?: ComputedRef<{ key: string; catalog: AccountModelSelectOption[] } | undefined>
   accountScopeParams: ComputedRef<{ systemAccountId: string } | undefined>
   isManagementView: ComputedRef<boolean>
   onDraftTestSuccess?: (draftPayload: AccountDraftTestPayload['account']) => void
@@ -81,7 +84,18 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
   const testResult = ref<AccountTestResult>()
   const draftTestingAccountPayload = ref<AccountDraftTestPayload['account']>()
   const draftTestMode = ref<AccountTestDraftMode>()
+  const chatTargets = shallowRef<ChatDraftTargets>()
+  let lastChatSelection: ChatTestSelection | undefined
+  watch(() => options.chatDraftForm?.value?.key, () => { lastChatSelection = undefined })
   const testForm = reactive<AccountTestForm>({ model: '', testEndpointMode: 'account_default' })
+  watch(testForm, ({ model, testEndpointMode }) => {
+    if (!testModalOpen.value || !chatTargets.value || testEndpointMode === 'account_default') return
+    if (draftTestingAccountPayload.value) {
+      lastChatSelection = { model, mode: testEndpointMode, catalogOnly: !chatTargets.value.models.includes(model) }
+    }
+    testResult.value = undefined
+    activeSingleTestTask.value = undefined
+  })
   const {
     initializeDraftTestOptions,
     initializeSavedAccountTestOptions,
@@ -124,7 +138,7 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
     }
 
     const viewToken = beginTestView(account)
-    initializeSavedAccountTestOptions(
+    chatTargets.value = initializeSavedAccountTestOptions(
       account,
       account.healthCheckModel,
       account.healthCheckEndpointMode
@@ -163,14 +177,22 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
       message.warning('账户协议档案未识别，暂时无法测试')
       return
     }
-    const model = fixedHealthCheckModel.trim()
-    const resolvedEndpointModes = fixedEndpointModes ?? accountTestEndpointModesForAccount(account, draftPayload)
+    const form = options.chatDraftForm?.value
+    const chat = form && chatDraftTargets(draftPayload, form.catalog, lastChatSelection)
+    if (chat && (!chat.model || !chat.mode)) {
+      message.warning('请先选择具体的支持模型和可测试的协议')
+      return
+    }
+    const model = chat?.model ?? fixedHealthCheckModel.trim()
+    const resolvedEndpointModes = chat?.option(model).testEndpointModes
+      ?? fixedEndpointModes ?? accountTestEndpointModesForAccount(account, draftPayload)
     const draftTestKind = testKindForAccount(account.capabilityDomain, resolvedEndpointModes)
     if (!model && draftTestKind === 'model') {
       message.warning('请先选择检查模型')
       return
     }
     beginTestView(account)
+    chatTargets.value = chat
     draftTestingAccountPayload.value = draftPayload
     draftTestMode.value = mode
     initializeDraftTestOptions(
@@ -178,10 +200,11 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
       draftPayload,
       model,
       resolvedEndpointModes,
-      mode
+      mode,
+      chat
     )
     testModalOpen.value = true
-    if (testKind.value !== 'connection') {
+    if (!chat && testKind.value !== 'connection') {
       void loadAccountTestModelOptionsNow(account, '')
     }
   }
@@ -201,7 +224,13 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
     }
 
     const viewToken = testViewToken
-    const draftPayload = draftTestingAccountPayload.value
+    let draftPayload = draftTestingAccountPayload.value
+    if (chatTargets.value && draftPayload) {
+      if (testForm.testEndpointMode === 'account_default') return
+      const face = chatTargets.value.faces.get(testForm.testEndpointMode)
+      if (!face) return
+      draftPayload = chatTestDraftForFace(draftPayload, face)
+    }
     const activeDraftMode = draftTestMode.value
     const startedAt = Date.now()
     const payload = buildAccountTestPayload({
@@ -210,6 +239,11 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
     }, account, draftPayload, testKind.value)
     const endpointMode = payload.testEndpointMode ?? (account.healthCheckEndpointMode as AccountSupportedEndpointMode) ?? 'chat_json'
     if (!connectionTest && !payload.testEndpointMode) return
+    if (chatTargets.value && !draftPayload) {
+      // 列表重试后即使中途停止，也不能展示或复制上一次的结果。
+      testResult.value = undefined
+      activeSingleTestTask.value = undefined
+    }
     const run = beginAccountTestRun({
       account,
       draftMode: activeDraftMode,
@@ -278,6 +312,8 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
   async function loadAccountTestModelOptions(open: boolean, keyword = ''): Promise<void> {
     const account = testingAccount.value
     if (!open || !account) return
+    // 列表预览已包含完整候选，由选择框本地搜索。
+    if (chatTargets.value && !draftTestingAccountPayload.value) return
     const normalizedKeyword = keyword.trim()
     if (normalizedKeyword) {
       clearModelSearchTimer()
@@ -372,6 +408,7 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
 
   function resetVisibleTestState(): void {
     resetTestModels()
+    chatTargets.value = undefined
     activeSingleTestTask.value = undefined
     draftTestingAccountPayload.value = undefined
     draftTestMode.value = undefined
@@ -714,6 +751,7 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
   return {
     activeSingleTestTask,
     activeRunObservedRunningAtMs,
+    chatTargets,
     closeTestModal,
     draftTestingAccountPayload,
     loadAccountTestModelOptions,

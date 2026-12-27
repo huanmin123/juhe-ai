@@ -88,14 +88,15 @@ export function intersectSupportedModelInputs(
 /** 支持项语法 + 集合校验（与后端 §5.2/§5.3 同口径，文案面向表单）。 */
 export function validateSupportedModelInputs(
   items: readonly AccountSupportedModelInput[] | undefined,
-  options: { allowEmpty?: boolean } = {}
+  options: { allowEmpty?: boolean; maxModels?: number } = {}
 ): string | undefined {
   const normalized = normalizeSupportedModelInputs(items)
   if (!normalized.length) {
     return options.allowEmpty ? undefined : '请选择或输入至少一个支持模型'
   }
-  if (normalized.length > MAX_SUPPORTED_MODELS_PER_ACCOUNT) {
-    return `单个账户最多配置 ${MAX_SUPPORTED_MODELS_PER_ACCOUNT} 个支持模型`
+  const limit = options.maxModels ?? MAX_SUPPORTED_MODELS_PER_ACCOUNT
+  if (normalized.length > limit) {
+    return `单个账户最多配置 ${limit} 个支持模型`
   }
   const seenNames = new Map<string, AccountSupportedMatchMode>()
   for (const item of normalized) {

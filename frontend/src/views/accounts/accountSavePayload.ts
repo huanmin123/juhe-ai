@@ -131,7 +131,7 @@ export function validateAccountSaveForm(input: {
   errorPolicyRules: AccountErrorPolicyRuleForm[]
   responseInspectionRules: AccountResponseInspectionRuleForm[]
   providers?: ProviderDefinition[]
-}): string | undefined {
+}, options?: { maxModels: number }): string | undefined {
   const { editingId, form } = input
   // T102：编辑态供应商身份由详情连接 preset 反查派生（shared/providerProtocol），
   // 派生仍为空说明账户行与连接行都没有可用的供应商/档案身份（fail-closed）——
@@ -188,7 +188,7 @@ export function validateAccountSaveForm(input: {
   }
   const formProviderProfile = resolveFormProviderProfile(form, input.providers ?? [])
   const supportedModels = normalizeSupportedModelInputs(form.supportedModels)
-  const supportedModelValidation = validateSupportedModelInputs(supportedModels)
+  const supportedModelValidation = validateSupportedModelInputs(supportedModels, options)
   if (supportedModelValidation) return supportedModelValidation
   const healthCheckModel = form.healthCheckModel.trim()
   // 检查模型必须是 exact 支持项（§5.3：prefix 通配不能充当锚点）。

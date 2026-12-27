@@ -1,7 +1,7 @@
 <template>
   <a-modal
     :open="open"
-    title="测试账号连接"
+    :title="chatTargets ? '测试账户' : '测试账号连接'"
     width="620px"
     :footer="null"
     :closable="true"
@@ -17,13 +17,15 @@
           <div class="test-account-detail">
             <div class="test-account-name">{{ account.name }}</div>
             <div class="test-account-meta">
-              <a-tag v-if="account.protocolFace" :class="`type-tag type-tag-${account.protocolFamily}`">{{ accountIdentityProtocolTextForAccount(account) }}</a-tag>
+              <span v-if="chatTargets">{{ chatTargets.models.length }} 个模型 · {{ account.protocols?.length }} 种协议</span>
+              <a-tag v-else-if="account.protocolFace" :class="`type-tag type-tag-${account.protocolFamily}`">{{ accountIdentityProtocolTextForAccount(account) }}</a-tag>
               <a-tag :color="proxyTagColor">{{ proxyTagText }}</a-tag>
               <a-tag color="geekblue">{{ currentProviderName }}</a-tag>
             </div>
           </div>
         </div>
-        <a-tag :color="accountStatusColor(account)">{{ accountStatusText(account) }}</a-tag>
+        <a-tag v-if="!chatTargets" :color="accountStatusColor(account)">{{ accountStatusText(account) }}</a-tag>
+        <a-tag v-else-if="chatTestMock" color="blue">本地模拟</a-tag>
       </div>
 
       <a-form v-if="!connectionTest" layout="vertical" class="test-form">
@@ -32,7 +34,7 @@
             <a-select
               :value="model"
               show-search
-              :filter-option="false"
+              :filter-option="chatTargets ? filterChatModel : false"
               :loading="modelsLoading"
               :disabled="running"
               :options="modelOptions"
@@ -47,7 +49,7 @@
             </a-select>
             <div v-if="modelsError" class="test-field-error">{{ modelsError }}</div>
           </a-form-item>
-          <a-form-item class="test-config-field" label="测试请求形态">
+          <a-form-item class="test-config-field" :label="chatTargets ? '测试协议' : '测试请求形态'">
             <a-select
               class="test-endpoint-select"
               :value="selectedEndpointModeSelectValue"
@@ -55,7 +57,12 @@
               :options="testEndpointModeOptions"
               placeholder="无可测试请求形态"
               @update:value="handleTestEndpointModeUpdate"
-            />
+            >
+              <template v-if="chatTargets" #option="{ label, value }">
+                <span>{{ label }}</span>
+                <span v-if="value === recommendedMode" class="test-recommended">推荐</span>
+              </template>
+            </a-select>
           </a-form-item>
         </div>
       </a-form>
@@ -65,7 +72,7 @@
       </div>
 
       <div class="test-terminal">
-        <div v-if="!outputLines.length" class="test-output-line muted">准备开始测试</div>
+        <div v-if="!outputLines.length" class="test-output-line muted">{{ chatTargets ? '等待开始测试' : '准备开始测试' }}</div>
         <div
           v-for="(line, index) in outputLines"
           :key="index"
@@ -86,7 +93,7 @@
 
       <div class="test-modal-footer">
         <div class="test-footer-hint">
-          <span>本次人工测试配置</span>
+          <span>{{ chatTargets ? '仅测试所选组合，不改变账户状态' : '本次人工测试配置' }}</span>
         </div>
         <a-space>
           <a-button :disabled="!result" @click="$emit('copy-result', resultJson)">复制完整结果</a-button>
@@ -122,6 +129,7 @@ import {
   type AccountTestOutputLine
 } from './accountTestDisplayFormatters'
 import { accountIdentityProtocolTextForAccount } from './accountProtocolFaces'
+import { chatTestMock, chatTestProtocolLabel, type ChatDraftTargets } from './accountChatDraftTest'
 import {
   accountStatusColor,
   accountStatusText
@@ -132,6 +140,7 @@ import {
 
 const props = defineProps<{
   account?: AccountListItem
+  chatTargets?: ChatDraftTargets
   activeTask?: AccountTestTask
   model: string
   /** 本地首次观察到任务 running 的时刻（纯本地时钟域，运行耗时显示的起算点） */
@@ -164,10 +173,15 @@ const emit = defineEmits<{
   (event: 'update:testEndpointMode', value: AccountTestEndpointMode): void
 }>()
 
-const testEndpointModeOptions = computed(() => props.testEndpointModes.map((value) => ({
-  label: accountEndpointModeLabel(value, props.account),
-  value
-})))
+function filterChatModel(keyword: string, option?: { label?: unknown; value?: unknown }): boolean {
+  const query = keyword.trim().toLowerCase()
+  return [option?.label, option?.value].some(text => String(text ?? '').toLowerCase().includes(query))
+}
+const recommendedMode = computed(() => props.chatTargets?.recommended(props.model)[0])
+const testEndpointModeOptions = computed(() => props.testEndpointModes.map(value => {
+  const face = props.chatTargets?.faces.get(value)
+  return { label: face ? chatTestProtocolLabel(face, value) : accountEndpointModeLabel(value, props.account), value }
+}))
 const connectionTest = computed(() => props.testKind === 'connection')
 const selectedEndpointModeSelectValue = computed<AccountSupportedEndpointMode | undefined>(() => {
   if (props.testEndpointMode !== 'account_default' && props.testEndpointModes.includes(props.testEndpointMode)) {
@@ -224,18 +238,28 @@ const proxyTagColor = computed(() => {
   if (props.account?.proxyProfileUnavailable) return 'red'
   return hasProxyTarget.value ? 'cyan' : 'default'
 })
-const outputLines = computed<AccountTestOutputLine[]>(() => accountTestSingleOutputLines({
-  account: props.account,
-  activeTask: props.activeTask,
-  runObservedRunningAtMs: props.runObservedRunningAtMs,
-  testEndpointMode: props.testEndpointMode,
-  selectedEndpointModeText: selectedEndpointModeText.value,
-  model: props.model,
-  providerLabel: (account) => props.providerName?.(account.driverCode) ?? '未知供应商',
-  result: props.result,
-  running: props.running,
-  testKind: props.testKind
-}))
+const outputAccount = computed(() => {
+  const mode = selectedEndpointModeSelectValue.value
+  const face = mode && props.chatTargets?.faces.get(mode)
+  return face && props.account ? { ...props.account, protocolFace: face } : props.account
+})
+const outputLines = computed<AccountTestOutputLine[]>(() => {
+  if (chatTestMock && props.chatTargets && props.running) {
+    return [{ text: `正在模拟测试 ${props.model} · ${selectedEndpointModeText.value}`, tone: 'info' }]
+  }
+  return accountTestSingleOutputLines({
+    account: outputAccount.value,
+    activeTask: props.activeTask,
+    runObservedRunningAtMs: props.runObservedRunningAtMs,
+    testEndpointMode: props.testEndpointMode,
+    selectedEndpointModeText: selectedEndpointModeText.value,
+    model: props.model,
+    providerLabel: (account) => props.providerName?.(account.driverCode) ?? '未知供应商',
+    result: props.result,
+    running: props.running,
+    testKind: props.testKind
+  })
+})
 
 function close() {
   emit('close')
@@ -352,6 +376,11 @@ function handleTestEndpointModeUpdate(value: string | number | undefined): void 
   width: 100%;
 }
 
+.test-recommended {
+  margin-left: 6px;
+  color: var(--juhe-primary);
+  font-size: 12px;
+}
 
 .test-field-error {
   margin-top: 6px;

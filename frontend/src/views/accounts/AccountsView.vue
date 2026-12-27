@@ -212,7 +212,7 @@
       :can-delete="canDeleteAccount"
       :can-edit="canEditAccount"
       :can-select="canSelectAccountForBatch"
-      :columns="managedColumns"
+      :columns="accountListLayout.columns"
       :editing-concurrency-account-id="editingConcurrencyAccountId"
       :editing-priority-account-id="editingPriorityAccountId"
       :group-name="accountGroupNameForRow"
@@ -229,7 +229,7 @@
       :row-selection="rowSelection"
       :save-concurrency="saveAccountConcurrency"
       :save-priority="saveAccountPriority"
-      :table-scroll-x="tableScrollX"
+      :table-scroll-x="accountListLayout.scrollX"
       :table-scroll-y="tableScrollY"
       :balance-refreshing-ids="balanceRefreshingIds"
       @change="handleAccountTableChange"
@@ -280,6 +280,7 @@
     <AccountTestModal
       v-if="testModalOpen"
       v-model:open="testModalOpen"
+      :chat-targets="chatTargets"
       :model="testForm.model"
       :account="testingAccount"
       :active-task="activeSingleTestTask"
@@ -307,6 +308,7 @@
 
     <AccountEditModal
       v-model:open="modalOpen"
+      v-model:account-enabled="accountEnabled"
       v-model:error-policy-rules="accountErrorPolicyRules"
       :inherited-error-policy-rules="inheritedErrorPolicyRules"
       v-model:response-inspection-rules="accountResponseInspectionRules"
@@ -322,6 +324,7 @@
       :editing="Boolean(editingId)"
       :family-member="editingFamilyMember"
       :cloning="Boolean(cloningSourceId)"
+      :ordinary-chat-form="ordinaryChatForm"
       :account-detail="editingAccountDetail"
       :account-advanced-detail="editingAccountAdvancedDetail"
       :advanced-loaded="accountAdvancedDetailLoaded"
@@ -453,7 +456,8 @@ import {
   normalizeAccountTableSorts,
   withAccountTableSortOrder
 } from './accountTableColumns'
-import { ACCOUNT_CAPABILITY_DOMAINS, DOMAIN_MODEL_MODES, type AccountCapabilityDomain } from './accountCapabilityDomains'
+import { ACCOUNT_CAPABILITY_DOMAINS, DOMAIN_MODEL_MODES, accountUsesConnectionTest, type AccountCapabilityDomain } from './accountCapabilityDomains'
+import { extractApiKeysFromText } from './apiKeyPaste'
 import { profileDefaultBaseUrlForDomain } from './accountConnectorProviderDefinitions'
 import { providerModelsForProtocolProfile } from './accountEditFormPayload'
 import { exactSupportedModelNames, normalizeSupportedModelInputs } from './accountSupportedModels'
@@ -1570,6 +1574,20 @@ const familyMemberColumns = computed(() => withAccountTableSortOrder(
   familyMemberSorts.value
 ))
 const tableScrollX = computed(() => accountTableScrollX(isManagementView.value))
+// 仅本地对话账户主列表为单行模型摘要预留宽度，成员页仍使用原列设置。
+const accountListLayout = computed(() => {
+  const columns = managedColumns.value
+  const scrollX = tableScrollX.value
+  const preview = import.meta.env.DEV && import.meta.env.MODE === 'chat-accounts-mock'
+    && !isManagementView.value && capabilityDomain.value === 'chat'
+  const status = preview && columns.find(column => column.key === 'status')
+  if (!status) return { columns, scrollX }
+  const width = 210
+  return {
+    columns: columns.map(column => column === status ? { ...column, width } : column),
+    scrollX: scrollX + width - status.width
+  }
+})
 const tableScrollY = computed(accountTableScrollY)
 
 function handleAccountTableChange(...args: unknown[]): void {
@@ -1771,6 +1789,44 @@ function handleAccountModelOptionsOpen(open: boolean): void {
 // 编辑别的账户都不残留上一次的标记。
 const editingFamilyMember = computed(() => Boolean(editingId.value
   && editingFamilyMemberId.value === editingId.value))
+
+// 普通对话生成账户使用启停开关。多 Key、克隆和成员等专用流程沿用各自的状态规则。
+const ordinaryChatForm = computed(() =>
+  capabilityDomain.value === 'chat'
+  && !cloningSourceId.value
+  && !editingAuthorizedAccount.value
+  && !editingFamilyMember.value
+  && !accountUsesConnectionTest(capabilityDomain.value, form.supportedEndpointModes)
+  && (Boolean(editingId.value) || !isManagementView.value || extractApiKeysFromText(form.apiKey).length < 2)
+)
+
+// 第一步也能直接创建。单 Key 与批量创建之间切换时只更新缺省值，保留明确的启停选择。
+watch([modalOpen, ordinaryChatForm], ([open, ordinary]) => {
+  if (!open || editingId.value || cloningSourceId.value || capabilityDomain.value !== 'chat') return
+  if (form.statusSelectionExplicit && form.status !== 'pending_test') return
+  form.status = ordinary || !form.backgroundProbeEnabled ? 'active' : 'pending_test'
+  form.statusSelectionExplicit = false
+})
+
+// 编辑加载会把限流、异常等运行态也投影为 pending_test。开关单独反映用户启停意图。
+const savedAccountEnabled = computed(() => {
+  const status = editingAccountDetail.value?.status
+  return Boolean(status && status !== 'disabled' && status !== 'pending_test')
+})
+const accountEnabled = computed({
+  get: () => form.status === 'pending_test' ? savedAccountEnabled.value : form.status === 'active',
+  set(enabled: boolean) {
+    const saved = editingAccountDetail.value?.status
+    if (editingId.value && saved && enabled === savedAccountEnabled.value) {
+      // 撤回选择后不提交 status，避免覆盖旧待检查、限流或隔离。
+      form.status = saved === 'active' || saved === 'disabled' ? saved : 'pending_test'
+      form.statusSelectionExplicit = false
+      return
+    }
+    form.status = enabled ? 'active' : 'disabled'
+    form.statusSelectionExplicit = true
+  }
+})
 
 let modelCatalogSyncController: AbortController | undefined
 let modelCatalogSyncRequestId = 0
@@ -2010,6 +2066,7 @@ function handleProviderFilterDropdown(open: boolean): void {
 const {
   activeRunObservedRunningAtMs,
   activeSingleTestTask,
+  chatTargets,
   closeTestModal,
   draftTestingAccountPayload,
   loadAccountTestModelOptions,
@@ -2033,8 +2090,12 @@ const {
   updateAccountTestModel
 } = useAccountTestModal({
   accountScopeParams,
+  chatDraftForm: computed(() => modalOpen.value && ordinaryChatForm.value
+    ? { key: editingId.value ?? 'create', catalog: providerModelOptions.value }
+    : undefined),
   isManagementView,
   onDraftTestSuccess: (testedDraftPayload) => {
+    if (ordinaryChatForm.value) return
     const currentDraftPayload = currentDraftTestPayload()
     if (!currentDraftPayload || !sameDraftTestPayload(currentDraftPayload, testedDraftPayload)) return
     const nextStatus = statusAfterDraftTestSuccess(form.status)

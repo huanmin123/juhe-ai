@@ -13,7 +13,7 @@
     @cancel="$emit('cancel')"
   >
     <!-- 标题统一走 slot：不传 :title prop（antd-vue vc-dialog 中显式 title prop 会覆盖 #title slot）。
-         编辑态标题栏：静态标题 + 账户名行内编辑 + 协议徽章 + 三态状态；向导态与 basic 详情加载中显示纯标题文字。 -->
+         编辑态标题栏：静态标题 + 账户名行内编辑 + 协议徽章 + 状态；向导态与 basic 详情加载中显示纯标题文字。 -->
     <template #title>
       <span v-if="!editing || loading" class="modal-title-create">
         <!-- 2026-12-02 账户去供应商化：创建标题不再显示供应商图标/名称。 -->
@@ -31,7 +31,15 @@
           placeholder="账户名称"
         />
         <span class="modal-title-chip">{{ protocolBadgeText }}</span>
+        <div v-if="ordinaryChatForm" class="modal-title-status account-enable-control">
+          <a-tag v-if="form.status === 'pending_test' && !form.statusSelectionExplicit">
+            {{ statusText(accountDetail?.status ?? form.status) }}
+          </a-tag>
+          <span>启用账户</span>
+          <a-switch v-model:checked="accountEnabled" aria-label="启用账户" />
+        </div>
         <a-segmented
+          v-else
           v-model:value="form.status"
           class="modal-title-status"
           size="small"
@@ -94,6 +102,7 @@
               <AccountApiKeySection
                 v-if="isApiKeyForm && !authorizedEditing"
                 :batch-create-supported="batchCreateSupported"
+                :ordinary-chat-form="ordinaryChatForm"
                 :base-url-placeholder="baseUrlPlaceholder"
                 :editing="editing"
                 :form="form"
@@ -159,6 +168,7 @@
             >
               <AccountBasicInfoSection
                 :variant="editing ? 'bench' : 'full'"
+                :ordinary-chat-form="ordinaryChatForm"
                 :editing="editing"
                 :form="form"
                 :group-options="groupOptions"
@@ -167,6 +177,7 @@
                 :tag-options-loading="tagOptionsLoading"
                 :deleting-tag-id="deletingTagId"
                 :authorized-editing="authorizedEditing"
+                @enable-change="accountEnabled = $event"
                 @delete-tag="$emit('delete-tag', $event)"
                 @group-options-dropdown="$emit('group-options-dropdown', $event)"
                 @group-options-search="$emit('group-options-search', $event)"
@@ -707,6 +718,7 @@ interface SelectOption<T = string> {
 }
 
 const open = defineModel<boolean>('open', { required: true })
+const accountEnabled = defineModel<boolean>('accountEnabled', { required: true })
 const errorPolicyRules = defineModel<AccountErrorPolicyRuleForm[]>('errorPolicyRules', { required: true })
 const inheritedErrorPolicyRules = defineModel<AccountErrorPolicyInheritedRule[]>('inheritedErrorPolicyRules', { default: () => [] })
 const responseInspectionRules = defineModel<AccountResponseInspectionRuleForm[]>('responseInspectionRules', { required: true })
@@ -756,6 +768,7 @@ const props = withDefaults(defineProps<{
   // 克隆态（AccountsView 以 Boolean(cloningSourceId) 传入）：豁免阶段一，打开即配置态，
   // 来源供应商已预选（图标显示在弹窗标题左侧），弹窗标题与底部按钮不切换阶段一形态。
   cloning?: boolean
+  ordinaryChatForm: boolean
   confirmLoading: boolean
   credentialTitle: string
   editing: boolean
@@ -1063,10 +1076,13 @@ const statusSegmentedOptions = computed<Array<{ label: string; value: string; di
 // 编辑态标题徽章：协议全名（Chat Completions / Responses / Messages /
 // Gemini GenerateContent / 五域中文名；缺值为「协议未知」，绝不回退协议族名）。
 // 2026-12-02 账户去供应商化：徽章不再拼接供应商名称。
-const protocolBadgeText = computed(() => accountIdentityProtocolText({
-  protocolFace: props.form.protocolFace,
-  capabilityDomain: props.form.capabilityDomain
-}))
+const protocolBadgeText = computed(() => {
+  if (props.ordinaryChatForm && props.form.protocols.length > 1) return `${props.form.protocols.length} 种协议`
+  return accountIdentityProtocolText({
+    protocolFace: props.form.protocolFace,
+    capabilityDomain: props.form.capabilityDomain
+  })
+})
 
 // ---- 折叠摘要卡的头部摘要与徽标计数（原 advancedConfiguredCount 的 13 项检查拆分归位到各卡） ----
 
@@ -1379,6 +1395,14 @@ const emit = defineEmits<{
 .modal-title-status {
   margin-left: auto;
   flex: 0 0 auto;
+}
+
+.account-enable-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
 }
 
 .account-form-layout {

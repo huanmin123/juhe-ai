@@ -616,7 +616,9 @@ const supportedModelSelectComponentSource = readFileSync(
   'utf8'
 )
 assert.match(supportedModelSelectComponentSource, /mode="tags"/, '支持项必须支持手填目录外名字与末尾星通配')
-assert.match(supportedModelSelectComponentSource, /:filter-option="false"/, '支持模型下拉必须使用服务端搜索，不能只过滤首批 50 条')
+assert.doesNotMatch(supportedModelSelectSource, /single-line/, '批量编辑不启用普通对话账户的单行显示')
+assert.match(supportedModelSelectComponentSource, /:filter-option="singleLine \? filterModel : false"/, '批量编辑必须保留服务端搜索，不能只过滤首批 50 条')
+assert.match(supportedModelSelectComponentSource, /@search="\$emit\('search', \$event\)"/, '共享选择器的两种显示方式都必须转发远程搜索')
 assert.doesNotMatch(supportedModelSelectComponentSource, /#tagRender|supported-model-tag-mode/, '支持项标签统一走默认渲染，不追加模式文案或按模式区分颜色')
 assert.doesNotMatch(supportedModelSelectComponentSource, /精确|通配/, '通配只由名字末尾星号表达，标签不得追加模式文字')
 for (const [mappingFormSource, label] of [

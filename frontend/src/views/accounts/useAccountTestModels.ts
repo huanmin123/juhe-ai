@@ -17,6 +17,7 @@ import { testKindForAccount, type AccountTestKind } from './accountCapabilityDom
 import { accountOperationScopeParams } from './accountOperationScope'
 import type { AccountTestDraftMode } from './accountTestSessionClient'
 import type { AccountTestEndpointMode, AccountTestForm } from './accountTestFlow'
+import { chatTestMock, mockListChatTargets, type ChatDraftTargets } from './accountChatDraftTest'
 import { isAbortError } from './accountTestTaskHelpers'
 
 type UseAccountTestModelsInput = {
@@ -27,6 +28,7 @@ type UseAccountTestModelsInput = {
 
 interface DraftTestOptionsContext {
   account: AccountListItem
+  chat?: ChatDraftTargets
   defaultOption: AccountTestModelOption
   mode: AccountTestDraftMode
   payload: AccountDraftTestPayload['account']
@@ -55,7 +57,7 @@ export function useAccountTestModels(input: UseAccountTestModelsInput) {
     account: AccountListItem,
     healthCheckModel = account.healthCheckModel,
     healthCheckEndpointMode = account.healthCheckEndpointMode
-  ): void {
+  ): ChatDraftTargets | undefined {
     resetTestModels()
     selectedAccount = account
     defaultModel = healthCheckModel.trim()
@@ -75,6 +77,13 @@ export function useAccountTestModels(input: UseAccountTestModelsInput) {
       testModelOptions.value = []
       testModelsReady.value = true
       return
+    }
+    const chat = chatTestMock ? mockListChatTargets(account) : undefined
+    if (chat) {
+      testModelOptions.value = chat.choices
+      if (chat.model) updateSelectableTestModel(chat.model)
+      testModelsReady.value = Boolean(chat.model && chat.mode)
+      return chat
     }
     testEndpointModes.value = modes
     let initialEndpointMode: AccountTestEndpointMode = 'account_default'
@@ -123,7 +132,8 @@ export function useAccountTestModels(input: UseAccountTestModelsInput) {
     draftPayload: AccountDraftTestPayload['account'],
     model: string,
     endpointModes: AccountSupportedEndpointMode[],
-    mode: AccountTestDraftMode
+    mode: AccountTestDraftMode,
+    chat?: ChatDraftTargets
   ): void {
     resetTestModels()
     selectedAccount = account
@@ -145,11 +155,11 @@ export function useAccountTestModels(input: UseAccountTestModelsInput) {
       testEndpointModes: modes,
       value: normalizedModel
     }
-    draftTestContext = { account, defaultOption, mode, payload: draftPayload }
-    testModelOptions.value = normalizedModel ? [defaultOption] : []
+    draftTestContext = { account, chat, defaultOption, mode, payload: draftPayload }
+    testModelOptions.value = chat?.choices ?? (normalizedModel ? [defaultOption] : [])
     testEndpointModes.value = modes
     input.testForm.model = normalizedModel
-    input.testForm.testEndpointMode = modes[0] ?? 'account_default'
+    input.testForm.testEndpointMode = chat?.mode ?? modes[0] ?? 'account_default'
     testModelsReady.value = Boolean(normalizedModel && modes.length)
   }
 
@@ -167,6 +177,18 @@ export function useAccountTestModels(input: UseAccountTestModelsInput) {
       browse: normalizedKeyword === '',
       fetcher: (signal) => fetchDraftTestOptions(context, normalizedKeyword, selectedIds, signal),
       applyResponseOptions: (response) => {
+        const chat = context.chat
+        if (chat) {
+          // 目录分页及搜索不能挤掉草稿已选的模型，也不能用旧检查协议限制用户的选择。
+          const choices = new Map(chat.choices.map(option => [option.value, option]))
+          const selected = testModelOptions.value.find(item => item.value === input.testForm.model)
+          if (selected) choices.set(selected.value, selected)
+          for (const { value, label } of normalizeModelOptions(response)) {
+            if (!choices.has(value)) choices.set(value, chat.option(value, label))
+          }
+          testModelOptions.value = [...choices.values()]
+          return
+        }
         testModelOptions.value = mergeDraftModelOptions(context.defaultOption, response, context.payload)
       }
     })

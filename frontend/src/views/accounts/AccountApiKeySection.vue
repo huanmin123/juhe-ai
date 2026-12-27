@@ -143,7 +143,9 @@
              不受影响）。 -->
         <div class="supported-models-label" @click.prevent>
           <span>支持模型</span>
-          <a-tooltip title="声明这个 Base URL 实际支持的上游模型，可输入精确模型名或末尾单星前缀通配（如 gpt-4*）；必须至少保留一个精确模型作为检查模型锚点，纯通配集合无法保存；模型映射右侧只能从这里选择。">
+          <a-tooltip :title="ordinaryChatForm
+            ? '填写上游支持的模型。至少保留一个具体模型名，也可添加末尾带 * 的前缀规则，如 gpt-4*。'
+            : '声明这个 Base URL 实际支持的上游模型，可输入精确模型名或末尾单星前缀通配（如 gpt-4*）；必须至少保留一个精确模型作为检查模型锚点，纯通配集合无法保存；模型映射右侧只能从这里选择。'">
             <QuestionCircleOutlined class="supported-models-help" />
           </a-tooltip>
           <a-tooltip title="从上游同步可新增模型">
@@ -162,6 +164,7 @@
       </template>
       <AccountSupportedModelsSelect
         v-model="form.supportedModels"
+        :single-line="ordinaryChatForm"
         :options="modelOptions"
         :loading="modelsLoading"
         :models-truncated="modelsTruncated"
@@ -169,7 +172,10 @@
         @dropdown-visible-change="$emit('model-options-open', $event)"
         @search="$emit('model-options-search', $event)"
       />
-      <div v-if="modelsSettled && !modelsLoading && modelOptions.length === 0" class="supported-models-empty-hint">
+      <div
+        v-if="modelsSettled && !modelsLoading && modelOptions.length === 0 && (!ordinaryChatForm || !form.supportedModels.length)"
+        class="supported-models-empty-hint"
+      >
         当前能力域暂无可用目录模型，可直接输入上游模型名，支持末尾 * 前缀通配（如 gpt-4*）
       </div>
     </a-form-item>
@@ -190,7 +196,7 @@
       @update-protocols="$emit('update-protocols', $event)"
       @select-domain-protocol="$emit('select-domain-protocol', $event)"
     />
-    <div v-if="!connectionTest" class="health-check-config-grid">
+    <div v-if="!connectionTest && !ordinaryChatForm" class="health-check-config-grid">
       <AccountHealthCheckModelField
         :form="form"
         :model-options="modelOptions"
@@ -235,6 +241,7 @@ import AccountSupportedModelsSelect from './AccountSupportedModelsSelect.vue'
 const props = withDefaults(defineProps<{
   /** 当前入口是否支持批量创建（管理面新建、非克隆态）；不支持时多 Key 粘贴仅提示。 */
   batchCreateSupported?: boolean
+  ordinaryChatForm: boolean
   baseUrlPlaceholder: string
   editing: boolean
   form: AccountFormModel

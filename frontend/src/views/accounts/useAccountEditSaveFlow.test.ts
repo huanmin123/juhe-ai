@@ -97,6 +97,21 @@ describe('useAccountEditSaveFlow API Key 创建（多协议载荷）', () => {
     }
   })
 
+  it('普通对话账户停用创建时提交 disabled，成功后不提示等待检查', async () => {
+    const createSpy = vi.spyOn(api.myAccounts, 'create')
+      .mockResolvedValue({ id: 'acc-disabled', status: 'disabled' })
+    const flow = mountedApiKeyCreateFlow()
+    flow.form.status = 'disabled'
+    flow.form.statusSelectionExplicit = true
+    try {
+      await flow.ctx.saveAccount()
+      expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ status: 'disabled' }))
+      expect(message.success).toHaveBeenCalledWith('账户已创建，当前已停用')
+    } finally {
+      createSpy.mockRestore()
+    }
+  })
+
   it('支持协议多选与测试协议变更后创建载荷发送所选集合与测试协议', async () => {
     const createSpy = vi.spyOn(api.myAccounts, 'create')
       .mockResolvedValue({ id: 'acc-api-key-face', status: 'pending_test' })

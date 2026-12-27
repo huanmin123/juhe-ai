@@ -92,8 +92,8 @@ const apiKeySectionSource = readFileSync(
   new URL('../../views/accounts/AccountApiKeySection.vue', import.meta.url),
   'utf8'
 )
-assert.match(apiKeySectionSource, /<div v-if="!connectionTest" class="health-check-config-grid">[\s\S]*?<AccountHealthCheckModelField[\s\S]*?<AccountCheckProtocolField/, '凭据段两列网格必须承载检查模型与检查协议字段')
-assert.match(apiKeySectionSource, /<!-- 协议字段独占一行[\s\S]*?<AccountProtocolField\s+v-if="!connectionTest \|\| form\.capabilityDomain !== 'chat'"[\s\S]*?<div v-if="!connectionTest" class="health-check-config-grid">/, '协议字段（对话支持协议 / 五域上游协议）必须独占一行位于支持模型下方、检查模型网格上方')
+assert.match(apiKeySectionSource, /<div v-if="!connectionTest && !ordinaryChatForm" class="health-check-config-grid">[\s\S]*?<AccountHealthCheckModelField[\s\S]*?<AccountCheckProtocolField/, '普通对话表单隐藏检查模型与检查协议，专用表单保留网格')
+assert.match(apiKeySectionSource, /<!-- 协议字段独占一行[\s\S]*?<AccountProtocolField\s+v-if="!connectionTest \|\| form\.capabilityDomain !== 'chat'"[\s\S]*?<div v-if="!connectionTest && !ordinaryChatForm" class="health-check-config-grid">/, '协议字段（对话支持协议 / 五域上游协议）必须独占一行位于支持模型下方、检查模型网格上方')
 assert.match(apiKeySectionSource, /<AccountProtocolField\s+v-if="connectionTest && form\.capabilityDomain === 'chat'"[\s\S]*?<AccountCheckProtocolField\s+v-if="connectionTest"/, '仅声明输入型形态的对话账户必须在网格外依次回退支持协议与检查协议行；五域协议不得夹在 Base URL 上方')
 assert.match(apiKeySectionSource, /@update-protocols="\$emit\('update-protocols', \$event\)"/, '支持协议变更事件必须从凭据段上抛')
 assert.match(apiKeySectionSource, /@update-test-protocol="\$emit\('update-test-protocol', \$event\)"/, '检查协议变更事件必须从凭据段上抛')

@@ -25,7 +25,10 @@
     <span v-else class="muted-cell">未加入</span>
   </template>
   <AccountFamilyStatusTag v-else-if="columnKey === 'status' && isFamily" :account="account" />
-  <AccountStatusTag v-else-if="columnKey === 'status'" :account="account" />
+  <template v-else-if="columnKey === 'status'">
+    <AccountStatusTag :account="account" />
+    <AccountModelHealthSummary class="status-model-health" :account="account" />
+  </template>
   <template v-else-if="columnKey === 'proxy'">
     <!-- 父行按 canonical 共享配置展示代理池（设计 §6.1）；未绑定显示不使用。 -->
     <a-tooltip v-if="proxyText" :title="proxyTooltip">
@@ -102,6 +105,7 @@ import { computed } from 'vue'
 import type { AccountListItem } from '@/types/domain'
 import AccountConcurrencyEditor from './AccountConcurrencyEditor.vue'
 import AccountFamilyStatusTag from './AccountFamilyStatusTag.vue'
+import AccountModelHealthSummary from './AccountModelHealthSummary.vue'
 import AccountPriorityEditor from './AccountPriorityEditor.vue'
 import AccountRowActions from './AccountRowActions.vue'
 import AccountStatusTag from './AccountStatusTag.vue'
@@ -212,6 +216,11 @@ const proxyTooltip = computed(() => proxyView.value.tooltip)
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.status-model-health {
+  justify-content: center;
+  margin-top: 4px;
 }
 
 /* 授权信息独立成第二行（授权方徽标 + 状态图标），不再挤压名称列宽度。 */

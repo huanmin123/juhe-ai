@@ -79,7 +79,10 @@ for (const [flow, source] of [
   )
 }
 assert.match(editOpenSource, /'edit-basic'/, '普通编辑弹窗首开只允许请求 edit-basic')
-assert.match(basicInfoSource, /<a-form-item class="dispatch-status-field" label="状态">/, '新增和编辑必须展示同一组三态状态选择')
+assert.match(basicInfoSource, /<a-form-item v-if="ordinaryChatForm"[^>]*label="启用账户">[\s\S]*?@change="\$emit\('enable-change', Boolean\(\$event\)\)"/, '普通对话新建开关必须将显式操作传给弹窗')
+assert.match(editModalSource, /v-model:checked="accountEnabled"/, '普通编辑标题栏必须使用启停开关')
+assert.match(editModalSource, /@enable-change="accountEnabled = \$event"/, '普通新建和编辑必须共用启停操作')
+assert.match(basicInfoSource, /<a-form-item v-else class="dispatch-status-field" label="状态">/, '保留专用表单原三态选择')
 assert.match(basicInfoSource, /@change="form\.statusSelectionExplicit = true"/, '手动切换状态必须标记为显式选择')
 assert.doesNotMatch(healthCheckModelFieldSource, /allow-clear/, '必填检查模型不得暴露清空入口并生成后端不接受的 null PATCH')
 assert.match(savePayloadSource, /if \(!healthCheckModel\) return '请选择检查模型'/, '保存前必须在前端拦截空检查模型')
@@ -367,7 +370,7 @@ assert.deepEqual(
   '新建和克隆账户必须展示同一条只读系统额度规则预览'
 )
 assert.equal(form.privilege, 'normal', '新建账户默认不启用任何特权')
-assert.equal(form.status, 'pending_test', '新建账户默认应进入待检查状态')
+assert.equal(form.status, 'pending_test', '通用表单初始值保持兼容，普通对话新建在弹窗打开时预选启用')
 form.name = '检查模型保存回归账户'
 form.groupId = 'group_health_check'
 form.group = { id: form.groupId, name: '检查模型回归分组' }
@@ -414,7 +417,7 @@ const draftPayload = buildAccountDraftTestPayload({
   providers: providers
 })
 assert.equal(savePayload.healthCheckModel, 'gpt-5.4', '账户保存必须持久化表单检查模型')
-assert.equal(savePayload.status, 'pending_test', '默认保存请求必须保持待检查状态')
+assert.equal(savePayload.status, 'pending_test', '旧表单明确携带的待检查状态必须原样保存')
 assert.equal('error_handling_rules' in savePayload.credentials, false, '只读系统规则预览不得进入新建账户的 credentials payload')
 assert.equal('quota_recovery_policy' in savePayload.credentials, false, '未编辑额度恢复策略的新建账户不得持久化运行时默认值')
 assert.equal(draftPayload.healthCheckModel, 'gpt-5.4', '新增和编辑人工测试草稿必须携带表单检查模型')

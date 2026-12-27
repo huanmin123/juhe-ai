@@ -25,7 +25,7 @@ import {
   type AccountSavePayload
 } from './accountSavePayload'
 import { validateOpenAICompatibleBaseUrl } from './accountBaseUrlValidation'
-import { capabilityDomainIsMedia } from './accountCapabilityDomains'
+import { accountUsesConnectionTest, capabilityDomainIsMedia } from './accountCapabilityDomains'
 import { batchAccountPreviewNames, describeAccountBatchCreateError, extractApiKeysFromText } from './apiKeyPaste'
 import {
   normalizeFormTagNames,
@@ -253,7 +253,10 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
       } else {
         const created = await createApiKeyAccount(payload)
         await saveCreatedAccountLockConfig(created)
-        message.success(accountCreatedSuccessText('账户', created?.status === 'active'))
+        const disabledChat = created?.status === 'disabled' && !options.cloningSourceId?.value
+          && options.form.capabilityDomain === 'chat'
+          && !accountUsesConnectionTest(options.form.capabilityDomain, options.form.supportedEndpointModes)
+        message.success(disabledChat ? '账户已创建，当前已停用' : accountCreatedSuccessText('账户', created?.status === 'active'))
       }
       options.modalOpen.value = false
       await options.loadData()

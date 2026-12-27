@@ -48,7 +48,10 @@
           <a-select-option value="fallback">降级备用</a-select-option>
         </a-select>
       </a-form-item>
-      <a-form-item class="dispatch-status-field" label="状态">
+      <a-form-item v-if="ordinaryChatForm" class="dispatch-status-field" label="启用账户">
+        <a-switch aria-label="启用账户" :checked="form.status === 'active'" @change="$emit('enable-change', Boolean($event))" />
+      </a-form-item>
+      <a-form-item v-else class="dispatch-status-field" label="状态">
         <a-radio-group v-model:value="form.status" :disabled="authorizedEditing" @change="form.statusSelectionExplicit = true">
           <a-radio value="active">可调度</a-radio>
           <a-radio value="pending_test">待检查</a-radio>
@@ -67,6 +70,7 @@ import AccountMetaFields from './AccountMetaFields.vue'
 
 withDefaults(defineProps<{
   authorizedEditing: boolean
+  ordinaryChatForm: boolean
   editing: boolean
   form: AccountFormModel
   groupOptionsLoading: boolean
@@ -80,6 +84,7 @@ withDefaults(defineProps<{
 })
 
 defineEmits<{
+  (event: 'enable-change', checked: boolean): void
   (event: 'delete-tag', tagId: string): void
   (event: 'group-options-dropdown', open: boolean): void
   (event: 'group-options-search', value: string): void

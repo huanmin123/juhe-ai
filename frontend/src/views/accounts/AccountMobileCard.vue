@@ -28,6 +28,7 @@
             {{ tag.name }}
           </a-tag>
         </div>
+        <AccountModelHealthSummary :account="account" />
       </div>
     </div>
 
@@ -113,6 +114,7 @@ import type { RowActionItem } from '@/components/rowActions'
 import type { AccountListItem } from '@/types/domain'
 import AccountConcurrencyEditor from './AccountConcurrencyEditor.vue'
 import AccountFamilyStatusTag from './AccountFamilyStatusTag.vue'
+import AccountModelHealthSummary from './AccountModelHealthSummary.vue'
 import AccountPriorityEditor from './AccountPriorityEditor.vue'
 import AccountStatusTag from './AccountStatusTag.vue'
 import AccountUsageCell from './AccountUsageCell.vue'
