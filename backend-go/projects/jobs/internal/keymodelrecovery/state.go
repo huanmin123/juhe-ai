@@ -94,6 +94,8 @@ type State struct {
 	ConsecutiveUnknownCount int `json:"consecutiveUnknownCount,omitempty"`
 	// ClosedReason 区分旧配置和连续 unknown 终止，恢复成功关闭时为空。
 	ClosedReason string `json:"closedReason,omitempty"`
+	// 来源失败时的配置版本不参与能力 hash。旧运行态没有这个字段。
+	SourceConfigRevision int64 `json:"sourceConfigRevision,omitempty"`
 }
 
 type Lease struct {
@@ -117,6 +119,7 @@ type stateJSON struct {
 	// 旧 state JSON 缺省解码为 0 / 空串（T91-8 向后兼容）。
 	ConsecutiveUnknownCount int    `json:"consecutiveUnknownCount,omitempty"`
 	ClosedReason            string `json:"closedReason,omitempty"`
+	SourceConfigRevision    int64  `json:"sourceConfigRevision,omitempty"`
 }
 
 type leaseJSON struct {
@@ -127,6 +130,7 @@ type leaseJSON struct {
 
 func (state State) MarshalJSON() ([]byte, error) {
 	view := stateJSON{CapabilityKey: state.CapabilityKey, CapabilityHash: state.CapabilityHash, Generation: state.Generation, Phase: state.Phase, BackoffAttempt: state.BackoffAttempt, RecoverySuccessCount: state.RecoverySuccessCount, LastObservedAtMS: state.LastObservedAt.UnixMilli(), LastOutcome: state.LastOutcome, ConsecutiveUnknownCount: state.ConsecutiveUnknownCount, ClosedReason: state.ClosedReason}
+	view.SourceConfigRevision = state.SourceConfigRevision
 	if !state.RetryAt.IsZero() {
 		value := state.RetryAt.UnixMilli()
 		view.RetryAtMS = &value
@@ -147,6 +151,7 @@ func (state *State) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*state = State{CapabilityKey: view.CapabilityKey, CapabilityHash: view.CapabilityHash, Generation: view.Generation, Phase: view.Phase, BackoffAttempt: view.BackoffAttempt, RecoverySuccessCount: view.RecoverySuccessCount, LastObservedAt: time.UnixMilli(view.LastObservedAtMS).UTC(), LastOutcome: view.LastOutcome, ConsecutiveUnknownCount: view.ConsecutiveUnknownCount, ClosedReason: view.ClosedReason}
+	state.SourceConfigRevision = view.SourceConfigRevision
 	if view.RetryAtMS != nil {
 		state.RetryAt = time.UnixMilli(*view.RetryAtMS).UTC()
 	}

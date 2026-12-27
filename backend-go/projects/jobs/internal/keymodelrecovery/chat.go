@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountmodel"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/modelhealthhourly"
 )
@@ -36,8 +37,9 @@ type pathRequest struct {
 }
 
 // 自动任务和人工验证锁同一账户，仅在领取和写回时开启短事务。
-const pathPredicate = `account_id=$1 AND client_model=$2 AND client_endpoint_family=$3
- AND final_upstream_model=$4 AND upstream_endpoint_mode=$5 AND config_revision=$6`
+const pathIdentity = `account_id=$1 AND client_model=$2 AND client_endpoint_family=$3
+ AND final_upstream_model=$4 AND upstream_endpoint_mode=$5`
+const pathPredicate = pathIdentity + ` AND config_revision=$6`
 
 func pathArgs(s State, revision int64) []any {
 	return []any{s.CredentialSourceAccountID, s.ClientModel, s.ClientEndpointFamily, s.FinalUpstreamModel, s.UpstreamEndpointMode, revision}
@@ -78,17 +80,34 @@ func (c *chatRecovery) claim(ctx context.Context, s State, req pathRequest) (tim
 	}
 	args := pathArgs(s, req.revision)
 	var status string
-	err = tx.QueryRowContext(ctx, `SELECT status,COALESCE(retry_eligible_at>clock_timestamp(),false)
- FROM juhe_business.account_model_health_states WHERE `+pathPredicate+` FOR UPDATE`, args...).Scan(&status, &busy)
-	if errors.Is(err, sql.ErrNoRows) {
-		// 首次辅助及仅存运行态的旧路径没有当前事实，结算时仅允许插入。
+	var current bool
+	err = tx.QueryRowContext(ctx, `SELECT config_revision=$6,status,COALESCE(retry_eligible_at>clock_timestamp(),false)
+ FROM juhe_business.account_model_health_states WHERE `+pathIdentity+` FOR UPDATE`, args...).Scan(&current, &status, &busy)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return marker, Deferred, err
+	}
+	if !current {
 		if req.crossCheck || (req.authorized != nil && !req.auxiliary) {
 			return marker, Obsolete, nil
 		}
+		// 改备注会沿用原事实，换 Key、地址或移除支持才会留下旧版行。
+		// 只有当前业务触发的首用辅助能用新配置验证这条未观察路径。
+		if !req.auxiliary {
+			if err == nil || (s.SourceConfigRevision != 0 && s.SourceConfigRevision != req.revision) {
+				return marker, Obsolete, nil
+			}
+			ok, err := legacyPathSupported(ctx, tx, s)
+			if err != nil {
+				return marker, Unknown, err
+			}
+			if !ok {
+				return marker, Obsolete, nil
+			}
+		}
 		return marker, "", tx.Commit()
 	}
-	if err != nil || busy {
-		return marker, Deferred, err
+	if busy {
+		return marker, Deferred, nil
 	}
 	if req.auxiliary || (status == "normal") != req.crossCheck {
 		return marker, Obsolete, nil
@@ -99,6 +118,48 @@ func (c *chatRecovery) claim(ctx context.Context, s State, req pathRequest) (tim
 		return marker, Deferred, err
 	}
 	return marker, "", tx.Commit()
+}
+
+// 旧 Redis 任务可能早于首条 PG 事实。只在兼容路径用当前支持项和映射
+// 重算最终模型，不能因为对应协议连接还在就向已移除的模型发请求。
+func legacyPathSupported(ctx context.Context, tx *sql.Tx, s State) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT m.upstream_model,m.match_mode,
+ COALESCE(e.source_model,''),COALESCE(e.source_match_mode,''),COALESCE(e.target_endpoint_family,'')
+ FROM juhe_business.account_supported_models m
+ LEFT JOIN juhe_business.account_entry_mappings e ON e.account_id=m.account_id AND e.target_supported_model_id=m.id
+ AND e.enabled=1 AND e.source_endpoint_family=$2
+ WHERE m.account_id=$1`, s.CredentialSourceAccountID, s.ClientEndpointFamily)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var exact, prefixes []string
+	var mappings []accountmodel.Mapping
+	seen := make(map[string]bool)
+	for rows.Next() {
+		m := accountmodel.Mapping{Enabled: true, SourceEndpointFamily: s.ClientEndpointFamily}
+		if err := rows.Scan(&m.TargetModel, &m.TargetMatchMode, &m.SourceModel, &m.SourceMatchMode, &m.TargetEndpointFamily); err != nil {
+			return false, err
+		}
+		if m.SourceModel != "" {
+			mappings = append(mappings, m)
+		}
+		if seen[m.TargetModel] {
+			continue
+		}
+		seen[m.TargetModel] = true
+		switch m.TargetMatchMode {
+		case accountmodel.MatchModeExact:
+			exact = append(exact, m.TargetModel)
+		case accountmodel.MatchModePrefix:
+			prefixes = append(prefixes, m.TargetModel)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	resolved, ok := accountmodel.Resolve(s.ClientModel, s.ClientEndpointFamily, exact, prefixes, mappings)
+	return ok && resolved.OutboundModel == s.FinalUpstreamModel, nil
 }
 
 func (r *Runner) runPath(ctx context.Context, s State, leaseID string, req pathRequest) (out Outcome, attempted bool, err error) {
@@ -219,7 +280,7 @@ func (c *chatRecovery) project(ctx context.Context, s State, req pathRequest, ma
   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12,''),NULLIF($13,''),$9)
   ON CONFLICT (account_id,client_model,client_endpoint_family,final_upstream_model,upstream_endpoint_mode)
   DO UPDATE SET config_revision=$6,status=$7,last_outcome=$8,last_checked_at=$9,last_success_at=$10,last_failure_at=$11,
-   reason_code=EXCLUDED.reason_code,reason=EXCLUDED.reason,retry_eligible_at=NULL,updated_at=$9 WHERE h.config_revision<>$6`, args...)
+   reason_code=EXCLUDED.reason_code,reason=EXCLUDED.reason,retry_eligible_at=NULL,updated_at=$9 WHERE $14::boolean AND h.config_revision<>$6`, append(args, req.auxiliary)...)
 	} else {
 		affected, err = tx.ExecContext(ctx, `UPDATE juhe_business.account_model_health_states SET
    status=$7,last_outcome=$8,last_checked_at=$9,last_success_at=COALESCE($10,last_success_at),
