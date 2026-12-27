@@ -14,7 +14,14 @@ const activeAuthorizationsSQL = `active_authorizations AS NOT MATERIALIZED (
 // AllowedGroupSQL is shared by gateway nomination and pre-dispatch rechecks.
 // Both bind $2 to the ordinary group, $5 to the original route group, $6 to
 // the API key id and $7 to its owner. Never persist the API key itself.
-const AllowedGroupSQL = activeAuthorizationsSQL + `, allowed_group AS (
+// Recheck the actual member independently: its claim or grant may have
+// disappeared while the original route group's authorization is still active.
+const AllowedGroupSQL = activeAuthorizationsSQL + `, claimed_groups AS NOT MATERIALIZED (
+ SELECT ag.resource_id AS group_id FROM active_authorizations ag
+ JOIN juhe_business.group_authorization_settings gs
+   ON gs.authorization_id=ag.id AND gs.system_account_id=$7 AND gs.group_id=ag.resource_id
+ WHERE ag.resource_type='group' AND ag.grantee_system_account_id=$7
+), allowed_group AS (
  SELECT g.id,g.system_account_id FROM juhe_business.groups g
  JOIN juhe_business.groups target ON target.id=$5 AND target.enabled=1
  JOIN juhe_business.api_keys k ON k.id=$6 AND k.system_account_id=$7 AND k.status='active'
@@ -28,9 +35,9 @@ const AllowedGroupSQL = activeAuthorizationsSQL + `, allowed_group AS (
    SELECT 1 FROM juhe_business.super_group_members m
    WHERE m.super_group_id=target.id AND m.member_group_id=g.id AND m.enabled=1))
  AND (target.system_account_id=k.system_account_id OR EXISTS (
-   SELECT 1 FROM active_authorizations ag
-   JOIN juhe_business.group_authorization_settings gs ON gs.authorization_id=ag.id AND gs.system_account_id=k.system_account_id AND gs.group_id=target.id
-   WHERE ag.resource_type='group' AND ag.resource_id=target.id AND ag.grantee_system_account_id=k.system_account_id))
+   SELECT 1 FROM claimed_groups WHERE group_id=target.id))
+ AND (g.id=target.id OR g.system_account_id=k.system_account_id OR EXISTS (
+   SELECT 1 FROM claimed_groups WHERE group_id=g.id))
 )`
 
 // AllowedPathSQL expands the gateway's prefiltered $1 candidate JSON and
