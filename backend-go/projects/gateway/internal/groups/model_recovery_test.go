@@ -6,9 +6,37 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/modeldemand"
 )
+
+func TestModelRecoveryTargetEvidence(t *testing.T) {
+	target := modeldemand.TargetStatus{
+		Mode: "standby", Reason: "limit", Checked: 3, Remaining: 1, Running: 1, Dispatched: 2,
+		LastRecovery: "emergency", RecoveredAtMs: 1234,
+	}
+	row := recoveryTargetView(target)
+	if row["lastRecovery"] != "emergency" || row["recoveredAt"] != time.UnixMilli(1234).UTC() || row["reason"] != "limit" ||
+		row["checked"] != 3 || row["remaining"] != 1 || row["running"] != 1 || row["dispatched"] != 2 {
+		t.Fatalf("unexpected projection: %v", row)
+	}
+	if _, present := row["reisolated"]; present {
+		t.Fatal("unknown isolation must not be projected as false")
+	}
+	for _, value := range []bool{true, false} {
+		target.Reisolated = &value
+		if recoveryTargetView(target)["reisolated"] != value {
+			t.Fatal("confirmed isolation state missing")
+		}
+	}
+	target.LastRecovery = ""
+	target.Reason = "internal-error"
+	row = recoveryTargetView(target)
+	if len(row) != 8 || row["reason"] != "unknown" {
+		t.Fatalf("unexpected internal fields: %v", row)
+	}
+}
 
 type recoveryLedgerFixture struct {
 	data          modeldemand.GroupSnapshot

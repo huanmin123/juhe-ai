@@ -26,6 +26,31 @@ type recoveryPriority struct {
 	Priority *bool  `json:"priority"`
 }
 
+// Expose only display fields. A healthy group alone does not prove that a
+// particular probe succeeded, and a missing health check is not a negative.
+func recoveryTargetView(target modeldemand.TargetStatus) map[string]any {
+	reason := target.Reason
+	switch reason {
+	case "pending", "blocked", "expired", "exhausted", "healthy", "probing", "stopped",
+		"cooldown", "backoff", "limit", "forbidden", "no_candidates", "budget":
+	default:
+		reason = "unknown"
+	}
+	row := map[string]any{
+		"model": target.Model, "family": target.Family, "mode": target.Mode, "reason": reason,
+		"checked": target.Checked, "remaining": target.Remaining,
+		"running": target.Running, "dispatched": target.Dispatched,
+	}
+	if target.RecoveredAtMs > 0 && (target.LastRecovery == "standby" || target.LastRecovery == "emergency") {
+		row["lastRecovery"] = target.LastRecovery
+		row["recoveredAt"] = time.UnixMilli(target.RecoveredAtMs).UTC()
+		if target.Reisolated != nil {
+			row["reisolated"] = *target.Reisolated
+		}
+	}
+	return row
+}
+
 // Group use grants do not grant access to the owner's recovery ledger.
 func (d *Deps) modelRecovery(w http.ResponseWriter, r *http.Request, access AccessScope) {
 	ctx := r.Context()
@@ -64,6 +89,14 @@ func (d *Deps) modelRecovery(w http.ResponseWriter, r *http.Request, access Acce
 		return
 	}
 	if r.Method != http.MethodPatch {
+		if err := snapshot.RefreshHealth(ctx, d.Store.db, group.id); err != nil {
+			kernel.WriteErrorCause(r, w, http.StatusServiceUnavailable, "模型恢复状态暂不可用", err)
+			return
+		}
+		targets := make([]map[string]any, 0, len(snapshot.Targets))
+		for _, target := range snapshot.Targets {
+			targets = append(targets, recoveryTargetView(target))
+		}
 		var refillAt *time.Time
 		if snapshot.EmergencyRefillAtMs > 0 {
 			next := time.UnixMilli(snapshot.EmergencyRefillAtMs).UTC()
@@ -74,7 +107,8 @@ func (d *Deps) modelRecovery(w http.ResponseWriter, r *http.Request, access Acce
 			"emergencyRemaining": snapshot.EmergencyRemaining,
 			"emergencyRunning":   snapshot.EmergencyRunning,
 			"emergencyRefillAt":  refillAt,
-			"priority":           snapshot.Priority, "targets": snapshot.Targets,
+			"priority":           snapshot.Priority,
+			"targets":            targets,
 		}, "")
 		return
 	}
