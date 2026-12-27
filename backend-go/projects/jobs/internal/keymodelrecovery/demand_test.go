@@ -221,3 +221,46 @@ func TestDemandWorkerSkipsBusyAndExhausted(t *testing.T) {
 		t.Fatal(l, err)
 	}
 }
+
+func TestDemandEmergencyTriesIdleSourcesBeforeWaiting(t *testing.T) {
+	ctx := t.Context()
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	queue := modeldemand.New(client, "emergency-test")
+	r := demandRequest()
+	r.Emergency = true
+	r.Healthy = nil
+	r.WaitUntil = time.Now().Add(time.Minute)
+	if _, err := queue.Nominate(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	l, err := queue.Take(ctx)
+	if err != nil || l == nil {
+		t.Fatal(err)
+	}
+	paths := map[string]demandPath{}
+	for _, c := range r.Candidates {
+		paths[c.SourceID] = demandPath{status: "isolated", enabled: true}
+	}
+	calls := 0
+	_, sent, why, err := attemptDemand(ctx, queue, l, paths, func(ctx context.Context, req modeldemand.Request, _ modeldemand.Candidate) (bool, bool, error) {
+		calls++
+		if live, err := modeldemand.HasWaiters(ctx); err != nil || !live {
+			t.Fatal(live, err)
+		}
+		if calls < len(r.Candidates) {
+			if !req.WaitUntil.IsZero() {
+				t.Fatal("queued before trying spare sources")
+			}
+			return false, false, nil
+		}
+		if !req.WaitUntil.Equal(r.WaitUntil) {
+			t.Fatal("original wait deadline changed")
+		}
+		return true, true, nil
+	})
+	if err != nil || !sent || why != "healthy" || calls != 3 {
+		t.Fatal(err, sent, why, calls)
+	}
+}

@@ -80,7 +80,7 @@ func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand
 	var none modeldemand.Candidate
 	candidates, reason := eligibleDemand(l, paths)
 	ctx = queue.WithWaiters(ctx, l)
-	for _, c := range candidates {
+	for i, c := range candidates {
 		current, err := queue.Start(ctx, l)
 		if err != nil {
 			return none, false, "unknown", err
@@ -88,7 +88,14 @@ func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand
 		if !current {
 			return none, false, "stopped", nil
 		}
-		attempted, recovered, err := execute(ctx, l.Request, c)
+		// A busy source must not consume the caller's original wait window
+		// while another eligible source may have an idle slot. Only the last
+		// available choice may queue, and never open a second wait window.
+		req := l.Request
+		if req.Emergency && i+1 < len(candidates) {
+			req.WaitUntil = time.Time{}
+		}
+		attempted, recovered, err := execute(ctx, req, c)
 		if !attempted && errors.Is(err, ErrStandbyExhausted) {
 			if err := queue.MarkExhausted(ctx, l, c); err != nil {
 				return none, false, "unknown", err
