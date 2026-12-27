@@ -75,7 +75,8 @@ type CapabilityKey struct {
 }
 
 type State struct {
-	rawSnapshot string // 精确比较读取时的 Redis 原值，防止覆盖并发更新。
+	demand      *DemandOptions // 非空仅表示按需租约，不进入 Redis 状态。
+	rawSnapshot string         // 精确比较读取时的 Redis 原值，防止覆盖并发更新。
 	CapabilityKey
 	CapabilityHash        string    `json:"capabilityHash"`
 	Generation            int64     `json:"generation"`
