@@ -63,7 +63,9 @@ func TestCreateHealthInputSnapshotAndRevisionAdvance(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, "owner-0174a")
 	env.seedOwnerWithLimit(t, "owner-0174a", nil)
 
-	result, err := env.store.Create(context.Background(), bug0174CreateInput("chain-a"), AccessScope{ViewerID: "owner-0174a"})
+	input := bug0174CreateInput("chain-a")
+	input.Status = AccountCreationStatusInput("pending_test")
+	result, err := env.store.Create(context.Background(), input, AccessScope{ViewerID: "owner-0174a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,8 +341,8 @@ func TestCreateBalanceNextRefreshSeeded(t *testing.T) {
 // TestCreateDeepseekApiKeyReservesHealthInputSnapshot 是 T56 第二层根因回归：
 // 创建链原条件只给 gpt/openai 预留 J1 input version，非 GPT 厂商的 API Key
 // 账户创建后没有版本行，jobs outbox drain 的 CurrentProbeInput 边界会静默
-// 吞掉创建首探（删行且不写 outcome），余额探测意图永不写入。API Key 账户
-// 必须对所有厂商预留版本并写 account_created 快照意图。
+// 吞掉创建首探（删行且不写 outcome）。待检查账户需要对所有厂商预留版本
+// 并写 account_created 快照意图，普通 active 账户按 D-151 走首用。
 func TestCreateDeepseekApiKeyReservesHealthInputSnapshot(t *testing.T) {
 	env := newTestEnv(t)
 	owner := "owner-0174d"
@@ -362,7 +364,7 @@ func TestCreateDeepseekApiKeyReservesHealthInputSnapshot(t *testing.T) {
 		BaseURL:             "https://api.deepseek.com",
 		Credentials:         Credentials{"api_key": "sk-deepseek-secret-1234567890", "base_url": "https://api.deepseek.com"},
 		SupportedModelItems: testExactSupportItems(healthModel),
-		Status:              CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
+		Status:              AccountCreationStatusInput("pending_test"),
 		HealthCheckModel:    &healthModel,
 	}
 	result, err := env.store.Create(context.Background(), input, AccessScope{ViewerID: owner})

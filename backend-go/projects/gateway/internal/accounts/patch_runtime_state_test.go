@@ -19,11 +19,8 @@ import (
 //	缺口 2  余额快照清理端口（归档 accounts.routes.ts:355-364 +
 //	        account-balance-snapshot-cleanup.service.ts:220-224）。
 
-// TestPatchConnectionChangeArmsPendingTest mirrors the archive linkage
-// (:591-593): a proxy switch without explicit status input pushes the active
-// account into pending_test and normalizes the runtime state for the
-// "configuration saved" wait.
-func TestPatchConnectionChangeArmsPendingTest(t *testing.T) {
+// D-151：切换普通对话账户的代理应使旧连接观测失效，保留用户启停状态。
+func TestPatchConnectionChangeKeepsActiveChat(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
@@ -42,19 +39,19 @@ func TestPatchConnectionChangeArmsPendingTest(t *testing.T) {
 		t.Fatalf("patch: %d %v", code, patched)
 	}
 	changed := changedFieldSet(t, patched)
-	if !changed["status"] || !changed["schedulable"] || !changed["proxyPoolId"] {
-		t.Fatalf("changedFields must carry status + schedulable + proxyPoolId: %v", changed)
+	if changed["status"] || changed["schedulable"] || !changed["proxyPoolId"] {
+		t.Fatalf("proxy switch must not change status or schedulable: %v", changed)
 	}
 	if changed["runtimeState"] {
-		t.Fatal("status changed, so the derived runtimeState entry must stay absent")
+		t.Fatal("proxy switch must preserve runtime state")
 	}
 	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ?
-		AND status = 'pending_test' AND schedulable = 0
-		AND last_error_code IS NULL AND last_error_message = '账户配置已保存，等待后台检查'
+		AND status = 'active' AND schedulable = 1
+		AND last_error_code IS NULL AND last_error_message IS NULL
 		AND cooldown_until IS NULL AND cooldown_retest_failure_count = 0
 		AND cooldown_retest_generation IS NULL AND cooldown_retest_last_at IS NULL
 		AND next_health_check_at IS NULL AND last_health_check_at IS NULL`, id) != 1 {
-		t.Fatal("connection change must arm pending_test with the normalized wait state")
+		t.Fatal("connection change must preserve active while invalidating old health evidence")
 	}
 }
 

@@ -443,7 +443,7 @@ func (s *Store) createInTransaction(ctx context.Context, input CreateInput, acce
 
 	now := s.now()
 	nowISO := isoMillis(now)
-	result, err := s.createInTx(ctx, tx, input, access, now, nowISO)
+	result, err := s.createAccountInTx(ctx, tx, input, access, now, nowISO, true)
 	if err != nil {
 		return nil, err
 	}
@@ -464,6 +464,11 @@ func isRetryableAccountWriteTxError(err error) bool {
 }
 
 func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, access AccessScope, now time.Time, nowISO string) (*CreateResult, error) {
+	// 批量创建和父子账户保留专用流程的激活与余额识别语义。
+	return s.createAccountInTx(ctx, tx, input, access, now, nowISO, false)
+}
+
+func (s *Store) createAccountInTx(ctx context.Context, tx *sql.Tx, input CreateInput, access AccessScope, now time.Time, nowISO string, singleAccount bool) (*CreateResult, error) {
 	id := s.newI("acc")
 	// providerCode 非空由两个入口前置校验保证（routes.go createBody 与
 	// aipublic parseAccountAddBody 的 requiredTrimmedBody），此处不再重复。
@@ -1112,32 +1117,19 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		}
 		return nil, err
 	}
-	// J1 snapshot outbox (repositories.ts:2418-2432): health-capable
-	// accounts reserve input version 1 and land the pending snapshot intent
-	// (reason 'account_created') in the same transaction, which is what puts
-	// the new account into the probe candidate join. 连接测试账户（媒体域与
-	// 非生成 chat 账户）不进入 J1 模型探针，改由 jobs 连通性健康检查通道按
-	// 周期调度，不写 J1 input outbox。API Key accounts reserve for every vendor:
-	// J1 direct reader covers all ten vendors (deepseek、moonshot 等)。
-	// 手动模式（background_probe_enabled=0，总开关设计 §8）跳过首次激活检查
-	// 意图：不写 J1 input outbox，账户直接以 active 可调度参与真实流量。
-	if backgroundProbeEnabled != 0 && !connectionHealthCheck {
+	// D-151：普通对话生成账户按实际路径首用。旧检查字段仅用于兼容和
+	// 诊断默认值，不能据此推断用户要求激活。旧导入在进入此处前已按
+	// 原规则转换状态，pending_test 仍需 J1 版本行与激活快照。
+	firstUse := singleAccount && domain == accountscore.CapabilityDomainChat && nextStatus == "active"
+	reserveHealthSnapshot := backgroundProbeEnabled != 0 && !connectionHealthCheck && !firstUse
+	if reserveHealthSnapshot {
 		if err := s.reserveAndEnqueueAccountHealthSnapshot(ctx, tx, id, configRevision, dispatchRevision, nowISO); err != nil {
 			return nil, err
 		}
 	}
-	// dispatchInitialAccountHealthCheck condition (Node
-	// account-health-check-dispatch.service.ts): a pending_test account always
-	// probes once; a freshly saved active single-Key API Key account without
-	// balance query probes once so the balance detector can classify it.
-	// 连接测试账户不投递 J1 初始探针（由连通性通道接管）；手动模式无后台
-	// 探测：不投递任何创建期检查（含单 Key 余额探测臂）。
-	initialHealthCheck := backgroundProbeEnabled != 0 && !connectionHealthCheck &&
-		(nextStatus == "pending_test" ||
-			(nextStatus == "active" &&
-				EffectiveAccountApiKeyCount(credentials) == 1 &&
-				balanceQueryEnabledInt != 1 &&
-				balanceQueryConfigJSON == "{}"))
+	initialHealthCheck := reserveHealthSnapshot && (nextStatus == "pending_test" ||
+		(nextStatus == "active" && EffectiveAccountApiKeyCount(credentials) == 1 &&
+			balanceQueryEnabledInt != 1 && balanceQueryConfigJSON == "{}"))
 	return &CreateResult{
 		ID: id, Status: nextStatus, ConfigRevision: configRevision, DispatchRevision: dispatchRevision,
 		OwnerSystemAccountID: systemAccountID, Name: strings.TrimSpace(input.Name),

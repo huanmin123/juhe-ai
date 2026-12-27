@@ -306,9 +306,7 @@ func TestBug0162CreateBalanceCapabilityGuards(t *testing.T) {
 	}
 }
 
-// TestBug0162CreateInitialHealthCheckDispatch mirrors dispatchInitialAccountHealthCheck:
-// pending_test always probes; an active single-Key API Key account without
-// balance query probes once; multi-Key or balance-enabled actives do not.
+// 旧 pending_test 保留激活流程，普通启用账户不因余额识别发起整号探针。
 func TestBug0162CreateInitialHealthCheckDispatch(t *testing.T) {
 	env, effects := newBug0162Env(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
@@ -328,7 +326,6 @@ func TestBug0162CreateInitialHealthCheckDispatch(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("active create: %d %v", code, payload)
 	}
-	activeID := dataMap(t, payload)["id"].(string)
 
 	// active single-Key WITH balance query: no probe.
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","name":"active-balance",
@@ -339,23 +336,21 @@ func TestBug0162CreateInitialHealthCheckDispatch(t *testing.T) {
 		t.Fatalf("balance create: %d %v", code, payload)
 	}
 
-	// active multi-Key: no probe.
+	// 单账户多 Key 已退役，拒绝创建也不能发探针。
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","name":"active-multi",
 		"protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","credentials":{"api_keys":["sk-live-secret-1234567890","sk-second-key-0987654321"],"base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini","status":"active"}`)
-	if code != http.StatusCreated {
-		t.Fatalf("multi create: %d %v", code, payload)
+	message, _ := payload["message"].(string)
+	if code != http.StatusBadRequest || !strings.Contains(message, "多 API Key 账户已退役") {
+		t.Fatalf("multi-key create must be rejected: %d %v", code, payload["message"])
 	}
 
 	calls := effects.healthCheckDispatches
-	if len(calls) != 2 {
-		t.Fatalf("expected exactly two activation dispatches, got %v", calls)
+	if len(calls) != 1 {
+		t.Fatalf("expected only the pending activation dispatch, got %v", calls)
 	}
 	if calls[0][0] != pendingID || calls[0][1] != "activation" {
 		t.Fatalf("pending dispatch: %v", calls[0])
-	}
-	if calls[1][0] != activeID || calls[1][1] != "activation" {
-		t.Fatalf("active dispatch: %v", calls[1])
 	}
 }
 
@@ -426,16 +421,15 @@ func TestBug0162PatchExtendedFieldsAndHealthReset(t *testing.T) {
 	if env.count(t, `SELECT COUNT(*) FROM group_accounts WHERE account_id = ? AND group_id = 'grp-alt' AND enabled = 1`, id) != 1 {
 		t.Fatal("group binding must switch to grp-alt")
 	}
-	// The post-commit configuration probe fires once for the health-relevant
-	// change set.
+	// D-151：active 普通对话账户的配置编辑只保存配置，不发起整账户探针。
 	found := false
 	for _, call := range effects.healthCheckDispatches {
 		if call[0] == id && call[1] == "configuration" {
 			found = true
 		}
 	}
-	if !found {
-		t.Fatal("configuration probe dispatch missing")
+	if found {
+		t.Fatal("active account configuration edit must not dispatch configuration probe")
 	}
 
 	// The invalidation contract sees the group change as gateway-runtime
@@ -493,8 +487,8 @@ func TestBug0162PatchCredentialsResetHealthProjection(t *testing.T) {
 			found = true
 		}
 	}
-	if !found {
-		t.Fatal("configuration probe dispatch missing")
+	if found {
+		t.Fatal("active account credential rotation must not dispatch configuration probe")
 	}
 }
 

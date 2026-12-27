@@ -90,10 +90,7 @@ func TestMediaDomainCreateDefaultsActive(t *testing.T) {
 	}
 }
 
-// TestMediaDomainEditConnectionChangeLandsPendingTest：2026-11-21 起连接变化
-// 降级臂对媒体域同样适用（patch.go 连接变化降级臂注释）——开启后台探测时
-// base_url 编辑不带显式 status 一律落 pending_test，由连通性健康检查通道复检
-// （原「媒体域保持 active」分支退役）；chat 域行为不变（既有语义）。
+// 媒体账户连接变更仍由连通性通道复检。普通对话账户按 D-151 保留启用状态。
 func TestMediaDomainEditConnectionChangeLandsPendingTest(t *testing.T) {
 	for _, domain := range []string{"audio", "video", "chat"} {
 		t.Run(domain, func(t *testing.T) {
@@ -107,12 +104,15 @@ func TestMediaDomainEditConnectionChangeLandsPendingTest(t *testing.T) {
 			if code != http.StatusOK {
 				t.Fatalf("patch %s: %d %v", domain, code, payload)
 			}
-			// 三域统一：连接变化编辑落 pending_test 并停调度。
-			if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND status = 'pending_test'
-				AND schedulable = 0 AND cooldown_until IS NULL`, id) != 1 {
-				t.Fatalf("%s 域连接变化编辑后应落 pending_test（schedulable=0）", domain)
+			wantStatus, wantSchedulable := "pending_test", 0
+			if domain == "chat" {
+				wantStatus, wantSchedulable = "active", 1
 			}
-			if domain != "chat" && env.count(t, `SELECT COUNT(*) FROM account_health_jobs_input_outbox WHERE account_id = ?`, id) != 0 {
+			if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND status = ?
+				AND schedulable = ? AND cooldown_until IS NULL`, id, wantStatus, wantSchedulable) != 1 {
+				t.Fatalf("%s 域连接变化编辑后应落 %s（schedulable=%d）", domain, wantStatus, wantSchedulable)
+			}
+			if env.count(t, `SELECT COUNT(*) FROM account_health_jobs_input_outbox WHERE account_id = ?`, id) != 0 {
 				t.Fatalf("%s 域连接编辑不应排队健康快照", domain)
 			}
 		})

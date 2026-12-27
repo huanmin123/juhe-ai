@@ -696,7 +696,7 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 	proxyChanged := false
 	baseURLChanged := false
 	// apiKeyMembershipChanged 在单 Key 契约下承载「api_key 值变化」语义
-	// （多 key 退役设计 §5.2），沿用既有 pending_test 联动状态机。
+	// （多 key 退役设计 §5.2）。
 	apiKeyMembershipChanged := false
 	connectionChanged := false
 	supportedModelsChanged := false
@@ -1382,9 +1382,7 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 			if credentialValueJSONText(current["base_url"]) != credentialValueJSONText(normalized["base_url"]) {
 				baseURLChanged = true
 			}
-			// 单 Key 凭据变更语义（多 key 退役设计 §5.2）：api_key 值变化即视同
-			// 连接事实变化，进入既有 pending_test + 激活检查联动；池成员比较随
-			// 多 Key 退役删除。
+			// 单 Key 凭据变更语义（多 key 退役设计 §5.2）：api_key 值变化即为连接变化。
 			if credentialValueJSONText(current["api_key"]) != credentialValueJSONText(normalized["api_key"]) {
 				apiKeyMembershipChanged = true
 			}
@@ -1568,15 +1566,24 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 	// 执行；endpointModesChanged 不再触发映射目录重校验——目录成员不再是
 	// 映射保存契约的一部分（模型测试账户的检查形态/连接 mode 校验仍在）。
 
-	// 连接面组装 + 状态机（归档 account-management-patch.repository.ts
-	// :556-637）：connectionChanged = 代理切换 || base_url 变化 || api_key 变化。
-	// 单 Key 凭据变更语义（多 key 退役设计 §5.2）：api_key 值变化即推入
-	// pending_test，Key 池成员保留臂（retainedActiveAPIKey）随多 Key 退役删除。
-	// 当连接变化、没有显式 status 输入且调度后状态不是 disabled 时，账户被推入
-	// pending_test 等待后台健康检查；status/schedulable 随后驱动
-	// nextRuntimeState 归一化（缺口登记的冷却/错误态归一化分支链）。
 	connectionChanged = proxyChanged || baseURLChanged ||
 		apiKeyMembershipChanged || patchConnectionPlan != nil
+	healthConfigChanged := connectionChanged || supportedModelsChanged || modelMappingsChanged ||
+		healthCheckModelChanged || endpointModesChanged
+	// D-151 仅调整普通对话生成账户。连接测试、父子账户和授权实例仍沿用原流程。
+	pathHealth := false
+	if healthConfigChanged && row.capabilityDomain == accountscore.CapabilityDomainChat &&
+		!row.familyID.Valid && !row.authorizationID.Valid {
+		if patchConnectionPlan != nil {
+			pathHealth = !accountscore.UsesConnectionHealthCheck(row.capabilityDomain, patchConnectionPlan.healthConnection.modes)
+		} else {
+			connectionTest, err := patchAccountUsesConnectionTest()
+			if err != nil {
+				return nil, err
+			}
+			pathHealth = !connectionTest
+		}
+	}
 
 	hasStatusInput := input.Status != nil
 	requestedStatus := row.status
@@ -1603,12 +1610,7 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 	// availability_schedule_gate（scheduleChanged 分支在下方写列），status 只由
 	// 用户选择、到期与健康状态机裁定。
 	nextStatus := scheduledStatus
-	// 连接变化降级臂（2026-11-21 起媒体域同样适用）：开启后台探测时凭据/
-	// 代理/连接编辑落 pending_test，由 J1 模型探针或连通性健康检查通道复检；
-	// 手动模式（本次翻转后 background_probe_enabled=0）跳过：连接变更不再落
-	// pending_test，凭据/代理编辑保持原状态，由真实流量验收（总开关设计 §4）。
-	if connectionChanged && scheduledStatus != "disabled" && !hasStatusInput &&
-		backgroundProbeNext != 0 {
+	if !pathHealth && connectionChanged && scheduledStatus != "disabled" && !hasStatusInput && backgroundProbeNext != 0 {
 		nextStatus = "pending_test"
 	}
 	// 手动模式状态归一化（总开关设计 §4，同事务二态收敛）：按行内现值状态
@@ -1660,7 +1662,7 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 	// 运行态归一化（归档 nextRuntimeState :619-637 + :1736-1845）：状态变化、
 	// 连接变化或套餐过期都会按目标状态重写冷却/错误/重试观察列族；
 	// hasStatusInput 传 statusChanged（与归档一致，同值改写不触发归一化）。
-	runtimeStateMayChange := statusChanged || connectionChanged || expiredByPackage
+	runtimeStateMayChange := statusChanged || (connectionChanged && !pathHealth) || expiredByPackage
 	if runtimeStateMayChange {
 		before := patchRuntimeStateBefore{
 			status:                       row.status,
@@ -2004,10 +2006,7 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 	// 连通性健康检查通道复检，同样需要清排期与投影。手动模式账户不投递
 	// 配置变更复检（总开关设计 §4），last_health_* 保留为「关闭前」历史展示，
 	// 不清投影。
-	healthCheckRequired := backgroundProbeNext != 0 &&
-		(connectionChanged || supportedModelsChanged || modelMappingsChanged ||
-			healthCheckModelChanged || endpointModesChanged)
-	if healthCheckRequired {
+	if backgroundProbeNext != 0 && healthConfigChanged {
 		sets = append(sets, "next_health_check_at = NULL")
 	}
 	// 恢复到 pending_test 立即复检（BUG-0288）：清掉既有排期让路由尾部按
@@ -2190,7 +2189,8 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 	}
 	result.ConfigRevision = row.configRevision + 1
 	result.Tags = savedTags
-	if healthCheckRequired {
+	// 普通对话账户仅为待检查状态派发激活复检。显式恢复与后台开关另行处理。
+	if backgroundProbeNext != 0 && healthConfigChanged && (!pathHealth || nextStatus == "pending_test") {
 		result.HealthCheckRequired = true
 		result.HealthCheckReason = "configuration"
 	}
