@@ -17,6 +17,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/modelhealthhourly"
 )
 
 // Model health is a current projection. It intentionally does not expose
@@ -166,6 +167,9 @@ func (s *Store) WriteBusinessModelHealth(ctx context.Context, input BusinessMode
          WHERE account_model_health_states.config_revision <> EXCLUDED.config_revision
             OR account_model_health_states.status <> 'isolated'
             OR EXCLUDED.status = 'isolated'`, s.table("accounts"), s.table("account_model_health_states"))
+	if input.Outcome == "complete_success" {
+		query = modelhealthhourly.WithBusinessSuccess(query)
+	}
 	result, err := s.db.ExecContext(ensureCtx(ctx), s.bind(query), accountID, input.ExpectedConfigRevision, clientModel, clientFamily, upstreamModel, upstreamMode,
 		status, outcome, now, lastSuccessAt, lastFailureAt, reasonCode, reason, now)
 	if err != nil {
@@ -799,6 +803,17 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 	}
 	_, err = tx.ExecContext(ctx, s.bind(query), accountID, model, protocol, upstreamModel, upstreamMode, input.ExpectedConfigRevision, status, outcome, now, lastSuccessAt, lastFailureAt, reasonCode, reason, now)
 	if err != nil {
+		return "", err
+	}
+	fact := modelhealthhourly.Fact{
+		AccountID: accountID, ClientModel: model, ClientEndpointFamily: protocol,
+		FinalUpstreamModel: upstreamModel, UpstreamEndpointMode: upstreamMode,
+		ObservedAt: now, Status: "available",
+	}
+	if !input.Success {
+		fact.Status, fact.ReasonCode, fact.Reason = "unavailable", "verification_failure", "验证时上游响应未完成"
+	}
+	if err := modelhealthhourly.Record(ctx, tx, fact); err != nil {
 		return "", err
 	}
 	if input.Tx == nil {

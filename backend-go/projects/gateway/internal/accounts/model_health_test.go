@@ -13,6 +13,15 @@ import (
 
 func seedModelHealthTable(t *testing.T, env *testEnv) {
 	t.Helper()
+	env.exec(t, `CREATE TABLE IF NOT EXISTS system_settings (
+		system_account_id TEXT, key TEXT, value_json TEXT, PRIMARY KEY (system_account_id, key)
+	)`)
+	env.exec(t, `CREATE TABLE account_model_health_hourly (
+		account_id TEXT NOT NULL, client_model TEXT NOT NULL, client_endpoint_family TEXT NOT NULL,
+		final_upstream_model TEXT NOT NULL, upstream_endpoint_mode TEXT NOT NULL, stat_hour TEXT NOT NULL,
+		last_checked_at TIMESTAMPTZ, check_status TEXT, last_success_at TIMESTAMPTZ, reason_code TEXT, reason TEXT,
+		PRIMARY KEY (account_id, client_model, stat_hour, client_endpoint_family, final_upstream_model, upstream_endpoint_mode)
+	)`)
 	env.exec(t, `CREATE TABLE account_model_health_states (
 		account_id TEXT NOT NULL,
 		client_model TEXT NOT NULL,
@@ -114,6 +123,9 @@ func TestWriteHealthVerificationUsesRevisionCAS(t *testing.T) {
 	if got := env.queryCell(t, `SELECT status FROM account_model_health_states WHERE account_id = ?`, "health-write-account"); got != "normal" {
 		t.Fatalf("status = %q, want normal", got)
 	}
+	if got := env.queryCell(t, `SELECT check_status FROM account_model_health_hourly WHERE last_checked_at = last_success_at`); got != "success" {
+		t.Fatalf("verification hour = %q", got)
+	}
 	env.exec(t, `UPDATE accounts SET config_revision = 2, updated_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), "health-write-account")
 	result, err = env.store.WriteHealthVerification(context.Background(), accounttest.HealthVerificationWriteback{
 		AccountID:              "health-write-account",
@@ -180,6 +192,9 @@ func TestWriteBusinessModelHealthProjectsSuccessAndTransportFailure(t *testing.T
 	}
 	if got := env.queryCell(t, `SELECT reason_code FROM account_model_health_states WHERE account_id = ? AND client_model = ?`, "business-health-account", "model-a"); got != "business_upstream_transport_failure" {
 		t.Fatalf("reason_code = %q", got)
+	}
+	if got := env.queryCell(t, `SELECT count(*) FROM account_model_health_hourly WHERE check_status IS NULL AND last_success_at IS NOT NULL`); got != "1" {
+		t.Fatalf("business success hours = %q", got)
 	}
 	base.ExpectedConfigRevision = 2
 	base.Outcome = "complete_success"
