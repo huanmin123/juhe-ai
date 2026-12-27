@@ -22,6 +22,9 @@ func seedModelHealthTable(t *testing.T, env *testEnv) {
 		last_checked_at TIMESTAMPTZ, check_status TEXT, last_success_at TIMESTAMPTZ, reason_code TEXT, reason TEXT,
 		PRIMARY KEY (account_id, client_model, stat_hour, client_endpoint_family, final_upstream_model, upstream_endpoint_mode)
 	)`)
+	env.exec(t, `CREATE TABLE model_quality_targets (
+        account_id TEXT, model TEXT, protocol TEXT, enforced INTEGER
+    )`)
 	env.exec(t, `CREATE TABLE account_model_health_states (
 		account_id TEXT NOT NULL,
 		client_model TEXT NOT NULL,
@@ -227,6 +230,17 @@ func TestModelHealthAdmissionPreservesIsolationAndRevision(t *testing.T) {
 	}
 	check(false, false)
 	write("complete_success")
+	check(false, true)
+	env.exec(t, `INSERT INTO model_quality_targets VALUES (?, ?, ?, 1)`, id, obs.ClientModel, obs.ClientEndpointFamily)
+	check(true, false)
+	write("complete_success")
+	check(true, false)
+	obs.ClientModel = "other"
+	check(false, false)
+	obs.ClientModel, obs.ClientEndpointFamily = "gpt-4o-mini", "responses"
+	check(false, false)
+	obs.ClientEndpointFamily = "chat_completions"
+	env.exec(t, `UPDATE model_quality_targets SET enforced=0`)
 	check(false, true)
 	write("upstream_not_complete")
 	write("complete_success")

@@ -100,12 +100,15 @@ func (s *Store) BusinessPathHealth(ctx context.Context, accountID, sourceID stri
  ON h.account_id=src.id AND h.config_revision=src.config_revision
  AND h.client_model=? AND h.client_endpoint_family=? AND h.final_upstream_model=? AND h.upstream_endpoint_mode=?
  WHERE a.id=? AND a.deleted_at IS NULL AND src.id=? AND src.deleted_at IS NULL AND a.config_revision=?
+ AND NOT EXISTS (
+   SELECT 1 FROM `+s.table("model_quality_targets")+` qt
+   WHERE qt.account_id=src.id AND qt.model=? AND qt.protocol=? AND qt.enforced=1)
  AND (a.authorization_instance_source_account_id IS NULL OR EXISTS (
    SELECT 1 FROM `+s.table("resource_authorizations")+` grants
    WHERE grants.id = a.authorization_instance_authorization_id AND grants.status='active'
      AND grants.resource_type='account' AND grants.resource_id=src.id AND grants.grantee_system_account_id=a.system_account_id
      AND (grants.expires_at IS NULL OR grants.expires_at::timestamptz>CURRENT_TIMESTAMP)))`),
-		clientModel, family, upstream, mode, accountID, sourceID, rev).Scan(&status, &success)
+		clientModel, family, upstream, mode, accountID, sourceID, rev, clientModel, strings.TrimPrefix(family, "stream_")).Scan(&status, &success)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true, 0, nil
 	}

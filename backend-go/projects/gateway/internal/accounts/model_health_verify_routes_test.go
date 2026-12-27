@@ -87,6 +87,10 @@ func TestMMAC34AuthorizedHealthProjectionAndRevocation(t *testing.T) {
 		}
 	}
 	check(false)
+	env.exec(t, `INSERT INTO model_quality_targets VALUES (?, 'gpt-4o-mini','chat_completions',1)`, src)
+	check(true)
+	env.exec(t, `UPDATE model_quality_targets SET enforced=0`)
+	check(false)
 	env.exec(t, `UPDATE resource_authorizations SET status='revoked' WHERE id=?`, runtimeID)
 	check(true)
 	if code, _ := env.do(t, http.MethodGet, path, ""); code != 404 {
