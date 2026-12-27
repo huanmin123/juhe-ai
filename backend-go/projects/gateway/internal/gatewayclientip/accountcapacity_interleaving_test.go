@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcapacity"
@@ -23,6 +24,71 @@ func capacityClient(t *testing.T, server *miniredis.Miniredis, now int64) *Redis
 		t.Fatal(err)
 	}
 	return tracker
+}
+
+// Saturate 24 slots before queuing 136 pollers. Half the cancellations lose
+// their explicit departure, so only the waiter lease can let a probe proceed.
+func TestRedisAccountConcurrencyCanceledQueue(t *testing.T) {
+	s := miniredis.RunT(t)
+	now := time.Unix(1_800_000_000, 0)
+	s.SetTime(now)
+	r := capacityClient(t, s, now.UnixMilli())
+	ctx := t.Context()
+	const id, limit = "source", 24
+	key := r.keys.Account(id)
+	acquire := func(i int, want bool) string {
+		slot, err := r.AcquireAccountConcurrencyForWaiter(ctx, id, "text", 90_000, limit, limit, 0, fmt.Sprint(i))
+		if err != nil || slot.Acquired != want {
+			t.Errorf("poller %d: got %+v, err %v, want acquired=%v", i, slot, err, want)
+		}
+		return slot.Token
+	}
+	release := func(token string) {
+		if err := r.ReleaseAccountConcurrency(ctx, id, "text", token); err != nil {
+			t.Error(err)
+		}
+	}
+	var holders []string
+	for i := range limit {
+		holders = append(holders, acquire(i, true))
+	}
+	var wg sync.WaitGroup
+	for i := limit; i < 160; i++ {
+		wg.Go(func() { acquire(i, false) })
+	}
+	wg.Wait()
+	if count, err := r.client.ZCard(ctx, key+":waiters").Result(); err != nil || count != 136 {
+		t.Fatalf("queued=%d err=%v", count, err)
+	}
+	for i := limit; i < limit+16; i++ {
+		if err := r.LeaveAccountWait(ctx, id, fmt.Sprint(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, token := range holders {
+		release(token)
+	}
+	for i := limit + 32; i < 160; i++ {
+		release(acquire(i, true))
+	}
+	if total := r.CurrentAccountConcurrency(id, ""); total != 0 {
+		t.Fatalf("leaked business slots=%d", total)
+	}
+	if count, err := r.client.ZCard(ctx, key+":waiters").Result(); err != nil || count != 16 {
+		t.Fatalf("lost departures=%d err=%v", count, err)
+	}
+	probe := func(want bool) {
+		t.Helper()
+		slot, err := r.keys.Acquire(ctx, r.client, accountcapacity.Request{AccountID: id, Lane: "text",
+			Token: "probe", TTLms: 90_000, TotalLimit: limit, Automatic: true, NowMs: now.UnixMilli()})
+		if err != nil || slot.Acquired != want {
+			t.Fatalf("probe: got %+v, err %v, want acquired=%v", slot, err, want)
+		}
+	}
+	probe(false)
+	s.FastForward(time.Second)
+	s.SetTime(now.Add(time.Second))
+	probe(true)
 }
 
 func TestRedisAccountConcurrencyDelayedWindow(t *testing.T) {
