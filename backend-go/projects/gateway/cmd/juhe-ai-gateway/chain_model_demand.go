@@ -82,7 +82,8 @@ func (l *v1DispatchLoop) bindModelDemand(coord *gatewaydispatch.RequestCoordinat
 		}
 		c := route.Capability
 		switch c.ClientEndpointFamily {
-		case "chat_completions", "responses", "messages", "generate_content":
+		case gatewayrouting.EndpointFamilyChatCompletions, gatewayrouting.EndpointFamilyResponses,
+			gatewayrouting.EndpointFamilyMessages, gatewayrouting.EndpointFamilyGenerateContent, gatewayrouting.EndpointFamilyStreamGenerate:
 		default:
 			continue
 		}

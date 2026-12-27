@@ -83,6 +83,11 @@ func TestChainModelDemandBindsRealRouteAndCoalescesFirstUse(t *testing.T) {
 	if len(recorder.requests) != 2 || recorder.requests[1].FirstSource {
 		t.Fatalf("ready source still under shared gate: %+v", recorder.requests)
 	}
+	loop.req = mappedURLTestRequest(t, "POST", "/v1beta/models/gem:streamGenerateContent?alt=sse", `{"contents":[]}`)
+	loop.bindModelDemand(coord, []gatewaydispatch.AccountCandidate{a})
+	if loop.modelDemand == nil || loop.modelDemand.family != "stream_generate_content" || loop.modelDemand.paths[a.ID].candidate.Mode != "generate_content_sse" {
+		t.Fatal("Gemini stream must retain its precise endpoint and mode")
+	}
 	loop.current.UsageContext.TrafficSource = "health_check"
 	coord = &gatewaydispatch.RequestCoordinationContext{}
 	loop.bindModelDemand(coord, []gatewaydispatch.AccountCandidate{a})
@@ -101,6 +106,7 @@ func TestChainModelDemandCurrentFactsAuthorizationAndCrossCheck(t *testing.T) {
 		}
 	}
 	exec(`
+	ALTER TABLE resource_authorizations ADD COLUMN IF NOT EXISTS grantee_paused_at text;
 	CREATE TABLE IF NOT EXISTS account_model_health_states (
 		account_id text, client_model text,client_endpoint_family text,final_upstream_model text, upstream_endpoint_mode text,
 		config_revision bigint,status text,last_success_at timestamptz,last_failure_at timestamptz,reason_code text);
@@ -152,7 +158,10 @@ func TestChainModelDemandCurrentFactsAuthorizationAndCrossCheck(t *testing.T) {
 		t.Fatal("newer success must suppress cross-check")
 	}
 	for _, change := range []string{
-		"UPDATE resource_authorization_grants SET status='revoked'",
+		"UPDATE resource_authorizations SET grantee_paused_at='2026-01-01T00:00:00Z'",
+		"UPDATE resource_authorizations SET grantee_paused_at=NULL; UPDATE resource_authorization_sources SET status='revoked'",
+		"UPDATE resource_authorization_sources SET status='active'; UPDATE resource_authorizations SET status='revoked'",
+		"UPDATE resource_authorizations SET status='active'; UPDATE resource_authorization_grants SET status='revoked'",
 		"UPDATE resource_authorization_grants SET status='active';UPDATE accounts SET dispatch_revision=9 WHERE id='source'",
 		"UPDATE accounts SET dispatch_revision=8 WHERE id='source';UPDATE accounts SET config_revision=6 WHERE id='instance'",
 		"UPDATE accounts SET config_revision=5 WHERE id='instance';INSERT INTO model_quality_targets VALUES('source','A','chat_completions',1)",
