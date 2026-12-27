@@ -25,18 +25,20 @@ func newServiceOnMiniredis(t *testing.T, namespace string) (*Service, *miniredis
 
 func TestIssueAndVerifyRoundTrip(t *testing.T) {
 	service, _ := newServiceOnMiniredis(t, "")
+	// 固定签发在秒末，Redis 往返跨秒也不能改变签发时刻。
+	issuedAt := time.Unix(1_700_000_000, 999_000_000)
+	service.now = func() time.Time { return issuedAt }
 	issued, err := service.Issue(context.Background(), "key_1", "gpt-realtime")
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
 	// token 形态：base64url 无填充，32 字节熵 → 43 字符，可安全进查询参数。
 	if len(issued.Value) != 43 || strings.ContainsAny(issued.Value, "+/=") {
-		t.Fatalf("token shape = %q want 43-char base64url", issued.Value)
+		t.Fatalf("expected 43-char base64url token, length = %d", len(issued.Value))
 	}
 	// expires_at = 签发时刻 + 120s（Unix 秒）。
-	if issued.ExpiresAt <= time.Now().Add(TTL-time.Second).Unix() ||
-		issued.ExpiresAt > time.Now().Add(TTL+time.Second).Unix() {
-		t.Fatalf("expiresAt = %d want now+120s", issued.ExpiresAt)
+	if want := issuedAt.Unix() + 120; issued.ExpiresAt != want {
+		t.Fatalf("expiresAt = %d want %d", issued.ExpiresAt, want)
 	}
 	// TTL 内多次校验都通过（浏览器重连场景）。
 	for i := 0; i < 3; i++ {
