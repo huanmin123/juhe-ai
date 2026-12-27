@@ -79,15 +79,17 @@ docker/single-server/
 
 [升级契约](../../docs/functions/升级兼容与迁移账本设计.md) · [停写、预检、验证及回滚](../../docs/deploy/部署指南.md#9-日常更新与升级) · [备份取舍 D-006](../../docs/decisions/D-006-升级备份范围.md)
 
-版本映射见 [D-053](../../docs/decisions/D-053-版本与发布规约semver与两版滚动窗口.md) 和[部署指南 §9.2](../../docs/deploy/部署指南.md)。`v1.6.0` 与 `v1.7.0` 均为 revision 53。本次无 schema 或 env 结构变更，无破坏性目标，无需停写升级或额外备份。按 `deploy.sh all` 发布三个 Go 项目，前端按差异更新，发布后核验版本、revision、健康与审计开关。回退时先确认已关闭审计，再以 `JUHE_AI_IMAGE_TAG=v1.6.0 docker compose up -d --no-deps gateway jobs` 仅回退应用。
+版本映射见 [D-053](../../docs/decisions/D-053-版本与发布规约semver与两版滚动窗口.md) 和[部署指南 §9.2](../../docs/deploy/部署指南.md)。`v1.6.0` 与 `v1.7.0` 均为 revision 53。仅这两版之间无 schema 或 env 结构变更，无破坏性目标，无需停写升级或额外备份。按 `deploy.sh all` 发布三个 Go 项目，前端按差异更新，发布后核验版本、revision、健康与审计开关。回退时先确认已关闭审计，再以 `JUHE_AI_IMAGE_TAG=v1.6.0 docker compose up -d --no-deps gateway jobs` 仅回退应用。
 
-`SchemaRevision` 与 `MinRequiredRevision` 均为 53，业务契约为 `business-postgres-gateway-v38`。定时检查两档间隔等已落成的数据库约束见[升级账本 §6.4](../../docs/functions/升级兼容与迁移账本设计.md)。
+当前源码的多模型版本 `SchemaRevision` 与 `MinRequiredRevision` 均为 56，业务契约为 `business-postgres-gateway-v41`。定时检查两档间隔等已落成的数据库约束见[升级账本 §6.4](../../docs/functions/升级兼容与迁移账本设计.md)。
 
 ### 按待执行步骤核对升级条件
 
-含 revision 54 的镜像启动前先完成 `account-model-health-state` 加法迁移。使用现有 `upgrade` 流程，检查当前路径状态表及验证任务三列就绪。该步骤不需要新增环境变量，不删除存量列。已发布旧版的版本说明不代表新镜像可跳过此步。
+**多模型版本从 revision 53 升级**须用 `deploy.sh upgrade` 停写并执行同批 maintenance。启动前核对 `account-model-health-state`（54，当前路径状态与验证任务三列）、`model-quality-targets`（55，目标质量计划表及账户、模型、协议唯一约束）、`account-model-health-hourly`（56，小时表及 `idx_account_model_health_hourly_hour`）均已应用或采纳。三步均为加法，不改环境变量，不迁移旧计划和处罚。默认 `--phase=all` 将最低可读版本升至 56。需要升级前恢复点时显式设置 `JUHE_AI_DEPLOY_FULL_BACKUP=1`，门禁抬升后不能只换回旧镜像。
 
-- **当前发布 v1.7.0（网关请求观测与存储访问优化）** 预演应无待执行步骤，使用 `deploy.sh all`。
+同版 gateway 与 jobs 共同接管，核对两者就绪且 `schemaRevision=56`。jobs 通过现有业务主库连接读取来源配置，读写 `account_model_health_states` 和 `account_model_health_hourly`。若单独限制数据库角色，须核对读写及小时数据清理权限。缺权限时修复连接或授权后重试，不能靠清理 Redis 解除隔离。
+
+- **仅 v1.6.0 → v1.7.0（网关请求观测与存储访问优化）** 预演应无待执行步骤，使用 `deploy.sh all`。
 - 审计正文上限缺行时使用默认值，无需重新播种。保留原部署级开关，采集开启时应核对管理页的有效采样率。
 
 - **容量规划**：成片分块归档到 PostgreSQL，备份和容量规划须计入每位用户最多 4 GiB 的归档空间。每个进行中的 ZIP 导出在 gateway 系统临时目录最多占用 1 GiB 加 16 MiB。
@@ -103,7 +105,7 @@ docker/single-server/
 
 ### 老库迁移检查清单
 
-仅核对预演报告和实际库结构涉及的步骤。当前与上一发布均为 revision 53，旧批次的迁移条件见 git 历史。
+仅核对预演报告和实际库结构涉及的步骤。已发布的 revision 53 与多模型版本的 revision 56 分开核对。
 
 - 配置自检：`docker compose --profile tool run --rm maintenance check-config --process all`（`.env` 由 compose 注入容器，容器内无 `.env` 文件，勿传 `--env-file`；升级前核对 env 是否还合法；未登记变量/别名弃用会列出）。启动期对未登记的 `JUHE_AI_*` 变量打 WARN（不阻断）。
 

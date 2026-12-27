@@ -100,13 +100,13 @@ set -a && . ./.env && set +a
 systemctl start juhe-ai-gateway juhe-ai-jobs
 ```
 
-已有库升级（当前路径 52 → 53；更早批次见 git 历史）：
+已有库升级（多模型版本 53 → 56，先准备同批二进制与前端）：
 
 ```sh
 systemctl stop juhe-ai-gateway juhe-ai-jobs
 # 备份并验证可恢复（pg_dump -Fc + pg_restore -l）；本批默认零备份放行，
 # 需要升级前恢复点时先做全量整库备份。
-# 只读预演：核对待执行步骤应仅 revision 53
+# 只读预演：从 53 核对 revision 54、55、56。中断续跑时按已有账本确认剩余步骤
 /opt/juhe-ai/bin/juhe-ai-maintenance upgrade --dry-run \
   --dsn "$JUHE_AI_POSTGRES_URL" </dev/null
 /opt/juhe-ai/bin/juhe-ai-maintenance upgrade --phase=all \
@@ -141,7 +141,9 @@ systemctl start juhe-ai-gateway juhe-ai-jobs
 
 ## 7. 升级门禁与回滚
 
-直跑含多模型健康状态的版本时，同样要在启动前完成 maintenance 的 revision 54 `account-model-health-state`。检查升级报告及业务库结构，缺表、缺路径主键或缺少验证任务字段时先修复升级，不在 Gateway 中补建。
+直跑多模型版本按 §5 停写升级。确认 revision 54 `account-model-health-state`、55 `model-quality-targets`、56 `account-model-health-hourly` 已应用或采纳。按[部署指南 §9.2](../部署指南.md)核对路径状态、验证任务三列、目标计划唯一约束与小时表索引。三步均为启动前必需的加法迁移，无新增环境变量。默认 `--phase=all` 会把最低可读版本升至 56，升级后不能只回退旧二进制。
+
+jobs 自动恢复使用现有业务主库连接，需读写 `account_model_health_states` 和 `account_model_health_hourly`，并按保留策略清理小时数据。检查两个 unit 使用同批版本、`schemaRevision=56`，jobs 无数据库权限或结构错误。缺表或缺字段须修复升级，不在运行期补建。
 
 直跑不经过 `deploy.sh` 的定向备份分支，手工核对目标时也必须先确认 `print-destructive-targets` 成功。
 
