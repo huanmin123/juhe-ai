@@ -42,12 +42,16 @@ assert.match(modelCheckOptionsSource, /targetAbortController\?\.abort\(\)/, '模
 assert.match(modelChecksViewSource, /runDetailRequestId/, '模型检测详情必须用请求代次隔离快速切换产生的旧响应')
 assert.match(modelChecksViewSource, /if \(!isCurrentRunDetailRequest\(requestId, systemAccountId\)\) return/, '模型检测详情写入和报错前必须确认请求仍有效')
 assert.match(modelCheckOptionsSource, /onBeforeUnmount\(invalidateAccountOptionRequests\)/, '模型检测账户选项卸载时必须作废在途请求')
-assert.equal(
-  [...modelCheckOptionsSource.matchAll(/catch \(error\) \{\s*if \(!isCurrentAccountOptionRequest/g)].length,
-  3,
-  '三类模型检测账户选项的失败提示都必须忽略过期请求'
-)
-for (const handler of ['handleTargetDropdownVisibleChange', 'handleComparisonDropdownVisibleChange', 'handleHistoryTargetDropdownVisibleChange']) {
+// 单档检测仅保留发起与历史账户，逐一核对各自的请求代次。
+for (const version of ['targetOptionsRequestId', 'historyTargetOptionsRequestId']) {
+  assert.match(
+    modelCheckOptionsSource,
+    new RegExp('catch \\(error\\) \\{\\s*if \\(!isCurrentAccountOptionRequest\\(requestId, ' + version + ', systemAccountId, identityKey\\)'),
+    version + ' 的失败提示必须忽略过期请求'
+  )
+}
+assert.doesNotMatch(modelCheckOptionsSource, /handleComparisonDropdownVisibleChange/, '单档检测不再加载对比账户')
+for (const handler of ['handleTargetDropdownVisibleChange', 'handleHistoryTargetDropdownVisibleChange']) {
   assert.match(modelCheckOptionsSource, new RegExp(`function ${handler}\\(open: boolean\\) \\{[\\s\\S]{0,120}if \\(open\\)`), `${handler} 每次展开都必须重新请求`)
 }
 

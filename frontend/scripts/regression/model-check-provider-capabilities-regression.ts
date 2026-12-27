@@ -83,7 +83,7 @@ assert.doesNotMatch(accountOptionsSource, /isOpenAIProtocolProfile/, '模型检�
 assert.match(capabilitySource, /account\?\.modelCheckModels \?\? \[\]/, '能力 helper 必须只返回后台账户级可用检测模型')
 assert.match(accountOptionsSource, /accountCachedModels/, '账户选项 composable 必须暴露定点补拉的账户缓存模型（历史筛选派生）')
 
-assert.match(schedulesModalSource, /<a-form\s+:model="form"/, '定时检查表单必须绑定 model，确保提交事件实际触发')
+assert.match(schedulesModalSource, /<a-form\s[^>]*:model="form"[^>]*@finish="save"/, '定时检查表单必须绑定 model，确保提交事件实际触发')
 assert.match(schedulesModalSource, /selectedModelOptions/, '定时检查模型必须随账户模型能力联动')
 assert.match(schedulesModalSource, /account\.modelCheckModels \?\? \[\]\)\.map/, '定时检查模型候选必须只来自账户定点补拉的 modelCheckModels')
 assert.doesNotMatch(schedulesModalSource, /mergeModelCheckRunModelOptions|modelOptions/, '定时检查模型候选不得再消费目录模型选项')

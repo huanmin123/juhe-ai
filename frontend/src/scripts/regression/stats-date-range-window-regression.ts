@@ -103,7 +103,7 @@ assert.match(
 
 assert.match(
   ipStatsViewSource,
-  /await\s+loadUsageStatsWindow\(\{[\s\S]*force:\s*options\.force === true,[\s\S]*viewScope:\s*'admin'[\s\S]*\}\)[\s\S]*api\.ipStats\.list\(buildListParams\(\)\)/,
+  /await\s+loadUsageStatsWindow\(\{[\s\S]*force:\s*options\.force === true,[\s\S]*viewScope:\s*'admin'[\s\S]*\}\)[\s\S]*const params = buildListParams\(\)\s*let result = await api\.ipStats\.list\(params\)/,
   'IP stats must use the scoped cached stats window before calculating segmented date ranges'
 )
 

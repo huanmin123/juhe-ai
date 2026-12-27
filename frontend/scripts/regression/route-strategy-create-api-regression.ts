@@ -114,7 +114,7 @@ try {
   http.defaults.adapter = originalAdapter
 }
 
-assert.equal(capturedRequests.length, 17, '应捕获创建/更新各四个、删除五个和四种新模式创建请求')
+assert.equal(capturedRequests.length, 16, '应捕获普通模式创建和更新各四个、删除五个及其余三种模式各一次创建')
 
 assertManagementCreate(capturedRequests[0], 'routeStrategiesApi.create')
 assertPersonalCreate(capturedRequests[1], 'myRouteStrategiesApi.create')

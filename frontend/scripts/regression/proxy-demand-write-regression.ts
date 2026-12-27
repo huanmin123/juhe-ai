@@ -13,7 +13,9 @@ import {
 } from '../../src/views/proxies/proxyMutation'
 
 const frontendRoot = resolve(import.meta.dirname, '../..')
-const viewSource = readFileSync(resolve(frontendRoot, 'src/views/proxies/ProxiesView.vue'), 'utf8')
+const pageSource = readFileSync(resolve(frontendRoot, 'src/views/proxies/ProxiesView.vue'), 'utf8')
+assert.match(pageSource, /<ProxyProfilesPanel\s*\/>/, '代理列表编辑应由代理面板承载')
+const viewSource = readFileSync(resolve(frontendRoot, 'src/views/proxies/ProxyProfilesPanel.vue'), 'utf8')
 
 const baseline: ProxyFormState = {
   name: '代理 A',
