@@ -433,6 +433,11 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	return newTestEnvWithModelRecovery(t, nil)
+}
+
+func newTestEnvWithModelRecovery(t *testing.T, recovery modelRecoveryStore) *testEnv {
+	t.Helper()
 	db := newGroupsPGDatabase(t)
 	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
@@ -455,7 +460,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	k := kernel.New(kernel.Options{CompressionDisabled: true})
 	deps.MountAuth(k, "lax", false)
 	// 归还路由已随 revision 33 退役：groups 面不再需要 authz.Store 协作。
-	(&Deps{Store: store, Auth: deps, Sink: sink}).Mount(k)
+	(&Deps{Store: store, Auth: deps, Sink: sink, ModelRecovery: recovery}).Mount(k)
 	server := httptest.NewServer(k.Handler())
 	t.Cleanup(server.Close)
 	return &testEnv{deps: deps, k: k, server: server, jar: map[string]string{}, sink: sink, inval: invalidator, db: db}

@@ -15,9 +15,10 @@ import (
 
 // Deps bundles the M05 slice collaborators.
 type Deps struct {
-	Store *Store
-	Auth  *authsys.Deps
-	Sink  authsys.OperationLogSink
+	Store         *Store
+	Auth          *authsys.Deps
+	Sink          authsys.OperationLogSink
+	ModelRecovery modelRecoveryStore
 }
 
 // Mount wires the groups route family: admin surface on /groups and the
@@ -56,6 +57,12 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	})))
 	k.Register("PATCH "+prefix+"/groups/{id}/super-members", d.Auth.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.patchSuperMembers(w, r, adminScope(r))
+	})))
+	k.Register("GET "+prefix+"/groups/{id}/model-recovery", d.Auth.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.modelRecovery(w, r, adminScope(r))
+	})))
+	k.Register("PATCH "+prefix+"/groups/{id}/model-recovery", d.Auth.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.modelRecovery(w, r, adminScope(r))
 	})))
 	k.Register("POST "+prefix+"/groups", d.mountGuardedCreate(false))
 	// 管理面与用户侧归还入口均已随 revision 33 归还退役删除
@@ -99,6 +106,12 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	})))
 	k.Register("PATCH "+prefix+"/my-groups/{id}/super-members", d.Auth.RequireSession(true)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.patchSuperMembers(w, r, selfScope(r))
+	})))
+	k.Register("GET "+prefix+"/my-groups/{id}/model-recovery", d.Auth.RequireSession(true)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.modelRecovery(w, r, selfScope(r))
+	})))
+	k.Register("PATCH "+prefix+"/my-groups/{id}/model-recovery", d.Auth.RequireSession(true)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.modelRecovery(w, r, selfScope(r))
 	})))
 	k.Register("POST "+prefix+"/my-groups", d.mountGuardedCreate(true))
 	k.Register("PATCH "+prefix+"/my-groups/{id}", d.Auth.RequireSession(true)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
