@@ -8,7 +8,7 @@ import (
 
 // TestMMAC34HealthVerificationLateResultIsFenced verifies the configuration
 // revision fence and in-flight dedupe for explicit health verification. The
-// upstream call is held by the mock so the account edit happens before the
+// upstream call is held by the mock so the key rotation happens before the
 // verification result is produced. Automatic recovery is deliberately outside
 // this test.
 func TestMMAC34HealthVerificationLateResultIsFenced(t *testing.T) {
@@ -59,11 +59,25 @@ func TestMMAC34HealthVerificationLateResultIsFenced(t *testing.T) {
 	if status != http.StatusConflict || str(duplicate["code"]) != "verification_in_progress" {
 		t.Fatalf("duplicate verification status=%d payload=%#v", status, duplicate)
 	}
-	f.patchAccount(accountID, map[string]any{"name": "MMAC34 edited after verify"})
+	rotated := fullchainUpstreamKey(t, "MMAC34rotated")
+	f.admin.do(http.MethodPatch, "/__aisys__/api/accounts/"+accountID, map[string]any{
+		"expectedConfigRevision": revision,
+		"credentials":            map[string]any{"api_key": rotated, "base_url": f.mock.server.URL + "/v1"},
+	}, wantStatus(http.StatusOK))
 	f.mock.releaseHold(upstreamKey)
 	terminal := waitFullchainAccountTestTask(t, f, taskID)
 	if str(terminal["status"]) != "success" || str(terminal["healthWriteback"]) != "skipped_stale" {
 		t.Fatalf("late result status=%v writeback=%v", terminal["status"], terminal["healthWriteback"])
 	}
 	waitMMAC42Health(t, f, accountID, func(health map[string]any) bool { return mmAC42PathStatus(health, model, "chat_json") == "unverified" })
+	if response := f.chat(route.apiKey, chatBody(model, "business after rotation")); response.Status != http.StatusOK {
+		t.Fatalf("after rotation status=%d", response.Status)
+	}
+	if old, current := len(f.mock.protocolCallsByKeyModel(upstreamKey, model)), len(f.mock.protocolCallsByKeyModel(rotated, model)); old != 0 || current != 1 {
+		t.Fatalf("business calls with old/new credentials=%d/%d, want 0/1", old, current)
+	}
+	if prior, current := f.mock.challengeCount(upstreamKey, model), f.mock.challengeCount(rotated, model); prior != 1 || current != 0 {
+		t.Fatalf("verification calls before/after rotation=%d/%d, want 1/0", prior, current)
+	}
+	waitMMAC42Health(t, f, accountID, func(health map[string]any) bool { return mmAC42PathStatus(health, model, "chat_json") == "normal" })
 }
