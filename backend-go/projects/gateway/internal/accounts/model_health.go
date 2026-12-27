@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	accountstest "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountstest"
@@ -263,7 +264,7 @@ func (s *Store) ReadModelHealth(ctx context.Context, accountID string, access Ac
 			paths = append(paths, path)
 		}
 		status := aggregateModelHealth(paths)
-		items = append(items, modelHealthModelItem{Model: model, Status: status, Paths: paths})
+		items = append(items, modelHealthModelItem{Model: model, Status: status, Paths: paths, LastSuccessAt: latestModelSuccess(paths)})
 	}
 
 	response := &modelHealthResponse{AccountID: id, ConfigRevision: configRevision, ExactOnly: true, Items: items}
@@ -412,6 +413,20 @@ func (s *Store) loadModelHealthStates(ctx context.Context, accountID string, rev
 		states[modelHealthStateKey{row.ClientModel, row.ClientEndpointFamily, row.FinalUpstreamModel, row.UpstreamEndpointMode}] = row
 	}
 	return states, rows.Err()
+}
+
+func latestModelSuccess(paths []modelHealthPath) *string {
+	var latest time.Time
+	var result *string
+	for _, path := range paths {
+		if path.LastSuccessAt == nil {
+			continue
+		}
+		if stamp, err := time.Parse(time.RFC3339Nano, *path.LastSuccessAt); err == nil && stamp.After(latest) {
+			latest, result = stamp, path.LastSuccessAt
+		}
+	}
+	return result
 }
 
 func aggregateModelHealth(paths []modelHealthPath) string {

@@ -11,6 +11,38 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest"
 )
 
+func seedModelHealthTable(t *testing.T, env *testEnv) {
+	t.Helper()
+	env.exec(t, `CREATE TABLE account_model_health_states (
+		account_id TEXT NOT NULL,
+		client_model TEXT NOT NULL,
+		client_endpoint_family TEXT NOT NULL,
+		final_upstream_model TEXT NOT NULL,
+		upstream_endpoint_mode TEXT NOT NULL,
+		config_revision BIGINT NOT NULL,
+		status TEXT NOT NULL,
+		last_outcome TEXT NOT NULL,
+		last_checked_at TIMESTAMPTZ,
+		last_success_at TIMESTAMPTZ,
+		last_failure_at TIMESTAMPTZ,
+		retry_eligible_at TIMESTAMPTZ,
+		reason_code TEXT,
+		reason TEXT,
+		updated_at TIMESTAMPTZ NOT NULL,
+		PRIMARY KEY (account_id, client_model, client_endpoint_family, final_upstream_model, upstream_endpoint_mode)
+	)`)
+}
+
+func TestModelLastSuccessUsesLatestInstant(t *testing.T) {
+	older, newer := "2026-12-27T10:00:00+08:00", "2026-12-27T02:00:00.123Z"
+	if got := latestModelSuccess([]modelHealthPath{{LastSuccessAt: &newer}, {}, {LastSuccessAt: &older}}); got == nil || *got != newer {
+		t.Fatal("expected latest successful path time")
+	}
+	if latestModelSuccess([]modelHealthPath{{}}) != nil {
+		t.Fatal("unverified model reported success")
+	}
+}
+
 func TestAggregateModelHealth(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -65,6 +97,7 @@ func TestResolveHealthPathUsesCurrentModelMapping(t *testing.T) {
 
 func TestWriteHealthVerificationUsesRevisionCAS(t *testing.T) {
 	env := newTestEnv(t)
+	seedModelHealthTable(t, env)
 	env.seedAccount(t, "health-write-account", "health-write-owner", "health-write", "active")
 	env.exec(t, `UPDATE accounts SET protocol_face = 'chat_completions' WHERE id = ?`, "health-write-account")
 	result, err := env.store.WriteHealthVerification(context.Background(), accounttest.HealthVerificationWriteback{
@@ -98,8 +131,30 @@ func TestWriteHealthVerificationUsesRevisionCAS(t *testing.T) {
 	}
 }
 
+func TestWriteHealthVerificationSkipsAuthorizedInstanceLateResult(t *testing.T) {
+	env := newTestEnv(t)
+	seedModelHealthTable(t, env)
+	env.seedAccount(t, "health-authorized-account", "health-authorized-owner", "health-authorized", "active")
+	env.exec(t, `UPDATE accounts SET protocol_face = 'chat_completions', authorization_instance_source_account_id = ? WHERE id = ?`, "source-account", "health-authorized-account")
+	result, err := env.store.WriteHealthVerification(context.Background(), accounttest.HealthVerificationWriteback{
+		AccountID:              "health-authorized-account",
+		Model:                  "gpt-4o-mini",
+		EndpointMode:           "chat_json",
+		ExpectedConfigRevision: 1,
+		Success:                true,
+		Observed:               true,
+	})
+	if err != nil || result != accounttest.HealthWritebackSkippedStale {
+		t.Fatalf("authorized late result=%q err=%v", result, err)
+	}
+	if got := env.queryCell(t, `SELECT COUNT(*) FROM account_model_health_states WHERE account_id = ?`, "health-authorized-account"); got != "0" {
+		t.Fatalf("authorized late result wrote %s health rows", got)
+	}
+}
+
 func TestWriteBusinessModelHealthProjectsSuccessAndTransportFailure(t *testing.T) {
 	env := newTestEnv(t)
+	seedModelHealthTable(t, env)
 	env.seedAccount(t, "business-health-account", "business-health-owner", "business-health", "active")
 	env.exec(t, `UPDATE accounts SET protocol_face = 'chat_completions' WHERE id = ?`, "business-health-account")
 	base := BusinessModelHealthObservation{
@@ -136,6 +191,7 @@ func TestWriteBusinessModelHealthProjectsSuccessAndTransportFailure(t *testing.T
 
 func TestReadModelHealthIsExactOnlyAndStartsUnverified(t *testing.T) {
 	env := newTestEnv(t)
+	seedModelHealthTable(t, env)
 	env.seedAccount(t, "health-read-account", "health-read-owner", "health-read", "active")
 	env.seedSupportItem(t, "health-read-account", "gpt-4.1")
 	env.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
