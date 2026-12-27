@@ -111,6 +111,9 @@ func (s *Store) WriteBusinessModelHealth(ctx context.Context, input BusinessMode
 	var currentRevision int64
 	var authorizationSource sql.NullString
 	err = tx.QueryRowContext(ctx, s.bind(`SELECT config_revision, authorization_instance_source_account_id FROM `+s.table("accounts")+` WHERE id = ? AND deleted_at IS NULL FOR UPDATE`), accountID).Scan(&currentRevision, &authorizationSource)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
 	if errors.Is(err, sql.ErrNoRows) || (authorizationSource.Valid && strings.TrimSpace(authorizationSource.String) != "") || currentRevision != input.ExpectedConfigRevision {
 		return accounttest.HealthWritebackSkippedStale, nil
 	}
@@ -135,7 +138,10 @@ func (s *Store) WriteBusinessModelHealth(ctx context.Context, input BusinessMode
 		 last_success_at = COALESCE(EXCLUDED.last_success_at, account_model_health_states.last_success_at),
 		 last_failure_at = COALESCE(EXCLUDED.last_failure_at, account_model_health_states.last_failure_at),
 		 retry_eligible_at = EXCLUDED.retry_eligible_at, reason_code = EXCLUDED.reason_code,
-		 reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at`, s.table("account_model_health_states"))
+		 reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at
+         WHERE account_model_health_states.config_revision <> EXCLUDED.config_revision
+            OR account_model_health_states.status <> 'isolated'
+            OR EXCLUDED.status = 'isolated'`, s.table("account_model_health_states"))
 	if _, err = tx.ExecContext(ctx, s.bind(query), accountID, clientModel, clientFamily, upstreamModel, upstreamMode,
 		input.ExpectedConfigRevision, status, outcome, now, lastSuccessAt, lastFailureAt, reasonCode, reason, now); err != nil {
 		return "", err
@@ -680,10 +686,19 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 	if accountID == "" || model == "" || mode == "" || input.ExpectedConfigRevision < 1 {
 		return accounttest.HealthWritebackSkippedUnknown, nil
 	}
+	tx := input.Tx
+	if tx == nil {
+		var err error
+		tx, err = s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return "", err
+		}
+		defer tx.Rollback()
+	}
 	var currentRevision int64
 	var protocol string
 	var authorizationSource sql.NullString
-	err := s.db.QueryRowContext(ctx, s.bind(`SELECT config_revision, COALESCE(protocol_face, ''), authorization_instance_source_account_id FROM `+s.table("accounts")+` WHERE id = ? AND deleted_at IS NULL`), accountID).Scan(&currentRevision, &protocol, &authorizationSource)
+	err := tx.QueryRowContext(ctx, s.bind(`SELECT config_revision, COALESCE(protocol_face, ''), authorization_instance_source_account_id FROM `+s.table("accounts")+` WHERE id = ? AND deleted_at IS NULL FOR UPDATE`), accountID).Scan(&currentRevision, &protocol, &authorizationSource)
 	if errors.Is(err, sql.ErrNoRows) {
 		return accounttest.HealthWritebackSkippedStale, nil
 	}
@@ -693,16 +708,20 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 	if authorizationSource.Valid && strings.TrimSpace(authorizationSource.String) != "" || currentRevision != input.ExpectedConfigRevision {
 		return accounttest.HealthWritebackSkippedStale, nil
 	}
-	manual, err := s.FindManualTestOptionsContext(ctx, accountID, &AccessScope{IsAdmin: true})
+	// 任务入队已按该版本校验可测协议。在账户行锁内使用同一事务重建映射，
+	// 避免每个在途任务持有连接时又从连接池申请第二条连接。
+	mappings, err := s.testService().LoadTestAccountModelMappings(ctx, tx, accountID, model)
 	if err != nil {
 		return "", err
 	}
-	if manual == nil {
+	models, err := s.testService().LoadTestAccountExactSupportedModels(ctx, tx, accountID)
+	if err != nil {
+		return "", err
+	}
+	if !containsString(models, model) {
 		return accounttest.HealthWritebackSkippedStale, nil
 	}
-	if _, _, err := s.ResolveAccountManualTestSelection(ctx, manual, model, mode); err != nil {
-		return accounttest.HealthWritebackSkippedStale, nil
-	}
+	manual := &accountstest.ManualTestContext{SupportedModels: models, ModelMappings: mappings}
 	protocol, upstreamModel, upstreamFamily, upstreamMode := resolveHealthPath(manual, model, mode, protocol)
 	if protocol == "" || upstreamModel == "" || upstreamFamily == "" || upstreamMode == "" {
 		return accounttest.HealthWritebackSkippedUnknown, nil
@@ -713,7 +732,7 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 	lastSuccessAt := any(nil)
 	lastFailureAt := any(now)
 	reasonCode := any("verification_failure")
-	reason := any(boundHealthReason(input.FailureReason))
+	reason := any("验证时上游响应未完成")
 	if input.Success {
 		status = "normal"
 		outcome = "success"
@@ -734,11 +753,29 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 		 last_failure_at = COALESCE(EXCLUDED.last_failure_at, account_model_health_states.last_failure_at),
 		 retry_eligible_at = EXCLUDED.retry_eligible_at, reason_code = EXCLUDED.reason_code,
 		 reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at`, s.table("account_model_health_states"))
-	_, err = s.db.ExecContext(ctx, s.bind(query),
-		accountID, model, protocol, upstreamModel, upstreamMode, input.ExpectedConfigRevision, status, outcome,
-		now, lastSuccessAt, lastFailureAt, reasonCode, reason, now)
+	if input.TaskID != "" {
+		var stale bool
+		err = tx.QueryRowContext(ctx, s.bind(`SELECT EXISTS (
+        SELECT 1 FROM `+s.table("account_model_health_states")+` h
+        JOIN `+s.table("account_test_tasks")+` t ON t.id=? AND t.account_id=h.account_id
+        WHERE h.account_id=? AND h.client_model=? AND h.client_endpoint_family=?
+          AND h.final_upstream_model=? AND h.upstream_endpoint_mode=? AND h.config_revision=?
+          AND h.last_failure_at >= t.created_at)`), input.TaskID, accountID, model, protocol, upstreamModel, upstreamMode, input.ExpectedConfigRevision).Scan(&stale)
+		if err != nil {
+			return "", err
+		}
+		if stale {
+			return accounttest.HealthWritebackSkippedStale, nil
+		}
+	}
+	_, err = tx.ExecContext(ctx, s.bind(query), accountID, model, protocol, upstreamModel, upstreamMode, input.ExpectedConfigRevision, status, outcome, now, lastSuccessAt, lastFailureAt, reasonCode, reason, now)
 	if err != nil {
 		return "", err
+	}
+	if input.Tx == nil {
+		if err = tx.Commit(); err != nil {
+			return "", err
+		}
 	}
 	return accounttest.HealthWritebackApplied, nil
 }
