@@ -47,7 +47,8 @@ func (s *BusinessSchedulerSource) claimModelSchedules(ctx context.Context, tx *s
 	rows, err := tx.QueryContext(ctx, `SELECT `+targetSnapshotColumns+`
  FROM juhe_business.model_quality_targets mqs JOIN juhe_business.accounts a ON a.id=mqs.account_id
  WHERE a.deleted_at IS NULL AND a.status='active' AND a.authorization_instance_authorization_id IS NULL
- AND a.background_probe_enabled=1 AND (mqs.lease_until IS NULL OR mqs.lease_until::timestamptz<=$1::timestamptz)
+ AND a.background_probe_enabled=1 AND NOT `+shadowedTargetSQL+`
+ AND (mqs.lease_until IS NULL OR mqs.lease_until::timestamptz<=$1::timestamptz)
  AND ((mqs.enforced=1 AND mqs.recovery_due_at::timestamptz<=$1::timestamptz)
  OR (mqs.enforced=0 AND mqs.enabled=1 AND mqs.deleted_at IS NULL AND mqs.next_run_at::timestamptz<=$1::timestamptz))
  ORDER BY COALESCE(mqs.recovery_due_at,mqs.next_run_at)::timestamptz,mqs.id LIMIT $2 FOR UPDATE OF mqs SKIP LOCKED`, stamp, limit)

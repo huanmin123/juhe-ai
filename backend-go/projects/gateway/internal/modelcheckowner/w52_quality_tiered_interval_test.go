@@ -323,7 +323,7 @@ func absTimeDiff(text string, want time.Time) time.Duration {
 
 func w52SchedulerFixtureDDL() []string {
 	return []string{
-		`CREATE TABLE juhe_business.accounts (id TEXT PRIMARY KEY,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,status TEXT,background_probe_enabled INTEGER,last_used_at TEXT)`,
+		`CREATE TABLE juhe_business.accounts (id TEXT PRIMARY KEY,connection_driver_code TEXT,config_revision INTEGER,dispatch_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,status TEXT,health_check_endpoint_mode TEXT,background_probe_enabled INTEGER,last_used_at TEXT)`,
 		`CREATE TABLE juhe_business.model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,active_interval_minutes INTEGER,idle_interval_minutes INTEGER,penalty_failure_threshold INTEGER,consecutive_failures INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,updated_at TEXT,custom_question_ids TEXT)`,
 	}
 }

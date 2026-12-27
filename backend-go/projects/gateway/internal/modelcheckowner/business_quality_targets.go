@@ -106,6 +106,13 @@ const legacyFamilySQL = `CASE a.health_check_endpoint_mode
  WHEN 'generate_content_json' THEN 'generate_content' WHEN 'generate_content_sse' THEN 'generate_content'
  ELSE '' END`
 
+// A legacy plan follows the current account protocol. An account edit can
+// therefore create an overlap even if both inserts were serialized. Keep
+// the legacy plan authoritative but never strand an existing enforcement.
+const shadowedTargetSQL = `(mqs.enforced=0 AND mqs.protocol=` + legacyFamilySQL + `
+ AND EXISTS (SELECT 1 FROM juhe_business.model_quality_schedules legacy
+ WHERE legacy.account_id=mqs.account_id AND legacy.system_account_id=mqs.system_account_id AND legacy.model=mqs.model))`
+
 const qualityScheduleColumns = `SELECT mqs.id,mqs.system_account_id,mqs.account_id,a.name,COALESCE(a.connection_driver_code,'') AS provider_code,
  mqs.model,mqs.active_interval_minutes,mqs.idle_interval_minutes,mqs.penalty_failure_threshold,mqs.consecutive_failures,
  mqs.penalty_threshold,mqs.penalty_action,mqs.recovery_interval_minutes,mqs.enabled,mqs.revision,mqs.custom_question_ids,
@@ -122,7 +129,7 @@ const modelSchedulesSQL = qualityScheduleColumns + `CASE WHEN mqs.enforced=1 THE
 
 // Both APIs lock the same owning account before checking the other scope.
 // The unique index separately fences two model-scoped inserts.
-func (m *BusinessQualityManager) writeSchedule(ctx context.Context, systemID, accountID, model, protocol, stmt string, args ...any) (sql.Result, error) {
+func (m *BusinessQualityManager) writeSchedule(ctx context.Context, systemID, accountID, model, protocol, previousModel, stmt string, args ...any) (sql.Result, error) {
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -134,9 +141,11 @@ func (m *BusinessQualityManager) writeSchedule(ctx context.Context, systemID, ac
 		return nil, err
 	}
 	var conflict bool
-	if protocol == "" {
+	// An unchanged target cannot introduce a new collision. In particular
+	// both existing plans must remain editable after a protocol change.
+	if previousModel != model && protocol == "" {
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM juhe_business.model_quality_targets WHERE account_id=$1 AND model=$2 AND protocol=$3)`, accountID, model, legacyFamily).Scan(&conflict)
-	} else if protocol == legacyFamily {
+	} else if previousModel != model && protocol == legacyFamily {
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM juhe_business.model_quality_schedules WHERE account_id=$1 AND model=$2)`, accountID, model).Scan(&conflict)
 	}
 	if err != nil {
@@ -182,7 +191,7 @@ func (m *BusinessQualityManager) createModelSchedule(ctx context.Context, system
 	}
 	id := newID("mqt")
 	stamp := now.Format(time.RFC3339Nano)
-	res, err := m.writeSchedule(ctx, systemID, input.AccountID, input.Model, input.Protocol, `INSERT INTO juhe_business.model_quality_targets
+	res, err := m.writeSchedule(ctx, systemID, input.AccountID, input.Model, input.Protocol, "", `INSERT INTO juhe_business.model_quality_targets
  (id,system_account_id,account_id,model,protocol,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,penalty_threshold,
  recovery_interval_minutes,enabled,custom_question_ids,next_run_at,created_at,updated_at)
  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,model,protocol) DO NOTHING`,

@@ -524,7 +524,7 @@ func scanScheduleRunNowRow(scan func(dest ...any) error) (ScheduleRunNowSnapshot
 	return scanScheduleSnapshot(scan, false)
 }
 
-func scanScheduleSnapshot(scan func(dest ...any) error, model bool) (ScheduleRunNowSnapshot, error) {
+func scanScheduleSnapshot(scan func(dest ...any) error, model bool, extra ...any) (ScheduleRunNowSnapshot, error) {
 	var snap ScheduleRunNowSnapshot
 	var enabled int
 	var customQuestionIds sql.NullString
@@ -535,7 +535,7 @@ func scanScheduleSnapshot(scan func(dest ...any) error, model bool) (ScheduleRun
 	if model {
 		fields = append(fields, &snap.QualityProtocol, &enforced, &snap.Generation, &snap.PolicyRevision)
 	}
-	if err := scan(fields...); err != nil {
+	if err := scan(append(fields, extra...)...); err != nil {
 		return ScheduleRunNowSnapshot{}, err
 	}
 	snap.TargetRecovery = enforced == 1
@@ -562,6 +562,7 @@ func scanScheduleSnapshot(scan func(dest ...any) error, model bool) (ScheduleRun
 // execute 独占用于续租、完成围栏与释放。
 type ScheduleRunNowSnapshot struct {
 	QualityProtocol                        string
+	shadowedByLegacy                       bool
 	TargetRecovery                         bool
 	Generation, PolicyRevision             int
 	ScheduleID, SystemAccountID, AccountID string
@@ -591,17 +592,21 @@ func (s *BusinessSchedulerSource) ScheduleForRunNow(ctx context.Context, systemI
 		return ScheduleRunNowSnapshot{}, false, errors.New("J3b run-now schedule lookup input is invalid")
 	}
 	cols, filter := scheduleRunNowSnapshotColumns, ""
+	var shadowed bool
+	var extra []any
 	if modelSchedule(scheduleID) {
-		cols, filter = targetSnapshotColumns, " AND mqs.deleted_at IS NULL "
+		cols, filter = targetSnapshotColumns+","+shadowedTargetSQL, " AND mqs.deleted_at IS NULL "
+		extra = []any{&shadowed}
 	}
 	row := s.Business.QueryRowContext(ctx, s.bind(`SELECT `+cols+` FROM `+s.table(qualityScheduleTable(scheduleID))+` mqs JOIN `+s.table("accounts")+` a ON a.id=mqs.account_id AND a.deleted_at IS NULL `+filter+` WHERE mqs.id=? AND mqs.system_account_id=?`), scheduleID, systemID)
-	snap, err := scanScheduleSnapshot(row.Scan, modelSchedule(scheduleID))
+	snap, err := scanScheduleSnapshot(row.Scan, modelSchedule(scheduleID), extra...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ScheduleRunNowSnapshot{}, false, nil
 	}
 	if err != nil {
 		return ScheduleRunNowSnapshot{}, false, fmt.Errorf("read J3b run-now schedule: %w", err)
 	}
+	snap.shadowedByLegacy = shadowed
 	return snap, true, nil
 }
 
@@ -624,7 +629,7 @@ func (s *BusinessSchedulerSource) AcquireScheduleForRunNow(ctx context.Context, 
 	untilText := now.Add(lease).Format(time.RFC3339Nano)
 	cols, filter := scheduleRunNowSnapshotColumns, ""
 	if modelSchedule(scheduleID) {
-		cols, filter = targetSnapshotColumns, " AND mqs.deleted_at IS NULL "
+		cols, filter = targetSnapshotColumns, " AND mqs.deleted_at IS NULL AND NOT "+shadowedTargetSQL+" "
 	}
 	row := s.Business.QueryRowContext(ctx, s.bind(`UPDATE `+s.table(qualityScheduleTable(scheduleID))+` mqs SET lease_owner=?,lease_until=?,updated_at=? FROM `+s.table("accounts")+` a WHERE mqs.account_id=a.id AND a.deleted_at IS NULL `+filter+` AND mqs.id=? AND mqs.system_account_id=? AND mqs.revision=? AND (mqs.lease_until IS NULL OR mqs.lease_until::timestamptz<=?::timestamptz) RETURNING `+cols), claimOwner, untilText, nowText, scheduleID, systemID, revision, nowText)
 	snap, err := scanScheduleSnapshot(row.Scan, modelSchedule(scheduleID))
@@ -984,6 +989,7 @@ func (s *ScheduleRunNowService) accept(ctx context.Context, systemID, scheduleID
 // outcome；领取之后只有三种归宿（0 行重新分类 / 语句出错尽力释放 / 成功后
 // 由 execute 独占结算与释放），清理义务穷尽。
 func (s *ScheduleRunNowService) acceptOnce(ctx context.Context, systemID, scheduleID string, revision *int, requestID string, runID chan string) (ScheduleRunNowOutcome, error) {
+	const overlapMessage = "当前检查协议与账户级计划重合，请使用原账户级计划"
 	scheduleID = strings.TrimSpace(scheduleID)
 	requestID = strings.TrimSpace(requestID)
 	now := s.now()
@@ -1015,6 +1021,10 @@ func (s *ScheduleRunNowService) acceptOnce(ctx context.Context, systemID, schedu
 	}
 	if revision != nil && *revision != snapshot.Revision {
 		outcome.Status, outcome.Message = ScheduleRunNowStaleRevision, "定时检查配置已变化，请刷新后重试"
+		return outcome, nil
+	}
+	if snapshot.shadowedByLegacy {
+		outcome.Status, outcome.Message = ScheduleRunNowInvalid, overlapMessage
 		return outcome, nil
 	}
 	if until, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(snapshot.LeaseUntil)); parseErr == nil && until.After(now) {
@@ -1076,6 +1086,10 @@ func (s *ScheduleRunNowService) acceptOnce(ctx context.Context, systemID, schedu
 		}
 		if revision != nil && *revision != current.Revision {
 			outcome.Status, outcome.Message = ScheduleRunNowStaleRevision, "定时检查配置已变化，请刷新后重试"
+			return outcome, nil
+		}
+		if current.shadowedByLegacy {
+			outcome.Status, outcome.Message = ScheduleRunNowInvalid, overlapMessage
 			return outcome, nil
 		}
 		if until, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(current.LeaseUntil)); parseErr == nil && until.After(s.now()) {

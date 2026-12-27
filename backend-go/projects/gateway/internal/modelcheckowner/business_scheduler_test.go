@@ -18,7 +18,7 @@ func businessSchedulerAccountsDDL() []string {
 		// v27：账户健康检查模型列改 health_check_supported_model_id（指向
 		// account_supported_models 支持项的复合外键），旧 health_check_model
 		// 列拆除。
-		`CREATE TABLE juhe_business.accounts (id TEXT PRIMARY KEY,connection_driver_code TEXT,config_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT,health_check_supported_model_id TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1,last_used_at TEXT)`,
+		`CREATE TABLE juhe_business.accounts (id TEXT PRIMARY KEY,connection_driver_code TEXT,config_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT,health_check_supported_model_id TEXT,health_check_endpoint_mode TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1,last_used_at TEXT)`,
 		`ALTER TABLE juhe_business.accounts ADD COLUMN dispatch_revision INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE juhe_business.accounts ADD COLUMN authorization_instance_source_account_id TEXT`,
 		`CREATE TABLE juhe_business.account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT)`,
