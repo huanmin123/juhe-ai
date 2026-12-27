@@ -38,4 +38,32 @@ func TestRedisRecordFailureCapacityPathExecutesLua(t *testing.T) {
 	if result.Status != "capacity_exhausted" {
 		t.Fatalf("status = %q, want capacity_exhausted", result.Status)
 	}
+	// 已满时回收空闲休眠路径，正被按需恢复的快照和它的回收索引必须保留。
+	for i, hash := range []string{"inflight", "dormant"} {
+		if err := client.Set(ctx, store.Keys().State(hash), `{"phase":"DORMANT"}`, 0).Err(); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.ZAdd(ctx, store.Keys().Closed(), redis.Z{Score: float64(i), Member: hash}).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := client.Set(ctx, store.Keys().Prefix+":lease:inflight", "owner", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	result, err = store.RecordFailure(ctx, memoryIntent(testCapability(), "intent-reclaim", time.Now().UnixMilli()))
+	if err != nil || result.Status != "applied" {
+		t.Fatalf("reclaim: %s %v", result.Status, err)
+	}
+	if n, err := client.Exists(ctx, store.Keys().State("dormant")).Result(); err != nil || n != 0 {
+		t.Fatalf("unused dormant retained: %d %v", n, err)
+	}
+	if n, err := client.Exists(ctx, store.Keys().State("inflight")).Result(); err != nil || n != 1 {
+		t.Fatalf("in-flight removed: %d %v", n, err)
+	}
+	if got, err := client.ZRange(ctx, store.Keys().Closed(), 0, -1).Result(); err != nil || len(got) != 1 || got[0] != "inflight" {
+		t.Fatalf("closed ledger: %v %v", got, err)
+	}
+	if n, err := client.Get(ctx, store.Keys().Capacity()).Int(); err != nil || n != 50000 {
+		t.Fatalf("capacity: %d %v", n, err)
+	}
 }

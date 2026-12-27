@@ -613,18 +613,21 @@ if currentRaw then
   end
   incoming.generation = tonumber(current.generation or 0) + 1
 elseif tonumber(redis.call('GET', KEYS[4]) or '0') >= tonumber(ARGV[3]) then
-  local removed = 0
   local closed = redis.call('ZRANGE', KEYS[8], 0, 999)
+  local prefix = string.gsub(KEYS[1], ':state:[^:]+$', '')
   for _, hash in ipairs(closed) do
-    local closedState = redis.call('GET', string.gsub(KEYS[1], '[^:]+$', hash))
-    if closedState and cjson.decode(closedState).phase == 'CLOSED' then
-      redis.call('DEL', string.gsub(KEYS[1], '[^:]+$', hash))
-      redis.call('ZREM', KEYS[2], hash)
-      redis.call('DECR', KEYS[4])
-      removed = removed + 1
-      if tonumber(redis.call('GET', KEYS[4]) or '0') < tonumber(ARGV[3]) then break end
+    local stateKey = prefix .. ':state:' .. hash
+    local closedState = redis.call('GET', stateKey)
+    local phase = closedState and cjson.decode(closedState).phase
+    -- 正在被按需验证的休眠路径仍持有原始快照，暂不回收。
+    if redis.call('EXISTS', prefix .. ':lease:' .. hash) == 0 then
+      redis.call('ZREM', KEYS[8], hash)
+      if phase == 'CLOSED' or phase == 'DORMANT' or not closedState then
+        redis.call('DEL', stateKey)
+        redis.call('ZREM', KEYS[2], hash)
+        if redis.call('DECR', KEYS[4]) < tonumber(ARGV[3]) then break end
+      end
     end
-    redis.call('ZREM', KEYS[8], hash)
   end
   if tonumber(redis.call('GET', KEYS[4]) or '0') >= tonumber(ARGV[3]) then
     releasePermit()
