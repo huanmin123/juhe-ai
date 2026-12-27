@@ -760,12 +760,17 @@ func TestW13g3AccountLockHandoffAbandonsReservation(t *testing.T) {
 	h := newW13g3Harness(t)
 	h.locks.acquireSeq = []LockLeaseAcquire{{Allowed: true, LeaseID: "lease-w13g3-j", WaitMs: 60_000}}
 	args := w13g3TransientServer(t, h)
-	// available = 50ms，WaitMs 60s → handoff → 放弃预留并退出重试。
-	args.RequestCoordination.GatewayRequestWallBudget = w13g3WallBudget(t, 2_050)
+	// 允许首轮真实出站并取得预约，但剩余窗口无法容纳 60s 等待和下次出站。
+	args.Settings.GatewayAttemptStartMinWindowMs = compositionAttemptStartMinWindowMs
+	remaining := gatewayrouting.DefaultGatewayFinalResponseReserveMs + args.Settings.GatewayAttemptStartMinWindowMs + 1_000
+	args.RequestCoordination.GatewayRequestWallBudget = w13g3WallBudget(t, remaining)
 	_, err := h.engine.FetchFirstAvailableUpstream(context.Background(), args)
-	var attemptErr *UpstreamAttemptError
-	if !errorsAs(err, &attemptErr) {
-		t.Fatalf("expected attempt error, got %v", err)
+	var budgetErr *GatewayRequestWallBudgetExhaustedError
+	if !errorsAs(err, &budgetErr) || budgetErr.BudgetKind != WallBudgetKindWall {
+		t.Fatalf("expected wall budget error, got %v", err)
+	}
+	if n := args.RequestCoordination.RequestAttemptTracker.RealOutboundAttempts(); n != 1 {
+		t.Fatalf("expected only the initial attempt, got %d", n)
 	}
 	if len(h.locks.abandons) != 1 || h.locks.abandons[0].LeaseID != "lease-w13g3-j" {
 		t.Fatalf("reservations abandoned: %+v", h.locks.abandons)

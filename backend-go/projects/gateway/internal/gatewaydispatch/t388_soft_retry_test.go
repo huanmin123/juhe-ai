@@ -2,6 +2,7 @@ package gatewaydispatch
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 )
 
@@ -105,11 +107,26 @@ func testSoftFailureRetryWithMode(t *testing.T, failure string, blockDecision, m
 	case <-ctx.Done():
 		t.Fatal("首字观察未完成")
 	}
-	if result.KeyModelAttempt != nil {
+	if failure == "truncated_gzip" {
+		// 流式 gzip 在首次正文读取时才初始化。与链面一致，收到响应头
+		// 后仍要按真实读取结果结算，正文截断不能判成功或同账户重放。
+		if err != nil || result.Response == nil || result.KeyModelAttempt == nil {
+			t.Fatalf("流响应未交接给正文消费者: %v", err)
+		}
+		_, err = io.ReadAll(result.Response.Body)
+		var started *gatewayupstream.StartedBodyTransportError
+		if !errors.As(err, &started) || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("未保留 gzip 头截断证据: %v", err)
+		}
+		if settleErr := result.KeyModelAttempt.ReportUpstreamNotComplete(ctx); settleErr != nil {
+			t.Fatalf("正文失败结算: %v", settleErr)
+		}
+	} else if result.KeyModelAttempt != nil {
 		_ = result.KeyModelAttempt.ReportCompleteSuccess(ctx)
 	}
 	wantFailures := int64(0)
-	if !manual && (failure == "slow_eof" || failure == "truncated_gzip") {
+	// D-149：关闭后台探测仍保留真实业务的精确路径失败。
+	if failure == "slow_eof" || failure == "truncated_gzip" {
 		wantFailures = 1
 	}
 	if got := store.recordFailureCalls.Load(); int64(got) != wantFailures || !scheduler.allCancelled() {
