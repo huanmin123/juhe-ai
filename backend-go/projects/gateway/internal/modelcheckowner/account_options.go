@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 
@@ -161,6 +162,9 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 			option.ModelCheckModels = models
 			if options.Purpose == "schedule" {
 				choices, err := qualityConnections(ctx, s.db, option.ID, scope, s.credentialSecret)
+				if errors.Is(err, errInvalidCredentialBaseURL) {
+					return nil, &RequestError{StatusCode: http.StatusBadRequest, Message: "该账户的上游地址不符合质量检测要求，请检查 Base URL。质量检测不支持本机或内网地址。"}
+				}
 				if err != nil {
 					return nil, err
 				}

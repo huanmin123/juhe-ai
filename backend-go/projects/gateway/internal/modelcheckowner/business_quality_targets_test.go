@@ -315,4 +315,11 @@ func TestModelQualityTargetProtocolSelectionAndCredentialFence(t *testing.T) {
 	if err != nil || legacy.UpstreamEndpointMode != "responses_sse" {
 		t.Fatalf("legacy mode=%s err=%v", legacy.UpstreamEndpointMode, err)
 	}
+	local := testCredentialEnvelope(t, "secret", `{"api_key":"key","base_url":"http://127.0.0.1:3390","supported_endpoint_modes":["responses_sse","responses_json"]}`)
+	w11eExec(t, db, `UPDATE accounts SET credentials_encrypted=? WHERE id='acct'`, local)
+	_, err = source.ListAccountOptions(ctx, AccountOptionsQuery{SystemAccountID: "sys-1", AccountID: "acct", Purpose: "schedule", Limit: 1})
+	var invalid *RequestError
+	if !errors.As(err, &invalid) || invalid.StatusCode != 400 || !strings.Contains(invalid.Message, "内网") || strings.Contains(invalid.Message, "127.0.0.1") {
+		t.Fatalf("unexpected local target error: %v", err)
+	}
 }

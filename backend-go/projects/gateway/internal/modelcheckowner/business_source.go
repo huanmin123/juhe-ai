@@ -832,7 +832,7 @@ func decryptAccountCredentialMaterial(secret, envelope string) (accountCredentia
 	if raw, ok := fields["base_url"]; ok {
 		value, ok := raw.(string)
 		if !ok || strings.TrimSpace(value) == "" {
-			return accountCredentialMaterial{}, errors.New("J3b Business credential base_url is invalid")
+			return accountCredentialMaterial{}, errInvalidCredentialBaseURL
 		}
 		baseURL, err := normalizeCredentialBaseURL(value)
 		if err != nil {
@@ -980,18 +980,20 @@ func decryptCredentialStringField(secret, envelope, field string) (string, bool,
 	return strings.TrimSpace(value), true, nil
 }
 
+var errInvalidCredentialBaseURL = errors.New("J3b Business credential base_url is invalid")
+
 func normalizeCredentialBaseURL(value string) (string, error) {
 	trimmed := strings.TrimSpace(value)
 	parsed, err := url.Parse(trimmed)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.ContainsAny(trimmed, "\r\n\t\\") {
-		return "", errors.New("J3b Business credential base_url is invalid")
+		return "", errInvalidCredentialBaseURL
 	}
 	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return "", errors.New("J3b Business credential base_url is invalid")
+		return "", errInvalidCredentialBaseURL
 	}
 	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()) {
-		return "", errors.New("J3b Business credential base_url is invalid")
+		return "", errInvalidCredentialBaseURL
 	}
 	return strings.TrimRight(trimmed, "/"), nil
 }
