@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref, watch, type Ref } from 'vue'
 
 import {
@@ -266,6 +266,12 @@ function withDomainProtocols(providers: ProviderDefinition[]): ProviderDefinitio
 function domainProviders(): Ref<ProviderDefinition[]> {
   return ref(withDomainProtocols([...testProviderDefinitions(), testGenericProvider()]))
 }
+
+beforeEach(() => {
+  // 打开表单会自动加载供应商目录和映射候选，两个入口共用此 API。
+  const catalog = vi.spyOn(api.providers, 'modelOptions').mockResolvedValue([])
+  return () => catalog.mockRestore()
+})
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -645,7 +651,7 @@ describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
   })
 
   it('切换到厂商原生协议：能力域保持 video，模型目录按 video modes 与目标厂商加载', async () => {
-    const modelOptionsSpy = vi.spyOn(api.providers, 'modelOptions').mockResolvedValue([])
+    const modelOptionsSpy = vi.mocked(api.providers.modelOptions)
     const { ctx, unmount } = mountDomainForm('video')
     try {
       await ctx.openCreate()
@@ -677,7 +683,6 @@ describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
       expect(domainCatalogCalls.every((params) => params?.modes?.join(',') !== 'chat,responses')).toBe(true)
     } finally {
       unmount()
-      modelOptionsSpy.mockRestore()
     }
   })
 

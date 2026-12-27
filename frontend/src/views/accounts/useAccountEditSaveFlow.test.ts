@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, reactive, ref } from 'vue'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { computed, createApp, reactive, ref } from 'vue'
 
 import { api } from '@/api/client'
 import { message } from '@/lib/antd'
@@ -39,7 +39,7 @@ function mountedApiKeyCreateFlow() {
   form.healthCheckEndpointMode = 'chat_sse'
   form.supportedEndpointModes = ['chat_json', 'chat_sse']
   const modalOpen = ref(true)
-  const ctx = useAccountEditSaveFlow({
+  const setupFlow = () => useAccountEditSaveFlow({
     accountAdvancedDetailLoaded: ref(false),
     accountErrorPolicyRules: ref([]),
     accountResponseInspectionRules: ref([]),
@@ -61,6 +61,16 @@ function mountedApiKeyCreateFlow() {
     modalOpen,
     providers: ref(providers)
   })
+  // useSubmitAction 在卸载时清理提交锁，必须在 setup 内创建。
+  let ctx!: ReturnType<typeof useAccountEditSaveFlow>
+  const app = createApp({
+    setup() {
+      ctx = setupFlow()
+      return () => null
+    }
+  })
+  app.mount(document.createElement('div'))
+  onTestFinished(() => app.unmount())
   return { ctx, form, modalOpen, loadData }
 }
 
