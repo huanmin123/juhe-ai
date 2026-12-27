@@ -97,7 +97,9 @@ func TestMMAutoModelCoverage100(t *testing.T) {
 
 	target, other := models[0][perAccount-1], models[1][perAccount-1]
 	key, otherKey := r.upstreamKeys[0], r.upstreamKeys[1]
-	f.mock.setChallenge(key, fullchainHoldScenario)
+	// A previously successful JSON path may supply one cross-check. Hold
+	// only the interrupted SSE path, so that cross-check can finish first.
+	f.mock.setChallenge(key, fullchainHoldSSEChallenge)
 	defer f.mock.releaseHold(key)
 	mmAutoIsolate(t, f, r, 0, target)
 	mmAutoWaitProbe(t, f, key, target)
@@ -106,7 +108,10 @@ func TestMMAutoModelCoverage100(t *testing.T) {
 		t.Fatalf("independent source did not serve %s, status=%d", other, resp.Status)
 	}
 	f.mock.releaseHold(key)
-	mmAutoRecovered(t, f, r, 0, target)
+	mmAutoResumeAfterProbe(t, f, r, 0, target)
+	if n := f.mock.challengeCount(key, ""); n > 2 {
+		t.Fatalf("expected one recovery and at most one cross-check, got %d probes", n)
+	}
 	checkJSON("normal")
 	if f.mock.challengeCount(otherKey, "") != 0 || len(f.mock.callsByKey(otherKey)) != perAccount+1 {
 		t.Fatal("recovery generated unrelated traffic on the other source")

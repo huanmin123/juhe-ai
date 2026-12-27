@@ -10,6 +10,7 @@ import (
 )
 
 const fullchainPartialAnswer platformmock.Scenario = "fullchain_partial_answer"
+const fullchainHoldSSEChallenge platformmock.Scenario = "fullchain_hold_sse_challenge"
 
 // TestMMAutoRecovery exercises the real jobs scanner and gateway. Each route
 // has one possible source. No test mutates the health table, leases or due set.
@@ -197,6 +198,14 @@ func mmAutoWaitProbe(t *testing.T, f *fullchainFixture, key, model string) {
 
 func mmAutoRecovered(t *testing.T, f *fullchainFixture, r fullchainRoute, account int, model string) {
 	t.Helper()
+	mmAutoResumeAfterProbe(t, f, r, account, model)
+	if n := f.mock.challengeCount(r.upstreamKeys[account], ""); n != 1 {
+		t.Fatalf("expected one challenge on the original source, got %d", n)
+	}
+}
+
+func mmAutoResumeAfterProbe(t *testing.T, f *fullchainFixture, r fullchainRoute, account int, model string) {
+	t.Helper()
 	key := r.upstreamKeys[account]
 	mmAutoWaitStatus(t, f, r.accountIDs[account], model, "normal")
 	before := len(f.mock.protocolCallsByKeyModel(key, model))
@@ -205,7 +214,7 @@ func mmAutoRecovered(t *testing.T, f *fullchainFixture, r fullchainRoute, accoun
 		len(f.mock.protocolCallsByKeyModel(key, model)) != before+1 {
 		t.Fatalf("business did not resume on %s after automatic recovery, status=%d", model, resp.Status)
 	}
-	if n := f.mock.challengeCount(key, ""); n != 1 {
-		t.Fatalf("expected one challenge on the original source, got %d", n)
+	if n := f.mock.challengeCount(key, model); n != 1 {
+		t.Fatalf("expected one challenge for %s, got %d", model, n)
 	}
 }

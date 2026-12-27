@@ -509,6 +509,10 @@ func (m *fullchainMockUpstream) serve(w http.ResponseWriter, r *http.Request) {
 		m.challenges = append(m.challenges, fullchainUpstreamCall{Key: key, Model: parsed.Model, Path: r.URL.Path, ProbeStream: parsed.Stream, Scenario: scenario, At: time.Now()})
 		m.mu.Unlock()
 		switch scenario {
+		case fullchainHoldSSEChallenge:
+			if parsed.Stream && !m.waitForRelease(r, key) {
+				return
+			}
 		case fullchainHoldScenario:
 			if !m.waitForRelease(r, key) {
 				return
