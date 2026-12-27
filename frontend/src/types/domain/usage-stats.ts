@@ -1,4 +1,5 @@
 import type { AccountCapabilityDomain } from '@/views/accounts/accountCapabilityDomains'
+import type { AccountModelHealthStatus } from './accounts'
 import type { AccountStatus, ProviderCode, ResourceAccessType } from './base'
 
 export interface AccountUsageSummary {
@@ -123,12 +124,12 @@ export type AiHealthHourStatus = 'success' | 'failure' | 'unknown'
 export interface AiHealthHourPoint {
   statHour: string
   status: AiHealthHourStatus
+  source?: AiHealthHourSource
 }
 
 export type AiHealthHourSource = 'health_check' | 'usage_success'
 
 export interface AiHealthHourDetail extends AiHealthHourPoint {
-  source?: AiHealthHourSource
   lastObservedAt?: string
   statusCode?: number
   errorCode?: string
@@ -140,6 +141,9 @@ export interface AiHealthAccountRow {
   name: string
   providerCode: ProviderCode
   status: AccountStatus
+  /** 仅模型视图返回，当前可用性与质量隔离彼此独立。 */
+  availabilityStatus?: AccountModelHealthStatus
+  qualityIsolated?: boolean
   /** 能力域（chat/embedding/rerank/video/audio/image）：行内类型标签，与 domain 筛选同源。 */
   capabilityDomain?: AccountCapabilityDomain
   /** 后台自动探测总开关（总开关设计 §9 健康页）：缺省视作开启。 */
@@ -161,6 +165,11 @@ export interface AiHealthListResult {
   hasMore: boolean
   page: number
   pageSize: number
+}
+
+export interface AiHealthModelOptionsResult {
+  items: string[]
+  hasMore: boolean
 }
 
 export interface UsageStatsOverview {

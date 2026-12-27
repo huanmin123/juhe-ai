@@ -17,10 +17,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { useTheme } from '@/theme'
 import type { AiHealthHourPoint } from '@/types/domain'
+import { healthSourceLabel } from './aiHealthSource'
 
 const { activeTheme, themeRevision } = useTheme()
 
-const props = defineProps<{ accountName: string; hours: AiHealthHourPoint[] }>()
+const props = defineProps<{ accountName: string; model?: string; hours: AiHealthHourPoint[] }>()
 const emit = defineEmits<{ select: [point: AiHealthHourPoint] }>()
 const containerRef = ref<HTMLElement>()
 const canvasRef = ref<HTMLCanvasElement>()
@@ -29,7 +30,7 @@ let resizeObserver: ResizeObserver | undefined
 
 const successCount = computed(() => props.hours.filter((hour) => hour.status === 'success').length)
 const failureCount = computed(() => props.hours.filter((hour) => hour.status === 'failure').length)
-const ariaLabel = computed(() => `${props.accountName} 健康状态：可用 ${successCount.value} 小时，不可用 ${failureCount.value} 小时，无记录 ${Math.max(0, props.hours.length - successCount.value - failureCount.value)} 小时`)
+const ariaLabel = computed(() => `${props.accountName} ${props.model || '账户汇总'} 健康状态：可用 ${successCount.value} 小时，不可用 ${failureCount.value} 小时，无记录 ${Math.max(0, props.hours.length - successCount.value - failureCount.value)} 小时`)
 
 function draw(): void {
   const canvas = canvasRef.value
@@ -59,6 +60,7 @@ function handlePointerMove(event: PointerEvent): void {
   const hour = pointAtClientX(event.clientX)
   if (!hour) return
   const details = [hour.statHour.replace('T', ' '), statusLabel(hour.status)]
+  if (hour.source) details.push(healthSourceLabel(hour.source, props.model))
   if (canvasRef.value) canvasRef.value.title = details.join(' · ')
 }
 
@@ -102,6 +104,7 @@ function statusLabel(status: AiHealthHourPoint['status']): string {
 }
 
 watch(() => props.hours, () => void nextTick(() => {
+  handlePointerLeave()
   draw()
   scrollToLatest()
 }), { deep: false })

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { createAiHealthRequestCoordinator } from '@/views/ai-health/aiHealthRequestCoordinator'
+import { healthSourceLabel } from '@/views/ai-health/aiHealthSource'
 
 const frontendRoot = resolve(import.meta.dirname, '../..')
 const repositoryRoot = resolve(frontendRoot, '../..')
@@ -51,10 +52,21 @@ assert.match(viewSource, /超过 90 天停止主动检查/, '悬浮说明必须�
 assert.match(viewSource, /最近 1 小时有真实请求成功或连通性检查成功时跳过本轮检查/, '悬浮说明必须说明最近成功跳过主动检查')
 assert.match(viewSource, /检查结果写入小时条带（成功绿色、失败红色）/, '悬浮说明必须解释连通性检查写入小时条带')
 assert.doesNotMatch(viewSource, /只记录模型独立检查结果|不写入小时条带|检查成功率/, '悬浮说明与指标不得保留旧口径')
-assert.match(viewSource, /<span>可用率<\/span>/, '账户卡片指标文案必须为可用率')
+assert.match(viewSource, /selectedModel \? '模型可用率' : '可用率'/, '账户卡片指标文案必须为可用率，选定模型必须标明模型口径')
 assert.match(viewSource, /if \(status === 'success'\) return '最近可用'/, '最近状态文案必须使用最近可用')
 assert.match(viewSource, /if \(status === 'success'\) return '可用'/, '详情状态文案必须使用可用')
-assert.match(viewSource, /function detailSourceLabel[\s\S]*source === 'usage_success'[\s\S]*'成功用量记录'/, '详情必须按来源展示成功用量记录')
+assert.match(viewSource, /healthSourceLabel\(selectedDetail\.point\.source, selectedDetail\.model\)/, '详情来源必须按所选模型区分')
+assert.equal(healthSourceLabel('usage_success'), '成功用量记录')
+assert.equal(healthSourceLabel('health_check'), '健康检查')
+assert.equal(healthSourceLabel('usage_success', 'B'), '真实请求成功')
+assert.equal(healthSourceLabel('health_check', 'B'), '模型验证')
+assert.equal(healthSourceLabel(undefined, 'B'), '-')
+assert.match(statusBarSource, /healthSourceLabel\(hour\.source, props\.model\)/, '条带必须显示该小时证据来源')
+assert.match(viewSource, /<ModelFilterSelect[\s\S]*@dropdown-visible-change="setModelsOpen"[\s\S]*@search="searchModels"/, '模型筛选按需加载并支持远程搜索')
+assert.match(viewSource, /model: selectedModel\.value \|\| undefined[\s\S]*requestSignature:[\s\S]*model: selectedModel\.value/, '模型名必须进入查询和去重签名')
+assert.match(viewSource, /function searchAccounts[\s\S]*closeDetail\(\)[\s\S]*accounts\.value = \[\][\s\S]*resetPagination\(\)[\s\S]*loadData\(\)/, '切换模型前必须关闭详情、清空旧条带并回到首页')
+assert.match(viewSource, /statHour: point\.statHour,\s*model,/, '小时详情必须携带当前模型')
+assert.match(viewSource, /account\.availabilityStatus[\s\S]*account\.qualityIsolated/, '当前可用性和质量隔离必须分开显示')
 assert.match(viewSource, /source === 'usage_success' \? '最近使用时间' : '检查时间'/, '详情时间标签必须区分最近使用时间与检查时间')
 assert.match(viewSource, /该小时既没有健康检查记录，也没有成功用量记录/, '无记录原因必须覆盖健康检查与成功用量记录')
 assert.match(viewSource, /\.ai-health-meta-notes\s*\{[^}]*width:\s*320px;[^}]*max-width:\s*calc\(100vw - 32px\);/, '悬浮说明必须与描述区保持一致的宽度限制')

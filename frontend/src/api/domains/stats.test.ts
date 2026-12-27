@@ -41,6 +41,27 @@ afterEach(() => {
   http.defaults.adapter = originalAdapter
 })
 
+describe.each([
+  ['/stats', statsApi, { systemAccountId: 'sa-1' }],
+  ['/my-stats', myStatsApi, {}]
+] as const)('%s 模型健康监控', (prefix, api, scope) => {
+  it('候选搜索、列表和单点详情分别携带模型参数并遵守账户范围', async () => {
+    const signal = new AbortController().signal
+    const model = 'vendor/Model-B'
+    const systemAccountId = 'sa-1'
+    const options = { items: [model], hasMore: true }
+    responseData = options
+    expect(await api.aiHealthModelOptions({ systemAccountId, keyword: 'Model' }, { signal })).toEqual(options)
+    await api.aiHealth({ systemAccountId, model, keyword: '账户', hours: 24 }, { signal })
+    await api.aiHealthHourDetail({ systemAccountId, model, accountId: 'a-1', statHour: 'h' }, { signal })
+    expect(requests).toEqual([
+      { method: 'GET', url: prefix + '/ai-health', params: { ...scope, modelOptions: 1, keyword: 'Model' }, signal },
+      { method: 'GET', url: prefix + '/ai-health', params: { ...scope, model, keyword: '账户', hours: 24 }, signal },
+      { method: 'GET', url: prefix + '/ai-health/hour-detail', params: { ...scope, model, accountId: 'a-1', statHour: 'h' }, signal }
+    ])
+  })
+})
+
 describe('statsApi 请求形状', () => {
   it('用量概览与窗口方法发出正确的 method 与 URL', async () => {
     await statsApi.usageWindow()

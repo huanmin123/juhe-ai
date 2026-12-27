@@ -7,6 +7,7 @@ import type {
   AiPerformanceBaseResult,
   AiPerformanceSeriesResult,
   AiHealthListResult,
+  AiHealthModelOptionsResult,
   AiHealthHourDetail,
   UsageStatsWindow,
   UsageStatsOverviewDailyTrendResult,
@@ -22,6 +23,7 @@ import type {
   AiPerformanceParams,
   AiPerformanceSeriesParams,
   AiHealthParams,
+  AiHealthModelOptionsParams,
   AiHealthHourDetailParams,
   UsageOverviewParams
 } from '../contracts'
@@ -43,6 +45,7 @@ export const statsApi = {
   aiPerformance: (params?: AiPerformanceParams) => unwrap<AiPerformanceBaseResult>(http.get('/stats/ai-performance', { params: aiPerformanceParams(params) })),
   aiPerformanceSeries: (params: AiPerformanceSeriesParams) => unwrap<AiPerformanceSeriesResult>(http.get('/stats/ai-performance/series', { params: aiPerformanceSeriesParams(params) })),
   aiHealth: (params?: AiHealthParams, options?: { signal?: AbortSignal }) => unwrap<AiHealthListResult>(http.get('/stats/ai-health', { params, signal: options?.signal })),
+  aiHealthModelOptions: (params?: AiHealthModelOptionsParams, options?: { signal?: AbortSignal }) => unwrap<AiHealthModelOptionsResult>(http.get('/stats/ai-health', { params: { ...params, modelOptions: 1 }, signal: options?.signal })),
   aiHealthHourDetail: (params: AiHealthHourDetailParams, options?: { signal?: AbortSignal }) => unwrap<AiHealthHourDetail>(http.get('/stats/ai-health/hour-detail', { params, signal: options?.signal }))
 }
 
@@ -61,5 +64,6 @@ export const myStatsApi = {
   aiPerformance: (params?: AiPerformanceParams) => unwrap<AiPerformanceBaseResult>(http.get('/my-stats/ai-performance', { params: aiPerformanceParams(params, false) })),
   aiPerformanceSeries: (params: AiPerformanceSeriesParams) => unwrap<AiPerformanceSeriesResult>(http.get('/my-stats/ai-performance/series', { params: aiPerformanceSeriesParams(params, false) })),
   aiHealth: (params?: AiHealthParams, options?: { signal?: AbortSignal }) => unwrap<AiHealthListResult>(http.get('/my-stats/ai-health', { params: stripSystemAccountParam(params), signal: options?.signal })),
+  aiHealthModelOptions: (params?: AiHealthModelOptionsParams, options?: { signal?: AbortSignal }) => unwrap<AiHealthModelOptionsResult>(http.get('/my-stats/ai-health', { params: { ...stripSystemAccountParam(params), modelOptions: 1 }, signal: options?.signal })),
   aiHealthHourDetail: (params: AiHealthHourDetailParams, options?: { signal?: AbortSignal }) => unwrap<AiHealthHourDetail>(http.get('/my-stats/ai-health/hour-detail', { params: stripSystemAccountParam(params), signal: options?.signal }))
 }

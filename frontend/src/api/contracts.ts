@@ -138,6 +138,7 @@ export interface AiPerformanceSeriesParams extends AiPerformanceParams {
 export interface AiHealthParams extends ListParams {
   hours?: number
   keyword?: string
+  model?: string
   page?: number
   pageSize?: number
   // 读通道：按能力域过滤健康列表（缺省=不过滤，前端 'all' 哨兵不下发）。
@@ -147,6 +148,11 @@ export interface AiHealthParams extends ListParams {
 export interface AiHealthHourDetailParams extends ListParams {
   accountId: string
   statHour: string
+  model?: string
+}
+
+export interface AiHealthModelOptionsParams extends ListParams {
+  keyword?: string
 }
 
 export interface AiPerformanceAccountOptionsParams extends ListParams {
