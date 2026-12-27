@@ -31,11 +31,12 @@ func TestMMAC01CreateAndFirstUseDoNotProbe(t *testing.T) {
 			extra: map[string]any{
 				"supportedModels":        acceptanceExactModels(modelA, modelB, modelC),
 				"healthCheckModel":       modelA,
-				"backgroundProbeEnabled": false,
+				"backgroundProbeEnabled": true,
 			},
 		}},
 	}}, nil, nil)
 
+	f.patchAccount(route.accountIDs[0], map[string]any{"name": "MMAC01-save"})
 	for _, model := range []string{modelA, modelB, modelC} {
 		if got := len(f.mock.protocolCallsByKeyModel(upstreamKey, model)); got != 0 {
 			t.Fatalf("account creation dispatched %s %d times", model, got)
@@ -61,6 +62,9 @@ func TestMMAC01CreateAndFirstUseDoNotProbe(t *testing.T) {
 			mmAC42PathStatus(health, modelC, "chat_json") == "normal"
 	})
 
+	if calls := f.mock.challengeCount(upstreamKey, ""); calls != 0 {
+		t.Fatalf("unexpected probe calls=%d", calls)
+	}
 	snapshot := f.accountSnapshot(route.accountIDs[0])
 	if status := str(snapshot["status"]); status != "active" {
 		t.Fatalf("first-use request changed account status to %q", status)

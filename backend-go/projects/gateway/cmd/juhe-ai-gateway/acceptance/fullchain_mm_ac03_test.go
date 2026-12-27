@@ -68,6 +68,9 @@ func TestMMAC03UnknownModelsDoNotTriggerBatchProbe(t *testing.T) {
 	if totalProtocolCalls != 64 {
 		t.Fatalf("total protocol upstream calls=%d, want 64 without batch probes", totalProtocolCalls)
 	}
+	if calls := f.mock.challengeCount(upstreamKey, ""); calls != 0 {
+		t.Fatalf("unexpected probe calls=%d", calls)
+	}
 	snapshot := f.accountSnapshot(route.accountIDs[0])
 	if status := str(snapshot["status"]); status != "active" {
 		t.Fatalf("on-demand unknown model requests changed account status to %q", status)

@@ -45,6 +45,7 @@ func TestMMAC02FirstUseForegroundLimit(t *testing.T) {
 		}},
 	}}, nil, nil)
 	f.mock.setDefault(upstreamKey, fullchainHoldScenario)
+	defer f.mock.releaseHold(upstreamKey)
 
 	responses := make(chan fullchainChatResponse, len(models))
 	for index, model := range models {
@@ -83,6 +84,9 @@ func TestMMAC02FirstUseForegroundLimit(t *testing.T) {
 		t.Fatalf("completed first-use upstream calls=%d, want 5", got)
 	}
 
+	if calls := f.mock.challengeCount(upstreamKey, ""); calls != 0 {
+		t.Fatalf("unexpected probe calls=%d", calls)
+	}
 	snapshot := f.accountSnapshot(route.accountIDs[0])
 	if status := str(snapshot["status"]); status != "active" {
 		t.Fatalf("foreground limit scenario changed account status to %q", status)
