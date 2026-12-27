@@ -82,19 +82,20 @@ type v1LastAttemptAccount struct {
 // visited-group markers of resolveRouteAction (routeActionVisitedGroupIds) and
 // switchToFallbackGroup (enteredRouteGroupIds), and the fallback hop counter.
 type v1DispatchLoop struct {
-	c                 *gatewayChain
-	req               *gatewaypreauth.GatewayRequest
-	res               *gatewaypreauth.TrackingWriter
-	auditCapture      gatewaypreauth.AuditCaptureContext
-	requestSnapshot   gatewaypreauth.UsageRequestSnapshot
-	budgets           requestBudgets
-	foregroundBusy    gatewaydispatch.ForegroundBusyWindow
-	modelDemand       *chainDemandRound
-	emergencyUsed     bool
-	serverRetryBudget *gatewaypreauth.ServerRetryBudget
-	startedAt         int64
-	endpoint          string
-	traceID           string
+	c                   *gatewayChain
+	req                 *gatewaypreauth.GatewayRequest
+	res                 *gatewaypreauth.TrackingWriter
+	auditCapture        gatewaypreauth.AuditCaptureContext
+	requestSnapshot     gatewaypreauth.UsageRequestSnapshot
+	budgets             requestBudgets
+	foregroundBusy      gatewaydispatch.ForegroundBusyWindow
+	modelDemand         *chainDemandRound
+	emergencyUsed       bool
+	emergencyAccountIDs map[string]bool
+	serverRetryBudget   *gatewaypreauth.ServerRetryBudget
+	startedAt           int64
+	endpoint            string
+	traceID             string
 	// lastAttemptAccount 由引擎 OnUpstreamAttemptStarted 回调刷新（T235）：
 	// 请求级失败 usage 行据此补齐账号归属，避免真实调用过上游的失败被前端
 	// 显示为「未分配账号」。只在请求 goroutine 内同步读写（引擎在调度调用
@@ -299,15 +300,18 @@ func (l *v1DispatchLoop) rememberFamilyLock(coordination *gatewaydispatch.Reques
 
 // 已锁族时只把仍可尝试的同族账户交给引擎，并按同一范围判断是否耗尽。
 func (l *v1DispatchLoop) remainingDispatchAccounts() []gatewaydispatch.AccountCandidate {
-	if l.familyLockFamilyID == "" {
+	if l.familyLockFamilyID == "" && l.emergencyAccountIDs == nil {
 		return streamRetryDispatchAccounts(l.current.Accounts, l.streamRetryExcludedAccounts)
 	}
 	var remaining []gatewaydispatch.AccountCandidate
 	for i := range l.current.Accounts {
 		account := &l.current.Accounts[i]
-		if _, excluded := l.streamRetryExcludedAccounts[account.ID]; !excluded && account.FamilyID == l.familyLockFamilyID {
-			remaining = append(remaining, *account)
+		if _, excluded := l.streamRetryExcludedAccounts[account.ID]; excluded ||
+			(l.familyLockFamilyID != "" && account.FamilyID != l.familyLockFamilyID) ||
+			(l.emergencyAccountIDs != nil && !l.emergencyAccountIDs[account.ID]) {
+			continue
 		}
+		remaining = append(remaining, *account)
 	}
 	return remaining
 }
@@ -2442,6 +2446,7 @@ func (l *v1DispatchLoop) switchToFallbackGroupWithClassification(ctx context.Con
 	// 同来源的传输失败证据在切换点丢失。
 	l.transferClientIPAccountAvoidancePending(l.current, next)
 	l.current = next
+	l.emergencyAccountIDs = nil
 	l.seedPreflightTargetOutcomes()
 	// Node 652-657: a switched fallback resets the per-group stream server-
 	// retry bookkeeping (streamServerRetryExcludedAccountIds /

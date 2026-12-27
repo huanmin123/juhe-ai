@@ -264,5 +264,15 @@ func (l *v1DispatchLoop) tryModelEmergency(ctx context.Context, failure *gateway
 		slog.Warn("模型应急恢复复核失败", "groupId", req.GroupID, "error", err)
 		return false
 	}
-	return len(req.Healthy) > 0 && ctx.Err() == nil && time.Now().Before(req.WaitUntil) && !l.modelWaitDeadline(ctx).IsZero()
+	if len(req.Healthy) == 0 || ctx.Err() != nil || !time.Now().Before(req.WaitUntil) || l.modelWaitDeadline(ctx).IsZero() {
+		return false
+	}
+	// Only the revalidated subset may re-enter dispatch. A simultaneous
+	// recovery of another path must not reopen an expired grant or a prior
+	// exclusion from the original preflight snapshot.
+	l.emergencyAccountIDs = make(map[string]bool, len(req.Healthy))
+	for _, candidate := range req.Healthy {
+		l.emergencyAccountIDs[candidate.AccountID] = true
+	}
+	return true
 }

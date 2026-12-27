@@ -198,6 +198,14 @@ func testDemandEmergency(t *testing.T, r *chainDemandRound, recorder *demandReco
 	if !loop.tryModelEmergency(t.Context(), failure) || loop.tryModelEmergency(t.Context(), failure) {
 		t.Fatal("expected one redispatch after fresh evidence")
 	}
+	loop.current.Accounts = []gatewaydispatch.AccountCandidate{{ID: "another"}, {ID: "instance"}}
+	if got := loop.dispatchAccountsForRound(); len(got) != 1 || got[0].ID != "instance" {
+		t.Fatal("wake signal expanded the eligible candidate set")
+	}
+	loop.streamRetryExcludedAccounts = map[string]struct{}{"instance": {}}
+	if got := loop.dispatchAccountsForRound(); len(got) != 0 {
+		t.Fatal("wake signal restored an excluded candidate")
+	}
 	got := recorder.requests[len(recorder.requests)-1]
 	if !got.Emergency || got.WaitUntil.IsZero() || time.Until(got.WaitUntil) > 8*time.Second {
 		t.Fatalf("unexpected wait %+v", got)
