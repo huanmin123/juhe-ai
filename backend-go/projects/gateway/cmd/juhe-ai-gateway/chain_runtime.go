@@ -92,6 +92,8 @@ type chainRuntimeServices struct {
 	// runtimeStateDriver === 'redis'); shared with the aipublic penalty-window
 	// limiter so both limiter families sit in one Redis keyspace.
 	StateClient redis.UniversalClient
+	// 显式验证在账户短事务内查租约，复用遵守请求截止时间的状态客户端。
+	RecoveryLeaseClient redis.UniversalClient
 	// RealtimeTokens is the M5b realtime ephemeral token service (Realtime
 	// design §4): built over the same runtime-state client; nil when the state
 	// driver is not redis — the client_secrets endpoint degrades explicitly
@@ -300,6 +302,7 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 		return nil, fmt.Errorf("create oauth state redis client: %w", oauthStateErr)
 	}
 	services.closeFuncs = append(services.closeFuncs, func() { _ = oauthStateClient.Close() })
+	services.RecoveryLeaseClient = oauthStateClient
 	// 运行态版本键空间沿用历史 oauth 域（jobs 写端同域）：域名为兼容事实，
 	// 不代表 OAuth 账户能力仍在。
 	stateVersionStore, oauthStateErr := crossprocessstate.NewRedis(oauthStateClient, rediscfg.DomainNamespace(cfg.RedisNamespace, rediscfg.DomainOAuth))

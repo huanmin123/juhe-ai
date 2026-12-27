@@ -16,8 +16,10 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/manualtest"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/manualtestrepo"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/proberepo"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 	sharedupstreamhttp "github.com/huanminabc/juhe-ai/backend-go-platform/upstreamhttp"
+	"github.com/redis/go-redis/v9"
 )
 
 // gatewayAccountTestExecutor 是手动账号测试执行链的进程内装配（去跨进程战役：
@@ -68,7 +70,30 @@ func loadGatewayProbeConcurrency(getenv func(string) string) (int, error) {
 
 // gatewayAccountTestDispatch 是 accounts.TestDispatchEffects 的进程内适配器。
 type gatewayAccountTestDispatch struct {
-	queue *accounttest.ManualTestQueue
+	queue       *accounttest.ManualTestQueue
+	leaseClient redis.UniversalClient
+	namespace   string
+}
+
+// ModelRecoveryActive reads the jobs-owned lease, which also exists when the
+// first automatic verification has not produced a PostgreSQL fact yet.
+func (d *gatewayAccountTestDispatch) ModelRecoveryActive(ctx context.Context, id string, dispatch int64, p accounts.ModelActivityPath) (bool, error) {
+	if d.leaseClient == nil {
+		return false, fmt.Errorf("模型验证租约服务不可用")
+	}
+	keys, err := gatewayaccounteffects.NewKeyModelRedisKeys(rediscfg.DomainNamespace(d.namespace, rediscfg.DomainKeyModel))
+	if err != nil {
+		return false, err
+	}
+	hash, err := gatewayaccounteffects.CapabilityHash(gatewayaccounteffects.CapabilityKey{
+		CredentialSourceAccountID: id, ClientModel: p.Model, ClientEndpointFamily: p.Family,
+		FinalUpstreamModel: p.Upstream, UpstreamEndpointMode: p.Mode, DispatchRevision: dispatch,
+	})
+	if err != nil {
+		return false, err
+	}
+	n, err := d.leaseClient.Exists(ctx, keys.RecoveryLease(hash)).Result()
+	return n > 0, err
 }
 
 // DispatchAccountTestTasks 逐任务本地入队。ctx 参数只满足端口签名；入队是
@@ -215,6 +240,10 @@ func wireInProcessAccountTestDispatch(composed *composition, cfg runtimeConfig, 
 		queue.Stop(stopCtx)
 	})
 
-	accountStore.SetTestDispatchEffects(&gatewayAccountTestDispatch{queue: queue})
+	dispatch := &gatewayAccountTestDispatch{queue: queue, namespace: cfg.RedisNamespace}
+	if composed.chainServices != nil {
+		dispatch.leaseClient = composed.chainServices.RecoveryLeaseClient
+	}
+	accountStore.SetTestDispatchEffects(dispatch)
 	return nil
 }
