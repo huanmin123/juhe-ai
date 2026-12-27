@@ -132,11 +132,15 @@ func TestT918DefinitiveOutcomeResetsUnknownCounter(t *testing.T) {
 		t.Fatalf("Acquire status=%s", status)
 	}
 	next, settlement = Settle(acquired, RecoveryResult{Generation: acquired.Generation, DispatchRevision: acquired.DispatchRevision, LeaseID: "lease-success", Outcome: CompleteSuccess, ObservedAt: now})
-	if settlement != Applied || next.ConsecutiveUnknownCount != 0 || next.Phase != Recovering {
+	if settlement != Applied || next.ConsecutiveUnknownCount != 0 || next.Phase != Closed {
 		t.Fatalf("complete_success 未清零计数: %#v", next)
 	}
 	// 计数从 0 重新累积：再 11 次 unknown 不终结，第 12 次才终结。
-	state = t918DriveUnknown(t, next, UnknownAttemptsBeforeClose-1, now)
+	state, err = NewOpen(key(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state = t918DriveUnknown(t, state, UnknownAttemptsBeforeClose-1, now)
 	if state.Phase == Closed {
 		t.Fatalf("计数未在成功证据后重新归零，提前终结: %#v", state)
 	}
@@ -305,7 +309,7 @@ func TestT918ProbeInputDiscoveryResetsUnknownCounter(t *testing.T) {
 	if settlement != Applied {
 		t.Fatalf("Settle status=%s", settlement)
 	}
-	if next.ConsecutiveUnknownCount != 0 || next.Phase != Recovering {
+	if next.ConsecutiveUnknownCount != 0 || next.Phase != Closed {
 		t.Fatalf("找到输入后计数必须清零: %#v", next)
 	}
 }

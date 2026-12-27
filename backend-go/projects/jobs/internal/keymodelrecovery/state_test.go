@@ -9,43 +9,63 @@ func key() CapabilityKey {
 	return CapabilityKey{CredentialSourceAccountID: "source-a", ClientModel: "B", ClientEndpointFamily: "chat", FinalUpstreamModel: "b-upstream", UpstreamEndpointMode: "chat_json", DispatchRevision: 9}
 }
 
-func TestStateLifecycleAndRecoveryGap(t *testing.T) {
+func TestStateRecoveryEndsOnFirstSuccessOrFourFailures(t *testing.T) {
 	now := time.Unix(1_000, 0).UTC()
 	state, err := NewOpen(key(), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := now.Add(5 * time.Second); !state.RetryAt.Equal(want) {
-		t.Fatalf("first open retry=%s want %s", state.RetryAt, want)
+	for i, backoff := range []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute} {
+		if state.Phase != Open || state.BackoffAttempt != i+1 || !state.RetryAt.Equal(now.Add(backoff)) {
+			t.Fatalf("attempt %d: %#v", i+1, state)
+		}
+		now = state.RetryAt
+		acquired, status := Acquire(state, 1, 9, "lease", now)
+		if status != Applied {
+			t.Fatal(status)
+		}
+		result := RecoveryResult{Generation: 1, DispatchRevision: 9, LeaseID: "lease", Outcome: CompleteSuccess, ObservedAt: now}
+		closed, status := Settle(acquired, result)
+		if status != Applied || closed.Phase != Closed || closed.LastOutcome != CompleteSuccess || closed.Lease != nil || !closed.RetryAt.IsZero() {
+			t.Fatalf("success %d: %#v", i+1, closed)
+		}
+		result.Outcome = UpstreamNotComplete
+		state, status = Settle(acquired, result)
+		if status != Applied {
+			t.Fatal(status)
+		}
 	}
-	if got := []time.Duration{Backoff(1), Backoff(2), Backoff(3), Backoff(4)}; got[0] != 5*time.Second || got[1] != 15*time.Second || got[2] != time.Minute || got[3] != 5*time.Minute {
-		t.Fatalf("backoff=%v", got)
+	if state.Phase != Dormant || !state.RetryAt.IsZero() || state.Lease != nil || state.LastOutcome != UpstreamNotComplete {
+		t.Fatalf("exhausted: %#v", state)
 	}
-	now = state.RetryAt
-	state, _ = Acquire(state, 1, 9, "lease-1", now)
-	state, _ = Settle(state, RecoveryResult{Generation: 1, DispatchRevision: 9, LeaseID: "lease-1", Outcome: CompleteSuccess, ObservedAt: now})
-	if state.Phase != Recovering || state.RecoverySuccessCount != 1 {
-		t.Fatalf("first success=%#v", state)
-	}
-	first := state.LastRecoverySuccessAt
-	// Queueing does not mutate success evidence.
-	now = now.Add(90 * time.Second)
-	if state.RecoverySuccessCount != 1 || !state.LastRecoverySuccessAt.Equal(first) {
-		t.Fatal("queue delay reset recovery evidence")
-	}
-	state, _ = Acquire(state, 1, 9, "lease-2", now)
-	state, _ = Settle(state, RecoveryResult{Generation: 1, DispatchRevision: 9, LeaseID: "lease-2", Outcome: CompleteSuccess, ObservedAt: now})
-	if state.RecoverySuccessCount != 2 {
-		t.Fatalf("within max gap count=%d", state.RecoverySuccessCount)
-	}
-	now = now.Add(RecoverySuccessMaxGap + time.Nanosecond)
-	state, _ = Acquire(state, 1, 9, "lease-3", now)
-	state, _ = Settle(state, RecoveryResult{Generation: 1, DispatchRevision: 9, LeaseID: "lease-3", Outcome: CompleteSuccess, ObservedAt: now})
-	if state.Phase != Recovering || state.RecoverySuccessCount != 1 {
-		t.Fatalf("long gap must restart sequence: %#v", state)
+	if _, status := Acquire(state, 1, 9, "other", now.Add(24*time.Hour)); status != NotDue {
+		t.Fatal(status)
 	}
 	if _, status := Settle(state, RecoveryResult{Generation: 0, DispatchRevision: 9, LeaseID: "old", Outcome: UpstreamNotComplete, ObservedAt: now}); status != Stale {
 		t.Fatalf("late result status=%s", status)
+	}
+}
+
+func TestUnsentRecoveryPreservesEvidence(t *testing.T) {
+	now := time.Unix(1_000, 0).UTC()
+	state, err := NewOpen(key(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.BackoffAttempt, state.ConsecutiveUnknownCount, state.LastOutcome = 4, 11, Unknown
+	acquired, status := Acquire(state, 1, 9, "lease", state.RetryAt)
+	if status != Applied {
+		t.Fatal(status)
+	}
+	result := RecoveryResult{Generation: 1, DispatchRevision: 9, LeaseID: "lease", Outcome: Deferred, ObservedAt: state.RetryAt}
+	next, status := Settle(acquired, result)
+	if status != Applied || next.Lease != nil || next.Phase != Open || next.BackoffAttempt != 4 || next.ConsecutiveUnknownCount != 11 || next.LastOutcome != Unknown || !next.LastObservedAt.Equal(now) || !next.RetryAt.Equal(result.ObservedAt.Add(ScanInterval)) {
+		t.Fatalf("deferred: %#v", next)
+	}
+	result.Outcome = Obsolete
+	next, status = Settle(acquired, result)
+	if status != Applied || next.Lease != nil || next.Phase != Closed || next.ClosedReason != string(Obsolete) || next.LastOutcome != Unknown || !next.LastObservedAt.Equal(now) || !next.RetryAt.IsZero() {
+		t.Fatalf("obsolete: %#v", next)
 	}
 }
 
@@ -107,5 +127,35 @@ func TestCapabilityIsolation(t *testing.T) {
 	c, _ := Hash(CapabilityKey{CredentialSourceAccountID: "source-a", ClientModel: "C", ClientEndpointFamily: "chat", FinalUpstreamModel: "c-upstream", UpstreamEndpointMode: "chat_json", DispatchRevision: 9})
 	if a == b || a == c {
 		t.Fatalf("capability keys collided: %s %s %s", a, b, c)
+	}
+}
+
+func TestImageRecoveryKeepsLegacyThresholdAndSourceSlots(t *testing.T) {
+	input := key()
+	input.UpstreamEndpointMode, input.ClientEndpointFamily = "images_json", "images"
+	state, err := NewOpen(input, time.Unix(1000, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := Due{State: state, SourceID: input.CredentialSourceAccountID}
+	if got := SelectDue([]Due{item, item, item}, nil, state.RetryAt); len(got) != 2 {
+		t.Fatalf("image source limit: %d", len(got))
+	}
+	for i := 1; i <= 3; i++ {
+		now := state.RetryAt
+		acquired, status := Acquire(state, 1, 9, "image", now)
+		if status != Applied {
+			t.Fatal(status)
+		}
+		state, status = Settle(acquired, RecoveryResult{Generation: 1, DispatchRevision: 9, LeaseID: "image", Outcome: CompleteSuccess, ObservedAt: now})
+		if status != Applied {
+			t.Fatal(status)
+		}
+		if i < 3 && (state.Phase != Recovering || state.RecoverySuccessCount != i || !state.RetryAt.Equal(now.Add(10*time.Second))) {
+			t.Fatalf("image recovery %d: %#v", i, state)
+		}
+	}
+	if state.Phase != Closed {
+		t.Fatalf("third image confirmation: %#v", state)
 	}
 }

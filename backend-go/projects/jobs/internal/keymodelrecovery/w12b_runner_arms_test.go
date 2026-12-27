@@ -379,7 +379,7 @@ func TestW12bStateAndHelperArms(t *testing.T) {
 		t.Fatalf("READY 候选应按 RetryAt 升序: %#v", ordered)
 	}
 
-	// SelectDue 单来源上限臂：第三个同源候选因 source limit 被跳过。
+	// SelectDue 单来源上限臂：第二、三个同源候选因 source limit 被跳过。
 	third := w12bDueCandidate(t, now)
 	items := []Due{
 		{State: early, SourceID: early.CredentialSourceAccountID},
@@ -387,7 +387,7 @@ func TestW12bStateAndHelperArms(t *testing.T) {
 		{State: third, SourceID: third.CredentialSourceAccountID},
 	}
 	selected := SelectDue(items, nil, now.Add(time.Minute))
-	if len(selected) != 2 {
+	if len(selected) != 1 {
 		t.Fatalf("同源候选应受 source limit 限制: %d", len(selected))
 	}
 

@@ -66,28 +66,12 @@ func TestNodeRedisRecoveryInteropFixture(t *testing.T) {
 		return CompleteSuccess
 	}
 
-	for expectedSuccesses := 1; expectedSuccesses <= RecoverySuccessThreshold; expectedSuccesses++ {
-		if err := runner.RunCycle(ctx); err != nil {
-			t.Fatalf("recovery cycle %d: %v", expectedSuccesses, err)
-		}
-		state := waitForInteropState(t, ctx, store, hash, expectedSuccesses)
-		if expectedSuccesses == RecoverySuccessThreshold {
-			if state.Phase != Closed {
-				t.Fatalf("第 %d 次恢复后 phase=%s, want CLOSED", expectedSuccesses, state.Phase)
-			}
-			return
-		}
-		if state.Phase != Recovering || state.RecoverySuccessCount != expectedSuccesses || state.LastRecoverySuccessAt.IsZero() {
-			t.Fatalf("第 %d 次恢复 state=%#v", expectedSuccesses, state)
-		}
-		wait := time.Until(state.RetryAt) + 100*time.Millisecond
-		if wait > 0 {
-			select {
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			case <-time.After(wait):
-			}
-		}
+	if err := runner.RunCycle(ctx); err != nil {
+		t.Fatalf("recovery cycle: %v", err)
+	}
+	state := waitForInteropState(t, ctx, store, hash)
+	if state.Phase != Closed || state.LastOutcome != CompleteSuccess {
+		t.Fatalf("一次完整恢复后应关闭: %#v", state)
 	}
 }
 
@@ -97,7 +81,7 @@ func (l redisInteropLoader) LoadAccount(context.Context, string) ([]exactkeyprob
 	return []exactkeyprobe.Input{l.input}, nil
 }
 
-func waitForInteropState(t *testing.T, ctx context.Context, store *RedisStore, hash string, expectedSuccesses int) State {
+func waitForInteropState(t *testing.T, ctx context.Context, store *RedisStore, hash string) State {
 	t.Helper()
 	for {
 		raw, err := store.client.Get(ctx, store.keys.State(hash)).Bytes()
@@ -106,7 +90,7 @@ func waitForInteropState(t *testing.T, ctx context.Context, store *RedisStore, h
 			if err := json.Unmarshal(raw, &state); err != nil {
 				t.Fatalf("读取 interop state: %v", err)
 			}
-			if state.RecoverySuccessCount >= expectedSuccesses || state.Phase == Closed {
+			if state.Phase == Closed {
 				return state
 			}
 		} else {
@@ -114,7 +98,7 @@ func waitForInteropState(t *testing.T, ctx context.Context, store *RedisStore, h
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("等待第 %d 次 interop 恢复超时: %v", expectedSuccesses, ctx.Err())
+			t.Fatalf("等待 interop 恢复超时: %v", ctx.Err())
 		case <-time.After(25 * time.Millisecond):
 		}
 	}

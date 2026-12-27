@@ -76,7 +76,7 @@ func TestB3H23HalfOpenExpiredLeaseTakeover(t *testing.T) {
 		Generation: taken.Generation, DispatchRevision: taken.DispatchRevision,
 		LeaseID: "lease-new", Outcome: CompleteSuccess, ObservedAt: expiredNow,
 	})
-	if settlement != Applied || next.Phase != Recovering || next.RecoverySuccessCount != 1 {
+	if settlement != Applied || next.Phase != Closed || next.RecoverySuccessCount != 0 {
 		t.Fatalf("新 owner 结算: %s %#v", settlement, next)
 	}
 	// 旧 owner 的 Commit 因 lease 不匹配被 Redis 拒绝。

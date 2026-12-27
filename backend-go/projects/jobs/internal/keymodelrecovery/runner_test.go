@@ -70,7 +70,7 @@ func TestRunnerKeepsRecoveryWritesOutOfAccountHealth(t *testing.T) {
 		store.mu.Lock()
 		committed := store.committed
 		store.mu.Unlock()
-		if committed.Phase == Recovering && committed.RecoverySuccessCount == 1 {
+		if committed.Phase == Closed && committed.RecoverySuccessCount == 0 && committed.LastOutcome == CompleteSuccess {
 			break
 		}
 		if time.Now().After(deadline) {

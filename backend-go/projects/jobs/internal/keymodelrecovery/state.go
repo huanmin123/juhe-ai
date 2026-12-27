@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 )
 
 const (
@@ -22,9 +24,10 @@ const (
 	RecoveryProbeInterval     = 10 * time.Second
 	RecoverySuccessThreshold  = 3
 	ContinuationGlobalReserve = 8
-	ContinuationSourceReserve = 1
 	RecoveryGlobalLimit       = 32
 	RecoverySourceLimit       = 2
+	ChatRecoverySourceLimit   = 1
+	ContinuationSourceReserve = 1
 	// UnknownAttemptsBeforeClose 是连续 unknown 探针结果的终结阈值（T91-8 /
 	// B3-H24）：探针输入（账户 / 调度 revision）持续取不到匹配候选时永远
 	// 返回 unknown，状态机会以 10s 节奏无限重试并常驻 due 集合。连续 12 次
@@ -42,7 +45,8 @@ const (
 	Closed     Phase = "CLOSED"
 	Open       Phase = "OPEN"
 	HalfOpen   Phase = "HALF_OPEN"
-	Recovering Phase = "RECOVERING"
+	Recovering Phase = "RECOVERING" // 非对话三次确认及存量对话恢复的接管入口。
+	Dormant    Phase = "DORMANT"    // 已耗尽四档，不再加入 due，PG 隔离保留。
 )
 
 type Outcome string
@@ -51,6 +55,8 @@ const (
 	CompleteSuccess     Outcome = "complete_success"
 	UpstreamNotComplete Outcome = "upstream_not_complete"
 	Unknown             Outcome = "unknown"
+	Deferred            Outcome = "deferred" // 容量不足等未出站情况，不消耗失败或 unknown 预算。
+	Obsolete            Outcome = "obsolete" // 配置已失效或当前路径已解封，不构造成功证据。
 )
 
 // 账户多 key 退役（2026-12-10）：CapabilityKey 移除 KeyFingerprint——
@@ -85,8 +91,7 @@ type State struct {
 	// unknown 结论清零；达到 UnknownAttemptsBeforeClose 时状态转 CLOSED。旧
 	// state JSON 没有该字段时解码为 0（兼容）。
 	ConsecutiveUnknownCount int `json:"consecutiveUnknownCount,omitempty"`
-	// ClosedReason 是状态转 CLOSED 的原因（当前仅
-	// ClosedReasonCapabilityNotFound）；恢复成功关闭时为空。
+	// ClosedReason 区分旧配置和连续 unknown 终止，恢复成功关闭时为空。
 	ClosedReason string `json:"closedReason,omitempty"`
 }
 
@@ -170,6 +175,11 @@ type RecoveryResult struct {
 	ObservedAt       time.Time
 }
 
+// IsChatRecovery 仅覆盖真实对话生成形态，其余能力沿用原有恢复规则。
+func IsChatRecovery(mode string) bool {
+	return capabilitydomain.IsModelTestEndpointMode(mode)
+}
+
 func Backoff(attempt int) time.Duration {
 	switch {
 	case attempt <= 1:
@@ -235,7 +245,7 @@ func NewOpen(key CapabilityKey, observedAt time.Time) (State, error) {
 // 新 lease ID 作为新 fence（generation/dispatchRevision 不变），旧 owner 的
 // Settle/Commit 因 lease 不匹配而失效。
 //
-// CLOSED（恢复成功关闭，或 T91-8 连续 unknown 终结）不在可领取状态内：恢复
+// DORMANT 不进入普通重试。CLOSED（成功、过时或连续 unknown）同样不可领取：恢复
 // runner 不再复活它；同一 capability 重新出现时由网关写侧按现有状态机以
 // generation+1 重建新 OPEN 记录（gateway key_model RuntimeStore 的
 // recordFailure 在 current.phase == CLOSED 时递增 generation 并重建）。
@@ -283,6 +293,20 @@ func Settle(state State, result RecoveryResult) (State, MutationStatus) {
 		return state, Stale
 	}
 	state.Lease = nil
+	switch result.Outcome {
+	case Deferred:
+		// 避免抢不到业务名额的路径一直挤在最早的到期时间。
+		state.Phase = Open
+		if state.RecoverySuccessCount > 0 {
+			state.Phase = Recovering
+		}
+		state.RetryAt = result.ObservedAt.Add(ScanInterval)
+		return state, Applied
+	case Obsolete:
+		state.Phase, state.ClosedReason, state.RetryAt = Closed, string(Obsolete), time.Time{}
+		state.RecoverySuccessCount, state.LastRecoverySuccessAt = 0, time.Time{}
+		return state, Applied
+	}
 	state.LastObservedAt, state.LastOutcome = result.ObservedAt, result.Outcome
 	switch result.Outcome {
 	case Unknown:
@@ -310,6 +334,10 @@ func Settle(state State, result RecoveryResult) (State, MutationStatus) {
 		state.ConsecutiveUnknownCount = 0
 		state.ClosedReason = ""
 		state.Phase, state.RecoverySuccessCount, state.LastRecoverySuccessAt = Open, 0, time.Time{}
+		if state.BackoffAttempt >= 4 && IsChatRecovery(state.UpstreamEndpointMode) {
+			state.Phase, state.RetryAt = Dormant, time.Time{}
+			break
+		}
 		if state.BackoffAttempt < 4 {
 			state.BackoffAttempt++
 		}
@@ -321,7 +349,8 @@ func Settle(state State, result RecoveryResult) (State, MutationStatus) {
 		if !state.LastRecoverySuccessAt.IsZero() && result.ObservedAt.Sub(state.LastRecoverySuccessAt) > RecoverySuccessMaxGap {
 			count = 1
 		}
-		if count >= RecoverySuccessThreshold {
+		// 真实对话一次完整成功即恢复，含旧 RECOVERING 接管。
+		if IsChatRecovery(state.UpstreamEndpointMode) || count >= RecoverySuccessThreshold {
 			state.Phase, state.BackoffAttempt, state.RecoverySuccessCount, state.LastRecoverySuccessAt, state.RetryAt = Closed, 0, 0, time.Time{}, time.Time{}
 		} else {
 			state.Phase, state.RecoverySuccessCount, state.LastRecoverySuccessAt, state.RetryAt = Recovering, count, result.ObservedAt, result.ObservedAt.Add(RecoveryProbeInterval)
@@ -361,8 +390,17 @@ func PrioritizeDue(items []Due, now time.Time) []Due {
 	return ready
 }
 
-// SelectDue applies the fixed 32/2 limits and their 8/1 continuation reserve.
-// An OPEN probe may borrow only while no due continuation is waiting.
+func sourceLimit(state State, continuationWaiting bool) int {
+	if IsChatRecovery(state.UpstreamEndpointMode) {
+		return ChatRecoverySourceLimit
+	}
+	if state.Phase == Open && continuationWaiting {
+		return RecoverySourceLimit - ContinuationSourceReserve
+	}
+	return RecoverySourceLimit
+}
+
+// SelectDue 对话同源仅一条，非对话沿用每来源 2 条及续跑预留。
 func SelectDue(items []Due, running []Running, now time.Time) []Due {
 	return selectDueWithReserve(items, running, now, false)
 }
@@ -384,13 +422,13 @@ func selectDueWithReserve(items []Due, running []Running, now time.Time, reserve
 	}
 	selected := make([]Due, 0, len(ordered))
 	for _, item := range ordered {
-		if globalRunning >= RecoveryGlobalLimit || bySource[item.SourceID] >= RecoverySourceLimit {
+		if globalRunning >= RecoveryGlobalLimit || bySource[item.SourceID] >= sourceLimit(item.State, reserveAll || continuationSources[item.SourceID]) {
 			continue
 		}
 		if item.State.Phase == Open && continuationWaiting {
 			// Reserve capacity is unavailable to new OPEN work whenever a due
 			// continuation exists. Already-running OPEN probes are never killed.
-			if globalRunning >= RecoveryGlobalLimit-ContinuationGlobalReserve || ((reserveAll || continuationSources[item.SourceID]) && bySource[item.SourceID] >= RecoverySourceLimit-ContinuationSourceReserve) {
+			if globalRunning >= RecoveryGlobalLimit-ContinuationGlobalReserve {
 				continue
 			}
 		}

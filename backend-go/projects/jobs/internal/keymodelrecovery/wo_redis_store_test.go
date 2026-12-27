@@ -146,7 +146,7 @@ func TestRedisStoreListDueAndValidation(t *testing.T) {
 }
 
 func TestRedisStoreAcquireRenewCommitLifecycle(t *testing.T) {
-	store, _, client, keys := newWoRedisStore(t)
+	store, server, client, keys := newWoRedisStore(t)
 	ctx := context.Background()
 	now, err := store.ServerNow(ctx)
 	if err != nil {
@@ -202,15 +202,17 @@ func TestRedisStoreAcquireRenewCommitLifecycle(t *testing.T) {
 	if err != nil || int64(score) != next.RetryAt.UnixMilli() {
 		t.Fatalf("due 分数应更新为重试时间: %v %v", score, err)
 	}
-	// 提交 CLOSED：租约已在首次提交时删除，这里补写租约以满足 CAS；
-	// 提交后进入 closed 有序集，脱离 due。
-	closed := next
-	closed.Phase = Closed
-	closed.RetryAt = time.Time{}
-	if err := client.Set(ctx, keys.Lease(next.CapabilityHash), "lease-a", 0).Err(); err != nil {
-		t.Fatal(err)
+	// 接管旧 RECOVERING 后首次成功即关闭。
+	server.SetTime(next.RetryAt.Add(time.Second))
+	reacquired, status, err := store.Acquire(ctx, next, "lease-b", false, false)
+	if err != nil || status != Applied {
+		t.Fatalf("接管失败: %s %v", status, err)
 	}
-	if status, err := store.Commit(ctx, next, closed, "lease-a"); err != nil || status != Applied {
+	closed, settlement := Settle(reacquired, RecoveryResult{Generation: next.Generation, DispatchRevision: next.DispatchRevision, LeaseID: "lease-b", Outcome: CompleteSuccess, ObservedAt: next.RetryAt.Add(time.Second)})
+	if settlement != Applied || closed.Phase != Closed {
+		t.Fatalf("接管结算: %s %#v", settlement, closed)
+	}
+	if status, err := store.Commit(ctx, reacquired, closed, "lease-b"); err != nil || status != Applied {
 		t.Fatalf("提交关闭应 applied: %s %v", status, err)
 	}
 	retained, err := client.ZRangeByScore(ctx, keys.Closed(), &redis.ZRangeBy{Min: "-inf", Max: "+inf"}).Result()

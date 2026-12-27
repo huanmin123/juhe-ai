@@ -348,7 +348,7 @@ func (s *RedisStore) CleanClosed(ctx context.Context, limit int64) (int64, error
 }
 
 func (s *RedisStore) Acquire(ctx context.Context, candidate State, leaseID string, continuationWaiting bool, sourceContinuationWaiting bool) (State, MutationStatus, error) {
-	result, err := s.client.Eval(ctx, acquireRecoveryLeaseScript, []string{s.keys.State(candidate.CapabilityHash), s.keys.Lease(candidate.CapabilityHash), s.keys.Due(), s.keys.GlobalProbes(), s.keys.SourceProbes(candidate.CredentialSourceAccountID)}, candidate.Generation, candidate.DispatchRevision, leaseID, ProbeLease.Milliseconds(), boolArg(continuationWaiting), boolArg(sourceContinuationWaiting), string(candidate.Phase)).Slice()
+	result, err := s.client.Eval(ctx, acquireRecoveryLeaseScript, []string{s.keys.State(candidate.CapabilityHash), s.keys.Lease(candidate.CapabilityHash), s.keys.Due(), s.keys.GlobalProbes(), s.keys.SourceProbes(candidate.CredentialSourceAccountID)}, candidate.Generation, candidate.DispatchRevision, leaseID, ProbeLease.Milliseconds(), boolArg(continuationWaiting), sourceLimit(candidate, sourceContinuationWaiting)).Slice()
 	if err != nil {
 		return State{}, "", err
 	}
@@ -366,8 +366,15 @@ func (s *RedisStore) Acquire(ctx context.Context, candidate State, leaseID strin
 	return state, status, nil
 }
 
+// LeaseCurrent checks the same ownership and observation fences used by Commit.
+// Callers projecting to PG must also compare the path/revision in that transaction.
+func (s *RedisStore) LeaseCurrent(ctx context.Context, state State, leaseID string) (bool, error) {
+	result, err := s.client.Eval(ctx, leaseCurrentScript, []string{s.keys.State(state.CapabilityHash), s.keys.Lease(state.CapabilityHash)}, state.Generation, state.DispatchRevision, leaseID, state.LastObservedAt.UnixMilli()).Int()
+	return result == 1, err
+}
+
 func (s *RedisStore) Renew(ctx context.Context, state State, leaseID string) (bool, error) {
-	result, err := s.client.Eval(ctx, renewRecoveryLeaseScript, []string{s.keys.State(state.CapabilityHash), s.keys.Lease(state.CapabilityHash), s.keys.GlobalProbes(), s.keys.SourceProbes(state.CredentialSourceAccountID)}, state.Generation, state.DispatchRevision, leaseID, ProbeLease.Milliseconds()).Int()
+	result, err := s.client.Eval(ctx, renewRecoveryLeaseScript, []string{s.keys.State(state.CapabilityHash), s.keys.Lease(state.CapabilityHash), s.keys.GlobalProbes(), s.keys.SourceProbes(state.CredentialSourceAccountID)}, state.Generation, state.DispatchRevision, leaseID, state.LastObservedAt.UnixMilli(), ProbeLease.Milliseconds()).Int()
 	return result == 1, err
 }
 
@@ -380,7 +387,7 @@ func (s *RedisStore) Commit(ctx context.Context, prior State, next State, leaseI
 	if !next.RetryAt.IsZero() {
 		retryAt = next.RetryAt.UnixMilli()
 	}
-	result, err := s.client.Eval(ctx, commitRecoveryResultScript, []string{s.keys.State(prior.CapabilityHash), s.keys.Lease(prior.CapabilityHash), s.keys.Due(), s.keys.GlobalProbes(), s.keys.SourceProbes(prior.CredentialSourceAccountID), s.keys.Closed()}, prior.Generation, prior.DispatchRevision, leaseID, string(encoded), retryAt, string(next.Phase)).Text()
+	result, err := s.client.Eval(ctx, commitRecoveryResultScript, []string{s.keys.State(prior.CapabilityHash), s.keys.Lease(prior.CapabilityHash), s.keys.Due(), s.keys.GlobalProbes(), s.keys.SourceProbes(prior.CredentialSourceAccountID), s.keys.Closed()}, prior.Generation, prior.DispatchRevision, leaseID, prior.LastObservedAt.UnixMilli(), string(encoded), retryAt, string(next.Phase)).Text()
 	return MutationStatus(result), err
 }
 
@@ -403,10 +410,9 @@ if redis.call('SET', KEYS[2], ARGV[3], 'NX', 'PX', ARGV[4]) == false then return
 redis.call('ZREMRANGEBYSCORE', KEYS[4], '-inf', now)
 redis.call('ZREMRANGEBYSCORE', KEYS[5], '-inf', now)
 local globalLimit = 32
-local sourceLimit = 2
-if ARGV[5] == 'true' and ARGV[7] == 'OPEN' then
+local sourceLimit = tonumber(ARGV[6])
+if ARGV[5] == 'true' and state.phase == 'OPEN' then
   globalLimit = 24
-  if ARGV[6] == 'true' then sourceLimit = 1 end
 end
 if tonumber(redis.call('ZCARD', KEYS[4])) >= globalLimit or tonumber(redis.call('ZCARD', KEYS[5])) >= sourceLimit then
   redis.call('DEL', KEYS[2])
@@ -422,15 +428,32 @@ redis.call('SET', KEYS[1], encoded)
 return {'applied', encoded}
 `
 
-const renewRecoveryLeaseScript = `
-local raw = redis.call('GET', KEYS[1])
-if not raw or redis.call('GET', KEYS[2]) ~= ARGV[3] then return 0 end
-local state = cjson.decode(raw)
-if tonumber(state.generation) ~= tonumber(ARGV[1]) or tonumber(state.dispatchRevision) ~= tonumber(ARGV[2]) then return 0 end
+// Gateway may clear an isolation without changing its generation, or record
+// a newer failure in the same generation. A lease key alone is not sufficient.
+const recoveryLeaseFence = `
+local function currentLease()
+  local raw = redis.call('GET', KEYS[1])
+  if not raw or redis.call('GET', KEYS[2]) ~= ARGV[3] then return nil end
+  local state = cjson.decode(raw)
+  if state.phase ~= 'HALF_OPEN' or not state.probeLease or state.probeLease.leaseId ~= ARGV[3] then return nil end
+  if tonumber(state.generation) ~= tonumber(ARGV[1]) or tonumber(state.dispatchRevision) ~= tonumber(ARGV[2]) then return nil end
+  if tonumber(state.lastObservedAtMs or 0) ~= tonumber(ARGV[4]) then return nil end
+  return state
+end
+local state = currentLease()
+`
+
+const leaseCurrentScript = recoveryLeaseFence + `
+if not state then return 0 end
+return 1
+`
+
+const renewRecoveryLeaseScript = recoveryLeaseFence + `
+if not state then return 0 end
 local redisTime = redis.call('TIME')
 local now = tonumber(redisTime[1]) * 1000 + math.floor(tonumber(redisTime[2]) / 1000)
-local leaseUntil = now + tonumber(ARGV[4])
-redis.call('PEXPIRE', KEYS[2], ARGV[4])
+local leaseUntil = now + tonumber(ARGV[5])
+redis.call('PEXPIRE', KEYS[2], ARGV[5])
 redis.call('ZADD', KEYS[3], leaseUntil, ARGV[3])
 redis.call('ZADD', KEYS[4], leaseUntil, ARGV[3])
 state.probeLease.leaseUntilMs = leaseUntil
@@ -438,21 +461,19 @@ redis.call('SET', KEYS[1], cjson.encode(state))
 return 1
 `
 
-const commitRecoveryResultScript = `
-local raw = redis.call('GET', KEYS[1])
-if not raw or redis.call('GET', KEYS[2]) ~= ARGV[3] then return 'stale' end
-local state = cjson.decode(raw)
-if tonumber(state.generation) ~= tonumber(ARGV[1]) or tonumber(state.dispatchRevision) ~= tonumber(ARGV[2]) then return 'stale' end
-redis.call('SET', KEYS[1], ARGV[4])
+const commitRecoveryResultScript = recoveryLeaseFence + `
+if not state then return 'stale' end
+redis.call('SET', KEYS[1], ARGV[5])
 redis.call('DEL', KEYS[2])
 redis.call('ZREM', KEYS[4], ARGV[3])
 redis.call('ZREM', KEYS[5], ARGV[3])
-if ARGV[6] == 'CLOSED' then redis.call('ZREM', KEYS[3], state.capabilityHash) else redis.call('ZADD', KEYS[3], ARGV[5], state.capabilityHash) end
-if ARGV[6] == 'CLOSED' then
+if ARGV[7] == 'CLOSED' or ARGV[7] == 'DORMANT' then
+  redis.call('ZREM', KEYS[3], state.capabilityHash)
   local redisTime = redis.call('TIME')
   local retainedUntil = tonumber(redisTime[1]) * 1000 + math.floor(tonumber(redisTime[2]) / 1000) + 300000
   redis.call('ZADD', KEYS[6], retainedUntil, state.capabilityHash)
 else
+  redis.call('ZADD', KEYS[3], ARGV[6], state.capabilityHash)
   redis.call('ZREM', KEYS[6], state.capabilityHash)
 end
 return 'applied'
@@ -466,13 +487,10 @@ local removed = 0
 for _, hash in ipairs(hashes) do
   local stateKey = ARGV[2] .. hash
   local raw = redis.call('GET', stateKey)
-  if raw and cjson.decode(raw).phase == 'CLOSED' then
-    redis.call('DEL', stateKey)
-    redis.call('ZREM', KEYS[2], hash)
-    redis.call('DECR', KEYS[3])
-    removed = removed + 1
-  elseif not raw then
-    -- state 已被外部删除/丢失：capacity 仍含该 hash，回收计数（不低于 0）。
+  local phase = raw and cjson.decode(raw).phase
+  if phase == 'CLOSED' or phase == 'DORMANT' or not raw then
+    removed = removed + redis.call('DEL', stateKey)
+    -- state 已过期或被外部删除：capacity 仍含该 hash，回收计数（不低于 0）。
     redis.call('ZREM', KEYS[2], hash)
     local remaining = redis.call('DECR', KEYS[3])
     if tonumber(remaining) < 0 then redis.call('SET', KEYS[3], '0') end

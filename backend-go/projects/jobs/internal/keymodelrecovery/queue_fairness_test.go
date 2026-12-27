@@ -378,19 +378,14 @@ func TestQueueCrossPageContinuationAndFairness(t *testing.T) {
 	if err := runner.RunCycle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	first := make(map[string]bool)
-	for i := 0; i < 2; i++ {
-		select {
-		case hash := <-seen:
-			first[hash] = true
-		case <-time.After(time.Second):
-			t.Fatal("first recovery probes missing")
+	select {
+	case hash := <-seen:
+		if hash != "cont-000" {
+			t.Fatalf("first cycle=%s", hash)
 		}
+	case <-time.After(time.Second):
+		t.Fatal("first recovery probe missing")
 	}
-	if !first["cont-000"] || !first["cont-001"] {
-		t.Fatalf("first cycle=%v", first)
-	}
-	release <- struct{}{}
 	release <- struct{}{}
 	deadline := time.Now().Add(time.Second)
 	for {
@@ -417,7 +412,7 @@ func TestQueueCrossPageContinuationAndFairness(t *testing.T) {
 			t.Fatalf("second cycle missing probes: %v", second)
 		}
 	}
-	if second["cont-002"] != 1 || second["cont-131"] != 1 {
+	if second["cont-001"] != 1 || second["cont-131"] != 1 {
 		t.Fatalf("waiting continuation or other source starved: %v", second)
 	}
 	for hash, count := range second {
@@ -450,7 +445,7 @@ func TestQueueCrossPageRecoveryOverflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 第一页 A 余下的 32 项曾挤掉 B 的第三项恢复，第二页 B 普通项借满两槽。
+	// 第一页 A 的积压不能挤掉 B 等待接管的恢复项。
 	for i := 0; i < 134; i++ {
 		state := woOpenState(t, fmt.Sprintf("overflow-%03d", i))
 		state.RetryAt = now.Add(-time.Minute + time.Duration(i)*time.Millisecond)
@@ -472,17 +467,17 @@ func TestQueueCrossPageRecoveryOverflow(t *testing.T) {
 		return CompleteSuccess
 	}
 	cycle := func() map[string]bool { return settledQueueCycle(t, runner, seen) }
-	if first := cycle(); len(first) != 4 || !first["overflow-034"] || !first["overflow-035"] {
+	if first := cycle(); len(first) != 2 || !first["overflow-034"] || !first["overflow-000"] {
 		t.Fatalf("first cycle=%v", first)
 	}
-	if second := cycle(); len(second) != 3 || !second["overflow-036"] || !second["overflow-002"] || !second["overflow-003"] {
+	if second := cycle(); len(second) != 2 || !second["overflow-035"] || !second["overflow-001"] {
 		t.Fatalf("next window must retain B recovery before lending its reserve: %v", second)
 	}
 	if !runner.reserveRecovery {
 		t.Fatal("overflow protection lost at end of first scan")
 	}
 	// 模拟其他 worker 已结算所有等待的恢复项。重读时须丢弃旧快照，
-	// 无溢出的完整扫描过后，普通任务才能再次借满同来源的两个槽。
+	// 无溢出的完整扫描过后，普通任务仍须遵守单来源上限。
 	for i := 0; i < 37; i++ {
 		hash := fmt.Sprintf("overflow-%03d", i)
 		if err := client.Del(ctx, keys.State(hash)).Err(); err != nil {
@@ -501,8 +496,8 @@ func TestQueueCrossPageRecoveryOverflow(t *testing.T) {
 	if runner.reserveRecovery {
 		t.Fatal("overflow protection not released after a clean pass")
 	}
-	if next := cycle(); len(next) != 2 {
-		t.Fatalf("unused source reserve was not returned: %v", next)
+	if next := cycle(); len(next) != 1 {
+		t.Fatalf("source limit violated after clean scan: %v", next)
 	}
 }
 

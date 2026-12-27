@@ -135,7 +135,7 @@ func TestStateAcquireBranches(t *testing.T) {
 
 func TestStateSettleBranches(t *testing.T) {
 	now := time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC)
-	base := State{CapabilityKey: CapabilityKey{DispatchRevision: 5}, CapabilityHash: "h", Generation: 1, Phase: HalfOpen, Lease: &Lease{ID: "lease-1", Until: now.Add(time.Minute)}, RetryAt: now}
+	base := State{CapabilityKey: CapabilityKey{DispatchRevision: 5, UpstreamEndpointMode: "images_json"}, CapabilityHash: "h", Generation: 1, Phase: HalfOpen, Lease: &Lease{ID: "lease-1", Until: now.Add(time.Minute)}, RetryAt: now}
 	result := RecoveryResult{Generation: 1, DispatchRevision: 5, LeaseID: "lease-1", ObservedAt: now.Add(time.Second)}
 	if _, status := Settle(base, RecoveryResult{Generation: 2, DispatchRevision: 5, LeaseID: "lease-1"}); status != Stale {
 		t.Fatalf("代际不匹配应为 stale: %s", status)
@@ -153,11 +153,11 @@ func TestStateSettleBranches(t *testing.T) {
 	// unknown：有历史恢复计数回到 RECOVERING，否则回 OPEN。
 	unknown := result
 	unknown.Outcome = Unknown
-	recovering, status := Settle(State{CapabilityKey: CapabilityKey{DispatchRevision: 5}, CapabilityHash: "h", Generation: 1, Phase: HalfOpen, RecoverySuccessCount: 2, Lease: &Lease{ID: "lease-1", Until: now.Add(time.Minute)}}, unknown)
+	recovering, status := Settle(State{CapabilityKey: CapabilityKey{DispatchRevision: 5, UpstreamEndpointMode: "images_json"}, CapabilityHash: "h", Generation: 1, Phase: HalfOpen, RecoverySuccessCount: 2, Lease: &Lease{ID: "lease-1", Until: now.Add(time.Minute)}}, unknown)
 	if status != Applied || recovering.Phase != Recovering || !recovering.RetryAt.Equal(unknown.ObservedAt.Add(RecoveryProbeInterval)) {
 		t.Fatalf("unknown 且有计数应进入 RECOVERING: %s %#v", status, recovering)
 	}
-	reopened, status := Settle(State{CapabilityKey: CapabilityKey{DispatchRevision: 5}, CapabilityHash: "h", Generation: 1, Phase: HalfOpen, Lease: &Lease{ID: "lease-1", Until: now.Add(time.Minute)}}, unknown)
+	reopened, status := Settle(State{CapabilityKey: CapabilityKey{DispatchRevision: 5, UpstreamEndpointMode: "images_json"}, CapabilityHash: "h", Generation: 1, Phase: HalfOpen, Lease: &Lease{ID: "lease-1", Until: now.Add(time.Minute)}}, unknown)
 	if status != Applied || reopened.Phase != Open {
 		t.Fatalf("unknown 且无计数应回到 OPEN: %s %#v", status, reopened)
 	}
@@ -173,12 +173,12 @@ func TestStateSettleBranches(t *testing.T) {
 	// complete_success：达到阈值转 CLOSED。
 	success := result
 	success.Outcome = CompleteSuccess
-	closed, status := Settle(State{CapabilityKey: CapabilityKey{DispatchRevision: 5}, CapabilityHash: "h", Generation: 1, Phase: HalfOpen, RecoverySuccessCount: RecoverySuccessThreshold - 1, Lease: &Lease{ID: "lease-1", Until: now.Add(time.Minute)}}, success)
+	closed, status := Settle(State{CapabilityKey: CapabilityKey{DispatchRevision: 5, UpstreamEndpointMode: "images_json"}, CapabilityHash: "h", Generation: 1, Phase: HalfOpen, RecoverySuccessCount: RecoverySuccessThreshold - 1, Lease: &Lease{ID: "lease-1", Until: now.Add(time.Minute)}}, success)
 	if status != Applied || closed.Phase != Closed || closed.BackoffAttempt != 0 || closed.RecoverySuccessCount != 0 {
 		t.Fatalf("达到阈值应 CLOSED: %s %#v", status, closed)
 	}
 	// complete_success：间隔超限时计数重置为 1。
-	gapped := State{CapabilityKey: CapabilityKey{DispatchRevision: 5}, CapabilityHash: "h", Generation: 1, Phase: HalfOpen, RecoverySuccessCount: 2, LastRecoverySuccessAt: now.Add(-RecoverySuccessMaxGap - time.Minute), Lease: &Lease{ID: "lease-1", Until: now.Add(time.Minute)}}
+	gapped := State{CapabilityKey: CapabilityKey{DispatchRevision: 5, UpstreamEndpointMode: "images_json"}, CapabilityHash: "h", Generation: 1, Phase: HalfOpen, RecoverySuccessCount: 2, LastRecoverySuccessAt: now.Add(-RecoverySuccessMaxGap - time.Minute), Lease: &Lease{ID: "lease-1", Until: now.Add(time.Minute)}}
 	counted, status := Settle(gapped, success)
 	if status != Applied || counted.Phase != Recovering || counted.RecoverySuccessCount != 1 {
 		t.Fatalf("超限间隔应重置计数: %s %#v", status, counted)
