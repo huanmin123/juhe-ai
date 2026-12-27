@@ -51,27 +51,49 @@ func newVerificationTaskEnv(t *testing.T, effects *fakeTestEffects) (*testEnv, s
 		ADD COLUMN purpose TEXT NOT NULL DEFAULT 'diagnostic'`)
 	env.exec(t, `ALTER TABLE account_test_tasks ADD COLUMN config_revision BIGINT`)
 	env.exec(t, `ALTER TABLE account_test_tasks ADD COLUMN health_writeback TEXT`)
-	env.exec(t, `CREATE TABLE account_model_health_states (
-		account_id TEXT NOT NULL,
-		client_model TEXT NOT NULL,
-		client_endpoint_family TEXT NOT NULL,
-		final_upstream_model TEXT NOT NULL,
-		upstream_endpoint_mode TEXT NOT NULL,
-		config_revision BIGINT NOT NULL,
-		status TEXT NOT NULL,
-		last_outcome TEXT NOT NULL,
-		last_checked_at TIMESTAMPTZ,
-		last_success_at TIMESTAMPTZ,
-		last_failure_at TIMESTAMPTZ,
-		retry_eligible_at TIMESTAMPTZ,
-		reason_code TEXT,
-		reason TEXT,
-		updated_at TIMESTAMPTZ NOT NULL,
-		PRIMARY KEY (account_id, client_model, client_endpoint_family, final_upstream_model, upstream_endpoint_mode)
-	)`)
+	seedModelHealthTable(t, env)
 	admin := env.login(t, "admin", "admin-password", "admin")
 	seedTestAccount(t, env, admin)
 	return env, admin
+}
+
+func TestMMAC34AuthorizedHealthProjectionAndRevocation(t *testing.T) {
+	env, _ := newAuthorizedTestEnv(t)
+	seedModelHealthTable(t, env)
+	owner := env.login(t, "owner1", "owner-pass", "user")
+	member := env.login(t, "member1", "member-pass", "user")
+	const src = "source-mm34"
+	const id = "instance-mm34"
+	env.seedAccount(t, src, owner, "source", "active")
+	env.seedProviderAndDefaultGroup(t, member)
+	env.seedTeamMember(t, "team-mm34", owner, member)
+	runtimeID := env.seedAcceptedRuntimeAuthorization(t, "auth-mm34", src, owner, member, "team", "team-mm34")
+	env.seedAuthorizationInstance(t, id, member, runtimeID, src)
+	const path = "/__aisys__/api/my-accounts/" + id + "/model-health"
+	const body = `{"model":"gpt-4o-mini","protocol":"chat_completions","mode":"chat_json"}`
+	env.login(t, "member1", "member-pass", "user")
+	if code, _ := env.do(t, http.MethodGet, path, ""); code != 200 {
+		t.Fatalf("projection status=%d", code)
+	}
+	if code, response := env.do(t, http.MethodPost, path+"/verify", body); code != 403 || response["code"] != "health_verification_forbidden" {
+		t.Fatalf("instance verify=%d code=%v", code, response["code"])
+	}
+	check := func(blocked bool) {
+		t.Helper()
+		got, _, err := env.store.BusinessPathHealth(context.Background(), id, src, 1, "gpt-4o-mini", "chat_completions", "gpt-4o-mini", "chat_json")
+		if err != nil || got != blocked {
+			t.Fatalf("instance blocked=%v want=%v err=%v", got, blocked, err)
+		}
+	}
+	check(false)
+	env.exec(t, `UPDATE resource_authorizations SET status='revoked' WHERE id=?`, runtimeID)
+	check(true)
+	if code, _ := env.do(t, http.MethodGet, path, ""); code != 404 {
+		t.Fatalf("revoked projection status=%d", code)
+	}
+	if code, _ := env.do(t, http.MethodPost, path+"/verify", body); code != 404 {
+		t.Fatalf("revoked verification status=%d", code)
+	}
 }
 
 func TestVerifyModelHealthConcurrentCreation(t *testing.T) {

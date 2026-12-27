@@ -87,6 +87,36 @@ type BusinessModelHealthObservation struct {
 	Outcome                string
 }
 
+// BusinessPathHealth reads the same versioned path as the list and detail APIs.
+// The source and the requesting account must still share this credential.
+func (s *Store) BusinessPathHealth(ctx context.Context, accountID, sourceID string, rev int64, clientModel, family, upstream, mode string) (isolated bool, verifiedAt int64, err error) {
+	var status string
+	var success sql.NullTime
+	err = s.db.QueryRowContext(ctx, s.bind(`SELECT COALESCE(h.status,''), h.last_success_at
+ FROM `+s.table("accounts")+` a
+ JOIN `+s.table("accounts")+` src ON src.id=COALESCE(NULLIF(a.authorization_instance_source_account_id,''),a.id)
+ LEFT JOIN `+s.table("account_model_health_states")+` h
+ ON h.account_id=src.id AND h.config_revision=src.config_revision
+ AND h.client_model=? AND h.client_endpoint_family=? AND h.final_upstream_model=? AND h.upstream_endpoint_mode=?
+ WHERE a.id=? AND a.deleted_at IS NULL AND src.id=? AND src.deleted_at IS NULL AND a.config_revision=?
+ AND (a.authorization_instance_source_account_id IS NULL OR EXISTS (
+   SELECT 1 FROM `+s.table("resource_authorizations")+` grants
+   WHERE grants.id = a.authorization_instance_authorization_id AND grants.status='active'
+     AND grants.resource_type='account' AND grants.resource_id=src.id AND grants.grantee_system_account_id=a.system_account_id
+     AND (grants.expires_at IS NULL OR grants.expires_at::timestamptz>CURRENT_TIMESTAMP)))`),
+		clientModel, family, upstream, mode, accountID, sourceID, rev).Scan(&status, &success)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	if status == "normal" && success.Valid {
+		return false, success.Time.UnixMilli(), nil
+	}
+	return status == "isolated", 0, nil
+}
+
 // WriteBusinessModelHealth records the current model path fact for a real
 // gateway request. It uses a row lock on the account revision so a concurrent
 // account edit cannot race a late terminal observation and overwrite the new
@@ -135,8 +165,8 @@ func (s *Store) WriteBusinessModelHealth(ctx context.Context, input BusinessMode
 		ON CONFLICT (account_id, client_model, client_endpoint_family, final_upstream_model, upstream_endpoint_mode)
 		DO UPDATE SET config_revision = EXCLUDED.config_revision, status = EXCLUDED.status,
 		 last_outcome = EXCLUDED.last_outcome, last_checked_at = EXCLUDED.last_checked_at,
-		 last_success_at = COALESCE(EXCLUDED.last_success_at, account_model_health_states.last_success_at),
-		 last_failure_at = COALESCE(EXCLUDED.last_failure_at, account_model_health_states.last_failure_at),
+		 last_success_at = COALESCE(EXCLUDED.last_success_at, CASE WHEN account_model_health_states.config_revision = EXCLUDED.config_revision THEN account_model_health_states.last_success_at END),
+		 last_failure_at = COALESCE(EXCLUDED.last_failure_at, CASE WHEN account_model_health_states.config_revision = EXCLUDED.config_revision THEN account_model_health_states.last_failure_at END),
 		 retry_eligible_at = EXCLUDED.retry_eligible_at, reason_code = EXCLUDED.reason_code,
 		 reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at
          WHERE account_model_health_states.config_revision <> EXCLUDED.config_revision
@@ -677,9 +707,6 @@ func isMissingModelHealthStateTable(err error) bool {
 // current-state-only and performs a configuration-revision compare before the
 // upsert, so a late result cannot overwrite a newer account configuration.
 func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.HealthVerificationWriteback) (string, error) {
-	if !input.Observed {
-		return accounttest.HealthWritebackSkippedUnknown, nil
-	}
 	accountID := strings.TrimSpace(input.AccountID)
 	model := strings.TrimSpace(input.Model)
 	mode := strings.TrimSpace(input.EndpointMode)
@@ -707,6 +734,9 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 	}
 	if authorizationSource.Valid && strings.TrimSpace(authorizationSource.String) != "" || currentRevision != input.ExpectedConfigRevision {
 		return accounttest.HealthWritebackSkippedStale, nil
+	}
+	if !input.Observed {
+		return accounttest.HealthWritebackSkippedUnknown, nil
 	}
 	// 任务入队已按该版本校验可测协议。在账户行锁内使用同一事务重建映射，
 	// 避免每个在途任务持有连接时又从连接池申请第二条连接。
@@ -749,8 +779,8 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 		ON CONFLICT (account_id, client_model, client_endpoint_family, final_upstream_model, upstream_endpoint_mode)
 		DO UPDATE SET config_revision = EXCLUDED.config_revision, status = EXCLUDED.status,
 		 last_outcome = EXCLUDED.last_outcome, last_checked_at = EXCLUDED.last_checked_at,
-		 last_success_at = COALESCE(EXCLUDED.last_success_at, account_model_health_states.last_success_at),
-		 last_failure_at = COALESCE(EXCLUDED.last_failure_at, account_model_health_states.last_failure_at),
+		 last_success_at = COALESCE(EXCLUDED.last_success_at, CASE WHEN account_model_health_states.config_revision = EXCLUDED.config_revision THEN account_model_health_states.last_success_at END),
+		 last_failure_at = COALESCE(EXCLUDED.last_failure_at, CASE WHEN account_model_health_states.config_revision = EXCLUDED.config_revision THEN account_model_health_states.last_failure_at END),
 		 retry_eligible_at = EXCLUDED.retry_eligible_at, reason_code = EXCLUDED.reason_code,
 		 reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at`, s.table("account_model_health_states"))
 	if input.TaskID != "" {

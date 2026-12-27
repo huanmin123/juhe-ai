@@ -256,13 +256,13 @@ func (s *RedisKeyModelRuntimeStore) AdmitForeground(ctx context.Context, route G
 		s.keys.SourceReady(sourceHash),
 		s.keys.Admission(sourceHash),
 		s.keys.AdmissionLease(sourceHash, normalizedAttemptID),
-		s.keys.AdmissionWake(sourceHash),
+		s.keys.AdmissionWake(sourceHash), s.keys.Due(), s.keys.Closed(),
 	}, []string{
 		normalizedAttemptID,
 		strconv.FormatInt(KeyModelForegroundPrecommitLeaseMs, 10),
 		strconv.Itoa(KeyModelForegroundLimit),
 		strconv.FormatInt(capability.DispatchRevision, 10),
-		strconv.FormatBool(route.BackgroundProbeDisabled),
+		strconv.FormatBool(route.BackgroundProbeDisabled), strconv.FormatInt(route.VerifiedAtMs, 10),
 	})
 	if err != nil {
 		return KeyModelAdmissionResult{}, err
@@ -667,22 +667,33 @@ local capabilityExisting = redis.call('GET', KEYS[3])
 if capabilityExisting then return {'idempotent', redis.call('GET', KEYS[4]) or '0', capabilityExisting, 'capability'} end
 local sourceExisting = redis.call('GET', KEYS[8])
 if sourceExisting then return {'idempotent', redis.call('GET', KEYS[9]) or '0', sourceExisting, 'source'} end
-if ARGV[5] ~= 'true' then
+local verified = tonumber(ARGV[6])
+if ARGV[5] ~= 'true' or verified > 0 then
   local stateRaw = redis.call('GET', KEYS[1])
   if stateRaw then
     local state = cjson.decode(stateRaw)
     if tonumber(state.dispatchRevision) == tonumber(ARGV[4]) and state.phase ~= 'CLOSED' then
-		return {'blocked', redis.call('GET', KEYS[4]) or '0', '0', 'capability'}
+      if verified > 0 and verified >= tonumber(state.lastObservedAtMs) then
+        state.phase = 'CLOSED'
+        state.retryAtMs, state.probeLease = nil, nil
+        state.lastObservedAtMs, state.lastOutcome = verified, 'complete_success'
+        state.recoverySuccessCount, state.lastRecoverySuccessAtMs = 0, nil
+        redis.call('SET', KEYS[1], cjson.encode(state))
+        redis.call('ZREM', KEYS[10], state.capabilityHash)
+        redis.call('ZADD', KEYS[11], now, state.capabilityHash)
+      elseif ARGV[5] ~= 'true' then
+        return {'blocked', redis.call('GET', KEYS[4]) or '0', '0', 'capability'}
+      end
     end
   end
-	if redis.call('EXISTS', KEYS[5]) == 1 then return {'blocked', redis.call('GET', KEYS[4]) or '0', '0', 'capability'} end
+	if ARGV[5] ~= 'true' and redis.call('EXISTS', KEYS[5]) == 1 then return {'blocked', redis.call('GET', KEYS[4]) or '0', '0', 'capability'} end
 end
 local sourceReady = redis.call('EXISTS', KEYS[6]) == 1
 local admissionKey = KEYS[2]
 local leaseKey = KEYS[3]
 local wakeKey = KEYS[4]
 local scope = 'capability'
-if not sourceReady then
+if not sourceReady and verified == 0 then
   admissionKey = KEYS[7]
   leaseKey = KEYS[8]
   wakeKey = KEYS[9]
@@ -690,7 +701,7 @@ if not sourceReady then
 end
 redis.call('ZREMRANGEBYSCORE', admissionKey, '-inf', now)
 local count = tonumber(redis.call('ZCARD', admissionKey) or '0')
-if count >= tonumber(ARGV[3]) then return {'busy', redis.call('GET', wakeKey) or '0', '0', scope} end
+if verified == 0 and count >= tonumber(ARGV[3]) then return {'busy', redis.call('GET', wakeKey) or '0', '0', scope} end
 local leaseUntil = now + tonumber(ARGV[2])
 redis.call('SET', leaseKey, leaseUntil, 'PX', ARGV[2])
 redis.call('ZADD', admissionKey, leaseUntil, ARGV[1])

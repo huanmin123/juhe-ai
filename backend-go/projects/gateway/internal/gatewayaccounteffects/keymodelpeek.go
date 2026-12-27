@@ -24,12 +24,15 @@ func (s *InMemoryKeyModelRuntimeStore) PeekForeground(ctx context.Context, route
 	defer s.mu.Unlock()
 	now := NowMs(s.clock)
 	if !route.BackgroundProbeDisabled {
-		if state, ok := s.states[hash]; ok && state.DispatchRevision == route.Capability.DispatchRevision && state.Phase != KeyModelPhaseClosed {
+		if state, ok := s.states[hash]; ok && state.DispatchRevision == route.Capability.DispatchRevision && state.Phase != KeyModelPhaseClosed && (route.VerifiedAtMs == 0 || route.VerifiedAtMs < state.LastObservedAtMs) {
 			return ForegroundBlocked, nil
 		}
 		if fence := s.mainFences[hash]; fence != nil && fence.expiresAtMs > now {
 			return ForegroundBlocked, nil
 		}
+	}
+	if route.VerifiedAtMs > 0 {
+		return ForegroundAdmitted, nil
 	}
 	admissionHash := hash
 	if !s.sourceReady[sourceHash] {
@@ -64,7 +67,7 @@ func (s *RedisKeyModelRuntimeStore) PeekForeground(ctx context.Context, route Ga
 	}, []string{
 		strconv.FormatInt(route.Capability.DispatchRevision, 10),
 		strconv.FormatBool(route.BackgroundProbeDisabled),
-		strconv.Itoa(KeyModelForegroundLimit),
+		strconv.Itoa(KeyModelForegroundLimit), strconv.FormatInt(route.VerifiedAtMs, 10),
 	})
 	if err != nil {
 		return "", err
@@ -86,10 +89,11 @@ if ARGV[2] ~= 'true' then
   local raw = redis.call('GET', KEYS[1])
   if raw then
     local state = cjson.decode(raw)
-    if tonumber(state.dispatchRevision) == tonumber(ARGV[1]) and state.phase ~= 'CLOSED' then return 'blocked' end
+    if tonumber(state.dispatchRevision) == tonumber(ARGV[1]) and state.phase ~= 'CLOSED' and (tonumber(ARGV[4]) == 0 or tonumber(ARGV[4]) < tonumber(state.lastObservedAtMs)) then return 'blocked' end
   end
   if redis.call('EXISTS', KEYS[3]) == 1 then return 'blocked' end
 end
+if tonumber(ARGV[4]) > 0 then return 'admitted' end
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local admissionKey = KEYS[2]

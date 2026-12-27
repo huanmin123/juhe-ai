@@ -409,7 +409,7 @@ func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, rout
 	defer s.mu.Unlock()
 	now := NowMs(s.clock)
 	admissionHash := hash
-	if sourceHash, sourceErr := SourceAdmissionHash(capability); sourceErr == nil && !s.sourceReady[sourceHash] {
+	if sourceHash, sourceErr := SourceAdmissionHash(capability); sourceErr == nil && route.VerifiedAtMs == 0 && !s.sourceReady[sourceHash] {
 		admissionHash = sourceHash
 	}
 	if existing, ok := s.permits[admissionHash][normalizedAttemptID]; ok {
@@ -425,6 +425,15 @@ func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, rout
 	}
 	_, fenceActive := s.mainFences[hash]
 	blocked := hasState && state.DispatchRevision == capability.DispatchRevision && state.Phase != KeyModelPhaseClosed
+	if blocked && route.VerifiedAtMs > 0 && route.VerifiedAtMs >= state.LastObservedAtMs {
+		state.Phase = KeyModelPhaseClosed
+		state.RetryAtMs, state.ProbeLease = nil, nil
+		state.LastObservedAtMs, state.LastOutcome = route.VerifiedAtMs, KeyModelOutcomeCompleteSuccess
+		state.RecoverySuccessCount, state.LastRecoverySuccessAtMs = 0, nil
+		s.states[hash] = state
+		s.closedUntil[hash] = now + keyModelClosedRetentionMs
+		blocked = false
+	}
 	if !route.BackgroundProbeDisabled && (blocked || fenceActive) {
 		return KeyModelAdmissionResult{Status: ForegroundBlocked, WakeSequence: s.wakes[hash]}, nil
 	}
@@ -437,7 +446,7 @@ func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, rout
 			delete(active, attempt)
 		}
 	}
-	if len(active) >= KeyModelForegroundLimit {
+	if route.VerifiedAtMs == 0 && len(active) >= KeyModelForegroundLimit {
 		return KeyModelAdmissionResult{Status: ForegroundBusy, WakeSequence: s.wakes[admissionHash]}, nil
 	}
 	leaseUntilMs := now + KeyModelForegroundPrecommitLeaseMs

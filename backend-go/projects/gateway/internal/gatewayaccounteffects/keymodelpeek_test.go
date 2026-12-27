@@ -9,6 +9,54 @@ import (
 	"time"
 )
 
+func TestVerifiedPathAdmissionAndIsolationOrder(t *testing.T) {
+	memory, clock := memoryStoreForTest(t)
+	redis, server, _ := redisStoreForTest(t)
+	server.SetTime(clock.Now())
+	now := NowMs(clock)
+	for name, store := range map[string]KeyModelRuntimeStore{"memory": memory, "redis": redis} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			route := GatewayKeyModelCapability{Capability: testCapability()}
+			if _, err := store.RecordFailure(ctx, memoryIntent(route.Capability, "failure", now)); err != nil {
+				t.Fatal(err)
+			}
+			check := func(id string, want KeyModelForegroundDecision) {
+				t.Helper()
+				peek, err := store.(interface {
+					PeekForeground(context.Context, GatewayKeyModelCapability) (KeyModelForegroundDecision, error)
+				}).PeekForeground(ctx, route)
+				if err != nil || peek != want {
+					t.Fatalf("%s peek=%s err=%v, want %s", id, peek, err, want)
+				}
+				admission, err := store.AdmitForeground(ctx, route, id)
+				if err != nil || admission.Status != want {
+					t.Fatalf("%s admission=%s err=%v, want %s", id, admission.Status, err, want)
+				}
+			}
+			route.VerifiedAtMs = now - 1
+			check("late", ForegroundBlocked)
+			route.VerifiedAtMs = now + 1
+			for i := 0; i < 8; i++ {
+				check("healthy-"+strconv.Itoa(i), ForegroundAdmitted)
+			}
+			state, err := store.Get(ctx, route.Capability)
+			if err != nil || state == nil || state.Phase != KeyModelPhaseClosed || state.RetryAtMs != nil || state.ProbeLease != nil {
+				t.Fatalf("after verification state=%+v err=%v", state, err)
+			}
+			if store == redis && server.Exists(redis.Keys().Due()) {
+				t.Fatal("verified path remains due")
+			}
+			route.VerifiedAtMs = 0
+			route.Capability.ClientModel += "-unknown"
+			for i := 0; i < 4; i++ {
+				check("unknown-"+strconv.Itoa(i), ForegroundAdmitted)
+			}
+			check("unknown-5", ForegroundBusy)
+		})
+	}
+}
+
 func TestPeekForeground(t *testing.T) {
 	type peeker interface {
 		KeyModelRuntimeStore

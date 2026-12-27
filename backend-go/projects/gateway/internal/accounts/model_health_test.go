@@ -189,6 +189,44 @@ func TestWriteBusinessModelHealthProjectsSuccessAndTransportFailure(t *testing.T
 	}
 }
 
+func TestModelHealthAdmissionPreservesIsolationAndRevision(t *testing.T) {
+	env := newTestEnv(t)
+	seedModelHealthTable(t, env)
+	const id = "path-health"
+	env.seedAccount(t, id, "owner", "health", "active")
+	ctx := context.Background()
+	obs := BusinessModelHealthObservation{AccountID: id, ClientModel: "gpt-4o-mini", ClientEndpointFamily: "chat_completions", FinalUpstreamModel: "gpt-4o-mini", UpstreamEndpointMode: "chat_json", ExpectedConfigRevision: 1}
+	check := func(block, known bool) {
+		t.Helper()
+		isolated, success, err := env.store.BusinessPathHealth(ctx, id, id, obs.ExpectedConfigRevision, obs.ClientModel, obs.ClientEndpointFamily, obs.FinalUpstreamModel, obs.UpstreamEndpointMode)
+		if err != nil || isolated != block || (success > 0) != known {
+			t.Fatalf("isolated=%v success=%d err=%v", isolated, success, err)
+		}
+	}
+	write := func(outcome string) {
+		t.Helper()
+		obs.Outcome = outcome
+		if _, err := env.store.WriteBusinessModelHealth(ctx, obs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(false, false)
+	write("complete_success")
+	check(false, true)
+	write("upstream_not_complete")
+	write("complete_success")
+	check(true, false)
+	env.exec(t, `UPDATE accounts SET config_revision=2 WHERE id=?`, id)
+	check(true, false)
+	obs.ExpectedConfigRevision = 2
+	check(false, false)
+	write("upstream_not_complete")
+	check(true, false)
+	if env.queryCell(t, `SELECT count(*) FROM account_model_health_states WHERE last_success_at IS NOT NULL`) != "0" {
+		t.Fatal("stale key success leaked")
+	}
+}
+
 func TestReadModelHealthIsExactOnlyAndStartsUnverified(t *testing.T) {
 	env := newTestEnv(t)
 	seedModelHealthTable(t, env)

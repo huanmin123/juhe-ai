@@ -55,6 +55,8 @@ type GatewayKeyModelCapability struct {
 	// contract stays unchanged while current model-health writeback can fence
 	// late terminal observations.
 	ConfigRevision int64
+	// Only the trusted current-path reader can lift the first-use limit.
+	VerifiedAtMs int64
 	// BackgroundProbeDisabled 只影响探针派生的屏蔽和恢复，不参与能力标识。
 	BackgroundProbeDisabled bool
 }
@@ -113,6 +115,18 @@ func PrepareGatewayKeyModelAttempt(ctx context.Context, store KeyModelRuntimeSto
 	hash, err := CapabilityHash(input.Route.Capability)
 	if err != nil {
 		return GatewayKeyModelAttemptPreparation{}, err
+	}
+	if reader, ok := input.ModelHealthObserver.(interface {
+		BusinessPathHealth(context.Context, GatewayKeyModelCapability) (bool, int64, error)
+	}); ok && input.ObserveBusinessHealth {
+		blocked, verified, readErr := reader.BusinessPathHealth(ctx, input.Route)
+		if readErr != nil {
+			return GatewayKeyModelAttemptPreparation{}, readErr
+		}
+		if blocked {
+			return GatewayKeyModelAttemptPreparation{Status: AttemptPreparationBlocked, CapabilityHash: hash}, nil
+		}
+		input.Route.VerifiedAtMs = verified
 	}
 	admission, err := store.AdmitForeground(ctx, input.Route, input.AttemptID)
 	if err != nil {

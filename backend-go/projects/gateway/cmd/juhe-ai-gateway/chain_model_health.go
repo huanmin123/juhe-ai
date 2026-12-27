@@ -14,6 +14,14 @@ type chainModelHealthObserver struct {
 	store *accounts.Store
 }
 
+func (o chainModelHealthObserver) BusinessPathHealth(ctx context.Context, route gatewayaccounteffects.GatewayKeyModelCapability) (bool, int64, error) {
+	if o.store == nil || route.ConfigRevision < 1 {
+		return false, 0, nil
+	}
+	c := route.Capability
+	return o.store.BusinessPathHealth(ctx, route.AccountID, c.CredentialSourceAccountID, route.ConfigRevision, c.ClientModel, c.ClientEndpointFamily, c.FinalUpstreamModel, c.UpstreamEndpointMode)
+}
+
 func (o chainModelHealthObserver) ObserveModelHealth(ctx context.Context, route gatewayaccounteffects.GatewayKeyModelCapability, outcome gatewayaccounteffects.KeyModelOutcome) error {
 	if o.store == nil {
 		return nil
