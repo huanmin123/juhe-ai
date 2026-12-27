@@ -80,6 +80,7 @@ updated_at
 interface AiHealthHourPoint {
   statHour: string
   status: 'success' | 'failure' | 'unknown'
+  source?: 'health_check' | 'usage_success' // 列表仅在按模型筛选且有证据时提供
 }
 ```
 
@@ -87,7 +88,6 @@ interface AiHealthHourPoint {
 
 ```ts
 interface AiHealthHourDetail extends AiHealthHourPoint {
-  source?: 'health_check' | 'usage_success'
   lastObservedAt?: string
   statusCode?: number
   errorCode?: string
@@ -96,6 +96,8 @@ interface AiHealthHourDetail extends AiHealthHourPoint {
 ```
 
 `source` 标识状态来源：`health_check` 来自 `account_health_hourly`，`usage_success` 来自成功用量记录回退；`unknown` 缺省。回退小时的 `lastObservedAt` 取 `usage_stats_hourly.last_used_at`，它是该小时最近一条用量记录的时间（可能是失败请求时间），不是最近成功时间；页面以「最近使用时间」展示，健康检查来源仍为「检查时间」。
+
+上述取值说明适用于账户汇总。模型模式下两种来源都从 §2.1 的模型小时投影读取，`lastObservedAt` 分别是验证时间或真实业务成功时间。
 
 不新增失败分类、供应商来源、规则 ID、证据等级或第四种状态。
 
@@ -127,7 +129,9 @@ GET /api/my-stats/ai-health/hour-detail?accountId=...&statHour=YYYY-MM-DDTHH
 | 参数 | 默认值 | 边界 |
 | --- | --- | --- |
 | `hours` | `168` | `1..744` |
-| `keyword` | 空 | 账户名搜索 |
+| `keyword` | 空 | 账户名搜索。候选模式下搜索模型名 |
+| `modelOptions` | 不启用 | 列表传 `1` 时返回模型候选，最多 50 个，见 §2.1 |
+| `model` | 空 | 列表与详情传精确模型名时进入模型模式，见 §2.1 |
 | `domain` | 空（不过滤） | `chat` / `embedding` / `rerank` / `video` / `audio` / `image`；`all` 与空缺省一致，其他值返回 `400` |
 | `page` | `1` | 正整数 |
 | `pageSize` | `20` | `10..50` |
@@ -145,7 +149,7 @@ GET /api/my-stats/ai-health/hour-detail?accountId=...&statHour=YYYY-MM-DDTHH
 
 页面使用账户卡片列表，不使用表格：
 
-- 工具栏提供账户名搜索、时间范围和刷新。
+- 工具栏提供账户名搜索、能力域、时间范围和刷新。全部或对话域可搜索并选择一个模型，切换到其他域清除模型筛选。
 - 图例位于刷新按钮同一行最右侧，显示“可用、不可用、无记录”。
 - 页面不显示内部统计时区。
 - 中间账户列表占用剩余高度并独立滚动。
@@ -196,6 +200,8 @@ Mock 必须通过真实使用记录聚合器写入 `account_health_hourly`（或
 - 不把健康监控变成供应商故障诊断系统。
 
 ## 10. 验收标准
+
+- 模型模式按 MM-AC-35 / 41 验收。同一小时多个模型的验证、业务成功与无证据分别显示，当前质量隔离和可用性独立可辨。普通测试不能补齐模型小时。切回账户汇总，保留原先的账户级结果。
 
 - 成功显示绿色“可用”：健康检查成功、连通性检查成功，或无健康检查记录但存在成功用量记录；失败显示红色“不可用”；两者都无显示灰色“无记录”。
 - 同一小时最终健康检查结果为失败时保持红色，不被成功用量记录覆盖；同小时后续健康检查成功按 newest-wins 覆盖旧失败。
