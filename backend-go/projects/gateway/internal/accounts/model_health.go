@@ -80,6 +80,10 @@ type modelHealthStateRow struct {
 // business failures remain opaque under the error-semantics contract.
 type BusinessModelHealthObservation struct {
 	AccountID              string
+	SourceAccountID        string
+	AuthorizationID        string
+	SourceConfigRevision   int64
+	SourceDispatchRevision int64
 	ClientModel            string
 	ClientEndpointFamily   string
 	FinalUpstreamModel     string
@@ -149,11 +153,8 @@ func (s *Store) WriteBusinessModelHealth(ctx context.Context, input BusinessMode
 		status, outcome, reasonCode, reason = "normal", "success", nil, nil
 		lastSuccessAt, lastFailureAt = now, nil
 	}
-	query := fmt.Sprintf(`WITH current_account AS (
-        SELECT id, config_revision FROM %s
-        WHERE id = ? AND deleted_at IS NULL AND config_revision = ?
-          AND authorization_instance_source_account_id IS NULL FOR SHARE
-    )
+	current, args := s.businessHealthAccount(input, accountID)
+	query := fmt.Sprintf(`WITH current_account AS (%s)
     INSERT INTO %s
 		(account_id, client_model, client_endpoint_family, final_upstream_model, upstream_endpoint_mode,
 		 config_revision, status, last_outcome, last_checked_at, last_success_at, last_failure_at,
@@ -169,12 +170,13 @@ func (s *Store) WriteBusinessModelHealth(ctx context.Context, input BusinessMode
 		 reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at
          WHERE account_model_health_states.config_revision <> EXCLUDED.config_revision
             OR account_model_health_states.status <> 'isolated'
-            OR EXCLUDED.status = 'isolated'`, s.table("accounts"), s.table("account_model_health_states"))
+            OR EXCLUDED.status = 'isolated'`, current, s.table("account_model_health_states"))
 	if input.Outcome == "complete_success" {
 		query = modelhealthhourly.WithBusinessSuccess(query)
 	}
-	result, err := s.db.ExecContext(ensureCtx(ctx), s.bind(query), accountID, input.ExpectedConfigRevision, clientModel, clientFamily, upstreamModel, upstreamMode,
+	args = append(args, clientModel, clientFamily, upstreamModel, upstreamMode,
 		status, outcome, now, lastSuccessAt, lastFailureAt, reasonCode, reason, now)
+	result, err := s.db.ExecContext(ensureCtx(ctx), s.bind(query), args...)
 	if err != nil {
 		return "", err
 	}
