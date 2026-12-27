@@ -97,6 +97,7 @@
       v-model:open="schedulesOpen"
       :account-options="scheduleAccountOptions"
       :account-options-loading="scheduleAccountOptionsLoading"
+      :outcomes="scheduleOutcomes"
       :is-management-view="isManagementView"
       :loading="schedulesLoading"
       :page="schedulesPage"
@@ -114,6 +115,7 @@
       @run-now="runScheduleNow"
       @run-now-batch="runSchedulesNowBatch"
       @save="saveSchedule"
+      @create="createSchedules"
     />
 
     <QuestionBankModal v-model:open="questionBankOpen" :is-management-view="isManagementView" :model-check-scope-params="modelCheckScopeParams" :external-test-target="questionBankExternalTarget" />
@@ -207,6 +209,12 @@ import ModelCheckRunPanel, { type ModelCheckSubmitOptions } from './ModelCheckRu
 import ModelCheckRunHistoryList from './ModelCheckRunHistoryList.vue'
 import ModelCheckRunDetailDrawer from './ModelCheckRunDetailDrawer.vue'
 import ModelQualitySchedulesModal from './ModelQualitySchedulesModal.vue'
+import {
+  createScheduleTargets,
+  loadAccountSchedules,
+  type ScheduleAccountOption,
+  type ScheduleCreationOutcome
+} from './qualityScheduleTargets'
 import QuestionBankModal from './QuestionBankModal.vue'
 import { useModelCheckAccountOptions } from './useModelCheckAccountOptions'
 import { createModelCheckDemandRequestCoordinator } from './modelCheckDemandRequestCoordinator'
@@ -263,6 +271,7 @@ const questionBankOpen = ref(false)
 const schedulesOpen = ref(false)
 const schedulesLoading = ref(false)
 const scheduleSaving = ref(false)
+const scheduleOutcomes = ref<ScheduleCreationOutcome[]>([])
 const scheduleFormResetToken = ref(0)
 const scheduleAccountOptionsSearchLoading = ref(false)
 const scheduleAccountModelOptionsLoading = ref(false)
@@ -271,7 +280,7 @@ const schedules = ref<ModelQualitySchedule[]>([])
 const schedulesTotal = ref(0)
 const schedulesPage = ref(1)
 const schedulesPageSize = 10
-const scheduleAccountOptions = ref<Array<{ label: string; value: string; modelCheckModels: string[] }>>([])
+const scheduleAccountOptions = ref<ScheduleAccountOption[]>([])
 let scheduleAccountOptionsRequestId = 0
 let scheduleAccountSearchTimer: ReturnType<typeof setTimeout> | undefined
 let scheduleAccountOptionsAbortController: AbortController | undefined
@@ -284,7 +293,7 @@ let scheduleRunNowRequestId = 0
 let pageActive = true
 const scheduleAccountModelRequestCoordinator = createModelCheckDemandRequestCoordinator()
 const scheduleAccountModelOptionsLoadedIds = new Set<string>()
-const scheduleAccountModelOptionsById = new Map<string, { label: string; value: string; modelCheckModels: string[] }>()
+const scheduleAccountModelOptionsById = new Map<string, ScheduleAccountOption>()
 const qualityPolicy = ref<ModelQualityPolicy>(defaultQualityPolicy())
 const submitting = computed(() => modelCheckRunSession.submitting)
 const detailLoading = ref(false)
@@ -530,7 +539,7 @@ async function loadSchedules() {
   const requestSignature = schedulesRequestSignature(schedulesPage.value)
   schedulesLoading.value = true
   try {
-    const page = await modelChecksApi.qualitySchedules({ ...modelCheckScopeParams.value, page: schedulesPage.value, pageSize: schedulesPageSize })
+    const page = await modelChecksApi.qualitySchedules({ ...modelCheckScopeParams.value, includeModelTargets: 1, page: schedulesPage.value, pageSize: schedulesPageSize })
     if (!isCurrentSchedulesRequest(requestId, requestSignature, schedulesPage.value)) return
     schedules.value = page.items
     schedulesTotal.value = page.total
@@ -614,6 +623,7 @@ function handleScheduleAccountSearch(value: string, accountId: string): void {
 }
 
 function handleScheduleAccountChange(): void {
+  scheduleOutcomes.value = []
   scheduleAccountModelRequestCoordinator.invalidate()
   scheduleAccountModelOptionsLoadingKey = undefined
   scheduleAccountModelOptionsLoading.value = false
@@ -633,19 +643,28 @@ async function loadScheduleAccountModelOptions(accountId: string): Promise<void>
   scheduleAccountModelOptionsLoadingKey = requestKey
   scheduleAccountModelOptionsLoading.value = true
   try {
-    const items = await scheduleAccountModelRequestCoordinator.run(requestKey, (signal) => accountsApi.options({
-      ...modelCheckScopeParams.value,
-      purpose: 'schedule',
-      accountId: selectedId,
-      limit: 1
-    }, { signal }))
-    if (!items || !isCurrentScheduleAccountModelOptionsRequest(generation, requestContextKey)) return
+    const scope = modelCheckScopeParams.value
+    const result = await scheduleAccountModelRequestCoordinator.run(requestKey, (signal) => Promise.all([
+      accountsApi.options({
+        ...scope,
+        purpose: 'schedule',
+        accountId: selectedId,
+        limit: 1
+      }, { signal }),
+      loadAccountSchedules((page) => modelChecksApi.qualitySchedules({
+        ...scope, includeModelTargets: 1, accountId: selectedId, page, pageSize: 50
+      }, { signal }), signal)
+    ]))
+    if (!result || !isCurrentScheduleAccountModelOptionsRequest(generation, requestContextKey)) return
+    const [items, accountSchedules] = result
     const item = items.find((option) => option.id === selectedId)
     if (!item) throw new Error('当前检查账户不可用')
     scheduleAccountModelOptionsById.set(selectedId, {
       label: item.name,
       value: item.id,
-      modelCheckModels: [...(item.modelCheckModels ?? [])]
+      modelCheckModels: [...(item.modelCheckModels ?? [])],
+      modelCheckProtocols: item.modelCheckProtocols ?? [],
+      schedules: accountSchedules
     })
     scheduleAccountModelOptionsLoadedIds.add(selectedId)
     scheduleAccountOptions.value = mergeScheduleAccountOptions(scheduleAccountOptions.value)
@@ -688,15 +707,14 @@ function isCurrentScheduleAccountModelOptionsRequest(generation: number, context
     && contextKey === scheduleRequestContextKey()
 }
 
-function mergeScheduleAccountOptions(
-  options: Array<{ label: string; value: string; modelCheckModels: string[] }>
-): Array<{ label: string; value: string; modelCheckModels: string[] }> {
+function mergeScheduleAccountOptions(options: ScheduleAccountOption[]): ScheduleAccountOption[] {
   const optionsById = new Map(options.map((option) => [option.value, option]))
   for (const [id, option] of scheduleAccountModelOptionsById) optionsById.set(id, option)
   return [...optionsById.values()]
 }
 
 function resetScheduleAccountOptionsState() {
+  scheduleOutcomes.value = []
   clearTimeout(scheduleAccountSearchTimer)
   scheduleAccountSearchTimer = undefined
   scheduleAccountOptionsAbortController?.abort()
@@ -714,32 +732,53 @@ function resetScheduleAccountOptionsState() {
   scheduleAccountModelOptionsById.clear()
 }
 
-async function saveSchedule(input: ModelQualityScheduleMutationInput) {
-  const existing = input.expectedRevision === undefined
-    ? undefined
-    : schedules.value.find((item) => item.accountId === input.accountId)
-  const patch = existing ? qualitySchedulePatch(existing, input) : undefined
-  if (existing && patch && Object.keys(patch).length === 1) {
+async function createSchedules(inputs: ModelQualityScheduleMutationInput[]) {
+  if (!inputs.length || scheduleSaving.value) return
+  const scope = modelCheckScopeParams.value
+  const generation = scheduleAccountOptionsGeneration
+  const context = scheduleRequestContextKey()
+  const current = () => isCurrentScheduleAccountModelOptionsRequest(generation, context)
+  scheduleSaving.value = true
+  scheduleOutcomes.value = []
+  try {
+    const outcomes = await createScheduleTargets(inputs, (input) => modelChecksApi.saveQualitySchedule(input, scope), current)
+    if (!current()) return
+    const failed = outcomes.filter((item) => item.error).length
+    const created = outcomes.length - failed
+    resetScheduleAccountOptionsState()
+    scheduleOutcomes.value = outcomes
+    scheduleFormResetToken.value += 1
+    if (failed) message.warning(`已创建 ${created} 条，失败 ${failed} 条`)
+    else message.success(`已创建 ${created} 条定时检查计划`)
+    schedulesPage.value = 1
+    await loadSchedules()
+  } finally {
+    scheduleSaving.value = false
+  }
+}
+
+async function saveSchedule(input: ModelQualityScheduleMutationInput, existing: ModelQualitySchedule) {
+  if (scheduleSaving.value) return
+  const patch = qualitySchedulePatch(existing, input)
+  if (Object.keys(patch).length === 1) {
     message.info('定时检查计划没有变化')
     scheduleFormResetToken.value += 1
     return
   }
+  const generation = scheduleAccountOptionsGeneration
+  const context = scheduleRequestContextKey()
   scheduleSaving.value = true
   try {
-    const saved = existing && patch
-      ? await modelChecksApi.patchQualitySchedule(existing.id, patch, modelCheckScopeParams.value)
-      : await modelChecksApi.saveQualitySchedule(input, modelCheckScopeParams.value)
+    const saved = await modelChecksApi.patchQualitySchedule(existing.id, patch, modelCheckScopeParams.value)
+    if (!isCurrentScheduleAccountModelOptionsRequest(generation, context)) return
+    message.success('定时检查计划已保存')
+    resetScheduleAccountOptionsState()
+    scheduleFormResetToken.value += 1
     const index = schedules.value.findIndex((item) => item.id === saved.id)
     if (index >= 0) schedules.value.splice(index, 1, saved)
-    else if (schedulesPage.value === 1) {
-      schedules.value = [saved, ...schedules.value].slice(0, schedulesPageSize)
-      schedulesTotal.value += 1
-    } else {
-      await loadSchedules()
-    }
-    message.success('定时检查计划已保存')
-    scheduleFormResetToken.value += 1
+    else await loadSchedules()
   } catch (error) {
+    if (!isCurrentScheduleAccountModelOptionsRequest(generation, context)) return
     console.error(error)
     message.error(extractApiErrorMessage(error, '保存定时检查计划失败'))
   } finally {
@@ -748,22 +787,31 @@ async function saveSchedule(input: ModelQualityScheduleMutationInput) {
 }
 
 async function deleteSchedule(id: string) {
+  if (scheduleSaving.value) return
+  const generation = scheduleAccountOptionsGeneration
+  const context = scheduleRequestContextKey()
+  scheduleSaving.value = true
   try {
     await modelChecksApi.deleteQualitySchedule(id, modelCheckScopeParams.value)
+    if (!isCurrentScheduleAccountModelOptionsRequest(generation, context)) return
     const removed = schedules.value.find((item) => item.id === id)
     if (removed) {
       schedules.value = schedules.value.filter((item) => item.id !== id)
       schedulesTotal.value = Math.max(0, schedulesTotal.value - 1)
     }
     message.success('定时检查计划已删除')
+    resetScheduleAccountOptionsState()
     if (schedules.value.length === 0 && schedulesPage.value > 1) {
       schedulesPage.value -= 1
       await loadSchedules()
     }
     scheduleFormResetToken.value += 1
   } catch (error) {
+    if (!isCurrentScheduleAccountModelOptionsRequest(generation, context)) return
     console.error(error)
     message.error(extractApiErrorMessage(error, '删除定时检查计划失败'))
+  } finally {
+    scheduleSaving.value = false
   }
 }
 
@@ -1038,7 +1086,7 @@ function qualityPolicyPatch(policy: ModelQualityPolicy, input: ModelQualityPolic
 
 function qualitySchedulePatch(schedule: ModelQualitySchedule, input: ModelQualityScheduleMutationInput): ModelQualitySchedulePatchInput {
   const patch: ModelQualitySchedulePatchInput = { expectedRevision: input.expectedRevision ?? schedule.revision }
-  if (schedule.model !== input.model) patch.model = input.model
+  if (schedule.scope !== 'model' && schedule.model !== input.model) patch.model = input.model
   if (schedule.activeIntervalMinutes !== input.activeIntervalMinutes) patch.activeIntervalMinutes = input.activeIntervalMinutes
   if (schedule.idleIntervalMinutes !== input.idleIntervalMinutes) patch.idleIntervalMinutes = input.idleIntervalMinutes
   if (schedule.penaltyFailureThreshold !== input.penaltyFailureThreshold) patch.penaltyFailureThreshold = input.penaltyFailureThreshold

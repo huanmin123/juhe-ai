@@ -239,9 +239,9 @@ export function useScopedModelChecksApi(isManagementView: Ref<boolean>) {
     saveQualityPolicy: (payload: Parameters<typeof api.modelChecks.saveQualityPolicy>[0], params?: ModelCheckScopeParams) => isManagementView.value
       ? api.modelChecks.saveQualityPolicy(payload, params)
       : api.myModelChecks.saveQualityPolicy(payload),
-    qualitySchedules: (params?: ModelCheckScopeParams & { page?: number; pageSize?: number }) => isManagementView.value
-      ? api.modelChecks.qualitySchedules(params)
-      : api.myModelChecks.qualitySchedules(params),
+    qualitySchedules: (...args: Parameters<typeof api.modelChecks.qualitySchedules>) => isManagementView.value
+      ? api.modelChecks.qualitySchedules(...args)
+      : api.myModelChecks.qualitySchedules(...args),
     saveQualitySchedule: (payload: Parameters<typeof api.modelChecks.saveQualitySchedule>[0], params?: ModelCheckScopeParams) => isManagementView.value
       ? api.modelChecks.saveQualitySchedule(payload, params)
       : api.myModelChecks.saveQualitySchedule(payload),

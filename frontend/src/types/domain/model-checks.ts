@@ -51,6 +51,7 @@ export interface ModelCheckAccountOption {
   protocolCode?: string
   protocolVersion?: string
   modelCheckModels?: string[]
+  modelCheckProtocols?: string[]
 }
 
 export interface ModelCheckRunPayload {
@@ -84,6 +85,9 @@ export interface ModelQualityPolicyUpdateInput {
 
 export interface ModelQualitySchedule {
   id: string
+  scope?: 'account' | 'model'
+  protocol?: string
+  enforced?: boolean
   systemAccountId: string
   accountId: string
   accountName?: string
@@ -115,6 +119,13 @@ export interface ModelQualitySchedule {
   currentEnforcementRecoveryDueAt?: string
   createdAt: string
   updatedAt: string
+}
+
+export interface ModelQualityScheduleListParams {
+  page?: number
+  pageSize?: number
+  includeModelTargets?: 1
+  accountId?: string
 }
 
 export interface ModelQualityScheduleListResult {
@@ -216,6 +227,8 @@ export interface ModelCheckRunListParams {
 
 export interface ModelQualityScheduleMutationInput {
   accountId: string
+  scope?: 'model'
+  protocol?: string
   model: string
   /** 两档间隔（POST 必填 5..10080 整数分钟，空闲不小于活跃）与连续不达标处罚次数（必填 1..5 整数） */
   activeIntervalMinutes: number

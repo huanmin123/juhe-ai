@@ -27,7 +27,8 @@ assert.match(api, /http\.patch\(`\/model-checks\/quality-schedules\/\$\{id\}`/, 
 const saveSchedule = sourceBetween(view, 'async function saveSchedule', 'async function deleteSchedule')
 assert.match(saveSchedule, /qualitySchedulePatch\(existing, input\)/, '定时计划编辑必须从列表行构造差量')
 assert.match(saveSchedule, /patchQualitySchedule\(existing\.id, patch/, '定时计划编辑必须提交 PATCH')
-assert.match(saveSchedule, /if \(index >= 0\) schedules\.value\.splice\(index, 1, saved\)[\s\S]*else if \(schedulesPage\.value === 1\)/, '定时计划编辑成功必须优先局部替换当前行')
+assert.match(saveSchedule, /item\.id === saved\.id[\s\S]*if \(index >= 0\) schedules\.value\.splice\(index, 1, saved\)[\s\S]*else await loadSchedules\(\)/, '定时计划编辑成功按计划 ID 局部替换，跨页编辑时刷新当前页')
+assert.doesNotMatch(saveSchedule, /schedulesTotal\.value \+=|saveQualitySchedule\(/, '跨页编辑已有目标不得按新建插入首页或重复计数')
 
 for (const handler of ['handleTargetSearch', 'handleHistoryTargetSearch']) {
   const source = sourceBetween(accountOptions, `function ${handler}`, '\n  }')

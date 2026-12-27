@@ -4,6 +4,9 @@
     width="960px"
     wrap-class-name="model-quality-schedule-modal-wrap"
     :footer="null"
+    :closable="!saving"
+    :mask-closable="!saving"
+    :keyboard="!saving"
     @update:open="emit('update:open', $event)"
   >
     <template #title>
@@ -14,14 +17,15 @@
     </template>
 
     <div class="schedule-modal-content">
-      <a-form ref="scheduleFormRef" :model="form" class="schedule-form" layout="vertical" @finish="save">
-        <section ref="scheduleEditorRef" class="schedule-editor">
+      <a-form ref="scheduleFormRef" :model="form" :disabled="saving" class="schedule-form" layout="vertical" @finish="save">
+        <section ref="scheduleEditorRef" class="schedule-editor" :inert="saving || undefined">
           <header class="schedule-editor-head">
             <div>
               <h3>{{ form.expectedRevision ? '编辑检查计划' : '创建检查计划' }}</h3>
-              <p>每个账户仅保留一条计划，检测配置和处理规则彼此独立。</p>
+              <p v-if="accountLevel">账户级计划，处罚影响整个账户。暂停或删除计划不会解除已有处罚。</p>
+              <p v-else>每个模型和协议组合单独建一条计划，检测配置和处理规则彼此独立。</p>
             </div>
-            <a-tag v-if="form.expectedRevision" color="blue">正在编辑</a-tag>
+            <a-tag :color="accountLevel ? 'orange' : 'blue'">{{ accountLevel ? '账户级' : '模型级' }}</a-tag>
           </header>
 
           <div class="schedule-form-section">
@@ -30,6 +34,7 @@
               <a-form-item label="检查账户" name="accountId" :rules="[{ required: true, message: '请选择检查账户' }]">
                 <a-select
                   v-model:value="form.accountId"
+                  :disabled="!!editing || saving"
                   show-search
                   allow-clear
                   :filter-option="false"
@@ -41,16 +46,49 @@
                   @search="emit('account-search', $event, form.accountId)"
                 />
               </a-form-item>
-              <a-form-item label="检查模型" name="model" :rules="[{ required: true, message: '请选择检查模型' }]">
+              <a-form-item label="检查协议" name="protocol" :rules="editing ? [] : [{ required: true, message: '请选择检查协议' }]">
                 <a-select
-                  v-model:value="form.model"
-                  :disabled="!form.accountId.trim()"
+                  v-model:value="form.protocol"
+                  :disabled="!form.accountId || !!editing || saving"
                   :loading="accountOptionsLoading"
-                  :options="selectedModelOptions"
-                  :placeholder="form.accountId.trim() ? '请选择模型' : '请先选择检查账户'"
+                  :options="protocolOptions"
+                  :placeholder="form.accountId ? '请选择协议' : '请先选择检查账户'"
                   @dropdown-visible-change="emit('model-dropdown-visible-change', $event, form.accountId)"
                 />
               </a-form-item>
+              <a-form-item v-if="editing" label="检查模型" name="model" :rules="[{ required: true, message: '请选择检查模型' }]">
+                <a-select
+                  v-model:value="form.model"
+                  :disabled="!accountLevel || saving"
+                  :loading="accountOptionsLoading"
+                  :options="selectedModelOptions"
+                  placeholder="请选择模型"
+                  @dropdown-visible-change="emit('model-dropdown-visible-change', $event, form.accountId)"
+                />
+              </a-form-item>
+              <a-form-item v-else label="检查模型" name="models" :rules="[{ type: 'array', required: true, message: '请选择检查模型' }]">
+                <a-select
+                  v-model:value="form.models"
+                  mode="multiple"
+                  :max-tag-count="1"
+                  allow-clear
+                  :disabled="!form.accountId.trim()"
+                  :loading="accountOptionsLoading"
+                  :options="selectedModelOptions"
+                  :placeholder="form.accountId ? '可选择多个模型' : '请先选择检查账户'"
+                  @dropdown-visible-change="emit('model-dropdown-visible-change', $event, form.accountId)"
+                />
+              </a-form-item>
+              <div v-if="!editing && targets.length" class="schedule-target-note">
+                <span v-if="newTargets.length">
+                  将创建 {{ newTargets.length }} 条计划，每个模型独立调用 {{ protocolLabel(form.protocol) }}，执行辅助检查和所选题库。
+                  {{ frequencyPreview }}
+                </span>
+                <div v-for="item in existingTargets" :key="item.id">
+                  {{ item.model }} 已有{{ item.scope === 'model' ? '模型级' : '账户级' }}计划，将跳过。
+                  <a-button type="link" size="small" @click="edit(item)">编辑已有计划</a-button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -61,7 +99,7 @@
                 <template #label>
                   <span class="schedule-label-with-help">
                     活跃间隔
-                    <a-tooltip title="账户近期有真实网关流量时使用的检查间隔。">
+                    <a-tooltip :title="accountLevel ? '账户近期有真实网关流量时使用的检查间隔。' : '该模型近期有真实网关流量或不达标待确认时使用的检查间隔。'">
                       <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="活跃间隔说明" />
                     </a-tooltip>
                   </span>
@@ -122,7 +160,8 @@
                 <a-input-number v-model:value="form.penaltyThreshold" :min="40" :max="100" :precision="0" addon-after="分" />
               </a-form-item>
               <a-form-item label="处理方式" name="penaltyAction" :rules="[{ required: true, message: '请选择处理方式' }]">
-                <a-select v-model:value="form.penaltyAction" :options="penaltyOptions" />
+                <a-select v-if="accountLevel" v-model:value="form.penaltyAction" :options="penaltyOptions" />
+                <span v-else class="schedule-target-action">仅隔离该模型的所选协议</span>
               </a-form-item>
               <a-form-item
                 v-if="form.penaltyAction === 'quality_isolate'"
@@ -137,10 +176,16 @@
 
           <footer class="schedule-form-actions">
             <a-button v-if="form.expectedRevision" @click="resetForm">取消编辑</a-button>
-            <a-button type="primary" html-type="submit" :loading="saving">
+            <a-button type="primary" html-type="submit" :loading="saving" :disabled="!editing && !!targets.length && !newTargets.length">
               {{ form.expectedRevision ? '保存修改' : '创建计划' }}
             </a-button>
           </footer>
+          <div v-if="outcomes?.length && !editing" class="schedule-target-note" role="status">
+            <div v-for="item in outcomes" :key="item.model">
+              {{ item.model }} · {{ protocolLabel(item.protocol) }}
+              <a-tag :color="item.error ? 'red' : 'green'">{{ item.error || '已创建' }}</a-tag>
+            </div>
+          </div>
         </section>
       </a-form>
 
@@ -148,7 +193,7 @@
         <header class="schedule-list-head">
           <div>
             <h3>已配置计划</h3>
-            <p>共 {{ total }} 条，按账户管理自动检测状态。</p>
+            <p>共 {{ total }} 条。暂停或删除计划不会解除已有处罚。</p>
           </div>
           <div v-if="schedules.length" class="schedule-batch-toolbar">
             <span class="schedule-batch-count">已选 {{ selectedScheduleCount }} 项</span>
@@ -187,11 +232,15 @@
                 <div class="schedule-item-title-row">
                   <h4>{{ item.accountName || item.accountId }}</h4>
                   <a-tag :color="executionStateColor(item.executionState)">{{ executionStateText(item.executionState) }}</a-tag>
-                  <a-tag v-if="item.currentEnforcementAction === 'quality_isolate'" color="red">质量隔离中</a-tag>
+                  <a-tag v-if="(item.scope === 'model' && item.enforced) || item.currentEnforcementAction === 'quality_isolate'" color="red">质量隔离中</a-tag>
                 </div>
                 <div class="schedule-item-subtitle">
                   <span v-if="item.providerCode">{{ providerDisplayName(item.providerCode) }}</span>
-                  <span class="schedule-item-model">{{ item.model }}</span>
+                  <span class="schedule-item-model" :title="item.model">{{ item.model }}</span>
+                </div>
+                <div class="schedule-item-subtitle">
+                  <span>{{ item.scope === 'model' ? '模型级' : '账户级' }}</span>
+                  <span>{{ protocolLabel(item.protocol) }}</span>
                 </div>
               </div>
               <div class="schedule-metric">
@@ -242,6 +291,7 @@ import RowActions from '@/components/RowActions.vue'
 import type { RowActionItem } from '@/components/rowActions'
 import { formatDateTime } from '@/shared/formatters'
 import { providerDisplayName } from '@/shared/providerDisplay'
+import { accountProtocolFaceLabel } from '@/views/accounts/accountProtocolFaces'
 import type {
   ModelQualityPenaltyAction,
   ModelQualitySchedule,
@@ -249,6 +299,7 @@ import type {
   ModelQualityScheduleRunNowBatchItem
 } from '@/types/domain'
 import QuestionBankSelect from './QuestionBankSelect.vue'
+import { scheduleCreationInputs, scheduleTargets, type ScheduleAccountOption, type ScheduleCreationOutcome } from './qualityScheduleTargets'
 import {
   executionStateColor,
   executionStateText,
@@ -261,12 +312,6 @@ import {
   statusText
 } from './modelCheckFormatters'
 
-interface ScheduleAccountOption {
-  label: string
-  value: string
-  modelCheckModels: string[]
-}
-
 interface SelectedScheduleAccountOption extends ScheduleAccountOption {
   capabilitiesKnown: boolean
 }
@@ -277,6 +322,7 @@ const props = defineProps<{
   isManagementView: boolean
   loading: boolean
   open: boolean
+  outcomes?: ScheduleCreationOutcome[]
   page: number
   pageSize: number
   resetToken: number
@@ -293,18 +339,22 @@ const emit = defineEmits<{
   (event: 'page-change', page: number): void
   (event: 'run-now', item: ModelQualitySchedule): void
   (event: 'run-now-batch', items: ModelQualityScheduleRunNowBatchItem[]): void
-  (event: 'save', value: ModelQualityScheduleMutationInput): void
+  (event: 'save', value: ModelQualityScheduleMutationInput, existing: ModelQualitySchedule): void
+  (event: 'create', inputs: ModelQualityScheduleMutationInput[]): void
   (event: 'update:open', value: boolean): void
 }>()
 const scheduleFormRef = ref<FormInstance>()
-const form = reactive<ModelQualityScheduleMutationInput>({
+const editing = ref<ModelQualitySchedule>()
+const accountLevel = computed(() => !!editing.value && editing.value.scope !== 'model')
+const form = reactive<ModelQualityScheduleMutationInput & { models: string[] }>({
   accountId: '',
   model: '',
+  models: [],
   activeIntervalMinutes: 10,
   idleIntervalMinutes: 60,
   penaltyFailureThreshold: 2,
   penaltyThreshold: 70,
-  penaltyAction: 'fallback',
+  penaltyAction: 'quality_isolate',
   recoveryIntervalMinutes: 10,
   customQuestionIds: [],
   enabled: true
@@ -318,8 +368,8 @@ function scheduleActionsFor(item: ModelQualitySchedule): RowActionItem[] {
   const running = item.executionState === 'running'
   return [
     { key: 'run-now', label: running ? '执行中' : '立即执行', icon: 'test', tone: 'info', disabled: running },
-    { key: 'edit', label: '编辑', icon: 'edit', tone: 'primary' },
-    { key: 'delete', label: '删除', icon: 'delete', tone: 'danger', confirmTitle: '确认删除这条定时检查计划？' }
+    { key: 'edit', label: '编辑', icon: 'edit', tone: 'primary', disabled: props.saving },
+    { key: 'delete', label: '删除', icon: 'delete', tone: 'danger', disabled: props.saving, confirmTitle: '确认删除这条定时检查计划？已有处罚不会解除。' }
   ]
 }
 const penaltyOptions: Array<{ label: string; value: ModelQualityPenaltyAction }> = [
@@ -370,14 +420,32 @@ const effectiveAccountOptions = computed(() => {
   for (const option of props.accountOptions) optionsByValue.set(option.value, option)
   return [...optionsByValue.values()]
 })
+const activeAccount = computed(() => effectiveAccountOptions.value.find((item) => item.value === form.accountId))
+function protocolLabel(protocol?: string) {
+  return protocol ? accountProtocolFaceLabel({ code: protocol, label: protocol }) : '账户检查协议'
+}
+const protocolOptions = computed(() => {
+  const protocols = editing.value && form.protocol ? [form.protocol] : activeAccount.value?.modelCheckProtocols ?? []
+  return protocols.map((value) => ({ value, label: protocolLabel(value) }))
+})
+const targets = computed(() => editing.value ? [] : scheduleTargets(activeAccount.value, form.protocol ?? '', form.models))
+const newTargets = computed(() => targets.value.filter((item) => !item.existing))
+const existingTargets = computed(() => targets.value.flatMap((item) => item.existing ? [item.existing] : []))
+const frequencyPreview = computed(() => {
+  if (!form.enabled) return '计划暂停，暂不自动检查。'
+  if (scheduleIntervalRangeViolation(form.activeIntervalMinutes) || scheduleIntervalRangeViolation(form.idleIntervalMinutes)) return ''
+  const daily = (minutes: number) => Number((newTargets.value.length * 1440 / minutes).toFixed(2))
+  return `预计每天共检查 ${daily(form.idleIntervalMinutes)} 次（均空闲）至 ${daily(form.activeIntervalMinutes)} 次（均活跃），不含恢复复检。`
+})
 const selectedModelOptions = computed(() => {
-  const accountId = form.accountId.trim()
+  const accountId = form.accountId?.trim()
   if (!accountId) return []
-  const remoteAccount = props.accountOptions.find((item) => item.value === accountId)
+  // 搜索响应只有账户名称，不能把它当成定点能力响应覆盖编辑回显。
+  const remoteAccount = props.accountOptions.find((item) => item.value === accountId && item.modelCheckProtocols !== undefined)
   const pinnedAccount = selectedScheduleAccountOption.value?.value === accountId
     ? selectedScheduleAccountOption.value
     : undefined
-  const account = remoteAccount ?? pinnedAccount
+  const account = editing.value?.scope === 'model' ? pinnedAccount : remoteAccount ?? pinnedAccount
   if (!account) return []
   // 检查模型候选只来自该账户定点补拉的 modelCheckModels（无目录回退），
   // 与检测页发起下拉同源，避免经 API 建立的计划在 UI 编辑时被单向过滤静默丢弃。
@@ -399,9 +467,16 @@ watch(() => props.open, (open) => {
 watch(() => props.page, () => {
   selectedScheduleIds.value = new Set()
 })
-watch(() => props.resetToken, () => resetForm())
-watch(() => form.accountId, () => ensureSelectedModel())
-watch(() => props.accountOptions, () => ensureSelectedModel(), { deep: true })
+watch(() => props.resetToken, () => {
+  resetForm()
+  selectedScheduleIds.value = new Set()
+})
+watch(protocolOptions, (options) => {
+  if (!editing.value && options.length === 1) form.protocol = options[0].value
+})
+watch(targets, (items) => {
+  if (items.length === 1 && items[0].existing) edit(items[0].existing)
+})
 // 两档联合校验的 validator 只挂在各自字段上，另一档变化不会触发本字段重校——
 // 先把活跃调大触发红字、再把空闲调大后，活跃字段的旧提示要等提交才清除。
 // 另一档变化时对已挂校验的字段重校一次，红字即时消失（合法值通过校验无副作用；
@@ -410,17 +485,28 @@ watch(() => form.idleIntervalMinutes, () => { scheduleFormRef.value?.validateFie
 watch(() => form.activeIntervalMinutes, () => { scheduleFormRef.value?.validateFields(['idleIntervalMinutes']).catch(() => {}) })
 
 function save() {
-  if (!form.accountId || !form.model) return
+  if (!form.accountId || props.saving) return
   if (scheduleIntervalRangeViolation(form.activeIntervalMinutes) || scheduleIntervalRangeViolation(form.idleIntervalMinutes)) return
   if (scheduleIntervalViolation(form.activeIntervalMinutes, form.idleIntervalMinutes)) return
   if (schedulePenaltyFailureRangeViolation(form.penaltyFailureThreshold)) return
-  if (!selectedModelOptions.value.some((item) => item.value === form.model)) return
   if (!Number.isInteger(form.penaltyThreshold) || form.penaltyThreshold < 40 || form.penaltyThreshold > 100) return
   if (form.penaltyAction === 'quality_isolate' && (!Number.isInteger(form.recoveryIntervalMinutes) || form.recoveryIntervalMinutes < 10 || form.recoveryIntervalMinutes > 10080)) return
-  emit('save', { ...form })
+  const { models, ...input } = form
+  input.customQuestionIds = [...(form.customQuestionIds ?? [])]
+  if (editing.value) {
+    // 原目标已下架时，仍允许原样提交启停差量。其余修改由服务端按最新能力校验。
+    if (form.model !== editing.value.model && !selectedModelOptions.value.some((item) => item.value === form.model)) return
+    emit('save', input, editing.value)
+    return
+  }
+  if (!form.protocol || targets.value.length !== models.length || !newTargets.value.length) return
+  emit('create', scheduleCreationInputs(input, targets.value))
 }
 
 function edit(item: ModelQualitySchedule) {
+  editing.value = item
+  form.models = []
+  form.protocol = item.protocol
   selectedScheduleAccountOption.value = {
     label: item.accountName || item.accountId,
     value: item.accountId,
@@ -442,6 +528,9 @@ function edit(item: ModelQualitySchedule) {
 }
 
 function handleAccountChange(accountId?: string): void {
+  form.accountId = accountId ?? ''
+  form.protocol = undefined
+  form.models = []
   emit('account-change', accountId ?? '')
   if (!accountId) {
     selectedScheduleAccountOption.value = undefined
@@ -484,24 +573,22 @@ function emitBatchRunNow(): void {
 }
 
 function resetForm() {
+  editing.value = undefined
   selectedScheduleAccountOption.value = undefined
   form.accountId = ''
   form.model = ''
+  form.protocol = undefined
+  form.models = []
   form.activeIntervalMinutes = 10
   form.idleIntervalMinutes = 60
   form.penaltyFailureThreshold = 2
   form.penaltyThreshold = 70
-  form.penaltyAction = 'fallback'
+  form.penaltyAction = 'quality_isolate'
   form.recoveryIntervalMinutes = 10
   form.customQuestionIds = []
   form.enabled = true
   delete form.expectedRevision
-}
-
-function ensureSelectedModel() {
-  const options = selectedModelOptions.value
-  if (options.some((item) => item.value === form.model)) return
-  form.model = options[0]?.value || ''
+  scheduleFormRef.value?.clearValidate()
 }
 
 function penaltyActionText(action: ModelQualityPenaltyAction): string {
@@ -512,7 +599,7 @@ function penaltyActionText(action: ModelQualityPenaltyAction): string {
 
 function penaltyActionHint(action: ModelQualityPenaltyAction): string {
   if (action === 'disable') return '系统将停用该账户'
-  if (action === 'quality_isolate') return '账户将进入质量隔离'
+  if (action === 'quality_isolate') return accountLevel.value ? '账户将进入质量隔离' : '仅隔离该模型的所选协议'
   return '账户将降级为备用'
 }
 
@@ -623,7 +710,24 @@ function lastRunText(item: ModelQualitySchedule): string {
 }
 
 .schedule-target-grid {
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.schedule-target-note {
+  grid-column: 1 / -1;
+  max-height: 120px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.schedule-target-note :deep(.ant-tag) {
+  white-space: normal;
+}
+
+.schedule-target-action {
+  line-height: 32px;
 }
 
 .schedule-rule-grid {

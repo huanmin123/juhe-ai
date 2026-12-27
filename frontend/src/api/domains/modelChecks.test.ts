@@ -76,6 +76,35 @@ afterEach(() => {
 })
 
 describe('modelChecksApi 请求形状', () => {
+  it('管理和自助面按账户查询包含模型目标的计划，均可取消查重请求', async () => {
+    const params = { accountId: 'account-1', page: 2, pageSize: 50, includeModelTargets: 1 as const }
+    const { signal } = new AbortController()
+    const management = { ...params, systemAccountId: 'owner-1' }
+    await modelChecksApi.qualitySchedules(management, { signal })
+    await myModelChecksApi.qualitySchedules(params, { signal })
+    expect(requests).toMatchObject([
+      { url: '/model-checks/quality-schedules', method: 'GET', params: management, signal },
+      { url: '/my-model-checks/quality-schedules', method: 'GET', params, signal }
+    ])
+  })
+
+  it('新建传精确目标，修改及暂停仅按计划 ID 提交差量', async () => {
+    const input = {
+      scope: 'model' as const, accountId: 'account-1', model: 'model-B', protocol: 'responses',
+      activeIntervalMinutes: 10, idleIntervalMinutes: 60, penaltyThreshold: 70, penaltyFailureThreshold: 2,
+      recoveryIntervalMinutes: 10, penaltyAction: 'quality_isolate' as const
+    }
+    for (const api of [modelChecksApi, myModelChecksApi]) {
+      await api.saveQualitySchedule(input)
+      await api.patchQualitySchedule('plan-B', { expectedRevision: 2, enabled: false })
+    }
+    for (const index of [0, 2]) {
+      expect(payloadOf(requests[index])).toEqual(input)
+      expect(requests[index + 1].url).toMatch(/quality-schedules\/plan-B$/)
+      expect(payloadOf(requests[index + 1])).toEqual({ expectedRevision: 2, enabled: false })
+    }
+  })
+
   it('常规方法发出正确的 method 与 URL', async () => {
     await modelChecksApi.options()
     await modelChecksApi.accountOptions({ purpose: 'run', limit: 10 })
