@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcapacity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 	redis "github.com/redis/go-redis/v9"
 )
@@ -44,33 +45,11 @@ type RedisAccountConcurrencyOptions struct {
 // 槽集合无关；旧 HASH 的 total/text/image/realtime 并发字段在 acquire 时清理。
 type RedisAccountConcurrency struct {
 	client       redis.UniversalClient
-	keys         redisAccountConcurrencyKeys
+	keys         accountcapacity.Keys
 	instanceID   string
 	useRedisTime bool
 	clock        func() int64
 	logger       Logger
-}
-
-type redisAccountConcurrencyKeys struct {
-	accountConcurrency   string
-	projectionGeneration string
-	projectionDirty      string
-}
-
-func redisAccountConcurrencyStoreKeys(name, namespace, projectionNamespace string) redisAccountConcurrencyKeys {
-	keys := redisAccountConcurrencyKeys{
-		accountConcurrency: rediscfg.NamespacedKey("juhe-ai:"+name+":account-concurrency", namespace),
-	}
-	if strings.TrimSpace(projectionNamespace) != "" {
-		keys.projectionGeneration = rediscfg.NamespacedKey("juhe-ai:account-concurrency-projection-generation", projectionNamespace)
-		keys.projectionDirty = rediscfg.NamespacedKey("juhe-ai:account-concurrency-projection-dirty", projectionNamespace)
-	}
-	return keys
-}
-
-// projectionEnabled 报告投影通知键是否已配置。
-func (k redisAccountConcurrencyKeys) projectionEnabled() bool {
-	return k.projectionDirty != "" && k.projectionGeneration != ""
 }
 
 // NewRedisAccountConcurrency creates a Redis-backed account concurrency source.
@@ -95,14 +74,9 @@ func NewRedisAccountConcurrency(opts RedisAccountConcurrencyOptions) (*RedisAcco
 		// 恒 0；lane 死槽永不回收；RPM 分钟桶永不滚动）。
 		clock = func() int64 { return time.Now().UnixMilli() }
 	}
-	name := opts.Name
-	if strings.TrimSpace(name) == "" {
-		name = "gateway-account-concurrency"
-	}
-	namespace := opts.Namespace
 	return &RedisAccountConcurrency{
 		client:       client,
-		keys:         redisAccountConcurrencyStoreKeys(name, namespace, opts.ProjectionNamespace),
+		keys:         accountcapacity.NewKeys(opts.Name, opts.Namespace, opts.ProjectionNamespace),
 		clock:        clock,
 		instanceID:   rand.Text(),
 		useRedisTime: opts.Clock == nil,
@@ -122,7 +96,7 @@ func (r *RedisAccountConcurrency) Close() {
 // accountConcurrencyKey 是 RPM HASH 键（旧键名保持兼容：jobs/其它读面只
 // 读 rpm_bucket/rpm_count）；并发槽事实源是 slotsKey/laneSlotsKey。
 func (r *RedisAccountConcurrency) accountConcurrencyKey(accountID string) string {
-	return r.keys.accountConcurrency + ":" + accountID
+	return r.keys.Account(accountID)
 }
 
 // slotsKey 是账户并发槽总集合（member="<lane>:<token>"，score=到期毫秒）。
@@ -327,140 +301,7 @@ func (r *RedisAccountConcurrency) SubscribeAccountConcurrencyRelease(listener fu
 
 // --- Redis Lua scripts for atomic operations ---
 
-// 以脚本实际执行时间判定过期，避免客户端排队中的旧心跳复活死槽。
-const slotClockScript = `
-local function slot_now(override)
-  if override ~= '' then return tonumber(override) end
-  local t = redis.call('TIME')
-  return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-end
-`
-
-// 同一账户的总键和车道键可能仍包含旧版长租约，短租约只能延长键寿命。
-const slotTTLScript = `
-local function extend_ttl(key, ttl)
-  if redis.call('PTTL', key) < ttl then
-    redis.call('PEXPIRE', key, ttl)
-  end
-end
-`
-
-const redisAccountConcurrencyAcquireScript = slotClockScript + slotTTLScript + `
-local slots_key = KEYS[1]
-local lane_key = KEYS[2]
-local rpm_key = KEYS[3]
-local lane = ARGV[1]
-local token = ARGV[2]
-local ttl_ms = tonumber(ARGV[3])
-local total_limit = tonumber(ARGV[4])
-local lane_limit = tonumber(ARGV[5])
-local rpm_limit = tonumber(ARGV[6])
-local now_ms = tonumber(ARGV[7])
--- ARGV[8]=投影通知开关（'1' 启用）；ARGV[9]=account_id。启用时
--- KEYS[4]=generation HASH、KEYS[5]=dirty ZSET（DomainCircuit 域，jobs 投影读面）。
-local projection = ARGV[8]
-local account_id = ARGV[9]
-
--- 槽集合：先清理过期租约，再以 ZCARD 作为当前并发（计数即槽集合大小）。
-local slot_ms = slot_now(ARGV[10])
-redis.call('ZREMRANGEBYSCORE', slots_key, '-inf', slot_ms)
-redis.call('ZREMRANGEBYSCORE', lane_key, '-inf', slot_ms)
-local total = redis.call('ZCARD', slots_key)
-local lane_current = redis.call('ZCARD', lane_key)
-
--- 迁移清理：旧实现的并发计数字段不再是事实源（只保留 RPM 字段）。
-redis.call('HDEL', rpm_key, 'total', 'text', 'image', 'realtime')
-
--- RPM 窗口观测（bucket 过期即就地重置：窗口计数先落存储归零，成功路径的
--- HINCRBY 才会从 0 起算）。rpm_limit <= 0 与内存驱动一致：不读不写 RPM
--- 字段，观测值保持 0（未配置账户零开销）。
-local bucket = 0
-local rpm_count = 0
-local rpm_reset_at_ms = 0
-if rpm_limit > 0 then
-  bucket = math.floor(now_ms / 60000)
-  local rpm_bucket = tonumber(redis.call('HGET', rpm_key, 'rpm_bucket') or '0')
-  rpm_count = tonumber(redis.call('HGET', rpm_key, 'rpm_count') or '0')
-  if rpm_bucket ~= bucket then
-    rpm_count = 0
-    redis.call('HSET', rpm_key, 'rpm_count', 0)
-  end
-  rpm_reset_at_ms = (bucket + 1) * 60000
-  -- 拒绝路径也保证键有 TTL：窗口重置的 HSET 可能刚创建 key。
-  redis.call('PEXPIRE', rpm_key, 120000)
-end
--- 与内存驱动 TryAcquire 同一契约：任一计数达到上限即拒绝且不自增；上限 <=0
--- 视为不设限。并发检查在前、RPM 窗口在后（AI 账户每分钟请求上限设计 §4.3）。
-if total_limit > 0 and total >= total_limit then
-  return {0, total, lane_current, rpm_count, rpm_reset_at_ms}
-end
-if lane_limit > 0 and lane_current >= lane_limit then
-  return {0, total, lane_current, rpm_count, rpm_reset_at_ms}
-end
-if rpm_limit > 0 and rpm_count >= rpm_limit then
-  return {0, total, lane_current, rpm_count, rpm_reset_at_ms}
-end
-
-local member = lane .. ':' .. token
-local expiry = slot_ms + ttl_ms
-redis.call('ZADD', slots_key, expiry, member)
-redis.call('ZADD', lane_key, expiry, member)
--- 键级 TTL 只作空闲账户整体回收：槽租约 + 5m 宽限。
-local key_ttl = ttl_ms + 300000
-extend_ttl(slots_key, key_ttl)
-extend_ttl(lane_key, key_ttl)
-if rpm_limit > 0 then
-  rpm_count = redis.call('HINCRBY', rpm_key, 'rpm_count', 1)
-  redis.call('HSET', rpm_key, 'rpm_bucket', bucket)
-  local remaining = redis.call('PTTL', rpm_key)
-  if remaining < 120000 then
-    redis.call('PEXPIRE', rpm_key, 120000)
-  end
-end
-if projection == '1' then
-  redis.call('HINCRBY', KEYS[4], account_id, 1)
-  redis.call('ZADD', KEYS[5], now_ms, account_id)
-end
-return {1, total + 1, lane_current + 1, rpm_count, rpm_reset_at_ms}
-`
-
-// release 脚本 KEYS：[1]=总槽集合、[2]=lane 槽集合、[3]/[4]=投影 generation/
-// dirty（未启用时以总槽集合占位）、[5]=RPM HASH（T303② 退还路径写入）。
-// ARGV：[1]=member、[2]=投影开关、[3]=account_id、[4]=now_ms（客户端时钟域，
-// 与 acquire 同源）、[5]=refund_reset_at_ms（0 = 不退还，普通 Release 语义）。
-const redisAccountConcurrencyReleaseScript = `
-local slots_key = KEYS[1]
-local lane_key = KEYS[2]
-local member = ARGV[1]
-local projection = ARGV[2]
-local account_id = ARGV[3]
-local now_ms = tonumber(ARGV[4])
-local refund_reset_at_ms = tonumber(ARGV[5])
--- ZREM 幂等：重复释放、release RPC 超时后重试都不会造成负计数；removed=0
--- （槽已被移除，如超时后重试）时不重复退还。
-local removed = redis.call('ZREM', slots_key, member)
-redis.call('ZREM', lane_key, member)
--- T303②（AI 账户每分钟请求上限设计 §4.1/§4.2）：「未真实出站即释放」的槽位
--- 在同一 EVAL 内退还占槽预记的 1 次 RPM。仅当本次 ZREM 真正移除了槽位（首退）、
--- 退款窗口仍是当前窗口（(bucket+1)*60000 == refund_reset_at_ms；窗口已滚动则
--- 旧计数已失效，绝不在新区间减 1）且 rpm_count > 0（下限 0）时减 1。
-if removed > 0 and refund_reset_at_ms > 0 then
-  local bucket = math.floor(now_ms / 60000)
-  if (bucket + 1) * 60000 == refund_reset_at_ms then
-    local rpm_count = tonumber(redis.call('HGET', KEYS[5], 'rpm_count') or '0')
-    if rpm_count > 0 then
-      redis.call('HINCRBY', KEYS[5], 'rpm_count', -1)
-    end
-  end
-end
-if projection == '1' then
-  redis.call('HINCRBY', KEYS[3], account_id, 1)
-  redis.call('ZADD', KEYS[4], now_ms, account_id)
-end
-return 1
-`
-
-const redisAccountConcurrencyRefreshScript = slotClockScript + slotTTLScript + `
+const redisAccountConcurrencyRefreshScript = accountcapacity.ClockScript + accountcapacity.TTLScript + `
 local slots_key = KEYS[1]
 local lane_key = KEYS[2]
 local member = ARGV[1]
@@ -480,7 +321,7 @@ extend_ttl(lane_key, key_ttl)
 return 1
 `
 
-const redisAccountConcurrencyCountScript = slotClockScript + `
+const redisAccountConcurrencyCountScript = accountcapacity.ClockScript + `
 local key = KEYS[1]
 local now_ms = slot_now(ARGV[1])
 redis.call('ZREMRANGEBYSCORE', key, '-inf', now_ms)
@@ -528,38 +369,15 @@ func (r *RedisAccountConcurrency) AcquireAccountConcurrency(ctx context.Context,
 	normalizedLane := normalizeAccountConcurrencyLane(lane)
 	token := r.newSlotToken()
 	nowMs := r.clock()
-	projection := "0"
-	projectionKeys := []string{
-		r.slotsKey(accountID), r.laneSlotsKey(accountID, normalizedLane), r.accountConcurrencyKey(accountID),
-		r.accountConcurrencyKey(accountID), r.accountConcurrencyKey(accountID),
-	}
-	if r.keys.projectionEnabled() {
-		projection = "1"
-		projectionKeys[3] = r.keys.projectionGeneration
-		projectionKeys[4] = r.keys.projectionDirty
-	}
-	values, err := r.client.Eval(ctx, redisAccountConcurrencyAcquireScript, projectionKeys,
-		normalizedLane, token, strconv.Itoa(int(ttlMs)), strconv.Itoa(totalLimit), strconv.Itoa(laneLimit),
-		strconv.Itoa(rpmLimit), strconv.FormatInt(nowMs, 10), projection, accountID, r.slotTimeArg(nowMs)).Result()
+	outcome, err := r.keys.Acquire(ctx, r.client, accountcapacity.Request{
+		AccountID: accountID, Lane: normalizedLane, Token: token, TTLms: ttlMs,
+		TotalLimit: int64(totalLimit), LaneLimit: int64(laneLimit), RPMLimit: int64(rpmLimit),
+		NowMs: nowMs, ClockOverride: r.slotTimeArg(nowMs),
+	})
 	if err != nil {
 		return AccountConcurrencyAcquireOutcome{}, err
 	}
-	reply, ok := values.([]interface{})
-	if !ok || len(reply) != 5 {
-		return AccountConcurrencyAcquireOutcome{}, errors.New("账户并发 acquire 脚本返回格式错误")
-	}
-	outcome := AccountConcurrencyAcquireOutcome{
-		Acquired:     replyInt(reply[0]) == 1,
-		Total:        replyInt(reply[1]),
-		LaneCurrent:  replyInt(reply[2]),
-		RPMCurrent:   replyInt(reply[3]),
-		RPMLimit:     rpmLimit,
-		RPMResetAtMs: replyInt64(reply[4]),
-	}
-	if outcome.Acquired {
-		outcome.Token = token
-	}
-	return outcome, nil
+	return AccountConcurrencyAcquireOutcome(outcome), nil
 }
 
 // RefreshAccountConcurrency 续租一个已存在的槽（realtime 长连接心跳调用）：
@@ -654,18 +472,7 @@ func (r *RedisAccountConcurrency) releaseAccountConcurrency(ctx context.Context,
 	}
 	normalizedLane := normalizeAccountConcurrencyLane(lane)
 	member := accountConcurrencySlotMember(normalizedLane, token)
-	projection := "0"
-	projectionKeys := []string{
-		r.slotsKey(accountID), r.laneSlotsKey(accountID, normalizedLane),
-		r.slotsKey(accountID), r.slotsKey(accountID), r.accountConcurrencyKey(accountID),
-	}
-	if r.keys.projectionEnabled() {
-		projection = "1"
-		projectionKeys[2] = r.keys.projectionGeneration
-		projectionKeys[3] = r.keys.projectionDirty
-	}
-	_, err := r.client.Eval(ctx, redisAccountConcurrencyReleaseScript, projectionKeys,
-		member, projection, accountID, strconv.FormatInt(r.clock(), 10),
-		strconv.FormatInt(refundRPMResetAtMs, 10)).Result()
-	return err
+	return r.keys.Release(ctx, r.client, accountcapacity.Release{
+		AccountID: accountID, Member: member, NowMs: r.clock(), RefundResetAtMs: refundRPMResetAtMs,
+	})
 }

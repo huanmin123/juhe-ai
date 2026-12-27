@@ -364,8 +364,8 @@ func TestRedisAccountConcurrencyWritesProjectionDirty(t *testing.T) {
 	if err != nil || !outcome.Acquired {
 		t.Fatalf("acquire = %+v err %v", outcome, err)
 	}
-	genKey := instance.keys.projectionGeneration
-	dirtyKey := instance.keys.projectionDirty
+	genKey := instance.keys.ProjectionGeneration
+	dirtyKey := instance.keys.ProjectionDirty
 	if genKey == "" || dirtyKey == "" {
 		t.Fatal("投影键必须已启用")
 	}
