@@ -57,9 +57,8 @@ type KeyModelAdmissionResult struct {
 // KeyModelForegroundPermit mirrors KeyModelForegroundPermit.
 type KeyModelForegroundPermit struct {
 	CapabilityHash string
-	// AdmissionHash is the actual foreground scope. It equals CapabilityHash
-	// after the source has a complete success and is a source-level hash while
-	// the physical source is still in first-use admission.
+	// AdmissionHash tracks the lease scope: first-use source, first-use
+	// path or verified path. Health and fences always use CapabilityHash.
 	AdmissionHash string
 	AttemptID     string
 	LeaseUntilMs  int64
@@ -408,7 +407,7 @@ func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, rout
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := NowMs(s.clock)
-	admissionHash := hash
+	admissionHash := pathAdmissionHash(hash, route.VerifiedAtMs)
 	if sourceHash, sourceErr := SourceAdmissionHash(capability); sourceErr == nil && route.VerifiedAtMs == 0 && !s.sourceReady[sourceHash] {
 		admissionHash = sourceHash
 	}

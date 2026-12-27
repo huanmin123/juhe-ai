@@ -36,6 +36,11 @@ func TestVerifiedPathAdmissionAndIsolationOrder(t *testing.T) {
 			}
 			route.VerifiedAtMs = now - 1
 			check("late", ForegroundBlocked)
+			if err := store.(interface {
+				RecordCompleteSuccess(context.Context, GatewayKeyModelCapability) error
+			}).RecordCompleteSuccess(ctx, route); err != nil {
+				t.Fatal(err)
+			}
 			route.VerifiedAtMs = now + 1
 			for i := 0; i < 8; i++ {
 				check("healthy-"+strconv.Itoa(i), ForegroundAdmitted)
@@ -47,7 +52,10 @@ func TestVerifiedPathAdmissionAndIsolationOrder(t *testing.T) {
 			if store == redis && server.Exists(redis.Keys().Due()) {
 				t.Fatal("verified path remains due")
 			}
+			// A waiting request retains its original (unverified) snapshot.
+			// A verified burst must not hide the wakeup that lets it recheck PG.
 			route.VerifiedAtMs = 0
+			check("waiting-before-success", ForegroundAdmitted)
 			route.Capability.ClientModel += "-unknown"
 			for i := 0; i < 4; i++ {
 				check("unknown-"+strconv.Itoa(i), ForegroundAdmitted)

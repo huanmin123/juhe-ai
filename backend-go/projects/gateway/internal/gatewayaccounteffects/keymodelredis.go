@@ -247,11 +247,12 @@ func (s *RedisKeyModelRuntimeStore) AdmitForeground(ctx context.Context, route G
 	if err != nil {
 		return KeyModelAdmissionResult{}, err
 	}
+	admissionHash := pathAdmissionHash(hash, route.VerifiedAtMs)
 	result, err := s.evalWithSingleRetry(ctx, "Key-model foreground admission", admitKeyModelForegroundScript, []string{
 		s.keys.State(hash),
-		s.keys.Admission(hash),
-		s.keys.AdmissionLease(hash, normalizedAttemptID),
-		s.keys.AdmissionWake(hash),
+		s.keys.Admission(admissionHash),
+		s.keys.AdmissionLease(admissionHash, normalizedAttemptID),
+		s.keys.AdmissionWake(admissionHash),
 		s.keys.MainProbeFence(hash),
 		s.keys.SourceReady(sourceHash),
 		s.keys.Admission(sourceHash),
@@ -289,7 +290,6 @@ func (s *RedisKeyModelRuntimeStore) AdmitForeground(ctx context.Context, route G
 	if err != nil {
 		return KeyModelAdmissionResult{}, err
 	}
-	admissionHash := hash
 	if len(array) > 3 {
 		if scope, scopeErr := redisString(array[3]); scopeErr == nil && scope == "source" {
 			admissionHash = sourceHash

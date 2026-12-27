@@ -154,6 +154,16 @@ func CapabilityHash(key CapabilityKey) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
+// pathAdmissionHash keeps verified leases out of the first-use counter.
+// Waiters peek with the snapshot from before the first complete success.
+func pathAdmissionHash(hash string, verifiedAtMs int64) string {
+	if verifiedAtMs == 0 {
+		return hash
+	}
+	digest := sha256.Sum256([]byte("verified-path:" + hash))
+	return hex.EncodeToString(digest[:])
+}
+
 // SourceAdmissionHash identifies the physical source's first-use gate. The
 // dispatch revision is part of the scope so a credential/config replacement
 // starts with a fresh four-slot admission window.
