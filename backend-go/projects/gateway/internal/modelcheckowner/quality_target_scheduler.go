@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+var ErrQualityCapacity = errors.New("质量检测等待可用账户容量")
+
 // Read the frozen enforcement policy even if the owner has since edited or
 // paused the plan. revision protects the current lease, policy_revision is
 // the revision which originally triggered this enforcement.
@@ -91,6 +93,23 @@ func (s *BusinessSchedulerSource) completeTarget(ctx context.Context, p Schedule
 	}
 	now = now.UTC()
 	stamp := now.Format(time.RFC3339Nano)
+	if data, ok := result.Data.(map[string]any); ok && data["capacityDeferred"] == true {
+		// Let the next minute retry without overwriting the last verdict or
+		// spending a confirmation/recovery attempt.
+		res, err := s.Business.ExecContext(ctx, `UPDATE juhe_business.model_quality_targets SET
+ next_run_at=CASE WHEN enforced=0 AND enabled=1 THEN $1 ELSE next_run_at END,
+ recovery_due_at=CASE WHEN enforced=1 THEN $1 ELSE recovery_due_at END,
+ lease_owner=NULL,lease_until=NULL WHERE id=$2 AND revision=$3 AND lease_owner=$4 AND lease_until::timestamptz>$5::timestamptz`,
+			now.Add(time.Minute).Format(time.RFC3339Nano), p.ScheduleID, p.ScheduleRevision, p.OwnerID, stamp)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrRunNowCompletionFenced
+		}
+		s.ForgetLeaseKey(scheduleLeaseKey(p.ScheduleID, p.OwnerID))
+		return nil
+	}
 	settlement := scheduledFailureCountNext(result, p.Threshold, p.ConsecutiveFailuresBefore)
 	next := now.Add(time.Duration(p.ActiveIntervalMinutes) * time.Minute).Format(time.RFC3339Nano)
 	var err error

@@ -72,15 +72,16 @@ type TimeoutPolicySource func(context.Context) (modelcheckprobe.TimeoutPolicy, e
 // requires an injected resolver so credential/source reads remain inside the
 // Gateway owner and never become an HTTP or Node dependency.
 type Runtime struct {
-	Store         *Store
-	Resolve       Resolver
-	Projector     *QualityProjector
-	OwnerID       string
-	Now           func() time.Time
-	Lease         time.Duration
-	OnEvent       func(ProgressEvent)
-	Dispatcher    modelcheckprobe.DispatcherPort
-	TimeoutPolicy TimeoutPolicySource
+	QualityAdmission func(context.Context, string, string) (int, modelcheckprobe.AttemptAdmission, error)
+	Store            *Store
+	Resolve          Resolver
+	Projector        *QualityProjector
+	OwnerID          string
+	Now              func() time.Time
+	Lease            time.Duration
+	OnEvent          func(ProgressEvent)
+	Dispatcher       modelcheckprobe.DispatcherPort
+	TimeoutPolicy    TimeoutPolicySource
 	// QuestionBank 解析题库题目（approved 过滤）。nil 且请求配置了
 	// customQuestionIds 时，题库家族仍按 QuizRequested=true 执行并产出
 	// quiz_questions_unavailable 的 skipped 项（不进分母、不扣分）。
@@ -351,6 +352,21 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	probeSuite := modelcheckprobe.Suite{Endpoint: target.Endpoint, ProviderCode: target.ProviderCode, ProviderProtocolProfileID: target.ProviderProtocolProfileID, Headers: target.Headers, Model: probeModel, RequestModel: request.Model, ModelMappingApplied: probeModel != request.Model, Protocol: target.Protocol, UpstreamProtocol: target.UpstreamProtocol, EndpointMode: target.EndpointMode, UpstreamEndpointMode: target.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), target.SupportedEndpointModes...), Retry: modelcheckprobe.RetryOptions{Policy: timeoutPolicy, MaxAttempts: modelcheckprobe.DefaultRetryAttempts}, QuizRequested: quizRequested, QuizQuestions: quizQuestions}
 	probeSuite.Dispatcher = s.Dispatcher
 	probeSuite.Client = target.Client
+	if modelSchedule(request.ScheduleID) {
+		if s.QualityAdmission == nil {
+			heartbeatCancel()
+			<-heartbeatDone
+			return s.finishFailure(ctx, runID, input, claim, now, errors.New("模型质量计划容量服务未装配"))
+		}
+		parallel, admit, err := s.QualityAdmission(heartbeatCtx, request.TargetID, request.ConfigRevision)
+		if err != nil {
+			heartbeatCancel()
+			<-heartbeatDone
+			return s.finishFailure(ctx, runID, input, claim, now, err)
+		}
+		probeSuite.Parallel = make(chan struct{}, max(1, min(4, parallel)))
+		probeSuite.Admit = admit
+	}
 	// 逐探针进度事件：只转发 modelcheckprobe 的真实 hook（每个带标签探针
 	// 请求一条 started / completed），不合成探针事件，也不新增 quality_* 类型。
 	probeStartedHook := func(hook modelcheckprobe.ProbeHook) {
@@ -382,6 +398,13 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		probeErr = fmt.Errorf("J3b claim lease renewal failed: %w", heartbeatErr)
 	}
 	if probeErr != nil {
+		if errors.Is(probeErr, ErrQualityCapacity) {
+			result, finishErr := s.finishFailure(ctx, runID, input, claim, now, probeErr)
+			if result.RunID != "" && errors.Is(finishErr, ErrQualityCapacity) {
+				return RunResult{RunID: result.RunID, Status: string(RunCanceled), Data: map[string]any{"capacityDeferred": true}}, nil
+			}
+			return result, finishErr
+		}
 		return s.finishFailure(ctx, runID, input, claim, now, probeErr)
 	}
 	if err := ctx.Err(); err != nil {
@@ -982,6 +1005,9 @@ func (s *Runtime) finishFailure(ctx context.Context, runID string, input InputRe
 	}
 	message := cause.Error()
 	status := RunFailed
+	if errors.Is(cause, ErrQualityCapacity) {
+		status = RunCanceled
+	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		causeErr := context.Cause(ctx)
 		var renewalErr *LeaseRenewalError

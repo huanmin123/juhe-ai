@@ -39,6 +39,10 @@ const modelCheckStageConcurrency = 4
 // 项记录按 kind 稳定排序返回，与执行顺序解耦。题库两跳以同协议派生非流式
 // （JSON）形态执行，核心/辅助探针固定以派生流式（SSE）形态执行（设计 §4.1/§5.7）。
 type Suite struct {
+	// Queue sibling requests before starting their timeout budgets. External
+	// contention is handled separately by Admit, once per actual attempt.
+	Parallel     chan struct{}
+	Admit        AttemptAdmission
 	Endpoint     string
 	ProviderCode string
 	// envelope authentication.
@@ -332,6 +336,14 @@ func (s Suite) execute(ctx context.Context, request Request, timeout time.Durati
 			s.OnProbeStarted(hook)
 		}
 	}
+	if s.Parallel != nil {
+		select {
+		case s.Parallel <- struct{}{}:
+			defer func() { <-s.Parallel }()
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		}
+	}
 	result, err := ExecuteWithRetry(ctx, request, options, s.Retry)
 	if hooksEnabled && s.OnProbeCompleted != nil && err == nil {
 		hook.StatusCode = result.HTTPStatus
@@ -520,7 +532,7 @@ func (s Suite) tunedBasic(model, prompt, mode string, stream bool, maxOutputToke
 func (s Suite) options(endpoint string, headers http.Header, timeout time.Duration) Options {
 	return Options{
 		Endpoint: endpoint, Headers: headers, Client: s.Client, Timeout: timeout,
-		Dispatcher: s.Dispatcher, Capability: s.Capability,
+		Dispatcher: s.Dispatcher, Capability: s.Capability, Admit: s.Admit,
 		ProtocolProfileID: s.ProviderProtocolProfileID,
 	}
 }

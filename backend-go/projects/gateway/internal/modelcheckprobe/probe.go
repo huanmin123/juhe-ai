@@ -93,7 +93,13 @@ type AttemptDetail struct {
 	SemanticResultSeen bool
 }
 
+// AttemptAdmission is called after a request is built and before each
+// upstream attempt, including retries. completed means remote completion is
+// known, independent of the quality score or HTTP status.
+type AttemptAdmission func(context.Context) (release func(completed bool), err error)
+
 type Options struct {
+	Admit            AttemptAdmission
 	Endpoint         string
 	Headers          http.Header
 	Client           *http.Client
@@ -270,6 +276,14 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 		result.ErrorMessage = err.Error()
 		return result, err
 	}
+	complete := false
+	if options.Admit != nil {
+		release, err := options.Admit(requestCtx)
+		if err != nil {
+			return result, err
+		}
+		defer func() { release(complete) }()
+	}
 	var response *http.Response
 	var settle func(bool)
 	if options.Dispatcher != nil {
@@ -370,6 +384,7 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 		}
 		return observer.onChunk(accumulated, response.StatusCode)
 	})
+	complete = readErr == nil
 	// 尝试耗时按完整响应读取结束时间记录，而不是只记录到响应头：慢上游在
 	// 已返回 200 响应头后仍可能长时间输出，若沿用 client.Do 返回时刻会把
 	// 本级预算的读取超时误记为几秒，导致 attempts[] 证据与真实预算不符。

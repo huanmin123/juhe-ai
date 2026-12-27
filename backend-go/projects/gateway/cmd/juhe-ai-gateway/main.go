@@ -252,6 +252,7 @@ func main() {
 	// outbox 各自的加法幂等 ensure（下方 auditStore/operationStore 的
 	// EnsureSchema 与 outbox 懒 DDL，见 Go去跨进程战役报告-20260907「双侧
 	// 幂等 ensure」）属各组件自身职责，不在"不做启动期 DDL"之列。
+	var qualityCapacity atomic.Pointer[composition]
 	var j3bHostComponent supervisor.Component
 	var j3bManagementServer *http.Server
 	var j3bManagementListener net.Listener
@@ -500,6 +501,7 @@ func main() {
 			QuestionBankSelf:  questionBankSelf,
 			QuestionBank:      questionBankStore,
 			SchedulerFactory: func(store *modelcheckowner.Store, runtime *modelcheckowner.Runtime, projector *modelcheckowner.QualityProjector) (modelcheckowner.SchedulerSource, modelcheckowner.SchedulerExecutor) {
+				runtime.QualityAdmission = modelQualityAdmission(&qualityCapacity, businessConnection.DB)
 				source := schedulerSource
 				source.Store = store
 				// D5：lastRunScore 数据源是 J3b 库的 model_check_runs（与业务库
@@ -989,6 +991,7 @@ func main() {
 			fail(fmt.Errorf("compose gateway system api: %w", err))
 		}
 		defer composed.Shutdown()
+		qualityCapacity.Store(composed)
 		// 模型检测统一超时策略：settings store 只由组合根持有，此处先读取一次
 		// 验证启动配置，再把 store 绑定给 holder；之后每个 run 的 Load 都重新
 		// 投影 settings（复用 store 既有缓存），管理面 PATCH 对下一次 run 生效。
