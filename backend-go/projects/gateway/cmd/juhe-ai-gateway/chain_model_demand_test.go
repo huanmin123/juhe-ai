@@ -211,6 +211,12 @@ func testDemandEmergency(t *testing.T, r *chainDemandRound, recorder *demandReco
 		t.Fatalf("unexpected wait %+v", got)
 	}
 	loop.emergencyUsed = false
+	loop.streamRetryExcludedAccounts = nil
+	n := len(recorder.requests)
+	if !loop.tryModelEmergency(t.Context(), failure) || len(recorder.requests) != n {
+		t.Fatal("recovery between Prepare and nomination must not cost another probe")
+	}
+	loop.emergencyUsed = false
 	if _, err := db.Exec("UPDATE account_model_health_states SET status='isolated' WHERE client_model='A' AND account_id='source'"); err != nil {
 		t.Fatal(err)
 	}

@@ -234,7 +234,12 @@ func (l *v1DispatchLoop) tryModelEmergency(ctx context.Context, failure *gateway
 		slog.Warn("模型应急候选读取失败", "groupId", req.GroupID, "error", err)
 		return false
 	}
-	if len(req.Candidates) == 0 || len(req.Healthy) != 0 || ctx.Err() != nil {
+	// The previous caller can complete recovery between Prepare and this
+	// snapshot. Recheck dispatch directly instead of starting another search.
+	if len(req.Healthy) != 0 {
+		return l.useRecoveredPaths(ctx, req)
+	}
+	if len(req.Candidates) == 0 || ctx.Err() != nil {
 		return false
 	}
 	if !req.WaitUntil.IsZero() && !req.WaitUntil.After(time.Now()) {
@@ -264,6 +269,10 @@ func (l *v1DispatchLoop) tryModelEmergency(ctx context.Context, failure *gateway
 		slog.Warn("模型应急恢复复核失败", "groupId", req.GroupID, "error", err)
 		return false
 	}
+	return l.useRecoveredPaths(ctx, req)
+}
+
+func (l *v1DispatchLoop) useRecoveredPaths(ctx context.Context, req modeldemand.Request) bool {
 	if len(req.Healthy) == 0 || ctx.Err() != nil || !time.Now().Before(req.WaitUntil) || l.modelWaitDeadline(ctx).IsZero() {
 		return false
 	}
