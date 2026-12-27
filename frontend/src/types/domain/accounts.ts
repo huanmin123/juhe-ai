@@ -1138,9 +1138,11 @@ export interface AccountModelHealthSummaryCounts {
 export interface AccountModelHealthPath {
   protocol: string
   mode: AccountSupportedEndpointMode
+  upstreamModel?: string
   status: AccountModelHealthPathStatus
   lastCheckedAt?: string
   lastSuccessAt?: string
+  recoveryStatus?: 'waiting' | 'verifying' | 'dormant' | 'disabled'
   retryEligibleAt?: string
   reasonCode?: string
   reason?: string

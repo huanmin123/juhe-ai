@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { healthTime, modelHealthSummaryFromResponse, verificationResultMessage, visibleHealthModels, type ModelHealthSummary } from './accountModelHealth'
+import { formatDateTime } from '@/shared/formatters'
+import { healthTime, modelHealthSummaryFromResponse, pathRecoveryHint, verificationResultMessage, visibleHealthModels, type ModelHealthSummary } from './accountModelHealth'
 
 const models: ModelHealthSummary['models'] = [
   { model: 'new', status: 'unverified', paths: [] },
@@ -47,23 +48,54 @@ describe('模型健康明细预览', () => {
     expect(healthTime('2026-12-27T09:00:00Z', now, true)).toBe('已具备重试资格')
   })
 
-  it('把服务端摘要和路径明细转换为弹窗视图模型', () => {
+  it('真实使用与路径观察分开显示，同名映射不重复展示，不从成功时间填补缺失事实', () => {
+    const lastUsedAt = '2026-12-27T07:00:00Z'
+    const lastCheckedAt = '2026-12-27T08:00:00Z'
+    const retryEligibleAt = '2026-12-27T09:00:00Z'
     const summary = modelHealthSummaryFromResponse({
       accountId: 'a-1',
       configRevision: 3,
       exactOnly: true,
-      summary: { total: 1, normal: 0, abnormal: 1, unverified: 0 },
+      summary: { total: 2, normal: 1, abnormal: 1, unverified: 0 },
       items: [{
         model: 'gpt-4o',
         status: 'isolated',
-        paths: [{ protocol: 'chat_completions', mode: 'chat_json', status: 'isolated', reason: '上游超时' }]
+        lastUsedAt,
+        paths: [{
+          protocol: 'chat_completions', mode: 'chat_json', upstreamModel: 'vendor/model-a',
+          status: 'isolated', reason: '上游超时', lastCheckedAt, recoveryStatus: 'waiting', retryEligibleAt
+        }]
+      }, {
+        model: 'model-b',
+        status: 'normal',
+        lastSuccessAt: lastCheckedAt,
+        paths: [{ protocol: 'chat_completions', mode: 'chat_sse', status: 'normal', upstreamModel: 'model-b' }]
       }],
       page: 1,
       pageSize: 200,
       hasMore: false
     })
-    expect(summary.normal).toBe(0)
+    expect(summary.normal).toBe(1)
     expect(summary.abnormal).toBe(1)
-    expect(summary.models[0].paths[0]).toMatchObject({ mode: 'chat_json', status: 'isolated', reason: '上游超时' })
+    expect(summary.models[0].lastUsedAt).toBe(lastUsedAt)
+    expect(summary.models[0].paths[0]).toMatchObject({
+      mode: 'chat_json', status: 'isolated', reason: '上游超时', upstreamModel: 'vendor/model-a', lastCheckedAt
+    })
+    expect(pathRecoveryHint(summary.models[0].paths[0])).toBe('等待复测，最早可复测时间 ' + formatDateTime(retryEligibleAt))
+    expect(summary.models[1].lastUsedAt).toBeUndefined()
+    expect(summary.models[1].paths[0].upstreamModel).toBeUndefined()
+    expect(summary.models[1].paths[0].lastCheckedAt).toBeUndefined()
+  })
+
+  it('仅隔离路径按明确的恢复状态提示，不由冷却时间推断待复测', () => {
+    const path = { protocol: 'chat_completions', mode: 'chat_json', status: 'isolated' } as const
+    expect(pathRecoveryHint({ ...path, recoveryStatus: 'waiting' })).toBe('等待复测')
+    const cooled = { ...path, retryEligibleAt: '2026-12-27T09:00:00Z' }
+    expect(pathRecoveryHint(cooled)).toBe('')
+    expect(pathRecoveryHint({ ...cooled, recoveryStatus: 'verifying' })).toBe('正在验证')
+    expect(pathRecoveryHint({ ...cooled, recoveryStatus: 'dormant' })).toBe('常规复测已停止')
+    expect(pathRecoveryHint({ ...cooled, recoveryStatus: 'disabled' })).toBe('自动恢复已关闭')
+    expect(pathRecoveryHint({ ...cooled, status: 'normal', recoveryStatus: 'waiting' })).toBe('')
+    expect(pathRecoveryHint({ ...cooled, status: 'unverified', recoveryStatus: 'waiting' })).toBe('')
   })
 })

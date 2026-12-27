@@ -1,5 +1,5 @@
-import { serverDateTimeTimestamp } from '@/shared/formatters'
-import type { AccountModelHealthResponse, AccountSupportedEndpointMode, AccountTestTask } from '@/types/domain'
+import { formatDateTime, serverDateTimeTimestamp } from '@/shared/formatters'
+import type { AccountModelHealthPath, AccountModelHealthResponse, AccountSupportedEndpointMode, AccountTestTask } from '@/types/domain'
 
 export const modelHealthLabels = {
   normal: '正常',
@@ -12,15 +12,8 @@ export const modelHealthLabels = {
 type ModelHealthStatus = keyof typeof modelHealthLabels
 export type HealthGroup = 'normal' | 'abnormal' | 'unverified'
 
-export interface HealthPath {
-  protocol: string
-  mode: AccountSupportedEndpointMode
-  status: 'normal' | 'isolated' | 'unverified'
-  lastSuccessAt?: string
-  lastCheckedAt?: string
-  reason?: string
+export interface HealthPath extends AccountModelHealthPath {
   recovery?: string
-  retryEligibleAt?: string
   dormant?: boolean
   recoveryBlockedReason?: string
   verification?: 'running' | 'failed' | 'succeeded' | 'rechecked' | 'unknown'
@@ -61,15 +54,22 @@ export function modelHealthSummaryFromResponse(response: AccountModelHealthRespo
       lastUsedAt: item.lastUsedAt,
       lastSuccessAt: item.lastSuccessAt,
       paths: item.paths.map(path => ({
-        protocol: path.protocol,
-        mode: path.mode as AccountSupportedEndpointMode,
-        status: path.status,
-        lastCheckedAt: path.lastCheckedAt,
-        lastSuccessAt: path.lastSuccessAt,
-        reason: path.reason,
-        retryEligibleAt: path.retryEligibleAt
+        ...path,
+        upstreamModel: path.upstreamModel === item.model ? undefined : path.upstreamModel
       }))
     }))
+  }
+}
+
+export function pathRecoveryHint(path: HealthPath): string {
+  if (path.status !== 'isolated') return ''
+  switch (path.recoveryStatus) {
+    case 'waiting':
+      return path.retryEligibleAt ? `等待复测，最早可复测时间 ${formatDateTime(path.retryEligibleAt)}` : '等待复测'
+    case 'verifying': return '正在验证'
+    case 'dormant': return '常规复测已停止'
+    case 'disabled': return '自动恢复已关闭'
+    default: return ''
   }
 }
 

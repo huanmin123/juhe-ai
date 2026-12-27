@@ -44,7 +44,7 @@
             <tr class="model-row" :class="{ expanded: expanded === item.model }">
               <td>
                 <button
-                  v-if="healthGroup(item.status) === 'abnormal'"
+                  v-if="item.paths.length"
                   class="model-toggle"
                   type="button"
                   :aria-expanded="expanded === item.model"
@@ -66,10 +66,14 @@
             </tr>
             <tr v-if="expanded === item.model" class="model-detail">
               <td colspan="4">
-                <div v-for="path in item.paths" :key="path.mode" class="path">
+                <div v-if="item.lastUsedAt" class="model-usage">最近真实使用 {{ formatDateTime(item.lastUsedAt) }}</div>
+                <div v-for="path in item.paths" :key="[path.protocol, path.mode, path.upstreamModel].join(':')" class="path">
                   <span>{{ chatTestProtocolLabel(path.protocol, path.mode) }}</span>
                   <span class="signal" :class="path.status">{{ modelHealthLabels[path.status] }}</span>
+                  <span v-if="showMapping && path.upstreamModel" class="reason">映射模型 {{ path.upstreamModel }}</span>
+                  <span v-if="path.lastCheckedAt" class="reason">最近观察 {{ formatDateTime(path.lastCheckedAt) }}</span>
                   <span v-if="path.reason" class="reason">{{ path.reason }}</span>
+                  <span v-if="path.status === 'isolated' && path.recoveryStatus" class="reason">{{ pathRecoveryHint(path) }}</span>
                 </div>
               </td>
             </tr>
@@ -110,8 +114,9 @@ import type { AccountListItem } from '@/types/domain'
 import AccountStatusTag from './AccountStatusTag.vue'
 import AccountModelVerification from './AccountModelVerification.vue'
 import { chatTestProtocolLabel } from './accountChatDraftTest'
+import { isAuthorizationInstanceAccount } from './accountFormatters'
 import {
-  healthGroup, healthTime, modelHealthLabels, visibleHealthModels,
+  healthGroup, healthTime, modelHealthLabels, pathRecoveryHint, visibleHealthModels,
   type HealthGroup, type ModelHealthRow, type ModelHealthSummary
 } from './accountModelHealth'
 
@@ -136,6 +141,7 @@ const list = ref<HTMLElement>()
 // 验证结束后服务端会返回新的明细对象，按模型名读取当前路径，避免保留验证前的状态。
 const selectedModel = ref<string>()
 const selected = computed(() => props.summary.models.find(item => item.model === selectedModel.value))
+const showMapping = computed(() => props.account.accessType === 'owner' && !isAuthorizationInstanceAccount(props.account))
 const rows = computed(() => visibleHealthModels(props.summary.models, keyword.value, filter.value))
 const now = ref(Date.now())
 const clock = window.setInterval(() => { now.value = Date.now() }, 60_000)
@@ -312,6 +318,7 @@ async function closeVerification() {
 .expanded .anticon { transform: rotate(90deg); }
 .expanded, .model-detail { background: var(--juhe-surface-soft); }
 .model-detail td { padding: 12px 16px 12px 32px; }
+.model-usage { margin-bottom: 8px; color: var(--juhe-muted); font-size: 12px; }
 .path { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; }
 .path + .path { margin-top: 10px; }
 .reason { color: var(--juhe-muted); overflow-wrap: anywhere; font-size: 12px; }
