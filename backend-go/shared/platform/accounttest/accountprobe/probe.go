@@ -256,6 +256,17 @@ func (s *Service) ManualDiagnostics(ctx context.Context, view *View, limited boo
 	return s.ManualDiagnosticsWithProgress(ctx, view, limited, nil)
 }
 
+// VerifyModel runs exactly one request against a saved account. Reuse the
+// diagnostic total budget without retrying an attempt that may still be
+// running upstream. The queue has already acquired the global worker and
+// physical account slots. A preflight error must leave the RPM unused.
+func (s *Service) VerifyModel(ctx context.Context, view *View) (*accountquality.ProbeObservation, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.executeAttempt(ctx, view, totalStageBudget(s.retryTimeouts), true)
+}
+
 // ManualDiagnosticsWithProgress 是带阶段进度回调的手动诊断入口。
 func (s *Service) ManualDiagnosticsWithProgress(ctx context.Context, view *View, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, error) {
 	if view == nil {

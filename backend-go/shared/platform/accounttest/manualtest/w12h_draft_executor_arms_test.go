@@ -238,7 +238,7 @@ func TestW12HBuildResultArms(t *testing.T) {
 	}
 }
 
-func TestHealthVerificationBuildResultObservesCompleteUpstreamFailure(t *testing.T) {
+func TestHealthVerificationBuildResultKeepsCompleteHTTPErrorOpaque(t *testing.T) {
 	executor := &Executor{now: func() time.Time { return time.Unix(0, 0) }}
 	task := manualTestTask("")
 	task.Purpose = accounttest.HealthVerificationPurpose
@@ -260,7 +260,74 @@ func TestHealthVerificationBuildResultObservesCompleteUpstreamFailure(t *testing
 	if built.Success {
 		t.Fatalf("explicit upstream failure must keep the verification task failed: %+v", built)
 	}
-	if !built.healthObserved {
-		t.Fatalf("explicit 503 must be available for health writeback: %+v", built)
+	if built.healthObserved {
+		t.Fatalf("a complete 503 does not prove a model failure: %+v", built)
+	}
+}
+
+func TestHealthVerificationBuildResultDoesNotTreatIncompleteOrHeartbeatAsSuccess(t *testing.T) {
+	executor := &Executor{now: func() time.Time { return time.Unix(0, 0) }}
+	for _, test := range []struct {
+		name         string
+		code         int
+		evidence     accountquality.ProbeEvidence
+		wantObserved bool
+	}{
+		{
+			name: "heartbeat only",
+			code: 200,
+			evidence: accountquality.ProbeEvidence{
+				HasRealUpstreamAttempt: true,
+				UpstreamCompleted:      true,
+				UpstreamStatus:         200,
+			},
+		},
+		{
+			name:         "incomplete stream",
+			code:         200,
+			wantObserved: true,
+			evidence: accountquality.ProbeEvidence{
+				HasRealUpstreamAttempt: true,
+				UpstreamCompleted:      false,
+				UpstreamStatus:         200,
+				TransportFailureKind:   accountquality.TransportFailureRead,
+			},
+		},
+		{
+			name: "timeout after headers",
+			code: 200,
+			evidence: accountquality.ProbeEvidence{
+				HasRealUpstreamAttempt: true, UpstreamStatus: 200,
+				TimedOut: true, TransportFailureKind: accountquality.TransportFailureTimeout,
+			},
+		},
+		{
+			name: "canceled during read",
+			code: 200,
+			evidence: accountquality.ProbeEvidence{
+				HasRealUpstreamAttempt: true, UpstreamStatus: 200,
+				Canceled: true, TransportFailureKind: accountquality.TransportFailureRead,
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			task := manualTestTask("")
+			task.Purpose = accounttest.HealthVerificationPurpose
+			observation := &accountquality.ProbeObservation{
+				Result: accountquality.ProbeResult{
+					Success:    false,
+					StatusCode: &test.code,
+					Message:    "response did not complete successfully",
+				},
+				Evidence: test.evidence,
+			}
+			built := executor.buildResult(task, &accountprobe.View{}, observation, time.Unix(0, 0).Add(-time.Second))
+			if built.Success {
+				t.Fatalf("incomplete or heartbeat result must remain failed: %+v", built)
+			}
+			if built.healthObserved != test.wantObserved {
+				t.Fatalf("healthObserved=%v want %v", built.healthObserved, test.wantObserved)
+			}
+		})
 	}
 }

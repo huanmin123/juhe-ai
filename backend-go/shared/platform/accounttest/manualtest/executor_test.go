@@ -431,6 +431,24 @@ func TestExecutorSavedAccountMappingRewrite(t *testing.T) {
 	if seenModel != "gpt-target" {
 		t.Fatalf("保存账户应发送映射目标，实际 model=%q", seenModel)
 	}
+	task.Purpose = accounttest.HealthVerificationPurpose
+	seenModel = ""
+	executor := newTestExecutor(t, saved)
+	executor.acquireVerification = func(context.Context, accounttest.ManualTestTaskRecord) (func(*accountquality.ProbeObservation), error) {
+		return nil, context.DeadlineExceeded
+	}
+	result, err = executor.Execute(context.Background(), task, nil)
+	if err != nil || result.HealthObserved || result.Success || seenModel != "" {
+		t.Fatalf("capacity rejection must not dispatch or change health: %+v err=%v model=%s", result, err, seenModel)
+	}
+	var released bool
+	executor.acquireVerification = func(context.Context, accounttest.ManualTestTaskRecord) (func(*accountquality.ProbeObservation), error) {
+		return func(obs *accountquality.ProbeObservation) { released = obs != nil && obs.Evidence.UpstreamCompleted }, nil
+	}
+	result, err = executor.Execute(context.Background(), task, nil)
+	if err != nil || !result.Success || !result.HealthObserved || !released || seenModel != "gpt-target" || result.ResultJSON != "" {
+		t.Fatalf("verification should call mapped model and release slot: %+v err=%v model=%s released=%v", result, err, seenModel, released)
+	}
 }
 
 // 诊断失败路径：上游 401 → fail 结果仍带信封（Node complete(failed) 行形状）。

@@ -572,14 +572,6 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	// API Key 运行明细读取器已随多 key 机制退役删除，见
 	// compose_account_reads.go。
 	wireAccountReadCompanions(accountStore, authzStore)
-	// 手动账号测试执行链装配（去跨进程战役：原 jobs internal-api loopback
-	// HTTP 桥删除，执行链抽为共享 backend-go-platform/accounttest 包后在
-	// gateway 进程内装配单持有者队列，见 compose_account_test_local.go）。
-	// 契约表缺失时按 nil 端口降级，路由落 Node worker-unavailable 契约
-	// （任务置败 + 503），组合根不因降级而失败。
-	if err := wireInProcessAccountTestDispatch(composed, cfg, accountStore); err != nil {
-		return nil, fmt.Errorf("wire in-process account test dispatch: %w", err)
-	}
 	announcementStore, err := announcements.NewStore(composed.db, time.Now, newCompositionID)
 	if err != nil {
 		return nil, fmt.Errorf("create announcement store: %w", err)
@@ -1102,6 +1094,12 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 		// 2026-10-24 storage-shape retirement.
 		limiter.Store = chainServices.RateLimitStore
 		slog.Info("gateway chain composed", "trafficSource", "gateway", "auditUsageDispatch", auditProducer != nil)
+	}
+
+	// 启动手动测试队列时可能立即恢复任务。先完成业务链装配，让验证与
+	// /v1 从第一次出站起就使用同一份账户并发与 RPM。
+	if err := wireInProcessAccountTestDispatch(composed, cfg, accountStore); err != nil {
+		return nil, fmt.Errorf("wire in-process account test dispatch: %w", err)
 	}
 
 	// M06 speed-first 运行态接线：facade 读取链条的时延降级服务（Node

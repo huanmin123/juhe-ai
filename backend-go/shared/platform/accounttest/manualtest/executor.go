@@ -48,8 +48,13 @@ type SavedAccountSource interface {
 	LoadAccountForGroup(ctx context.Context, groupID, accountID, systemAccountID string) (*proberepo.CandidateAccount, error)
 }
 
+// VerificationAdmission reserves the same account slot as a business request.
+// The returned callback receives nil on a local error before dispatch.
+type VerificationAdmission func(context.Context, accounttest.ManualTestTaskRecord) (func(*accountquality.ProbeObservation), error)
+
 // ExecutorOptions 组装执行器。
 type ExecutorOptions struct {
+	AcquireVerification VerificationAdmission
 	// Probe 是诊断引擎（手动测试分支：账户唯一凭据分级）。
 	Probe *accountprobe.Service
 	// SavedAccounts 提供保存账户路径视图；nil 时保存账户路径任务按
@@ -66,11 +71,12 @@ type ExecutorOptions struct {
 
 // Executor 实现 accounttest.ManualTestExecutor 语义（经 Adapter 注入队列）。
 type Executor struct {
-	probe         *accountprobe.Service
-	savedAccounts SavedAccountSource
-	secret        string
-	now           func() time.Time
-	proxyResolver func(ctx context.Context, proxyProfileID string) (string, error)
+	acquireVerification VerificationAdmission
+	probe               *accountprobe.Service
+	savedAccounts       SavedAccountSource
+	secret              string
+	now                 func() time.Time
+	proxyResolver       func(ctx context.Context, proxyProfileID string) (string, error)
 }
 
 // NewExecutor 构建执行器；依赖缺失返回错误。
@@ -85,7 +91,7 @@ func NewExecutor(options ExecutorOptions) (*Executor, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Executor{probe: options.Probe, savedAccounts: options.SavedAccounts, secret: options.Secret, now: now, proxyResolver: options.ProxyResolver}, nil
+	return &Executor{probe: options.Probe, savedAccounts: options.SavedAccounts, secret: options.Secret, now: now, proxyResolver: options.ProxyResolver, acquireVerification: options.AcquireVerification}, nil
 }
 
 // Execute 执行单条测试任务（队列在 mark_running 之后调用）。
@@ -112,7 +118,17 @@ func (e *Executor) Execute(ctx context.Context, task accounttest.ManualTestTaskR
 	}
 	var observation *accountquality.ProbeObservation
 	var diagErr error
-	if connectionTest {
+	if task.Purpose == accounttest.HealthVerificationPurpose {
+		if e.acquireVerification == nil {
+			return accounttest.ManualTestTaskExecutorResult{}, errors.New("账户容量服务不可用")
+		}
+		release, err := e.acquireVerification(ctx, task)
+		if err != nil {
+			return manualTestDiagFailureResult(ctx, err), nil
+		}
+		observation, diagErr = e.probe.VerifyModel(ctx, view)
+		release(observation)
+	} else if connectionTest {
 		// 连接测试任务（model / test_endpoint_mode 均为 NULL）：只验证凭证与
 		// 上游可达性，不调用模型、不生成产物。
 		observation, diagErr = e.probe.ManualConnectivityDiagnosticsWithProgress(ctx, view, limited, stageProgress)
@@ -289,16 +305,15 @@ func (e *Executor) buildResult(task accounttest.ManualTestTaskRecord, view *acco
 	if task.Purpose == accounttest.HealthVerificationPurpose {
 		// Health verification keeps only the current-state writeback marker. Do
 		// not persist request/response headers or response body in task storage.
-		outcome := accountquality.AutomaticProbeOutcome(result, observation.Evidence)
-		// A complete response with an explicit non-success status is still a
-		// conclusive upstream observation.  It must be allowed to move the
-		// model to isolated instead of being treated like an unknown local
-		// failure.  Keep task success separate from health observation because
-		// the verification task itself remains failed in this case.
-		healthObserved := outcome == accountquality.OutcomeCompleteSuccess ||
-			outcome == accountquality.OutcomeUpstreamFailure ||
-			outcome == accountquality.OutcomeFramingCompleteNeutral
-		return builtResult{Success: envelope.Success, Message: envelope.Message, healthObserved: healthObserved}
+		evidence := observation.Evidence
+		// An HTTP status or connection failure alone cannot establish a model
+		// failure. Only a real interrupted response is attributable to this path.
+		eligible := evidence.HasRealUpstreamAttempt && !evidence.Canceled && !evidence.TimedOut &&
+			evidence.UpstreamStatus >= 200 && evidence.UpstreamStatus < 300
+		complete := eligible && evidence.UpstreamCompleted && result.Success
+		incomplete := eligible && !result.Success && !evidence.UpstreamCompleted &&
+			evidence.TransportFailureKind == accountquality.TransportFailureRead
+		return builtResult{Success: complete, Message: envelope.Message, healthObserved: complete || incomplete}
 	}
 	// 信封字段均为 JSON 安全类型（string/bool/数字/指针），序列化不会失败，
 	// 原错误分支不可达，w12h 授权后删除。
