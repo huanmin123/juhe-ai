@@ -67,6 +67,9 @@ assert.equal(
 const superGroupKeys = groupRowActions({ ...rowGroupBase, groupKind: 'super' }).map((action) => action.key)
 assert.deepEqual(superGroupKeys, ['edit', 'members', 'delete'], '超级分组行操作必须平铺编辑、成员、删除')
 assert.equal(new Set(superGroupKeys).size, superGroupKeys.length, '超级分组行操作不得出现重复动作')
-assert.deepEqual(groupRowActions(rowGroupBase).map((action) => action.key), ['edit', 'delete'], '普通分组行操作必须平铺编辑、删除')
+assert.deepEqual(groupRowActions(rowGroupBase).map((action) => action.key), ['edit', 'model-recovery', 'delete'], '普通分组行操作必须平铺编辑、模型恢复、删除')
+assert.deepEqual(groupRowActions({ ...rowGroupBase, accessType: 'authorized' }).map((action) => action.key), ['edit'], '授权分组不可查看恢复状态')
+assert.deepEqual(groupRowActions({ ...rowGroupBase, isDefault: true, canEdit: false, canDelete: false }).map((action) => action.key), ['model-recovery'], '默认分组可独立管理优先恢复标记')
+assert.match(groupsViewSource, /<GroupModelRecoveryModal\s+v-if="recoveryGroup"/, '模型恢复只在用户打开时挂载')
 
 console.log('分组列表单接口完整响应回归通过：不再补发状态快照，当前并发和今日用量随列表返回')

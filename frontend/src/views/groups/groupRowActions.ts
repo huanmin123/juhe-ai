@@ -31,6 +31,9 @@ export function groupRowActions(group: GroupRow): RowActionItem[] {
   if (group.groupKind === 'super' && canEditGroup(group)) {
     actions.push({ key: 'members', label: '成员', icon: 'members', tone: 'primary' })
   }
+  if (group.groupKind === 'standard' && group.accessType === 'owner') {
+    actions.push({ key: 'model-recovery', label: '模型恢复', icon: 'restore', tone: 'info' })
+  }
   if (canDeleteGroup(group)) {
     actions.push(deleteGroupAction(group))
   }

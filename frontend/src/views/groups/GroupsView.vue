@@ -81,6 +81,15 @@
       :system-account-id="memberGroup ? groupOperationScopeParams(memberGroup)?.systemAccountId : undefined"
       @saved="refreshGroups"
     />
+    <GroupModelRecoveryModal
+      v-if="recoveryGroup"
+      :key="recoveryGroup.id"
+      :group-id="recoveryGroup.id"
+      :group-name="recoveryGroup.name"
+      :management="isManagementView"
+      :system-account-id="groupOperationScopeParams(recoveryGroup)?.systemAccountId"
+      @close="recoveryGroup = undefined"
+    />
 
   </a-card>
 </template>
@@ -106,6 +115,7 @@ import { principalLabelForId, rememberPrincipalSelection, type PrincipalSelectio
 import type { GroupListItem, GroupMutationResult, GroupSchedulingPolicy } from '@/types/domain'
 import { reconcileCreatedGroup } from './groupListMutation'
 import GroupEditModal from './GroupEditModal.vue'
+import GroupModelRecoveryModal from './GroupModelRecoveryModal.vue'
 import SuperGroupMembersModal from './SuperGroupMembersModal.vue'
 import GroupsList from './GroupsList.vue'
 import {
@@ -127,6 +137,7 @@ import {
 const modalOpen = ref(false)
 const memberModalOpen = ref(false)
 const memberGroup = ref<GroupListItem>()
+const recoveryGroup = ref<GroupListItem>()
 const editingId = ref<string>()
 const { submitAction, submittingRef } = useSubmitAction('groups')
 const groupSaving = submittingRef('groups.save')
@@ -233,6 +244,7 @@ const groupScopeParams = computed(() => {
   return systemAccountId ? { systemAccountId } : undefined
 })
 onDeactivated(() => {
+  recoveryGroup.value = undefined
   groupPageActive.value = false
   groupPageEpoch.value += 1
 })
@@ -242,6 +254,9 @@ onActivated(() => {
   groupPageEpoch.value += 1
 })
 
+watch([authState.revision, isManagementView, systemAccountFilter], () => {
+  recoveryGroup.value = undefined
+})
 watch(authState.revision, () => {
   groupPageEpoch.value += 1
   invalidateSystemAccountOptions()
@@ -272,6 +287,10 @@ const targetSystemAccountLabel = computed(() => {
 })
 
 function handleGroupAction(key: string, group: GroupListItem) {
+  if (key === 'model-recovery' && group.groupKind === 'standard' && group.accessType === 'owner') {
+    recoveryGroup.value = group
+    return
+  }
   if (key === 'edit') {
     openEdit(group)
     return

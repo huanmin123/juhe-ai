@@ -96,6 +96,26 @@ describe('groupsApi 请求形状', () => {
   })
 })
 
+describe('分组模型恢复接口', () => {
+  it('管理员读写附带所有者，个人面始终使用 my-groups', async () => {
+    const scope = { systemAccountId: 'owner' }
+    const payload = { model: 'A', family: 'responses', priority: false }
+    const snapshot = { emergencyRemaining: 0, targets: [], priority: [] }
+    installCaptureAdapter(snapshot)
+    expect(await groupsApi.modelRecovery('g', scope)).toEqual(snapshot)
+    expect(await myGroupsApi.modelRecovery('g')).toEqual(snapshot)
+    responseData = payload
+    expect(await groupsApi.setRecoveryPriority('g', payload, scope)).toEqual(payload)
+    expect(await myGroupsApi.setRecoveryPriority('g', payload)).toEqual(payload)
+    expect(requestShapes()).toEqual([
+      ['GET', '/groups/g/model-recovery'], ['GET', '/my-groups/g/model-recovery'],
+      ['PATCH', '/groups/g/model-recovery'], ['PATCH', '/my-groups/g/model-recovery']
+    ])
+    expect(requests.map(request => request.params)).toEqual([scope, undefined, scope, undefined])
+    expect(requests.slice(2).map(request => JSON.parse(String(request.data)))).toEqual([payload, payload])
+  })
+})
+
 describe('myGroupsApi 请求形状', () => {
   it('各方法命中 /my-groups 前缀路径', async () => {
     installCaptureAdapter([])
