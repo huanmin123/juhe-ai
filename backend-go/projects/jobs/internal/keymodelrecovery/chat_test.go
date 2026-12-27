@@ -61,7 +61,7 @@ CREATE TABLE juhe_business.account_model_health_states (
 	}
 	project := func(marker time.Time, out, want Outcome) {
 		t.Helper()
-		got, err := c.project(ctx, s, 7, marker, out)
+		got, err := c.project(ctx, s, pathRequest{revision: 7}, marker, out)
 		if err != nil || got != want {
 			t.Fatalf("project = %q, %v want %q", got, err, want)
 		}

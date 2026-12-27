@@ -599,6 +599,9 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 	}
 	if modelRecoveryRunner != nil {
 		components = append(components, supervisor.Component{
+			Name: "model-recovery demand",
+			Run:  modelRecoveryRunner.RunChatDemand,
+		}, supervisor.Component{
 			Name:  "model-recovery key-model",
 			Run:   modelRecoveryRunner.Run,
 			Close: modelRecoveryStore.Close,

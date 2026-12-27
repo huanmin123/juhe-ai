@@ -28,6 +28,7 @@ func (r *Runner) ConfigureChatRecovery(db *sql.DB, store *RedisStore, loader Rec
 }
 
 type pathRequest struct {
+	authorized            func(context.Context, *sql.Tx) (bool, error)
 	revision              int64
 	auxiliary, crossCheck bool
 	waitUntil             time.Time
@@ -62,6 +63,12 @@ func (c *chatRecovery) claim(ctx context.Context, s State, req pathRequest) (tim
 	if err != nil {
 		return marker, Deferred, err
 	}
+	if req.authorized != nil {
+		ok, err := req.authorized(ctx, tx)
+		if err != nil || !ok {
+			return marker, Deferred, err
+		}
+	}
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM juhe_business.account_test_tasks
  WHERE account_id=$1 AND model=$2 AND test_endpoint_mode=$3 AND config_revision=$4
  AND purpose='health_verification' AND status IN ('queued','running'))`, s.CredentialSourceAccountID, s.ClientModel, s.UpstreamEndpointMode, req.revision).Scan(&busy)
@@ -74,7 +81,7 @@ func (c *chatRecovery) claim(ctx context.Context, s State, req pathRequest) (tim
  FROM juhe_business.account_model_health_states WHERE `+pathPredicate+` FOR UPDATE`, args...).Scan(&status, &busy)
 	if errors.Is(err, sql.ErrNoRows) {
 		// 首次辅助及仅存运行态的旧路径没有当前事实，结算时仅允许插入。
-		if req.crossCheck {
+		if req.crossCheck || (req.authorized != nil && !req.auxiliary) {
 			return marker, Obsolete, nil
 		}
 		return marker, "", tx.Commit()
@@ -115,7 +122,7 @@ func (r *Runner) runPath(ctx context.Context, s State, leaseID string, req pathR
 	if err != nil {
 		return Deferred, false, err
 	}
-	slot, err := c.capacity.TryAcquire(ctx, in.AccountID, limit, rpm)
+	slot, err := c.capacity.TryAcquireEmergency(ctx, in.AccountID, limit, rpm, req.waitUntil)
 	if err != nil || slot == nil {
 		return Deferred, false, err
 	}
@@ -139,11 +146,12 @@ func (r *Runner) runPath(ctx context.Context, s State, leaseID string, req pathR
 	if err != nil || !current {
 		return Deferred, attempted, err
 	}
-	out, err = c.project(settle, s, in.ConfigRevision, marker, out)
+	out, err = c.project(settle, s, req, marker, out)
 	return out, attempted, err
 }
 
-func (c *chatRecovery) project(ctx context.Context, s State, revision int64, marker time.Time, out Outcome) (Outcome, error) {
+func (c *chatRecovery) project(ctx context.Context, s State, req pathRequest, marker time.Time, out Outcome) (Outcome, error) {
+	revision := req.revision
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Deferred, err
@@ -156,6 +164,15 @@ func (c *chatRecovery) project(ctx context.Context, s State, revision int64, mar
 	}
 	if err != nil {
 		return Deferred, err
+	}
+	if req.authorized != nil {
+		ok, err := req.authorized(ctx, tx)
+		if err != nil {
+			return Deferred, err
+		}
+		if !ok {
+			out = Obsolete
+		}
 	}
 	args := pathArgs(s, revision)
 	if out != CompleteSuccess && out != UpstreamNotComplete {
