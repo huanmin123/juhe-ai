@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -217,5 +218,70 @@ func TestModelQualityTargetLeaseIsolationAndFrozenRecovery(t *testing.T) {
 	var left int
 	if err := db.QueryRow("SELECT count(*) FROM model_quality_targets WHERE id=?", a.ID).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("retired row left=%d err=%v", left, err)
+	}
+}
+
+// MM-AC-40. An old account plan owns A. Concurrent attempts to configure
+// both A and B must leave one plan for B, and its immediate and automatic
+// executions race for exactly the same lease.
+func TestModelQualityTargetConcurrentCreationAndExecution(t *testing.T) {
+	m, db, input := targetFixture(t)
+	ctx := context.Background()
+	old := input
+	old.Scope, old.Protocol, old.PenaltyAction = "", "", "fallback"
+	if _, err := m.CreateSchedule(ctx, "sys", old); err != nil {
+		t.Fatal(err)
+	}
+	type creation struct {
+		model, id string
+		err       error
+	}
+	ready := make(chan struct{})
+	results := make(chan creation, 12)
+	for i := 0; i < 12; i++ {
+		req := input
+		if i%2 != 0 {
+			req.Model = "gpt-5.6-terra"
+		}
+		go func() {
+			<-ready
+			v, err := m.CreateSchedule(ctx, "sys", req)
+			results <- creation{req.Model, v.ID, err}
+		}()
+	}
+	close(ready)
+	var id string
+	for i := 0; i < 12; i++ {
+		r := <-results
+		if r.err != nil {
+			if !strings.Contains(r.err.Error(), "已有") {
+				t.Fatalf("unexpected conflict: %v", r.err)
+			}
+			continue
+		}
+		if id != "" || r.model == old.Model {
+			t.Fatalf("duplicate or shadow target: %+v", r)
+		}
+		id = r.id
+	}
+	if id == "" {
+		t.Fatal("no plan created")
+	}
+	now := time.Now().UTC()
+	w11eExec(t, db, `UPDATE model_quality_targets SET next_run_at=? WHERE id=?`, now.Format(time.RFC3339Nano), id)
+	source := &BusinessSchedulerSource{Business: db, Store: &Store{}, OwnerID: "owner"}
+	type claim struct {
+		won bool
+		err error
+	}
+	ch := make(chan claim, 2)
+	go func() { tasks, err := source.Claim(ctx, SchedulerScheduled, now, 2); ch <- claim{len(tasks) == 1, err} }()
+	go func() {
+		_, ok, err := source.AcquireScheduleForRunNow(ctx, "sys", id, 1, "owner#manual", now)
+		ch <- claim{ok, err}
+	}()
+	a, b := <-ch, <-ch
+	if a.err != nil || b.err != nil || a.won == b.won {
+		t.Fatalf("claim collision: %+v %+v", a, b)
 	}
 }
