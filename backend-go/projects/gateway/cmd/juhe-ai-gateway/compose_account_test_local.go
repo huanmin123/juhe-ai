@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/manualtest"
@@ -116,6 +117,25 @@ func wireInProcessAccountTestDispatch(composed *composition, cfg runtimeConfig, 
 	}
 	repo, err := manualtestrepo.New(manualtestrepo.Config{
 		DB: composed.db,
+		VerificationCommitted: func(ctx context.Context, next accounttest.HealthVerificationTransition) {
+			// PG 已提交，Redis 运行态写入失败也不能将已完成的任务改判失败。
+			var runtime *gatewayaccounteffects.RedisKeyModelRuntimeStore
+			if composed.chainServices != nil {
+				runtime, _ = composed.chainServices.KeyModelStore.(*gatewayaccounteffects.RedisKeyModelRuntimeStore)
+			}
+			if runtime == nil {
+				slog.Warn("模型验证恢复运行态不可用", "taskId", next.TaskID)
+				return
+			}
+			path := gatewayaccounteffects.CapabilityKey{
+				CredentialSourceAccountID: next.AccountID, DispatchRevision: next.DispatchRevision,
+				ClientModel: next.ClientModel, ClientEndpointFamily: next.ClientEndpointFamily,
+				FinalUpstreamModel: next.FinalUpstreamModel, UpstreamEndpointMode: next.UpstreamEndpointMode,
+			}
+			if err := runtime.RecordManualVerification(context.WithoutCancel(ctx), path, next.TaskID, next.ObservedAtMs, next.Success); err != nil {
+				slog.Warn("同步模型验证恢复运行态失败", "taskId", next.TaskID, "error", err)
+			}
+		},
 	})
 	if err != nil {
 		return err
