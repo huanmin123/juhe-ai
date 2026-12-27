@@ -15,6 +15,22 @@ type busyDemandFixture struct {
 	assists int
 }
 
+func TestModelDemandUsesSourceRevisionOnlyForSharedModelAdmission(t *testing.T) {
+	local, source, config := int64(2), int64(19), int64(7)
+	id := "physical"
+	a := AccountCandidate{ID: "authorized", ConfigRevision: &config, DispatchRevision: &local, SourceDispatchRevision: &source, CredentialSourceAccountID: &id}
+	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
+	route := ResolveGatewayKeyModelAttemptCapability(req, a)
+	if route == nil || route.ConfigRevision != config || route.Capability.DispatchRevision != source ||
+		route.Capability.CredentialSourceAccountID != id || *a.DispatchRevision != local {
+		t.Fatalf("local and physical fences were mixed: %+v", route)
+	}
+	a.CredentialSourceAccountID = nil
+	if own := ResolveGatewayKeyModelAttemptCapability(req, a); own == nil || own.Capability.DispatchRevision != local {
+		t.Fatalf("own account has wrong revision: %+v", own)
+	}
+}
+
 func (f *busyDemandFixture) ObserveAdmission(_ context.Context, route effects.GatewayKeyModelCapability, status effects.AttemptPreparationStatus, wait bool) {
 	if route.AccountID != "a" || status != effects.AttemptPreparationBusy || !wait {
 		f.h.t.Fatalf("unexpected admission %s, %s, wait=%v", route.AccountID, status, wait)

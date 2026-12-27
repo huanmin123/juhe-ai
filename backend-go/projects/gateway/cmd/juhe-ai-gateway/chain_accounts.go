@@ -194,6 +194,7 @@ type chainCandidateRow struct {
 	FallbackEnabled                          int
 	ConfigRevision                           sql.NullInt64
 	DispatchRevision                         sql.NullInt64
+	SourceDispatchRevision                   sql.NullInt64
 	CredentialsEncrypted                     sql.NullString
 	ProxyPoolID                              sql.NullString
 	CooldownUntil                            sql.NullString
@@ -282,7 +283,7 @@ var chainCandidateColumns = `group_accounts.account_id,
 			accounts.name, accounts.status,
 			accounts.schedulable, accounts.concurrency_limit, accounts.rpm_limit, accounts.priority, accounts.super_priority_enabled,
 			accounts.fallback_enabled,
-			accounts.config_revision, accounts.dispatch_revision, accounts.credentials_encrypted,
+			accounts.config_revision, accounts.dispatch_revision, source_accounts.dispatch_revision, accounts.credentials_encrypted,
 			accounts.proxy_pool_id, accounts.cooldown_until, accounts.last_error_message,
 			accounts.stream_failure_count, accounts.stream_failure_window_started_at,
 			accounts.account_expires_at,
@@ -778,7 +779,7 @@ func candidateScanDest(row *chainCandidateRow) []any {
 		&row.ProtocolCode, &row.ProtocolVersion, &row.Name, &row.Status,
 		&row.Schedulable, &row.ConcurrencyLimit, &row.RPMLimit, &row.Priority, &row.SuperPriorityEnabled,
 		&row.FallbackEnabled,
-		&row.ConfigRevision, &row.DispatchRevision, &row.CredentialsEncrypted,
+		&row.ConfigRevision, &row.DispatchRevision, &row.SourceDispatchRevision, &row.CredentialsEncrypted,
 		&row.ProxyPoolID, &row.CooldownUntil, &row.LastErrorMessage,
 		&row.StreamFailureCount, &row.StreamFailureWindowStartedAt,
 		&row.AccountExpiresAt, &row.HealthCheckModel, &row.HealthCheckEndpointMode, &row.BackgroundProbeDisabled,

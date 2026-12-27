@@ -23,11 +23,7 @@ import (
 func ResolveGatewayKeyModelAttemptCapability(req *gatewaypreauth.GatewayRequest, account AccountCandidate) *gatewayaccounteffects.GatewayKeyModelCapability {
 	model := strings.TrimSpace(requestModelOrEmpty(req))
 	family := GatewayRequestEndpointFamily(req)
-	revision := int64(0)
-	if account.DispatchRevision != nil {
-		revision = *account.DispatchRevision
-	}
-	if model == "" || family == "" || revision < 1 {
+	if model == "" || family == "" {
 		return nil
 	}
 	stream := gatewaypreauth.RequestStream(req)
@@ -75,6 +71,12 @@ func gatewayKeyModelCapabilityForRoute(account AccountCandidate, clientModel str
 	revision := int64(0)
 	if account.DispatchRevision != nil {
 		revision = *account.DispatchRevision
+	}
+	// Only the physical credential revision partitions shared model admission.
+	// The local revision remains the fence for account-level circuit controls.
+	if account.SourceDispatchRevision != nil && account.CredentialSourceAccountID != nil &&
+		strings.TrimSpace(*account.CredentialSourceAccountID) != "" {
+		revision = *account.SourceDispatchRevision
 	}
 	if revision < 1 {
 		return nil
