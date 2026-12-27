@@ -480,6 +480,12 @@ func (d *Deps) verifyModelHealth(w http.ResponseWriter, r *http.Request, selfOnl
 		return
 	}
 	manualContext := view.manualContext()
+	// Ordinary diagnostics can try catalog-only models. A health command needs
+	// a configured path that the current-state read and write APIs can address.
+	if !containsString(manualContext.SupportedModels, parsed.Model) {
+		kernel.WriteBadRequest(w, "请选择账户已配置的精确模型")
+		return
+	}
 	model, mode, err := d.Store.ResolveAccountManualTestSelection(ctx, manualContext, parsed.Model, parsed.Mode)
 	if err != nil {
 		d.writeTestError(w, err)

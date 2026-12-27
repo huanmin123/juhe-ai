@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountstest"
@@ -93,6 +94,25 @@ func TestMMAC34AuthorizedHealthProjectionAndRevocation(t *testing.T) {
 	}
 	if code, _ := env.do(t, http.MethodPost, path+"/verify", body); code != 404 {
 		t.Fatalf("revoked verification status=%d", code)
+	}
+}
+
+func TestVerifyModelHealthRejectsCatalogOnlyAndWrongProtocol(t *testing.T) {
+	effects := &fakeTestEffects{accept: true}
+	env, _ := newVerificationTaskEnv(t, effects)
+	env.exec(t, strings.ReplaceAll(testCatalogDDL, "gpt-4o-mini", "catalog-only"))
+	for _, body := range []string{
+		`{"model":"catalog-only","protocol":"chat_completions","mode":"chat_json"}`,
+		`{"model":"gpt-4o-mini","protocol":"responses","mode":"chat_json"}`,
+	} {
+		code, _ := env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-test-1/model-health/verify", body)
+		if code != http.StatusBadRequest || len(effects.dispatchedIDs()) != 0 {
+			t.Fatalf("invalid verification status=%d", code)
+		}
+	}
+	code, _ := env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-test-1/test", `{"model":"catalog-only","testEndpointMode":"chat_json"}`)
+	if code != http.StatusAccepted || len(effects.dispatchedIDs()) != 1 {
+		t.Fatalf("ordinary catalog test status=%d", code)
 	}
 }
 
