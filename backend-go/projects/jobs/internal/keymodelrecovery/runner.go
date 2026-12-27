@@ -40,6 +40,7 @@ type ProbeExecutor func(context.Context, State, exactkeyprobe.Input) Outcome
 // J1: probe results are committed to the key_model state and never projected
 // into accounts.status.
 type Runner struct {
+	chat   *chatRecovery
 	store  Store
 	loader InputLoader
 	probe  ProbeExecutor
@@ -393,7 +394,16 @@ func (r *Runner) runCandidate(parent context.Context, candidate State, leaseID s
 	lostLease := make(chan struct{}, 1)
 	doneRenew := make(chan struct{})
 	safego.Go("keymodelrecovery.runner.renewLease", func() { r.renewLease(probeCtx, state, leaseID, cancelProbe, lostLease, doneRenew) })
-	outcome := r.executeProbe(probeCtx, state)
+	var outcome Outcome
+	if r.chat != nil && IsChatRecovery(state.UpstreamEndpointMode) {
+		var probeErr error
+		outcome, _, probeErr = r.runPath(probeCtx, state, leaseID, pathRequest{})
+		if probeErr != nil {
+			r.logger.Warn("model-recovery path failed", "capabilityHash", state.CapabilityHash, "error", probeErr)
+		}
+	} else {
+		outcome = r.executeProbe(probeCtx, state)
+	}
 	close(doneRenew)
 	select {
 	case <-lostLease:

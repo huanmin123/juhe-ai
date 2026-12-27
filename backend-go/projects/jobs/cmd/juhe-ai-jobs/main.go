@@ -475,6 +475,13 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 	// 在 listener/F2/F1 store 与 PG 池的既有 defer 之前关闭；closeStores 幂
 	// 等，常驻路径由 supervisor Close 首调、本 defer 二次空转。
 	defer worker.closeStores()
+	if modelRecoveryRunner != nil {
+		recoveryPool, poolErr := worker.acquirePool(workerCfg.PostgresURL, "model-recovery")
+		if poolErr != nil {
+			return failWith(stderr, poolErr)
+		}
+		modelRecoveryRunner.ConfigureChatRecovery(recoveryPool.DB(), modelRecoveryStore, reader, accountHealthConfig.CredentialSecret, os.Getenv("JUHE_AI_REDIS_NAMESPACE"))
+	}
 	workerReady := worker.ready
 	workerStatus := worker.statusPayload
 	// 健康检查派发 outbox 消费与清理面（去跨进程战役第二刀）：J1 runner 是

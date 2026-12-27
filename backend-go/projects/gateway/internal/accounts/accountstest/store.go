@@ -863,7 +863,16 @@ func (s *Service) CheckVerificationInFlight(ctx context.Context, q accountscore.
 		AND status IN ('queued', 'running') LIMIT 1`), input.AccountID, strings.TrimSpace(input.Model),
 		strings.TrimSpace(input.TestEndpointMode), input.Purpose, input.ExpectedConfigRevision).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		// CreateTestTask 与 jobs 领租都先锁定来源账户，避免检查与入队之间穿插出站。
+		var busy bool
+		err = q.QueryRowContext(ctx, s.store.Bind(`SELECT EXISTS (
+			SELECT 1 FROM `+s.store.Table("account_model_health_states")+`
+			WHERE account_id=? AND client_model=? AND upstream_endpoint_mode=?
+			AND config_revision=? AND retry_eligible_at > clock_timestamp())`),
+			input.AccountID, strings.TrimSpace(input.Model), strings.TrimSpace(input.TestEndpointMode), input.ExpectedConfigRevision).Scan(&busy)
+		if err != nil || !busy {
+			return err
+		}
 	}
 	if err != nil {
 		return err
