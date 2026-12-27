@@ -16,7 +16,9 @@ func autoProbe(ctx context.Context, state State, input exactkeyprobe.Input, guar
 	})
 	result := observation.Result
 	switch {
-	case ctx.Err() == context.Canceled || result.Outcome == exactkeyprobe.OutcomeTaskFailed:
+	// 拒绝连接等传输错误可能发生在写请求头之前。仅有错误分类
+	// 不能证明上游收到过请求，按无证据收尾，不隔离或推进故障档。
+	case !observation.Dispatched || ctx.Err() == context.Canceled || result.Outcome == exactkeyprobe.OutcomeTaskFailed:
 		outcome = Unknown
 	case result.Outcome == exactkeyprobe.OutcomeSuccess && observation.UpstreamCompleted:
 		outcome = CompleteSuccess

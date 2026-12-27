@@ -77,6 +77,18 @@ func TestAutoProbeLocalFailureDoesNotDispatch(t *testing.T) {
 	}
 }
 
+func TestAutoProbeConnectionRefusedDoesNotIsolate(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	input := w12bAPIKeyInput(t)
+	input.BaseURL = server.URL
+	input.ProtocolProfileID, input.ProtocolCode, input.ProtocolVersion = "profile_gpt_openai_v1", "openai", "v1"
+	got, sent, ended := autoProbe(t.Context(), w12bProbeState(), input, nil, w12bProbeSecret)
+	if got != Unknown || sent || ended {
+		t.Fatalf("connection refused: outcome=%s sent=%v ended=%v", got, sent, ended)
+	}
+}
+
 func TestAutoProbeCancelAfterDispatchDoesNotConfirmCompletion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
