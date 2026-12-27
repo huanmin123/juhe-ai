@@ -17,7 +17,7 @@ func (r *Runner) RunChatDemand(ctx context.Context) error {
 	return RunDemand(ctx, modeldemand.New(c.store.client, c.namespace), c.db, r.executeDemand)
 }
 
-func (r *Runner) executeDemand(ctx context.Context, req modeldemand.Request, target modeldemand.Candidate) (bool, bool, error) {
+func (r *Runner) executeDemand(ctx context.Context, req modeldemand.Request, target modeldemand.Candidate, start demandStart) (bool, bool, error) {
 	s := State{CapabilityKey: CapabilityKey{CredentialSourceAccountID: target.SourceID, ClientModel: req.Model, ClientEndpointFamily: req.Family,
 		FinalUpstreamModel: target.UpstreamModel, UpstreamEndpointMode: target.Mode, DispatchRevision: target.DispatchRevision}}
 	store := r.chat.store
@@ -29,11 +29,11 @@ func (r *Runner) executeDemand(ctx context.Context, req modeldemand.Request, tar
 		return false, false, err
 	}
 	s, ok, err := store.AcquireDemand(ctx, s, id, now, DemandOptions{Emergency: req.Emergency, Auxiliary: req.Auxiliary || req.CrossCheck,
-		ConfigRevision: target.SourceConfigRevision, LastSuccessAt: target.LastSuccessAt})
+		ConfigRevision: target.SourceConfigRevision, LastSuccessAt: target.LastSuccessAt, PathIdentity: target.PathIdentity})
 	if err != nil || !ok {
 		return false, false, err
 	}
-	path := pathRequest{revision: target.SourceConfigRevision, auxiliary: req.Auxiliary && !req.CrossCheck, crossCheck: req.CrossCheck}
+	path := pathRequest{revision: target.SourceConfigRevision, auxiliary: req.Auxiliary && !req.CrossCheck, crossCheck: req.CrossCheck, start: start}
 	if req.Emergency {
 		path.waitUntil = req.WaitUntil
 	}

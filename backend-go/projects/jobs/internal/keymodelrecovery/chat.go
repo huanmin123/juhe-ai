@@ -29,6 +29,7 @@ func (r *Runner) ConfigureChatRecovery(db *sql.DB, store *RedisStore, loader Rec
 
 type pathRequest struct {
 	authorized            func(context.Context, *sql.Tx) (bool, error)
+	start                 demandStart
 	revision              int64
 	auxiliary, crossCheck bool
 	waitUntil             time.Time
@@ -141,6 +142,15 @@ func (r *Runner) runPath(ctx context.Context, s State, leaseID string, req pathR
 		}
 		return stop, false, err
 	}
+	// 等待容量和账户锁期间可能已补足备用或撤销需求。最终检查失败
+	// 不出站，不消耗预算，同时只清理本次领取的 PG 标记。
+	if req.start != nil {
+		if ok, startErr := req.start(ctx, marker); !ok || startErr != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return Deferred, false, errors.Join(startErr, c.clearMarker(cleanup, s, req.revision, marker))
+		}
+	}
 	out, attempted, completed = autoProbe(ctx, s, in, r.dialGuard, c.secret)
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -150,6 +160,14 @@ func (r *Runner) runPath(ctx context.Context, s State, leaseID string, req pathR
 	}
 	out, err = c.project(settle, s, req, marker, out)
 	return out, attempted, err
+}
+
+func (c *chatRecovery) clearMarker(ctx context.Context, s State, revision int64, marker time.Time) error {
+	if marker.IsZero() {
+		return nil
+	}
+	_, err := c.db.ExecContext(ctx, `UPDATE juhe_business.account_model_health_states SET retry_eligible_at=NULL WHERE `+pathPredicate+` AND retry_eligible_at=$7`, append(pathArgs(s, revision), marker)...)
+	return err
 }
 
 func (c *chatRecovery) project(ctx context.Context, s State, req pathRequest, marker time.Time, out Outcome) (Outcome, error) {
