@@ -474,7 +474,7 @@ func (d *Deps) verifyModelHealth(w http.ResponseWriter, r *http.Request, selfOnl
 		kernel.WriteBadRequest(w, unavailable)
 		return
 	}
-	if modelHealthProtocolForMode(parsed.Mode, "") != parsed.Protocol {
+	if accountstest.HealthProtocolForMode(parsed.Mode, "") != parsed.Protocol {
 		kernel.WriteBadRequest(w, "模型健康验证协议与请求形态不匹配")
 		return
 	}

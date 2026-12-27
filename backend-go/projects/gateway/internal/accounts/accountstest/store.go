@@ -10,6 +10,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	platformaccounttest "github.com/huanminabc/juhe-ai/backend-go-platform/accounttest"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 )
 
 // Manual account test task/session persistence: the gateway-facing port of
@@ -303,9 +304,27 @@ func (r *TestTaskRow) ToTask() *AccountTestTask {
 		}
 	}
 	if task.Purpose == platformaccounttest.HealthVerificationPurpose {
+		// Explicit verification uses the exact generation mode, including
+		// Gemini Interactions. Leave the legacy diagnostic projection alone.
+		if r.TestEndpointMode.Valid && capabilitydomain.IsModelTestEndpointMode(r.TestEndpointMode.String) {
+			task.TestEndpointMode = accountscore.NullPtrString(r.TestEndpointMode)
+		}
 		task.Health = projectHealthVerification(task)
 	}
 	return task
+}
+
+// HealthProtocolForMode is shared by health path selection, verification
+// enqueue, writeback and task projection.
+func HealthProtocolForMode(mode, fallback string) string {
+	mode = strings.TrimSpace(mode)
+	if mode == "interactions_json" || mode == "interactions_sse" {
+		return "interactions"
+	}
+	if family, err := EndpointModeProtocolFamily(mode); err == nil && family != "" {
+		return family
+	}
+	return strings.TrimSpace(fallback)
 }
 
 func projectHealthVerification(task *AccountTestTask) *AccountTestHealth {
@@ -320,13 +339,9 @@ func projectHealthVerification(task *AccountTestTask) *AccountTestHealth {
 	if task.TestEndpointMode != nil {
 		mode = strings.TrimSpace(*task.TestEndpointMode)
 	}
-	protocol, err := EndpointModeProtocolFamily(mode)
-	if err != nil || strings.TrimSpace(protocol) == "" {
-		protocol = strings.TrimSpace(task.ProtocolCode)
-	}
 	health := &AccountTestHealth{
 		Model:        model,
-		Protocol:     protocol,
+		Protocol:     HealthProtocolForMode(mode, task.ProtocolCode),
 		Mode:         mode,
 		Outcome:      "unknown",
 		HealthStatus: "unchanged",

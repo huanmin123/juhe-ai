@@ -413,7 +413,7 @@ func (s *Store) modelHealthDetailSource(ctx context.Context, item ListItem, acce
 }
 
 func resolveHealthPath(manual *accountstest.ManualTestContext, model, mode, fallbackProtocol string) (clientFamily, upstreamModel, upstreamFamily, upstreamMode string) {
-	clientFamily = modelHealthProtocolForMode(mode, fallbackProtocol)
+	clientFamily = accountstest.HealthProtocolForMode(mode, fallbackProtocol)
 	upstreamModel = strings.TrimSpace(model)
 	upstreamFamily = clientFamily
 	upstreamMode = strings.TrimSpace(mode)
@@ -873,14 +873,4 @@ func boundHealthReason(value string) string {
 		return value[:512]
 	}
 	return value
-}
-
-func modelHealthProtocolForMode(mode, fallback string) string {
-	if mode == "interactions_json" || mode == "interactions_sse" {
-		return "interactions"
-	}
-	if family, err := accountstest.EndpointModeProtocolFamily(strings.TrimSpace(mode)); err == nil && strings.TrimSpace(family) != "" {
-		return strings.TrimSpace(family)
-	}
-	return strings.TrimSpace(fallback)
 }

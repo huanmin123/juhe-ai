@@ -105,3 +105,27 @@ func TestVerifyModelHealthUsesRequestedProtocol(t *testing.T) {
 		}
 	})
 }
+
+func TestVerifyModelHealthInteractionsTaskProtocol(t *testing.T) {
+	env, _ := newVerificationTaskEnv(t, &fakeTestEffects{accept: true})
+	env.exec(t, `UPDATE accounts SET connection_driver_code='generic' WHERE id='acc-test-1'`)
+	env.exec(t, `UPDATE models SET supported_endpoint_modes_json='["interactions_json","interactions_sse"]' WHERE upstream_model='gpt-4o-mini'`)
+	env.exec(t, `INSERT INTO account_connections(id,account_id,connection_preset_code,protocol_surface_code,base_url,enabled,created_at,updated_at)
+		VALUES('gemini','acc-test-1','generic_gemini_v1beta','gemini_v1beta','http://127.0.0.1/v1beta',1,'2026-01-01','2026-01-01')`)
+	for _, mode := range []string{"interactions_json", "interactions_sse"} {
+		t.Run(mode, func(t *testing.T) {
+			env.exec(t, `INSERT INTO account_endpoint_modes(connection_id,endpoint_mode) VALUES('gemini',?)`, mode)
+			body := fmt.Sprintf(`{"model":"gpt-4o-mini","protocol":"interactions","mode":"%s"}`, mode)
+			code, response := env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-test-1/model-health/verify", body)
+			if code != http.StatusAccepted {
+				t.Fatalf("enqueue status=%d message=%v", code, response["message"])
+			}
+			code, response = env.do(t, http.MethodGet, "/__aisys__/api/accounts/test-tasks/"+response["taskId"].(string), "")
+			task, _ := response["data"].(map[string]any)
+			health, _ := task["health"].(map[string]any)
+			if code != http.StatusOK || task["testEndpointMode"] != mode || health["protocol"] != "interactions" || health["mode"] != mode {
+				t.Fatalf("task status=%d mode=%v health=%v", code, task["testEndpointMode"], health)
+			}
+		})
+	}
+}
