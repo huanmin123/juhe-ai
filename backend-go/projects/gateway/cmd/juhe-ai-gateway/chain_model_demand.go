@@ -8,6 +8,7 @@ import (
 
 	effects "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaygemini"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/modeldemand"
@@ -82,6 +83,10 @@ func (l *v1DispatchLoop) bindModelDemand(coord *gatewaydispatch.RequestCoordinat
 		}
 		c := route.Capability
 		switch c.ClientEndpointFamily {
+		case gatewayrouting.EndpointFamilyInteractions:
+			if !gatewaygemini.IsInteractionCreateRequest(l.req.HTTP) {
+				continue
+			}
 		case gatewayrouting.EndpointFamilyChatCompletions, gatewayrouting.EndpointFamilyResponses,
 			gatewayrouting.EndpointFamilyMessages, gatewayrouting.EndpointFamilyGenerateContent, gatewayrouting.EndpointFamilyStreamGenerate:
 		default:
@@ -189,6 +194,12 @@ func (r *chainDemandRound) nominateStandby(ctx context.Context, served demandPat
 	if err := r.readPaths(ctx, &req); err != nil {
 		return err
 	}
+	// Explicitly retract pending work on the second healthy source. A delayed
+	// older nomination is still rechecked by jobs against its original route.
+	if len(req.Healthy) > 1 {
+		_, err := r.service.queue.Nominate(ctx, req)
+		return err
+	}
 	if len(req.Healthy) != 1 || req.Healthy[0].SourceID != served.candidate.SourceID || len(req.Candidates) == 0 {
 		return nil
 	}
@@ -222,15 +233,8 @@ func (l *v1DispatchLoop) tryModelEmergency(ctx context.Context, failure *gateway
 		return false
 	}
 	l.emergencyUsed = true
-	req := r.request(r.paths[r.blocked[0]].group)
-	req.Emergency = true
-	for _, id := range r.blocked {
-		if p := r.paths[id]; p.group == req.GroupID {
-			req.Candidates = append(req.Candidates, p.candidate)
-		}
-	}
-	req.WaitUntil = l.modelWaitDeadline(ctx)
-	if err := r.readPaths(ctx, &req); err != nil {
+	req, err := r.emergencyPaths(ctx, l.modelWaitDeadline(ctx))
+	if err != nil {
 		slog.Warn("模型应急候选读取失败", "groupId", req.GroupID, "error", err)
 		return false
 	}
@@ -270,6 +274,32 @@ func (l *v1DispatchLoop) tryModelEmergency(ctx context.Context, failure *gateway
 		return false
 	}
 	return l.useRecoveredPaths(ctx, req)
+}
+
+// Preserve the order of the attempted member groups. A revoked path or a
+// quality penalty in the first group must not hide an eligible later group.
+// A single logical request may still start only one emergency lookup.
+func (r *chainDemandRound) emergencyPaths(ctx context.Context, until time.Time) (modeldemand.Request, error) {
+	byGroup := make(map[string][]modeldemand.Candidate)
+	var groups []string
+	for _, id := range r.blocked {
+		p := r.paths[id]
+		if len(byGroup[p.group]) == 0 {
+			groups = append(groups, p.group)
+		}
+		byGroup[p.group] = append(byGroup[p.group], p.candidate)
+	}
+	for _, group := range groups {
+		req := r.request(group)
+		req.Emergency, req.WaitUntil, req.Candidates = true, until, byGroup[group]
+		if err := r.readPaths(ctx, &req); err != nil {
+			return req, err
+		}
+		if len(req.Healthy) > 0 || len(req.Candidates) > 0 {
+			return req, nil
+		}
+	}
+	return modeldemand.Request{}, nil
 }
 
 func (l *v1DispatchLoop) useRecoveredPaths(ctx context.Context, req modeldemand.Request) bool {

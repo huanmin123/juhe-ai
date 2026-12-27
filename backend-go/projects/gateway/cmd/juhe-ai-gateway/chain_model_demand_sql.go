@@ -15,16 +15,23 @@ import (
 const demandPathsSQL = `
 WITH ` + modeldemand.AllowedGroupSQL + `, paths AS (
  SELECT a.id,s.id AS source_id,s.config_revision,s.background_probe_enabled,h.status,
-        h.last_success_at,h.last_failure_at,h.final_upstream_model,h.reason_code
- ` + modeldemand.AllowedPathSQL + ` AND h.status IS NOT NULL
+        h.last_success_at,h.last_failure_at,h.final_upstream_model,h.reason_code,
+        CASE WHEN h.status='isolated' THEN encode(sha256(convert_to(jsonb_build_array(
+            s.id,s.credential_fingerprint,s.proxy_pool_id,
+            (SELECT jsonb_agg(jsonb_build_array(c.connection_preset_code,c.base_url) ORDER BY c.connection_preset_code)
+             FROM juhe_business.account_connections c
+             JOIN juhe_business.account_endpoint_modes em ON em.connection_id=c.id AND em.endpoint_mode=x.mode
+             WHERE c.account_id=s.id AND c.enabled=1)
+        )::text,'UTF8')),'hex') ELSE '' END AS path_identity
+ ` + modeldemand.AllowedPathSQL + `
 )
 `
 
 type demandFact struct {
-	id, status string
-	enabled    bool
-	revision   int64
-	success    sql.NullTime
+	id, status, identity string
+	enabled              bool
+	revision             int64
+	success              sql.NullTime
 }
 
 func (r *chainDemandRound) pathArgs(req modeldemand.Request) ([]any, error) {
@@ -41,7 +48,7 @@ func (r *chainDemandRound) readPaths(ctx context.Context, req *modeldemand.Reque
 		return err
 	}
 	rows, err := r.service.db.QueryContext(ctx, demandPathsSQL+`
- SELECT id,status,background_probe_enabled=1,last_success_at,config_revision FROM paths ORDER BY id`, args...)
+ SELECT id,COALESCE(status,''),background_probe_enabled=1,last_success_at,config_revision,path_identity FROM paths ORDER BY id`, args...)
 	if err != nil {
 		return err
 	}
@@ -49,7 +56,7 @@ func (r *chainDemandRound) readPaths(ctx context.Context, req *modeldemand.Reque
 	var facts []demandFact
 	for rows.Next() {
 		var f demandFact
-		if err := rows.Scan(&f.id, &f.status, &f.enabled, &f.success, &f.revision); err != nil {
+		if err := rows.Scan(&f.id, &f.status, &f.enabled, &f.success, &f.revision, &f.identity); err != nil {
 			return err
 		}
 		facts = append(facts, f)
@@ -64,11 +71,13 @@ func (r *chainDemandRound) readPaths(ctx context.Context, req *modeldemand.Reque
 func (r *chainDemandRound) selectSources(req *modeldemand.Request, facts []demandFact) {
 	req.Healthy = nil
 	req.Candidates = nil
+	req.WatchOnly = nil
 	healthy := make(map[string]bool)
 	for _, f := range facts {
 		p := r.paths[f.id]
 		c := p.candidate
 		c.SourceConfigRevision = f.revision
+		c.PathIdentity = f.identity
 		if p.group != req.GroupID || c.SourceID == "" {
 			continue
 		}
@@ -81,10 +90,17 @@ func (r *chainDemandRound) selectSources(req *modeldemand.Request, facts []deman
 				healthy[c.SourceID] = true
 				req.Healthy = append(req.Healthy, c)
 			}
+			if f.success.Valid {
+				continue
+			}
 		case "isolated":
 			if f.enabled && !p.disabled {
 				req.Candidates = append(req.Candidates, c)
+				continue
 			}
+		}
+		if !req.Emergency {
+			req.WatchOnly = append(req.WatchOnly, c)
 		}
 	}
 	// Authorized copies may have different local names, but one credential
@@ -97,6 +113,14 @@ func (r *chainDemandRound) selectSources(req *modeldemand.Request, facts []deman
 		}
 	}
 	req.Candidates = out
+	watch := req.WatchOnly[:0]
+	for _, c := range req.WatchOnly {
+		if !healthy[c.SourceID] {
+			healthy[c.SourceID] = true
+			watch = append(watch, c)
+		}
+	}
+	req.WatchOnly = watch
 }
 
 // B must have worked before and map to a distinct upstream model. A success

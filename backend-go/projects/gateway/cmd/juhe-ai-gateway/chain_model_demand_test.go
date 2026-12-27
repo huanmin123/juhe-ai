@@ -88,6 +88,20 @@ func TestChainModelDemandBindsRealRouteAndCoalescesFirstUse(t *testing.T) {
 	if loop.modelDemand == nil || loop.modelDemand.family != "stream_generate_content" || loop.modelDemand.paths[a.ID].candidate.Mode != "generate_content_sse" {
 		t.Fatal("Gemini stream must retain its precise endpoint and mode")
 	}
+	for _, tc := range []struct {
+		url    string
+		create bool
+	}{
+		{"/v1beta/interactions", true}, {"/v1beta/interactions/id/cancel", false},
+	} {
+		loop.req = mappedURLTestRequest(t, "POST", tc.url, `{"model":"gem","input":"test"}`)
+		coord = &gatewaydispatch.RequestCoordinationContext{}
+		loop.bindModelDemand(coord, []gatewaydispatch.AccountCandidate{a})
+		if (coord.ModelDemand != nil) != tc.create || (tc.create && loop.modelDemand.paths[a.ID].candidate.Mode != "interactions_json") {
+			t.Fatalf("unexpected model demand for %s", tc.url)
+		}
+	}
+	loop.req = mappedURLTestRequest(t, "POST", "/v1beta/interactions", `{"model":"gem","input":"test"}`)
 	loop.current.UsageContext.TrafficSource = "health_check"
 	coord = &gatewaydispatch.RequestCoordinationContext{}
 	loop.bindModelDemand(coord, []gatewaydispatch.AccountCandidate{a})
@@ -143,6 +157,65 @@ func TestChainModelDemandCurrentFactsAuthorizationAndCrossCheck(t *testing.T) {
 		len(recorder.requests[0].Healthy) != 1 || recorder.requests[0].Healthy[0].SourceID != "acc_1" {
 		t.Fatalf("standby %+v", recorder.requests)
 	}
+	t.Run("watch unknown source and retract standby", func(t *testing.T) {
+		other := *r
+		extra := &demandRecorder{}
+		other.service = &chainModelDemand{db: db, queue: extra}
+		other.paths = map[string]demandPath{"acc_1": r.paths["acc_1"], "instance": r.paths["instance"],
+			"late": {group: "group_main", candidate: modeldemand.Candidate{AccountID: "late", SourceID: "late", UpstreamModel: "A", Mode: "chat_json", ConfigRevision: 1, DispatchRevision: 2}}}
+		exec(`INSERT INTO accounts(id,system_account_id,name,status,config_revision,dispatch_revision) VALUES('late','sys_owner','late','active',1,2);
+		      INSERT INTO group_accounts(group_id,system_account_id,account_id,enabled,created_at) VALUES('group_main','sys_owner','late',1,'');`)
+		if err := other.nominateStandby(ctx, r.paths["acc_1"]); err != nil {
+			t.Fatal(err)
+		}
+		if len(extra.requests) != 1 || len(extra.requests[0].Candidates) != 1 || len(extra.requests[0].WatchOnly) != 1 || extra.requests[0].WatchOnly[0].AccountID != "late" {
+			t.Fatal(extra.requests)
+		}
+		exec(`INSERT INTO account_model_health_states(account_id,client_model,client_endpoint_family,final_upstream_model,upstream_endpoint_mode,config_revision,status,last_success_at)
+		      VALUES('late','A','chat_completions','A','chat_json',1,'normal',now());`)
+		if err := other.nominateStandby(ctx, other.paths["late"]); err != nil {
+			t.Fatal(err)
+		}
+		if len(extra.requests) != 2 || len(extra.requests[1].Healthy) != 2 {
+			t.Fatal(extra.requests)
+		}
+	})
+	t.Run("path identity ignores notes but changes on key and endpoint", func(t *testing.T) {
+		read := func() string {
+			req := r.request("group_main")
+			req.Candidates = []modeldemand.Candidate{r.paths["instance"].candidate}
+			if err := r.readPaths(ctx, &req); err != nil || len(req.Candidates) != 1 {
+				t.Fatal(err, req)
+			}
+			return req.Candidates[0].PathIdentity
+		}
+		original := read()
+		exec(`UPDATE accounts SET notes='note' WHERE id='source'`)
+		if len(original) != 64 || original != read() {
+			t.Fatal("notes reset path")
+		}
+		exec(`UPDATE accounts SET credential_fingerprint='test-only' WHERE id='source'`)
+		key := read()
+		if key == original {
+			t.Fatal("credential change ignored")
+		}
+		exec(`INSERT INTO account_connections(id,account_id,connection_preset_code,base_url,created_at,updated_at) VALUES ('sim','source','sim','https://test.invalid','','');
+		      INSERT INTO account_endpoint_modes VALUES('sim','chat_json')`)
+		if key == read() {
+			t.Fatal("connection change ignored")
+		}
+	})
+	t.Run("skip ineligible first member", func(t *testing.T) {
+		copy := *r
+		path := r.paths["acc_1"]
+		path.group = "removed"
+		copy.paths = map[string]demandPath{"acc_1": path, "instance": r.paths["instance"]}
+		copy.blocked = []string{"acc_1", "instance"}
+		req, err := copy.emergencyPaths(ctx, time.Time{})
+		if err != nil || req.GroupID != "group_main" || len(req.Candidates) != 1 || req.Candidates[0].SourceID != "source" {
+			t.Fatal(req, err)
+		}
+	})
 	if err := r.crossCheck(ctx, r.paths["instance"]); err != nil {
 		t.Fatal(err)
 	}
