@@ -51,6 +51,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/statreads"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/systemteams"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/uibootstrap"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/modeldemand"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 	sharedsqlpool "github.com/huanminabc/juhe-ai/backend-go-platform/sqlpool"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamidentity"
@@ -722,7 +723,8 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	(&settings.Deps{Store: settingsStore, Auth: authDeps, Sink: sink}).Mount(kern)
 	// The groups family no longer mounts a return-authorization route
 	// （revision 33 归还退役）：归还不经 groups 面，接收方终止使用走授权方停用。
-	(&groups.Deps{Store: groupsStore, Auth: authDeps, Sink: sink}).Mount(kern)
+	groupDeps := &groups.Deps{Store: groupsStore, Auth: authDeps, Sink: sink}
+	groupDeps.Mount(kern)
 	// routestrategies 的挂载移到链条装配之后（见下方 M06 speed-first 注释）：
 	// speed-first-runtime 端点只在 facade 存在时注册，而 facade 数据源是
 	// composeChainRuntimeServices 里的 LatencyDegradationService。
@@ -882,6 +884,7 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			return nil, turnRetryStateErr
 		}
 		chainServices = services
+		groupDeps.ModelRecovery = modeldemand.New(services.StateClient, cfg.RedisNamespace)
 		// 列表运行时并发 hydrate 装配（单机 go-only 进程内事实源）：分组列表
 		// accountStats.CurrentConcurrency 与账户列表 currentConcurrency 在列表
 		// 请求时按网关进程内 tracker 实时计数供給（jobs 写侧的 stats
@@ -1012,6 +1015,7 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			// L1103 已构造，句柄顺序先于本 deps 组装。
 			KeyModelHealthDispatch: chainKeyModelHealthDispatcher{bridge: resetBridge},
 			ModelHealthObserver:    chainModelHealthObserver{store: accountStore},
+			ModelDemand:            newChainModelDemand(composed.db, chainServices.StateClient, cfg.RedisNamespace),
 			// ENGAGED 锁运行链（BUG-0174 B-2）：真实 SQL 运行面（恒装配；
 			// nil 仅组合测试 → disabledAccountLocks）。
 			AccountLocks: accountLockPort,
