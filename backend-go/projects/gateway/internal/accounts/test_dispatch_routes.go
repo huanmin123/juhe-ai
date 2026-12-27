@@ -514,6 +514,15 @@ func (d *Deps) verifyModelHealth(w http.ResponseWriter, r *http.Request, selfOnl
 		Purpose:                HealthVerificationPurpose,
 		ExpectedConfigRevision: revision,
 	}
+	if checker, ok := d.Store.testEffectsOrNil().(interface {
+		ModelRecoveryActive(context.Context, string, int64, ModelActivityPath) (bool, error)
+	}); ok && capabilitydomain.IsModelTestEndpointMode(mode) {
+		family, upstream, _, upstreamMode := resolveHealthPath(manualContext, model, mode, parsed.Protocol)
+		path := ModelActivityPath{Model: model, Family: family, Upstream: upstream, Mode: upstreamMode}
+		input.AutoRecoveryActive = func(ctx context.Context, dispatch int64) (bool, error) {
+			return checker.ModelRecoveryActive(ctx, view.item.ID, dispatch, path)
+		}
+	}
 	if err := d.Store.testService().CheckVerificationInFlight(ctx, d.Store.db, input); err != nil {
 		d.writeTestError(w, err)
 		return
@@ -888,6 +897,13 @@ func (d *Deps) getTestSessionTasks(w http.ResponseWriter, r *http.Request, acces
 // writeTestError preserves public validation and conflict details. Internal
 // errors are logged, with only an opaque 500 response exposed to the caller.
 func (d *Deps) writeTestError(w http.ResponseWriter, err error) {
+	if errors.Is(err, accountstest.ErrRecoveryLeaseUnavailable) {
+		if d.Log != nil {
+			d.Log.Error("检查模型自动验证租约失败", "error", err.Error())
+		}
+		kernel.WriteError(w, http.StatusServiceUnavailable, accountstest.ErrRecoveryLeaseUnavailable.Error())
+		return
+	}
 	var duplicate *accountstest.VerificationInProgress
 	if errors.As(err, &duplicate) {
 		kernel.WriteJSON(w, http.StatusConflict, map[string]string{

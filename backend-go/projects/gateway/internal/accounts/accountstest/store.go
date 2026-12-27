@@ -195,6 +195,7 @@ type TestTaskCreateInput struct {
 	// verification tasks persist their purpose and expected config revision.
 	Purpose                string
 	ExpectedConfigRevision int64
+	AutoRecoveryActive     func(context.Context, int64) (bool, error)
 }
 
 // TestSessionCancel mirrors the cancelAccountTestSession return shape.
@@ -786,9 +787,9 @@ func (s *Service) CreateTestTask(ctx context.Context, input TestTaskCreateInput)
 	if input.Purpose == platformaccounttest.HealthVerificationPurpose {
 		// 仅串行化短事务，不跨派发或上游请求持锁。独立的下一条查询在 PG
 		// READ COMMITTED 级别可以看到上一个抢占者刚提交的任务。
-		var revision int64
-		err := tx.QueryRowContext(ctx, s.store.Bind(`SELECT config_revision FROM `+s.store.Table("accounts")+`
-			WHERE id = ? AND deleted_at IS NULL FOR UPDATE`), input.AccountID).Scan(&revision)
+		var revision, dispatch int64
+		err := tx.QueryRowContext(ctx, s.store.Bind(`SELECT config_revision, dispatch_revision FROM `+s.store.Table("accounts")+`
+			WHERE id = ? AND deleted_at IS NULL FOR UPDATE`), input.AccountID).Scan(&revision, &dispatch)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && revision != input.ExpectedConfigRevision) {
 			return nil, &accountscore.RevisionConflictError{Message: accountscore.RevisionConflictMessage}
 		}
@@ -797,6 +798,19 @@ func (s *Service) CreateTestTask(ctx context.Context, input TestTaskCreateInput)
 		}
 		if err := s.CheckVerificationInFlight(ctx, tx, input); err != nil {
 			return nil, err
+		}
+		// 首次辅助尚无 PG 健康事实。jobs 先拿 Redis 路径租约再锁账户，
+		// 此处在同一行锁内复查；晚到的 jobs 则能看到即将提交的任务。
+		if input.AutoRecoveryActive != nil {
+			check, cancel := context.WithTimeout(ctx, time.Second)
+			busy, err := input.AutoRecoveryActive(check, dispatch)
+			cancel()
+			if err != nil {
+				return nil, errors.Join(ErrRecoveryLeaseUnavailable, err)
+			}
+			if busy {
+				return nil, &VerificationInProgress{}
+			}
 		}
 	}
 	if strings.TrimSpace(input.Purpose) == "" {
@@ -849,6 +863,8 @@ func (s *Service) CreateTestTask(ctx context.Context, input TestTaskCreateInput)
 	}
 	return task, nil
 }
+
+var ErrRecoveryLeaseUnavailable = errors.New("暂时无法确认模型验证状态，请稍后重试")
 
 type VerificationInProgress struct{ TaskID string }
 

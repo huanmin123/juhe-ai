@@ -42,6 +42,10 @@ func NewKeyModelRedisKeys(namespace string) (KeyModelRedisKeys, error) {
 // State mirrors keys.state(hash).
 func (k KeyModelRedisKeys) State(hash string) string { return k.Prefix + ":state:" + hash }
 
+// RecoveryLease matches jobs/keymodelrecovery.RedisKeys.Lease, including
+// first-use probes that have no model health row yet.
+func (k KeyModelRedisKeys) RecoveryLease(hash string) string { return k.Prefix + ":lease:" + hash }
+
 // Due mirrors keys.due.
 func (k KeyModelRedisKeys) Due() string { return k.Prefix + ":due" }
 
