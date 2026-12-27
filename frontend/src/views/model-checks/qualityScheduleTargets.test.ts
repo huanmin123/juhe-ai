@@ -3,6 +3,8 @@ import type { ModelQualitySchedule, ModelQualityScheduleMutationInput } from '@/
 import {
   createScheduleTargets,
   loadAccountSchedules,
+  reconcileSchedulePage,
+  schedulePageAfterDelete,
   scheduleCreationInputs,
   scheduleTargets,
   type ScheduleAccountOption
@@ -28,6 +30,39 @@ function account(schedules: ModelQualitySchedule[] = []): ScheduleAccountOption 
 }
 
 describe('质量计划精确目标', () => {
+  it('先发出的列表迟到时保留已保存行，其他目标仍可更新执行状态', async () => {
+    const row = plan('A')
+    const other = plan('B')
+    const running = { ...other, executionState: 'running' as const }
+    const saved = { ...row, revision: row.revision + 1, enabled: true }
+    const current = [row, other]
+    const pending = Promise.resolve([row, running]).then((rows) => reconcileSchedulePage(current, rows))
+    current.splice(0, 1, saved)
+    expect(await pending).toEqual([saved, running])
+
+    const newer = { ...saved, revision: saved.revision + 1 }
+    const ownerChanged = { ...row, systemAccountId: 'owner-2' }
+    expect(reconcileSchedulePage(current, [newer])).toEqual([newer])
+    expect(reconcileSchedulePage(current, [ownerChanged])).toEqual([ownerChanged])
+  })
+
+  it('删除后补齐跨页计划，末页删空时回退，已刷新的列表不重复减总数', () => {
+    const rows = Array.from({ length: 11 }, (_, i) => plan(String(i + 1)))
+    const first = rows.slice(0, 10)
+    expect(schedulePageAfterDelete(first, rows[0].id, 11, 1, 10)).toEqual({
+      items: first.slice(1), total: 10, page: 1, reload: true
+    })
+    expect(schedulePageAfterDelete([rows[10]], rows[10].id, 11, 2, 10)).toEqual({
+      items: [], total: 10, page: 1, reload: true
+    })
+    expect(schedulePageAfterDelete(first, rows[10].id, 10, 1, 10)).toEqual({
+      items: first, total: 10, page: 1, reload: true
+    })
+    expect(schedulePageAfterDelete([rows[0]], rows[0].id, 1, 1, 10)).toEqual({
+      items: [], total: 0, page: 1, reload: false
+    })
+  })
+
   it('跨页找到暂停的账户级、模型级计划，混选只为未覆盖项分别建计划', async () => {
     const existing = [plan('A', 'account'), plan('B')]
     const schedules = await loadAccountSchedules(async (page) => ({

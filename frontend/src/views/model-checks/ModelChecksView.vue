@@ -212,6 +212,8 @@ import ModelQualitySchedulesModal from './ModelQualitySchedulesModal.vue'
 import {
   createScheduleTargets,
   loadAccountSchedules,
+  reconcileSchedulePage,
+  schedulePageAfterDelete,
   type ScheduleAccountOption,
   type ScheduleCreationOutcome
 } from './qualityScheduleTargets'
@@ -541,7 +543,13 @@ async function loadSchedules() {
   try {
     const page = await modelChecksApi.qualitySchedules({ ...modelCheckScopeParams.value, includeModelTargets: 1, page: schedulesPage.value, pageSize: schedulesPageSize })
     if (!isCurrentSchedulesRequest(requestId, requestSignature, schedulesPage.value)) return
-    schedules.value = page.items
+    const lastPage = Math.max(1, Math.ceil(page.total / schedulesPageSize))
+    if (schedulesPage.value > lastPage) {
+      schedulesPage.value = lastPage
+      await loadSchedules()
+      return
+    }
+    schedules.value = reconcileSchedulePage(schedules.value, page.items)
     schedulesTotal.value = page.total
   } catch (error) {
     if (!isCurrentSchedulesRequest(requestId, requestSignature, schedulesPage.value)) return
@@ -794,18 +802,16 @@ async function deleteSchedule(id: string) {
   try {
     await modelChecksApi.deleteQualitySchedule(id, modelCheckScopeParams.value)
     if (!isCurrentScheduleAccountModelOptionsRequest(generation, context)) return
-    const removed = schedules.value.find((item) => item.id === id)
-    if (removed) {
-      schedules.value = schedules.value.filter((item) => item.id !== id)
-      schedulesTotal.value = Math.max(0, schedulesTotal.value - 1)
-    }
+    const next = schedulePageAfterDelete(schedules.value, id, schedulesTotal.value, schedulesPage.value, schedulesPageSize)
+    const refreshing = schedulesLoading.value
+    invalidateSchedulesRequest()
+    schedules.value = next.items
+    schedulesPage.value = next.page
+    schedulesTotal.value = next.total
     message.success('定时检查计划已删除')
     resetScheduleAccountOptionsState()
-    if (schedules.value.length === 0 && schedulesPage.value > 1) {
-      schedulesPage.value -= 1
-      await loadSchedules()
-    }
     scheduleFormResetToken.value += 1
+    if (next.reload || refreshing) await loadSchedules()
   } catch (error) {
     if (!isCurrentScheduleAccountModelOptionsRequest(generation, context)) return
     console.error(error)
@@ -1203,6 +1209,7 @@ function snapshotPageState(): ModelChecksPageState {
 watch(snapshotPageState, () => pageStateCache.scheduleWrite(snapshotPageState), { deep: true })
 watch(schedulesOpen, (open) => {
   if (open) return
+  scheduleRunNowRequestId += 1
   invalidateSchedulesRequest()
   resetScheduleAccountOptionsState()
 })
