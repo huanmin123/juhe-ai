@@ -636,6 +636,9 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		// 留空不在重试扫描口径内（只认 'failed'），必须先落入重试链再
 		// 返回，否则该健康样本被永久静默丢弃。兜底写使用新的后台超时
 		// 上下文：ProjectTrust 失败可能源于 finalize 预算耗尽。
+		if modelSchedule(request.ScheduleID) {
+			return RunResult{}, fmt.Errorf("project J3b target trust: %w", err)
+		}
 		if markErr := s.Store.markHealthSyncRecovery(runID, "failed"); markErr != nil {
 			err = fmt.Errorf("%w; mark J3b health sync failed: %v", err, markErr)
 		}
@@ -647,7 +650,9 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	// same rule: auxiliary evidence formation no longer gates health.
 	// 两档间隔契约（设计 §3.2/§5.1）：健康投影入口由 qualityFailed 改为
 	// triggered——待确认的不达标不进入健康投影、不写质量失败小时事实。
-	qualityHealthEligible := !modelCheckUnverified
+	// A target-level run is settled by the fenced schedule transaction.
+	// Never write the account quality projector or its retry queue.
+	qualityHealthEligible := !modelCheckUnverified && !modelSchedule(request.ScheduleID)
 	if status == RunCompleted && (triggered || qualityUnavailable) && qualityHealthEligible && s.Projector != nil && request.Threshold > 0 && request.ProviderCode != "" {
 		statHour, err := s.Store.formatHealthStatHour(finishedAt)
 		if err != nil {
@@ -715,6 +720,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		"timeoutPolicy": timeoutPolicyEvidence(timeoutPolicy),
 		// 完成回写计数分类输入（设计 §3.2）：thresholdFailure/confirmationPending
 		// 由 scheduledFailureCountNext 消费，缺键按 fail-safe（计数保持）。
+		"triggered":               triggered,
 		"thresholdFailure":        thresholdFailure,
 		"confirmationPending":     confirmationPending,
 		"consecutiveFailures":     decisionConsecutiveFailures,

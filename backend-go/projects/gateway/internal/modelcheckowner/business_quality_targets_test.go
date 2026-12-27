@@ -3,6 +3,8 @@ package modelcheckowner
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -127,5 +129,93 @@ func TestModelQualityTargetsManageAndSelectUsage(t *testing.T) {
 	page, err = m.ListTargetSchedules(ctx, "sys", 1, 50, "acct")
 	if err != nil || page.Total != 2 || page.Items[0].Scope != "account" || page.Items[0].Protocol != "responses" {
 		t.Fatalf("legacy scope lost: %+v, %v", page, err)
+	}
+}
+
+func TestModelQualityTargetLeaseIsolationAndFrozenRecovery(t *testing.T) {
+	m, db, input := targetFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	a, err := m.CreateSchedule(ctx, "sys", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Model = "gpt-5.6-terra"
+	b, err := m.CreateSchedule(ctx, "sys", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &BusinessSchedulerSource{Business: db, OwnerID: "gateway-1", Store: &Store{}}
+	claim := func() ScheduledPayload {
+		t.Helper()
+		w11eExec(t, db, `UPDATE model_quality_targets SET next_run_at=?,recovery_due_at=CASE WHEN enforced=1 THEN ? END WHERE id=?`, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), a.ID)
+		tasks, err := source.Claim(ctx, SchedulerScheduled, now, 2)
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("claim tasks=%d err=%v", len(tasks), err)
+		}
+		var p ScheduledPayload
+		if err = json.Unmarshal(tasks[0].Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.ScheduleID != a.ID || p.QualityProtocol != "responses" {
+			t.Fatalf("wrong target: %+v", p)
+		}
+		return p
+	}
+	finish := func(p ScheduledPayload, data map[string]any) {
+		t.Helper()
+		if err := source.completeScheduledAt(ctx, p, RunResult{RunID: "target-test", Status: "completed", Data: data}, now.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := claim()
+	if _, ok, err := source.AcquireScheduleForRunNow(ctx, "sys", a.ID, a.Revision, "other", now); err != nil || ok {
+		t.Fatalf("overlapping lease %v: %v", ok, err)
+	}
+	finish(p, map[string]any{"thresholdFailure": true, "confirmationPending": true})
+	p = claim()
+	if p.ConsecutiveFailuresBefore != 1 {
+		t.Fatalf("confirmation=%d", p.ConsecutiveFailuresBefore)
+	}
+	finish(p, map[string]any{"thresholdFailure": true, "triggered": true})
+	for _, id := range []string{a.ID, b.ID} {
+		v, err := m.scheduleByID(ctx, "sys", id)
+		if err != nil || v.Enforced != (id == a.ID) {
+			t.Fatalf("wrong target %+v, %v", v, err)
+		}
+	}
+	disabled := false
+	threshold := 50
+	q := []string{"q2"}
+	a, err = m.PatchSchedule(ctx, "sys", a.ID, QualitySchedulePatch{ExpectedRevision: 1, PenaltyThreshold: &threshold, Enabled: &disabled, CustomQuestionIds: &q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, ok, err := source.AcquireScheduleForRunNow(ctx, "sys", a.ID, a.Revision, "manual", now)
+	if err != nil || !ok || !snap.TargetRecovery || snap.Threshold != 70 || snap.CustomQuestionIds[0] != "q1" {
+		t.Fatalf("frozen recovery %+v: %v", snap, err)
+	}
+	good := map[string]any{"score": 80, "scoreAvailable": true, "scoreComplete": true, "level": "normal", "hardFailure": false, "modelCheckUnverified": false}
+	stale := snap.targetPayload()
+	stale.Generation++
+	err = source.completeTarget(ctx, stale, RunResult{RunID: "stale", Status: "completed", Data: good}, now.Add(time.Second))
+	if !errors.Is(err, ErrRunNowCompletionFenced) {
+		t.Fatalf("generation fence: %v", err)
+	}
+	finish(snap.targetPayload(), map[string]any{"score": 100})
+	if ok, err := m.DeleteSchedule(ctx, "sys", a.ID); err != nil || !ok {
+		t.Fatalf("delete: %v %v", ok, err)
+	}
+	if _, found, err := source.ScheduleForRunNow(ctx, "sys", a.ID); err != nil || found {
+		t.Fatalf("deleted row exposed: %v %v", found, err)
+	}
+	p = claim()
+	if !p.TargetRecovery || p.Generation != 1 || p.PolicyRevision != "1" || p.Threshold != 70 {
+		t.Fatalf("lost enforcement policy %+v", p)
+	}
+	finish(p, good)
+	var left int
+	if err := db.QueryRow("SELECT count(*) FROM model_quality_targets WHERE id=?", a.ID).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("retired row left=%d err=%v", left, err)
 	}
 }

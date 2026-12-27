@@ -510,7 +510,7 @@ func main() {
 					if payload.EnforcementID != "" {
 						trigger = "quality_recovery"
 					}
-					target, err := businessSource.Resolve(ctx, modelcheckowner.RunRequest{SystemAccountID: payload.SystemAccountID, TargetType: payload.TargetType, TargetID: payload.TargetID, Model: payload.Model, ConfigRevision: payload.ConfigRevision, DispatchRevision: payload.DispatchRevision, SourceConfigRevision: payload.SourceConfigRevision, SourceDispatchRevision: payload.SourceDispatchRevision, TriggerKind: trigger})
+					target, err := businessSource.Resolve(ctx, modelcheckowner.RunRequest{QualityProtocol: payload.QualityProtocol, SystemAccountID: payload.SystemAccountID, TargetType: payload.TargetType, TargetID: payload.TargetID, Model: payload.Model, ConfigRevision: payload.ConfigRevision, DispatchRevision: payload.DispatchRevision, SourceConfigRevision: payload.SourceConfigRevision, SourceDispatchRevision: payload.SourceDispatchRevision, TriggerKind: trigger})
 					if err != nil {
 						return modelcheckowner.RunRequest{}, err
 					}
@@ -537,7 +537,7 @@ func main() {
 					Restore: recovery,
 					Active:  active,
 					Build: func(ctx context.Context, snapshot modelcheckowner.ScheduleRunNowSnapshot) (modelcheckowner.RunRequest, error) {
-						target, err := businessSource.Resolve(ctx, modelcheckowner.RunRequest{SystemAccountID: snapshot.SystemAccountID, TargetType: "account", TargetID: snapshot.AccountID, Model: snapshot.Model, ConfigRevision: strconv.Itoa(snapshot.ConfigRevision), DispatchRevision: int64(snapshot.DispatchRevision), TriggerKind: modelcheckowner.TriggerKindScheduleNow})
+						target, err := businessSource.Resolve(ctx, modelcheckowner.RunRequest{QualityProtocol: snapshot.QualityProtocol, SystemAccountID: snapshot.SystemAccountID, TargetType: "account", TargetID: snapshot.AccountID, Model: snapshot.Model, ConfigRevision: strconv.Itoa(snapshot.ConfigRevision), DispatchRevision: int64(snapshot.DispatchRevision), TriggerKind: modelcheckowner.TriggerKindScheduleNow})
 						if err != nil {
 							return modelcheckowner.RunRequest{}, err
 						}

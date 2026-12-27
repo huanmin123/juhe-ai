@@ -21,6 +21,8 @@ import (
 // 超时处罚开关退役删除；probeSetVersion 不再是新 payload 的组成（存量入队
 // payload 冻结的旧键经 json.Unmarshal 忽略，执行恒用当前常量）。
 type ScheduledPayload struct {
+	QualityProtocol        string `json:"qualityProtocol,omitempty"`
+	TargetRecovery         bool   `json:"targetRecovery,omitempty"`
 	SystemAccountID        string `json:"systemAccountId"`
 	ActorSystemAccountID   string `json:"actorSystemAccountId"`
 	TargetType             string `json:"targetType"`
@@ -284,6 +286,7 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	}
 	request.TriggerKind = string(task.Kind)
 	request.ScheduleID = payload.ScheduleID
+	request.QualityProtocol = payload.QualityProtocol
 	request.SystemAccountID = payload.SystemAccountID
 	request.ActorSystemAccountID = payload.ActorSystemAccountID
 	request.TargetType = payload.TargetType
