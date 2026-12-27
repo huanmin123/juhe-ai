@@ -57,10 +57,14 @@ export async function loadAccountSchedules(
 export function scheduleTargets(account: ScheduleAccountOption | undefined, protocol: string, models: string[]) {
   if (!account?.modelCheckProtocols?.includes(protocol)) return []
   const supported = new Set(account.modelCheckModels)
+  const existing = new Map<string, ModelQualitySchedule>()
+  for (const item of account.schedules ?? []) {
+    if (item.accountId !== account.value || item.protocol !== protocol) continue
+    // 旧账户计划可随协议变更与模型计划重合，按 D-150 优先打开原计划。
+    if (item.scope !== 'model' || !existing.has(item.model)) existing.set(item.model, item)
+  }
   return [...new Set(models)].filter((model) => supported.has(model)).map((model) => ({
-    model,
-    existing: account.schedules?.find((item) => item.accountId === account.value
-      && item.protocol === protocol && item.model === model)
+    model, existing: existing.get(model)
   }))
 }
 

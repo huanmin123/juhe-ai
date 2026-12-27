@@ -83,6 +83,25 @@ describe('质量计划精确目标', () => {
     expect(scheduleCreationInputs({ ...input, protocol: undefined }, scheduleTargets(options, 'messages', ['A']))).toEqual([])
   })
 
+  it('协议变更导致计划重合时优先进入原账户计划，不依赖列表排序或改写列表', () => {
+    const model = plan('A')
+    const original = { ...plan('A', 'account'), id: 'account-plan' }
+    for (const legacy of [original, { ...original, scope: undefined }]) {
+      for (const schedules of [[model, legacy], [legacy, model]]) {
+        const before = [...schedules]
+        const targets = scheduleTargets(account(schedules), 'responses', ['A'])
+        expect(targets[0].existing).toBe(legacy)
+        expect(scheduleCreationInputs(input, targets)).toEqual([])
+        expect(schedules).toEqual(before)
+      }
+    }
+    for (const other of [
+      { ...original, protocol: 'messages' }, { ...original, accountId: 'account-2' }, { ...original, model: 'B' }
+    ]) {
+      expect(scheduleTargets(account([other, model]), 'responses', ['A'])[0].existing).toBe(model)
+    }
+  })
+
   it('按用户选择顺序提交，保留逐项失败并继续创建其余目标，不重试成功项', async () => {
     const inputs = scheduleCreationInputs(input, scheduleTargets(account(), 'responses', ['A', 'B', 'C']))
     const create = vi.fn(async ({ model }: ModelQualityScheduleMutationInput) => {
