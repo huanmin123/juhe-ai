@@ -80,11 +80,12 @@ const fullchainSlowBodyScenario platformmock.Scenario = "slow_body_first_byte"
 const fullchainSlowBodyDelay = 12 * time.Second
 
 type fullchainUpstreamCall struct {
-	Key      string
-	Method   string
-	Path     string
-	Model    string
-	Scenario platformmock.Scenario
+	Key         string
+	Method      string
+	Path        string
+	Model       string
+	ProbeStream bool // only set for a challenge, whose body is not retained
+	Scenario    platformmock.Scenario
 	// AuthHeader 是该次上游请求的原始 Authorization 头（空串=无认证头；
 	// 火山语音迁移批起网关出站删除 Authorization，恒空）。
 	AuthHeader string
@@ -505,13 +506,18 @@ func (m *fullchainMockUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	if answer, ok := fullchainProbeChallengeAnswer(raw, parsed.Model); ok {
 		m.mu.Lock()
 		scenario := m.challengeScenarios[key]
-		m.challenges = append(m.challenges, fullchainUpstreamCall{Key: key, Model: parsed.Model, Path: r.URL.Path, Scenario: scenario, At: time.Now()})
+		m.challenges = append(m.challenges, fullchainUpstreamCall{Key: key, Model: parsed.Model, Path: r.URL.Path, ProbeStream: parsed.Stream, Scenario: scenario, At: time.Now()})
 		m.mu.Unlock()
 		switch scenario {
 		case fullchainHoldScenario:
 			if !m.waitForRelease(r, key) {
 				return
 			}
+		case fullchainPartialAnswer:
+			// A correct answer without a terminal frame is not a recovery.
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q},\"finish_reason\":null}]}\n\n", answer)
+			return
 		case "", platformmock.ScenarioChatOK:
 		default:
 			m.proxy(w, r, scenario)
