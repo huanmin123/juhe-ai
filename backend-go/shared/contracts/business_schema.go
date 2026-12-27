@@ -170,9 +170,22 @@ type BusinessForeignKeySpec struct {
 // consecutive_failures 四列；interval_minutes 本发布批次在库保留但移出本清单
 // （新二进制不读不写），下一发布批次由破坏相删除并为新列补 NOT NULL（D-060）。
 // v39（revision 54）新增账户模型健康当前事实表与验证任务元数据列。
-const BusinessSchemaVersion = "business-postgres-gateway-v39"
+// v40（revision 55）新增模型级质量计划及隔离快照。
+const BusinessSchemaVersion = "business-postgres-gateway-v40"
 
 var BusinessSchema = map[string]BusinessTableSpec{
+	"model_quality_targets": {
+		Columns: []string{
+			"id", "system_account_id", "account_id", "model", "protocol",
+			"active_interval_minutes", "idle_interval_minutes", "penalty_failure_threshold", "consecutive_failures", "penalty_threshold",
+			"penalty_action", "recovery_interval_minutes", "enabled", "revision", "custom_question_ids",
+			"next_run_at", "last_run_id", "last_run_at", "last_run_status", "lease_owner",
+			"lease_until", "enforced", "enforcement_generation", "enforcement_revision", "enforcement_threshold",
+			"enforcement_question_ids", "enforcement_interval", "recovery_due_at", "last_recovery_run_id", "created_at",
+			"updated_at", "deleted_at",
+		},
+		PrimaryKey: []string{"id"},
+	},
 	"account_model_health_states": {
 		Columns: []string{
 			"account_id", "client_model", "client_endpoint_family", "final_upstream_model", "upstream_endpoint_mode",

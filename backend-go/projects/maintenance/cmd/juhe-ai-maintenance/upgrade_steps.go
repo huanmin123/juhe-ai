@@ -98,6 +98,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/modelhealthstate"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/poolhealthretirement"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/qualityscheduletieredinterval"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/qualitytargets"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/upgradepipeline"
 )
@@ -4621,6 +4622,39 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 				}
 				defer db.Close()
 				return modelhealthstate.Rev54Verify(ctx, db)
+			},
+		},
+		{
+			Revision: qualitytargets.Revision55, ID: qualitytargets.StepID55,
+			Title: qualitytargets.StepTitle55, Target: upgradepipeline.TargetPrimary,
+			RequiredBeforeStartup: true, ImplVersion: qualitytargets.ImplVersion,
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return false, err
+				}
+				defer db.Close()
+				return qualitytargets.Rev55Satisfied(ctx, db)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return nil, err
+				}
+				defer db.Close()
+				result, applyErr := qualitytargets.Rev55Apply(ctx, db)
+				if applyErr != nil {
+					return upgradepipeline.Detail(result), applyErr
+				}
+				return upgradepipeline.Detail(result), nil
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				return qualitytargets.Rev55Verify(ctx, db)
 			},
 		},
 	}

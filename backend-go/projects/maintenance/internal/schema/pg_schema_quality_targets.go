@@ -1,0 +1,43 @@
+package schema
+
+var qualityTargetsStatement = PGStatement{
+	SchemaName: "juhe_business",
+	Source:     "model-quality-targets",
+	SQL: `CREATE TABLE IF NOT EXISTS model_quality_targets (
+      id text PRIMARY KEY,
+      system_account_id text NOT NULL REFERENCES system_accounts(id) ON DELETE CASCADE,
+      account_id text NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      model text NOT NULL,
+      protocol text NOT NULL CHECK (protocol IN ('chat_completions','responses','messages','generate_content')),
+      active_interval_minutes integer NOT NULL CHECK (active_interval_minutes BETWEEN 5 AND 10080),
+      idle_interval_minutes integer NOT NULL CHECK (idle_interval_minutes BETWEEN active_interval_minutes AND 10080),
+      penalty_failure_threshold integer NOT NULL CHECK (penalty_failure_threshold BETWEEN 1 AND 5),
+      consecutive_failures integer NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+      penalty_threshold integer NOT NULL CHECK (penalty_threshold BETWEEN 40 AND 100),
+      penalty_action text NOT NULL DEFAULT 'quality_isolate' CHECK (penalty_action='quality_isolate'),
+      recovery_interval_minutes integer NOT NULL CHECK (recovery_interval_minutes BETWEEN 10 AND 10080),
+      enabled integer NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+      revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1),
+      custom_question_ids text,
+      next_run_at text NOT NULL,
+      last_run_id text,
+      last_run_at text,
+      last_run_status text,
+      lease_owner text,
+      lease_until text,
+      enforced integer NOT NULL DEFAULT 0 CHECK (enforced IN (0,1)),
+      enforcement_generation bigint NOT NULL DEFAULT 0,
+      enforcement_revision integer,
+      enforcement_threshold integer,
+      enforcement_question_ids text,
+      enforcement_interval integer,
+      recovery_due_at text,
+      last_recovery_run_id text,
+      created_at text NOT NULL,
+      updated_at text NOT NULL,
+      deleted_at text,
+      UNIQUE (account_id, model, protocol),
+      CHECK (enforced=0 OR (enforcement_revision IS NOT NULL AND enforcement_threshold IS NOT NULL
+        AND enforcement_interval IS NOT NULL AND recovery_due_at IS NOT NULL))
+    )`,
+}

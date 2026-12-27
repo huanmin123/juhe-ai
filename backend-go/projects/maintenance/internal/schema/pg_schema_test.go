@@ -259,7 +259,7 @@ import (
 // juhe_business +5（model-quality-schedule-tiered-interval-pg-columns 四条
 // 幂等 ADD COLUMN 与 model-quality-schedule-tiered-interval-pg-checks 一个
 // 五具名 CHECK DO 块；建表 DDL 原位加列与内联 CHECK 不另计语句）。
-const goldenPostgresSchemaStatementCount = 690
+const goldenPostgresSchemaStatementCount = 691
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -372,7 +372,7 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// +5（model-quality-schedule-tiered-interval-pg-columns 四条幂等 ADD
 	// COLUMN 与 model-quality-schedule-tiered-interval-pg-checks 一个五具名
 	// CHECK DO 块；建表 DDL 原位加列与内联 CHECK 不另计语句）。
-	"juhe_business": 407,
+	"juhe_business": 408,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,

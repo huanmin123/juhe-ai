@@ -442,6 +442,7 @@ var postgresSchemaBusinessTables = []PGStatement{
       updated_at timestamptz NOT NULL
     )`,
 	},
+	qualityTargetsStatement,
 	{
 		SchemaName: "juhe_business",
 		Source:     "account-model-health-states",

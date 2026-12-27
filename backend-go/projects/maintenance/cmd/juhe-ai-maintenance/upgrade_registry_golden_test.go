@@ -8,6 +8,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/modelhealthstate"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/poolhealthretirement"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/qualityscheduletieredinterval"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/qualitytargets"
 )
 
 // 升级步骤注册表 golden（升级兼容与迁移账本设计 §7.4/§8）：钉死
@@ -68,6 +69,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{poolhealthretirement.Revision52, poolhealthretirement.StepID52, poolhealthretirement.ImplVersion},
 		{qualityscheduletieredinterval.Revision53, qualityscheduletieredinterval.StepID53, qualityscheduletieredinterval.ImplVersion},
 		{modelhealthstate.Revision54, modelhealthstate.StepID54, modelhealthstate.ImplVersion},
+		{qualitytargets.Revision55, qualitytargets.StepID55, qualitytargets.ImplVersion},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))
