@@ -35,9 +35,14 @@ func ResolveGatewayKeyModelAttemptCapability(req *gatewaypreauth.GatewayRequest,
 	if capability == nil {
 		return nil
 	}
+	configRevision := int64(0)
+	if account.ConfigRevision != nil {
+		configRevision = *account.ConfigRevision
+	}
 	return &gatewayaccounteffects.GatewayKeyModelCapability{
 		AccountID:               account.ID,
 		BackgroundProbeDisabled: account.BackgroundProbeDisabled,
+		ConfigRevision:          configRevision,
 		Capability:              *capability,
 		IsMainProbe:             gatewayKeyModelRouteMatchesMainProbe(account, model, family, stream, *capability),
 	}

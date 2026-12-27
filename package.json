@@ -10,6 +10,8 @@
     "test:baseline:slow": "node scripts/test-daily-regression.mjs --tier=slow",
     "test:baseline:all": "node scripts/test-daily-regression.mjs --tier=all",
     "test:scenario": "node scripts/test-scenario.mjs",
+    "dev:ai-mock": "node scripts/dev-ai-mock-upstream.mjs",
+    "test:dev-ai-mock": "node --test scripts/dev-ai-mock-upstream.test.mjs",
     "test:daily": "node scripts/test-daily-regression.mjs --tier=fast",
     "test:dev-go-project-env": "node scripts/regression/dev-go-project-env-regression.mjs",
     "test:docker-go-project-isolation": "node scripts/regression/docker-go-project-isolation-regression.mjs",

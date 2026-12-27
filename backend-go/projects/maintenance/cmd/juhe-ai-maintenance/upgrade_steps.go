@@ -95,6 +95,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/directproxymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/groupspolicymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/keyipmigration"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/modelhealthstate"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/poolhealthretirement"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/qualityscheduletieredinterval"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
@@ -4584,6 +4585,42 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 				}
 				defer db.Close()
 				return qualityscheduletieredinterval.Rev53Verify(ctx, db)
+			},
+		},
+		{
+			// 账户模型健康首版只落当前事实与验证任务所需的最小元数据。
+			// 不记录请求/响应正文，也不建立历史检测表。该步骤为加法形状，
+			// 先于新 gateway 读取接口启动，失败时保持 fail-closed。
+			Revision: modelhealthstate.Revision54, ID: modelhealthstate.StepID54,
+			Title: modelhealthstate.StepTitle54, Target: upgradepipeline.TargetPrimary,
+			RequiredBeforeStartup: true, ImplVersion: modelhealthstate.ImplVersion,
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return false, err
+				}
+				defer db.Close()
+				return modelhealthstate.Rev54Satisfied(ctx, db)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return nil, err
+				}
+				defer db.Close()
+				result, applyErr := modelhealthstate.Rev54Apply(ctx, db)
+				if applyErr != nil {
+					return upgradepipeline.Detail(result), applyErr
+				}
+				return upgradepipeline.Detail(result), nil
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				return modelhealthstate.Rev54Verify(ctx, db)
 			},
 		},
 	}

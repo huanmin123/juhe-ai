@@ -750,7 +750,8 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 						// PLAN-20261008T113056000Z 登记补缺：不传 RecoveryTarget
 						// 时 memory store 的 recoveryTargets 恒空，恢复 runner
 						// Sweep 时 GetRecoveryTarget 返回 nil 直接跳过（空转）。
-						RecoveryTarget: gatewayKeyModelRecoveryTarget(route, usageContext),
+						RecoveryTarget:        gatewayKeyModelRecoveryTarget(route, usageContext),
+						ObserveBusinessHealth: usageContext.TrafficSource == "gateway",
 					})
 					if prepErr != nil {
 						// 单 key 账户无换 key 重入（原 release 并发槽 + 重取 +
@@ -807,11 +808,12 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 							// 等待段结束重查准入（归档轮换重入的候选内原地等价物；
 							// attemptID 与首次准入同构、每次生成新值）。
 							rePrepared, rePrepErr := e.KeyModel.Prepare(ctx, e.KeyModelStore, gatewayaccounteffects.PrepareGatewayKeyModelAttemptInput{
-								Route:          *route,
-								RequestID:      usageContext.TraceID,
-								AttemptID:      "keymodel:" + usageContext.TraceID + ":" + int64ToString(int64(attemptIndex)) + ":" + int64ToString(int64(*in.auditAttemptIndex+1)) + ":" + uuid4String(),
-								FailureBudget:  in.keyModelFailureBudget,
-								RecoveryTarget: gatewayKeyModelRecoveryTarget(route, usageContext),
+								Route:                 *route,
+								RequestID:             usageContext.TraceID,
+								AttemptID:             "keymodel:" + usageContext.TraceID + ":" + int64ToString(int64(attemptIndex)) + ":" + int64ToString(int64(*in.auditAttemptIndex+1)) + ":" + uuid4String(),
+								FailureBudget:         in.keyModelFailureBudget,
+								RecoveryTarget:        gatewayKeyModelRecoveryTarget(route, usageContext),
+								ObserveBusinessHealth: usageContext.TrafficSource == "gateway",
 							})
 							if rePrepErr != nil {
 								// 准入状态不可读：与首次 Prepare 同出口（候选预备期跳过）。

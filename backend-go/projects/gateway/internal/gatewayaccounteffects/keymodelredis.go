@@ -64,6 +64,11 @@ func (k KeyModelRedisKeys) AdmissionWake(hash string) string {
 	return k.Prefix + ":admissionWake:" + hash
 }
 
+// SourceReady mirrors the physical-source first-use success marker.
+func (k KeyModelRedisKeys) SourceReady(sourceHash string) string {
+	return k.Prefix + ":sourceReady:" + sourceHash
+}
+
 // MainProbeFence mirrors keys.mainProbeFence(hash).
 func (k KeyModelRedisKeys) MainProbeFence(hash string) string {
 	return k.Prefix + ":mainProbeFence:" + hash
@@ -173,8 +178,12 @@ func (s *RedisKeyModelRuntimeStore) RecordFailure(ctx context.Context, intent Ke
 		return KeyModelFailureResult{}, err
 	}
 	hash := state.CapabilityHash
+	admissionHash := hash
 	if intent.Permit != nil && intent.Permit.CapabilityHash != hash {
 		return KeyModelFailureResult{}, errors.New("Key-model 失败意图 permit 与 CapabilityKey 不匹配")
+	}
+	if intent.Permit != nil && intent.Permit.AdmissionHash != "" {
+		admissionHash = intent.Permit.AdmissionHash
 	}
 	attemptID := intent.AttemptID
 	if intent.Permit != nil {
@@ -185,9 +194,9 @@ func (s *RedisKeyModelRuntimeStore) RecordFailure(ctx context.Context, intent Ke
 		s.keys.Due(),
 		s.keys.Receipt(intent.IntentID),
 		s.keys.Capacity(),
-		s.keys.Admission(hash),
-		s.keys.AdmissionLease(hash, attemptID),
-		s.keys.AdmissionWake(hash),
+		s.keys.Admission(admissionHash),
+		s.keys.AdmissionLease(admissionHash, attemptID),
+		s.keys.AdmissionWake(admissionHash),
 		s.keys.Closed(),
 	}, []string{
 		string(mustJSON(state)),
@@ -195,7 +204,7 @@ func (s *RedisKeyModelRuntimeStore) RecordFailure(ctx context.Context, intent Ke
 		"50000",
 		strconv.FormatInt(5*60_000, 10),
 		attemptID,
-		hash,
+		admissionHash,
 		s.keys.AdmissionEvents(),
 	})
 	if err != nil {
@@ -230,6 +239,10 @@ func (s *RedisKeyModelRuntimeStore) AdmitForeground(ctx context.Context, route G
 	if err != nil {
 		return KeyModelAdmissionResult{}, err
 	}
+	sourceHash, err := SourceAdmissionHash(capability)
+	if err != nil {
+		return KeyModelAdmissionResult{}, err
+	}
 	normalizedAttemptID, err := requireKeyModelText(attemptID, "attemptId")
 	if err != nil {
 		return KeyModelAdmissionResult{}, err
@@ -240,6 +253,10 @@ func (s *RedisKeyModelRuntimeStore) AdmitForeground(ctx context.Context, route G
 		s.keys.AdmissionLease(hash, normalizedAttemptID),
 		s.keys.AdmissionWake(hash),
 		s.keys.MainProbeFence(hash),
+		s.keys.SourceReady(sourceHash),
+		s.keys.Admission(sourceHash),
+		s.keys.AdmissionLease(sourceHash, normalizedAttemptID),
+		s.keys.AdmissionWake(sourceHash),
 	}, []string{
 		normalizedAttemptID,
 		strconv.FormatInt(KeyModelForegroundPrecommitLeaseMs, 10),
@@ -272,15 +289,25 @@ func (s *RedisKeyModelRuntimeStore) AdmitForeground(ctx context.Context, route G
 	if err != nil {
 		return KeyModelAdmissionResult{}, err
 	}
+	admissionHash := hash
+	if len(array) > 3 {
+		if scope, scopeErr := redisString(array[3]); scopeErr == nil && scope == "source" {
+			admissionHash = sourceHash
+		}
+	}
 	return KeyModelAdmissionResult{
 		Status: ForegroundAdmitted,
-		Permit: &KeyModelForegroundPermit{CapabilityHash: hash, AttemptID: normalizedAttemptID, LeaseUntilMs: leaseUntilMs},
+		Permit: &KeyModelForegroundPermit{CapabilityHash: hash, AdmissionHash: admissionHash, AttemptID: normalizedAttemptID, LeaseUntilMs: leaseUntilMs},
 	}, nil
 }
 
 // ReleaseForeground implements KeyModelRuntimeStore.
 func (s *RedisKeyModelRuntimeStore) ReleaseForeground(ctx context.Context, permit KeyModelForegroundPermit) (bool, error) {
-	hash, err := requiredCapabilityHash(permit.CapabilityHash)
+	hash := permit.AdmissionHash
+	if hash == "" {
+		hash = permit.CapabilityHash
+	}
+	hash, err := requiredCapabilityHash(hash)
 	if err != nil {
 		return false, err
 	}
@@ -309,7 +336,11 @@ func (s *RedisKeyModelRuntimeStore) ReleaseForeground(ctx context.Context, permi
 
 // RenewForeground implements KeyModelRuntimeStore.
 func (s *RedisKeyModelRuntimeStore) RenewForeground(ctx context.Context, permit KeyModelForegroundPermit) (*KeyModelForegroundPermit, error) {
-	hash, err := requiredCapabilityHash(permit.CapabilityHash)
+	hash := permit.AdmissionHash
+	if hash == "" {
+		hash = permit.CapabilityHash
+	}
+	hash, err := requiredCapabilityHash(hash)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +373,21 @@ func (s *RedisKeyModelRuntimeStore) RenewForeground(ctx context.Context, permit 
 	if err != nil {
 		return nil, err
 	}
-	return &KeyModelForegroundPermit{CapabilityHash: hash, AttemptID: attemptID, LeaseUntilMs: leaseUntilMs}, nil
+	return &KeyModelForegroundPermit{CapabilityHash: permit.CapabilityHash, AdmissionHash: hash, AttemptID: attemptID, LeaseUntilMs: leaseUntilMs}, nil
+}
+
+// RecordCompleteSuccess establishes source-level first-use evidence. The
+// attempt settlement path releases the actual foreground scope separately.
+func (s *RedisKeyModelRuntimeStore) RecordCompleteSuccess(ctx context.Context, route GatewayKeyModelCapability) error {
+	sourceHash, err := SourceAdmissionHash(route.Capability)
+	if err != nil {
+		return err
+	}
+	client, err := s.clientForUse(ctx)
+	if err != nil {
+		return err
+	}
+	return client.Set(ctx, s.keys.SourceReady(sourceHash), "1", 0).Err()
 }
 
 // RecordMainProbeFailure implements KeyModelRuntimeStore.
@@ -354,11 +399,15 @@ func (s *RedisKeyModelRuntimeStore) RecordMainProbeFailure(ctx context.Context, 
 	if permit.CapabilityHash != hash {
 		return errors.New("MainProbe fence permit 与 CapabilityKey 不匹配")
 	}
+	admissionHash := permit.AdmissionHash
+	if admissionHash == "" {
+		admissionHash = hash
+	}
 	_, err = s.evalWithSingleRetry(ctx, "MainProbe foreground fence 写入", recordMainProbeFenceScript, []string{
 		s.keys.MainProbeFence(hash),
-		s.keys.Admission(hash),
-		s.keys.AdmissionLease(hash, permit.AttemptID),
-		s.keys.AdmissionWake(hash),
+		s.keys.Admission(admissionHash),
+		s.keys.AdmissionLease(admissionHash, permit.AttemptID),
+		s.keys.AdmissionWake(admissionHash),
 	}, []string{permit.AttemptID, hash, "90000", s.keys.AdmissionEvents()})
 	return err
 }
@@ -614,26 +663,39 @@ return {1}
 const admitKeyModelForegroundScript = `
 local redisTime = redis.call('TIME')
 local now = tonumber(redisTime[1]) * 1000 + math.floor(tonumber(redisTime[2]) / 1000)
-local existing = redis.call('GET', KEYS[3])
-if existing then return {'idempotent', redis.call('GET', KEYS[4]) or '0', existing} end
+local capabilityExisting = redis.call('GET', KEYS[3])
+if capabilityExisting then return {'idempotent', redis.call('GET', KEYS[4]) or '0', capabilityExisting, 'capability'} end
+local sourceExisting = redis.call('GET', KEYS[8])
+if sourceExisting then return {'idempotent', redis.call('GET', KEYS[9]) or '0', sourceExisting, 'source'} end
 if ARGV[5] ~= 'true' then
   local stateRaw = redis.call('GET', KEYS[1])
   if stateRaw then
     local state = cjson.decode(stateRaw)
     if tonumber(state.dispatchRevision) == tonumber(ARGV[4]) and state.phase ~= 'CLOSED' then
-      return {'blocked', redis.call('GET', KEYS[4]) or '0', '0'}
+		return {'blocked', redis.call('GET', KEYS[4]) or '0', '0', 'capability'}
     end
   end
-  if redis.call('EXISTS', KEYS[5]) == 1 then return {'blocked', redis.call('GET', KEYS[4]) or '0', '0'} end
+	if redis.call('EXISTS', KEYS[5]) == 1 then return {'blocked', redis.call('GET', KEYS[4]) or '0', '0', 'capability'} end
 end
-redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
-local count = tonumber(redis.call('ZCARD', KEYS[2]) or '0')
-if count >= tonumber(ARGV[3]) then return {'busy', redis.call('GET', KEYS[4]) or '0', '0'} end
+local sourceReady = redis.call('EXISTS', KEYS[6]) == 1
+local admissionKey = KEYS[2]
+local leaseKey = KEYS[3]
+local wakeKey = KEYS[4]
+local scope = 'capability'
+if not sourceReady then
+  admissionKey = KEYS[7]
+  leaseKey = KEYS[8]
+  wakeKey = KEYS[9]
+  scope = 'source'
+end
+redis.call('ZREMRANGEBYSCORE', admissionKey, '-inf', now)
+local count = tonumber(redis.call('ZCARD', admissionKey) or '0')
+if count >= tonumber(ARGV[3]) then return {'busy', redis.call('GET', wakeKey) or '0', '0', scope} end
 local leaseUntil = now + tonumber(ARGV[2])
-redis.call('SET', KEYS[3], leaseUntil, 'PX', ARGV[2])
-redis.call('ZADD', KEYS[2], leaseUntil, ARGV[1])
-redis.call('PEXPIRE', KEYS[2], ARGV[2])
-return {'admitted', redis.call('GET', KEYS[4]) or '0', tostring(leaseUntil)}
+redis.call('SET', leaseKey, leaseUntil, 'PX', ARGV[2])
+redis.call('ZADD', admissionKey, leaseUntil, ARGV[1])
+redis.call('PEXPIRE', admissionKey, ARGV[2])
+return {'admitted', redis.call('GET', wakeKey) or '0', tostring(leaseUntil), scope}
 `
 
 // releaseKeyModelForegroundScript mirrors releaseKeyModelForegroundScript.

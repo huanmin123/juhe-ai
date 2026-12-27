@@ -259,7 +259,7 @@ import (
 // juhe_business +5（model-quality-schedule-tiered-interval-pg-columns 四条
 // 幂等 ADD COLUMN 与 model-quality-schedule-tiered-interval-pg-checks 一个
 // 五具名 CHECK DO 块；建表 DDL 原位加列与内联 CHECK 不另计语句）。
-const goldenPostgresSchemaStatementCount = 686
+const goldenPostgresSchemaStatementCount = 690
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -372,7 +372,7 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// +5（model-quality-schedule-tiered-interval-pg-columns 四条幂等 ADD
 	// COLUMN 与 model-quality-schedule-tiered-interval-pg-checks 一个五具名
 	// CHECK DO 块；建表 DDL 原位加列与内联 CHECK 不另计语句）。
-	"juhe_business": 403,
+	"juhe_business": 407,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -565,8 +565,8 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 122→126：2026-12-22 定时检查两档间隔与连续不达标处罚批（revision 53）
 	// +4（model-quality-schedule-tiered-interval-pg-columns 四条幂等 ADD
 	// COLUMN；建表 DDL 原位加列不另计语句）。
-	if alterColumns != 126 {
-		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 126", alterColumns)
+	if alterColumns != 129 {
+		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 129", alterColumns)
 	}
 	// B08（2026-10-30）撤除 12 条幂等收列语句后为 0；保留计数断言以防新增
 	// DROP COLUMN 绕过 golden 评审。

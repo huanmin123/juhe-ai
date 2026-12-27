@@ -1,7 +1,7 @@
 <template>
   <a-modal
     :open="open"
-    :title="chatTargets ? '测试账户' : '测试账号连接'"
+    :title="verification ? '验证模型' : chatTargets ? '测试账户' : '测试账号连接'"
     width="620px"
     :footer="null"
     :closable="true"
@@ -17,10 +17,11 @@
           <div class="test-account-detail">
             <div class="test-account-name">{{ account.name }}</div>
             <div class="test-account-meta">
-              <span v-if="chatTargets">{{ chatTargets.models.length }} 个模型 · {{ account.protocols?.length }} 种协议</span>
+              <span v-if="verification">{{ verification.state }}</span>
+              <span v-else-if="chatTargets">{{ chatTargets.models.length }} 个模型 · {{ account.protocols?.length }} 种协议</span>
               <a-tag v-else-if="account.protocolFace" :class="`type-tag type-tag-${account.protocolFamily}`">{{ accountIdentityProtocolTextForAccount(account) }}</a-tag>
-              <a-tag :color="proxyTagColor">{{ proxyTagText }}</a-tag>
-              <a-tag color="geekblue">{{ currentProviderName }}</a-tag>
+              <a-tag v-if="!verification" :color="proxyTagColor">{{ proxyTagText }}</a-tag>
+              <a-tag v-if="!verification" color="geekblue">{{ currentProviderName }}</a-tag>
             </div>
           </div>
         </div>
@@ -30,7 +31,10 @@
 
       <a-form v-if="!connectionTest" layout="vertical" class="test-form">
         <div class="test-config-row">
-          <a-form-item class="test-config-field" label="选择测试模型">
+          <a-form-item v-if="verification" class="test-config-field" label="当前模型">
+            <a-input :value="model" :title="model" readonly />
+          </a-form-item>
+          <a-form-item v-else class="test-config-field" label="选择测试模型">
             <a-select
               :value="model"
               show-search
@@ -49,7 +53,7 @@
             </a-select>
             <div v-if="modelsError" class="test-field-error">{{ modelsError }}</div>
           </a-form-item>
-          <a-form-item class="test-config-field" :label="chatTargets ? '测试协议' : '测试请求形态'">
+          <a-form-item class="test-config-field" :label="verification ? '验证协议' : chatTargets ? '测试协议' : '测试请求形态'">
             <a-select
               class="test-endpoint-select"
               :value="selectedEndpointModeSelectValue"
@@ -60,7 +64,7 @@
             >
               <template v-if="chatTargets" #option="{ label, value }">
                 <span>{{ label }}</span>
-                <span v-if="value === recommendedMode" class="test-recommended">推荐</span>
+                <span v-if="!verification && value === recommendedMode" class="test-recommended">推荐</span>
               </template>
             </a-select>
           </a-form-item>
@@ -85,7 +89,7 @@
 
       <div v-if="result" class="test-result-meta">
         <a-collapse class="test-result-collapse" ghost>
-          <a-collapse-panel key="result" header="完整测试结果 JSON">
+          <a-collapse-panel key="result" :header="verification ? '本次验证结果 JSON' : '完整测试结果 JSON'">
             <a-textarea :value="resultJson" :rows="8" readonly />
           </a-collapse-panel>
         </a-collapse>
@@ -93,11 +97,12 @@
 
       <div class="test-modal-footer">
         <div class="test-footer-hint">
-          <span>{{ chatTargets ? '仅测试所选组合，不改变账户状态' : '本次人工测试配置' }}</span>
+          <span v-if="verification" role="status">{{ verification.blocked || '仅更新所选协议的健康状态' }}</span>
+          <span v-else>{{ chatTargets ? '仅测试所选组合，不改变账户状态' : '本次人工测试配置' }}</span>
         </div>
         <a-space>
           <a-button :disabled="!result" @click="$emit('copy-result', resultJson)">复制完整结果</a-button>
-          <a-button v-if="running" danger @click="$emit('stop')">停止测试</a-button>
+          <a-button v-if="running" danger @click="$emit('stop')">{{ verification ? '停止验证' : '停止测试' }}</a-button>
           <a-button @click="close">关闭</a-button>
           <a-button
             v-if="!running"
@@ -105,7 +110,7 @@
             :disabled="runDisabled"
             @click="$emit('run')"
           >
-            {{ result ? '重试' : '开始测试' }}
+            {{ result ? '重试' : verification ? '开始验证' : '开始测试' }}
           </a-button>
         </a-space>
       </div>
@@ -141,6 +146,7 @@ import {
 const props = defineProps<{
   account?: AccountListItem
   chatTargets?: ChatDraftTargets
+  verification?: { state: string; hint: string; blocked: string }
   activeTask?: AccountTestTask
   model: string
   /** 本地首次观察到任务 running 的时刻（纯本地时钟域，运行耗时显示的起算点） */
@@ -244,6 +250,15 @@ const outputAccount = computed(() => {
   return face && props.account ? { ...props.account, protocolFace: face } : props.account
 })
 const outputLines = computed<AccountTestOutputLine[]>(() => {
+  if (props.verification) {
+    if (props.running) return [{ text: '正在验证 ' + props.model + ' · ' + selectedEndpointModeText.value, tone: 'info' }]
+    if (!props.result) return [{ text: props.verification.hint, tone: 'muted' }]
+    const { success, message, outputText, durationMs } = props.result
+    const lines: AccountTestOutputLine[] = [{ text: message, tone: success ? 'success' : 'error' }]
+    if (outputText) lines.push({ text: outputText })
+    if (durationMs) lines.push({ text: '耗时 ' + durationMs / 1000 + ' 秒', tone: 'muted' })
+    return lines
+  }
   if (chatTestMock && props.chatTargets && props.running) {
     return [{ text: `正在模拟测试 ${props.model} · ${selectedEndpointModeText.value}`, tone: 'info' }]
   }

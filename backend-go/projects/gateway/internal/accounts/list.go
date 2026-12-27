@@ -348,6 +348,7 @@ type ListItem struct {
 	TodayUsage                           TodayUsageSummary     `json:"todayUsage"`
 	Usage                                UsageSummary          `json:"usage"`
 	AccessType                           string                `json:"accessType"`
+	ModelHealthSummary                   *modelHealthSummary   `json:"modelHealthSummary,omitempty"`
 	AccountAuthorizationID               *string               `json:"accountAuthorizationId,omitempty"`
 	AuthorizationInstanceSourceAccountID *string               `json:"authorizationInstanceSourceAccountId,omitempty"`
 	// Authorization projection trio mirrors AccountSummary.authorization*
@@ -1290,6 +1291,9 @@ func (s *Store) listPageAccounts(ctx context.Context, access AccessScope, option
 	// availabilityPresentation 合成（缺陷修复批次二）：必须在 hydrateRuntimeOverlay
 	// 之后（输入含重算后的最终 effective 状态）；纯进程内合成，恒产出。
 	s.hydrateAvailabilityPresentation(items, records)
+	if err := s.hydrateModelHealthSummaries(ctx, items); err != nil {
+		return nil, err
+	}
 	total := (normalized.Page-1)*normalized.PageSize + len(items)
 	if hasMore {
 		total++

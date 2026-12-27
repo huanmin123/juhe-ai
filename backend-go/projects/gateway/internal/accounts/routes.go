@@ -80,6 +80,7 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	k.Register("DELETE "+prefix+"/accounts/tags/{tagId}", admin(d.scoped(d.deleteTag)))
 	k.Register("GET "+prefix+"/accounts/{id}", admin(d.scoped(d.detail)))
 	k.Register("GET "+prefix+"/accounts/{id}/edit-basic", admin(d.scoped(d.detail)))
+	k.Register("GET "+prefix+"/accounts/{id}/model-health", admin(d.scoped(d.modelHealth)))
 	k.Register("GET "+prefix+"/accounts/{id}/clone-context", admin(d.scoped(d.cloneContext)))
 	k.Register("POST "+prefix+"/accounts", d.mountGuarded(d.create, "accounts.create", false))
 	// 批量创建（AI账户多key退役与批量多账户创建设计 §6）：多 Key 退役后多把
@@ -124,6 +125,7 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	k.Register("DELETE "+prefix+"/my-accounts/tags/{tagId}", self(d.scoped(d.deleteTag)))
 	k.Register("GET "+prefix+"/my-accounts/{id}", self(d.scoped(d.detail)))
 	k.Register("GET "+prefix+"/my-accounts/{id}/edit-basic", self(d.scoped(d.detail)))
+	k.Register("GET "+prefix+"/my-accounts/{id}/model-health", self(d.scoped(d.modelHealth)))
 	k.Register("GET "+prefix+"/my-accounts/{id}/clone-context", self(d.scoped(d.cloneContext)))
 	k.Register("POST "+prefix+"/my-accounts", d.mountGuarded(d.create, "accounts.create", true))
 	k.Register("PATCH "+prefix+"/my-accounts/{id}", self(d.scoped(d.patchBasic)))

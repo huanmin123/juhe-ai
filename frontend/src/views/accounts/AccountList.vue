@@ -43,6 +43,7 @@
         :save-concurrency="saveConcurrency"
         :save-priority="savePriority"
         :balance-refreshing="balanceRefreshingIds.has(record.id)"
+        :is-management-view="isManagementView"
         @bind-group="$emit('bind-group', $event)"
         @cancel-priority-edit="$emit('cancel-priority-edit', $event)"
         @cancel-concurrency-edit="$emit('cancel-concurrency-edit', $event)"

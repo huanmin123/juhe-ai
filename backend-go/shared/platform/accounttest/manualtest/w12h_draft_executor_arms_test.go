@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountquality"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/proberepo"
@@ -234,5 +235,32 @@ func TestW12HBuildResultArms(t *testing.T) {
 	// 结果信封不再携带 apiKeyPool 池摘要（账户多 key 退役，2026-12-10）。
 	if strings.Contains(built.envelopeJSON, "apiKeyPool") {
 		t.Fatalf("信封不得再携带池摘要: %s", built.envelopeJSON)
+	}
+}
+
+func TestHealthVerificationBuildResultObservesCompleteUpstreamFailure(t *testing.T) {
+	executor := &Executor{now: func() time.Time { return time.Unix(0, 0) }}
+	task := manualTestTask("")
+	task.Purpose = accounttest.HealthVerificationPurpose
+	code := 503
+	observation := &accountquality.ProbeObservation{
+		Result: accountquality.ProbeResult{
+			Success:    false,
+			StatusCode: &code,
+			Message:    "mock service unavailable",
+		},
+		Evidence: accountquality.ProbeEvidence{
+			HasRealUpstreamAttempt: true,
+			UpstreamCompleted:      true,
+			UpstreamStatus:         code,
+		},
+	}
+
+	built := executor.buildResult(task, &accountprobe.View{}, observation, time.Unix(0, 0).Add(-time.Second))
+	if built.Success {
+		t.Fatalf("explicit upstream failure must keep the verification task failed: %+v", built)
+	}
+	if !built.healthObserved {
+		t.Fatalf("explicit 503 must be available for health writeback: %+v", built)
 	}
 }

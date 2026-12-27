@@ -27,7 +27,7 @@
   <AccountFamilyStatusTag v-else-if="columnKey === 'status' && isFamily" :account="account" />
   <template v-else-if="columnKey === 'status'">
     <AccountStatusTag :account="account" />
-    <AccountModelHealthSummary class="status-model-health" :account="account" />
+    <AccountModelHealthSummary class="status-model-health" :account="account" :is-management-view="isManagementView" />
   </template>
   <template v-else-if="columnKey === 'proxy'">
     <!-- 父行按 canonical 共享配置展示代理池（设计 §6.1）；未绑定显示不使用。 -->
@@ -151,6 +151,7 @@ const props = defineProps<{
   saveConcurrency: (account: AccountListItem, limits: { concurrencyLimit: number; rpmLimit: number }) => Promise<boolean>
   savePriority: (account: AccountListItem, priority: number) => Promise<boolean>
   balanceRefreshing?: boolean
+  isManagementView: boolean
 }>()
 
 const currentGroupName = computed(() => props.account.boundGroupName ?? props.groupName(props.account.id))

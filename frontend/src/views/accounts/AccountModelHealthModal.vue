@@ -1,5 +1,5 @@
 <template>
-  <a-modal open centered title="模型健康明细" width="800px" @cancel="emit('close')">
+  <a-modal :open="!selected" centered title="模型健康明细" width="800px" @cancel="emit('close')">
     <div class="health-account">
       <strong :title="account.name">{{ account.name }}</strong>
       <AccountStatusTag :account="account" />
@@ -16,71 +16,61 @@
         <b>{{ summary[group] }}</b>
       </button>
     </div>
-    <div class="health-filters">
-      <a-input v-model:value="keyword" allow-clear placeholder="搜索模型名称" aria-label="搜索模型名称">
-        <template #prefix><SearchOutlined /></template>
-      </a-input>
-      <a-select v-model:value="filter" aria-label="健康状态" :options="filterOptions" />
+    <div v-if="loading" class="health-state" role="status">正在加载模型健康明细…</div>
+    <div v-else-if="error" class="health-state health-error" role="alert">
+      <span>{{ error }}</span>
+      <a-button size="small" @click="emit('refresh')">重试</a-button>
     </div>
+    <template v-else>
+      <div class="health-filters">
+        <a-input v-model:value="keyword" allow-clear placeholder="搜索模型名称" aria-label="搜索模型名称">
+          <template #prefix><SearchOutlined /></template>
+        </a-input>
+        <a-select v-model:value="filter" aria-label="健康状态" :options="filterOptions" />
+      </div>
 
-    <div ref="list" class="health-list" :class="{ 'long-list': summary.models.length > 6 }">
+      <div ref="list" class="health-list" :class="{ 'long-list': summary.models.length > 6 }">
       <table class="models" aria-label="模型健康状态">
         <thead>
           <tr>
             <th>模型名称</th>
             <th>健康状态</th>
-            <th>最近使用</th>
             <th>最近成功</th>
+            <th>操作</th>
           </tr>
         </thead>
         <tbody>
           <template v-for="item in rows" :key="item.model">
-            <tr class="model-row" :class="{ expanded: expanded === item.model }" @click="toggle(item.model)">
+            <tr class="model-row" :class="{ expanded: expanded === item.model }">
               <td>
-                <button type="button" :aria-expanded="expanded === item.model" :title="item.model">
+                <button
+                  v-if="healthGroup(item.status) === 'abnormal'"
+                  class="model-toggle"
+                  type="button"
+                  :aria-expanded="expanded === item.model"
+                  :title="item.model"
+                  @click="expanded = expanded === item.model ? '' : item.model"
+                >
                   <RightOutlined aria-hidden="true" />
                   <span>{{ item.model }}</span>
                 </button>
+                <span v-else class="model-label" :title="item.model">{{ item.model }}</span>
               </td>
               <td><span class="signal" :class="item.status">{{ modelHealthLabels[item.status] }}</span></td>
-              <td :title="formatDateTime(item.lastUsedAt)">{{ healthTime(item.lastUsedAt, now) }}</td>
               <td :title="formatDateTime(item.lastSuccessAt)">{{ healthTime(item.lastSuccessAt, now) }}</td>
+              <td>
+                <button class="verify" type="button" aria-haspopup="dialog" @click="openVerification(item, $event)">
+                  验证
+                </button>
+              </td>
             </tr>
-            <tr v-if="expanded === item.model" ref="details" class="model-detail">
+            <tr v-if="expanded === item.model" class="model-detail">
               <td colspan="4">
-                <template v-if="item.paths.length">
-                  <div class="path-grid path-head">
-                    <span>协议</span><span>状态</span><span>最近成功</span><span>最近检测</span>
-                  </div>
-                  <div v-for="path in item.paths" :key="path.mode" class="path">
-                    <div class="path-grid">
-                      <span>{{ chatTestProtocolLabel(path.protocol, path.mode) }}</span>
-                      <span class="signal" :class="path.status">{{ path.dormant ? '休眠隔离' : modelHealthLabels[path.status] }}</span>
-                      <span :title="formatDateTime(path.lastSuccessAt)">
-                        <span class="mobile-label">最近成功 </span>{{ healthTime(path.lastSuccessAt, now) }}
-                      </span>
-                      <span :title="formatDateTime(path.lastCheckedAt)">
-                        <span class="mobile-label">最近检测 </span>{{ healthTime(path.lastCheckedAt, now) }}
-                      </span>
-                    </div>
-                    <AccountPathRecovery
-                      v-if="path.status === 'isolated'"
-                      :account="account"
-                      :model="item.model"
-                      :path="path"
-                      @verify="emit('verify', item, path)"
-                    />
-                    <div v-else-if="path.verification === 'succeeded'" class="path-restored" role="status">
-                      <CheckCircleOutlined /> 验证成功，已解除该路径隔离
-                    </div>
-                  </div>
-                </template>
-                <AccountInitialVerification
-                  :account="account"
-                  :item="item"
-                  :now="now"
-                  @check="emit('check', item, $event)"
-                />
+                <div v-for="path in item.paths" :key="path.mode" class="path">
+                  <span>{{ chatTestProtocolLabel(path.protocol, path.mode) }}</span>
+                  <span class="signal" :class="path.status">{{ modelHealthLabels[path.status] }}</span>
+                  <span v-if="path.reason" class="reason">{{ path.reason }}</span>
+                </div>
               </td>
             </tr>
           </template>
@@ -89,7 +79,8 @@
           </tr>
         </tbody>
       </table>
-    </div>
+      </div>
+    </template>
     <template #footer>
       <div class="health-footer">
         <span aria-live="polite">
@@ -99,25 +90,40 @@
       </div>
     </template>
   </a-modal>
+  <AccountModelVerification
+    v-if="selected"
+    :account="account"
+    :item="selected"
+    :summary="summary"
+    :is-management-view="isManagementView"
+    :scope-params="scopeParams"
+    @close="closeVerification"
+    @refresh="emit('refresh')"
+  />
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { CheckCircleOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons-vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { RightOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { formatDateTime } from '@/shared/formatters'
-import type { AccountListItem, AccountSupportedEndpointMode } from '@/types/domain'
+import type { AccountListItem } from '@/types/domain'
 import AccountStatusTag from './AccountStatusTag.vue'
-import AccountInitialVerification from './AccountInitialVerification.vue'
-import AccountPathRecovery from './AccountPathRecovery.vue'
+import AccountModelVerification from './AccountModelVerification.vue'
 import { chatTestProtocolLabel } from './accountChatDraftTest'
-import { healthTime, modelHealthLabels, visibleHealthModels, type HealthGroup, type HealthPath, type ModelHealthRow, type ModelHealthSummary } from './accountModelHealth'
+import {
+  healthGroup, healthTime, modelHealthLabels, visibleHealthModels,
+  type HealthGroup, type ModelHealthRow, type ModelHealthSummary
+} from './accountModelHealth'
 
-const props = defineProps<{ account: AccountListItem; summary: ModelHealthSummary }>()
-const emit = defineEmits<{
-  (event: 'close'): void
-  (event: 'verify', item: ModelHealthRow, path: HealthPath): void
-  (event: 'check', item: ModelHealthRow, mode: AccountSupportedEndpointMode): void
+const props = defineProps<{
+  account: AccountListItem
+  summary: ModelHealthSummary
+  loading?: boolean
+  error?: string
+  isManagementView?: boolean
+  scopeParams?: import('./accountOperationScope').AccountScopeParams
 }>()
+const emit = defineEmits<{ (event: 'close'): void; (event: 'refresh'): void }>()
 const groups: HealthGroup[] = ['normal', 'abnormal', 'unverified']
 const filterOptions = [
   { value: 'all', label: '全部状态' },
@@ -127,9 +133,8 @@ const filter = ref<HealthGroup | 'all'>('all')
 const keyword = ref('')
 const expanded = ref('')
 const list = ref<HTMLElement>()
-const details = ref<HTMLTableRowElement[]>([])
+const selected = shallowRef<ModelHealthRow>()
 const rows = computed(() => visibleHealthModels(props.summary.models, keyword.value, filter.value))
-const expandedItem = computed(() => rows.value.find(item => item.model === expanded.value))
 const now = ref(Date.now())
 const clock = window.setInterval(() => { now.value = Date.now() }, 60_000)
 onBeforeUnmount(() => window.clearInterval(clock))
@@ -139,21 +144,25 @@ watch([keyword, filter], () => {
   if (list.value) list.value.scrollTop = 0
 })
 
-// 首次验证可能把模型移到另一组。只跟随仍在视野内的同一条明细。
-watch([expandedItem, () => expandedItem.value?.initialCheck?.state], async ([item, state], [prior, previous]) => {
-  if (!item || item !== prior || previous !== 'running' || state) return
-  const viewport = list.value
-  const detail = details.value[0]
-  if (!viewport || !detail) return
-  const bounds = viewport.getBoundingClientRect()
-  const before = detail.getBoundingClientRect()
-  if (before.top >= bounds.bottom || before.bottom <= bounds.top) return
-  await nextTick()
-  if (viewport.contains(detail)) viewport.scrollTop += detail.getBoundingClientRect().top - before.top
-})
+let trigger: HTMLButtonElement | undefined
+let scrollTop = 0
+function openVerification(item: ModelHealthRow, event: MouseEvent) {
+  scrollTop = list.value?.scrollTop ?? 0
+  trigger = event.currentTarget as HTMLButtonElement
+  selected.value = item
+}
 
-function toggle(model: string) {
-  expanded.value = expanded.value === model ? '' : model
+async function closeVerification() {
+  if (selected.value && healthGroup(selected.value.status) !== 'abnormal') expanded.value = ''
+  selected.value = undefined
+  now.value = Date.now()
+  await nextTick()
+  if (list.value) list.value.scrollTop = scrollTop
+  if (trigger?.isConnected) {
+    trigger.focus({ preventScroll: true })
+    trigger.scrollIntoView({ block: 'nearest' })
+  }
+  trigger = undefined
 }
 </script>
 
@@ -173,14 +182,14 @@ function toggle(model: string) {
 }
 
 .health-account strong,
-.model-row button span {
+.model-toggle span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .health-counts button,
-.model-row button {
+.model-toggle {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -228,6 +237,15 @@ function toggle(model: string) {
 .unverified { --dot: var(--juhe-faint); color: var(--juhe-muted); }
 
 .health-filters { margin: 16px 0 12px; }
+.health-state {
+  min-height: 160px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--juhe-muted);
+}
+.health-error { flex-direction: column; color: var(--juhe-danger); }
 .health-filters .ant-select { flex: 0 0 140px; }
 .health-filters .anticon { color: var(--juhe-muted); }
 
@@ -265,46 +283,39 @@ function toggle(model: string) {
 }
 
 .models th { font-weight: 600; }
-.models th:first-child { width: 40%; padding-left: 31px; }
+.models th:first-child { width: 42%; padding-left: 31px; }
+.models th:last-child, .model-row td:last-child { width: 80px; text-align: center; }
 .models tr:last-child td { border-bottom: none; }
-.model-row { cursor: pointer; }
 .model-row td { height: 44px; }
 .model-row:hover { background: var(--juhe-hover); }
-.model-row td:nth-child(n+3) { color: var(--juhe-muted); }
-
-.model-row button {
-  width: 100%;
+.model-row td:nth-child(3) { color: var(--juhe-muted); }
+.model-label {
+  display: block;
+  margin-left: 19px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-toggle, .verify {
+  max-width: 100%;
   padding: 0;
   border: none;
   background: transparent;
   font-weight: 500;
 }
-
-.model-row .anticon { flex: none; font-size: 11px; color: var(--juhe-muted); }
+.verify { padding: 2px 6px; cursor: pointer; color: var(--juhe-accent); font-size: 13px; }
+.verify:hover { text-decoration: underline; }
+.model-toggle .anticon { flex: none; font-size: 11px; color: var(--juhe-muted); }
 .expanded .anticon { transform: rotate(90deg); }
 .expanded, .model-detail { background: var(--juhe-surface-soft); }
 .model-detail td { padding: 12px 16px 12px 32px; }
-.path-grid {
-  display: grid;
-  grid-template-columns: 2fr 1fr 1fr 1fr;
-  align-items: center;
-  gap: 8px;
-}
-
-.path-head, .health-footer, .no-matches { color: var(--juhe-muted); }
-.path-head { font-size: 12px; }
-.path-grid + .path, .path + .path, .path + .unobserved { margin-top: 10px; }
-.mobile-label { display: none; }
-.path-restored {
-  margin-top: 10px;
-  padding: 8px 12px;
-  border-radius: 6px;
-  background: var(--juhe-ok-soft);
-  color: var(--juhe-ok-strong);
-}
-
+.path { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; }
+.path + .path { margin-top: 10px; }
+.reason { color: var(--juhe-muted); overflow-wrap: anywhere; font-size: 12px; }
 .no-matches { text-align: center; height: 120px; }
-.health-footer { justify-content: space-between; font-size: 13px; }
+.health-footer, .no-matches { color: var(--juhe-muted); font-size: 13px; }
+.health-footer { justify-content: space-between; }
 
 @media (max-width: 620px) {
   .health-counts { gap: 6px; }
@@ -312,21 +323,17 @@ function toggle(model: string) {
   .health-filters .ant-select { flex-basis: 106px; }
   .health-filters .ant-input-affix-wrapper { min-width: 0; }
   .models, .models thead, .models tbody { display: block; }
-  .models tr { display: grid; grid-template-columns: minmax(0, 1fr) 92px; align-items: center; }
+  .models tr { display: grid; grid-template-columns: minmax(0, 1fr) 78px 50px; align-items: center; }
   .models th, .models td { border: none; padding: 0; height: auto; }
   .models thead tr, .model-row { padding: 9px 10px; border-bottom: 1px solid var(--juhe-border); }
   .models th:first-child { width: auto; padding-left: 19px; }
-  .models th:nth-child(n+3), .path-head { display: none; }
-  .models td:first-child { min-width: 0; }
-  .models th:nth-child(2), .model-row td:nth-child(2) { text-align: right; }
-  .model-row td:nth-child(n+3) { padding-top: 6px; font-size: 11px; white-space: nowrap; }
-  .model-row td:nth-child(3)::before { content: '使用 '; }
-  .model-row td:nth-child(4)::before { content: '成功 '; }
-  .model-row td:last-child { text-align: right; }
+  .models th:nth-child(3) { display: none; }
+  .model-row td:first-child { min-width: 0; }
+  .model-row td:nth-child(3) { grid-row: 2; grid-column: 1 / -1; padding: 4px 0 0 19px; font-size: 11px; }
+  .model-row td:nth-child(3)::before { content: '最近成功 '; }
+  .models th:last-child, .model-row td:last-child { width: auto; text-align: right; }
   .models .model-detail, .models .no-matches { display: block; padding: 12px; }
-  .models .no-matches { grid-column: 1 / -1; }
-  .path-grid { grid-template-columns: 1fr auto; font-size: 12px; }
-  .path-grid span:nth-child(even) { justify-self: end; }
-  .mobile-label { display: inline; color: var(--juhe-muted); }
+  .path { justify-content: space-between; font-size: 12px; }
+  .reason { width: 100%; }
 }
 </style>

@@ -1,7 +1,7 @@
 import type { AccountListItem, AccountSupportedEndpointMode } from '@/types/domain'
 import { chatTestProtocolLabel, mockListChatTargets } from './accountChatDraftTest'
 import { healthGroup, type HealthPath, type ModelHealthRow, type ModelHealthSummary } from './accountModelHealth'
-import { verificationBlockedReason } from './mockModelRecovery'
+import { verificationBlockedReason, waitForMockVerification } from './mockModelRecovery'
 
 export function unverifiedTargets(account: AccountListItem, item: ModelHealthRow) {
   const chat = mockListChatTargets(account)
@@ -20,16 +20,17 @@ export async function verifyUnobservedPath(
   account: AccountListItem,
   summary: ModelHealthSummary,
   item: ModelHealthRow,
-  mode: AccountSupportedEndpointMode
+  mode: AccountSupportedEndpointMode,
+  signal?: AbortSignal
 ) {
   const revision = account.configRevision
-  const current = () => account.configRevision === revision && summary.models.includes(item)
+  const current = () => !signal?.aborted && account.configRevision === revision && summary.models.includes(item)
     && !verificationBlockedReason(account, Date.now())
   if (!current() || item.initialCheck?.state === 'running') return
   const target = unverifiedTargets(account, item).find(option => option.value === mode)
   if (!target) return
   item.initialCheck = { mode, state: 'running' }
-  await new Promise(resolve => setTimeout(resolve, 1500))
+  await waitForMockVerification(1500, signal)
   if (item.initialCheck?.mode !== mode || item.initialCheck.state !== 'running') return
   delete item.initialCheck
   if (!current() || !unverifiedTargets(account, item).some(option => option.value === mode)) return
@@ -44,9 +45,15 @@ export async function verifyUnobservedPath(
     ? { protocol: target.protocol, mode, status: 'isolated', lastCheckedAt: checked,
         reason: 'HTTP 400 · 上游明确拒绝该模型的流式请求' }
     : { protocol: target.protocol, mode, status: 'normal', lastCheckedAt: checked, lastSuccessAt: checked }
-  const before = healthGroup(item.status)
   item.paths.push(path)
   if (!isolated) item.lastSuccessAt = checked
+  syncModelHealth(account, summary, item)
+  return { label: target.label, status: path.status }
+}
+
+// 多条路径共用一个模型计数，仅在模型所属分组变化时调整摘要。
+export function syncModelHealth(account: AccountListItem, summary: ModelHealthSummary, item: ModelHealthRow) {
+  const before = healthGroup(item.status)
   const hasFailure = item.paths.some(p => p.status === 'isolated')
   const hasSuccess = item.paths.some(p => p.status === 'normal')
   if (!hasFailure) item.status = 'normal'
@@ -57,5 +64,4 @@ export async function verifyUnobservedPath(
     summary[before]--
     summary[after]++
   }
-  return { label: target.label, status: path.status }
 }

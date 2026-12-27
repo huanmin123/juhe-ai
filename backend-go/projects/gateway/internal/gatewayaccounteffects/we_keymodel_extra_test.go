@@ -251,11 +251,6 @@ func TestWeMemoryRecordFailureReleasesForegroundPermit(t *testing.T) {
 	store := NewInMemoryKeyModelRuntimeStore(nil)
 	ctx := context.Background()
 	capability := testCapability()
-	hash, err := CapabilityHash(capability)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	// 取得两个前台许可（无需占满：断言只看 attempt-1 被释放后的剩余数；
 	// 上限现为 KeyModelForegroundLimit，2026-12-14 T347 续由 2 上调为 4）。
 	first, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-1")
@@ -278,10 +273,11 @@ func TestWeMemoryRecordFailureReleasesForegroundPermit(t *testing.T) {
 		t.Fatalf("record = %+v err = %v", result, err)
 	}
 
+	admissionHash := first.Permit.AdmissionHash
 	store.mu.Lock()
-	remaining := len(store.permits[hash])
-	_, hasAttempt1 := store.permits[hash]["attempt-1"]
-	wakes := store.wakes[hash]
+	remaining := len(store.permits[admissionHash])
+	_, hasAttempt1 := store.permits[admissionHash]["attempt-1"]
+	wakes := store.wakes[admissionHash]
 	store.mu.Unlock()
 	if remaining != 1 || hasAttempt1 {
 		t.Fatalf("attempt-1 许可应被释放: remaining = %d hasAttempt1 = %v", remaining, hasAttempt1)

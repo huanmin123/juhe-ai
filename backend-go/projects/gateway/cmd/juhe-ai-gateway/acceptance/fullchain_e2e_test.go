@@ -829,7 +829,9 @@ func (f *fullchainFixture) createAccount(name, upstreamKey, groupID string, extr
 		f.t.Fatalf("provider %s 的 preset %s 未注册协议族", providerCode, preset)
 	}
 	healthModel := fullchainProbeModel
-	if supported := stringSliceOfAny(payload["supportedModels"]); len(supported) > 0 {
+	if explicitHealthModel := str(payload["healthCheckModel"]); explicitHealthModel != "" {
+		healthModel = explicitHealthModel
+	} else if supported := stringSliceOfAny(payload["supportedModels"]); len(supported) > 0 {
 		healthModel = supported[0]
 	}
 	payload["protocolFamily"] = protocolFamily

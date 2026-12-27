@@ -20,7 +20,7 @@ export function mockHealthPreview(source: ModelHealthSummary): ModelHealthSummar
 
 export function verificationBlockedReason(account: AccountListItem, now: number, path?: HealthPath): string {
   if (account.accessType !== 'owner' || isAuthorizationInstanceAccount(account) || !hasAccountEditPermission(account)) {
-    return path ? '无权验证此账户的恢复状态' : '无权验证此账户的模型'
+    return path?.status === 'isolated' ? '无权验证此账户的恢复状态' : '无权验证此账户的模型'
   }
   if (path?.recoveryBlockedReason) return path.recoveryBlockedReason
   if (account.status === 'disabled') return '账户已停用'
@@ -35,20 +35,34 @@ export function recoveryBlockedReason(account: AccountListItem, path: HealthPath
   return verificationBlockedReason(account, now, path)
 }
 
+// 关闭或停止时立即结束等待，让调用方撤销本次运行标记。
+export function waitForMockVerification(ms: number, signal?: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(finish, ms)
+    function finish() {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', finish)
+      resolve()
+    }
+    signal?.addEventListener('abort', finish, { once: true })
+  })
+}
+
 // 仅在浏览器内演示。一次确认只模拟一次完整验证，首次失败后须由用户再次确认。
 export async function verifyMockPath(
   account: AccountListItem,
   summary: ModelHealthSummary,
   item: ModelHealthRow,
-  path: HealthPath
+  path: HealthPath,
+  signal?: AbortSignal
 ) {
   const revision = account.configRevision
-  const current = () => account.configRevision === revision && summary.models.includes(item)
+  const current = () => !signal?.aborted && account.configRevision === revision && summary.models.includes(item)
     && item.paths.includes(path) && path.status === 'isolated' && !recoveryBlockedReason(account, path, Date.now())
   if (!current() || path.verification === 'running') return
   const retry = path.verification === 'failed'
   path.verification = 'running'
-  await new Promise(resolve => setTimeout(resolve, 1800))
+  await waitForMockVerification(1800, signal)
   if (!current() || path.verification !== 'running') {
     if (path.verification === 'running') path.verification = retry ? 'failed' : undefined
     return

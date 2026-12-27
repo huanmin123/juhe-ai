@@ -55,6 +55,14 @@ type ManualTestTaskRecord struct {
 	// DraftAccountEncrypted 是任务行的 draft_account_encrypted v1 信封原文
 	//（敏感：只供执行器解密，不得进日志/状态载荷）。
 	DraftAccountEncrypted string `json:"-"`
+	// Purpose identifies non-diagnostic task consumers. Empty/diagnostic keeps
+	// the historical manual-test semantics. health_verification tasks may write
+	// the current model-health fact after the probe reaches a terminal result.
+	Purpose string `json:"purpose,omitempty"`
+	// ExpectedConfigRevision is the account configuration revision captured when
+	// a health verification task was created. A writer must compare it with the
+	// current account revision before mutating health state.
+	ExpectedConfigRevision int64 `json:"expected_config_revision,omitempty"`
 }
 
 // ManualTestTaskExecutorResult 是执行器的窄结果。
@@ -65,6 +73,53 @@ type ManualTestTaskExecutorResult struct {
 	// ResultJSON 是写回 result_json 列的结果信封原文（Node JSON.stringify(result)
 	// 等价；空串表示不写信封，落 NULL）。
 	ResultJSON string
+	// HealthObserved distinguishes an explicit upstream success/failure from a
+	// local configuration/lookup error. Only explicit observations may move a
+	// model health state to normal or isolated.
+	HealthObserved bool
+}
+
+const (
+	HealthVerificationPurpose = "health_verification"
+
+	HealthWritebackApplied         = "applied"
+	HealthWritebackSkippedUnknown  = "skipped_unknown"
+	HealthWritebackSkippedStale    = "skipped_stale"
+	HealthWritebackSkippedCanceled = "skipped_canceled"
+)
+
+// HealthVerificationWriteback is the narrow queue-to-health-store port. The
+// implementation lives in the gateway accounts domain, while this shared
+// package only carries task facts and terminal outcome semantics.
+type HealthVerificationWriteback struct {
+	TaskID                 string
+	AccountID              string
+	Model                  string
+	EndpointMode           string
+	ExpectedConfigRevision int64
+	StartedAt              *string
+	Success                bool
+	Observed               bool
+	FailureReason          string
+}
+
+// HealthWriter persists the current model-health fact. It must perform its own
+// cancellation and config-revision CAS check and return one of the constants
+// above. Unknown observations preserve the current state.
+type HealthWriter interface {
+	WriteHealthVerification(ctx context.Context, input HealthVerificationWriteback) (string, error)
+}
+
+// HealthWritebackRepo is an optional task-repository extension used to expose
+// the terminal writeback outcome without adding a second history stream.
+type HealthWritebackRepo interface {
+	SetHealthWriteback(ctx context.Context, taskID, outcome string, expectedStartedAt *string) error
+}
+
+// HealthTaskCancellationReader closes the race where a running task finishes
+// after the route has requested cancellation but before the executor returns.
+type HealthTaskCancellationReader interface {
+	HealthTaskCanceled(ctx context.Context, taskID string, expectedStartedAt *string) (bool, error)
 }
 
 // ManualTestTaskRepo 是测试任务持久化 port。
@@ -94,6 +149,7 @@ type ManualTestQueueConfig struct {
 	Concurrency          int
 	NowMS                func() int64
 	Random               func(int64) int64 // 被动抖动随机源；nil = 确定性 +1ms
+	HealthWriter         HealthWriter
 }
 
 // ManualTestQueue 是可独立运行的手动测试队列。
@@ -434,6 +490,7 @@ func (q *ManualTestQueue) execute(ctx context.Context, taskID string) bool {
 	if execErr != nil {
 		if ctx.Err() != nil || errors.Is(execErr, context.Canceled) {
 			_ = q.repo.Cancel(context.WithoutCancel(ctx), task.ID, "已停止测试", expectedStartedAt)
+			q.writeHealthOutcome(context.WithoutCancel(ctx), *task, expectedStartedAt, false, false, true, "")
 			return false
 		}
 		message := execErr.Error()
@@ -441,18 +498,51 @@ func (q *ManualTestQueue) execute(ctx context.Context, taskID string) bool {
 			message = "账号测试任务执行失败"
 		}
 		_ = q.repo.Fail(context.WithoutCancel(ctx), task.ID, message, "", expectedStartedAt)
+		q.writeHealthOutcome(context.WithoutCancel(ctx), *task, expectedStartedAt, false, false, errors.Is(execErr, context.Canceled) || ctx.Err() != nil, message)
 		return false
 	}
 	if result.Canceled {
 		_ = q.repo.Cancel(context.WithoutCancel(ctx), task.ID, "已停止测试", expectedStartedAt)
+		q.writeHealthOutcome(context.WithoutCancel(ctx), *task, expectedStartedAt, false, false, true, "")
 		return false
 	}
 	if result.Success {
 		_ = q.repo.Complete(context.WithoutCancel(ctx), task.ID, result, expectedStartedAt)
+		q.writeHealthOutcome(context.WithoutCancel(ctx), *task, expectedStartedAt, true, result.HealthObserved, false, result.Message)
 		return false
 	}
 	_ = q.repo.Fail(context.WithoutCancel(ctx), task.ID, result.Message, result.ResultJSON, expectedStartedAt)
+	q.writeHealthOutcome(context.WithoutCancel(ctx), *task, expectedStartedAt, false, result.HealthObserved, false, result.Message)
 	return false
+}
+
+func (q *ManualTestQueue) writeHealthOutcome(ctx context.Context, task ManualTestTaskRecord, startedAt *string, success, observed, canceled bool, message string) {
+	if task.Purpose != HealthVerificationPurpose || q.cfg.HealthWriter == nil {
+		return
+	}
+	outcome := HealthWritebackSkippedUnknown
+	if !canceled {
+		if reader, ok := q.repo.(HealthTaskCancellationReader); ok {
+			canceled, _ = reader.HealthTaskCanceled(ctx, task.ID, startedAt)
+		}
+	}
+	if canceled || ctx.Err() != nil {
+		outcome = HealthWritebackSkippedCanceled
+	} else {
+		result, err := q.cfg.HealthWriter.WriteHealthVerification(ctx, HealthVerificationWriteback{
+			TaskID: task.ID, AccountID: task.AccountID, Model: task.Model,
+			EndpointMode:           task.TestEndpointMode,
+			ExpectedConfigRevision: task.ExpectedConfigRevision,
+			StartedAt:              startedAt, Success: success, Observed: observed,
+			FailureReason: message,
+		})
+		if err == nil && result != "" {
+			outcome = result
+		}
+	}
+	if repo, ok := q.repo.(HealthWritebackRepo); ok {
+		_ = repo.SetHealthWriteback(ctx, task.ID, outcome, startedAt)
+	}
 }
 
 // DiagnosticAttemptProgressMessage 对齐 accountDiagnosticAttemptMessage。

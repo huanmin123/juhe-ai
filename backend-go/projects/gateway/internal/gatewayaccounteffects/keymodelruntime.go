@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 )
 
 // KeyModelPhase mirrors KeyModelPhase: a deliberately narrow circuit for one
@@ -150,6 +151,21 @@ func CapabilityHash(key CapabilityKey) (string, error) {
 		return "", err
 	}
 	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+// SourceAdmissionHash identifies the physical source's first-use gate. The
+// dispatch revision is part of the scope so a credential/config replacement
+// starts with a fresh four-slot admission window.
+func SourceAdmissionHash(key CapabilityKey) (string, error) {
+	normalized, err := NormalizeCapabilityKey(key)
+	if err != nil {
+		return "", err
+	}
+	if normalized.CredentialSourceAccountID == "" {
+		return "", errors.New("credentialSourceAccountId 不能为空")
+	}
+	digest := sha256.Sum256([]byte("source-first-use:" + normalized.CredentialSourceAccountID + ":" + strconv.FormatInt(normalized.DispatchRevision, 10)))
 	return hex.EncodeToString(digest[:]), nil
 }
 

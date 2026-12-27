@@ -581,6 +581,10 @@ func (m *Server) serveChatSSE(w http.ResponseWriter, r *http.Request, idx int, s
 	if scenario == ScenarioMidStreamClose {
 		// Truncate: drop the connection before the terminal chunk, like an
 		// upstream TCP reset mid-stream.
+		// Give the first flushed frame a short scheduling window to cross the
+		// gateway transport before aborting. This keeps the committed-body
+		// scenario deterministic on reused HTTP connections.
+		time.Sleep(20 * time.Millisecond)
 		panic(http.ErrAbortHandler)
 	}
 	if !m.sleep(r.Context(), m.chunkDelay, idx) {

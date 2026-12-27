@@ -37,8 +37,8 @@ type Config struct {
 
 // Repo 实现 accounttest.ManualTestTaskRepo。
 type Repo struct {
-	db       *sql.DB
-	now      func() time.Time
+	db  *sql.DB
+	now func() time.Time
 }
 
 // New 构建仓储；输入校验失败返回错误。
@@ -116,6 +116,8 @@ type taskRow struct {
 	draftAccountEncrypted      sql.NullString
 	status                     string
 	cancelRequested            bool
+	purpose                    sql.NullString
+	expectedConfigRevision     sql.NullInt64
 }
 
 const taskScanTargets = `
@@ -147,6 +149,10 @@ func (row *taskRow) record() *accounttest.ManualTestTaskRecord {
 		RequestRole:            row.requestRole,
 		HasDraftAccount:        row.draftAccountEncrypted.Valid && row.draftAccountEncrypted.String != "",
 	}
+	record.Purpose = strings.TrimSpace(row.purpose.String)
+	if row.expectedConfigRevision.Valid {
+		record.ExpectedConfigRevision = row.expectedConfigRevision.Int64
+	}
 	if row.draftAccountEncrypted.Valid {
 		record.DraftAccountEncrypted = row.draftAccountEncrypted.String
 	}
@@ -169,6 +175,32 @@ func (row *taskRow) record() *accounttest.ManualTestTaskRecord {
 	return record
 }
 
+// loadTaskHealthMetadata is optional so older diagnostic fixtures remain
+// executable while the additive health columns converge.
+func (r *Repo) loadTaskHealthMetadata(ctx context.Context, q queryContext, taskID string, record *accounttest.ManualTestTaskRecord) error {
+	if record == nil {
+		return nil
+	}
+	var purpose sql.NullString
+	var revision sql.NullInt64
+	err := q.QueryRowContext(ctx, r.bindSQL(`
+    SELECT purpose, config_revision
+    FROM `+r.table("account_test_tasks")+`
+    WHERE id = ? LIMIT 1`), taskID).Scan(&purpose, &revision)
+	if err != nil {
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "column") || strings.Contains(message, "does not exist") {
+			return nil
+		}
+		return err
+	}
+	record.Purpose = strings.TrimSpace(purpose.String)
+	if revision.Valid {
+		record.ExpectedConfigRevision = revision.Int64
+	}
+	return nil
+}
+
 func (r *Repo) getTaskRecord(ctx context.Context, q queryContext, id string) (*accounttest.ManualTestTaskRecord, error) {
 	row := q.QueryRowContext(ctx, r.bindSQL(`
     SELECT `+r.taskScanQualified()+`
@@ -182,7 +214,11 @@ func (r *Repo) getTaskRecord(ctx context.Context, q queryContext, id string) (*a
 	if err != nil {
 		return nil, err
 	}
-	return scanned.record(), nil
+	record := scanned.record()
+	if err := r.loadTaskHealthMetadata(ctx, q, id, record); err != nil {
+		return nil, err
+	}
+	return record, nil
 }
 
 func (r *Repo) taskScanQualified() string {
@@ -525,6 +561,56 @@ func (r *Repo) UpdateMessage(ctx context.Context, taskID string, message string,
       AND cancel_requested = `+r.boolFalse()+fenceSQL),
 		append([]any{normalized, now, id}, fenceArgs...)...)
 	return err
+}
+
+// SetHealthWriteback records only the terminal outcome marker for a health
+// verification task. It intentionally stores no request or response body.
+func (r *Repo) SetHealthWriteback(ctx context.Context, taskID, outcome string, expectedStartedAt *string) error {
+	id, ok := normalizedText(taskID, 256)
+	if !ok {
+		return nil
+	}
+	switch outcome {
+	case accounttest.HealthWritebackApplied, accounttest.HealthWritebackSkippedUnknown,
+		accounttest.HealthWritebackSkippedStale, accounttest.HealthWritebackSkippedCanceled:
+	default:
+		return fmt.Errorf("未知健康写回结果: %s", outcome)
+	}
+	fenceSQL, fenceArgs := r.startedAtFence(expectedStartedAt)
+	now := r.nowIso()
+	_, err := r.db.ExecContext(ctx, r.bindSQL(`
+    UPDATE `+r.table("account_test_tasks")+`
+    SET health_writeback = ?, updated_at = ?
+    WHERE id = ? AND purpose = ?`+fenceSQL),
+		append([]any{outcome, now, id, accounttest.HealthVerificationPurpose}, fenceArgs...)...)
+	return err
+}
+
+// HealthTaskCanceled reports whether a health task was canceled while its
+// remote probe was still unwinding. The started_at fence prevents a reused
+// task id from affecting a later claim.
+func (r *Repo) HealthTaskCanceled(ctx context.Context, taskID string, expectedStartedAt *string) (bool, error) {
+	id, ok := normalizedText(taskID, 256)
+	if !ok {
+		return false, nil
+	}
+	query := `SELECT status, cancel_requested FROM ` + r.table("account_test_tasks") + `
+		WHERE id = ? AND purpose = ?`
+	args := []any{id, accounttest.HealthVerificationPurpose}
+	if expectedStartedAt != nil {
+		query += ` AND started_at = ?`
+		args = append(args, *expectedStartedAt)
+	}
+	var status string
+	var cancelRequested bool
+	err := r.db.QueryRowContext(ctx, r.bindSQL(query), args...).Scan(&status, &cancelRequested)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return cancelRequested || status == "canceled", nil
 }
 
 func (r *Repo) finalizeIfCanceledTx(ctx context.Context, tx queryContext, id string) error {

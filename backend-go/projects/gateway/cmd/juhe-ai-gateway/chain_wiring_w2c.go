@@ -376,6 +376,7 @@ func newChainBackgroundProbeDisabledLookup(db *sql.DB) func(context.Context, str
 // 与结算指标不再落入 NopLogger 黑洞。
 type chainKeyModelAdmission struct {
 	healthDispatch gatewayaccounteffects.AccountHealthCheckDispatcher
+	modelHealth    gatewayaccounteffects.ModelHealthObserver
 	logger         *slog.Logger
 }
 
@@ -386,6 +387,9 @@ func (a chainKeyModelAdmission) Prepare(ctx context.Context, store gatewayaccoun
 			logger = slog.Default()
 		}
 		input.Logger = gatewayaccounteffects.SlogLogger(logger)
+	}
+	if input.ModelHealthObserver == nil {
+		input.ModelHealthObserver = a.modelHealth
 	}
 	preparation, err := gatewayaccounteffects.PrepareGatewayKeyModelAttempt(ctx, store, input)
 	if err != nil {

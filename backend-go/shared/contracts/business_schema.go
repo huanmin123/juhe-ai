@@ -168,8 +168,9 @@ type BusinessForeignKeySpec struct {
 // 20261222T100413130Z，D-052）：model_quality_schedules 读写面切换为
 // active_interval_minutes / idle_interval_minutes / penalty_failure_threshold /
 // consecutive_failures 四列；interval_minutes 本发布批次在库保留但移出本清单
-//（新二进制不读不写），下一发布批次由破坏相删除并为新列补 NOT NULL（D-060）。
-const BusinessSchemaVersion = "business-postgres-gateway-v38"
+// （新二进制不读不写），下一发布批次由破坏相删除并为新列补 NOT NULL（D-060）。
+// v39（revision 54）新增账户模型健康当前事实表与验证任务元数据列。
+const BusinessSchemaVersion = "business-postgres-gateway-v39"
 
 var BusinessSchema = map[string]BusinessTableSpec{
 	"system_accounts":              {Columns: []string{"id", "username", "display_name", "status", "role", "must_change_password", "password_hash", "expedited_account_limit", "last_login_at", "deleted_at", "updated_at"}, Indexes: []string{"idx_system_accounts_username_active_unique_lower", "idx_system_accounts_display_name_unique_lower"}, IndexDefinitions: []BusinessIndexDefinition{{Name: "idx_system_accounts_username_active_unique_lower", Columns: []string{"lower(username)"}, Unique: true, Predicate: "deleted_at IS NULL"}, {Name: "idx_system_accounts_display_name_unique_lower", Columns: []string{"lower(display_name)"}, Unique: true}}},

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { healthTime, visibleHealthModels, type ModelHealthSummary } from './accountModelHealth'
+import { healthTime, modelHealthSummaryFromResponse, visibleHealthModels, type ModelHealthSummary } from './accountModelHealth'
 
 const models: ModelHealthSummary['models'] = [
   { model: 'new', status: 'unverified', paths: [] },
@@ -30,5 +30,25 @@ describe('模型健康明细预览', () => {
     expect(healthTime('2026-12-27T08:50:00Z', now)).toBe('10 分钟前')
     expect(healthTime('2026-12-27T09:08:00Z', now, true)).toBe('约 8 分钟后具备重试资格')
     expect(healthTime('2026-12-27T09:00:00Z', now, true)).toBe('已具备重试资格')
+  })
+
+  it('把服务端摘要和路径明细转换为弹窗视图模型', () => {
+    const summary = modelHealthSummaryFromResponse({
+      accountId: 'a-1',
+      configRevision: 3,
+      exactOnly: true,
+      summary: { total: 1, normal: 0, abnormal: 1, unverified: 0 },
+      items: [{
+        model: 'gpt-4o',
+        status: 'isolated',
+        paths: [{ protocol: 'chat_completions', mode: 'chat_json', status: 'isolated', reason: '上游超时' }]
+      }],
+      page: 1,
+      pageSize: 200,
+      hasMore: false
+    })
+    expect(summary.normal).toBe(0)
+    expect(summary.abnormal).toBe(1)
+    expect(summary.models[0].paths[0]).toMatchObject({ mode: 'chat_json', status: 'isolated', reason: '上游超时' })
   })
 })

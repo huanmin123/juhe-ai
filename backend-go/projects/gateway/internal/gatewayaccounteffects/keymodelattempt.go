@@ -50,6 +50,11 @@ type GatewayKeyModelCapability struct {
 	AccountID   string
 	Capability  CapabilityKey
 	IsMainProbe bool
+	// ConfigRevision is the business-account configuration revision captured
+	// for this request. It is kept outside CapabilityKey so the Redis hash
+	// contract stays unchanged while current model-health writeback can fence
+	// late terminal observations.
+	ConfigRevision int64
 	// BackgroundProbeDisabled 只影响探针派生的屏蔽和恢复，不参与能力标识。
 	BackgroundProbeDisabled bool
 }
@@ -88,6 +93,17 @@ type PrepareGatewayKeyModelAttemptInput struct {
 	Scheduler Scheduler
 	// Logger injects the failure logger.
 	Logger Logger
+	// ModelHealthObserver receives only real gateway business terminal outcomes.
+	// Diagnostic and background probe callers leave this false so they retain
+	// their existing health semantics.
+	ModelHealthObserver   ModelHealthObserver
+	ObserveBusinessHealth bool
+}
+
+// ModelHealthObserver projects a real business terminal outcome to the
+// current model-health fact store. Unknown and local outcomes are never sent.
+type ModelHealthObserver interface {
+	ObserveModelHealth(ctx context.Context, route GatewayKeyModelCapability, outcome KeyModelOutcome) error
 }
 
 // PrepareGatewayKeyModelAttempt mirrors prepareGatewayKeyModelAttempt. Both
@@ -120,7 +136,7 @@ func PrepareGatewayKeyModelAttempt(ctx context.Context, store KeyModelRuntimeSto
 	return GatewayKeyModelAttemptPreparation{
 		Status:         AttemptPreparationAdmitted,
 		CapabilityHash: hash,
-		Attempt:        newGatewayKeyModelAttempt(store, input.Route, hash, *admission.Permit, input.RequestID, input.AttemptID, input.FailureBudget, input.RecoveryTarget, clock, scheduler, logger),
+		Attempt:        newGatewayKeyModelAttempt(store, input.Route, hash, *admission.Permit, input.RequestID, input.AttemptID, input.FailureBudget, input.RecoveryTarget, input.ModelHealthObserver, input.ObserveBusinessHealth, clock, scheduler, logger),
 	}, nil
 }
 
@@ -131,17 +147,19 @@ type AccountHealthCheckDispatcher interface {
 
 // GatewayKeyModelAttempt mirrors GatewayKeyModelAttempt.
 type GatewayKeyModelAttempt struct {
-	store          KeyModelRuntimeStore
-	route          GatewayKeyModelCapability
-	capabilityHash string
-	requestID      string
-	attemptID      string
-	failureBudget  *GatewayKeyModelFailureBudget
-	recoveryTarget *KeyModelRecoveryTarget
-	dispatcher     AccountHealthCheckDispatcher
-	scheduler      Scheduler
-	logger         Logger
-	clock          Clock
+	store                 KeyModelRuntimeStore
+	route                 GatewayKeyModelCapability
+	capabilityHash        string
+	requestID             string
+	attemptID             string
+	failureBudget         *GatewayKeyModelFailureBudget
+	recoveryTarget        *KeyModelRecoveryTarget
+	healthObserver        ModelHealthObserver
+	observeBusinessHealth bool
+	dispatcher            AccountHealthCheckDispatcher
+	scheduler             Scheduler
+	logger                Logger
+	clock                 Clock
 
 	mu             sync.Mutex
 	permit         KeyModelForegroundPermit
@@ -155,21 +173,23 @@ type GatewayKeyModelAttempt struct {
 	terminalOnce   sync.Once
 }
 
-func newGatewayKeyModelAttempt(store KeyModelRuntimeStore, route GatewayKeyModelCapability, capabilityHash string, admission KeyModelForegroundPermit, requestID string, attemptID string, failureBudget *GatewayKeyModelFailureBudget, recoveryTarget *KeyModelRecoveryTarget, clock Clock, scheduler Scheduler, logger Logger) *GatewayKeyModelAttempt {
+func newGatewayKeyModelAttempt(store KeyModelRuntimeStore, route GatewayKeyModelCapability, capabilityHash string, admission KeyModelForegroundPermit, requestID string, attemptID string, failureBudget *GatewayKeyModelFailureBudget, recoveryTarget *KeyModelRecoveryTarget, healthObserver ModelHealthObserver, observeBusinessHealth bool, clock Clock, scheduler Scheduler, logger Logger) *GatewayKeyModelAttempt {
 	attempt := &GatewayKeyModelAttempt{
-		store:          store,
-		route:          route,
-		capabilityHash: capabilityHash,
-		requestID:      requestID,
-		attemptID:      attemptID,
-		failureBudget:  failureBudget,
-		recoveryTarget: recoveryTarget,
-		permit:         admission,
-		lostSignal:     make(chan struct{}),
-		terminal:       make(chan struct{}),
-		logger:         logger,
-		scheduler:      scheduler,
-		clock:          clock,
+		store:                 store,
+		route:                 route,
+		capabilityHash:        capabilityHash,
+		requestID:             requestID,
+		attemptID:             attemptID,
+		failureBudget:         failureBudget,
+		recoveryTarget:        recoveryTarget,
+		healthObserver:        healthObserver,
+		observeBusinessHealth: observeBusinessHealth,
+		permit:                admission,
+		lostSignal:            make(chan struct{}),
+		terminal:              make(chan struct{}),
+		logger:                logger,
+		scheduler:             scheduler,
+		clock:                 clock,
 	}
 	attempt.scheduleRenewal()
 	return attempt
@@ -318,12 +338,41 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 	// Background 不受影响；aborted 跳过失败记账的归因语义由调用面条件承担
 	//（signal.Err() 等），不依赖 ctx 取消。
 	ctx = context.WithoutCancel(ctx)
+	// The Redis key-model state and the SQL model-health fact are two projections
+	// of the same real business terminal outcome. Keep the SQL write best-effort
+	// so a read-side health-store failure cannot change the already determined
+	// dispatch result or strand the foreground permit.
+	if a.observeBusinessHealth && a.healthObserver != nil &&
+		(outcome == KeyModelOutcomeCompleteSuccess || outcome == KeyModelOutcomeUpstreamNotComplete) {
+		if err := a.healthObserver.ObserveModelHealth(ctx, a.route, outcome); err != nil {
+			a.mu.Lock()
+			a.logger.Warn(a.failureLogFields("business_model_health_write_failed", err, outcome), "真实业务模型健康写回失败")
+			a.mu.Unlock()
+		}
+	}
+	// D-149: a complete success establishes source-level first-use evidence.
+	// The optional interface keeps older test doubles and diagnostic-only stores
+	// compatible while the Redis and memory owners persist the marker.
+	if outcome == KeyModelOutcomeCompleteSuccess {
+		if recorder, ok := a.store.(interface {
+			RecordCompleteSuccess(context.Context, GatewayKeyModelCapability) error
+		}); ok {
+			if err := recorder.RecordCompleteSuccess(ctx, a.route); err != nil {
+				a.mu.Lock()
+				a.logger.Warn(a.failureLogFields("first_use_success_marker_failed", err, outcome), "Key-model 首次成功标记写入失败")
+				a.mu.Unlock()
+			}
+		}
+	}
 	// 手动模式保留前台容量约束，但没有可接手共享屏蔽或栅栏的恢复探针。
-	if outcome != KeyModelOutcomeUpstreamNotComplete || a.route.BackgroundProbeDisabled {
+	if outcome != KeyModelOutcomeUpstreamNotComplete || (a.route.BackgroundProbeDisabled && !a.observeBusinessHealth) {
 		a.releaseSafely(ctx, outcome)
 		return nil
 	}
-	if a.route.IsMainProbe {
+	// A real gateway business failure is scoped to the exact model path even
+	// when that path is the legacy health-check model. Only diagnostic or
+	// background probe traffic may arm the account-level main-probe fence.
+	if a.route.IsMainProbe && !a.observeBusinessHealth {
 		if err := a.store.RecordMainProbeFailure(ctx, a.route.Capability, a.snapshotPermit()); err != nil {
 			a.releaseSafely(ctx, KeyModelOutcomeUnknown)
 			gatewayusage.RecordGatewayKeyModelPermitFailureMetric("main_probe_fence_write_failed")
@@ -363,7 +412,7 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 		a.mu.Unlock()
 		return nil
 	}
-	if result.Status == KeyModelMutationApplied {
+	if result.Status == KeyModelMutationApplied && !a.observeBusinessHealth {
 		claimed, claimErr := a.store.ClaimJ1Confirmation(ctx, a.route.Capability.CredentialSourceAccountID, a.route.Capability.DispatchRevision)
 		if claimErr == nil && claimed {
 			a.dispatchHealthCheck(a.route.Capability.CredentialSourceAccountID, "request_failure", nil)

@@ -163,6 +163,13 @@ func wireInProcessAccountTestDispatch(composed *composition, cfg runtimeConfig, 
 		QueuedSweepBatchSize: gatewayTestSweepBatch,
 		Concurrency:          probeConcurrency,
 		NowMS:                func() int64 { return time.Now().UnixMilli() },
+		// The accounts store implements HealthWriter when the model-health
+		// phase is mounted. Type assertion keeps the diagnostic queue usable
+		// during schema convergence and in legacy test compositions.
+		HealthWriter: func() accounttest.HealthWriter {
+			writer, _ := any(accountStore).(accounttest.HealthWriter)
+			return writer
+		}(),
 	})
 	if err != nil {
 		return err

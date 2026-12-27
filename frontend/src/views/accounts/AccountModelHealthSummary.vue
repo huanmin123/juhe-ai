@@ -1,6 +1,6 @@
 <template>
   <div v-if="summary" class="model-health">
-    <button type="button" aria-haspopup="dialog" title="查看模型健康明细" @click.stop="open = true">
+    <button type="button" aria-haspopup="dialog" title="查看模型健康明细" @click.stop="openHealth">
       <span v-if="summary.normal" class="normal">{{ summary.normal }} 正常</span>
       <span v-if="summary.abnormal" :class="summary.normal || summary.unverified ? 'abnormal' : 'all-abnormal'">
         {{ summary.abnormal }} 异常
@@ -11,59 +11,87 @@
       v-if="open"
       :account="account"
       :summary="summary"
-      @verify="verify"
-      @check="check"
+      :loading="loading"
+      :error="error"
+      :is-management-view="isManagementView"
+      :scope-params="scopeParams"
       @close="open = false"
+      @refresh="loadDetail"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
-import { message } from '@/lib/antd'
-import type { AccountListItem, AccountSupportedEndpointMode } from '@/types/domain'
-import type { HealthPath, ModelHealthRow, ModelHealthSummary } from './accountModelHealth'
-import { verifyUnobservedPath } from './mockInitialVerification'
-import { mockHealthPreview, verifyMockPath } from './mockModelRecovery'
-import { chatTestProtocolLabel } from './accountChatDraftTest'
+import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
+import { api } from '@/api/client'
+import { extractApiErrorMessage } from '@/shared/apiError'
+import type { AccountListItem } from '@/types/domain'
+import { accountOperationScopeParams } from './accountOperationScope'
+import { modelHealthSummaryFromResponse, type ModelHealthSummary } from './accountModelHealth'
+import { mockHealthPreview } from './mockModelRecovery'
 
 const AccountModelHealthModal = defineAsyncComponent(() => import('./AccountModelHealthModal.vue'))
 const open = ref(false)
+const loading = ref(false)
+const error = ref('')
+const detail = shallowRef<ModelHealthSummary>()
 
 const props = defineProps<{
   account: AccountListItem & {
     mockModelHealth?: ModelHealthSummary
   }
+  isManagementView?: boolean
 }>()
 
 const summary = computed(() => {
-  if (!import.meta.env.DEV || import.meta.env.MODE !== 'chat-accounts-mock') return
   const { capabilityDomain, rowType, familyId, accessType, mockModelHealth } = props.account
-  if (capabilityDomain !== 'chat' || rowType === 'family' || familyId || accessType !== 'owner') return
-  if (mockModelHealth && (mockModelHealth.normal || mockModelHealth.abnormal || mockModelHealth.unverified)) {
-    return mockHealthPreview(mockModelHealth)
+  if (capabilityDomain !== 'chat' || rowType === 'family' || familyId) return
+  if (import.meta.env.DEV && import.meta.env.MODE === 'chat-accounts-mock') {
+    if (accessType !== 'owner') return
+    if (mockModelHealth && (mockModelHealth.normal || mockModelHealth.abnormal || mockModelHealth.unverified)) {
+      return mockHealthPreview(mockModelHealth)
+    }
+    return
   }
+  const counts = props.account.modelHealthSummary
+  if (!counts || counts.total <= 0) return
+  return detail.value ?? { ...counts, models: [] }
 })
 
-async function check(item: ModelHealthRow, mode: AccountSupportedEndpointMode) {
-  const current = summary.value
-  if (!current) return
-  const result = await verifyUnobservedPath(props.account, current, item, mode)
-  if (summary.value !== current || !result) return
-  const target = `${item.model} · ${result.label}`
-  if (result.status === 'normal') message.success(`${target} 验证成功，已标记为正常`)
-  else if (result.status === 'isolated') message.warning(`${target} 验证失败，已隔离该路径`)
-  else message.warning(`${target} 模拟请求超时，仍为未验证`)
+const isMock = computed(() => import.meta.env.DEV && import.meta.env.MODE === 'chat-accounts-mock')
+const scopeParams = computed(() => props.isManagementView
+  ? accountOperationScopeParams(props.account)
+  : undefined)
+
+watch(() => props.account.id, () => {
+  detail.value = undefined
+  error.value = ''
+})
+
+async function loadDetail() {
+  if (isMock.value) return
+  loading.value = true
+  error.value = ''
+  try {
+    const response = props.isManagementView
+      ? await api.accounts.modelHealth(props.account.id, {
+          page: 1,
+          pageSize: 200,
+          ...scopeParams.value
+        })
+      : await api.myAccounts.modelHealth(props.account.id, { page: 1, pageSize: 200 })
+    detail.value = modelHealthSummaryFromResponse(response)
+  } catch (cause) {
+    error.value = extractApiErrorMessage(cause, '加载模型健康明细失败')
+  } finally {
+    loading.value = false
+  }
 }
 
-async function verify(item: ModelHealthRow, path: HealthPath) {
-  const current = summary.value
-  if (!current) return
-  const result = await verifyMockPath(props.account, current, item, path)
-  if (summary.value !== current || !result) return
-  const target = `${item.model} · ${chatTestProtocolLabel(path.protocol, path.mode)}`
-  if (result === 'succeeded') message.success(`${target} 验证成功，已解除该路径隔离`)
-  else message.warning(`${target} 验证失败，已保留隔离`)
+async function openHealth() {
+  open.value = true
+  if (isMock.value) return
+  await loadDetail()
 }
 </script>
 

@@ -536,6 +536,8 @@ export interface AccountListItem {
   lastHealthCheckErrorCode?: string
   lastHealthCheckErrorMessage?: string
   lastHealthCheckTraceId?: string
+  /** 当前支持模型的健康摘要（仅普通对话账户列表按权限返回）。 */
+  modelHealthSummary?: AccountModelHealthSummaryCounts
   streamFailureCount?: number
   streamFailureWindowStartedAt?: string
   balanceQueryEnabled?: boolean
@@ -1123,6 +1125,72 @@ export interface AccountTestResult {
   testEndpointMode?: AccountSupportedEndpointMode
 }
 
+export type AccountModelHealthStatus = 'normal' | 'partial' | 'isolated' | 'unverified'
+export type AccountModelHealthPathStatus = 'normal' | 'isolated' | 'unverified'
+
+export interface AccountModelHealthSummaryCounts {
+  total: number
+  normal: number
+  abnormal: number
+  unverified: number
+}
+
+export interface AccountModelHealthPath {
+  protocol: string
+  mode: AccountSupportedEndpointMode
+  status: AccountModelHealthPathStatus
+  lastCheckedAt?: string
+  lastSuccessAt?: string
+  retryEligibleAt?: string
+  reasonCode?: string
+  reason?: string
+}
+
+export interface AccountModelHealthItem {
+  model: string
+  status: AccountModelHealthStatus
+  lastUsedAt?: string
+  lastSuccessAt?: string
+  paths: AccountModelHealthPath[]
+}
+
+export interface AccountModelHealthResponse {
+  accountId: string
+  configRevision: number
+  exactOnly: boolean
+  summary: AccountModelHealthSummaryCounts
+  items: AccountModelHealthItem[]
+  page: number
+  pageSize: number
+  hasMore: boolean
+}
+
+export interface AccountModelHealthParams {
+  systemAccountId?: string
+  viewScope?: 'admin' | 'self'
+  keyword?: string
+  status?: 'all' | 'normal' | 'abnormal' | 'unverified'
+  page?: number
+  pageSize?: number
+}
+
+export interface AccountModelHealthVerifyPayload {
+  model: string
+  protocol: string
+  mode: AccountSupportedEndpointMode
+  expectedConfigRevision?: number
+}
+
+export interface AccountTestHealth {
+  model: string
+  protocol: string
+  mode: AccountSupportedEndpointMode
+  outcome: 'success' | 'failure' | 'unknown'
+  healthStatus: 'normal' | 'isolated' | 'unchanged'
+  observedAt?: string
+  error?: string
+}
+
 export type AccountTestTaskStatus = 'queued' | 'running' | 'success' | 'failed' | 'canceled'
 export type AccountTestSessionStatus = 'running' | 'canceled' | 'expired' | 'completed'
 
@@ -1163,6 +1231,9 @@ export interface AccountTestTask {
   startedAt?: string
   finishedAt?: string
   updatedAt: string
+  purpose?: 'diagnostic' | 'health_verification'
+  healthWriteback?: 'applied' | 'skipped_unknown' | 'skipped_stale' | 'skipped_canceled'
+  health?: AccountTestHealth
 }
 
 export interface AccountTrafficMigrationResult {

@@ -102,6 +102,20 @@ type recordedDispatcher struct {
 	fence     *KeyModelFenceReference
 }
 
+type recordedModelHealthObserver struct {
+	mu       sync.Mutex
+	routes   []GatewayKeyModelCapability
+	outcomes []KeyModelOutcome
+}
+
+func (o *recordedModelHealthObserver) ObserveModelHealth(_ context.Context, route GatewayKeyModelCapability, outcome KeyModelOutcome) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.routes = append(o.routes, route)
+	o.outcomes = append(o.outcomes, outcome)
+	return nil
+}
+
 func (d *recordedDispatcher) DispatchAccountHealthCheck(accountID string, reason string, fence *KeyModelFenceReference) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -172,6 +186,97 @@ func TestAttemptCompleteSuccessReleasesPermit(t *testing.T) {
 	defer store.mu.Unlock()
 	if len(store.releases) != 1 {
 		t.Fatalf("double settle releases = %v", store.releases)
+	}
+}
+
+func TestAttemptBusinessHealthObserverWritesSuccessAndTrustedFailure(t *testing.T) {
+	store := newMockKeyModelStore()
+	observer := &recordedModelHealthObserver{}
+	route := GatewayKeyModelCapability{AccountID: "acc-1", Capability: testCapability(), IsMainProbe: true}
+	scheduler := NewManualScheduler()
+	preparation, err := PrepareGatewayKeyModelAttempt(context.Background(), store, PrepareGatewayKeyModelAttemptInput{
+		Route:                 route,
+		RequestID:             "business-success",
+		AttemptID:             "business-success-attempt",
+		FailureBudget:         NewGatewayKeyModelFailureBudget(),
+		Scheduler:             scheduler,
+		Logger:                NopLogger{},
+		ModelHealthObserver:   observer,
+		ObserveBusinessHealth: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := preparation.Attempt.ReportCompleteSuccess(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	observer.mu.Lock()
+	if len(observer.outcomes) != 1 || observer.outcomes[0] != KeyModelOutcomeCompleteSuccess {
+		t.Fatalf("success observations = %v", observer.outcomes)
+	}
+	observer.mu.Unlock()
+
+	// A real business failure on the legacy main-check model is projected to
+	// the exact key-model runtime. It must not arm the account-level main probe.
+	preparation, err = PrepareGatewayKeyModelAttempt(context.Background(), store, PrepareGatewayKeyModelAttemptInput{
+		Route:                 route,
+		RequestID:             "business-failure",
+		AttemptID:             "business-failure-attempt",
+		FailureBudget:         NewGatewayKeyModelFailureBudget(),
+		Scheduler:             NewManualScheduler(),
+		Logger:                NopLogger{},
+		ModelHealthObserver:   observer,
+		ObserveBusinessHealth: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := &recordedDispatcher{}
+	preparation.Attempt.SetDispatcher(dispatcher)
+	if err := preparation.Attempt.ReportUpstreamNotComplete(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	if len(store.failures) != 1 || len(store.mainProbeFences) != 0 {
+		t.Fatalf("business failure state failures=%d mainProbeFences=%d", len(store.failures), len(store.mainProbeFences))
+	}
+	store.mu.Unlock()
+	dispatcher.mu.Lock()
+	if dispatcher.accountID != "" {
+		t.Fatalf("business failure dispatched account health check: %+v", dispatcher)
+	}
+	dispatcher.mu.Unlock()
+	observer.mu.Lock()
+	if len(observer.outcomes) != 2 || observer.outcomes[1] != KeyModelOutcomeUpstreamNotComplete {
+		t.Fatalf("failure observations = %v", observer.outcomes)
+	}
+	observer.mu.Unlock()
+}
+
+func TestAttemptBusinessHealthObserverIgnoresUnknown(t *testing.T) {
+	store := newMockKeyModelStore()
+	observer := &recordedModelHealthObserver{}
+	preparation, err := PrepareGatewayKeyModelAttempt(context.Background(), store, PrepareGatewayKeyModelAttemptInput{
+		Route:                 GatewayKeyModelCapability{AccountID: "acc-1", Capability: testCapability()},
+		RequestID:             "business-unknown",
+		AttemptID:             "business-unknown-attempt",
+		FailureBudget:         NewGatewayKeyModelFailureBudget(),
+		Scheduler:             NewManualScheduler(),
+		Logger:                NopLogger{},
+		ModelHealthObserver:   observer,
+		ObserveBusinessHealth: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := preparation.Attempt.ReportUnknown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	if len(observer.outcomes) != 0 {
+		t.Fatalf("unknown outcome wrote business health: %v", observer.outcomes)
 	}
 }
 

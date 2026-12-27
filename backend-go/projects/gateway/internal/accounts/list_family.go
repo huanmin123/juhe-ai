@@ -199,6 +199,9 @@ func (s *Store) listPageWithFamilies(ctx context.Context, access AccessScope, op
 		s.hydrateCurrentConcurrency(ctx, accountItems)
 		s.hydrateRuntimeOverlay(ctx, accountItems)
 		s.hydrateAvailabilityPresentation(accountItems, accountRecords)
+		if err := s.hydrateModelHealthSummaries(ctx, accountItems); err != nil {
+			return nil, err
+		}
 		for index := range accountItems {
 			itemsByID[accountItems[index].ID] = accountItems[index]
 		}

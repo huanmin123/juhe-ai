@@ -92,7 +92,6 @@ func TestWeMemoryMainProbeRemovesActivePermit(t *testing.T) {
 	store := NewInMemoryKeyModelRuntimeStore(nil)
 	ctx := context.Background()
 	capability := testCapability()
-	hash := mustCapabilityHash(capability)
 	admission, err := store.AdmitForeground(ctx, GatewayKeyModelCapability{Capability: capability}, "attempt-1")
 	if err != nil || admission.Permit == nil {
 		t.Fatalf("admit = %+v err = %v", admission, err)
@@ -100,9 +99,10 @@ func TestWeMemoryMainProbeRemovesActivePermit(t *testing.T) {
 	if err := store.RecordMainProbeFailure(ctx, capability, *admission.Permit); err != nil {
 		t.Fatal(err)
 	}
+	admissionHash := admission.Permit.AdmissionHash
 	store.mu.Lock()
-	remaining := len(store.permits[hash])
-	wakes := store.wakes[hash]
+	remaining := len(store.permits[admissionHash])
+	wakes := store.wakes[admissionHash]
 	store.mu.Unlock()
 	// 契约：MainProbe 围栏写入会顺带移除该 attempt 的前台许可并递增 wake。
 	if remaining != 0 || wakes != 1 {

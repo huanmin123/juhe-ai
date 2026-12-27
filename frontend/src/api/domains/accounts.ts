@@ -33,7 +33,10 @@ import type {
   AccountTrafficInboundResult,
   AccountTrafficMigrationResult,
   AccountTrafficMigrationSourceStatus,
-  AccountSupportedEndpointMode
+  AccountSupportedEndpointMode,
+  AccountModelHealthParams,
+  AccountModelHealthResponse,
+  AccountModelHealthVerifyPayload
 } from '@/types/domain'
 import type {
   AccountBalanceDraftTestPayload,
@@ -215,6 +218,8 @@ export const accountsApi = {
   cancelTestSession: (sessionId: string, params?: ListParams) => unwrap<AccountTestSession>(http.post(`/accounts/test-sessions/${sessionId}/cancel`, {}, { ...noTimeout, params })),
   testTask: (taskId: string, params?: ListParams, options?: RequestControlOptions) => unwrap<AccountTestTask>(http.get(`/accounts/test-tasks/${taskId}`, { ...noTimeout, params, signal: options?.signal })),
   cancelTestTask: (taskId: string, params?: ListParams) => unwrap<AccountTestTask>(http.post(`/accounts/test-tasks/${taskId}/cancel`, {}, { ...noTimeout, params })),
+  modelHealth: (id: string, params?: AccountModelHealthParams, options?: RequestControlOptions) => unwrap<AccountModelHealthResponse>(http.get(`/accounts/${id}/model-health`, { params, signal: options?.signal })),
+  verifyModelHealth: (id: string, payload: AccountModelHealthVerifyPayload, params?: ListParams, options?: RequestControlOptions) => unwrap<AccountTestTask>(http.post(`/accounts/${id}/model-health/verify`, payload, { ...noTimeout, params, signal: options?.signal })),
   // 父子账户（管理面）：父容器不是 accounts 行，读写走独立族端点。父详情
   // canonical shared 的空集合/空串/缺省 true 键会被 omitempty 省略，统一在
   // API 边界补齐，避免表单回填与共享配置比较读到 undefined。
@@ -280,5 +285,7 @@ export const myAccountsApi = {
   cancelTestSession: (sessionId: string) => unwrap<AccountTestSession>(http.post(`/my-accounts/test-sessions/${sessionId}/cancel`, {}, noTimeout)),
   testTask: (taskId: string, options?: RequestControlOptions) => unwrap<AccountTestTask>(http.get(`/my-accounts/test-tasks/${taskId}`, { ...noTimeout, signal: options?.signal })),
   cancelTestTask: (taskId: string) => unwrap<AccountTestTask>(http.post(`/my-accounts/test-tasks/${taskId}/cancel`, {}, noTimeout)),
+  modelHealth: (id: string, params?: AccountModelHealthParams, options?: RequestControlOptions) => unwrap<AccountModelHealthResponse>(http.get(`/my-accounts/${id}/model-health`, { params, signal: options?.signal })),
+  verifyModelHealth: (id: string, payload: AccountModelHealthVerifyPayload, options?: RequestControlOptions) => unwrap<AccountTestTask>(http.post(`/my-accounts/${id}/model-health/verify`, payload, { ...noTimeout, signal: options?.signal })),
   delete: (id: string) => http.delete(`/my-accounts/${id}`)
 }

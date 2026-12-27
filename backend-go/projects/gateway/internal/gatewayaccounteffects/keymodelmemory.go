@@ -57,8 +57,12 @@ type KeyModelAdmissionResult struct {
 // KeyModelForegroundPermit mirrors KeyModelForegroundPermit.
 type KeyModelForegroundPermit struct {
 	CapabilityHash string
-	AttemptID      string
-	LeaseUntilMs   int64
+	// AdmissionHash is the actual foreground scope. It equals CapabilityHash
+	// after the source has a complete success and is a source-level hash while
+	// the physical source is still in first-use admission.
+	AdmissionHash string
+	AttemptID     string
+	LeaseUntilMs  int64
 }
 
 // KeyModelRuntimeStore mirrors KeyModelRuntimeStore.
@@ -133,6 +137,7 @@ type InMemoryKeyModelRuntimeStore struct {
 	mainFences      map[string]*memoryMainFence
 	j1Claims        map[string]int64
 	recoveryTargets map[string]KeyModelRecoveryTarget
+	sourceReady     map[string]bool
 }
 
 type memoryMainFence struct {
@@ -155,6 +160,7 @@ func NewInMemoryKeyModelRuntimeStore(clock Clock) *InMemoryKeyModelRuntimeStore 
 		mainFences:      map[string]*memoryMainFence{},
 		j1Claims:        map[string]int64{},
 		recoveryTargets: map[string]KeyModelRecoveryTarget{},
+		sourceReady:     map[string]bool{},
 	}
 }
 
@@ -402,10 +408,14 @@ func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, rout
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := NowMs(s.clock)
-	if existing, ok := s.permits[hash][normalizedAttemptID]; ok {
+	admissionHash := hash
+	if sourceHash, sourceErr := SourceAdmissionHash(capability); sourceErr == nil && !s.sourceReady[sourceHash] {
+		admissionHash = sourceHash
+	}
+	if existing, ok := s.permits[admissionHash][normalizedAttemptID]; ok {
 		return KeyModelAdmissionResult{
 			Status: ForegroundAdmitted,
-			Permit: &KeyModelForegroundPermit{CapabilityHash: hash, AttemptID: normalizedAttemptID, LeaseUntilMs: existing},
+			Permit: &KeyModelForegroundPermit{CapabilityHash: hash, AdmissionHash: admissionHash, AttemptID: normalizedAttemptID, LeaseUntilMs: existing},
 		}, nil
 	}
 	s.cleanupLocked(now)
@@ -418,7 +428,7 @@ func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, rout
 	if !route.BackgroundProbeDisabled && (blocked || fenceActive) {
 		return KeyModelAdmissionResult{Status: ForegroundBlocked, WakeSequence: s.wakes[hash]}, nil
 	}
-	active := s.permits[hash]
+	active := s.permits[admissionHash]
 	if active == nil {
 		active = map[string]int64{}
 	}
@@ -428,20 +438,24 @@ func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, rout
 		}
 	}
 	if len(active) >= KeyModelForegroundLimit {
-		return KeyModelAdmissionResult{Status: ForegroundBusy, WakeSequence: s.wakes[hash]}, nil
+		return KeyModelAdmissionResult{Status: ForegroundBusy, WakeSequence: s.wakes[admissionHash]}, nil
 	}
 	leaseUntilMs := now + KeyModelForegroundPrecommitLeaseMs
 	active[normalizedAttemptID] = leaseUntilMs
-	s.permits[hash] = active
+	s.permits[admissionHash] = active
 	return KeyModelAdmissionResult{
 		Status: ForegroundAdmitted,
-		Permit: &KeyModelForegroundPermit{CapabilityHash: hash, AttemptID: normalizedAttemptID, LeaseUntilMs: leaseUntilMs},
+		Permit: &KeyModelForegroundPermit{CapabilityHash: hash, AdmissionHash: admissionHash, AttemptID: normalizedAttemptID, LeaseUntilMs: leaseUntilMs},
 	}, nil
 }
 
 // ReleaseForeground implements KeyModelRuntimeStore.
 func (s *InMemoryKeyModelRuntimeStore) ReleaseForeground(ctx context.Context, permit KeyModelForegroundPermit) (bool, error) {
-	hash, err := requiredCapabilityHash(permit.CapabilityHash)
+	hash := permit.AdmissionHash
+	if hash == "" {
+		hash = permit.CapabilityHash
+	}
+	hash, err := requiredCapabilityHash(hash)
 	if err != nil {
 		return false, err
 	}
@@ -459,13 +473,17 @@ func (s *InMemoryKeyModelRuntimeStore) ReleaseForeground(ctx context.Context, pe
 		return false, nil
 	}
 	delete(active, attemptID)
-	s.wakes[permit.CapabilityHash] = s.wakes[permit.CapabilityHash] + 1
+	s.wakes[hash] = s.wakes[hash] + 1
 	return true, nil
 }
 
 // RenewForeground implements KeyModelRuntimeStore.
 func (s *InMemoryKeyModelRuntimeStore) RenewForeground(ctx context.Context, permit KeyModelForegroundPermit) (*KeyModelForegroundPermit, error) {
-	hash, err := requiredCapabilityHash(permit.CapabilityHash)
+	hash := permit.AdmissionHash
+	if hash == "" {
+		hash = permit.CapabilityHash
+	}
+	hash, err := requiredCapabilityHash(hash)
 	if err != nil {
 		return nil, err
 	}
@@ -480,7 +498,20 @@ func (s *InMemoryKeyModelRuntimeStore) RenewForeground(ctx context.Context, perm
 	}
 	leaseUntilMs := NowMs(s.clock) + KeyModelForegroundPrecommitLeaseMs
 	active[permit.AttemptID] = leaseUntilMs
-	return &KeyModelForegroundPermit{CapabilityHash: hash, AttemptID: permit.AttemptID, LeaseUntilMs: leaseUntilMs}, nil
+	return &KeyModelForegroundPermit{CapabilityHash: permit.CapabilityHash, AdmissionHash: hash, AttemptID: permit.AttemptID, LeaseUntilMs: leaseUntilMs}, nil
+}
+
+// RecordCompleteSuccess establishes source-level first-use evidence. The
+// foreground permit itself is released by the attempt settlement path.
+func (s *InMemoryKeyModelRuntimeStore) RecordCompleteSuccess(ctx context.Context, route GatewayKeyModelCapability) error {
+	hash, err := SourceAdmissionHash(route.Capability)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.sourceReady[hash] = true
+	s.mu.Unlock()
+	return nil
 }
 
 // RecordMainProbeFailure implements KeyModelRuntimeStore.
@@ -494,10 +525,14 @@ func (s *InMemoryKeyModelRuntimeStore) RecordMainProbeFailure(ctx context.Contex
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if active := s.permits[hash]; active != nil {
+	admissionHash := permit.AdmissionHash
+	if admissionHash == "" {
+		admissionHash = hash
+	}
+	if active := s.permits[admissionHash]; active != nil {
 		if _, ok := active[permit.AttemptID]; ok {
 			delete(active, permit.AttemptID)
-			s.wakes[permit.CapabilityHash] = s.wakes[permit.CapabilityHash] + 1
+			s.wakes[admissionHash] = s.wakes[admissionHash] + 1
 		}
 	}
 	s.mainFences[hash] = &memoryMainFence{ownerID: permit.AttemptID, expiresAtMs: NowMs(s.clock) + KeyModelForegroundPrecommitLeaseMs}
@@ -558,10 +593,14 @@ func (s *InMemoryKeyModelRuntimeStore) releaseForegroundIfPresentLocked(permit *
 	if permit == nil {
 		return
 	}
-	if active := s.permits[hash]; active != nil {
+	admissionHash := permit.AdmissionHash
+	if admissionHash == "" {
+		admissionHash = hash
+	}
+	if active := s.permits[admissionHash]; active != nil {
 		if _, ok := active[permit.AttemptID]; ok {
 			delete(active, permit.AttemptID)
-			s.wakes[permit.CapabilityHash] = s.wakes[permit.CapabilityHash] + 1
+			s.wakes[admissionHash] = s.wakes[admissionHash] + 1
 		}
 	}
 }

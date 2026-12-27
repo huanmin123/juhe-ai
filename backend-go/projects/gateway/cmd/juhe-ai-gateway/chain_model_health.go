@@ -1,0 +1,34 @@
+package main
+
+import (
+	"context"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
+)
+
+// chainModelHealthObserver adapts gateway attempt terminal outcomes to the
+// account store's current-fact writer. The store performs the final revision
+// and authorization checks under a row lock.
+type chainModelHealthObserver struct {
+	store *accounts.Store
+}
+
+func (o chainModelHealthObserver) ObserveModelHealth(ctx context.Context, route gatewayaccounteffects.GatewayKeyModelCapability, outcome gatewayaccounteffects.KeyModelOutcome) error {
+	if o.store == nil {
+		return nil
+	}
+	input := accounts.BusinessModelHealthObservation{
+		AccountID:              route.AccountID,
+		ClientModel:            route.Capability.ClientModel,
+		ClientEndpointFamily:   route.Capability.ClientEndpointFamily,
+		FinalUpstreamModel:     route.Capability.FinalUpstreamModel,
+		UpstreamEndpointMode:   route.Capability.UpstreamEndpointMode,
+		ExpectedConfigRevision: route.ConfigRevision,
+		Outcome:                string(outcome),
+	}
+	_, err := o.store.WriteBusinessModelHealth(ctx, input)
+	return err
+}
+
+var _ gatewayaccounteffects.ModelHealthObserver = chainModelHealthObserver{}

@@ -28,7 +28,7 @@
             {{ tag.name }}
           </a-tag>
         </div>
-        <AccountModelHealthSummary :account="account" />
+        <AccountModelHealthSummary :account="account" :is-management-view="isManagementView" />
       </div>
     </div>
 

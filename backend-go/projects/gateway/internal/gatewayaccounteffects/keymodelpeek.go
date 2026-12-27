@@ -16,6 +16,10 @@ func (s *InMemoryKeyModelRuntimeStore) PeekForeground(ctx context.Context, route
 	if err != nil {
 		return "", err
 	}
+	sourceHash, err := SourceAdmissionHash(route.Capability)
+	if err != nil {
+		return "", err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := NowMs(s.clock)
@@ -27,8 +31,12 @@ func (s *InMemoryKeyModelRuntimeStore) PeekForeground(ctx context.Context, route
 			return ForegroundBlocked, nil
 		}
 	}
+	admissionHash := hash
+	if !s.sourceReady[sourceHash] {
+		admissionHash = sourceHash
+	}
 	active := 0
-	for _, until := range s.permits[hash] {
+	for _, until := range s.permits[admissionHash] {
 		if until > now {
 			active++
 		}
@@ -46,8 +54,13 @@ func (s *RedisKeyModelRuntimeStore) PeekForeground(ctx context.Context, route Ga
 	if err != nil {
 		return "", err
 	}
+	sourceHash, err := SourceAdmissionHash(route.Capability)
+	if err != nil {
+		return "", err
+	}
 	result, err := s.evalWithSingleRetry(ctx, "Key-model foreground 余量复查", peekKeyModelForegroundScript, []string{
 		s.keys.State(hash), s.keys.Admission(hash), s.keys.MainProbeFence(hash),
+		s.keys.SourceReady(sourceHash), s.keys.Admission(sourceHash),
 	}, []string{
 		strconv.FormatInt(route.Capability.DispatchRevision, 10),
 		strconv.FormatBool(route.BackgroundProbeDisabled),
@@ -79,6 +92,8 @@ if ARGV[2] ~= 'true' then
 end
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-if redis.call('ZCOUNT', KEYS[2], now + 1, '+inf') >= tonumber(ARGV[3]) then return 'busy' end
+local admissionKey = KEYS[2]
+if redis.call('EXISTS', KEYS[4]) == 0 then admissionKey = KEYS[5] end
+if redis.call('ZCOUNT', admissionKey, now + 1, '+inf') >= tonumber(ARGV[3]) then return 'busy' end
 return 'admitted'
 `

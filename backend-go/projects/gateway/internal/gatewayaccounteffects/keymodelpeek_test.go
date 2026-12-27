@@ -28,7 +28,10 @@ func TestPeekForeground(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			route := GatewayKeyModelCapability{Capability: testCapability()}
-			hash := mustCapabilityHash(route.Capability)
+			sourceHash, err := SourceAdmissionHash(route.Capability)
+			if err != nil {
+				t.Fatal(err)
+			}
 			check := func(r GatewayKeyModelCapability, want KeyModelForegroundDecision) {
 				t.Helper()
 				if got, err := tc.store.PeekForeground(ctx, r); err != nil || got != want {
@@ -52,7 +55,7 @@ func TestPeekForeground(t *testing.T) {
 			check(manual, ForegroundBusy)
 			other := route
 			other.Capability.ClientModel += "-other"
-			check(other, ForegroundAdmitted)
+			check(other, ForegroundBusy)
 			other = route
 			other.Capability.DispatchRevision++
 			check(other, ForegroundAdmitted)
@@ -64,11 +67,11 @@ func TestPeekForeground(t *testing.T) {
 			}
 			check(route, ForegroundAdmitted)
 			if tc.store == redis {
-				members, err := server.ZMembers(redis.Keys().Admission(hash))
-				if err != nil || len(members) != KeyModelForegroundLimit || server.Exists(redis.Keys().AdmissionWake(hash)) {
+				members, err := server.ZMembers(redis.Keys().Admission(sourceHash))
+				if err != nil || len(members) != KeyModelForegroundLimit || server.Exists(redis.Keys().AdmissionWake(sourceHash)) {
 					t.Fatalf("只读检查改变了 Redis 租约或唤醒序号 %v, %v", members, err)
 				}
-			} else if len(memory.permits[hash]) != KeyModelForegroundLimit || memory.wakes[hash] != 0 {
+			} else if len(memory.permits[sourceHash]) != KeyModelForegroundLimit || memory.wakes[sourceHash] != 0 {
 				t.Fatal("只读检查改变了内存租约或唤醒序号")
 			}
 

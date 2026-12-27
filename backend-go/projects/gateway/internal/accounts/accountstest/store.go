@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+	platformaccounttest "github.com/huanminabc/juhe-ai/backend-go-platform/accounttest"
 )
 
 // Manual account test task/session persistence: the gateway-facing port of
@@ -95,26 +96,41 @@ func (r *AccountTestResult) UnmarshalJSON(raw []byte) error {
 
 // AccountTestTask mirrors AccountTestTask.
 type AccountTestTask struct {
-	ID               string            `json:"id"`
-	SessionID        *string           `json:"sessionId,omitempty"`
-	AccountID        string            `json:"accountId"`
-	AccountName      string            `json:"accountName"`
-	ProviderCode     string            `json:"providerCode"`
-	ProtocolCode     string            `json:"protocolCode"`
-	ProtocolVersion  string            `json:"protocolVersion"`
-	Type             string            `json:"type"`
-	Status           string            `json:"status"`
-	Message          *string           `json:"message,omitempty"`
-	Model            *string           `json:"model,omitempty"`
-	TestEndpointMode *string           `json:"testEndpointMode,omitempty"`
-	Result           AccountTestResult `json:"result,omitempty"`
-	CancelRequested  bool              `json:"cancelRequested"`
-	CreatedAt        string            `json:"createdAt"`
-	QueuedAt         string            `json:"queuedAt"`
-	QueuedDeadlineAt string            `json:"queuedDeadlineAt"`
-	StartedAt        *string           `json:"startedAt,omitempty"`
-	FinishedAt       *string           `json:"finishedAt,omitempty"`
-	UpdatedAt        string            `json:"updatedAt"`
+	ID               string             `json:"id"`
+	SessionID        *string            `json:"sessionId,omitempty"`
+	AccountID        string             `json:"accountId"`
+	AccountName      string             `json:"accountName"`
+	ProviderCode     string             `json:"providerCode"`
+	ProtocolCode     string             `json:"protocolCode"`
+	ProtocolVersion  string             `json:"protocolVersion"`
+	Type             string             `json:"type"`
+	Status           string             `json:"status"`
+	Message          *string            `json:"message,omitempty"`
+	Model            *string            `json:"model,omitempty"`
+	TestEndpointMode *string            `json:"testEndpointMode,omitempty"`
+	Result           AccountTestResult  `json:"result,omitempty"`
+	CancelRequested  bool               `json:"cancelRequested"`
+	CreatedAt        string             `json:"createdAt"`
+	QueuedAt         string             `json:"queuedAt"`
+	QueuedDeadlineAt string             `json:"queuedDeadlineAt"`
+	StartedAt        *string            `json:"startedAt,omitempty"`
+	FinishedAt       *string            `json:"finishedAt,omitempty"`
+	UpdatedAt        string             `json:"updatedAt"`
+	Purpose          string             `json:"purpose,omitempty"`
+	HealthWriteback  string             `json:"healthWriteback,omitempty"`
+	Health           *AccountTestHealth `json:"health,omitempty"`
+}
+
+// AccountTestHealth is the compact current-health projection attached to a
+// health-verification task. It deliberately excludes request/response bodies.
+type AccountTestHealth struct {
+	Model        string  `json:"model"`
+	Protocol     string  `json:"protocol"`
+	Mode         string  `json:"mode"`
+	Outcome      string  `json:"outcome"`
+	HealthStatus string  `json:"healthStatus"`
+	ObservedAt   *string `json:"observedAt,omitempty"`
+	Error        string  `json:"error,omitempty"`
 }
 
 // TestDraftSnapshot mirrors AccountTestDraftSnapshot (the encrypted
@@ -175,6 +191,10 @@ type TestTaskCreateInput struct {
 	Model            string
 	TestEndpointMode string
 	Draft            *TestDraftSnapshot
+	// Purpose is empty/diagnostic for the historical manual-test path. Health
+	// verification tasks persist their purpose and expected config revision.
+	Purpose                string
+	ExpectedConfigRevision int64
 }
 
 // TestSessionCancel mirrors the cancelAccountTestSession return shape.
@@ -211,6 +231,8 @@ type TestTaskRow struct {
 	FinishedAt                 sql.NullString
 	UpdatedAt                  string
 	ErrorMessage               sql.NullString
+	Purpose                    sql.NullString
+	HealthWriteback            sql.NullString
 }
 
 const testTaskSelectColumns = `t.id, st.session_id, t.account_id, t.account_name, COALESCE(acc.connection_driver_code, '') AS provider_code,
@@ -241,6 +263,10 @@ func (r *TestTaskRow) ToTask() *AccountTestTask {
 	} else {
 		deadline = TestQueuedDeadlineAt(queuedAt)
 	}
+	purpose := strings.TrimSpace(r.Purpose.String)
+	if purpose == "" {
+		purpose = "diagnostic"
+	}
 	task := &AccountTestTask{
 		ID:               r.ID,
 		SessionID:        accountscore.NullPtrString(r.SessionID),
@@ -259,6 +285,8 @@ func (r *TestTaskRow) ToTask() *AccountTestTask {
 		StartedAt:        TestOptionalTimestamp(r.StartedAt),
 		FinishedAt:       TestOptionalTimestamp(r.FinishedAt),
 		UpdatedAt:        r.UpdatedAt,
+		Purpose:          purpose,
+		HealthWriteback:  strings.TrimSpace(r.HealthWriteback.String),
 	}
 	if r.StatusMessage.Valid && r.StatusMessage.String != "" {
 		message := r.StatusMessage.String
@@ -273,7 +301,63 @@ func (r *TestTaskRow) ToTask() *AccountTestTask {
 			task.Result = result
 		}
 	}
+	if task.Purpose == platformaccounttest.HealthVerificationPurpose {
+		task.Health = projectHealthVerification(task)
+	}
 	return task
+}
+
+func projectHealthVerification(task *AccountTestTask) *AccountTestHealth {
+	if task == nil {
+		return nil
+	}
+	model := ""
+	if task.Model != nil {
+		model = strings.TrimSpace(*task.Model)
+	}
+	mode := ""
+	if task.TestEndpointMode != nil {
+		mode = strings.TrimSpace(*task.TestEndpointMode)
+	}
+	protocol, err := EndpointModeProtocolFamily(mode)
+	if err != nil || strings.TrimSpace(protocol) == "" {
+		protocol = strings.TrimSpace(task.ProtocolCode)
+	}
+	health := &AccountTestHealth{
+		Model:        model,
+		Protocol:     protocol,
+		Mode:         mode,
+		Outcome:      "unknown",
+		HealthStatus: "unchanged",
+	}
+	switch {
+	case task.HealthWriteback == platformaccounttest.HealthWritebackApplied && task.Status == TestTaskSuccess:
+		health.Outcome = "success"
+		health.HealthStatus = "normal"
+	case task.HealthWriteback == platformaccounttest.HealthWritebackApplied && task.Status == TestTaskFailed:
+		health.Outcome = "failure"
+		health.HealthStatus = "isolated"
+	default:
+		return health
+	}
+	if task.FinishedAt != nil {
+		observedAt := strings.TrimSpace(*task.FinishedAt)
+		if observedAt != "" {
+			health.ObservedAt = &observedAt
+		}
+	}
+	if task.Message != nil {
+		health.Error = boundHealthTaskError(*task.Message)
+	}
+	return health
+}
+
+func boundHealthTaskError(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) > 512 {
+		return value[:512]
+	}
+	return value
 }
 
 // testQueuedDeadlineAt mirrors accountTestTaskQueuedDeadlineAt (queued_at +
@@ -643,6 +727,11 @@ func (s *Service) cancelTestSessionByRow(ctx context.Context, q accountscore.Que
 		) AND status = 'queued'`), message, now, now, row.ID); err != nil {
 		return nil, err
 	}
+	if err := s.markCanceledHealthTasks(ctx, q, `id IN (
+			SELECT task_id FROM `+s.store.Table("account_test_session_tasks")+` WHERE session_id = ?
+		)`, row.ID); err != nil {
+		return nil, err
+	}
 	if _, err := q.ExecContext(ctx, s.store.Bind(`UPDATE `+s.store.Table("account_test_tasks")+`
 		SET cancel_requested = `+s.store.BoolTrueLiteral()+`, status_message = ?, updated_at = ?
 		WHERE id IN (
@@ -694,19 +783,37 @@ func (s *Service) CreateTestTask(ctx context.Context, input TestTaskCreateInput)
 			return nil, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, s.store.Bind(`INSERT INTO `+s.store.Table("account_test_tasks")+`
+	if strings.TrimSpace(input.Purpose) == "" {
+		if _, err := tx.ExecContext(ctx, s.store.Bind(`INSERT INTO `+s.store.Table("account_test_tasks")+`
 		(id, account_id, account_name,
 		 protocol_code, protocol_version,
 		 request_system_account_id, request_role, request_system_account_filter_id,
 		 diagnostics, model, test_endpoint_mode, draft_account_encrypted, status, status_message,
 		 cancel_requested, queued_at, queued_deadline_at, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '等待后台测试', `+s.store.BoolFalseLiteral()+`, ?, ?, ?, ?)`),
-		id, input.AccountID, input.AccountName,
-		input.ProtocolCode, input.ProtocolVersion,
-		input.Access.ViewerID, TestRequestRole(input.Access), TestTrimmedOrNull(input.Access.FilterID),
-		input.Diagnostics, TestTrimmedOrNull(input.Model), TestTrimmedOrNull(input.TestEndpointMode),
-		draftEncrypted, now, deadline, now, now); err != nil {
-		return nil, err
+			id, input.AccountID, input.AccountName,
+			input.ProtocolCode, input.ProtocolVersion,
+			input.Access.ViewerID, TestRequestRole(input.Access), TestTrimmedOrNull(input.Access.FilterID),
+			input.Diagnostics, TestTrimmedOrNull(input.Model), TestTrimmedOrNull(input.TestEndpointMode),
+			draftEncrypted, now, deadline, now, now); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, s.store.Bind(`INSERT INTO `+s.store.Table("account_test_tasks")+`
+			(id, account_id, account_name,
+			 protocol_code, protocol_version,
+			 request_system_account_id, request_role, request_system_account_filter_id,
+			 diagnostics, purpose, config_revision, model, test_endpoint_mode, draft_account_encrypted,
+			 status, status_message, cancel_requested, queued_at, queued_deadline_at, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '等待后台测试', `+s.store.BoolFalseLiteral()+`, ?, ?, ?, ?)`),
+			id, input.AccountID, input.AccountName,
+			input.ProtocolCode, input.ProtocolVersion,
+			input.Access.ViewerID, TestRequestRole(input.Access), TestTrimmedOrNull(input.Access.FilterID),
+			input.Diagnostics, input.Purpose, input.ExpectedConfigRevision,
+			TestTrimmedOrNull(input.Model), TestTrimmedOrNull(input.TestEndpointMode),
+			draftEncrypted, now, deadline, now, now); err != nil {
+			return nil, err
+		}
 	}
 	if sessionID != "" {
 		if _, err := tx.ExecContext(ctx, s.store.Bind(`INSERT INTO `+s.store.Table("account_test_session_tasks")+`
@@ -812,7 +919,30 @@ func (s *Service) getTestTaskRow(ctx context.Context, q accountscore.Queryer, ta
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	return row, err
+	if err != nil || row == nil {
+		return row, err
+	}
+	if metaErr := s.loadHealthTaskMetadata(ctx, q, row.ID, row); metaErr != nil {
+		return nil, metaErr
+	}
+	return row, nil
+}
+
+func (s *Service) loadHealthTaskMetadata(ctx context.Context, q accountscore.Queryer, taskID string, row *TestTaskRow) error {
+	if row == nil {
+		return nil
+	}
+	var purpose, writeback sql.NullString
+	err := q.QueryRowContext(ctx, s.store.Bind(`SELECT purpose, health_writeback FROM `+s.store.Table("account_test_tasks")+` WHERE id = ? LIMIT 1`), taskID).Scan(&purpose, &writeback)
+	if err != nil {
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "column") || strings.Contains(message, "does not exist") {
+			return nil
+		}
+		return err
+	}
+	row.Purpose, row.HealthWriteback = purpose, writeback
+	return nil
 }
 
 // GetTestTask mirrors getAccountTestTaskAsync.
@@ -867,6 +997,9 @@ func (s *Service) ListTestTasks(ctx context.Context, ids []string, access *accou
 		if !CanReadTestTask(scanned.RequestSystemAccountID, scanned.RequestSystemAccountFilter, access) {
 			continue
 		}
+		if metaErr := s.loadHealthTaskMetadata(ctx, s.store.DB(), scanned.ID, scanned); metaErr != nil {
+			return nil, metaErr
+		}
 		byID[scanned.ID] = scanned.ToTask()
 	}
 	if err := rows.Err(); err != nil {
@@ -907,6 +1040,9 @@ func (s *Service) CancelTestTask(ctx context.Context, taskID string, access *acc
 			WHERE id = ? AND status IN ('queued', 'running')`), now, now, row.ID); err != nil {
 			return nil, err
 		}
+		if err := s.markCanceledHealthTasks(ctx, s.store.DB(), "id = ?", row.ID); err != nil {
+			return nil, err
+		}
 	case TestTaskRunning:
 		if _, err := s.store.DB().ExecContext(ctx, s.store.Bind(`UPDATE `+s.store.Table("account_test_tasks")+`
 			SET cancel_requested = `+s.store.BoolTrueLiteral()+`, status_message = '正在停止测试', updated_at = ?
@@ -915,6 +1051,26 @@ func (s *Service) CancelTestTask(ctx context.Context, taskID string, access *acc
 		}
 	}
 	return s.GetTestTask(ctx, row.ID, access)
+}
+
+// markCanceledHealthTasks writes the terminal marker for queued health
+// verification tasks that are canceled before the worker claims them. Older
+// fixtures may predate the additive health columns, so that compatibility
+// window is treated as a no-op for this optional marker.
+func (s *Service) markCanceledHealthTasks(ctx context.Context, q accountscore.Queryer, predicate string, args ...any) error {
+	now := accountscore.IsoMillis(s.store.Now())
+	query := `UPDATE ` + s.store.Table("account_test_tasks") + `
+		SET health_writeback = 'skipped_canceled', updated_at = ?
+		WHERE ` + predicate + ` AND purpose = 'health_verification' AND status = 'canceled'`
+	params := append([]any{now}, args...)
+	if _, err := q.ExecContext(ctx, s.store.Bind(query), params...); err != nil {
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "column") || strings.Contains(message, "does not exist") {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // FailTestTask mirrors failAccountTestTaskAsync for the route dispatch

@@ -1,0 +1,158 @@
+package accounts
+
+import (
+	"context"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+	accountstest "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountstest"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest"
+)
+
+func TestAggregateModelHealth(t *testing.T) {
+	tests := []struct {
+		name   string
+		paths  []modelHealthPath
+		status string
+	}{
+		{name: "all unverified", paths: []modelHealthPath{{Status: "unverified"}}, status: "unverified"},
+		{name: "normal", paths: []modelHealthPath{{Status: "normal"}, {Status: "unverified"}}, status: "normal"},
+		{name: "partial normal isolated", paths: []modelHealthPath{{Status: "normal"}, {Status: "isolated"}}, status: "partial"},
+		{name: "partial isolated unverified", paths: []modelHealthPath{{Status: "isolated"}, {Status: "unverified"}}, status: "partial"},
+		{name: "all isolated", paths: []modelHealthPath{{Status: "isolated"}, {Status: "isolated"}}, status: "isolated"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := aggregateModelHealth(test.paths); got != test.status {
+				t.Fatalf("status = %q, want %q", got, test.status)
+			}
+		})
+	}
+}
+
+func TestNormalizeModelHealthPage(t *testing.T) {
+	page, size, err := normalizeModelHealthPage(url.Values{"page": {"2"}, "pageSize": {"200"}, "status": {"abnormal"}})
+	if err != nil || page != 2 || size != 200 {
+		t.Fatalf("page=%d size=%d err=%v", page, size, err)
+	}
+	if _, _, err := normalizeModelHealthPage(url.Values{"status": {"partial"}}); err == nil {
+		t.Fatal("partial must be rejected as a query filter")
+	}
+}
+
+func TestResolveHealthPathUsesCurrentModelMapping(t *testing.T) {
+	manual := &accountstest.ManualTestContext{
+		ProviderCode:           "generic",
+		ProtocolCode:           "openai",
+		SupportedModels:        []string{"client-model", "upstream-model"},
+		SupportedEndpointModes: []string{"chat_json"},
+		ModelMappings: []accountscore.ModelMapping{{
+			SourceModel:          "client-model",
+			SourceMatchMode:      accountscore.SupportMatchModeExact,
+			SourceEndpointFamily: "chat_completions",
+			TargetSupportedModel: "upstream-model",
+			TargetEndpointFamily: "chat_completions",
+			TargetMatchMode:      accountscore.SupportMatchModeExact,
+		}},
+	}
+	clientFamily, upstreamModel, upstreamFamily, upstreamMode := resolveHealthPath(manual, "client-model", "chat_json", "chat_completions")
+	if clientFamily != "chat_completions" || upstreamModel != "upstream-model" || upstreamFamily != "chat_completions" || upstreamMode != "chat_json" {
+		t.Fatalf("resolved path = %q, %q, %q, %q", clientFamily, upstreamModel, upstreamFamily, upstreamMode)
+	}
+}
+
+func TestWriteHealthVerificationUsesRevisionCAS(t *testing.T) {
+	env := newTestEnv(t)
+	env.seedAccount(t, "health-write-account", "health-write-owner", "health-write", "active")
+	env.exec(t, `UPDATE accounts SET protocol_face = 'chat_completions' WHERE id = ?`, "health-write-account")
+	result, err := env.store.WriteHealthVerification(context.Background(), accounttest.HealthVerificationWriteback{
+		AccountID:              "health-write-account",
+		Model:                  "gpt-4o-mini",
+		EndpointMode:           "chat_json",
+		ExpectedConfigRevision: 1,
+		Success:                true,
+		Observed:               true,
+	})
+	if err != nil || result != accounttest.HealthWritebackApplied {
+		t.Fatalf("write result=%q err=%v", result, err)
+	}
+	if got := env.queryCell(t, `SELECT status FROM account_model_health_states WHERE account_id = ?`, "health-write-account"); got != "normal" {
+		t.Fatalf("status = %q, want normal", got)
+	}
+	env.exec(t, `UPDATE accounts SET config_revision = 2, updated_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), "health-write-account")
+	result, err = env.store.WriteHealthVerification(context.Background(), accounttest.HealthVerificationWriteback{
+		AccountID:              "health-write-account",
+		Model:                  "gpt-4o-mini",
+		EndpointMode:           "chat_json",
+		ExpectedConfigRevision: 1,
+		Success:                false,
+		Observed:               true,
+	})
+	if err != nil || result != accounttest.HealthWritebackSkippedStale {
+		t.Fatalf("stale result=%q err=%v", result, err)
+	}
+	if got := env.queryCell(t, `SELECT status FROM account_model_health_states WHERE account_id = ?`, "health-write-account"); got != "normal" {
+		t.Fatalf("stale write changed status to %q", got)
+	}
+}
+
+func TestWriteBusinessModelHealthProjectsSuccessAndTransportFailure(t *testing.T) {
+	env := newTestEnv(t)
+	env.seedAccount(t, "business-health-account", "business-health-owner", "business-health", "active")
+	env.exec(t, `UPDATE accounts SET protocol_face = 'chat_completions' WHERE id = ?`, "business-health-account")
+	base := BusinessModelHealthObservation{
+		AccountID:              "business-health-account",
+		ClientModel:            "model-a",
+		ClientEndpointFamily:   "chat_completions",
+		FinalUpstreamModel:     "model-a",
+		UpstreamEndpointMode:   "chat_sse",
+		ExpectedConfigRevision: 1,
+	}
+	base.Outcome = "complete_success"
+	result, err := env.store.WriteBusinessModelHealth(context.Background(), base)
+	if err != nil || result != accounttest.HealthWritebackApplied {
+		t.Fatalf("success result=%q err=%v", result, err)
+	}
+	base.Outcome = "upstream_not_complete"
+	result, err = env.store.WriteBusinessModelHealth(context.Background(), base)
+	if err != nil || result != accounttest.HealthWritebackApplied {
+		t.Fatalf("failure result=%q err=%v", result, err)
+	}
+	if got := env.queryCell(t, `SELECT status FROM account_model_health_states WHERE account_id = ? AND client_model = ?`, "business-health-account", "model-a"); got != "isolated" {
+		t.Fatalf("status = %q, want isolated", got)
+	}
+	if got := env.queryCell(t, `SELECT reason_code FROM account_model_health_states WHERE account_id = ? AND client_model = ?`, "business-health-account", "model-a"); got != "business_upstream_transport_failure" {
+		t.Fatalf("reason_code = %q", got)
+	}
+	base.ExpectedConfigRevision = 2
+	base.Outcome = "complete_success"
+	result, err = env.store.WriteBusinessModelHealth(context.Background(), base)
+	if err != nil || result != accounttest.HealthWritebackSkippedStale {
+		t.Fatalf("stale result=%q err=%v", result, err)
+	}
+}
+
+func TestReadModelHealthIsExactOnlyAndStartsUnverified(t *testing.T) {
+	env := newTestEnv(t)
+	env.seedAccount(t, "health-read-account", "health-read-owner", "health-read", "active")
+	env.seedSupportItem(t, "health-read-account", "gpt-4.1")
+	env.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES (?, ?, 'gpt-*', 'prefix', ?, ?) ON CONFLICT DO NOTHING`, "health-read-account", "health-prefix", time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
+	response, err := env.store.ReadModelHealth(context.Background(), "health-read-account", AccessScope{ViewerID: "health-read-owner"}, url.Values{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.ExactOnly || response.Summary.Total != 2 || len(response.Items) != 2 {
+		t.Fatalf("unexpected exact-only response: %+v", response)
+	}
+	if response.Summary.Unverified != 2 || response.Summary.Normal != 0 || response.Summary.Abnormal != 0 {
+		t.Fatalf("unexpected initial summary: %+v", response.Summary)
+	}
+	for _, item := range response.Items {
+		if item.Status != "unverified" {
+			t.Fatalf("item %s status = %s", item.Model, item.Status)
+		}
+	}
+}

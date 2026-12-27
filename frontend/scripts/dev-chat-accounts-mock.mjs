@@ -40,7 +40,7 @@ const server = await createServer({
         handle(req, path, url.searchParams).then(data => {
           if (data === undefined) {
             console.warn('[Mock] 未模拟', req.method, path)
-            res.writeHead(404).end(JSON.stringify({ message: '本地 Mock 仅支持对话账户新建、编辑和列表测试' }))
+            res.writeHead(404).end(JSON.stringify({ message: '本地 Mock 仅支持对话账户、账户健康监控和列表测试' }))
           } else {
             res.end(JSON.stringify({ data }))
           }
@@ -156,6 +156,67 @@ function modelHealthSummary(row) {
   return summary
 }
 
+// 监控页沿用账户级小时健康口径。它不把逐模型摘要拆成小时条带，也不触发新的探测。
+function aiHealthMonitorRow(row, requestedHours) {
+  const hours = Math.max(1, Math.min(31 * 24, Number(requestedHours) || 7 * 24))
+  const now = Date.now()
+  const points = []
+  for (let offset = hours - 1; offset >= 0; offset--) {
+    const statHour = new Date(now - offset * 60 * 60_000)
+    statHour.setUTCMinutes(0, 0, 0)
+    let status = row.status === 'active' ? 'success' : 'unknown'
+    if (row.status === 'active' && row.id === hundred.id && offset === 1) status = 'failure'
+    else if (row.status === 'active' && offset > 0 && (offset + row.id.length) % 13 === 0) status = 'unknown'
+    points.push({ statHour: statHour.toISOString(), status })
+  }
+
+  const successHours = points.filter(point => point.status === 'success').length
+  const failureHours = points.filter(point => point.status === 'failure').length
+  const unknownHours = points.length - successHours - failureHours
+  const latestStatus = points.at(-1)?.status ?? 'unknown'
+  const lastHealthCheckAt = row.status === 'active' ? new Date(now - 15 * 60_000).toISOString() : undefined
+  const lastHealthSuccessAt = row.status === 'active' ? new Date(now - 20 * 60_000).toISOString() : undefined
+  const nextHealthCheckAt = row.status === 'active' ? new Date(now + 45 * 60_000).toISOString() : undefined
+
+  return {
+    id: row.id,
+    name: row.name,
+    providerCode: row.providerCode ?? row.driverCode,
+    status: row.status,
+    capabilityDomain: row.capabilityDomain ?? 'chat',
+    backgroundProbeEnabled: row.backgroundProbeEnabled !== false,
+    lastHealthCheckAt,
+    lastHealthSuccessAt,
+    nextHealthCheckAt,
+    latestStatus,
+    successHours,
+    failureHours,
+    unknownHours,
+    healthRate: successHours + failureHours ? successHours / (successHours + failureHours) * 100 : undefined,
+    hours: points
+  }
+}
+
+function aiHealthHourDetail(row, statHour, requestedHours) {
+  const account = aiHealthMonitorRow(row, requestedHours)
+  const point = account.hours.find(item => item.statHour === statHour)
+  if (!point) return { statHour, status: 'unknown' }
+  if (point.status === 'success') {
+    return { ...point, source: 'health_check', lastObservedAt: point.statHour, statusCode: 200 }
+  }
+  if (point.status === 'failure') {
+    return {
+      ...point,
+      source: 'health_check',
+      lastObservedAt: point.statHour,
+      statusCode: 503,
+      errorCode: 'mock_upstream_unavailable',
+      errorMessage: '本地 Mock 模拟上游暂时不可用'
+    }
+  }
+  return point
+}
+
 async function readPayload(req) {
   let body = ''
   req.setEncoding('utf8')
@@ -208,6 +269,26 @@ async function handle(req, path, params) {
           row.name.includes(params.get('keyword') || '') && (!params.has('groupId') || params.get('groupId') === row.groupId))
           .map(row => ({ ...row, mockTestCatalog, mockModelHealth: modelHealthSummary(row) }))
         return { items, total: items.length, hasMore: false, page: 1, pageSize: 20, generatedAt: new Date().toISOString() }
+      }
+      case '/stats/ai-health':
+      case '/my-stats/ai-health': {
+        const keyword = params.get('keyword') || ''
+        const domain = params.get('domain')
+        const hours = params.get('hours')
+        const page = Math.max(1, Number(params.get('page')) || 1)
+        const pageSize = Math.max(1, Number(params.get('pageSize')) || 10)
+        const filtered = [...accounts.values()]
+          .filter(row => row.name.includes(keyword) && (!domain || (row.capabilityDomain ?? 'chat') === domain))
+          .map(row => aiHealthMonitorRow(row, hours))
+        const start = (page - 1) * pageSize
+        const items = filtered.slice(start, start + pageSize)
+        return { items, hasMore: start + items.length < filtered.length, page, pageSize }
+      }
+      case '/stats/ai-health/hour-detail':
+      case '/my-stats/ai-health/hour-detail': {
+        const row = accounts.get(params.get('accountId'))
+        if (!row) return undefined
+        return aiHealthHourDetail(row, params.get('statHour') || '', 31 * 24)
       }
     }
     const detail = path.match(/^\/my-accounts\/([^/]+)\/(edit-basic|advanced)$/)

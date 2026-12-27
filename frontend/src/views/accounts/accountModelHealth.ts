@@ -1,5 +1,5 @@
 import { serverDateTimeTimestamp } from '@/shared/formatters'
-import type { AccountSupportedEndpointMode } from '@/types/domain'
+import type { AccountModelHealthResponse, AccountSupportedEndpointMode } from '@/types/domain'
 
 export const modelHealthLabels = {
   normal: '正常',
@@ -15,7 +15,7 @@ export type HealthGroup = 'normal' | 'abnormal' | 'unverified'
 export interface HealthPath {
   protocol: string
   mode: AccountSupportedEndpointMode
-  status: 'normal' | 'isolated'
+  status: 'normal' | 'isolated' | 'unverified'
   lastSuccessAt?: string
   lastCheckedAt?: string
   reason?: string
@@ -23,7 +23,7 @@ export interface HealthPath {
   retryEligibleAt?: string
   dormant?: boolean
   recoveryBlockedReason?: string
-  verification?: 'running' | 'failed' | 'succeeded'
+  verification?: 'running' | 'failed' | 'succeeded' | 'rechecked' | 'unknown'
 }
 
 export interface ModelHealthRow {
@@ -36,6 +36,30 @@ export interface ModelHealthRow {
 }
 
 export type ModelHealthSummary = Record<HealthGroup, number> & { models: ModelHealthRow[] }
+
+/** 将服务端的当前事实投影成明细弹窗使用的轻量视图模型。 */
+export function modelHealthSummaryFromResponse(response: AccountModelHealthResponse): ModelHealthSummary {
+  return {
+    normal: response.summary.normal,
+    abnormal: response.summary.abnormal,
+    unverified: response.summary.unverified,
+    models: response.items.map(item => ({
+      model: item.model,
+      status: item.status,
+      lastUsedAt: item.lastUsedAt,
+      lastSuccessAt: item.lastSuccessAt,
+      paths: item.paths.map(path => ({
+        protocol: path.protocol,
+        mode: path.mode as AccountSupportedEndpointMode,
+        status: path.status,
+        lastCheckedAt: path.lastCheckedAt,
+        lastSuccessAt: path.lastSuccessAt,
+        reason: path.reason,
+        retryEligibleAt: path.retryEligibleAt
+      }))
+    }))
+  }
+}
 
 export function healthGroup(status: ModelHealthStatus): HealthGroup {
   return status === 'partial' || status === 'isolated' ? 'abnormal' : status

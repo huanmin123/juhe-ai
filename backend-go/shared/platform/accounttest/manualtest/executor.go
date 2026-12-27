@@ -133,9 +133,10 @@ func (e *Executor) Execute(ctx context.Context, task accounttest.ManualTestTaskR
 	// 非 nil 错误，原 `observation == nil` 兜底不可达，w12h 授权后删除。
 	result := e.buildResult(task, view, observation, startedAt)
 	return accounttest.ManualTestTaskExecutorResult{
-		Success:    result.Success,
-		Message:    result.Message,
-		ResultJSON: result.envelopeJSON,
+		Success:        result.Success,
+		Message:        result.Message,
+		ResultJSON:     result.envelopeJSON,
+		HealthObserved: result.healthObserved,
 	}, nil
 }
 
@@ -240,9 +241,10 @@ type testResultEnvelope struct {
 }
 
 type builtResult struct {
-	Success      bool
-	Message      string
-	envelopeJSON string
+	Success        bool
+	Message        string
+	envelopeJSON   string
+	healthObserved bool
 }
 
 // buildResult 组装结果信封并序列化（Node complete/fail 的 result_json）。
@@ -284,6 +286,20 @@ func (e *Executor) buildResult(task accounttest.ManualTestTaskRecord, view *acco
 	}
 	durationMS := e.now().Sub(startedAt).Milliseconds()
 	envelope.DurationMs = &durationMS
+	if task.Purpose == accounttest.HealthVerificationPurpose {
+		// Health verification keeps only the current-state writeback marker. Do
+		// not persist request/response headers or response body in task storage.
+		outcome := accountquality.AutomaticProbeOutcome(result, observation.Evidence)
+		// A complete response with an explicit non-success status is still a
+		// conclusive upstream observation.  It must be allowed to move the
+		// model to isolated instead of being treated like an unknown local
+		// failure.  Keep task success separate from health observation because
+		// the verification task itself remains failed in this case.
+		healthObserved := outcome == accountquality.OutcomeCompleteSuccess ||
+			outcome == accountquality.OutcomeUpstreamFailure ||
+			outcome == accountquality.OutcomeFramingCompleteNeutral
+		return builtResult{Success: envelope.Success, Message: envelope.Message, healthObserved: healthObserved}
+	}
 	// 信封字段均为 JSON 安全类型（string/bool/数字/指针），序列化不会失败，
 	// 原错误分支不可达，w12h 授权后删除。
 	encoded, _ := marshalJSONEnvelope(envelope)

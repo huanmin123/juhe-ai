@@ -63,6 +63,9 @@ func (d *Deps) mountTestRoutes(k *kernel.Kernel) {
 	k.Register("GET "+prefix+"/accounts/{id}/test-options", admin(d.scoped(d.testOptions)))
 	k.Register("GET "+prefix+"/accounts/{id}/test-options/models/{modelId}", admin(d.scoped(d.testOptionsModel)))
 	k.Register("POST "+prefix+"/accounts/{id}/test", admin(d.scoped(d.testAccount)))
+	k.Register("POST "+prefix+"/accounts/{id}/model-health/verify", admin(d.scoped(func(w http.ResponseWriter, r *http.Request) {
+		d.verifyModelHealth(w, r, false)
+	})))
 	k.Register("POST "+prefix+"/accounts/test-draft", admin(d.scoped(func(w http.ResponseWriter, r *http.Request) {
 		d.testDraft(w, r, requestScope(r))
 	})))
@@ -72,6 +75,9 @@ func (d *Deps) mountTestRoutes(k *kernel.Kernel) {
 	k.Register("GET "+prefix+"/my-accounts/{id}/test-options", self(d.scoped(d.testOptions)))
 	k.Register("GET "+prefix+"/my-accounts/{id}/test-options/models/{modelId}", self(d.scoped(d.testOptionsModel)))
 	k.Register("POST "+prefix+"/my-accounts/{id}/test", self(d.scoped(d.testAccount)))
+	k.Register("POST "+prefix+"/my-accounts/{id}/model-health/verify", self(d.scoped(func(w http.ResponseWriter, r *http.Request) {
+		d.verifyModelHealth(w, r, true)
+	})))
 	k.Register("POST "+prefix+"/my-accounts/test-draft", self(d.scoped(func(w http.ResponseWriter, r *http.Request) {
 		d.testDraft(w, r, selfScope(r))
 	})))
@@ -383,6 +389,172 @@ func (d *Deps) testAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = d.Store.FailTestTask(r.Context(), task.ID, testWorkerUnavailableMessage)
 	kernel.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"message": testWorkerUnavailableMessage})
+}
+
+type modelHealthVerifyRequest struct {
+	Model                  string
+	Protocol               string
+	Mode                   string
+	ExpectedConfigRevision *int64
+}
+
+func parseModelHealthVerifyRequest(body map[string]any) (modelHealthVerifyRequest, string) {
+	parsed := modelHealthVerifyRequest{}
+	for key := range body {
+		switch key {
+		case "model", "protocol", "mode", "expectedConfigRevision":
+		default:
+			return parsed, "模型健康验证参数无效"
+		}
+	}
+	for key, target := range map[string]*string{"model": &parsed.Model, "protocol": &parsed.Protocol, "mode": &parsed.Mode} {
+		value, exists := body[key]
+		if !exists {
+			return parsed, "模型健康验证参数无效"
+		}
+		text, ok := value.(string)
+		if !ok || strings.TrimSpace(text) == "" {
+			return parsed, "模型健康验证参数无效"
+		}
+		*target = strings.TrimSpace(text)
+	}
+	if !isAccountTestEndpointMode(parsed.Mode) {
+		return parsed, "模型健康验证请求形态无效"
+	}
+	if value, exists := body["expectedConfigRevision"]; exists && value != nil {
+		number, ok := value.(float64)
+		if !ok || number != float64(int64(number)) || number < 1 {
+			return parsed, "expectedConfigRevision 必须是大于等于 1 的整数"
+		}
+		revision := int64(number)
+		parsed.ExpectedConfigRevision = &revision
+	}
+	return parsed, ""
+}
+
+// verifyModelHealth creates the same queued task as the diagnostic test path,
+// with purpose=health_verification. It never writes the health fact inline.
+func (d *Deps) verifyModelHealth(w http.ResponseWriter, r *http.Request, selfOnly bool) {
+	auth := authsys.AuthContextFrom(r)
+	if auth == nil {
+		kernel.WriteError(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	var body map[string]any
+	if !kernel.DecodeJSON(w, r, &body) {
+		return
+	}
+	parsed, message := parseModelHealthVerifyRequest(body)
+	if message != "" {
+		kernel.WriteBadRequest(w, message)
+		return
+	}
+	access := requestScope(r)
+	if selfOnly {
+		access = selfScope(r)
+	}
+	ctx := ensureCtx(r.Context())
+	view, err := d.Store.FindAccountForTestView(ctx, access, r.PathValue("id"))
+	if err != nil {
+		d.writeTestError(w, err)
+		return
+	}
+	if view == nil {
+		kernel.WriteError(w, http.StatusNotFound, "账户不存在")
+		return
+	}
+	if view.item.AccessType == "authorized" {
+		kernel.WriteJSON(w, http.StatusForbidden, map[string]string{
+			"message": "授权实例不能发起模型健康验证",
+			"code":    "health_verification_forbidden",
+		})
+		return
+	}
+	if unavailable := accountTestUnavailableMessage(view.item, d.Store.now()); unavailable != "" {
+		kernel.WriteBadRequest(w, unavailable)
+		return
+	}
+	protocolFamily, err := accountstest.EndpointModeProtocolFamily(parsed.Mode)
+	if err != nil || protocolFamily != parsed.Protocol {
+		kernel.WriteBadRequest(w, "模型健康验证协议与请求形态不匹配")
+		return
+	}
+	manualContext := view.manualContext()
+	model, mode, err := d.Store.ResolveAccountManualTestSelection(ctx, manualContext, parsed.Model, parsed.Mode)
+	if err != nil {
+		d.writeTestError(w, err)
+		return
+	}
+	revision := view.item.ConfigRevision
+	if parsed.ExpectedConfigRevision != nil {
+		if *parsed.ExpectedConfigRevision != view.item.ConfigRevision {
+			kernel.WriteJSON(w, http.StatusConflict, map[string]string{
+				"message": RevisionConflictMessage,
+				"code":    "revision_conflict",
+			})
+			return
+		}
+		revision = *parsed.ExpectedConfigRevision
+	}
+	if existing, err := d.findInFlightHealthVerification(ctx, view.item.ID, model, mode, revision); err != nil {
+		d.writeTestError(w, err)
+		return
+	} else if existing != nil {
+		kernel.WriteJSON(w, http.StatusConflict, map[string]any{
+			"message": "相同模型健康验证任务已在进行中",
+			"code":    "verification_in_progress",
+			"taskId":  existing.ID,
+		})
+		return
+	}
+	task, err := d.Store.CreateTestTask(ctx, TestTaskCreateInput{
+		AccountID:              view.item.ID,
+		AccountName:            view.item.Name,
+		ProtocolCode:           view.item.ProtocolCode,
+		ProtocolVersion:        view.item.ProtocolVersion,
+		Access:                 access,
+		Diagnostics:            "full",
+		Model:                  model,
+		TestEndpointMode:       mode,
+		Purpose:                HealthVerificationPurpose,
+		ExpectedConfigRevision: revision,
+	})
+	if err != nil {
+		d.writeTestError(w, err)
+		return
+	}
+	if effects := d.Store.testEffectsOrNil(); effects != nil && effects.DispatchAccountTestTasks(ctx, []string{task.ID}) {
+		locationPrefix := "/__aisys__/api/accounts"
+		if selfOnly {
+			locationPrefix = "/__aisys__/api/my-accounts"
+		}
+		w.Header().Set("Location", locationPrefix+"/test-tasks/"+task.ID)
+		setNoStoreHeaders(w)
+		kernel.WriteJSON(w, http.StatusAccepted, map[string]any{"data": task, "taskId": task.ID, "message": ""})
+		return
+	}
+	_ = d.Store.FailTestTask(ctx, task.ID, testWorkerUnavailableMessage)
+	kernel.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"message": testWorkerUnavailableMessage})
+}
+
+func (d *Deps) findInFlightHealthVerification(ctx context.Context, accountID, model, mode string, revision int64) (*AccountTestTask, error) {
+	var taskID string
+	query := `SELECT id FROM ` + d.Store.table("account_test_tasks") + `
+		WHERE account_id = ? AND model = ? AND test_endpoint_mode = ?
+		AND purpose = ? AND config_revision = ?
+		AND status IN ('queued', 'running')
+		LIMIT 1`
+	err := d.Store.db.QueryRowContext(ctx, d.Store.bind(query), accountID, model, mode,
+		HealthVerificationPurpose, revision).Scan(&taskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		// A pre-migration database has no health task columns. Let the create
+		// path return the migration error instead of turning it into a false 500.
+		return nil, err
+	}
+	return &AccountTestTask{ID: taskID}, nil
 }
 
 func firstNonEmptyTextValue(values ...string) string {

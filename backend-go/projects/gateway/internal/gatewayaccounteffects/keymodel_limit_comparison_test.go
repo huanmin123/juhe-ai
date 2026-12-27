@@ -140,7 +140,7 @@ func TestKeyModelLimitComparisonScope(t *testing.T) {
 	check(route, "shared-source", ForegroundBusy)
 	anotherModel := route
 	anotherModel.Capability.ClientModel = "second-model"
-	check(anotherModel, "other-model", ForegroundAdmitted)
+	check(anotherModel, "other-model", ForegroundBusy)
 	anotherSource := route
 	anotherSource.Capability.CredentialSourceAccountID = "second-source"
 	check(anotherSource, "other-source", ForegroundAdmitted)
@@ -149,8 +149,27 @@ func TestKeyModelLimitComparisonScope(t *testing.T) {
 			t.Fatalf("释放 %s 未成功，err=%v", permit.AttemptID, err)
 		}
 	}
+	if err := store.RecordCompleteSuccess(ctx, route); err != nil {
+		t.Fatal(err)
+	}
+	var modelPermits []KeyModelForegroundPermit
+	for i := 0; i < KeyModelForegroundLimit; i++ {
+		result, err := store.AdmitForeground(ctx, anotherModel, "verified-model-"+strconv.Itoa(i))
+		if err != nil || result.Status != ForegroundAdmitted || result.Permit == nil {
+			t.Fatalf("verified model admit %d = %+v err=%v", i, result, err)
+		}
+		modelPermits = append(modelPermits, *result.Permit)
+	}
+	if result, err := store.AdmitForeground(ctx, anotherModel, "verified-model-overflow"); err != nil || result.Status != ForegroundBusy {
+		t.Fatalf("verified model overflow = %+v err=%v", result, err)
+	}
+	for _, permit := range modelPermits {
+		if released, err := store.ReleaseForeground(ctx, permit); err != nil || !released {
+			t.Fatalf("释放 verified model %s 未成功，err=%v", permit.AttemptID, err)
+		}
+	}
 	for _, permit := range permits {
-		if server.Exists(store.keys.Admission(permit.CapabilityHash)) {
+		if server.Exists(store.keys.Admission(permit.AdmissionHash)) {
 			t.Fatal("仍有未释放的许可")
 		}
 	}

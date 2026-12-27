@@ -1019,6 +1019,7 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			// account_health_probe_request_outbox 交接表）。resetBridge 在本块
 			// L1103 已构造，句柄顺序先于本 deps 组装。
 			KeyModelHealthDispatch: chainKeyModelHealthDispatcher{bridge: resetBridge},
+			ModelHealthObserver:    chainModelHealthObserver{store: accountStore},
 			// ENGAGED 锁运行链（BUG-0174 B-2）：真实 SQL 运行面（恒装配；
 			// nil 仅组合测试 → disabledAccountLocks）。
 			AccountLocks: accountLockPort,

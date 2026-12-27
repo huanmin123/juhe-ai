@@ -81,11 +81,12 @@ const (
 	TestSessionCanceled  = accountstest.TestSessionCanceled
 	TestSessionExpired   = accountstest.TestSessionExpired
 
-	TestTaskQueued   = accountstest.TestTaskQueued
-	TestTaskRunning  = accountstest.TestTaskRunning
-	TestTaskSuccess  = accountstest.TestTaskSuccess
-	TestTaskFailed   = accountstest.TestTaskFailed
-	TestTaskCanceled = accountstest.TestTaskCanceled
+	TestTaskQueued            = accountstest.TestTaskQueued
+	TestTaskRunning           = accountstest.TestTaskRunning
+	TestTaskSuccess           = accountstest.TestTaskSuccess
+	TestTaskFailed            = accountstest.TestTaskFailed
+	TestTaskCanceled          = accountstest.TestTaskCanceled
+	HealthVerificationPurpose = "health_verification"
 
 	catalogScopeBuiltIn = accountstest.CatalogScopeBuiltIn
 	catalogScopeGlobal  = accountstest.CatalogScopeGlobal
