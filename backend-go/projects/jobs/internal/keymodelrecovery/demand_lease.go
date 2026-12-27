@@ -12,11 +12,12 @@ import (
 
 var ErrStandbyExhausted = errors.New("model recovery: standby already checked for this path")
 
-// DemandOptions uses the source account configuration and last real success,
+// DemandOptions uses the physical path identity and last real success,
 // independently of the group or authorized account invoking the probe.
 type DemandOptions struct {
 	Emergency, Auxiliary bool
 	ConfigRevision       int64
+	PathIdentity         string
 	LastSuccessAt        time.Time
 }
 
@@ -33,7 +34,11 @@ func (o DemandOptions) standby(key CapabilityKey) (path, epoch string) {
 	raw, _ := json.Marshal([]string{key.CredentialSourceAccountID, key.ClientModel, key.ClientEndpointFamily, key.FinalUpstreamModel, key.UpstreamEndpointMode})
 	path = fmt.Sprintf("%x", sha256.Sum256(raw))
 	if !o.Auxiliary && !o.Emergency {
-		epoch = fmt.Sprintf("%d:%d", o.ConfigRevision, o.LastSuccessAt.UnixMicro())
+		identity := o.PathIdentity
+		if identity == "" { // Queued before physical path identity was supplied.
+			identity = fmt.Sprint(o.ConfigRevision)
+		}
+		epoch = fmt.Sprintf("%s:%d", identity, o.LastSuccessAt.UnixMicro())
 	}
 	return
 }

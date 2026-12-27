@@ -96,6 +96,33 @@ func TestDemandDormantStandbyAndEmergency(t *testing.T) {
 	}
 }
 
+func TestDemandStandbyIdentitySurvivesNotes(t *testing.T) {
+	ctx := t.Context()
+	store, server, _, _ := newWoRedisStore(t)
+	now := time.Unix(12345, 0).UTC()
+	server.SetTime(now)
+	state := demandState(t, now)
+	// The path never succeeded. Its identity must distinguish an edited
+	// connection from an unrelated account revision in every group.
+	opts := DemandOptions{ConfigRevision: 2, PathIdentity: "origin"}
+	acquired := mustDemand(t, store, state, "first", now, opts)
+	if err := store.CommitDemand(ctx, acquired, "first", UpstreamNotComplete, now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(6 * time.Minute)
+	server.FastForward(6 * time.Minute)
+	server.SetTime(now)
+	opts.ConfigRevision++
+	if _, ok, err := store.AcquireDemand(ctx, state, "notes", now, opts); ok || !errors.Is(err, ErrStandbyExhausted) {
+		t.Fatalf("notes reset exhausted standby: %v %v", ok, err)
+	}
+	opts.PathIdentity = "different-connection"
+	acquired = mustDemand(t, store, state, "changed", now, opts)
+	if err := store.CommitDemand(ctx, acquired, "changed", Deferred, now); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDemandAuxiliaryFailureAndOrdinaryRecovery(t *testing.T) {
 	ctx := context.Background()
 	store, server, client, keys := newWoRedisStore(t)

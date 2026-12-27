@@ -35,23 +35,27 @@ type Lease struct {
 	Request              Request
 	Ordered              []Candidate
 	group, target, token string
+	restartCycle         bool
 }
 
 type claim struct {
 	Group, Target, Request, Cursor string
 	Checked                        map[string]string
+	Dispatched                     int
 }
 
-// Each source has at most one remembered standby attempt for this target and
-// version. A successful recovery or changed mapping provides new evidence.
-// Keep the source id out of table keys exposed by administrative APIs.
+// An unrelated account edit advances the write fence but does not create a
+// new path. Older queued requests have only the previous revision identity.
 func fingerprint(c Candidate) string {
-	epoch := c.SourceConfigRevision
-	if epoch == 0 {
-		epoch = c.ConfigRevision
+	identity := c.PathIdentity
+	if identity == "" {
+		epoch := c.SourceConfigRevision
+		if epoch == 0 {
+			epoch = c.ConfigRevision
+		}
+		identity = strconv.FormatInt(epoch, 10)
 	}
-	return digest(c.SourceID, c.Mode, c.UpstreamModel,
-		strconv.FormatInt(epoch, 10), c.LastSuccessAt.UTC().String())
+	return digest(c.SourceID, c.Mode, c.UpstreamModel, identity, c.LastSuccessAt.UTC().String())
 }
 
 func ordered(req Request, cursor string, checked map[string]string) []Candidate {
@@ -87,6 +91,12 @@ func (s *Store) Take(ctx context.Context) (*Lease, error) {
 		return nil, err
 	}
 	l.Ordered = ordered(l.Request, data.Cursor, data.Checked)
+	// Only a new search may wrap an exhausted cycle. Do not erase the
+	// previous cycle until an actual dispatch survives the lease fence.
+	if l.Request.Emergency && data.Dispatched == 0 && len(l.Ordered) == 0 {
+		l.Ordered = ordered(l.Request, data.Cursor, nil)
+		l.restartCycle = true
+	}
 	return l, nil
 }
 
@@ -100,7 +110,7 @@ func (s *Store) Start(ctx context.Context, l *Lease) (bool, error) {
 // MarkExhausted remembers a standby candidate already used in a different
 // group, without attributing an upstream attempt to the current group.
 func (s *Store) MarkExhausted(ctx context.Context, l *Lease, c Candidate) error {
-	_, err := s.run(ctx, currentScript, l.group, l.target, l.token, "exhausted", c.SourceID, fingerprint(c))
+	_, err := s.run(ctx, currentScript, l.group, l.target, l.token, "exhausted", c.SourceID, fingerprint(c), len(l.Request.Candidates)-len(l.Ordered))
 	return err
 }
 
@@ -141,6 +151,6 @@ func (s *Store) Complete(ctx context.Context, l *Lease, c Candidate, attempted b
 			return err
 		}
 	}
-	_, err := s.run(ctx, completeScript, l.group, l.target, l.token, c.SourceID, fingerprint(c), attempted, reason, len(l.Request.Candidates)-len(l.Ordered), string(receipt))
+	_, err := s.run(ctx, completeScript, l.group, l.target, l.token, c.SourceID, fingerprint(c), attempted, reason, len(l.Request.Candidates)-len(l.Ordered), string(receipt), l.restartCycle)
 	return err
 }

@@ -73,7 +73,8 @@ local function stop(key,reason)
     if reason=='healthy' then redis.call('SET',p..'ok:'..round,1,'PX',60000) end
     redis.call('HSET',t,'reason',reason)
     redis.call('HDEL',t,'round','req','again','started')
-    redis.call('DEL',t..':waiters',t..':seen')
+    -- The audience belongs to a search, the checked paths span searches.
+    redis.call('DEL',t..':waiters')
 end
 
 -- Refills are lazy. A full bucket has no accumulated fractional credit and
@@ -289,7 +290,7 @@ if op=='take' then
             redis.call('HSET',t,'token',ARGV[1],'lane',lane,'leaseMode',mode,
                 'leaseRound',redis.call('HGET',t,'round'))
             local seen=redis.call('HGETALL',mode=='standby' and t..':used' or t..':seen')
-            local result={Group=g,Target=key,Request=redis.call('HGET',t,'req'),
+            local result={Group=g,Target=key,Request=redis.call('HGET',t,'req'),Dispatched=num(t,'checked',0),
                 Cursor=redis.call('HGET',p..'cursor',key) or ''}
             if #seen>0 then
                 result.Checked={}
@@ -312,12 +313,14 @@ local same=redis.call('HGET',t,'leaseRound')==redis.call('HGET',t,'round')
 if op=='current' then
     if not same or not valid(t) then return '' end
     if ARGV[4]=='start' then
-        if mode=='standby' and redis.call('HGET',t,'started')~='1' then redis.call('HSET',t,'prior',ARGV[5]) end
+        if mode=='standby' and num(t,'prior',0)<tonumber(ARGV[5]) then redis.call('HSET',t,'prior',ARGV[5]) end
         redis.call('HSET',t,'started',1)
         redis.call('HDEL',t,'again')
     elseif ARGV[4]=='exhausted' and mode=='standby' then
-        redis.call('HSET',t..':used',ARGV[5],ARGV[6])
-        redis.call('HINCRBY',t,'prior',1)
+        if redis.call('HGET',t..':used',ARGV[5])~=ARGV[6] then
+            redis.call('HSET',t..':used',ARGV[5],ARGV[6])
+            redis.call('HSET',t,'prior',math.max(num(t,'prior',0),tonumber(ARGV[7]))+1)
+        end
     elseif redis.call('HGET',t,'waiting')~='1' then return '' end
     return 'yes'
 end
@@ -338,9 +341,9 @@ if op=='complete' then
             redis.call('HSET',p..'ranks',lane..id,sequence())
             redis.call('HSET',budget,'special',1-num(budget,'special',0))
             redis.call('HSET',t..':used',source,stamp)
-        elseif mode=='emergency' and same then
+        elseif mode=='emergency' then
+            if ARGV[10]=='1' then redis.call('DEL',t..':seen') end
             redis.call('HSET',t..':seen',source,stamp)
-            redis.call('PEXPIRE',t..':seen',liveFor)
         end
     elseif mode=='standby' then
         redis.call('HSET',budget,'standbyAt',0)
@@ -362,6 +365,8 @@ if op=='complete' then
     end
     if mode=='standby' and num(t,'prior',0)<tonumber(ARGV[8]) then redis.call('HSET',t,'prior',ARGV[8]) end
     local checked=num(t,'checked',0)
+    -- Ordered excludes both prior searches and this search's attempts.
+    if mode=='emergency' then redis.call('HSET',t,'prior',math.max(0,tonumber(ARGV[8])-checked)) end
     if sent then checked=redis.call('HINCRBY',t,'checked',1) end
     if reason=='healthy' then stop(id,reason)
     elseif not valid(t) then stop(id,'expired')
@@ -369,6 +374,8 @@ if op=='complete' then
         redis.call('HDEL',t,'again')
         redis.call('HSET',t,'reason','pending','checked',0)
         enqueue(id,mode)
+    elseif mode=='emergency' and sent and reason~='unknown' and checked+num(t,'prior',0)>=num(t,'total',0) then
+        stop(id,'exhausted')
     elseif mode=='emergency' and sent and reason~='unknown' and checked<num(t,'limit',0) and balance()>0 then
         redis.call('HSET',t,'reason','pending')
         enqueue(id,mode)
@@ -377,8 +384,7 @@ if op=='complete' then
         redis.call('ZADD',delayed,now+1000,id)
     elseif mode=='standby' and checked+num(t,'prior',0)>=num(t,'total',0) and reason~='unknown' then stop(id,'limit')
     elseif mode=='emergency' and sent and reason~='unknown' then
-        if checked>=num(t,'total',0) then stop(id,'exhausted')
-        elseif balance()==0 or redis.call('HGET',t,'waiting')=='1' then stop(id,'budget')
+        if balance()==0 or redis.call('HGET',t,'waiting')=='1' then stop(id,'budget')
         else stop(id,'stopped') end
     else stop(id,reason) end
     return ''
