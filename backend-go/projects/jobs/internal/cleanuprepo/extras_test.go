@@ -126,4 +126,7 @@ func TestStatsRetentionPostgresSchema(t *testing.T) {
 	if !strings.Contains(rec.all()[0].query, "juhe_stats.account_quality_minute_stats") {
 		t.Fatalf("首条应带 schema 限定：%s", rec.all()[0].query)
 	}
+	if counts.AccountHealthHourly != 2 || !strings.Contains(rec.all()[2].query, "juhe_business.account_model_health_hourly") {
+		t.Fatalf("账户与模型小时清理未合并计数：%d %s", counts.AccountHealthHourly, rec.all()[2].query)
+	}
 }

@@ -90,6 +90,7 @@ type usageStatsRetentionSpec struct {
 var usageStatsRetentionSpecs = []usageStatsRetentionSpec{
 	{"account_quality_minute_stats", "stat_minute", "AccountQualityMinute", "stats"},
 	{"account_health_hourly", "stat_hour", "Hourly", "accountHealth"},
+	{"account_model_health_hourly", "stat_hour", "Hourly", "accountHealth"},
 	{"usage_stats_minute", "stat_minute", "Minute", "stats"},
 	{"usage_model_minute", "stat_minute", "Minute", "stats"},
 	{"usage_error_minute", "stat_minute", "Minute", "stats"},
@@ -219,7 +220,12 @@ func (s *StatsRetentionStore) CleanupUsageStatsRetention(ctx context.Context, in
 		target := countsBySpec[spec.TableName]
 		// usageStatsRetentionSpecs 与 statsCountField 的表清单静态对齐，
 		// target 不可能为 nil；该防御守卫已按 w13e 收尾授权删除。
-		deleted, err := deleteRowsBefore(ctx, s.DB, s.schemaForStats(), spec.TableName, spec.Column, values[spec.CutoffKey], batchLimit(input.Limit))
+		schema := s.schemaForStats()
+		if spec.TableName == "account_model_health_hourly" {
+			// Model evidence is committed alongside the guarded business fact.
+			schema = "juhe_business"
+		}
+		deleted, err := deleteRowsBefore(ctx, s.DB, schema, spec.TableName, spec.Column, values[spec.CutoffKey], batchLimit(input.Limit))
 		if err != nil {
 			return counts, err
 		}

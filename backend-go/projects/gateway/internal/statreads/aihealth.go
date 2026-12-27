@@ -64,9 +64,14 @@ func (d *Deps) aiHealthListHandler(selfOnly bool) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if values.Get("modelOptions") == "1" {
+			payload, readErr := d.aiHealthModelOptions(r, scope, keyword, capabilityDomain)
+			d.writeSection(w, payload, readErr)
+			return
+		}
 		payload, readErr := d.aiHealthList(r, scope, aiHealthOptions{
 			Hours: hours, Page: page, PageSize: pageSize, Keyword: keyword,
-			Domain: capabilityDomain,
+			Domain: capabilityDomain, Model: strings.TrimSpace(values.Get("model")),
 		})
 		d.writeSection(w, payload, readErr)
 	}
@@ -152,10 +157,12 @@ func parseAlphaInt(raw string) (int, error) {
 }
 
 type aiHealthOptions struct {
-	Hours    int
-	Page     int
-	PageSize int
-	Keyword  string
+	Model     string
+	AccountID string
+	Hours     int
+	Page      int
+	PageSize  int
+	Keyword   string
 	// Domain 是可选能力域筛选（M3）：空 = 不过滤；非空 = 仅该域账户。
 	Domain string
 }
@@ -171,6 +178,9 @@ func (d *Deps) aiHealthList(r *http.Request, scope AccessScope, options aiHealth
 	}
 	now := d.Now()
 	hourBuckets := hourBucketsUntilNow(options.Hours, now, location)
+	if options.Model != "" {
+		return d.aiHealthModelList(r, options, pageItems, hasMore, hourBuckets)
+	}
 	accountIds := make([]string, 0, len(pageItems))
 	for _, item := range pageItems {
 		accountIds = append(accountIds, item.ID)
@@ -187,6 +197,9 @@ func (d *Deps) aiHealthList(r *http.Request, scope AccessScope, options aiHealth
 }
 
 func (d *Deps) aiHealthHourDetail(r *http.Request, scope AccessScope, accountID, statHour string) (any, bool, error) {
+	if model := strings.TrimSpace(r.URL.Query().Get("model")); model != "" {
+		return d.aiHealthModelDetail(r, scope, accountID, model, statHour)
+	}
 	// 条带单行 PK 点查（statHour 为客户端字面量），不需要统计时区。
 	visible, err := d.aiHealthAccountVisible(r, scope, accountID)
 	if err != nil || !visible {
@@ -235,6 +248,16 @@ func (d *Deps) loadAiHealthAccountPage(r *http.Request, scope AccessScope, optio
 	includeSystemAccount := scope.canAccessAll()
 	clauses := []string{"accounts.deleted_at IS NULL"}
 	params := []any{}
+	if options.AccountID != "" {
+		clauses = append(clauses, "accounts.id = ?")
+		params = append(params, options.AccountID)
+	}
+	if options.Model != "" {
+		clauses = append(clauses, aiHealthModelVisible, `EXISTS (SELECT 1 FROM `+d.businessTable("account_supported_models")+` supported
+			WHERE supported.account_id = COALESCE(source_accounts.id, accounts.id)
+			AND supported.match_mode = 'exact' AND supported.upstream_model = ?)`)
+		params = append(params, rfc3339Millis(d.Now()), options.Model)
+	}
 	if scopeID != "" {
 		clauses = append(clauses, "accounts.system_account_id = ?")
 		params = append(params, scopeID)
@@ -261,6 +284,7 @@ func (d *Deps) loadAiHealthAccountPage(r *http.Request, scope AccessScope, optio
 	rows, err := d.queryBusiness(r, `
 		SELECT
 			accounts.id,
+			COALESCE(source_accounts.id, accounts.id) AS health_source_id,
 			`+systemAccountExpr+` AS system_account_name,
 			COALESCE(source_accounts.connection_driver_code, accounts.connection_driver_code, '') AS provider_code,
 			accounts.name,
@@ -310,6 +334,7 @@ func (d *Deps) loadAiHealthAccountPage(r *http.Request, scope AccessScope, optio
 	for _, row := range pageRows {
 		items = append(items, aiHealthAccount{
 			ID:                     row.text("id"),
+			SourceID:               row.text("health_source_id"),
 			SystemAccountName:      row.nullText("system_account_name"),
 			ProviderCode:           row.text("provider_code"),
 			Name:                   row.text("name"),
@@ -455,8 +480,12 @@ func mapAiHealthAccount(account aiHealthAccount, hourBuckets []string, rowsByAcc
 	successHours := 0
 	failureHours := 0
 	hours := make([]aiHealthHourPoint, 0, len(hourBuckets))
+	id := account.ID
+	if account.AvailabilityStatus != "" {
+		id = account.SourceID
+	}
 	for _, statHour := range hourBuckets {
-		key := aiHealthHourKey(account.ID, statHour)
+		key := aiHealthHourKey(id, statHour)
 		if row, ok := rowsByAccountHour[key]; ok {
 			// 已有健康检查行（最终行）优先，成功/失败均不被成功用量记录覆盖。
 			if row.text("status") == "success" {
@@ -464,7 +493,7 @@ func mapAiHealthAccount(account aiHealthAccount, hourBuckets []string, rowsByAcc
 			} else {
 				failureHours++
 			}
-			hours = append(hours, aiHealthHourPoint{StatHour: statHour, Status: row.text("status")})
+			hours = append(hours, aiHealthHourPoint{StatHour: statHour, Status: row.text("status"), Source: row.text("source")})
 			continue
 		}
 		if usageSuccessHours[key] {
@@ -484,6 +513,8 @@ func mapAiHealthAccount(account aiHealthAccount, hourBuckets []string, rowsByAcc
 	}
 	row := aiHealthAccountRow{
 		ID:                     account.ID,
+		AvailabilityStatus:     account.AvailabilityStatus,
+		QualityIsolated:        account.QualityIsolated,
 		Name:                   account.Name,
 		ProviderCode:           account.ProviderCode,
 		CapabilityDomain:       account.CapabilityDomain,
@@ -542,6 +573,9 @@ type aiHealthListResult struct {
 }
 
 type aiHealthAccount struct {
+	SourceID               string  `json:"-"`
+	AvailabilityStatus     string  `json:"-"`
+	QualityIsolated        *bool   `json:"-"`
 	ID                     string  `json:"id"`
 	SystemAccountName      *string `json:"-"`
 	ProviderCode           string  `json:"-"`
@@ -555,9 +589,11 @@ type aiHealthAccount struct {
 }
 
 type aiHealthAccountRow struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	ProviderCode string `json:"providerCode"`
+	AvailabilityStatus string `json:"availabilityStatus,omitempty"`
+	QualityIsolated    *bool  `json:"qualityIsolated,omitempty"`
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	ProviderCode       string `json:"providerCode"`
 	// CapabilityDomain 回显 accounts.capability_domain 六值（chat/embedding/
 	// rerank/video/audio/image），供健康页行内能力域标签；与 domain 筛选同源。
 	CapabilityDomain    string   `json:"capabilityDomain"`
@@ -578,6 +614,7 @@ type aiHealthAccountRow struct {
 }
 
 type aiHealthHourPoint struct {
+	Source   string `json:"source,omitempty"`
 	StatHour string `json:"statHour"`
 	Status   string `json:"status"`
 }
