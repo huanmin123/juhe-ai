@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { healthTime, modelHealthSummaryFromResponse, visibleHealthModels, type ModelHealthSummary } from './accountModelHealth'
+import { healthTime, modelHealthSummaryFromResponse, verificationResultMessage, visibleHealthModels, type ModelHealthSummary } from './accountModelHealth'
 
 const models: ModelHealthSummary['models'] = [
   { model: 'new', status: 'unverified', paths: [] },
@@ -11,6 +11,21 @@ const models: ModelHealthSummary['models'] = [
 ]
 
 describe('模型健康明细预览', () => {
+  it('任务上游成功但结果过期、取消或未知时，提示健康未更新', () => {
+    const task = {
+      status: 'success',
+      message: 'OpenAI Chat Completions 测试通过',
+      health: { model: 'demo', protocol: 'chat_completions', mode: 'chat_json', outcome: 'unknown', healthStatus: 'unchanged' }
+    } as const
+    expect(verificationResultMessage({ ...task, healthWriteback: 'skipped_stale' })).toContain('已过期，健康状态未更新')
+    expect(verificationResultMessage({ ...task, healthWriteback: 'skipped_canceled' })).toContain('已取消，健康状态未更新')
+    expect(verificationResultMessage(task)).not.toContain('测试通过')
+    expect(verificationResultMessage({ ...task, status: 'failed', message: '上游超时' })).toContain('上游超时，健康状态未更新')
+    expect(verificationResultMessage({
+      ...task, healthWriteback: 'applied', health: { ...task.health, outcome: 'success', healthStatus: 'normal' }
+    })).toBe(task.message)
+  })
+
   it('异常排在正常和未验证之前，同类按使用时间排序，不改变摘要顺序', () => {
     expect(visibleHealthModels(models, '', 'all').map(row => row.model))
       .toEqual(['demo-A', 'demo-B', 'custom', 'recent', 'old', 'new'])

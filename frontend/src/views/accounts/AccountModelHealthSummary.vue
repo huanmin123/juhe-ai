@@ -35,6 +35,8 @@ const open = ref(false)
 const loading = ref(false)
 const error = ref('')
 const detail = shallowRef<ModelHealthSummary>()
+const emit = defineEmits<{ (event: 'health-updated', account: AccountListItem): void }>()
+let requestId = 0
 
 const props = defineProps<{
   account: AccountListItem & {
@@ -55,7 +57,7 @@ const summary = computed(() => {
   }
   const counts = props.account.modelHealthSummary
   if (!counts || counts.total <= 0) return
-  return detail.value ?? { ...counts, models: [] }
+  return open.value && detail.value ? detail.value : { ...counts, models: [] }
 })
 
 const isMock = computed(() => import.meta.env.DEV && import.meta.env.MODE === 'chat-accounts-mock')
@@ -63,13 +65,16 @@ const scopeParams = computed(() => props.isManagementView
   ? accountOperationScopeParams(props.account)
   : undefined)
 
-watch(() => props.account.id, () => {
+watch([() => props.account.id, () => props.account.configRevision], () => {
+  requestId++
+  open.value = false
   detail.value = undefined
   error.value = ''
 })
 
 async function loadDetail() {
   if (isMock.value) return
+  const current = ++requestId
   loading.value = true
   error.value = ''
   try {
@@ -80,11 +85,17 @@ async function loadDetail() {
           ...scopeParams.value
         })
       : await api.myAccounts.modelHealth(props.account.id, { page: 1, pageSize: 200 })
+    if (current !== requestId) return
     detail.value = modelHealthSummaryFromResponse(response)
+    const counts = props.account.modelHealthSummary
+    const next = response.summary
+    if (counts && (counts.normal !== next.normal || counts.abnormal !== next.abnormal || counts.unverified !== next.unverified)) {
+      emit('health-updated', { ...props.account, modelHealthSummary: next })
+    }
   } catch (cause) {
-    error.value = extractApiErrorMessage(cause, '加载模型健康明细失败')
+    if (current === requestId) error.value = extractApiErrorMessage(cause, '加载模型健康明细失败')
   } finally {
-    loading.value = false
+    if (current === requestId) loading.value = false
   }
 }
 

@@ -28,7 +28,11 @@
             {{ tag.name }}
           </a-tag>
         </div>
-        <AccountModelHealthSummary :account="account" :is-management-view="isManagementView" />
+        <AccountModelHealthSummary
+          :account="account"
+          :is-management-view="isManagementView"
+          @health-updated="$emit('health-updated', $event)"
+        />
       </div>
     </div>
 
@@ -159,6 +163,7 @@ const emit = defineEmits<{
   (event: 'cancel-priority-edit', accountId: string): void
   (event: 'cancel-concurrency-edit', accountId: string): void
   (event: 'refresh-balance'): void
+  (event: 'health-updated', account: AccountListItem): void
   (event: 'start-priority-edit', accountId: string): void
   (event: 'start-concurrency-edit', accountId: string): void
   (event: 'test'): void

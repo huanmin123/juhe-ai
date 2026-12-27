@@ -1,5 +1,5 @@
 import { serverDateTimeTimestamp } from '@/shared/formatters'
-import type { AccountModelHealthResponse, AccountSupportedEndpointMode } from '@/types/domain'
+import type { AccountModelHealthResponse, AccountSupportedEndpointMode, AccountTestTask } from '@/types/domain'
 
 export const modelHealthLabels = {
   normal: '正常',
@@ -36,6 +36,18 @@ export interface ModelHealthRow {
 }
 
 export type ModelHealthSummary = Record<HealthGroup, number> & { models: ModelHealthRow[] }
+
+export function verificationResultMessage(task: Pick<AccountTestTask, 'health' | 'healthWriteback' | 'message' | 'status'>) {
+  if (task.healthWriteback === 'skipped_stale') return '验证结果已过期，健康状态未更新。请刷新账户后重试。'
+  if (task.healthWriteback === 'skipped_canceled') return '验证已取消，健康状态未更新。'
+  if (task.health?.outcome === 'unknown') {
+    const reason = task.health.error || (task.status === 'failed' ? task.message : undefined)
+    return reason ? `${reason}，健康状态未更新。` : '验证完成，但健康状态未更新，请稍后重试。'
+  }
+  return task.health?.error || task.message || (task.health?.outcome === 'success'
+    ? '验证成功，所选协议已标记为正常'
+    : '验证失败，健康状态未恢复')
+}
 
 /** 将服务端的当前事实投影成明细弹窗使用的轻量视图模型。 */
 export function modelHealthSummaryFromResponse(response: AccountModelHealthResponse): ModelHealthSummary {

@@ -27,7 +27,12 @@
   <AccountFamilyStatusTag v-else-if="columnKey === 'status' && isFamily" :account="account" />
   <template v-else-if="columnKey === 'status'">
     <AccountStatusTag :account="account" />
-    <AccountModelHealthSummary class="status-model-health" :account="account" :is-management-view="isManagementView" />
+    <AccountModelHealthSummary
+      class="status-model-health"
+      :account="account"
+      :is-management-view="isManagementView"
+      @health-updated="$emit('health-updated', $event)"
+    />
   </template>
   <template v-else-if="columnKey === 'proxy'">
     <!-- 父行按 canonical 共享配置展示代理池（设计 §6.1）；未绑定显示不使用。 -->
@@ -133,6 +138,7 @@ defineEmits<{
   (event: 'cancel-priority-edit', accountId: string): void
   (event: 'cancel-concurrency-edit', accountId: string): void
   (event: 'refresh-balance', accountId: string): void
+  (event: 'health-updated', account: AccountListItem): void
   (event: 'start-priority-edit', accountId: string): void
   (event: 'start-concurrency-edit', accountId: string): void
   (event: 'test', account: AccountListItem): void

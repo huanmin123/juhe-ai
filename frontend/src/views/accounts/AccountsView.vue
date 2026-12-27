@@ -242,6 +242,7 @@
       @menu-click="handleAccountMenuClickWithFamily"
       @mobile-load-more="loadMoreMobileAccounts"
       @mobile-refresh="refreshMobileAccounts"
+      @health-updated="updateLoadedAccount"
       @refresh-balance="refreshAccountBalance"
       @sort-change="handleAccountSortChange"
       @start-priority-edit="startPriorityEditor"

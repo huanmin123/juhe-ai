@@ -103,7 +103,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RightOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { formatDateTime } from '@/shared/formatters'
 import type { AccountListItem } from '@/types/domain'
@@ -133,7 +133,9 @@ const filter = ref<HealthGroup | 'all'>('all')
 const keyword = ref('')
 const expanded = ref('')
 const list = ref<HTMLElement>()
-const selected = shallowRef<ModelHealthRow>()
+// 验证结束后服务端会返回新的明细对象，按模型名读取当前路径，避免保留验证前的状态。
+const selectedModel = ref<string>()
+const selected = computed(() => props.summary.models.find(item => item.model === selectedModel.value))
 const rows = computed(() => visibleHealthModels(props.summary.models, keyword.value, filter.value))
 const now = ref(Date.now())
 const clock = window.setInterval(() => { now.value = Date.now() }, 60_000)
@@ -149,12 +151,12 @@ let scrollTop = 0
 function openVerification(item: ModelHealthRow, event: MouseEvent) {
   scrollTop = list.value?.scrollTop ?? 0
   trigger = event.currentTarget as HTMLButtonElement
-  selected.value = item
+  selectedModel.value = item.model
 }
 
 async function closeVerification() {
   if (selected.value && healthGroup(selected.value.status) !== 'abnormal') expanded.value = ''
-  selected.value = undefined
+  selectedModel.value = undefined
   now.value = Date.now()
   await nextTick()
   if (list.value) list.value.scrollTop = scrollTop

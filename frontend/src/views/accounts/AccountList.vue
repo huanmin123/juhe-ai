@@ -53,6 +53,7 @@
         @members="$emit('members', $event)"
         @menu-click="$emit('menu-click', $event, record)"
         @refresh-balance="$emit('refresh-balance', $event)"
+        @health-updated="$emit('health-updated', $event)"
         @start-priority-edit="$emit('start-priority-edit', $event)"
         @start-concurrency-edit="$emit('start-concurrency-edit', $event)"
         @test="$emit('test', $event)"
@@ -84,6 +85,7 @@
         @bind-group="$emit('bind-group', record)"
         @menu-click="$emit('menu-click', $event, record)"
         @refresh-balance="$emit('refresh-balance', record.id)"
+        @health-updated="$emit('health-updated', $event)"
         @start-priority-edit="$emit('start-priority-edit', $event)"
         @start-concurrency-edit="$emit('start-concurrency-edit', $event)"
         @test="$emit('test', record)"
@@ -146,6 +148,7 @@ defineEmits<{
   (event: 'mobile-load-more'): void
   (event: 'mobile-refresh'): void
   (event: 'refresh-balance', accountId: string): void
+  (event: 'health-updated', account: AccountListItem): void
   (event: 'sort-change', sorts: ResponsiveDataListSort[]): void
   (event: 'start-priority-edit', accountId: string): void
   (event: 'start-concurrency-edit', accountId: string): void

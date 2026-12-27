@@ -33,7 +33,7 @@ import { failedAccountTestResult } from './accountTestFlow'
 import { waitForAccountTestResult } from './accountTestTaskPolling'
 import { cancelAccountTestTask, fetchAccountTestTask } from './accountTestSessionClient'
 import { accountOperationScopeParams, type AccountScopeParams } from './accountOperationScope'
-import type { ModelHealthRow, ModelHealthSummary } from './accountModelHealth'
+import { verificationResultMessage, type ModelHealthRow, type ModelHealthSummary } from './accountModelHealth'
 import { verificationBlockedReason } from './mockModelRecovery'
 import { chatTestMock } from './accountChatDraftTest'
 import { modelVerificationTargets, verifyMockModel } from './mockModelVerification'
@@ -193,28 +193,22 @@ async function verifyRealModel(protocol: string, selectedMode: AccountSupportedE
       }
     }
   })
-  if (latest.health) return healthTaskResult(latest, selectedMode)
+  if (latest.health && (latest.status === 'success' || latest.status === 'failed' || latest.status === 'canceled')) {
+    return healthTaskResult(latest, selectedMode)
+  }
   return outcome
 }
 
 function healthTaskResult(task: AccountTestTask, selectedMode: AccountSupportedEndpointMode): AccountTestResult {
   const health = task.health
   const success = health?.outcome === 'success'
-  const message = health?.error
-    || task.message
-    || (success
-      ? '验证成功，所选协议已标记为正常'
-      : health?.outcome === 'unknown'
-        ? '验证完成，但健康状态未更新，请稍后重试'
-        : '验证失败，健康状态未恢复')
   return {
     accountId: props.account.id,
     accountName: props.account.name,
     providerCode: props.account.driverCode,
     success,
-    statusCode: success ? 200 : undefined,
     errorCode: health?.outcome === 'failure' ? 'health_verification_failed' : undefined,
-    message,
+    message: verificationResultMessage(task),
     model: props.item.model,
     testEndpointMode: selectedMode,
     durationMs: runObservedRunningAtMs === undefined ? undefined : Math.max(0, Date.now() - runObservedRunningAtMs)
