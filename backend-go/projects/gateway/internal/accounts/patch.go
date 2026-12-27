@@ -2080,6 +2080,18 @@ func (s *Store) patchBody(ctx context.Context, tx *sql.Tx, accountID string, inp
 	if affected, _ := exec.RowsAffected(); affected != 1 {
 		return nil, &RevisionConflictError{Message: RevisionConflictMessage}
 	}
+	// 与账户 CAS 同事务推进未变化路径。换 Key、地址或代理后连接身份
+	// 已变，旧行保留在旧版本，不能通过后续改名或改回映射重新生效。
+	if row.capabilityDomain == accountscore.CapabilityDomainChat && !row.authorizationID.Valid && !row.familyID.Valid &&
+		!apiKeyMembershipChanged && !baseURLChanged && !proxyChanged {
+		var checkSupports []accountscore.SupportedModelInput
+		if supportedModelsChanged || modelMappingsChanged {
+			checkSupports = patchFinalItems
+		}
+		if err := s.advanceUnchangedModelHealth(ctx, tx, row.id, row.configRevision, checkSupports, patchConnectionPlan); err != nil {
+			return nil, err
+		}
+	}
 	// 代理池粘性租约替换/删除（代理池设计 §6.1「账户 PATCH 改绑池」）：账户
 	// UPDATE 与租约写入同一事务。assign = 绑定/改绑池（reason=pool_reassigned，
 	// generation 取共享序列；健康全 dead 时 proxyLeaseMember 为空——绑定生效

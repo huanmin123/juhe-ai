@@ -170,3 +170,55 @@ func TestMMAC37EditKeepsExistingRestrictions(t *testing.T) {
 		})
 	}
 }
+
+func TestMMAC37PatchAdvancesOnlyUnchangedHealthPaths(t *testing.T) {
+	env, effects := newBug0162Env(t)
+	seedModelHealthTable(t, env)
+	adminID := env.login(t, "root", "root-pass", "super_admin")
+	env.seedProviderAndDefaultGroup(t, adminID)
+	const mapping = `"modelMappings":[{"sourceModel":"legacy-alias","sourceEndpointFamily":"chat_completions","targetSupportedModel":"%s","targetEndpointFamily":"chat_completions","enabled":true}]`
+	create := strings.TrimSuffix(createPayload("health-scope"), "}") +
+		`,"protocols":["chat_completions","responses"],"testProtocol":"chat_completions",` +
+		fmt.Sprintf(mapping, "gpt-4o-mini") + "}"
+	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", create)
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, payload["message"])
+	}
+	id := dataMap(t, payload)["id"].(string)
+	env.exec(t, `INSERT INTO account_model_health_states
+		(account_id, client_model, client_endpoint_family, final_upstream_model, upstream_endpoint_mode,
+		config_revision, status, last_outcome, updated_at) VALUES
+		(?, 'legacy-alias', 'chat_completions', 'gpt-4o-mini', 'chat_json', 1, 'isolated', 'failure', NOW()),
+		(?, 'gpt-4o-mini', 'chat_completions', 'gpt-4o-mini', 'chat_sse', 1, 'isolated', 'failure', NOW()),
+		(?, 'gpt-4o-mini', 'responses', 'gpt-4o-mini', 'responses_json', 1, 'normal', 'success', NOW()),
+		(?, 'gpt-4.1', 'chat_completions', 'gpt-4.1', 'chat_json', 1, 'normal', 'success', NOW())`, id, id, id, id)
+	for i, step := range []struct {
+		edit            string
+		count, isolated int
+	}{
+		{`"name":"renamed-health-scope"`, 4, 2},
+		{`"protocols":["chat_completions"]`, 3, 2},
+		{`"protocols":["chat_completions","responses"]`, 3, 2},
+		{fmt.Sprintf(mapping, "gpt-4.1"), 2, 1},
+		{fmt.Sprintf(mapping, "gpt-4o-mini"), 2, 1},
+		{`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]`, 1, 1},
+		{`"credentials":{"api_key":"sk-rotated-health-scope-1234567890"}`, 0, 0},
+		{`"name":"after-key-rotation"`, 0, 0},
+	} {
+		body := fmt.Sprintf(`{"expectedConfigRevision":%d,%s}`, i+1, step.edit)
+		code, payload := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id, body)
+		if code != http.StatusOK {
+			t.Fatalf("step %d edit: %d %v", i, code, payload["message"])
+		}
+		const count = "SELECT COUNT(*) FROM account_model_health_states WHERE account_id = ? AND config_revision = ?"
+		if got := env.count(t, count, id, i+2); got != step.count {
+			t.Fatalf("step %d current paths = %d, want %d", i, got, step.count)
+		}
+		if got := env.count(t, count+" AND status = 'isolated'", id, i+2); got != step.isolated {
+			t.Fatalf("step %d isolated paths = %d, want %d", i, got, step.isolated)
+		}
+	}
+	if len(effects.healthCheckDispatches) != 0 {
+		t.Fatal("saving unrelated or changed paths must not dispatch an account-wide health check")
+	}
+}
