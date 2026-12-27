@@ -1250,6 +1250,7 @@ func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID c
 	request.TriggerKind = TriggerKindScheduleNow
 	request.ScheduleID = snapshot.ScheduleID
 	request.QualityProtocol = snapshot.QualityProtocol
+	request.TargetRecovery = snapshot.TargetRecovery
 	request.SystemAccountID = snapshot.SystemAccountID
 	request.ActorSystemAccountID = snapshot.SystemAccountID
 	request.TargetType = "account"

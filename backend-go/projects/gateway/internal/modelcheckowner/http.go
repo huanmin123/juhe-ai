@@ -31,6 +31,7 @@ type RunService interface {
 }
 
 type RunRequest struct {
+	TargetRecovery                                                    bool   `json:"-"`
 	QualityProtocol                                                   string `json:"-"`
 	TargetType, TargetID, Model                                       string
 	SystemAccountID, ActorSystemAccountID                             string

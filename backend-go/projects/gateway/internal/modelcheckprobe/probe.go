@@ -384,7 +384,6 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 		}
 		return observer.onChunk(accumulated, response.StatusCode)
 	})
-	complete = readErr == nil
 	// 尝试耗时按完整响应读取结束时间记录，而不是只记录到响应头：慢上游在
 	// 已返回 200 响应头后仍可能长时间输出，若沿用 client.Do 返回时刻会把
 	// 本级预算的读取超时误记为几秒，导致 attempts[] 证据与真实预算不符。
@@ -468,6 +467,9 @@ func Execute(ctx context.Context, request Request, options Options) (Result, err
 		}
 		return result, nil
 	}
+	// A clean EOF alone is insufficient for streaming requests; only
+	// release early after protocol terminal validation and bounded reads.
+	complete = true
 	result.ObservedModel, result.Output, result.Usage, result.JSON, result.ErrorMessage = observedModel, output, usage, parsed, parseErrorMessage
 	result.Success = response.StatusCode == http.StatusOK && result.ErrorMessage == ""
 	if result.Success && settle != nil {

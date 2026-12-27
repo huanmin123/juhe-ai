@@ -210,7 +210,7 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 	if request.SourceDispatchRevision > 0 && request.SourceDispatchRevision != dispatchRevision {
 		return Target{}, errors.New("J3b Business source account dispatch revision is stale")
 	}
-	qualityRecovery := request.TriggerKind == string(SchedulerQualityRecovery)
+	qualityRecovery := request.TriggerKind == string(SchedulerQualityRecovery) && !request.TargetRecovery
 	// schedule_now（计划立即执行）承担"立即复测恢复"（D4）：必须能探测被
 	// 本计划处罚的账户（quality_isolate 的 quality_isolated、disable 的
 	// disabled），恢复类门禁（schedulable/冷却/可用时段）同步放行。

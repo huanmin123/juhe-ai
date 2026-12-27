@@ -530,7 +530,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	//                 OR (threshold_failure AND needs_confirmation AND confirmed))
 	// 次数阈值 <=0 按 1 处理（等价一次不达标即处罚）。超时处罚开关退役：
 	// unavailable 一律不处罚（设计 §4.6，AC-07）。
-	needsConfirmation := triggerKind == "scheduled" || triggerKind == TriggerKindScheduleNow
+	needsConfirmation := !request.TargetRecovery && (triggerKind == "scheduled" || triggerKind == TriggerKindScheduleNow)
 	penaltyFailureThreshold := request.PenaltyFailureThreshold
 	if penaltyFailureThreshold < 1 {
 		penaltyFailureThreshold = 1
@@ -544,7 +544,7 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	// not create a second enforcement generation when the recovery probe fails.
 	// enforcementAllowed 以 triggered 计算（设计 §3.2）：未验证与待确认的不
 	// 达标都不再放行处罚。
-	enforcementAllowed := manualEnforcementEligible && triggered && triggerKind != "quality_recovery"
+	enforcementAllowed := manualEnforcementEligible && triggered && triggerKind != "quality_recovery" && !request.TargetRecovery
 	// 有效达标（计数清零条件，与恢复门槛同式，设计 §3.2）：完整可用综合分
 	// 达标且等级不是 unavailable/suspicious 且无独立硬失败。
 	recoveryOK := status == RunCompleted && verified && !qualityUnavailable && level != "suspicious" && !hardQualityFailure && scoreAvailable && scoreComplete && score >= request.Threshold

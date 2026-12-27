@@ -287,6 +287,10 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	request.TriggerKind = string(task.Kind)
 	request.ScheduleID = payload.ScheduleID
 	request.QualityProtocol = payload.QualityProtocol
+	request.TargetRecovery = payload.TargetRecovery
+	if payload.TargetRecovery {
+		request.TriggerKind = string(SchedulerQualityRecovery)
+	}
 	request.SystemAccountID = payload.SystemAccountID
 	request.ActorSystemAccountID = payload.ActorSystemAccountID
 	request.TargetType = payload.TargetType

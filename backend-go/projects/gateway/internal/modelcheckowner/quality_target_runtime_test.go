@@ -86,6 +86,9 @@ func TestModelQualityTargetRunsAgainstSimulatedUpstream(t *testing.T) {
 	if v := run(); !v.Enforced {
 		t.Fatalf("confirmed failure: %+v", v)
 	}
+	if v := run(); !v.Enforced || v.ConsecutiveFailures != 0 {
+		t.Fatalf("failed recheck must retain a single isolation generation: %+v", v)
+	}
 	passed.Store(true)
 	if v := run(); v.Enforced || v.ConsecutiveFailures != 0 {
 		t.Fatalf("recovery: %+v", v)
