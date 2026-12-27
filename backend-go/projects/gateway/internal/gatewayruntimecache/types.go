@@ -303,6 +303,7 @@ type OpenAIAccountSecret struct {
 	ConfigRevision                   *int64  `json:"configRevision,omitempty"`
 	DispatchRevision                 *int64  `json:"dispatchRevision,omitempty"`
 	SourceDispatchRevision           *int64  `json:"sourceDispatchRevision,omitempty"`
+	SourceConfigRevision             *int64  `json:"sourceConfigRevision,omitempty"`
 	ProviderProtocolProfileID        string  `json:"providerProtocolProfileId"`
 	ProtocolCode                     string  `json:"protocolCode"`
 	ProtocolVersion                  string  `json:"protocolVersion"`

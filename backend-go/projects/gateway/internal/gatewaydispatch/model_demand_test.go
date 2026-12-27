@@ -17,12 +17,12 @@ type busyDemandFixture struct {
 
 func TestModelDemandUsesSourceRevisionOnlyForSharedModelAdmission(t *testing.T) {
 	local, source, config := int64(2), int64(19), int64(7)
-	id := "physical"
-	a := AccountCandidate{ID: "authorized", ConfigRevision: &config, DispatchRevision: &local, SourceDispatchRevision: &source, CredentialSourceAccountID: &id}
+	id, auth, sourceConfig := "physical", "auth", int64(13)
+	a := AccountCandidate{ID: "authorized", ConfigRevision: &config, DispatchRevision: &local, SourceDispatchRevision: &source, CredentialSourceAccountID: &id, AccountAuthorizationID: &auth, SourceConfigRevision: &sourceConfig}
 	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
 	route := ResolveGatewayKeyModelAttemptCapability(req, a)
 	if route == nil || route.ConfigRevision != config || route.Capability.DispatchRevision != source ||
-		route.Capability.CredentialSourceAccountID != id || *a.DispatchRevision != local {
+		route.Capability.CredentialSourceAccountID != id || *a.DispatchRevision != local || route.SourceConfigRevision != sourceConfig || route.AuthorizationID != auth {
 		t.Fatalf("local and physical fences were mixed: %+v", route)
 	}
 	a.CredentialSourceAccountID = nil

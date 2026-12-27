@@ -5,6 +5,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest"
 )
 
 // chainModelHealthObserver adapts gateway attempt terminal outcomes to the
@@ -28,6 +29,10 @@ func (o chainModelHealthObserver) ObserveModelHealth(ctx context.Context, route 
 	}
 	input := accounts.BusinessModelHealthObservation{
 		AccountID:              route.AccountID,
+		SourceAccountID:        route.Capability.CredentialSourceAccountID,
+		SourceDispatchRevision: route.Capability.DispatchRevision,
+		SourceConfigRevision:   route.SourceConfigRevision,
+		AuthorizationID:        route.AuthorizationID,
 		ClientModel:            route.Capability.ClientModel,
 		ClientEndpointFamily:   route.Capability.ClientEndpointFamily,
 		FinalUpstreamModel:     route.Capability.FinalUpstreamModel,
@@ -35,7 +40,10 @@ func (o chainModelHealthObserver) ObserveModelHealth(ctx context.Context, route 
 		ExpectedConfigRevision: route.ConfigRevision,
 		Outcome:                string(outcome),
 	}
-	_, err := o.store.WriteBusinessModelHealth(ctx, input)
+	result, err := o.store.WriteBusinessModelHealth(ctx, input)
+	if err == nil && result == accounttest.HealthWritebackSkippedStale {
+		return gatewayaccounteffects.ErrStaleModelHealthObservation
+	}
 	return err
 }
 

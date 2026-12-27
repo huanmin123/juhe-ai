@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -54,7 +55,9 @@ type GatewayKeyModelCapability struct {
 	// for this request. It is kept outside CapabilityKey so the Redis hash
 	// contract stays unchanged while current model-health writeback can fence
 	// late terminal observations.
-	ConfigRevision int64
+	ConfigRevision       int64
+	SourceConfigRevision int64
+	AuthorizationID      string
 	// Only the trusted current-path reader can lift the first-use limit.
 	VerifiedAtMs int64
 	// BackgroundProbeDisabled 只影响探针派生的屏蔽和恢复，不参与能力标识。
@@ -107,6 +110,10 @@ type PrepareGatewayKeyModelAttemptInput struct {
 type ModelHealthObserver interface {
 	ObserveModelHealth(ctx context.Context, route GatewayKeyModelCapability, outcome KeyModelOutcome) error
 }
+
+// ErrStaleModelHealthObservation means the owner rejected the observation
+// under its revision/authorization fence. Do not publish it separately in Redis.
+var ErrStaleModelHealthObservation = errors.New("model health observation no longer current")
 
 // PrepareGatewayKeyModelAttempt mirrors prepareGatewayKeyModelAttempt. Both
 // runtime modes use the same state-machine contract; the store selection is
@@ -359,9 +366,18 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 	if a.observeBusinessHealth && a.healthObserver != nil &&
 		(outcome == KeyModelOutcomeCompleteSuccess || outcome == KeyModelOutcomeUpstreamNotComplete) {
 		if err := a.healthObserver.ObserveModelHealth(ctx, a.route, outcome); err != nil {
+			if errors.Is(err, ErrStaleModelHealthObservation) {
+				a.releaseSafely(ctx, KeyModelOutcomeUnknown)
+				return nil
+			}
 			a.mu.Lock()
 			a.logger.Warn(a.failureLogFields("business_model_health_write_failed", err, outcome), "真实业务模型健康写回失败")
 			a.mu.Unlock()
+			if a.route.AccountID != a.route.Capability.CredentialSourceAccountID {
+				// An unavailable authority cannot vouch for the grant.
+				a.releaseSafely(ctx, KeyModelOutcomeUnknown)
+				return nil
+			}
 		}
 	}
 	// D-149: a complete success establishes source-level first-use evidence.

@@ -93,7 +93,7 @@ func (l *v1DispatchLoop) bindModelDemand(coord *gatewaydispatch.RequestCoordinat
 		}
 		r.model, r.family = c.ClientModel, c.ClientEndpointFamily
 		r.paths[a.ID] = demandPath{candidate: modeldemand.Candidate{AccountID: a.ID, SourceID: c.CredentialSourceAccountID,
-			ConfigRevision: route.ConfigRevision, DispatchRevision: c.DispatchRevision, UpstreamModel: c.FinalUpstreamModel, Mode: c.UpstreamEndpointMode},
+			ConfigRevision: route.ConfigRevision, SourceConfigRevision: route.SourceConfigRevision, DispatchRevision: c.DispatchRevision, UpstreamModel: c.FinalUpstreamModel, Mode: c.UpstreamEndpointMode},
 			group: group, disabled: route.BackgroundProbeDisabled}
 	}
 	if len(r.paths) > 0 {
