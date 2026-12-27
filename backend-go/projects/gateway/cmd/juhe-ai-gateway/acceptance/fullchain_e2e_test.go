@@ -113,12 +113,14 @@ type fullchainMockUpstream struct {
 	mock   *platformmock.Server
 	client *http.Client
 
-	mu            sync.Mutex
-	queues        map[string][]platformmock.Scenario // 每上游 key 的场景队列（只对协议 POST 消费）
-	defaults      map[string]platformmock.Scenario   // 每上游 key 的兜底场景
-	globalDefault platformmock.Scenario
-	calls         []fullchainUpstreamCall
-	holdWaiters   map[string]chan struct{} // key → 放行信号（hold 场景一次性）
+	mu                 sync.Mutex
+	queues             map[string][]platformmock.Scenario // 每上游 key 的场景队列（只对协议 POST 消费）
+	defaults           map[string]platformmock.Scenario   // 每上游 key 的兜底场景
+	globalDefault      platformmock.Scenario
+	challengeScenarios map[string]platformmock.Scenario
+	challenges         []fullchainUpstreamCall
+	calls              []fullchainUpstreamCall
+	holdWaiters        map[string]chan struct{} // key → 放行信号（hold 场景一次性）
 
 	responseHeaderOverrides map[string]string // 代理响应头注入（FINDING canary）
 	injectedHeaderCalls     int               // 注入生效过的响应计数
@@ -168,6 +170,8 @@ func (m *fullchainMockUpstream) reset() {
 	m.defaults = map[string]platformmock.Scenario{}
 	m.globalDefault = platformmock.ScenarioChatOK
 	m.calls = nil
+	m.challenges = nil
+	m.challengeScenarios = nil
 	m.holdWaiters = map[string]chan struct{}{}
 }
 
@@ -218,6 +222,14 @@ func (m *fullchainMockUpstream) clearKey(key string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.queues, key)
+	delete(m.challengeScenarios, key)
+	keptChallenges := m.challenges[:0]
+	for _, call := range m.challenges {
+		if call.Key != key {
+			keptChallenges = append(keptChallenges, call)
+		}
+	}
+	m.challenges = keptChallenges
 	delete(m.defaults, key)
 	delete(m.holdWaiters, key)
 	kept := m.calls[:0]
@@ -442,6 +454,28 @@ func fullchainMediaScriptable(method, path string) bool {
 	return false
 }
 
+// 验证流量与业务脚本、业务计数相互独立。
+func (m *fullchainMockUpstream) setChallenge(key string, scenario platformmock.Scenario) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.challengeScenarios == nil {
+		m.challengeScenarios = make(map[string]platformmock.Scenario)
+	}
+	m.challengeScenarios[key] = scenario
+}
+
+func (m *fullchainMockUpstream) challengeCount(key, model string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, call := range m.challenges {
+		if call.Key == key && (model == "" || call.Model == model) {
+			n++
+		}
+	}
+	return n
+}
+
 func (m *fullchainMockUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	// 上游 key 身份按协议头提取：openai 族走 Authorization Bearer；gemini
 	// 账户（M3 veo）走 X-Goog-Api-Key（网关任务面/创建链沿 gemini 认权分支）；
@@ -469,6 +503,20 @@ func (m *fullchainMockUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	// 打成 temporary_unavailable，全链路业务请求随之 503。这里按探针协议回
 	// 答，不消耗场景队列（探针模型不在 scriptable 判定内）。
 	if answer, ok := fullchainProbeChallengeAnswer(raw, parsed.Model); ok {
+		m.mu.Lock()
+		scenario := m.challengeScenarios[key]
+		m.challenges = append(m.challenges, fullchainUpstreamCall{Key: key, Model: parsed.Model, Path: r.URL.Path, Scenario: scenario, At: time.Now()})
+		m.mu.Unlock()
+		switch scenario {
+		case fullchainHoldScenario:
+			if !m.waitForRelease(r, key) {
+				return
+			}
+		case "", platformmock.ScenarioChatOK:
+		default:
+			m.proxy(w, r, scenario)
+			return
+		}
 		fullchainWriteProbeChallengeResponse(w, r.URL.Path, parsed.Stream, answer)
 		return
 	}
@@ -476,16 +524,8 @@ func (m *fullchainMockUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	scenario := m.nextScenario(key, scriptable)
 	m.record(key, r.Method, r.URL.Path, parsed.Model, authorization, r.Header.Get("X-Api-Key"), r.Header.Get("X-Api-Resource-Id"), r.Header.Get("X-Api-Request-Id"), string(raw), scenario)
 	if scenario == fullchainHoldScenario {
-		m.mu.Lock()
-		waiter, ok := m.holdWaiters[key]
-		if !ok {
-			waiter = make(chan struct{})
-			m.holdWaiters[key] = waiter
-		}
-		m.mu.Unlock()
-		select {
-		case <-waiter:
-		case <-time.After(45 * time.Second):
+		if !m.waitForRelease(r, key) {
+			return
 		}
 		_, _ = w.Write([]byte(`{"id":"chatcmpl-hold-ok","object":"chat.completion","model":"gpt-mock","choices":[{"index":0,"message":{"role":"assistant","content":"MOCK-OK reply"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
 		return
@@ -507,6 +547,24 @@ func (m *fullchainMockUpstream) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.proxy(w, r, scenario)
+}
+
+func (m *fullchainMockUpstream) waitForRelease(r *http.Request, key string) bool {
+	m.mu.Lock()
+	waiter, ok := m.holdWaiters[key]
+	if !ok {
+		waiter = make(chan struct{})
+		m.holdWaiters[key] = waiter
+	}
+	m.mu.Unlock()
+	select {
+	case <-waiter:
+	case <-r.Context().Done():
+		return false
+	case <-time.After(45 * time.Second):
+		return false
+	}
+	return true
 }
 
 // fullchainProbeChallengeAnswer 解析 exactkeyprobe 的文本挑战
