@@ -107,7 +107,9 @@ func (r *Runner) runPath(ctx context.Context, s State, leaseID string, req pathR
 		return Unknown, false, err
 	}
 	if len(inputs) != 1 {
-		return Deferred, false, nil
+		// 删除、解绑或协议下线可能永久没有输入。沿用有界 unknown 收尾，
+		// 不能像业务占满容量一样每轮重新排队，更不能因此解除 PG 隔离。
+		return Unknown, false, nil
 	}
 	in := inputs[0]
 	if in.AccountID != s.CredentialSourceAccountID || in.DispatchRevision != s.DispatchRevision || req.revision != 0 && req.revision != in.ConfigRevision {

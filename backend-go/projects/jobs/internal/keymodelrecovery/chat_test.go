@@ -1,11 +1,43 @@
 package keymodelrecovery
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 )
+
+type missingRecoveryPath struct{}
+
+func (missingRecoveryPath) LoadRecoveryAccount(context.Context, string, string, string, string) ([]exactkeyprobe.Input, error) {
+	return nil, nil
+}
+
+func TestPathRecoveryMissingInputStopsWithoutOutbound(t *testing.T) {
+	r := &Runner{chat: &chatRecovery{loader: missingRecoveryPath{}}}
+	state := woOpenState(t, "retired")
+	now := state.RetryAt
+	for i := 0; i < UnknownAttemptsBeforeClose; i++ {
+		leased, status := Acquire(state, state.Generation, state.DispatchRevision, "owner", now)
+		if status != Applied {
+			t.Fatalf("acquire %d: %v", i, status)
+		}
+		out, attempted, err := r.runPath(t.Context(), leased, "owner", pathRequest{})
+		if err != nil || out != Unknown || attempted {
+			t.Fatalf("missing input: %s %v %v", out, attempted, err)
+		}
+		state, status = Settle(leased, RecoveryResult{Generation: leased.Generation, DispatchRevision: leased.DispatchRevision, LeaseID: "owner", Outcome: out, ObservedAt: now})
+		if status != Applied {
+			t.Fatalf("settle %d: %v", i, status)
+		}
+		now = state.RetryAt
+	}
+	if state.Phase != Closed || !state.RetryAt.IsZero() || state.ClosedReason != ClosedReasonCapabilityNotFound {
+		t.Fatalf("missing path not retired: %+v", state)
+	}
+}
 
 func TestPathRecoveryFences(t *testing.T) {
 	db := pgtestkit.New(t)
