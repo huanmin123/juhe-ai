@@ -185,6 +185,7 @@ type RequestCoordinationContext struct {
 	RouteCoordinationBudget  *gatewayrouting.RouteCoordinationBudget
 	RequestAttemptTracker    *gatewayrouting.GatewayRequestAttemptTracker
 	ForegroundBusy           *ForegroundBusyWindow
+	ModelDemand              ModelDemandObserver
 	SameAccountRetry         *SameAccountRetry
 	AccountLockRetryLease    *AccountLockRetryLease
 	// FamilyLockFamilyID / FamilyLockAccountID 是请求级族级锁死边界（父子账户

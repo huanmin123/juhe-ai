@@ -751,6 +751,7 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 						// 时 memory store 的 recoveryTargets 恒空，恢复 runner
 						// Sweep 时 GetRecoveryTarget 返回 nil 直接跳过（空转）。
 						RecoveryTarget:        gatewayKeyModelRecoveryTarget(route, usageContext),
+						ModelHealthObserver:   in.coordination.ModelDemand,
 						ObserveBusinessHealth: usageContext.TrafficSource == "gateway",
 					})
 					if prepErr != nil {
@@ -762,6 +763,10 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 						return attemptLoopExhausted, attemptStopCandidateSkip, nil
 					}
 					preparation = prepared
+					if demand := in.coordination.ModelDemand; demand != nil && !route.BackgroundProbeDisabled &&
+						(prepared.Status == gatewayaccounteffects.AttemptPreparationBlocked || prepared.Status == gatewayaccounteffects.AttemptPreparationBusy) {
+						demand.ObserveAdmission(ctx, *route, prepared.Status, in.foregroundBusy != nil)
+					}
 					if prepared.Status == gatewayaccounteffects.AttemptPreparationBusy && e.deferForegroundBusy(ctx, &c, *route, prepared) {
 						// 与其他预备期退出共用 RPM 冲正、槽位释放、最终锁门和电路结算。
 						*in.lastAttempt = keyModelUnavailableAttempt(c.account, string(prepared.Status))
@@ -813,6 +818,7 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 								AttemptID:             "keymodel:" + usageContext.TraceID + ":" + int64ToString(int64(attemptIndex)) + ":" + int64ToString(int64(*in.auditAttemptIndex+1)) + ":" + uuid4String(),
 								FailureBudget:         in.keyModelFailureBudget,
 								RecoveryTarget:        gatewayKeyModelRecoveryTarget(route, usageContext),
+								ModelHealthObserver:   in.coordination.ModelDemand,
 								ObserveBusinessHealth: usageContext.TrafficSource == "gateway",
 							})
 							if rePrepErr != nil {

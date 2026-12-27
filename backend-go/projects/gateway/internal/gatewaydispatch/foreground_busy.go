@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"math/rand/v2"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
@@ -47,6 +48,27 @@ func (s *foregroundSuppressionRound) clip(delayMs int64) int64 {
 
 type foregroundPeeker interface {
 	PeekForeground(context.Context, gatewayaccounteffects.GatewayKeyModelCapability) (gatewayaccounteffects.KeyModelForegroundDecision, error)
+}
+
+// ModelDemandObserver 只附着在真实业务轮次，沿用当前路径读写，不改变首批准入。
+type ModelDemandObserver interface {
+	gatewayaccounteffects.ModelHealthObserver
+	BusinessPathHealth(context.Context, gatewayaccounteffects.GatewayKeyModelCapability) (bool, int64, error)
+	ObserveAdmission(context.Context, gatewayaccounteffects.GatewayKeyModelCapability, gatewayaccounteffects.AttemptPreparationStatus, bool)
+}
+
+// ModelWaitUntil 与首批候选共用一次等待上限，跨组和重入均不可续期。
+func (w *ForegroundBusyWindow) ModelWaitUntil(now time.Time, remainingMs int64) time.Time {
+	if remainingMs <= 0 {
+		return time.Time{}
+	}
+	if w.deadlineMs == 0 {
+		w.deadlineMs = now.UnixMilli() + keyModelForegroundQueueWaitMs
+	}
+	if now.UnixMilli() >= w.deadlineMs {
+		return time.Time{}
+	}
+	return time.UnixMilli(now.UnixMilli() + min(remainingMs, w.deadlineMs-now.UnixMilli()))
 }
 
 func (e *Engine) foregroundWindow(args *FetchFirstAvailableUpstreamArgs, lane string) *ForegroundBusyWindow {
@@ -189,6 +211,19 @@ func (w *ForegroundBusyWindow) wait(signal context.Context, args *FetchFirstAvai
 		}
 		w.cursor = index + 1
 		status, err := store.PeekForeground(signal, w.pending[account.ID])
+		// 轻探测可以在原四个首批许可仍被占用时完成。仅对仍暂忙的单条
+		// 路径按原节奏复核，不扫候选池。实际派发仍重新取槽并检查版本。
+		if demand := args.RequestCoordination.ModelDemand; err == nil && status == gatewayaccounteffects.ForegroundBusy && demand != nil {
+			blocked, verified, readErr := demand.BusinessPathHealth(signal, w.pending[account.ID])
+			switch {
+			case readErr != nil:
+				err = readErr
+			case blocked:
+				status = gatewayaccounteffects.ForegroundBlocked
+			case verified > 0:
+				status = gatewayaccounteffects.ForegroundAdmitted
+			}
+		}
 		if err != nil {
 			if abort := throwIfRequestAborted(signal); abort != nil {
 				return "", abort
