@@ -8,15 +8,14 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 )
 
-// TestRev52MetadataGolden 钉住 revision 52 步骤元数据与 contracts 序号空间
-// 同步：rev52 注册步进要求 SchemaRevision 同批提升到 52（升级兼容与迁移账本
-// 设计 §6.4 同一序号空间）。
+// TestRev52MetadataGolden 固定历史步骤 52 的元数据。后续迁移可以提高
+// SchemaRevision，但二进制认识的最高版本不能低于已注册步骤（账本 §6.4）。
 func TestRev52MetadataGolden(t *testing.T) {
 	if Revision52 != 52 {
 		t.Fatalf("Revision52 = %d, want 52", Revision52)
 	}
-	if Revision52 != contracts.SchemaRevision {
-		t.Fatalf("Revision52 = %d, contracts.SchemaRevision = %d（同一序号空间，注册新步骤必须同批提升）",
+	if Revision52 > contracts.SchemaRevision {
+		t.Fatalf("revision %d 超出二进制支持的最高版本 %d",
 			Revision52, contracts.SchemaRevision)
 	}
 	if StepID52 != "proxy-pool-health-retirement" {
