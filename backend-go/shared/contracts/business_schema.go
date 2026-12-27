@@ -173,6 +173,18 @@ type BusinessForeignKeySpec struct {
 const BusinessSchemaVersion = "business-postgres-gateway-v39"
 
 var BusinessSchema = map[string]BusinessTableSpec{
+	"account_model_health_states": {
+		Columns: []string{
+			"account_id", "client_model", "client_endpoint_family", "final_upstream_model", "upstream_endpoint_mode",
+			"config_revision", "status", "last_outcome", "last_checked_at", "last_success_at", "last_failure_at",
+			"retry_eligible_at", "reason_code", "reason", "updated_at",
+		},
+		PrimaryKey: []string{"account_id", "client_model", "client_endpoint_family", "final_upstream_model", "upstream_endpoint_mode"},
+	},
+	"account_test_tasks": {
+		Columns:    []string{"id", "account_id", "purpose", "config_revision", "health_writeback"},
+		PrimaryKey: []string{"id"},
+	},
 	"system_accounts":              {Columns: []string{"id", "username", "display_name", "status", "role", "must_change_password", "password_hash", "expedited_account_limit", "last_login_at", "deleted_at", "updated_at"}, Indexes: []string{"idx_system_accounts_username_active_unique_lower", "idx_system_accounts_display_name_unique_lower"}, IndexDefinitions: []BusinessIndexDefinition{{Name: "idx_system_accounts_username_active_unique_lower", Columns: []string{"lower(username)"}, Unique: true, Predicate: "deleted_at IS NULL"}, {Name: "idx_system_accounts_display_name_unique_lower", Columns: []string{"lower(display_name)"}, Unique: true}}},
 	"system_sessions":              {Columns: []string{"id", "system_account_id", "token_hash", "expires_at", "created_at", "last_seen_at"}, UniqueConstraints: [][]string{{"token_hash"}}, Indexes: []string{"idx_system_sessions_expires_at"}, ForeignKeys: []BusinessForeignKeySpec{{Columns: []string{"system_account_id"}, RefTable: "system_accounts", RefColumns: []string{"id"}, OnDelete: "CASCADE"}}},
 	"system_settings":              {Columns: []string{"system_account_id", "key", "value_json", "updated_at"}, PrimaryKey: []string{"system_account_id", "key"}, ForeignKeys: []BusinessForeignKeySpec{{Columns: []string{"system_account_id"}, RefTable: "system_accounts", RefColumns: []string{"id"}, OnDelete: "CASCADE"}}},

@@ -326,6 +326,36 @@ func TestW11ECheckBusinessPostgresSchemaAcceptsContractShape(t *testing.T) {
 	}
 }
 
+func TestModelHealthBusinessSchemaGate(t *testing.T) {
+	db := w11eOpenCoverDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), w11ePgBudget)
+	defer cancel()
+	const schema = "w11e_model_health"
+	w11eRecreateSchema(t, db, schema, w11eNewPlan())
+	if err := CheckBusinessPostgresSchema(ctx, db, schema); err != nil {
+		t.Fatal(err)
+	}
+	missingTaskColumn, missingPathKey, missingHealthTable := w11eNewPlan(), w11eNewPlan(), w11eNewPlan()
+	missingTaskColumn.missingColumn["account_test_tasks"] = "health_writeback"
+	missingPathKey.skipPK["account_model_health_states"] = true
+	missingHealthTable.skipTable["account_model_health_states"] = true
+	for _, tc := range []struct {
+		plan w11eSchemaPlan
+		want string
+	}{
+		{missingTaskColumn, "missing column account_test_tasks.health_writeback"},
+		{missingPathKey, "missing primary key account_model_health_states"},
+		{missingHealthTable, "missing table account_model_health_states"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			w11eRecreateSchema(t, db, schema, tc.plan)
+			if err := CheckBusinessPostgresSchema(ctx, db, schema); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestW11ECheckBusinessPostgresSchemaRejectsDrifts(t *testing.T) {
 	db := w11eOpenCoverDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), w11ePgBudget)

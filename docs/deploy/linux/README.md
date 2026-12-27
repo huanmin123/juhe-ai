@@ -141,6 +141,8 @@ systemctl start juhe-ai-gateway juhe-ai-jobs
 
 ## 7. 升级门禁与回滚
 
+直跑含多模型健康状态的版本时，同样要在启动前完成 maintenance 的 revision 54 `account-model-health-state`。检查升级报告及业务库结构，缺表、缺路径主键或缺少验证任务字段时先修复升级，不在 Gateway 中补建。
+
 直跑不经过 `deploy.sh` 的定向备份分支，手工核对目标时也必须先确认 `print-destructive-targets` 成功。
 
 直跑环境的主探测确认协议也要求 gateway 与 jobs 同批切换。先停止旧 gateway 的新请求，确认新版 jobs 已能消费新旧两种格式，再开放新版 gateway 流量。回滚时先停止新版 gateway 投递，保留新版 jobs，确认 `account_health_probe_request_outbox.source_fence` 中含 `key_model_fence` 的待处理行已排空后再切回旧版本。无需新增表列。见[主探测确认约定](../../functions/AI账户主探测与Key模型短屏蔽修复设计.md)。

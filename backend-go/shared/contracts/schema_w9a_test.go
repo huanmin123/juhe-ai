@@ -75,7 +75,7 @@ func TestW9ABusinessSchemaContract(t *testing.T) {
 // TestW9ABusinessSchemaFrozenEntries freezes the contract version and a
 // set of load-bearing table entries that Gateway owners depend on.
 func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
-	if BusinessSchemaVersion != "business-postgres-gateway-v38" {
+	if BusinessSchemaVersion != "business-postgres-gateway-v39" {
 		t.Fatalf("schema version drifted: %q", BusinessSchemaVersion)
 	}
 	for _, table := range []string{
@@ -84,10 +84,24 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 		"account_entry_mappings", "account_supported_models", "announcements",
 		"account_circuit_incidents", "account_circuit_outbox",
 		"proxy_profiles", "proxy_pools", "proxy_pool_members", "account_proxy_leases",
-		"account_families",
+		"account_families", "account_model_health_states", "account_test_tasks",
 	} {
 		if _, ok := BusinessSchema[table]; !ok {
 			t.Fatalf("required table %s missing from contract", table)
+		}
+	}
+	health := BusinessSchema["account_model_health_states"]
+	if !slices.Equal(health.PrimaryKey, []string{"account_id", "client_model", "client_endpoint_family", "final_upstream_model", "upstream_endpoint_mode"}) {
+		t.Fatalf("model health path key drifted: %v", health.PrimaryKey)
+	}
+	for name, columns := range map[string][]string{
+		"account_model_health_states": {"config_revision", "status", "last_outcome", "last_checked_at", "last_success_at", "last_failure_at", "retry_eligible_at", "reason_code", "reason", "updated_at"},
+		"account_test_tasks":          {"purpose", "config_revision", "health_writeback"},
+	} {
+		for _, column := range columns {
+			if !slices.Contains(BusinessSchema[name].Columns, column) {
+				t.Fatalf("missing column %s.%s", name, column)
+			}
 		}
 	}
 	for _, retired := range []string{

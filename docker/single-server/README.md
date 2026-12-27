@@ -85,6 +85,8 @@ docker/single-server/
 
 ### 按待执行步骤核对升级条件
 
+含 revision 54 的镜像启动前先完成 `account-model-health-state` 加法迁移。使用现有 `upgrade` 流程，检查当前路径状态表及验证任务三列就绪。该步骤不需要新增环境变量，不删除存量列。已发布旧版的版本说明不代表新镜像可跳过此步。
+
 - **当前发布 v1.7.0（网关请求观测与存储访问优化）** 预演应无待执行步骤，使用 `deploy.sh all`。
 - 审计正文上限缺行时使用默认值，无需重新播种。保留原部署级开关，采集开启时应核对管理页的有效采样率。
 
@@ -279,7 +281,7 @@ docker compose run --rm maintenance seed-menu-visibility --backup-confirmed --ds
 - `JUHE_AI_AUDIT_LOG_ENABLED`：部署级审计开关，默认 `true`；显式 `false` 停写全部审计（成功 / 失败 / attempts / payload / 热搜索），审计读接口不挂载（404）并在管理端隐藏审计菜单，retention 仍按保留期清理存量；非法值启动失败。单机生产通常保持默认 `true`；集群无共享 `data/` 时必须设为 `false`（原因见 `docker/cluster/README.md` §1.1）。
 - AI 健康监控只读 `account_health_hourly` 条带。`juhe_jobs.account_health_outcomes` 仅供 jobs 写入、诊断及 35 天保留清理。
 - 管理页[日志与审计](../../docs/functions/日志与审计设置设计.md)设置普通成功写入采样率（缺省 1）、单段正文上限（成功 512 KiB、问题 2 MiB，可下调）和保留期。开启采集时首读设置失败会阻止网关启动，检查审计业务库连接与配置。后台每 60 秒刷新，失败保留上次有效值。升级前核对存量采样率，未命中的普通成功在热窗内也无正文。关闭状态不会因升级自动恢复。
-- `JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE` 已删除。成功热窗、成功和问题保留天数缺行时回落启动配置，默认 1 小时、3 天、7 天。零天模式只能在管理页与零采样率配对保存。`JUHE_AI_AUDIT_LOG_HOT_SEARCH_DIRECTORY` 未设置时，搜索读写都使用审计 blob 目录同级的 `search-hot`。
+- 成功热窗、成功和问题保留天数缺行时回落启动配置，默认 1 小时、3 天、7 天。零天模式只能在管理页与零采样率配对保存。`JUHE_AI_AUDIT_LOG_HOT_SEARCH_DIRECTORY` 未设置时，搜索读写都使用审计 blob 目录同级的 `search-hot`。
 - `--apply-j3a-proxy-latency-postgres` / `--apply-j3b-model-check-postgres` / `--apply-account-balance-postgres` / `--postgres-schema-snapshot` 全部改读 `--dsn`；`JUHE_AI_MAINTENANCE_*_POSTGRES_URL` 与 `JUHE_AI_SCHEMA_SNAPSHOT_POSTGRES_URL` 已删除。
 - `JUHE_AI_OWNER_LEASE_ACQUIRE_WAIT`（compose 为 gateway 显式配 `45s`，BUG-0228）：F3 audit 与 F4 operation-log 两个启动获取点共用的 owner 租约有界等待——被前任进程持有时按 1s 间隔重试到 deadline，超时仍维持 fail-fast 原文案退出（不静默排队活 owner 并存场景）。作用：发布 recreate 窗口旧容器被 SIGKILL 截断 `defer` 租约释放时，新 gateway 在启动期等待 DB 租约 TTL（默认 30s）过期后接管。默认空/0 = 既有 fail-fast 契约不变；生产取 `45s`（> 30s TTL）。gateway healthcheck `start_period` 相应配 `75s`（等待发生在 health server 监听之前：45s 等待 + 启动余量）。jobs 无启动 fail-fast 租约，不配置该变量。F3 与 F4 获取冲突分支均有同 owner 快速路径：未过期租约的 owner_id（进程身份，默认主机名）与获取方相同时直接接管并自增 fence_token，不消耗等待预算——同 owner 的再获取只可能来自本实例自己的重启/失租恢复，旧世代写入由 fence 挡在外面；跨 owner 仍必须等过期（BUG-0228 契约不变）。失租后的 keeper 不再发放旧 owner/fence 快照，采集路径不能把已丢失的行续活。租约拓扑：写租约为每实例键 `f3-audit-log-persistence:<instanceID>` / `f4-operation-log-persistence:<instanceID>`（实例 ID 缺省取主机名，单实例部署同样使用实例键），默认键行仅承担 retention 单活。写租约 keeper 失租（续租连续失败超 2×TTL 放宽窗口或 0 行命中）进入 terminal 后，由监督组件按 5s 周期自动 `Revive` 复活（同实例键重新获取、fence 递增），producer 写门禁随之恢复、无需进程重启。
 - `JUHE_AI_GATEWAY_VOLCENGINE_SPEECH_BASE_URL`（**测试 seam，生产不配置**；M6 火山语音批引入）：火山豆包 TTS 出站服务根覆盖（缺省恒官方 `https://openspeech.bytedance.com`，与账户 ark base_url 无关的 URL 构造特例）。仅验收 E2E 把 gateway 子进程出站指回本机 mock 上游时注入；**不是功能开关**（语音能力恒生效），生产/compose/直跑均不配置，误配置会把语音流量指向错误上游。
