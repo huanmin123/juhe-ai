@@ -60,10 +60,11 @@ const (
 // is the Node runtimeConfig.secret material: accounts.credentials_encrypted
 // rows written by Node must stay decryptable.
 type Store struct {
-	db     *sql.DB
-	secret string
-	now    func() time.Time
-	newI   func(prefix string) string
+	modelActivity ModelActivityReader
+	db            *sql.DB
+	secret        string
+	now           func() time.Time
+	newI          func(prefix string) string
 	// statsDB is the dedicated juhe_stats handle behind the
 	// account_usage_snapshots reads/writes (oauth_usage_snapshot,
 	// balance snapshot record, superseded-snapshot cleanup). Nil until

@@ -1,0 +1,31 @@
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+func TestModelHealthScheduleEvidence(t *testing.T) {
+	now := time.UnixMilli(1700000000000)
+	for _, sample := range []struct {
+		raw   any
+		want  string
+		retry bool
+	}{
+		{nil, "dormant", false},
+		{`{"phase":"DORMANT"}`, "dormant", false},
+		{`{"phase":"OPEN","retryAtMs":1700000000100}`, "waiting", true},
+		{`{"phase":"OPEN","retryAtMs":1699999999999}`, "waiting", false},
+		{`{"phase":"HALF_OPEN","probeLease":{"leaseUntilMs":1700000000100}}`, "verifying", false},
+		{`{"phase":"HALF_OPEN","probeLease":{"leaseUntilMs":1699999999999}}`, "waiting", false},
+		{`{"phase":"unsupported"}`, "", false},
+	} {
+		got, err := recoverySchedule(sample.raw, now)
+		if err != nil || got.Status != sample.want || (got.EligibleAt != nil) != sample.retry {
+			t.Fatalf("schedule for %v: %+v err %v", sample.raw, got, err)
+		}
+	}
+	if _, err := recoverySchedule("broken", now); err == nil {
+		t.Fatal("corrupt facts cannot imply stopped recovery")
+	}
+}

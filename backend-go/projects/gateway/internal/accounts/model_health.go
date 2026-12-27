@@ -50,6 +50,9 @@ type modelHealthModelItem struct {
 }
 
 type modelHealthPath struct {
+	UpstreamModel   string `json:"upstreamModel,omitempty"`
+	RecoveryStatus  string `json:"recoveryStatus,omitempty"`
+	activityKey     ModelActivityPath
 	Protocol        string  `json:"protocol"`
 	Mode            string  `json:"mode"`
 	Status          string  `json:"status"`
@@ -283,6 +286,7 @@ func (s *Store) ReadModelHealth(ctx context.Context, accountID string, access Ac
 		modes = []string{""}
 	}
 
+	own := factID == id && item.AuthorizationInstanceSourceAccountID == nil && item.AccountAuthorizationID == nil
 	items := make([]modelHealthModelItem, 0, len(models))
 	for _, model := range models {
 		modelModes := modes
@@ -297,11 +301,23 @@ func (s *Store) ReadModelHealth(ctx context.Context, accountID string, access Ac
 			key := modelHealthStateKey{model: model, family: pathProtocol, upstream: upstreamModel, mode: upstreamMode}
 			state, observed := states[key]
 			path := modelHealthPath{Protocol: pathProtocol, Mode: mode, Status: "unverified"}
+			if own && upstreamModel != model {
+				path.UpstreamModel = upstreamModel
+			}
 			if observed {
 				path.Status = normalizeModelHealthStatus(state.Status)
 				path.LastCheckedAt = nullableStateText(state.LastCheckedAt)
 				path.LastSuccessAt = nullableStateText(state.LastSuccessAt)
-				path.RetryEligibleAt = nullableStateText(state.RetryEligibleAt)
+				if own && path.Status == "isolated" {
+					path.activityKey = ModelActivityPath{model, pathProtocol, upstreamModel, upstreamMode}
+					if !item.BackgroundProbeEnabled {
+						path.RecoveryStatus = "disabled"
+					} else if state.RetryEligibleAt.Valid {
+						if until, e := time.Parse(time.RFC3339Nano, state.RetryEligibleAt.String); e == nil && until.After(s.now()) {
+							path.RecoveryStatus = "verifying"
+						}
+					}
+				}
 				path.ReasonCode = nullableStateString(state.ReasonCode)
 				path.Reason = nullableStateString(state.Reason)
 			}
@@ -349,6 +365,11 @@ func (s *Store) ReadModelHealth(ctx context.Context, accountID string, access Ac
 	response.Items = filtered[start:end]
 	response.Page, response.PageSize = pageNo, pageSize
 	response.HasMore = end < len(filtered)
+	if own && s.modelActivity != nil {
+		if err := s.populateActivity(ctx, id, configRevision, response.Items); err != nil {
+			return nil, err
+		}
+	}
 	return response, nil
 }
 

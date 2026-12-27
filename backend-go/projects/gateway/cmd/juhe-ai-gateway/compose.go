@@ -885,6 +885,7 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 		}
 		chainServices = services
 		groupDeps.ModelRecovery = modeldemand.New(services.StateClient, cfg.RedisNamespace)
+		accountStore.SetModelActivityReader(newModelActivityReader(composed.db, services.StateClient, cfg.RedisNamespace))
 		// 列表运行时并发 hydrate 装配（单机 go-only 进程内事实源）：分组列表
 		// accountStats.CurrentConcurrency 与账户列表 currentConcurrency 在列表
 		// 请求时按网关进程内 tracker 实时计数供給（jobs 写侧的 stats
