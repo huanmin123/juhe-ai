@@ -730,10 +730,13 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 		}
 		defer tx.Rollback()
 	}
-	var currentRevision int64
+	var currentRevision, dispatchRevision int64
+	var backgroundEnabled bool
 	var protocol string
 	var authorizationSource sql.NullString
-	err := tx.QueryRowContext(ctx, s.bind(`SELECT config_revision, COALESCE(protocol_face, ''), authorization_instance_source_account_id FROM `+s.table("accounts")+` WHERE id = ? AND deleted_at IS NULL FOR UPDATE`), accountID).Scan(&currentRevision, &protocol, &authorizationSource)
+	err := tx.QueryRowContext(ctx, s.bind(`SELECT config_revision, COALESCE(protocol_face, ''), authorization_instance_source_account_id,
+		dispatch_revision, background_probe_enabled = 1 FROM `+s.table("accounts")+` WHERE id = ? AND deleted_at IS NULL FOR UPDATE`), accountID).
+		Scan(&currentRevision, &protocol, &authorizationSource, &dispatchRevision, &backgroundEnabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return accounttest.HealthWritebackSkippedStale, nil
 	}
@@ -764,7 +767,8 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 	if protocol == "" || upstreamModel == "" || upstreamFamily == "" || upstreamMode == "" {
 		return accounttest.HealthWritebackSkippedUnknown, nil
 	}
-	now := isoMillis(s.now())
+	observedAt := s.now()
+	now := isoMillis(observedAt)
 	status := "isolated"
 	outcome := "failure"
 	lastSuccessAt := any(nil)
@@ -806,6 +810,19 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 			return accounttest.HealthWritebackSkippedStale, nil
 		}
 	}
+	// 只在同版本首次进入隔离时排普通复测。已休眠路径的 Redis 快照可能
+	// 已回收，因此必须以 PG 旧状态判断，不能以 Redis 是否存在判断。
+	var wasIsolated bool
+	if input.StageTransition != nil && (input.Success || backgroundEnabled) {
+		err = tx.QueryRowContext(ctx, s.bind(`SELECT EXISTS (
+			SELECT 1 FROM `+s.table("account_model_health_states")+`
+			WHERE account_id=? AND client_model=? AND client_endpoint_family=? AND final_upstream_model=?
+			  AND upstream_endpoint_mode=? AND config_revision=? AND status='isolated')`),
+			accountID, model, protocol, upstreamModel, upstreamMode, currentRevision).Scan(&wasIsolated)
+		if err != nil {
+			return "", err
+		}
+	}
 	_, err = tx.ExecContext(ctx, s.bind(query), accountID, model, protocol, upstreamModel, upstreamMode, input.ExpectedConfigRevision, status, outcome, now, lastSuccessAt, lastFailureAt, reasonCode, reason, now)
 	if err != nil {
 		return "", err
@@ -825,6 +842,13 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 		if err = tx.Commit(); err != nil {
 			return "", err
 		}
+	}
+	if input.StageTransition != nil && (input.Success && wasIsolated || !input.Success && backgroundEnabled && !wasIsolated) {
+		input.StageTransition(accounttest.HealthVerificationTransition{
+			TaskID: input.TaskID, AccountID: accountID, ClientModel: model, ClientEndpointFamily: protocol,
+			FinalUpstreamModel: upstreamModel, UpstreamEndpointMode: upstreamMode,
+			DispatchRevision: dispatchRevision, ObservedAtMs: observedAt.UnixMilli(), Success: input.Success,
+		})
 	}
 	return accounttest.HealthWritebackApplied, nil
 }

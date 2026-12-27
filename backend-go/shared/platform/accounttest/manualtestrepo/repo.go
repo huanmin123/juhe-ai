@@ -30,15 +30,17 @@ const (
 
 // Config 组装仓储。
 type Config struct {
-	DB       *sql.DB
-	Postgres bool
-	Now      func() time.Time
+	DB                    *sql.DB
+	Postgres              bool
+	Now                   func() time.Time
+	VerificationCommitted func(context.Context, accounttest.HealthVerificationTransition)
 }
 
 // Repo 实现 accounttest.ManualTestTaskRepo。
 type Repo struct {
-	db  *sql.DB
-	now func() time.Time
+	db                    *sql.DB
+	now                   func() time.Time
+	verificationCommitted func(context.Context, accounttest.HealthVerificationTransition)
 }
 
 // New 构建仓储；输入校验失败返回错误。
@@ -50,7 +52,7 @@ func New(config Config) (*Repo, error) {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
-	return &Repo{db: config.DB, now: now}, nil
+	return &Repo{db: config.DB, now: now, verificationCommitted: config.VerificationCommitted}, nil
 }
 
 // ValidateCoreTables 校验手动测试任务契约表存在（不代建）。
@@ -586,6 +588,7 @@ func (r *Repo) FinalizeHealthVerification(ctx context.Context, task accounttest.
 
 	status, message := "failed", result.Message
 	outcome := accounttest.HealthWritebackSkippedUnknown
+	var transition *accounttest.HealthVerificationTransition
 	if canceled || result.Canceled {
 		status, message = "canceled", "已停止测试"
 		outcome = accounttest.HealthWritebackSkippedCanceled
@@ -598,6 +601,7 @@ func (r *Repo) FinalizeHealthVerification(ctx context.Context, task accounttest.
 				Tx: tx, TaskID: task.ID, AccountID: task.AccountID, Model: task.Model,
 				EndpointMode: task.TestEndpointMode, ExpectedConfigRevision: task.ExpectedConfigRevision,
 				StartedAt: task.StartedAt, Success: result.Success, Observed: result.HealthObserved, FailureReason: message,
+				StageTransition: func(next accounttest.HealthVerificationTransition) { transition = &next },
 			})
 			if err != nil {
 				return err
@@ -614,7 +618,13 @@ func (r *Repo) FinalizeHealthVerification(ctx context.Context, task accounttest.
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if transition != nil && outcome == accounttest.HealthWritebackApplied && r.verificationCommitted != nil {
+		r.verificationCommitted(ctx, *transition)
+	}
+	return nil
 }
 
 func (r *Repo) finalizeIfCanceledTx(ctx context.Context, tx queryContext, id string) error {

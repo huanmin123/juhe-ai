@@ -106,6 +106,16 @@ type HealthVerificationWriteback struct {
 	Success                bool
 	Observed               bool
 	FailureReason          string
+	// StageTransition 只登记本次事务的恢复动作。提交之前不得写运行态。
+	StageTransition func(HealthVerificationTransition)
+}
+
+// HealthVerificationTransition 仅用于首次隔离和手动恢复，路径由持锁的写回端解析。
+type HealthVerificationTransition struct {
+	TaskID, AccountID, ClientModel, ClientEndpointFamily string
+	FinalUpstreamModel, UpstreamEndpointMode             string
+	DispatchRevision, ObservedAtMs                       int64
+	Success                                              bool
 }
 
 // HealthWriter persists the current model-health fact. It must perform its own

@@ -46,10 +46,15 @@ func TestFinalizeHealthVerificationAtomicPG(t *testing.T) {
 		}
 	}
 	success := accounttest.ManualTestTaskExecutorResult{Success: true, HealthObserved: true, ResultJSON: "must be discarded"}
+	var committed []string
+	repo.verificationCommitted = func(ctx context.Context, next accounttest.HealthVerificationTransition) {
+		committed = append(committed, next.TaskID)
+	}
 	write := func(ctx context.Context, in accounttest.HealthVerificationWriteback) (string, error) {
 		if in.Tx == nil || !in.Success || !in.Observed || in.ExpectedConfigRevision != 7 {
 			return "", errors.New("invalid writeback arguments")
 		}
+		in.StageTransition(accounttest.HealthVerificationTransition{TaskID: in.TaskID})
 		_, err := in.Tx.ExecContext(ctx, `INSERT INTO juhe_business.test_health VALUES ($1)`, in.TaskID)
 		return accounttest.HealthWritebackApplied, err
 	}
@@ -76,6 +81,9 @@ func TestFinalizeHealthVerificationAtomicPG(t *testing.T) {
 	}
 	// This is a separate database connection, like the browser poll.
 	check(task.ID, "running", "", false)
+	if len(committed) != 0 {
+		t.Fatal("transition published before task commit")
+	}
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -116,4 +124,7 @@ func TestFinalizeHealthVerificationAtomicPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(task.ID, "running", "", false)
+	if len(committed) != 1 || committed[0] != "atomic" {
+		t.Fatalf("only committed verification may change runtime state: %v", committed)
+	}
 }
