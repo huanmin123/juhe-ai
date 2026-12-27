@@ -288,3 +288,31 @@ func TestModelQualityTargetConcurrentCreationAndExecution(t *testing.T) {
 		t.Fatalf("claim collision: %+v %+v", a, b)
 	}
 }
+
+func TestModelQualityTargetProtocolSelectionAndCredentialFence(t *testing.T) {
+	db := w11eOpenBusinessDB(t)
+	w11eSeedAccount(t, db, "acct")
+	source := w11eNewSource(t, db)
+	ctx := context.Background()
+	w11eExec(t, db, `CREATE TABLE account_endpoint_modes(connection_id text,endpoint_mode text)`)
+	w11eExec(t, db, `INSERT INTO account_endpoint_modes VALUES ('conn-acct','responses_sse'),('conn-acct','responses_json'),('conn-acct','chat_sse'),('conn-acct','chat_json')`)
+	req := RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", TriggerKind: "scheduled", QualityProtocol: "chat_completions"}
+	if _, err := source.Resolve(ctx, req); err == nil {
+		t.Fatal("credential does not declare chat")
+	}
+	credential := testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse","responses_json","chat_sse","chat_json"]}`)
+	w11eExec(t, db, `UPDATE accounts SET credentials_encrypted=? WHERE id='acct'`, credential)
+	options, err := source.ListAccountOptions(ctx, AccountOptionsQuery{SystemAccountID: "sys-1", AccountID: "acct", Purpose: "schedule", Limit: 1})
+	if err != nil || len(options) != 1 || strings.Join(options[0].ModelCheckProtocols, ",") != "chat_completions,responses" {
+		t.Fatalf("protocol choices: %+v err=%v", options, err)
+	}
+	target, err := source.Resolve(ctx, req)
+	if err != nil || target.UpstreamEndpointMode != "chat_sse" || target.SourceEndpointFamily != "chat_completions" {
+		t.Fatalf("target mode=%s family=%s err=%v", target.UpstreamEndpointMode, target.SourceEndpointFamily, err)
+	}
+	req.QualityProtocol = ""
+	legacy, err := source.Resolve(ctx, req)
+	if err != nil || legacy.UpstreamEndpointMode != "responses_sse" {
+		t.Fatalf("legacy mode=%s err=%v", legacy.UpstreamEndpointMode, err)
+	}
+}
