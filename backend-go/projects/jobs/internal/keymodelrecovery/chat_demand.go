@@ -40,6 +40,7 @@ func (r *Runner) executeDemand(ctx context.Context, req modeldemand.Request, tar
 	// 只重查最终候选，避免在长探测返回后沿用已撤销的授权。
 	req.Candidates = []modeldemand.Candidate{target}
 	req.Healthy = nil
+	req.WatchOnly = nil
 	path.authorized = func(ctx context.Context, tx *sql.Tx) (bool, error) {
 		candidates, err := loadDemandPaths(ctx, tx, req)
 		p, ok := candidates[target.SourceID]
