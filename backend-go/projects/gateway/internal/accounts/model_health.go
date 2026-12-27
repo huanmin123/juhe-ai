@@ -133,20 +133,8 @@ func (s *Store) WriteBusinessModelHealth(ctx context.Context, input BusinessMode
 	if accountID == "" || clientModel == "" || clientFamily == "" || upstreamModel == "" || upstreamMode == "" || input.ExpectedConfigRevision < 1 {
 		return accounttest.HealthWritebackSkippedUnknown, nil
 	}
-	tx, err := s.db.BeginTx(ensureCtx(ctx), nil)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = tx.Rollback() }()
-	var currentRevision int64
-	var authorizationSource sql.NullString
-	err = tx.QueryRowContext(ctx, s.bind(`SELECT config_revision, authorization_instance_source_account_id FROM `+s.table("accounts")+` WHERE id = ? AND deleted_at IS NULL FOR UPDATE`), accountID).Scan(&currentRevision, &authorizationSource)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
-	if errors.Is(err, sql.ErrNoRows) || (authorizationSource.Valid && strings.TrimSpace(authorizationSource.String) != "") || currentRevision != input.ExpectedConfigRevision {
-		return accounttest.HealthWritebackSkippedStale, nil
-	}
+	// A shared row lock fences account edits without serializing independent
+	// paths behind a separate read, write and commit round trip.
 	now := isoMillis(s.now())
 	status, outcome := "isolated", "failure"
 	var reasonCode any = "business_upstream_transport_failure"
@@ -157,11 +145,17 @@ func (s *Store) WriteBusinessModelHealth(ctx context.Context, input BusinessMode
 		status, outcome, reasonCode, reason = "normal", "success", nil, nil
 		lastSuccessAt, lastFailureAt = now, nil
 	}
-	query := fmt.Sprintf(`INSERT INTO %s
+	query := fmt.Sprintf(`WITH current_account AS (
+        SELECT id, config_revision FROM %s
+        WHERE id = ? AND deleted_at IS NULL AND config_revision = ?
+          AND authorization_instance_source_account_id IS NULL FOR SHARE
+    )
+    INSERT INTO %s
 		(account_id, client_model, client_endpoint_family, final_upstream_model, upstream_endpoint_mode,
 		 config_revision, status, last_outcome, last_checked_at, last_success_at, last_failure_at,
 		 retry_eligible_at, reason_code, reason, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+		SELECT id, ?, ?, ?, ?, config_revision, ?, ?, ?, ?, ?, NULL, ?, ?, ?
+        FROM current_account WHERE true
 		ON CONFLICT (account_id, client_model, client_endpoint_family, final_upstream_model, upstream_endpoint_mode)
 		DO UPDATE SET config_revision = EXCLUDED.config_revision, status = EXCLUDED.status,
 		 last_outcome = EXCLUDED.last_outcome, last_checked_at = EXCLUDED.last_checked_at,
@@ -171,13 +165,18 @@ func (s *Store) WriteBusinessModelHealth(ctx context.Context, input BusinessMode
 		 reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at
          WHERE account_model_health_states.config_revision <> EXCLUDED.config_revision
             OR account_model_health_states.status <> 'isolated'
-            OR EXCLUDED.status = 'isolated'`, s.table("account_model_health_states"))
-	if _, err = tx.ExecContext(ctx, s.bind(query), accountID, clientModel, clientFamily, upstreamModel, upstreamMode,
-		input.ExpectedConfigRevision, status, outcome, now, lastSuccessAt, lastFailureAt, reasonCode, reason, now); err != nil {
+            OR EXCLUDED.status = 'isolated'`, s.table("accounts"), s.table("account_model_health_states"))
+	result, err := s.db.ExecContext(ensureCtx(ctx), s.bind(query), accountID, input.ExpectedConfigRevision, clientModel, clientFamily, upstreamModel, upstreamMode,
+		status, outcome, now, lastSuccessAt, lastFailureAt, reasonCode, reason, now)
+	if err != nil {
 		return "", err
 	}
-	if err = tx.Commit(); err != nil {
+	rows, err := result.RowsAffected()
+	if err != nil {
 		return "", err
+	}
+	if rows == 0 {
+		return accounttest.HealthWritebackSkippedStale, nil
 	}
 	return accounttest.HealthWritebackApplied, nil
 }

@@ -148,6 +148,7 @@ func mmHeldWave(t *testing.T, f *fullchainFixture, route fullchainRoute, targets
 		}(i)
 	}
 	ready.Wait()
+	started := time.Now()
 	close(start)
 	// A busy integration host can spend time authenticating the entire
 	// burst before the first upstream arrival. Start the admission window
@@ -158,6 +159,7 @@ func mmHeldWave(t *testing.T, f *fullchainFixture, route fullchainRoute, targets
 	}
 	time.Sleep(350 * time.Millisecond)
 	held := f.mock.callsByKey(key)
+	heldFor := time.Since(started)
 	f.mock.releaseHold(key)
 	finished.Wait()
 	count := map[string]int{}
@@ -180,7 +182,16 @@ func mmHeldWave(t *testing.T, f *fullchainFixture, route fullchainRoute, targets
 		}
 	}
 	all := f.mock.callsByKey(key)
-	t.Logf("requests=%d held=%v statuses=%v upstream=%d", requests, count, statuses, len(all))
+	t.Logf("requests=%d held=%v statuses=%v upstream=%d release=%s total=%s", requests, count, statuses, len(all), heldFor, time.Since(started))
+	if len(failures) > 0 {
+		for _, entry := range f.findAuditLogs(route.apiKeyID) {
+			if entry["success"] == false {
+				log := f.auditLogDetail(str(entry["id"]))
+				t.Logf("failed dispatch attempts=%d labels=%v duration=%v", len(log.Attempts), log.GatewayLabels, log.Raw["durationMs"])
+				break
+			}
+		}
+	}
 	for _, model := range targets {
 		if count[model] != heldPerModel {
 			t.Errorf("held calls for %s=%d want %d", model, count[model], heldPerModel)
