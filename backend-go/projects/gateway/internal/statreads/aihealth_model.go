@@ -3,6 +3,8 @@ package statreads
 import (
 	"net/http"
 	"strings"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 )
 
 // The account rollup may show disabled authorization instances. Model reads
@@ -64,27 +66,20 @@ func (d *Deps) aiHealthModelList(r *http.Request, options aiHealthOptions, page 
 	for _, item := range page {
 		ids = append(ids, item.SourceID)
 	}
-	// Only current-revision availability participates. A disabled quality
-	// schedule may still have a standing penalty, independent of availability.
-	states, err := d.queryBusiness(r, `
-		SELECT src.id,
-			CASE WHEN bool_or(h.status = 'normal') AND bool_or(h.status = 'isolated') THEN 'partial'
-				WHEN bool_or(h.status = 'normal') THEN 'normal'
-				WHEN bool_or(h.status = 'isolated') THEN 'isolated'
-				ELSE 'unverified' END AS availability,
-			EXISTS (SELECT 1 FROM `+d.businessTable("model_quality_targets")+` q
-				WHERE q.account_id = src.id AND q.model = ? AND q.enforced = 1) AS quality_isolated
-		FROM `+d.businessTable("accounts")+` src
-		LEFT JOIN `+d.businessTable("account_model_health_states")+` h
-			ON h.account_id = src.id AND h.client_model = ? AND h.config_revision = src.config_revision
-		WHERE src.id IN (`+placeholders(len(ids))+`) GROUP BY src.id`,
-		flatParams(options.Model, options.Model, ids)...)
+	availability, err := accounts.ModelHealthAvailability(r.Context(), d.Business, ids, options.Model)
 	if err != nil {
 		return nil, err
 	}
-	bySource := make(map[string]Row, len(states))
+	// Quality enforcement is independent of availability. Disabled plans may
+	// still carry an existing penalty.
+	states, err := d.queryBusiness(r, `SELECT DISTINCT account_id FROM `+d.businessTable("model_quality_targets")+`
+		WHERE model=? AND enforced=1 AND account_id IN (`+placeholders(len(ids))+`)`, flatParams(options.Model, ids)...)
+	if err != nil {
+		return nil, err
+	}
+	penalized := map[string]bool{}
 	for _, state := range states {
-		bySource[state.text("id")] = state
+		penalized[state.text("account_id")] = true
 	}
 	start, end := hourBucketSpan(hours)
 	rows, err := d.aiHealthModelHours(r, ids, options.Model, start, end, false)
@@ -103,9 +98,11 @@ func (d *Deps) aiHealthModelList(r *http.Request, options aiHealthOptions, page 
 	}
 	for i := range page {
 		account := &page[i]
-		state := bySource[account.SourceID]
-		account.AvailabilityStatus = state.text("availability")
-		quality := state.boolLike("quality_isolated")
+		account.AvailabilityStatus = availability[account.SourceID][options.Model]
+		if account.AvailabilityStatus == "" {
+			account.AvailabilityStatus = "unverified"
+		}
+		quality := penalized[account.SourceID]
 		account.QualityIsolated = &quality
 		account.LastHealthCheckAt, account.LastHealthSuccessAt, account.NextHealthCheckAt = nil, nil, nil
 		if at := checks[account.SourceID]; at != "" {

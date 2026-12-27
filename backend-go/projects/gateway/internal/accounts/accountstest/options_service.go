@@ -1141,8 +1141,12 @@ func (s *Service) FindTestCatalogItem(ctx context.Context, providerCode, model s
 	if err != nil {
 		return nil, err
 	}
+	return selectTestCatalogItem(rows), nil
+}
+
+func selectTestCatalogItem(rows []TestOptionRow) *TestCatalogItem {
 	if len(rows) == 0 {
-		return nil, nil
+		return nil
 	}
 	// mergeProviderModelTestCatalogItems: scope priority first, later wins
 	// ties; then compareProviderModelTestCatalogItems (release date desc).
@@ -1165,7 +1169,49 @@ func (s *Service) FindTestCatalogItem(ctx context.Context, providerCode, model s
 		Model:                 winner.Model,
 		Mode:                  winner.Mode,
 		SupportedAPIProtocols: winner.SupportedAPIProtocols,
-	}, nil
+	}
+}
+
+// ModelHealthCatalog reads just the provider/model pairs needed on the page.
+// Use the same builtin/global visibility, ordering and winner as exact lookup.
+func ModelHealthCatalog(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, requested map[string]map[string]bool) (map[string]map[string]*TestCatalogItem, error) {
+	out := map[string]map[string]*TestCatalogItem{}
+	if len(requested) == 0 {
+		return out, nil
+	}
+	input, err := json.Marshal(requested)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT m.vendor_code, m.public_model, m.scope, m.supported_endpoint_modes_json, m.release_date
+		FROM jsonb_each($1::jsonb) vendor
+		CROSS JOIN LATERAL jsonb_object_keys(vendor.value) name(model)
+		JOIN juhe_business.models m ON m.vendor_code=vendor.key AND m.public_model=name.model
+		WHERE (m.scope='global' OR (m.scope='builtin' AND m.catalog_visible))
+		  AND m.status='active' AND (m.shutdown_date IS NULL OR trim(m.shutdown_date)='' OR m.shutdown_date>CURRENT_DATE::text)
+		ORDER BY m.vendor_code, m.public_model, m.scope, CASE WHEN m.scope='builtin' THEN m.catalog_order END, m.id`, string(input))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	entries, err := scanTestOptionRows(rows, "")
+	if err != nil {
+		return nil, err
+	}
+	for len(entries) > 0 {
+		key, n := entries[0], 1
+		for n < len(entries) && entries[n].Provider == key.Provider && entries[n].Model == key.Model {
+			n++
+		}
+		if out[key.Provider] == nil {
+			out[key.Provider] = map[string]*TestCatalogItem{}
+		}
+		out[key.Provider][key.Model] = selectTestCatalogItem(entries[:n])
+		entries = entries[n:]
+	}
+	return out, nil
 }
 
 // TestCatalogScopePriority mirrors the scope priority of the merge
@@ -1484,6 +1530,27 @@ func (s *Service) ResolveAccountManualTestSelection(ctx context.Context, account
 // manualTestEndpointModesForTargetModel mirrors
 // accountManualTestEndpointModesForTargetModelAsync.
 func (s *Service) manualTestEndpointModesForTargetModel(ctx context.Context, source ManualTestModeSource, item TestCatalogItem, cache map[string]*TestCatalogItem) ([]string, error) {
+	return testModesForCatalogItem(source, item, cache, func(model string) (*TestCatalogItem, error) {
+		return s.FindTestCatalogItem(ctx, source.ProviderCode, model)
+	})
+}
+
+// ModelHealthModes uses the same resolution as manual tests, but every lookup
+// comes from the current page's catalog batch, including mapped public names.
+func ModelHealthModes(source ManualTestModeSource, model string, catalog map[string]*TestCatalogItem) ([]string, error) {
+	item := catalog[model]
+	if item == nil {
+		item = &TestCatalogItem{Model: model}
+	}
+	if !IsAccountManualTestModel(*item, source) {
+		return nil, nil
+	}
+	return testModesForCatalogItem(source, *item, map[string]*TestCatalogItem{}, func(name string) (*TestCatalogItem, error) {
+		return catalog[name], nil
+	})
+}
+
+func testModesForCatalogItem(source ManualTestModeSource, item TestCatalogItem, cache map[string]*TestCatalogItem, lookup func(string) (*TestCatalogItem, error)) ([]string, error) {
 	out := []string{}
 	// v8-C 对话协议面排除：图像/视频目录行（mode ∈ {image_generation, video}）
 	// 不参与 chat_completions/responses/messages/generate_content 族（含
@@ -1512,7 +1579,7 @@ func (s *Service) manualTestEndpointModesForTargetModel(ctx context.Context, sou
 			}
 			upstream := cache[mapping.UpstreamModel]
 			if upstream == nil {
-				loaded, err := s.FindTestCatalogItem(ctx, source.ProviderCode, mapping.UpstreamModel)
+				loaded, err := lookup(mapping.UpstreamModel)
 				if err != nil {
 					return nil, err
 				}

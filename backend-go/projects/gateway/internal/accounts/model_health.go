@@ -251,61 +251,22 @@ func (s *Store) ReadModelHealth(ctx context.Context, accountID string, access Ac
 		return nil, errModelHealthNotFound
 	}
 
-	manual, err := s.FindManualTestOptionsContext(ctx, id, &access)
+	source, err := s.modelHealthDetailSource(ctx, item, &access)
 	if err != nil {
 		return nil, err
 	}
-	factID := id
-	if manual != nil && strings.TrimSpace(manual.FactAccountID) != "" {
-		factID = strings.TrimSpace(manual.FactAccountID)
-	}
-	configRevision := item.ConfigRevision
-	if factID != id {
-		if err := s.db.QueryRowContext(ctx, s.bind(`SELECT config_revision FROM `+s.table("accounts")+` WHERE id = ?`), factID).Scan(&configRevision); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, errModelHealthNotFound
-			}
-			return nil, err
-		}
-	}
-
-	models, err := s.exactHealthModels(ctx, factID)
-	if err != nil {
-		return nil, err
-	}
+	factID, configRevision := source.id, source.revision
 	states, err := s.loadModelHealthStates(ctx, factID, configRevision)
 	if err != nil {
 		return nil, err
 	}
-	protocol := strings.TrimSpace(item.ProtocolFace)
-	if protocol == "" && manual != nil {
-		protocol = strings.TrimSpace(manual.ProtocolCode)
-	}
-	modes := []string{}
-	if manual != nil {
-		modes = append(modes, manual.SupportedEndpointModes...)
-	}
-	if len(modes) == 0 && strings.TrimSpace(item.HealthCheckEndpointMode) != "" {
-		modes = append(modes, strings.TrimSpace(item.HealthCheckEndpointMode))
-	}
-	modes = uniqueSortedStrings(modes)
-	if len(modes) == 0 {
-		modes = []string{""}
-	}
-
 	own := factID == id && item.AuthorizationInstanceSourceAccountID == nil && item.AccountAuthorizationID == nil
-	items := make([]modelHealthModelItem, 0, len(models))
-	for _, model := range models {
-		modelModes := modes
-		if manual != nil {
-			if capabilities, capabilityErr := s.AccountManualTestModelCapabilities(ctx, manual, model); capabilityErr == nil && capabilities != nil && len(capabilities.TestEndpointModes) > 0 {
-				modelModes = uniqueSortedStrings(capabilities.TestEndpointModes)
-			}
-		}
-		paths := make([]modelHealthPath, 0, len(modelModes))
-		for _, mode := range modelModes {
-			pathProtocol, upstreamModel, _, upstreamMode := resolveHealthPath(manual, model, mode, protocol)
-			key := modelHealthStateKey{model: model, family: pathProtocol, upstream: upstreamModel, mode: upstreamMode}
+	items := make([]modelHealthModelItem, 0, len(source.models))
+	for _, model := range source.models {
+		paths := make([]modelHealthPath, 0, len(source.paths[model]))
+		for _, selection := range source.paths[model] {
+			key := selection.key
+			pathProtocol, upstreamModel, upstreamMode, mode := key.family, key.upstream, key.mode, selection.mode
 			state, observed := states[key]
 			path := modelHealthPath{Protocol: pathProtocol, Mode: mode, Status: "unverified"}
 			if own && upstreamModel != model {
@@ -378,6 +339,77 @@ func (s *Store) ReadModelHealth(ctx context.Context, accountID string, access Ac
 		}
 	}
 	return response, nil
+}
+
+func (s *Store) modelHealthDetailSource(ctx context.Context, item ListItem, access *AccessScope) (*healthSource, error) {
+	id := item.ID
+	if item.CapabilityDomain == "chat" {
+		if src := item.AuthorizationInstanceSourceAccountID; src != nil && *src != "" {
+			id = *src
+		}
+		sources, err := loadHealthSources(ctx, s.db, []string{id}, "", false)
+		if err != nil {
+			return nil, err
+		}
+		if sources[id] == nil {
+			return nil, errModelHealthNotFound
+		}
+		return sources[id], nil
+	}
+	// Other domains retain their existing connection-test projection.
+	manual, err := s.FindManualTestOptionsContext(ctx, id, access)
+	if err != nil {
+		return nil, err
+	}
+	factID := id
+	if manual != nil && strings.TrimSpace(manual.FactAccountID) != "" {
+		factID = strings.TrimSpace(manual.FactAccountID)
+	}
+	configRevision := item.ConfigRevision
+	if factID != id {
+		if err := s.db.QueryRowContext(ctx, s.bind(`SELECT config_revision FROM `+s.table("accounts")+` WHERE id = ?`), factID).Scan(&configRevision); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, errModelHealthNotFound
+			}
+			return nil, err
+		}
+	}
+
+	models, err := s.exactHealthModels(ctx, factID)
+	if err != nil {
+		return nil, err
+	}
+	protocol := strings.TrimSpace(item.ProtocolFace)
+	if protocol == "" && manual != nil {
+		protocol = strings.TrimSpace(manual.ProtocolCode)
+	}
+	modes := []string{}
+	if manual != nil {
+		modes = append(modes, manual.SupportedEndpointModes...)
+	}
+	if len(modes) == 0 && strings.TrimSpace(item.HealthCheckEndpointMode) != "" {
+		modes = append(modes, strings.TrimSpace(item.HealthCheckEndpointMode))
+	}
+	modes = uniqueSortedStrings(modes)
+	if len(modes) == 0 {
+		modes = []string{""}
+	}
+
+	source := &healthSource{id: factID, revision: configRevision, models: models, paths: map[string][]healthPathSelection{}}
+	for _, model := range models {
+		modelModes := modes
+		if manual != nil {
+			if capabilities, capabilityErr := s.AccountManualTestModelCapabilities(ctx, manual, model); capabilityErr == nil && capabilities != nil && len(capabilities.TestEndpointModes) > 0 {
+				modelModes = uniqueSortedStrings(capabilities.TestEndpointModes)
+			}
+		}
+		for _, mode := range modelModes {
+			pathProtocol, upstreamModel, _, upstreamMode := resolveHealthPath(manual, model, mode, protocol)
+			key := modelHealthStateKey{model: model, family: pathProtocol, upstream: upstreamModel, mode: upstreamMode}
+			source.paths[model] = append(source.paths[model], healthPathSelection{mode: mode, key: key})
+		}
+	}
+	return source, nil
 }
 
 func resolveHealthPath(manual *accountstest.ManualTestContext, model, mode, fallbackProtocol string) (clientFamily, upstreamModel, upstreamFamily, upstreamMode string) {
@@ -612,118 +644,43 @@ func uniqueSortedStrings(values []string) []string {
 // exact support names and current facts, so a list page never requests one
 // detail endpoint per account. Family rows and non-chat accounts stay omitted.
 func (s *Store) hydrateModelHealthSummaries(ctx context.Context, items []ListItem) error {
-	sourceIDs := make([]string, 0, len(items))
+	ids := make([]string, 0, len(items))
 	indices := map[string][]int{}
-	revisions := map[string]int64{}
-	seen := map[string]bool{}
-	for index := range items {
-		if items[index].RowType == "family" || strings.ToLower(strings.TrimSpace(items[index].CapabilityDomain)) != "chat" {
+	for i, item := range items {
+		if item.RowType == "family" || strings.ToLower(strings.TrimSpace(item.CapabilityDomain)) != "chat" {
 			continue
 		}
-		sourceID := items[index].ID
-		if items[index].AuthorizationInstanceSourceAccountID != nil && strings.TrimSpace(*items[index].AuthorizationInstanceSourceAccountID) != "" {
-			sourceID = strings.TrimSpace(*items[index].AuthorizationInstanceSourceAccountID)
+		sourceID := item.ID
+		if src := item.AuthorizationInstanceSourceAccountID; src != nil && strings.TrimSpace(*src) != "" {
+			sourceID = strings.TrimSpace(*src)
 		}
-		if !seen[sourceID] {
-			seen[sourceID] = true
-			sourceIDs = append(sourceIDs, sourceID)
+		if _, ok := indices[sourceID]; !ok {
+			ids = append(ids, sourceID)
 		}
-		indices[sourceID] = append(indices[sourceID], index)
-		revisions[sourceID] = items[index].ConfigRevision
+		indices[sourceID] = append(indices[sourceID], i)
 	}
-	if len(sourceIDs) == 0 {
-		return nil
-	}
-	placeholders := accountscore.Placeholders(len(sourceIDs))
-	args := accountscore.AnySlice(sourceIDs)
-	revisionRows, err := s.db.QueryContext(ctx, s.bind(`SELECT id, config_revision FROM `+s.table("accounts")+` WHERE id IN (`+placeholders+`)`), args...)
-	if err == nil {
-		for revisionRows.Next() {
-			var accountID string
-			var revision int64
-			if scanErr := revisionRows.Scan(&accountID, &revision); scanErr != nil {
-				revisionRows.Close()
-				return scanErr
-			}
-			revisions[accountID] = revision
-		}
-		if closeErr := revisionRows.Close(); closeErr != nil {
-			return closeErr
-		}
-	} else {
-		return err
-	}
-	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT account_id, upstream_model FROM `+s.table("account_supported_models")+` WHERE match_mode = 'exact' AND account_id IN (`+placeholders+`)`), args...)
+	statuses, err := ModelHealthAvailability(ctx, s.db, ids, "")
 	if err != nil {
-		return err
-	}
-	exactModels := map[string][]string{}
-	for rows.Next() {
-		var accountID, model string
-		if err := rows.Scan(&accountID, &model); err != nil {
-			rows.Close()
-			return err
-		}
-		model = strings.TrimSpace(model)
-		if model != "" {
-			exactModels[accountID] = append(exactModels[accountID], model)
-		}
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	stateRows, err := s.db.QueryContext(ctx, s.bind(`SELECT account_id, config_revision, client_model, status FROM `+s.table("account_model_health_states")+` WHERE account_id IN (`+placeholders+`)`), args...)
-	if err != nil {
-		// The summary is an optional projection for older databases while the
-		// additive migration is rolling out. The detail endpoint remains strict
-		// and reports the storage error if the table is absent.
+		// During the additive upgrade the list can omit this optional projection.
+		// The detail endpoint remains strict about storage errors.
 		if isMissingModelHealthStateTable(err) {
 			return nil
 		}
 		return err
 	}
-	stateByAccount := map[string]map[int64]map[string][]string{}
-	for stateRows.Next() {
-		var accountID, model, status string
-		var revision int64
-		if err := stateRows.Scan(&accountID, &revision, &model, &status); err != nil {
-			stateRows.Close()
-			return err
-		}
-		if _, ok := stateByAccount[accountID]; !ok {
-			stateByAccount[accountID] = map[int64]map[string][]string{}
-		}
-		if _, ok := stateByAccount[accountID][revision]; !ok {
-			stateByAccount[accountID][revision] = map[string][]string{}
-		}
-		stateByAccount[accountID][revision][strings.TrimSpace(model)] = append(stateByAccount[accountID][revision][strings.TrimSpace(model)], normalizeModelHealthStatus(status))
-	}
-	if err := stateRows.Close(); err != nil {
-		return err
-	}
-	for sourceID, indexesForSource := range indices {
-		models := exactModels[sourceID]
-		for _, index := range indexesForSource {
-			summary := &modelHealthSummary{Total: len(models)}
-			for _, model := range models {
-				statuses := stateByAccount[sourceID][revisions[sourceID]][model]
-				modelStatus := "unverified"
-				if len(statuses) > 0 {
-					paths := make([]modelHealthPath, 0, len(statuses))
-					for _, status := range statuses {
-						paths = append(paths, modelHealthPath{Status: status})
-					}
-					modelStatus = aggregateModelHealth(paths)
-				}
-				switch modelStatus {
-				case "normal":
-					summary.Normal++
-				case "partial", "isolated":
-					summary.Abnormal++
-				default:
-					summary.Unverified++
-				}
+	for id, models := range statuses {
+		summary := &modelHealthSummary{Total: len(models)}
+		for _, status := range models {
+			switch status {
+			case "normal":
+				summary.Normal++
+			case "partial", "isolated":
+				summary.Abnormal++
+			default:
+				summary.Unverified++
 			}
+		}
+		for _, index := range indices[id] {
 			items[index].ModelHealthSummary = summary
 		}
 	}
@@ -912,6 +869,9 @@ func boundHealthReason(value string) string {
 }
 
 func modelHealthProtocolForMode(mode, fallback string) string {
+	if mode == "interactions_json" || mode == "interactions_sse" {
+		return "interactions"
+	}
 	if family, err := accountstest.EndpointModeProtocolFamily(strings.TrimSpace(mode)); err == nil && strings.TrimSpace(family) != "" {
 		return strings.TrimSpace(family)
 	}
