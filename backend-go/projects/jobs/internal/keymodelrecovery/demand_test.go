@@ -2,6 +2,8 @@ package keymodelrecovery
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,7 +42,10 @@ func TestDemandRecheckHealthAndScope(t *testing.T) {
 	}
 	check(1, "")
 	delete(paths, "target")
-	check(0, "blocked")
+	check(0, "backoff")
+	delete(paths, "spare")
+	check(0, "forbidden")
+	paths["spare"] = blocked
 	paths["target"] = healthy
 	check(0, "healthy")
 	paths["target"] = allowed
@@ -56,7 +61,7 @@ func TestDemandRecheckHealthAndScope(t *testing.T) {
 	paths["target"] = healthy
 	check(0, "healthy")
 	l.Request.CrossCheck = true
-	check(0, "exhausted")
+	check(0, "no_candidates")
 	healthy.crossAllowed = true
 	paths["target"] = healthy
 	check(1, "")
@@ -169,6 +174,57 @@ INSERT INTO juhe_business.account_model_health_states VALUES
 	}
 	if snapshot, err := queue.Snapshot(ctx, "g"); err != nil || snapshot.StandbyRemaining != 1 {
 		t.Fatal(snapshot, err)
+	}
+	exec(`UPDATE juhe_business.accounts SET dispatch_revision=8 WHERE id='target';
+         UPDATE juhe_business.account_model_health_states SET last_failure_at=now()-interval '1 hour' WHERE account_id='target'`)
+	if _, err := queue.Nominate(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	lease, err = queue.Take(ctx)
+	if err != nil || lease == nil {
+		t.Fatal("missing replacement", err)
+	}
+	if err := runDemandLease(ctx, queue, db, lease, func(_ context.Context, _ modeldemand.Request, c modeldemand.Candidate) (bool, bool, error) {
+		if c.SourceID != "target" || c.LastFailureAt.IsZero() {
+			t.Fatal(c)
+		}
+		exec(`UPDATE juhe_business.account_model_health_states SET status='normal',last_success_at=now() WHERE account_id='target'`)
+		return true, true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status := func() modeldemand.TargetStatus {
+		t.Helper()
+		snap, err := queue.Snapshot(ctx, "g")
+		if err != nil || len(snap.Targets) != 1 {
+			t.Fatal(err, snap)
+		}
+		if err := snap.RefreshHealth(ctx, db, "wrong-group"); err == nil {
+			t.Fatal("changed ledger scope accepted")
+		}
+		if err := snap.RefreshHealth(ctx, db, "g"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(snap)
+		if err != nil || strings.Contains(string(raw), `"target"`) || strings.Contains(string(raw), "SourceID") || strings.Contains(string(raw), "vendor") {
+			t.Fatal("private receipt in ledger", string(raw), err)
+		}
+		return snap.Targets[0]
+	}
+	if s := status(); s.LastRecovery != "standby" || s.RecoveredAtMs == 0 || s.Reisolated == nil || *s.Reisolated {
+		t.Fatal(s)
+	}
+	exec(`UPDATE juhe_business.account_model_health_states SET status='isolated',last_failure_at=now() WHERE account_id='target'`)
+	if s := status(); s.Reisolated == nil || !*s.Reisolated {
+		t.Fatal(s)
+	}
+	exec(`UPDATE juhe_business.account_model_health_states SET status='normal',last_success_at=now() WHERE account_id='target'`)
+	if s := status(); s.Reisolated == nil || !*s.Reisolated {
+		t.Fatal("lost intervening failure", s)
+	}
+	exec(`UPDATE juhe_business.group_accounts SET enabled=0 WHERE account_id='target'`)
+	if s := status(); s.Reisolated != nil || s.LastRecovery != "" || s.RecoveredAtMs != 0 {
+		t.Fatal("revoked receipt", s)
 	}
 }
 

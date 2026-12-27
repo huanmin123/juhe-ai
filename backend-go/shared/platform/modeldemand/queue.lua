@@ -135,8 +135,14 @@ if op=='snapshot' then
             elseif redis.call('HGET',t,'round') and not valid(t) then reason='expired' end
             local sent=num(t,'checked',0)
             local checked=math.min(num(t,'total',0),sent+num(t,'prior',0))
+            local receipt=redis.call('HGET',t,'receipt')
+            if receipt then
+                result.receipts=result.receipts or {}
+                result.receipts[key]=receipt
+            end
             table.insert(rows,{mode=mode,model=redis.call('HGET',t,'model'),family=redis.call('HGET',t,'family'),
                 reason=reason,checked=checked,remaining=math.max(0,num(t,'total',0)-checked),
+                lastRecovery=redis.call('HGET',t,'lastRecovery') or '',recoveredAtMs=num(t,'recoveredAt',0),
                 running=running and 1 or 0,dispatched=sent})
         end
     end
@@ -197,7 +203,13 @@ if op=='nominate' then
     local limit=1
     if mode=='emergency' then
         local credits=balance()
-        if credits==0 then return '' end
+        if credits==0 then
+            if previous~='emergency' then redis.call('HSET',t,'checked',0,'prior',0,'total',total) end
+            redis.call('HSET',t,'model',model,'family',family,'mode',mode,'reason','budget')
+            redis.call('PEXPIRE',t,2*liveFor)
+            redis.call('ZADD',live,now,id)
+            return ''
+        end
         if wait>0 then limit=math.min(total,credits) end
     elseif mode=='assist' then
         if not redis.call('SET',root..'assist:'..id,round,'PX',math.min(10000,deadline-now),'NX') then return '' end
@@ -263,7 +275,7 @@ if op=='take' then
         local mode=redis.call('HGET',t,'mode')
         local left,at=balance()
         if not valid(t) then stop(key,'expired')
-        elseif mode=='emergency' and left==0 then stop(key,'exhausted')
+        elseif mode=='emergency' and left==0 then stop(key,'budget')
         else
             if mode=='standby' then
                 redis.call('HSET',budget,'standbyAt',now+hour)
@@ -317,6 +329,9 @@ if op=='complete' then
     redis.call('ZREM',active,id)
     redis.call('HDEL',t,'token','leaseRound','started')
     if sent then
+        if reason=='healthy' and mode~='assist' and ARGV[9]~='' then
+            redis.call('HSET',t,'receipt',ARGV[9],'lastRecovery',mode,'recoveredAt',now)
+        end
         if mode~='assist' then redis.call('HSET',p..'cursor',id,source) end
         if mode=='standby' then
             local lane=redis.call('HGET',t,'lane')
@@ -336,6 +351,12 @@ if op=='complete' then
     end
     wake(now)
     if not same then
+        -- Cancellation detaches the last waiter but should not erase the
+        -- cost or success of a real attempt that was already on the wire.
+        if sent and not redis.call('HGET',t,'round') and redis.call('HGET',t,'mode')==mode then
+            redis.call('HINCRBY',t,'checked',1)
+            if reason=='healthy' then redis.call('HSET',t,'reason','healthy') end
+        end
         if valid(t) then enqueue(id,redis.call('HGET',t,'mode')) end
         return ''
     end
@@ -351,10 +372,14 @@ if op=='complete' then
     elseif mode=='emergency' and sent and reason~='unknown' and checked<num(t,'limit',0) and balance()>0 then
         redis.call('HSET',t,'reason','pending')
         enqueue(id,mode)
-    elseif not sent and reason=='blocked' and (mode=='standby' or redis.call('HGET',t,'waiting')=='1') then
-        redis.call('HSET',t,'reason','blocked')
+    elseif not sent and (reason=='blocked' or reason=='cooldown' or reason=='backoff') and (mode=='standby' or redis.call('HGET',t,'waiting')=='1') then
+        redis.call('HSET',t,'reason',reason)
         redis.call('ZADD',delayed,now+1000,id)
-    elseif mode=='emergency' and sent and reason~='unknown' then stop(id,'exhausted')
+    elseif mode=='standby' and checked+num(t,'prior',0)>=num(t,'total',0) and reason~='unknown' then stop(id,'limit')
+    elseif mode=='emergency' and sent and reason~='unknown' then
+        if checked>=num(t,'total',0) then stop(id,'exhausted')
+        elseif balance()==0 or redis.call('HGET',t,'waiting')=='1' then stop(id,'budget')
+        else stop(id,'stopped') end
     else stop(id,reason) end
     return ''
 end

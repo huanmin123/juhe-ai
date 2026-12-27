@@ -13,7 +13,7 @@ import (
 // Count healthy paths even if the owner disabled background verification.
 const demandPathsSQL = `
 WITH ` + modeldemand.AllowedGroupSQL + `
-SELECT s.id,s.config_revision,
+SELECT s.id,s.config_revision,h.last_failure_at,
     CASE WHEN h.status='normal' AND h.last_success_at IS NULL THEN '' ELSE COALESCE(h.status,'') END,
     a.background_probe_enabled=1 AND s.background_probe_enabled=1,
     h.retry_eligible_at IS NOT NULL AND h.retry_eligible_at>now(),
@@ -37,6 +37,7 @@ SELECT s.id,s.config_revision,
 type demandPath struct {
 	status                                      string
 	sourceConfigRevision                        int64
+	failureAt                                   sql.NullTime
 	enabled, backoff, crossAllowed, sourceReady bool
 }
 
@@ -60,7 +61,7 @@ func loadDemandPaths(ctx context.Context, db demandReader, req modeldemand.Reque
 	for rows.Next() {
 		var id string
 		var path demandPath
-		if err := rows.Scan(&id, &path.sourceConfigRevision, &path.status, &path.enabled, &path.backoff, &path.crossAllowed, &path.sourceReady); err != nil {
+		if err := rows.Scan(&id, &path.sourceConfigRevision, &path.failureAt, &path.status, &path.enabled, &path.backoff, &path.crossAllowed, &path.sourceReady); err != nil {
 			return nil, err
 		}
 		paths[id] = path
@@ -89,10 +90,13 @@ func eligibleDemand(l *modeldemand.Lease, paths map[string]demandPath) ([]modeld
 		}
 	}
 	var out []modeldemand.Candidate
-	reason := "exhausted"
+	reason := "no_candidates"
+	if len(l.Ordered) == 0 && !req.Emergency && !req.Auxiliary {
+		reason = "limit"
+	}
 	for _, c := range l.Ordered {
 		p, ok := paths[c.SourceID]
-		if !ok || !p.enabled {
+		if !ok {
 			continue
 		}
 		switch {
@@ -112,11 +116,20 @@ func eligibleDemand(l *modeldemand.Lease, paths map[string]demandPath) ([]modeld
 				continue
 			}
 		}
+		if !p.enabled {
+			if reason == "no_candidates" {
+				reason = "forbidden"
+			}
+			continue
+		}
 		if p.backoff {
-			reason = "blocked"
+			reason = "backoff"
 			continue
 		}
 		c.SourceConfigRevision = p.sourceConfigRevision
+		if p.failureAt.Valid {
+			c.LastFailureAt = p.failureAt.Time
+		}
 		out = append(out, c)
 	}
 	return out, reason

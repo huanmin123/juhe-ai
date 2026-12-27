@@ -23,6 +23,7 @@ type Candidate struct {
 	AccountID, SourceID, UpstreamModel, Mode               string
 	ConfigRevision, DispatchRevision, SourceConfigRevision int64
 	LastSuccessAt                                          time.Time `json:",omitzero"`
+	LastFailureAt                                          time.Time `json:",omitzero"`
 }
 
 type Request struct {
@@ -39,14 +40,17 @@ type Target struct {
 }
 
 type TargetStatus struct {
-	Mode       string `json:"mode"`
-	Model      string `json:"model"`
-	Family     string `json:"family"`
-	Reason     string `json:"reason"`
-	Checked    int    `json:"checked"`
-	Remaining  int    `json:"remaining"`
-	Running    int    `json:"running"`
-	Dispatched int    `json:"dispatched"`
+	Mode          string `json:"mode"`
+	Model         string `json:"model"`
+	Family        string `json:"family"`
+	Reason        string `json:"reason"`
+	Checked       int    `json:"checked"`
+	Remaining     int    `json:"remaining"`
+	Running       int    `json:"running"`
+	Dispatched    int    `json:"dispatched"`
+	LastRecovery  string `json:"lastRecovery,omitempty"`
+	RecoveredAtMs int64  `json:"recoveredAtMs,omitempty"`
+	Reisolated    *bool  `json:"reisolated,omitempty"`
 }
 
 type GroupSnapshot struct {
@@ -57,16 +61,19 @@ type GroupSnapshot struct {
 	Priority            []Target       `json:"priority"`
 	Targets             []TargetStatus `json:"targets"`
 	Version             int64          `json:"version"`
+	groupID             string
+	receipts            map[string]string
 }
 
 type Store struct {
-	redis  redis.UniversalClient
-	prefix string
+	redis         redis.UniversalClient
+	prefix        string
+	baseNamespace string
 }
 
 func New(client redis.UniversalClient, baseNamespace string) *Store {
 	ns := rediscfg.DomainNamespace(baseNamespace, rediscfg.DomainKeyModel)
-	return &Store{redis: client, prefix: rediscfg.TaggedPrefix(ns) + "model-demand:"}
+	return &Store{redis: client, prefix: rediscfg.TaggedPrefix(ns) + "model-demand:", baseNamespace: baseNamespace}
 }
 
 func digest(parts ...string) string {
@@ -103,9 +110,17 @@ func (s *Store) Snapshot(ctx context.Context, groupID string) (GroupSnapshot, er
 	if err != nil {
 		return result, err
 	}
-	if err = json.Unmarshal([]byte(raw), &result); err != nil {
+	// Internal receipt identifiers never enter TargetStatus or the API.
+	var decoded struct {
+		GroupSnapshot
+		Receipts map[string]string `json:"receipts"`
+	}
+	if err = json.Unmarshal([]byte(raw), &decoded); err != nil {
 		return result, err
 	}
+	result = decoded.GroupSnapshot
+	result.receipts = decoded.Receipts
+	result.groupID = groupID
 	if result.Priority == nil {
 		result.Priority = []Target{}
 	}

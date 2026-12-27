@@ -80,6 +80,7 @@ func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand
 	var none modeldemand.Candidate
 	candidates, reason := eligibleDemand(l, paths)
 	ctx = queue.WithWaiters(ctx, l)
+	var deferred []modeldemand.Candidate
 	for i, c := range candidates {
 		current, err := queue.Start(ctx, l)
 		if err != nil {
@@ -100,6 +101,9 @@ func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand
 			if err := queue.MarkExhausted(ctx, l, c); err != nil {
 				return none, false, "unknown", err
 			}
+			if reason == "no_candidates" {
+				reason = "limit"
+			}
 			continue
 		}
 		if err != nil {
@@ -111,7 +115,36 @@ func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand
 		if attempted {
 			return c, true, "stopped", nil
 		}
-		reason = "blocked"
+		deferred = append(deferred, c)
+	}
+	if len(deferred) > 0 {
+		why, err := demandBlockedReason(ctx, queue, l.Request, deferred)
+		if err != nil {
+			// Failure to enrich a known deferral must not cancel pending demand.
+			return none, false, "blocked", err
+		}
+		if why != "blocked" || reason != "backoff" {
+			reason = why
+		}
 	}
 	return none, false, reason, nil
+}
+
+func demandBlockedReason(ctx context.Context, queue *modeldemand.Store, req modeldemand.Request, candidates []modeldemand.Candidate) (string, error) {
+	keys, err := NewRedisKeys(queue.KeyModelNamespace())
+	if err != nil {
+		return "", err
+	}
+	paths := make([]modeldemand.BlockedPath, 0, len(candidates))
+	for _, c := range candidates {
+		key := CapabilityKey{CredentialSourceAccountID: c.SourceID, ClientModel: req.Model, ClientEndpointFamily: req.Family,
+			FinalUpstreamModel: c.UpstreamModel, UpstreamEndpointMode: c.Mode, DispatchRevision: c.DispatchRevision}
+		hash, err := Hash(key)
+		if err != nil {
+			return "", err
+		}
+		path, _ := (DemandOptions{}).standby(key)
+		paths = append(paths, modeldemand.BlockedPath{SourceID: c.SourceID, StateKey: keys.State(hash), BackoffKey: keys.Prefix + ":demandBackoff:" + path})
+	}
+	return queue.BlockedReason(ctx, paths)
 }

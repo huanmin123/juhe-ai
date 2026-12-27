@@ -129,10 +129,18 @@ func (s *Store) WithWaiters(ctx context.Context, l *Lease) context.Context {
 // Repeated or late completions must never mint new credits.
 func (s *Store) Complete(ctx context.Context, l *Lease, c Candidate, attempted bool, reason string) error {
 	switch reason {
-	case "healthy", "blocked", "stopped", "unknown", "exhausted":
+	case "healthy", "blocked", "stopped", "unknown", "exhausted", "backoff", "cooldown", "limit", "forbidden", "no_candidates":
 	default:
 		return errors.New("model demand: invalid stop reason")
 	}
-	_, err := s.run(ctx, completeScript, l.group, l.target, l.token, c.SourceID, fingerprint(c), attempted, reason, len(l.Request.Candidates)-len(l.Ordered))
+	var receipt []byte
+	if attempted && reason == "healthy" && !l.Request.Auxiliary {
+		var err error
+		receipt, err = json.Marshal(c)
+		if err != nil {
+			return err
+		}
+	}
+	_, err := s.run(ctx, completeScript, l.group, l.target, l.token, c.SourceID, fingerprint(c), attempted, reason, len(l.Request.Candidates)-len(l.Ordered), string(receipt))
 	return err
 }
