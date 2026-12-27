@@ -184,10 +184,18 @@ func mmHeldWave(t *testing.T, f *fullchainFixture, route fullchainRoute, targets
 	all := f.mock.callsByKey(key)
 	t.Logf("requests=%d held=%v statuses=%v upstream=%d release=%s total=%s", requests, count, statuses, len(all), heldFor, time.Since(started))
 	if len(failures) > 0 {
-		for _, entry := range f.findAuditLogs(route.apiKeyID) {
-			if entry["success"] == false {
-				log := f.auditLogDetail(str(entry["id"]))
-				t.Logf("failed dispatch attempts=%d labels=%v duration=%v", len(log.Attempts), log.GatewayLabels, log.Raw["durationMs"])
+		// Audit persistence is asynchronous. Inspect only metadata, never the request body.
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(400 * time.Millisecond) {
+			found := false
+			for _, entry := range f.findAuditLogs(route.apiKeyID) {
+				if entry["success"] == false {
+					log := f.auditLogDetail(str(entry["id"]))
+					t.Logf("failed dispatch attempts=%d labels=%v duration=%v", len(log.Attempts), log.GatewayLabels, log.Raw["durationMs"])
+					found = true
+					break
+				}
+			}
+			if found {
 				break
 			}
 		}
