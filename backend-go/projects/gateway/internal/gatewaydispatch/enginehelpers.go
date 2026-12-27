@@ -2,6 +2,7 @@ package gatewaydispatch
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"sync"
@@ -147,7 +148,17 @@ func (e *Engine) acquireAccountConcurrencyWithShortRetryCore(
 ) (ConcurrencySlot, int64, int64, error) {
 	remainingWaitBudgetMs := maxInt64(0, waitBudgetMs)
 	acquireOptions := e.accountConcurrencyLaneAcquireOptions(concurrencyLimit, rpmLimit, lane, policy)
+	if remainingWaitBudgetMs > 0 {
+		acquireOptions.WaiterID = rand.Text()
+	}
 	slot, err := e.Concurrency.TryAcquireAsync(ctx, accountID, concurrencyLimit, acquireOptions)
+	if leave := slot.LeaveWait; leave != nil {
+		defer func() {
+			if !slot.Acquired {
+				leave()
+			}
+		}()
+	}
 	if err != nil {
 		return slot, 0, 0, err
 	}

@@ -307,8 +307,8 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 		outcome = tracker.TryAcquire(accountID, concurrencyLimit, options.Lane, laneLimit, options.RPMLimit)
 	case *gatewayclientip.RedisAccountConcurrency:
 		var err error
-		outcome, err = tracker.AcquireAccountConcurrency(ctx, accountID, options.Lane,
-			redisAccountConcurrencySlotTTL.Milliseconds(), concurrencyLimit, laneLimit, options.RPMLimit)
+		outcome, err = tracker.AcquireAccountConcurrencyForWaiter(ctx, accountID, options.Lane,
+			redisAccountConcurrencySlotTTL.Milliseconds(), concurrencyLimit, laneLimit, options.RPMLimit, options.WaiterID)
 		if err != nil {
 			// EVAL 单次往返的 at-most-once 窗口：脚本可能已在 Redis 生效而
 			// 客户端只拿到超时/断连错误，此槽没有 Release 闭包可归还；槽集合
@@ -331,6 +331,15 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 		RPMResetAtMs: outcome.RPMResetAtMs,
 	}
 	if !outcome.Acquired {
+		if tracker, ok := s.tracker.(*gatewayclientip.RedisAccountConcurrency); ok && options.WaiterID != "" {
+			slot.LeaveWait = func() {
+				leaveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				defer cancel()
+				if err := tracker.LeaveAccountWait(leaveCtx, accountID, options.WaiterID); err != nil {
+					slog.Warn("account capacity waiter will expire by lease", "accountId", accountID, "error", err)
+				}
+			}
+		}
 		return slot, nil
 	}
 	slot.Acquired = true

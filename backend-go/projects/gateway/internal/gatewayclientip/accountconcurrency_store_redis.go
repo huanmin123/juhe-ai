@@ -366,13 +366,23 @@ const redisAccountConcurrencyRPMTTLMs = 120_000
 // 上限 <=0 视为不设限；空 lane 归入 text）。成功时返回本次槽 token（release/
 // refresh 凭它定位 ZSET 成员）与尝试时刻的计数观测。
 func (r *RedisAccountConcurrency) AcquireAccountConcurrency(ctx context.Context, accountID string, lane string, ttlMs int64, totalLimit int, laneLimit int, rpmLimit int) (AccountConcurrencyAcquireOutcome, error) {
+	return r.AcquireAccountConcurrencyForWaiter(ctx, accountID, lane, ttlMs, totalLimit, laneLimit, rpmLimit, "")
+}
+
+func (r *RedisAccountConcurrency) LeaveAccountWait(ctx context.Context, accountID, waiterID string) error {
+	return r.keys.LeaveWait(ctx, r.client, accountID, waiterID, false)
+}
+
+// AcquireAccountConcurrencyForWaiter preserves one foreground waiter's place
+// across separate slot tokens. A caller with no wait budget passes an empty ID.
+func (r *RedisAccountConcurrency) AcquireAccountConcurrencyForWaiter(ctx context.Context, accountID string, lane string, ttlMs int64, totalLimit int, laneLimit int, rpmLimit int, waiterID string) (AccountConcurrencyAcquireOutcome, error) {
 	normalizedLane := normalizeAccountConcurrencyLane(lane)
 	token := r.newSlotToken()
 	nowMs := r.clock()
 	outcome, err := r.keys.Acquire(ctx, r.client, accountcapacity.Request{
 		AccountID: accountID, Lane: normalizedLane, Token: token, TTLms: ttlMs,
 		TotalLimit: int64(totalLimit), LaneLimit: int64(laneLimit), RPMLimit: int64(rpmLimit),
-		NowMs: nowMs, ClockOverride: r.slotTimeArg(nowMs),
+		NowMs: nowMs, ClockOverride: r.slotTimeArg(nowMs), WaiterID: waiterID,
 	})
 	if err != nil {
 		return AccountConcurrencyAcquireOutcome{}, err

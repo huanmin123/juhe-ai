@@ -715,6 +715,8 @@ type ClientIPConcurrencyInput struct {
 // RPMResetAtMs 是占位尝试时刻的 RPM 窗口观测（AI 账户每分钟请求上限设计
 // §4.3），供容量失败文案、Kind 归属与终态 Retry-After 使用。
 type ConcurrencySlot struct {
+	// LeaveWait 仅用于未取得槽时主动离队。取得槽时由占槽脚本原子离队。
+	LeaveWait   func()
 	Acquired    bool
 	Current     int
 	Limit       int
@@ -755,6 +757,8 @@ type ConcurrencySlot struct {
 // RPMLimit 是账户每分钟请求上限（0 视为不限制）；作为 options 字段携带以保持
 // TryAcquireAsync 方法签名不变。
 type AccountConcurrencyAcquireOptions struct {
+	// WaiterID 标识本轮有界轮询，跨重试保留排队次序，不是槽 token。
+	WaiterID  string
 	Lane      string
 	LaneLimit *int
 	RPMLimit  int

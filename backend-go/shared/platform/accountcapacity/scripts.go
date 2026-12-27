@@ -34,8 +34,11 @@ local now_ms = tonumber(ARGV[7])
 local projection = ARGV[8]
 local account_id = ARGV[9]
 local automatic = ARGV[11] == '1'
--- 第六键按物理账户互斥自动探测及冷却。第七键只标识前台竞争。
-if automatic and redis.call('EXISTS', KEYS[6], KEYS[7]) > 0 then
+local waiter = ARGV[12]
+local emergency_ms = tonumber(ARGV[13])
+local waiters, turn, ahead = KEYS[7], KEYS[8], KEYS[9]
+local owner = redis.call('GET', turn)
+if automatic and (redis.call('EXISTS', KEYS[6]) > 0 or (owner and owner ~= token)) then
   return {0, 0, 0, 0, 0}
 end
 
@@ -69,13 +72,52 @@ if rpm_limit > 0 then
 end
 -- 与内存驱动 TryAcquire 同一契约：任一计数达到上限即拒绝且不自增；上限 <=0
 -- 视为不设限。并发检查在前、RPM 窗口在后（AI 账户每分钟请求上限设计 §4.3）。
-if (total_limit > 0 and total >= total_limit) or (lane_limit > 0 and lane_current >= lane_limit) then
-  -- D-102 没有分布式等待队列。给前台两个 500ms 轮询间隔重试；
-  -- 如请求已切走也只短暂推迟自动探测。自动探测自身不续该让行窗口。
-  if not automatic then redis.call('SET', KEYS[7], '1', 'PX', 1000) end
-  return {0, total, lane_current, rpm_count, rpm_reset_at_ms}
+local busy = (total_limit > 0 and total >= total_limit) or (lane_limit > 0 and lane_current >= lane_limit)
+local exhausted = rpm_limit > 0 and rpm_count >= rpm_limit
+
+-- 只登记正在对该来源做有界轮询的业务，不给等待模型验证的请求占位置。
+-- 应急只在首次排队时快照前序等待者。后来者仍可取得超出排队需要的空位。
+if automatic then
+  if exhausted then return {0, total, lane_current, rpm_count, rpm_reset_at_ms} end
+  if not owner then
+    redis.call('ZREMRANGEBYSCORE', waiters, '-inf', slot_ms)
+    if redis.call('ZCARD', waiters) > 0 then
+      if emergency_ms <= 0 then return {0, total, lane_current, rpm_count, rpm_reset_at_ms} end
+      redis.call('ZUNIONSTORE', ahead, 1, waiters)
+    end
+  else
+    redis.call('ZREMRANGEBYSCORE', ahead, '-inf', slot_ms)
+  end
+  if emergency_ms > 0 and (busy or redis.call('ZCARD', ahead) > 0) then
+    local ttl = math.min(emergency_ms, 1000)
+    redis.call('SET', turn, token, 'PX', ttl)
+    redis.call('PEXPIRE', ahead, ttl)
+    return {-1, total, lane_current, rpm_count, rpm_reset_at_ms}
+  end
+  if owner then redis.call('DEL', turn, ahead) end
+else
+  if owner then
+    redis.call('ZREMRANGEBYSCORE', ahead, '-inf', slot_ms)
+    if not redis.call('ZSCORE', ahead, waiter) then
+      local queued = redis.call('ZCARD', ahead) + 1
+      busy = busy or (total_limit > 0 and total + queued >= total_limit)
+                  or (rpm_limit > 0 and rpm_count + queued >= rpm_limit)
+    end
+  end
+  if waiter ~= '' then
+    if busy and not exhausted then
+      -- 默认最大退避 480ms。持续轮询才续租，失联后至多让行 1s。
+      redis.call('ZREMRANGEBYSCORE', waiters, '-inf', slot_ms)
+      redis.call('ZADD', waiters, slot_ms + 1000, waiter)
+      redis.call('PEXPIRE', waiters, 1000)
+      if owner then redis.call('ZADD', ahead, 'XX', slot_ms + 1000, waiter) end
+    else
+      redis.call('ZREM', waiters, waiter)
+      if owner then redis.call('ZREM', ahead, waiter) end
+    end
+  end
 end
-if rpm_limit > 0 and rpm_count >= rpm_limit then
+if busy or exhausted then
   return {0, total, lane_current, rpm_count, rpm_reset_at_ms}
 end
 
@@ -104,6 +146,16 @@ if projection == '1' then
   redis.call('ZADD', KEYS[5], now_ms, account_id)
 end
 return {1, total + 1, lane_current + 1, rpm_count, rpm_reset_at_ms}
+`
+
+const leaveWaitScript = `
+if ARGV[2] == '1' then
+  if redis.call('GET', KEYS[2]) == ARGV[1] then redis.call('DEL', KEYS[2], KEYS[3]) end
+else
+  redis.call('ZREM', KEYS[1], ARGV[1])
+  redis.call('ZREM', KEYS[3], ARGV[1])
+end
+return 1
 `
 
 // release 脚本 KEYS：[1]=总槽集合、[2]=lane 槽集合、[3]/[4]=投影 generation/

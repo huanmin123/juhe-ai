@@ -43,6 +43,8 @@ type Request struct {
 	NowMs                                  int64
 	ClockOverride                          string // empty uses Redis TIME for slot expiry
 	Automatic                              bool
+	// WaiterID is stable only for one foreground polling loop. Empty never queues.
+	WaiterID string
 }
 
 type Outcome struct {
@@ -53,17 +55,26 @@ type Outcome struct {
 }
 
 func (k Keys) Acquire(ctx context.Context, client redis.Cmdable, req Request) (Outcome, error) {
+	out, _, err := k.TryAcquire(ctx, client, req, 0)
+	return out, err
+}
+
+// TryAcquire optionally queues a single automatic probe behind the business
+// callers already waiting. The second result means this token owns that turn.
+// A non-positive emergency lease always performs the ordinary non-queuing try.
+func (k Keys) TryAcquire(ctx context.Context, client redis.Cmdable, req Request, emergencyLeaseMs int64) (Outcome, bool, error) {
 	key := k.Account(req.AccountID)
 	slots := key + ":slots"
 	projection, gen, dirty := k.projection(key)
-	keys := []string{slots, slots + ":" + req.Lane, key, gen, dirty, key + ":probe", key + ":foreground"}
+	keys := []string{slots, slots + ":" + req.Lane, key, gen, dirty, key + ":probe", key + ":waiters", key + ":emergency", key + ":ahead"}
 	reply, err := client.Eval(ctx, acquireScript, keys, req.Lane, req.Token, req.TTLms, req.TotalLimit,
-		req.LaneLimit, req.RPMLimit, req.NowMs, projection, req.AccountID, req.ClockOverride, req.Automatic).Int64Slice()
+		req.LaneLimit, req.RPMLimit, req.NowMs, projection, req.AccountID, req.ClockOverride, req.Automatic,
+		req.WaiterID, emergencyLeaseMs).Int64Slice()
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{}, false, err
 	}
 	if len(reply) != 5 {
-		return Outcome{}, errors.New("账户并发 acquire 脚本返回格式错误")
+		return Outcome{}, false, errors.New("账户并发 acquire 脚本返回格式错误")
 	}
 	out := Outcome{
 		Acquired: reply[0] == 1, Total: int(reply[1]), LaneCurrent: int(reply[2]),
@@ -72,7 +83,15 @@ func (k Keys) Acquire(ctx context.Context, client redis.Cmdable, req Request) (O
 	if out.Acquired {
 		out.Token = req.Token
 	}
-	return out, nil
+	return out, reply[0] == -1, nil
+}
+
+// LeaveWait removes only this poller. A late cancellation cannot remove the
+// successor's turn, and foreground callers keep their position if it expires.
+func (k Keys) LeaveWait(ctx context.Context, client redis.Cmdable, accountID, token string, emergency bool) error {
+	key := k.Account(accountID)
+	keys := []string{key + ":waiters", key + ":emergency", key + ":ahead"}
+	return client.Eval(ctx, leaveWaitScript, keys, token, emergency).Err()
 }
 
 type Release struct {

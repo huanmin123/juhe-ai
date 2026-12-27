@@ -51,7 +51,7 @@ func (f *capacityFixture) business(token string, limit, rpm int64, want bool) {
 	f.t.Helper()
 	w := f.workers[1]
 	out, err := w.keys.Acquire(context.Background(), w.client, accountcapacity.Request{
-		AccountID: "src", Lane: "text", Token: token, TTLms: 90000, TotalLimit: limit, LaneLimit: limit,
+		AccountID: "src", Lane: "text", Token: token, WaiterID: token, TTLms: 90000, TotalLimit: limit, LaneLimit: limit,
 		RPMLimit: rpm, NowMs: f.now.UnixMilli(),
 	})
 	if err != nil || out.Acquired != want {
@@ -171,5 +171,106 @@ func TestProbeCapacityConcurrentAndUnusedRefund(t *testing.T) {
 	f.probe(1, 1, 1, true)
 	if got := f.server.HGet(key, "rpm_count"); got != "1" {
 		t.Fatalf("rpm after replacement %s", got)
+	}
+}
+
+func (f *capacityFixture) releaseBusiness(token string) {
+	f.t.Helper()
+	w := f.workers[1]
+	err := w.keys.Release(context.Background(), w.client, accountcapacity.Release{
+		AccountID: "src", Member: "text:" + token, NowMs: f.now.UnixMilli(),
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// MM-AC-09: A2 was already waiting when B entered. Later A3 cannot starve
+// B, and once B gets its one turn it cannot take a second slot before A3.
+func TestProbeCapacityEmergencyOrderAcrossWorkers(t *testing.T) {
+	f := newCapacityFixture(t)
+	ctx := context.Background()
+	f.business("A1", 1, 0, true)
+	f.business("A2", 1, 0, false)
+	until := time.Now().Add(5 * time.Second)
+	f.workers[1].hasWaiters = func(context.Context) (bool, error) { return true, nil }
+	rounds := 0
+	f.workers[0].hasWaiters = func(context.Context) (bool, error) {
+		rounds++
+		switch rounds {
+		case 2:
+			f.releaseBusiness("A1")
+			f.business("A3", 1, 0, false)
+			f.probe(1, 1, 0, false)
+			if got, err := f.workers[1].TryAcquireEmergency(ctx, "src", 1, 0, until); err != nil || got != nil {
+				t.Fatalf("second emergency took the first turn: %v, %v", got, err)
+			}
+		case 3:
+			f.business("A2", 1, 0, true)
+			f.business("A3", 1, 0, false)
+			f.releaseBusiness("A2")
+			f.business("A3", 1, 0, false)
+		}
+		return true, nil
+	}
+	lease, err := f.workers[0].TryAcquireEmergency(ctx, "src", 1, 0, until)
+	if err != nil || lease == nil || rounds != 3 {
+		t.Fatalf("emergency got %v after %d polls: %v", lease, rounds, err)
+	}
+	f.advance(100 * time.Millisecond)
+	if err := lease.Finish(ctx, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := f.workers[1].TryAcquireEmergency(ctx, "src", 1, 0, until); err != nil || next != nil {
+		t.Fatalf("second emergency bypassed cooldown: %v, %v", next, err)
+	}
+	f.business("A3", 1, 0, true)
+}
+
+func TestProbeCapacityEmergencyWithdrawalAndSpareCapacity(t *testing.T) {
+	f := newCapacityFixture(t)
+	f.business("A1", 2, 0, true)
+	f.business("A2", 2, 0, true)
+	polls := 0
+	f.workers[0].hasWaiters = func(context.Context) (bool, error) {
+		polls++
+		if polls == 1 {
+			return true, nil
+		}
+		f.releaseBusiness("A1")
+		f.releaseBusiness("A2")
+		f.business("free", 2, 0, true)
+		f.business("blocked", 2, 0, false)
+		return false, nil
+	}
+	got, err := f.workers[0].TryAcquireEmergency(context.Background(), "src", 2, 0, time.Now().Add(5*time.Second))
+	if err != nil || got != nil || polls != 2 {
+		t.Fatalf("did not withdraw on lost audience: got=%v err=%v polls=%d", got, err, polls)
+	}
+	f.business("blocked", 2, 0, true)
+}
+
+func TestProbeCapacityEmergencyExpiryAndNoWait(t *testing.T) {
+	f := newCapacityFixture(t)
+	ctx := context.Background()
+	w := f.workers[0]
+	f.business("active", 1, 0, true)
+	if got, err := w.TryAcquireEmergency(ctx, "src", 1, 0, time.Time{}); err != nil || got != nil {
+		t.Fatalf("no deadline must not queue: %v %v", got, err)
+	}
+	w.hasWaiters = func(context.Context) (bool, error) { return true, nil }
+	if got, err := w.TryAcquireEmergency(ctx, "src", 1, 0, time.Now().Add(40*time.Millisecond)); err != nil || got != nil {
+		t.Fatalf("expired request: %v %v", got, err)
+	}
+	f.releaseBusiness("active")
+	f.business("next", 1, 0, true)
+	f.releaseBusiness("next")
+	f.business("spent", 1, 1, true)
+	f.releaseBusiness("spent")
+	if got, err := w.TryAcquireEmergency(ctx, "src", 1, 1, time.Now().Add(5*time.Second)); err != nil || got != nil {
+		t.Fatalf("exhausted RPM should defer: %v %v", got, err)
+	}
+	if f.server.Exists(w.keys.Account("src") + ":emergency") {
+		t.Fatal("orphan emergency blocked normal business")
 	}
 }
