@@ -783,6 +783,22 @@ func (s *Service) CreateTestTask(ctx context.Context, input TestTaskCreateInput)
 			return nil, err
 		}
 	}
+	if input.Purpose == platformaccounttest.HealthVerificationPurpose {
+		// 仅串行化短事务，不跨派发或上游请求持锁。独立的下一条查询在 PG
+		// READ COMMITTED 级别可以看到上一个抢占者刚提交的任务。
+		var revision int64
+		err := tx.QueryRowContext(ctx, s.store.Bind(`SELECT config_revision FROM `+s.store.Table("accounts")+`
+			WHERE id = ? AND deleted_at IS NULL FOR UPDATE`), input.AccountID).Scan(&revision)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && revision != input.ExpectedConfigRevision) {
+			return nil, &accountscore.RevisionConflictError{Message: accountscore.RevisionConflictMessage}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := s.CheckVerificationInFlight(ctx, tx, input); err != nil {
+			return nil, err
+		}
+	}
 	if strings.TrimSpace(input.Purpose) == "" {
 		if _, err := tx.ExecContext(ctx, s.store.Bind(`INSERT INTO `+s.store.Table("account_test_tasks")+`
 		(id, account_id, account_name,
@@ -832,6 +848,27 @@ func (s *Service) CreateTestTask(ctx context.Context, input TestTaskCreateInput)
 		return nil, errors.New("账户测试任务创建失败")
 	}
 	return task, nil
+}
+
+type VerificationInProgress struct{ TaskID string }
+
+func (*VerificationInProgress) Error() string { return "相同模型健康验证任务已在进行中" }
+
+// CheckVerificationInFlight 供容量检查前优先返回 409，最终查重在创建事务中执行。
+func (s *Service) CheckVerificationInFlight(ctx context.Context, q accountscore.Queryer, input TestTaskCreateInput) error {
+	var id string
+	err := q.QueryRowContext(ctx, s.store.Bind(`SELECT id FROM `+s.store.Table("account_test_tasks")+`
+		WHERE account_id = ? AND model = ? AND test_endpoint_mode = ?
+		AND purpose = ? AND config_revision = ?
+		AND status IN ('queued', 'running') LIMIT 1`), input.AccountID, strings.TrimSpace(input.Model),
+		strings.TrimSpace(input.TestEndpointMode), input.Purpose, input.ExpectedConfigRevision).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return &VerificationInProgress{TaskID: id}
 }
 
 // assertUsableTestSession mirrors assertUsableAccountTestSession: readable,
@@ -1028,8 +1065,14 @@ func (s *Service) CancelTestTask(ctx context.Context, taskID string, access *acc
 	now := accountscore.IsoMillis(s.store.Now())
 	switch row.Status {
 	case TestTaskQueued:
+		// The task purpose is immutable. Avoid touching the additive column
+		// for legacy diagnostics, and publish cancellation with its marker.
+		marker := ""
+		if row.Purpose.String == platformaccounttest.HealthVerificationPurpose {
+			marker = "health_writeback = 'skipped_canceled',"
+		}
 		if _, err := s.store.DB().ExecContext(ctx, s.store.Bind(`UPDATE `+s.store.Table("account_test_tasks")+`
-			SET status = 'canceled',
+			SET status = 'canceled', `+marker+`
 			    status_message = CASE
 			      WHEN cancel_requested = `+s.store.BoolTrueLiteral()+` AND status_message IS NOT NULL AND TRIM(status_message) != '' THEN status_message
 			      ELSE '已停止测试'
@@ -1038,9 +1081,6 @@ func (s *Service) CancelTestTask(ctx context.Context, taskID string, access *acc
 			    finished_at = COALESCE(finished_at, ?),
 			    updated_at = ?
 			WHERE id = ? AND status IN ('queued', 'running')`), now, now, row.ID); err != nil {
-			return nil, err
-		}
-		if err := s.markCanceledHealthTasks(ctx, s.store.DB(), "id = ?", row.ID); err != nil {
 			return nil, err
 		}
 	case TestTaskRunning:

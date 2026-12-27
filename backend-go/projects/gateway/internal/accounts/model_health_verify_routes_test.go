@@ -1,8 +1,12 @@
 package accounts
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"testing"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountstest"
 )
 
 func TestParseModelHealthVerifyRequest(t *testing.T) {
@@ -38,8 +42,8 @@ func TestParseModelHealthVerifyRequestRejectsUnknownFields(t *testing.T) {
 	}
 }
 
-func TestVerifyModelHealthEnqueuesHealthTask(t *testing.T) {
-	effects := &fakeTestEffects{accept: true}
+func newVerificationTaskEnv(t *testing.T, effects *fakeTestEffects) (*testEnv, string) {
+	t.Helper()
 	env := newTestFamilyEnv(t, effects)
 	// Keep the legacy diagnostic fixture schema intact for the wider route suite,
 	// while this contract test opts into the additive health-task columns.
@@ -67,6 +71,60 @@ func TestVerifyModelHealthEnqueuesHealthTask(t *testing.T) {
 	)`)
 	admin := env.login(t, "admin", "admin-password", "admin")
 	seedTestAccount(t, env, admin)
+	return env, admin
+}
+
+func TestVerifyModelHealthConcurrentCreation(t *testing.T) {
+	env, owner := newVerificationTaskEnv(t, &fakeTestEffects{accept: true})
+	input := TestTaskCreateInput{
+		AccountID: "acc-test-1", AccountName: "测试账户", Model: "gpt-4o-mini",
+		ProtocolCode: "openai", ProtocolVersion: "v1", TestEndpointMode: "chat_json",
+		Access: AccessScope{ViewerID: owner, IsAdmin: true}, Diagnostics: "full",
+		Purpose: HealthVerificationPurpose, ExpectedConfigRevision: 1,
+	}
+	const concurrency = 12
+	start := make(chan struct{})
+	type result struct {
+		task *AccountTestTask
+		err  error
+	}
+	results := make(chan result, concurrency)
+	for i := 0; i < concurrency; i++ {
+		go func(in TestTaskCreateInput) {
+			<-start
+			task, err := env.store.CreateTestTask(context.Background(), in)
+			results <- result{task, err}
+		}(input)
+	}
+	close(start)
+	var ids []string
+	var conflicts []error
+	for i := 0; i < concurrency; i++ {
+		got := <-results
+		if got.err != nil {
+			conflicts = append(conflicts, got.err)
+		} else {
+			ids = append(ids, got.task.ID)
+		}
+	}
+	if len(ids) != 1 {
+		t.Fatalf("created %d tasks, want one (errors %v)", len(ids), conflicts)
+	}
+	for _, err := range conflicts {
+		var duplicate *accountstest.VerificationInProgress
+		if !errors.As(err, &duplicate) || duplicate.TaskID != ids[0] {
+			t.Fatalf("unexpected conflict %v, want task %s", err, ids[0])
+		}
+	}
+	input.TestEndpointMode = "chat_sse"
+	if _, err := env.store.CreateTestTask(context.Background(), input); err != nil {
+		t.Fatalf("different path blocked: %v", err)
+	}
+}
+
+func TestVerifyModelHealthEnqueuesHealthTask(t *testing.T) {
+	effects := &fakeTestEffects{accept: true}
+	env, _ := newVerificationTaskEnv(t, effects)
 
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-test-1/model-health/verify",
 		`{"model":"gpt-4o-mini","protocol":"chat_completions","mode":"chat_json"}`)
@@ -88,5 +146,24 @@ func TestVerifyModelHealthEnqueuesHealthTask(t *testing.T) {
 	}
 	if ids := effects.dispatchedIDs(); len(ids) != 1 || ids[0] != task["id"] {
 		t.Fatalf("dispatched = %v task=%v", ids, task["id"])
+	}
+
+	duplicateCode, duplicatePayload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-test-1/model-health/verify",
+		`{"model":"gpt-4o-mini","protocol":"chat_completions","mode":"chat_json"}`)
+	if duplicateCode != http.StatusConflict {
+		t.Fatalf("duplicate health verify status = %d payload = %v", duplicateCode, duplicatePayload)
+	}
+	if duplicatePayload["code"] != "verification_in_progress" || duplicatePayload["taskId"] != task["id"] {
+		t.Fatalf("duplicate health verify payload = %v, task = %v", duplicatePayload, task)
+	}
+	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/test-tasks/"+task["id"].(string)+"/cancel", "")
+	canceled, _ := payload["data"].(map[string]any)
+	if code != http.StatusOK || canceled["status"] != "canceled" || canceled["healthWriteback"] != "skipped_canceled" {
+		t.Fatalf("queued cancellation = %d %v", code, payload)
+	}
+	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-test-1/model-health/verify",
+		`{"model":"gpt-4o-mini","protocol":"chat_completions","mode":"chat_json"}`)
+	if code != http.StatusAccepted || payload["taskId"] == task["id"] {
+		t.Fatalf("fresh verification after cancellation = %d %v", code, payload)
 	}
 }

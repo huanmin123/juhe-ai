@@ -496,18 +496,7 @@ func (d *Deps) verifyModelHealth(w http.ResponseWriter, r *http.Request, selfOnl
 		}
 		revision = *parsed.ExpectedConfigRevision
 	}
-	if existing, err := d.findInFlightHealthVerification(ctx, view.item.ID, model, mode, revision); err != nil {
-		d.writeTestError(w, err)
-		return
-	} else if existing != nil {
-		kernel.WriteJSON(w, http.StatusConflict, map[string]any{
-			"message": "相同模型健康验证任务已在进行中",
-			"code":    "verification_in_progress",
-			"taskId":  existing.ID,
-		})
-		return
-	}
-	task, err := d.Store.CreateTestTask(ctx, TestTaskCreateInput{
+	input := TestTaskCreateInput{
 		AccountID:              view.item.ID,
 		AccountName:            view.item.Name,
 		ProtocolCode:           view.item.ProtocolCode,
@@ -518,7 +507,15 @@ func (d *Deps) verifyModelHealth(w http.ResponseWriter, r *http.Request, selfOnl
 		TestEndpointMode:       mode,
 		Purpose:                HealthVerificationPurpose,
 		ExpectedConfigRevision: revision,
-	})
+	}
+	if err := d.Store.testService().CheckVerificationInFlight(ctx, d.Store.db, input); err != nil {
+		d.writeTestError(w, err)
+		return
+	}
+	if !d.checkHealthVerificationCapacity(w, view.item) {
+		return
+	}
+	task, err := d.Store.CreateTestTask(ctx, input)
 	if err != nil {
 		d.writeTestError(w, err)
 		return
@@ -535,26 +532,6 @@ func (d *Deps) verifyModelHealth(w http.ResponseWriter, r *http.Request, selfOnl
 	}
 	_ = d.Store.FailTestTask(ctx, task.ID, testWorkerUnavailableMessage)
 	kernel.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"message": testWorkerUnavailableMessage})
-}
-
-func (d *Deps) findInFlightHealthVerification(ctx context.Context, accountID, model, mode string, revision int64) (*AccountTestTask, error) {
-	var taskID string
-	query := `SELECT id FROM ` + d.Store.table("account_test_tasks") + `
-		WHERE account_id = ? AND model = ? AND test_endpoint_mode = ?
-		AND purpose = ? AND config_revision = ?
-		AND status IN ('queued', 'running')
-		LIMIT 1`
-	err := d.Store.db.QueryRowContext(ctx, d.Store.bind(query), accountID, model, mode,
-		HealthVerificationPurpose, revision).Scan(&taskID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		// A pre-migration database has no health task columns. Let the create
-		// path return the migration error instead of turning it into a false 500.
-		return nil, err
-	}
-	return &AccountTestTask{ID: taskID}, nil
 }
 
 func firstNonEmptyTextValue(values ...string) string {
@@ -902,10 +879,23 @@ func (d *Deps) getTestSessionTasks(w http.ResponseWriter, r *http.Request, acces
 	kernel.WriteOK(w, tasks, "")
 }
 
-// writeTestError maps store errors onto the Node route family contract:
-// validation messages render 400 with the store copy, everything else is an
-// opaque 500.
+// writeTestError preserves public validation and conflict details. Internal
+// errors are logged, with only an opaque 500 response exposed to the caller.
 func (d *Deps) writeTestError(w http.ResponseWriter, err error) {
+	var duplicate *accountstest.VerificationInProgress
+	if errors.As(err, &duplicate) {
+		kernel.WriteJSON(w, http.StatusConflict, map[string]string{
+			"message": duplicate.Error(), "code": "verification_in_progress", "taskId": duplicate.TaskID,
+		})
+		return
+	}
+	var revision *accountscore.RevisionConflictError
+	if errors.As(err, &revision) {
+		kernel.WriteJSON(w, http.StatusConflict, map[string]string{
+			"message": revision.Error(), "code": "revision_conflict",
+		})
+		return
+	}
 	var validation *ValidationError
 	if errors.As(err, &validation) {
 		kernel.WriteBadRequest(w, validation.Message)
