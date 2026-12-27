@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
@@ -63,7 +64,18 @@ func (d *Deps) modelRecovery(w http.ResponseWriter, r *http.Request, access Acce
 		return
 	}
 	if r.Method != http.MethodPatch {
-		kernel.WriteOK(w, snapshot, "")
+		var refillAt *time.Time
+		if snapshot.EmergencyRefillAtMs > 0 {
+			next := time.UnixMilli(snapshot.EmergencyRefillAtMs).UTC()
+			refillAt = &next
+		}
+		kernel.WriteOK(w, map[string]any{
+			"standbyRemaining":   snapshot.StandbyRemaining,
+			"emergencyRemaining": snapshot.EmergencyRemaining,
+			"emergencyRunning":   snapshot.EmergencyRunning,
+			"emergencyRefillAt":  refillAt,
+			"priority":           snapshot.Priority, "targets": snapshot.Targets,
+		}, "")
 		return
 	}
 	// Keep the ability to unmark a target after its demand has expired. Do not

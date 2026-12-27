@@ -35,7 +35,7 @@ func (f *recoveryLedgerFixture) SetPriority(_ context.Context, id, model, family
 
 func TestModelRecoveryOwnerAndPriority(t *testing.T) {
 	ledger := &recoveryLedgerFixture{data: modeldemand.GroupSnapshot{
-		StandbyRemaining: 4, EmergencyRemaining: 9, EmergencyRunning: 1,
+		StandbyRemaining: 4, EmergencyRemaining: 9, EmergencyRunning: 1, EmergencyRefillAtMs: 1234,
 		Targets: []modeldemand.TargetStatus{{Model: "A", Family: "chat", Reason: "pending", Checked: 3, Dispatched: 2}},
 	}}
 	env := newTestEnvWithModelRecovery(t, ledger)
@@ -55,6 +55,9 @@ func TestModelRecoveryOwnerAndPriority(t *testing.T) {
 		return payload
 	}
 	result := check(http.MethodGet, path, "", 200)["data"].(map[string]any)
+	if result["emergencyRefillAt"] != "1970-01-01T00:00:01.234Z" || len(result) != 6 {
+		t.Fatalf("unexpected recovery fields: %v", result)
+	}
 	if ledger.id != group || result["standbyRemaining"] != float64(4) || result["emergencyRunning"] != float64(1) {
 		t.Fatalf("unexpected snapshot: %v", result)
 	}
