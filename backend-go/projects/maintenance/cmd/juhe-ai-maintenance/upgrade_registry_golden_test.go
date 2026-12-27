@@ -70,8 +70,8 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{poolhealthretirement.Revision52, poolhealthretirement.StepID52, poolhealthretirement.ImplVersion},
 		{qualityscheduletieredinterval.Revision53, qualityscheduletieredinterval.StepID53, qualityscheduletieredinterval.ImplVersion},
 		{modelhealthstate.Revision54, modelhealthstate.StepID54, modelhealthstate.ImplVersion},
-		{modelhealthhourly.Revision56, modelhealthhourly.StepID56, modelhealthhourly.ImplVersion},
 		{qualitytargets.Revision55, qualitytargets.StepID55, qualitytargets.ImplVersion},
+		{modelhealthhourly.Revision56, modelhealthhourly.StepID56, modelhealthhourly.ImplVersion},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))
