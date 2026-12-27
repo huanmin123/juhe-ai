@@ -325,7 +325,8 @@ func w14mFailDB(t *testing.T, ddl []string) (*sql.DB, *w14mFailpoint) {
 		if _, err := db.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS juhe_business`); err != nil {
 			return err
 		}
-		return nil
+		_, err := db.ExecContext(ctx, qualityTargetsFixtureDDL)
+		return err
 	})
 	d := &w14mFailDriver{inner: stdlib.GetDefaultDriver(), fp: fp}
 	db, err := sqldialect.OpenDB(d, pgSearchPathDSN(tdb.DSN))

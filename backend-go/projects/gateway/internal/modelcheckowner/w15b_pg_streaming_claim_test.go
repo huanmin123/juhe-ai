@@ -107,6 +107,7 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 	t.Cleanup(func() { db.Close() })
 	w15bSchema := []string{
 		`CREATE SCHEMA juhe_business`,
+		qualityTargetsFixtureDDL,
 		`CREATE TABLE juhe_business.accounts (
 			id text PRIMARY KEY,
 			system_account_id text,

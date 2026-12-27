@@ -64,6 +64,7 @@ func (s *BusinessSchedulerSource) CheckContract(ctx context.Context) error {
 		// 2026-12-22 两档间隔契约（设计 §6.1）：interval_minutes 退役为仅保留
 		// 不读写的列，运行时改读四新列（两档间隔、次数阈值、连续计数）。
 		{"model_quality_schedules", "id,revision,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids,enabled,next_run_at,lease_owner,lease_until,last_run_id,last_run_at,last_run_status,updated_at"},
+		{"model_quality_targets", "id,system_account_id,account_id,model,protocol,enabled,revision,next_run_at,lease_owner,lease_until,enforced,enforcement_generation,enforcement_revision,enforcement_threshold,enforcement_question_ids,enforcement_interval,recovery_due_at,last_recovery_run_id,deleted_at"},
 		{"model_quality_policies", "system_account_id,custom_question_ids"},
 		{"account_quality_enforcements", "account_id,system_account_id,enforcement_id,generation,state,action,trigger_run_id,config_source,config_source_id,policy_revision,penalty_threshold,recovery_interval_minutes,recovery_model,account_config_revision,recovery_due_at,recovery_lease_owner,recovery_lease_until,last_recovery_run_id,cleared_at,updated_at"},
 	}

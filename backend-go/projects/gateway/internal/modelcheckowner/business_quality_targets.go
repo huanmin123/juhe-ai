@@ -112,8 +112,7 @@ const qualityScheduleColumns = `SELECT mqs.id,mqs.system_account_id,mqs.account_
  mqs.next_run_at,mqs.last_run_id,mqs.last_run_at,mqs.last_run_status,mqs.lease_until,`
 
 const accountSchedulesSQL = qualityScheduleColumns + `aqe.action,aqe.recovery_due_at,a.status,mqs.created_at,mqs.updated_at,'account' AS scope,` + legacyFamilySQL + ` AS protocol
- FROM juhe_business.model_quality_schedules mqs
- JOIN juhe_business.accounts a ON a.id=mqs.account_id AND a.deleted_at IS NULL
+ FROM juhe_business.model_quality_schedules mqs JOIN juhe_business.accounts a ON a.id=mqs.account_id AND a.deleted_at IS NULL
  LEFT JOIN juhe_business.account_quality_enforcements aqe ON aqe.account_id=mqs.account_id AND aqe.state='active'`
 
 const modelSchedulesSQL = qualityScheduleColumns + `CASE WHEN mqs.enforced=1 THEN 'quality_isolate' END AS action,
