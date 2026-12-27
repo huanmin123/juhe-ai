@@ -687,13 +687,44 @@ func (m *fullchainMockUpstream) proxy(w http.ResponseWriter, r *http.Request, sc
 	// 传播传输中断：吞掉 io.Copy 错误会把 mock 断流「正常化」成合法 chunked
 	// 终止，网关按 generic 收敛契约判 success，失败归因/重试形态全部失真
 	//（F5 usage_attribution 自 2026-09-17 起因此结构性不可满足）。
-	if _, err := io.Copy(w, response.Body); err != nil {
+	// http.Server buffers small frames. Flush each partial SSE write so an
+	// aborted body is distinguishable from a failure before response headers.
+	var destination io.Writer = w
+	if scenario == platformmock.ScenarioMidStreamClose {
+		destination = fullchainFlushWriter{w}
+	}
+	if _, err := io.Copy(destination, response.Body); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 	if overrides > 0 {
 		m.mu.Lock()
 		m.injectedHeaderCalls++
 		m.mu.Unlock()
+	}
+}
+
+type fullchainFlushWriter struct{ w http.ResponseWriter }
+
+func (dst fullchainFlushWriter) Write(data []byte) (int, error) {
+	n, err := dst.w.Write(data)
+	if err == nil {
+		err = http.NewResponseController(dst.w).Flush()
+	}
+	return n, err
+}
+
+func TestMockInterruptedChallengeDeliversPartialSSE(t *testing.T) {
+	m := newFullchainMockUpstream(t)
+	m.setChallenge("", platformmock.ScenarioMidStreamClose)
+	body := `{"model":"test","stream":true,"messages":[{"role":"user","content":"请计算 1+2"}]}`
+	response, err := m.client.Post(m.server.URL+"/v1/chat/completions", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	partial, err := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusOK || len(partial) == 0 || !strings.Contains(string(partial), "data:") || err != io.ErrUnexpectedEOF {
+		t.Fatalf("status=%d bytes=%d readErr=%v", response.StatusCode, len(partial), err)
 	}
 }
 

@@ -10,7 +10,7 @@ import (
 	platformmock "github.com/huanminabc/juhe-ai/backend-go-platform/mockupstream"
 )
 
-// TestMMAC42RealBusinessDispatch verifies the first real-business slice of
+// TestMMAC42RealBusinessDispatch verifies business dispatch and explicit recovery for
 // MM-AC-42. A and B share one physical account. A succeeds once, then its SSE
 // body is interrupted after upstream transport has started. The exact A path
 // is written isolated while B still completes through the same account. The
@@ -90,6 +90,38 @@ func TestMMAC42RealBusinessDispatch(t *testing.T) {
 		t.Fatalf("B calls=%d, want at least 2", got)
 	}
 
+	accountID := route.accountIDs[0]
+	expectBlocked := func() {
+		t.Helper()
+		before := len(f.mock.protocolCallsByKeyModel(upstreamKey, modelA))
+		resp := f.chat(route.apiKey, mmAC42StreamBody(modelA, "A must stay isolated"))
+		if resp.Status == http.StatusOK || len(f.mock.protocolCallsByKeyModel(upstreamKey, modelA)) != before {
+			t.Fatalf("isolated path dispatched: status=%d, before=%d after=%d", resp.Status, before, len(f.mock.protocolCallsByKeyModel(upstreamKey, modelA)))
+		}
+	}
+	expectBlocked()
+	_, diag := f.admin.do(http.MethodPost, "/__aisys__/api/accounts/"+accountID+"/test", map[string]any{"model": modelA, "testEndpointMode": "chat_sse"}, wantStatus(http.StatusAccepted))
+	terminal := waitFullchainAccountTestTask(t, f, str(data(diag)["id"]))
+	if str(terminal["status"]) != "success" || f.mock.challengeCount(upstreamKey, modelA) != 1 {
+		t.Fatalf("ordinary test status=%v, calls=%d", terminal["status"], f.mock.challengeCount(upstreamKey, modelA))
+	}
+	expectBlocked()
+	waitMMAC42Health(t, f, accountID, func(h map[string]any) bool { return mmAC42PathStatus(h, modelA, "chat_sse") == "isolated" })
+	_, verification := f.admin.do(http.MethodPost, "/__aisys__/api/accounts/"+accountID+"/model-health/verify", map[string]any{"model": modelA, "mode": "chat_sse", "protocol": "chat_completions"}, wantStatus(http.StatusAccepted))
+	terminal = waitFullchainAccountTestTask(t, f, str(data(verification)["id"]))
+	if str(terminal["status"]) != "success" || str(terminal["healthWriteback"]) != "applied" || f.mock.challengeCount(upstreamKey, modelA) != 2 {
+		t.Fatalf("recovery status=%v writeback=%v calls=%d", terminal["status"], terminal["healthWriteback"], f.mock.challengeCount(upstreamKey, modelA))
+	}
+	recovered := f.chat(route.apiKey, mmAC42StreamBody(modelA, "recovered A"))
+	if recovered.Status != http.StatusOK || !strings.Contains(recovered.Body, "[DONE]") || len(f.mock.protocolCallsByKeyModel(upstreamKey, modelA)) != afterFailureA+1 {
+		t.Fatalf("A did not resume normal dispatch: status=%d", recovered.Status)
+	}
+	if b := f.chat(route.apiKey, chatBody(modelB, "B after recovery")); b.Status != http.StatusOK || len(f.mock.protocolCallsByKeyModel(upstreamKey, modelB)) != 3 {
+		t.Fatalf("B after recovery status=%d", b.Status)
+	}
+	waitMMAC42Health(t, f, accountID, func(h map[string]any) bool {
+		return mmAC42PathStatus(h, modelA, "chat_sse") == "normal" && mmAC42PathStatus(h, modelB, "chat_json") == "normal"
+	})
 	snapshot := f.accountSnapshot(route.accountIDs[0])
 	if status := str(snapshot["status"]); status != "active" {
 		t.Fatalf("A path failure changed account status to %q", status)

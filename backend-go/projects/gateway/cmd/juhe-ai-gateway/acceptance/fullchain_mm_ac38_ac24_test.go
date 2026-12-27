@@ -118,7 +118,7 @@ func TestMMAC24IncompleteVerificationDoesNotBecomeSuccess(t *testing.T) {
 	}
 	terminal := waitFullchainAccountTestTask(t, f, taskID)
 	if status := str(terminal["status"]); status != "failed" || str(terminal["healthWriteback"]) != "applied" || f.mock.challengeCount(upstreamKey, model) == 0 {
-		t.Fatalf("incomplete stream was treated as success: %#v", terminal)
+		t.Fatalf("incomplete stream status=%v writeback=%v calls=%d", status, terminal["healthWriteback"], f.mock.challengeCount(upstreamKey, model))
 	}
 	health := waitMMAC42Health(t, f, accountID, func(health map[string]any) bool {
 		return mmAC42PathStatus(health, model, "chat_sse") == "isolated"
