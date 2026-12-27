@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { actionText, moduleText, relationText, resourceTypeText } from './operationLogLabels'
@@ -41,37 +41,37 @@ const backendVariableActions: readonly string[] = [
 // 后端操作日志写入点全集（backend-go/projects/gateway 非测试 Go 源码）：
 // 字面量扫描 `\bModule:\s*"…"` / `\bAction:\s*"…"` / `\bResourceType:\s*"…"`
 // （\b 词边界排除 PenaltyAction 等同前缀字段），再加变量路径补充清单。
-function collectBackendGoSources(): string[] {
+// 四条断言共享一次全量扫描的结果，避免每次核对都重新遍历仓库。
+function collectBackendEnums() {
   const root = resolve(process.cwd(), '../backend-go/projects/gateway')
-  const files: string[] = []
+  const values = {
+    module: new Set<string>(),
+    action: new Set<string>(backendVariableActions),
+    resourceType: new Set<string>()
+  }
   const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir)) {
-      const fullPath = join(dir, entry)
-      if (statSync(fullPath).isDirectory()) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = join(dir, entry.name)
+      if (entry.isDirectory()) {
         walk(fullPath)
         continue
       }
-      if (entry.endsWith('.go') && !entry.endsWith('_test.go')) files.push(fullPath)
+      if (!entry.name.endsWith('.go') || entry.name.endsWith('_test.go')) continue
+      const source = readFileSync(fullPath, 'utf8')
+      for (const match of source.matchAll(/\b(Module|Action|ResourceType):\s*"([a-z0-9_-]+)"/g)) {
+        const kind = match[1] === 'Module' ? 'module' : match[1] === 'Action' ? 'action' : 'resourceType'
+        values[kind].add(match[2])
+      }
     }
   }
   walk(root)
-  return files.map((file) => readFileSync(file, 'utf8'))
+  return values
 }
 
-function backendEnumValues(kind: 'module' | 'action' | 'resourceType'): string[] {
-  const pattern = kind === 'module'
-    ? /\bModule:\s*"([a-z0-9_-]+)"/g
-    : kind === 'action'
-      ? /\bAction:\s*"([a-z0-9_-]+)"/g
-      : /\bResourceType:\s*"([a-z0-9_-]+)"/g
-  const values = new Set<string>()
-  for (const source of collectBackendGoSources()) {
-    for (const match of source.matchAll(pattern)) values.add(match[1])
-  }
-  if (kind === 'action') {
-    for (const value of backendVariableActions) values.add(value)
-  }
-  return [...values].sort()
+const backendEnums = collectBackendEnums()
+
+function backendEnumValues(kind: keyof typeof backendEnums): string[] {
+  return [...backendEnums[kind]].sort()
 }
 
 describe('operationLogLabels 中文映射', () => {
