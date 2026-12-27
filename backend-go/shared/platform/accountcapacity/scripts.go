@@ -18,7 +18,21 @@ local function extend_ttl(key, ttl)
 end
 `
 
-const acquireScript = ClockScript + TTLScript + `
+// RPMWindowScript keeps the client's fixed minute window, but a queued command
+// cannot rewind a window already advanced by another gateway or jobs worker.
+const RPMWindowScript = `
+local function rpm_window(key, now_ms)
+  local bucket = math.floor(now_ms / 60000)
+  local stored = tonumber(redis.call('HGET', key, 'rpm_bucket'))
+  if not stored or stored < bucket then
+    redis.call('HSET', key, 'rpm_bucket', bucket, 'rpm_count', 0)
+    return bucket, 0
+  end
+  return stored, tonumber(redis.call('HGET', key, 'rpm_count') or '0')
+end
+`
+
+const acquireScript = ClockScript + TTLScript + RPMWindowScript + `
 local slots_key = KEYS[1]
 local lane_key = KEYS[2]
 local rpm_key = KEYS[3]
@@ -59,13 +73,7 @@ local bucket = 0
 local rpm_count = 0
 local rpm_reset_at_ms = 0
 if rpm_limit > 0 then
-  bucket = math.floor(now_ms / 60000)
-  local rpm_bucket = tonumber(redis.call('HGET', rpm_key, 'rpm_bucket') or '0')
-  rpm_count = tonumber(redis.call('HGET', rpm_key, 'rpm_count') or '0')
-  if rpm_bucket ~= bucket then
-    rpm_count = 0
-    redis.call('HSET', rpm_key, 'rpm_count', 0)
-  end
+  bucket, rpm_count = rpm_window(rpm_key, now_ms)
   rpm_reset_at_ms = (bucket + 1) * 60000
   -- 拒绝路径也保证键有 TTL：窗口重置的 HSET 可能刚创建 key。
   redis.call('PEXPIRE', rpm_key, 120000)
@@ -135,7 +143,6 @@ extend_ttl(slots_key, key_ttl)
 extend_ttl(lane_key, key_ttl)
 if rpm_limit > 0 then
   rpm_count = redis.call('HINCRBY', rpm_key, 'rpm_count', 1)
-  redis.call('HSET', rpm_key, 'rpm_bucket', bucket)
   local remaining = redis.call('PTTL', rpm_key)
   if remaining < 120000 then
     redis.call('PEXPIRE', rpm_key, 120000)
@@ -190,8 +197,8 @@ redis.call('ZREM', lane_key, member)
 -- 退款窗口仍是当前窗口（(bucket+1)*60000 == refund_reset_at_ms；窗口已滚动则
 -- 旧计数已失效，绝不在新区间减 1）且 rpm_count > 0（下限 0）时减 1。
 if removed > 0 and refund_reset_at_ms > 0 then
-  local bucket = math.floor(now_ms / 60000)
-  if (bucket + 1) * 60000 == refund_reset_at_ms then
+  local stored = tonumber(redis.call('HGET', KEYS[5], 'rpm_bucket'))
+  if stored and (stored + 1) * 60000 == refund_reset_at_ms and now_ms < refund_reset_at_ms then
     local rpm_count = tonumber(redis.call('HGET', KEYS[5], 'rpm_count') or '0')
     if rpm_count > 0 then
       redis.call('HINCRBY', KEYS[5], 'rpm_count', -1)

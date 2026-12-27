@@ -228,11 +228,16 @@ func (r *RedisAccountConcurrency) CurrentAccountRPM(accountID string) AccountRPM
 		r.warnReadFailure("redis_account_rpm_read_failed", accountID, err)
 		return AccountRPMState{}
 	}
+	return redisRPMState(bucket, values)
+}
+
+func redisRPMState(bucket int64, values []any) AccountRPMState {
 	state := AccountRPMState{ResetAtMs: rpmWindowResetAtMs(bucket)}
 	if len(values) == 2 {
 		if rawBucket, ok := values[0].(string); ok {
 			storedBucket, parseErr := strconv.ParseInt(rawBucket, 10, 64)
-			if parseErr == nil && storedBucket == bucket {
+			if parseErr == nil && storedBucket >= bucket {
+				state.ResetAtMs = rpmWindowResetAtMs(storedBucket)
 				if rawCount, ok := values[1].(string); ok {
 					state.Used = maxInt(0, atoiOr(rawCount, 0))
 				}
@@ -272,18 +277,7 @@ func (r *RedisAccountConcurrency) LoadAccountRPMByID(ctx context.Context, accoun
 		if err != nil {
 			return nil, err
 		}
-		state := AccountRPMState{ResetAtMs: rpmWindowResetAtMs(bucket)}
-		if len(values) == 2 {
-			if rawBucket, ok := values[0].(string); ok {
-				storedBucket, parseErr := strconv.ParseInt(rawBucket, 10, 64)
-				if parseErr == nil && storedBucket == bucket {
-					if rawCount, ok := values[1].(string); ok {
-						state.Used = maxInt(0, atoiOr(rawCount, 0))
-					}
-				}
-			}
-		}
-		result[id] = state
+		result[id] = redisRPMState(bucket, values)
 	}
 	return result, nil
 }
@@ -331,24 +325,17 @@ return redis.call('ZCARD', key)
 // redisAccountConcurrencyConsumeRPMScript 是同一并发槽内后续真实上游尝试的
 // RPM 消费脚本（T161）：只动 rpm_bucket/rpm_count，不改并发槽集合；窗口按
 // bucket 就地惰性重置，达到上限拒绝且不自增，通过则 HINCRBY 并续 TTL。
-const redisAccountConcurrencyConsumeRPMScript = `
+const redisAccountConcurrencyConsumeRPMScript = accountcapacity.RPMWindowScript + `
 local key = KEYS[1]
 local now_ms = tonumber(ARGV[1])
 local limit = tonumber(ARGV[2])
 local ttl_ms = tonumber(ARGV[3])
-local bucket = math.floor(now_ms / 60000)
+local bucket, count = rpm_window(key, now_ms)
 local reset_at_ms = (bucket + 1) * 60000
-local stored_bucket = tonumber(redis.call('HGET', key, 'rpm_bucket') or '0')
-local count = tonumber(redis.call('HGET', key, 'rpm_count') or '0')
-if stored_bucket ~= bucket then
-  redis.call('HSET', key, 'rpm_count', 0)
-  count = 0
-end
 if count >= limit then
   return {0, count, reset_at_ms}
 end
 count = redis.call('HINCRBY', key, 'rpm_count', 1)
-redis.call('HSET', key, 'rpm_bucket', bucket)
 local remaining = redis.call('PTTL', key)
 if remaining < ttl_ms then
   redis.call('PEXPIRE', key, ttl_ms)

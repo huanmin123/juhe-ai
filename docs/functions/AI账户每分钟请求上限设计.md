@@ -79,9 +79,9 @@ T382：同槽后续 `ConsumeRPM` 成功后，若出站前重查墙钟启动门�
 
 自然分钟固定窗口：`bucket = floor(nowMs / 60000)`，窗口结束时刻 `(bucket+1)*60000`。
 
-- 账户计数器保存 `rpmBucket` 与 `rpmCount`；读取或判定时发现 `rpmBucket != 当前 bucket`，视为 `count = 0` 并就地重置。
+- 账户计数器保存 `rpmBucket` 与 `rpmCount`。进入下一自然分钟时视为 `count = 0`，由写入方就地重置。Redis 多客户端采样后可能乱序抵达，以客户端分钟与账本已进入的分钟中较晚者作为当前窗口。读取、首次占位、后续消费均遵循此规则，延迟请求不能重开旧窗口或清空新计数。
 - 退还的窗口校验（T303②）：首次预记的未出站退还携带槽位获取时观测的窗口结束时刻 `RPMResetAtMs`，后续消费未出站退还携带对应 `ConsumeRPM` 返回的 `resetAtMs`，仅当该窗口仍是当前窗口（`(bucket+1)*60000 == RPMResetAtMs`）时才减 1；窗口已滚动则跳过退还（旧窗口计数已失效，绝不在新区间减 1），计数下限 0（`count > 0` 才减）。memory 驱动以存储的 `rpmBucket == RPMResetAtMs/60000-1` 判定；Redis 驱动在 release 脚本内用与 acquire 同客户端时钟域的 `now_ms` 计算。
-- Redis 实现使用独立 RPM HASH 的 `rpm_bucket` / `rpm_count` 字段（与并发槽 ZSET 分离），键 TTL 只保留 2 个窗口（120000ms），窗口滚动后旧字段自然过期。
+- Redis 退款还要核对账本实际保存的 `rpm_bucket` 与退款窗口一致。即使旧客户端的退款携带分钟切换前的时间，已切换的账本也不接受该笔旧退款。Redis 使用独立 RPM HASH 的 `rpm_bucket` / `rpm_count` 字段（与并发槽 ZSET 分离），键 TTL 只保留 2 个窗口（120000ms），窗口滚动后旧字段自然过期。
 - 不采用 60 秒滑动窗口：精确滑动窗口需要保存窗口内每次请求时间戳，1000 账户 × 600 RPM 约 60 万条记录（约 10–15MB 及持续清理开销），Redis ZSET 成本更高；固定窗口内存 O(1)，且与多数上游「每分钟」口径一致。
 
 ### 4.3 原子判定
@@ -95,6 +95,7 @@ TryAcquire(accountID, totalLimit, lane, laneLimit, rpmLimit, nowMs):
   if laneLimit  > 0 && laneCurrent >= laneLimit: reject(...)
   if rpmLimit   > 0:
       bucket = nowMs / 60000
+      if Redis: bucket = max(bucket, rpmBucket)
       if rpmBucket != bucket: rpmBucket, rpmCount = bucket, 0
       if rpmCount >= rpmLimit: reject(..., rpmCurrent=rpmCount, rpmResetAtMs=(bucket+1)*60000)
   total++, laneCurrent++, rpmCount++
