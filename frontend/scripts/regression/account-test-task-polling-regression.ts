@@ -4,15 +4,13 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
-  accountTestApiKeyCount,
   accountTestDiagnosticBudgetMs,
-  accountTestPoolKeyConcurrency,
   accountTestQueuedWindowMs,
   accountTestTaskMaxWaitMs,
   accountTestTaskWaitBufferMs
 } from '../../src/views/accounts/accountTestTaskHelpers'
 import { accountTestRunRemainingWaitMs, accountTestTaskTimeoutResult, waitForAccountTestResult } from '../../src/views/accounts/accountTestTaskPolling'
-import type { AccountListItem, AccountSummary } from '../../src/types/domain'
+import type { AccountListItem } from '../../src/types/domain'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 const frontendRoot = resolve(currentDir, '../..')
@@ -39,27 +37,13 @@ const waitForSubmittedAccountTestResultSource = accountTestModalSource.slice(
 // （executor 阶梯预算落库 + sweep 排队收口）。
 const testAccount = { id: 'account-time-contract', name: '时间契约账号', providerCode: 'openai', type: 'api_key' } as AccountListItem
 
-// 方案 2：10s 保护缓冲 + 多 Key 分批等待上限（3 并发）回归校验
+// 单 Key 诊断任务的 10s 保护缓冲回归校验
 assert.equal(accountTestTaskWaitBufferMs, 10_000, '前端轮询等待上限应在后端诊断预算上增加 10s 保护缓冲')
-assert.equal(accountTestPoolKeyConcurrency, 3, '前端多 Key 分批并发度应与后端 probePoolDetailed 3 并发对齐')
 assert.equal(accountTestQueuedWindowMs, 10 * 60_000, '本地排队兜底窗口应与服务器 sweep testQueuedMaxWaitMS 同值（10min）')
-assert.equal(accountTestApiKeyCount(testAccount), 1, '未提供 Key 池信息时默认按 1 把 Key 估算')
-assert.equal(accountTestApiKeyCount({ apiKeyRuntime: { total: 4 } }), 4, '列表行 apiKeyRuntime.total 应作为 Key 数量来源')
-assert.equal(
-  accountTestApiKeyCount({
-    apiKeyRuntime: { total: 2 },
-    credentials: { api_keys: ['sk-1', '  ', 'sk-2', 'sk-3', 'sk-4'] }
-  }),
-  4,
-  '草稿 credentials.api_keys 非空时应按 trim 后非空条目数优先计算'
-)
-assert.equal(accountTestDiagnosticBudgetMs(undefined, 1), 90_000, '单 Key 模型诊断预算应为 90s')
-assert.equal(accountTestTaskMaxWaitMs(undefined, 1), 100_000, '单 Key 模型测试保护等待上限应为 100s')
-assert.equal(accountTestTaskMaxWaitMs(undefined, 3), 100_000, '3 把 Key 同批并发仍按 1 批 100s 计算')
-assert.equal(accountTestDiagnosticBudgetMs(undefined, 4), 180_000, '4 把 Key 分 2 批模型诊断预算应为 180s')
-assert.equal(accountTestTaskMaxWaitMs(undefined, 4), 190_000, '4 把 Key 模型测试保护等待上限应为 190s')
-assert.equal(accountTestDiagnosticBudgetMs('images_json', 1), 120_000, '单 Key 图片诊断预算应为 120s')
-assert.equal(accountTestTaskMaxWaitMs('images_json', 1), 130_000, '单 Key 图片测试保护等待上限应为 130s')
+assert.equal(accountTestDiagnosticBudgetMs(undefined), 90_000, '模型诊断预算应为 90s')
+assert.equal(accountTestTaskMaxWaitMs(undefined), 100_000, '模型测试保护等待上限应为 100s')
+assert.equal(accountTestDiagnosticBudgetMs('images_json'), 120_000, '图片诊断预算应为 120s')
+assert.equal(accountTestTaskMaxWaitMs('images_json'), 130_000, '图片测试保护等待上限应为 130s')
 
 const nowMs = Date.now()
 const singleKeyRemainingAt90s = accountTestRunRemainingWaitMs({ keyCount: 1, runningObservedAtMs: nowMs - 90_000, status: 'running', submittedAtMs: nowMs - 95_000 })
@@ -111,64 +95,6 @@ assert.match(
   })?.message ?? '',
   /超过 130s 未完成/,
   '单 Key 图片测试超过 130s 必须返回明确超时失败'
-)
-
-const fourKeyRuntimeAccount = {
-  ...testAccount,
-  id: 'account-4-keys-runtime',
-  apiKeyRuntime: {
-    total: 4,
-    active: 4,
-    temporaryUnavailable: 0,
-    rateLimited: 0,
-    error: 0,
-    disabled: 0,
-    unavailable: 0,
-    allUnavailable: false
-  }
-} as AccountListItem
-const fourKeyDraftAccount = {
-  ...testAccount,
-  id: 'account-4-keys-draft',
-  credentials: { api_keys: ['sk-1', 'sk-2', 'sk-3', 'sk-4'] }
-} as unknown as AccountSummary
-const fourKeyRemainingAt180s = accountTestRunRemainingWaitMs({ keyCount: 4, runningObservedAtMs: nowMs - 180_000, status: 'running', submittedAtMs: nowMs - 185_000 })
-assert.ok(fourKeyRemainingAt180s > 9_000 && fourKeyRemainingAt180s <= 10_000, '4 把 Key 在 180s 时仍应保留约 10s 缓冲')
-assert.equal(
-  accountTestTaskTimeoutResult({
-    account: fourKeyRuntimeAccount,
-    runningObservedAtMs: nowMs - 180_000,
-    status: 'running',
-    submittedAtMs: nowMs - 185_000,
-    testEndpointMode: 'account_default',
-    model: 'gpt-test'
-  }),
-  undefined,
-  '4 把 Key 列表账户运行到 180s 不得提前超时'
-)
-assert.equal(
-  accountTestTaskTimeoutResult({
-    account: fourKeyDraftAccount,
-    runningObservedAtMs: nowMs - 180_000,
-    status: 'running',
-    submittedAtMs: nowMs - 185_000,
-    testEndpointMode: 'account_default',
-    model: 'gpt-test'
-  }),
-  undefined,
-  '4 把 Key 草稿账户运行到 180s 不得提前超时'
-)
-assert.match(
-  accountTestTaskTimeoutResult({
-    account: fourKeyRuntimeAccount,
-    runningObservedAtMs: nowMs - 191_000,
-    status: 'running',
-    submittedAtMs: nowMs - 196_000,
-    testEndpointMode: 'account_default',
-    model: 'gpt-test'
-  })?.message ?? '',
-  /超过 190s 未完成/,
-  '4 把 Key 账户运行超过 190s 必须按分批上限触发超时'
 )
 
 // 排队窗口：本地提交时刻 + 10min 兜底（权威收口在服务器 sweep）
@@ -267,7 +193,8 @@ assertIncludes(accountTestTaskPollingSource, 'submittedAtMs', '任务轮询必�
 assertIncludes(accountTestTaskPollingSource, 'runningObservedAtMs', '运行窗口必须以本地首次观察到 running 为起算点')
 assertIncludes(accountTestTaskPollingSource, 'Date.now() - runningObservedAtMs', '运行窗口判定必须用本地时钟（时钟域分离：客户端钟差不得影响判定）')
 assertIncludes(accountTestTaskPollingSource, 'accountTestQueuedWindowMs', '排队兜底窗口必须为本地提交时刻 + 10min')
-assertIncludes(accountTestTaskPollingSource, 'accountTestApiKeyCount', '任务轮询 helper 应按账户 Key 数量计算分批等待上限')
+assertNotIncludes(accountTestTaskPollingSource, 'accountTestApiKeyCount', '单 Key 账户轮询不得按已退役的 Key 池数量计算等待上限')
+assertNotIncludes(accountTestTaskPollingSource, 'accountTestPoolKeyConcurrency', '单 Key 账户轮询不得保留多 Key 分批并发')
 assertIncludes(accountTestTaskPollingSource, 'accountTestTaskMaxWaitMs', '任务轮询 helper 应负责最大等待时间判断')
 assertIncludes(accountTestTaskPollingSource, 'failedAccountTestResult', '任务轮询 helper 应负责无结果任务和超时任务的失败结果兜底')
 assertIncludes(accountTestTaskPollingSource, 'fetchTask(task.id, account, signal)', '任务轮询 helper 应通过调用方传入的 fetchTask 拉取最新任务')
