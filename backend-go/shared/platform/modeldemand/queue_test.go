@@ -301,3 +301,74 @@ func TestDemandFirstSourceCoalescesAcrossModelsAndGroups(t *testing.T) {
 		t.Fatal("one probe per unverified model")
 	}
 }
+
+func TestDemandNewAudienceDoesNotExtendExistingSearch(t *testing.T) {
+	f := setup(t)
+	r := sample("one", 3, true)
+	r.WaitUntil = time.Now().Add(3 * time.Second)
+	first := f.submit(r)
+	l := f.claim()
+	f.advance(2 * time.Second)
+	r.WaitUntil = time.Now().Add(2 * time.Minute)
+	second := f.submit(r)
+	if first.round != second.round {
+		t.Fatal("concurrent requests did not merge")
+	}
+	f.advance(2 * time.Second)
+	if ok, err := HasWaiters(f.WithWaiters(f.Context(), l)); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	f.finish(l, true, "stopped")
+	if f.take() != nil || f.status().EmergencyRemaining != 11 {
+		t.Fatal("caller extended original search")
+	}
+}
+
+func TestDemandSupersededAndLostLeases(t *testing.T) {
+	f := setup(t)
+	r := sample("one", 3, false)
+	f.submit(r)
+	standby := f.take()
+	r.Emergency = true
+	r.Healthy = nil
+	r.WaitUntil = time.Now().Add(2 * time.Minute)
+	f.submit(r)
+	if ok, err := f.Start(f.Context(), standby); ok || err != nil {
+		t.Fatal("obsolete standby started", err)
+	}
+	f.finish(standby, false, "stopped")
+	abandoned := f.claim()
+	f.advance(46 * time.Second)
+	if f.take() != nil {
+		t.Fatal("abandoned reservation was blindly repeated")
+	}
+	f.submit(r)
+	replacement := f.claim()
+	f.finish(abandoned, false, "blocked")
+	if s := f.status(); s.EmergencyRemaining != 10 || s.EmergencyRunning != 1 || s.StandbyRemaining != 1 {
+		t.Fatal(s)
+	}
+	f.finish(replacement, true, "healthy")
+}
+
+func TestDemandStandbyCannotBeRevivedByPriorityChange(t *testing.T) {
+	f := setup(t)
+	r := sample("one", 1, false)
+	f.submit(r)
+	f.finish(f.claim(), true, "stopped")
+	f.advance(30 * 24 * time.Hour)
+	if err := f.SetPriority(f.Context(), r.GroupID, r.Model, r.Family, true); err != nil {
+		t.Fatal(err)
+	}
+	f.submit(r)
+	l := f.claim()
+	if len(l.Ordered) != 0 {
+		t.Fatal("priority or demand expiry reset consumed attempts")
+	}
+	f.finish(l, false, "exhausted")
+	r.Candidates[0].LastSuccessAt = f.now
+	f.submit(r)
+	if len(f.claim().Ordered) != 1 {
+		t.Fatal("new successful evidence was ignored")
+	}
+}
