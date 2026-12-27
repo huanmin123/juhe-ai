@@ -24,14 +24,15 @@
       <p class="recovery-hint">优先恢复只影响补备用的轮转顺序，不增加额度，也不会立即发起探测。</p>
       <a-empty v-if="!filtered.length" :description="keyword.trim() ? '没有匹配的模型' : '暂无需要恢复的模型'" />
       <div v-else class="recovery-list">
-        <div v-for="row in filtered" :key="row.key" class="recovery-line recovery-target">
+        <div v-for="row in filtered" :key="row.key" class="recovery-line recovery-target" :class="{ idle: recoveryIdle(row.status) }">
           <div>
             <strong>{{ row.model }}</strong>
             <small>{{ recoveryFamilyName(row.family) }}</small>
           </div>
           <div>
             <span v-if="row.status">{{ row.status.mode === 'emergency' ? '应急' : '补备用' }} · </span>{{ recoveryStatusText(row.status) }}
-            <small v-if="row.status">已查 {{ row.status.checked }} · 未查 {{ row.status.remaining }} · 在途 {{ row.status.running }} · 实际出站 {{ row.status.dispatched }} 次</small>
+            <small v-if="row.status">已查 {{ row.status.checked }} · 未查 {{ row.status.remaining }} · 在途 {{ row.status.running }} · 本轮实际出站 {{ row.status.dispatched }} 次</small>
+            <small v-if="row.status?.lastRecovery" :class="{ reisolated: row.status.reisolated }">{{ recoveryEvidence(row.status) }}</small>
           </div>
           <label>
             优先恢复
@@ -53,7 +54,7 @@ import { groupsApi, myGroupsApi, type GroupModelRecovery } from '@/api/domains/g
 import { message } from '@/lib/antd'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { formatDateTimeToSeconds } from '@/shared/formatters'
-import { recoveryFamilyName, recoveryRows, recoveryStatusText, type GroupRecoveryRow } from './groupModelRecovery'
+import { recoveryEvidence, recoveryFamilyName, recoveryIdle, recoveryRows, recoveryStatusText, type GroupRecoveryRow } from './groupModelRecovery'
 
 const props = defineProps<{ groupId: string; groupName: string; management: boolean; systemAccountId?: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -144,6 +145,8 @@ onBeforeUnmount(() => { active = false })
   overflow-wrap: anywhere;
 }
 .recovery-target label { white-space: nowrap; }
+.recovery-target.idle > div { color: var(--juhe-muted); }
+.recovery-target .reisolated { color: var(--juhe-danger); }
 @media (max-width: 620px) {
   .recovery-target { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
   .recovery-target > div:nth-child(2) { grid-column: 1 / -1; }

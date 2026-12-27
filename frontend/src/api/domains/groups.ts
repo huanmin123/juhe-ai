@@ -28,6 +28,9 @@ export interface GroupRecoveryStatus extends GroupRecoveryTarget {
   remaining: number
   running: number
   dispatched: number
+  lastRecovery?: 'standby' | 'emergency'
+  recoveredAt?: string
+  reisolated?: boolean
 }
 
 export interface GroupModelRecovery {

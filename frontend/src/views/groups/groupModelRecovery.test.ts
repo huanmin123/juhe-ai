@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { GroupModelRecovery, GroupRecoveryStatus } from '@/api/domains/groups'
-import { recoveryFamilyName, recoveryRows, recoveryStatusText } from './groupModelRecovery'
+import { recoveryEvidence, recoveryFamilyName, recoveryIdle, recoveryRows, recoveryStatusText } from './groupModelRecovery'
 
 const status: GroupRecoveryStatus = {
   model: 'model-A', family: 'responses', mode: 'standby', reason: 'blocked',
@@ -29,9 +29,29 @@ describe('普通分组模型恢复', () => {
   it('只展示已知状态文案，未知状态保留不确定性', () => {
     expect(recoveryFamilyName('messages')).toBe('Messages')
     expect(recoveryFamilyName('new_family')).toBe('new_family')
-    expect(recoveryStatusText(status)).toContain('冷却')
-    expect(recoveryStatusText({ ...status, reason: 'expired' })).toBe('需求已过期')
+    expect(recoveryStatusText(status)).toContain('名额')
+    expect(recoveryStatusText({ ...status, reason: 'cooldown' })).toContain('冷却')
+    expect(recoveryStatusText({ ...status, reason: 'backoff' })).toContain('退避')
+    expect(recoveryStatusText({ ...status, reason: 'limit' })).toContain('累计')
+    expect(recoveryStatusText({ ...status, reason: 'forbidden' })).toBe('禁止探测')
+    expect(recoveryStatusText({ ...status, reason: 'budget' })).toContain('分组额度')
+    expect(recoveryStatusText({ ...status, reason: 'expired' })).toContain('等待新请求')
     expect(recoveryStatusText({ ...status, reason: 'exhausted' })).toContain('耗尽')
     expect(recoveryStatusText({ ...status, reason: 'new-internal-state' })).toBe('暂时无法确认')
+  })
+
+  it('仅已停止或等待新请求的目标灰显，仍在途的目标保持可见', () => {
+    expect(recoveryIdle()).toBe(true)
+    expect(recoveryIdle({ ...status, running: 0, reason: 'limit' })).toBe(true)
+    expect(recoveryIdle({ ...status, running: 1, reason: 'expired' })).toBe(false)
+    expect(recoveryIdle({ ...status, running: 0, reason: 'pending' })).toBe(false)
+  })
+
+  it('恢复依据与本轮类型独立，状态未知时不声称未再次隔离', () => {
+    const evidence = { ...status, lastRecovery: 'emergency' as const, recoveredAt: '2026-09-01T00:00:00Z' }
+    expect(recoveryEvidence({ ...status, reason: 'healthy' })).toBe('')
+    expect(recoveryEvidence(evidence)).toContain('应急验证成功 · 当前状态待确认')
+    expect(recoveryEvidence({ ...evidence, reisolated: true })).toContain('已再次隔离')
+    expect(recoveryEvidence({ ...evidence, lastRecovery: 'standby', reisolated: false })).toContain('补备用验证成功 · 未再次隔离')
   })
 })

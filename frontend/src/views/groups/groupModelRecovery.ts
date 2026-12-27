@@ -1,4 +1,5 @@
 import type { GroupModelRecovery, GroupRecoveryPriority, GroupRecoveryStatus, GroupRecoveryTarget } from '@/api/domains/groups'
+import { formatDateTimeToSeconds } from '@/shared/formatters'
 
 export interface GroupRecoveryRow extends GroupRecoveryPriority {
   key: string
@@ -7,10 +8,16 @@ export interface GroupRecoveryRow extends GroupRecoveryPriority {
 
 const reasons: Record<string, string> = {
   pending: '等待轮转',
-  blocked: '等待可用名额、冷却或退避结束',
-  expired: '需求已过期',
+  blocked: '等待可用名额',
+  cooldown: '账户冷却中',
+  backoff: '等待路径退避结束',
+  forbidden: '禁止探测',
+  no_candidates: '没有可查的候选来源',
+  budget: '分组额度已用完',
+  limit: '补备用已停止，累计机会已耗尽',
+  expired: '需求已过期，等待新请求',
   exhausted: '查找机会已耗尽',
-  healthy: '已恢复',
+  healthy: '本轮已满足需求',
   probing: '正在查找',
   stopped: '本轮已停止',
   unknown: '暂时无法确认'
@@ -31,6 +38,17 @@ export function recoveryFamilyName(family: string): string {
 export function recoveryStatusText(status?: GroupRecoveryStatus): string {
   if (!status) return '等待新请求'
   return Object.hasOwn(reasons, status.reason) ? reasons[status.reason] : reasons.unknown
+}
+
+export function recoveryIdle(status?: GroupRecoveryStatus): boolean {
+  return !status || (status.running === 0 && ['expired', 'exhausted', 'limit', 'no_candidates', 'stopped', 'forbidden'].includes(status.reason))
+}
+
+export function recoveryEvidence(status?: GroupRecoveryStatus): string {
+  if (!status?.recoveredAt || !['emergency', 'standby'].includes(status.lastRecovery ?? '')) return ''
+  const mode = status.lastRecovery === 'emergency' ? '应急' : '补备用'
+  const outcome = status.reisolated === true ? '已再次隔离' : status.reisolated === false ? '未再次隔离' : '当前状态待确认'
+  return `最近恢复 ${formatDateTimeToSeconds(status.recoveredAt)} · ${mode}验证成功 · ${outcome}`
 }
 
 function targetKey(target: GroupRecoveryTarget) {
