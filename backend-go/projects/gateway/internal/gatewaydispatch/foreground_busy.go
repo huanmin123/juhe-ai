@@ -53,7 +53,7 @@ type foregroundPeeker interface {
 // ModelDemandObserver 只附着在真实业务轮次，沿用当前路径读写，不改变首批准入。
 type ModelDemandObserver interface {
 	gatewayaccounteffects.ModelHealthObserver
-	BusinessPathHealth(context.Context, gatewayaccounteffects.GatewayKeyModelCapability) (bool, int64, error)
+	BusinessPathHealth(context.Context, gatewayaccounteffects.GatewayKeyModelCapability) (gatewayaccounteffects.BusinessPathAdmission, error)
 	ObserveAdmission(context.Context, gatewayaccounteffects.GatewayKeyModelCapability, gatewayaccounteffects.AttemptPreparationStatus, bool)
 }
 
@@ -214,13 +214,13 @@ func (w *ForegroundBusyWindow) wait(signal context.Context, args *FetchFirstAvai
 		// 轻探测可以在原四个首批许可仍被占用时完成。仅对仍暂忙的单条
 		// 路径按原节奏复核，不扫候选池。实际派发仍重新取槽并检查版本。
 		if demand := args.RequestCoordination.ModelDemand; err == nil && status == gatewayaccounteffects.ForegroundBusy && demand != nil {
-			blocked, verified, readErr := demand.BusinessPathHealth(signal, w.pending[account.ID])
+			health, readErr := demand.BusinessPathHealth(signal, w.pending[account.ID])
 			switch {
 			case readErr != nil:
 				err = readErr
-			case blocked:
+			case health.Blocked:
 				status = gatewayaccounteffects.ForegroundBlocked
-			case verified > 0:
+			case health.VerifiedAtMs > 0:
 				status = gatewayaccounteffects.ForegroundAdmitted
 			}
 		}

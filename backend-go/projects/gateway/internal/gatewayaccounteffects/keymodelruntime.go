@@ -77,6 +77,7 @@ type KeyModelProbeLease struct {
 // contract (Lua cjson on write, JSON parse on read).
 type KeyModelState struct {
 	CapabilityKey
+	SourceConfigRevision    int64               `json:"sourceConfigRevision,omitempty"`
 	CapabilityHash          string              `json:"capabilityHash"`
 	Generation              int64               `json:"generation"`
 	Phase                   KeyModelPhase       `json:"phase"`

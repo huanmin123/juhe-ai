@@ -181,6 +181,7 @@ func (s *RedisKeyModelRuntimeStore) RecordFailure(ctx context.Context, intent Ke
 	if err != nil {
 		return KeyModelFailureResult{}, err
 	}
+	state.SourceConfigRevision = intent.SourceConfigRevision
 	hash := state.CapabilityHash
 	admissionHash := hash
 	if intent.Permit != nil && intent.Permit.CapabilityHash != hash {
@@ -268,6 +269,7 @@ func (s *RedisKeyModelRuntimeStore) AdmitForeground(ctx context.Context, route G
 		strconv.Itoa(KeyModelForegroundLimit),
 		strconv.FormatInt(capability.DispatchRevision, 10),
 		strconv.FormatBool(route.BackgroundProbeDisabled), strconv.FormatInt(route.VerifiedAtMs, 10),
+		strconv.FormatInt(route.RetiredConfigRevision, 10),
 	})
 	if err != nil {
 		return KeyModelAdmissionResult{}, err
@@ -605,8 +607,13 @@ end
 local currentRaw = redis.call('GET', KEYS[1])
 if currentRaw then
   local current = cjson.decode(currentRaw)
-  if tonumber(current.dispatchRevision) > tonumber(ARGV[2]) then releasePermit(); return {'stale', ''} end
+  if tonumber(current.dispatchRevision) > tonumber(ARGV[2]) or
+     (incoming.sourceConfigRevision and tonumber(current.sourceConfigRevision or 0) > tonumber(incoming.sourceConfigRevision)) then
+    releasePermit()
+    return {'stale', ''}
+  end
   if tonumber(current.dispatchRevision) == tonumber(ARGV[2]) and current.phase ~= 'CLOSED' then
+    current.sourceConfigRevision = incoming.sourceConfigRevision or current.sourceConfigRevision
     current.lastObservedAtMs = now
     current.lastOutcome = 'upstream_not_complete'
     local encoded = cjson.encode(current)
@@ -675,15 +682,23 @@ if capabilityExisting then return {'idempotent', redis.call('GET', KEYS[4]) or '
 local sourceExisting = redis.call('GET', KEYS[8])
 if sourceExisting then return {'idempotent', redis.call('GET', KEYS[9]) or '0', sourceExisting, 'source'} end
 local verified = tonumber(ARGV[6])
-if ARGV[5] ~= 'true' or verified > 0 then
+local retired = tonumber(ARGV[7])
+if ARGV[5] ~= 'true' or verified > 0 or retired > 0 then
   local stateRaw = redis.call('GET', KEYS[1])
   if stateRaw then
     local state = cjson.decode(stateRaw)
     if tonumber(state.dispatchRevision) == tonumber(ARGV[4]) and state.phase ~= 'CLOSED' then
-      if verified > 0 and verified >= tonumber(state.lastObservedAtMs) then
+      local obsolete = retired > 0 and tonumber(state.sourceConfigRevision or 0) <= retired
+      if obsolete or (verified > 0 and verified >= tonumber(state.lastObservedAtMs)) then
         state.phase = 'CLOSED'
         state.retryAtMs, state.probeLease = nil, nil
-        state.lastObservedAtMs, state.lastOutcome = verified, 'complete_success'
+        if obsolete then
+          -- Fence delayed writes from the retired generation without granting verified admission.
+          state.sourceConfigRevision = retired + 1
+          state.lastObservedAtMs, state.lastOutcome = now, 'unknown'
+        else
+          state.lastObservedAtMs, state.lastOutcome = verified, 'complete_success'
+        end
         state.recoverySuccessCount, state.lastRecoverySuccessAtMs = 0, nil
         redis.call('SET', KEYS[1], cjson.encode(state))
         redis.call('ZREM', KEYS[10], state.capabilityHash)

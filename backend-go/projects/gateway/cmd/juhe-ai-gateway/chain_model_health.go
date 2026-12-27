@@ -15,13 +15,13 @@ type chainModelHealthObserver struct {
 	store *accounts.Store
 }
 
-func (o chainModelHealthObserver) BusinessPathHealth(ctx context.Context, route gatewayaccounteffects.GatewayKeyModelCapability) (bool, int64, error) {
+func (o chainModelHealthObserver) BusinessPathHealth(ctx context.Context, route gatewayaccounteffects.GatewayKeyModelCapability) (gatewayaccounteffects.BusinessPathAdmission, error) {
 	if o.store == nil || route.ConfigRevision < 1 {
-		return false, 0, nil
+		return gatewayaccounteffects.BusinessPathAdmission{}, nil
 	}
 	c := route.Capability
-	blocked, verified, _, err := o.store.BusinessPathHealth(ctx, route.AccountID, c.CredentialSourceAccountID, route.ConfigRevision, route.SourceConfigRevision, c.ClientModel, c.ClientEndpointFamily, c.FinalUpstreamModel, c.UpstreamEndpointMode)
-	return blocked, verified, err
+	blocked, verified, retired, err := o.store.BusinessPathHealth(ctx, route.AccountID, c.CredentialSourceAccountID, route.ConfigRevision, route.SourceConfigRevision, c.ClientModel, c.ClientEndpointFamily, c.FinalUpstreamModel, c.UpstreamEndpointMode)
+	return gatewayaccounteffects.BusinessPathAdmission{Blocked: blocked, VerifiedAtMs: verified, RetiredConfigRevision: retired}, err
 }
 
 func (o chainModelHealthObserver) ObserveModelHealth(ctx context.Context, route gatewayaccounteffects.GatewayKeyModelCapability, outcome gatewayaccounteffects.KeyModelOutcome) error {

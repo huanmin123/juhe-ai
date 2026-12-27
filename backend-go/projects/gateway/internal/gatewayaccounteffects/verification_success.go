@@ -8,11 +8,11 @@ import (
 
 // RecordManualVerification 只接收已提交的隔离状态变化。首次隔离复用
 // 普通失败意图，验证恢复主动关闭旧代，避免下一次首次隔离继承休眠。
-func (s *RedisKeyModelRuntimeStore) RecordManualVerification(ctx context.Context, capability CapabilityKey, taskID string, observedAtMs int64, success bool) error {
+func (s *RedisKeyModelRuntimeStore) RecordManualVerification(ctx context.Context, capability CapabilityKey, taskID string, configRevision, observedAtMs int64, success bool) error {
 	if !success {
 		id := "health_verification:" + taskID
 		result, err := s.RecordFailure(ctx, KeyModelFailureIntent{
-			IntentID: id, RequestID: id, AttemptID: id, Capability: capability, ObservedAtMs: observedAtMs,
+			SourceConfigRevision: configRevision, IntentID: id, RequestID: id, AttemptID: id, Capability: capability, ObservedAtMs: observedAtMs,
 			Outcome: KeyModelOutcomeUpstreamNotComplete, SourceFence: sourceFence(GatewayKeyModelCapability{Capability: capability}),
 		})
 		if err != nil {
@@ -29,7 +29,7 @@ func (s *RedisKeyModelRuntimeStore) RecordManualVerification(ctx context.Context
 	}
 	_, err = s.evalWithSingleRetry(ctx, "手动验证恢复", closeVerifiedPathScript,
 		[]string{s.keys.State(hash), s.keys.Due(), s.keys.Closed(), s.keys.Receipt("health_verified:" + taskID)},
-		[]string{hash, strconv.FormatInt(capability.DispatchRevision, 10), strconv.FormatInt(observedAtMs, 10), strconv.FormatInt(keyModelClosedRetentionMs, 10)})
+		[]string{hash, strconv.FormatInt(capability.DispatchRevision, 10), strconv.FormatInt(observedAtMs, 10), strconv.FormatInt(keyModelClosedRetentionMs, 10), strconv.FormatInt(configRevision, 10)})
 	return err
 }
 
@@ -42,6 +42,7 @@ if not raw then return 0 end
 local state = cjson.decode(raw)
 local verified = tonumber(ARGV[3])
 if state.capabilityHash ~= ARGV[1] or tonumber(state.dispatchRevision) ~= tonumber(ARGV[2]) or
+   tonumber(state.sourceConfigRevision or 0) > tonumber(ARGV[5]) or
    state.phase == 'CLOSED' or tonumber(state.lastObservedAtMs) > verified then return 0 end
 state.phase, state.retryAtMs, state.probeLease = 'CLOSED', nil, nil
 state.lastObservedAtMs, state.lastOutcome = verified, 'complete_success'

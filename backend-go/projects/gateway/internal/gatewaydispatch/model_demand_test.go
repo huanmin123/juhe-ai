@@ -38,11 +38,11 @@ func (f *busyDemandFixture) ObserveAdmission(_ context.Context, route effects.Ga
 	f.assists++
 }
 
-func (f *busyDemandFixture) BusinessPathHealth(_ context.Context, route effects.GatewayKeyModelCapability) (bool, int64, error) {
+func (f *busyDemandFixture) BusinessPathHealth(_ context.Context, route effects.GatewayKeyModelCapability) (effects.BusinessPathAdmission, error) {
 	// The first four leases are still busy. Only the independent verification
 	// completes, and the next real Prepare must observe that same success.
 	f.h.busyFor[route.AccountID] = 0
-	return false, time.Now().UnixMilli(), nil
+	return effects.BusinessPathAdmission{VerifiedAtMs: time.Now().UnixMilli()}, nil
 }
 
 func TestModelDemandVerifiedWhileFirstRequestsStillBusy(t *testing.T) {

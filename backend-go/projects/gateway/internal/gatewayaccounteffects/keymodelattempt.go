@@ -44,6 +44,13 @@ func (b *GatewayKeyModelFailureBudget) Claim(hash string) bool {
 	return true
 }
 
+// BusinessPathAdmission is the authoritative PG decision. A retired revision
+// invalidates only the previous Redis isolation, never a current failure.
+type BusinessPathAdmission struct {
+	Blocked                             bool
+	VerifiedAtMs, RetiredConfigRevision int64
+}
+
 // GatewayKeyModelCapability mirrors GatewayKeyModelCapability minus the
 // request resolution: the caller (G02/G15 model mapping) resolves the
 // capability from the request and hands it in.
@@ -60,6 +67,8 @@ type GatewayKeyModelCapability struct {
 	AuthorizationID      string
 	// Only the trusted current-path reader can lift the first-use limit.
 	VerifiedAtMs int64
+	// Set only when the exact path still has an obsolete PG row. Never proof of success.
+	RetiredConfigRevision int64
 	// BackgroundProbeDisabled 只影响探针派生的屏蔽和恢复，不参与能力标识。
 	BackgroundProbeDisabled bool
 }
@@ -124,16 +133,17 @@ func PrepareGatewayKeyModelAttempt(ctx context.Context, store KeyModelRuntimeSto
 		return GatewayKeyModelAttemptPreparation{}, err
 	}
 	if reader, ok := input.ModelHealthObserver.(interface {
-		BusinessPathHealth(context.Context, GatewayKeyModelCapability) (bool, int64, error)
+		BusinessPathHealth(context.Context, GatewayKeyModelCapability) (BusinessPathAdmission, error)
 	}); ok && input.ObserveBusinessHealth {
-		blocked, verified, readErr := reader.BusinessPathHealth(ctx, input.Route)
+		health, readErr := reader.BusinessPathHealth(ctx, input.Route)
 		if readErr != nil {
 			return GatewayKeyModelAttemptPreparation{}, readErr
 		}
-		if blocked {
+		if health.Blocked {
 			return GatewayKeyModelAttemptPreparation{Status: AttemptPreparationBlocked, CapabilityHash: hash}, nil
 		}
-		input.Route.VerifiedAtMs = verified
+		input.Route.VerifiedAtMs = health.VerifiedAtMs
+		input.Route.RetiredConfigRevision = health.RetiredConfigRevision
 	}
 	admission, err := store.AdmitForeground(ctx, input.Route, input.AttemptID)
 	if err != nil {
@@ -423,16 +433,21 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 		a.releaseSafely(ctx, KeyModelOutcomeUnknown)
 		return nil
 	}
+	sourceRevision := a.route.SourceConfigRevision
+	if a.route.AccountID == a.route.Capability.CredentialSourceAccountID {
+		sourceRevision = a.route.ConfigRevision
+	}
 	result, err := a.store.RecordFailure(ctx, KeyModelFailureIntent{
-		IntentID:       a.requestID + ":" + a.attemptID,
-		RequestID:      a.requestID,
-		AttemptID:      a.attemptID,
-		Capability:     a.route.Capability,
-		ObservedAtMs:   a.nowMs(),
-		Outcome:        KeyModelOutcomeUpstreamNotComplete,
-		SourceFence:    sourceFence(a.route),
-		Permit:         a.snapshotPermitPtr(),
-		RecoveryTarget: a.recoveryTarget,
+		SourceConfigRevision: sourceRevision,
+		IntentID:             a.requestID + ":" + a.attemptID,
+		RequestID:            a.requestID,
+		AttemptID:            a.attemptID,
+		Capability:           a.route.Capability,
+		ObservedAtMs:         a.nowMs(),
+		Outcome:              KeyModelOutcomeUpstreamNotComplete,
+		SourceFence:          sourceFence(a.route),
+		Permit:               a.snapshotPermitPtr(),
+		RecoveryTarget:       a.recoveryTarget,
 	})
 	if err != nil {
 		a.releaseSafely(ctx, KeyModelOutcomeUnknown)

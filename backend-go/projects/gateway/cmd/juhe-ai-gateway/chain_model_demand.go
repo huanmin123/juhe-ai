@@ -18,7 +18,7 @@ import (
 
 type demandHealth interface {
 	effects.ModelHealthObserver
-	BusinessPathHealth(context.Context, effects.GatewayKeyModelCapability) (bool, int64, error)
+	BusinessPathHealth(context.Context, effects.GatewayKeyModelCapability) (effects.BusinessPathAdmission, error)
 }
 
 type demandQueue interface {

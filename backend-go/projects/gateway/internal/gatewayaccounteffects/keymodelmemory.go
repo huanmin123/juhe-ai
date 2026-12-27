@@ -12,15 +12,16 @@ import (
 
 // KeyModelFailureIntent mirrors KeyModelFailureIntent.
 type KeyModelFailureIntent struct {
-	IntentID       string
-	RequestID      string
-	AttemptID      string
-	Capability     CapabilityKey
-	ObservedAtMs   int64
-	Outcome        KeyModelOutcome
-	SourceFence    string
-	Permit         *KeyModelForegroundPermit
-	RecoveryTarget *KeyModelRecoveryTarget
+	SourceConfigRevision int64
+	IntentID             string
+	RequestID            string
+	AttemptID            string
+	Capability           CapabilityKey
+	ObservedAtMs         int64
+	Outcome              KeyModelOutcome
+	SourceFence          string
+	Permit               *KeyModelForegroundPermit
+	RecoveryTarget       *KeyModelRecoveryTarget
 }
 
 // KeyModelRecoveryTarget mirrors KeyModelRecoveryTarget.
@@ -347,7 +348,8 @@ func (s *InMemoryKeyModelRuntimeStore) RecordFailure(ctx context.Context, intent
 		return KeyModelFailureResult{Status: KeyModelMutationIdempotent, State: &receiptState, Applied: false}, nil
 	}
 	current, hasCurrent := s.states[hash]
-	if hasCurrent && current.DispatchRevision > intent.Capability.DispatchRevision {
+	if hasCurrent && (current.DispatchRevision > intent.Capability.DispatchRevision ||
+		intent.SourceConfigRevision > 0 && current.SourceConfigRevision > intent.SourceConfigRevision) {
 		s.releaseForegroundIfPresentLocked(intent.Permit, hash)
 		return KeyModelFailureResult{Status: KeyModelMutationStale}, nil
 	}
@@ -374,6 +376,7 @@ func (s *InMemoryKeyModelRuntimeStore) RecordFailure(ctx context.Context, intent
 		}
 		state = open
 	}
+	state.SourceConfigRevision = max(state.SourceConfigRevision, intent.SourceConfigRevision)
 	s.states[hash] = state
 	delete(s.closedUntil, hash)
 	if intent.RecoveryTarget != nil {
@@ -424,10 +427,16 @@ func (s *InMemoryKeyModelRuntimeStore) AdmitForeground(ctx context.Context, rout
 	}
 	_, fenceActive := s.mainFences[hash]
 	blocked := hasState && state.DispatchRevision == capability.DispatchRevision && state.Phase != KeyModelPhaseClosed
-	if blocked && route.VerifiedAtMs > 0 && route.VerifiedAtMs >= state.LastObservedAtMs {
+	retired := route.RetiredConfigRevision > 0 && state.SourceConfigRevision <= route.RetiredConfigRevision
+	if blocked && (retired || route.VerifiedAtMs > 0 && route.VerifiedAtMs >= state.LastObservedAtMs) {
 		state.Phase = KeyModelPhaseClosed
 		state.RetryAtMs, state.ProbeLease = nil, nil
-		state.LastObservedAtMs, state.LastOutcome = route.VerifiedAtMs, KeyModelOutcomeCompleteSuccess
+		if retired {
+			state.LastObservedAtMs, state.LastOutcome = now, KeyModelOutcomeUnknown
+			state.SourceConfigRevision = route.RetiredConfigRevision + 1
+		} else {
+			state.LastObservedAtMs, state.LastOutcome = route.VerifiedAtMs, KeyModelOutcomeCompleteSuccess
+		}
 		state.RecoverySuccessCount, state.LastRecoverySuccessAtMs = 0, nil
 		s.states[hash] = state
 		s.closedUntil[hash] = now + keyModelClosedRetentionMs

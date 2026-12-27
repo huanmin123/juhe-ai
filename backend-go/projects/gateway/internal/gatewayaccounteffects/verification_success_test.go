@@ -15,7 +15,7 @@ func TestManualVerificationRecoveryUsesOrdinaryRuntime(t *testing.T) {
 	server.SetTime(time.UnixMilli(base))
 	record := func(id string, ms int64, success bool) {
 		t.Helper()
-		if err := store.RecordManualVerification(ctx, key, id, ms, success); err != nil {
+		if err := store.RecordManualVerification(ctx, key, id, 3, ms, success); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -29,6 +29,13 @@ func TestManualVerificationRecoveryUsesOrdinaryRuntime(t *testing.T) {
 	}
 	record("first", base, false)
 	state := read(KeyModelPhaseOpen, 1)
+	if state.SourceConfigRevision != 3 {
+		t.Fatalf("manual failure revision=%d, want 3", state.SourceConfigRevision)
+	}
+	if err := store.RecordManualVerification(ctx, key, "old-config", 2, base, true); err != nil {
+		t.Fatal(err)
+	}
+	read(KeyModelPhaseOpen, 1)
 	hash := state.CapabilityHash
 	if score, err := server.ZScore(store.keys.Due(), hash); err != nil || score != float64(base+5000) {
 		t.Fatalf("score=%v err=%v", score, err)
