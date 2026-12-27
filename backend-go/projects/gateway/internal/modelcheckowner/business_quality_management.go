@@ -40,6 +40,8 @@ type QualityPolicyPatch struct {
 	CustomQuestionIds *[]string `json:"customQuestionIds,omitempty"`
 }
 type QualityScheduleInput struct {
+	Scope     string `json:"scope"`
+	Protocol  string `json:"protocol"`
 	AccountID string `json:"accountId"`
 	Model     string `json:"model"`
 	// 两档间隔与连续不达标处罚次数均为必填（缺省按 0 被校验拒绝，默认值
@@ -68,6 +70,9 @@ type QualitySchedulePatch struct {
 	CustomQuestionIds *[]string `json:"customQuestionIds,omitempty"`
 }
 type QualityScheduleView struct {
+	Scope           string `json:"scope"`
+	Protocol        string `json:"protocol"`
+	Enforced        bool   `json:"enforced"`
 	ID              string `json:"id"`
 	SystemAccountID string `json:"systemAccountId"`
 	AccountID       string `json:"accountId"`
@@ -297,17 +302,35 @@ func (m *BusinessQualityManager) verifyQualityQuestionIds(ctx context.Context, i
 	return nil
 }
 func (m *BusinessQualityManager) ListSchedules(ctx context.Context, systemID string, page, size int) (QualityScheduleList, error) {
+	return m.listSchedules(ctx, systemID, page, size, "", false)
+}
+
+func (m *BusinessQualityManager) ListTargetSchedules(ctx context.Context, systemID string, page, size int, accountID string) (QualityScheduleList, error) {
+	return m.listSchedules(ctx, systemID, page, size, accountID, true)
+}
+
+func (m *BusinessQualityManager) listSchedules(ctx context.Context, systemID string, page, size int, accountID string, includeTargets bool) (QualityScheduleList, error) {
 	if page < 1 {
 		page = 1
 	}
 	if size < 1 || size > 100 {
 		size = 50
 	}
+	query := accountSchedulesSQL
+	if includeTargets {
+		query += " UNION ALL " + modelSchedulesSQL
+	}
+	query = " FROM (" + query + ") plans WHERE system_account_id=?"
+	args := []any{systemID}
+	if accountID != "" {
+		query += " AND account_id=?"
+		args = append(args, accountID)
+	}
 	var total int
-	if err := m.db.QueryRowContext(ctx, m.bind(`SELECT COUNT(*) FROM `+m.table("model_quality_schedules")+` mqs JOIN `+m.table("accounts")+` a ON a.id=mqs.account_id AND a.deleted_at IS NULL WHERE mqs.system_account_id=?`), systemID).Scan(&total); err != nil {
+	if err := m.db.QueryRowContext(ctx, m.bind("SELECT COUNT(*)"+query), args...).Scan(&total); err != nil {
 		return QualityScheduleList{}, err
 	}
-	rows, err := m.db.QueryContext(ctx, m.bind(`SELECT mqs.id,mqs.system_account_id,mqs.account_id,a.name,COALESCE(a.connection_driver_code,'') AS provider_code,mqs.model,mqs.active_interval_minutes,mqs.idle_interval_minutes,mqs.penalty_failure_threshold,mqs.consecutive_failures,mqs.penalty_threshold,mqs.penalty_action,mqs.recovery_interval_minutes,mqs.enabled,mqs.revision,mqs.custom_question_ids,mqs.next_run_at,mqs.last_run_id,mqs.last_run_at,mqs.last_run_status,mqs.lease_until,aqe.action,aqe.recovery_due_at,a.status,mqs.created_at,mqs.updated_at FROM `+m.table("model_quality_schedules")+` mqs JOIN `+m.table("accounts")+` a ON a.id=mqs.account_id AND a.deleted_at IS NULL LEFT JOIN `+m.table("account_quality_enforcements")+` aqe ON aqe.account_id=mqs.account_id AND aqe.state='active' WHERE mqs.system_account_id=? ORDER BY mqs.created_at DESC,mqs.id DESC LIMIT ? OFFSET ?`), systemID, size+1, (page-1)*size)
+	rows, err := m.db.QueryContext(ctx, m.bind("SELECT *"+query+" ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?"), append(args, size+1, (page-1)*size)...)
 	if err != nil {
 		return QualityScheduleList{}, err
 	}
@@ -340,6 +363,9 @@ func (m *BusinessQualityManager) CreateSchedule(ctx context.Context, systemID st
 	if err := m.verifyQualityQuestionIds(ctx, input.CustomQuestionIds); err != nil {
 		return QualityScheduleView{}, err
 	}
+	if input.Scope == qualityModelScope {
+		return m.createModelSchedule(ctx, systemID, input)
+	}
 	if err := m.checkScheduleAccount(ctx, systemID, input.AccountID, input.Model); err != nil {
 		return QualityScheduleView{}, err
 	}
@@ -352,7 +378,7 @@ func (m *BusinessQualityManager) CreateSchedule(ctx context.Context, systemID st
 	if err != nil {
 		return QualityScheduleView{}, err
 	}
-	res, err := m.db.ExecContext(ctx, m.bind(`INSERT INTO `+m.table("model_quality_schedules")+` (id,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,revision,custom_question_ids,next_run_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,0,?,?,?,?,1,?,?,?,?) ON CONFLICT(system_account_id,account_id) DO NOTHING`), id, systemID, input.AccountID, input.Model, input.ActiveIntervalMinutes, input.IdleIntervalMinutes, input.PenaltyFailureThreshold, input.PenaltyThreshold, input.PenaltyAction, input.RecoveryIntervalMinutes, boolIntQuality(enabled), qualityQuestionIdsJSONValue(input.CustomQuestionIds), nextRunAt, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	res, err := m.writeSchedule(ctx, systemID, input.AccountID, input.Model, "", `INSERT INTO `+m.table("model_quality_schedules")+` (id,system_account_id,account_id,model,active_interval_minutes,idle_interval_minutes,penalty_failure_threshold,consecutive_failures,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,revision,custom_question_ids,next_run_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,0,?,?,?,?,1,?,?,?,?) ON CONFLICT(system_account_id,account_id) DO NOTHING`, id, systemID, input.AccountID, input.Model, input.ActiveIntervalMinutes, input.IdleIntervalMinutes, input.PenaltyFailureThreshold, input.PenaltyThreshold, input.PenaltyAction, input.RecoveryIntervalMinutes, boolIntQuality(enabled), qualityQuestionIdsJSONValue(input.CustomQuestionIds), nextRunAt, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return QualityScheduleView{}, err
 	}
@@ -423,19 +449,36 @@ func (m *BusinessQualityManager) PatchSchedule(ctx context.Context, systemID, id
 	// 可停用/启用，否则停用只能删除（D5 引入的陷阱）。创建与其它字段修改仍
 	// 校验；删除路径本就无校验。
 	enabledOnlyChange := next.Model == current.Model && next.ActiveIntervalMinutes == current.ActiveIntervalMinutes && next.IdleIntervalMinutes == current.IdleIntervalMinutes && next.PenaltyFailureThreshold == current.PenaltyFailureThreshold && next.PenaltyThreshold == current.PenaltyThreshold && next.PenaltyAction == current.PenaltyAction && next.RecoveryIntervalMinutes == current.RecoveryIntervalMinutes && sameQualityQuestionIds(next.CustomQuestionIds, current.CustomQuestionIds) && next.Enabled != current.Enabled
+	protocol := ""
+	if current.Scope == qualityModelScope {
+		protocol = current.Protocol
+		if next.Model != current.Model || next.PenaltyAction != targetQualityAction {
+			return QualityScheduleView{}, errors.New("模型计划不能修改目标或切换到账户级处罚")
+		}
+	}
 	if !enabledOnlyChange {
-		if err := m.checkScheduleAccount(ctx, systemID, next.AccountID, next.Model); err != nil {
+		if protocol != "" {
+			err = m.checkTarget(ctx, systemID, next.AccountID, next.Model, protocol)
+		} else {
+			err = m.checkScheduleAccount(ctx, systemID, next.AccountID, next.Model)
+		}
+		if err != nil {
 			return QualityScheduleView{}, err
 		}
 	}
 	// 任何实际写入的 PATCH（含仅启停、只改间隔）都把连续不达标计数清零；
 	// 同值 PATCH 在上方零写入返回，不清零、revision 不前进（设计 §3.2）。
 	now := time.Now().UTC()
-	nextRunAt, err := m.scheduleTierNextRunAt(ctx, next.AccountID, next.ActiveIntervalMinutes, next.IdleIntervalMinutes, now)
+	var nextRunAt string
+	if protocol != "" {
+		nextRunAt, err = modelTierNextRunAt(ctx, m.db, next.AccountID, next.Model, next.ActiveIntervalMinutes, next.IdleIntervalMinutes, now)
+	} else {
+		nextRunAt, err = m.scheduleTierNextRunAt(ctx, next.AccountID, next.ActiveIntervalMinutes, next.IdleIntervalMinutes, now)
+	}
 	if err != nil {
 		return QualityScheduleView{}, err
 	}
-	res, err := m.db.ExecContext(ctx, m.bind(`UPDATE `+m.table("model_quality_schedules")+` SET model=?,active_interval_minutes=?,idle_interval_minutes=?,penalty_failure_threshold=?,consecutive_failures=0,penalty_threshold=?,penalty_action=?,recovery_interval_minutes=?,enabled=?,custom_question_ids=?,next_run_at=?,revision=revision+1,updated_at=? WHERE id=? AND system_account_id=? AND revision=?`), next.Model, next.ActiveIntervalMinutes, next.IdleIntervalMinutes, next.PenaltyFailureThreshold, next.PenaltyThreshold, next.PenaltyAction, next.RecoveryIntervalMinutes, boolIntQuality(next.Enabled), qualityQuestionIdsJSONValue(next.CustomQuestionIds), nextRunAt, now.Format(time.RFC3339Nano), id, systemID, current.Revision)
+	res, err := m.writeSchedule(ctx, systemID, next.AccountID, next.Model, protocol, `UPDATE `+m.table(qualityScheduleTable(id))+` SET model=?,active_interval_minutes=?,idle_interval_minutes=?,penalty_failure_threshold=?,consecutive_failures=0,penalty_threshold=?,penalty_action=?,recovery_interval_minutes=?,enabled=?,custom_question_ids=?,next_run_at=?,revision=revision+1,updated_at=? WHERE id=? AND system_account_id=? AND revision=?`, next.Model, next.ActiveIntervalMinutes, next.IdleIntervalMinutes, next.PenaltyFailureThreshold, next.PenaltyThreshold, next.PenaltyAction, next.RecoveryIntervalMinutes, boolIntQuality(next.Enabled), qualityQuestionIdsJSONValue(next.CustomQuestionIds), nextRunAt, now.Format(time.RFC3339Nano), id, systemID, current.Revision)
 	if err != nil {
 		return QualityScheduleView{}, err
 	}
@@ -445,6 +488,9 @@ func (m *BusinessQualityManager) PatchSchedule(ctx context.Context, systemID, id
 	return m.scheduleByID(ctx, systemID, id)
 }
 func (m *BusinessQualityManager) DeleteSchedule(ctx context.Context, systemID, id string) (bool, error) {
+	if modelSchedule(id) {
+		return m.deleteModelSchedule(ctx, systemID, id)
+	}
 	res, err := m.db.ExecContext(ctx, m.bind(`DELETE FROM `+m.table("model_quality_schedules")+` WHERE id=? AND system_account_id=?`), id, systemID)
 	if err != nil {
 		return false, err
@@ -468,7 +514,11 @@ func (m *BusinessQualityManager) policyTx(ctx context.Context, tx *sql.Tx, syste
 	return out, nil
 }
 func (m *BusinessQualityManager) scheduleByID(ctx context.Context, systemID, id string) (QualityScheduleView, error) {
-	row := m.db.QueryRowContext(ctx, m.bind(`SELECT mqs.id,mqs.system_account_id,mqs.account_id,a.name,COALESCE(a.connection_driver_code,'') AS provider_code,mqs.model,mqs.active_interval_minutes,mqs.idle_interval_minutes,mqs.penalty_failure_threshold,mqs.consecutive_failures,mqs.penalty_threshold,mqs.penalty_action,mqs.recovery_interval_minutes,mqs.enabled,mqs.revision,mqs.custom_question_ids,mqs.next_run_at,mqs.last_run_id,mqs.last_run_at,mqs.last_run_status,mqs.lease_until,aqe.action,aqe.recovery_due_at,a.status,mqs.created_at,mqs.updated_at FROM `+m.table("model_quality_schedules")+` mqs JOIN `+m.table("accounts")+` a ON a.id=mqs.account_id AND a.deleted_at IS NULL LEFT JOIN `+m.table("account_quality_enforcements")+` aqe ON aqe.account_id=mqs.account_id AND aqe.state='active' WHERE mqs.id=? AND mqs.system_account_id=?`), id, systemID)
+	query := accountSchedulesSQL
+	if modelSchedule(id) {
+		query = modelSchedulesSQL
+	}
+	row := m.db.QueryRowContext(ctx, m.bind(query+" WHERE mqs.id=? AND mqs.system_account_id=?"), id, systemID)
 	v, err := scanQualitySchedule(row, time.Now().UTC())
 	if errors.Is(err, sql.ErrNoRows) {
 		return QualityScheduleView{}, errors.New("定时检查配置不存在")
@@ -597,7 +647,7 @@ func scanQualitySchedule(row interface{ Scan(...any) error }, now time.Time) (Qu
 	var v QualityScheduleView
 	var enabled int
 	var accountName, providerCode, lastID, lastAt, lastStatus, leaseUntil, enforcementAction, enforcementRecoveryDueAt, customQuestionIds, accountStatus sql.NullString
-	err := row.Scan(&v.ID, &v.SystemAccountID, &v.AccountID, &accountName, &providerCode, &v.Model, &v.ActiveIntervalMinutes, &v.IdleIntervalMinutes, &v.PenaltyFailureThreshold, &v.ConsecutiveFailures, &v.PenaltyThreshold, &v.PenaltyAction, &v.RecoveryIntervalMinutes, &enabled, &v.Revision, &customQuestionIds, &v.NextRunAt, &lastID, &lastAt, &lastStatus, &leaseUntil, &enforcementAction, &enforcementRecoveryDueAt, &accountStatus, &v.CreatedAt, &v.UpdatedAt)
+	err := row.Scan(&v.ID, &v.SystemAccountID, &v.AccountID, &accountName, &providerCode, &v.Model, &v.ActiveIntervalMinutes, &v.IdleIntervalMinutes, &v.PenaltyFailureThreshold, &v.ConsecutiveFailures, &v.PenaltyThreshold, &v.PenaltyAction, &v.RecoveryIntervalMinutes, &enabled, &v.Revision, &customQuestionIds, &v.NextRunAt, &lastID, &lastAt, &lastStatus, &leaseUntil, &enforcementAction, &enforcementRecoveryDueAt, &accountStatus, &v.CreatedAt, &v.UpdatedAt, &v.Scope, &v.Protocol)
 	if err != nil {
 		return v, err
 	}
@@ -623,6 +673,7 @@ func scanQualitySchedule(row interface{ Scan(...any) error }, now time.Time) (Qu
 		v.LastRunStatus = &lastStatus.String
 	}
 	if enforcementAction.Valid {
+		v.Enforced = true
 		v.CurrentEnforcementAction = enforcementAction.String
 	}
 	if enforcementRecoveryDueAt.Valid {
@@ -644,6 +695,18 @@ func validatePolicyPatch(p QualityPolicyPatch) error {
 	return validateQualityValues(intOr(p.PenaltyThreshold, 70), valueOr(p.PenaltyAction, "fallback"), intOr(p.RecoveryIntervalMinutes, 10))
 }
 func validateSchedule(i QualityScheduleInput) error {
+	switch i.Scope {
+	case qualityModelScope:
+		if i.Protocol == "" || i.PenaltyAction != targetQualityAction {
+			return errors.New("模型计划必须选择协议，且仅支持模型质量隔离")
+		}
+	case "", qualityAccountScope:
+		if i.Protocol != "" {
+			return errors.New("原账户级计划使用账户检查协议")
+		}
+	default:
+		return errors.New("质量计划作用范围无效")
+	}
 	if strings.TrimSpace(i.AccountID) == "" || strings.TrimSpace(i.Model) == "" {
 		return errors.New("定时检查账户和模型不能为空")
 	}

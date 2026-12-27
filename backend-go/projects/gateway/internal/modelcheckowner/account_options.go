@@ -159,6 +159,17 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 				return nil, err
 			}
 			option.ModelCheckModels = models
+			if options.Purpose == "schedule" {
+				choices, err := qualityConnections(ctx, s.db, option.ID, scope, s.credentialSecret)
+				if err != nil {
+					return nil, err
+				}
+				for _, choice := range choices {
+					if len(option.ModelCheckProtocols) == 0 || option.ModelCheckProtocols[len(option.ModelCheckProtocols)-1] != choice.family {
+						option.ModelCheckProtocols = append(option.ModelCheckProtocols, choice.family)
+					}
+				}
+			}
 		}
 		result = append(result, option)
 	}

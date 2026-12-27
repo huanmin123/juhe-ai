@@ -89,6 +89,9 @@ func newJ3BPGTestDatabase(t *testing.T, ddl ...string) *pgtestkit.TestDatabase {
 		if _, err := db.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS juhe_business`); err != nil {
 			return err
 		}
+		if _, err := db.ExecContext(ctx, qualityTargetsFixtureDDL); err != nil {
+			return err
+		}
 		// 单连接固定 search_path：裸名夹具 DDL 落 juhe_business，j3b 限定 DDL
 		// 落 juhe_j3b（2026-10-25 存储形态收尾）。
 		conn, err := db.Conn(ctx)

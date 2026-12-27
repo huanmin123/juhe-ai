@@ -180,7 +180,17 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 		return Target{}, fmt.Errorf("commit J3b Business target read: %w", err)
 	}
 	if (authorizationInstance.Valid && strings.TrimSpace(authorizationInstance.String) != "") || (authorizationSource.Valid && strings.TrimSpace(authorizationSource.String) != "") {
+		if request.QualityProtocol != "" {
+			return Target{}, errors.New("授权实例仅允许手动诊断")
+		}
 		return s.resolveAuthorizedTarget(ctx, request)
+	}
+	if request.QualityProtocol != "" {
+		conn, err := targetConnection(ctx, s.db, request.TargetID, request.SystemAccountID, s.credentialSecret, request.QualityProtocol)
+		if err != nil {
+			return Target{}, err
+		}
+		endpointMode, preset, baseURL, connectionEnabled = conn.mode, conn.preset, conn.url, true
 	}
 	// 探针身份的 vendor 口径 = 连接驱动（值恒等，沿用旧变量名）。
 	vendor := driverCode

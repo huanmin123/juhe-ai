@@ -31,6 +31,7 @@ type RunService interface {
 }
 
 type RunRequest struct {
+	QualityProtocol                                                   string `json:"-"`
 	TargetType, TargetID, Model                                       string
 	SystemAccountID, ActorSystemAccountID                             string
 	TriggerKind, ScheduleID                                           string
@@ -127,6 +128,7 @@ type AccountOption struct {
 	ProviderProtocolProfile string   `json:"providerProtocolProfileId"`
 	ProtocolCode            string   `json:"protocolCode"`
 	ProtocolVersion         string   `json:"protocolVersion"`
+	ModelCheckProtocols     []string `json:"modelCheckProtocols,omitempty"`
 	ModelCheckModels        []string `json:"modelCheckModels,omitempty"`
 }
 
@@ -608,7 +610,18 @@ func (h *HTTPHandler) listQualitySchedules(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		var v QualityScheduleList
-		v, err = q.ListSchedules(r.Context(), systemID, page, size)
+		if r.URL.Query().Get("includeModelTargets") == "1" {
+			provider, ok := q.(interface {
+				ListTargetSchedules(context.Context, string, int, int, string) (QualityScheduleList, error)
+			})
+			if !ok {
+				writeOwnerError(w, http.StatusServiceUnavailable, "模型计划查询未装配")
+				return
+			}
+			v, err = provider.ListTargetSchedules(r.Context(), systemID, page, size, strings.TrimSpace(r.URL.Query().Get("accountId")))
+		} else {
+			v, err = q.ListSchedules(r.Context(), systemID, page, size)
+		}
 		if err == nil {
 			writeOwnerJSON(w, http.StatusOK, map[string]any{"data": v})
 			return
