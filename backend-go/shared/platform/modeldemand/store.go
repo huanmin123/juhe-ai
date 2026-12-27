@@ -22,6 +22,7 @@ import (
 type Candidate struct {
 	AccountID, SourceID, UpstreamModel, Mode               string
 	ConfigRevision, DispatchRevision, SourceConfigRevision int64
+	PathIdentity                                           string    `json:",omitzero"`
 	LastSuccessAt                                          time.Time `json:",omitzero"`
 	LastFailureAt                                          time.Time `json:",omitzero"`
 }
@@ -32,6 +33,8 @@ type Request struct {
 	Emergency, Auxiliary, FirstSource, CrossCheck       bool
 	WaitUntil, FailureAt                                time.Time
 	Candidates, Healthy                                 []Candidate
+	// WatchOnly paths can stop a pending lookup but never receive probes.
+	WatchOnly []Candidate `json:",omitempty"`
 }
 
 type Target struct {

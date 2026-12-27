@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/modeldemand"
 )
@@ -16,7 +17,7 @@ WITH ` + modeldemand.AllowedGroupSQL + `
 SELECT s.id,s.config_revision,h.last_failure_at,
     CASE WHEN h.status='normal' AND h.last_success_at IS NULL THEN '' ELSE COALESCE(h.status,'') END,
     a.background_probe_enabled=1 AND s.background_probe_enabled=1,
-    h.retry_eligible_at IS NOT NULL AND h.retry_eligible_at>now(),
+    h.retry_eligible_at IS NOT NULL AND h.retry_eligible_at>now(), h.retry_eligible_at,
     CASE WHEN $8::text='' THEN true ELSE
         h.status IS NOT DISTINCT FROM 'normal' AND h.last_success_at IS NOT NULL
         AND h.last_checked_at IS NOT NULL AND h.last_checked_at<$9::timestamptz AND x.upstream<>$8
@@ -37,7 +38,7 @@ SELECT s.id,s.config_revision,h.last_failure_at,
 type demandPath struct {
 	status                                      string
 	sourceConfigRevision                        int64
-	failureAt                                   sql.NullTime
+	failureAt, retryAt                          sql.NullTime
 	enabled, backoff, crossAllowed, sourceReady bool
 }
 
@@ -47,6 +48,7 @@ type demandReader interface {
 
 func loadDemandPaths(ctx context.Context, db demandReader, req modeldemand.Request) (map[string]demandPath, error) {
 	all := append(append([]modeldemand.Candidate{}, req.Candidates...), req.Healthy...)
+	all = append(all, req.WatchOnly...)
 	payload, err := json.Marshal(all)
 	if err != nil {
 		return nil, err
@@ -61,7 +63,7 @@ func loadDemandPaths(ctx context.Context, db demandReader, req modeldemand.Reque
 	for rows.Next() {
 		var id string
 		var path demandPath
-		if err := rows.Scan(&id, &path.sourceConfigRevision, &path.failureAt, &path.status, &path.enabled, &path.backoff, &path.crossAllowed, &path.sourceReady); err != nil {
+		if err := rows.Scan(&id, &path.sourceConfigRevision, &path.failureAt, &path.status, &path.enabled, &path.backoff, &path.retryAt, &path.crossAllowed, &path.sourceReady); err != nil {
 			return nil, err
 		}
 		paths[id] = path
@@ -133,4 +135,21 @@ func eligibleDemand(l *modeldemand.Lease, paths map[string]demandPath) ([]modeld
 		out = append(out, c)
 	}
 	return out, reason
+}
+
+func stillNeeded(l *modeldemand.Lease, c modeldemand.Candidate, marker time.Time, paths map[string]demandPath) (bool, string) {
+	p, exists := paths[c.SourceID]
+	if !exists || p.sourceConfigRevision != c.SourceConfigRevision ||
+		(!marker.IsZero() && (!p.retryAt.Valid || !marker.Equal(p.retryAt.Time) || !p.backoff)) {
+		return false, "stopped"
+	}
+	if !marker.IsZero() {
+		// The claim itself occupies retry_eligible_at. Only ignore our marker.
+		p.backoff = false
+		paths[c.SourceID] = p
+	}
+	current := *l
+	current.Ordered = []modeldemand.Candidate{c}
+	eligible, reason := eligibleDemand(&current, paths)
+	return len(eligible) == 1, reason
 }

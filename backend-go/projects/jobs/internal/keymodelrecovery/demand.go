@@ -12,9 +12,14 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
 
+// demandStart revalidates the route and reservation after waiting for capacity.
+// The marker distinguishes our own PG claim from a replacement lease.
+type demandStart func(context.Context, time.Time) (bool, error)
+type demandLookup func(context.Context) (map[string]demandPath, error)
+
 // DemandExecutor rechecks exact path ownership and acquires the shared source
 // slot. An error after dispatch still counts as a spent probe.
-type DemandExecutor func(context.Context, modeldemand.Request, modeldemand.Candidate) (attempted, recovered bool, err error)
+type DemandExecutor func(context.Context, modeldemand.Request, modeldemand.Candidate, demandStart) (attempted, recovered bool, err error)
 
 // RunDemand continuously drains the shared queue. A local worker limit bounds
 // PG readers. The shared source/global probe lease remains authoritative.
@@ -64,30 +69,43 @@ func runDemandLease(ctx context.Context, queue *modeldemand.Store, db demandRead
 	// abandon a dispatched result or a refundable hold.
 	work, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	paths, err := loadDemandPaths(work, db, l.Request)
-	var chosen modeldemand.Candidate
-	var attempted bool
-	reason := "unknown"
-	if err == nil {
-		chosen, attempted, reason, err = attemptDemand(work, queue, l, paths, execute)
+	lookup := func(ctx context.Context) (map[string]demandPath, error) {
+		return loadDemandPaths(ctx, db, l.Request)
 	}
+	chosen, attempted, reason, err := attemptDemand(work, queue, l, lookup, execute)
 	settle, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer stop()
 	return errors.Join(err, queue.Complete(settle, l, chosen, attempted, reason))
 }
 
-func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand.Lease, paths map[string]demandPath, execute DemandExecutor) (modeldemand.Candidate, bool, string, error) {
+func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand.Lease, lookup demandLookup, execute DemandExecutor) (modeldemand.Candidate, bool, string, error) {
 	var none modeldemand.Candidate
+	paths, err := lookup(ctx)
+	if err != nil {
+		return none, false, "unknown", err
+	}
 	candidates, reason := eligibleDemand(l, paths)
 	ctx = queue.WithWaiters(ctx, l)
 	var deferred []modeldemand.Candidate
 	for i, c := range candidates {
-		current, err := queue.Start(ctx, l)
-		if err != nil {
-			return none, false, "unknown", err
-		}
-		if !current {
-			return none, false, "stopped", nil
+		// A lease can sit behind normal business. Re-read the exact authorized
+		// route (including previously unknown sources) after that wait, then
+		// atomically check the live Redis round just before dispatch.
+		var stopped string
+		start := func(ctx context.Context, marker time.Time) (bool, error) {
+			latest, err := lookup(ctx)
+			if err != nil {
+				return false, err
+			}
+			if ok, why := stillNeeded(l, c, marker, latest); !ok {
+				stopped = why
+				return false, nil
+			}
+			ok, err := queue.Start(ctx, l)
+			if err == nil && !ok {
+				stopped = "stopped"
+			}
+			return ok, err
 		}
 		// A busy source must not consume the caller's original wait window
 		// while another eligible source may have an idle slot. Only the last
@@ -96,7 +114,10 @@ func attemptDemand(ctx context.Context, queue *modeldemand.Store, l *modeldemand
 		if req.Emergency && i+1 < len(candidates) {
 			req.WaitUntil = time.Time{}
 		}
-		attempted, recovered, err := execute(ctx, req, c)
+		attempted, recovered, err := execute(ctx, req, c, start)
+		if !attempted && err == nil && stopped != "" {
+			return none, false, stopped, nil
+		}
 		if !attempted && errors.Is(err, ErrStandbyExhausted) {
 			if err := queue.MarkExhausted(ctx, l, c); err != nil {
 				return none, false, "unknown", err

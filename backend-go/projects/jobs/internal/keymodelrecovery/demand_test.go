@@ -158,6 +158,55 @@ INSERT INTO juhe_business.account_model_health_states VALUES
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
 	queue := modeldemand.New(client, "jobs-test")
+	t.Run("late-health-cannot-spend-a-reservation", func(t *testing.T) {
+		// No row for the third path when the nomination was made. It may
+		// become healthy while a delayed nomination or capacity is pending.
+		exec(`INSERT INTO juhe_business.accounts(id,system_account_id,config_revision,dispatch_revision) VALUES ('watch','u',3,8);
+		      INSERT INTO juhe_business.group_accounts VALUES ('watch','u','g',1,NULL);`)
+		watch := req.Candidates[0]
+		watch.AccountID, watch.SourceID = "watch", "watch"
+		proposal := req
+		proposal.WatchOnly = []modeldemand.Candidate{watch}
+		restore := `INSERT INTO juhe_business.account_model_health_states VALUES
+                   ('watch',3,'m','responses','vendor','responses_sse','normal',now(),now(),NULL)`
+		for _, duringWait := range []bool{false, true} {
+			work := modeldemand.New(client, map[bool]string{false: "before-lease", true: "before-send"}[duringWait])
+			if !duringWait {
+				exec(restore)
+			}
+			if _, err := work.Nominate(ctx, proposal); err != nil {
+				t.Fatal(err)
+			}
+			lease, err := work.Take(ctx)
+			if err != nil || lease == nil || len(lease.Request.WatchOnly) != 1 {
+				t.Fatal(lease, err)
+			}
+			arrived := false
+			err = runDemandLease(ctx, work, db, lease, func(ctx context.Context, _ modeldemand.Request, c modeldemand.Candidate, start demandStart) (bool, bool, error) {
+				if c.SourceID != "target" || !duringWait {
+					t.Fatalf("unexpected path %s", c.SourceID)
+				}
+				arrived = true
+				var marker time.Time
+				if err := db.QueryRow(`UPDATE juhe_business.account_model_health_states SET retry_eligible_at=now()+interval '1 minute' WHERE account_id='target' RETURNING retry_eligible_at`).Scan(&marker); err != nil {
+					t.Fatal(err)
+				}
+				exec(restore)
+				if ok, err := start(ctx, marker); ok || err != nil {
+					t.Fatalf("unexpected dispatch %v %v", ok, err)
+				}
+				exec(`UPDATE juhe_business.account_model_health_states SET retry_eligible_at=NULL WHERE account_id='target'`)
+				return false, false, nil
+			})
+			if err != nil || arrived != duringWait {
+				t.Fatal(err, arrived)
+			}
+			if snapshot, err := work.Snapshot(ctx, "g"); err != nil || snapshot.StandbyRemaining != 1 || len(snapshot.Targets) != 1 || snapshot.Targets[0].Reason != "healthy" || snapshot.Targets[0].Dispatched != 0 {
+				t.Fatal(snapshot, err)
+			}
+			exec(`DELETE FROM juhe_business.account_model_health_states WHERE account_id='watch'`)
+		}
+	})
 	if _, err := queue.Nominate(ctx, req); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +215,7 @@ INSERT INTO juhe_business.account_model_health_states VALUES
 		t.Fatal("no lease", err)
 	}
 	exec(`UPDATE juhe_business.accounts SET dispatch_revision=9 WHERE id='target'`)
-	if err := runDemandLease(ctx, queue, db, lease, func(context.Context, modeldemand.Request, modeldemand.Candidate) (bool, bool, error) {
+	if err := runDemandLease(ctx, queue, db, lease, func(context.Context, modeldemand.Request, modeldemand.Candidate, demandStart) (bool, bool, error) {
 		t.Fatal("dispatched stale or revoked path")
 		return false, false, nil
 	}); err != nil {
@@ -184,7 +233,10 @@ INSERT INTO juhe_business.account_model_health_states VALUES
 	if err != nil || lease == nil {
 		t.Fatal("missing replacement", err)
 	}
-	if err := runDemandLease(ctx, queue, db, lease, func(_ context.Context, _ modeldemand.Request, c modeldemand.Candidate) (bool, bool, error) {
+	if err := runDemandLease(ctx, queue, db, lease, func(ctx context.Context, _ modeldemand.Request, c modeldemand.Candidate, start demandStart) (bool, bool, error) {
+		if ok, err := start(ctx, time.Time{}); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
 		if c.SourceID != "target" || c.LastFailureAt.IsZero() {
 			t.Fatal(c)
 		}
@@ -247,7 +299,7 @@ func TestDemandWorkerSkipsBusyAndExhausted(t *testing.T) {
 		paths[c.SourceID] = demandPath{enabled: true, status: "isolated", sourceConfigRevision: 3}
 	}
 	var calls int
-	c, sent, reason, err := attemptDemand(ctx, queue, lease, paths, func(context.Context, modeldemand.Request, modeldemand.Candidate) (bool, bool, error) {
+	c, sent, reason, err := attemptDemand(ctx, queue, lease, func(context.Context) (map[string]demandPath, error) { return paths, nil }, func(ctx context.Context, _ modeldemand.Request, _ modeldemand.Candidate, start demandStart) (bool, bool, error) {
 		calls++
 		switch calls {
 		case 1:
@@ -255,6 +307,9 @@ func TestDemandWorkerSkipsBusyAndExhausted(t *testing.T) {
 		case 2:
 			return false, false, nil
 		default:
+			if ok, err := start(ctx, time.Time{}); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
 			return true, false, nil
 		}
 	})
@@ -300,7 +355,7 @@ func TestDemandEmergencyTriesIdleSourcesBeforeWaiting(t *testing.T) {
 		paths[c.SourceID] = demandPath{status: "isolated", enabled: true}
 	}
 	calls := 0
-	_, sent, why, err := attemptDemand(ctx, queue, l, paths, func(ctx context.Context, req modeldemand.Request, _ modeldemand.Candidate) (bool, bool, error) {
+	_, sent, why, err := attemptDemand(ctx, queue, l, func(context.Context) (map[string]demandPath, error) { return paths, nil }, func(ctx context.Context, req modeldemand.Request, _ modeldemand.Candidate, start demandStart) (bool, bool, error) {
 		calls++
 		if live, err := modeldemand.HasWaiters(ctx); err != nil || !live {
 			t.Fatal(live, err)
@@ -311,6 +366,9 @@ func TestDemandEmergencyTriesIdleSourcesBeforeWaiting(t *testing.T) {
 			}
 			return false, false, nil
 		}
+		if ok, err := start(ctx, time.Time{}); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
 		if !req.WaitUntil.Equal(r.WaitUntil) {
 			t.Fatal("original wait deadline changed")
 		}
@@ -318,5 +376,36 @@ func TestDemandEmergencyTriesIdleSourcesBeforeWaiting(t *testing.T) {
 	})
 	if err != nil || !sent || why != "healthy" || calls != 3 {
 		t.Fatal(err, sent, why, calls)
+	}
+}
+
+func TestDemandStartChecksMarkerAndLastSource(t *testing.T) {
+	req := demandRequest()
+	c := req.Candidates[0]
+	c.SourceConfigRevision = 3
+	l := &modeldemand.Lease{Request: req, Ordered: req.Candidates}
+	marker := time.Now()
+	for _, tc := range []struct {
+		name     string
+		recovery time.Time
+		remove   bool
+		want     bool
+	}{
+		{"own marker", marker, false, true},
+		{"replaced marker", marker.Add(time.Second), false, false},
+		{"last source lost", marker, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := map[string]demandPath{c.SourceID: {enabled: true, status: "isolated", sourceConfigRevision: 3, backoff: true}}
+			p := paths[c.SourceID]
+			p.retryAt.Valid, p.retryAt.Time = true, tc.recovery
+			paths[c.SourceID] = p
+			if !tc.remove {
+				paths["normal"] = demandPath{status: "normal"}
+			}
+			if ok, why := stillNeeded(l, c, marker, paths); ok != tc.want {
+				t.Fatal(ok, why)
+			}
+		})
 	}
 }
