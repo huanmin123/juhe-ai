@@ -208,6 +208,7 @@ type chainRuntimeDeps struct {
 	// the account model-health current fact. Diagnostic and background probes do
 	// not set the per-attempt eligibility flag.
 	ModelHealthObserver gatewayaccounteffects.ModelHealthObserver
+	ModelDemand         *chainModelDemand
 
 	// ---- W2-C production wiring (BUG-0175)；nil 仅保留给显式关闭开关 /
 	// 组合测试，链条回落 chain_ports.go 的 disabled*/degraded* 直通。 ----
@@ -585,6 +586,9 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	// 准入端口挂到每个 admitted attempt（SetDispatcher，attempt 为
 	// per-request 对象）。
 	if deps.KeyModelStore != nil {
+		if deps.ModelDemand != nil {
+			deps.ModelDemand.health, _ = deps.ModelHealthObserver.(demandHealth)
+		}
 		engine.KeyModel = chainKeyModelAdmission{healthDispatch: deps.KeyModelHealthDispatch, modelHealth: deps.ModelHealthObserver, logger: logger}
 		engine.KeyModelStore = deps.KeyModelStore
 	}
@@ -700,6 +704,7 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	chain := &gatewayChain{
 		preauth:       preauthService,
 		engine:        engine,
+		modelDemand:   deps.ModelDemand,
 		observability: observability,
 		clock:         clock,
 		bodyPipeline:  bodyPipeline,

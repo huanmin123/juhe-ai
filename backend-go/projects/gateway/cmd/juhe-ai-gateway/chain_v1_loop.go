@@ -89,6 +89,8 @@ type v1DispatchLoop struct {
 	requestSnapshot   gatewaypreauth.UsageRequestSnapshot
 	budgets           requestBudgets
 	foregroundBusy    gatewaydispatch.ForegroundBusyWindow
+	modelDemand       *chainDemandRound
+	emergencyUsed     bool
 	serverRetryBudget *gatewaypreauth.ServerRetryBudget
 	startedAt         int64
 	endpoint          string
@@ -728,6 +730,7 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 		// “请求内可恢复”永远没有真实重拨机会。握手/隧道/配置终态保留，与引擎
 		// 内 clearRecoverableProxyDispatchFailures 同口径。
 		l.clearProxyMemoryForForcedRetry()
+		l.bindModelDemand(coordination, dispatchAccounts)
 		dispatched, dispatchErr := l.c.engine.FetchFirstAvailableUpstream(ctx, gatewaydispatch.FetchFirstAvailableUpstreamArgs{
 			Req:                              l.req,
 			Accounts:                         dispatchAccounts,
@@ -1521,6 +1524,9 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 				// （设计 §4.1 不等待账户恢复），直接耗尽渲染。
 				l.forceRecoverableFailureWait = true
 				l.recoverableFailureWaitForced = true
+				return false
+			case fallback == v1FallbackNone && len(attempt.RecoverableAccountIDs) == 0 && l.tryModelEmergency(ctx, attempt):
+				// 恢复信号只允许回到完整派发入口，不能继承本轮槽位或绕过准入。
 				return false
 			}
 		}

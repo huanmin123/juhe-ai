@@ -58,6 +58,7 @@ const gatewayTrafficSource = "gateway"
 type gatewayChain struct {
 	preauth       *gatewaypreauth.Service
 	engine        *gatewaydispatch.Engine
+	modelDemand   *chainModelDemand
 	observability gatewaypreauth.Observability
 	clock         gatewaypreauth.Clock
 	bodyPipeline  *gatewaybody.Middleware
