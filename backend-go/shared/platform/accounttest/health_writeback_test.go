@@ -2,6 +2,7 @@ package accounttest
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -31,22 +32,47 @@ func (r *healthWritebackRepo) Cancel(context.Context, string, string, *string) e
 func (r *healthWritebackRepo) UpdateMessage(context.Context, string, string, *string) error {
 	return nil
 }
-func (r *healthWritebackRepo) SetHealthWriteback(_ context.Context, _ string, outcome string, _ *string) error {
+func (r *healthWritebackRepo) FinalizeHealthVerification(ctx context.Context, task ManualTestTaskRecord, result ManualTestTaskExecutorResult, writer HealthWriter) error {
+	if result.Canceled || r.canceled {
+		r.writebacks = append(r.writebacks, HealthWritebackSkippedCanceled)
+		return nil
+	}
+	outcome := HealthWritebackSkippedUnknown
+	if writer != nil {
+		var err error
+		outcome, err = writer.WriteHealthVerification(ctx, HealthVerificationWriteback{
+			Observed: result.HealthObserved, Success: result.Success, ExpectedConfigRevision: task.ExpectedConfigRevision,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	r.completed, r.fail = result.Success, !result.Success
 	r.writebacks = append(r.writebacks, outcome)
 	return nil
-}
-func (r *healthWritebackRepo) HealthTaskCanceled(context.Context, string, *string) (bool, error) {
-	return r.canceled, nil
 }
 
 type healthWriterFake struct {
 	inputs  []HealthVerificationWriteback
 	outcome string
+	err     error
 }
 
 func (w *healthWriterFake) WriteHealthVerification(_ context.Context, input HealthVerificationWriteback) (string, error) {
 	w.inputs = append(w.inputs, input)
-	return w.outcome, nil
+	return w.outcome, w.err
+}
+
+func TestManualTestQueueHealthWritebackFailureIsVisible(t *testing.T) {
+	repo := &healthWritebackRepo{task: &ManualTestTaskRecord{ID: "health-error", Purpose: HealthVerificationPurpose}}
+	writer := &healthWriterFake{err: errors.New("injected writeback failure")}
+	queue := &ManualTestQueue{repo: repo, cfg: ManualTestQueueConfig{HealthWriter: writer}}
+	if queue.finalizeHealthTask(context.Background(), *repo.task, ManualTestTaskExecutorResult{Success: true, HealthObserved: true}) {
+		t.Fatal("unexpected retry after recording task failure")
+	}
+	if len(writer.inputs) != 1 || repo.completed || !repo.fail || len(repo.writebacks) != 1 || repo.writebacks[0] != HealthWritebackSkippedUnknown {
+		t.Fatalf("writeback failure was not visible: %+v", repo)
+	}
 }
 
 func TestManualTestQueueHealthWritebackUsesObservedResult(t *testing.T) {
@@ -155,5 +181,30 @@ func TestManualTestQueueHealthWritebackRechecksCancellationAfterProbe(t *testing
 	}
 	if len(repo.writebacks) != 1 || repo.writebacks[0] != HealthWritebackSkippedCanceled {
 		t.Fatalf("unexpected late-canceled marker: %v", repo.writebacks)
+	}
+}
+
+func TestManualDiagnosticTaskDoesNotWriteModelHealth(t *testing.T) {
+	repo := &healthWritebackRepo{task: &ManualTestTaskRecord{
+		ID: "diagnostic-task", AccountID: "acct-1", Model: "gpt-4o-mini",
+		TestEndpointMode: "chat_json", Purpose: "diagnostic",
+	}}
+	writer := &healthWriterFake{outcome: HealthWritebackApplied}
+	queue, err := NewManualTestQueue(repo, func(context.Context, ManualTestTaskRecord, ProgressReporter) (ManualTestTaskExecutorResult, error) {
+		return ManualTestTaskExecutorResult{Success: true, HealthObserved: true}, nil
+	}, ManualTestQueueConfig{
+		RefillMaxBatchSize: 1, QueuedMaxWaitMS: 1, RunningStaleMS: 1,
+		QueuedSweepBatchSize: 1, Concurrency: 1, NowMS: func() int64 { return 1 },
+		HealthWriter: writer,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.execute(context.Background(), "diagnostic-task")
+	if len(writer.inputs) != 0 {
+		t.Fatalf("diagnostic task must not write model health: %+v", writer.inputs)
+	}
+	if len(repo.writebacks) != 0 {
+		t.Fatalf("diagnostic task must not persist health writeback marker: %v", repo.writebacks)
 	}
 }

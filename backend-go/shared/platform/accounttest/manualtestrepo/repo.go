@@ -184,14 +184,12 @@ func (r *Repo) loadTaskHealthMetadata(ctx context.Context, q queryContext, taskI
 	var purpose sql.NullString
 	var revision sql.NullInt64
 	err := q.QueryRowContext(ctx, r.bindSQL(`
-    SELECT purpose, config_revision
-    FROM `+r.table("account_test_tasks")+`
+    SELECT to_jsonb(t)->>'purpose', (to_jsonb(t)->>'config_revision')::bigint
+    FROM `+r.table("account_test_tasks")+` t
     WHERE id = ? LIMIT 1`), taskID).Scan(&purpose, &revision)
+	// A missing column error aborts the PG transaction even when ignored.
+	// Optional keys project as SQL NULL on pre-migration diagnostic tables.
 	if err != nil {
-		message := strings.ToLower(err.Error())
-		if strings.Contains(message, "column") || strings.Contains(message, "does not exist") {
-			return nil
-		}
 		return err
 	}
 	record.Purpose = strings.TrimSpace(purpose.String)
@@ -563,54 +561,60 @@ func (r *Repo) UpdateMessage(ctx context.Context, taskID string, message string,
 	return err
 }
 
-// SetHealthWriteback records only the terminal outcome marker for a health
-// verification task. It intentionally stores no request or response body.
-func (r *Repo) SetHealthWriteback(ctx context.Context, taskID, outcome string, expectedStartedAt *string) error {
-	id, ok := normalizedText(taskID, 256)
-	if !ok {
+// FinalizeHealthVerification keeps the claim, path update and public outcome
+// in one transaction. A concurrent cancel either wins the row lock first, or
+// observes a finished task. A stale worker cannot write into a newer claim.
+func (r *Repo) FinalizeHealthVerification(ctx context.Context, task accounttest.ManualTestTaskRecord, result accounttest.ManualTestTaskExecutorResult, writer accounttest.HealthWriter) error {
+	if task.StartedAt == nil || task.Purpose != accounttest.HealthVerificationPurpose {
+		return errors.New("模型健康任务缺少执行凭据")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var canceled bool
+	err = tx.QueryRowContext(ctx, r.bindSQL(`SELECT cancel_requested FROM `+r.table("account_test_tasks")+`
+		WHERE id = ? AND purpose = ? AND started_at = ? AND status = 'running' FOR UPDATE`),
+		task.ID, task.Purpose, *task.StartedAt).Scan(&canceled)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	switch outcome {
-	case accounttest.HealthWritebackApplied, accounttest.HealthWritebackSkippedUnknown,
-		accounttest.HealthWritebackSkippedStale, accounttest.HealthWritebackSkippedCanceled:
-	default:
-		return fmt.Errorf("未知健康写回结果: %s", outcome)
-	}
-	fenceSQL, fenceArgs := r.startedAtFence(expectedStartedAt)
-	now := r.nowIso()
-	_, err := r.db.ExecContext(ctx, r.bindSQL(`
-    UPDATE `+r.table("account_test_tasks")+`
-    SET health_writeback = ?, updated_at = ?
-    WHERE id = ? AND purpose = ?`+fenceSQL),
-		append([]any{outcome, now, id, accounttest.HealthVerificationPurpose}, fenceArgs...)...)
-	return err
-}
-
-// HealthTaskCanceled reports whether a health task was canceled while its
-// remote probe was still unwinding. The started_at fence prevents a reused
-// task id from affecting a later claim.
-func (r *Repo) HealthTaskCanceled(ctx context.Context, taskID string, expectedStartedAt *string) (bool, error) {
-	id, ok := normalizedText(taskID, 256)
-	if !ok {
-		return false, nil
-	}
-	query := `SELECT status, cancel_requested FROM ` + r.table("account_test_tasks") + `
-		WHERE id = ? AND purpose = ?`
-	args := []any{id, accounttest.HealthVerificationPurpose}
-	if expectedStartedAt != nil {
-		query += ` AND started_at = ?`
-		args = append(args, *expectedStartedAt)
-	}
-	var status string
-	var cancelRequested bool
-	err := r.db.QueryRowContext(ctx, r.bindSQL(query), args...).Scan(&status, &cancelRequested)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
 	if err != nil {
-		return false, err
+		return err
 	}
-	return cancelRequested || status == "canceled", nil
+
+	status, message := "failed", result.Message
+	outcome := accounttest.HealthWritebackSkippedUnknown
+	if canceled || result.Canceled {
+		status, message = "canceled", "已停止测试"
+		outcome = accounttest.HealthWritebackSkippedCanceled
+	} else {
+		if result.Success {
+			status = "success"
+		}
+		if writer != nil {
+			outcome, err = writer.WriteHealthVerification(ctx, accounttest.HealthVerificationWriteback{
+				Tx: tx, TaskID: task.ID, AccountID: task.AccountID, Model: task.Model,
+				EndpointMode: task.TestEndpointMode, ExpectedConfigRevision: task.ExpectedConfigRevision,
+				StartedAt: task.StartedAt, Success: result.Success, Observed: result.HealthObserved, FailureReason: message,
+			})
+			if err != nil {
+				return err
+			}
+		} else if result.Success || result.HealthObserved {
+			return errors.New("模型健康写回不可用")
+		}
+	}
+	now := r.nowIso()
+	_, err = tx.ExecContext(ctx, r.bindSQL(`UPDATE `+r.table("account_test_tasks")+`
+		SET status = ?, status_message = ?, health_writeback = ?, cancel_requested = ?,
+		    result_json = NULL, error_message = ?, finished_at = ?, updated_at = ?
+		WHERE id = ?`), status, message, outcome, status == "canceled", sqlString(status != "failed", message), now, now, task.ID)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *Repo) finalizeIfCanceledTx(ctx context.Context, tx queryContext, id string) error {
