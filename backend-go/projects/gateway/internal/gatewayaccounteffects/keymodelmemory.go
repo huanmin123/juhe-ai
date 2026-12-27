@@ -12,16 +12,17 @@ import (
 
 // KeyModelFailureIntent mirrors KeyModelFailureIntent.
 type KeyModelFailureIntent struct {
-	SourceConfigRevision int64
-	IntentID             string
-	RequestID            string
-	AttemptID            string
-	Capability           CapabilityKey
-	ObservedAtMs         int64
-	Outcome              KeyModelOutcome
-	SourceFence          string
-	Permit               *KeyModelForegroundPermit
-	RecoveryTarget       *KeyModelRecoveryTarget
+	RetiredConfigRevision int64
+	SourceConfigRevision  int64
+	IntentID              string
+	RequestID             string
+	AttemptID             string
+	Capability            CapabilityKey
+	ObservedAtMs          int64
+	Outcome               KeyModelOutcome
+	SourceFence           string
+	Permit                *KeyModelForegroundPermit
+	RecoveryTarget        *KeyModelRecoveryTarget
 }
 
 // KeyModelRecoveryTarget mirrors KeyModelRecoveryTarget.
@@ -360,7 +361,9 @@ func (s *InMemoryKeyModelRuntimeStore) RecordFailure(ctx context.Context, intent
 		s.releaseForegroundIfPresentLocked(intent.Permit, hash)
 		return KeyModelFailureResult{Status: "capacity_exhausted"}, nil
 	}
-	idempotentPrior := hasCurrent && current.DispatchRevision == intent.Capability.DispatchRevision && current.Phase != KeyModelPhaseClosed
+	retired := intent.RetiredConfigRevision
+	obsolete := retired > 0 && retired < intent.SourceConfigRevision && current.SourceConfigRevision <= retired
+	idempotentPrior := hasCurrent && current.DispatchRevision == intent.Capability.DispatchRevision && current.Phase != KeyModelPhaseClosed && !obsolete
 	var state KeyModelState
 	if idempotentPrior {
 		state = current.Clone()

@@ -8,11 +8,12 @@ import (
 
 // RecordManualVerification 只接收已提交的隔离状态变化。首次隔离复用
 // 普通失败意图，验证恢复主动关闭旧代，避免下一次首次隔离继承休眠。
-func (s *RedisKeyModelRuntimeStore) RecordManualVerification(ctx context.Context, capability CapabilityKey, taskID string, configRevision, observedAtMs int64, success bool) error {
+func (s *RedisKeyModelRuntimeStore) RecordManualVerification(ctx context.Context, capability CapabilityKey, taskID string, configRevision, retiredRevision, observedAtMs int64, success bool) error {
 	if !success {
 		id := "health_verification:" + taskID
 		result, err := s.RecordFailure(ctx, KeyModelFailureIntent{
-			SourceConfigRevision: configRevision, IntentID: id, RequestID: id, AttemptID: id, Capability: capability, ObservedAtMs: observedAtMs,
+			SourceConfigRevision: configRevision, RetiredConfigRevision: retiredRevision,
+			IntentID: id, RequestID: id, AttemptID: id, Capability: capability, ObservedAtMs: observedAtMs,
 			Outcome: KeyModelOutcomeUpstreamNotComplete, SourceFence: sourceFence(GatewayKeyModelCapability{Capability: capability}),
 		})
 		if err != nil {

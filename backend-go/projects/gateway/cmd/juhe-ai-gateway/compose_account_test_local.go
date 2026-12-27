@@ -157,7 +157,7 @@ func wireInProcessAccountTestDispatch(composed *composition, cfg runtimeConfig, 
 				ClientModel: next.ClientModel, ClientEndpointFamily: next.ClientEndpointFamily,
 				FinalUpstreamModel: next.FinalUpstreamModel, UpstreamEndpointMode: next.UpstreamEndpointMode,
 			}
-			if err := runtime.RecordManualVerification(context.WithoutCancel(ctx), path, next.TaskID, next.ConfigRevision, next.ObservedAtMs, next.Success); err != nil {
+			if err := runtime.RecordManualVerification(context.WithoutCancel(ctx), path, next.TaskID, next.ConfigRevision, next.RetiredConfigRevision, next.ObservedAtMs, next.Success); err != nil {
 				slog.Warn("同步模型验证恢复运行态失败", "taskId", next.TaskID, "error", err)
 			}
 		},

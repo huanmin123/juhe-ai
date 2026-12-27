@@ -115,6 +115,7 @@ type HealthVerificationTransition struct {
 	TaskID, AccountID, ClientModel, ClientEndpointFamily string
 	FinalUpstreamModel, UpstreamEndpointMode             string
 	ConfigRevision, DispatchRevision, ObservedAtMs       int64
+	RetiredConfigRevision                                int64
 	Success                                              bool
 }
 

@@ -210,7 +210,7 @@ func (s *RedisKeyModelRuntimeStore) RecordFailure(ctx context.Context, intent Ke
 		strconv.FormatInt(5*60_000, 10),
 		attemptID,
 		admissionHash,
-		s.keys.AdmissionEvents(),
+		s.keys.AdmissionEvents(), strconv.FormatInt(intent.RetiredConfigRevision, 10),
 	})
 	if err != nil {
 		return KeyModelFailureResult{}, err
@@ -612,7 +612,11 @@ if currentRaw then
     releasePermit()
     return {'stale', ''}
   end
-  if tonumber(current.dispatchRevision) == tonumber(ARGV[2]) and current.phase ~= 'CLOSED' then
+  -- A manual first failure can arrive before business admission retires the old path.
+  local retired = tonumber(ARGV[8])
+  local obsolete = retired > 0 and retired < tonumber(incoming.sourceConfigRevision or 0)
+    and tonumber(current.sourceConfigRevision or 0) <= retired
+  if tonumber(current.dispatchRevision) == tonumber(ARGV[2]) and current.phase ~= 'CLOSED' and not obsolete then
     current.sourceConfigRevision = incoming.sourceConfigRevision or current.sourceConfigRevision
     current.lastObservedAtMs = now
     current.lastOutcome = 'upstream_not_complete'
@@ -623,6 +627,7 @@ if currentRaw then
     return {'idempotent', encoded}
   end
   incoming.generation = tonumber(current.generation or 0) + 1
+  redis.call('ZREM', KEYS[8], incoming.capabilityHash)
 elseif tonumber(redis.call('GET', KEYS[4]) or '0') >= tonumber(ARGV[3]) then
   local closed = redis.call('ZRANGE', KEYS[8], 0, 999)
   local prefix = string.gsub(KEYS[1], ':state:[^:]+$', '')

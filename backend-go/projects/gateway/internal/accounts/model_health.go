@@ -798,14 +798,20 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 	// 只在同版本首次进入隔离时排普通复测。已休眠路径的 Redis 快照可能
 	// 已回收，因此必须以 PG 旧状态判断，不能以 Redis 是否存在判断。
 	var wasIsolated bool
+	var retiredRevision int64
 	if input.StageTransition != nil && (input.Success || backgroundEnabled) {
-		err = tx.QueryRowContext(ctx, s.bind(`SELECT EXISTS (
-			SELECT 1 FROM `+s.table("account_model_health_states")+`
+		var priorRevision int64
+		var priorStatus string
+		err = tx.QueryRowContext(ctx, s.bind(`SELECT config_revision, status FROM `+s.table("account_model_health_states")+`
 			WHERE account_id=? AND client_model=? AND client_endpoint_family=? AND final_upstream_model=?
-			  AND upstream_endpoint_mode=? AND config_revision=? AND status='isolated')`),
-			accountID, model, protocol, upstreamModel, upstreamMode, currentRevision).Scan(&wasIsolated)
-		if err != nil {
+			  AND upstream_endpoint_mode=?`),
+			accountID, model, protocol, upstreamModel, upstreamMode).Scan(&priorRevision, &priorStatus)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", err
+		}
+		wasIsolated = priorRevision == currentRevision && priorStatus == "isolated"
+		if priorRevision < currentRevision {
+			retiredRevision = priorRevision
 		}
 	}
 	_, err = tx.ExecContext(ctx, s.bind(query), accountID, model, protocol, upstreamModel, upstreamMode, input.ExpectedConfigRevision, status, outcome, now, lastSuccessAt, lastFailureAt, reasonCode, reason, now)
@@ -832,7 +838,8 @@ func (s *Store) WriteHealthVerification(ctx context.Context, input accounttest.H
 		input.StageTransition(accounttest.HealthVerificationTransition{
 			TaskID: input.TaskID, AccountID: accountID, ClientModel: model, ClientEndpointFamily: protocol,
 			FinalUpstreamModel: upstreamModel, UpstreamEndpointMode: upstreamMode,
-			ConfigRevision: input.ExpectedConfigRevision, DispatchRevision: dispatchRevision, ObservedAtMs: observedAt.UnixMilli(), Success: input.Success,
+			ConfigRevision: input.ExpectedConfigRevision, RetiredConfigRevision: retiredRevision,
+			DispatchRevision: dispatchRevision, ObservedAtMs: observedAt.UnixMilli(), Success: input.Success,
 		})
 	}
 	return accounttest.HealthWritebackApplied, nil
