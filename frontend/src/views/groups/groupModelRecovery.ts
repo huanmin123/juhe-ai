@@ -13,7 +13,7 @@ const reasons: Record<string, string> = {
   backoff: '等待路径退避结束',
   forbidden: '禁止探测',
   no_candidates: '没有可查的候选来源',
-  budget: '分组额度已用完',
+  budget: '本轮可用额度已用完',
   limit: '补备用已停止，累计机会已耗尽',
   expired: '需求已过期，等待新请求',
   exhausted: '查找机会已耗尽',
@@ -47,7 +47,7 @@ export function recoveryIdle(status?: GroupRecoveryStatus): boolean {
 export function recoveryEvidence(status?: GroupRecoveryStatus): string {
   if (!status?.recoveredAt || !['emergency', 'standby'].includes(status.lastRecovery ?? '')) return ''
   const mode = status.lastRecovery === 'emergency' ? '应急' : '补备用'
-  const outcome = status.reisolated === true ? '已再次隔离' : status.reisolated === false ? '未再次隔离' : '当前状态待确认'
+  const outcome = status.reisolated === true ? '曾再次隔离' : status.reisolated === false ? '未再次隔离' : '再次隔离情况待确认'
   return `最近恢复 ${formatDateTimeToSeconds(status.recoveredAt)} · ${mode}验证成功 · ${outcome}`
 }
 

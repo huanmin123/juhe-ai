@@ -34,7 +34,7 @@ describe('普通分组模型恢复', () => {
     expect(recoveryStatusText({ ...status, reason: 'backoff' })).toContain('退避')
     expect(recoveryStatusText({ ...status, reason: 'limit' })).toContain('累计')
     expect(recoveryStatusText({ ...status, reason: 'forbidden' })).toBe('禁止探测')
-    expect(recoveryStatusText({ ...status, reason: 'budget' })).toContain('分组额度')
+    expect(recoveryStatusText({ ...status, reason: 'budget' })).toContain('本轮可用额度')
     expect(recoveryStatusText({ ...status, reason: 'expired' })).toContain('等待新请求')
     expect(recoveryStatusText({ ...status, reason: 'exhausted' })).toContain('耗尽')
     expect(recoveryStatusText({ ...status, reason: 'new-internal-state' })).toBe('暂时无法确认')
@@ -50,8 +50,8 @@ describe('普通分组模型恢复', () => {
   it('恢复依据与本轮类型独立，状态未知时不声称未再次隔离', () => {
     const evidence = { ...status, lastRecovery: 'emergency' as const, recoveredAt: '2026-09-01T00:00:00Z' }
     expect(recoveryEvidence({ ...status, reason: 'healthy' })).toBe('')
-    expect(recoveryEvidence(evidence)).toContain('应急验证成功 · 当前状态待确认')
-    expect(recoveryEvidence({ ...evidence, reisolated: true })).toContain('已再次隔离')
+    expect(recoveryEvidence(evidence)).toContain('应急验证成功 · 再次隔离情况待确认')
+    expect(recoveryEvidence({ ...evidence, reisolated: true })).toContain('曾再次隔离')
     expect(recoveryEvidence({ ...evidence, lastRecovery: 'standby', reisolated: false })).toContain('补备用验证成功 · 未再次隔离')
   })
 })
