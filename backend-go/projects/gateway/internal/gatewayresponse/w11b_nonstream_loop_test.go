@@ -254,26 +254,42 @@ func TestW11BReadNextStreamChunkDeadlineReadCarries(t *testing.T) {
 }
 
 func TestW11BReadNextStreamChunkDeadlineContinueThenAbort(t *testing.T) {
-	clock := &w9cClock{now: 2000}
-	pipe := w9cNewPipe(t, clock)
-	deadline := int64(500)
-	pipe.options.FirstByteDeadlineMs = &deadline
-	pipe.body = w9cChanBody() // 永不出数据
-	calls := 0
-	pipe.options.OnFirstByteDeadline = func(FirstByteDeadlineInput) (FirstByteDeadlineAction, error) {
-		calls++
-		return FirstByteDeadlineContinue, nil
-	}
-	// continue 后 firstByteDeadlineObserved=true，本轮进入常规读计划；
-	// 首块 20ms 超时立即触发 first_chunk 计划超时。
-	pipe.profile.FirstResponseTimeoutMs = 20
-	_, err := pipe.readNextStreamChunk()
-	planTimeout, ok := err.(*StreamReadPlanTimeoutError)
-	if !ok || planTimeout.TimeoutKind != "first_chunk" {
-		t.Fatalf("err = %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("calls = %d", calls)
+	for _, tc := range []struct {
+		name         string
+		firstChunkMs int64
+		wantCalls    int
+	}{
+		{"continue_before_hard_timeout", 1100, 1},
+		{"already_past_hard_timeout", 20, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// w9cNewPipe 从 1000ms 起算。入口已耗时 1000ms，超过软截止。
+			clock := &w9cClock{now: 2000}
+			pipe := w9cNewPipe(t, clock)
+			deadline := int64(500)
+			pipe.options.FirstByteDeadlineMs = &deadline
+			pipe.profile.FirstResponseTimeoutMs = tc.firstChunkMs
+			pipe.body = w9cChanBody()
+			defer pipe.body.Close()
+			calls := 0
+			pipe.options.OnFirstByteDeadline = func(input FirstByteDeadlineInput) (FirstByteDeadlineAction, error) {
+				calls++
+				if input.ElapsedMs != 1000 || input.TimeoutMs != deadline {
+					t.Fatalf("unexpected deadline input: %+v", input)
+				}
+				// 软截止选择继续后，下一轮读计划恰好耗尽首块预算。
+				clock.Set(2100)
+				return FirstByteDeadlineContinue, nil
+			}
+			_, err := pipe.readNextStreamChunk()
+			planTimeout, ok := err.(*StreamReadPlanTimeoutError)
+			if !ok || planTimeout.TimeoutKind != "first_chunk" {
+				t.Fatalf("err = %v", err)
+			}
+			if calls != tc.wantCalls {
+				t.Fatalf("calls = %d, want %d", calls, tc.wantCalls)
+			}
+		})
 	}
 }
 
