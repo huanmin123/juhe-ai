@@ -119,6 +119,14 @@ func (s *BusinessSchedulerSource) Claim(ctx context.Context, kind SchedulerKind,
 			}
 			tasks = append(tasks, extra...)
 		}
+		if len(tasks) < limit && len(tasks) >= (limit+1)/2 {
+			// The first queue may have more work than its initial share.
+			extra, err := left(ctx, tx, now, limit-len(tasks), lease)
+			if err != nil {
+				return nil, err
+			}
+			tasks = append(tasks, extra...)
+		}
 		return tasks, tx.Commit()
 	}
 	tasks, err := s.claimRecoveries(ctx, tx, now, limit, lease)

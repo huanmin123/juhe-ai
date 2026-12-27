@@ -227,6 +227,9 @@ func TestModelQualityTargetLeaseIsolationAndFrozenRecovery(t *testing.T) {
 func TestModelQualityTargetConcurrentCreationAndExecution(t *testing.T) {
 	m, db, input := targetFixture(t)
 	ctx := context.Background()
+	// The mutable quiz verifier is tested separately; this race exercises
+	// the PG scope lock and unique constraint only.
+	input.CustomQuestionIds = nil
 	old := input
 	old.Scope, old.Protocol, old.PenaltyAction = "", "", "fallback"
 	if _, err := m.CreateSchedule(ctx, "sys", old); err != nil {

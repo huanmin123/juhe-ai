@@ -182,5 +182,22 @@ func (s *BusinessSchedulerSource) completeTarget(ctx context.Context, p Schedule
 		return err
 	}
 	s.ForgetLeaseKey(scheduleLeaseKey(p.ScheduleID, p.OwnerID))
+	// The business transaction is authoritative. Do not send target outcomes
+	// to the account-wide retry path even if the diagnostic projection fails.
+	if (isolate || restore) && s.Store != nil && s.Store.db != nil {
+		patch := map[string]any{"scope": "model", "protocol": p.QualityProtocol, "generation": p.Generation}
+		if isolate {
+			patch["result"] = "applied"
+			patch["generation"] = p.Generation + 1
+			patch["recoveryDueAt"] = due
+			patch["message"] = "已隔离当前模型和协议，其他模型不受影响"
+		} else {
+			patch["result"] = "restored"
+			patch["message"] = "同一模型和协议质量复检达标，已解除隔离"
+		}
+		if err = s.Store.MergeRunQualityDecision(ctx, result.RunID, patch); err != nil {
+			return fmt.Errorf("模型质量处置已提交，写入本次检测判定失败: %w", err)
+		}
+	}
 	return nil
 }

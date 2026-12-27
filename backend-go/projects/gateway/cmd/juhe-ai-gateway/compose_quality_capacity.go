@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -22,9 +23,13 @@ func modelQualityAdmission(holder *atomic.Pointer[composition], db *sql.DB) func
 		if c == nil || c.chain == nil || c.chain.engine == nil || c.chain.engine.Concurrency == nil {
 			return 0, nil, errors.New("账户容量服务不可用")
 		}
+		config, err := strconv.ParseInt(revision, 10, 64)
+		if err != nil {
+			return 0, nil, err
+		}
 		var limit, rpm int
-		err := db.QueryRowContext(ctx, `SELECT concurrency_limit,rpm_limit FROM juhe_business.accounts
- WHERE id=$1 AND config_revision=$2 AND deleted_at IS NULL AND authorization_instance_source_account_id IS NULL`, id, revision).Scan(&limit, &rpm)
+		err = db.QueryRowContext(ctx, `SELECT concurrency_limit,rpm_limit FROM juhe_business.accounts
+ WHERE id=$1 AND config_revision=$2 AND deleted_at IS NULL AND authorization_instance_source_account_id IS NULL`, id, config).Scan(&limit, &rpm)
 		if err != nil {
 			return 0, nil, err
 		}
