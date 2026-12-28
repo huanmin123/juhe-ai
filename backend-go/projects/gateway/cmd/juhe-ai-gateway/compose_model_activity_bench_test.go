@@ -33,8 +33,8 @@ func BenchmarkModelActivityRefresh(b *testing.B) {
 CREATE SCHEMA juhe_usage;
 CREATE TABLE juhe_business.accounts (
  id text PRIMARY KEY, config_revision bigint, dispatch_revision bigint, deleted_at text,
- authorization_instance_source_account_id text);
-INSERT INTO juhe_business.accounts SELECT 'a'||i,1,1,NULL,CASE WHEN i=1 THEN 'a0' END FROM generate_series(0,199) i;
+ system_account_id text, authorization_instance_source_account_id text);
+INSERT INTO juhe_business.accounts SELECT 'a'||i,1,1,NULL,'s'||i,CASE WHEN i=1 THEN 'a0' END FROM generate_series(0,199) i;
 CREATE TABLE juhe_usage.usage_records(
  created_at text, id text, account_id text, model text, traffic_source text, system_account_id text,
  account_owner_system_account_id text, api_key_id text, endpoint text, provider_code text,
@@ -48,13 +48,16 @@ SELECT '2026-01-0%dT'||to_char(time '00:00' + i * interval '1 sec','HH24:MI:SS')
  FROM generate_series(0,31999) i;`, day, day, day+1, day))
 	}
 	exec(`CREATE INDEX ON juhe_usage.usage_records(system_account_id,account_id,created_at DESC,id DESC);
+CREATE INDEX ON juhe_usage.usage_records(system_account_id,account_id,model,created_at DESC)
+ WHERE traffic_source='gateway' AND model IS NOT NULL;
 CREATE INDEX ON juhe_usage.usage_records(account_owner_system_account_id,account_id,created_at);
 CREATE INDEX ON juhe_usage.usage_records(account_id,created_at DESC,id DESC,provider_code)
  WHERE api_key_id IS NOT NULL AND traffic_source='gateway' AND endpoint IS NOT NULL AND btrim(endpoint)<>'';
-INSERT INTO juhe_usage.usage_records(created_at,id,account_id,model,traffic_source)
-VALUES ('2026-01-04T23:55:00Z','legacy','a1','m0','gateway'),
- ('2026-01-04T23:56:00Z','probe','a0','m0','probe'),
- ('2026-01-04T23:57:00Z','unrelated','a2','m0','gateway');
+INSERT INTO juhe_usage.usage_records(created_at,id,account_id,model,traffic_source,system_account_id)
+VALUES ('2026-01-04T23:55:00Z','legacy','a1','m0','gateway','s1'),
+ ('2026-01-04T23:56:30Z','wrong-tenant','a1','m0','gateway','s999'),
+ ('2026-01-04T23:56:00Z','probe','a0','m0','probe','s0'),
+ ('2026-01-04T23:57:00Z','unrelated','a2','m0','gateway','s2');
 ANALYZE juhe_business.accounts;
 ANALYZE juhe_usage.usage_records;`)
 	rows, err := db.QueryContext(ctx, "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) "+modelActivityUsageSQL, "a0")

@@ -1,9 +1,20 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestModelActivityUsageSQLUsesSystemAccountOwnership(t *testing.T) {
+	if !strings.Contains(modelActivityUsageSQL, "a.system_account_id=u.system_account_id") {
+		t.Fatal("model activity query must bind usage rows to the owning system account")
+	}
+	if !strings.Contains(modelActivityUsageSQL, "u.traffic_source='gateway'") ||
+		!strings.Contains(modelActivityUsageSQL, "u.model IS NOT NULL") {
+		t.Fatal("model activity query must retain gateway/model predicates")
+	}
+}
 
 func TestModelHealthScheduleEvidence(t *testing.T) {
 	now := time.UnixMilli(1700000000000)

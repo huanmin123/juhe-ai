@@ -265,7 +265,10 @@ const ArchitectureVersion = "go-projects-v1"
 // purpose/config_revision/health_writeback 三个兼容列，不保存请求响应正文或历史。
 // v40 (revision 55)：自有账户按模型与协议独立的质量计划。
 // v41 (revision 56)：账户模型健康小时证据。
-const SchemaRevision int64 = 56
+// v42 (revision 57)：模型健康明细活动查询索引。为 usage_records 增加按
+// system_account_id/account_id/model/created_at 的网关流量部分索引，配合
+// 模型健康活动查询的账户归属约束，避免 isolated 路径触发全量历史分区扫描。
+const SchemaRevision int64 = 57
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

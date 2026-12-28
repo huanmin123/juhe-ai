@@ -13,7 +13,7 @@ import (
 )
 
 const modelActivityUsageSQL = `SELECT u.model,max(u.created_at) FROM juhe_usage.usage_records u
-    JOIN juhe_business.accounts a ON a.id=u.account_id
+    JOIN juhe_business.accounts a ON a.id=u.account_id AND a.system_account_id=u.system_account_id
     WHERE (a.id=$1 OR a.authorization_instance_source_account_id=$1)
     AND u.traffic_source='gateway' AND u.model IS NOT NULL GROUP BY u.model`
 

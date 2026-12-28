@@ -259,7 +259,7 @@ import (
 // juhe_business +5（model-quality-schedule-tiered-interval-pg-columns 四条
 // 幂等 ADD COLUMN 与 model-quality-schedule-tiered-interval-pg-checks 一个
 // 五具名 CHECK DO 块；建表 DDL 原位加列与内联 CHECK 不另计语句）。
-const goldenPostgresSchemaStatementCount = 693
+const goldenPostgresSchemaStatementCount = 694
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -382,7 +382,8 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	//（usage_records security_policy_applied / pii_hits_json 幂等 ALTER）。
 	// 60→46：2026-11-10 退役 usage shard 目录四表 -14（4 TABLE + 10 INDEX，
 	// revision 23）。
-	"juhe_usage": 49,
+	// 49→50：revision 57 模型健康明细活动查询部分索引 +1。
+	"juhe_usage": 50,
 	// 256→238：同六监控表退役 -18（2026-10-17 专门批取证回正）。
 	// 238→232：2026-10-30 B09 退役 authorization_*_usage_range_windows 两表
 	//（-2 TABLE -6 INDEX +2 DROP TABLE）。232→234：2026-11-09 保留清理
@@ -437,6 +438,19 @@ func TestPostgresSchemaStatementsGoldenCount(t *testing.T) {
 			t.Fatalf("statement %d is empty", i)
 		}
 	}
+}
+
+func TestModelHealthActivityIndexShape(t *testing.T) {
+	const want = `CREATE INDEX IF NOT EXISTS idx_usage_records_system_account_account_model_created_sort ON usage_records(system_account_id, account_id, model, created_at DESC) WHERE traffic_source = 'gateway' AND model IS NOT NULL`
+	for _, statement := range postgresSchemaStatements {
+		if statement.SQL == want {
+			if statement.SchemaName != "juhe_usage" || statement.Source != "usage-records-pg-indexes" {
+				t.Fatalf("model activity index has wrong placement: %+v", statement)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing model activity index statement: %s", want)
 }
 
 func TestPostgresSchemaStatementCountsPerSchema(t *testing.T) {

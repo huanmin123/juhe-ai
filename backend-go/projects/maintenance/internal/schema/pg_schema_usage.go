@@ -325,6 +325,11 @@ var postgresSchemaUsage = []PGStatement{
 	},
 	{
 		SchemaName: "juhe_usage",
+		Source:     "usage-records-pg-indexes",
+		SQL:        `CREATE INDEX IF NOT EXISTS idx_usage_records_system_account_account_model_created_sort ON usage_records(system_account_id, account_id, model, created_at DESC) WHERE traffic_source = 'gateway' AND model IS NOT NULL`,
+	},
+	{
+		SchemaName: "juhe_usage",
 		Source:     "usage-records",
 		SQL:        `CREATE INDEX IF NOT EXISTS idx_usage_records_account_owner ON usage_records(account_owner_system_account_id, account_id, created_at)`,
 	},
