@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"testing"
 	"time"
@@ -283,5 +284,23 @@ func TestReadModelHealthIsExactOnlyAndStartsUnverified(t *testing.T) {
 		if item.Status != "unverified" {
 			t.Fatalf("item %s status = %s", item.Model, item.Status)
 		}
+	}
+}
+
+func TestReadModelHealthUsesNarrowVisibilityLookup(t *testing.T) {
+	env := newTestEnv(t)
+	seedModelHealthTable(t, env)
+	env.seedAccount(t, "health-narrow-account", "health-narrow-owner", "health-narrow", "active")
+	env.seedSupportItem(t, "health-narrow-account", "gpt-4.1")
+
+	if _, err := env.store.ReadModelHealth(context.Background(), "health-narrow-account", AccessScope{ViewerID: "other-owner"}, url.Values{}); !errors.Is(err, errModelHealthNotFound) {
+		t.Fatalf("account outside viewer scope must be hidden, err=%v", err)
+	}
+	response, err := env.store.ReadModelHealth(context.Background(), "health-narrow-account", AccessScope{ViewerID: "health-narrow-owner"}, url.Values{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Summary.Total != 1 || len(response.Items) != 1 || response.Items[0].Status != "unverified" {
+		t.Fatalf("unexpected narrow detail response: %+v", response)
 	}
 }

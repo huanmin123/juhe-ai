@@ -238,14 +238,17 @@ func (s *Store) ReadModelHealth(ctx context.Context, accountID string, access Ac
 	if id == "" {
 		return nil, errModelHealthNotFound
 	}
-	page, err := s.ListPage(ctx, access, ListOptions{IDs: []string{id}, Page: 1, PageSize: 1, IncludeFamilyMembers: true})
+	// Do not route a detail read through the account list projection. ListPage
+	// also builds family candidates and hydrates usage, tags, proxy state,
+	// authorization stats and model-health summaries. That work is unrelated to
+	// this detail response and made a single modal request hit the 15s client
+	// timeout on production-sized data. This narrow lookup keeps the same owner /
+	// authorized-instance visibility boundary while loading only fields used by
+	// modelHealthDetailSource and the response decoration below.
+	item, err := s.readModelHealthAccount(ctx, id, access)
 	if err != nil {
 		return nil, err
 	}
-	if page == nil || len(page.Items) == 0 {
-		return nil, errModelHealthNotFound
-	}
-	item := page.Items[0]
 	// Family containers have no model paths of their own.
 	if item.RowType == "family" {
 		return nil, errModelHealthNotFound
@@ -339,6 +342,61 @@ func (s *Store) ReadModelHealth(ctx context.Context, accountID string, access Ac
 		}
 	}
 	return response, nil
+}
+
+func (s *Store) readModelHealthAccount(ctx context.Context, id string, access AccessScope) (ListItem, error) {
+	args := []any{id}
+	where := `a.id = ? AND a.deleted_at IS NULL
+		AND (a.authorization_instance_authorization_id IS NULL OR authz.status IN ('active', 'paused', 'expired'))`
+	if !access.CanAccessAll() {
+		scoped := access.ManageableID()
+		if scoped == "" {
+			scoped = access.ViewerID
+		}
+		if scoped == "" {
+			return ListItem{}, errModelHealthNotFound
+		}
+		readable := s.authorizedReadableIDs(ctx, access)
+		ids := authorizedIDList(readable)
+		if len(ids) == 0 {
+			where += " AND a.system_account_id = ?"
+			args = append(args, scoped)
+		} else {
+			where += " AND (a.system_account_id = ? OR a.id IN (" + placeholders(len(ids)) + "))"
+			args = append(args, scoped)
+			args = append(args, anySlice(ids)...)
+		}
+	}
+	var item ListItem
+	var sourceID, authorizationID, capabilityDomain, protocolFace, systemAccountID sql.NullString
+	var configRevision int64
+	var backgroundProbeEnabled int
+	err := s.db.QueryRowContext(ctx, s.bind(`SELECT a.id, a.config_revision,
+		COALESCE(a.capability_domain, 'chat'), COALESCE(a.protocol_face, ''),
+		COALESCE(a.background_probe_enabled, 1), a.system_account_id,
+		a.authorization_instance_source_account_id,
+		a.authorization_instance_authorization_id
+		FROM `+s.table("accounts")+` a
+		LEFT JOIN `+s.table("resource_authorizations")+` authz
+			ON authz.id = a.authorization_instance_authorization_id
+		WHERE `+where), args...).Scan(
+		&item.ID, &configRevision, &capabilityDomain, &protocolFace,
+		&backgroundProbeEnabled, &systemAccountID, &sourceID, &authorizationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ListItem{}, errModelHealthNotFound
+	}
+	if err != nil {
+		return ListItem{}, err
+	}
+	item.ConfigRevision = configRevision
+	item.CapabilityDomain = capabilityDomain.String
+	item.ProtocolFace = protocolFace.String
+	item.BackgroundProbeEnabled = backgroundProbeEnabled == 1
+	item.AuthorizationInstanceSourceAccountID = nullPtrString(sourceID)
+	item.AccountAuthorizationID = nullPtrString(authorizationID)
+	item.OwnerSystemAccountID = systemAccountID.String
+	item.AccessType = "owner"
+	return item, nil
 }
 
 func (s *Store) modelHealthDetailSource(ctx context.Context, item ListItem, access *AccessScope) (*healthSource, error) {
