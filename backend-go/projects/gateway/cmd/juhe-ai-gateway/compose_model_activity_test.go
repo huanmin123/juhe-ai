@@ -11,8 +11,15 @@ func TestModelActivityUsageSQLUsesSystemAccountOwnership(t *testing.T) {
 		t.Fatal("model activity query must bind usage rows to the owning system account")
 	}
 	if !strings.Contains(modelActivityUsageSQL, "u.traffic_source='gateway'") ||
-		!strings.Contains(modelActivityUsageSQL, "u.model IS NOT NULL") {
+		!strings.Contains(modelActivityUsageSQL, "u.model IS NOT NULL") ||
+		!strings.Contains(modelActivityUsageSQL, "u.model = ANY($2::text[])") {
 		t.Fatal("model activity query must retain gateway/model predicates")
+	}
+}
+
+func TestPostgresTextArrayLiteralEscapesValues(t *testing.T) {
+	if got, want := postgresTextArrayLiteral([]string{"m", `a\\b`, `a"b`}), `{"m","a\\\\b","a\"b"}`; got != want {
+		t.Fatalf("array literal = %q, want %q", got, want)
 	}
 }
 

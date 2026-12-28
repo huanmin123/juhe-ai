@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
@@ -15,11 +16,12 @@ import (
 const modelActivityUsageSQL = `SELECT u.model,max(u.created_at) FROM juhe_usage.usage_records u
     JOIN juhe_business.accounts a ON a.id=u.account_id AND a.system_account_id=u.system_account_id
     WHERE (a.id=$1 OR a.authorization_instance_source_account_id=$1)
-    AND u.traffic_source='gateway' AND u.model IS NOT NULL GROUP BY u.model`
+    AND u.traffic_source='gateway' AND u.model IS NOT NULL
+    AND u.model = ANY($2::text[]) GROUP BY u.model`
 
 func newModelActivityReader(db *sql.DB, client redis.UniversalClient, namespace string) accounts.ModelActivityReader {
 	keys, keyErr := effects.NewKeyModelRedisKeys(rediscfg.DomainNamespace(namespace, rediscfg.DomainKeyModel))
-	return func(ctx context.Context, id string, revision int64, paths []accounts.ModelActivityPath) (accounts.ModelActivity, error) {
+	return func(ctx context.Context, id string, revision int64, models []string, paths []accounts.ModelActivityPath) (accounts.ModelActivity, error) {
 		var result accounts.ModelActivity
 		var dispatch int64
 		err := db.QueryRowContext(ctx, `SELECT dispatch_revision FROM juhe_business.accounts WHERE id=$1 AND config_revision=$2 AND deleted_at IS NULL`, id, revision).Scan(&dispatch)
@@ -28,7 +30,7 @@ func newModelActivityReader(db *sql.DB, client redis.UniversalClient, namespace 
 		}
 		// Only the owner sees this aggregate. Match both the physical source and its
 		// instances, just like the activity signal used by the quality scheduler.
-		rows, err := db.QueryContext(ctx, modelActivityUsageSQL, id)
+		rows, err := db.QueryContext(ctx, modelActivityUsageSQL, id, postgresTextArrayLiteral(models))
 		if err != nil {
 			return result, err
 		}
@@ -74,6 +76,26 @@ func newModelActivityReader(db *sql.DB, client redis.UniversalClient, namespace 
 		}
 		return result, nil
 	}
+}
+
+func postgresTextArrayLiteral(values []string) string {
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, value := range values {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('"')
+		for _, r := range value {
+			if r == '\\' || r == '"' {
+				b.WriteByte('\\')
+			}
+			b.WriteRune(r)
+		}
+		b.WriteByte('"')
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 // An isolated PG fact survives collection of the short-lived Redis task.

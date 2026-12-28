@@ -60,7 +60,11 @@ VALUES ('2026-01-04T23:55:00Z','legacy','a1','m0','gateway','s1'),
  ('2026-01-04T23:57:00Z','unrelated','a2','m0','gateway','s2');
 ANALYZE juhe_business.accounts;
 ANALYZE juhe_usage.usage_records;`)
-	rows, err := db.QueryContext(ctx, "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) "+modelActivityUsageSQL, "a0")
+	models := make([]string, 0, 16)
+	for i := range 16 {
+		models = append(models, fmt.Sprintf("m%d", i))
+	}
+	rows, err := db.QueryContext(ctx, "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) "+modelActivityUsageSQL, "a0", postgresTextArrayLiteral(models))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -87,7 +91,7 @@ ANALYZE juhe_usage.usage_records;`)
 						return db.QueryRowContext(ctx, `SELECT dispatch_revision FROM juhe_business.accounts
  WHERE id=$1 AND config_revision=$2 AND deleted_at IS NULL`, "a0", 1).Scan(&rev)
 					}
-					got, err := reader(ctx, "a0", 1, nil)
+					got, err := reader(ctx, "a0", 1, models, nil)
 					if err == nil && (len(got.Used) != 16 || got.Used["m0"] != "2026-01-04T23:55:00Z") {
 						return fmt.Errorf("incorrect ownership, source or historical usage: %v", got.Used)
 					}

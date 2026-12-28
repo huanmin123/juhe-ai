@@ -14,9 +14,9 @@ func TestModelHealthPageActivityDoesNotMixPaths(t *testing.T) {
 	}}, {Model: "other", Paths: []modelHealthPath{{Status: "unverified"}}}}
 	used, eligible := "2026-12-27T00:00:00Z", "2026-12-27T00:01:00Z"
 	s := &Store{}
-	s.SetModelActivityReader(func(_ context.Context, id string, revision int64, paths []ModelActivityPath) (ModelActivity, error) {
-		if id != "src" || revision != 5 || len(paths) != 1 || paths[0] != key {
-			t.Fatalf("scope %s %d %+v", id, revision, paths)
+	s.SetModelActivityReader(func(_ context.Context, id string, revision int64, models []string, paths []ModelActivityPath) (ModelActivity, error) {
+		if id != "src" || revision != 5 || len(models) != 2 || models[0] != "m" || models[1] != "other" || len(paths) != 1 || paths[0] != key {
+			t.Fatalf("scope %s %d models=%v paths=%+v", id, revision, models, paths)
 		}
 		return ModelActivity{Used: map[string]string{"m": used}, Schedule: map[ModelActivityPath]RecoverySchedule{key: {Status: "waiting", EligibleAt: &eligible}}}, nil
 	})
@@ -31,7 +31,7 @@ func TestModelHealthPageActivityDoesNotMixPaths(t *testing.T) {
 
 func TestModelHealthPageActivitySkipsReaderWithoutEligibleIsolation(t *testing.T) {
 	s := &Store{}
-	s.SetModelActivityReader(func(context.Context, string, int64, []ModelActivityPath) (ModelActivity, error) {
+	s.SetModelActivityReader(func(context.Context, string, int64, []string, []ModelActivityPath) (ModelActivity, error) {
 		t.Fatal("activity reader should not run without an eligible isolated path")
 		return ModelActivity{}, nil
 	})

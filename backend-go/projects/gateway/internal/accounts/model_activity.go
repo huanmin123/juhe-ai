@@ -4,7 +4,7 @@ import "context"
 
 // ModelActivityReader is called only for an authorized, explicitly opened page.
 // It never participates in list summaries or business admission.
-type ModelActivityReader func(ctx context.Context, accountID string, revision int64, paths []ModelActivityPath) (ModelActivity, error)
+type ModelActivityReader func(ctx context.Context, accountID string, revision int64, models []string, paths []ModelActivityPath) (ModelActivity, error)
 
 type ModelActivityPath struct{ Model, Family, Upstream, Mode string }
 type RecoverySchedule struct {
@@ -17,8 +17,16 @@ type ModelActivity struct {
 }
 
 func (s *Store) populateActivity(ctx context.Context, id string, revision int64, items []modelHealthModelItem) error {
+	models := make([]string, 0, len(items))
+	seenModels := make(map[string]struct{}, len(items))
 	var paths []ModelActivityPath
 	for _, item := range items {
+		if item.Model != "" {
+			if _, ok := seenModels[item.Model]; !ok {
+				seenModels[item.Model] = struct{}{}
+				models = append(models, item.Model)
+			}
+		}
 		for _, path := range item.Paths {
 			if path.Status == "isolated" && path.RecoveryStatus == "" {
 				paths = append(paths, path.activityKey)
@@ -31,7 +39,7 @@ func (s *Store) populateActivity(ctx context.Context, id string, revision int64,
 	if len(paths) == 0 {
 		return nil
 	}
-	info, err := s.modelActivity(ctx, id, revision, paths)
+	info, err := s.modelActivity(ctx, id, revision, models, paths)
 	if err != nil {
 		return err
 	}
