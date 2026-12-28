@@ -91,6 +91,20 @@ type HTTPMetricRequest struct {
 	Finished    bool
 }
 
+// GatewayRedisPoolStats is the bounded connection-pool snapshot exposed by
+// the gateway Redis client. go-redis exposes pool counters and current
+// connection counts, but not a per-command checkout duration. PoolTimeouts
+// therefore records waits that exceeded PoolTimeout, while the Redis stage
+// histogram records the full acquire call including any checkout wait.
+type GatewayRedisPoolStats struct {
+	Hits       uint32
+	Misses     uint32
+	Timeouts   uint32
+	TotalConns uint32
+	IdleConns  uint32
+	StaleConns uint32
+}
+
 // ClassifyHTTPMetricRoute mirrors classifyHttpMetricRoute.
 func ClassifyHTTPMetricRoute(path string) HTTPMetricRouteGroup {
 	if path == "/__aisys__/metrics" {
@@ -175,6 +189,8 @@ type prometheusMetrics struct {
 	operationDropSlot atomic.Pointer[func() int64]
 	dbPoolOnce        sync.Once
 	dbPoolSlot        atomic.Pointer[func() sql.DBStats]
+	redisPoolOnce     sync.Once
+	redisPoolSlot     atomic.Pointer[func() GatewayRedisPoolStats]
 	auditQueueOnce    sync.Once
 	auditQueueSlot    atomic.Pointer[struct {
 		depth func() int
@@ -937,6 +953,39 @@ func (m *prometheusMetrics) setDBPoolStats(provider func() sql.DBStats) {
 			}
 			return 0
 		})
+	})
+}
+
+// SetGatewayRedisPoolStats wires the gateway Redis connection-pool snapshot
+// into the exposition. The provider is read at scrape time and contains only
+// bounded pool counters, never account IDs or request data.
+func SetGatewayRedisPoolStats(provider func() GatewayRedisPoolStats) {
+	prometheusDefault.setGatewayRedisPoolStats(provider)
+}
+
+func (m *prometheusMetrics) setGatewayRedisPoolStats(provider func() GatewayRedisPoolStats) {
+	m.redisPoolSlot.Store(&provider)
+	m.redisPoolOnce.Do(func() {
+		read := func() (GatewayRedisPoolStats, bool) {
+			if accessor := m.redisPoolSlot.Load(); accessor != nil && *accessor != nil {
+				return (*accessor)(), true
+			}
+			return GatewayRedisPoolStats{}, false
+		}
+		gauge := func(name, help string, value func(GatewayRedisPoolStats) float64) {
+			prommetrics.NewGaugeFunc(m.registry, name, help, nil, func() float64 {
+				if stats, ok := read(); ok {
+					return value(stats)
+				}
+				return 0
+			})
+		}
+		gauge("juhe_ai_gateway_redis_pool_hits_total", "Cumulative Redis connection-pool command hits.", func(stats GatewayRedisPoolStats) float64 { return float64(stats.Hits) })
+		gauge("juhe_ai_gateway_redis_pool_misses_total", "Cumulative Redis connection-pool command misses that needed a new connection or waited for pool capacity.", func(stats GatewayRedisPoolStats) float64 { return float64(stats.Misses) })
+		gauge("juhe_ai_gateway_redis_pool_timeouts_total", "Cumulative Redis connection-pool checkout timeouts.", func(stats GatewayRedisPoolStats) float64 { return float64(stats.Timeouts) })
+		gauge("juhe_ai_gateway_redis_pool_total_connections", "Current total connections in the gateway Redis pool.", func(stats GatewayRedisPoolStats) float64 { return float64(stats.TotalConns) })
+		gauge("juhe_ai_gateway_redis_pool_idle_connections", "Current idle connections in the gateway Redis pool.", func(stats GatewayRedisPoolStats) float64 { return float64(stats.IdleConns) })
+		gauge("juhe_ai_gateway_redis_pool_stale_connections_total", "Cumulative stale connections removed from the gateway Redis pool.", func(stats GatewayRedisPoolStats) float64 { return float64(stats.StaleConns) })
 	})
 }
 

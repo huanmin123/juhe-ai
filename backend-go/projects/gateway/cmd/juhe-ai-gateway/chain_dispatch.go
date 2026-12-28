@@ -219,6 +219,15 @@ var _ gatewaydispatch.AccountRPMConsumer = (*chainConcurrencyStore)(nil)
 
 func newChainConcurrencyStore(tracker accountConcurrencyTracker) *chainConcurrencyStore {
 	lifetime, cancel := context.WithCancel(context.Background())
+	if redisTracker, ok := tracker.(*gatewayclientip.RedisAccountConcurrency); ok {
+		gatewayusage.SetGatewayRedisPoolStats(func() gatewayusage.GatewayRedisPoolStats {
+			stats := redisTracker.PoolStats()
+			return gatewayusage.GatewayRedisPoolStats{
+				Hits: stats.Hits, Misses: stats.Misses, Timeouts: stats.Timeouts,
+				TotalConns: stats.TotalConns, IdleConns: stats.IdleConns, StaleConns: stats.StaleConns,
+			}
+		})
+	}
 	return &chainConcurrencyStore{tracker: tracker, lifetime: lifetime, stopHeartbeats: cancel}
 }
 

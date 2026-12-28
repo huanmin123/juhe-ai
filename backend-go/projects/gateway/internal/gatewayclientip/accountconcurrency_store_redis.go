@@ -52,6 +52,31 @@ type RedisAccountConcurrency struct {
 	logger       Logger
 }
 
+// PoolStats is a bounded snapshot of the underlying go-redis pool. It is
+// intentionally separate from redis.PoolStats so the gateway metrics package
+// does not depend on a concrete Redis client implementation.
+type RedisPoolStats struct {
+	Hits       uint32
+	Misses     uint32
+	Timeouts   uint32
+	TotalConns uint32
+	IdleConns  uint32
+	StaleConns uint32
+}
+
+func (r *RedisAccountConcurrency) PoolStats() RedisPoolStats {
+	if statsProvider, ok := r.client.(interface{ PoolStats() *redis.PoolStats }); ok {
+		stats := statsProvider.PoolStats()
+		if stats != nil {
+			return RedisPoolStats{
+				Hits: stats.Hits, Misses: stats.Misses, Timeouts: stats.Timeouts,
+				TotalConns: stats.TotalConns, IdleConns: stats.IdleConns, StaleConns: stats.StaleConns,
+			}
+		}
+	}
+	return RedisPoolStats{}
+}
+
 // NewRedisAccountConcurrency creates a Redis-backed account concurrency source.
 func NewRedisAccountConcurrency(opts RedisAccountConcurrencyOptions) (*RedisAccountConcurrency, error) {
 	client := opts.Client
