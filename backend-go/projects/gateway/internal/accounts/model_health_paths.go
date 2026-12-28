@@ -59,8 +59,8 @@ func loadHealthSources(ctx context.Context, db healthQueryer, ids []string, filt
 	if summary {
 		facts = `(SELECT jsonb_agg(jsonb_build_array(h.client_model,h.client_endpoint_family,h.final_upstream_model,h.upstream_endpoint_mode,h.status))
 			FROM juhe_business.account_model_health_states h
-			WHERE h.account_id=a.id AND h.config_revision=a.config_revision AND (wanted.model='' OR h.client_model=wanted.model)
-			AND EXISTS (SELECT 1 FROM juhe_business.account_supported_models x WHERE x.account_id=a.id AND x.match_mode='exact' AND x.upstream_model=h.client_model))`
+			WHERE h.account_id=a.id AND h.config_revision=a.config_revision AND (wanted.model='' OR h.client_model=wanted.model OR h.final_upstream_model=wanted.model)
+			AND EXISTS (SELECT 1 FROM juhe_business.account_supported_models x WHERE x.account_id=a.id AND x.match_mode='exact' AND x.upstream_model=h.final_upstream_model))`
 	}
 	rows, err := db.QueryContext(ctx, accountscore.SQLBind(`
 		SELECT a.id,a.system_account_id,COALESCE(a.connection_driver_code,''),a.config_revision,
@@ -105,7 +105,19 @@ func loadHealthSources(ctx context.Context, db healthQueryer, ids []string, filt
 		observed := map[string]bool{}
 		for _, r := range statuses {
 			observed[r[0]] = true
-			a.observations[modelHealthStateKey{r[0], r[1], r[2], r[3]}] = normalizeModelHealthStatus(r[4])
+			status := normalizeModelHealthStatus(r[4])
+			a.observations[modelHealthStateKey{r[0], r[1], r[2], r[3]}] = status
+			// The page is keyed by exact supported upstream models, while a
+			// health fact keeps the client model that actually arrived at the
+			// gateway. Mirror mapped facts onto the upstream key so list and
+			// detail summaries resolve the same path.
+			if r[2] != "" {
+				observed[r[2]] = true
+				normalizedKey := modelHealthStateKey{r[2], r[1], r[2], r[3]}
+				if _, exists := a.observations[normalizedKey]; !exists || r[0] == r[2] {
+					a.observations[normalizedKey] = status
+				}
+			}
 		}
 		result[a.id] = a
 		a.provider = accountscore.NormalizeProviderToken(a.provider)

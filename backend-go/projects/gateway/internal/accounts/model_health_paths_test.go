@@ -70,3 +70,55 @@ func TestModelHealthSourcesAcrossConnections(t *testing.T) {
 		t.Fatalf("disabled connection contributed stale observations: a=%+v b=%+v", list[0].ModelHealthSummary, list[1].ModelHealthSummary)
 	}
 }
+
+func TestModelHealthSummaryResolvesMappedUpstreamFact(t *testing.T) {
+	env := newTestEnv(t)
+	seedModelHealthTable(t, env)
+	const (
+		accountID = "mapped-health-account"
+		ownerID   = "mapped-health-owner"
+		upstream  = "deepseek-flash"
+		client    = "deepseek-v4.1-flash"
+	)
+	env.seedAccount(t, accountID, ownerID, "映射健康账户", "active")
+	// Keep this fixture to one exact model so the list summary count proves the
+	// mapped fact is associated with its target support item.
+	env.exec(t, `DELETE FROM account_supported_models WHERE account_id=? AND upstream_model='gpt-4o-mini'`, accountID)
+	env.seedEntryMapping(t, accountID, "generic_openai_v1", client, "chat_completions", upstream, "chat_completions", 1)
+	env.exec(t, `UPDATE accounts SET connection_driver_code='generic', health_check_connection_id=? WHERE id=?`, "conn-"+accountID+"-generic_openai_v1", accountID)
+	env.exec(t, `UPDATE accounts SET health_check_supported_model_id=? WHERE id=?`, "supmdl-fix-"+accountID+"-"+upstream, accountID)
+	env.exec(t, `INSERT INTO account_model_health_states(account_id,client_model,client_endpoint_family,final_upstream_model,upstream_endpoint_mode,
+	config_revision,status,last_outcome,last_checked_at,last_success_at,updated_at)
+		SELECT ?,?,?,?,?,config_revision,'normal','success',now(),now(),now() FROM accounts WHERE id=?`,
+		accountID, client, "chat_completions", upstream, "chat_sse", accountID)
+
+	ctx := context.Background()
+	availability, err := ModelHealthAvailability(ctx, env.db, []string{accountID}, upstream)
+	if err != nil || availability[accountID][upstream] != "normal" {
+		t.Fatalf("mapped filtered availability = %+v, err=%v", availability, err)
+	}
+	list := []ListItem{{ID: accountID, CapabilityDomain: "chat"}}
+	if err := env.store.hydrateModelHealthSummaries(ctx, list); err != nil {
+		t.Fatal(err)
+	}
+	if got := list[0].ModelHealthSummary; got.Total != 1 || got.Normal != 1 || got.Abnormal != 0 || got.Unverified != 0 {
+		t.Fatalf("mapped list summary = %+v", got)
+	}
+
+	detail, err := env.store.ReadModelHealth(ctx, accountID, AccessScope{ViewerID: ownerID}, url.Values{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Summary.Total != 1 || detail.Summary.Normal != 1 || len(detail.Items) != 1 || detail.Items[0].Model != upstream || detail.Items[0].Status != "normal" {
+		t.Fatalf("mapped detail summary = %+v items=%+v", detail.Summary, detail.Items)
+	}
+	foundNormal := false
+	for _, path := range detail.Items[0].Paths {
+		if path.Mode == "chat_sse" && path.Status == "normal" {
+			foundNormal = true
+		}
+	}
+	if !foundNormal {
+		t.Fatalf("mapped detail paths = %+v", detail.Items[0].Paths)
+	}
+}
