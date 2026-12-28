@@ -25,6 +25,12 @@ func (s *Store) populateActivity(ctx context.Context, id string, revision int64,
 			}
 		}
 	}
+	// The activity reader scans the partitioned usage table and reads Redis
+	// recovery state. A detail page with no eligible isolated path has nothing
+	// to enrich, so avoid that expensive work entirely.
+	if len(paths) == 0 {
+		return nil
+	}
 	info, err := s.modelActivity(ctx, id, revision, paths)
 	if err != nil {
 		return err

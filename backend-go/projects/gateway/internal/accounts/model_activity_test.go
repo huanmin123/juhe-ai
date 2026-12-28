@@ -28,3 +28,22 @@ func TestModelHealthPageActivityDoesNotMixPaths(t *testing.T) {
 		t.Fatalf("unexpected activity: %+v", items)
 	}
 }
+
+func TestModelHealthPageActivitySkipsReaderWithoutEligibleIsolation(t *testing.T) {
+	s := &Store{}
+	s.SetModelActivityReader(func(context.Context, string, int64, []ModelActivityPath) (ModelActivity, error) {
+		t.Fatal("activity reader should not run without an eligible isolated path")
+		return ModelActivity{}, nil
+	})
+	items := []modelHealthModelItem{{
+		Model: "m",
+		Paths: []modelHealthPath{
+			{Status: "normal"},
+			{Status: "unverified"},
+			{Status: "isolated", RecoveryStatus: "disabled"},
+		},
+	}}
+	if err := s.populateActivity(t.Context(), "src", 5, items); err != nil {
+		t.Fatal(err)
+	}
+}
