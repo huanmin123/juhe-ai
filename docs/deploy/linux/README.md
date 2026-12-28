@@ -141,9 +141,9 @@ systemctl start juhe-ai-gateway juhe-ai-jobs
 
 ## 7. 升级门禁与回滚
 
-直跑多模型版本按 §5 停写升级。确认 revision 54 `account-model-health-state`、55 `model-quality-targets`、56 `account-model-health-hourly` 已应用或采纳。按[部署指南 §9.2](../部署指南.md)核对路径状态、验证任务三列、目标计划唯一约束与小时表索引。三步均为启动前必需的加法迁移，无新增环境变量。默认 `--phase=all` 会把最低可读版本升至 56，升级后不能只回退旧二进制。
+直跑多模型版本按 §5 停写升级。确认 revision 54 `account-model-health-state`、55 `model-quality-targets`、56 `account-model-health-hourly` 和 57 `idx_usage_records_system_account_account_model_created_sort` 已应用或采纳。按[部署指南 §9.2](../部署指南.md)核对路径状态、验证任务三列、目标计划唯一约束、小时表索引和 usage 活动索引。四项均为启动前必需的加法迁移，无新增环境变量。默认 `--phase=all` 会把最低可读版本升至 57，升级后不能只回退旧二进制。
 
-jobs 自动恢复使用现有业务主库连接，需读写 `account_model_health_states` 和 `account_model_health_hourly`，并按保留策略清理小时数据。检查两个 unit 使用同批版本、`schemaRevision=56`，jobs 无数据库权限或结构错误。缺表或缺字段须修复升级，不在运行期补建。
+jobs 自动恢复使用现有业务主库连接，需读写 `account_model_health_states` 和 `account_model_health_hourly`，并按保留策略清理小时数据。检查两个 unit 使用同批版本、`schemaRevision=57`，jobs 无数据库权限或结构错误。缺表、缺字段或 usage 活动索引未完成须修复升级，不在运行期补建。
 
 直跑不经过 `deploy.sh` 的定向备份分支，手工核对目标时也必须先确认 `print-destructive-targets` 成功。
 
