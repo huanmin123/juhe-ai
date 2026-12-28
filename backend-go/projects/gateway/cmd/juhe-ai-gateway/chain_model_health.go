@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest"
 )
 
@@ -41,7 +43,9 @@ func (o chainModelHealthObserver) ObserveModelHealth(ctx context.Context, route 
 		ExpectedConfigRevision: route.ConfigRevision,
 		Outcome:                string(outcome),
 	}
+	started := time.Now()
 	result, err := o.store.WriteBusinessModelHealth(ctx, input)
+	gatewayusage.RecordGatewayStageDurationMetric("model_health_pg_write", time.Since(started).Milliseconds())
 	if err == nil && result == accounttest.HealthWritebackSkippedStale {
 		return gatewayaccounteffects.ErrStaleModelHealthObservation
 	}

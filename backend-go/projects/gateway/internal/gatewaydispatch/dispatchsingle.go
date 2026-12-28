@@ -67,6 +67,9 @@ type dispatchSingleAccountInput struct {
 	semanticCommitFailure        *bool
 	auditAttemptIndex            *int
 	concurrencyRetryWaitBudgetMs *int64
+	// capacityWaitTotalMs 累计本请求在所有候选账户上的并发容量等待，
+	// 用于和单次短等指标区分，避免多次重试被误判为零等待。
+	capacityWaitTotalMs *int64
 	// sessionAffinityOwnerWaitBudgetMs 是账户亲和 owner 的请求级剩余等待
 	// 额度（独立于通用并发预算）；owner 短等与整池重试共用同一递减值。
 	sessionAffinityOwnerWaitBudgetMs *int64
@@ -295,6 +298,9 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		}
 		concurrencySlot = acquired
 		concurrencyAcquireWaitedMs = waitedMs
+		if in.capacityWaitTotalMs != nil && waitedMs > 0 {
+			*in.capacityWaitTotalMs += waitedMs
+		}
 		// BUG-0247 项 2：请求级并发等待预算按本次获取实际短等递减
 		//（Node upstream-dispatch.ts:793 concurrencyRetryWaitBudgetMs =
 		// concurrencyAcquire.remainingWaitBudgetMs；预算在外环容量等待后由

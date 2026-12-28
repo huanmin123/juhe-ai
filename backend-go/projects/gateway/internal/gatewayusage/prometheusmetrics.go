@@ -138,6 +138,7 @@ type prometheusMetrics struct {
 	// aborted）；owner 路径已有独立 affinity wait 指标，不在此重复计数。
 	accountConcurrencyWaits  prommetrics.CounterVec
 	accountConcurrencyWaitMs prommetrics.HistogramVec
+	stageDurationMs          prommetrics.HistogramVec
 	// 请求级 64 次真实 attempt 截断（T315）：stage 仅有界六值，另以 other
 	// 收敛未知入口，避免标签基数失控。
 	requestAttemptLimitExhausted prommetrics.CounterVec
@@ -219,6 +220,7 @@ func newPrometheusMetrics() *prometheusMetrics {
 		accountRPMLimited:             prommetrics.NewCounterVec(registry, "juhe_ai_gateway_account_rpm_limited_total", "Account per-minute request (RPM) limit rejections at dispatch acquire time.", prometheusServiceLabels, nil),
 		accountConcurrencyWaits:       prommetrics.NewCounterVec(registry, "juhe_ai_gateway_account_concurrency_waits_total", "Account concurrency short-wait retry outcomes (acquired, concurrency_exhausted, rpm_limited, aborted).", prometheusServiceLabels, []string{"outcome"}),
 		accountConcurrencyWaitMs:      prommetrics.NewHistogramVec(registry, "juhe_ai_gateway_account_concurrency_wait_ms", "Time spent in the bounded account concurrency short-wait retry loop, in milliseconds.", prometheusServiceLabels, nil, []float64{120, 240, 480, 600, 900, 1200}),
+		stageDurationMs:               prommetrics.NewHistogramVec(registry, "juhe_ai_gateway_stage_duration_ms", "Gateway server-side duration for bounded dispatch and persistence stages, in milliseconds.", prometheusServiceLabels, []string{"stage"}, []float64{1, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 30000}),
 		requestAttemptLimitExhausted:  prommetrics.NewCounterVec(registry, "juhe_ai_gateway_request_attempt_limit_exhausted_total", "Requests stopped by the request-level real-outbound attempt limit, grouped by bounded stage.", prometheusServiceLabels, []string{"stage"}),
 		capacityWaitExits:             prommetrics.NewCounterVec(registry, "juhe_ai_gateway_capacity_wait_exits_total", "Capacity-wait exits grouped by bounded reason.", prometheusServiceLabels, []string{"reason"}),
 		keyModelPermitSettlements:     prommetrics.NewCounterVec(registry, "juhe_ai_gateway_key_model_permit_settlements_total", "Key-model foreground permit terminal settlements grouped by bounded outcome (complete_success, upstream_not_complete, unknown).", prometheusServiceLabels, []string{"outcome"}),
@@ -557,6 +559,12 @@ func RecordGatewayAccountRPMLimitedMetric() {
 // acquired/concurrency_exhausted/rpm_limited/aborted。
 func RecordGatewayAccountConcurrencyWaitMetric(durationMs int64, outcome string) {
 	prometheusDefault.recordAccountConcurrencyWait(durationMs, outcome)
+}
+
+// RecordGatewayStageDurationMetric records a bounded server-side stage. Stage
+// names are fixed at call sites and never contain request, account, or model IDs.
+func RecordGatewayStageDurationMetric(stage string, durationMs int64) {
+	prometheusDefault.stageDurationMs.WithLabelValues(stage).Observe(float64(maxInt64(durationMs, 0)))
 }
 
 // RecordGatewayRequestAttemptLimitExhaustedMetric 计一次请求级 64 次真实

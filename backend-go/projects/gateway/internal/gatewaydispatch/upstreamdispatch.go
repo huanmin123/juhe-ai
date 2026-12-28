@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
@@ -564,6 +565,12 @@ type SpeedFirstCutoverReservationHandle struct {
 // FetchFirstAvailableUpstream mirrors fetchFirstAvailableUpstream: the
 // candidate dispatch loop.
 func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirstAvailableUpstreamArgs) (UpstreamDispatchResult, error) {
+	startedAt := time.Now()
+	var capacityWaitTotalMs int64
+	defer func() {
+		gatewayusage.RecordGatewayStageDurationMetric("upstream_dispatch_total", time.Since(startedAt).Milliseconds())
+		gatewayusage.RecordGatewayStageDurationMetric("capacity_wait_total", capacityWaitTotalMs)
+	}()
 	coordination := args.RequestCoordination
 	if coordination == nil {
 		return UpstreamDispatchResult{}, errMissingCoordination
@@ -1292,6 +1299,7 @@ wholePoolRound:
 						semanticCommitFailure:                &terminalUpstreamFailure,
 						auditAttemptIndex:                    &auditAttemptIndex,
 						concurrencyRetryWaitBudgetMs:         &concurrencyRetryWaitBudgetMs,
+						capacityWaitTotalMs:                  &capacityWaitTotalMs,
 						sessionAffinityOwnerWaitBudgetMs:     ownerAffinityWaitBudgetMs,
 						keyModelFailureBudget:                keyModelFailureBudget,
 						accountCircuitAttempt:                accountCircuitAttempt,

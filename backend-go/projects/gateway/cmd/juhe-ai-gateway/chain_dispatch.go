@@ -31,6 +31,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaysession"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/advisorylock"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
@@ -267,17 +268,31 @@ func (r chainAccountConcurrencyReader) LoadCurrentRPMByID(ctx context.Context, a
 }
 
 func (s *chainConcurrencyStore) LoadCurrentAsync(ctx context.Context, accountIDs []string) (map[string]int, error) {
-	return s.tracker.LoadAccountCurrentConcurrencyByID(ctx, accountIDs)
+	started := time.Now()
+	result, err := s.tracker.LoadAccountCurrentConcurrencyByID(ctx, accountIDs)
+	if _, ok := s.tracker.(*gatewayclientip.RedisAccountConcurrency); ok {
+		gatewayusage.RecordGatewayStageDurationMetric("redis_account_concurrency_read", time.Since(started).Milliseconds())
+	}
+	return result, err
 }
 
 func (s *chainConcurrencyStore) LoadCurrentByLaneAsync(ctx context.Context, accountIDs []string, lane string) (map[string]int, error) {
-	return s.tracker.LoadAccountCurrentConcurrencyByLane(ctx, accountIDs, lane)
+	started := time.Now()
+	result, err := s.tracker.LoadAccountCurrentConcurrencyByLane(ctx, accountIDs, lane)
+	if _, ok := s.tracker.(*gatewayclientip.RedisAccountConcurrency); ok {
+		gatewayusage.RecordGatewayStageDurationMetric("redis_account_concurrency_read", time.Since(started).Milliseconds())
+	}
+	return result, err
 }
 
 // LoadCurrentRPMAsync 把 tracker 的 RPM 窗口计数投影为 dispatch 读取面
 // （AI 账户每分钟请求上限设计 §5.2：派发容量模型的 RPM 余量输入）。
 func (s *chainConcurrencyStore) LoadCurrentRPMAsync(ctx context.Context, accountIDs []string) (map[string]gatewaydispatch.AccountRPMState, error) {
+	started := time.Now()
 	states, err := s.tracker.LoadAccountRPMByID(ctx, accountIDs)
+	if _, ok := s.tracker.(*gatewayclientip.RedisAccountConcurrency); ok {
+		gatewayusage.RecordGatewayStageDurationMetric("redis_account_concurrency_read", time.Since(started).Milliseconds())
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -297,6 +312,13 @@ func (s *chainConcurrencyStore) LoadCurrentRPMAsync(ctx context.Context, account
 // 限设计 §4.3：同一临界区内并发在前、RPM 在后，拒绝不自增，通过才同时 +1）；
 // 拒绝时计数都不自增，slot 仅携带观测值（含 RPM 窗口与重置时刻）。
 func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID string, concurrencyLimit int, options gatewaydispatch.AccountConcurrencyAcquireOptions) (gatewaydispatch.ConcurrencySlot, error) {
+	started := time.Now()
+	_, redisBacked := s.tracker.(*gatewayclientip.RedisAccountConcurrency)
+	if redisBacked {
+		defer func() {
+			gatewayusage.RecordGatewayStageDurationMetric("redis_account_concurrency_acquire", time.Since(started).Milliseconds())
+		}()
+	}
 	laneLimit := concurrencyLimit
 	if options.LaneLimit != nil {
 		laneLimit = *options.LaneLimit
