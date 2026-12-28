@@ -1,20 +1,22 @@
 <template>
   <a-modal :open="!selected" centered title="模型健康明细" width="800px" @cancel="emit('close')">
-    <div class="health-account">
-      <strong :title="account.name">{{ account.name }}</strong>
-      <AccountStatusTag :account="account" />
-    </div>
-    <div class="health-counts" role="group" aria-label="按健康状态筛选">
-      <button
-        v-for="group in groups"
-        :key="group"
-        type="button"
-        :aria-pressed="filter === group"
-        @click="filter = filter === group ? 'all' : group"
-      >
-        <span class="signal" :class="group">{{ modelHealthLabels[group] }}</span>
-        <b>{{ summary[group] }}</b>
-      </button>
+    <div class="health-head">
+      <div class="health-account">
+        <strong :title="account.name">{{ account.name }}</strong>
+        <AccountStatusTag :account="account" />
+      </div>
+      <div class="health-counts" role="group" aria-label="按健康状态筛选">
+        <button
+          v-for="group in groups"
+          :key="group"
+          type="button"
+          :aria-pressed="filter === group"
+          @click="filter = filter === group ? 'all' : group"
+        >
+          <span class="signal" :class="group">{{ modelHealthLabels[group] }}</span>
+          <b>{{ summary[group] }}</b>
+        </button>
+      </div>
     </div>
     <div v-if="loading" class="health-state" role="status">正在加载模型健康明细…</div>
     <div v-else-if="error" class="health-state health-error" role="alert">
@@ -175,6 +177,7 @@ async function closeVerification() {
 </script>
 
 <style scoped>
+.health-head,
 .health-account,
 .health-footer,
 .health-filters,
@@ -184,9 +187,15 @@ async function closeVerification() {
   gap: 10px;
 }
 
-.health-account {
+.health-head {
   justify-content: space-between;
-  margin: 16px 0 10px;
+  gap: 16px;
+  margin: 10px 0 8px;
+}
+
+.health-account {
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .health-account strong,
@@ -244,7 +253,7 @@ async function closeVerification() {
 .isolated { --dot: var(--juhe-danger); }
 .unverified { --dot: var(--juhe-faint); color: var(--juhe-muted); }
 
-.health-filters { margin: 16px 0 12px; }
+.health-filters { margin: 10px 0 10px; }
 .health-state {
   min-height: 160px;
   display: flex;
@@ -327,6 +336,8 @@ async function closeVerification() {
 .health-footer { justify-content: space-between; }
 
 @media (max-width: 620px) {
+  .health-head { align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+  .health-account { flex-basis: 100%; }
   .health-counts { gap: 6px; }
   .health-counts button { gap: 4px; padding: 5px 6px; font-size: 12px; }
   .health-filters .ant-select { flex-basis: 106px; }
