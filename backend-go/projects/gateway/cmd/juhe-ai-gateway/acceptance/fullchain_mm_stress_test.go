@@ -205,7 +205,7 @@ func TestMMStressNoHoldBaseline(t *testing.T) {
 		percentile(totals, 50), percentile(totals, 95), percentile(writes, 50), percentile(writes, 95),
 		percentile(upstream, 50), percentile(upstream, 95), percentile(firstBytes, 50), percentile(firstBytes, 95), strings.Count(metrics, "account_concurrency_wait_ms"))
 	for _, line := range strings.Split(metrics, "\n") {
-		if strings.Contains(line, "juhe_ai_gateway_stage_duration_ms_") || strings.Contains(line, "juhe_ai_gateway_account_concurrency_wait_ms_") || strings.Contains(line, "juhe_ai_gateway_redis_pool_") {
+		if strings.Contains(line, "juhe_ai_gateway_stage_duration_ms_") || strings.Contains(line, "juhe_ai_gateway_account_concurrency_wait_ms_") || strings.Contains(line, "juhe_ai_gateway_redis_pool_") || strings.Contains(line, "juhe_ai_gateway_redis_server_") {
 			t.Log(line)
 		}
 	}

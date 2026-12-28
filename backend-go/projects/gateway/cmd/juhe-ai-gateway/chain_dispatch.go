@@ -227,6 +227,16 @@ func newChainConcurrencyStore(tracker accountConcurrencyTracker) *chainConcurren
 				TotalConns: stats.TotalConns, IdleConns: stats.IdleConns, StaleConns: stats.StaleConns,
 			}
 		})
+		gatewayusage.SetGatewayRedisServerStats(func() gatewayusage.GatewayRedisServerStats {
+			ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+			defer cancel()
+			stats := redisTracker.ServerStats(ctx)
+			return gatewayusage.GatewayRedisServerStats{
+				EvalCalls: stats.EvalCalls, EvalUsec: stats.EvalUsec,
+				InstantaneousOps:   stats.InstantaneousOps,
+				EventLoopLatencyMs: stats.EventLoopLatencyMs, PingRTTMs: stats.PingRTTMs,
+			}
+		})
 	}
 	return &chainConcurrencyStore{tracker: tracker, lifetime: lifetime, stopHeartbeats: cancel}
 }

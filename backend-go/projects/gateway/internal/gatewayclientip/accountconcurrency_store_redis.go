@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -75,6 +76,101 @@ func (r *RedisAccountConcurrency) PoolStats() RedisPoolStats {
 		}
 	}
 	return RedisPoolStats{}
+}
+
+// RedisServerStats is a bounded snapshot of Redis INFO/LATENCY observations.
+type RedisServerStats struct {
+	EvalCalls          uint64
+	EvalUsec           uint64
+	InstantaneousOps   uint64
+	EventLoopLatencyMs int64
+	PingRTTMs          int64
+}
+
+// ServerStats reads the small Redis server-side observability surface used by
+// gateway metrics. It deliberately does not include keys, payloads, or error
+// text. A failed auxiliary observation returns the fields gathered so far.
+func (r *RedisAccountConcurrency) ServerStats(ctx context.Context) RedisServerStats {
+	stats := RedisServerStats{}
+	info, err := r.client.Info(ctx, "commandstats", "stats").Result()
+	if err == nil {
+		stats.EvalCalls, stats.EvalUsec = parseRedisEvalCommandStats(info)
+		stats.InstantaneousOps = uint64(parseRedisInfoInt(info, "instantaneous_ops_per_sec"))
+	}
+	if raw, err := r.client.Do(ctx, "LATENCY", "LATEST").Result(); err == nil {
+		stats.EventLoopLatencyMs = parseRedisLatestLatencyMs(raw)
+	}
+	started := time.Now()
+	if err := r.client.Ping(ctx).Err(); err == nil {
+		stats.PingRTTMs = time.Since(started).Milliseconds()
+	}
+	return stats
+}
+
+func parseRedisInfoInt(info, key string) int64 {
+	prefix := key + ":"
+	for _, line := range strings.Split(info, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, prefix) {
+			value, _ := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, prefix), "\r")), 10, 64)
+			return value
+		}
+	}
+	return 0
+}
+
+func parseRedisEvalCommandStats(info string) (uint64, uint64) {
+	for _, line := range strings.Split(info, "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if !strings.HasPrefix(line, "cmdstat_eval:") {
+			continue
+		}
+		var calls, usec uint64
+		for _, field := range strings.Split(strings.TrimPrefix(line, "cmdstat_eval:"), ",") {
+			parts := strings.SplitN(field, "=", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			value, _ := strconv.ParseUint(parts[1], 10, 64)
+			switch parts[0] {
+			case "calls":
+				calls = value
+			case "usec":
+				usec = value
+			}
+		}
+		return calls, usec
+	}
+	return 0, 0
+}
+
+func parseRedisLatestLatencyMs(raw interface{}) int64 {
+	rows, ok := raw.([]interface{})
+	if !ok {
+		return 0
+	}
+	var maxLatency int64
+	for _, row := range rows {
+		values, ok := row.([]interface{})
+		if !ok || len(values) < 3 {
+			continue
+		}
+		var value int64
+		switch typed := values[2].(type) {
+		case int64:
+			value = typed
+		case int:
+			value = int64(typed)
+		case string:
+			value, _ = strconv.ParseInt(typed, 10, 64)
+		default:
+			_, _ = fmt.Sscan(fmt.Sprint(typed), &value)
+		}
+		if value > maxLatency {
+			maxLatency = value
+		}
+	}
+	return maxLatency
 }
 
 // NewRedisAccountConcurrency creates a Redis-backed account concurrency source.

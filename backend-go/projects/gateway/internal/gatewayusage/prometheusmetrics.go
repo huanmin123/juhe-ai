@@ -105,6 +105,19 @@ type GatewayRedisPoolStats struct {
 	StaleConns uint32
 }
 
+// GatewayRedisServerStats contains bounded server-side Redis observations.
+// EvalUsec/EvalCalls come from INFO commandstats. EventLoopLatencyMs is the
+// largest latest LATENCY event when Redis latency monitoring is enabled, and
+// PingRTTMs is a lightweight round-trip sample for deployments where that
+// monitor is disabled.
+type GatewayRedisServerStats struct {
+	EvalCalls          uint64
+	EvalUsec           uint64
+	InstantaneousOps   uint64
+	EventLoopLatencyMs int64
+	PingRTTMs          int64
+}
+
 // ClassifyHTTPMetricRoute mirrors classifyHttpMetricRoute.
 func ClassifyHTTPMetricRoute(path string) HTTPMetricRouteGroup {
 	if path == "/__aisys__/metrics" {
@@ -191,6 +204,8 @@ type prometheusMetrics struct {
 	dbPoolSlot        atomic.Pointer[func() sql.DBStats]
 	redisPoolOnce     sync.Once
 	redisPoolSlot     atomic.Pointer[func() GatewayRedisPoolStats]
+	redisServerOnce   sync.Once
+	redisServerSlot   atomic.Pointer[func() GatewayRedisServerStats]
 	auditQueueOnce    sync.Once
 	auditQueueSlot    atomic.Pointer[struct {
 		depth func() int
@@ -986,6 +1001,38 @@ func (m *prometheusMetrics) setGatewayRedisPoolStats(provider func() GatewayRedi
 		gauge("juhe_ai_gateway_redis_pool_total_connections", "Current total connections in the gateway Redis pool.", func(stats GatewayRedisPoolStats) float64 { return float64(stats.TotalConns) })
 		gauge("juhe_ai_gateway_redis_pool_idle_connections", "Current idle connections in the gateway Redis pool.", func(stats GatewayRedisPoolStats) float64 { return float64(stats.IdleConns) })
 		gauge("juhe_ai_gateway_redis_pool_stale_connections_total", "Cumulative stale connections removed from the gateway Redis pool.", func(stats GatewayRedisPoolStats) float64 { return float64(stats.StaleConns) })
+	})
+}
+
+// SetGatewayRedisServerStats wires bounded Redis INFO/LATENCY observations
+// into the exposition. The provider is called at scrape time with its own
+// short timeout by the composition root.
+func SetGatewayRedisServerStats(provider func() GatewayRedisServerStats) {
+	prometheusDefault.setGatewayRedisServerStats(provider)
+}
+
+func (m *prometheusMetrics) setGatewayRedisServerStats(provider func() GatewayRedisServerStats) {
+	m.redisServerSlot.Store(&provider)
+	m.redisServerOnce.Do(func() {
+		read := func() (GatewayRedisServerStats, bool) {
+			if accessor := m.redisServerSlot.Load(); accessor != nil && *accessor != nil {
+				return (*accessor)(), true
+			}
+			return GatewayRedisServerStats{}, false
+		}
+		gauge := func(name, help string, value func(GatewayRedisServerStats) float64) {
+			prommetrics.NewGaugeFunc(m.registry, name, help, nil, func() float64 {
+				if stats, ok := read(); ok {
+					return value(stats)
+				}
+				return 0
+			})
+		}
+		gauge("juhe_ai_gateway_redis_server_eval_calls_total", "Cumulative Redis server-side EVAL calls from INFO commandstats.", func(stats GatewayRedisServerStats) float64 { return float64(stats.EvalCalls) })
+		gauge("juhe_ai_gateway_redis_server_eval_duration_seconds_total", "Cumulative Redis server-side EVAL execution time from INFO commandstats.", func(stats GatewayRedisServerStats) float64 { return float64(stats.EvalUsec) / 1_000_000 })
+		gauge("juhe_ai_gateway_redis_server_instantaneous_ops_per_sec", "Redis server instantaneous operations per second from INFO stats.", func(stats GatewayRedisServerStats) float64 { return float64(stats.InstantaneousOps) })
+		gauge("juhe_ai_gateway_redis_server_event_loop_latency_ms", "Largest latest Redis latency-monitor event in milliseconds; zero means no event was reported.", func(stats GatewayRedisServerStats) float64 { return float64(maxInt64(stats.EventLoopLatencyMs, 0)) })
+		gauge("juhe_ai_gateway_redis_server_ping_rtt_ms", "Latest Redis PING round-trip sample in milliseconds.", func(stats GatewayRedisServerStats) float64 { return float64(maxInt64(stats.PingRTTMs, 0)) })
 	})
 }
 
