@@ -157,6 +157,82 @@ func TestChangeSourceGroupMovesBindingPreservingLocalFlags(t *testing.T) {
 	f.assertBinding(t, instanceID, "grp-b", 7, 1, 1)
 }
 
+func TestSuperGroupAuthorizationResourceIsRejected(t *testing.T) {
+	f := newFixture(t)
+	f.seedAccount(t, "owner", "active")
+	f.seedAccount(t, "grantee", "active")
+	f.seedGroup(t, "grp-super", "owner")
+	if _, err := f.db.Exec(fixtureBind(`UPDATE groups SET group_kind = 'super' WHERE id = ?`), "grp-super"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.store.CreateOffer(context.Background(), OfferInput{
+		ResourceType: "group", ResourceID: "grp-super",
+		GranteeType: "system_account", GranteeUsername: "grantee",
+	}, "owner", false, "owner")
+	fail, ok := err.(*Fail)
+	if !ok || fail.Code != "group_kind_conflict" {
+		t.Fatalf("sending authorization for super group must return group_kind_conflict: %#v", err)
+	}
+	// 未授权调用者不能借 group_kind 错误探测资源存在性，仍返回统一的
+	// “授权资源不存在”结果。
+	_, err = f.store.CreateOffer(context.Background(), OfferInput{
+		ResourceType: "group", ResourceID: "grp-super",
+		GranteeType: "system_account", GranteeUsername: "grantee",
+	}, "grantee", false, "grantee")
+	if err == nil || strings.Contains(err.Error(), "超级分组") || !strings.Contains(err.Error(), "授权资源不存在") {
+		t.Fatalf("unauthorized super-group probe must use the generic not-found error: %v", err)
+	}
+}
+
+func TestRetireSuperGroupAuthorizationConvergesLegacyRuntime(t *testing.T) {
+	f := newFixture(t)
+	f.seedAccount(t, "owner", "active")
+	f.seedAccount(t, "grantee", "active")
+	f.seedGroup(t, "grp-legacy", "owner")
+	offer, err := f.store.CreateOffer(context.Background(), OfferInput{
+		ResourceType: "group", ResourceID: "grp-legacy",
+		GranteeType: "system_account", GranteeUsername: "grantee",
+	}, "owner", false, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.AcceptSource(context.Background(), "grantee", offer.SourceID, AcceptInput{}, f.now.UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(fixtureBind(`UPDATE groups SET group_kind = 'super' WHERE id = ?`), "grp-legacy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetOfferPaused(context.Background(), offer.GrantID, "owner", true, false, f.now.UTC().Format(time.RFC3339Nano)); err == nil {
+		t.Fatal("pause of a legacy super-group grant must fail closed")
+	} else if fail, ok := err.(*Fail); !ok || fail.Code != "group_kind_conflict" {
+		t.Fatalf("pause of a legacy super-group grant error=%#v", err)
+	}
+	if err := f.store.ExtendOffer(context.Background(), "owner", offer.GrantID, ExtendInput{ExpiresAt: f.now.Add(time.Hour).UTC().Format(time.RFC3339Nano)}, false, f.now.UTC().Format(time.RFC3339Nano)); err == nil {
+		t.Fatal("extend of a legacy super-group grant must fail closed")
+	} else if fail, ok := err.(*Fail); !ok || fail.Code != "group_kind_conflict" {
+		t.Fatalf("extend of a legacy super-group grant error=%#v", err)
+	}
+	retired, err := f.store.RetireSuperGroupAuthorizations(context.Background(), f.now.UTC().Format(time.RFC3339Nano), 10)
+	if err != nil || retired != 1 {
+		t.Fatalf("legacy super authorization must be retired once: retired=%d err=%v", retired, err)
+	}
+	var grantStatus, sourceStatus, runtimeStatus, reason string
+	if err := f.db.QueryRow(fixtureBind(`SELECT g.status, s.status, ra.status, COALESCE(g.ended_reason,'')
+		FROM resource_authorization_grants g
+		JOIN resource_authorization_sources s ON s.grant_id = g.id
+		JOIN resource_authorizations ra ON ra.id = s.authorization_id
+		WHERE g.id = ?`), offer.GrantID).Scan(&grantStatus, &sourceStatus, &runtimeStatus, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if grantStatus != StatusRevoked || sourceStatus != StatusRevoked || runtimeStatus != StatusRevoked || reason != "super_group_authorization_retired" {
+		t.Fatalf("legacy super authorization states = %s/%s/%s reason=%q", grantStatus, sourceStatus, runtimeStatus, reason)
+	}
+	retired, err = f.store.RetireSuperGroupAuthorizations(context.Background(), f.now.UTC().Format(time.RFC3339Nano), 10)
+	if err != nil || retired != 0 {
+		t.Fatalf("retirement must be idempotent: retired=%d err=%v", retired, err)
+	}
+}
+
 // assertBinding 断言实例当前只有一条启用绑定且落在目标分组、三个本地调度
 // 标记（组内优先级 / 超级优先 / 备用）与期望一致。
 func (f *fixture) assertBinding(t *testing.T, instanceID, wantGroupID string, wantPriority, wantSuper, wantFallback int) {

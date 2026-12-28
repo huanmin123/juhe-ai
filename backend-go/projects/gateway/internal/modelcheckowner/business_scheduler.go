@@ -1263,6 +1263,8 @@ func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID c
 	// 档位与超时处罚开关随单档契约退役，不再回填请求。
 	request.TriggerKind = TriggerKindScheduleNow
 	request.ScheduleID = snapshot.ScheduleID
+	request.ScheduleRevision = snapshot.Revision
+	request.ScheduleLeaseOwner = snapshot.ClaimOwner
 	request.QualityProtocol = snapshot.QualityProtocol
 	request.TargetRecovery = snapshot.TargetRecovery
 	request.SystemAccountID = snapshot.SystemAccountID

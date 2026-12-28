@@ -40,6 +40,9 @@ func (s *Store) ReconcileExpiredGrants(ctx context.Context, lookback time.Durati
 	defer s.expiryReconcileMu.Unlock()
 	now := s.now()
 	nowText := now.UTC().Format("2006-01-02T15:04:05.000Z")
+	if _, err := s.RetireSuperGroupAuthorizations(ctx, nowText, limit); err != nil {
+		return 0, err
+	}
 	cutoff := now.Add(-lookback).UTC().Format("2006-01-02T15:04:05.000Z")
 	query := `SELECT id, updated_at FROM ` + s.table("resource_authorization_grants") + `
 		WHERE status = 'expired'

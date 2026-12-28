@@ -148,6 +148,18 @@ func (a *BusinessEnforcementApplier) Apply(ctx context.Context, input QualityEnf
 		nextFallback, nextPriority, now.Format(time.RFC3339Nano), input.AccountID, input.SystemAccountID); err != nil {
 		return EnforcementOutcome{}, fmt.Errorf("sync J3b Business enforcement binding dispatch snapshot: %w", err)
 	}
+	// Keep the consumed confirmation count in the same transaction as the
+	// account penalty. If scheduled completion later loses its lease fence, the
+	// already-applied penalty cannot leave the old count behind.
+	if input.ResetScheduleFailures && input.ScheduleID != "" && input.ScheduleLeaseOwner != "" {
+		reset, resetErr := tx.ExecContext(ctx, `UPDATE `+a.table("model_quality_schedules")+` SET consecutive_failures=0,updated_at=`+a.placeholder(1)+` WHERE id=`+a.placeholder(2)+` AND revision=`+a.placeholder(3)+` AND lease_owner=`+a.placeholder(4), now.Format(time.RFC3339Nano), input.ScheduleID, input.ScheduleRevision, input.ScheduleLeaseOwner)
+		if resetErr != nil {
+			return EnforcementOutcome{}, fmt.Errorf("reset J3b schedule failure count: %w", resetErr)
+		}
+		if changed, _ := reset.RowsAffected(); changed != 1 {
+			return EnforcementOutcome{}, errors.New("J3b schedule lease changed before failure-count reset")
+		}
+	}
 	enforcementID := newEnforcementID()
 	generation := 1
 	if priorFound {
@@ -205,9 +217,26 @@ func (a *BusinessEnforcementApplier) readEffectiveOutcome(ctx context.Context, t
 // fallback/恢复周期 10（设计 §4.1）。
 func (a *BusinessEnforcementApplier) configurationMatches(ctx context.Context, tx *sql.Tx, input QualityEnforcement, policyRevision int) (bool, error) {
 	if strings.TrimSpace(input.ScheduleID) != "" {
+		// A scheduled fact without its claim fence is historical or stale. Never
+		// fall back to an id-only match because a completed run can be replayed
+		// after the scheduler has released or reassigned the lease.
+		if input.ScheduleRevision < 1 || strings.TrimSpace(input.ScheduleLeaseOwner) == "" {
+			return false, nil
+		}
 		var revision, threshold, recovery int
 		var action, model string
-		err := tx.QueryRowContext(ctx, `SELECT revision,penalty_threshold,penalty_action,recovery_interval_minutes,model FROM `+a.table("model_quality_schedules")+` WHERE id=`+a.placeholder(1)+` AND system_account_id=`+a.placeholder(2)+` AND account_id=`+a.placeholder(3), input.ScheduleID, input.SystemAccountID, input.AccountID).Scan(&revision, &threshold, &action, &recovery, &model)
+		query := `SELECT revision,penalty_threshold,penalty_action,recovery_interval_minutes,model FROM ` + a.table("model_quality_schedules") + ` WHERE id=` + a.placeholder(1) + ` AND system_account_id=` + a.placeholder(2) + ` AND account_id=` + a.placeholder(3)
+		args := []any{input.ScheduleID, input.SystemAccountID, input.AccountID}
+		// Scheduled and run-now callers carry a claim token. Lock the row while
+		// checking it so a re-claim cannot race this enforcement transaction.
+		if strings.TrimSpace(input.ScheduleLeaseOwner) != "" {
+			if input.ScheduleRevision < 1 {
+				return false, errors.New("J3b Business enforcement schedule revision is invalid")
+			}
+			query += ` AND revision=` + a.placeholder(4) + ` AND lease_owner=` + a.placeholder(5) + ` AND lease_until::timestamptz>` + a.placeholder(6) + `::timestamptz FOR UPDATE`
+			args = append(args, input.ScheduleRevision, input.ScheduleLeaseOwner, time.Now().UTC().Format(time.RFC3339Nano))
+		}
+		err := tx.QueryRowContext(ctx, query, args...).Scan(&revision, &threshold, &action, &recovery, &model)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}

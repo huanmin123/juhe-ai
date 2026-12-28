@@ -11,8 +11,9 @@ import (
 
 // ExpireResult counts worker effects for observability.
 type ExpireResult struct {
-	GrantsExpired  int `json:"grantsExpired"`
-	SourcesExpired int `json:"sourcesExpired"`
+	GrantsExpired                   int `json:"grantsExpired"`
+	SourcesExpired                  int `json:"sourcesExpired"`
+	SuperGroupAuthorizationsRetired int `json:"superGroupAuthorizationsRetired"`
 }
 
 // ExpireDueOffers flips grants whose authorized lifetime (expires_at) has
@@ -23,6 +24,11 @@ func (s *Store) ExpireDueOffers(ctx context.Context, now string, limit int) (Exp
 		limit = 200
 	}
 	var out ExpireResult
+	retired, err := s.RetireSuperGroupAuthorizations(ctx, now, limit)
+	if err != nil {
+		return out, err
+	}
+	out.SuperGroupAuthorizationsRetired = retired
 	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT id FROM `+s.table("resource_authorization_grants")+`
 		WHERE status IN ('pending','active','paused')
 		  AND COALESCE(expires_at, '') <> '' AND expires_at <= ?
@@ -128,6 +134,9 @@ func (s *Store) ExtendOffer(ctx context.Context, actorID, grantID string, input 
 	}
 	if !isAdmin && actorID != grant.OwnerID {
 		return failf("授权不存在")
+	}
+	if err := s.rejectSuperGroupGrant(ctx, tx, grant); err != nil {
+		return err
 	}
 	if grant.Status == StatusPaused {
 		return failCode("state_conflict", "停用中的授权请先启用再延长")

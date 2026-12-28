@@ -116,6 +116,9 @@ func (s *Store) ClaimSource(ctx context.Context, actorID, sourceID string, input
 	if runtime.GranteeID != actorID {
 		return nil, failf("授权不存在")
 	}
+	if err := s.rejectSuperGroupGrant(ctx, tx, grant); err != nil {
+		return nil, err
+	}
 	if grant.Status == StatusPaused {
 		return nil, failCode("state_conflict", "授权已停用，请等待授权方启用后再领取")
 	}
@@ -205,6 +208,17 @@ func (s *Store) ClaimSource(ctx context.Context, actorID, sourceID string, input
 		instanceID = instance.id
 		bound = true
 	} else if grant.ResourceType == "group" {
+		var groupKind string
+		if err := tx.QueryRowContext(ctx, s.bind(`SELECT COALESCE(group_kind, 'standard')
+			FROM `+s.table("groups")+` WHERE id = ?`), grant.ResourceID).Scan(&groupKind); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, failCode("group_kind_conflict", "授权分组不存在或已退役")
+			}
+			return nil, err
+		}
+		if groupKind != "standard" {
+			return nil, failCode("group_kind_conflict", "超级分组不能作为账户授权目标")
+		}
 		// The settings row's existence plus the runtime status is the whole
 		// visibility contract for an authorized group.
 		if err := s.recordGroupAuthorizationClaim(ctx, tx, runtime, now); err != nil {
@@ -628,6 +642,9 @@ func (s *Store) ResumeSource(ctx context.Context, actorID, sourceID, targetGroup
 	}
 	if runtime.GranteeID != actorID {
 		return nil, failf("授权不存在")
+	}
+	if err := s.rejectSuperGroupGrant(ctx, tx, grant); err != nil {
+		return nil, err
 	}
 	if runtime.GranteePausedAt == "" {
 		return nil, failCode("state_conflict", "只有接收方停用中的授权可以启用")

@@ -13,7 +13,7 @@ func businessEnforcementTestDDL() []string {
 		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,status TEXT,config_revision INTEGER,fallback_enabled INTEGER,super_priority_enabled INTEGER,deleted_at TEXT,schedulable INTEGER,last_error_code TEXT,last_error_message TEXT,updated_at TEXT)`,
 		`CREATE TABLE group_accounts (account_id TEXT,system_account_id TEXT,local_fallback_enabled INTEGER,local_super_priority_enabled INTEGER,enabled INTEGER,updated_at TEXT)`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT UNIQUE,generation INTEGER,state TEXT,action TEXT,trigger_run_id TEXT,config_source TEXT,config_source_id TEXT,policy_revision INTEGER,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_model TEXT,account_config_revision INTEGER,before_status TEXT,after_status TEXT,fallback_was_enabled INTEGER,super_priority_was_enabled INTEGER,started_at TEXT,recovery_due_at TEXT,created_at TEXT,updated_at TEXT,cleared_at TEXT)`,
-		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,revision INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,model TEXT,custom_question_ids TEXT)`,
+		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,revision INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,model TEXT,custom_question_ids TEXT,consecutive_failures INTEGER NOT NULL DEFAULT 0,lease_owner TEXT,lease_until TEXT)`,
 		// 无 ScheduleID 的 Apply 走全局策略路径，configurationMatches 读取
 		// model_quality_policies；列集与真实 schema 的查询投影保持一致。
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,manual_enforcement_enabled INTEGER NOT NULL DEFAULT 1,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER)`,
@@ -34,14 +34,14 @@ func TestBusinessEnforcementApplierUsesRevisionCASAndAtomicUpsert(t *testing.T) 
 	if _, err := db.Exec(`INSERT INTO accounts(id,system_account_id,status,config_revision,fallback_enabled,super_priority_enabled,deleted_at,schedulable,last_error_code,last_error_message,updated_at) VALUES ('acct-1','sys-1','active',4,0,1,NULL,1,NULL,NULL,NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules VALUES ('sch-1','sys-1','acct-1',7,70,'quality_isolate',15,'gpt-5.6-sol',NULL)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules(id,system_account_id,account_id,revision,penalty_threshold,penalty_action,recovery_interval_minutes,model,custom_question_ids,lease_owner,lease_until) VALUES ('sch-1','sys-1','acct-1',7,70,'quality_isolate',15,'gpt-5.6-sol',NULL,'claim-1',$1)`, time.Now().UTC().Add(10*time.Minute).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
 	applier, err := NewBusinessEnforcementApplier(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := QualityEnforcement{AccountID: "acct-1", SystemAccountID: "sys-1", RunID: "run-1", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-1", Action: "quality_isolate", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 15, OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)}
+	input := QualityEnforcement{AccountID: "acct-1", SystemAccountID: "sys-1", RunID: "run-1", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-1", ScheduleRevision: 7, ScheduleLeaseOwner: "claim-1", Action: "quality_isolate", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 15, OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)}
 	outcome, err := applier.Apply(context.Background(), input)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestBusinessEnforcementApplierUsesRevisionCASAndAtomicUpsert(t *testing.T) 
 	if !strings.HasPrefix(outcome.EnforcementID, "mqe-") {
 		t.Fatalf("enforcement id=%q", outcome.EnforcementID)
 	}
-	retry, err := applier.Apply(context.Background(), QualityEnforcement{AccountID: "acct-1", SystemAccountID: "sys-1", RunID: "run-1", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-1", Action: "quality_isolate", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 15, OccurredAt: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)})
+	retry, err := applier.Apply(context.Background(), input)
 	if err != nil {
 		t.Fatalf("same-run health retry should be idempotent: %v", err)
 	}
@@ -80,6 +80,97 @@ func TestBusinessEnforcementApplierUsesRevisionCASAndAtomicUpsert(t *testing.T) 
 	input.AccountConfigRevision = "4"
 	if _, err := applier.Apply(context.Background(), input); err == nil {
 		t.Fatal("stale revision must be rejected")
+	}
+}
+
+func TestBusinessEnforcementScheduledRetryFailsClosedWithoutLeaseFence(t *testing.T) {
+	db, err := openPGTestDB(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, ddl := range businessEnforcementTestDDL() {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO accounts(id,system_account_id,status,config_revision,fallback_enabled,super_priority_enabled,deleted_at,schedulable,last_error_code,last_error_message,updated_at) VALUES ('acct-retry','sys-retry','active',4,0,0,NULL,1,NULL,NULL,NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules(id,system_account_id,account_id,revision,penalty_threshold,penalty_action,recovery_interval_minutes,model,lease_owner,lease_until) VALUES ('sch-retry','sys-retry','acct-retry',7,70,'quality_isolate',15,'gpt-5.6-sol','claim-current',$1)`, time.Now().UTC().Add(10*time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	applier, err := NewBusinessEnforcementApplier(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = applier.Apply(context.Background(), QualityEnforcement{AccountID: "acct-retry", SystemAccountID: "sys-retry", RunID: "run-retry", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-retry", ScheduleRevision: 7, Action: "quality_isolate", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 15, OccurredAt: time.Now().UTC()})
+	if err == nil || !strings.Contains(err.Error(), "configuration is stale") {
+		t.Fatalf("scheduled retry without lease owner must fail closed, err=%v", err)
+	}
+	var status string
+	if err := db.QueryRow(`SELECT status FROM accounts WHERE id='acct-retry'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "active" {
+		t.Fatalf("stale retry changed account status to %q", status)
+	}
+}
+
+func TestBusinessEnforcementScheduleFenceAndAtomicFailureReset(t *testing.T) {
+	db, err := openPGTestDB(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, ddl := range businessEnforcementTestDDL() {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO accounts(id,system_account_id,status,config_revision,fallback_enabled,super_priority_enabled,deleted_at,schedulable,last_error_code,last_error_message,updated_at) VALUES ('acct-fence','sys-fence','active',4,0,0,NULL,1,NULL,NULL,NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	leaseUntil := time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339Nano)
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules(id,system_account_id,account_id,revision,penalty_threshold,penalty_action,recovery_interval_minutes,model,consecutive_failures,lease_owner,lease_until) VALUES ('sch-fence','sys-fence','acct-fence',7,70,'quality_isolate',15,'gpt-5.6-sol',1,'claim-new', $1)`, leaseUntil); err != nil {
+		t.Fatal(err)
+	}
+	applier, err := NewBusinessEnforcementApplier(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := QualityEnforcement{AccountID: "acct-fence", SystemAccountID: "sys-fence", RunID: "run-fence", ProviderCode: "openai", Model: "gpt-5.6-sol", PolicyRevision: "7", AccountConfigRevision: "4", ScheduleID: "sch-fence", ScheduleRevision: 7, ScheduleLeaseOwner: "claim-new", ResetScheduleFailures: true, Action: "quality_isolate", Score: 20, ScoreAvailable: true, Threshold: 70, RecoveryIntervalMinutes: 15, OccurredAt: time.Now().UTC()}
+	if _, err := applier.Apply(context.Background(), input); err != nil {
+		t.Fatalf("fenced scheduled enforcement should apply: %v", err)
+	}
+	var failures int
+	if err := db.QueryRow(`SELECT consecutive_failures FROM model_quality_schedules WHERE id='sch-fence'`).Scan(&failures); err != nil {
+		t.Fatal(err)
+	}
+	if failures != 0 {
+		t.Fatalf("penalty must reset the consumed confirmation count atomically, got %d", failures)
+	}
+
+	if _, err := db.Exec(`INSERT INTO accounts(id,system_account_id,status,config_revision,fallback_enabled,super_priority_enabled,deleted_at,schedulable,last_error_code,last_error_message,updated_at) VALUES ('acct-stale','sys-fence','active',4,0,0,NULL,1,NULL,NULL,NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO model_quality_schedules(id,system_account_id,account_id,revision,penalty_threshold,penalty_action,recovery_interval_minutes,model,consecutive_failures,lease_owner,lease_until) VALUES ('sch-stale','sys-fence','acct-stale',7,70,'quality_isolate',15,'gpt-5.6-sol',1,'claim-current', $1)`, leaseUntil); err != nil {
+		t.Fatal(err)
+	}
+	stale := input
+	stale.AccountID = "acct-stale"
+	stale.ScheduleID = "sch-stale"
+	stale.RunID = "run-stale-fence"
+	stale.ScheduleLeaseOwner = "claim-old"
+	if _, err := applier.Apply(context.Background(), stale); err == nil || !strings.Contains(err.Error(), "configuration is stale") {
+		t.Fatalf("stale scheduled owner must be rejected before penalty, err=%v", err)
+	}
+	var status string
+	if err := db.QueryRow(`SELECT status FROM accounts WHERE id='acct-stale'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "active" {
+		t.Fatalf("stale run changed account status to %q", status)
 	}
 }
 

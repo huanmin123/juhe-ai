@@ -17,6 +17,9 @@ import (
 type HealthFact struct {
 	AccountID, SystemAccountID, StatHour, RunID, ProviderCode, Model, ScheduleID string
 	PolicyRevision, AccountConfigRevision                                        string
+	ScheduleRevision                                                             int
+	ScheduleLeaseOwner                                                           string
+	ResetScheduleFailures                                                        bool
 	ObservedAt                                                                   time.Time
 	Score, Threshold, RecoveryIntervalMinutes                                    int
 	Level, ErrorCode, ErrorMessage, PenaltyAction                                string
@@ -72,6 +75,9 @@ type EnforcementOutcome struct {
 type QualityEnforcement struct {
 	AccountID, SystemAccountID, RunID, ProviderCode, Model, ScheduleID string
 	PolicyRevision, AccountConfigRevision                              string
+	ScheduleRevision                                                   int
+	ScheduleLeaseOwner                                                 string
+	ResetScheduleFailures                                              bool
 	Action                                                             string
 	Score, Threshold, RecoveryIntervalMinutes                          int
 	Message                                                            string
@@ -217,7 +223,7 @@ func (p *QualityProjector) Project(ctx context.Context, runID string, aggregate 
 				p.markHealthSyncFailure(ctx, runID)
 				return errors.New("J3b quality enforcement action is invalid")
 			}
-			applied, applyErr := p.Enforcement.Apply(ctx, QualityEnforcement{AccountID: fact.AccountID, SystemAccountID: fact.SystemAccountID, RunID: fact.RunID, ProviderCode: fact.ProviderCode, Model: fact.Model, PolicyRevision: fact.PolicyRevision, AccountConfigRevision: fact.AccountConfigRevision, ScheduleID: fact.ScheduleID, Score: fact.Score, ScoreAvailable: fact.ScoreAvailable, Threshold: fact.Threshold, RecoveryIntervalMinutes: fact.RecoveryIntervalMinutes, Action: action, OccurredAt: fact.ObservedAt, Message: fact.ErrorMessage, HardQualityFailure: fact.HardQualityFailure})
+			applied, applyErr := p.Enforcement.Apply(ctx, QualityEnforcement{AccountID: fact.AccountID, SystemAccountID: fact.SystemAccountID, RunID: fact.RunID, ProviderCode: fact.ProviderCode, Model: fact.Model, PolicyRevision: fact.PolicyRevision, AccountConfigRevision: fact.AccountConfigRevision, ScheduleID: fact.ScheduleID, ScheduleRevision: fact.ScheduleRevision, ScheduleLeaseOwner: fact.ScheduleLeaseOwner, ResetScheduleFailures: fact.ResetScheduleFailures, Score: fact.Score, ScoreAvailable: fact.ScoreAvailable, Threshold: fact.Threshold, RecoveryIntervalMinutes: fact.RecoveryIntervalMinutes, Action: action, OccurredAt: fact.ObservedAt, Message: fact.ErrorMessage, HardQualityFailure: fact.HardQualityFailure})
 			switch {
 			case applyErr == nil && applied.AlreadyEffective:
 				enforcementResult, outcome = "already_effective", applied

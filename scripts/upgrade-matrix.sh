@@ -2,7 +2,8 @@
 # 升级矩阵本地脚本（升级兼容与迁移账本设计 §15/§17 P4）：对每个指定 tag——
 # 归档该 tag 的 backend-go 树 → 临时构建该版 maintenance 二进制 → pgtestkit
 # 隔离空库执行该版 --ensure-schema --seed（真实旧版 DDL/种子）→ 运行 HEAD 的
-# upgrade 全量编排 → 断言 upgraded/账本 12 行 applied/状态版本 → 重跑短路。
+# upgrade 全量编排 → 断言 upgraded/当前注册表 applied 数/状态版本，并核对
+# revision 53 旧二进制的共享 schemagate 反向拒绝语义 → 重跑短路。
 #
 # 用法：
 #   JUHE_AI_TEST_EXTERNAL=1 ./scripts/upgrade-matrix.sh v1.0.0[,v1.1.0,...]
@@ -34,4 +35,4 @@ fi
 
 echo "== 升级矩阵 tags=$TAGS mockdata=${JUHE_AI_UPGRADE_MATRIX_MOCKDATA:-0} =="
 cd "$REPO_ROOT/backend-go/projects/maintenance"
-exec go test ./cmd/juhe-ai-maintenance/ -run 'TestUpgradeMatrixFromArchivedTags' -count=1 -timeout 30m -v
+exec go test ./cmd/juhe-ai-maintenance/ -run 'TestUpgradeMatrix(FromArchivedTags|HeadSelfFixture)' -count=1 -timeout 30m -v

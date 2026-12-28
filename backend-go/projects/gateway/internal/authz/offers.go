@@ -37,6 +37,7 @@ type OfferResult struct {
 type offerResourceInfo struct {
 	ID            string
 	OwnerID       string
+	GroupKind     string
 	AccountExpiry *string
 }
 
@@ -61,8 +62,9 @@ func (s *Store) resolveResource(ctx context.Context, q revisionQueryer, resource
 		}
 		return &info, nil
 	case "group":
-		err := q.QueryRowContext(ctx, `SELECT id, system_account_id
-			FROM juhe_business.groups WHERE id = $1`, resourceID).Scan(&info.ID, &info.OwnerID)
+		err := q.QueryRowContext(ctx, `SELECT id, system_account_id, COALESCE(group_kind, 'standard')
+		FROM juhe_business.groups WHERE id = $1`, resourceID).
+			Scan(&info.ID, &info.OwnerID, &info.GroupKind)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -179,6 +181,9 @@ func (s *Store) CreateOffer(ctx context.Context, input OfferInput, actorID strin
 		}
 	} else if actorID != resource.OwnerID {
 		return nil, failf("授权资源不存在")
+	}
+	if input.ResourceType == "group" && resource.GroupKind != "standard" {
+		return nil, failCode("group_kind_conflict", "超级分组不能作为授权资源发送")
 	}
 	normalizedExpires, err := normalizeAuthorizationExpiresAt(input.ExpiresAt)
 	if err != nil {
@@ -416,6 +421,9 @@ func (s *Store) setOfferPaused(ctx context.Context, grantID, actorID string, pau
 	}
 	if !isAdmin && actorID != grant.OwnerID {
 		return failf("授权不存在")
+	}
+	if err := s.rejectSuperGroupGrant(ctx, tx, grant); err != nil {
+		return err
 	}
 	if pause && grant.Status != StatusActive {
 		return failCode("state_conflict", "只有生效中的授权可以停用")

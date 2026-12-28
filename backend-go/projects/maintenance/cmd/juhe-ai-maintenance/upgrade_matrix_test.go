@@ -9,9 +9,10 @@
 // scripts/upgrade-matrix.sh 调用。tag 不足 3 个时对现有 tag 全量执行（§16.3
 // 冷启动口径）；首个 tag 之前本测试 SKIP，升级路径由 P1-P3 验收测试覆盖。
 //
-// 边界（§15.2 v2 口径）：gateway/jobs 启动与登录冒烟不在矩阵内——那需要完整
-// Redis/env 装配，由部署后 verify-release 与既有验收链覆盖；本矩阵钉住数据面
-// （结构 + 账本 + 编排收敛）。
+// 边界（§15.2 v2 口径）：gateway/jobs 完整启动与登录冒烟仍需部署后
+// verify-release/既有验收链覆盖。本矩阵除钉住数据面（结构 + 账本 + 编排收敛）
+// 外，还复用共享 schemagate 对上一发布版本的反向拒绝语义做门禁断言，避免只
+// 验证 maintenance 而漏掉 revision56 库拒绝 v1.7.0 二进制的发布契约。
 package main
 
 import (
@@ -23,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -33,6 +35,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/upgradepipeline"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schemagate"
 )
 
 const matrixTagsEnv = "JUHE_AI_UPGRADE_MATRIX_TAGS"
@@ -141,7 +144,8 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 	}
 	// applied 是「注册表步骤数」而非 SchemaRevision：revision 序列有断号
 	//（rev7 已随退役删除；14..19、21、24、43、44、46..48 为纯 DDL 空号不入账本），
-	// 当前 35 步（revision 28 authz-recipient-consent-governance 为第 17 个
+	// 注册步骤数量由当前 upgradeSteps 注册表动态核对。历史注释只保留
+	// revision 28 authz-recipient-consent-governance 为第 17 个
 	// 注册步骤，revision 37 account-connector-free-model-names 为第 23 个，
 	// PLAN PLAN-20261125T134956381Z P1/P6；revision 38
 	// account-schema-final-convergence 为第 24 个，revision 39
@@ -155,13 +159,37 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 	// revision 51 accounts-direct-proxy-binding-retirement 为第 32 个，代理池
 	// 关系反转批 2026-12-18；revision 52 proxy-pool-health-retirement 为
 	// 第 33 个，独立池健康探测退役 2026-12-19；revision 53
-	// model-quality-schedule-tiered-interval 为第 34 个，账户模型健康状态为第 35 个，定时检查两档间隔与
-	// 连续不达标处罚 2026-12-22）；
+	// model-quality-schedule-tiered-interval 及其后的模型健康/质量步骤；
 	// schema_state 才按最高 revision 落值。与 upgrade_registry_golden 是两处
 	// 独立计数，改任一处必须同步另一处。
-	if applied != 35 || stateRevision != contracts.SchemaRevision {
-		t.Fatalf("[%s] 账本 applied=%d（want 35 步）/ state revision=%d（want %d）",
-			ref, applied, stateRevision, contracts.SchemaRevision)
+	expectedApplied := len(steps())
+	if applied != expectedApplied || stateRevision != contracts.SchemaRevision {
+		t.Fatalf("[%s] 账本 applied=%d（want 当前注册表 %d 步）/ state revision=%d（want %d）",
+			ref, applied, expectedApplied, stateRevision, contracts.SchemaRevision)
+	}
+	var minReadable int64
+	if err := td.DB.QueryRowContext(context.Background(),
+		`SELECT min_readable_binary_revision FROM juhe_business.schema_state WHERE id = 1`).Scan(&minReadable); err != nil {
+		t.Fatalf("[%s] 读取 min_readable_binary_revision 失败: %v", ref, err)
+	}
+	if minReadable != int64(contracts.SchemaRevision) {
+		t.Fatalf("[%s] min_readable_binary_revision=%d，want HEAD revision %d", ref, minReadable, contracts.SchemaRevision)
+	}
+	if ref != "HEAD" {
+		// 反向旧二进制门禁语义。读取归档 maintenance 的真实 SchemaRevision，
+		// 不把当前上一发布的 53 写死，这样同一矩阵仍可复用到其他相邻 tag。
+		oldBinaryRevision := archivedSchemaRevision(t, oldBinary)
+		oldBinaryGate := schemagate.EvaluateWithState(schemagate.State{
+			DBRevision:                stateRevision,
+			StepMax:                   stateRevision,
+			BinaryRevision:            oldBinaryRevision,
+			MinReadableBinaryRevision: minReadable,
+			MinRequiredRevision:       contracts.MinRequiredRevision,
+		})
+		if oldBinaryGate.OK || !strings.Contains(oldBinaryGate.Message, "最小可读版本") {
+			t.Fatalf("[%s] revision %d 旧二进制应被 revision %d 库门禁拒绝，got ok=%v message=%q minReadable=%d",
+				ref, oldBinaryRevision, contracts.SchemaRevision, oldBinaryGate.OK, oldBinaryGate.Message, minReadable)
+		}
 	}
 	// revision 45（accounts-vendor-code-drop）删列后的存量行可写性：列与一致性
 	// CHECK 删除、dirty 触发器函数重装后，账户 UPDATE 不得再引用 vendor_code
@@ -376,6 +404,23 @@ func runOldMaintenance(t *testing.T, binary string, args ...string) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("旧版 maintenance %v 失败: %v\n%s", args, err, output)
 	}
+}
+
+func archivedSchemaRevision(t *testing.T, binary string) int64 {
+	t.Helper()
+	output, err := exec.Command(binary, "--version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("读取旧版 maintenance SchemaRevision 失败: %v\n%s", err, output)
+	}
+	match := regexp.MustCompile(`schemaRevision=([0-9]+)`).FindStringSubmatch(string(output))
+	if len(match) != 2 {
+		t.Fatalf("旧版 maintenance --version 缺少 schemaRevision: %s", output)
+	}
+	var revision int64
+	if _, err := fmt.Sscan(match[1], &revision); err != nil || revision < 1 {
+		t.Fatalf("旧版 maintenance SchemaRevision 无效 %q: %v", match[1], err)
+	}
+	return revision
 }
 
 // matrixManifestForFixture 对旧形状夹具库跑 accountconnector.DryRun，按夹具

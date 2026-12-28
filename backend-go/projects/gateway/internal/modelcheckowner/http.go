@@ -31,11 +31,15 @@ type RunService interface {
 }
 
 type RunRequest struct {
-	TargetRecovery                                                    bool   `json:"-"`
-	QualityProtocol                                                   string `json:"-"`
-	TargetType, TargetID, Model                                       string
-	SystemAccountID, ActorSystemAccountID                             string
-	TriggerKind, ScheduleID                                           string
+	TargetRecovery                        bool   `json:"-"`
+	QualityProtocol                       string `json:"-"`
+	TargetType, TargetID, Model           string
+	SystemAccountID, ActorSystemAccountID string
+	TriggerKind, ScheduleID               string
+	// ScheduleRevision and ScheduleLeaseOwner are frozen claim-fence inputs for
+	// scheduled/run-now quality enforcement. They stay empty for manual runs.
+	ScheduleRevision                                                  int
+	ScheduleLeaseOwner                                                string
 	ProviderCode                                                      string
 	Threshold                                                         int
 	PenaltyAction                                                     string
