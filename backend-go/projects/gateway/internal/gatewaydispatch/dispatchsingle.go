@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
@@ -69,7 +70,8 @@ type dispatchSingleAccountInput struct {
 	concurrencyRetryWaitBudgetMs *int64
 	// capacityWaitTotalMs 累计本请求在所有候选账户上的并发容量等待，
 	// 用于和单次短等指标区分，避免多次重试被误判为零等待。
-	capacityWaitTotalMs *int64
+	capacityWaitTotalMs   *int64
+	candidateTotalAccumMs *int64
 	// sessionAffinityOwnerWaitBudgetMs 是账户亲和 owner 的请求级剩余等待
 	// 额度（独立于通用并发预算）；owner 短等与整池重试共用同一递减值。
 	sessionAffinityOwnerWaitBudgetMs *int64
@@ -140,6 +142,24 @@ func wrapConcurrencySlotRPMRefund(slot *ConcurrencySlot) {
 
 // dispatchSingleAccount executes the candidate loop body for one account.
 func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAccountInput) (dispatchResultKind, *UpstreamDispatchResult, error) {
+	candidateStartedAt := time.Now()
+	capacityBeforeMs := int64(0)
+	if in.capacityWaitTotalMs != nil {
+		capacityBeforeMs = *in.capacityWaitTotalMs
+	}
+	defer func() {
+		totalMs := time.Since(candidateStartedAt).Milliseconds()
+		capacityMs := int64(0)
+		if in.capacityWaitTotalMs != nil {
+			capacityMs = maxInt64(*in.capacityWaitTotalMs-capacityBeforeMs, 0)
+		}
+		gatewayusage.RecordGatewayStageDurationMetric("dispatch_candidate_total", totalMs)
+		gatewayusage.RecordGatewayStageDurationMetric("dispatch_candidate_capacity_wait", capacityMs)
+		gatewayusage.RecordGatewayStageDurationMetric("dispatch_candidate_non_capacity", maxInt64(totalMs-capacityMs, 0))
+		if in.candidateTotalAccumMs != nil {
+			*in.candidateTotalAccumMs += totalMs
+		}
+	}()
 	// BUG-0379 复审 C1：activeAccountLockObservation 是请求级共享变量，跨候选
 	// 复用；进入新候选前必须清零，否则前一候选（已观察到锁行）的观察会让本
 	// 候选的派发前读失败被误判为「本账户已观察到锁行」而错误终止（M4 口径
@@ -258,6 +278,8 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 	}
 
 	// Concurrency acquire with short retry.
+	gatewayusage.RecordGatewayStageDurationMetric("dispatch_candidate_pre_capacity", time.Since(candidateStartedAt).Milliseconds())
+	capacityPhaseStartedAt := time.Now()
 	concurrencyAccountID := gatewaySessionConcurrencyID(originalAccount)
 	// rpmAttemptCovered 表示当前并发槽的 RPM 计数尚未被一次真实出站消费：
 	// TryAcquire/预留槽已计 1 次，首个到达出站点的尝试直接清零，后续同槽尝试
@@ -327,12 +349,15 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		}
 	}
 	if !concurrencySlot.Acquired {
+		gatewayusage.RecordGatewayStageDurationMetric("dispatch_candidate_capacity_phase", time.Since(capacityPhaseStartedAt).Milliseconds())
 		_ = releaseHalfOpenLease(ctx, halfOpenLease)
 		attempt, failure := accountCapacityLimitRejection(originalAccount, concurrencySlot, concurrencyAcquireWaitedMs)
 		*in.lastAttempt = attempt
 		*in.capacityLimitFailures = append(*in.capacityLimitFailures, failure)
 		return dispatchResultContinue, nil, nil
 	}
+	capacityFinishedAt := time.Now()
+	gatewayusage.RecordGatewayStageDurationMetric("dispatch_candidate_capacity_phase", capacityFinishedAt.Sub(capacityPhaseStartedAt).Milliseconds())
 	// 预留槽与成功占位都已计入首次出站的 RPM；首个出站点消费该标记。
 	rpmAttemptCovered = true
 	if concurrencySlot.MarkFirstOutput == nil {
@@ -474,6 +499,9 @@ candidatePass:
 			return dispatchResultContinue, nil, reserveErr
 		}
 
+		gatewayusage.RecordGatewayStageDurationMetric("dispatch_candidate_post_capacity", time.Since(capacityFinishedAt).Milliseconds())
+		gatewayusage.RecordGatewayStageDurationMetric("dispatch_pre_upstream", time.Since(candidateStartedAt).Milliseconds())
+		upstreamAttemptStartedAt := time.Now()
 		kind, stop, loopErr := e.runUpstreamAttemptLoop(ctx, upstreamAttemptLoopContext{
 			in:                       &in,
 			account:                  account,
@@ -492,6 +520,7 @@ candidatePass:
 			auditCapture:             auditCapture,
 			signal:                   signal,
 		})
+		gatewayusage.RecordGatewayStageDurationMetric("upstream_attempt_loop", time.Since(upstreamAttemptStartedAt).Milliseconds())
 		if loopErr != nil {
 			releaseTransientState()
 			return dispatchResultContinue, nil, loopErr

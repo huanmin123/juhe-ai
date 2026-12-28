@@ -567,6 +567,7 @@ type SpeedFirstCutoverReservationHandle struct {
 func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirstAvailableUpstreamArgs) (UpstreamDispatchResult, error) {
 	startedAt := time.Now()
 	var capacityWaitTotalMs int64
+	var candidateTotalAccumMs int64
 	defer func() {
 		gatewayusage.RecordGatewayStageDurationMetric("upstream_dispatch_total", time.Since(startedAt).Milliseconds())
 		gatewayusage.RecordGatewayStageDurationMetric("capacity_wait_total", capacityWaitTotalMs)
@@ -668,7 +669,9 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 		timeoutProfile.UncommittedAttemptMaxLifetimeMs,
 	) + 5_000
 
+	orderStartedAt := time.Now()
 	degradation, err := e.Degradation.OrderWithLaneAsync(ctx, args.Accounts, requestLane, args.GroupSchedulingPolicy, args.ModelPriority)
+	gatewayusage.RecordGatewayStageDurationMetric("dispatch_candidate_order", time.Since(orderStartedAt).Milliseconds())
 	if err != nil {
 		return UpstreamDispatchResult{}, err
 	}
@@ -726,6 +729,12 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 		}
 		dispatchAccounts = filtered
 	}
+	candidateLoopStartedAt := time.Now()
+	defer func() {
+		loopTotalMs := time.Since(candidateLoopStartedAt).Milliseconds()
+		gatewayusage.RecordGatewayStageDurationMetric("dispatch_candidate_loop_total", loopTotalMs)
+		gatewayusage.RecordGatewayStageDurationMetric("dispatch_inter_candidate_gap", maxInt64(loopTotalMs-candidateTotalAccumMs, 0))
+	}()
 
 	primaryDispatchTier := ""
 	for _, account := range dispatchAccounts {
@@ -1300,6 +1309,7 @@ wholePoolRound:
 						auditAttemptIndex:                    &auditAttemptIndex,
 						concurrencyRetryWaitBudgetMs:         &concurrencyRetryWaitBudgetMs,
 						capacityWaitTotalMs:                  &capacityWaitTotalMs,
+						candidateTotalAccumMs:                &candidateTotalAccumMs,
 						sessionAffinityOwnerWaitBudgetMs:     ownerAffinityWaitBudgetMs,
 						keyModelFailureBudget:                keyModelFailureBudget,
 						accountCircuitAttempt:                accountCircuitAttempt,
