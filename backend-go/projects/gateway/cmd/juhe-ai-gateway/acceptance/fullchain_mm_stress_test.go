@@ -105,6 +105,107 @@ func TestMMStressMixedRecovery(t *testing.T) {
 	}
 }
 
+// TestMMStressNoHoldBaseline separates gateway and upstream time. The mixed
+// test intentionally holds 24 upstream calls, so its end-to-end P95 is not a
+// capacity SLO. This control keeps the same account limit and request burst
+// with an immediately responding mock upstream.
+func TestMMStressNoHoldBaseline(t *testing.T) {
+	requireFullchainGate(t)
+	f := startFullchainFixture(t)
+	f.admin.do(http.MethodPatch, "/__aisys__/api/settings", map[string]any{
+		"sameAccountRetryFastFailMaxMs": 0,
+	}, wantStatus(http.StatusOK))
+	const capacity, total = 24, 320
+	r := f.newRoute("MM-stress-baseline", "normal", []fullchainGroupSpec{{
+		accounts: []fullchainAccountSpec{{extra: map[string]any{
+			"healthCheckModel": fullchainProbeModel, "backgroundProbeEnabled": false,
+			"concurrencyLimit": capacity,
+		}}},
+	}}, nil, nil)
+	key := r.upstreamKeys[0]
+	for _, model := range []string{acceptanceModel, fullchainProbeModel} {
+		if resp := f.chatT(t, r.apiKey, chatBody(model, "baseline-warm")); resp.Status != http.StatusOK {
+			t.Fatalf("warm %s status=%d", model, resp.Status)
+		}
+	}
+	waitMMAC42Health(t, f, r.accountIDs[0], func(h map[string]any) bool {
+		return mmAC42PathStatus(h, acceptanceModel, "chat_json") == "normal" &&
+			mmAC42PathStatus(h, fullchainProbeModel, "chat_json") == "normal"
+	})
+	f.mock.clearKey(key)
+	f.mock.setDefault(key, platformmock.ScenarioChatOK)
+	type sample struct{ total, write, firstByte time.Duration }
+	results := make([]sample, total)
+	starts := make([]time.Time, total)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	client := &http.Client{Timeout: 90 * time.Second}
+	for i := 0; i < total; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			begin := time.Now()
+			starts[i] = begin
+			var wrote, first time.Time
+			trace := &httptrace.ClientTrace{
+				WroteRequest:         func(httptrace.WroteRequestInfo) { wrote = time.Now() },
+				GotFirstResponseByte: func() { first = time.Now() },
+			}
+			req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodPost,
+				f.gw.baseURL+"/v1/chat/completions", strings.NewReader(chatBody([]string{acceptanceModel, fullchainProbeModel}[i%2], fmt.Sprintf("baseline-%03d", i))))
+			if err != nil {
+				t.Errorf("request %d: %v", i, err)
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+r.apiKey)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Errorf("request %d: %v", i, err)
+				return
+			}
+			body, readErr := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || readErr != nil || !json.Valid(body) {
+				t.Errorf("request %d status=%d read=%v", i, resp.StatusCode, readErr)
+			}
+			results[i] = sample{time.Since(begin), wrote.Sub(begin), first.Sub(begin)}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got := len(f.mock.callsByKey(key)); got != total {
+		t.Fatalf("baseline upstream calls=%d want=%d", got, total)
+	}
+	percentile := func(values []time.Duration, p int) time.Duration {
+		slices.Sort(values)
+		return values[(p*len(values)-1)/100]
+	}
+	totals, writes, firstBytes := make([]time.Duration, total), make([]time.Duration, total), make([]time.Duration, total)
+	for i, result := range results {
+		totals[i], writes[i], firstBytes[i] = result.total, result.write, result.firstByte
+	}
+	upstream := make([]time.Duration, 0, total)
+	for _, call := range f.mock.callsByKey(key) {
+		var body struct{ Messages []struct{ Content string } }
+		if json.Unmarshal([]byte(call.Body), &body) == nil && len(body.Messages) == 1 {
+			var index int
+			if _, err := fmt.Sscanf(body.Messages[0].Content, "baseline-%03d", &index); err == nil && index >= 0 && index < total && !starts[index].IsZero() {
+				upstream = append(upstream, call.At.Sub(starts[index]))
+			}
+		}
+	}
+	if len(upstream) != total {
+		t.Fatalf("baseline upstream timing samples=%d want=%d", len(upstream), total)
+	}
+	metrics := scrapeGatewayMetrics(t, f)
+	t.Logf("baseline total p50=%s p95=%s write p50=%s p95=%s upstream-received p50=%s p95=%s first-byte p50=%s p95=%s metrics_wait_lines=%d",
+		percentile(totals, 50), percentile(totals, 95), percentile(writes, 50), percentile(writes, 95),
+		percentile(upstream, 50), percentile(upstream, 95), percentile(firstBytes, 50), percentile(firstBytes, 95), strings.Count(metrics, "account_concurrency_wait_ms"))
+}
+
 func mmStressWave(t *testing.T, f *fullchainFixture, r fullchainRoute, capacity, total, cancellations, probes int) {
 	t.Helper()
 	key := r.upstreamKeys[0]
