@@ -22,6 +22,7 @@ vi.mock('@/api/client', () => ({
 }))
 
 const accountsTestDraftOptions = vi.mocked(api.accounts.testDraftOptions)
+const accountsTestOptions = vi.mocked(api.accounts.testOptions)
 const myAccountsTestDraftOptions = vi.mocked(api.myAccounts.testDraftOptions)
 
 function draftAccountListItem(overrides: Partial<AccountListItem> = {}): AccountListItem {
@@ -153,6 +154,25 @@ describe('useAccountTestModels 已保存账户测试选项', () => {
     expect(hook.testKind.value).toBe('model')
     expect(testForm.model).toBe('gpt-5.6')
     expect(hook.testEndpointModes.value.length).toBeGreaterThan(0)
+    expect(hook.testModelsReady.value).toBe(true)
+  })
+
+  it('已保存账户没有检查模型时，加载候选后默认选中第一个模型', async () => {
+    accountsTestOptions.mockResolvedValueOnce([
+      { id: 'gpt-5.6-mini', name: 'Mini', testEndpointModes: ['chat_json'] },
+      { id: 'gpt-5.6-pro', name: 'Pro', testEndpointModes: ['chat_sse'] }
+    ])
+    const { hook, testForm } = setupTestModels()
+    hook.initializeSavedAccountTestOptions(savedAccountListItem({
+      healthCheckModel: '',
+      healthCheckEndpointMode: 'chat_json'
+    }))
+
+    expect(testForm.model).toBe('')
+    await hook.loadSavedAccountTestOptions()
+
+    expect(testForm.model).toBe('gpt-5.6-mini')
+    expect(testForm.testEndpointMode).toBe('chat_json')
     expect(hook.testModelsReady.value).toBe(true)
   })
 })

@@ -144,6 +144,11 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
       account.healthCheckEndpointMode
     )
     testModalOpen.value = true
+    // 列表账户可能没有保存的检查模型。打开手动测试时直接加载候选，
+    // 由模型选项接口按顺序选中第一个可测试模型，避免弹窗初始为空。
+    if (testKind.value !== 'connection' && !chatTargets.value && !testForm.model.trim()) {
+      void loadAccountTestModelOptionsNow(account, '')
+    }
     void restoreSavedAccountTestRun(account, viewToken)
   }
 
