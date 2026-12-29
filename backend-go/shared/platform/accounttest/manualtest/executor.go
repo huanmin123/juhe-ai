@@ -310,8 +310,13 @@ func (e *Executor) buildResult(task accounttest.ManualTestTaskRecord, view *acco
 	durationMS := e.now().Sub(startedAt).Milliseconds()
 	envelope.DurationMs = &durationMS
 	if task.Purpose == accounttest.HealthVerificationPurpose {
-		// Health verification keeps only the current-state writeback marker. Do
-		// not persist request/response headers or response body in task storage.
+		// Health verification keeps the current-state writeback marker plus the
+		// same safe diagnostic fields used by the manual-test display. Never
+		// persist request/response headers or the raw response body here.
+		healthEnvelope := *envelope
+		healthEnvelope.ResponseHeaders = nil
+		healthEnvelope.ResponseText = ""
+		healthJSON, _ := marshalJSONEnvelope(&healthEnvelope)
 		evidence := observation.Evidence
 		// An HTTP status or connection failure alone cannot establish a model
 		// failure. Only a real interrupted response is attributable to this path.
@@ -320,7 +325,12 @@ func (e *Executor) buildResult(task accounttest.ManualTestTaskRecord, view *acco
 		complete := eligible && evidence.UpstreamCompleted && result.Success
 		incomplete := eligible && !result.Success && !evidence.UpstreamCompleted &&
 			evidence.TransportFailureKind == accountquality.TransportFailureRead
-		return builtResult{Success: complete, Message: envelope.Message, healthObserved: complete || incomplete}
+		return builtResult{
+			Success:        complete,
+			Message:        envelope.Message,
+			envelopeJSON:   healthJSON,
+			healthObserved: complete || incomplete,
+		}
 	}
 	// 信封字段均为 JSON 安全类型（string/bool/数字/指针），序列化不会失败，
 	// 原错误分支不可达，w12h 授权后删除。

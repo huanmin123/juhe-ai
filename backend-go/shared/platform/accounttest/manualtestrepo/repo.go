@@ -611,10 +611,14 @@ func (r *Repo) FinalizeHealthVerification(ctx context.Context, task accounttest.
 		}
 	}
 	now := r.nowIso()
+	resultJSON := result.ResultJSON
+	if status == "canceled" {
+		resultJSON = ""
+	}
 	_, err = tx.ExecContext(ctx, r.bindSQL(`UPDATE `+r.table("account_test_tasks")+`
 		SET status = ?, status_message = ?, health_writeback = ?, cancel_requested = ?,
-		    result_json = NULL, error_message = ?, finished_at = ?, updated_at = ?
-		WHERE id = ?`), status, message, outcome, status == "canceled", sqlString(status != "failed", message), now, now, task.ID)
+		    result_json = ?, error_message = ?, finished_at = ?, updated_at = ?
+		WHERE id = ?`), status, message, outcome, status == "canceled", nullIfEmpty(resultJSON), sqlString(status != "failed", message), now, now, task.ID)
 	if err != nil {
 		return err
 	}

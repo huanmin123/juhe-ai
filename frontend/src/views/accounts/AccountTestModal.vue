@@ -253,11 +253,18 @@ const outputLines = computed<AccountTestOutputLine[]>(() => {
   if (props.verification) {
     if (props.running) return [{ text: '正在验证 ' + props.model + ' · ' + selectedEndpointModeText.value, tone: 'info' }]
     if (!props.result) return [{ text: props.verification.hint, tone: 'muted' }]
-    const { success, message, outputText, durationMs } = props.result
-    const lines: AccountTestOutputLine[] = [{ text: message, tone: success ? 'success' : 'error' }]
-    if (outputText) lines.push({ text: outputText })
-    if (durationMs) lines.push({ text: '耗时 ' + durationMs / 1000 + ' 秒', tone: 'muted' })
-    return lines
+    if (!props.account) return []
+    return accountTestSingleOutputLines({
+      account: outputAccount.value,
+      activeTask: props.activeTask,
+      testEndpointMode: props.testEndpointMode,
+      selectedEndpointModeText: selectedEndpointModeText.value,
+      model: props.model,
+      providerLabel: (account) => props.providerName?.(account.driverCode) ?? '未知供应商',
+      result: props.result,
+      running: false,
+      testKind: 'model'
+    })
   }
   if (chatTestMock && props.chatTargets && props.running) {
     return [{ text: `正在模拟测试 ${props.model} · ${selectedEndpointModeText.value}`, tone: 'info' }]

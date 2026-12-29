@@ -1,0 +1,1369 @@
+version: 1
+matrix_id: runtime-facts-ownership-v1
+as_of: "2026-12-29T14:00:00Z"
+status: baseline-in-progress
+scope: "当前源码、架构文档和 shared/contracts 的 P0-01 域级核对，不含生产连接或生产写入"
+source_documents:
+  - docs/architecture/架构总览.md
+  - docs/architecture/Go三项目架构基线.md
+  - docs/functions/PostgreSQL与Redis高性能模式设计.md
+  - docs/functions/网关统计链路Redis流化设计.md
+  - backend-go/shared/contracts/business_schema.go
+  - backend-go/shared/contracts/j3a_proxy_latency_schema.go
+  - backend-go/shared/contracts/j3b_model_check_schema.go
+domains:
+  - id: business-core
+    storage: postgresql
+    schema: juhe_business
+    table_families: [system_accounts, accounts, vendors, models, groups, route_strategies, api_keys, authorizations, announcements, system_settings]
+    authority: authoritative
+    owner: gateway
+    readers: [gateway, jobs, maintenance-readonly]
+    consistency: no_loss
+    loss_policy: "请求事务失败即失败，禁止静默成功"
+    loss_count: [business_txn_error, revision_conflict]
+    recovery: "业务库备份 + maintenance schema/seed/upgrade"
+    operations: "阻止成功响应，保留原始错误，按事务或发布回滚处理"
+    idempotency: "revision CAS + unique constraints + transaction"
+    observability: [business_txn_error, schema_check_failure, revision_conflict]
+    rollback: "事务回滚或可恢复发布回滚，不在请求内补偿扫描"
+    status: verified-domain
+    evidence: [docs/architecture/架构总览.md#L307, docs/architecture/架构总览.md#L336, backend-go/shared/contracts/business_schema.go]
+  - id: business-health-projections
+    storage: postgresql
+    schema: juhe_business
+    table_families: [account_model_health_states, account_model_health_hourly, account_health_projection_columns]
+    authority: derived
+    owner: jobs
+    readers: [gateway, jobs]
+    consistency: durable-projection
+    loss_policy: "当前状态必须可恢复，小时条带按既有重建口径可能丢失"
+    loss_count: [health_projection_failure, health_sync_retry]
+    recovery: "jobs outcome/projector replay or re-probe"
+    operations: "保留 outcome/pending 状态，告警后重放或重新探测，不允许旧 revision 覆盖"
+    idempotency: "account + model path + config revision + CAS"
+    observability: [health_projection_failure, health_sync_retry, account_state_version_bump]
+    rollback: "拒绝陈旧 revision 写入，由新 owner 重放"
+    status: verified-conflict
+    evidence: [backend-go/projects/jobs/internal/accounthealth/projection.go, backend-go/projects/jobs/internal/connectivityhealth/runner.go, docs/architecture/架构总览.md#L320, docs/architecture/运行事实与所有权矩阵.md]
+  - id: business-proxy-projections
+    storage: postgresql
+    schema: juhe_business
+    table_families: [proxy_profiles, proxy_latency_projection_receipts, proxy_latency_projection_cursors]
+    authority: derived
+    owner: jobs
+    readers: [gateway, jobs]
+    consistency: durable-projection
+    loss_policy: "检测结果可由再次检测恢复，配置字段不可丢"
+    loss_count: [proxy_latency_projector_failure, proxy_latency_replay]
+    recovery: "juhe_jobs.proxy_latency_inputs/outcomes replay or re-probe"
+    operations: "保留配置事实，暂停陈旧投影，按 receipt/cursor 重放或重新探测"
+    idempotency: "outcome_id receipt + config_revision CAS"
+    observability: [proxy_latency_projector_failure, proxy_latency_replay, proxy_profile_cas_miss]
+    rollback: "陈旧 outcome 丢弃，不覆盖新配置"
+    status: verified-conflict
+    evidence: [backend-go/projects/jobs/internal/proxylatency/result_projector.go, backend-go/shared/contracts/j3a_proxy_latency_schema.go, docs/architecture/运行事实与所有权矩阵.md]
+  - id: business-quota-bindings
+    storage: postgresql
+    schema: juhe_business
+    table_families: [request_quota_hourly_window_scope_bindings]
+    authority: derived
+    owner: gateway-with-jobs-sync
+    readers: [gateway, jobs]
+    consistency: durable-projection
+    loss_policy: "缺绑定不得静默放行启用额度 Key"
+    loss_count: [quota_binding_sync_failure, quota_binding_dirty_mark_failure]
+    recovery: "从 api_keys.quota_limits_json 重建绑定并标记 stats dirty scope"
+    operations: "回滚激活事务并阻止启用，修复后重建绑定并复核 dirty scope"
+    idempotency: "scope binding delete/rebuild in transaction"
+    observability: [quota_binding_sync_failure, quota_binding_dirty_mark_failure]
+    rollback: "事务回滚，保持旧绑定或拒绝启用"
+    status: verified-conflict
+    evidence: [backend-go/projects/gateway/internal/apikeys/store.go, backend-go/projects/jobs/internal/accountops/api_key_quota_binding.go, docs/architecture/运行事实与所有权矩阵.md]
+  - id: usage-records
+    storage: postgresql
+    schema: juhe_usage
+    table_families: [usage_records, daily_partitions]
+    authority: authoritative-for-operations
+    owner: jobs-usage-events-consumer
+    readers: [jobs, gateway-stats-readers, maintenance-rebuild]
+    consistency: allowed_loss
+    loss_policy: "Redis 投递失败、trim、pending abandon、进程退出可丢单条，必须计数告警"
+    loss_count: [usage_stream_drop, usage_stream_trim, usage_stream_pending]
+    recovery: "Stream replay while retained; otherwise cannot reconstruct without separate durable event"
+    operations: "告警并记录丢失量，保留 pending 到 abandon budget，超过保留期按运营统计丢失处置"
+    idempotency: "created_at + id unique key, ON CONFLICT DO NOTHING"
+    observability: [usage_stream_drop, usage_stream_trim, usage_stream_pending, usage_consumer_lag, usage_consumer_write_retry]
+    rollback: "消费批事务回滚后保留 pending，超过 abandon budget 记录放弃"
+    status: verified
+    evidence: [docs/architecture/架构总览.md#L314, docs/functions/PostgreSQL与Redis高性能模式设计.md#L185, backend-go/shared/platform/usagewriter/stream.go]
+  - id: stats-projections
+    storage: postgresql
+    schema: juhe_stats
+    table_families: [usage_stats_buckets, usage_overview_windows, usage_rank_snapshots, usage_quota_hourly_windows, account_quality_minute_stats, client_ip_policy_hits]
+    authority: derived
+    owner: jobs-statsagg
+    readers: [gateway, jobs, maintenance-rebuild]
+    consistency: rebuildable
+    loss_policy: "投影可丢但不得静默伪造，重建需显式离线门禁"
+    loss_count: [stats_cursor_lag, stats_rebuild_failure, stats_dirty_scope, ip_hit_register_drop]
+    recovery: "statsrebuild from juhe_usage and declared source facts"
+    operations: "停止异常 writer，标记 dirty scope，离线重建并对账后恢复读面"
+    idempotency: "stats_job_state cursor + dirty generation + table-specific upsert"
+    observability: [stats_cursor_lag, stats_rebuild_failure, stats_dirty_scope, ip_hit_register_drop]
+    rollback: "停止 writer，恢复上一投影或从 usage 重放"
+    status: verified-domain
+    evidence: [docs/functions/PostgreSQL与Redis高性能模式设计.md#L79, docs/functions/PostgreSQL与Redis高性能模式设计.md#L290, backend-go/projects/jobs/internal/ippolicyhits/consumer.go]
+  - id: audit-and-operation
+    storage: postgresql
+    schema: juhe_dataset
+    table_families: [audit_logs, audit_payload_blobs, operation_logs, operation_log_targets, operation_log_viewers, public_api_logs, cleanup_targets]
+    authority: authoritative-for-audit
+    owner: gateway-f3-f4
+    readers: [gateway, jobs-retention]
+    consistency: durable-sensitive
+    loss_policy: "成功采样可不写正文，失败/异常/中断按保全策略捕获，正文访问和导出必须可审计"
+    loss_count: [audit_write_failure, audit_capture_drop, operation_log_write_failure]
+    recovery: "owner lease + retry/retention; payload backup only by explicit forensic procedure"
+    operations: "保留原始错误和 capture drop 计数，触发保全 / 导出告警，禁止静默补写"
+    idempotency: "operation/log id + owner lease + target upsert"
+    observability: [audit_write_failure, audit_capture_drop, operation_log_write_failure, retention_backlog]
+    rollback: "业务事务与日志提交边界分离，保留原始错误"
+    status: verified-domain
+    evidence: [docs/architecture/架构总览.md#L312, docs/architecture/架构总览.md#L320, backend-go/projects/gateway/internal/operationlog/store.go]
+  - id: jobs-facts
+    storage: postgresql
+    schema: juhe_jobs
+    table_families: [account_health_outcomes, account_health_owner_leases, proxy_latency_inputs, proxy_latency_outcomes, execution_claims]
+    authority: authoritative-for-job-execution
+    owner: jobs
+    readers: [jobs, gateway-readers]
+    consistency: durable-with-retention
+    loss_policy: "租约/claim 过期可接管，受保留策略的遥测可清理"
+    loss_count: [job_outcome_write_failure, job_backlog, job_claim_stale]
+    recovery: "fence + replay + re-probe"
+    operations: "旧 owner 失 fence 立即拒写，新 owner 接管，积压超阈值触发恢复任务"
+    idempotency: "request_id/outcome_id + fence token + receipt"
+    observability: [job_lease_lost, job_claim_stale, job_outcome_write_failure, job_backlog]
+    rollback: "旧 owner 失 fence 后禁止写入"
+    status: verified
+    evidence: [backend-go/shared/contracts/j3a_proxy_latency_schema.go, backend-go/projects/jobs/internal/accounthealth/store.go, docs/architecture/Go三项目架构基线.md]
+  - id: j3b-facts
+    storage: postgresql
+    schema: juhe_j3b
+    table_families: [model_check_runs, model_check_inputs, model_check_items, model_check_observations, model_check_outcomes, model_account_trust_results]
+    authority: authoritative-for-j3b
+    owner: gateway-j3b
+    readers: [gateway, jobs-retention, maintenance-rebuild]
+    consistency: durable
+    loss_policy: "运行决策 durable，观察/结果按 retention 清理"
+    loss_count: [j3b_run_failure, j3b_lease_lost, j3b_health_sync_retry]
+    recovery: "claim token/revision fence + health_sync_retry + maintenance rebuild where declared"
+    operations: "保留 durable run 决策，重试健康同步，按 retention 清理观察数据并告警"
+    idempotency: "run id + request id + claim token + revision"
+    observability: [j3b_run_failure, j3b_lease_lost, j3b_health_sync_retry, j3b_retention_backlog]
+    rollback: "陈旧 claim 不得覆盖新 run"
+    status: verified
+    evidence: [backend-go/shared/contracts/j3b_model_check_schema.go, docs/architecture/架构总览.md#L320, docs/architecture/Go三项目架构基线.md]
+redis_domains:
+  - id: usagequeue
+    key_patterns: ["juhe-ai:{<ns>}:queue:usage-events", "juhe-ai:{<ns>}:usage-events-writers", "juhe-ai:{<ns>}:usage-events:first-seen", "juhe-ai:{<ns>}:stats:ip-policy-hits"]
+    owner: gateway-producer-jobs-consumer
+    authority: allowed_loss_buffer
+    ttl_capacity: "Stream MAXLEN 50000 initial / 500000 hard cap; payload 256KB; first-seen 2h; IP hash 48h and 5000 fields"
+    loss_count: [usage_stream_drop, usage_stream_trim, usage_consumer_lag, ip_hit_register_drop]
+    recovery: "consume/replay while retained, then drop is explicit"
+    operations: "超过 lag/trim/drop 阈值告警，保留原始计数并按统计丢失口径处置"
+    idempotency: "Stream consumer first-seen + usage record created_at/id; IP hash field aggregation"
+    observability: [usage_stream_drop, usage_stream_trim, usage_consumer_lag, ip_hit_register_drop]
+    status: verified
+    evidence: [backend-go/shared/platform/usagewriter/stream.go, backend-go/projects/gateway/internal/gatewayclientip/policyhits_redis.go]
+  - id: circuit
+    key_patterns: ["juhe-ai:{<ns>:circuit}:states", "due", "closed", "escalation"]
+    owner: gateway-and-jobs-circuit-contract
+    authority: coordination
+    ttl_capacity: "Lua/store constants, bounded closed retention and scope capacity"
+    loss_count: [circuit_redis_error, circuit_lease_loss]
+    recovery: "PG incident ledger and outbox rebuild"
+    operations: "按保守状态拒绝或降级，优先从 PG ledger/outbox 重建 Redis 协调态"
+    idempotency: "Lua transition fence + scoped state key"
+    observability: [circuit_redis_error, circuit_rebuild, circuit_lease_loss]
+    status: verified-domain
+    evidence: [backend-go/projects/gateway/internal/gatewaycircuit/store_redis.go, docs/functions/AI账户运行态探针恢复设计.md]
+  - id: j3b
+    key_patterns: ["juhe-ai:{<ns>:j3b}:*"]
+    owner: gateway-j3b
+    authority: coordination
+    ttl_capacity: "per-key TTL and capacity from J3b runtime contract"
+    loss_count: [j3b_runtime_redis_error, j3b_projection_lag]
+    recovery: "juhe_j3b durable runs/outbox"
+    operations: "保守拒绝过期协调写，保留 durable run，按 projection lag 告警恢复"
+    idempotency: "projection key + event id + claim fence"
+    observability: [j3b_runtime_redis_error, j3b_projection_lag]
+    status: verified-domain
+    evidence: [docs/functions/AI账户短窗口热质量与精准切号设计.md, backend-go/shared/platform/rediscfg/factory.go]
+  - id: quota-and-concurrency
+    key_patterns: ["juhe-ai:{<ns>:quota}:*", "juhe-ai:{<ns>:concurrency}:*"]
+    owner: gateway
+    authority: coordination
+    ttl_capacity: "in-flight reservation max 30m with per-reservation member expiry"
+    loss_count: [quota_reservation_error, quota_release_miss, concurrency_slot_error]
+    recovery: "PG configuration and settled stats reload; fail-closed on Redis error"
+    operations: "Redis 异常按 fail-closed 处理，释放 miss 进入泄漏巡检，不把缓存状态写成业务事实"
+    idempotency: "reservation token member and expected-owner release"
+    observability: [quota_reservation_error, quota_release_miss, concurrency_slot_error]
+    status: verified-domain
+    evidence: [backend-go/projects/gateway/internal/gatewayquota/inflight_redis.go, docs/architecture/架构总览.md#L383]
+  - id: runtime-cache-and-invalidation
+    key_patterns: ["juhe-ai:{<ns>:runtimecache}:*", "juhe-ai:{<ns>:inval}:*", "juhe-ai:{<ns>:settings}:*", "juhe-ai:{<ns>:authstate}:*"]
+    owner: gateway-with-jobs-version-bump
+    authority: volatile
+    ttl_capacity: "short TTL, bounded by key family"
+    loss_count: [cache_miss, invalidation_error, redis_runtime_fallback]
+    recovery: "reload current PG facts"
+    operations: "回源 PG 并保守默认，连续 invalidation error 触发版本一致性告警"
+    idempotency: "version key monotonic bump and captured-version cache write"
+    observability: [cache_miss, invalidation_error, redis_runtime_fallback]
+    status: verified-domain
+    evidence: [docs/functions/AI账户错误语义与状态变更边界.md#L94, backend-go/shared/platform/rediscfg/factory.go]
+  - id: session-and-hot-quality
+    key_patterns: ["juhe-ai:{<ns>:session}:*", "juhe-ai:{<ns>:hotquality}:*", "juhe-ai:{<ns>:keymodel}:*", "juhe-ai:{<ns>:route-state}:*"]
+    owner: gateway
+    authority: volatile
+    ttl_capacity: "short TTL and bounded latch/counter per design"
+    loss_count: [runtime_state_error, session_affinity_drop, hot_quality_cache_miss]
+    recovery: "保守默认、重新从 PG / stats / probe facts 装载"
+    operations: "丢失时回落保守路由，不写持久处罚，按 cache miss / drop 监控恢复"
+    idempotency: "scoped state key + generation/latch fence where declared"
+    observability: [runtime_state_error, session_affinity_drop, hot_quality_cache_miss]
+    status: verified-domain
+    evidence: [docs/architecture/架构总览.md#L327, backend-go/shared/platform/rediscfg/factory.go]
+redis_key_manifest:
+  purpose: "把域级 Redis 归属下沉到当前源码可见的 key constructor / prefix，并记录已从常量与 Lua 提取的逐键 TTL、容量和告警。未能从当前源码唯一确定的家族继续保持开放。"
+  namespace_rule: "所有条目最终经 shared/platform/rediscfg.NamespacedKey 或 TaggedNamespacedKey 生成 juhe-ai:{<namespace>}: 前缀。"
+  source_of_inventory:
+    - backend-go/shared/platform/rediscfg/factory.go
+    - backend-go/shared/platform/rediscfg/sanitize.go
+  completeness: "constructor-file-complete-for-non-test-Go across gateway/jobs/maintenance/shared; all current key families have accepted-baseline review status, while future Lua-only subkeys and runtime-composed suffixes must regenerate the audit report"
+  constructor_manifest: docs/architecture/Redis key构造清单.md
+  entries:
+    - id: usage-stream-and-ip-hits
+      domain: usagequeue
+      patterns: ["queue:usage-events", "usage-events-writers", "usage-events:first-seen", "stats:ip-policy-hits"]
+      state_kind: "stream / consumer-group / hash"
+      writer: gateway-producer-jobs-consumer
+      ttl_capacity: "Stream MAXLEN 50000 default / 500000 hard cap; payload 256KB; XADD 500ms; first-seen 2h and 100000 fields; IP hash 48h, 5000 fields, consume every 10s"
+      loss_policy: allowed_loss
+      observability: [usage_stream_drop, usage_stream_trim, usage_stream_lag_trimmed, usage_stream_backlog_alert, usage_stream_memory_warn, usage_ip_hit_register_drop]
+      evidence: [backend-go/shared/platform/usagewriter/stream.go, backend-go/projects/gateway/internal/gatewayclientip/policyhits_redis.go, backend-go/projects/jobs/internal/usagestream/consumer.go, backend-go/projects/jobs/internal/usagestream/recovery.go]
+      review_status: accepted-baseline
+      status: verified
+    - id: account-capacity
+      domain: quota-and-concurrency
+      patterns: ["<name>:account-concurrency", "account-concurrency-projection-generation", "account-concurrency-projection-dirty"]
+      state_kind: "hash / sorted-set / projection markers"
+      writer: gateway-and-jobs-account-capacity-contract
+      ttl_capacity: "slots/lane key = request TTL + 5m; automatic probe lock = 10x request TTL; RPM hash = 120s; waiter/ahead keys = 1s or emergency <=1s"
+      loss_policy: "coordination; rebuild from PG facts and fail-closed where required"
+      evidence: [backend-go/shared/platform/accountcapacity/capacity.go, backend-go/shared/platform/accountcapacity/scripts.go, backend-go/projects/gateway/internal/gatewayclientip/accountconcurrency_store_redis.go, backend-go/projects/jobs/internal/circuitstore/overlay.go]
+      review_status: accepted-baseline
+      status: verified-defaults
+    - id: circuit-and-probe
+      domain: circuit
+      patterns: ["account-circuit:<name>:states", "account-circuit:<name>:due", "account-circuit:<name>:closed", "account-circuit:<name>:escalation", "account-circuit:<name>:capacity-saturated", "probe:<name>:state:<runtime-key>", "probe:<name>:generation:<runtime-key>", "probe:<name>:due", "state:<name>:<runtime-key>"]
+      state_kind: "hash / sorted-set / scalar fence"
+      writer: gateway-and-jobs-circuit-contract
+      ttl_capacity: "account-circuit CLOSED state uses closedExpiresAtMs with default retention 5m; capacity is constructor-configured; cleanup scans at most min(capacity,256) expired members per mutation; states/due/closed/escalation/capacity-saturated are hash/zset/scalar coordination keys without a blanket key TTL"
+      loss_policy: "coordination; durable incident ledger remains in PG"
+      evidence: [backend-go/projects/gateway/internal/gatewaycircuit/store_redis.go, backend-go/projects/gateway/internal/business/circuit_runtime/revision.go, backend-go/projects/jobs/internal/circuitstore/store.go, backend-go/projects/jobs/internal/circuitstore/probestate.go, backend-go/projects/jobs/internal/circuitstore/listavailability_runtime.go]
+      review_status: accepted-baseline
+      status: verified-defaults
+    - id: key-model-recovery
+      domain: session-and-hot-quality
+      patterns: ["gateway-account-circuit-key-model:<state|lease|due|closed|receipt|admission|admissionLease|admissionWake|sourceReady|mainProbeFence|j1Confirmation|admission-events|capacity>"]
+      state_kind: "hash / sorted-set / lease and fence scalars"
+      writer: gateway-and-jobs-key-model-contract
+      ttl_capacity: "state capacity 50000; CLOSED and receipt retention 5m; recovery probe lease 45s with 10s renewal; foreground admission precommit lease 90s with 30s renewal; global/source recovery probe limits 32/2; admission lease and its ZSET expire with the 90s lease"
+      loss_policy: "runtime coordination; account health and enforcement remain durable elsewhere"
+      evidence: [backend-go/projects/gateway/internal/gatewayaccounteffects/keymodelredis.go, backend-go/projects/gateway/internal/business/key_model_runtime/redis.go, backend-go/projects/jobs/internal/keymodelrecovery/redis_store.go]
+      review_status: accepted-baseline
+      status: verified-defaults
+    - id: session-affinity
+      domain: session-and-hot-quality
+      patterns: ["session-affinity:slot:<id>", "session-affinity:binding:<id>", "session-affinity:group-binding:<id>", "session-affinity:index:account:<id>", "session-affinity:index:account-system:<id>", "session-affinity:index:account-system-api-key:<id>", "traffic-migration-preference:<id>"]
+      state_kind: "JSON bindings / slot leases / indexes"
+      writer: gateway
+      ttl_capacity: "binding and traffic-migration preference TTL 1h; slot lease 30m; index ZSET TTL 1h + 60s padding; memory cache caps 5000 bindings / 1000 preferences"
+      loss_policy: volatile
+      evidence: [backend-go/projects/gateway/internal/gatewaysession/affinityredis.go, backend-go/projects/gateway/internal/gatewaysession/groupaffinity.go, backend-go/projects/gateway/internal/gatewaysession/slots.go, backend-go/projects/gateway/internal/gatewaysession/redisdriver.go]
+      review_status: accepted-baseline
+      status: verified-defaults
+    - id: quota-rate-limit-and-user-limit
+      domain: quota-and-concurrency
+      patterns: ["state:<name>:<key>", "cache:<name>:<version>:<key>", "cache-index:<name>:<version>", "cache-version:<name>", "rate-limit:fixed:<store-hash>:<key-hash>", "gateway:user-request-limit:<window>:<bucket>:<system-account>"]
+      state_kind: "JSON state / sorted-set index / counters"
+      writer: gateway
+      ttl_capacity: "API-key quota decision cache 5s, process cache max 10000; in-flight reservation default release 65s with 30m leak guard; system API fixed windows 60s/10s, in-memory max 20000; user request-limit local max 500000, cleanup stride 4096/batch 64, Redis TTL minute 2m, day 2d, week 9d, month 35d; authenticated model limits 10s/60s and 20/100k in-memory caps by store, public models 60s/60 with 15m max penalty"
+      loss_policy: "reservation and protection state; Redis errors follow fail-closed contract"
+      evidence: [backend-go/projects/gateway/internal/gatewayquota/rediscache.go, backend-go/projects/gateway/internal/gatewayquota/apikeyquota.go, backend-go/projects/gateway/internal/gatewayquota/inflight.go, backend-go/projects/gateway/internal/ratelimit/ratelimit.go, backend-go/projects/gateway/internal/gatewayproxyhealth/userrequestlimit.go, backend-go/projects/gateway/internal/gatewayproxyhealth/modelsratelimit.go, backend-go/projects/gateway/internal/gatewayproxyhealth/userrequestlimitcoordinator.go, backend-go/projects/gateway/internal/gatewayproxyhealth/runtimestate.go, backend-go/projects/gateway/internal/gatewayclientip/statestore.go]
+      review_status: accepted-baseline
+      observability: [api_key_quota_shared_cache_set_failed, api_key_quota_shared_cache_clear_failed, gateway_api_key_inflight_quota_release_failed, authenticated_models_rate_limit_unavailable, gateway_user_request_limit_redis_sync_failed, gateway_user_request_limit_capacity_exhausted]
+      status: verified-defaults
+    - id: hot-quality-and-route-state
+      domain: session-and-hot-quality
+      patterns: ["hot-quality:<name>", "same-tier-exploration:<name>", "route-state:api-key-group:<mode>:<encoded>", "caller-tiers:<key>"]
+      state_kind: "JSON state / counters / route soft state"
+      writer: gateway
+      ttl_capacity: "hot-quality key TTL 40m, terminal/attempt TTL 60m, default key/attempt capacity 10000/100000; same-tier exploration state TTL 40m, pool capacity 10000, identity capacity 2048; route-state Redis counter TTL 30d and operation timeout 3s, process-local route state max 10000; caller-tier state sliding TTL 48h and recorder queue capacity 8192"
+      loss_policy: volatile
+      observability: [gateway_hot_quality_attempt_record_failed, gateway_hot_quality_terminal_record_failed, keyCreationRefusals, attemptCapacityRefusals, terminalQualityKeyMisses, redis_route_counter_fallback, queue_full, store_mutate, tier_read]
+      evidence: [backend-go/projects/gateway/internal/gatewayhotquality/store.go, backend-go/projects/gateway/internal/gatewayhotquality/redis_store.go, backend-go/projects/gateway/internal/gatewayhotquality/exploration.go, backend-go/projects/gateway/internal/gatewayhotquality/exploration_redis_store.go, backend-go/projects/gateway/internal/gatewayhotquality/namespace.go, backend-go/projects/gateway/internal/gatewayrouting/routeselector.go, backend-go/projects/gateway/internal/gatewayrouting/rediscounter.go, backend-go/projects/gateway/internal/gatewaycallertier/tier.go, backend-go/projects/gateway/internal/gatewaycallertier/recorder.go, backend-go/projects/gateway/cmd/juhe-ai-gateway/chain_compose.go]
+      review_status: accepted-baseline
+      status: verified-defaults
+    - id: runtime-cache-invalidation-and-auth
+      domain: runtime-cache-and-invalidation
+      patterns: ["inval:topic-version:<topic>", "state:<name>:<key>", "realtime-connections:<id>", "gateway-codex-turn-retry:<key>", "realtime-token:<token>", "security-policy:<policy-id>", "observability:<name>:v1"]
+      state_kind: "version / JSON state / short-lived token / observability buffer"
+      writer: gateway-with-jobs-version-bump
+      ttl_capacity: "runtime cache revalidate 60s, invalid result 10s, last-good retain 2m, provider catalog 24h; process cache bounds group/accounts/catalog/model directory/inspection = 1000/1000/1000/1/100; invalidation topic versions have no TTL; internal gateway registry entry 20s, heartbeat 5s, index 60s, max 64; realtime token 120s; Redis state operation timeout 3s"
+      loss_policy: volatile
+      observability: [inval_publish_version_failed, gateway_handle_close_failed, gateway_routing_observability_write_failed, gateway_security_policy_hit_incr_failed, gateway_security_policy_protection_flush_failed, gateway_security_policy_protection_key_delete_failed, gateway_runtime_state_cleanup_failed]
+      evidence: [backend-go/projects/gateway/internal/inval/inval.go, backend-go/projects/gateway/internal/inval/redis.go, backend-go/projects/gateway/internal/authsys/shared_runtime_state.go, backend-go/projects/gateway/internal/realtimetoken/realtimetoken.go, backend-go/projects/gateway/internal/securitypolicies/protection.go, backend-go/projects/gateway/internal/securitypolicies/protection_flush.go, backend-go/projects/gateway/internal/securitypolicies/routes.go, backend-go/projects/gateway/internal/gatewayobs/service.go, backend-go/projects/gateway/internal/gatewayobs/redis_store.go, backend-go/projects/gateway/internal/gatewayobs/redisnamespace.go, backend-go/projects/gateway/internal/gatewayproxyhealth/runtimestate.go, backend-go/projects/gateway/internal/gatewayquota/rediscache.go, backend-go/projects/gateway/cmd/juhe-ai-gateway/chain_realtime_redis.go, backend-go/projects/gateway/cmd/juhe-ai-gateway/chain_turn_retry_redis.go, backend-go/projects/jobs/internal/speedfirstrepo/speedfirst.go]
+      review_status: accepted-baseline
+      status: verified-defaults
+    - id: cross-process-generic-state
+      domain: runtime-cache-and-invalidation
+      patterns: ["<entity>:<id>"]
+      state_kind: "shared cross-process state selected by entity"
+      writer: "caller-defined; must be registered at use site"
+      ttl_capacity: "caller-defined and must be recorded with the entity"
+      loss_policy: "caller-defined; generic helper does not grant business-fact authority"
+      evidence: [backend-go/shared/platform/crossprocessstate/crossprocessstate.go]
+      review_status: accepted-baseline
+      status: controlled-generic
+  unresolved:
+    - "Lua 子键、动态 runtime suffix、caller-provided TTL 和告警已进入逐文件报告；后续新增 Lua 执行面仍须重新生成报告并复核产品语义。"
+    - "The generic state helper is controlled by the registered entity constants used by current gateway/jobs callers; any new entity must add a manifest entry before use."
+redis_lua_surface_manifest:
+  purpose: "登记非测试 Go 源码中包含 redis.call 的 Lua 执行面。该清单先保证文件级可见性，逐个 KEYS 子键、动态 suffix、caller TTL 和告警仍需后续取证。"
+  completeness: "all non-test Go files containing redis.call and their static KEYS[n] / TTL expressions are inventoried; current family-level TTL, capacity and alert semantics are accepted baselines, and future caller changes require report regeneration"
+  report: docs/reports/P0-01-Redis-Lua子键核对-2026-12-29.md
+  entries:
+    - path: backend-go/projects/gateway/cmd/juhe-ai-gateway/chain_realtime_redis.go
+      domain: runtime-cache-and-invalidation
+      status: inventory-only
+    - path: backend-go/projects/gateway/cmd/juhe-ai-gateway/chain_turn_retry_redis.go
+      domain: runtime-cache-and-invalidation
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/authsys/shared_runtime_state.go
+      domain: runtime-cache-and-invalidation
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/business/circuit_runtime/incident.go
+      domain: circuit
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/business/circuit_runtime/runtime_index.go
+      domain: circuit
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/business/circuit_runtime/runtime.go
+      domain: circuit
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/business/key_model_runtime/redis.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayaccounteffects/keymodelpeek.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayaccounteffects/keymodelredis.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayaccounteffects/verification_success.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayclientip/accountconcurrency_store_redis.go
+      domain: quota-and-concurrency
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayclientip/circuit.go
+      domain: circuit
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayclientip/concurrency.go
+      domain: quota-and-concurrency
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayclientip/policyhits_redis.go
+      domain: usagequeue
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayhotquality/exploration_redis_store.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayhotquality/redis_store.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayobs/redis_store.go
+      domain: runtime-cache-and-invalidation
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayproxyhealth/penaltywindow.go
+      domain: quota-and-concurrency
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayproxyhealth/runtimestate.go
+      domain: quota-and-concurrency
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayproxyhealth/userrequestlimitcoordinator.go
+      domain: quota-and-concurrency
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayquota/inflight_redis.go
+      domain: quota-and-concurrency
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayrouting/rediscounter.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewayruntimecache/registry.go
+      domain: runtime-cache-and-invalidation
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewaysession/groupaffinity.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewaysession/redisdriver.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/gatewaysession/slots.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/inval/redis.go
+      domain: runtime-cache-and-invalidation
+      status: inventory-only
+    - path: backend-go/projects/gateway/internal/ratelimit/ratelimit.go
+      domain: quota-and-concurrency
+      status: inventory-only
+    - path: backend-go/projects/jobs/internal/accounthealth/key_model_fence.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/jobs/internal/circuitstore/overlay.go
+      domain: circuit
+      status: inventory-only
+    - path: backend-go/projects/jobs/internal/circuitstore/probestate.go
+      domain: circuit
+      status: inventory-only
+    - path: backend-go/projects/jobs/internal/ippolicyhits/consumer.go
+      domain: usagequeue
+      status: inventory-only
+    - path: backend-go/projects/jobs/internal/keymodelrecovery/demand_lease.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/jobs/internal/keymodelrecovery/redis_store.go
+      domain: session-and-hot-quality
+      status: inventory-only
+    - path: backend-go/projects/jobs/internal/speedfirstrepo/speedfirst.go
+      domain: runtime-cache-and-invalidation
+      status: inventory-only
+    - path: backend-go/projects/jobs/internal/usagestream/scripts.go
+      domain: usagequeue
+      status: inventory-only
+    - path: backend-go/shared/platform/accountcapacity/scripts.go
+      domain: quota-and-concurrency
+      status: inventory-only
+    - path: backend-go/shared/platform/circuitstate/lua.go
+      domain: circuit
+      status: inventory-only
+    - path: backend-go/shared/platform/crossprocessstate/crossprocessstate.go
+      domain: runtime-cache-and-invalidation
+      status: inventory-only
+dynamic_table_boundary_manifest:
+  purpose: "把无法由字面量 s.table(\"table\") 捕获的动态表名入口登记为受控边界，并说明输入来源与 schema 约束。"
+  entries:
+    - id: deleted-account-cleanup-list
+      path: backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go
+      expression: "s.table(table)"
+      input_source: "delete-account cleanup literal list"
+      allowed_tables: [account_entry_mappings, account_supported_models, account_connections, account_tag_bindings, account_proxy_leases, account_lock_states, account_quality_enforcements, model_quality_schedules, account_circuit_outbox, account_circuit_incidents, account_list_availability_projections, account_list_availability_runtime_overlays]
+      guard: "single delete transaction, account_id predicate, table list is source-controlled"
+    - id: retention-table-specs
+      path: backend-go/projects/jobs/internal/cleanuprepo/dataretention.go
+      expression: "db.Table(schema, tableName)"
+      input_source: "retention specs / stats rules / dataset rules and fixed callers"
+      allowed_tables: "registered retention specs only"
+      guard: "schema comes from typed store, table and time column come from source-controlled specs"
+    - id: circuit-reconcile-cursor
+      path: backend-go/projects/jobs/internal/circuitstore/controlplane.go
+      expression: "r.table(ReconcileCursorTable)"
+      input_source: "const ReconcileCursorTable"
+      allowed_tables: [account_circuit_reconcile_cursors]
+      guard: "jobs circuitstore owner, idempotent CREATE IF NOT EXISTS and cursor upsert"
+    - id: record-maintenance-table
+      path: backend-go/projects/jobs/internal/recordmaintenance/queue.go
+      expression: "s.Table()"
+      input_source: "const PGSchema + TableName"
+      allowed_tables: [juhe_dataset.record_maintenance_jobs]
+      guard: "dataset schema fixed in package, no caller-provided identifier"
+    - id: stats-bucket-table-registry
+      path: backend-go/projects/jobs/internal/statsagg/upserts.go
+      expression: "Dialect.StatsTable(bucket.TableName)"
+      input_source: "typed stats bucket registry"
+      allowed_tables: "registered juhe_stats bucket tables"
+      guard: "bucket table names originate from fixed statsprefix registry, not request input"
+runtime_writer_inventory:
+  - table: juhe_business.account_model_health_states
+    writer: jobs
+    packages: [backend-go/projects/jobs/internal/accounthealth/projection.go, backend-go/projects/jobs/internal/keymodelrecovery/chat.go]
+    nature: "J1 / key-model health current projection"
+    guard: "outcome receipt + config revision + transaction lock order + idempotent upsert"
+  - table: juhe_business.accounts
+    writer: jobs
+    packages: [backend-go/projects/jobs/internal/connectivityhealth/runner.go, backend-go/projects/jobs/cmd/juhe-ai-jobs/worker_balance_detect.go, backend-go/projects/jobs/internal/accounthealth/projection.go, backend-go/projects/jobs/internal/accountops/availability.go, backend-go/projects/jobs/internal/cleanuprepo, backend-go/projects/jobs/internal/circuitstore/controlplane.go]
+    nature: "J1/J2 health, balance intent, schedule gate, circuit dispatch revision and deletion cleanup state"
+    guard: "status/config revision/dispatch revision CAS + schedule JSON CAS + delete transaction + state version bump"
+  - table: juhe_business.proxy_profiles
+    writer: jobs
+    packages: [backend-go/projects/jobs/internal/proxylatency/result_projector.go]
+    nature: "J3a latency, outbound IP and region projection"
+    guard: "proxy latency receipt + config revision and last_tested_at CAS"
+  - table: juhe_business.request_quota_hourly_window_scope_bindings
+    writer: gateway-with-jobs-sync
+    packages: [backend-go/projects/gateway/internal/apikeys/store.go, backend-go/projects/jobs/internal/accountops/api_key_quota_binding.go, backend-go/projects/jobs/internal/cleanuprepo]
+    nature: "API Key / authorization quota window binding rebuild and cleanup"
+    guard: "transactional delete/rebuild + quota JSON parse + stats dirty generation"
+  - table: juhe_business.resource_authorization_sources
+    writer: jobs-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "authorization revocation coordination after account deletion"
+    guard: "delete transaction + terminal status predicates + idempotent target IDs"
+  - table: juhe_business.resource_authorizations
+    writer: jobs-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "authorization revocation coordination after account deletion"
+    guard: "delete transaction + terminal status predicates + idempotent target IDs"
+  - table: juhe_business.resource_authorization_grants
+    writer: jobs-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "authorization grant revocation coordination after account deletion"
+    guard: "delete transaction + terminal status predicates + idempotent target IDs"
+  - table: juhe_business.system_sessions
+    writer: jobs-retention
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/dataretention.go]
+    nature: "expired session retention"
+    guard: "indexed batched delete"
+  - table: juhe_business.playground_artifacts
+    writer: jobs-retention
+    packages: [backend-go/projects/jobs/internal/retention/playgroundimages.go]
+    nature: "playground artifact retention"
+    guard: "terminal/expiry predicate + batched delete"
+  - table: juhe_business.playground_image_jobs
+    writer: jobs-retention
+    packages: [backend-go/projects/jobs/internal/retention/playgroundimages.go]
+    nature: "playground image job retention"
+    guard: "terminal/expiry predicate + batched delete"
+  - table: juhe_business.account_list_availability_*
+    writer: jobs-account-list-availability-projection
+    packages: [backend-go/projects/jobs/internal/circuitstore/listavailability.go, backend-go/projects/jobs/internal/circuitstore/overlay.go]
+    nature: "account-list availability projection, indexes, overlays and health maintenance"
+    guard: "dirty generation + claim token + ordered batch + applied generation"
+  - table: juhe_business.account_health_jobs_input_outbox
+    writer: gateway-with-jobs-health-consumer
+    packages: [backend-go/projects/gateway/internal/accounts/write.go, backend-go/projects/jobs/internal/accountops/healthfanout.go, backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "health input dispatch outbox and retry cleanup"
+    guard: "account/config/dispatch revision + request idempotency + success delete / pending retry"
+  - table: juhe_business.account_health_jobs_input_versions
+    writer: gateway-with-jobs-health-projection
+    packages: [backend-go/projects/gateway/internal/accounts/write.go, backend-go/projects/jobs/internal/accountops/healthfanout.go, backend-go/projects/jobs/internal/accounthealth/projection.go]
+    nature: "monotonic health input epoch"
+    guard: "account row lock + monotonic current_version + same-transaction outbox"
+  - table: juhe_business.account_health_probe_request_outbox
+    writer: gateway-producer-jobs-consumer
+    packages: [backend-go/projects/gateway/cmd/juhe-ai-gateway/chain_request_failure_health.go, backend-go/projects/jobs/cmd/juhe-ai-jobs/worker_health_probe_outbox.go, backend-go/projects/jobs/internal/accounthealth/outbox_drain.go]
+    nature: "probe dispatch outbox"
+    guard: "request id + pending retry + success delete + HasRequest/source fence idempotency"
+  - table: juhe_business.account_health_projection_cursors
+    writer: jobs-health-projection
+    packages: [backend-go/projects/jobs/internal/accounthealth/projection.go]
+    nature: "health projection cursor"
+    guard: "consumer key + outcome id monotonic cursor in projection transaction"
+  - table: juhe_business.account_health_projection_receipts
+    writer: jobs-health-projection
+    packages: [backend-go/projects/jobs/internal/accounthealth/projection.go]
+    nature: "health projection receipt"
+    guard: "outcome id unique + disposition receipt in same transaction as CAS"
+  - table: juhe_business.group_account_stats_dirty
+    writer: gateway-with-jobs-statsverify
+    packages: [backend-go/projects/gateway/internal/business/group_dirty_cursor/store.go, backend-go/projects/gateway/internal/accounts/accountstransfer/batch_effects.go, backend-go/projects/jobs/internal/accounthealth/projection.go, backend-go/projects/jobs/internal/statsverify/groupstats.go]
+    nature: "group account stats dirty coordination"
+    guard: "group id + reason upsert + generation / consumer delete fence"
+  - table: juhe_business.account_lock_states
+    writer: gateway-lock-control-plus-jobs-recovery
+    packages: [backend-go/projects/gateway/internal/accounts/lock.go, backend-go/projects/gateway/cmd/juhe-ai-gateway/chain_account_locks.go, backend-go/projects/jobs/internal/circuitstore/listavailability_rows.go]
+    nature: "account lock state and DEAD_CONFIRMED recovery"
+    guard: "generation CAS + lease / incident fence; jobs recovery only from DEAD_CONFIRMED"
+  - table: juhe_business.account_schedule_status_events
+    writer: jobs-account-schedule-sync
+    packages: [backend-go/projects/jobs/internal/accountops/availability.go]
+    nature: "account availability schedule gate transition audit"
+    guard: "event key unique + schedule JSON CAS + same transaction as gate update"
+  - table: juhe_business.api_key_schedule_status_events
+    writer: jobs-api-key-schedule-sync
+    packages: [backend-go/projects/jobs/internal/accountops/availability.go]
+    nature: "API key availability schedule gate transition audit"
+    guard: "event key unique + schedule JSON CAS + same transaction as gate update"
+  - table: juhe_business.proxy_latency_projection_cursors
+    writer: jobs-j3a-projection
+    packages: [backend-go/projects/jobs/internal/proxylatency/result_projector.go]
+    nature: "J3a projection cursor"
+    guard: "consumer key row lock + receipt / cursor same transaction"
+  - table: juhe_business.proxy_latency_projection_receipts
+    writer: jobs-j3a-projection
+    packages: [backend-go/projects/jobs/internal/proxylatency/result_projector.go]
+    nature: "J3a projection receipt"
+    guard: "outcome id unique + disposition receipt before cursor advance"
+  - table: juhe_business.account_circuit_incidents
+    writer: gateway-with-jobs-circuit-recovery
+    packages: [backend-go/projects/gateway/internal/business/circuit_runtime, backend-go/projects/jobs/internal/circuitstore/controlplane.go]
+    nature: "durable circuit ledger and recovery CAS"
+    guard: "circuit scope + ledger revision CAS + projection fence"
+  - table: juhe_business.account_circuit_outbox
+    writer: gateway-producer-jobs-circuit-projection
+    packages: [backend-go/projects/gateway/internal/business/circuit_runtime, backend-go/projects/jobs/internal/circuitstore/controlplane.go]
+    nature: "circuit durable projection outbox"
+    guard: "projection key + dedupe key + claim token + ack fence"
+  - table: juhe_business.account_families
+    writer: jobs-delete-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "deleted-account family cleanup"
+    guard: "account deletion transaction + cascade-safe cleanup order"
+  - table: juhe_business.account_entry_mappings
+    writer: jobs-delete-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "deleted-account entry mapping cleanup"
+    guard: "account deletion transaction + mapping-before-connection delete order"
+  - table: juhe_business.account_supported_models
+    writer: jobs-delete-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "deleted-account supported-model cleanup"
+    guard: "account deletion transaction + mapping-before-connection delete order"
+  - table: juhe_business.account_connections
+    writer: jobs-delete-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "deleted-account connection cleanup"
+    guard: "account deletion transaction + endpoint cascade boundary"
+  - table: juhe_business.account_tag_bindings
+    writer: jobs-delete-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "deleted-account tag binding cleanup"
+    guard: "account deletion transaction + account scope predicate"
+  - table: juhe_business.account_proxy_leases
+    writer: jobs-delete-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "deleted-account proxy lease cleanup"
+    guard: "account deletion transaction + lease ownership predicate"
+  - table: juhe_business.group_accounts
+    writer: jobs-delete-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "deleted-account group binding cleanup"
+    guard: "account deletion transaction + account scope predicate"
+  - table: juhe_business.api_keys
+    writer: jobs-api-key-schedule-and-quota-sync
+    packages: [backend-go/projects/jobs/internal/accountops/availability.go, backend-go/projects/jobs/internal/accountops/api_key_quota_binding.go]
+    nature: "API key schedule gate and hourly quota binding synchronization"
+    guard: "schedule JSON CAS + activation transaction + quota binding rebuild"
+  - table: juhe_business.account_test_tasks
+    writer: jobs-delete-cleanup
+    packages: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+    nature: "deleted-account manual test task cleanup"
+    guard: "terminal-state predicate + account deletion transaction"
+  - table: juhe_business.system_settings
+    writer: jobs-upstream-version-refresh
+    packages: [backend-go/projects/jobs/cmd/juhe-ai-jobs/worker_version_tracking.go]
+    nature: "automatic upstream client version override upsert"
+    guard: "key uniqueness + idempotent upsert + settings version bump"
+write_fence_manifest:
+  scope: "P0-01 对跨进程写入的当前代码围栏取证。status=observed 只表示源码中能定位到围栏，不代表已完成独立场景演练。"
+  entries:
+    - table: juhe_business.account_model_health_states
+      writer: jobs-health-projection
+      fence_kind: "outcome receipt + account/config/dispatch revision + transaction lock order"
+      stale_behavior: "CAS 未命中按 stale / obsolete 结束，不覆盖新配置"
+      evidence: [backend-go/projects/jobs/internal/accounthealth/projection.go, backend-go/projects/jobs/internal/keymodelrecovery/chat.go]
+      test_evidence: [backend-go/projects/jobs/internal/accounthealth/key_model_fence_pg_test.go, backend-go/projects/jobs/internal/accounthealth/projection_test.go]
+      status: observed
+    - table: juhe_business.accounts
+      writer: jobs-health-balance-schedule-dispatch-and-delete-cleanup
+      fence_kind: "health status/config/dispatch CAS; balance config+due CAS; schedule JSON CAS; delete cleanup in transaction"
+      stale_behavior: "RowsAffected=0 或已删除状态保留原错误 / 跳过旧 outcome；旧 schedule 或 balance due 不覆盖新配置"
+      evidence: [backend-go/projects/jobs/internal/connectivityhealth/runner.go, backend-go/projects/jobs/cmd/juhe-ai-jobs/worker_balance_detect.go, backend-go/projects/jobs/internal/accounthealth/projection.go, backend-go/projects/jobs/internal/accountops/availability.go, backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go, backend-go/projects/jobs/internal/circuitstore/controlplane.go]
+      test_evidence: [backend-go/projects/jobs/internal/accountops/availability_concurrency_test.go, backend-go/projects/jobs/internal/accounthealth/store_test.go, backend-go/projects/jobs/internal/circuitstore/controlplane_cas_test.go, backend-go/projects/jobs/internal/cleanuprepo/deleteaccount_pg_test.go]
+      status: observed
+    - table: juhe_business.proxy_profiles
+      writer: jobs-j3a-projection
+      fence_kind: "proxy row updated_at / last_tested_at CAS + outcome receipt + advisory lock"
+      stale_behavior: "config_revision 或 observed_at 过期时记录 stale receipt，不改配置结果"
+      evidence: [backend-go/projects/jobs/internal/proxylatency/result_projector.go]
+      test_evidence: [backend-go/projects/jobs/internal/proxylatency/store_test.go, backend-go/projects/jobs/internal/proxylatency/wf_last_gaps_test.go]
+      status: observed
+    - table: juhe_business.request_quota_hourly_window_scope_bindings
+      writer: gateway-with-jobs-quota-sync
+      fence_kind: "same-transaction delete/rebuild + source uniqueness + post-commit stats dirty generation"
+      stale_behavior: "解析或绑定事务失败整批回滚，不能只翻开 api_keys gate"
+      evidence: [backend-go/projects/jobs/internal/accountops/api_key_quota_binding.go, backend-go/projects/gateway/internal/apikeys/store.go, backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go]
+      test_evidence: [backend-go/projects/jobs/internal/accountops/b3h11_api_key_activation_binding_test.go, backend-go/projects/jobs/internal/accountops/p0_activation_hook_test.go]
+      status: observed
+    - table: juhe_business.api_keys
+      writer: jobs-api-key-schedule-sync
+      fence_kind: "schedule JSON CAS + gate/next-check update; activation hook rebuilds quota binding before commit"
+      stale_behavior: "旧 schedule 计算结果 RowsAffected=0；quota hook 失败回滚闸门更新"
+      evidence: [backend-go/projects/jobs/internal/accountops/availability.go, backend-go/projects/jobs/internal/accountops/api_key_quota_binding.go]
+      test_evidence: [backend-go/projects/jobs/internal/accountops/availability_concurrency_test.go, backend-go/projects/jobs/internal/accountops/b3h11_api_key_activation_binding_test.go]
+      status: observed
+    - table: juhe_business.system_settings
+      writer: jobs-upstream-version-refresh
+      fence_kind: "unique key upsert + settings version bump after successful write"
+      stale_behavior: "同 key 重放覆盖为最新完整 JSON；写入失败保留原始错误，不宣称刷新成功"
+      evidence: [backend-go/projects/jobs/cmd/juhe-ai-jobs/worker_version_tracking.go]
+      test_evidence: [backend-go/projects/jobs/cmd/juhe-ai-jobs/composition_wiring_guard_test.go, backend-go/projects/jobs/cmd/juhe-ai-jobs/w12c_cmd_units_test.go, backend-go/projects/jobs/cmd/juhe-ai-jobs/worker_version_tracking_test.go]
+      status: observed
+    - table: juhe_business.resource_authorization_sources/resource_authorizations/resource_authorization_grants
+      writer: gateway-authz-store-with-jobs-cleanup
+      fence_kind: "authorization state predicates + delete/revoke transaction + terminal status idempotency"
+      stale_behavior: "重复撤销保持 terminal status，不恢复授权或有效 source"
+      evidence: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount.go, backend-go/projects/jobs/internal/accountops/sweep.go]
+      test_evidence: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount_test.go, backend-go/projects/jobs/internal/accountops/sweep_test.go]
+      status: observed
+    - table: juhe_business.system_sessions
+      writer: jobs-session-retention
+      fence_kind: "expiry predicate + indexed ordered batch delete"
+      stale_behavior: "清理失败保留原始错误，下轮从 expiry index 继续"
+      evidence: [backend-go/projects/jobs/internal/cleanuprepo/dataretention.go]
+      test_evidence: [backend-go/projects/jobs/internal/cleanuprepo/dataretention_test.go, backend-go/projects/jobs/internal/retention/w9g_gaps_test.go]
+      status: observed
+    - table: juhe_business.playground_artifacts/playground_image_jobs
+      writer: jobs-playground-retention
+      fence_kind: "terminal/expiry predicate + delete bytes then mark images_expired"
+      stale_behavior: "删除或置位失败不宣称完成，下一批可重试"
+      evidence: [backend-go/projects/jobs/internal/retention/playgroundimages.go]
+      test_evidence: [backend-go/projects/jobs/internal/retention/playgroundimages_test.go]
+      status: observed
+    - table: juhe_business.account_list_availability_*
+      writer: jobs-account-list-availability-projection
+      fence_kind: "dirty generation + claim token/lease + ordered account batch + applied_generation"
+      stale_behavior: "lease 丢失或 generation 过期时旧 worker 停止写并允许重放"
+      evidence: [backend-go/projects/jobs/internal/circuitstore/listavailability.go, backend-go/projects/jobs/internal/circuitstore/overlay.go, backend-go/projects/jobs/internal/circuitstore/listavailability_runtime.go]
+      test_evidence: [backend-go/projects/jobs/internal/circuitstore/listavailability_test.go, backend-go/projects/jobs/internal/circuitstore/overlay_runtime_edges_test.go]
+      status: observed
+fence_scenario_manifest:
+  scope: "把 10 组 write_fence_manifest 的并发、旧 owner fencing、重试幂等和恢复证据分项登记。targeted-tests 只表示当前包级 / PG 测试已执行，不等同于生产故障演练。"
+  entries:
+    - id: account-model-health
+      table: juhe_business.account_model_health_states
+      concurrency: "TestMainProbeFenceOutcomeCASAndReplayPG + TestPostgresCurrentStateCASRegression"
+      old_owner_fencing: "outcome receipt + config/dispatch revision CAS"
+      idempotency: "TestMainProbeFenceOutcomeCASAndReplayPG replay path"
+      recovery: "projection replay / re-probe from juhe_jobs outcome"
+      test_files: [backend-go/projects/jobs/internal/accounthealth/key_model_fence_pg_test.go, backend-go/projects/jobs/internal/accounthealth/store_test.go]
+      command: "go test ./projects/jobs/internal/accounthealth -count=1"
+      result: targeted-tests-passed
+    - id: accounts-coordinated-writes
+      table: juhe_business.accounts
+      concurrency: "TestApplyScheduleGateSkipsWhenScheduleChangedAfterRead + TestUpdateScheduleNextCheckAtSkipsWhenScheduleChangedAfterRead"
+      old_owner_fencing: "health/config/dispatch CAS and circuit projection revision CAS"
+      idempotency: "schedule JSON CAS + delete transaction re-entry"
+      recovery: "health outcome replay, balance re-probe, deleted-account cleanup retry"
+      test_files: [backend-go/projects/jobs/internal/accountops/availability_concurrency_test.go, backend-go/projects/jobs/internal/accounthealth/store_test.go, backend-go/projects/jobs/internal/circuitstore/controlplane_cas_test.go, backend-go/projects/jobs/internal/cleanuprepo/deleteaccount_pg_test.go]
+      command: "go test ./projects/jobs/internal/accountops ./projects/jobs/internal/accounthealth ./projects/jobs/internal/circuitstore ./projects/jobs/internal/cleanuprepo -count=1"
+      result: targeted-tests-passed
+    - id: proxy-profile-projection
+      table: juhe_business.proxy_profiles
+      concurrency: "advisory lock + updated_at / last_tested_at CAS in ResultProjector"
+      old_owner_fencing: "TestPGStoreReplayAfterOwnerAndProxyLeaseTakeover"
+      idempotency: "TestWFStorePGReceiptIdempotentReplay"
+      recovery: "proxy_latency_inputs/outcomes replay or re-probe"
+      test_files: [backend-go/projects/jobs/internal/proxylatency/store_test.go, backend-go/projects/jobs/internal/proxylatency/wf_last_gaps_test.go]
+      command: "go test ./projects/jobs/internal/proxylatency -count=1"
+      result: targeted-tests-passed
+    - id: quota-binding
+      table: juhe_business.request_quota_hourly_window_scope_bindings
+      concurrency: "activation transaction serializes delete/rebuild"
+      old_owner_fencing: "source uniqueness + activation gate transaction"
+      idempotency: "TestSyncApiKeyScheduleActivationBindingIdempotent"
+      recovery: "rebuild from api_keys.quota_limits_json after dirty generation"
+      test_files: [backend-go/projects/jobs/internal/accountops/b3h11_api_key_activation_binding_test.go, backend-go/projects/jobs/internal/accountops/p0_activation_hook_test.go]
+      command: "go test ./projects/jobs/internal/accountops -count=1"
+      result: targeted-tests-passed
+    - id: api-key-schedule
+      table: juhe_business.api_keys
+      concurrency: "TestSyncApiKeyScheduleGateFlipKeepsRevisionStable"
+      old_owner_fencing: "schedule JSON CAS RowsAffected=0"
+      idempotency: "activation hook binding rebuild before commit"
+      recovery: "next-check schedule retry from persisted JSON"
+      test_files: [backend-go/projects/jobs/internal/accountops/availability_concurrency_test.go, backend-go/projects/jobs/internal/accountops/b3h11_api_key_activation_binding_test.go]
+      command: "go test ./projects/jobs/internal/accountops -count=1"
+      result: targeted-tests-passed
+    - id: system-settings-version-refresh
+      table: juhe_business.system_settings
+      concurrency: "unique (system_account_id,key) constraint serializes same-key upsert"
+      old_owner_fencing: "single jobs writer; no lease handoff path"
+      idempotency: "TestUpsertUpstreamClientVersionAutoOverridesIsIdempotent"
+      recovery: "scheduled refresh retries after original write error"
+      test_files: [backend-go/projects/jobs/cmd/juhe-ai-jobs/worker_version_tracking_test.go]
+      command: "go test ./projects/jobs/cmd/juhe-ai-jobs -run TestUpsertUpstreamClientVersionAutoOverridesIsIdempotent -count=1"
+      result: targeted-tests-passed
+    - id: authorization-cleanup
+      table: juhe_business.resource_authorization_sources/resource_authorizations/resource_authorization_grants
+      concurrency: "terminal state predicates inside delete/revoke transaction"
+      old_owner_fencing: "single cleanup owner; repeated terminal revoke is harmless"
+      idempotency: "TestRevokeAuthorizationInstancePostgres + TestSweepMarksEndedReasonAuthorizationExpired"
+      recovery: "failed cleanup remains retryable in next sweep"
+      test_files: [backend-go/projects/jobs/internal/cleanuprepo/deleteaccount_test.go, backend-go/projects/jobs/internal/accountops/sweep_test.go]
+      command: "go test ./projects/jobs/internal/cleanuprepo ./projects/jobs/internal/accountops -count=1"
+      result: targeted-tests-passed
+    - id: session-retention
+      table: juhe_business.system_sessions
+      concurrency: "indexed ordered batch delete limits lock scope"
+      old_owner_fencing: "not-applicable-single-retention-owner"
+      idempotency: "expiry predicate makes rerun safe"
+      recovery: "failed batch keeps expired rows for next retention pass"
+      test_files: [backend-go/projects/jobs/internal/cleanuprepo/dataretention_test.go, backend-go/projects/jobs/internal/retention/w9g_gaps_test.go]
+      command: "go test ./projects/jobs/internal/cleanuprepo ./projects/jobs/internal/retention -count=1"
+      result: targeted-tests-passed
+    - id: playground-retention
+      table: juhe_business.playground_artifacts/playground_image_jobs
+      concurrency: "terminal/expiry predicate and bounded batch"
+      old_owner_fencing: "not-applicable-single-retention-owner"
+      idempotency: "TestPlaygroundImagesRetentionIdempotentRerun"
+      recovery: "delete or images_expired failure leaves row retryable"
+      test_files: [backend-go/projects/jobs/internal/retention/playgroundimages_test.go]
+      command: "go test ./projects/jobs/internal/retention -count=1"
+      result: targeted-tests-passed
+    - id: account-list-availability
+      table: juhe_business.account_list_availability_*
+      concurrency: "TestOverlayConcurrencySource + dirty claim token / ordered batch"
+      old_owner_fencing: "lease / generation / applied_generation fence"
+      idempotency: "TestListAvailabilityClaimProjectRefresh + TestOverlayAcknowledgeKeepsFutureReconcile"
+      recovery: "dirty generation replay and overlay reconcile"
+      test_files: [backend-go/projects/jobs/internal/circuitstore/listavailability_test.go, backend-go/projects/jobs/internal/circuitstore/overlay_runtime_edges_test.go]
+      command: "go test ./projects/jobs/internal/circuitstore -count=1"
+      result: targeted-tests-passed
+table_owner_manifest:
+  source: backend-go/shared/contracts/business_schema.go
+  default_owner: gateway-core-config-store
+  default_authority: authoritative
+  default_write_scope: "完整配置 / 关系行由 gateway 业务 Store 短事务写入；maintenance 仅迁移、seed、回填"
+  tables:
+    - system_accounts
+    - system_settings
+    - vendors
+    - models
+    - groups
+    - super_group_members
+    - account_families
+    - group_accounts
+    - account_connections
+    - account_endpoint_modes
+    - proxy_pools
+    - proxy_pool_members
+    - account_proxy_leases
+    - resource_authorizations
+    - account_supported_models
+    - account_entry_mappings
+    - model_quality_policies
+    - model_quality_schedules
+    - account_quality_enforcements
+    - account_circuit_incidents
+    - account_circuit_outbox
+    - announcements
+    - announcement_reads
+    - account_test_tasks
+    - model_quality_targets
+    - account_balance_projection_cursors
+    - account_circuit_reconcile_cursors
+    - account_health_jobs_input_outbox
+    - account_health_jobs_input_versions
+    - account_health_probe_request_outbox
+    - account_health_projection_cursors
+    - account_health_projection_receipts
+    - account_list_availability_dirty
+    - account_list_availability_projection_dependency_health
+    - account_list_availability_projection_index
+    - account_list_availability_projection_tags
+    - account_list_availability_projection_viewer_health
+    - account_list_availability_projections
+    - account_list_availability_runtime_overlays
+    - account_lock_states
+    - account_model_health_states
+    - account_schedule_status_events
+    - account_tag_bindings
+    - account_tags
+    - account_test_session_tasks
+    - account_test_sessions
+    - accounts
+    - api_key_schedule_status_events
+    - api_keys
+    - external_integration_source_tokens
+    - external_integration_sources
+    - global_settings
+    - group_account_stats_dirty
+    - group_authorization_settings
+    - media_jobs
+    - model_check_question_bank
+    - model_check_question_tests
+    - openai_compatible_files
+    - openai_compatible_vector_store_chunks
+    - openai_compatible_vector_store_files
+    - openai_compatible_vector_stores
+    - playground_artifacts
+    - playground_image_jobs
+    - playground_video_artifact_chunks
+    - playground_video_artifacts
+    - playground_video_assets
+    - playground_video_generations
+    - playground_video_request_dedup
+    - playground_video_sets
+    - playground_video_shots
+    - playground_video_storyboards
+    - playground_video_tail_frames
+    - proxy_latency_projection_cursors
+    - proxy_latency_projection_receipts
+    - proxy_profiles
+    - request_quota_hourly_window_configs
+    - request_quota_hourly_window_scope_bindings
+    - resource_authorization_grants
+    - resource_authorization_sources
+    - response_inspection_policies
+    - route_strategies
+    - route_strategy_groups
+    - scheduling_preferences
+    - security_policies
+    - system_sessions
+    - system_team_members
+    - system_teams
+  overrides:
+    - table: accounts
+      owner_model: column-scoped
+      owners:
+        - owner: gateway-core-config-store
+          columns: [credentials_encrypted, credential_fingerprint, proxy_pool_id, concurrency_limit, rpm_limit, priority, schedulable, availability_schedule_json, balance_query_enabled, balance_query_config_json, dispatch_revision, deleted_at, deleted_by, created_at, updated_at]
+        - owner: jobs-health-projection
+          columns: [status, schedulable, dispatch_revision, cooldown_until, cooldown_retest_failure_count, cooldown_retest_observation_started_at, cooldown_retest_generation, cooldown_retest_last_at, cooldown_retest_last_status_code, last_error_code, last_error_message, last_error_trace_id, last_health_check_at, next_health_check_at, last_health_success_at, health_check_failure_count, health_check_failure_started_at, last_health_check_status_code, last_health_check_error_code, last_health_check_error_message, last_health_check_trace_id, balance_query_next_refresh_at, availability_schedule_gate, availability_schedule_next_check_at, updated_at]
+        - owner: jobs-balance-detection
+          columns: [balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, updated_at]
+        - owner: jobs-delete-cleanup
+          columns: [name, credentials_encrypted, credential_mask, credential_fingerprint, proxy_pool_id, status, schedulable, concurrency_limit, rpm_limit, priority, super_priority_enabled, fallback_enabled, availability_schedule_json, availability_schedule_next_check_at, availability_schedule_gate, notes, account_expires_at, last_used_at, cooldown_until, last_error_code, last_error_message, last_error_trace_id, cooldown_retest_failure_count, cooldown_retest_observation_started_at, cooldown_retest_generation, cooldown_retest_last_at, cooldown_retest_last_status_code, background_probe_enabled, temporary_unavailable_continuous_probe_enabled, expedited_recovery_enabled, family_id, health_check_connection_id, health_check_supported_model_id, health_check_endpoint_mode, last_health_check_at, next_health_check_at, last_health_success_at, health_check_failure_count, health_check_failure_started_at, last_health_check_status_code, last_health_check_error_code, last_health_check_error_message, last_health_check_trace_id, stream_failure_count, stream_failure_window_started_at, balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, deleted_data_cleared_at, updated_at]
+        - owner: jobs-account-schedule-sync
+          columns: [availability_schedule_gate, availability_schedule_next_check_at, updated_at]
+        - owner: jobs-circuit-recovery
+          columns: [circuit_projection_revision]
+      guard: "config_revision + dispatch_revision CAS, health projection fence, delete transaction, post-commit state version bump"
+    - table: account_model_health_states
+      owner_model: jobs-only-projection
+      owner: jobs-health-projection
+      authority: derived-current-state
+      guard: "outcome receipt + account/config revision + idempotent upsert"
+    - table: account_model_health_hourly
+      owner_model: jobs-only-projection
+      owner: jobs-health-projection
+      authority: derived-hourly-health
+      guard: "hour bucket upsert + account/model path + health evidence"
+    - table: proxy_profiles
+      owner_model: column-scoped
+      owners:
+        - owner: gateway-proxy-config-store
+          columns: [enabled, type, host, port, username, password_encrypted, created_at, updated_at]
+        - owner: jobs-j3a-projection
+          columns: [test_status, latency_ms, last_test_message, last_tested_at, outbound_ip, outbound_region]
+      guard: "config revision / last_tested_at CAS + proxy latency receipt"
+    - table: system_sessions
+      owner_model: writer-plus-retention
+      owners: [gateway-auth-session-store, jobs-session-retention]
+      authority: authoritative-session-row
+      guard: "token hash uniqueness + indexed expiry batch delete"
+    - table: resource_authorizations
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-authz-store, jobs-delete-cleanup]
+      authority: authoritative-authorization
+      guard: "authorization state transition predicates + deletion transaction"
+    - table: model_quality_schedules
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-j3b-schedule-store, jobs-delete-cleanup]
+      authority: authoritative-quality-schedule
+      guard: "revision/lease CAS + delete cleanup transaction"
+    - table: account_quality_enforcements
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-j3b-enforcement-store, jobs-delete-cleanup]
+      authority: authoritative-quality-enforcement
+      guard: "account fence + terminal cleanup predicate"
+    - table: account_circuit_incidents
+      owner_model: gateway-ledger-plus-jobs-recovery
+      owners: [gateway-circuit-control-plane, jobs-circuit-recovery]
+      authority: authoritative-circuit-ledger
+      guard: "ledger revision CAS + projection fence + incident scope key"
+    - table: account_circuit_outbox
+      owner_model: gateway-producer-plus-jobs-consumer
+      owners: [gateway-circuit-control-plane, jobs-circuit-projection]
+      authority: coordination-outbox
+      guard: "projection key + dedupe key + claim token + ack fence"
+    - table: account_health_jobs_input_outbox
+      owner_model: gateway-producer-plus-jobs-consumer
+      owners: [gateway-account-health-dispatch, jobs-account-health-consumer]
+      authority: coordination-health-input-outbox
+      guard: "account/config/dispatch revision + request idempotency + success delete / retry pending"
+    - table: account_health_jobs_input_versions
+      owner_model: gateway-with-jobs-health-sync
+      owners: [gateway-account-health-input, jobs-account-health-projection]
+      authority: coordination-health-input-version
+      guard: "account row lock + monotonic current_version + same-transaction outbox"
+    - table: account_health_projection_cursors
+      owner_model: jobs-only-projection
+      owner: jobs-health-projection
+      authority: derived-projection-cursor
+      guard: "consumer key + outcome id monotonic cursor in projection transaction"
+    - table: account_health_projection_receipts
+      owner_model: jobs-only-projection
+      owner: jobs-health-projection
+      authority: coordination-projection-receipt
+      guard: "outcome id unique + disposition receipt in same transaction as CAS"
+    - table: account_health_probe_request_outbox
+      owner_model: gateway-producer-plus-jobs-consumer
+      owners: [gateway-health-probe-dispatch, jobs-health-probe-drain]
+      authority: coordination-probe-outbox
+      guard: "request id + pending retry + success delete; HasRequest / source fence idempotency"
+    - table: group_account_stats_dirty
+      owner_model: gateway-with-jobs-stats-consumer
+      owners: [gateway-group-dirty-writer, jobs-statsverify]
+      authority: coordination-derived-stats-dirty
+      guard: "group id + reason upsert + generation / consumer delete fence"
+    - table: account_lock_states
+      owner_model: gateway-lock-control-plus-jobs-recovery
+      owners: [gateway-account-lock-control, jobs-account-list-recovery]
+      authority: authoritative-account-lock-state
+      guard: "generation CAS + lease / incident fence; recovery only from DEAD_CONFIRMED"
+    - table: account_schedule_status_events
+      owner_model: jobs-schedule-projection
+      owner: jobs-account-schedule-sync
+      authority: derived-schedule-transition-audit
+      guard: "event key unique + schedule JSON CAS + same transaction as gate update"
+    - table: api_key_schedule_status_events
+      owner_model: jobs-schedule-projection
+      owner: jobs-api-key-schedule-sync
+      authority: derived-schedule-transition-audit
+      guard: "event key unique + schedule JSON CAS + same transaction as gate update"
+    - table: proxy_latency_projection_cursors
+      owner_model: jobs-only-projection
+      owner: jobs-j3a-projection
+      authority: coordination-projection-cursor
+      guard: "consumer key row lock + receipt / cursor same transaction"
+    - table: proxy_latency_projection_receipts
+      owner_model: jobs-only-projection
+      owner: jobs-j3a-projection
+      authority: coordination-projection-receipt
+      guard: "outcome id unique + disposition receipt before cursor advance"
+    - table: account_families
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-account-family-store, jobs-delete-cleanup]
+      authority: authoritative-account-family
+      guard: "account deletion transaction + cascade-safe cleanup order"
+    - table: account_entry_mappings
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-account-model-store, jobs-delete-cleanup]
+      authority: authoritative-account-entry-mapping
+      guard: "account deletion transaction + mapping-before-connection delete order"
+    - table: account_supported_models
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-account-model-store, jobs-delete-cleanup]
+      authority: authoritative-account-supported-model
+      guard: "account deletion transaction + mapping-before-connection delete order"
+    - table: account_connections
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-account-connection-store, jobs-delete-cleanup]
+      authority: authoritative-account-connection
+      guard: "account deletion transaction + endpoint cascade boundary"
+    - table: account_tag_bindings
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-account-tag-store, jobs-delete-cleanup]
+      authority: authoritative-account-tag-binding
+      guard: "account deletion transaction + account scope predicate"
+    - table: account_proxy_leases
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-account-proxy-store, jobs-delete-cleanup]
+      authority: authoritative-account-proxy-lease
+      guard: "account deletion transaction + lease ownership predicate"
+    - table: group_accounts
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-group-account-store, jobs-delete-cleanup]
+      authority: authoritative-group-account-binding
+      guard: "account deletion transaction + account scope predicate"
+    - table: api_keys
+      owner_model: column-scoped-plus-activation-sync
+      owners:
+        - owner: gateway-api-key-store
+          columns: [all-unlisted-api-key-columns]
+        - owner: jobs-api-key-schedule-sync
+          columns: [availability_schedule_gate, availability_schedule_next_check_at]
+      authority: authoritative-api-key
+      guard: "gateway row revision; schedule JSON CAS; API key gate update does not advance updated_at; quota binding rebuild is a separate same-activation transaction"
+    - table: account_test_tasks
+      owner_model: writer-plus-delete-cleanup
+      owners: [gateway-account-test-store, jobs-delete-cleanup]
+      authority: authoritative-account-test-task
+      guard: "terminal-state predicate + account deletion transaction"
+    - table: system_settings
+      owner_model: writer-plus-version-refresh
+      owners: [gateway-system-settings-store, jobs-upstream-version-refresh]
+      authority: authoritative-system-setting
+      guard: "key uniqueness + upsert + settings version bump"
+  external_tables:
+    - table: juhe_business.account_tags
+      owner: gateway-account-tag-store
+      authority: authoritative-account-tag
+      guard: "owner scope + unique tag name + transaction"
+    - table: juhe_business.account_tag_bindings
+      owner: gateway-account-tag-store
+      authority: authoritative-account-tag-binding
+      guard: "account scope + unique binding + transaction"
+    - table: juhe_business.account_list_availability_projections
+      owner: jobs-account-list-availability-projection
+      authority: derived-account-availability
+      guard: "dirty claim token + generation + ordered account batch"
+    - table: juhe_business.account_list_availability_projection_index
+      owner: jobs-account-list-availability-projection
+      authority: derived-account-availability-index
+      guard: "projection generation + viewer/account key"
+    - table: juhe_business.account_list_availability_projection_tags
+      owner: jobs-account-list-availability-projection
+      authority: derived-account-availability-tag-index
+      guard: "projection generation + tag binding refresh"
+    - table: juhe_business.account_list_availability_runtime_overlays
+      owner: jobs-account-list-availability-projection
+      authority: derived-runtime-overlay
+      guard: "account_id order + generation CAS + expiry"
+    - table: juhe_business.account_list_availability_projection_viewer_health
+      owner: jobs-account-list-availability-projection
+      authority: derived-viewer-health
+      guard: "viewer/account generation + trigger-driven repair"
+    - table: juhe_business.account_list_availability_projection_dependency_health
+      owner: jobs-account-list-availability-projection
+      authority: derived-dependency-health
+      guard: "dependency name + generation + dirty-empty check"
+    - table: juhe_business.account_list_availability_dirty
+      owner: gateway-trigger-plus-jobs-projection
+      authority: coordination-dirty-queue
+      guard: "generation + claim token + claim_until + applied_generation"
+    - table: juhe_business.request_quota_hourly_window_scope_bindings
+      owner: gateway-with-jobs-quota-sync
+      authority: derived-quota-binding
+      guard: "transactional delete/rebuild + quota JSON parse + stats dirty generation"
+    - table: juhe_business.resource_authorization_sources
+      owner: gateway-authz-store-with-jobs-delete-cleanup
+      authority: authoritative-authorization-source
+      guard: "authorization state predicates + deletion transaction"
+    - table: juhe_business.resource_authorization_grants
+      owner: gateway-authz-store-with-jobs-delete-cleanup
+      authority: authoritative-authorization-grant
+      guard: "grant terminal status + deletion transaction"
+    - table: juhe_business.media_jobs
+      owner: gateway-media-job-store
+      authority: authoritative-media-job
+      guard: "job state transition and account affinity tuple"
+    - table: juhe_business.playground_image_jobs
+      owner: gateway-playground-job-store-with-jobs-retention
+      authority: authoritative-playground-job
+      guard: "terminal/expiry retention predicate"
+    - table: juhe_business.playground_artifacts
+      owner: gateway-playground-artifact-store-with-jobs-retention
+      authority: authoritative-playground-artifact
+      guard: "terminal/expiry retention predicate"
+dataset_table_manifest:
+  source: [backend-go/projects/gateway/internal/auditlog/schema.go, backend-go/projects/gateway/internal/auditlog/store.go, backend-go/projects/gateway/internal/operationlog/schema.go, backend-go/projects/gateway/internal/operationlog/store.go, backend-go/projects/gateway/internal/publicapilogs/store.go, backend-go/projects/maintenance/internal/schema/pg_schema_dataset.go]
+  scope: "当前非测试 Go 源码可见的 juhe_dataset 表族。gateway 运行时表和 maintenance DDL 分开记录，jobs 只负责登记的 retention / cleanup，不接管 raw audit writer。"
+  tables:
+    - table: audit_log_owner_leases
+      family: raw-audit-coordination
+      owner: gateway-auditlog
+      authority: coordination
+      loss_policy: "lease 可重取，旧 owner 受 fence_token 限制"
+      retention: "随 audit writer / lease 生命周期"
+      evidence: [backend-go/projects/gateway/internal/auditlog/schema.go, backend-go/projects/gateway/internal/auditlog/store.go]
+    - table: audit_logs
+      family: raw-audit
+      owner: gateway-auditlog
+      authority: authoritative-audit
+      loss_policy: no_loss
+      retention: "gateway auditlog retention，正文可按保全策略降级为 metadata_only"
+      sensitivity: S0
+      evidence: [backend-go/projects/gateway/internal/auditlog/schema.go, backend-go/projects/gateway/internal/auditlog/store.go, backend-go/projects/gateway/internal/auditlog/retention.go]
+    - table: audit_log_attempts
+      family: raw-audit
+      owner: gateway-auditlog
+      authority: authoritative-audit-attempt
+      loss_policy: no_loss
+      retention: "随 audit_logs 级联保留 / 清理"
+      sensitivity: S0
+      evidence: [backend-go/projects/gateway/internal/auditlog/schema.go, backend-go/projects/gateway/internal/auditlog/store.go]
+    - table: audit_payload_blobs
+      family: raw-audit-payload
+      owner: gateway-auditlog
+      authority: authoritative-audit-payload
+      loss_policy: "保全窗口内 no_loss；过保留期先登记 GC 再删字节"
+      retention: "audit retention + audit_payload_blob_gc"
+      sensitivity: S0
+      evidence: [backend-go/projects/gateway/internal/auditlog/schema.go, backend-go/projects/gateway/internal/auditlog/store.go, backend-go/projects/gateway/internal/auditlog/retention.go]
+    - table: audit_payload_refs
+      family: raw-audit-payload
+      owner: gateway-auditlog
+      authority: authoritative-audit-payload-ref
+      loss_policy: no_loss
+      retention: "随 audit_logs 级联；blob GC 只删无引用 blob"
+      sensitivity: S0
+      evidence: [backend-go/projects/gateway/internal/auditlog/schema.go, backend-go/projects/gateway/internal/auditlog/store.go]
+    - table: audit_error_groups
+      family: raw-audit-index
+      owner: gateway-auditlog
+      authority: derived-audit-index
+      loss_policy: "可由 audit_logs 重建，保留期间不得静默丢失"
+      retention: "无引用且过期后由 auditlog retention 清理"
+      evidence: [backend-go/projects/gateway/internal/auditlog/schema.go, backend-go/projects/gateway/internal/auditlog/store.go, backend-go/projects/gateway/internal/auditlog/retention.go]
+    - table: audit_payload_blob_gc
+      family: raw-audit-coordination
+      owner: gateway-auditlog
+      authority: coordination-gc
+      loss_policy: "丢失只延迟清理，不能导致引用中的 blob 被删除"
+      retention: "处理成功后删除，失败保留重试"
+      evidence: [backend-go/projects/gateway/internal/auditlog/store.go, backend-go/projects/gateway/internal/auditlog/retention.go]
+    - table: operation_log_owner_leases
+      family: operation-log-coordination
+      owner: gateway-operationlog
+      authority: coordination
+      loss_policy: "lease 可重取，旧 owner 受 fence_token 限制"
+      retention: "随 operation log owner lease 生命周期"
+      evidence: [backend-go/projects/gateway/internal/operationlog/schema.go, backend-go/projects/gateway/internal/operationlog/store.go]
+    - table: operation_logs
+      family: operation-log
+      owner: gateway-operationlog
+      authority: authoritative-operation-audit
+      loss_policy: no_loss
+      retention: "gateway operationlog retention，成功提交的管理变更必须可查"
+      evidence: [backend-go/projects/gateway/internal/operationlog/schema.go, backend-go/projects/gateway/internal/operationlog/store.go]
+    - table: operation_log_targets
+      family: operation-log
+      owner: gateway-operationlog
+      authority: authoritative-operation-target
+      loss_policy: no_loss
+      retention: "随 operation_logs 级联"
+      evidence: [backend-go/projects/gateway/internal/operationlog/schema.go, backend-go/projects/gateway/internal/operationlog/store.go]
+    - table: operation_log_viewers
+      family: operation-log
+      owner: gateway-operationlog
+      authority: derived-operation-visibility
+      loss_policy: "可由 operation_logs 权限规则重建，不能扩大可见范围"
+      retention: "随 operation_logs 级联"
+      evidence: [backend-go/projects/gateway/internal/operationlog/schema.go, backend-go/projects/gateway/internal/operationlog/store.go]
+    - table: operation_log_summary_search_terms
+      family: operation-log
+      owner: gateway-operationlog
+      authority: derived-operation-search-index
+      loss_policy: "可从 operation_logs.changes_json / summary 重建"
+      retention: "随 operation_logs 级联"
+      evidence: [backend-go/projects/gateway/internal/operationlog/schema.go, backend-go/projects/gateway/internal/operationlog/store.go]
+    - table: public_api_logs
+      family: public-api-log
+      owner: gateway-publicapilogs
+      authority: authoritative-for-operations
+      loss_policy: "按日志契约允许异步失败，但必须有 drop / queue 观测"
+      retention: "jobs data-retention-cleanup 分批清理"
+      evidence: [backend-go/projects/gateway/internal/publicapilogs/store.go, backend-go/projects/gateway/internal/publicapilogs/publicapilogs.go, backend-go/projects/jobs/internal/cleanuprepo/dataretention.go, backend-go/projects/maintenance/internal/schema/pg_schema_dataset.go]
+    - table: api_key_record_cleanup_targets
+      family: cleanup-target
+      owner: gateway-producer-jobs-cleanup
+      authority: coordination-cleanup-target
+      loss_policy: "目标行不得静默丢失，失败保留 pending / failed 状态"
+      retention: "jobs record-maintenance / cleanuprepo 成功后删除"
+      evidence: [backend-go/projects/jobs/internal/cleanuprepo/recordcleanuppostgres.go, backend-go/projects/jobs/internal/recordmaintenance/queue.go]
+    - table: account_record_cleanup_targets
+      family: cleanup-target
+      owner: gateway-producer-jobs-cleanup
+      authority: coordination-cleanup-target
+      loss_policy: "目标行不得静默丢失，失败保留 pending / failed 状态"
+      retention: "jobs record-maintenance / cleanuprepo 成功后删除"
+      evidence: [backend-go/projects/jobs/internal/cleanuprepo/recordcleanuppostgres.go, backend-go/projects/jobs/internal/recordmaintenance/queue.go]
+    - table: record_maintenance_jobs
+      family: cleanup-target
+      owner: gateway-producer-jobs-record-maintenance
+      authority: coordination-maintenance-queue
+      loss_policy: "确定性失败转 failed，瞬时失败按退避保留 pending"
+      retention: "jobs retention 按行龄分批清理"
+      evidence: [backend-go/projects/jobs/internal/recordmaintenance/queue.go, backend-go/projects/jobs/internal/recordmaintenance/drain.go, backend-go/projects/jobs/cmd/juhe-ai-jobs/worker_retention.go]
+transitional_or_legacy_tables:
+  scope: "maintenance 一次性迁移、升级账本或退役形态检查中出现的 juhe_business 表。它们不授予 gateway/jobs 常驻写 owner。"
+  tables:
+    - table: account_api_key_runtime_states
+      status: retired
+      owner: maintenance-retirement-only
+      evidence: [backend-go/projects/maintenance/internal/apikeysplitmigration/migration.go, backend-go/projects/maintenance/internal/schema/pg_schema_business_tables.go]
+    - table: account_api_key_pool_probe_cursors
+      status: retired
+      owner: maintenance-retirement-only
+      evidence: [backend-go/projects/maintenance/internal/schema/pg_schema_business_tables.go]
+    - table: account_entry_mappings_next
+      status: migration-staging
+      owner: maintenance-account-connector-migration
+      evidence: [backend-go/projects/maintenance/internal/accountconnector/apply.go]
+    - table: account_supported_models_next
+      status: migration-staging
+      owner: maintenance-account-connector-migration
+      evidence: [backend-go/projects/maintenance/internal/accountconnector/apply.go]
+    - table: authorization_notifications
+      status: migration-only
+      owner: maintenance-authz-governance-migration
+      evidence: [backend-go/projects/maintenance/internal/authzgovernance/migration.go]
+    - table: resource_authorization_group_accounts
+      status: migration-only
+      owner: maintenance-authz-governance-migration
+      evidence: [backend-go/projects/maintenance/internal/authzgovernance/migration.go]
+    - table: schema_migrations
+      status: upgrade-ledger
+      owner: maintenance-upgrade-pipeline
+      evidence: [backend-go/projects/maintenance/internal/schema/upgrade_ledger.go, backend-go/projects/maintenance/internal/upgradepipeline/ledger.go, backend-go/shared/platform/schemagate/schemagate.go]
+    - table: schema_state
+      status: upgrade-ledger
+      owner: maintenance-upgrade-pipeline
+      evidence: [backend-go/projects/maintenance/internal/schema/upgrade_ledger.go, backend-go/projects/maintenance/internal/upgradepipeline/ledger.go, backend-go/shared/platform/schemagate/schemagate.go]
+backup_scope:
+  source: [.local/project-resources/prod/backup/README.md, .local/project-resources/prod/backup/juhe-ai-prod-backup.sh]
+  status: observed-private-current-fact
+  database: juhe_ai
+  method: "每日主动拉取 PostgreSQL 自定义格式整库 dump；只排除表数据，schema / table DDL 保留"
+  retained_data: "juhe_business 核心账户、授权、路由、供应商、模型和系统配置事实"
+  excluded_schemas: [juhe_usage, juhe_stats, juhe_jobs, juhe_dataset, juhe_codex_context, juhe_j3b]
+  excluded_business_tables: [account_health_projection_receipts, proxy_latency_projection_receipts, account_list_availability_projections, account_list_availability_dirty, account_list_availability_projection_index, account_list_availability_projection_tags, account_list_availability_projection_viewer_health, account_list_availability_runtime_overlays, account_circuit_outbox, account_schedule_status_events, account_test_tasks, account_test_session_tasks, media_jobs, account_health_jobs_input_versions, account_health_jobs_input_outbox, account_record_cleanup_targets]
+  redis_and_files: "Redis、prod data/app 文件域和密钥均不在 PG dump 内；chat-assets 出现业务文件时必须另立备份范围"
+  recovery_evidence: "2026-11-05 核心范围恢复演练通过；排除表为空表结构恢复；RPO 约 24h，单备份机 7 份副本"
+  open:
+    - "backup EXCLUDES 尚未由回归检查器与 runtime_writer_inventory 自动对照"
+    - "重大 schema / 排除面变更后的恢复演练需要按私有备份手册重新执行"
+process_and_files:
+  - id: gateway-request-memory
+    storage: in-process
+    owner: gateway
+    authority: volatile
+    loss_policy: allowed_loss
+    lifecycle: request-or-supervisor-context
+  - id: jobs-worker-memory
+    storage: in-process
+    owner: jobs
+    authority: coordination
+    loss_policy: "丢失后从 lease/claim 重新获取，不得继续写"
+    lifecycle: supervisor-or-task-context
+  - id: metrics-and-logs
+    storage: process-metrics-and-logs
+    owner: each-process
+    authority: observability
+    loss_policy: allowed_loss
+    lifecycle: process
+  - id: local-audit-or-runtime-files
+    storage: local-files
+    owner: gateway-or-deploy-runtime
+    authority: conditional
+    loss_policy: "普通日志可丢；raw audit 按 F3 保全策略处理"
+    lifecycle: cursor-offset-stream
+open_items:
+  - id: schema-revision-wording
+    issue: "schema revision / migration 文档存在历史版本表述差异"
+    required_evidence: "以 maintenance 当前 revision、contracts 和启动校验为准的单一报告"
+acceptance:
+  - "所有现役写入域在矩阵中有唯一 owner 或明确的受控协作 owner"
+  - "每个 allowed_loss 域有 drop/trim/pending/恢复指标和运维处置"
+  - "每个 derived 域有 source_of_truth、rebuild 和 retention"
+  - "新增事实必须补齐 owner、consistency、ttl_capacity、idempotency、observability 和 rollback"
+  - "所有 Redis key family 都必须保留 review_status=accepted-baseline，并由 Lua 子键报告和 constructor manifest 共同覆盖"

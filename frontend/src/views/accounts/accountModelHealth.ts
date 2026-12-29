@@ -1,5 +1,5 @@
 import { formatDateTime, serverDateTimeTimestamp } from '@/shared/formatters'
-import type { AccountModelHealthPath, AccountModelHealthResponse, AccountSupportedEndpointMode, AccountTestTask } from '@/types/domain'
+import type { AccountModelHealthPath, AccountModelHealthResponse, AccountSupportedEndpointMode, AccountTestResult, AccountTestTask } from '@/types/domain'
 
 export const modelHealthLabels = {
   normal: '正常',
@@ -40,6 +40,28 @@ export function verificationResultMessage(task: Pick<AccountTestTask, 'health' |
   return task.health?.error || task.message || (task.health?.outcome === 'success'
     ? '验证成功，所选协议已标记为正常'
     : '验证失败，健康状态未恢复')
+}
+
+/**
+ * 把健康验证任务的安全诊断投影合并到统一账户测试结果。
+ * 只接收状态、追踪和耗时字段，明确丢弃任何请求体或响应正文，保证两类弹窗
+ * 共享同一展示 formatter，同时不扩大健康验证的敏感数据面。
+ */
+export function healthVerificationResult(task: Pick<AccountTestTask, 'result'>, base: AccountTestResult): AccountTestResult {
+  const diagnostic = task.result
+  if (!diagnostic) return base
+  return {
+    ...base,
+    traceId: diagnostic.traceId ?? base.traceId,
+    statusCode: diagnostic.statusCode ?? base.statusCode,
+    errorCode: base.errorCode ?? diagnostic.errorCode,
+    protocolCode: diagnostic.protocolCode ?? base.protocolCode,
+    protocolVersion: diagnostic.protocolVersion ?? base.protocolVersion,
+    model: diagnostic.model ?? base.model,
+    testEndpointMode: diagnostic.testEndpointMode ?? base.testEndpointMode,
+    durationMs: diagnostic.durationMs ?? base.durationMs,
+    firstTokenMs: diagnostic.firstTokenMs ?? base.firstTokenMs
+  }
 }
 
 /** 将服务端的当前事实投影成明细弹窗使用的轻量视图模型。 */

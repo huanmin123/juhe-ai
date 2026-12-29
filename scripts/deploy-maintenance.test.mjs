@@ -6,6 +6,7 @@ import path from 'node:path'
 
 const repositoryRoot = path.resolve(import.meta.dirname, '..')
 const deployScript = path.join(repositoryRoot, 'docker', 'single-server', 'deploy.sh')
+const releasePreflightScript = path.join(repositoryRoot, 'docker', 'single-server', 'release-preflight.sh')
 const hostInitScript = path.join(repositoryRoot, 'docker', 'single-server', 'host-init.sh')
 const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), 'juhe-maintenance-deploy-test-'))
 const localMd5 = 'a'.repeat(32)
@@ -56,6 +57,8 @@ async function makeFixture(name) {
   // 否则重定向先于 ssh 失败，脚本永远走不进 mock 的 'bash -s' 分支。
   await copyFile(hostInitScript, path.join(scriptDir, 'host-init.sh'))
   await chmod(path.join(scriptDir, 'host-init.sh'), 0o755)
+  await copyFile(releasePreflightScript, path.join(scriptDir, 'release-preflight.sh'))
+  await chmod(path.join(scriptDir, 'release-preflight.sh'), 0o755)
   // [6/6] 以 stdin 重定向上传 verify-release.sh，gateway/jobs 目标必须有同目录副本。
   await copyFile(path.join(repositoryRoot, 'docker', 'single-server', 'verify-release.sh'), path.join(scriptDir, 'verify-release.sh'))
   // 部署配置同步（compose.yml / Caddyfile / Dockerfile.runtime）会 md5 本地三件，fixture 同步携带。
@@ -95,6 +98,10 @@ async function makeFixture(name) {
       'printf "%s\\n" "$remote" >> "$SSH_LOG"',
       'case "$remote" in',
       '  "bash -s" ) cat > "$HOST_INIT_RECEIVED" ;;',
+      '  "cd /opt/juhe-ai && set -a && . ./.env && set +a && bash -s -- "* )',
+      '    cat >/dev/null',
+      '    printf "%s\\n" \'{"check":"release","status":"pass","detail":"mock preflight"}\'; exit 0 ;;',
+      '  "set -e; mkdir -p "* ) cat >/dev/null ;;',
       '  "tar xzf - -C /opt/juhe-ai/build/bin && chmod 0755 /opt/juhe-ai/build/bin/juhe-ai-*" ) cat >/dev/null ;;',
       '  "tar xzf - -C /opt/juhe-ai" ) cat >/dev/null ;;',
       '  "md5sum /opt/juhe-ai/build/bin/juhe-ai-"* ) printf "%s  remote\\n" "$EXPECTED_MD5" ;;',

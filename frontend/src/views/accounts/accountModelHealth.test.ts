@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { formatDateTime } from '@/shared/formatters'
-import { healthTime, modelHealthSummaryFromResponse, pathRecoveryHint, verificationResultMessage, visibleHealthModels, type ModelHealthSummary } from './accountModelHealth'
+import { healthTime, healthVerificationResult, modelHealthSummaryFromResponse, pathRecoveryHint, verificationResultMessage, visibleHealthModels, type ModelHealthSummary } from './accountModelHealth'
 
 const models: ModelHealthSummary['models'] = [
   { model: 'new', status: 'unverified', paths: [] },
@@ -12,6 +12,41 @@ const models: ModelHealthSummary['models'] = [
 ]
 
 describe('模型健康明细预览', () => {
+	it('健康验证复用人工测试的安全诊断字段，但不带响应正文', () => {
+		const result = healthVerificationResult({
+			result: {
+				accountId: 'a-1',
+				accountName: '账户',
+				providerCode: 'openai',
+				success: true,
+				message: '上游消息',
+				traceId: 'trace-health',
+				statusCode: 200,
+				model: 'gpt-5.1',
+				testEndpointMode: 'chat_sse',
+				durationMs: 780,
+				firstTokenMs: 640,
+				responseText: 'raw response must be ignored'
+			}
+		}, {
+			accountId: 'a-1',
+			accountName: '账户',
+			providerCode: 'openai',
+			success: true,
+			message: '验证通过',
+			model: 'gpt-5.1',
+			testEndpointMode: 'chat_sse'
+		})
+		expect(result).toMatchObject({
+			message: '验证通过',
+			traceId: 'trace-health',
+			statusCode: 200,
+			durationMs: 780,
+			firstTokenMs: 640
+		})
+		expect(result.responseText).toBeUndefined()
+	})
+
   it('任务上游成功但结果过期、取消或未知时，提示健康未更新', () => {
     const task = {
       status: 'success',

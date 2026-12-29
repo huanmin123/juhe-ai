@@ -123,7 +123,8 @@ type AccountTestTask struct {
 }
 
 // AccountTestHealth is the compact current-health projection attached to a
-// health-verification task. It deliberately excludes request/response bodies.
+// health-verification task. The task may also carry a safe diagnostic result
+// projection, while this health object remains free of request/response data.
 type AccountTestHealth struct {
 	Model        string  `json:"model"`
 	Protocol     string  `json:"protocol"`

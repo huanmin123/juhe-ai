@@ -66,6 +66,7 @@ docker/single-server/
 ├── Caddyfile            # 共享入口配置：aijh.huanmin.top（本项目）+ gyai.huanmin.top（同机公益站 juhe-pw 栈）；ACME 自动 HTTPS，:80 常驻 308
 ├── Dockerfile.runtime   # alpine + 预编译二进制 + 前端 dist（未设 WORKDIR，cwd 锚定靠 compose）
 ├── deploy.sh            # 发布脚本（防呆流程，见下「更新发布」节）
+├── release-preflight.sh  # 发布前远端只读预检（由 deploy.sh 通过 stdin 执行）
 ├── release-health.mjs   # 本机构建身份和业务就绪核验，仅输出筛选后的诊断字段
 ├── verify-release.sh    # 发布后验证（gateway 内存双限断言，随发布自动上传执行）
 ├── host-init.sh         # 主机层优化自检（swap/sysctl/journald/Docker 容器日志轮转/时钟同步，幂等；deploy.sh 每次发布自检，新机初始化单独执行）
@@ -184,7 +185,7 @@ JUHE_AI_RELEASE_VERSION=v1.7.0 bash docker/single-server/deploy.sh all          
 bash docker/single-server/deploy.sh maintenance  # 单独刷新一次性 CLI，详见部署指南 §9.1
 ```
 
-脚本固定执行：**部署配置预检**（先在服务器用生产 Compose 版本执行 `docker compose config -q`，校验 compose.yml/.env 插值与 `extra_hosts` 映射形式；失败即中止，尚未构建、未停容器）→ **前端漏发门禁**（见下）→ **无条件全量重编译**（不信任 `build/bin` 既有产物，防止 shared 模块修复后旧产物上线）→ 上传 → **md5 三点闭环校验**（本地新编译 = 服务器 build/bin = 容器内运行二进制）→ **部署配置同步**（compose.yml / Caddyfile / Dockerfile.runtime 与远端逐文件 md5 比对，漂移即自动 tar 上传并复核——远端 compose 资源契约不再依赖人工记忆补传）→ **迁移前置核验**（只读核验 `maintenance upgrade --dry-run`（新版 maintenance 镜像，设计 §11.3）：升级门禁未就绪（库落后/升级中断/需手工步骤）一律 blocked/3 立即中止并指引 `./deploy.sh upgrade`；maintenance 单独发布与 **`upgrade` 模式**除外——前者维护窗口先更镜像、后迁移，后者的唯一工作场景就是库落后，dry-run blocked 属预期，硬核验会让 upgrade 模式入口自死锁）→ `docker compose build` + `up -d`（maintenance 为一次性 CLI 只重建镜像不 up，`up -d` 会等其入口退出而挂起）→ 逐容器核对 healthy、构建身份与业务就绪 → 公网健康检查 → **发布后验证**（`verify-release.sh`，见下；含 gateway GOMEMLIMIT/mem_limit 内存限制断言）。任一环节失败立即退出并给出回滚提示——服务器侧 `docker compose build`/`up -d` 失败同样使发布立即中止（远端命令显式 pipefail，构建失败不会继续用旧镜像滚动更新）。**all 含 maintenance**：schema/seed 变更必须随发版落地——否则发布后 `--ensure-schema` 用旧清单"幂等成功"却漏建新表；ensure 后应核对 `StatementCount` 与本地清单期望一致。
+脚本固定执行：**GNU Bash 4+ 运行时门禁和远端只读 preflight**（`release-preflight.sh` 检查 Docker/Compose、内存至少 1536 MiB、磁盘至少 2048 MiB、WAL 使用量低于 `max_wal_size` 的 80%、backup 目录可写和 schema revision 可读；`maintenance` 单独发布跳过 WAL/schema）→ **部署配置预检**（先在服务器用生产 Compose 版本执行 `docker compose config -q`，校验 compose.yml/.env 插值与 `extra_hosts` 映射形式；失败即中止，尚未构建、未停容器）→ **前端漏发门禁**（见下）→ **无条件全量重编译**（不信任 `build/bin` 既有产物，防止 shared 模块修复后旧产物上线）→ 上传 → **md5 三点闭环校验**（本地新编译 = 服务器 build/bin = 容器内运行二进制）→ **部署配置同步**（compose.yml / Caddyfile / Dockerfile.runtime 与远端逐文件 md5 比对，漂移即自动 tar 上传并复核——远端 compose 资源契约不再依赖人工记忆补传）→ **迁移前置核验**（只读核验 `maintenance upgrade --dry-run`（新版 maintenance 镜像，设计 §11.3）：升级门禁未就绪（库落后/升级中断/需手工步骤）一律 blocked/3 立即中止并指引 `./deploy.sh upgrade`；maintenance 单独发布与 **`upgrade` 模式**除外——前者维护窗口先更镜像、后迁移，后者的唯一工作场景就是库落后，dry-run blocked 属预期，硬核验会让 upgrade 模式入口自死锁）→ `docker compose build` + `up -d`（maintenance 为一次性 CLI 只重建镜像不 up，`up -d` 会等其入口退出而挂起）→ 逐容器核对 healthy、构建身份与业务就绪 → 公网健康检查 → **发布后验证**（`verify-release.sh`，见下；含 gateway GOMEMLIMIT/mem_limit 内存限制断言）。任一环节失败立即退出并给出回滚提示——服务器侧 `docker compose build`/`up -d` 失败同样使发布立即中止（远端命令显式 pipefail，构建失败不会继续用旧镜像滚动更新）。每次预检通过后将阶段状态原子写入 `/opt/juhe-ai/.deploy-state/release-state.json`，中断时以其中的 `next_command` 或 `recovery_command` 恢复，不猜测步骤。**all 含 maintenance**：schema/seed 变更必须随发版落地——否则发布后 `--ensure-schema` 用旧清单"幂等成功"却漏建新表；ensure 后应核对 `StatementCount` 与本地清单期望一致。
 
 **发布就绪验收**使用构建机的 Node.js 和 GNU `timeout`（Git Bash 或 Linux），经 SSH 在服务器上用 `curl` 访问宿主回环。无需在服务器安装 Node.js 或 jq。Compose 探针和流量切换逻辑保持原样。`all`、`upgrade` 检查 gateway 和 jobs，获准的单服务发布只核对该服务。原有公网检查与 `verify-release.sh` 的 gateway 内存检查仍然执行。
 

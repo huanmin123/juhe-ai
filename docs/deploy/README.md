@@ -7,6 +7,8 @@
 | 内容 | 入口 |
 | --- | --- |
 | **从零部署主流程** | [部署指南](部署指南.md)：拓扑、前置条件、首次部署、验证、升级与回滚、安全清单；按顺序执行即可 |
+| 发布前预检与恢复状态 | [发布前预检与可恢复发布状态机设计](发布前预检与可恢复发布状态机设计.md)：P0-03 的 GNU Bash、Docker/Compose、资源、WAL、备份目录、schema 和阶段状态契约 |
+| Redis/PG 故障演练与 readiness | [Redis-PG故障演练与readiness验收设计](Redis-PG故障演练与readiness验收设计.md)：P0-04 的隔离注入矩阵、指标字段、恢复边界和阶段门 |
 | 主机初始化 | [host/README.md](host/README.md)：服务器规格、Docker 安装、防火墙、`host-init.sh`、目录属主 |
 | 配置参考 | [config/README.md](config/README.md)：`.env` 全量语义与模板、Redis Cluster 部署/迁移/影响、Caddyfile、权限 |
 | Nginx 入口 | [nginx/README.md](nginx/README.md)：替代内置 Caddy 的完整安装、TLS、SSE/WebSocket、超时、真实 IP、排障与回退 |

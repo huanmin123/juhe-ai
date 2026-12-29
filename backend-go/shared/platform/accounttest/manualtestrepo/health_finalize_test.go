@@ -34,18 +34,24 @@ func TestFinalizeHealthVerificationAtomicPG(t *testing.T) {
 		}
 		return *task
 	}
-	check := func(id, wantStatus, wantMarker string, wantFact bool) {
+	check := func(id, wantStatus, wantMarker string, wantFact bool) string {
 		t.Helper()
-		var status, marker string
+		var status, marker, resultJSON string
 		var fact bool
 		err := db.QueryRowContext(ctx, `SELECT status, COALESCE(health_writeback, ''),
+			COALESCE(result_json, ''),
 			EXISTS (SELECT 1 FROM juhe_business.test_health WHERE task_id = $1)
-			FROM juhe_business.account_test_tasks WHERE id = $1 AND result_json IS NULL`, id).Scan(&status, &marker, &fact)
+			FROM juhe_business.account_test_tasks WHERE id = $1`, id).Scan(&status, &marker, &resultJSON, &fact)
 		if err != nil || status != wantStatus || marker != wantMarker || fact != wantFact {
-			t.Fatalf("%s: status=%s marker=%s fact=%t error=%v", id, status, marker, fact, err)
+			t.Fatalf("%s: status=%s marker=%s result=%s fact=%t error=%v", id, status, marker, resultJSON, fact, err)
 		}
+		return resultJSON
 	}
-	success := accounttest.ManualTestTaskExecutorResult{Success: true, HealthObserved: true, ResultJSON: "must be discarded"}
+	success := accounttest.ManualTestTaskExecutorResult{
+		Success:      true,
+		HealthObserved: true,
+		ResultJSON:   `{"accountId":"acc-1","message":"通过","traceId":"trace-health","statusCode":200,"durationMs":12}`,
+	}
 	var committed []string
 	repo.verificationCommitted = func(ctx context.Context, next accounttest.HealthVerificationTransition) {
 		committed = append(committed, next.TaskID)
@@ -88,7 +94,9 @@ func TestFinalizeHealthVerificationAtomicPG(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	check(task.ID, "success", "applied", true)
+	if got := check(task.ID, "success", "applied", true); got == "" {
+		t.Fatal("成功健康任务必须保留安全诊断结果")
+	}
 
 	task = claim("rollback")
 	injected := errors.New("writeback failed")
@@ -114,7 +122,9 @@ func TestFinalizeHealthVerificationAtomicPG(t *testing.T) {
 	if err := repo.FinalizeHealthVerification(ctx, task, success, testHealthWriter(write)); err != nil {
 		t.Fatal(err)
 	}
-	check(task.ID, "canceled", "skipped_canceled", false)
+	if got := check(task.ID, "canceled", "skipped_canceled", false); got != "" {
+		t.Fatalf("取消健康任务不得保留诊断结果: %s", got)
+	}
 
 	task = claim("reclaimed")
 	if _, err := db.ExecContext(ctx, `UPDATE juhe_business.account_test_tasks SET started_at = started_at + interval '1 second' WHERE id = $1`, task.ID); err != nil {

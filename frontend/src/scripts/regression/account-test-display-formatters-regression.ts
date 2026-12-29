@@ -55,6 +55,18 @@ assertLineIncludes(successLines, 'traceId：trace_test_display', '成功输出�
 assertLineIncludes(successLines, '实际请求形态：Chat Completions (Streaming)', '成功输出应展示实际请求形态')
 assertLineIncludes(successLines, 'pong', '成功输出应展示返回内容')
 assertLineIncludes(successLines, '✓ 测试完成！  总耗时：1.2s，首 token：0.32s', '成功输出应展示总耗时和首 token')
+const healthVerificationLines = accountTestSingleOutputLines({
+  account: apiKeyAccount,
+  testEndpointMode: 'account_default',
+  selectedEndpointModeText: 'Chat Completions (Streaming)',
+  model: 'gpt-5.1',
+  providerLabel: () => 'OpenAI',
+  result: successResult,
+  running: false
+})
+if (JSON.stringify(healthVerificationLines) !== JSON.stringify(successLines)) {
+  throw new Error('模型明细验证必须复用账户测试的成功展示输出')
+}
 const mappedResult = resultFixture(apiKeyAccount, {
   success: false,
   statusCode: 400,
@@ -142,6 +154,10 @@ assertLineIncludes(imageRunningLines, '本次诊断最长等待 120s（最长保
 assertLineIncludes(imageRunningLines, '图像生成测试中：本次诊断最长等待 120s', '图片测试运行中必须明确等待真实生图')
 
 const displayFormattersSource = readFileSync(fileURLToPath(new URL('../../views/accounts/accountTestDisplayFormatters.ts', import.meta.url)), 'utf8')
+const accountTestModalSource = readFileSync(fileURLToPath(new URL('../../views/accounts/AccountTestModal.vue', import.meta.url)), 'utf8')
+if (!/if \(props\.verification\)[\s\S]*?accountTestSingleOutputLines\(/.test(accountTestModalSource)) {
+  throw new Error('模型明细验证必须调用与账户测试相同的 accountTestSingleOutputLines formatter')
+}
 if (displayFormattersSource.includes('const diagnosticAttemptTimeoutsMs') || displayFormattersSource.includes('const imageDiagnosticTimeoutsMs') || displayFormattersSource.includes('const imageDiagnosticAttemptTimeoutsMs')) {
   throw new Error('accountTestDisplayFormatters 不得重复定义私有超时常量，必须从 accountTestTaskHelpers 单源导入')
 }

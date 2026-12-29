@@ -446,8 +446,21 @@ func TestExecutorSavedAccountMappingRewrite(t *testing.T) {
 		return func(obs *accountquality.ProbeObservation) { released = obs != nil && obs.Evidence.UpstreamCompleted }, nil
 	}
 	result, err = executor.Execute(context.Background(), task, nil)
-	if err != nil || !result.Success || !result.HealthObserved || !released || seenModel != "gpt-target" || result.ResultJSON != "" {
+	if err != nil || !result.Success || !result.HealthObserved || !released || seenModel != "gpt-target" || result.ResultJSON == "" {
 		t.Fatalf("verification should call mapped model and release slot: %+v err=%v model=%s released=%v", result, err, seenModel, released)
+	}
+	var safeEnvelope map[string]any
+	if err := json.Unmarshal([]byte(result.ResultJSON), &safeEnvelope); err != nil {
+		t.Fatalf("health verification result must be JSON: %v", err)
+	}
+	if safeEnvelope["traceId"] == nil || safeEnvelope["durationMs"] == nil || safeEnvelope["firstTokenMs"] != nil {
+		t.Fatalf("health verification safe diagnostics missing or unexpected: %v", safeEnvelope)
+	}
+	if _, ok := safeEnvelope["responseText"]; ok {
+		t.Fatalf("health verification must not persist responseText: %v", safeEnvelope)
+	}
+	if _, ok := safeEnvelope["responseHeaders"]; ok {
+		t.Fatalf("health verification must not persist responseHeaders: %v", safeEnvelope)
 	}
 }
 

@@ -33,7 +33,7 @@ import { failedAccountTestResult } from './accountTestFlow'
 import { waitForAccountTestResult } from './accountTestTaskPolling'
 import { cancelAccountTestTask, fetchAccountTestTask } from './accountTestSessionClient'
 import { accountOperationScopeParams, type AccountScopeParams } from './accountOperationScope'
-import { verificationResultMessage, type ModelHealthRow, type ModelHealthSummary } from './accountModelHealth'
+import { healthVerificationResult, verificationResultMessage, type ModelHealthRow, type ModelHealthSummary } from './accountModelHealth'
 import { verificationBlockedReason } from './mockModelRecovery'
 import { chatTestMock } from './accountChatDraftTest'
 import { modelVerificationTargets, verifyMockModel } from './mockModelVerification'
@@ -202,7 +202,7 @@ async function verifyRealModel(protocol: string, selectedMode: AccountSupportedE
 function healthTaskResult(task: AccountTestTask, selectedMode: AccountSupportedEndpointMode): AccountTestResult {
   const health = task.health
   const success = health?.outcome === 'success'
-  return {
+  return healthVerificationResult(task, {
     accountId: props.account.id,
     accountName: props.account.name,
     providerCode: props.account.driverCode,
@@ -212,7 +212,7 @@ function healthTaskResult(task: AccountTestTask, selectedMode: AccountSupportedE
     model: props.item.model,
     testEndpointMode: selectedMode,
     durationMs: runObservedRunningAtMs === undefined ? undefined : Math.max(0, Date.now() - runObservedRunningAtMs)
-  }
+  })
 }
 
 function managementScopeParams(): AccountScopeParams | undefined {

@@ -48,6 +48,14 @@
 #   ./deploy.sh maintenance 只发布 maintenance（不 up，等下次 compose run 生效）
 set -euo pipefail
 
+# 运行时契约：本脚本使用 Bash 数组、关联数组、[[ ]]、正则和 pipefail，
+# BusyBox ash 即使伪装成 bash 也不能执行。这里必须在解析后续数组前 fail-fast。
+BASH_MAJOR=$(printf '%s' "${BASH_VERSION:-0}" | sed -n 's/^\([0-9][0-9]*\).*/\1/p')
+if [ -z "${BASH_VERSION:-}" ] || [ "${BASH_MAJOR:-0}" -lt 4 ]; then
+  echo "[FAIL] deploy.sh 需要 GNU Bash 4+；当前 shell=${BASH_VERSION:-unknown}。请使用 /bin/bash 或 Git Bash 的 bash.exe，不要用 BusyBox ash 冒充 bash。" >&2
+  exit 64
+fi
+
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 # 目标服务器属实例事实，不入库（BUG-0225）：优先环境变量 JUHE_AI_DEPLOY_SERVER，
@@ -66,6 +74,64 @@ SERVER_DIR=/opt/juhe-ai
 SSH="ssh -i $REPO_ROOT/.local/project-resources/prod/assets/ssh/juhe_ai_cn103_ed25519 -o BatchMode=yes -o ConnectTimeout=15"
 HEALTH_URL=https://aijh.huanmin.top/__aisys__/health
 
+# P0-03：阶段状态只写入远端 .deploy-state/release-state.json，不写入凭据。
+# 预检通过前不启用状态写入，避免失败的前置检查留下半发布状态。
+STATE_FILE="$SERVER_DIR/.deploy-state/release-state.json"
+STATE_RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+STATE_ENABLED=0
+CURRENT_PHASE=preflight
+STATE_NEXT_PHASE=""
+STATE_NEXT_COMMAND=""
+STATE_RECOVERY_COMMAND=""
+STATE_COMPLETED_PHASES=()
+
+json_escape() {
+  printf '%s' "${1:-}" | sed 's/\\/\\\\/g; s/"/\\"/g; s/[[:cntrl:]]/ /g'
+}
+
+write_release_state() {
+  [ "$STATE_ENABLED" -eq 1 ] || return 0
+  local status=$1 phase=$2 next_phase=$3 next_command=$4 recovery=$5 completed now payload
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  completed=$(IFS=,; printf '%s' "${STATE_COMPLETED_PHASES[*]}" | sed 's/[^,]*/"&"/g')
+  payload=$(printf '{"run_id":"%s","target":"%s","build_version":"%s","commit":"%s","current_phase":"%s","status":"%s","completed_phases":[%s],"next_phase":"%s","next_command":"%s","recovery_command":"%s","updated_at":"%s"}' \
+    "$(json_escape "$STATE_RUN_ID")" "$(json_escape "$TARGET")" "$(json_escape "${BUILD_VERSION:-unknown}")" \
+    "$(json_escape "${COMMIT:-unknown}")" "$(json_escape "$phase")" "$(json_escape "$status")" \
+    "$completed" "$(json_escape "$next_phase")" "$(json_escape "$next_command")" "$(json_escape "$recovery")" "$now")
+  if ! printf '%s\n' "$payload" | $SSH "$SERVER" "set -e; mkdir -p '$SERVER_DIR/.deploy-state'; tmp='$SERVER_DIR/.deploy-state/.release-state.json.tmp.$STATE_RUN_ID'; cat > \"\$tmp\"; mv \"\$tmp\" '$STATE_FILE'"; then
+    echo "[WARN] 无法写入发布阶段状态文件 $STATE_FILE，保留原始发布错误继续返回。" >&2
+    return 1
+  fi
+}
+
+state_start() {
+  CURRENT_PHASE=$1
+  STATE_NEXT_PHASE=$2
+  STATE_NEXT_COMMAND=$3
+  STATE_RECOVERY_COMMAND=$4
+  write_release_state running "$CURRENT_PHASE" "$STATE_NEXT_PHASE" "$STATE_NEXT_COMMAND" "$STATE_RECOVERY_COMMAND" || true
+}
+
+state_complete() {
+  local phase=$1
+  local item
+  CURRENT_PHASE=$phase
+  for item in "${STATE_COMPLETED_PHASES[@]}"; do
+    [ "$item" = "$phase" ] && return 0
+  done
+  STATE_COMPLETED_PHASES+=("$phase")
+  write_release_state running "$CURRENT_PHASE" "$STATE_NEXT_PHASE" "$STATE_NEXT_COMMAND" "$STATE_RECOVERY_COMMAND" || true
+}
+
+state_failure_trap() {
+  local rc=$?
+  if [ "$STATE_ENABLED" -eq 1 ] && [ "$rc" -ne 0 ]; then
+    write_release_state failed "$CURRENT_PHASE" "$STATE_NEXT_PHASE" "$STATE_NEXT_COMMAND" "$STATE_RECOVERY_COMMAND" || true
+  fi
+  exit "$rc"
+}
+trap state_failure_trap EXIT
+
 TARGET="${1:-all}"
 # upgrade 模式（升级兼容与迁移账本设计 §11.3）：build → 停写 → 定向备份/全量确认 →
 # maintenance upgrade → 拉起；区别于 all 的「build 后直接滚动更新」。
@@ -78,6 +144,15 @@ case "$TARGET" in
   upgrade) TARGETS=(gateway jobs maintenance); UPGRADE_MODE=1 ;;
   gateway|jobs|maintenance) TARGETS=("$TARGET") ;;
   *) echo "用法: $0 [all|upgrade|gateway|jobs|maintenance]" >&2; exit 1 ;;
+esac
+
+DEPLOY_RETRY_COMMAND="bash docker/single-server/deploy.sh $TARGET"
+case "$TARGET" in
+  all|upgrade) DEFAULT_RECOVERY_COMMAND="cd $SERVER_DIR && docker compose up -d gateway jobs" ;;
+  gateway|jobs) DEFAULT_RECOVERY_COMMAND="cd $SERVER_DIR && docker compose up -d $TARGET" ;;
+  maintenance)
+    DEFAULT_RECOVERY_COMMAND="cd $SERVER_DIR && docker compose --profile tool run --rm --no-deps maintenance --help"
+    ;;
 esac
 
 cd "$REPO_ROOT"
@@ -93,6 +168,24 @@ if [ "$TARGET" != maintenance ]; then
     exit 1
   fi
 fi
+
+# ---------------------------------------------------------------------------
+# P0-03 发布前只读预检：必须在 host-init、构建、上传和停写之前完成。
+# maintenance 目标仍执行 shell/Docker/Compose/内存/磁盘/backup 检查，
+# WAL/schema 由 release-preflight.sh 标记为 skip，因为该目标不启动常驻服务。
+# ---------------------------------------------------------------------------
+echo "== [0/6] 发布前只读 preflight =="
+PREFLIGHT_CMD="cd $SERVER_DIR && set -a && . ./.env && set +a && bash -s -- '$SERVER_DIR' '$TARGET' '${SCHEMA_REVISION:-}' '0'"
+if ! $SSH "$SERVER" "$PREFLIGHT_CMD" < "$SCRIPT_DIR/release-preflight.sh"; then
+  echo "[FAIL] 发布前 preflight 未通过；未执行 host-init、构建、上传、停写或服务变更。" >&2
+  exit 1
+fi
+STATE_ENABLED=1
+if ! write_release_state running preflight_passed artifacts_uploaded "$DEPLOY_RETRY_COMMAND" "$DEFAULT_RECOVERY_COMMAND"; then
+  echo "[FAIL] 无法建立发布状态文件，停止后续发布以保留可恢复性。" >&2
+  exit 1
+fi
+state_complete preflight_passed
 
 # ---------------------------------------------------------------------------
 # 主机层优化自检（BUG-0313，2026-10-14 起，幂等；2026-12-19 增两项）：swap 兜底 /
@@ -197,6 +290,7 @@ if [[ " ${TARGETS[*]} " == *" gateway "* ]]; then
   fi
 fi
 
+state_start artifacts_uploaded artifacts_uploaded "$DEPLOY_RETRY_COMMAND" "$DEFAULT_RECOVERY_COMMAND"
 echo "== [1/6] 全量重编译（linux/amd64，不信任既有产物）=="
 # 构建身份（升级兼容与迁移账本设计 §6.2、D-053）：发布版本由操作者在发布时
 # 显式给参（JUHE_AI_RELEASE_VERSION=v<主>.<次>.<补>），脚本据此打本地 tag 并注入
@@ -358,6 +452,7 @@ if [ ${#CONFIG_DRIFTED[@]} -gt 0 ]; then
 else
   echo "  compose.yml / Caddyfile / Dockerfile.runtime 远端副本与本地一致"
 fi
+state_complete artifacts_uploaded
 
 # ---------------------------------------------------------------------------
 # 迁移前置核验（2026-10-14 起，只读零写入）：新版 gateway/jobs 启动门禁要求
@@ -595,6 +690,7 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
     fi
   fi
 
+  state_start services_stopped backup_verified "$DEPLOY_RETRY_COMMAND" "cd $SERVER_DIR && docker compose start gateway jobs"
   # pipefail 必须保留：stop 失败时若只看 tail 退出码会假成功，随后仍以
   # --stop-write-confirmed 执行 Destructive 迁移，等于对着运行中的 writer 停写。
   STOP_CMD="set -o pipefail; cd $SERVER_DIR && $REMOTE_COMPOSE_ENV docker compose stop -t 30 gateway jobs 2>&1 | tail -1"
@@ -602,6 +698,7 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
     echo "[FAIL] 服务器侧停写失败，发布中止（未执行升级，gateway/jobs 仍在运行）。" >&2
     exit 1
   fi
+  state_complete services_stopped
 
   # 备份策略（2026-12-07 用户裁决：能不备份就不备份）：日常安全网 = 203 每日
   # 04:10 主动拉取的核心业务备份（7 份轮转），发布窗默认只对本次升级的待销毁
@@ -610,6 +707,7 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
   # 经 pg_restore -l 核验；无现存目标即零备份直接放行。全量整库备份退化为显式
   # 授权通道：JUHE_AI_DEPLOY_FULL_BACKUP=1 时保留原 24h dump 校验/交互确认门。
   # 命令串不得出现单引号（$SSH 以 bash -c '<单引号包裹>' 执行）。
+  state_start backup_verified migration_applied "$DEPLOY_RETRY_COMMAND" "cd $SERVER_DIR && docker compose start gateway jobs"
   echo "== 停写窗口备份策略（能不备份就不备份）=="
   echo "  安全网：203 每日 04:10 核心业务备份（账户/授权/路由/配置纳入，usage/stats 流水排除，7 份轮转）；本次升级默认只做定向最小备份。"
   if [ "${JUHE_AI_DEPLOY_FULL_BACKUP:-0}" = "1" ]; then
@@ -643,8 +741,10 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
       exit 1
     fi
   fi
+  state_complete backup_verified
 
   echo "== 执行 maintenance upgrade（账本编排；失败即中止且不拉起）=="
+  state_start migration_applied services_started "$DEPLOY_RETRY_COMMAND" "$DEPLOY_RETRY_COMMAND"
   UPGRADE_CMD="cd $SERVER_DIR && set -a && . ./.env && set +a && $REMOTE_COMPOSE_ENV docker compose --profile tool run --rm maintenance upgrade --dsn \"\$JUHE_AI_POSTGRES_URL\" --secret \"\$JUHE_AI_SECRET\" --stop-write-confirmed --backup-confirmed"
   if [ -n "$CONNECTOR_MANIFEST_NAME" ]; then
     UPGRADE_CMD="$UPGRADE_CMD --manifest-in \"/app/backend/data/$CONNECTOR_MANIFEST_NAME\""
@@ -674,6 +774,7 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
     echo "[FAIL] 媒体统一价格存量换算失败：gateway/jobs 仍保持停止。修复后重跑 migrate-media-pricing（见 docs/deploy/部署指南.md §9.4 第 5 步随窗幂等命令），成功后再拉起；也可恢复升级前备份重试。" >&2
     exit 1
   fi
+  state_complete migration_applied
 
   echo "== 推进 latest 镜像别名（upgrade 成功即推进，防中断恢复用旧镜像）=="
   # T207 收口批实录（2026-11-13）：upgrade 中途失败（init/索引阻塞等）退出后
@@ -693,13 +794,20 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
     exit 1
   fi
 
+  state_start services_started ready_verified "cd $SERVER_DIR && docker compose up -d gateway jobs" "cd $SERVER_DIR && docker compose start gateway jobs"
   RESUME_CMD="$REMOTE_COMPOSE_ENV docker compose up -d gateway jobs 2>&1 | tail -1"
   if ! $SSH "$SERVER" "bash -c 'cd $SERVER_DIR && set -o pipefail; $RESUME_CMD'"; then
     echo "[FAIL] 升级完成但拉起失败：ssh 到服务器 cd $SERVER_DIR 手动 docker compose up -d gateway jobs。" >&2
     exit 1
   fi
+  state_complete services_started
   echo "== [4/6] 停写窗口升级完成，gateway/jobs 已拉起 =="
 else
+  if [ "$TARGET" = maintenance ]; then
+    state_start artifacts_uploaded ready_verified "$DEPLOY_RETRY_COMMAND" "$DEFAULT_RECOVERY_COMMAND"
+  else
+    state_start services_started ready_verified "cd $SERVER_DIR && docker compose up -d ${UP_TARGETS[*]}" "$DEFAULT_RECOVERY_COMMAND"
+  fi
   if [ ${#UP_TARGETS[@]} -gt 0 ]; then
     REMOTE_CMD="$REMOTE_CMD && docker compose up -d ${UP_TARGETS[*]} 2>&1 | tail -2"
   fi
@@ -707,6 +815,9 @@ else
     echo "[FAIL] 服务器侧 docker compose build/up 失败（上方为 tail 摘要），发布已中止，未继续后续步骤。" >&2
     echo "       完整错误：ssh 到服务器 cd $SERVER_DIR 后手动执行对应 compose 命令查看。" >&2
     exit 1
+  fi
+  if [ "$TARGET" != maintenance ]; then
+    state_complete services_started
   fi
 fi
 
@@ -721,6 +832,13 @@ if [ "$TARGET" = "maintenance" ]; then
   fi
   echo "== [6/6] maintenance 镜像更新并校验完成；回填完成、恢复 gateway/jobs 后执行运行验证 =="
   tag_latest_image_aliases "${TARGETS[@]}"
+  state_start ready_verified completed "$DEFAULT_RECOVERY_COMMAND" "$DEFAULT_RECOVERY_COMMAND"
+  state_complete ready_verified
+  CURRENT_PHASE=completed
+  STATE_NEXT_PHASE=""
+  STATE_NEXT_COMMAND=""
+  STATE_RECOVERY_COMMAND=""
+  write_release_state completed completed "" "" "" || true
   exit 0
 fi
 
@@ -760,6 +878,7 @@ wait_release_ready() {
   return 1
 }
 
+state_start ready_verified completed "cd $SERVER_DIR && bash verify-release.sh" "$DEFAULT_RECOVERY_COMMAND"
 echo "== [5/6] 容器健康、构建身份、业务就绪与运行二进制校验 =="
 for p in "${UP_TARGETS[@]}"; do
   if ! wait_release_ready "$p"; then
@@ -804,6 +923,12 @@ if ! $SSH "$SERVER" "cd $SERVER_DIR && bash verify-release.sh"; then
 fi
 
 tag_latest_image_aliases "${TARGETS[@]}"
+
+state_complete ready_verified
+CURRENT_PHASE=completed
+STATE_NEXT_COMMAND=""
+STATE_RECOVERY_COMMAND=""
+write_release_state completed completed "" "" "" || true
 
 echo "== 发布完成：${TARGETS[*]}，公网健康 $CODE，发布后验证通过 =="
 echo "提示：存量库上的 maintenance --ensure-schema / seed 必须在停写窗口内、拉起前执行（deploy.sh upgrade 已按此顺序内置账本 upgrade）；发布后勿在写者运行时补跑，漂移核验用只读 maintenance upgrade --dry-run 或 /health schemaRevision。含删列等破坏性收敛的 ensure 步骤同样只在停写窗内执行——窗口纪律见 docs/deploy/部署指南.md §9.2。"
