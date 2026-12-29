@@ -653,15 +653,15 @@ LEFT JOIN LATERAL (
 WHERE a.deleted_at IS NULL
   AND COALESCE(hc.connection_preset_code, source_hc.connection_preset_code) IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'anthropic_openai_v1', 'glm_general_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'moonshot_openai_v1', 'moonshot_anthropic_v1', 'volcengine_ark', 'volcengine_anthropic_v1', 'qwen_dashscope', 'qwen_anthropic_v1', 'minimax_openai_v1', 'minimax_anthropic_v1', 'generic_openai_v1', 'generic_anthropic_v1', 'generic_gemini_v1beta')
   AND (CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_endpoint_mode ELSE source.health_check_endpoint_mode END) IN ('chat_json', 'chat_sse', 'responses_json', 'responses_sse', 'messages_json', 'messages_sse', 'generate_content_json', 'generate_content_sse', 'interactions_json', 'interactions_sse')
-  AND a.status IN ('active', 'pending_test', 'temporary_unavailable', 'rate_limited')
+  -- J1 is the legacy account-level activation/recovery lane. Normal active
+  -- chat accounts are observed per model path by gateway and must not be
+  -- reclassified through the hidden health-check model.
+  AND a.status IN ('pending_test', 'temporary_unavailable', 'rate_limited')
   -- Background auto-probe master switch (设计 §3 候选筛选): instance rows take
   -- the source account's value, so flipping the source hides both rows.
   AND (CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.background_probe_enabled ELSE COALESCE(source.background_probe_enabled, 1) END) = 1
-  -- Cooldown recovery is the path that restores a temporarily unavailable
-  -- account. Recovery statuses bypass the schedulable bit so a stale
-  -- scheduling value cannot permanently hide an otherwise due candidate;
-  -- only active rows must carry schedulable=1.
-  AND (a.status IN ('pending_test', 'temporary_unavailable', 'rate_limited') OR a.schedulable = 1)
+  -- Activation and recovery statuses bypass the schedulable bit so a stale
+  -- scheduling value cannot permanently hide an otherwise due legacy J1 candidate.
   -- 时间计划闸门（时间计划闸门与账户状态解耦设计 §5.3）：时段外不投递真实
   -- 上游请求，避免白跑与无意义计数；同一账户的闸门由排程同步维护。
   AND (a.availability_schedule_gate IS NULL OR a.availability_schedule_gate = 1)

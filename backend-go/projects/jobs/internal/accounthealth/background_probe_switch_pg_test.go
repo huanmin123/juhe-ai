@@ -51,7 +51,7 @@ func w2bSeedInstanceChain(t *testing.T, db *sql.DB, team, sourceID, authID, inst
 	) VALUES ($2, 'account', $3, 'sys_admin', 'sys_admin', 'health_check', 'active',
 		'direct', $1, $4, 'w2b', $4, $4)
 	ON CONFLICT (id) DO NOTHING`, team, authID, sourceID, w2bFixtureNow)
-	w9hSeedBusinessAccount(t, db, instanceID, "deepseek", "profile_deepseek_openai_v1", "api_key", "active", "chat_json",
+	w9hSeedBusinessAccount(t, db, instanceID, "deepseek", "profile_deepseek_openai_v1", "api_key", "pending_test", "chat_json",
 		sql.NullString{String: sourceID, Valid: true}, sql.NullString{String: authID, Valid: true})
 	w9hMustExec(t, db, `UPDATE juhe_business.group_accounts SET account_authorization_id = $2 WHERE account_id = $1`, instanceID, authID)
 }
@@ -61,8 +61,10 @@ func w2bSeedInstanceChain(t *testing.T, db *sql.DB, team, sourceID, authID, inst
 func TestW2BackgroundProbeCandidateFilterPG(t *testing.T) {
 	db, _ := w9hOpenKitDB(t)
 	ctx := context.Background()
-	w9hSeedBusinessAccount(t, db, "w2b-on", "deepseek", "profile_deepseek_openai_v1", "api_key", "active", "chat_json", sql.NullString{}, sql.NullString{})
-	w9hSeedBusinessAccount(t, db, "w2b-off", "deepseek", "profile_deepseek_openai_v1", "api_key", "active", "chat_json", sql.NullString{}, sql.NullString{})
+	// J1 candidate fixtures use the legacy activation state. Active accounts are
+	// now covered by model-path health and intentionally excluded from this lane.
+	w9hSeedBusinessAccount(t, db, "w2b-on", "deepseek", "profile_deepseek_openai_v1", "api_key", "pending_test", "chat_json", sql.NullString{}, sql.NullString{})
+	w9hSeedBusinessAccount(t, db, "w2b-off", "deepseek", "profile_deepseek_openai_v1", "api_key", "pending_test", "chat_json", sql.NullString{}, sql.NullString{})
 	w2bSetProbeSwitch(t, db, "w2b-off", false)
 	w2bSeedInstanceChain(t, db, "w2b-team", "w2b-src", "w2b-auth", "w2b-inst")
 	w2bSetProbeSwitch(t, db, "w2b-src", false)

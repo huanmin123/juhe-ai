@@ -167,7 +167,7 @@ func TestW16fReaderPGScanQuotaArms(t *testing.T) {
 	// limits_json/配额花费，非法值与耗尽语义不复存在。）
 
 	// (f) LoadAccount 遇坏候选 → 隔离结果转错误。
-	w9hSeedBusinessAccount(t, db, "w16f-bad", "deepseek", "profile_deepseek_openai_v1", "api_key", "active", "chat_json", sql.NullString{}, sql.NullString{})
+	w9hSeedBusinessAccount(t, db, "w16f-bad", "deepseek", "profile_deepseek_openai_v1", "api_key", "pending_test", "chat_json", sql.NullString{}, sql.NullString{})
 	w9hMustExec(t, db, `UPDATE juhe_business.accounts SET credentials_encrypted = 'w16f-not-an-envelope' WHERE id = 'w16f-bad'`)
 	if _, err := reader.LoadAccount(context.Background(), "w16f-bad"); err == nil || !strings.Contains(err.Error(), "候选构造失败") {
 		t.Fatalf("LoadAccount 坏候选必须报错: %v", err)

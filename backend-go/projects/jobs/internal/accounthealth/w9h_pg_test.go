@@ -502,7 +502,9 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 	}
 
 	// (a) simple due api_key account bound to a proxy pool (租约成员给代理信封).
-	w9hSeedBusinessAccount(t, db, "w9h-din-1", "deepseek", "profile_deepseek_openai_v1", "api_key", "active", "chat_json", sql.NullString{}, sql.NullString{})
+	// J1 direct-input fixtures use the legacy activation state. Normal active
+	// accounts are intentionally covered by model-path health instead.
+	w9hSeedBusinessAccount(t, db, "w9h-din-1", "deepseek", "profile_deepseek_openai_v1", "api_key", "pending_test", "chat_json", sql.NullString{}, sql.NullString{})
 	directInputPoolSeedProxyPool(t, db, "w9h-pool-1", "w9h-proxy-1", true, true, "w9h-din-1")
 	w9hMustExec(t, db, `UPDATE juhe_business.accounts SET proxy_pool_id = 'w9h-pool-1' WHERE id = 'w9h-din-1'`)
 
@@ -515,12 +517,12 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 		effective_source_type, activated_at, created_by, created_at, updated_at
 	) VALUES ('w9h-auth-1', 'account', 'w9h-din-src', 'sys_admin', 'sys_admin', 'health_check', 'active',
 		'direct', $1, 'w9h', $2, $3)`, w9hFixtureNow, w9hFixtureNow, w9hFixtureNow)
-	w9hSeedBusinessAccount(t, db, "w9h-din-2", "gpt", "profile_gpt_openai_v1", "api_key", "active", "responses_json", sql.NullString{String: "w9h-din-src", Valid: true}, sql.NullString{String: "w9h-auth-1", Valid: true})
+	w9hSeedBusinessAccount(t, db, "w9h-din-2", "gpt", "profile_gpt_openai_v1", "api_key", "pending_test", "responses_json", sql.NullString{String: "w9h-din-src", Valid: true}, sql.NullString{String: "w9h-auth-1", Valid: true})
 
 	w9hMustExec(t, db, `UPDATE juhe_business.group_accounts SET account_authorization_id = 'w9h-auth-1' WHERE account_id = 'w9h-din-2'`)
 
 	// (c) malformed candidate: undecryptable credentials isolate as a failure.
-	w9hSeedBusinessAccount(t, db, "w9h-din-bad", "deepseek", "profile_deepseek_openai_v1", "api_key", "active", "chat_json", sql.NullString{}, sql.NullString{})
+	w9hSeedBusinessAccount(t, db, "w9h-din-bad", "deepseek", "profile_deepseek_openai_v1", "api_key", "pending_test", "chat_json", sql.NullString{}, sql.NullString{})
 	w9hMustExec(t, db, `UPDATE juhe_business.accounts SET credentials_encrypted = 'not-an-envelope' WHERE id = 'w9h-din-bad'`)
 
 	reader, err := NewPostgresDirectInputReader(db, "w9h-credential-secret", time.Hour, func() time.Time {

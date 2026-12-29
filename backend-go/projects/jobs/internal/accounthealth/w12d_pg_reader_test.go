@@ -57,7 +57,7 @@ func w12dSeedAPIKeyAccount(t *testing.T, db *sql.DB, secret, id, provider, profi
 		health_check_supported_model_id, health_check_endpoint_mode,
 		created_at, updated_at, config_revision, dispatch_revision
 	) VALUES (
-		$1, 'sys_admin', $2, $3, 		$4, 'api_key', 'chat_completions', 'active', $5, 'w12d-fp', 'w12d-mask',
+		$1, 'sys_admin', $2, $3, 		$4, 'api_key', 'chat_completions', 'pending_test', $5, 'w12d-fp', 'w12d-mask',
 		1, 0, 0, 0, 0,
 		'w12d-sm-' || $1, 'chat_json',
 		$6, $6, 5, 7

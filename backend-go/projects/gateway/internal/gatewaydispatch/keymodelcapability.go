@@ -51,6 +51,7 @@ func ResolveGatewayKeyModelAttemptCapability(req *gatewaypreauth.GatewayRequest,
 		AuthorizationID:         authorizationID,
 		Capability:              *capability,
 		IsMainProbe:             gatewayKeyModelRouteMatchesMainProbe(account, model, family, stream, *capability),
+		DisableLegacyJ1:         strings.EqualFold(strings.TrimSpace(account.Status), "active"),
 	}
 }
 
@@ -59,6 +60,12 @@ func ResolveGatewayKeyModelAttemptCapability(req *gatewaypreauth.GatewayRequest,
 // health-check (main probe) route on model + family + stream and the resolved
 // capability reproduces itself.
 func gatewayKeyModelRouteMatchesMainProbe(account AccountCandidate, requestedModel string, family string, stream bool, capability gatewayaccounteffects.CapabilityKey) bool {
+	// 活跃对话账户的健康来源已经收口到 account_model_health_states 的真实
+	// 模型路径。保留 health_check_* 仅用于 pending_test 与旧恢复态，避免
+	// 一个兼容字段把 active 多模型账户重新降级成整号 J1 判定。
+	if strings.EqualFold(strings.TrimSpace(account.Status), "active") {
+		return false
+	}
 	if requestedModel != strings.TrimSpace(account.HealthCheckModel) {
 		return false
 	}

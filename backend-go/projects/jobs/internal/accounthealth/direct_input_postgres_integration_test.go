@@ -101,20 +101,29 @@ func TestPostgresDirectInputReaderSmoke(t *testing.T) {
 	if wantActiveAccountID == "" {
 		return
 	}
-	// When these fixture IDs are supplied, the isolated PostgreSQL fixture must
-	// include pending, active and cooldown candidates in a single bounded page.
-	// This exercises the actual window-function order, instead of inferring
-	// fairness from the SQL text or an in-memory slot helper.
+	// The active fixture is intentionally retained to prove that normal active
+	// accounts no longer enter the legacy J1 lane, while pending and cooldown
+	// rows remain ordered and probeable.
 	fairInputs, err := reader.LoadDue(context, 3)
 	if err != nil {
 		t.Fatalf("load fair-order direct input candidates: %v", err)
 	}
 	ownerIndex, activeIndex, cooldownIndex := directInputIndex(fairInputs, wantAccountID), directInputIndex(fairInputs, wantActiveAccountID), directInputIndex(fairInputs, wantCooldownAccountID)
-	if ownerIndex < 0 || activeIndex < 0 || cooldownIndex < 0 {
-		t.Fatalf("fair-order fixture IDs must all appear in one bounded page: owner=%d active=%d cooldown=%d inputs=%#v", ownerIndex, activeIndex, cooldownIndex, fairInputs)
+	if ownerIndex < 0 || cooldownIndex < 0 {
+		t.Fatalf("pending and cooldown fixture IDs must appear in one bounded page: owner=%d cooldown=%d active=%d inputs=%#v", ownerIndex, cooldownIndex, activeIndex, fairInputs)
 	}
-	if ownerIndex != 0 || cooldownIndex >= activeIndex {
-		t.Fatalf("pending must lead and first fair non-pending slot must be cooldown: owner=%d cooldown=%d active=%d", ownerIndex, cooldownIndex, activeIndex)
+	if activeIndex >= 0 {
+		t.Fatalf("normal active fixture account %q must be excluded from J1 candidates: %#v", wantActiveAccountID, fairInputs)
+	}
+	if ownerIndex != 0 {
+		t.Fatalf("pending activation must lead the J1 page: owner=%d cooldown=%d", ownerIndex, cooldownIndex)
+	}
+	activeExplicit, err := reader.LoadAccount(context, wantActiveAccountID)
+	if err != nil {
+		t.Fatalf("load active explicit input: %v", err)
+	}
+	if len(activeExplicit) != 0 {
+		t.Fatalf("normal active fixture account %q must be excluded from explicit J1 loads: %#v", wantActiveAccountID, activeExplicit)
 	}
 }
 

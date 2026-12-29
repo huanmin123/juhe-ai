@@ -100,6 +100,13 @@ func TestGatewayKeyModelRouteMatchesMainProbe(t *testing.T) {
 	if !gatewayKeyModelRouteMatchesMainProbe(account, "gpt-probe", gatewayrouting.EndpointFamilyChatCompletions, true, *capability) {
 		t.Fatal("相同路由必须匹配主探针")
 	}
+	// active 对话账户的模型健康以真实模型路径为准，兼容字段不能再触发
+	// account-level J1。
+	active := account
+	active.Status = "active"
+	if gatewayKeyModelRouteMatchesMainProbe(active, "gpt-probe", gatewayrouting.EndpointFamilyChatCompletions, true, *capability) {
+		t.Fatal("active 多模型账户不应由兼容 health_check 字段匹配主探针")
+	}
 	// 模型不同不匹配。
 	if gatewayKeyModelRouteMatchesMainProbe(account, "other", gatewayrouting.EndpointFamilyChatCompletions, true, *capability) {
 		t.Fatal("不同模型不应匹配")
@@ -128,6 +135,18 @@ func TestResolveGatewayKeyModelAttemptCapabilityVariants(t *testing.T) {
 	capability := ResolveGatewayKeyModelAttemptCapability(postReq, account)
 	if capability == nil {
 		t.Fatal("POST 流式请求必须产生能力")
+	}
+	active := account
+	active.Status = "active"
+	activeCapability := ResolveGatewayKeyModelAttemptCapability(postReq, active)
+	if activeCapability == nil || !activeCapability.DisableLegacyJ1 {
+		t.Fatalf("active 账户必须关闭兼容 J1: %#v", activeCapability)
+	}
+	pending := account
+	pending.Status = "pending_test"
+	pendingCapability := ResolveGatewayKeyModelAttemptCapability(postReq, pending)
+	if pendingCapability == nil || pendingCapability.DisableLegacyJ1 {
+		t.Fatalf("pending_test 账户必须保留兼容 J1: %#v", pendingCapability)
 	}
 }
 

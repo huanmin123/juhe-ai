@@ -280,6 +280,57 @@ func TestAttemptBusinessHealthObserverIgnoresUnknown(t *testing.T) {
 	}
 }
 
+func TestAttemptActiveModelFailureDoesNotDispatchLegacyJ1(t *testing.T) {
+	store := newMockKeyModelStore()
+	dispatcher := &recordedDispatcher{}
+	route := GatewayKeyModelCapability{
+		AccountID:       "acc-1",
+		Capability:      testCapability(),
+		DisableLegacyJ1: true,
+	}
+	attempt, _, _ := prepareAttemptForTest(t, store, route, NewGatewayKeyModelFailureBudget())
+	attempt.SetDispatcher(dispatcher)
+	if err := attempt.ReportUpstreamNotComplete(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	if len(store.failures) != 1 || store.j1Claimed {
+		t.Fatalf("active failure state failures=%d j1Claimed=%v", len(store.failures), store.j1Claimed)
+	}
+	store.mu.Unlock()
+	dispatcher.mu.Lock()
+	defer dispatcher.mu.Unlock()
+	if dispatcher.accountID != "" {
+		t.Fatalf("active failure dispatched account health check: %+v", dispatcher)
+	}
+}
+
+func TestAttemptActiveMainProbeFailureFallsBackToPathHealth(t *testing.T) {
+	store := newMockKeyModelStore()
+	dispatcher := &recordedDispatcher{}
+	route := GatewayKeyModelCapability{
+		AccountID:       "acc-1",
+		Capability:      testCapability(),
+		IsMainProbe:     true,
+		DisableLegacyJ1: true,
+	}
+	attempt, _, _ := prepareAttemptForTest(t, store, route, NewGatewayKeyModelFailureBudget())
+	attempt.SetDispatcher(dispatcher)
+	if err := attempt.ReportUpstreamNotComplete(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	if len(store.failures) != 1 || len(store.mainProbeFences) != 0 || store.j1Claimed {
+		t.Fatalf("active main-probe failure must use path health: failures=%d fences=%d j1Claimed=%v", len(store.failures), len(store.mainProbeFences), store.j1Claimed)
+	}
+	store.mu.Unlock()
+	dispatcher.mu.Lock()
+	defer dispatcher.mu.Unlock()
+	if dispatcher.accountID != "" {
+		t.Fatalf("active main-probe failure dispatched account health check: %+v", dispatcher)
+	}
+}
+
 func TestAttemptUpstreamNotCompleteRecordsIntentAndDispatchesJ1(t *testing.T) {
 	store := newMockKeyModelStore()
 	dispatcher := &recordedDispatcher{}

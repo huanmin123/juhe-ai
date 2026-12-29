@@ -58,6 +58,10 @@ type GatewayKeyModelCapability struct {
 	AccountID   string
 	Capability  CapabilityKey
 	IsMainProbe bool
+	// DisableLegacyJ1 prevents the compatibility account-level probe from
+	// being dispatched for active multi-model accounts. Their real business
+	// path is recorded by ModelHealthObserver instead.
+	DisableLegacyJ1 bool
 	// ConfigRevision is the business-account configuration revision captured
 	// for this request. It is kept outside CapabilityKey so the Redis hash
 	// contract stays unchanged while current model-health writeback can fence
@@ -412,7 +416,7 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 	// A real gateway business failure is scoped to the exact model path even
 	// when that path is the legacy health-check model. Only diagnostic or
 	// background probe traffic may arm the account-level main-probe fence.
-	if a.route.IsMainProbe && !a.observeBusinessHealth {
+	if a.route.IsMainProbe && !a.route.DisableLegacyJ1 && !a.observeBusinessHealth {
 		if err := a.store.RecordMainProbeFailure(ctx, a.route.Capability, a.snapshotPermit()); err != nil {
 			a.releaseSafely(ctx, KeyModelOutcomeUnknown)
 			gatewayusage.RecordGatewayKeyModelPermitFailureMetric("main_probe_fence_write_failed")
@@ -457,7 +461,7 @@ func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyMode
 		a.mu.Unlock()
 		return nil
 	}
-	if result.Status == KeyModelMutationApplied && !a.observeBusinessHealth {
+	if result.Status == KeyModelMutationApplied && !a.route.DisableLegacyJ1 && !a.observeBusinessHealth {
 		claimed, claimErr := a.store.ClaimJ1Confirmation(ctx, a.route.Capability.CredentialSourceAccountID, a.route.Capability.DispatchRevision)
 		if claimErr == nil && claimed {
 			a.dispatchHealthCheck(a.route.Capability.CredentialSourceAccountID, "request_failure", nil)

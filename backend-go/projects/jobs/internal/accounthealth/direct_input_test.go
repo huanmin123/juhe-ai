@@ -333,8 +333,11 @@ func TestDirectInputRequiredRelationsStayOutsideJobsSchema(t *testing.T) {
 }
 
 func TestDirectInputCandidatesIncludeResponsesSSE(t *testing.T) {
-	if !strings.Contains(directInputCandidatesSQL, "a.status IN ('pending_test', 'temporary_unavailable', 'rate_limited') OR a.schedulable = 1") {
+	if !strings.Contains(directInputCandidatesSQL, "a.status IN ('pending_test', 'temporary_unavailable', 'rate_limited')") {
 		t.Fatal("due cooldown accounts must remain probeable even when a legacy schedulable bit is false")
+	}
+	if strings.Contains(directInputCandidatesSQL, "a.status IN ('active', 'pending_test', 'temporary_unavailable', 'rate_limited')") {
+		t.Fatal("normal active accounts must not enter the legacy J1 candidate lane")
 	}
 	if !strings.Contains(directInputCandidatesSQL, "'responses_sse'") {
 		t.Fatal("PG direct input 候选查询必须包含 responses_sse")
@@ -388,7 +391,7 @@ func TestDirectInputCandidatesPrioritizeOverdueSchedulesBeforeRecentUpdates(t *t
 		t.Fatalf("PG direct input candidates must prioritize activation before periodic and cooldown checks: %s", directInputCandidatesSQL)
 	}
 	if !strings.Contains(directInputCandidatesSQL, "ROW_NUMBER() OVER") || !strings.Contains(directInputCandidatesSQL, "PARTITION BY CASE WHEN a.status IN ('temporary_unavailable', 'rate_limited') THEN 0 ELSE 1 END") {
-		t.Fatal("active and cooldown candidates must use separate row-number partitions to prevent starvation")
+		t.Fatal("activation and recovery candidates must use separate row-number partitions to prevent starvation")
 	}
 	if !strings.Contains(directInputCandidatesSQL, "THEN a.cooldown_until ELSE a.next_health_check_at END ASC NULLS FIRST") {
 		t.Fatal("cooldown candidates must use cooldown_until as their due-order key")
@@ -402,6 +405,18 @@ func TestDirectInputCandidatesPrioritizeOverdueSchedulesBeforeRecentUpdates(t *t
 	}
 	if !strings.Contains(directInputCandidatesSQL, "OFFSET $5") {
 		t.Fatal("direct input candidate query must support a stable refill offset after quota filtering")
+	}
+}
+
+func TestDirectInputCandidatesKeepJ1ForActivationAndLegacyRecoveryOnly(t *testing.T) {
+	if !strings.Contains(directInputCandidatesSQL, "a.status IN ('pending_test', 'temporary_unavailable', 'rate_limited')") {
+		t.Fatal("J1 must retain pending activation and legacy recovery statuses")
+	}
+	if strings.Contains(directInputCandidatesSQL, "a.status IN ('active', 'pending_test', 'temporary_unavailable', 'rate_limited')") {
+		t.Fatal("active accounts must be observed by model-path health instead of J1")
+	}
+	if !strings.Contains(directInputCandidatesSQL, "-- J1 is the legacy account-level activation/recovery lane") {
+		t.Fatal("the SQL contract must document the active-account boundary")
 	}
 }
 
