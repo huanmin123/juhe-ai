@@ -87,10 +87,22 @@ func TestModelHealthSummaryResolvesMappedUpstreamFact(t *testing.T) {
 	env.seedEntryMapping(t, accountID, "generic_openai_v1", client, "chat_completions", upstream, "chat_completions", 1)
 	env.exec(t, `UPDATE accounts SET connection_driver_code='generic', health_check_connection_id=? WHERE id=?`, "conn-"+accountID+"-generic_openai_v1", accountID)
 	env.exec(t, `UPDATE accounts SET health_check_supported_model_id=? WHERE id=?`, "supmdl-fix-"+accountID+"-"+upstream, accountID)
+	// Mirror the production connection shape so detail resolves both protocol
+	// families while the observed chat paths carry the normal facts.
+	for _, mode := range []string{"responses_json", "responses_sse"} {
+		env.exec(t, `INSERT INTO account_endpoint_modes(connection_id, endpoint_mode) VALUES (?,?) ON CONFLICT DO NOTHING`, "conn-"+accountID+"-generic_openai_v1", mode)
+	}
+	env.exec(t, `INSERT INTO account_entry_mappings(id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled,created_at,updated_at)
+		VALUES ('entmap-fix-'||?||'-responses',?,?,?,?,?,'supmdl-fix-'||?||'-'||?,? ,1,now(),now()) ON CONFLICT DO NOTHING`,
+		accountID, accountID, client, "exact", "responses", "conn-"+accountID+"-generic_openai_v1", accountID, upstream, "responses")
 	env.exec(t, `INSERT INTO account_model_health_states(account_id,client_model,client_endpoint_family,final_upstream_model,upstream_endpoint_mode,
 	config_revision,status,last_outcome,last_checked_at,last_success_at,updated_at)
 		SELECT ?,?,?,?,?,config_revision,'normal','success',now(),now(),now() FROM accounts WHERE id=?`,
 		accountID, client, "chat_completions", upstream, "chat_sse", accountID)
+	env.exec(t, `INSERT INTO account_model_health_states(account_id,client_model,client_endpoint_family,final_upstream_model,upstream_endpoint_mode,
+	config_revision,status,last_outcome,last_checked_at,last_success_at,updated_at)
+		SELECT ?,?,?,?,?,config_revision,'normal','success',now(),now(),now() FROM accounts WHERE id=?`,
+		accountID, client, "chat_completions", upstream, "chat_json", accountID)
 
 	ctx := context.Background()
 	availability, err := ModelHealthAvailability(ctx, env.db, []string{accountID}, upstream)
@@ -112,13 +124,34 @@ func TestModelHealthSummaryResolvesMappedUpstreamFact(t *testing.T) {
 	if detail.Summary.Total != 1 || detail.Summary.Normal != 1 || len(detail.Items) != 1 || detail.Items[0].Model != upstream || detail.Items[0].Status != "normal" {
 		t.Fatalf("mapped detail summary = %+v items=%+v", detail.Summary, detail.Items)
 	}
-	foundNormal := false
+	foundChatJSON, foundChatSSE := false, false
 	for _, path := range detail.Items[0].Paths {
+		if path.Mode == "chat_json" && path.Status == "normal" {
+			foundChatJSON = true
+		}
 		if path.Mode == "chat_sse" && path.Status == "normal" {
-			foundNormal = true
+			foundChatSSE = true
 		}
 	}
-	if !foundNormal {
+	if !foundChatJSON || !foundChatSSE {
 		t.Fatalf("mapped detail paths = %+v", detail.Items[0].Paths)
+	}
+}
+
+func TestLoadModelHealthStatesMirrorsMappedUpstreamKey(t *testing.T) {
+	env := newTestEnv(t)
+	seedModelHealthTable(t, env)
+	const accountID = "mapped-state-key-account"
+	env.seedAccount(t, accountID, "mapped-state-key-owner", "映射状态键账户", "active")
+	env.exec(t, `INSERT INTO account_model_health_states(account_id,client_model,client_endpoint_family,final_upstream_model,upstream_endpoint_mode,
+	config_revision,status,last_outcome,updated_at)
+		SELECT ?,?,?,?,?,config_revision,'normal','success',now() FROM accounts WHERE id=?`,
+		accountID, "client-model", "chat_completions", "upstream-model", "chat_sse", accountID)
+	states, err := env.store.loadModelHealthStates(context.Background(), accountID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := states[modelHealthStateKey{"upstream-model", "chat_completions", "upstream-model", "chat_sse"}]; !ok || got.Status != "normal" {
+		t.Fatalf("normalized mapped state = %+v, present=%v", got, ok)
 	}
 }

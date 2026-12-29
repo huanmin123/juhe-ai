@@ -572,7 +572,17 @@ func (s *Store) loadModelHealthStates(ctx context.Context, accountID string, rev
 		if err := rows.Scan(&row.ClientModel, &row.ClientEndpointFamily, &row.FinalUpstreamModel, &row.UpstreamEndpointMode, &row.Status, &row.LastCheckedAt, &row.LastSuccessAt, &row.RetryEligibleAt, &row.ReasonCode, &row.Reason); err != nil {
 			return nil, err
 		}
-		states[modelHealthStateKey{row.ClientModel, row.ClientEndpointFamily, row.FinalUpstreamModel, row.UpstreamEndpointMode}] = row
+		key := modelHealthStateKey{row.ClientModel, row.ClientEndpointFamily, row.FinalUpstreamModel, row.UpstreamEndpointMode}
+		states[key] = row
+		// Detail paths are keyed by the exact supported upstream model, while
+		// health facts retain the client model that entered the gateway. Keep a
+		// normalized alias so mapped facts resolve identically to list summaries.
+		if row.FinalUpstreamModel != "" && row.FinalUpstreamModel != row.ClientModel {
+			normalized := modelHealthStateKey{row.FinalUpstreamModel, row.ClientEndpointFamily, row.FinalUpstreamModel, row.UpstreamEndpointMode}
+			if _, exists := states[normalized]; !exists {
+				states[normalized] = row
+			}
+		}
 	}
 	return states, rows.Err()
 }
